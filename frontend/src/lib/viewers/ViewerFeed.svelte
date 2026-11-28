@@ -294,8 +294,7 @@
 				class="placed"
 				style:left="{t.x}px"
 				style:top="{t.y}px"
-				style:transform="rotate({t.angle}rad) translate({t.align === 'right' ? '-100%' : '0'}, -50%)"
-				style:color={t.color}>{t.text}</span
+				style:transform="rotate({t.angle}rad) translate({t.align === 'right' ? '-100%' : '0'}, -50%)">{t.text}</span
 			>
 		{/each}
 		{#if drawn.message}

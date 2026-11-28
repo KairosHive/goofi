@@ -1,5 +1,5 @@
 import { grayLut, lutTexture, type Program } from './gl';
-import { BasePlot } from './plot';
+import { BasePlot, type PlotGpu } from './plot';
 import type { Rect } from './math';
 
 /** The most centres a field may sum: the shader's uniform array. */
@@ -27,17 +27,14 @@ export interface FieldData {
 	hi: number;
 }
 
-interface FieldGpu {
-	gl: WebGL2RenderingContext;
-	prog: Program;
+interface FieldGpu extends PlotGpu {
 	lutTex: WebGLTexture;
 	lutUploaded: Uint8Array | null;
 }
 
-export class FieldPlot extends BasePlot {
+export class FieldPlot extends BasePlot<FieldGpu> {
 	private settings: FieldSettings = { lut: grayLut(), bands: 0 };
 	private data: FieldData | null = null;
-	private gpu: FieldGpu | null = null;
 
 	setSettings(s: Partial<FieldSettings>): void {
 		this.settings = { ...this.settings, ...s };
@@ -82,17 +79,12 @@ export class FieldPlot extends BasePlot {
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 	}
 
-	private attach(gl: WebGL2RenderingContext, prog: Program): FieldGpu {
-		if (this.gpu && this.gpu.gl === gl && this.gpu.prog === prog) return this.gpu;
-		this.gpu = { gl, prog, lutTex: lutTexture(gl), lutUploaded: null };
-		return this.gpu;
+	protected create(gl: WebGL2RenderingContext, prog: Program): FieldGpu {
+		return { gl, prog, lutTex: lutTexture(gl), lutUploaded: null };
 	}
 
-	/** @internal */
-	release(): void {
-		const g = this.gpu;
-		if (g && !g.gl.isContextLost()) g.gl.deleteTexture(g.lutTex);
-		this.gpu = null;
+	protected free(g: FieldGpu): void {
+		g.gl.deleteTexture(g.lutTex);
 	}
 }
 

@@ -4,7 +4,6 @@
 <script lang="ts">
 	import type { Node } from '@xyflow/svelte';
 	import { graph } from '$lib/stores/graph.svelte';
-	import { isSlotExpanded } from '$lib/viewers/inlineView';
 	import { nodeSurfaceSize } from './nodeMetrics';
 
 	let { nodes, selected }: { nodes: Node[]; selected: string | null } = $props();
@@ -52,11 +51,7 @@
 		if (!pairs.length) return [];
 		const drawn = new Map(nodes.map((n) => [n.id, n]));
 		const centre = (n: Node): [number, number] => {
-			const info = g.nodeById(n.id);
-			const fallback = nodeSurfaceSize(
-				Object.keys(info?.input_slots ?? {}).length,
-				Object.keys(info?.output_slots ?? {}).map((k) => (info ? isSlotExpanded(info, k) : false))
-			);
+			const fallback = nodeSurfaceSize(g.nodeById(n.id));
 			const w = n.measured?.width ?? fallback.width;
 			const h = n.measured?.height ?? fallback.height;
 			return [n.position.x + w / 2, n.position.y + h / 2];

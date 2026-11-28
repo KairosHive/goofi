@@ -10,6 +10,7 @@ import type {
 } from '$lib/api/control';
 import { endTermSession, liveTermSessions } from './termSession';
 import { notify } from './notify.svelte';
+import { lazy } from './lazy';
 
 /** How an instance is named wherever it is offered. */
 export function harnessLabel(i: { harness: string; id: string }): string {
@@ -137,9 +138,4 @@ export class HarnessStore {
 	}
 }
 
-let instance: HarnessStore | null = null;
-
-export function harnesses(): HarnessStore {
-	if (!instance) instance = new HarnessStore();
-	return instance;
-}
+export const harnesses = lazy(() => new HarnessStore());

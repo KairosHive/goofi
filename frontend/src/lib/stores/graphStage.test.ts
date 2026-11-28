@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { FakeControl } from '$lib/test/fakeControl';
 import { seed } from '$lib/test/docSeed';
 import { GraphStore } from './graph.svelte';
-import { nodesMap } from '$lib/crdt/graphDoc';
-import type { NodeTypeInfo, GraphSnapshot } from '$lib/api/control';
+import type { NodeTypeInfo } from '$lib/api/control';
 import { typeInfo } from '$lib/test/typeInfo';
+import { boot, snapshot } from '$lib/test/store';
 
 /** The catalog (list_nodes) the manager provides — its presence flips the store to
  * doc-authoritative for node identity. */
@@ -19,13 +19,9 @@ function catalog(): NodeTypeInfo[] {
 	];
 }
 
-
 describe('node lifecycle stage', () => {
 	it('seeds stage from the doc and follows state_update', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'PSD', 'psd0', [0, 0]);
 		// The node's identity is doc-owned; its lifecycle stage is event-sourced. A node the client
 		// has only just learned of has reported nothing yet, and `creating` is exactly what that
@@ -52,17 +48,10 @@ describe('node lifecycle stage', () => {
 		const fc = new FakeControl();
 		const g = new GraphStore(fc);
 		// The hello lands FIRST and resets the replica, so the doc is seeded after it — the real
-		// order, and the one where the overlay is stashed for a node yet to materialize.
+		// order, and the one where the overlay waits for a node yet to materialize.
 		fc.emit({
 			event: 'hello',
-			payload: {
-				runtime: { n1: { stage: 'ready', error: null, runtime: 'subprocess' } },
-				save_path: null,
-				unsaved_changes: false,
-				instance_id: 'sess1',
-				doc_version: 0,
-				viewpoint: null
-			} as never as GraphSnapshot
+			payload: snapshot({ runtime: { n1: { stage: 'ready', error: null, runtime: 'subprocess' } } })
 		});
 		const d = seed(fc);
 		g.nodeTypes = catalog();
@@ -85,14 +74,7 @@ describe('node lifecycle stage', () => {
 		// where a demotion the client missed while offline arrives.
 		fc.emit({
 			event: 'hello',
-			payload: {
-				runtime: { n1: { stage: 'ready', error: null, runtime: 'in-process' } },
-				save_path: null,
-				unsaved_changes: false,
-				instance_id: 'sess1',
-				doc_version: 0,
-				viewpoint: null
-			} as never as GraphSnapshot
+			payload: snapshot({ runtime: { n1: { stage: 'ready', error: null, runtime: 'in-process' } } })
 		});
 		expect(g.nodeById('n1')?.runtime).toBe('in-process');
 	});
@@ -100,10 +82,7 @@ describe('node lifecycle stage', () => {
 	it('a node ADDED after connecting gets its runtime off the transition channel', () => {
 		// The snapshot is sent on connect and on load, so a node dragged in afterwards appears in
 		// none — its tier has to ride the stage transitions it is about to make anyway.
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'PSD', 'psd0', [0, 0]);
 		expect(g.nodeById('n1')?.stage, 'born mid-session, ahead of any word from its thread').toBe(
 			'creating'
@@ -140,10 +119,7 @@ describe('node lifecycle stage', () => {
 	});
 
 	it('state_update carries the error and applies it (a healthy respawn clears the stale chip)', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'PSD', 'psd0', [0, 0]);
 
 		// a setup() failure rides the idempotent state plane
@@ -167,10 +143,7 @@ describe('node lifecycle stage', () => {
 	});
 
 	it('node_stage error is terminal and carries the traceback', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'PSD', 'psd0', [0, 0]);
 
 		fc.emit({

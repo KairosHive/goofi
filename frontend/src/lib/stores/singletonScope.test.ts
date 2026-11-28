@@ -42,6 +42,8 @@ function accessors(files: string[]): string[] {
 	const found = new Set<string>();
 	for (const file of files) {
 		const src = readFileSync(file, 'utf8');
+		for (const m of src.matchAll(/export const (\w+) = lazy\(/g)) found.add(m[1]);
+		// panelty spells its accessor by hand.
 		for (const m of src.matchAll(/export function (\w+)\(\)[^{]*\{\s*if \(!(\w+)\) \2 = new/g)) {
 			found.add(m[1]);
 		}

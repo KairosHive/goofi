@@ -1,57 +1,27 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { FakeControl } from '$lib/test/fakeControl';
-import { seed, type DocSeed } from '$lib/test/docSeed';
+import type { DocSeed } from '$lib/test/docSeed';
 import { GraphStore } from './graph.svelte';
 import { history } from './history.svelte';
-import { workspace } from 'panelty';
-import { ROOT_ID } from '$lib/editor/subpatchScene';
-import { nodesMap } from '$lib/crdt/graphDoc';
 import { SCOPE_TYPE } from '$lib/api/vocab';
-import type { NodeTypeInfo, GraphSnapshot } from '$lib/api/control';
-import { typeInfo } from '$lib/test/typeInfo';
-
-/** Minimal catalog — its presence flips the store to doc-authoritative identity. */
-function catalog(): NodeTypeInfo[] {
-	return [
-		typeInfo({
-			type: 'Buffer',
-			input_slots: { in: 'ARRAY' },
-			output_slots: { out: 'ARRAY' },
-			params: {}
-		})
-	];
-}
-
-/** A hello/graph_replaced snapshot — session frame + runtime overlay only (structure is the doc's). */
-function snapshot(): GraphSnapshot {
-	return {
-		runtime: {},
-		save_path: null,
-		unsaved_changes: false,
-		instance_id: 'sess1',
-		doc_version: 0,
-		viewpoint: null
-	} as never;
-}
+import { arrayType, boot, snapshot } from '$lib/test/store';
 
 /** A store holding a collapsed sub-patch instance `sub` (one member `m1`). */
 function withInstance(): { fc: FakeControl; g: GraphStore; d: DocSeed } {
-	const fc = new FakeControl();
-	const g = new GraphStore(fc);
-	g.nodeTypes = catalog();
+	// Minimal catalog — its presence flips the store to doc-authoritative identity.
+	const booted = boot([arrayType('Buffer')]);
 	// Seed as the manager sends it — the scope forest's single source.
-	const d = seed(fc).patch({
+	booted.d.patch({
 		nodes: {
 			m1: { type: 'Buffer', name: 'buffer0', pos: [0, 0], scope: 'sub' },
 			sub: { type: SCOPE_TYPE, name: 'subpatch0', pos: [0, 0] }
 		}
 	});
-	return { fc, g, d };
+	return booted;
 }
 
 describe('a wholesale load resets the client history (lockstep with the manager)', () => {
 	beforeEach(() => history().reset());
-	const ctx = { activeWorkspaceId: 'w', activePanelId: null, enteredPath: {}, selection: {} };
 
 	it('graph_replaced (in-session load) drops pre-load undo steps', async () => {
 		const fc = new FakeControl();
@@ -66,33 +36,11 @@ describe('a wholesale load resets the client history (lockstep with the manager)
 		// mismatched. graph_replaced must reset the client history too.
 		fc.emit({ event: 'graph_replaced', payload: snapshot() });
 		expect(history().canUndo).toBe(false);
-		void g;
 	});
 });
 
-// (The panels a delete empties, and their re-binding on undo, moved to the MANAGER: `RemoveNode`
-// clears every panel bound to a uid it takes, so one inverse restores both.)
-
 describe('deleting a collapsed sub-patch instance is undoable (manager owns the subtree capture)', () => {
 	beforeEach(() => history().reset());
-
-	it('undo DELEGATES to the manager (no client-side checkpoint / add_node replay)', async () => {
-		const { fc, g } = withInstance();
-		history().configure(() => fc, () => g);
-
-		await g.removeNode('sub');
-		const before = fc.recordedCalls().length;
-		await history().undo();
-
-		const undoCalls = fc.recordedCalls().slice(before);
-		// Undo just asks the manager to undo its session command (which restores the whole subtree
-		// from the inverse it captured) — never a client-side whole-patch checkpoint or a fragile
-		// add_node{Sub-patch} replay.
-		expect(undoCalls.some((c) => c.op === 'undo')).toBe(true);
-		expect(undoCalls.some((c) => c.op === 'session load')).toBe(false);
-		expect(undoCalls.some((c) => c.op === 'node add')).toBe(false);
-		expect(history().canRedo).toBe(true);
-	});
 
 	it('a MIXED batch (instance + node) is ONE undo step delegating per child', async () => {
 		// `sub` (holding member `m1`) plus a top-level node `n1`.

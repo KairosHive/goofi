@@ -9,22 +9,19 @@
 	import ParamField from '$lib/inspector/ParamField.svelte';
 	import RenameField from '$lib/inspector/RenameField.svelte';
 	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
 	import { watchVariables } from '$lib/stores/variableValues.svelte';
 	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
 	import { Badge, Button, ColorPicker, Field, FieldGrid, Icon, IconButton, Segmented, Select, under, ContextMenu } from '$lib/ui';
 	import { hexOf, parseHex } from '$lib/ui/color';
 	import { numberDescriptor } from './attributes';
 	import { dotColor } from './layout';
-	import { DECISIONS, editEach, mixed, outgoing as outgoingOf, relink, shares, stateOf, summary as transitionSummary, weightsOf } from './model';
+	import { DECISIONS, editEach, machineOp, mixed, outgoing as outgoingOf, relink, shares, stateOf, summary as transitionSummary, weightsOf } from './model';
 	import TransitionForm from './TransitionForm.svelte';
 
 	let { name, m, ids, open = [] }: { name: string; m: Machine; ids: string[]; open?: string[] } = $props();
 
 	const g = graph();
-	function call(op: MachineOp, payload: Record<string, unknown>): void {
-		void g.op(op, { machine: name, ...payload }).catch((e) => notify().failure(op, e));
-	}
+	const call = (op: MachineOp, payload: Record<string, unknown>): void => void machineOp(name, op, payload);
 	const one = $derived(ids.length === 1 ? ids[0] : null);
 	const s = $derived(one ? m.states[one] : null);
 	const transitions = $derived(Object.entries(m.transitions));
@@ -74,7 +71,7 @@
 	// ---- a transition out, added here rather than dragged: to a state picked from a menu under the +.
 	let picker = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
 	function pickTransition(e: MouseEvent): void {
-		const add = (to: string): void => void g.op('machine transition add', { machine: name, from: one, to }).catch((err) => notify().failure('Add transition', err));
+		const add = (to: string): void => void machineOp(name, 'machine transition add', { from: one, to }, 'Add transition');
 		picker = { ...under(e), items: Object.entries(m.states).map(([to, s]) => ({ label: s.name, action: () => add(to) })) };
 	}
 	/** The one delete path: a playhead starting here refuses it, as the manager says. */

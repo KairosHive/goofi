@@ -4,7 +4,7 @@ import type { ArrayData, DataFrame } from '$lib/codec/decode';
 import type { ImagePlot, LinePlot, Plot, Surface } from '$lib/plotluck';
 import { axisNames, imageProbe, lineProbe, trajectoryProbe, type Drag, type Probe } from './hover';
 import { formatTick } from './format';
-import { makeLUTCache } from './colormaps';
+import { makeLUT } from './colormaps';
 import { lineData, pushImage } from './plotFeed';
 import type { SettingsMap } from './module';
 import type { ViewSummary } from './viewMeta';
@@ -23,7 +23,6 @@ export interface PlacedText {
 	y: number;
 	angle: number;
 	align: 'left' | 'right';
-	color?: string;
 }
 
 /** What the feed shows in the DOM for a drawing, as the worker last reported it. */
@@ -171,7 +170,6 @@ export class TrajectoryDrawing extends Drawing {
 
 export class ImageDrawing extends Drawing {
 	readonly plots: [ImagePlot];
-	private readonly lutFor = makeLUTCache();
 	private applied: SettingsMap | null = null;
 	constructor(surface: Surface) {
 		super();
@@ -180,7 +178,7 @@ export class ImageDrawing extends Drawing {
 	push(f: DataFrame, s: SettingsMap): void {
 		const p = this.plots[0];
 		if (s !== this.applied) {
-			p.setSettings({ lut: this.lutFor(String(s.colormap ?? 'gray')), stretch: s.stretch === true });
+			p.setSettings({ lut: makeLUT(String(s.colormap ?? 'gray')), stretch: s.stretch === true });
 			this.applied = s;
 		}
 		pushImage(p, f, s);

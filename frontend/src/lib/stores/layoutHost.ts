@@ -3,6 +3,7 @@ import type { Direction, LayoutHost, TabRef } from 'panelty';
 import { history } from './history.svelte';
 import { getControl, type Control, type Step } from '$lib/api/control';
 import type { OpName } from '$lib/api/ops';
+import { lazy } from './lazy';
 
 /** What a placement answers: the entry it placed, and the tab it landed on. */
 interface Placed {
@@ -88,8 +89,4 @@ export function goofiLayoutHost(deps: { control: () => Control }): LayoutHost {
 }
 
 /** The live host, wired to the socket. */
-let _live: LayoutHost | null = null;
-export function layoutHost(): LayoutHost {
-	if (!_live) _live = goofiLayoutHost({ control: getControl });
-	return _live;
-}
+export const layoutHost = lazy(() => goofiLayoutHost({ control: getControl }));

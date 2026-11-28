@@ -6,14 +6,14 @@
 <script lang="ts">
 	import { BaseEdge, EdgeLabel, useStore, type EdgeProps, type InternalNode } from '@xyflow/svelte';
 	import { course, lane, marked, type Box } from './geometry';
-	import { CARD_W, FALLBACK_H } from './layout';
+	import { CARD_H, CARD_W } from './layout';
 
 	let { id, source, target, selected, data }: EdgeProps = $props();
 	const d = $derived(data as { summary: string; k: number; n: number; labelled: boolean; onPick: (e: MouseEvent) => void });
 
 	const store = useStore();
 	const boxOf = (n: InternalNode | undefined): Box | null =>
-		n ? { x: n.internals.positionAbsolute.x, y: n.internals.positionAbsolute.y, w: n.measured.width ?? CARD_W, h: n.measured.height ?? FALLBACK_H } : null;
+		n ? { x: n.internals.positionAbsolute.x, y: n.internals.positionAbsolute.y, w: n.measured.width ?? CARD_W, h: n.measured.height ?? CARD_H } : null;
 	const geometry = $derived.by(() => {
 		// Read through `nodes`, as the hook does: a measurement lands there before the lookup moves.
 		void store.nodes;

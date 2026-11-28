@@ -8,7 +8,7 @@
 </script>
 
 <script lang="ts">
-	import { numValue, PARAM_MODES, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
+	import { numValue, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
 	import { getControl, type NodeInstanceInfo } from '$lib/api/control';
 	import { graph, paramLive } from '$lib/stores/graph.svelte';
 	import { ui } from '$lib/stores/ui.svelte';
@@ -23,7 +23,7 @@
 	import type { Stop } from './colormap';
 	import IdentityBar from './IdentityBar.svelte';
 	import RenameField from './RenameField.svelte';
-	import { MODE_FACE } from './paramSeed';
+	import { modeSegments } from './paramSeed';
 	import SubPatchInspector from '$lib/editor/SubPatchInspector.svelte';
 	import MetadataPanel from '$lib/editor/MetadataPanel.svelte';
 	import { matchParams, type ParamHit } from './paramSearch';
@@ -424,12 +424,7 @@
 					</div>
 					<Segmented
 						value={filters.sources}
-						segments={PARAM_MODES.map((id) => ({
-							id,
-							...MODE_FACE[id],
-							title: `${MODE_FACE[id].name} — ${FILTER_TITLE[id]}`,
-							testid: `param-${id}-only`
-						}))}
+						segments={modeSegments(FILTER_TITLE, (id) => `param-${id}-only`)}
 						onChange={(id) => (filters = toggleSource(filters, id as ParamMode))}
 					/>
 				</div>

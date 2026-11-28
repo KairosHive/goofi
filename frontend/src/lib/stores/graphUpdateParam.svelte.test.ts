@@ -1,12 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { flushSync } from 'svelte';
-import { FakeControl } from '$lib/test/fakeControl';
-import { seed, type DocSeed } from '$lib/test/docSeed';
-import { GraphStore } from './graph.svelte';
+import type { DocSeed } from '$lib/test/docSeed';
 import { history } from './history.svelte';
 import { nodesMap } from '$lib/crdt/graphDoc';
 import type { NodeTypeInfo } from '$lib/api/control';
-import { typeInfo } from '$lib/test/typeInfo';
+import { arrayType, boot } from '$lib/test/store';
+import { floatParam, pulseParam } from '$lib/test/param';
 
 /** Seed a node — a param leaf-write targets the replica's node, so it no-ops unless it is there. */
 function docAddNode(d: DocSeed, uid: string): void {
@@ -17,59 +16,17 @@ function docAddNode(d: DocSeed, uid: string): void {
  * doc-authoritative, so node identity + params come from the doc + these descriptors. */
 function catalog(): NodeTypeInfo[] {
 	return [
-		typeInfo({
-			type: 'Oscillator',
-			input_slots: { in: 'ARRAY' },
-			output_slots: { out: 'ARRAY' },
-			params: {
-				common: {
-					frequency: {
-						type: 'num',
-						value: 1,
-						default: 1,
-						vmin: 0,
-						vmax: 1000,
-						int: false,
-						options: [],
-						face: 'plain',
-						doc: null,
-						refreshable: false,
-						expression: null,
-						mode: 'constant',
-						error: null,
-						section: 0,
-						show: [],
-						role: null
-					}
-				},
-				count: {
-					reset: {
-						type: 'pulse',
-						value: null,
-						default: null,
-						doc: null,
-						refreshable: false,
-						expression: null,
-						mode: 'constant',
-						error: null,
-						section: 0,
-						show: [],
-						role: null
-					}
-				}
-			}
+		arrayType('Oscillator', {
+			params: { common: { frequency: floatParam({ value: 1, default: 1, vmax: 1000 }) }, count: { reset: pulseParam() } }
 		})
 	];
 }
-
 
 describe('GraphStore.updateParam — guards a non-existent param', () => {
 	beforeEach(() => history().reset());
 
 	it('throws (recording nothing, sending no RPC) when the param does not exist', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
+		const { fc, g, d } = boot();
 		docAddNode(d, 'uidA');
 
 		// A missing group/name (agent typo, or a pre-hydration race) must not record a
@@ -80,10 +37,7 @@ describe('GraphStore.updateParam — guards a non-existent param', () => {
 	});
 
 	it('treats a falsy current value (0) as present, not missing', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog(); // catalog present → node identity + params come from the doc
+		const { fc, g, d } = boot(catalog()); // catalog present → node identity + params come from the doc
 		d.node('uidA', 'Oscillator', 'osc0', [0, 0]);
 		d.patch({ nodes: { uidA: { params: { common: { frequency: { value: 0 } } } } } }); // the current value the guard must treat as present
 
@@ -100,9 +54,7 @@ describe('GraphStore.setSource — guards a non-existent param', () => {
 	beforeEach(() => history().reset());
 
 	it('throws (recording nothing, minting no phantom doc binding) when the param does not exist', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
+		const { g, d } = boot();
 		docAddNode(d, 'uidA'); // the node exists in the doc; the PARAM does not
 
 		// A missing group/name (agent typo, or a call racing hydration) must not leaf-write an
@@ -115,9 +67,7 @@ describe('GraphStore.setSource — guards a non-existent param', () => {
 
 describe('GraphStore.refreshParam — asks the node to re-evaluate options', () => {
 	it('sends the refresh with the uid and joined address, and records no undo entry', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
+		const { fc, g } = boot();
 		history().reset();
 
 		await g.refreshParam('uidA', 'audio', 'device');
@@ -130,10 +80,7 @@ describe('GraphStore.refreshParam — asks the node to re-evaluate options', () 
 
 describe('GraphStore.pulse — fires a param that holds no value', () => {
 	it('sends the pulse with the uid and joined address, and records no undo entry', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog(); // catalog present → node identity + params come from the doc
+		const { fc, g, d } = boot(catalog()); // catalog present → node identity + params come from the doc
 		d.node('uidA', 'Oscillator', 'osc0', [0, 0]);
 		history().reset();
 
@@ -147,9 +94,7 @@ describe('GraphStore.pulse — fires a param that holds no value', () => {
 
 describe('GraphStore refresh spinner — the entry stays disabled until fresh options land', () => {
 	it('marks the param refreshing on refreshParam, then clears it when the node reports done', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
+		const { fc, g } = boot();
 
 		expect(g.isRefreshing('uidA', 'audio', 'device')).toBe(false);
 
@@ -171,9 +116,7 @@ describe('GraphStore refresh spinner — the entry stays disabled until fresh op
 	});
 
 	it('clears only the completed param, leaving other in-flight refreshes disabled', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
+		const { fc, g } = boot();
 
 		await g.refreshParam('uidA', 'audio', 'device');
 		await g.refreshParam('uidA', 'lsl', 'source_name');
@@ -202,10 +145,8 @@ describe('GraphStore refresh spinner — the entry stays disabled until fresh op
 	});
 
 	it('drops the spinner if the RPC dispatch itself fails (the node will never push)', async () => {
-		const fc = new FakeControl();
+		const { fc, g } = boot();
 		fc.failNext('node param request');
-		const g = new GraphStore(fc);
-		const d = seed(fc);
 
 		await expect(g.refreshParam('uidA', 'audio', 'device')).rejects.toThrow();
 		expect(g.isRefreshing('uidA', 'audio', 'device')).toBe(false);
@@ -214,10 +155,7 @@ describe('GraphStore refresh spinner — the entry stays disabled until fresh op
 
 describe('GraphStore doc sync — a reader re-runs for the leaves it read', () => {
 	it('a patch wakes the readers of the leaves it names, and nobody else', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { g, d } = boot(catalog());
 		d.node('uidA', 'Oscillator', 'osc0', [0, 0], {
 			params: { common: { frequency: { value: 1 } }, count: { reset: {} } },
 			viewers: '{"out":{"collapsed":false}}'
@@ -276,10 +214,7 @@ describe('GraphStore doc sync — a reader re-runs for the leaves it read', () =
 	});
 
 	it('a member scope patch refreshes its facade', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { g, d } = boot(catalog());
 		d.instance('sub', 'sub');
 		d.port('inA', 'InArray', 'a', 'sub');
 		const facade = g.nodeById('sub')!;

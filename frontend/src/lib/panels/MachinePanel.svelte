@@ -22,7 +22,7 @@
 	import TransitionEdge from '$lib/machine/TransitionEdge.svelte';
 	import { GRID } from '$lib/editor/nodeMetrics';
 	import { CARD_W, TITLE_Y, cardBox } from '$lib/machine/layout';
-	import { addStates, allToAll, chained, connect, fragmentOf, parseFragment, pasteFragment, summary, type Subject } from '$lib/machine/model';
+	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, type Subject } from '$lib/machine/model';
 	import { copyText } from '$lib/clipboard';
 	import { centroid } from '$lib/editor/clipboard';
 	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
@@ -50,9 +50,7 @@
 	function choose(machine: string): void {
 		setState({ machine }, 'authored', `Show machine ${g.machines[machine]?.name}`);
 	}
-	function call(op: MachineOp, payload: Record<string, unknown>): Promise<unknown> {
-		return g.op(op, { machine: name, ...payload }).catch((e) => notify().failure(op, e));
-	}
+	const call = (op: MachineOp, payload: Record<string, unknown>): Promise<unknown> => machineOp(name, op, payload);
 	/** A new machine, shown here, as ONE step. */
 	async function create(): Promise<void> {
 		await history().attempt('Add machine', async (step) => {

@@ -4,22 +4,14 @@ import { seed } from '$lib/test/docSeed';
 import { GraphStore } from './graph.svelte';
 import { SCOPE_TYPE, BOUNDARY_SLOT, boundaryType } from '$lib/api/vocab';
 import { ROOT_ID } from '$lib/editor/subpatchScene';
-import type { NodeTypeInfo, GraphSnapshot } from '$lib/api/control';
+import type { NodeTypeInfo } from '$lib/api/control';
 import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
 import { liveCatalogue, machineCatalogue } from '$lib/inspector/expr/catalogue';
 import { fragmentOf, stateOf } from '$lib/machine/model';
-import { typeInfo } from '$lib/test/typeInfo';
+import { arrayType, boot, snapshot } from '$lib/test/store';
 
 /** Minimal catalog — its presence flips the store to doc-authoritative identity. */
-function catalog(): NodeTypeInfo[] {
-	const mk = (type: string): NodeTypeInfo => typeInfo({
-		type,
-		input_slots: { in: 'ARRAY' },
-		output_slots: { out: 'ARRAY' },
-		params: {}
-	});
-	return [mk('signal:Oscillator'), mk('signal:Buffer')];
-}
+const catalog = (): NodeTypeInfo[] => [arrayType('signal:Oscillator'), arrayType('signal:Buffer')];
 
 /** A node, as the projection writes it. `scope` names the sub-patch it belongs to; a top-level
  * record simply omits the key. */
@@ -68,9 +60,7 @@ function scope(
 
 describe('scope-forest read cutover — scopes built from the doc when the catalog is present', () => {
 	it('assembles a scope from the doc forest, as one node record among the rest', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
+		const { g, d } = boot(catalog());
 		const sp = scope('i1', {
 			name: 'subpatch0',
 			pos: [5, 6],
@@ -79,7 +69,7 @@ describe('scope-forest read cutover — scopes built from the doc when the catal
 				{ uid: 'p1', type: 'InArray', name: 'feed' } // authored, not yet wired inside
 			]
 		});
-		seed(fc).patch({
+		d.patch({
 			nodes: {
 				n0: node('signal:Oscillator', 'osc0'), // top-level node
 				m1: node('signal:Buffer', 'buffer0', 'i1'), // member of i1
@@ -108,10 +98,8 @@ describe('scope-forest read cutover — scopes built from the doc when the catal
 	});
 
 	it('a scope removed from the doc vanishes and its member returns to ROOT', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
-		const d = seed(fc).patch({
+		const { g, d } = boot(catalog());
+		d.patch({
 			nodes: { m1: node('signal:Buffer', 'buffer0', 'i1'), ...scope('i1', { name: 'sp0' }).nodes }
 		});
 		expect(g.nodeById('i1')?.subpatch).toBeDefined();
@@ -125,10 +113,8 @@ describe('scope-forest read cutover — scopes built from the doc when the catal
 	});
 
 	it('a facade keeps a stable reference across an unrelated doc change', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
-		const d = seed(fc).patch({
+		const { g, d } = boot(catalog());
+		d.patch({
 			nodes: {
 				m1: node('signal:Buffer', 'buffer0', 'i1'),
 				n0: node('signal:Oscillator', 'osc0'),
@@ -156,14 +142,7 @@ describe('a collapsed scope’s inline viewer, which is a node’s inline viewer
 		// two ride separate channels in no defined order.
 		fc.emit({
 			event: 'hello',
-			payload: {
-				runtime: { i9: { stage: 'ready', error: 'a member of it was failing' } },
-				save_path: null,
-				unsaved_changes: false,
-				instance_id: 'sess1',
-				doc_version: 0,
-				viewpoint: null
-			} as unknown as GraphSnapshot
+			payload: snapshot({ runtime: { i9: { stage: 'ready', error: 'a member of it was failing' } } })
 		});
 		const d = seed(fc).patch(spec);
 		expect(g.nodeById('i9')!.error, 'the overlay reaches a node that arrives after it').toBe(
@@ -200,9 +179,7 @@ describe('a collapsed scope’s inline viewer, which is a node’s inline viewer
 
 describe('the expression catalogue — what nd() can name', () => {
 	it('offers a sub-patch by name and its ports by name, beside the leaves', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
+		const { g, d } = boot(catalog());
 		const sp = scope('i2', {
 			name: 'subpatch0',
 			ports: [
@@ -210,7 +187,7 @@ describe('the expression catalogue — what nd() can name', () => {
 				{ uid: 'p3', type: 'InArray', name: 'feed' }
 			]
 		});
-		seed(fc).patch({
+		d.patch({
 			nodes: { n1: node('signal:Oscillator', 'osc0'), m2: node('signal:Buffer', 'buffer0', 'i2'), ...sp.nodes },
 			links: sp.links
 		});
@@ -231,10 +208,9 @@ describe('the expression catalogue — what nd() can name', () => {
 
 describe('a machine — keyed by id in the document, spelled by name', () => {
 	it('offers names to sm() and me, finds a state by its name, and copies values by attribute name', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
+		const { g, d } = boot();
 		const state = { pos: [0, 0], interval: 1, mode: 'random', noop: 0, weights: {}, expression: '' };
-		seed(fc).patch({
+		d.patch({
 			machines: {
 				'm-1': {
 					name: 'sweep',

@@ -105,6 +105,29 @@
 	}
 </script>
 
+{#snippet strip(name: string, max: number, step: number, value: number, set: (v: number) => void)}
+	<input
+		class="ui-color-strip"
+		type="range"
+		min="0"
+		{max}
+		{step}
+		{disabled}
+		aria-label={name}
+		data-testid={`color-${name}`}
+		{value}
+		onpointerdown={() => (dragging = true)}
+		oninput={(e) => {
+			set(Number(e.currentTarget.value));
+			preview();
+		}}
+		onchange={(e) => {
+			set(Number(e.currentTarget.value));
+			commit();
+		}}
+	/>
+{/snippet}
+
 <div {...rest} class={`ui-color-panel ${klass}`.trim()}>
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
@@ -122,48 +145,10 @@
 	<!-- Each strip is a track the thumb overhangs: the input runs a thumb's width past both ends, so
 	     the thumb's centre reaches the track's edges rather than stopping a half-thumb short. -->
 	<div class="ui-color-track ui-color-hue">
-		<input
-			class="ui-color-strip"
-			type="range"
-			min="0"
-			max="360"
-			step="1"
-			{disabled}
-			aria-label="hue"
-			data-testid="color-hue"
-			value={hue}
-			onpointerdown={() => (dragging = true)}
-			oninput={(e) => {
-				hue = Number(e.currentTarget.value);
-				preview();
-			}}
-			onchange={(e) => {
-				hue = Number(e.currentTarget.value);
-				commit();
-			}}
-		/>
+		{@render strip('hue', 360, 1, hue, (v) => (hue = v))}
 	</div>
 	<div class="ui-color-track ui-color-alpha" style={`--ink: ${css([...held.slice(0, 3), 1])}`}>
-		<input
-			class="ui-color-strip"
-			type="range"
-			min="0"
-			max="1"
-			step="0.01"
-			{disabled}
-			aria-label="alpha"
-			data-testid="color-alpha"
-			value={alpha}
-			onpointerdown={() => (dragging = true)}
-			oninput={(e) => {
-				alpha = Number(e.currentTarget.value);
-				preview();
-			}}
-			onchange={(e) => {
-				alpha = Number(e.currentTarget.value);
-				commit();
-			}}
-		/>
+		{@render strip('alpha', 1, 0.01, alpha, (v) => (alpha = v))}
 	</div>
 	<div class="ui-color-text">
 		{#if eyedropper}

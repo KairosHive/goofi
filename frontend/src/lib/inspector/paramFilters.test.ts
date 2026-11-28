@@ -12,20 +12,12 @@ import {
 	type Filters,
 	type NonDefault
 } from './paramFilters';
+import { floatParam, pulseParam, stringParam } from '$lib/test/param';
 
-const base = {
-	doc: null,
-	refreshable: false,
-	expression: null,
-	mode: 'constant',
-	error: null
-} as const;
-
-const float = (value: number, dflt: number): ParamDescriptor =>
-	({ ...base, type: 'num', value, default: dflt, vmin: 0, vmax: 1, int: false, options: [], face: 'plain', section: 0, show: [], role: null }) as ParamDescriptor;
+const float = (value: number, dflt: number): ParamDescriptor => floatParam({ value, default: dflt });
 
 const expr = (text: string, value = 0.5, dflt = 0.5): ParamDescriptor =>
-	({ ...float(value, dflt), mode: 'expression', expression: text }) as ParamDescriptor;
+	floatParam({ value, default: dflt, mode: 'expression', expression: text });
 
 
 const F = (f: Partial<Filters>): Filters => ({ ...SHOW_ALL, ...f });
@@ -49,13 +41,11 @@ describe('isModified', () => {
 	});
 
 	it('is false for a pulse, which holds no value to compare', () => {
-		const pulse = { ...base, type: 'pulse', value: null, default: null } as ParamDescriptor;
-		expect(isModified(pulse)).toBe(false);
+		expect(isModified(pulseParam())).toBe(false);
 	});
 
 	it('treats a string param off its default as non-default', () => {
-		const s = { ...base, type: 'string', value: 'hard', default: 'soft', options: null } as ParamDescriptor;
-		expect(isModified(s)).toBe(true);
+		expect(isModified(stringParam({ value: 'hard', default: 'soft' }))).toBe(true);
 	});
 
 	// The whole point of Clear: a preset moved these, and after clearing they are the new zero.
@@ -220,9 +210,8 @@ describe('settleNonDefault', () => {
 
 describe('shown', () => {
 	const count = (value: number): ParamDescriptor =>
-		({ ...base, type: 'num', value, default: 2, vmin: 1, vmax: 4, int: true, options: [], face: 'plain', section: 0, show: [], role: { as: 'count', section: 'stops', widget: null } }) as ParamDescriptor;
-	const slot = (n: number): ParamDescriptor =>
-		({ ...float(0, 0), section: 0, show: [], role: { as: 'member', section: 'stops', base: 'at', slot: n } }) as ParamDescriptor;
+		floatParam({ value, default: 2, vmin: 1, vmax: 4, int: true, role: { as: 'count', section: 'stops', widget: null } });
+	const slot = (n: number): ParamDescriptor => floatParam({ role: { as: 'member', section: 'stops', base: 'at', slot: n } });
 	const groups = { ramp: { stops: count(2), at_0: slot(0), at_1: slot(1), at_2: slot(2) } };
 
 	it('shows the slots the count has opened and hides the rest', () => {
@@ -234,8 +223,7 @@ describe('shown', () => {
 
 	// A normalizer: `elementwise` exists outside instant mode, and `axes` goes while it is on. In
 	// instant mode `elementwise` is absent, so its rule about `axes` cannot hide it.
-	const str = (value: string): ParamDescriptor =>
-		({ ...base, type: 'string', value, default: value, options: [], refresh: false, section: 0, show: [], role: null }) as ParamDescriptor;
+	const str = (value: string): ParamDescriptor => stringParam({ value, default: value, options: [] });
 	const rule = (name: string, ...any_of: string[]) => ({ group: 'window', name, any_of });
 	const norm = (mode: string, elementwise: boolean) => ({
 		window: {

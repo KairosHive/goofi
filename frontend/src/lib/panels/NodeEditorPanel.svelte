@@ -24,7 +24,6 @@
 	import { selection } from '$lib/stores/selection.svelte';
 	import { workspace } from 'panelty';
 	import type { PanelProps } from 'panelty';
-	import { portal } from 'panelty';
 	import {
 		linkKey,
 		type LinkInfo,
@@ -33,8 +32,7 @@
 		type Step
 	} from '$lib/api/control';
 	import { ROOT_ID, childrenOfScope, drawEndpoint as sceneDrawEndpoint } from '$lib/editor/subpatchScene';
-	import { GRID, nodeSurfaceSize, inputUnits } from '$lib/editor/nodeMetrics';
-	import { isSlotExpanded } from '$lib/viewers/inlineView';
+	import { GRID, nodeSurfaceSize } from '$lib/editor/nodeMetrics';
 	import {
 		inputAnchors,
 		nearSlots,
@@ -51,8 +49,7 @@
 	import SidePane from './SidePane.svelte';
 	import Inspector from '$lib/inspector/Inspector.svelte';
 	import { arrayToPath, asStateObject, pathToArray } from 'panelty';
-	import { Button, EmptyState, Icon, isTextEditingTarget } from '$lib/ui';
-	import { clampToViewport, overlayViewport } from 'panelty';
+	import { Button, EmptyState, Icon, Popover, isTextEditingTarget } from '$lib/ui';
 	import { onMount, tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 
@@ -83,12 +80,8 @@
 	type MenuAlign = 'start' | 'end';
 
 	let menuOpen = $state(false);
-	// The REQUESTED spawn point and the RENDERED one are separate, so the placement effect never
-	// writes its own dependency.
 	let menuAt = $state<{ x: number; y: number; align: MenuAlign }>({ x: 120, y: 120, align: 'start' });
-	let menuPos = $state<{ x: number; y: number }>({ x: 120, y: 120 });
 	let menuSeed = $state<SlotClickSeed | null>(null);
-	let menuEl = $state<HTMLDivElement | null>(null);
 	// A long press opens the menu with the finger still down, so the touchend arrives as a compat
 	// click. At the WINDOW in capture, because which layer that click lands on is not knowable.
 	let swallowMenuClick = $state(false);
@@ -116,7 +109,7 @@
 	});
 
 	/** Open the add-node menu at a viewport point — the one placement path for all four entry
-	 * points. The point names the menu's left or right edge; the effect below clamps it. */
+	 * points. The point names the menu's left or right edge; the popover clamps it. */
 	function openAddMenu(
 		x: number,
 		y: number,
@@ -125,7 +118,6 @@
 		swallowNextDismiss = false
 	): void {
 		menuAt = { x, y, align };
-		menuPos = { x, y }; // corrected below before paint
 		menuSeed = seed;
 		swallowMenuClick = swallowNextDismiss;
 		menuOpen = true;
@@ -135,29 +127,6 @@
 		menuOpen = false;
 		menuSeed = null;
 	}
-
-	// Measure the mounted menu, then re-clamp: a spawn point is a degenerate anchor rect.
-	$effect(() => {
-		const el = menuEl;
-		if (!el) return;
-		const at = menuAt;
-		const place = (): void => {
-			const r = el.getBoundingClientRect();
-			const left = at.align === 'end' ? at.x - r.width : at.x;
-			// `overlayViewport()`, not `window.innerHeight`: this menu focuses its search on open, so
-			// the soft keyboard is on its way up as it lands and the layout viewport does not shrink.
-			const p = clampToViewport(
-				{ left, top: at.y, right: left, bottom: at.y, width: 0, height: 0 },
-				{ width: r.width, height: r.height },
-				overlayViewport()
-			);
-			menuPos = { x: p.left, y: p.top };
-		};
-		place();
-		const vv = window.visualViewport;
-		vv?.addEventListener('resize', place);
-		return () => vv?.removeEventListener('resize', place);
-	});
 
 	// A clicked port opens the menu beside it, seeded with the dtype filter + auto-link.
 	$effect(() => {
@@ -360,15 +329,18 @@
 		return { node_out: c.source, node_in: c.target, slot_out: c.sourceHandle, slot_in: c.targetHandle };
 	}
 
+	/** A refused cable write says so under `label`, and the rebuild redraws what the patch holds. */
+	const refused = (label: string) => (e: unknown): void => {
+		notify().failure(label, e);
+		reconcileTick++;
+	};
+
 	function onConnect(c: Connection): void {
 		const link = linkOf(c);
 		if (!link) return;
 		// Every cable is one `add_link`, the pill's included: a port is a node to the op vocabulary,
 		// and a top-level wire to a collapsed facade is spliced to the inner leaf by the bridge.
-		void g.addLink(link).catch((e) => {
-			notify().failure('Connect', e);
-			reconcileTick++;
-		});
+		void g.addLink(link).catch(refused('Connect'));
 	}
 
 	/** Drag an existing edge's endpoint to a new slot. Remove + add are one history entry, so a
@@ -384,10 +356,7 @@
 			})
 			// `transaction` re-throws, so a refused move needs this catch: the rebuild puts every
 			// cable back where `g.links` says it is.
-			.catch((e) => {
-				notify().failure('Reconnect', e);
-				reconcileTick++;
-			});
+			.catch(refused('Reconnect'));
 	}
 
 	function onEdgeClick(args: { edge: Edge; event: MouseEvent }): void {
@@ -488,14 +457,11 @@
 		return [Math.round((p.x + q.x) / 2 / GRID) * GRID, Math.round((p.y + q.y) / 2 / GRID) * GRID];
 	}
 
-	/** Run a plan as one undo step; a refusal says so, and the rebuild redraws what the patch holds. */
+	/** Run a plan as one undo step. */
 	function rewireNow(label: string, edits: Edit[]): void {
 		void history()
 			.transaction(label, (step) => applyEdits(edits, step))
-			.catch((e) => {
-				notify().failure(label, e);
-				reconcileTick++;
-			});
+			.catch(refused(label));
 	}
 
 	// Input names, revealed by proximity while a cable is in flight. The anchors are snapshotted
@@ -703,19 +669,16 @@
 	async function insertNode(plan: CableDrop, at: Point, land: (step: Step) => Promise<string>): Promise<void> {
 		const insert = plan.insert;
 		if (!insert) return;
-		try {
-			await history().transaction(plan.label, async (step) => {
+		await history()
+			.transaction(plan.label, async (step) => {
 				const node = await land(step);
 				const edits = node ? rewire.insertEdits(types(), insert.cable, { ...insert.input, node }, { ...insert.output, node }) : null;
 				if (!edits) return;
 				const base = cables().filter((c) => c.to.node === node);
 				const [convIn, convOut] = await applyEdits(edits, step);
 				if (insert.many) picker = { at, node, cable: insert.cable, input: insert.input.slot, output: insert.output.slot, convIn, convOut, base, step };
-			});
-		} catch (e) {
-			notify().failure(plan.label, e);
-			reconcileTick++;
-		}
+			})
+			.catch(refused(plan.label));
 	}
 
 	/** The popover's two columns: every slot of the node, read without the wire the insert made. */
@@ -754,21 +717,10 @@
 				if (side === 'input') for (const c of rewire.cablesAt(p.base, 'target', old)) await g.addLink(rewire.linkOf(c), step);
 				const [made] = await applyEdits([wire], step);
 				if (picker === p) picker = side === 'input' ? { ...p, input: slot, convIn: made } : { ...p, output: slot, convOut: made };
-			}, p.step);
-		} catch (e) {
-			notify().failure(p.step.label, e);
-			reconcileTick++;
+			}, p.step).catch(refused(p.step.label));
 		} finally {
 			picking = false;
 		}
-	}
-
-	/** The ghost's footprint before Svelte Flow has measured it: what a touch holds by the centre. */
-	function nodeFallbackSize(node: NodeInstanceInfo): { width: number; height: number } {
-		return nodeSurfaceSize(
-			inputUnits(Object.keys(node.input_slots ?? {})),
-			Object.keys(node.output_slots ?? {}).map((s) => isSlotExpanded(node, s))
-		);
 	}
 
 	// Positions at drag start, so a node snaps back when the drag turns into a reference.
@@ -997,11 +949,10 @@
 		);
 	}
 
-	/** Escape's rungs inside the canvas: the menu, then the selection, then the sub-patch. False
-	 * when none of them was there to take it. */
+	/** Escape's rungs inside the canvas: the slot picker, then the selection, then the sub-patch.
+	 * False when none of them was there to take it. The add-node menu's popover takes its own. */
 	function escapeLadder(): boolean {
-		if (menuOpen) closeMenu();
-		else if (picker) picker = null;
+		if (picker) picker = null;
 		else if (sel.nodes(panelId).size || sel.edges(panelId).size) sel.clear(panelId);
 		else if (enteredPath.length) exitToDepth(enteredPath.length - 1); // step one level up
 		else return false;
@@ -1236,17 +1187,6 @@
 		void flowFit?.();
 	}
 
-	/** The ◇ button: the manager lays the entered scope out by dataflow. The camera stays; the fit
-	 * button is the one that frames. */
-	function arrange(): Promise<void> {
-		return g.arrange(entered ?? undefined);
-	}
-
-	/** Select a node in this editor — the shared handle for focusing one from elsewhere. */
-	function focusNode(uid: string): void {
-		sel.selectNodes(panelId, [uid]);
-	}
-
 	/** The platform's paste, which carries its text and so needs no permission or secure context.
 	 * Guarded as the key handler is: a text field or an inactive panel keeps its own paste. */
 	function onPaste(e: ClipboardEvent): void {
@@ -1260,7 +1200,7 @@
 
 	onMount(() => {
 		registerEditor(panelId, {
-			focusNode,
+			focusNode: (uid) => sel.selectNodes(panelId, [uid]),
 			selectAll,
 			clearSelection: () => sel.clear(panelId),
 			deleteSelection,
@@ -1346,7 +1286,9 @@
 		{/if}
 	{/snippet}
 	{#snippet controls()}
-		<ControlButton title="Arrange the nodes by dataflow" aria-label="Arrange" data-testid="arrange" onclick={() => void arrange()}>
+		<!-- The manager lays the entered scope out by dataflow. The camera stays; the fit button is the
+		     one that frames. -->
+		<ControlButton title="Arrange the nodes by dataflow" aria-label="Arrange" data-testid="arrange" onclick={() => void g.arrange(entered ?? undefined)}>
 			<Icon name="workflow" />
 		</ControlButton>
 	{/snippet}
@@ -1356,7 +1298,7 @@
 		{#if pendingPlacement && ghost}
 			<PlacementPreview
 				initialClient={pendingPlacement.initialClient}
-				size={nodeFallbackSize(ghost)}
+				size={nodeSurfaceSize(ghost)}
 				onMove={(pos, at) => {
 					ghostPos = pos;
 					// A placement seeded from a slot is wired to that slot, not into a cable.
@@ -1388,29 +1330,18 @@
 		</EmptyState>
 	{/snippet}
 
-	<!-- Fixed and positioned in VIEWPORT coordinates, so both portal to <body>: `.panel-body`
-	     is a query container and must never become their containing block. -->
-	{#if menuOpen}
-		<div class="menu-overlay" use:portal onclick={closeMenu} role="presentation"></div>
-		<div
-			class="menu-anchor"
-			bind:this={menuEl}
-			use:portal
-			data-testid="add-node-menu-anchor"
-			style="left: {menuPos.x}px; top: {menuPos.y}px"
-		>
-			<AddNodeMenu
-				seed={menuSeed}
-				boundary={entered !== null}
-				onPick={(typeInfo) => {
-					ghostPos = null;
-					pendingPlacement = { typeInfo, seed: menuSeed, initialClient: { x: mouseX, y: mouseY } };
-					closeMenu();
-				}}
-				onClose={closeMenu}
-			/>
-		</div>
-	{/if}
+	<Popover anchor={menuAt} open={menuOpen} onDismiss={closeMenu} class="add-node-menu" data-testid="add-node-menu-anchor">
+		<AddNodeMenu
+			seed={menuSeed}
+			boundary={entered !== null}
+			onPick={(typeInfo) => {
+				ghostPos = null;
+				pendingPlacement = { typeInfo, seed: menuSeed, initialClient: { x: mouseX, y: mouseY } };
+				closeMenu();
+			}}
+			onClose={closeMenu}
+		/>
+	</Popover>
 
 	{#if picker && pickerView}
 		<SlotPicker
@@ -1447,16 +1378,13 @@
 		border-radius: var(--radius-sm);
 		background: var(--surface-1);
 	}
-	.menu-overlay {
-		position: fixed;
-		inset: 0;
-		z-index: calc(var(--z-addmenu) - 1);
-	}
-	.menu-anchor {
-		position: fixed;
-		z-index: var(--z-addmenu);
+	:global(.add-node-menu) {
+		--popover-z: var(--z-addmenu);
+		--popover-pad: 0;
+		--popover-max-width: none;
 		/* The clamp can only SHIFT a surface that fits, so on a narrow phone the width gives first. */
 		width: min(440px, calc(100vw - var(--space-8)));
+		overflow: hidden;
 	}
 	.breadcrumb {
 		position: absolute;

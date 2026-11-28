@@ -26,7 +26,7 @@ const str = (m: Obj | undefined, key: string): string => {
 	const v = m?.[key];
 	return typeof v === 'string' ? v : '';
 };
-const optStr = (m: Obj | undefined, key: string): string | undefined => {
+export const optStr = (m: Obj | undefined, key: string): string | undefined => {
 	const v = m?.[key];
 	return typeof v === 'string' ? v : undefined;
 };

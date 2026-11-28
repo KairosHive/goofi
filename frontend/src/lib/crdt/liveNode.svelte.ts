@@ -3,7 +3,7 @@
 import type { NodeInstanceInfo, NodeTypeInfo, NodeStage, NodeStats, NodeRuntime } from '$lib/api/control';
 import { PARAM_MODES, type ElementSource, type ParamDescriptor, type ParamMode } from '$lib/api/types';
 import { boundaryType } from '$lib/api/vocab';
-import { nodesMap, type Doc, type FacadeFace } from './graphDoc';
+import { nodesMap, optStr, type Doc, type FacadeFace } from './graphDoc';
 import { ROOT_ID } from '$lib/editor/subpatchScene';
 import { isObj, obj, type Obj } from './ops';
 
@@ -56,23 +56,23 @@ const UNKNOWN: ParamDescriptor = {
 /** One param: the catalog's static fields, and the document's and the runtime's live ones. */
 function liveParam(uid: string, group: string, name: string, catalog: ParamDescriptor | undefined, cx: ViewSources): ParamDescriptor {
 	const base = catalog ?? UNKNOWN;
-	const leaf = (): Obj => obj(obj(obj(obj(nodesMap(cx.doc())[uid]).params)[group])[name]);
-	const mode = (): ParamMode => {
-		const m = leaf().mode;
-		return typeof m === 'string' && (PARAM_MODES as readonly string[]).includes(m) ? (m as ParamMode) : 'constant';
-	};
+	// A source record is the leaf `name`, or `name[i]` for one element, beside the param.
+	const leafOf = (key: string): Obj => obj(obj(obj(obj(nodesMap(cx.doc())[uid]).params)[group])[key]);
+	const modeOf = (o: Obj): ParamMode =>
+		typeof o.mode === 'string' && (PARAM_MODES as readonly string[]).includes(o.mode) ? (o.mode as ParamMode) : 'constant';
+	const leaf = (): Obj => leafOf(name);
+	const mode = (): ParamMode => modeOf(leaf());
 	const p = { ...base } as ParamDescriptor;
 	const dims = base.type === 'num' && Array.isArray(base.value) ? base.value.length : 1;
-	// One element's source record: the leaf `name[i]` beside the param, and its live value.
+	// One element's source record and its live value.
 	const element = (i: number): ElementSource => {
 		const key = `${name}[${i}]`;
-		const el = obj(obj(obj(obj(nodesMap(cx.doc())[uid]).params)[group])[key]);
-		const m = el.mode;
-		const mode = typeof m === 'string' && (PARAM_MODES as readonly string[]).includes(m) ? (m as ParamMode) : 'constant';
+		const el = leafOf(key);
+		const mode = modeOf(el);
 		const live = mode !== 'constant' ? cx.runtime(uid)?.values?.[group]?.[key] : undefined;
 		return {
 			mode,
-			expression: typeof el.expression === 'string' ? el.expression : null,
+			expression: optStr(el, 'expression') ?? null,
 			error: cx.runtime(uid)?.errors?.[group]?.[key] ?? null,
 			value: typeof live === 'number' ? live : undefined
 		};
@@ -80,7 +80,7 @@ function liveParam(uid: string, group: string, name: string, catalog: ParamDescr
 	return accessors(p, {
 		mode,
 		...(dims > 1 ? { elements: () => Array.from({ length: dims }, (_, i) => element(i)) } : {}),
-		expression: () => (typeof leaf().expression === 'string' ? leaf().expression : null),
+		expression: () => optStr(leaf(), 'expression') ?? null,
 		error: () => cx.runtime(uid)?.errors?.[group]?.[name] ?? null,
 		// What a param SHOWS: a driven one reads what its source evaluated to, a withdrawn value
 		// falls back to the committed leaf, and neither leaves the declared default standing.
@@ -120,11 +120,7 @@ function liveParam(uid: string, group: string, name: string, catalog: ParamDescr
  * document's own groups for a type the catalog lacks); every leaf inside it is a live read. */
 export function liveNode(uid: string, cx: ViewSources): NodeInstanceInfo {
 	const rec = (): Obj => obj(nodesMap(cx.doc())[uid]);
-	const text = (key: string): string | undefined => {
-		const value = rec()[key];
-		return typeof value === 'string' ? value : undefined;
-	};
-	const type = (): string => text('type') ?? '';
+	const type = (): string => optStr(rec(), 'type') ?? '';
 	const catalog = () => cx.catalog(type());
 	const params = $derived.by(() => {
 		const cat = catalog();
@@ -141,13 +137,13 @@ export function liveNode(uid: string, cx: ViewSources): NodeInstanceInfo {
 	const baseline = $derived(isObj(rec().baseline) ? rec().baseline as NodeInstanceInfo['baseline'] : undefined);
 	const virtual = (): boolean => !!boundaryType(type()) || cx.face(uid) !== undefined;
 	return accessors({ uid } as NodeInstanceInfo, {
-		name: () => text('name') ?? '',
+		name: () => optStr(rec(), 'name') ?? '',
 		type,
 		pos: () => {
 			const p = rec().pos;
 			return [0, 1].map((i) => Array.isArray(p) && typeof p[i] === 'number' ? p[i] : 0);
 		},
-		scope: () => text('scope') ?? ROOT_ID,
+		scope: () => optStr(rec(), 'scope') ?? ROOT_ID,
 		doc: () => catalog()?.doc ?? '',
 		editor: () => catalog()?.editor,
 		input_slots: () => cx.face(uid)?.input_slots ?? catalog()?.input_slots ?? {},

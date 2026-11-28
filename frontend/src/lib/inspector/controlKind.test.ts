@@ -1,14 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { controlKind, elementName, rowPlan } from './controlKind';
-import type {
-	ParamDescriptor,
-	ParamBase,
-	NumParam,
-	BoolParam,
-	StringParam,
-	PulseParam,
-	UnknownParam
-} from '$lib/api/types';
+import type { ParamDescriptor, NumParam } from '$lib/api/types';
+import { floatParam, intParam, boolParam, stringParam, pulseParam, unknownParam } from '$lib/test/param';
 
 // The pure descriptor → control discriminant (spec §2, D-N2), over the TYPE alone: a pulse is a
 // button, numeric = float|int, a bool is a toggle, a string with options OR that is refreshable is a
@@ -16,65 +9,6 @@ import type {
 // string is text, anything else is unknown. The MODE decides nothing here — a row wears its own
 // control in every mode, disabled where a source drives it — and the source's own editor is the
 // second row, which is ParamField's business. Kept pure so that switch is thin and this is the SSOT.
-const base: ParamBase = {
-	default: null,
-	doc: null,
-	refreshable: false,
-	expression: null,
-	mode: 'constant',
-	error: null,
-	section: 0,
-	show: [],
-	role: null
-};
-
-const floatParam = (over: Partial<NumParam> = {}): NumParam => ({
-	...base,
-	type: 'num',
-	value: 0,
-	default: 0,
-	vmin: 0,
-	vmax: 1,
-	int: false,
-	options: [],
-	face: 'plain',
-	...over
-});
-const intParam = (over: Partial<NumParam> = {}): NumParam => ({
-	...floatParam(),
-	int: true,
-	vmax: 10,
-	...over
-});
-const boolParam = (over: Partial<BoolParam> = {}): BoolParam => ({
-	...base,
-	type: 'bool',
-	value: false,
-	default: false,
-	...over
-});
-const stringParam = (over: Partial<StringParam> = {}): StringParam => ({
-	...base,
-	type: 'string',
-	value: '',
-	default: '',
-	options: null,
-	...over
-});
-const pulseParam = (over: Partial<PulseParam> = {}): PulseParam => ({
-	...base,
-	type: 'pulse',
-	value: null,
-	default: null,
-	...over
-});
-const unknownParam = (over: Partial<UnknownParam> = {}): UnknownParam => ({
-	...base,
-	type: 'unknown',
-	value: null,
-	default: null,
-	...over
-});
 
 describe('controlKind', () => {
 	it('maps float and int to numeric', () => {

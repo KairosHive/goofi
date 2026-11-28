@@ -4,7 +4,9 @@
 import type { Decision, Machine, State } from '$lib/api/generated';
 import { graph, type MachineOp } from '$lib/stores/graph.svelte';
 import { history } from '$lib/stores/history.svelte';
-import { variableValue } from '$lib/stores/variableValues.svelte';
+import { notify } from '$lib/stores/notify.svelte';
+import { variableFrame, variableValue } from '$lib/stores/variableValues.svelte';
+import { CARD_H, dotColor } from './layout';
 
 /** What the canvas hands the score: the selected states, lit as columns and edited together, and
  * the selected transitions, lit as arcs. */
@@ -45,29 +47,16 @@ export function weightsOf(p: number[], out: string[]): { noop: number; weights: 
 	return { noop: p[0], weights: Object.fromEntries(out.map((id, k) => [id, p[k + 1]])) };
 }
 
-/** A transition's part in its state's decision, in a few words for its label: its share of the
- * draw, its turn in the sequence, or its index; '' for a `*` transition, which has no one state. */
-export function decisionText(m: Machine, id: string): string {
-	const t = m.transitions[id];
-	const s = m.states[t.from];
-	if (!s) return '';
-	const out = outgoing(m, t.from);
-	const k = out.indexOf(id);
-	switch (s.mode) {
-		case 'sequence':
-			return `#${k + 1}`;
-		case 'expression':
-			return `[${k}]`;
-		default:
-			return `${Math.round(shares(s, out)[k + 1] * 100)}%`;
-	}
-}
-
-/** A transition's label: its part in its state's decision, then its duration. A condition shows
- * in the inspector, where it is read whole. */
+/** A transition's label: its part in its state's decision (its share of the draw, its turn in the
+ * sequence, or its index; nothing for a `*` transition, which has no one state), then its
+ * duration. A condition shows in the inspector, where it is read whole. */
 export function summary(m: Machine, id: string): string {
 	const t = m.transitions[id];
-	return decisionText(m, id) + (t.duration > 0 ? ` ${t.duration}s` : '');
+	const s = m.states[t.from];
+	const out = outgoing(m, t.from);
+	const k = out.indexOf(id);
+	const part = !s ? '' : s.mode === 'sequence' ? `#${k + 1}` : s.mode === 'expression' ? `[${k}]` : `${Math.round(shares(s, out)[k + 1] * 100)}%`;
+	return part + (t.duration > 0 ? ` ${t.duration}s` : '');
 }
 
 /** `patch` into each of `ids` through `op`, the id under `key`, as ONE undo step. */
@@ -83,6 +72,28 @@ export async function editEach(machine: string, op: MachineOp, key: 'name' | 'id
 export function stateOf(m: Machine, p: string): string {
 	const name = variableValue(`${m.playheads[p].name}.state`);
 	return name === null ? m.playheads[p].start : (Object.keys(m.states).find((id) => m.states[id].name === name) ?? '');
+}
+
+/** The variables a playhead's place is read from: its `state` and its `progress`. */
+export const playheadVariables = (m: Machine): string[] => Object.values(m.playheads).flatMap(({ name: p }) => [`${p}.state`, `${p}.progress`]);
+
+/** Every playhead of `m` as its variables tell it: the state it rests in or flies to, the one it
+ * left, how far it is, and when it arrived. Read in a reactive scope, it follows them. */
+export function playheadsOf(m: Machine) {
+	return Object.entries(m.playheads).map(([id, { name: p, color }], i) => {
+		const progress = Number(variableValue(`${p}.progress`) ?? 1);
+		// The flight's own frame says where it left from; a jump moves the state frame alone and
+		// a landing the progress frame alone, so the later arrival of the two is the one that holds.
+		const flight = variableFrame(`${p}.progress`)?.meta ?? {};
+		const prev = String(flight.prev ?? '');
+		const arrived = Math.max(Number(flight.arrived ?? 0), Number(variableFrame(`${p}.state`)?.meta.arrived ?? 0));
+		return { id, p, color: dotColor(color, i), state: stateOf(m, id), prev, progress, arrived, flying: prev !== '' && progress < 1 };
+	});
+}
+
+/** One op on `machine`; a refusal is a notice, named by `verb`. */
+export function machineOp(machine: string, op: MachineOp, payload: Record<string, unknown>, verb: string = op): Promise<unknown> {
+	return graph().op(op, { machine, ...payload }).catch((e) => notify().failure(verb, e));
 }
 
 /** Whether `values` hold more than one value. */
@@ -110,8 +121,8 @@ export const chained = (states: string[], ring = false): [string, string][] => {
 };
 
 /** `states` in reading order on the canvas: by row of their boxes, then left to right. */
-export function byPosition(m: Machine, states: string[], rowHeight = 96): string[] {
-	const row = (s: string): number => Math.round(m.states[s].pos[1] / rowHeight);
+export function byPosition(m: Machine, states: string[]): string[] {
+	const row = (s: string): number => Math.round(m.states[s].pos[1] / CARD_H);
 	return [...states].sort((a, b) => row(a) - row(b) || m.states[a].pos[0] - m.states[b].pos[0]);
 }
 

@@ -127,25 +127,23 @@
 
 <div {...rest} class="cm-field">
 	<Field label={section} {doc}>
-		<div class="cm-value">
-			<button
-				id={fieldId}
-				type="button"
-				class="cm-bar"
-				bind:this={bar}
-				aria-haspopup="dialog"
-				aria-expanded={open}
-				title={`${stops.length} stops`}
-				style={`--map: ${bg}`}
-				onclick={() => (open = !open)}
-				data-testid="param-colormap"
-			>
-				<span class="cm-ink"></span>
-				{#each stops as stop, i (i)}
-					<span class="cm-tick" style={`left: ${stop.at * 100}%`}></span>
-				{/each}
-			</button>
-		</div>
+		<button
+			id={fieldId}
+			type="button"
+			class="cm-bar"
+			bind:this={bar}
+			aria-haspopup="dialog"
+			aria-expanded={open}
+			title={`${stops.length} stops`}
+			style={`--map: ${bg}`}
+			onclick={() => (open = !open)}
+			data-testid="param-colormap"
+		>
+			<span class="cm-ink"></span>
+			{#each stops as stop, i (i)}
+				<span class="cm-tick" style={`left: ${stop.at * 100}%`}></span>
+			{/each}
+		</button>
 	</Field>
 </div>
 
@@ -258,9 +256,6 @@
 
 <style>
 	.cm-field {
-		display: contents;
-	}
-	.cm-value {
 		display: contents;
 	}
 	/* The checkerboard every map sits on, so a thinned stop shows. */

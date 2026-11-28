@@ -4,17 +4,14 @@
 	import type { Attribute } from '$lib/api/generated';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
 	import ParamField from '$lib/inspector/ParamField.svelte';
-	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
+	import type { MachineOp } from '$lib/stores/graph.svelte';
 	import { Button, CurvePicker, Field, FieldGrid, NumberInput, Select, TextInput, Toggle } from '$lib/ui';
 	import { FACES, descriptorFor, faceOf, literalOf, type Face } from './attributes';
+	import { machineOp } from './model';
 
 	let { name, attr, a }: { name: string; attr: string; a: Attribute } = $props();
 
-	const g = graph();
-	function call(op: MachineOp, payload: Record<string, unknown>): void {
-		void g.op(op, { machine: name, name: attr, ...payload }).catch((e) => notify().failure(op, e));
-	}
+	const call = (op: MachineOp, payload: Record<string, unknown>): void => void machineOp(name, op, { name: attr, ...payload });
 	/** A new face starts the default over, so the widget can always draw what it is handed. */
 	function setFace(face: string): void {
 		const f = FACES.find((f) => f.id === (face as Face))!;

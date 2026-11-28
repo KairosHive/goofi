@@ -52,7 +52,6 @@ function polyline(pts: { x: number; y: number }[], d: string): Course {
 /** The course from `from` to `to`, shifted `offset` to its right so two transitions between one
  * pair of boxes run side by side; the same box twice is a loop. */
 export function course(from: Box, to: Box, offset = 0): Course {
-	if (from === to || (from.x === to.x && from.y === to.y && from.w === to.w && from.h === to.h)) return loop(from);
 	const dx = to.x + to.w / 2 - (from.x + from.w / 2);
 	const dy = to.y + to.h / 2 - (from.y + from.h / 2);
 	if (dx === 0 && dy === 0) return loop(from);

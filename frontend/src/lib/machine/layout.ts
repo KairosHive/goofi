@@ -9,8 +9,6 @@ export const CARD_W = 240;
 export const CARD_H = 96;
 /** How far down a card its name's row sits: the band, then half the title. */
 export const TITLE_Y = 27;
-/** A card's height before Svelte Flow has measured it. */
-export const FALLBACK_H = CARD_H;
 /** Where resting dots sit along a card's top edge: the first dot's centre, and the step. */
 export const DOCK = { x: 20, step: 26 } as const;
 /** A dot's diameter in flow units. */
@@ -25,7 +23,7 @@ export const SCORE = { gutter: 112, minColumn: 56, second: 72, head: 54, lane: 5
 export function cardBox(nodes: Node[], id: string): { x: number; y: number; w: number; h: number } | null {
 	const n = nodes.find((n) => n.id === id);
 	if (!n) return null;
-	return { x: n.position.x, y: n.position.y, w: n.measured?.width ?? CARD_W, h: n.measured?.height ?? FALLBACK_H };
+	return { x: n.position.x, y: n.position.y, w: n.measured?.width ?? CARD_W, h: n.measured?.height ?? CARD_H };
 }
 
 /** The colours playheads are born with, by their index among the machine's. */

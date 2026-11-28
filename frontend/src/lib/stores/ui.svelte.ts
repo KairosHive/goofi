@@ -1,5 +1,6 @@
 /** Cross-component UI state, kept out of the graph store so re-renders stay scoped. */
 import { ALL_TAB } from '$lib/editor/nodeSearch';
+import { lazy } from './lazy';
 
 export type SlotClickSeed = {
 	node: string;
@@ -58,8 +59,4 @@ export class UIStore {
 	}
 }
 
-let _ui: UIStore | null = null;
-export function ui(): UIStore {
-	if (!_ui) _ui = new UIStore();
-	return _ui;
-}
+export const ui = lazy(() => new UIStore());

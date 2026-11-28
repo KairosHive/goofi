@@ -7,10 +7,9 @@
 	import { createLongPress, type MenuItem } from 'panelty';
 	import { ContextMenu } from '$lib/ui';
 	import { graph } from '$lib/stores/graph.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
 	import { selection } from '$lib/stores/selection.svelte';
 	import { machineHover } from './hover.svelte';
-	import { DECISIONS, allToAll, byPosition, chained, connect, outgoing } from './model';
+	import { DECISIONS, allToAll, byPosition, chained, connect, machineOp, outgoing } from './model';
 	import { CARD_H, CARD_W, dotColor } from './layout';
 
 	let { id, data }: NodeProps = $props();
@@ -49,13 +48,13 @@
 							{
 								label: 'Add a playhead here',
 								icon: 'plus' as const,
-								action: () => void g.op('machine playhead add', { machine, start: id, color: dotColor('', Object.keys(m?.playheads ?? {}).length) }).catch((e) => notify().failure('Add playhead', e))
+								action: () => void machineOp(machine, 'machine playhead add', { start: id, color: dotColor('', Object.keys(m?.playheads ?? {}).length) }, 'Add playhead')
 							}
 						]),
 				{
 					label: group ? `Delete ${group.length} states` : 'Delete state',
 					icon: 'x',
-					action: () => (group ?? [id]).forEach((s) => void g.op('machine state remove', { machine, name: s }).catch((e) => notify().failure('Remove state', e)))
+					action: () => (group ?? [id]).forEach((s) => void machineOp(machine, 'machine state remove', { name: s }, 'Remove state'))
 				}
 			]
 		};

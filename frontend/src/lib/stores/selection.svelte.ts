@@ -4,6 +4,7 @@ import type { NodeInstanceInfo } from '$lib/api/control';
 import { sameKeys } from '$lib/editor/slotProximity';
 import type { MenuItem } from 'panelty';
 import { copyText } from '$lib/clipboard';
+import { lazy } from './lazy';
 
 /** What a param may take as its source: a control element, or one node's output slot. */
 export type ReferencePick = { variable: string } | { node: string; slot: string };
@@ -144,8 +145,4 @@ class SelectionStore {
 	}
 }
 
-let _sel: SelectionStore | null = null;
-export function selection(): SelectionStore {
-	if (!_sel) _sel = new SelectionStore();
-	return _sel;
-}
+export const selection = lazy(() => new SelectionStore());

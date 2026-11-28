@@ -11,16 +11,15 @@
 	import ParamField from '$lib/inspector/ParamField.svelte';
 	import { graph } from '$lib/stores/graph.svelte';
 	import { history } from '$lib/stores/history.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
 	import { selection } from '$lib/stores/selection.svelte';
-	import { variableFrame, variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
+	import { variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
 	import { Button, ENVELOPE_BORN, EmptyState, EnvelopePicker, Field, FieldGrid, Icon, IconButton, Popover, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
 	import { envelopePoints, pathOf } from '$lib/ui/envelope';
 	import AttributeForm from './AttributeForm.svelte';
 	import { FACES, brief, descriptorFor, envelopeDescriptor, faceOf, fractionOf, literalOf, valueAt } from './attributes';
 	import { machineHover } from './hover.svelte';
-	import { SCORE, dotColor } from './layout';
-	import { editEach, stateOf, type Subject } from './model';
+	import { SCORE } from './layout';
+	import { editEach, machineOp, playheadsOf, playheadVariables, type Subject } from './model';
 	import { columnOrder, duration, joined, widths } from './order';
 	import StateForm from './StateForm.svelte';
 	import TransitionForm from './TransitionForm.svelte';
@@ -46,7 +45,7 @@
 		const room = Math.max(0, scoreW - SCORE.gutter - SCORE.add);
 		return widths(d, Math.max(room, sum * SCORE.second), SCORE.minColumn);
 	});
-	const lefts = $derived(cols.reduce<number[]>((acc, w, i) => [...acc, (acc[i - 1] ?? 0) + (cols[i - 1] ?? 0)], []).map((x) => x));
+	const lefts = $derived(cols.reduce<number[]>((acc, w, i) => [...acc, (acc[i - 1] ?? 0) + (cols[i - 1] ?? 0)], []));
 	const centres = $derived(cols.map((w, i) => lefts[i] + w / 2));
 	const total = $derived(cols.reduce((a, b) => a + b, 0));
 	/** A thick edge after column `i` where no transition joins it to the next. */
@@ -120,7 +119,7 @@
 				interval = Number((d0 > 0 ? (d0 * w) / w0 : w / perSecond).toFixed(2));
 				g.previewState(name, state, { interval });
 			},
-			commit: () => void g.op('machine state edit', { machine: name, name: state, interval }).catch((err) => notify().failure('Edit state', err)),
+			commit: () => void machineOp(name, 'machine state edit', { name: state, interval }, 'Edit state'),
 			cancel: () => g.previewState(name, state, { interval: m.states[state].interval })
 		});
 	}
@@ -134,19 +133,9 @@
 
 	// ---- the playheads: a dot at the head of the column each rests in, and a line sweeping the
 	// column from its arrival to its next beat, timed from the frame that told of the arrival.
-	const playheads = $derived(Object.values(m.playheads).map((p) => p.name));
-	watchVariables(() => ['clock.playing', ...playheads.flatMap((p) => [`${p}.state`, `${p}.progress`])]);
+	watchVariables(() => ['clock.playing', ...playheadVariables(m)]);
 	const playing = $derived(Number(variableValue('clock.playing') ?? 1) !== 0);
-	const heads = $derived(
-		Object.entries(m.playheads).map(([id, { name: p, color }], i) => {
-			const state = stateOf(m, id);
-			const progress = Number(variableValue(`${p}.progress`) ?? 1);
-			const meta = variableFrame(`${p}.progress`)?.meta ?? {};
-			const prev = String(meta.prev ?? '');
-			const arrived = Math.max(Number(meta.arrived ?? 0), Number(variableFrame(`${p}.state`)?.meta.arrived ?? 0));
-			return { id, p, color: dotColor(color, i), state, flying: prev !== '' && progress < 1, arrived };
-		})
-	);
+	const heads = $derived(playheadsOf(m));
 	/** A resting head's sweep: the column it crosses and the seconds it takes, from the arrival
 	 * that made the element; null with no beat to sweep to. The browser animates it. */
 	const sweep = (h: (typeof heads)[number]): { left: number; run: number; seconds: number } | null => {
@@ -190,15 +179,11 @@
 	async function createAttribute(): Promise<void> {
 		const attr = fresh.trim();
 		if (!creatable) return;
-		try {
-			await history().transaction(`Add attribute ${attr}`, async (step) => {
-				await g.op('machine attribute add', { machine: name, name: attr, value: FACES[0].born, kind: FACES[0].kind }, step);
-				for (const id of selected) await g.op('machine state edit', { machine: name, name: id, values: { [attr]: FACES[0].born } }, step);
-			});
+		await history().attempt(`Add attribute ${attr}`, async (step) => {
+			await g.op('machine attribute add', { machine: name, name: attr, value: FACES[0].born, kind: FACES[0].kind }, step);
+			for (const id of selected) await g.op('machine state edit', { machine: name, name: id, values: { [attr]: FACES[0].born } }, step);
 			fresh = '';
-		} catch (e) {
-			notify().failure('Add attribute', e);
-		}
+		}, 'Add attribute');
 	}
 	// ---- a new state, at the score's end: after the last column, a transition from it.
 	async function appendState(): Promise<void> {

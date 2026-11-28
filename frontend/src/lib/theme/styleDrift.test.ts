@@ -679,7 +679,7 @@ describe('style vocabulary', () => {
 	});
 
 	/* `--warning` is this app's FAULT ink: `TopBar.svelte` paints it on a lost control connection,
-	   three lines above the perf HUD it hosts. The HUD painted the same amber whenever the drop
+	   beside the perf HUD it holds. The HUD painted the same amber whenever the drop
 	   counter moved — but a "drop" is latest-wins coalescing, which `frames.ts` states outright is
 	   free ("no viewer is starved and no queue grows") and which the HUD's own tooltip calls
 	   "latest-wins coalesced frames". Healthy 2-3 node patches therefore sat amber in every screen
@@ -687,9 +687,10 @@ describe('style vocabulary', () => {
 	   is no threshold that turns a designed behaviour into a fault — so the counters read in the
 	   neutral ink, and this is the only thing keeping them there. */
 	it('never paints a fault ink on the frame counters (coalescing is by design, not a fault)', () => {
-		const hud = sources().find((s) => s.rel === 'editor/PerfHud.svelte');
-		expect(hud, 'the HUD is still where this guard looks for it').toBeDefined();
-		expect(hud!.css.match(/--(?:warning|danger)\b/g) ?? []).toEqual([]);
+		const bar = sources().find((s) => s.rel === 'editor/TopBar.svelte');
+		const hud = rules(bar?.css ?? '').filter((r) => r.sel.includes('.hud-info'));
+		expect(hud.length, 'the HUD is still where this guard looks for it').toBeGreaterThan(0);
+		expect(hud.flatMap((r) => r.body.match(/--(?:warning|danger)\b/g) ?? [])).toEqual([]);
 	});
 });
 

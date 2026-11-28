@@ -20,7 +20,6 @@ export { default as Disclosure } from './Disclosure.svelte';
 export { default as Popover } from './Popover.svelte';
 export { default as ContextMenu } from './ContextMenu.svelte';
 export { default as QuickPick, type PickOption } from './QuickPick.svelte';
-export { default as SettingsMenu } from './SettingsMenu.svelte';
 export { under } from './under';
 export { clamp, fixed } from './math';
 export { default as Dialog } from './Dialog.svelte';

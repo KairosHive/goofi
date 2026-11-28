@@ -35,13 +35,11 @@ export interface Health {
 	label?: string;
 	/** Compact runtime token for the status pill; absent for a node that runs nowhere. */
 	runtime?: string;
-	/** The runtime spelled out, for the pill's tooltip. */
-	runtimeTitle?: string;
 }
 
 export function nodeHealth(node: Partial<Pick<NodeInstanceInfo, 'error' | 'stage' | 'runtime'>> | null | undefined): Health {
 	const rt = node?.runtime ? RUNTIME[node.runtime] : undefined;
-	const base = { runtime: rt?.token, runtimeTitle: rt?.title };
+	const base = { runtime: rt?.token };
 	const done = (h: Omit<Health, 'status' | 'hint'>): Health => ({
 		...h,
 		status: STATUS[h.kind],

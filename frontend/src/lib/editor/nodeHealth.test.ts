@@ -23,8 +23,7 @@ describe('nodeHealth', () => {
 			label: 'creating…',
 			status: 'ini',
 			hint: 'creating…',
-			runtime: undefined,
-			runtimeTitle: undefined
+			runtime: undefined
 		});
 		expect(nodeHealth({ stage: 'setup' })).toEqual({
 			kind: 'booting',
@@ -33,8 +32,7 @@ describe('nodeHealth', () => {
 			label: 'setting up…',
 			status: 'ini',
 			hint: 'setting up…',
-			runtime: undefined,
-			runtimeTitle: undefined
+			runtime: undefined
 		});
 		expect(nodeHealth({ stage: 'ready' }).kind).toBe('ok');
 	});
@@ -62,8 +60,8 @@ describe('nodeHealth', () => {
 		// Every token is `<language>.<where>`, both halves two letters — the tier is never hover-only.
 		expect(nodeHealth({ stage: 'ready', runtime: 'in-process' }).runtime).toBe('py.ip');
 		expect(nodeHealth({ stage: 'ready', runtime: 'subprocess' }).runtime).toBe('py.sp');
-		expect(nodeHealth({ stage: 'ready', runtime: 'subprocess' }).runtimeTitle).toBe(
-			'Python, in a subprocess'
+		expect(nodeHealth({ stage: 'ready', runtime: 'subprocess' }).hint).toBe(
+			'running — Python, in a subprocess'
 		);
 		expect(nodeHealth({ stage: 'ready' }).runtime).toBeUndefined();
 

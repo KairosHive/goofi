@@ -44,40 +44,22 @@
 		return new Date(at * 1000).toLocaleString();
 	}
 
-	/** Take a row out of the list; the row comes back when the call it stood for is refused. */
-	function take(workspace: string): Recovery | undefined {
+	/** Recover or discard one row: it leaves the list on the click, and comes back when the call is
+	 * refused. A recovery closes the dialog. */
+	async function answer(workspace: string, op: 'session recover' | 'session discard'): Promise<void> {
 		const row = recoveries.find((r) => r.workspace === workspace);
 		recoveries = recoveries.filter((r) => r.workspace !== workspace);
-		return row;
-	}
-
-	function restore(row: Recovery | undefined): void {
-		if (row) recoveries = [...recoveries, row];
-	}
-
-	async function recover(workspace: string): Promise<void> {
-		const row = take(workspace);
 		try {
-			await ctl.call('session recover', { workspace });
-			dismissed = true;
+			await ctl.call(op, { workspace });
+			if (op === 'session recover') dismissed = true;
 		} catch (e) {
-			restore(row);
-			notify().failure('Recover', e);
-		}
-	}
-
-	async function discard(workspace: string): Promise<void> {
-		const row = take(workspace);
-		try {
-			await ctl.call('session discard', { workspace });
-		} catch (e) {
-			restore(row);
-			notify().failure('Discard', e);
+			if (row) recoveries = [...recoveries, row];
+			notify().failure(op === 'session recover' ? 'Recover' : 'Discard', e);
 		}
 	}
 
 	function discardAll(): void {
-		for (const r of recoveries) void discard(r.workspace);
+		for (const r of recoveries) void answer(r.workspace, 'session discard');
 	}
 </script>
 
@@ -92,7 +74,7 @@
 		<ul class="rows">
 			{#each recoveries as r (r.workspace)}
 				<li class="row" data-testid="recover-entry">
-					<button class="entry" title={r.home ?? undefined} onclick={() => recover(r.workspace)}>
+					<button class="entry" title={r.home ?? undefined} onclick={() => answer(r.workspace, 'session recover')}>
 						<span class="nm">{r.home ? patchName(r.home) : 'Unsaved patch'}</span>
 						<span class="at">{when(r.at)}</span>
 					</button>
@@ -101,7 +83,7 @@
 						size="sm"
 						label="Remove"
 						data-testid="recover-discard"
-						onclick={() => discard(r.workspace)}><Icon name="x" /></IconButton
+						onclick={() => answer(r.workspace, 'session discard')}><Icon name="x" /></IconButton
 					>
 				</li>
 			{/each}

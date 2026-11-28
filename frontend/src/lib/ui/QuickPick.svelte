@@ -12,9 +12,8 @@
 
 <script lang="ts">
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { untrack } from 'svelte';
-	import { portal, clampToViewport, overlayViewport } from 'panelty';
-	import Catcher from './Catcher.svelte';
+	import { onMount, tick } from 'svelte';
+	import Popover from './Popover.svelte';
 	import { reveal, stepWrapped } from './listNav';
 
 	let {
@@ -38,16 +37,11 @@
 
 	const id = $props.id();
 	let listEl = $state<HTMLDivElement | null>(null);
-	let pos = $state(untrack(() => ({ x, y })));
 	let active = $state(0);
 
-	$effect(() => {
-		if (!listEl) return;
-		const r = listEl.getBoundingClientRect();
-		// The spawn point is a degenerate anchor rect, as the context menu clamps its own.
-		const p = clampToViewport({ left: x, top: y, right: x, bottom: y, width: 0, height: 0 }, { width: r.width, height: r.height }, overlayViewport());
-		pos = { x: p.left, y: p.top };
-		listEl.focus();
+	// After the tick: the surface is hidden until it is placed, and a hidden element takes no focus.
+	onMount(() => {
+		void tick().then(() => listEl?.focus());
 	});
 
 	function onKeydown(e: KeyboardEvent): void {
@@ -76,71 +70,52 @@
 		e.preventDefault();
 		e.stopPropagation();
 	}
-	function onWindowPointerDown(e: PointerEvent): void {
-		if (!listEl?.contains(e.target as Node)) onClose();
-	}
-	function onWindowKeydown(e: KeyboardEvent): void {
-		if (e.key !== 'Escape') return;
-		// Consumed at capture: the open surface is topmost, as every anchored surface here holds.
-		e.stopPropagation();
-		onClose();
-	}
 </script>
 
-<svelte:window onpointerdown={onWindowPointerDown} onkeydowncapture={onWindowKeydown} />
-
-<Catcher />
-
-<div
-	{...rest}
-	bind:this={listEl}
-	class="ui-quickpick thin-scrollbar"
-	style="left:{pos.x}px; top:{pos.y}px"
-	use:portal
-	role="listbox"
-	tabindex="-1"
-	aria-label={label}
-	aria-activedescendant={`${id}-${active}`}
-	onkeydown={onKeydown}
->
-	{#each options as o, i (o.id)}
-		<button
-			type="button"
-			class="row"
-			class:active={i === active}
-			use:reveal={i === active}
-			id={`${id}-${i}`}
-			role="option"
-			aria-selected={i === active}
-			tabindex="-1"
-			onpointermove={() => (active = i)}
-			onclick={() => onPick(o.id)}
-		>
-			<span class="label">{o.label}</span>
-			{#if o.hint}<span class="hint">{o.hint}</span>{/if}
-		</button>
-	{/each}
-</div>
+<Popover {...rest} anchor={{ x, y }} open onDismiss={onClose} class="ui-quickpick">
+	<div
+		bind:this={listEl}
+		class="list thin-scrollbar"
+		role="listbox"
+		tabindex="-1"
+		aria-label={label}
+		aria-activedescendant={`${id}-${active}`}
+		onkeydown={onKeydown}
+	>
+		{#each options as o, i (o.id)}
+			<button
+				type="button"
+				class="row"
+				class:active={i === active}
+				use:reveal={i === active}
+				id={`${id}-${i}`}
+				role="option"
+				aria-selected={i === active}
+				tabindex="-1"
+				onpointermove={() => (active = i)}
+				onclick={() => onPick(o.id)}
+			>
+				<span class="label">{o.label}</span>
+				{#if o.hint}<span class="hint">{o.hint}</span>{/if}
+			</button>
+		{/each}
+	</div>
+</Popover>
 
 <style>
-	.ui-quickpick {
-		position: fixed;
-		z-index: var(--z-menu);
-		min-width: 10rem;
-		max-width: 90vw;
-		max-height: calc(100dvh - 12px);
+	:global(.ui-quickpick) {
+		--popover-min-width: 10rem;
+		--popover-pad: 0;
+	}
+	/* 12px for the clamp's two margins, 2px for the border of the surface. */
+	.list {
+		max-height: calc(100dvh - 14px);
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
 		padding: var(--space-2);
-		background: var(--surface-2);
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius-md);
-		box-shadow: var(--shadow-2);
-		color: var(--text);
-		font-size: var(--fs-small);
 		user-select: none;
 		outline: none;
 	}

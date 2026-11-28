@@ -1,5 +1,20 @@
 /** GLSL ES 3.00 sources. Positions arrive in data units and leave in device pixels. */
 
+/** The miter joint and the segment normal, shared by the line and the path vertex shaders. */
+const JOINT = `vec2 joint(vec2 n, vec2 n2, float hw) {
+	vec2 sum = n + n2;
+	if (dot(sum, sum) < 1e-6) return n * hw;
+	vec2 m = normalize(sum);
+	return m * hw / max(dot(m, n), 0.25);
+}`;
+const NORMAL_OF = `bool normalOf(vec2 p, vec2 q, out vec2 n) {
+	vec2 d = q - p;
+	float len = length(d);
+	if (len < 1e-4) return false;
+	n = vec2(-d.y, d.x) / len;
+	return true;
+}`;
+
 /** One instance per segment (or point); a NaN or out-of-domain endpoint collapses the quad. The
  * quad's ends lie on the miter with each neighbouring segment, so joints share one edge and no
  * pixel is painted twice; a pad or a bad neighbour makes a butt end. The colour is the series'
@@ -34,20 +49,9 @@ vec2 toPx(vec2 p) {
 }
 // The half-width offset at the joint of a segment with normal n and its neighbour's normal n2:
 // along the miter, no longer than four half-widths, so a spike does not throw a spear.
-vec2 joint(vec2 n, vec2 n2, float hw) {
-	vec2 sum = n + n2;
-	if (dot(sum, sum) < 1e-6) return n * hw;
-	vec2 m = normalize(sum);
-	return m * hw / max(dot(m, n), 0.25);
-}
+${JOINT}
 // The unit normal of the segment from p to q, or false where it is too short to have one.
-bool normalOf(vec2 p, vec2 q, out vec2 n) {
-	vec2 d = q - p;
-	float len = length(d);
-	if (len < 1e-4) return false;
-	n = vec2(-d.y, d.x) / len;
-	return true;
-}
+${NORMAL_OF}
 void main() {
 	vec4 series = texelFetch(u_palette, ivec2(gl_InstanceID / u_stride, 0), 0);
 	v_color = u_flat.a > 0.0 ? u_flat : vec4(series.rgb, series.a * u_alpha);
@@ -146,19 +150,8 @@ bool ok(vec2 p) {
 vec2 toPx(vec2 p) {
 	return u_rect.xy + p * u_rect.zw;
 }
-vec2 joint(vec2 n, vec2 n2, float hw) {
-	vec2 sum = n + n2;
-	if (dot(sum, sum) < 1e-6) return n * hw;
-	vec2 m = normalize(sum);
-	return m * hw / max(dot(m, n), 0.25);
-}
-bool normalOf(vec2 p, vec2 q, out vec2 n) {
-	vec2 d = q - p;
-	float len = length(d);
-	if (len < 1e-4) return false;
-	n = vec2(-d.y, d.x) / len;
-	return true;
-}
+${JOINT}
+${NORMAL_OF}
 void main() {
 	int c = gl_VertexID;
 	v_corner = vec2((c & 1) == 1 ? 1.0 : -1.0, c >= 2 ? 1.0 : -1.0);

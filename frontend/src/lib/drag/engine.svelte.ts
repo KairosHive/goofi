@@ -5,6 +5,8 @@
  * drag is the owner's own move and no target is sought, so ONE gesture repositions within a panel
  * and references beyond it. */
 
+import { lazy } from '$lib/stores/lazy';
+
 /** What flows across a drop: a node to bind, a widget kind to bear, or a value expression of a
  * form: one number, a list of numbers, or a text. */
 export type DragTag = 'node' | 'number' | 'list' | 'text' | 'widget';
@@ -179,8 +181,4 @@ export class DragEngine {
 	};
 }
 
-let _drag: DragEngine | null = null;
-export function drag(): DragEngine {
-	if (!_drag) _drag = new DragEngine();
-	return _drag;
-}
+export const drag = lazy(() => new DragEngine());

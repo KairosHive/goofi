@@ -5,28 +5,26 @@
 	import type { Machine } from '$lib/api/generated';
 	import { type MenuItem } from 'panelty';
 	import ParamField from '$lib/inspector/ParamField.svelte';
-	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
+	import type { MachineOp } from '$lib/stores/graph.svelte';
 	import { watchVariables } from '$lib/stores/variableValues.svelte';
 	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
 	import { Button, Field, Icon, under, ContextMenu } from '$lib/ui';
 	import { numberDescriptor } from './attributes';
-	import { stateOf } from './model';
+	import { machineOp, stateOf } from './model';
 
 	let { name, m, id }: { name: string; m: Machine; id: string } = $props();
 
-	const g = graph();
 	const t = $derived(m.transitions[id]);
 	const playheads = $derived(Object.keys(m.playheads));
 	watchVariables(() => playheads.map((p) => `${m.playheads[p].name}.state`));
 
-	const call = (op: MachineOp, patch: Record<string, unknown>): void => void g.op(op, { machine: name, id, ...patch }).catch((e) => notify().failure(op, e));
+	const call = (op: MachineOp, patch: Record<string, unknown>): void => void machineOp(name, op, { id, ...patch });
 	const edit = (patch: Record<string, unknown>): void => call('machine transition edit', patch);
 	// ---- firing by hand: the playheads resting in `from` (anywhere, for `*`); one goes at once, several ask.
 	const candidates = $derived(playheads.filter((p) => t && (t.from === '*' || stateOf(m, p) === t.from)));
 	let picker = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
 	function fire(e: MouseEvent): void {
-		const go = (p: string): void => void g.op('machine fire', { machine: name, playhead: p, transition: id }).catch((err) => notify().failure('Fire', err));
+		const go = (p: string): void => void machineOp(name, 'machine fire', { playhead: p, transition: id }, 'Fire');
 		if (candidates.length === 1) return go(candidates[0]);
 		picker = { ...under(e), items: candidates.map((p) => ({ label: m.playheads[p].name, icon: 'circle-dot', action: () => go(p) })) };
 	}

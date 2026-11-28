@@ -5,7 +5,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { PARAM_MODES, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
+	import type { ParamDescriptor, ParamMode, SourcePatch } from '$lib/api/types';
 	import {
 		Field,
 		Slider,
@@ -29,7 +29,7 @@
 	import { stepOf } from '$lib/ui/knob';
 	import { elementName as nameOf, isList, isNumeric, rowPlan, type RowPlan } from './controlKind';
 	import { numValue, numValues } from '$lib/api/types';
-	import { MODE_FACE, sourceForMode } from './paramSeed';
+	import { modeSegments, sourceForMode } from './paramSeed';
 	import ExprEditor from './expr/ExprEditor.svelte';
 	import MidiLearn from './MidiLearn.svelte';
 
@@ -454,12 +454,7 @@
 								<Segmented
 									value={el?.mode ?? 'constant'}
 									bad={!!el?.error}
-									segments={PARAM_MODES.map((id) => ({
-										id,
-										...MODE_FACE[id],
-										title: `${MODE_FACE[id].name} — ${MODE_TITLE[id]}`,
-										testid: `param-element-mode-${id}-${i}`
-									}))}
+									segments={modeSegments(MODE_TITLE, (id) => `param-element-mode-${id}-${i}`)}
 									onChange={(m) => chooseElement(i, m as ParamMode)}
 									aria-label={`${paramName} ${elementName(i)} source`}
 								/>
@@ -471,22 +466,10 @@
 								/>
 							</div>
 							{#if el?.mode === 'expression'}
-								<ExprEditor
-									{selfName}
-									{machine}
-									value={el.expression ?? ''}
-									error={el.error}
-									onCommit={(expression) => onSetElementSource?.(i, { expression })}
-									label={`${paramName} ${elementName(i)} expression`}
-									placeholder="nd('oscillator0').out.data.mean()"
-									testid={`param-element-expr-${i}`}
-								/>
+								{@render exprField(el.expression, el.error, (expression) => onSetElementSource?.(i, { expression }), `${paramName} ${elementName(i)} expression`, `param-element-expr-${i}`)}
 							{/if}
 							{#if el?.error}
-								<div class="src-error" title={el.error}>
-									<span class="prefix"><Icon name="triangle-alert" /></span>
-									<span class="msg">{el.error}</span>
-								</div>
+								{@render errorLine(el.error)}
 							{/if}
 						</div>
 					{/each}
@@ -509,28 +492,14 @@
 			{/if}
 			{#if plan.source && descriptor}
 				<div class="src-region">
-					<ExprEditor
-						{selfName}
-						{machine}
-						value={descriptor.expression ?? ''}
-						error={descriptor.error}
-						onCommit={(expression) => onSetSource?.({ expression })}
-						label={`${paramName} expression`}
-						placeholder="nd('oscillator0').out.data.mean()"
-						testid="param-expr-input"
-					/>
+					{@render exprField(descriptor.expression, descriptor.error, (expression) => onSetSource?.({ expression }), `${paramName} expression`, 'param-expr-input')}
 				</div>
 			{/if}
 			{#if plan.foot && descriptor}
 			<Segmented
 				value={descriptor.mode}
 				bad={!!descriptor.error}
-				segments={PARAM_MODES.map((id) => ({
-					id,
-					...MODE_FACE[id],
-					title: `${MODE_FACE[id].name} — ${MODE_TITLE[id]}`,
-					testid: `param-mode-${id}`
-				}))}
+				segments={modeSegments(MODE_TITLE, (id) => `param-mode-${id}`)}
 				onChange={(m) => choose(m as ParamMode)}
 				aria-label={`${paramName} source`}
 				data-testid="param-mode"
@@ -545,12 +514,20 @@
 	<!-- Shown whether or not the source is unfolded: the value beside it is the literal standing in,
 	     and a failure is not a readout. -->
 	{#if driven && descriptor?.error}
-		<div class="src-error" title={descriptor.error} data-testid="param-source-error">
-			<span class="prefix"><Icon name="triangle-alert" /></span>
-			<span class="msg">{descriptor.error}</span>
-		</div>
+		{@render errorLine(descriptor.error, 'param-source-error')}
 	{/if}
 </div>
+
+{#snippet exprField(value: string | null, error: string | null, onCommit: (expression: string) => void, label: string, testid: string)}
+	<ExprEditor {selfName} {machine} value={value ?? ''} {error} {onCommit} {label} placeholder="nd('oscillator0').out.data.mean()" {testid} />
+{/snippet}
+
+{#snippet errorLine(error: string, testid?: string)}
+	<div class="src-error" title={error} data-testid={testid}>
+		<span class="prefix"><Icon name="triangle-alert" /></span>
+		<span class="msg">{error}</span>
+	</div>
+{/snippet}
 
 <style>
 	.pf-param {
@@ -602,8 +579,6 @@
 		background: var(--surface-3);
 		border-color: var(--border-strong);
 	}
-	/* The switches sit at the row's end, under the widget they act on; the reading they explain
-	   leads the row. */
 	/* The note sits after the face, muted, and takes the slack where there is no face. */
 	.pf-note {
 		flex: 1 1 auto;

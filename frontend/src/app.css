@@ -34,13 +34,8 @@
 	--surface-1: #1c1c1c;
 	--surface-2: #262626;
 	--surface-3: #303030;
-	/* No rule paints --surface-4 today (Chip's neutral tone was its last, and became a ghost). It
-	   STAYS: it is the top rung of the approved D5 ladder, and it is what `tokens.test.ts` measures
-	   the palette against as the lightest surface anything can sit on — the ≥1.08:1 top step, both
-	   text tiers, the border-luminance invariant and all six semantic/dtype 3:1 checks. Retargeting
-	   those to --surface-3 to retire one line would make every one of them strictly easier to pass:
-	   four weakened guards for a line. Deleting a rung of an approved ladder is a design call, not
-	   a sweep's. */
+	/* The top rung, and the lightest surface anything can sit on: `tokens.test.ts` measures the
+	   text tiers, the borders and the semantic/dtype 3:1 checks against it. */
 	--surface-4: #3d3d3d;
 	/* Borders are a light hairline that reads AGAINST the lighter surfaces (never a dark groove).
 	   Wherever a surface step can carry the separation instead, the border is deleted — the panel
@@ -145,8 +140,6 @@
 	--focus-reach: calc(var(--focus-width) + var(--focus-offset));
 	--focus-ink: var(--accent);
 
-	/* Hit-target geometry — documentary fine-pointer defaults. The touch floor only applies under
-	   (pointer: coarse), in the @media block at the end of this file. */
 	--hit: 28px; /* documentary default; the floor only applies under (pointer: coarse) below */
 	--splitter-size: 6px; /* the gap between panels; larger under coarse */
 	/* The height of EVERY chrome strip a panel stacks: its header, and the content toolbar (Bar)
@@ -225,15 +218,15 @@
 
 	/* Z-index scale — single source of truth for stacking. Every overlay
 	   references one of these so layers never collide. Ascending:
-	   panel content → side-panel → layout chrome → error chip → menus →
-	   add-node menu → split/join drag ghost → tab drag.
+	   panel content → side-panel → layout chrome → menus → add-node menu →
+	   split/join drag ghost → toast.
 	   Layout chrome (splitters + corner grips) sits ABOVE panel content so the
 	   split/join handles are always reachable, even under the slide-in
 	   inspector — the layout owns the panel, not its contents. */
 	--z-side-panel: 50; /* auto selection inspector overlay (panel content) */
 	--z-chrome: 55; /* splitters + panel corner grips (layout mechanics) */
 	--z-menu: 100; /* context menus */
-	--z-addmenu: 110; /* node-editor add-node menu + its capture overlay */
+	--z-addmenu: 110; /* node-editor add-node menu */
 	--z-drag-ghost: 150; /* live split/join preview while corner-dragging */
 	--z-toast: 260; /* transient toast (undo/redo errors) — above everything */
 
@@ -258,7 +251,7 @@
 	/* ---------------------------------------------------------------------------------------------
 	   The panel system's contract, mapped onto this app's tokens.
 
-	   `$lib/workspace/ui/tokens.css` ships the package's own look in a `-default` tier; every
+	   `panelty/tokens.css` ships the package's own look in a `-default` tier; every
 	   declaration here overrides one, so the panel chrome wears THIS palette rather than the one the
 	   package was built with. That is the whole hand-over — one block, no theme file, no build step.
 	   `theme/tokenContract.test.ts` holds it to completeness: a token the package reads and this
@@ -465,7 +458,7 @@ textarea:disabled {
 .t-warning { --tone: var(--warning); --tone-fill: var(--warning-fill); }
 .t-danger { --tone: var(--danger); --tone-fill: var(--danger-fill); }
 
-/* The rotating caret of Field, Disclosure and MetadataField; global so the three cannot drift. */
+/* The rotating caret of Disclosure and MetadataField; global so the two cannot drift. */
 .disclosure-caret {
 	flex-shrink: 0;
 	display: flex;
@@ -506,16 +499,6 @@ html[data-drag] :disabled {
 .thin-scrollbar::-webkit-scrollbar {
 	width: 8px;
 	height: 8px;
-}
-.thin-scrollbar::-webkit-scrollbar-track {
-	background: transparent;
-}
-.thin-scrollbar::-webkit-scrollbar-thumb {
-	background: var(--surface-3);
-	border-radius: var(--radius-md);
-}
-.thin-scrollbar::-webkit-scrollbar-thumb:hover {
-	background: var(--border-strong);
 }
 
 /* Svelte Flow theming overrides */
@@ -615,9 +598,9 @@ html[data-drag] :disabled {
 	}
 	/* The blanket floor above is `min-height` only, and SvelteFlow's own stylesheet sizes its
 	   viewport controls 26×26 — so each of Zoom in / Zoom out / Fit was 26 wide by 44 tall. Scoped
-	   to this cluster rather than folded into the rule above, because three controls inside the
+	   to this cluster rather than folded into the rule above, because two controls inside the
 	   FROZEN node canvas defeat only the height floor on purpose (ViewerControls' kind select,
-	   SlotViewer's ▸, BoundaryNode's rename) and a blanket `min-width` would widen all three. On the
+	   SlotViewer's ▸) and a blanket `min-width` would widen both. On the
 	   box, not a pseudo: `.svelte-flow__controls` is `overflow: hidden` above, which is exactly what
 	   clipped the tab strip's ✕ (C17). Pinned by touch-hit-floor.spec.ts's SITES registry. */
 	.svelte-flow__controls-button {

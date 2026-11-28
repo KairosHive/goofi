@@ -65,16 +65,3 @@ export function makeLUT(name: string, size = 256): Uint8Array {
 	}
 	return lut;
 }
-
-/** A single-slot LUT memo that rebuilds only when the colormap name changes. */
-export function makeLUTCache(): (name: string) => Uint8Array {
-	let lut: Uint8Array | null = null;
-	let name = '';
-	return (n) => {
-		if (n !== name) {
-			lut = makeLUT(n);
-			name = n;
-		}
-		return lut!;
-	};
-}

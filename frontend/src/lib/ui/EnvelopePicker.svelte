@@ -2,7 +2,7 @@
      popover, as a colour's swatch opens its picker. A turn previews through `onInput`; its release
      commits through `onChange`. -->
 <script lang="ts">
-	import type { HTMLAttributes } from 'svelte/elements';
+	import type { ComponentProps } from 'svelte';
 	import Popover from './Popover.svelte';
 	import EnvelopePanel from './EnvelopePanel.svelte';
 	import { ADSR_SHORT, envelopePoints, pathOf, readout, withStage } from './envelope';
@@ -18,18 +18,7 @@
 		label,
 		class: klass = '',
 		...rest
-	}: HTMLAttributes<HTMLDivElement> & {
-		/** Attack, decay, sustain and release. */
-		value: number[];
-		onChange: (adsr: number[]) => unknown;
-		onInput?: (adsr: number[]) => unknown;
-		/** The longest time a knob reaches, in seconds. */
-		max?: number;
-		/** Whether the release may hold the sustain for ever. */
-		hold?: boolean;
-		disabled?: boolean;
-		label?: string;
-	} = $props();
+	}: ComponentProps<typeof EnvelopePanel> = $props();
 
 	const ownId = $props.id();
 	const fieldId = claimFieldControlId(ownId);

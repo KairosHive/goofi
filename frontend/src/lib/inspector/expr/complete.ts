@@ -69,66 +69,48 @@ function builtin(name: string, machine: boolean): ExprBuiltinInfo | null {
 	return builtins(machine).find((b) => b.name === name) ?? null;
 }
 
-/** An `ArgList`'s first ACTUAL argument, past the parens/commas and the parser's error markers. */
-function firstArg(argList: SyntaxNode): SyntaxNode | null {
+/** One argument of an `ArgList`: where it starts (past its comma), its first token, and the `=`
+ *  that makes it a keyword argument, if any. */
+interface Arg {
+	start: number;
+	first: SyntaxNode | null;
+	assign: SyntaxNode | null;
+}
+
+/** The arguments of `argList` in order, past the parens, the commas and the parser's error markers. */
+function argsOf(argList: SyntaxNode): Arg[] {
+	const args: Arg[] = [{ start: argList.from + 1, first: null, assign: null }];
 	for (let c = argList.firstChild; c; c = c.nextSibling) {
-		if (c.name !== '(' && c.name !== ')' && c.name !== ',' && c.name !== '⚠') return c;
+		const a = args[args.length - 1];
+		if (c.name === '(' || c.name === ')' || c.name === '⚠') continue;
+		if (c.name === ',') args.push({ start: c.to, first: null, assign: null });
+		else if (!a.first) a.first = c;
+		else if (c.name === 'AssignOp' && a.first.name === 'VariableName') a.assign ??= c;
 	}
-	return null;
+	return args;
+}
+
+/** An `ArgList`'s first ACTUAL argument. */
+function firstArg(argList: SyntaxNode): SyntaxNode | null {
+	return argsOf(argList).find((a) => a.first)?.first ?? null;
 }
 
 /** The arguments written in `argList`, in order: `{ keyword }` for `name=…`, null for a positional. */
 function written(state: EditorState, argList: SyntaxNode): (string | null)[] {
-	const out: (string | null)[] = [];
-	let first: SyntaxNode | null = null;
-	let keyword: string | null = null;
-	const flush = () => {
-		if (first) out.push(keyword);
-		first = null;
-		keyword = null;
-	};
-	for (let c = argList.firstChild; c; c = c.nextSibling) {
-		if (c.name === '(' || c.name === ')' || c.name === '⚠') continue;
-		if (c.name === ',') {
-			flush();
-			continue;
-		}
-		if (!first) first = c;
-		else if (c.name === 'AssignOp' && first.name === 'VariableName') keyword = text(state, first);
-	}
-	flush();
-	return out;
+	return argsOf(argList).flatMap((a) => (a.first ? [a.assign ? text(state, a.first) : null] : []));
 }
 
 /** Which argument of `argList` holds `pos`, as an index, and whether `pos` sits at its very start
  *  (nothing of it written before the cursor); the keyword it was given, if any. */
 function argAt(state: EditorState, argList: SyntaxNode, pos: number): { index: number; keyword: string | null; atStart: boolean; afterAssign: boolean } {
+	const args = argsOf(argList);
 	let index = 0;
-	let first: SyntaxNode | null = null;
-	let keyword: string | null = null;
-	let afterAssign = false;
-	let lastEnd = argList.from + 1;
-	for (let c = argList.firstChild; c; c = c.nextSibling) {
-		if (c.name === '(' || c.name === ')' || c.name === '⚠') continue;
-		if (c.from >= pos) break;
-		if (c.name === ',') {
-			index++;
-			first = null;
-			keyword = null;
-			afterAssign = false;
-			lastEnd = c.to;
-			continue;
-		}
-		if (!first) first = c;
-		else if (c.name === 'AssignOp' && first.name === 'VariableName') {
-			keyword = text(state, first);
-			afterAssign = c.to <= pos;
-		}
-		lastEnd = c.to;
-	}
-	const between = state.doc.sliceString(lastEnd, pos);
-	const atStart = (first === null || first.from >= pos) && /^\s*$/.test(between);
-	return { index, keyword, atStart, afterAssign };
+	while (index + 1 < args.length && args[index + 1].start <= pos) index++;
+	const { start, first, assign } = args[index];
+	const begun = first !== null && first.from < pos;
+	const afterAssign = begun && assign !== null && assign.from < pos;
+	const atStart = !begun && /^\s*$/.test(state.doc.sliceString(start, pos));
+	return { index, keyword: afterAssign ? text(state, first) : null, atStart, afterAssign };
 }
 
 /** The argument of `fn` at a position: the named one, else the `index`th in its signature. */
@@ -311,7 +293,6 @@ const STATE_FIELD_DOC: Record<(typeof STATE_FIELDS)[number], string> = {
 const PLAYHEAD_FIELD_DOC: Record<string, string> = {
 	name: 'the playhead’s name',
 	state: 'the state it rests in, or heads for',
-	prev: 'the state it left, while in flight; empty at rest',
 	progress: 'how far along its flight it is, 0 to 1',
 	arrived: 'the patch second it arrived in its state'
 };

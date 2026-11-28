@@ -1,5 +1,5 @@
 import { bindPath, type Program } from './gl';
-import { BasePlot } from './plot';
+import { BasePlot, type PlotGpu } from './plot';
 import { rgba, type Rect } from './math';
 
 /** A colour as floats in 0..1. */
@@ -53,9 +53,7 @@ export function paths(): PathBuilder {
 	return new PathBuilder();
 }
 
-interface PathGpu {
-	gl: WebGL2RenderingContext;
-	prog: Program;
+interface PathGpu extends PlotGpu {
 	strokes: WebGLBuffer;
 	dots: WebGLBuffer;
 	uploaded: PathData | null;
@@ -63,9 +61,8 @@ interface PathGpu {
 
 /** Strokes and dots the host lays out itself, in fractions of the rect: a picture the surface
  * has no data model for, such as a diagram or a projection. */
-export class PathPlot extends BasePlot {
+export class PathPlot extends BasePlot<PathGpu> {
 	private data: PathData | null = null;
-	private gpu: PathGpu | null = null;
 
 	/** Drop the picture: `draw` paints the background alone until the next push. */
 	clear(): void {
@@ -106,19 +103,12 @@ export class PathPlot extends BasePlot {
 		gpu.uploaded = data;
 	}
 
-	private attach(gl: WebGL2RenderingContext, prog: Program): PathGpu {
-		if (this.gpu && this.gpu.gl === gl && this.gpu.prog === prog) return this.gpu;
-		this.gpu = { gl, prog, strokes: gl.createBuffer()!, dots: gl.createBuffer()!, uploaded: null };
-		return this.gpu;
+	protected create(gl: WebGL2RenderingContext, prog: Program): PathGpu {
+		return { gl, prog, strokes: gl.createBuffer()!, dots: gl.createBuffer()!, uploaded: null };
 	}
 
-	/** @internal Drop the GL handles; the CPU copy stays for the next attach. */
-	release(): void {
-		const g = this.gpu;
-		if (g && !g.gl.isContextLost()) {
-			g.gl.deleteBuffer(g.strokes);
-			g.gl.deleteBuffer(g.dots);
-		}
-		this.gpu = null;
+	protected free(g: PathGpu): void {
+		g.gl.deleteBuffer(g.strokes);
+		g.gl.deleteBuffer(g.dots);
 	}
 }

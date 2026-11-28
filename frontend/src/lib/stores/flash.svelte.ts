@@ -1,3 +1,5 @@
+import { lazy } from './lazy';
+
 /** Transient "this just changed" highlight ring on a set of nodes. */
 export class Flash {
 	private _active = $state.raw(new Set<string>());
@@ -29,10 +31,5 @@ export class Flash {
 	}
 }
 
-let instance: Flash | null = null;
-
 /** The app-wide flash highlight singleton. */
-export function flash(): Flash {
-	if (!instance) instance = new Flash();
-	return instance;
-}
+export const flash = lazy(() => new Flash());

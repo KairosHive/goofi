@@ -14,8 +14,7 @@ import {
 	type Step
 } from '$lib/api/control';
 import type { OpName } from '$lib/api/ops';
-import { boundaryType, feeds, type SlotDtype } from '$lib/api/vocab';
-import { bareName } from '$lib/editor/typeId';
+import { feeds, type SlotDtype } from '$lib/api/vocab';
 import { sameStats } from '$lib/editor/nodeStats';
 import { consoleStore } from './console.svelte';
 import { selection } from './selection.svelte';
@@ -46,6 +45,7 @@ import { liveNode, type RuntimeOverlay, type ViewSources } from '$lib/crdt/liveN
 import { ParamLive, type LiveSource } from '$lib/api/paramLive';
 import type { SourcePatch } from '$lib/api/types';
 import type { GraphFragment } from '$lib/editor/clipboard';
+import { lazy } from './lazy';
 
 /** Lift a ⟳ spinner after this long when a node never reports the refresh done. Generous: an
  * LSL resolve blocks the node's ctrl thread ~4s. */
@@ -95,11 +95,9 @@ export class GraphStore {
 	nodes: NodeInstanceInfo[] = $derived(Object.keys(nodesMap(this.doc)).flatMap((uid) => this._views.get(uid) ?? []));
 	/** The live views, by uid — made as a node enters the document, dropped as it leaves. */
 	private _views = new Map<string, NodeInstanceInfo>();
-	/** What the runtime planes reported per node the document holds. */
+	/** What the runtime planes reported per node. It also holds a node they named before the doc held
+	 * it (their channels have no order against the doc): the node's view takes that when it is made. */
 	private _rt = $state<Record<string, RuntimeOverlay>>({});
-	/** The same, for a node the runtime planes named before the doc held it (their channels have
-	 * no order against the doc). The node's view takes it when it is made. */
-	private _stash: Record<string, RuntimeOverlay> = {};
 	private _byType = $derived(new Map((this.nodeTypes ?? []).map((t) => [t.type, t])));
 	private _faces = $derived(facadeFaces(this.doc));
 	private _sources: ViewSources = {
@@ -219,19 +217,10 @@ export class GraphStore {
 		for (const uid of Object.keys(held)) {
 			if (this._views.has(uid)) continue;
 			// The view takes whatever the runtime planes said of this uid before the doc held it,
-			// once: a later node at the same uid starts fresh.
-			const early = this._stash[uid];
-			delete this._stash[uid];
-			this._rt[uid] = early ?? {};
+			// once: its removal drops it, so a later node at the same uid starts fresh.
+			this._rt[uid] ??= {};
 			this._views.set(uid, liveNode(uid, this._sources));
 		}
-	}
-
-	/** The runtime overlay to write for `uid`: the node's own while the document holds it, else the
-	 * stash its view takes when it is made. */
-	private _runtimeOf(uid: string): RuntimeOverlay {
-		if (this._views.has(uid)) return (this._rt[uid] ??= {});
-		return (this._stash[uid] ??= {});
 	}
 
 	/** Apply a wholesale snapshot, returning whether it came from a NEW backend session — which is
@@ -240,11 +229,12 @@ export class GraphStore {
 		// A `hello` always carries the palette; `graph_replaced` never does — the `node_types` event
 		// is what re-announces it there.
 		if (snap.node_types?.length) this.nodeTypes = snap.node_types;
-		// Snapshot and doc delta cross in no order: the overlay lands on the node's own entry or on
-		// the stash. A new session's nodes are all still to come, so its whole overlay is stashed.
+		// Snapshot and doc delta cross in no order: the overlay of a node the doc does not hold yet
+		// waits for its view. A new session's nodes are all still to come, so every view goes now.
 		const freshSession = snap.instance_id !== this._lastInstanceId;
-		this._stash = {};
-		const target = (uid: string) => (!freshSession && this._views.has(uid) ? (this._rt[uid] ??= {}) : (this._stash[uid] ??= {}));
+		if (freshSession) this._views.clear();
+		for (const uid of Object.keys(this._rt)) if (!this._views.has(uid)) delete this._rt[uid];
+		const target = (uid: string) => (this._rt[uid] ??= {});
 		for (const [uid, rt] of Object.entries(snap.runtime ?? {})) {
 			const own = target(uid);
 			own.stage = rt.stage;
@@ -277,16 +267,6 @@ export class GraphStore {
 		return freshSession;
 	}
 
-	/** Drop every projection assembled from the OUTGOING document. Reconciliation runs only from the
-	 * doc observer, and a fresh manager with an EMPTY graph answers our SV with no change at all. */
-	private _resetProjection(): void {
-		this._views.clear();
-		this._rt = {};
-		// `_stash` is NOT cleared: `_replaceSnapshot` ran first, so it already holds the INCOMING
-		// session's overlay. The arrangement store is a separate singleton, so it is here.
-		workspace().syncFromDoc([]);
-	}
-
 	private _onWholesaleLoad(docVersion: number): void {
 		this.loadEpoch += 1;
 		this._loadVersion = docVersion;
@@ -313,9 +293,7 @@ export class GraphStore {
 			case 'hello': {
 				// Not wholesale: a `hello` is also what a transient reconnect delivers.
 				if (this._replaceSnapshot(ev.payload)) {
-					// A new session mints uids from 1 again, so the stale replica falls now, before
-					// this connection answers the server's binary hello SV. Projections first.
-					this._resetProjection();
+					// A new session mints uids from 1 again, so the stale replica falls now.
 					this._sync.reset();
 					this._onWholesaleLoad(ev.payload.doc_version);
 					this.sessionEpoch += 1;
@@ -329,7 +307,7 @@ export class GraphStore {
 				this._onWholesaleLoad(ev.payload.doc_version);
 				break;
 			case 'state_update': {
-				const t = this._runtimeOf(ev.payload.node);
+				const t = (this._rt[ev.payload.node] ??= {});
 				// Only the refreshed options are the runtime's. Not the param error: an echo predates
 				// the re-evaluation, so it carries the previous source's failure.
 				for (const [group, names] of Object.entries(ev.payload.options ?? {})) {
@@ -348,8 +326,8 @@ export class GraphStore {
 			}
 			case 'node_stage': {
 				// The stage plane pushes each transition ONCE, so one outrun by its node's own doc
-				// delta lands on the stash its view takes, never dropped.
-				const t = this._runtimeOf(ev.payload.node);
+				// delta waits for its view, never dropped.
+				const t = (this._rt[ev.payload.node] ??= {});
 				t.stage = ev.payload.stage;
 				if (ev.payload.error !== undefined) t.error = ev.payload.error ?? null;
 				// The tier arrives here as well as on the snapshot: a node added after connecting
@@ -359,7 +337,7 @@ export class GraphStore {
 			}
 			case 'node_stats':
 				for (const [uid, stats] of Object.entries(ev.payload.stats)) {
-					const t = this._rt[uid];
+					const t = this._views.has(uid) ? this._rt[uid] : undefined;
 					if (t && !sameStats(t.stats, stats)) t.stats = stats;
 				}
 				break;
@@ -612,19 +590,15 @@ export class GraphStore {
 		return String((r as { name?: unknown }).name ?? '');
 	}
 
-	/** Change a widget's name, kind, range, options or place, through the `control` door. */
-	async editControl(group: string, element: string, patch: Partial<ControlView> & { name?: string }): Promise<void> {
+	/** Change a widget's name, kind, range, options or place, through the `control` door. An
+	 * `expression` computes the widget; an empty text hands it back to the hand. */
+	async editControl(group: string, element: string, patch: Partial<ControlView> & { name?: string; expression?: string }): Promise<void> {
 		await this.ctl.call('control edit', { group, element, ...patch });
 	}
 
 	/** Append drawing ops, in their text form, to a `paint` widget: one undoable edit. */
 	async paintControl(group: string, element: string, ops: string): Promise<void> {
 		await this.ctl.call('control paint', { group, element, ops });
-	}
-
-	/** Compute a widget by `expression`; an empty text hands it back to the hand. */
-	async computeControl(group: string, element: string, expression: string): Promise<void> {
-		await this.ctl.call('control edit', { group, element, expression });
 	}
 
 	/** The bare read of node `uid` a param or a variable of `type` may take — a string reads a STRING
@@ -788,7 +762,7 @@ export class GraphStore {
 	 * literal again. Leaf by leaf, so an unmoved value wakes nobody. */
 	applyLiveSource(node: string, live: LiveSource): void {
 		const t = this._rt[node];
-		if (!t) return;
+		if (!t || !this._views.has(node)) return;
 		t.values = follow(t.values ?? {}, live.values);
 		t.errors = follow(t.errors ?? {}, live.errors);
 	}
@@ -847,15 +821,7 @@ export function readExpression(node: NodeInstanceInfo, slot: string): string {
 	return `nd('${node.name}').out.${node.slot_labels?.[slot] ?? slot}`;
 }
 
-let _live: ParamLive | null = null;
 /** The live param plane, wired to the one store it writes into. */
-export function paramLive(): ParamLive {
-	if (!_live) _live = new ParamLive((node, live) => graph().applyLiveSource(node, live));
-	return _live;
-}
+export const paramLive = lazy(() => new ParamLive((node, live) => graph().applyLiveSource(node, live)));
 
-let _store: GraphStore | null = null;
-export function graph(): GraphStore {
-	if (!_store) _store = new GraphStore();
-	return _store;
-}
+export const graph = lazy(() => new GraphStore());

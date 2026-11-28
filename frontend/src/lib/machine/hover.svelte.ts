@@ -1,3 +1,5 @@
+import { lazy } from '$lib/stores/lazy';
+
 /** What the pointer rests on in one machine, shared by its canvas and its score: a state lit on
  * one lights its box or its column on the other, and a transition its line or its arc. */
 export class MachineHover {
@@ -27,8 +29,4 @@ export class MachineHover {
 	}
 }
 
-let _hover: MachineHover | null = null;
-export function machineHover(): MachineHover {
-	if (!_hover) _hover = new MachineHover();
-	return _hover;
-}
+export const machineHover = lazy(() => new MachineHover());

@@ -13,8 +13,3 @@ export function engineOf(type: string): string | null {
 export function familyColor(family: string | null): string {
 	return family ? `var(--engine-${family}, var(--text-muted))` : 'var(--text-muted)';
 }
-
-/** The engine's ink, for a canvas node, which knows its type and not where it was found. */
-export function engineColor(type: string): string {
-	return familyColor(engineOf(type));
-}

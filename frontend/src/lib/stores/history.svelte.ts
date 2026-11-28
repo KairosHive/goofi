@@ -5,6 +5,7 @@ import { asNavContext, captureNavContext, restoreNavContext } from './navContext
 import { flash } from './flash.svelte';
 import { graph, type GraphStore } from './graph.svelte';
 import { notify } from './notify.svelte';
+import { lazy } from './lazy';
 
 /** What `undo` and `redo` answer. */
 interface FlipReply extends HistoryLabels {
@@ -90,8 +91,4 @@ export class HistoryStore {
 	}
 }
 
-let _history: HistoryStore | null = null;
-export function history(): HistoryStore {
-	if (!_history) _history = new HistoryStore();
-	return _history;
-}
+export const history = lazy(() => new HistoryStore());

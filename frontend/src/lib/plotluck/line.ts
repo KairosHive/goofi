@@ -1,5 +1,5 @@
 import { bindSegments, type Program } from './gl';
-import { BasePlot } from './plot';
+import { BasePlot, type PlotGpu } from './plot';
 import { seriesRgba } from './color';
 import {
 	extent,
@@ -64,10 +64,8 @@ function gridSegments(xs: number[], ys: number[]): Float32Array {
 	]);
 }
 
-/** The GL handles a line plot owns; rebuilt after a context loss from the CPU copy. */
-interface LineGpu {
-	gl: WebGL2RenderingContext;
-	prog: Program;
+/** The GL handles a line plot owns. */
+interface LineGpu extends PlotGpu {
 	vbo: WebGLBuffer;
 	grid: WebGLBuffer;
 	minor: WebGLBuffer;
@@ -79,7 +77,7 @@ interface LineGpu {
 	minorUploaded: Float32Array | null;
 }
 
-export class LinePlot extends BasePlot {
+export class LinePlot extends BasePlot<LineGpu> {
 	private settings: LineSettings = {
 		logX: false,
 		logY: false,
@@ -107,7 +105,6 @@ export class LinePlot extends BasePlot {
 	private auto: [number, number] | null = null;
 	private grid = gridSegments([], []);
 	private minor = gridSegments([], []);
-	private gpu: LineGpu | null = null;
 
 	setSettings(s: Partial<LineSettings>): void {
 		this.settings = { ...this.settings, ...s };
@@ -289,13 +286,12 @@ export class LinePlot extends BasePlot {
 		gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, lines.length / 2 - 3);
 	}
 
-	private attach(gl: WebGL2RenderingContext, prog: Program): LineGpu {
-		if (this.gpu && this.gpu.gl === gl && this.gpu.prog === prog) return this.gpu;
+	protected create(gl: WebGL2RenderingContext, prog: Program): LineGpu {
 		const palette = gl.createTexture()!;
 		gl.bindTexture(gl.TEXTURE_2D, palette);
 		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
 		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-		this.gpu = {
+		return {
 			gl,
 			prog,
 			vbo: gl.createBuffer()!,
@@ -307,18 +303,12 @@ export class LinePlot extends BasePlot {
 			gridUploaded: null,
 			minorUploaded: null
 		};
-		return this.gpu;
 	}
 
-	/** @internal Drop the GL handles; the CPU copy stays for the next attach. */
-	release(): void {
-		const g = this.gpu;
-		if (g && !g.gl.isContextLost()) {
-			g.gl.deleteBuffer(g.vbo);
-			g.gl.deleteBuffer(g.grid);
-			g.gl.deleteBuffer(g.minor);
-			g.gl.deleteTexture(g.palette);
-		}
-		this.gpu = null;
+	protected free(g: LineGpu): void {
+		g.gl.deleteBuffer(g.vbo);
+		g.gl.deleteBuffer(g.grid);
+		g.gl.deleteBuffer(g.minor);
+		g.gl.deleteTexture(g.palette);
 	}
 }

@@ -1,3 +1,5 @@
+import { lazy } from './lazy';
+
 /** Read-only projection of the backend's log groups. Filters never change counts. */
 export type LogLevel = 'info' | 'warning' | 'error';
 
@@ -95,5 +97,4 @@ export class ConsoleStore {
 	}
 }
 
-let store: ConsoleStore | undefined;
-export function consoleStore(): ConsoleStore { return store ??= new ConsoleStore(); }
+export const consoleStore = lazy(() => new ConsoleStore());

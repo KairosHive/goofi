@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ICONS } from './icons';
 import { CHROME_ICONS } from 'panelty';
@@ -34,13 +34,9 @@ const names = Object.keys(ICONS);
 
 /** Every `.ts`/`.svelte` under `src/`, except this guard and the table it reads. */
 function sourceFiles(dir: string): string[] {
-	const out: string[] = [];
-	for (const entry of readdirSync(dir)) {
-		const p = join(dir, entry);
-		if (statSync(p).isDirectory()) out.push(...sourceFiles(p));
-		else if (/\.(ts|svelte)$/.test(entry) && !/^icons\.(ts|test\.ts)$/.test(entry)) out.push(p);
-	}
-	return out;
+	return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+		.filter((f) => /\.(ts|svelte)$/.test(f) && !/^icons\.(ts|test\.ts)$/.test(basename(f)))
+		.map((f) => join(dir, f));
 }
 
 const allSource = (): string =>
@@ -123,13 +119,7 @@ describe('vendored Lucide geometry', () => {
 	});
 
 	/* A vendored icon nothing renders is dead weight in the bundle, and the reason a hand-vendored
-	   pack rots: the pack grows, the UI does not. There are three shapes an icon can be named in —
-	   the component's plain attribute (`name="x"`), an EXPRESSION in that attribute
-	   (`name={copied ? 'check' : 'copy'}`) and a menu/panel record (`icon: 'undo-2'`, whose value is
-	   an expression just as often) — and each spells the icon as a literal, so this is answerable
-	   from the source. Read through those shapes rather than a bare substring: `'x'` and `'copy'`
-	   occur all over a codebase for reasons that have nothing to do with an icon, and a scan they
-	   satisfy proves nothing. */
+	   pack rots: the pack grows, the UI does not. `rendered()` says how the source names an icon. */
 	it('vendors nothing the app does not render', () => {
 		expect(names.filter((n) => !rendered().has(n))).toEqual([]);
 	});

@@ -1,9 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { FakeControl } from '$lib/test/fakeControl';
-import { seed } from '$lib/test/docSeed';
-import { GraphStore } from './graph.svelte';
 import { history } from './history.svelte';
-import { workspace } from 'panelty';
+import { boot } from '$lib/test/store';
 
 /**
  * Copy, paste and duplicate are ONE pair of manager ops. What the store owes them is the uids the
@@ -14,9 +11,7 @@ describe('copy / paste / duplicate — the store carries the manager’s fragmen
 	beforeEach(() => history().reset());
 
 	it('duplicates by copying and pasting, so a sub-patch goes through the leaf’s door', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
+		const { fc, g, d } = boot();
 		d.node('uidA', 'Oscillator', 'oscillator0', [0, 0]);
 		d.instance('i1', 'subpatch0', [10, 10]);
 		const doc = { nodes: { uidA: { pos: [0, 0] }, i1: { pos: [10, 10] } }, links: {} };
@@ -39,9 +34,7 @@ describe('copy / paste / duplicate — the store carries the manager’s fragmen
 		// A fragment names a scope only when that scope is IN it, so a member copied on its own
 		// names none — and a duplicate that does not say where it goes lands at the top level,
 		// outside the sub-patch the user was working in.
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		seed(fc);
+		const { fc, g } = boot();
 		fc.setCallResult('nodes copy', { doc: { nodes: { m1: { pos: [0, 0] } }, links: {} } });
 		fc.setCallResult('nodes paste', { rename: { m1: 'newM' } });
 
@@ -51,9 +44,7 @@ describe('copy / paste / duplicate — the store carries the manager’s fragmen
 	});
 
 	it('pastes into the entered sub-patch, at the shift the caller asked for', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		seed(fc);
+		const { fc, g } = boot();
 		fc.setCallResult('nodes paste', { rename: {} });
 
 		await g.pasteNodes({ nodes: { a: { pos: [0, 0] } } }, [7, 9], 'i1');
@@ -71,9 +62,7 @@ describe('copy / paste / duplicate — the store carries the manager’s fragmen
 		// The client keeps one entry per mutating RPC. A paste that mutates the manager and records
 		// nothing leaves the manager's stack one deeper, and the next undo flips the wrong entry —
 		// the user's last real edit stays and the paste disappears instead.
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		seed(fc);
+		const { fc, g } = boot();
 		fc.setCallResult('nodes paste', { rename: { a: 'newA' } });
 
 		await g.pasteNodes({ nodes: { a: { pos: [0, 0] } } });
@@ -82,9 +71,7 @@ describe('copy / paste / duplicate — the store carries the manager’s fragmen
 	});
 
 	it('copies nothing when nothing is selected, rather than pasting an empty fragment', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		seed(fc);
+		const { fc, g } = boot();
 		expect(await g.cloneNodes([])).toEqual({});
 		expect(fc.recordedCalls().some((c) => c.op === 'nodes copy' || c.op === 'nodes paste')).toBe(false);
 	});

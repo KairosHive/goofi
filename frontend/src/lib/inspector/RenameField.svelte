@@ -1,5 +1,5 @@
-<!-- A name that is a button until it is clicked, then a field: the one rename control an inspector's
-     identity bar wears, for a node, a state or a machine. -->
+<!-- A value that is a button until it is clicked, then a field: the one rename control, for a
+     name in an identity bar, a playhead, or a number of the timeline. -->
 <script lang="ts">
 	import { MODE_ATTRS } from '$lib/ui';
 

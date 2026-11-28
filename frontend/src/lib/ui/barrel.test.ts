@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -11,13 +11,10 @@ import { join } from 'node:path';
  */
 const SRC = join(__dirname, '../..');
 
-function sources(dir: string, out: string[] = []): string[] {
-	for (const name of readdirSync(dir)) {
-		const p = join(dir, name);
-		if (statSync(p).isDirectory()) sources(p, out);
-		else if (/\.(ts|svelte)$/.test(name) && !/\.test\.ts$/.test(name)) out.push(p);
-	}
-	return out;
+function sources(dir: string): string[] {
+	return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+		.filter((f) => /\.(ts|svelte)$/.test(f) && !/\.test\.ts$/.test(f))
+		.map((f) => join(dir, f));
 }
 
 /** The value names `$lib/ui` re-exports; types carry no runtime consumer to look for. */

@@ -1,5 +1,5 @@
 import { clampTexture, grayLut, lutTexture, type Program } from './gl';
-import { BasePlot } from './plot';
+import { BasePlot, type PlotGpu } from './plot';
 import { fitImage, type Rect } from './math';
 
 export interface ImageSettings {
@@ -19,9 +19,7 @@ export interface ImageData {
 	hi: number;
 }
 
-interface ImageGpu {
-	gl: WebGL2RenderingContext;
-	prog: Program;
+interface ImageGpu extends PlotGpu {
 	tex: WebGLTexture;
 	lutTex: WebGLTexture;
 	uploaded: ImageData | null;
@@ -31,10 +29,9 @@ interface ImageGpu {
 	floatLinear: boolean;
 }
 
-export class ImagePlot extends BasePlot {
+export class ImagePlot extends BasePlot<ImageGpu> {
 	private settings: ImageSettings = { lut: grayLut(), stretch: false };
 	private data: ImageData | null = null;
-	private gpu: ImageGpu | null = null;
 
 	setSettings(s: Partial<ImageSettings>): void {
 		this.settings = { ...this.settings, ...s };
@@ -84,25 +81,18 @@ export class ImagePlot extends BasePlot {
 		gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 	}
 
-	private attach(gl: WebGL2RenderingContext, prog: Program): ImageGpu {
-		if (this.gpu && this.gpu.gl === gl && this.gpu.prog === prog) return this.gpu;
+	protected create(gl: WebGL2RenderingContext, prog: Program): ImageGpu {
 		const lutTex = lutTexture(gl);
 		const tex = gl.createTexture()!;
 		gl.bindTexture(gl.TEXTURE_2D, tex);
 		clampTexture(gl, gl.LINEAR, gl.NEAREST);
 		const floatLinear = gl.getExtension('OES_texture_float_linear') !== null;
-		this.gpu = { gl, prog, tex, lutTex, uploaded: null, lutUploaded: null, shape: null, floatLinear };
-		return this.gpu;
+		return { gl, prog, tex, lutTex, uploaded: null, lutUploaded: null, shape: null, floatLinear };
 	}
 
-	/** @internal */
-	release(): void {
-		const g = this.gpu;
-		if (g && !g.gl.isContextLost()) {
-			g.gl.deleteTexture(g.tex);
-			g.gl.deleteTexture(g.lutTex);
-		}
-		this.gpu = null;
+	protected free(g: ImageGpu): void {
+		g.gl.deleteTexture(g.tex);
+		g.gl.deleteTexture(g.lutTex);
 	}
 }
 

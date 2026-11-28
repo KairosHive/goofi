@@ -286,7 +286,7 @@
 			accept: (s) => s.key !== gv.name,
 			onDrop: async ({ source, tag, at }) => {
 				const expression = await source.expression?.(tag, at);
-				if (expression) void g.computeControl(group, gv.element, expression).catch(() => {});
+				if (expression) void g.editControl(group, gv.element, { expression }).catch(() => {});
 			}
 		};
 	}
@@ -340,7 +340,7 @@
 	}
 
 	const learn = (gv: VariableView) => (variable: string, index: number) =>
-		void g.computeControl(group, gv.element, `${variable}[${index}]`).catch(() => {});
+		void g.editControl(group, gv.element, { expression: `${variable}[${index}]` }).catch(() => {});
 
 	/** The value's row in the settings starts open, so its source shows without a click. */
 	let valueOpen = $state(true);
@@ -348,7 +348,7 @@
 	/** A widget is set by hand, or COMPUTED by an expression; an empty one hands it back. */
 	function setExpression(pv: VariableView, expression: string): void {
 		if (midiLearn.target === `control:${pv.name}`) midiLearn.stop();
-		void g.computeControl(group, pv.element, expression).catch(() => {});
+		void g.editControl(group, pv.element, { expression }).catch(() => {});
 	}
 </script>
 

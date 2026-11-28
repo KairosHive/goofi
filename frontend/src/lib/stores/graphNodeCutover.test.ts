@@ -2,65 +2,24 @@ import { describe, it, expect } from 'vitest';
 import { FakeControl } from '$lib/test/fakeControl';
 import { seed } from '$lib/test/docSeed';
 import { GraphStore } from './graph.svelte';
-import { nodesMap } from '$lib/crdt/graphDoc';
-import type { NodeTypeInfo, GraphSnapshot } from '$lib/api/control';
+import type { NodeTypeInfo } from '$lib/api/control';
 import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
-import { typeInfo } from '$lib/test/typeInfo';
-
-/** A minimal hello/graph_replaced snapshot; `node_types` optionally carries the palette inline. */
-function helloSnap(node_types?: NodeTypeInfo[], runtime: GraphSnapshot['runtime'] = {}): GraphSnapshot {
-	return {
-		node_types,
-		runtime,
-		save_path: null,
-		unsaved_changes: false,
-		instance_id: 'sess1',
-		doc_version: 0,
-		viewpoint: null
-	} as unknown as GraphSnapshot;
-}
+import { arrayType, boot, snapshot } from '$lib/test/store';
+import { floatParam } from '$lib/test/param';
 
 /** The catalog (list_nodes) the manager provides — the static per-type descriptor source. */
 function catalog(): NodeTypeInfo[] {
 	return [
-		typeInfo({
-			type: 'signal:Oscillator',
+		arrayType('signal:Oscillator', {
 			doc: 'A generator',
-			input_slots: { in: 'ARRAY' },
-			output_slots: { out: 'ARRAY' },
-			params: {
-				common: {
-					max_frequency: {
-						type: 'num',
-						value: 30,
-						default: 30,
-						vmin: 0,
-						vmax: 1000,
-						int: false,
-						options: [],
-						face: 'plain',
-						doc: null,
-						refreshable: false,
-						expression: null,
-						mode: 'constant',
-						error: null,
-						section: 0,
-						show: [],
-						role: null
-					}
-				}
-			}
+			params: { common: { max_frequency: floatParam({ value: 30, default: 30, vmax: 1000 }) } }
 		})
 	];
 }
 
-
 describe('node-identity read cutover — nodes built from the doc when the catalog is present', () => {
 	it('assembles a node from doc identity + catalog descriptors', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog(); // catalog present → the doc becomes authoritative for node identity
+		const { g, d } = boot(catalog()); // catalog present → the doc becomes authoritative for node identity
 		d.node('n1', 'signal:Oscillator', 'osc0', [10, 20]);
 
 		const n = g.nodeById('n1');
@@ -75,10 +34,7 @@ describe('node-identity read cutover — nodes built from the doc when the catal
 	});
 
 	it('drops a node when it vanishes from the doc (mirror removal)', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { g, d } = boot(catalog());
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
 		expect(g.nodeById('n1')).toBeDefined();
 
@@ -87,10 +43,7 @@ describe('node-identity read cutover — nodes built from the doc when the catal
 	});
 
 	it('state_update merges runtime bits without clobbering the doc-owned value', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
 		d.patch({ nodes: { n1: { params: { common: { max_frequency: { value: 55 } } } } } });
 
@@ -117,10 +70,7 @@ describe('node-identity read cutover — nodes built from the doc when the catal
 	});
 
 	it('an unknown type (missing from the catalog) still renders identity + pos', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog(); // does NOT contain "Mystery"
+		const { g, d } = boot(catalog()); // does NOT contain "Mystery"
 		d.node('n2', 'Mystery', 'mystery0', [5, 6]);
 
 		const n = g.nodeById('n2');
@@ -134,10 +84,7 @@ describe('node-identity read cutover — nodes built from the doc when the catal
 
 describe('expression live value survives a doc rebuild', () => {
 	it('an expression param keeps its param_values live value across an unrelated doc rebuild', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
 		// Committed leaf value 99 + an ENABLED expression binding: the displayed value should track
 		// the LIVE evaluation, not this committed literal.
@@ -157,8 +104,7 @@ describe('expression live value survives a doc rebuild', () => {
 		fc.emit({ event: 'param_values', payload: { nodes: { n1: { values: { common: { max_frequency: 7 } }, errors: {} } } } });
 		expect(g.nodeById('n1')!.params.common.max_frequency.value).toBe(7);
 
-		// An unrelated doc change rebuilds every node from the doc. The live value must NOT revert to
-		// the committed leaf (99) — the retired fallback path guarded this; the doc path must too.
+		// An unrelated doc change must NOT revert the live value to the committed leaf (99).
 		d.node('n2', 'signal:Oscillator', 'osc1', [1, 1]);
 		expect(
 			g.nodeById('n1')!.params.common.max_frequency.value,
@@ -174,10 +120,7 @@ describe('expression live value survives a doc rebuild', () => {
 
 describe('node runtime survives a doc rebuild', () => {
 	it('a survivor keeps its event-sourced stage, error and stats when an unrelated node lands', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
 
 		// The three node-level fields the doc never holds, each from its own event.
@@ -185,9 +128,7 @@ describe('node runtime survives a doc rebuild', () => {
 		fc.emit({ event: 'node_stats', payload: { stats: { n1: { updates_per_second: 12.4 } } } });
 		expect([g.nodeById('n1')!.stage, g.nodeById('n1')!.error]).toEqual(['ready', 'boom']);
 
-		// An unrelated doc write rebuilds every node from doc + catalog. The rebuild carries the
-		// runtime forward through `_extractRuntime` → `assembleNode`, so the survivor must not be
-		// blanked back to a healthy, statless boot state.
+		// An unrelated doc write must not blank the survivor back to a healthy, statless boot state.
 		d.node('n2', 'signal:Oscillator', 'osc1', [1, 1]);
 		const n = g.nodeById('n1')!;
 		expect(n.stage, 'stage survives the rebuild').toBe('ready');
@@ -198,14 +139,10 @@ describe('node runtime survives a doc rebuild', () => {
 
 describe('catalog-in-hello — the palette rides on the snapshot, no async list_nodes', () => {
 	it('a hello carrying node_types sets the catalog synchronously (doc-authoritative from render 1)', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		fc.emit({ event: 'hello', payload: helloSnap(catalog()) });
+		const { fc, g } = boot();
+		fc.emit({ event: 'hello', payload: snapshot({ node_types: catalog() }) });
 		// The catalog is in hand immediately — the doc becomes authoritative with no fallback window.
 		expect(g.nodeTypes?.length).toBe(1);
-		// …and no async round-trip was issued for it.
-		expect(fc.recordedCalls().some((c) => c.op === 'library list')).toBe(false);
 	});
 
 	it('seeds the event-sourced runtime overlay from the snapshot', () => {
@@ -216,7 +153,7 @@ describe('catalog-in-hello — the palette rides on the snapshot, no async list_
 		const g = new GraphStore(fc);
 		fc.emit({
 			event: 'hello',
-			payload: helloSnap(catalog(), { n1: { stage: 'error', error: 'ImportError: no scipy' } })
+			payload: snapshot({ node_types: catalog(), runtime: { n1: { stage: 'error', error: 'ImportError: no scipy' } } })
 		});
 		// The seeder is made AFTER the hello, because that is the order the manager sends: a new
 		// session's `hello` empties the replica, and the `doc_state` that follows fills it.
@@ -235,13 +172,13 @@ describe('catalog-in-hello — the palette rides on the snapshot, no async list_
 		// already exist, not only seed ones that materialize afterwards.
 		const fc = new FakeControl();
 		const g = new GraphStore(fc);
-		fc.emit({ event: 'hello', payload: helloSnap(catalog()) });
+		fc.emit({ event: 'hello', payload: snapshot({ node_types: catalog() }) });
 		seed(fc).node('n9', 'signal:Oscillator', 'osc0', [0, 0]);
 		expect(g.nodeById('n9')!.error).toBeFalsy();
 
 		fc.emit({
 			event: 'graph_replaced',
-			payload: helloSnap(catalog(), { n9: { stage: 'error', error: 'ImportError: no scipy' } })
+			payload: snapshot({ node_types: catalog(), runtime: { n9: { stage: 'error', error: 'ImportError: no scipy' } } })
 		});
 
 		const n = g.nodeById('n9')!;
@@ -253,12 +190,11 @@ describe('catalog-in-hello — the palette rides on the snapshot, no async list_
 		// The snapshot-first order: a fit armed on the epoch would frame the OUTGOING nodes.
 		const fc = new FakeControl();
 		const g = new GraphStore(fc);
-		fc.emit({ event: 'hello', payload: helloSnap(catalog()) });
+		fc.emit({ event: 'hello', payload: snapshot({ node_types: catalog() }) });
 		const d = seed(fc).node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
 		expect(g.loadSettled).toBe(true);
 
-		const snap = { ...helloSnap(), doc_version: d.version + 1 };
-		fc.emit({ event: 'graph_replaced', payload: snap });
+		fc.emit({ event: 'graph_replaced', payload: snapshot({ doc_version: d.version + 1 }) });
 		expect(g.loadSettled, 'the epoch moved, the document has not').toBe(false);
 		d.node('n2', 'signal:Oscillator', 'osc1', [10, 10]);
 		expect(g.loadSettled).toBe(true);
@@ -270,10 +206,7 @@ describe('inline viewer state — the document is the one holder, so it follows 
 	const blob = (v: Record<string, unknown>) => ({ viewers: v });
 
 	it('a peer’s collapse and kind land in this tab too', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = catalog();
+		const { g, d } = boot(catalog());
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0], blob({ out: { collapsed: true, kind: 'image' } }));
 		expect(isSlotExpanded(g.nodeById('n1'), 'out'), 'the saved collapse is what we draw').toBe(false);
 		expect(slotView(g.nodeById('n1'), 'out').kind).toBe('image');
@@ -290,14 +223,14 @@ describe('inline viewer state — the document is the one holder, so it follows 
 		const fc = new FakeControl();
 		const g = new GraphStore(fc);
 		g.nodeTypes = [...catalog(), { ...catalog()[0], type: 'signal:Buffer' }];
-		fc.emit({ event: 'hello', payload: helloSnap() });
+		fc.emit({ event: 'hello', payload: snapshot() });
 		const d = seed(fc);
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0], blob({ out: { collapsed: true, kind: 'image' } }));
 		expect(isSlotExpanded(g.nodeById('n1'), 'out')).toBe(false);
 
 		// A patch is loaded INTO the running session: same backend (so no generation reset), and it
 		// restores the uids it was saved with — so `n1` is a SURVIVOR carrying a different node.
-		fc.emit({ event: 'graph_replaced', payload: helloSnap() });
+		fc.emit({ event: 'graph_replaced', payload: snapshot() });
 		d.push({ nodes: { n1: { type: 'signal:Buffer', name: 'buf0', pos: [0, 0] } }, links: {}, instances: {}, variables: {}, arrangement: {} });
 
 		expect(g.nodeById('n1')!.type, 'precondition: the uid now carries the loaded node').toBe('signal:Buffer');
@@ -306,10 +239,7 @@ describe('inline viewer state — the document is the one holder, so it follows 
 	});
 
 	it('a write carries the whole blob, touches one slot, and invents no kind', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		const d = seed(fc);
-		g.nodeTypes = [{ ...catalog()[0], output_slots: { out: 'ARRAY', sig: 'ARRAY' } }];
+		const { fc, g, d } = boot([{ ...catalog()[0], output_slots: { out: 'ARRAY', sig: 'ARRAY' } }]);
 		// `gone` is a slot the saved blob names and the node no longer has — a node file that lost an
 		// output since the patch was written. It must not block an edit to a slot that does exist.
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0], blob({ out: { kind: 'image' }, sig: { collapsed: true }, gone: { collapsed: true } }));

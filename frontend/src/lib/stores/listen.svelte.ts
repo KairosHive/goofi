@@ -4,6 +4,7 @@
  * where the browser decodes it, 16-bit PCM where it does not. */
 import playerUrl from '$lib/audio/player.worklet.ts?worker&url';
 import { wsUrl } from '$lib/api/wsUrl';
+import { lazy } from './lazy';
 
 /** The browser device's rate and width: the engine's `BROWSER_RATE` and `BROWSER_CHANNELS`. */
 const RATE = 48000;
@@ -142,8 +143,4 @@ function pcm(packet: ArrayBuffer): Float32Array {
 	return frames;
 }
 
-let store: ListenStore | null = null;
-
-export function listen(): ListenStore {
-	return (store ??= new ListenStore());
-}
+export const listen = lazy(() => new ListenStore());

@@ -1,3 +1,5 @@
+import { lazy } from './lazy';
+
 /** What a rejection says: its message, or the value itself. */
 export function errorText(e: unknown): string {
 	return (e as Error)?.message ?? String(e);
@@ -22,10 +24,5 @@ export class NotifyStore {
 	}
 }
 
-let instance: NotifyStore | null = null;
-
 /** The app-wide alarm singleton. */
-export function notify(): NotifyStore {
-	if (!instance) instance = new NotifyStore();
-	return instance;
-}
+export const notify = lazy(() => new NotifyStore());

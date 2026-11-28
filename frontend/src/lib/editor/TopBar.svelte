@@ -12,9 +12,8 @@
 	import { patchName } from '$lib/api/patchFile';
 	import { activeOrOnlyEditor } from '$lib/panels/editorCommands';
 	import { sameKeys } from './slotProximity';
-	import { tick, untrack, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import type { MenuItem } from 'panelty';
-		import PerfHud from './PerfHud.svelte';
 	import { createWidthCache, planOverflow, type OverflowItem } from 'panelty';
 	import { IconButton, Badge, Button, Icon, StatusDot, ContextMenu } from '$lib/ui';
 
@@ -54,6 +53,11 @@
 
 	// A boolean, never raw `p.rate`: it ticks at 4Hz and would re-fire everything tracking it.
 	const hudActive = $derived(p.rate > 0.05);
+	// The app-wide paint rate, ticked off a timer rather than a perpetual rAF.
+	onMount(() => {
+		const id = setInterval(() => p.tick(), 250);
+		return () => clearInterval(id);
+	});
 
 	let menu = $state<{ key: string; x: number; y: number; items: MenuItem[] } | null>(null);
 
@@ -437,7 +441,8 @@
 				class="info hud-info"
 				class:active={hudActive}
 				class:spilled={isSpilled('topbar-hud')}
-				data-testid="topbar-hud"><PerfHud /></span
+				title="Paints per second: how often the page draws a new batch of frames, whatever the stream count. Streams served together paint together, so this reads the viewer cap at rest."
+				data-testid="topbar-hud">{p.rate.toFixed(0)} fps</span
 			>
 			{#if g.savePath || g.unsavedChanges}
 				<span
@@ -559,7 +564,13 @@
 		font-size: var(--fs-chrome);
 		flex: 0 0 auto;
 	}
-	/* PerfHud owns the timer behind `hudActive`, so its host stays mounted; hide it while empty. */
+	/* Tabular figures hold the column still as the counter ticks. */
+	.hud-info {
+		font-variant-numeric: tabular-nums;
+		color: var(--text-dim);
+		white-space: nowrap;
+	}
+	/* Hidden while nothing paints. */
 	.hud-info:not(.active) {
 		display: none;
 	}

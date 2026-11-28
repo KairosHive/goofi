@@ -1,10 +1,13 @@
 <!-- Popover — an anchored, self-dismissing overlay portalled to <body> and clamped to the
-     viewport. It imposes no role of its own; the consumer declares one through `...rest`. -->
+     viewport. It hangs beneath an element or at a point. It imposes no role of its own; the
+     consumer declares one through `...rest`. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
 	import { portal, clampToViewport, overlayViewport } from 'panelty';
 	import Catcher from './Catcher.svelte';
+
+	type Point = { x: number; y: number; align?: 'start' | 'end' | 'center' };
 
 	let {
 		anchor,
@@ -16,8 +19,9 @@
 		children,
 		...rest
 	}: HTMLAttributes<HTMLDivElement> & {
-		/** The element the popover hangs beneath; its rect drives the clamp. */
-		anchor: HTMLElement | null;
+		/** The element the popover hangs beneath, or a client point that names the surface's left
+		 * edge (`start`, the default), its right edge (`end`) or its centre (`center`). */
+		anchor: HTMLElement | Point | null;
 		open: boolean;
 		onDismiss: () => void;
 		/** Let the surface flip ABOVE a bottom-anchored trigger rather than shift up and cover it. */
@@ -42,8 +46,8 @@
 		const el = menuEl;
 		const a = anchor;
 		const place = (): void => {
-			const ar = a.getBoundingClientRect();
 			const m = el.getBoundingClientRect();
+			const ar = a instanceof Element ? a.getBoundingClientRect() : pointRect(a, m);
 			pos = clampToViewport(ar, { width: m.width, height: m.height }, overlayViewport(), { flip });
 			placed = true;
 		};
@@ -51,7 +55,7 @@
 		// and so can the anchor.
 		const ro = new ResizeObserver(place);
 		ro.observe(el);
-		ro.observe(a);
+		if (a instanceof Element) ro.observe(a);
 		// …and on every visual-viewport change: a soft keyboard shrinks the space without resizing us.
 		const vv = window.visualViewport;
 		vv?.addEventListener('resize', place);
@@ -62,11 +66,18 @@
 		};
 	});
 
+	/** A point anchor as the degenerate rect the clamp hangs the surface `m` from. */
+	function pointRect(p: Point, m: DOMRect): DOMRect {
+		const left = p.align === 'end' ? p.x - m.width : p.align === 'center' ? p.x - m.width / 2 : p.x;
+		const top = p.align === 'center' ? p.y - m.height / 2 : p.y;
+		return new DOMRect(left, top, 0, 0);
+	}
+
 	function onWindowPointerDown(e: PointerEvent): void {
 		const t = e.target as Element | null;
 		// The anchor is not "outside": its own onclick toggles, so a dismiss here would reopen.
 		if (t && menuEl?.contains(t)) return;
-		if (t && anchor?.contains(t)) return;
+		if (t && anchor instanceof Element && anchor.contains(t)) return;
 		// Nor is a surface opened from this one — a picker's popover, a menu — which is portalled
 		// beside it rather than inside it.
 		if (t?.closest('.ui-popover, .context-menu')) return;

@@ -1,7 +1,7 @@
 <!-- ColorPicker — a swatch that opens the RGBA picker (ColorPanel) in a popover. A drag previews
      through `onInput`; its release commits through `onChange`. -->
 <script lang="ts">
-	import type { HTMLAttributes } from 'svelte/elements';
+	import type { ComponentProps } from 'svelte';
 	import Popover from './Popover.svelte';
 	import ColorPanel from './ColorPanel.svelte';
 	import { css, rgbaOf } from './color';
@@ -14,14 +14,7 @@
 		disabled = false,
 		class: klass = '',
 		...rest
-	}: HTMLAttributes<HTMLDivElement> & {
-		/** Red, green, blue and alpha, each from 0 to 1. */
-		value: number[];
-		onChange: (rgba: number[]) => unknown;
-		/** Each step of a drag, before the release commits it. */
-		onInput?: (rgba: number[]) => unknown;
-		disabled?: boolean;
-	} = $props();
+	}: ComponentProps<typeof ColorPanel> = $props();
 
 	const ownId = $props.id();
 	const fieldId = claimFieldControlId(ownId);

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { dtypeColor } from './categoryColor';
-	import { engineColor } from './typeId';
+	import { engineOf, familyColor } from './typeId';
 	import SlotViewer from '$lib/viewers/SlotViewer.svelte';
 	import { isSlotExpanded } from '$lib/viewers/inlineView';
 	import { ui } from '$lib/stores/ui.svelte';
@@ -108,7 +108,7 @@
 	class:booting={isBooting}
 	class:undo-flash={flashing}
 	class:ghost={data.ghost}
-	style="min-height: calc(var(--node-header) + {minBody} * var(--node-u)); --engine: {engineColor(node?.type ?? '')};"
+	style="min-height: calc(var(--node-header) + {minBody} * var(--node-u)); --engine: {familyColor(engineOf(node?.type ?? ''))};"
 	data-testid={data.ghost ? 'placement-ghost' : node?.subpatch ? 'subpatch-node' : undefined}
 >
 	<!-- Clipped to the rounded node shape, so nothing inside it needs to round itself. -->

@@ -3,8 +3,7 @@
      through `onChange`. With `smooth`, the curve is a keyframe's: `smooth` is one of its presets,
      drawn as the shape given. -->
 <script lang="ts">
-	import type { HTMLAttributes } from 'svelte/elements';
-	import type { Curve } from '$lib/api/generated';
+	import type { ComponentProps } from 'svelte';
 	import Popover from './Popover.svelte';
 	import CurvePanel from './CurvePanel.svelte';
 	import { curveName, curvePath } from './curve';
@@ -18,14 +17,7 @@
 		disabled = false,
 		class: klass = '',
 		...rest
-	}: HTMLAttributes<HTMLDivElement> & {
-		value: Curve;
-		onChange: (curve: Curve) => unknown;
-		onInput?: (curve: Curve) => unknown;
-		/** The shape `smooth` has where this curve is: given, `smooth` is offered. */
-		smooth?: Curve;
-		disabled?: boolean;
-	} = $props();
+	}: ComponentProps<typeof CurvePanel> = $props();
 
 	const ownId = $props.id();
 	const fieldId = claimFieldControlId(ownId);
