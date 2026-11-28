@@ -5,7 +5,7 @@ import { asNavContext, captureNavContext, restoreNavContext } from './navContext
 import { flash } from './flash.svelte';
 import { graph, type GraphStore } from './graph.svelte';
 import { notify } from './notify.svelte';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 /** What `undo` and `redo` answer. */
 interface FlipReply extends HistoryLabels {

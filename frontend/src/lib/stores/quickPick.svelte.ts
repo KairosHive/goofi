@@ -1,7 +1,7 @@
 /** The one quick pick open at a time: a drop or a gesture asks, the shell draws the list, and the
  * asker gets the picked id, or null when the list was let go. */
 import type { PickOption } from '$lib/ui/QuickPick.svelte';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 export interface QuickPickRequest {
 	at: { x: number; y: number };

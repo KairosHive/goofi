@@ -3,7 +3,7 @@ import type { Direction, LayoutHost, TabRef } from 'panelty';
 import { history } from './history.svelte';
 import { getControl, type Control, type Step } from '$lib/api/control';
 import type { OpName } from '$lib/api/ops';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 /** What a placement answers: the entry it placed, and the tab it landed on. */
 interface Placed {

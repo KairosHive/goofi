@@ -10,7 +10,7 @@ import type {
 } from '$lib/api/control';
 import { endTermSession, liveTermSessions } from './termSession';
 import { notify } from './notify.svelte';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 /** How an instance is named wherever it is offered. */
 export function harnessLabel(i: { harness: string; id: string }): string {

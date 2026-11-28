@@ -2,7 +2,7 @@
  * are window fractions, so a peer's point lands in the same panel on any screen. */
 import { workspace } from 'panelty';
 import { wsUrl } from '$lib/api/wsUrl';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 export interface Peer {
 	id: number;

@@ -1,4 +1,4 @@
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 /** What a rejection says: its message, or the value itself. */
 export function errorText(e: unknown): string {

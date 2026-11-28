@@ -4,7 +4,7 @@ import type { NodeInstanceInfo } from '$lib/api/control';
 import { sameKeys } from '$lib/editor/slotProximity';
 import type { MenuItem } from 'panelty';
 import { copyText } from '$lib/clipboard';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 /** What a param may take as its source: a control element, or one node's output slot. */
 export type ReferencePick = { variable: string } | { node: string; slot: string };

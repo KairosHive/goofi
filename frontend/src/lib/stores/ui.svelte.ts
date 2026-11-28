@@ -1,6 +1,6 @@
 /** Cross-component UI state, kept out of the graph store so re-renders stay scoped. */
 import { ALL_TAB } from '$lib/editor/nodeSearch';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 export type SlotClickSeed = {
 	node: string;

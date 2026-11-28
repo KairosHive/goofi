@@ -1,4 +1,4 @@
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 /** Read-only projection of the backend's log groups. Filters never change counts. */
 export type LogLevel = 'info' | 'warning' | 'error';

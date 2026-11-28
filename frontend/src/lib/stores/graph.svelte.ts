@@ -45,7 +45,7 @@ import { liveNode, type RuntimeOverlay, type ViewSources } from '$lib/crdt/liveN
 import { ParamLive, type LiveSource } from '$lib/api/paramLive';
 import type { SourcePatch } from '$lib/api/types';
 import type { GraphFragment } from '$lib/editor/clipboard';
-import { lazy } from './lazy';
+import { lazy } from '$lib/lazy';
 
 /** Lift a ⟳ spinner after this long when a node never reports the refresh done. Generous: an
  * LSL resolve blocks the node's ctrl thread ~4s. */

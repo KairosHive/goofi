@@ -1,4 +1,4 @@
-import { lazy } from '$lib/stores/lazy';
+import { lazy } from '$lib/lazy';
 
 /** What the pointer rests on in one machine, shared by its canvas and its score: a state lit on
  * one lights its box or its column on the other, and a transition its line or its arc. */
