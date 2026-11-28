@@ -1,5 +1,5 @@
 //! GPU texture allocation, upload, state, and readback resources shared by every graphics stage.
-use crate::gpu::{Gpu, Want, padded_row};
+use crate::gpu::{Gpu, Want, padded_row, texel_bytes};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -13,8 +13,8 @@ pub(crate) struct Target {
 
 impl Target {
     /// A texture the engine renders into and reads back from, with its view.
-    fn new(gpu: &Gpu, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Target {
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    pub(crate) fn new(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Target {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
             mip_level_count: 1,
@@ -28,8 +28,6 @@ impl Target {
     }
 }
 
-/// One frame on its way off the GPU: the texture the blit converts into and the buffer the copy
-/// lands in. Boxed, so it moves between the ring and its reader as one pointer.
 /// A slot's buffer is on the device, or being copied.
 pub(crate) const PENDING: u8 = 0;
 /// The map callback found the bytes there.
@@ -37,6 +35,12 @@ pub(crate) const READY: u8 = 1;
 /// The map callback was refused: the slot is free again, and the stage wears the refusal.
 pub(crate) const FAILED: u8 = 2;
 
+/// How many frames a reader keeps in flight: two, so a copy is started while the last is still
+/// on the device or in its reader's hands, and no due frame waits for a slot.
+const DEPTH: usize = 2;
+
+/// One frame on its way off the GPU: the texture the blit converts into and the buffer the copy
+/// lands in. Boxed, so it moves between the ring and its reader as one pointer.
 pub(crate) struct Slot {
     pub(crate) texture: Target,
     pub(crate) buffer: wgpu::Buffer,
@@ -83,10 +87,22 @@ impl Readback {
         self.shrunk.to
     }
 
-    /// The frame's rows appended to `bytes`, tight, and whether it holds one.
+    /// The mapped rows appended to `bytes` as one tight frame, the 256-byte padding each row
+    /// carries dropped, and whether it holds one. Appended, so a reader writes them where its
+    /// frame wants them — after a header, into a buffer it keeps — and copies them once.
     pub(crate) fn rows_into(&self, bytes: &mut Vec<u8>) -> bool {
         let Some(slot) = &self.slot else { return false };
-        rows_into(bytes, &slot.buffer, slot.texture.size, self.want)
+        let Ok(mapped) = slot.buffer.slice(..).get_mapped_range() else { return false };
+        let ((w, h), texel) = (slot.texture.size, texel_bytes(self.want.format()));
+        let (row, pitch) = ((w * texel) as usize, padded_row(w, texel) as usize);
+        bytes.reserve(row * h as usize);
+        for y in 0..h as usize {
+            match mapped.get(y * pitch..y * pitch + row) {
+                Some(line) => bytes.extend_from_slice(line),
+                None => return false,
+            }
+        }
+        true
     }
 }
 
@@ -122,10 +138,10 @@ impl Ring {
         self.free.extend(self.returns.drain());
     }
 
-    /// Hand `slot`, finished, to a reader: the mapped buffer travels with it.
-    pub(crate) fn hand(&self, slot: Box<Slot>, want: Want, index: u64, sfreq: f64) -> Readback {
+    /// Hand `slot`, finished, to a reader: the mapped buffer travels with it. A recording numbers it.
+    pub(crate) fn hand(&self, slot: Box<Slot>, want: Want, sfreq: f64) -> Readback {
         let at = slot.at;
-        Readback { slot: Some(slot), returns: self.returns.clone(), want, shrunk: self.shrunk, at, index, sfreq }
+        Readback { slot: Some(slot), returns: self.returns.clone(), want, shrunk: self.shrunk, at, index: 0, sfreq }
     }
 }
 
@@ -162,14 +178,7 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn new(gpu: &Gpu, params: usize) -> Self {
-        let uniform = |label: &str, size: u64| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
+        let uniform = |label: &str, size: u64| gpu.buffer(label, size, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         State {
             out: None,
             reads: [None, None, None, None],
@@ -187,47 +196,20 @@ impl State {
             ranges: Vec::new(),
             // Storage, not uniform: a list is an array of scalars, which a uniform cannot hold
             // without a 16-byte stride.
-            params: (params > 0).then(|| {
-                gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("params"),
-                    size: params as u64,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            }),
+            params: (params > 0).then(|| gpu.buffer("params", params as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST)),
         }
     }
-}
-/// The mapped rows appended to `bytes` as one tight frame, the 256-byte padding each row carries
-/// dropped, and whether it holds one. Appended, so a reader writes them where its frame wants
-/// them — after a header, into a buffer it keeps — and copies them once.
-fn rows_into(bytes: &mut Vec<u8>, buffer: &wgpu::Buffer, (w, h): (u32, u32), want: Want) -> bool {
-    let Ok(mapped) = buffer.slice(..).get_mapped_range() else { return false };
-    let row = (w * want.texel()) as usize;
-    let pitch = padded_row(w, want.texel()) as usize;
-    bytes.reserve(row * h as usize);
-    for y in 0..h as usize {
-        match mapped.get(y * pitch..y * pitch + row) {
-            Some(line) => bytes.extend_from_slice(line),
-            None => return false,
-        }
-    }
-    true
 }
 
 impl Ring {
     fn new(gpu: &Gpu, want: Want, shrunk: Shrunk) -> Ring {
         let size = shrunk.to;
-        let slots = (0..want.depth())
+        let slots = (0..DEPTH)
             .map(|_| {
                 let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
-                let texture = Target::new(gpu, "readback", size, want.format(), usage);
-                let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("readback"),
-                    size: u64::from(padded_row(size.0, want.texel())) * u64::from(size.1),
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
+                let texture = Target::new(&gpu.device, "readback", size, want.format(), usage);
+                let bytes = u64::from(padded_row(size.0, texel_bytes(want.format()))) * u64::from(size.1);
+                let buffer = gpu.buffer("readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
                 Box::new(Slot {
                     texture,
                     buffer,
@@ -236,15 +218,7 @@ impl Ring {
                 })
             })
             .collect();
-        let out_size = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("out_size"),
-            size: 8,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bytes = [(size.0 as f32).to_le_bytes(), (size.1 as f32).to_le_bytes()].concat();
-        gpu.queue.write_buffer(&out_size, 0, &bytes);
-        Ring { free: slots, flight: VecDeque::new(), returns: Returns::default(), out_size, shrunk }
+        Ring { free: slots, flight: VecDeque::new(), returns: Returns::default(), out_size: gpu.size_uniform("out_size", size), shrunk }
     }
 }
 
@@ -264,12 +238,8 @@ impl State {
             self.downloads.resize_with(slot + 1, || None);
         }
         if !self.downloads[slot].as_ref().is_some_and(|(_, held)| *held == size) {
-            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("node input"),
-                size: u64::from(padded_row(size.0, 8)) * u64::from(size.1),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
+            let bytes = u64::from(padded_row(size.0, texel_bytes(crate::gpu::FORMAT))) * u64::from(size.1);
+            let buffer = gpu.buffer("node input", bytes, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
             self.downloads[slot] = Some((buffer, size));
         }
         self.downloads[slot].as_ref().expect("made above").0.clone()
@@ -290,7 +260,7 @@ impl State {
         if let Some(texels) = bytes {
             let (staged, uniform) = self.staged(gpu, size);
             write_texels(gpu, &staged.texture, size, texels, Texel::Byte);
-            gpu.widen(encoder, &staged.view, &self.out.as_ref().expect("ensure_out made it").view, &uniform);
+            gpu.blit(encoder, &gpu.widen, &staged.view, &self.out.as_ref().expect("ensure_out made it").view, &uniform);
             return Ok(());
         }
         match picture {
@@ -306,7 +276,7 @@ impl State {
                     goofi_core::texture::SharedTexel::Byte => {
                         let (staged, uniform) = self.staged(gpu, size);
                         encoder.copy_buffer_to_texture(rows, staged.texture.as_image_copy(), extent);
-                        gpu.widen(encoder, &staged.view, &self.out.as_ref().expect("ensure_out made it").view, &uniform);
+                        gpu.blit(encoder, &gpu.widen, &staged.view, &self.out.as_ref().expect("ensure_out made it").view, &uniform);
                     }
                 }
             }
@@ -320,14 +290,7 @@ impl State {
     fn staged(&mut self, gpu: &Gpu, size: (u32, u32)) -> (Target, wgpu::Buffer) {
         if !self.staged.as_ref().is_some_and(|(held, _)| held.size == size) {
             let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-            let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("out_size"),
-                size: 8,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            gpu.queue.write_buffer(&uniform, 0, &[(size.0 as f32).to_le_bytes(), (size.1 as f32).to_le_bytes()].concat());
-            self.staged = Some((Target::new(gpu, "node picture", size, Texel::Byte.format(), usage), uniform));
+            self.staged = Some((Target::new(&gpu.device, "node picture", size, Texel::Byte.format(), usage), gpu.size_uniform("out_size", size)));
         }
         let (target, uniform) = self.staged.as_ref().expect("made above");
         (Target { view: target.view.clone(), texture: target.texture.clone(), size }, uniform.clone())
@@ -346,7 +309,7 @@ impl State {
         // Validate every readback before allocating textures or changing the current rings.
         for w in Want::ALL {
             if let Some((width, height)) = wants[w as usize] {
-                let bytes = u64::from(padded_row(width, w.texel())) * u64::from(height);
+                let bytes = u64::from(padded_row(width, texel_bytes(w.format()))) * u64::from(height);
                 if bytes > gpu.device.limits().max_buffer_size {
                     return Err(format!("readback: {width} by {height} exceeds the GPU buffer limit"));
                 }
@@ -357,8 +320,8 @@ impl State {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST;
-            self.out = Some(Target::new(gpu, "out", size, crate::gpu::FORMAT, usage));
-            let fresh = || Target::new(gpu, "state", size, crate::gpu::FORMAT, usage);
+            self.out = Some(Target::new(&gpu.device, "out", size, crate::gpu::FORMAT, usage));
+            let fresh = || Target::new(&gpu.device, "state", size, crate::gpu::FORMAT, usage);
             self.buffers = (0..buffers).map(|_| [fresh(), fresh()]).collect();
             self.count = 0;
             self.reads = [None, None, None, None];
@@ -388,14 +351,14 @@ impl State {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let (size, format) = ((up.width, up.height), up.texel.format());
         if self.uploads[k].as_ref().is_none_or(|t| t.size != size || t.texture.format() != format) {
-            self.uploads[k] = Some(Target::new(gpu, "upload", size, format, usage));
+            self.uploads[k] = Some(Target::new(&gpu.device, "upload", size, format, usage));
         }
         write_texels(gpu, &self.uploads[k].as_ref().expect("just made").texture, size, &up.texels, up.texel);
         match &up.layout {
             Some((n, texels)) => {
                 let size = (*n, 1);
                 if self.layouts[k].as_ref().is_none_or(|t| t.size != size) {
-                    self.layouts[k] = Some(Target::new(gpu, "layout", size, crate::gpu::FORMAT, usage));
+                    self.layouts[k] = Some(Target::new(&gpu.device, "layout", size, crate::gpu::FORMAT, usage));
                 }
                 write_texels(gpu, &self.layouts[k].as_ref().expect("just made").texture, size, texels, Texel::Half);
             }
@@ -446,13 +409,14 @@ impl<'a> Made<'a> {
     }
 }
 
-/// Encode the copy of an RGBA16F `texture` of `size` into `buffer`, at the row pitch a copy takes.
+/// Encode the copy of `texture` of `size` into `buffer`, at the row pitch a copy takes.
 pub(crate) fn copy_out(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, buffer: &wgpu::Buffer, size: (u32, u32)) {
+    let pitch = padded_row(size.0, texel_bytes(texture.format()));
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded_row(size.0, 8)), rows_per_image: None },
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pitch), rows_per_image: None },
         },
         wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
     );
@@ -482,9 +446,10 @@ pub(crate) fn pictures(gpu: &Gpu, buffers: &[(wgpu::Buffer, (u32, u32))]) -> Vec
                 return Err("the device refused to map a node's input".to_string());
             }
             let texels = buffer.slice(..).get_mapped_range().map_err(|e| format!("a node's input: {e:?}"))?;
+            let texel = texel_bytes(crate::gpu::FORMAT);
             let mut bytes = Vec::with_capacity(size.0 as usize * size.1 as usize * 16);
-            for row in texels.chunks_exact(padded_row(size.0, 8) as usize) {
-                for half in row[..size.0 as usize * 8].chunks_exact(2) {
+            for row in texels.chunks_exact(padded_row(size.0, texel) as usize) {
+                for half in row[..(size.0 * texel) as usize].chunks_exact(2) {
                     bytes.extend(half::f16::from_bits(u16::from_le_bytes([half[0], half[1]])).to_f32().to_le_bytes());
                 }
             }
@@ -506,7 +471,7 @@ fn write_texels(gpu: &Gpu, texture: &wgpu::Texture, size: (u32, u32), texels: &[
     gpu.queue.write_texture(
         texture.as_image_copy(),
         texels,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.0 * texel.bytes()), rows_per_image: None },
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.0 * texel_bytes(texel.format())), rows_per_image: None },
         wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
     );
 }
@@ -523,12 +488,6 @@ impl Texel {
         match self {
             Texel::Half => crate::gpu::FORMAT,
             Texel::Byte => wgpu::TextureFormat::Rgba8Unorm,
-        }
-    }
-    fn bytes(self) -> u32 {
-        match self {
-            Texel::Half => 8,
-            Texel::Byte => 4,
         }
     }
 }
@@ -562,17 +521,7 @@ impl Upload {
         let unit = p.format.bytes_per_channel();
         let width = p.width as usize;
         let (texel, texels) = if unit == 1 {
-            let mut texels = vec![255; width * p.height as usize * 4];
-            for (row, out) in p.bytes.chunks_exact(p.stride).zip(texels.chunks_exact_mut(width * 4)) {
-                if channels == 4 {
-                    out.copy_from_slice(&row[..width * 4]);
-                } else {
-                    for (pixel, texel) in row[..width * 3].chunks_exact(3).zip(out.chunks_exact_mut(4)) {
-                        texel[..3].copy_from_slice(pixel);
-                    }
-                }
-            }
-            (Texel::Byte, texels)
+            (Texel::Byte, p.to_rgba8())
         } else {
             let mut texels = Vec::with_capacity(width * p.height as usize * 8);
             for row in p.bytes.chunks_exact(p.stride) {

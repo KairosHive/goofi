@@ -1,5 +1,5 @@
 //! The graphics engine behind the `Engine` seam: shader nodes on the GPU, one device, one render
-//! thread, no window. The engine (this file) owns the library, the plan and the clock; the render
+//! thread, and a window on the window thread per `Window` node. The engine (this file) owns the library, the plan and the clock; the render
 //! thread (`runtime`) owns the textures and draws; a node's control half (`half`) is a thread of
 //! its own, parked on the node's door — the same one the audio engine uses.
 
@@ -34,7 +34,7 @@ use scan::Class;
 /// harness's `render` — is why every frame's instant is written beside the video.
 const FPS_RANGE: std::ops::RangeInclusive<u32> = 1..=240;
 
-pub use goofi_supervisor::timing::Clock;
+use goofi_supervisor::timing::Clock;
 
 /// The timing door: what the engine is doing, for `session status`.
 #[derive(serde::Serialize)]
@@ -91,6 +91,15 @@ pub(crate) struct Opened {
     pub(crate) surface: Option<Arc<wgpu::Surface<'static>>>,
 }
 
+impl Opened {
+    /// The surface first, then the window, on the window thread.
+    fn close(self, ui: &goofi_window::Ui) {
+        drop(self.surface);
+        let id = self.id;
+        ui.post(move |host| host.close_window(id));
+    }
+}
+
 pub struct GraphicsEngine {
     hub: Arc<goofi_transport::Hub>,
     instance: String,
@@ -101,7 +110,7 @@ pub struct GraphicsEngine {
     /// The pace a tap is read back at, written at settle from `system.viewer_fps`.
     viewer_fps: Arc<AtomicU32>,
     shared: Arc<Shared>,
-    /// The interpreters a Python node is probed with, and the one its child runs in.
+    /// Every registered node type, by its type name.
     pub(crate) classes: HashMap<String, Arc<Class>>,
     /// The file and stamp each class was registered from, so a rescan skips one that did not
     /// move rather than validating and recompiling every shipped shader for one edit elsewhere.
@@ -387,21 +396,13 @@ impl GraphicsEngine {
                 (*uid, (size, view.nodes.get(uid).map(place_of).unwrap_or_default()))
             })
             .collect();
+        // A window no longer wanted closes, and so does one wanted at a new place.
         for uid in self.windows.keys().copied().collect::<Vec<_>>() {
-            if !want.contains_key(&uid) {
-                let opened = self.windows.remove(&uid).expect("just listed");
-                drop(opened.surface);
-                let id = opened.id;
-                ui.post(move |host| host.close_window(id));
+            if want.get(&uid).is_none_or(|(_, place)| self.windows[&uid].place != *place) {
+                self.windows.remove(&uid).expect("just listed").close(&ui);
             }
         }
         for (uid, (size, place)) in want {
-            if self.windows.get(&uid).is_some_and(|held| held.place != place) {
-                let opened = self.windows.remove(&uid).expect("just found");
-                drop(opened.surface);
-                let id = opened.id;
-                ui.post(move |host| host.close_window(id));
-            }
             match self.windows.get_mut(&uid) {
                 Some(held) if held.size == size => {}
                 Some(held) => {
@@ -567,8 +568,8 @@ impl Engine for GraphicsEngine {
         // Windows first: a screen is a reader, so one opened here must be in THIS plan's demand.
         let sizes = plan::sizes(view, &self.live);
         let refused = self.follow_windows(view, &sizes);
+        let (plan, mut faults) = plan::compile(view, &self.live, &self.windows, &sizes, &self.gpu);
         self.sizes = sizes;
-        let (plan, mut faults) = plan::compile(view, &self.live, &self.windows, &self.gpu);
         faults.extend(refused);
         // The render thread's word, as it last said it; a node gone since is not in the plan.
         if let Some(said) = self.troubles.take() {
@@ -633,9 +634,7 @@ impl Engine for GraphicsEngine {
         let windows = std::mem::take(&mut self.windows);
         if let Some(ui) = self.ui.take() {
             for opened in windows.into_values() {
-                drop(opened.surface);
-                let id = opened.id;
-                ui.post(move |host| host.close_window(id));
+                opened.close(&ui);
             }
         }
         self.live.clear();

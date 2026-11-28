@@ -26,7 +26,7 @@ mod platform;
 #[path = "mac.rs"]
 mod platform;
 
-pub use raw_window_handle as rwh;
+use raw_window_handle as rwh;
 
 type Job = Box<dyn FnOnce(&mut Host) + Send>;
 type Handler = Box<dyn FnMut()>;

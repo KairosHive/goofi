@@ -148,13 +148,14 @@ impl Plan {
     }
 }
 
-/// The order, the sizes and the wiring, from settled state. A node whose class answers `feedback`
+/// The order and the wiring from settled state, and each stage's size from `sizes`. A node whose class answers `feedback`
 /// ignores its in-edges and runs first, reading its producer's texture as the last tick left it;
 /// a loop with no such node is excluded and named.
 pub fn compile(
     view: &GraphView<'_>,
     live: &HashMap<Uid, Instance>,
     windows: &HashMap<Uid, crate::Opened>,
+    sizes: &HashMap<Uid, (u32, u32)>,
     gpu: &Gpu,
 ) -> (Plan, Vec<(Uid, String)>) {
     let wires = texture_wires(view, live);
@@ -182,7 +183,6 @@ pub fn compile(
         .collect();
     faults.extend(mine.iter().map(|u| (*u, "wired to its own output, so it does not render".to_string())));
 
-    let sizes = sizes(view, live);
     let at: HashMap<Uid, usize> = order.iter().enumerate().map(|(i, u)| (*u, i)).collect();
     let mut stages = Vec::with_capacity(order.len());
     for uid in &order {

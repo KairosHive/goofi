@@ -15,7 +15,7 @@ use goofi_runtime::{Cx, Executor, Fault, HostExecutor, Out, Ticked};
 use goofi_core::texture::{PixelFormat, Pixels, Texture};
 use goofi_core::{Data, Meta};
 use goofi_supervisor::sync::{Condvar, Mailbox, Mutex, Stack};
-pub use crate::resources::Upload;
+use crate::resources::Upload;
 use crate::gpu::Want;
 use crate::resources::Readback;
 

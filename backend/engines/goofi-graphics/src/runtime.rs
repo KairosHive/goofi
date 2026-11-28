@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use goofi_core::node::Uid;
 
-use crate::gpu::{padded_row, Gpu, Want};
+use crate::gpu::{size_bytes, Gpu, Want};
 use crate::half::Cells;
 use crate::resources::{Readback, Slot, State, FAILED, PENDING, READY};
 use crate::plan::{Input, Pass, Plan};
@@ -27,6 +27,8 @@ use crate::shader;
 
 /// What the graph asks of the render thread. Applied at the top of a tick, so no op waits on one.
 pub enum Cmd {
+    /// A birth's GPU state. The `usize` is the byte length of its uniform block, zero for a node
+    /// that declares none.
     Insert(Uid, usize),
     Remove(Uid),
     Plan(Plan),
@@ -85,11 +87,10 @@ impl Timer {
             return None;
         }
         let size = u64::from(wgpu::QUERY_SET_MAX_QUERIES) * 8;
-        let buffer = |label, usage| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         Some(Timer {
             set: gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("pass times"), ty: wgpu::QueryType::Timestamp, count: wgpu::QUERY_SET_MAX_QUERIES }),
-            resolved: buffer("pass times resolved", wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            read: buffer("pass times read", wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+            resolved: gpu.buffer("pass times resolved", size, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: gpu.buffer("pass times read", size, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
             flight: Vec::new(),
             ready: Arc::new(AtomicU8::new(PENDING)),
         })
@@ -203,13 +204,6 @@ impl Runtime {
         }
     }
 
-    /// A birth's GPU state. `params` is the byte length of its uniform block, zero for a node
-    /// that declares none.
-    fn insert(&mut self, uid: Uid, params: usize) {
-        let state = State::new(&self.gpu, params);
-        self.states.insert(uid, state);
-    }
-
     /// A node leaves, and the WHOLE plan goes with it: `Input::Stage` is an index into it. The
     /// settle that ends the batch builds the next one, and until it does this engine draws nothing.
     fn remove(&mut self, uid: Uid) {
@@ -269,7 +263,9 @@ impl Runtime {
     fn drain_inbox(&mut self) {
         while let Ok(cmd) = self.inbox.try_recv() {
             match cmd {
-                Cmd::Insert(uid, params) => self.insert(uid, params),
+                Cmd::Insert(uid, params) => {
+                    self.states.insert(uid, State::new(&self.gpu, params));
+                }
                 Cmd::Remove(uid) => self.remove(uid),
                 Cmd::Plan(plan) => self.set_plan(plan),
                 Cmd::Ui(ui) => self.ui = ui,
@@ -487,8 +483,7 @@ impl Runtime {
                 }
                 self.gpu.queue.write_buffer(&state.time, 0, &(self.time.position_at(t) as f32).to_le_bytes());
                 self.gpu.queue.write_buffer(&state.frame, 0, &state.count.to_le_bytes());
-                let res = [(stage.size.0 as f32).to_le_bytes(), (stage.size.1 as f32).to_le_bytes()].concat();
-                self.gpu.queue.write_buffer(&state.resolution, 0, &res);
+                self.gpu.queue.write_buffer(&state.resolution, 0, &size_bytes(stage.size));
                 if let Some(buf) = &state.params {
                     let ranges = &state.ranges[..state.ranges.len().min(stage.arrays)];
                     let bytes = shader::uniform_bytes(stage.decls, &stage.cells.params, ranges);
@@ -549,7 +544,7 @@ impl Runtime {
                 if let Some(frame) = self.acquire(id, &surface, size) {
                     let chain = &self.chains[&id];
                     let view = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(chain.format), ..Default::default() });
-                    self.gpu.blit_with(&mut encoder, &chain.pipeline, &out_view, &view, &chain.out_size);
+                    self.gpu.blit(&mut encoder, &chain.pipeline, &out_view, &view, &chain.out_size);
                     shown.push((id, frame));
                 }
             }
@@ -564,20 +559,8 @@ impl Runtime {
                 ring.reclaim();
                 let Some(slot) = ring.free.pop_back() else { continue };
                 tapped |= tap;
-                let (width, height) = slot.texture.size;
-                self.gpu.blit(&mut encoder, w, &out_view, &slot.texture.view, &ring.out_size);
-                encoder.copy_texture_to_buffer(
-                    slot.texture.texture.as_image_copy(),
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &slot.buffer,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(padded_row(width, w.texel())),
-                            rows_per_image: None,
-                        },
-                    },
-                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-                );
+                self.gpu.blit(&mut encoder, &self.gpu.blits[w as usize], &out_view, &slot.texture.view, &ring.out_size);
+                crate::resources::copy_out(&mut encoder, &slot.texture.texture, &slot.buffer, slot.texture.size);
                 started.push((stage.uid, w, slot));
             }
         }
@@ -647,7 +630,7 @@ impl Runtime {
                     while ring.flight.front().is_some_and(|slot| slot.ready.load(Ordering::Acquire) != PENDING) {
                         let slot = ring.flight.pop_front().expect("the front was answered");
                         match slot.ready.load(Ordering::Acquire) {
-                            READY => finished.push(ring.hand(slot, w, 0, sfreq)),
+                            READY => finished.push(ring.hand(slot, w, sfreq)),
                             // A map the device refused was never mapped: the slot is free again,
                             // and the stage says so rather than holding its ring for ever.
                             _ => {
@@ -667,7 +650,10 @@ impl Runtime {
                     match w {
                         Want::Screen => {
                             if let (Some(id), Some(ui)) = (window, &self.ui) {
-                                present(self.presenting.entry(id).or_default(), ui, id, readback);
+                                // Latest wins: what this displaces goes back to its ring.
+                                let cell = self.presenting.entry(id).or_default();
+                                drop(cell.frame.put(Box::new(readback)));
+                                post(cell, ui, id);
                             }
                         }
                         Want::Record => {
@@ -744,21 +730,8 @@ impl Chain {
         if let Some(refused) = pollster::block_on(refused.pop()) {
             return Err(refused.to_string());
         }
-        let out_size = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("screen size"),
-            size: 8,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        gpu.queue.write_buffer(&out_size, 0, &[(size.0 as f32).to_le_bytes(), (size.1 as f32).to_le_bytes()].concat());
-        Ok(Chain { pipeline: gpu.screen_blit(format), _surface: surface, size, format, out_size, stale: false })
+        Ok(Chain { pipeline: gpu.screen_blit(format), _surface: surface, size, format, out_size: gpu.size_uniform("screen size", size), stale: false })
     }
-}
-
-/// Hand the screen the newest frame, latest-wins: what this displaces goes back to its ring.
-fn present(cell: &Arc<Present>, ui: &goofi_window::Ui, id: goofi_window::Id, frame: Readback) {
-    drop(cell.frame.put(Box::new(frame)));
-    post(cell, ui, id);
 }
 
 /// Tell the window thread what the cell holds, with at most ONE job outstanding: a job per frame

@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use goofi_supervisor::sync::Mutex;
 
+use crate::resources::Target;
+
 /// Every texture in the engine.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -33,22 +35,6 @@ impl Want {
             Want::Tap => wgpu::TextureFormat::Rgba32Float,
             Want::TapU8 => wgpu::TextureFormat::Rgba8Unorm,
             Want::Record => wgpu::TextureFormat::Rgba8Unorm,
-        }
-    }
-
-    /// How many frames this reader keeps in flight: two, so a copy is started while the last is
-    /// still on the device or in its reader's hands, and no due frame waits for a slot.
-    pub const fn depth(self) -> usize {
-        2
-    }
-
-    /// What one texel takes in that format.
-    pub const fn texel(self) -> u32 {
-        match self {
-            Want::Screen => 4,
-            Want::Tap => 16,
-            Want::TapU8 => 4,
-            Want::Record => 4,
         }
     }
 }
@@ -112,10 +98,10 @@ pub struct Gpu {
     pub sampler: wgpu::Sampler,
     /// What an unwired texture input reads: present, transparent, never an error.
     pub blank: wgpu::TextureView,
-    /// One conversion pipeline per [`Want`], and the layout the source texture binds through.
-    blits: [wgpu::RenderPipeline; 4],
+    /// One conversion pipeline per [`Want`], indexed by it.
+    pub blits: [wgpu::RenderPipeline; 4],
     /// The pass that draws an 8-bit picture into a stage's output, in the engine's own format.
-    widen: wgpu::RenderPipeline,
+    pub widen: wgpu::RenderPipeline,
     /// The `screen` pass per surface format a window turned out to want, made at its first frame.
     screens: Mutex<HashMap<wgpu::TextureFormat, Arc<wgpu::RenderPipeline>>>,
     blit_module: wgpu::ShaderModule,
@@ -185,23 +171,8 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let blank = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("blank"),
-            size: one_texel(),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            blank.as_image_copy(),
-            &[0u8; 8],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: None },
-            one_texel(),
-        );
-        let blank = blank.create_view(&Default::default());
+        // Never written: the device zeroes a texture before its first read.
+        let blank = Target::new(&device, "blank", (1, 1), FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST).view;
 
         let uniform = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
@@ -296,25 +267,6 @@ impl Gpu {
         })
     }
 
-    /// One conversion pass, encoded: `src` into `into`, in the format `want` reads and at the
-    /// size `out_size` holds — which the caller owns, because the pass reads it on the device.
-    pub fn blit(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        want: Want,
-        src: &wgpu::TextureView,
-        into: &wgpu::TextureView,
-        out_size: &wgpu::Buffer,
-    ) {
-        self.blit_with(encoder, &self.blits[want as usize], src, into, out_size);
-    }
-
-    /// One pass, encoded: the 8-bit picture `src` into the stage output `into`, of the same size
-    /// that `out_size` holds.
-    pub fn widen(&self, encoder: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, into: &wgpu::TextureView, out_size: &wgpu::Buffer) {
-        self.blit_with(encoder, &self.widen, src, into, out_size);
-    }
-
     /// A surface onto a window, from the handles its screen answered. Made where the handles
     /// are valid — the window thread — and used from the render thread.
     pub fn surface(&self, handles: goofi_window::Handles) -> Result<wgpu::Surface<'static>, String> {
@@ -336,8 +288,10 @@ impl Gpu {
             .clone()
     }
 
-    pub fn blit_with(&self, encoder: &mut wgpu::CommandEncoder, with: &wgpu::RenderPipeline, src: &wgpu::TextureView,
-                     into: &wgpu::TextureView, out_size: &wgpu::Buffer) {
+    /// One conversion pass, encoded: `src` into `into` through `with`, at the size `out_size`
+    /// holds — which the caller owns, because the pass reads it on the device.
+    pub fn blit(&self, encoder: &mut wgpu::CommandEncoder, with: &wgpu::RenderPipeline, src: &wgpu::TextureView,
+                into: &wgpu::TextureView, out_size: &wgpu::Buffer) {
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.blit_group,
@@ -350,6 +304,18 @@ impl Gpu {
         pass.set_pipeline(with);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// A buffer of `size` bytes, not mapped.
+    pub fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+    }
+
+    /// The `vec2f` uniform a pass reads its destination size from, holding `size`.
+    pub fn size_uniform(&self, label: &str, size: (u32, u32)) -> wgpu::Buffer {
+        let buffer = self.buffer(label, 8, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        self.queue.write_buffer(&buffer, 0, &size_bytes(size));
+        buffer
     }
 
     /// Group 0 is the frame's own: time, the frame count, resolution, the sampler, and the params
@@ -459,8 +425,14 @@ pub fn clear_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, views: &[wgpu::Text
     })
 }
 
-fn one_texel() -> wgpu::Extent3d {
-    wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }
+/// A size as the `vec2f` a pass reads it as.
+pub fn size_bytes((w, h): (u32, u32)) -> Vec<u8> {
+    [(w as f32).to_le_bytes(), (h as f32).to_le_bytes()].concat()
+}
+
+/// What one texel of `format` takes. Every format the engine uses is an uncompressed colour one.
+pub fn texel_bytes(format: wgpu::TextureFormat) -> u32 {
+    format.block_copy_size(None).expect("an uncompressed colour format")
 }
 
 /// A `copy_texture_to_buffer` row pitch: the GPU pads every row to 256 bytes.
