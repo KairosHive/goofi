@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BIN, E2E_HOME } from '../playwright.config';
-import { closeSplit, resetPatch, splitRight, waitForApp } from '../lib/app';
+import { appReady, closeSplit, resetPatch, setPanelType, splitRight, waitForApp } from '../lib/app';
 import { dismiss, spawnSh, stateOf } from '../lib/harness';
 
 /**
@@ -23,14 +23,11 @@ import { dismiss, spawnSh, stateOf } from '../lib/harness';
 
 /** Make the last panel an agent panel and wait for it to attach. A fresh agent panel claims a
  * running instance no other panel is showing — which is what makes closing and reopening one a
- * re-attach rather than a relaunch. */
-async function openAgentPanel(page: Page): Promise<void> {
-	const panels = await page.evaluate(() => (window as any).goofi.query.panels());
-	await page.evaluate(
-		(id) => (window as any).goofi.commands.setPanelType(id, 'agent'),
-		panels[panels.length - 1].panelId
-	);
-	await expect(page.getByTestId('agent-terminal')).toBeVisible();
+ * re-attach rather than a relaunch. Before any instance exists, the panel shows its launcher
+ * instead: `shows` names the test id to wait for. */
+async function openAgentPanel(page: Page, shows: 'agent-terminal' | 'agent-launcher' = 'agent-terminal'): Promise<void> {
+	await setPanelType(page, 'agent', { last: true });
+	await expect(page.getByTestId(shows)).toBeVisible();
 }
 
 /** Type a line into the terminal and wait for the CHILD's answer to it. */
@@ -80,7 +77,7 @@ test('a harness runs in a panel, and its transcript survives closing that panel'
 	let threw = true;
 	try {
 		await splitRight(page);
-		await openAgentPanelLater(page);
+		await openAgentPanel(page, 'agent-launcher');
 
 		// Named, and therefore clean — so everything after this point that does NOT move the dot is
 		// proven to be viewpoint rather than authoring.
@@ -193,16 +190,6 @@ test('a harness runs in a panel, and its transcript survives closing that panel'
 	}
 });
 
-/** As `openAgentPanel`, but before any instance exists: the panel shows its launcher instead. */
-async function openAgentPanelLater(page: Page): Promise<void> {
-	const panels = await page.evaluate(() => (window as any).goofi.query.panels());
-	await page.evaluate(
-		(id) => (window as any).goofi.commands.setPanelType(id, 'agent'),
-		panels[panels.length - 1].panelId
-	);
-	await expect(page.getByTestId('agent-launcher')).toBeVisible();
-}
-
 /** The terminal's own grid box, and the box the panel gives it — both in CSS pixels, the host's
  *  measured as a CONTENT box so its padding is not counted as unused screen. */
 const boxes = (page: Page): Promise<{ grid: [number, number]; host: [number, number] }> =>
@@ -226,7 +213,7 @@ test('a freshly launched harness is sized to its panel, with no manual resize', 
 	let threw = true;
 	try {
 		await splitRight(page);
-		await openAgentPanelLater(page);
+		await openAgentPanel(page, 'agent-launcher');
 		id = await spawnSh(page);
 		await expect(page.getByTestId('agent-terminal')).toBeVisible();
 
@@ -270,7 +257,7 @@ test('a harness that dies hands its panel back to the launcher, and says why', a
 	let threw = true;
 	try {
 		await splitRight(page);
-		await openAgentPanelLater(page);
+		await openAgentPanel(page, 'agent-launcher');
 		id = await spawnSh(page);
 		await expect(page.getByTestId('agent-terminal')).toBeVisible();
 
@@ -320,7 +307,7 @@ test('a second view of one harness is live, and both views see the same stream',
 		// A second tab attaches to the SAME instance and is handed the replay tail — the
 		// transcript so far — and the live stream after it…
 		await second.goto('/');
-		await second.waitForFunction(() => (window as any).goofi?.query.nodeTypes()?.length > 0);
+		await appReady(second);
 		await expect(second.getByTestId('agent-terminal')).toBeVisible();
 		await expect(second.getByTestId('agent-terminal')).toContainText('goofifirst');
 		await say(second, 'second');

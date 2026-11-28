@@ -1,4 +1,6 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
 
 /**
  * One RPC over its OWN `/control` socket, independent of the app's client.
@@ -33,6 +35,15 @@ export async function rawCall(page: Page, op: string, payload: unknown = {}): Pr
 /** The manager's own document — the truth a replica is judged against. */
 export async function backendDoc(page: Page): Promise<any> {
 	return (await rawCall(page, 'session state')).result;
+}
+
+/** Write a Python node file into the session workspace's `nodes_signal`, and rescan the library. */
+export async function writeNode(page: Page, file: string, text: string): Promise<void> {
+	const status = (await rawCall(page, 'session status')).result;
+	const source = path.join(status.workspace, 'nodes_signal', file);
+	fs.mkdirSync(path.dirname(source), { recursive: true });
+	fs.writeFileSync(source, text);
+	expect((await rawCall(page, 'library refresh')).error).toBeUndefined();
 }
 
 /** The uids the manager holds, sorted. */

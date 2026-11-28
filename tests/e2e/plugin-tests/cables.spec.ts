@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { appReady, splitRight, closeSplit, restorePanelType } from '../lib/app';
+import { appReady, splitRight, closeSplit, restorePanelType, setPanelType } from '../lib/app';
 import { addNode, waitForNode } from '../lib/goofi';
 import { backendDoc, rawCall } from '../lib/raw';
 
@@ -18,11 +18,7 @@ test('a node dropped on a cable row names that cable as its device', async ({ pa
 		await waitForNode(page, out);
 		await splitRight(page);
 		split = true;
-		await page.evaluate(() => {
-			const g = (window as any).goofi;
-			const panels = g.query.panels();
-			g.commands.setPanelType(panels[panels.length - 1].panelId, 'plugin:virtual-cables:cables');
-		});
+		await setPanelType(page, 'plugin:virtual-cables:cables', { last: true });
 		const panel = page.getByTestId('cables-panel');
 		await expect(panel).toBeVisible();
 		await expect(panel.getByTestId('cables-status')).toContainText('0 cables');

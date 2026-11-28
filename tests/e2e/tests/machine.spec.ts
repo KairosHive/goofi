@@ -11,7 +11,7 @@
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { closeSplit, restorePanelType, splitRight, waitForApp, setPanelType } from '../lib/app';
-import { addNode, nodeParams, nodes, selectNode, waitForNoNode, waitForNode } from '../lib/goofi';
+import { addReadyNode, dropOnRow, nodeParams, nodes, selectNode, waitForNoNode } from '../lib/goofi';
 import { expectIntact } from '../lib/invariants';
 import { backendDoc, rawCall } from '../lib/raw';
 import { swipe, touchSession } from '../lib/touch';
@@ -83,12 +83,7 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await press(desk.getByTestId('variable-group-toggle'));
 		await expect(desk.locator('[data-name="desk.vec"]')).toHaveAttribute('data-control', 'vector');
 		await expect(desk.locator('[data-name="desk.arr"]').getByTestId('variable-type').locator('select')).toHaveValue('list');
-		await page.evaluate(() => {
-			const g = (window as any).goofi;
-			const id = g.query.panels()[0].panelId;
-			g.commands.setPanelType(id, 'control');
-			g.commands.setPanelState(id, { group: 'desk' });
-		});
+		await setPanelType(page, 'control', { state: { group: 'desk' } });
 		await expect(page.getByTestId('control-desk-vec').locator('input')).toHaveCount(3);
 
 		// A machine panel on a patch without a machine starts one, and shows it: the canvas, and
@@ -625,15 +620,11 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 	test.skip(hasTouch, 'a box onto a row is a mouse drag between two panels; the phone has one');
 	await page.goto('/');
 	await waitForApp(page);
-	let osc: string | null = null;
 	try {
 		// The editor on the left, a machine on the right: one state that sets two numbers, and a
 		// playhead born in it, whose variables a param can read.
 		await splitRight(page);
-		await page.evaluate(() => {
-			const g = (window as any).goofi;
-			g.commands.setPanelType(g.query.panels()[1].panelId, 'machine');
-		});
+		await setPanelType(page, 'machine', { last: true });
 		const panel = page.getByTestId('machine-panel');
 		await expect(panel).toHaveAttribute('data-machine', 'machine0');
 		const num = { type: 'num', vmin: 0, vmax: 1 };
@@ -654,8 +645,7 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		const placed = async (): Promise<number[]> => (await machineNamed(page, 'machine0')).states.state0.pos;
 		const before = await placed();
 
-		osc = await addNode(page, 'LFO');
-		await waitForNode(page, osc);
+		const osc = await addReadyNode(page, 'LFO');
 		await selectNode(page, osc);
 		const row = page.getByTestId('param-field-frequency');
 		await row.scrollIntoViewIfNeeded();
@@ -664,13 +654,7 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		// the attributes the state sets; the one picked maps the row to the playhead's element.
 		// The box is back where it was.
 		const name = card.getByTestId('state-card-name');
-		const [a, b] = await Promise.all([name.boundingBox(), row.boundingBox()]);
-		await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
-		await page.mouse.down();
-		await page.mouse.move(a!.x + a!.width / 2 + 30, a!.y + a!.height / 2 + 30, { steps: 4 });
-		await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 12 });
-		await expect(row).toHaveClass(/over/);
-		await page.mouse.up();
+		await dropOnRow(page, name, row);
 		// The drop asks which attribute, in a list the keyboard walks: the second row is `rate`.
 		const pick = page.getByTestId('quick-pick');
 		await expect(pick.getByRole('option', { name: 'rate' })).toBeVisible();
@@ -678,7 +662,7 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		await expect(pick.getByRole('option', { name: 'rate' })).toHaveAttribute('aria-selected', 'true');
 		await page.keyboard.press('Enter');
 		await expect(pick).toHaveCount(0);
-		await expect.poll(async () => (await nodeParams(page, osc!)).lfo.frequency.expression).toBe("sm('beat').rate");
+		await expect.poll(async () => (await nodeParams(page, osc)).lfo.frequency.expression).toBe("sm('beat').rate");
 		expect(await placed()).toEqual(before);
 
 		// In the row's editor, under its label, the completion window opens with the focus, as an
@@ -706,7 +690,7 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		await page.keyboard.press('Control+Space');
 		await expect(win).toBeVisible();
 		await page.keyboard.press('Enter');
-		await expect.poll(async () => (await nodeParams(page, osc!)).lfo.frequency.expression).toBe('vars.beat.gain');
+		await expect.poll(async () => (await nodeParams(page, osc)).lfo.frequency.expression).toBe('vars.beat.gain');
 
 		// Delete goes to the active panel alone: with the box selected in the machine panel it takes
 		// the box and leaves the node selected in the editor; with the editor active, the reverse.
@@ -724,7 +708,6 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		await selectNode(page, osc);
 		await page.keyboard.press('Delete');
 		await waitForNoNode(page, osc);
-		osc = null;
 		await expect(card1).toBeVisible();
 		await expectIntact(page, 'the machine panel beside the editor');
 	} finally {

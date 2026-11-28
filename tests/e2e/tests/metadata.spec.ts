@@ -1,18 +1,13 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
 import { waitForApp } from '../lib/app';
-import { rawCall } from '../lib/raw';
+import { rawCall, writeNode } from '../lib/raw';
 import { addNode, selectNode, updateParam } from '../lib/goofi';
 
 test('metadata fits inline and expands only when it has more to show', async ({ page }) => {
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const status = (await rawCall(page, 'session status')).result;
-		const source = path.join(status.workspace, 'nodes_signal', 'metadata_rows.py');
-		fs.mkdirSync(path.dirname(source), { recursive: true });
-		fs.writeFileSync(source, `import goofi
+		await writeNode(page, 'metadata_rows.py', `import goofi
 import numpy as np
 class MetadataRows(goofi.SignalNode):
     PRODUCER = True
@@ -28,7 +23,6 @@ class MetadataRows(goofi.SignalNode):
             "coordinates": list(range(300)),
         }
 `);
-		expect((await rawCall(page, 'library refresh')).error).toBeUndefined();
 		const uid = await addNode(page, 'MetadataRows');
 		await selectNode(page, uid);
 		const row = (key: string) => page.locator(`[data-meta-key="${key}"]`);

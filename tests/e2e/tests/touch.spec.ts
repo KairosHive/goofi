@@ -12,8 +12,8 @@
 // tests that each name one.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { restorePanelType, waitForApp } from '../lib/app';
-import { addNode, frameSummary, tapNode, waitForNode } from '../lib/goofi';
+import { restorePanelType, setPanelType, waitForApp } from '../lib/app';
+import { addNode, addReadyNode, frameSummary, nodeParams, nodes, selectedCount, tapNode, updateParam, waitForNode } from '../lib/goofi';
 import { rawCall } from '../lib/raw';
 import { emptySpot, pinch, swipe, touchSession } from '../lib/touch';
 import { pane } from '../lib/inspector';
@@ -43,9 +43,7 @@ test('a held parameter opens modulation without toggling its disclosure', async 
 		await expect(summary).toHaveAttribute('aria-expanded', 'false');
 		await expect(choice).toBeVisible();
 		await choice.tap();
-		await expect.poll(() => page.evaluate((id) =>
-			(window as any).goofi.query.graph().nodes.find((n: { uid: string }) => n.uid === id)?.params.lfo.frequency.mode, uid
-		)).toBe('expression');
+		await expect.poll(async () => (await nodeParams(page, uid))?.lfo.frequency.mode).toBe('expression');
 	} finally {
 		await tearDown(page);
 	}
@@ -59,13 +57,9 @@ test('a pinch far out keeps a viewer\'s stream, however small the card draws', a
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const osc = await addNode(page, 'LFO', [40, 200]);
-		await waitForNode(page, osc);
-		await page.evaluate((u) => {
-			const g = (window as any).goofi;
-			g.commands.updateParam(u, 'lfo', 'mode', 'block');
-			g.commands.updateParam(u, 'lfo', 'sfreq', 64);
-		}, osc);
+		const osc = await addReadyNode(page, 'LFO', [40, 200]);
+		await updateParam(page, osc, 'lfo', 'mode', 'block');
+		await updateParam(page, osc, 'lfo', 'sfreq', 64);
 		const card = page.locator(`.svelte-flow__node[data-id="${osc}"]`);
 		await expect(card.locator('.slot-viewer .body')).toBeVisible();
 		await expect.poll(() => frameSummary(page, osc)).not.toBeNull();
@@ -151,37 +145,23 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 		let lfo = '';
 		let lfoName = '';
 		await test.step('a tap selects a node, and the inspector arrives as a sheet', async () => {
-			osc = await addNode(page, 'LFO', [40, 40]);
-			await waitForNode(page, osc);
+			osc = await addReadyNode(page, 'LFO', [40, 40]);
 			await tapNode(page, osc);
-			await expect
-				.poll(() => page.evaluate(() => (window as any).goofi.query.selection().nodes.length))
-				.toBe(1);
+			await expect.poll(() => selectedCount(page)).toBe(1);
 			await expect(pane(page), 'a single selection opens the inspector').toHaveClass(/open/);
 		});
 
 		await test.step('a source is chosen by finger: the fx chip seeds an expression, and = retains it', async () => {
-			lfo = await addNode(page, 'LFO', [40, 260]);
-			await waitForNode(page, lfo);
-			const nameOf = (u: string): Promise<string> =>
-				page.evaluate(
-					(uid) => (window as any).goofi.query.graph().nodes.find((n: { uid: string }) => n.uid === uid)?.name,
-					u
-				);
-			lfoName = await nameOf(lfo);
+			lfo = await addReadyNode(page, 'LFO', [40, 260]);
+			lfoName = (await nodes(page)).find((n) => n.uid === lfo)!.name;
 			await tapNode(page, osc);
 			await expect(pane(page)).toHaveClass(/open/);
 			const field = pane(page).getByTestId('param-field-frequency');
 			// The entry background opens the source controls.
 			await field.tap({ position: { x: 2, y: 2 } });
 			await expect(field.getByTestId('param-more'), 'the background opened the source row').toBeVisible();
-			const frequency = (key: 'mode' | 'expression'): Promise<unknown> =>
-				page.evaluate(
-					([u, k]) =>
-						(window as any).goofi.query.graph().nodes.find((n: { uid: string }) => n.uid === u)?.params
-							.lfo.frequency[k],
-					[osc, key] as const
-				);
+			const frequency = async (key: 'mode' | 'expression'): Promise<unknown> =>
+				(await nodeParams(page, osc))?.lfo.frequency[key];
 			await field.getByTestId('param-mode-expression').tap();
 			await expect.poll(() => frequency('mode')).toBe('expression');
 			await expect
@@ -202,16 +182,7 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			const at = (await row.boundingBox())!;
 			const to = { x: Math.round(at.x + at.width / 2), y: Math.round(at.y + at.height / 2) };
 			await swipe(page, { x: Math.round(card.x + card.width / 2), y: Math.round(card.y + card.height / 2) }, to);
-			await expect
-				.poll(() =>
-					page.evaluate(
-						(u) =>
-							(window as any).goofi.query.graph().nodes.find((n: { uid: string }) => n.uid === u)?.params
-								.lfo.amplitude.expression,
-						osc
-					)
-				)
-				.toBe(`nd('${lfoName}')`);
+			await expect.poll(async () => (await nodeParams(page, osc))?.lfo.amplitude.expression).toBe(`nd('${lfoName}')`);
 		});
 
 		await test.step('a long press on a control tells what it does, and does NOT do it', async () => {
@@ -261,9 +232,7 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			// selected, so re-tapping it changes nothing. That is what "not an off-switch" means — the
 			// dismissal lasts exactly until the next selection.
 			await page.evaluate(() => (window as any).goofi.commands.clearSelection());
-			await expect
-				.poll(() => page.evaluate(() => (window as any).goofi.query.selection().nodes.length))
-				.toBe(0);
+			await expect.poll(() => selectedCount(page)).toBe(0);
 			await tapNode(page, osc);
 			await expect(pane(page), 'a dismiss is not an off-switch').toHaveClass(/open/);
 		});
@@ -286,10 +255,8 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 				await g.commands.addVariable('desk.level', 0.5, {
 					kind: 'knob', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 3, h: 3
 				});
-				const panel = g.query.panels()[0];
-				g.commands.setPanelType(panel.panelId, 'control');
-				g.commands.setPanelState(panel.panelId, { group: 'desk' });
 			});
+			await setPanelType(page, 'control', { state: { group: 'desk' } });
 			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
 			await page.getByTestId('control-edit-toggle').tap();
 			const knob = page.getByTestId('control-desk-level');
@@ -391,8 +358,7 @@ test('a viewer panel\'s strip is one group that slides as a whole, under a short
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const c = await addNode(page, 'signal:Constant', [40, 200]);
-		await waitForNode(page, c);
+		const c = await addReadyNode(page, 'signal:Constant', [40, 200]);
 		await page.evaluate((u) => {
 			const g = (window as any).goofi;
 			const p = g.query.panels()[0].panelId;
@@ -419,8 +385,7 @@ test('a finger held on a viewer reads it, and follows as it moves, without movin
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const c = await addNode(page, 'signal:Constant', [40, 200]);
-		await waitForNode(page, c);
+		const c = await addReadyNode(page, 'signal:Constant', [40, 200]);
 		await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'constant', 'shape', '4,4'), c);
 		await rawCall(page, 'node edit', { node: c, viewer: [{ slot: 'out', kind: 'image' }] });
 		const card = page.locator(`.svelte-flow__node[data-id="${c}"]`);
@@ -448,12 +413,8 @@ test('a finger held on a viewer reads it, and follows as it moves, without movin
 test('a held slot or control element is picked for reference, and a held param takes it', async ({ page }) => {
 	await page.goto('/');
 	await waitForApp(page);
-	const param = (u: string, name: string, key: 'mode' | 'expression'): Promise<unknown> =>
-		page.evaluate(
-			([uid, n, k]) =>
-				(window as any).goofi.query.graph().nodes.find((x: { uid: string }) => x.uid === uid)?.params.lfo[n][k],
-			[u, name, key] as const
-		);
+	const param = async (u: string, name: string, key: 'mode' | 'expression'): Promise<unknown> =>
+		(await nodeParams(page, u))?.lfo[name][key];
 	const centre = async (l: Locator) => {
 		const b = (await l.boundingBox())!;
 		return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };
@@ -483,9 +444,7 @@ test('a held slot or control element is picked for reference, and a held param t
 			await expect(input, 'the taps opened the field and kept it').toBeFocused();
 			await input.fill('carrier');
 			await input.press('Enter');
-			await expect
-				.poll(() => page.evaluate((u) => (window as any).goofi.query.graph().nodes.find((n: { uid: string }) => n.uid === u)?.name, lfo))
-				.toBe('carrier');
+			await expect.poll(async () => (await nodes(page)).find((n) => n.uid === lfo)?.name).toBe('carrier');
 		});
 
 		await test.step('a held output slot is picked, and a held param reads it', async () => {
@@ -513,10 +472,8 @@ test('a held slot or control element is picked for reference, and a held param t
 				await g.commands.addVariable('desk.level', 0.5, {
 					kind: 'knob', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 3, h: 3
 				});
-				const panel = g.query.panels()[0];
-				g.commands.setPanelType(panel.panelId, 'control');
-				g.commands.setPanelState(panel.panelId, { group: 'desk' });
 			});
+			await setPanelType(page, 'control', { state: { group: 'desk' } });
 			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
 			await page.getByTestId('control-edit-toggle').tap();
 			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'false');

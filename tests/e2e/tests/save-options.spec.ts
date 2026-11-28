@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { waitForApp } from '../lib/app';
-import { rawCall, backendDoc } from '../lib/raw';
+import { rawCall, backendDoc, writeNode } from '../lib/raw';
 import { addNode, selectNode } from '../lib/goofi';
 
 test('save dialogs and axis presets keep the user in control', async ({ page }) => {
@@ -93,11 +93,7 @@ test('save dialogs and axis presets keep the user in control', async ({ page }) 
 		await page.getByTestId('topbar-load').click();
 		await browser.getByRole('button', { name: 'Cancel' }).click();
 
-		const status = (await rawCall(page, 'session status')).result;
-		const source = path.join(status.workspace, 'nodes_signal', 'save_choice.py');
-		fs.mkdirSync(path.dirname(source), { recursive: true });
-		fs.writeFileSync(source, 'import goofi\nclass SaveChoice(goofi.SignalNode):\n    OUTPUTS = {"out": goofi.DataType.ARRAY}\n');
-		expect((await rawCall(page, 'library refresh')).error).toBeUndefined();
+		await writeNode(page, 'save_choice.py', 'import goofi\nclass SaveChoice(goofi.SignalNode):\n    OUTPUTS = {"out": goofi.DataType.ARRAY}\n');
 		const custom = await addNode(page, 'SaveChoice', [300, 0]);
 		await selectNode(page, custom);
 		await page.getByTestId('save-to-library').click();

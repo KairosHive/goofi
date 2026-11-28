@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { waitForApp, resetPatch } from '../lib/app';
-import { addNode, selectNode, waitForNode } from '../lib/goofi';
+import { addLink, addReadyNode, selectNode } from '../lib/goofi';
 
 /* The cable gestures of the node canvas: a node put into a cable, a cable put onto a cable, the
  * swap between two slots of a node, and the Ctrl-drag that unplugs a slot. Each is asked of the
@@ -38,17 +38,13 @@ async function drag(page: Page, from: At, to: At, opts: { ctrl?: boolean; held?:
 	if (opts.ctrl) await page.keyboard.up('Control');
 }
 
-const link = (page: Page, a: string, slotOut: string, b: string, slotIn: string): Promise<void> =>
-	page.evaluate((l) => (window as any).goofi.commands.addLink(l), { node_out: a, slot_out: slotOut, node_in: b, slot_in: slotIn });
-
 test('cables are inserted into, replaced, swapped and unplugged by drags', async ({ page }) => {
 	await page.goto('/');
 	await waitForApp(page);
 	try {
 		const names: Record<string, string> = {};
 		const born = async (name: string, type: string, pos: [number, number]): Promise<string> => {
-			const uid = await addNode(page, type, pos);
-			await waitForNode(page, uid);
+			const uid = await addReadyNode(page, type, pos);
 			names[uid] = name;
 			return uid;
 		};
@@ -68,7 +64,7 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 		const a = await born('a', 'signal:Constant', [0, 0]);
 		const m = await born('m', 'signal:Math', [720, 0]);
 		const s = await born('s', 'signal:Splice', [360, 360]);
-		await link(page, a, 'out', m, 'input');
+		await addLink(page, a, 'out', m, 'input');
 		await expect.poll(links).toEqual(['a.out>m.input']);
 		await fit();
 
@@ -128,7 +124,7 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 
 		const c = await born('c', 'signal:Constant', [0, 600]);
 		const n = await born('n', 'signal:Null', [720, 480]);
-		await link(page, s, 'out', n, 'input');
+		await addLink(page, s, 'out', n, 'input');
 		await expect.poll(links).toEqual(['a.out>s.b', 's.out>m.input', 's.out>n.input']);
 		await fit();
 

@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { appReady, splitRight, closeSplit, restorePanelType } from '../lib/app';
+import { appReady, splitRight, closeSplit, restorePanelType, setPanelType } from '../lib/app';
 import { addNode, waitForNode } from '../lib/goofi';
 import { backendDoc, rawCall } from '../lib/raw';
 
@@ -41,11 +41,7 @@ test('two nodes dropped on the latency panel are timed tick by tick into a CSV',
 		expect((await rawCall(page, 'link add', { from: `${number}/out`, to: `${echo}/input` })).error).toBeUndefined();
 		await splitRight(page);
 		split = true;
-		await page.evaluate(() => {
-			const g = (window as any).goofi;
-			const panels = g.query.panels();
-			g.commands.setPanelType(panels[panels.length - 1].panelId, 'plugin:latency:latency');
-		});
+		await setPanelType(page, 'plugin:latency:latency', { last: true });
 		const panel = page.getByTestId('latency-panel');
 		await expect(panel).toBeVisible();
 		const toggle = panel.getByTestId('latency-toggle');

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { waitForApp, setPanelType } from '../lib/app';
 import { rawCall, backendDoc } from '../lib/raw';
 import { addNode, frameSummary, selectNode, nodeParams } from '../lib/goofi';
-import { REPO_ROOT, WAIT } from '../playwright.config';
+import { REPO_ROOT } from '../playwright.config';
 
 const KEYS = path.join(REPO_ROOT, 'target', 'debug', `midikeys${process.platform === 'win32' ? '.exe' : ''}`);
 
@@ -41,7 +41,7 @@ async function baseline(page: Page, name: string): Promise<void> {
 	await expect.poll(async () => {
 		const frame = await frameSummary(page, 'variables', name);
 		return frame !== null && frame.reducedLength === undefined;
-	}, { timeout: WAIT }).toBe(true);
+	}).toBe(true);
 }
 
 /** The device groups the backend holds open now. */
@@ -70,7 +70,7 @@ test('MIDI learn opens every device, maps the first moved element, and keeps onl
 		// Listening adds no fill of its own; the pointer leaves first, since a hover has one.
 		await page.mouse.move(0, 0);
 		await expect(learn).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-		await expect.poll(() => openGroups(page), { timeout: WAIT }).toContain('midikeys_test_keys');
+		await expect.poll(() => openGroups(page)).toContain('midikeys_test_keys');
 		await baseline(page, 'midikeys_test_keys.notes');
 		keys.play([0x90, 60, 127]);
 		await expect(learn).toHaveAttribute('aria-pressed', 'false');
@@ -93,27 +93,25 @@ test('MIDI learn opens every device, maps the first moved element, and keeps onl
 		if (!(await learn.isVisible())) await field.getByRole('button', { name: 'max_frequency', exact: true }).click();
 		await learn.click();
 		await expect(learn).toHaveAttribute('aria-pressed', 'true');
-		await expect.poll(() => openGroups(page), { timeout: WAIT }).toContain('midikeys_pads');
+		await expect.poll(() => openGroups(page)).toContain('midikeys_pads');
 		await baseline(page, 'midikeys_pads.cc');
 		pads.play([0xb0, 74, 127]);
 		await expect.poll(async () => (await nodeParams(page, consumer)).common.max_frequency.expression).toBe('vars.midikeys_pads.cc[74]');
 		await expect(field.getByTestId('param-number')).toHaveValue('1');
-		await expect.poll(() => openGroups(page), { timeout: WAIT }).toEqual(['midikeys_pads']);
+		await expect.poll(() => openGroups(page)).toEqual(['midikeys_pads']);
 
 		await page.evaluate(async () => {
 			const g = (window as any).goofi;
 			await g.commands.addVariable('desk.level', 0.25, { kind: 'knob', x: 0, y: 0, w: 3, h: 3 });
 			await g.commands.addVariable('desk.text', '', { kind: 'text', x: 3, y: 0, w: 3, h: 3 });
-			const panel = g.query.panels()[0];
-			g.commands.setPanelType(panel.panelId, 'control');
-			g.commands.setPanelState(panel.panelId, { group: 'desk' });
 		});
+		await setPanelType(page, 'control', { state: { group: 'desk' } });
 		await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
 		await expect(page.getByTestId('control-desk-text').getByTestId('control-learn')).toHaveCount(0);
 		const widget = page.getByTestId('control-desk-level').getByTestId('control-learn');
 		await widget.click();
 		await expect(widget.locator('.spinner')).toBeVisible();
-		await expect.poll(() => openGroups(page), { timeout: WAIT }).toContain('midikeys_test_keys');
+		await expect.poll(() => openGroups(page)).toContain('midikeys_test_keys');
 		await baseline(page, 'midikeys_test_keys.cc');
 		keys.play([0xb0, 74, 127]);
 		await expect(widget).toHaveAttribute('aria-pressed', 'false');
@@ -137,14 +135,14 @@ test('MIDI learn opens every device, maps the first moved element, and keeps onl
 		await expect.poll(async () => (await nodeParams(page, consumer)).common.max_frequency.value).toBeCloseTo(100 / 127, 5);
 		// Nothing reads the pads now: they are let go. The keys, pulled, take their group with them,
 		// and a learn listening to nothing but gone devices stops.
-		await expect.poll(() => openGroups(page), { timeout: WAIT }).toEqual(['midikeys_test_keys']);
+		await expect.poll(() => openGroups(page)).toEqual(['midikeys_test_keys']);
 		if (!(await learn.isVisible())) await field.getByRole('button', { name: 'max_frequency', exact: true }).click();
 		await learn.click();
 		await expect(learn).toHaveAttribute('aria-pressed', 'true');
 		keys.unplug();
 		pads.unplug();
-		await expect(learn).toHaveAttribute('aria-pressed', 'false', { timeout: WAIT });
-		await expect.poll(() => openGroups(page), { timeout: WAIT }).toEqual([]);
+		await expect(learn).toHaveAttribute('aria-pressed', 'false');
+		await expect.poll(() => openGroups(page)).toEqual([]);
 	} finally {
 		keys.unplug();
 		pads.unplug();

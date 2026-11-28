@@ -11,7 +11,7 @@
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { closeSplit, restorePanelType, splitRight, waitForApp, setPanelType } from '../lib/app';
-import { addNode, waitForNode } from '../lib/goofi';
+import { addReadyNode, dropOnRow } from '../lib/goofi';
 import { expectIntact } from '../lib/invariants';
 import { backendDoc, rawCall } from '../lib/raw';
 import { touchSession } from '../lib/touch';
@@ -113,10 +113,7 @@ test('tracks are stacked, hidden per panel, edited by gesture, and play on the c
 
 		// What is hidden is this panel's: a second timeline panel shows every track.
 		await splitRight(page);
-		await page.evaluate(() => {
-			const g = (window as any).goofi;
-			g.commands.setPanelType(g.query.panels()[1].panelId, 'timeline');
-		});
+		await setPanelType(page, 'timeline', { last: true });
 		const second = page.getByTestId('timeline-panel').nth(1);
 		await expect(second.getByTestId('track-track0')).toBeVisible();
 		await expect(second.getByTestId('track-track2')).toBeVisible();
@@ -978,28 +975,18 @@ test('a node dropped on a curve track\'s input is what the track records', async
 	test.skip(hasTouch, 'a node onto a row is a mouse drag between two panels; the phone has one');
 	await page.goto('/');
 	await waitForApp(page);
-	const lfo = await addNode(page, 'LFO', [40, 40]);
-	await waitForNode(page, lfo);
+	const lfo = await addReadyNode(page, 'LFO', [40, 40]);
 	try {
 		// The editor on the left with a node in it, the timeline on the right with a curve track.
 		await splitRight(page);
-		await page.evaluate(() => {
-			const g = (window as any).goofi;
-			g.commands.setPanelType(g.query.panels()[1].panelId, 'timeline');
-		});
+		await setPanelType(page, 'timeline', { last: true });
 		await rawCall(page, 'timeline track add', { kind: 'curve', name: 'take' });
 		const take = page.getByTestId('track-take');
 		// The input is a param's own row, in the recording's section: a node carried over it lights
 		// it, and the drop makes the node's output the input, as it does on a param.
 		const row = await settings(take, '[data-testid="track-input"]');
 		const header = page.locator(`.svelte-flow__node[data-id="${lfo}"] .header`);
-		const [a, b] = [(await header.boundingBox())!, (await row.boundingBox())!];
-		await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
-		await page.mouse.down();
-		await page.mouse.move(a.x + a.width / 2 + 30, a.y + a.height / 2 + 30, { steps: 4 });
-		await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 12 });
-		await expect(row).toHaveClass(/over/);
-		await page.mouse.up();
+		await dropOnRow(page, header, row);
 		const name = (await backendDoc(page)).nodes[lfo].name;
 		await expect.poll(async () => (await trackNamed(page, 'take')).input).toBe(`nd('${name}')`);
 	} finally {

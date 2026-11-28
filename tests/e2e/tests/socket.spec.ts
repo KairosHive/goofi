@@ -11,7 +11,7 @@
 type Link = { node_out: string; node_in: string; slot_in: string };
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { touchSession } from '../lib/touch';
-import { appReady, closeAddedTab, closeSplit, restorePanelType, splitRight, waitForApp } from '../lib/app';
+import { appReady, closeAddedTab, closeSplit, restorePanelType, setPanelType, splitRight, waitForApp } from '../lib/app';
 import {
 	armSocketControl,
 	backendDoc,
@@ -23,7 +23,10 @@ import {
 	restoreSocket
 } from '../lib/raw';
 import {
+	addLink,
 	addNode,
+	addReadyNode,
+	dropOnRow,
 	frameSummary,
 	nodeParams,
 	nodes,
@@ -32,6 +35,7 @@ import {
 	selectNode,
 	selectedCount,
 	undo,
+	updateParam,
 	waitForNode
 } from '../lib/goofi';
 
@@ -63,13 +67,7 @@ async function expectAgreement(page: Page, what: string): Promise<string[]> {
 	return last.backend;
 }
 
-/**
- * Remove every node the manager holds.
- *
- * Run at the START of a session as well as in its `finally`: a session that depends on the previous
- * spec's teardown having landed is a session that fails for another file's reasons. Twice in
- * thirteen full runs, one of these opened against a backend that was not yet empty.
- */
+/** Remove every node the manager holds, and wait until the manager holds none. */
 async function clearGraph(page: Page): Promise<void> {
 	await page.evaluate(async () => {
 		const g = (window as any).goofi;
@@ -121,26 +119,15 @@ test.describe('the control socket', () => {
 
 			let osc = '';
 			await test.step('an added node reaches the manager, and reaches it once', async () => {
-				osc = await addNode(page, 'LFO');
-				await waitForNode(page, osc);
+				osc = await addReadyNode(page, 'LFO');
 				const uids = await expectAgreement(page, 'after add_node');
 				expect(uids, 'one op, one node — an echo applied twice would show here').toEqual([osc]);
 			});
 
 			let buf = '';
 			await test.step('a second node and a link between them', async () => {
-				buf = await addNode(page, 'Buffer', [280, 0]);
-				await waitForNode(page, buf);
-				await page.evaluate(
-					([a, b]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: a,
-							slot_out: 'out',
-							node_in: b,
-							slot_in: 'input'
-						}),
-					[osc, buf]
-				);
+				buf = await addReadyNode(page, 'Buffer', [280, 0]);
+				await addLink(page, osc, 'out', buf, 'input');
 				await expect
 					.poll(async () => Object.keys((await backendDoc(page)).links).length, {
 						message: 'the link reached the manager'
@@ -341,16 +328,7 @@ test.describe('the control socket', () => {
 					'the facade wears one handle per port, wired inside or not'
 				).toHaveCount(1);
 
-				await page.evaluate(
-					([p, b]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: p,
-							slot_out: 'value',
-							node_in: b,
-							slot_in: 'input'
-						}),
-					[port, buf]
-				);
+				await addLink(page, port, 'value', buf, 'input');
 				await expect
 					.poll(async () =>
 						Object.values<Link>((await backendDoc(page)).links).some(
@@ -363,18 +341,8 @@ test.describe('the control socket', () => {
 				// handle. The link and the drawing are two different questions, and only a browser
 				// answers the second: the manager holds `feeder → port`, while the top level draws
 				// `feeder → scope@port`, and nothing outside this file crosses that gap.
-				const feeder = await addNode(page, 'LFO', [-200, 0]);
-				await waitForNode(page, feeder);
-				await page.evaluate(
-					([f, sc, p]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: f,
-							slot_out: 'out',
-							node_in: sc,
-							slot_in: p
-						}),
-					[feeder, scope, port]
-				);
+				const feeder = await addReadyNode(page, 'LFO', [-200, 0]);
+				await addLink(page, feeder, 'out', scope, port);
 				await expect
 					.poll(async () =>
 						Object.values<Link>((await backendDoc(page)).links).some(
@@ -542,16 +510,7 @@ test.describe('the control socket', () => {
 				const d = await addNode(page, 'Buffer', [280, 600]);
 				await waitForNode(page, c);
 				await waitForNode(page, d);
-				await page.evaluate(
-					([x, y]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: x,
-							slot_out: 'out',
-							node_in: y,
-							slot_in: 'input'
-						}),
-					[c, d]
-				);
+				await addLink(page, c, 'out', d, 'input');
 				// A two-node selection is SETUP here; the gesture under test is the cut and the paste.
 				await page.evaluate((us) => (window as any).goofi.commands.select(us), [c, d]);
 				await page.keyboard.press('Control+x');
@@ -614,12 +573,7 @@ test.describe('the control socket', () => {
 			});
 			await test.step('a drawing restores its pixels through undo, redo and replacement', async () => {
 				await rawCall(page, 'control add', { group: 'review', kind: 'paint', element: 'picture', x: 0, y: 0, w: 5, h: 5 });
-				await page.evaluate(async () => {
-					const g = (window as any).goofi;
-					const panel = g.query.panels()[0];
-					g.commands.setPanelType(panel.panelId, 'control');
-					g.commands.setPanelState(panel.panelId, { group: 'review' });
-				});
+				await setPanelType(page, 'control', { state: { group: 'review' } });
 				const canvas = page.getByTestId('paint-canvas');
 				await expect(canvas).toBeVisible();
 				// A panel opens in edit mode, where a widget takes no pointer: leave it to draw.
@@ -829,8 +783,7 @@ test.describe('the control socket', () => {
 
 			let doomed = '';
 			await test.step('the tab holds a node before it goes dark', async () => {
-				doomed = await addNode(page, 'LFO');
-				await waitForNode(page, doomed);
+				doomed = await addReadyNode(page, 'LFO');
 				await expectAgreement(page, 'before the drop');
 			});
 
@@ -903,8 +856,7 @@ test.describe('the control socket', () => {
 		await clearGraph(page);
 		const undoButton = page.getByTestId('topbar-undo');
 		try {
-			const uid = await addNode(page, 'LFO');
-			await waitForNode(page, uid);
+			const uid = await addReadyNode(page, 'LFO');
 			await expect(undoButton, 'the reply enabled Undo').toBeEnabled();
 			const title = await undoButton.getAttribute('title');
 			expect(title, 'and named the step').toMatch(/^Undo .+/);
@@ -964,13 +916,9 @@ test.describe('the control socket', () => {
 		await page.goto('/');
 		await waitForApp(page);
 		try {
-			const osc = await addNode(page, 'LFO');
-			await waitForNode(page, osc);
-			await page.evaluate((u) => {
-				const g = (window as any).goofi;
-				g.commands.updateParam(u, 'lfo', 'mode', 'block');
-				g.commands.updateParam(u, 'lfo', 'sfreq', 64);
-			}, osc);
+			const osc = await addReadyNode(page, 'LFO');
+			await updateParam(page, osc, 'lfo', 'mode', 'block');
+			await updateParam(page, osc, 'lfo', 'sfreq', 64);
 
 			const read = () => frameSummary(page, osc);
 			// The producer's emit counter on the newest frame the tab holds; -1 before any.
@@ -1040,8 +988,7 @@ test('widget drags set parameter expressions with one undo step', async ({ page 
 	await page.goto('/');
 	await waitForApp(page);
 	await clearGraph(page);
-	const osc = await addNode(page, 'LFO');
-	await waitForNode(page, osc);
+	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	await splitRight(page);
 	try {
@@ -1050,10 +997,8 @@ test('widget drags set parameter expressions with one undo step', async ({ page 
 			await g.commands.addVariable('desk.level', 0.5, {
 				kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3
 			});
-			const panel = g.query.panels()[1];
-			await g.commands.setPanelType(panel.panelId, 'control');
-			await g.commands.setPanelState(panel.panelId, { group: 'desk' });
 		});
+		await setPanelType(page, 'control', { last: true, state: { group: 'desk' } });
 		await page.getByTestId('control-edit-toggle').click();
 		const widget = page.getByTestId('control-desk-level');
 		const row = page.getByTestId('param-field-frequency');
@@ -1122,10 +1067,8 @@ test('a widget moves through its own settings, which stand down for the drag', a
 		await page.evaluate(async () => {
 			const g = (window as any).goofi;
 			await g.commands.addVariable('desk.level', 0.5, { kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3 });
-			const panel = g.query.panels()[1];
-			await g.commands.setPanelType(panel.panelId, 'control');
-			await g.commands.setPanelState(panel.panelId, { group: 'desk' });
 		});
+		await setPanelType(page, 'control', { last: true, state: { group: 'desk' } });
 		const widget = page.getByTestId('control-desk-level');
 		const props = page.getByTestId('control-props');
 		await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
@@ -1191,17 +1134,8 @@ test('a node with several outputs dropped on a param asks which, in a list the k
 		const name = (await backendDoc(page)).nodes[quant].name;
 		const header = page.locator(`.svelte-flow__node[data-id="${quant}"] .header`);
 		const pick = page.getByTestId('quick-pick');
-		async function dropOnRow(): Promise<void> {
-			const [a, b] = await Promise.all([header.boundingBox(), row.boundingBox()]);
-			await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
-			await page.mouse.down();
-			await page.mouse.move(a!.x + a!.width / 2 + 30, a!.y + a!.height / 2 + 30, { steps: 4 });
-			await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 12 });
-			await expect(row).toHaveClass(/over/);
-			await page.mouse.up();
-		}
 		// Two outputs feed a number, so the drop asks; up from the first wraps to the last.
-		await dropOnRow();
+		await dropOnRow(page, header, row);
 		await expect(pick.getByRole('option')).toHaveCount(2);
 		await expect(pick.getByRole('option', { name: 'out' })).toHaveAttribute('aria-selected', 'true');
 		await page.keyboard.press('ArrowUp');
@@ -1211,7 +1145,7 @@ test('a node with several outputs dropped on a param asks which, in a list the k
 		await expect.poll(async () => (await source()).expression).toBe(`nd('${name}').out.index`);
 		// The row is driven now, its controls disabled: a release over one must still end the drag.
 		// Escape lets the list go, and the param keeps what it had.
-		await dropOnRow();
+		await dropOnRow(page, header, row);
 		await expect(pick).toBeVisible();
 		await page.keyboard.press('Escape');
 		await expect(pick).toHaveCount(0);
@@ -1257,8 +1191,7 @@ test('a variables row drags its variable onto a parameter of its own form', asyn
 	await page.goto('/');
 	await waitForApp(page);
 	await clearGraph(page);
-	const osc = await addNode(page, 'LFO');
-	await waitForNode(page, osc);
+	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	await splitRight(page);
 	try {
@@ -1297,8 +1230,7 @@ test('a variables row drags its variable onto a parameter of its own form', asyn
 
 		// A list param is one target for a list while it has one source. Opened as entries, each
 		// entry is a target for a number, and the row itself is none.
-		const thr = await addNode(page, 'graphics:Threshold', [400, 300]);
-		await waitForNode(page, thr);
+		const thr = await addReadyNode(page, 'graphics:Threshold', [400, 300]);
 		await page.evaluate(() => (window as any).goofi.commands.addVariable('desk.tint', [1, 0, 0, 1]));
 		await expect(desk.locator('[data-name="desk.tint"]').getByTestId('variable-type').locator('select')).toHaveValue('list');
 		await selectNode(page, thr);
@@ -1341,8 +1273,7 @@ test('parameter modulation menu and hover keys use expressions with undo', async
 	await page.goto('/');
 	await waitForApp(page);
 	await clearGraph(page);
-	const osc = await addNode(page, 'LFO');
-	await waitForNode(page, osc);
+	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	const row = page.getByTestId('param-field-frequency');
 	const summary = row.getByRole('button', { name: 'frequency', exact: true });
@@ -1450,8 +1381,7 @@ test('a node click clears inspector text selection before copying nodes', async 
 	await waitForApp(page);
 	await clearGraph(page);
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-	const uid = await addNode(page, 'LFO');
-	await waitForNode(page, uid);
+	const uid = await addReadyNode(page, 'LFO');
 	await selectNode(page, uid);
 	await page.getByTestId('docs-toggle').click();
 	const docs = page.getByTestId('docstring');

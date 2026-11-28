@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /** Add a node via the command façade; returns its stable uid. */
 export function addNode(
@@ -10,6 +10,13 @@ export function addNode(
 		([t, p]) => (window as any).goofi.commands.addNode(t, p),
 		[type, pos] as const
 	);
+}
+
+/** Add a node and wait until the replica holds it ([[waitForNode]]); returns its uid. */
+export async function addReadyNode(page: Page, type: string, pos: [number, number] = [0, 0]): Promise<string> {
+	const uid = await addNode(page, type, pos);
+	await waitForNode(page, uid);
+	return uid;
 }
 
 /**
@@ -29,6 +36,18 @@ async function pressNode(page: Page, uid: string, how: 'click' | 'tap', position
 		(u) => ((window as any).goofi.query.selection().nodes as string[]).includes(u),
 		uid
 	);
+}
+
+/** Carry `from` (a node header, a state box) onto a param `row` with the mouse: press at its centre,
+ * jog 30px, move to the row's centre, wait until the row is lit `over`, and release. */
+export async function dropOnRow(page: Page, from: Locator, row: Locator): Promise<void> {
+	const [a, b] = await Promise.all([from.boundingBox(), row.boundingBox()]);
+	await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(a!.x + a!.width / 2 + 30, a!.y + a!.height / 2 + 30, { steps: 4 });
+	await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 12 });
+	await expect(row).toHaveClass(/over/);
+	await page.mouse.up();
 }
 
 /** Select a node with a mouse click on its card, at its header's centre unless `position` says. */
@@ -97,6 +116,11 @@ export function updateParam(
 		([u, g, n, v]) => (window as any).goofi.commands.updateParam(u, g, n, v),
 		[uid, group, name, value] as const
 	);
+}
+
+/** Link `a`'s output slot to `b`'s input slot (a doc write). */
+export function addLink(page: Page, a: string, slotOut: string, b: string, slotIn: string): Promise<void> {
+	return page.evaluate((l) => (window as any).goofi.commands.addLink(l), { node_out: a, slot_out: slotOut, node_in: b, slot_in: slotIn });
 }
 
 /** Undo the last action. */

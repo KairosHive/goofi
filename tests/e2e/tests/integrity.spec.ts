@@ -9,12 +9,10 @@
 // 1280, at 412 portrait, at 863 landscape and on a tablet, judged by one rule set.
 
 import { test, expect, type Page } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
 import { closeAddedTab, closeSplit, splitRight, waitForApp } from '../lib/app';
 import { expectIntact } from '../lib/invariants';
-import { addNode, frameSummary, selectNode, waitForNode } from '../lib/goofi';
-import { rawCall } from '../lib/raw';
+import { addLink, addReadyNode, frameSummary, selectNode } from '../lib/goofi';
+import { rawCall, writeNode } from '../lib/raw';
 import { touchSession, type TouchSession } from '../lib/touch';
 
 /** Use the project's pointer for held drags. */
@@ -98,20 +96,9 @@ test('a patch under construction holds together at every stage', async ({ page }
 		let osc = '';
 		let buf = '';
 		await test.step('two nodes on the canvas, wired', async () => {
-			osc = await addNode(page, 'LFO', [40, 40]);
-			await waitForNode(page, osc);
-			buf = await addNode(page, 'Buffer', [320, 40]);
-			await waitForNode(page, buf);
-			await page.evaluate(
-				([a, b]) =>
-					(window as any).goofi.commands.addLink({
-						node_out: a,
-						slot_out: 'out',
-						node_in: b,
-						slot_in: 'input'
-					}),
-				[osc, buf]
-			);
+			osc = await addReadyNode(page, 'LFO', [40, 40]);
+			buf = await addReadyNode(page, 'Buffer', [320, 40]);
+			await addLink(page, osc, 'out', buf, 'input');
 			await expectIntact(page, 'a wired pair');
 		});
 
@@ -147,18 +134,8 @@ test('a patch under construction holds together at every stage', async ({ page }
 			// A spectrum needs a run of samples that knows its own rate, so the source emits blocks
 			// and the buffer already on the canvas is what gathers them.
 			await rawCall(page, 'node param edit', { node: osc, param: 'lfo/mode', value: 'block' });
-			const psd = await addNode(page, 'Psd', [320, 240]);
-			await waitForNode(page, psd);
-			await page.evaluate(
-				([a, b]) =>
-					(window as any).goofi.commands.addLink({
-						node_out: a,
-						slot_out: 'out',
-						node_in: b,
-						slot_in: 'input'
-					}),
-				[buf, psd]
-			);
+			const psd = await addReadyNode(page, 'Psd', [320, 240]);
+			await addLink(page, buf, 'out', psd, 'input');
 			await rawCall(page, 'node edit', {
 				node: psd,
 				viewer: [{ slot: 'out', kind: 'line', settings: { logY: true } }]
@@ -323,14 +300,9 @@ test('parameter groups keep readable widths and scroll to the last group', async
 	try {
 		// Nine groups of its own, wider together than the inspector, beside the one every node has.
 		const groups = ['texture', 'warp', 'octaves', 'palette', 'lighting', 'feedback', 'camera', 'timing', 'output'];
-		const status = (await rawCall(page, 'session status')).result;
-		const source = path.join(status.workspace, 'nodes_signal', 'many_groups.py');
-		fs.mkdirSync(path.dirname(source), { recursive: true });
 		const params = groups.map((g) => `"${g}": {"amount": goofi.NumParam(0.5, 0.0, 1.0)}`).join(', ');
-		fs.writeFileSync(source, `import goofi\nclass ManyGroups(goofi.SignalNode):\n    OUTPUTS = {"out": goofi.DataType.ARRAY}\n    PARAMS = {${params}}\n`);
-		expect((await rawCall(page, 'library refresh')).error).toBeUndefined();
-		const uid = await addNode(page, 'ManyGroups');
-		await waitForNode(page, uid);
+		await writeNode(page, 'many_groups.py', `import goofi\nclass ManyGroups(goofi.SignalNode):\n    OUTPUTS = {"out": goofi.DataType.ARRAY}\n    PARAMS = {${params}}\n`);
+		const uid = await addReadyNode(page, 'ManyGroups');
 		await selectNode(page, uid);
 		const strip = page.getByTestId('param-tabs');
 		const tabs = strip.getByRole('tab');
@@ -377,10 +349,7 @@ test('a dropdown shows and hides the params, sections and group that depend on i
 	try {
 		// Three sections of `filter`: the second shows only for `iir`, and `ripple` only while the
 		// shown `order` is 4 or 8. The `iir` group shows only for `iir` too.
-		const status = (await rawCall(page, 'session status')).result;
-		const source = path.join(status.workspace, 'nodes_signal', 'shown_by_mode.py');
-		fs.mkdirSync(path.dirname(source), { recursive: true });
-		fs.writeFileSync(source, [
+		await writeNode(page, 'shown_by_mode.py', [
 			'import goofi',
 			'class ShownByMode(goofi.SignalNode):',
 			'    OUTPUTS = {"out": goofi.DataType.ARRAY}',
@@ -394,9 +363,7 @@ test('a dropdown shows and hides the params, sections and group that depend on i
 			'    }',
 			''
 		].join('\n'));
-		expect((await rawCall(page, 'library refresh')).error).toBeUndefined();
-		const uid = await addNode(page, 'ShownByMode');
-		await waitForNode(page, uid);
+		const uid = await addReadyNode(page, 'ShownByMode');
 		await selectNode(page, uid);
 		const tabs = page.getByTestId('param-tabs').getByRole('tab');
 		const row = (key: string) => page.locator(`[data-param-key="${key}"]`);
@@ -441,8 +408,7 @@ test('a list section opens one slot per count, and its + button opens another', 
 	try {
 		// Gradient's stops are a list: a count row heads it, and each open slot shows its members under
 		// its own number. A slot past the count keeps its value but draws nothing.
-		const uid = await addNode(page, 'graphics:Gradient', [300, 60]);
-		await waitForNode(page, uid);
+		const uid = await addReadyNode(page, 'graphics:Gradient', [300, 60]);
 		await selectNode(page, uid);
 		const row = (key: string) => page.locator(`[data-param-key="${key}"]`);
 		const count = page.getByTestId('param-count-stops');
@@ -512,8 +478,7 @@ test('a colormap list is one row, and its configurator seeds, blends, adds, drag
 	try {
 		// SignalIn's stops are a list the inspector draws whole: hidden under a preset colormap, and
 		// under `custom` one row — the map — with no count row and no slot of its own.
-		const uid = await addNode(page, 'graphics:SignalIn', [300, 60]);
-		await waitForNode(page, uid);
+		const uid = await addReadyNode(page, 'graphics:SignalIn', [300, 60]);
 		await selectNode(page, uid);
 		const row = (key: string) => page.locator(`[data-param-key="${key}"]`);
 		await expect(row('signal/colormap')).toBeVisible();
@@ -577,8 +542,7 @@ test('a colour param is picked, and its alpha slid', async ({ page, hasTouch }) 
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const uid = await addNode(page, 'graphics:Threshold', [300, 60]);
-		await waitForNode(page, uid);
+		const uid = await addReadyNode(page, 'graphics:Threshold', [300, 60]);
 		await selectNode(page, uid);
 		const above = page.locator('[data-param-key="threshold/above"]');
 		const picker = above.getByTestId('param-color');

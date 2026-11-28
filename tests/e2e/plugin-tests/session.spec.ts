@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { appReady, restorePanelType } from '../lib/app';
+import { appReady, restorePanelType, setPanelType } from '../lib/app';
 import { rawCall } from '../lib/raw';
 
 test('the editor is usable while a plugin frontend is still loading', async ({ page }) => {
@@ -35,10 +35,7 @@ test('a folder plugin registers a panel and updates its header entry', async ({ 
 	await appReady(page);
 	const listing = await rawCall(page, 'plugin list');
 	expect(listing.result.plugins[0].error).toBeNull();
-	await page.evaluate(() => {
-		const app = (window as any).goofi;
-		app.commands.setPanelType(app.query.panels()[0].panelId, 'plugin:example:corpus');
-	});
+	await setPanelType(page, 'plugin:example:corpus');
 	await expect(page.getByRole('button', { name: 'Select subject', exact: true })).toBeVisible();
 	await page.getByRole('textbox', { name: 'Subject', exact: true }).fill('Alice');
 	await page.getByRole('button', { name: 'Select subject', exact: true }).click();

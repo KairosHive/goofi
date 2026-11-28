@@ -1,6 +1,6 @@
 import { test, expect, type Locator } from '@playwright/test';
 import { appReady, waitForApp, splitRight, closeSplit, restorePanelType, setPanelType } from '../lib/app';
-import { addNode, waitForNode } from '../lib/goofi';
+import { addNode, addReadyNode } from '../lib/goofi';
 import { armSocketControl, dropSocket, restoreSocket, backendDoc, rawCall } from '../lib/raw';
 
 for (const narrow of [false, true]) {
@@ -16,18 +16,13 @@ for (const narrow of [false, true]) {
 			let split = false;
 			try {
 				const multi = await addNode(page, 'signal:Quantize', [30, 60]);
-				const video = await addNode(page, 'graphics:Constant', [300, 60]);
-				await waitForNode(page, video);
+				const video = await addReadyNode(page, 'graphics:Constant', [300, 60]);
 				const doc = await backendDoc(page);
 				if (!narrow) {
 					await splitRight(page);
 					split = true;
 				}
-				await page.evaluate(() => {
-					const g = (window as any).goofi;
-					const panels = g.query.panels();
-					g.commands.setPanelType(panels[panels.length - 1].panelId, 'recorder');
-				});
+				await setPanelType(page, 'recorder', { last: true });
 				const panel = page.getByTestId('recorder-panel');
 				await expect(panel).toBeVisible();
 				const rows = panel.getByTestId('recorder-stream');

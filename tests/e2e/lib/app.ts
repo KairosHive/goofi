@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 
 /** The type a fresh panel is born with, mirroring `frontend/src/lib/api/vocab.ts` — this package
- * imports no frontend source, as `lib/inspector.ts` does with the drag anchors. */
+ * imports no frontend source. */
 const DEFAULT_PANEL_TYPE = 'node-editor';
 
 /** The bare readiness gate: `window.goofi` is published (AppShell mounted) and the node catalog
@@ -113,12 +113,22 @@ export async function releasePointer(page: Page): Promise<void> {
 	await page.mouse.up();
 }
 
-/** Make the first panel one of `type`. */
-export async function setPanelType(page: Page, type: string): Promise<void> {
-	await page.evaluate((type) => {
-		const g = (window as any).goofi;
-		return g.commands.setPanelType(g.query.panels()[0].panelId, type);
-	}, type);
+/** Make the first panel (with `last`, the last panel) one of `type`, and give it `state` when set. */
+export async function setPanelType(
+	page: Page,
+	type: string,
+	{ last = false, state }: { last?: boolean; state?: Record<string, unknown> } = {}
+): Promise<void> {
+	await page.evaluate(
+		([type, last, state]) => {
+			const g = (window as any).goofi;
+			const panels = g.query.panels();
+			const id = panels[last ? panels.length - 1 : 0].panelId;
+			g.commands.setPanelType(id, type);
+			if (state) g.commands.setPanelState(id, state);
+		},
+		[type, last, state] as const
+	);
 }
 
 /**

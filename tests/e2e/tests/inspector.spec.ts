@@ -1,24 +1,18 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
 import { resetPatch, waitForApp } from '../lib/app';
-import { addNode, selectNode, waitForNode } from '../lib/goofi';
-import { rawCall } from '../lib/raw';
+import { addNode, addReadyNode, selectNode, waitForNode } from '../lib/goofi';
+import { rawCall, writeNode } from '../lib/raw';
 
 test('each node opens on the param group last fronted on it, else on its first', async ({ page }) => {
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const status = (await rawCall(page, 'session status')).result;
-		const source = path.join(status.workspace, 'nodes_signal', 'two_groups.py');
-		fs.mkdirSync(path.dirname(source), { recursive: true });
-		fs.writeFileSync(source, [
+		await writeNode(page, 'two_groups.py', [
 			'import goofi',
 			'class TwoGroups(goofi.SignalNode):',
 			'    PARAMS = {"shape": {"amount": goofi.NumParam(0.5, 0.0, 1.0)}, "timing": {"rate": goofi.NumParam(1.0, 0.0, 10.0)}}',
 			''
 		].join('\n'));
-		expect((await rawCall(page, 'library refresh')).error).toBeUndefined();
 		const a = await addNode(page, 'TwoGroups', [0, 0]);
 		const b = await addNode(page, 'TwoGroups', [0, 120]);
 		await waitForNode(page, a);
@@ -44,13 +38,8 @@ test('a plain vector opens as one list or as its entries', async ({ page }) => {
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const status = (await rawCall(page, 'session status')).result;
-		const source = path.join(status.workspace, 'nodes_signal', 'shifted.py');
-		fs.mkdirSync(path.dirname(source), { recursive: true });
-		fs.writeFileSync(source, 'import goofi\nclass Shifted(goofi.SignalNode):\n    OUTPUTS = {"out": goofi.DataType.ARRAY}\n    PARAMS = {"look": {"shift": goofi.NumParam([0.1, 0.2, 0.3, 0.4], 0.0, 1.0)}}\n');
-		expect((await rawCall(page, 'library refresh')).error).toBeUndefined();
-		const uid = await addNode(page, 'Shifted', [300, 60]);
-		await waitForNode(page, uid);
+		await writeNode(page, 'shifted.py', 'import goofi\nclass Shifted(goofi.SignalNode):\n    OUTPUTS = {"out": goofi.DataType.ARRAY}\n    PARAMS = {"look": {"shift": goofi.NumParam([0.1, 0.2, 0.3, 0.4], 0.0, 1.0)}}\n');
+		const uid = await addReadyNode(page, 'Shifted', [300, 60]);
 		await selectNode(page, uid);
 		const shift = page.locator('[data-param-key="look/shift"]');
 		await expect(shift.getByTestId('param-vector').getByRole('textbox')).toHaveCount(4);

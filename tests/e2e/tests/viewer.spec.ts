@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { waitForApp, resetPatch } from '../lib/app';
-import { addNode, frameSummary, selectNode, updateParam, waitForNode } from '../lib/goofi';
+import { addLink, addNode, addReadyNode, frameSummary, selectNode, updateParam, waitForNode } from '../lib/goofi';
 import { backendDoc, rawCall } from '../lib/raw';
 
 type Clip = { x: number; y: number; width: number; height: number };
@@ -49,13 +49,9 @@ test('the plot surface draws a viewer inside its card, and only while the card s
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const osc = await addNode(page, 'LFO', [120, 80]);
-		await waitForNode(page, osc);
-		await page.evaluate((u) => {
-			const g = (window as any).goofi;
-			g.commands.updateParam(u, 'lfo', 'mode', 'block');
-			g.commands.updateParam(u, 'lfo', 'sfreq', 64);
-		}, osc);
+		const osc = await addReadyNode(page, 'LFO', [120, 80]);
+		await updateParam(page, osc, 'lfo', 'mode', 'block');
+		await updateParam(page, osc, 'lfo', 'sfreq', 64);
 		const card = page.locator(`.svelte-flow__node[data-id="${osc}"]`);
 		const body = card.locator('.slot-viewer .body');
 		// The pane is not blank: its grid dots are the texture "nothing painted" is judged against.
@@ -179,14 +175,10 @@ test('the plot surface draws a viewer inside its card, and only while the card s
 		await test.step('a raised card covers the plot beneath it', async () => {
 			// A flat line over the sine: the overlap shows the flat card's plot, not the one under it.
 			const box = (await body.boundingBox())!;
-			flat = await addNode(page, 'LFO', [180, 140]);
-			await waitForNode(page, flat);
-			await page.evaluate((u) => {
-				const g = (window as any).goofi;
-				g.commands.updateParam(u, 'lfo', 'amplitude', 0);
-				g.commands.updateParam(u, 'lfo', 'mode', 'block');
-				g.commands.updateParam(u, 'lfo', 'sfreq', 64);
-			}, flat);
+			flat = await addReadyNode(page, 'LFO', [180, 140]);
+			await updateParam(page, flat, 'lfo', 'amplitude', 0);
+			await updateParam(page, flat, 'lfo', 'mode', 'block');
+			await updateParam(page, flat, 'lfo', 'sfreq', 64);
 			const top = page.locator(`.svelte-flow__node[data-id="${flat}"]`);
 			const topBody = top.locator('.slot-viewer .body');
 			await expect(topBody).toBeVisible();
@@ -212,8 +204,7 @@ test('the plot surface draws a viewer inside its card, and only while the card s
 
 		await test.step('an image draws after a line plot has gone, with no GL error', async () => {
 			await page.evaluate((u) => (window as any).goofi.commands.removeNode(u), flat);
-			ramp = await addNode(page, 'graphics:Gradient', [520, 80]);
-			await waitForNode(page, ramp);
+			ramp = await addReadyNode(page, 'graphics:Gradient', [520, 80]);
 			const image = page.locator(`.svelte-flow__node[data-id="${ramp}"] .slot-viewer .body`);
 			await expect
 				.poll(async () => (await inspect(page, (await image.boundingBox())!)).contrast)
@@ -425,17 +416,11 @@ test('the brain draws a scalp on the surface, names its channels in the DOM, and
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const c = await addNode(page, 'signal:Constant', [160, 120]);
-		await waitForNode(page, c);
+		const c = await addReadyNode(page, 'signal:Constant', [160, 120]);
 		await updateParam(page, c, 'constant', 'shape', '4');
-		const m = await addNode(page, 'signal:Meta', [420, 120]);
-		await waitForNode(page, m);
+		const m = await addReadyNode(page, 'signal:Meta', [420, 120]);
 		await updateParam(page, m, 'meta', 'labels', 'Fz,Cz,Pz,Oz');
-		await page.evaluate(
-			([a, b]) =>
-				(window as any).goofi.commands.addLink({ node_out: a, slot_out: 'out', node_in: b, slot_in: 'input' }),
-			[c, m]
-		);
+		await addLink(page, c, 'out', m, 'input');
 		await expect.poll(() => frameSummary(page, m)).not.toBeNull();
 		const card = page.locator(`.svelte-flow__node[data-id="${m}"]`);
 		const feed = card.locator('.slot-viewer .body .viewer-feed');
@@ -489,8 +474,7 @@ test('the cog opens a card\'s settings, a click elsewhere closes them, and the h
 	await page.goto('/');
 	await waitForApp(page);
 	try {
-		const osc = await addNode(page, 'LFO', [300, 200]);
-		await waitForNode(page, osc);
+		const osc = await addReadyNode(page, 'LFO', [300, 200]);
 		const card = page.locator(`.svelte-flow__node[data-id="${osc}"]`);
 		const name = card.getByTestId('slot-output').first();
 		const cog = card.getByTestId('viewer-settings-cog').first();
