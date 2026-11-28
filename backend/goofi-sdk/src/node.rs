@@ -8,6 +8,7 @@ use goofi_core::node::ParamGroups;
 use indexmap::IndexMap;
 
 pub mod abi;
+pub mod sim;
 
 #[doc(inline)]
 pub use crate::{__node_cdylib as cdylib, __node_export as export};

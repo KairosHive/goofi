@@ -3,6 +3,7 @@
 //! kernel convolution.
 
 use goofi_core::{resolve_axis, stream, Data, SlotType};
+use goofi_sdk::signal::sim::{bytes};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Show,
     SlotDecl, Tag,
 };
@@ -27,10 +28,6 @@ struct Smoothing {
 
 fn values(bytes: &[u8]) -> Vec<f32> {
     bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes"))).collect()
-}
-
-fn bytes(values: &[f32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
 /// The pull per step towards a value above the level and towards one below: one `alpha` for

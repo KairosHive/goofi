@@ -3,12 +3,7 @@
 
 use goofi_core::{Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
+use goofi_sdk::signal::sim::{bytes, floats};
 
 /// The frame as it stands NOW: the last column of the last axis, so a block reads as its newest
 /// sample and a vector reads as itself.
@@ -20,10 +15,6 @@ fn newest(shape: &[usize], v: &[f64]) -> Vec<f64> {
             (0..v.len() / t).map(|i| v[i * t + t - 1]).collect()
         }
     }
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
 #[derive(Default)]
