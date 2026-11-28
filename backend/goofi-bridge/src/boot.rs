@@ -108,7 +108,7 @@ pub fn boot(config: Config) -> Result<Manager, String> {
     }
     manager.state.roots.extend(roots);
     // Made before anything scans, so the boot scan and every rescan read through the one library.
-    let interpreters = python.clone().map(|python| goofi_runtime::Python::new(python, goofi_signal::free_threaded()));
+    let interpreters = python.clone().map(|python| goofi_runtime::Python::new(python, goofi_runtime::python::catalog::free_threaded()));
     manager.state.library = Arc::new(goofi_runtime::Library::new(interpreters, host.clone()));
     if let Some(check) = requirements {
         report("Checking node package requirements");

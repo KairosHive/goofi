@@ -1231,7 +1231,7 @@ fn a_python_node_makes_a_texture_a_shader_follows() {
     std::fs::write(dir.join("texture_python.py"), include_str!("../fixtures/texture_python.py")).unwrap();
     g.call("library refresh", j!({}));
     let row = g.call("library get", j!({"type": "signal:TexturePython"}));
-    assert_eq!(row["tier"], if goofi_signal::free_threaded().is_some() { "in-process" } else { "subprocess" }, "{row}");
+    assert_eq!(row["tier"], if goofi_runtime::python::catalog::free_threaded().is_some() { "in-process" } else { "subprocess" }, "{row}");
     let source = g.add("signal:TexturePython");
     let math = g.add("graphics:Math");
     g.ready(source);

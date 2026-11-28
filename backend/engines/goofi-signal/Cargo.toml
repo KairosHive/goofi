@@ -4,10 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-# The in-process Python tier, which LINKS libpython; the scan routes a file there only with it.
-embed = ["goofi-runtime/embed"]
-
 [dependencies]
 goofi-supervisor = { path = "../../goofi-supervisor" }
 goofi-core = { path = "../../goofi-core" }
