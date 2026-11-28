@@ -22,8 +22,6 @@ pub enum Contents {
 /// a split from assuming content). Both mirror `model.ts`.
 pub const DEFAULT_PANEL_TYPE: &str = "node-editor";
 pub const EMPTY_PANEL_TYPE: &str = "empty";
-/// The first tab's name. Numbered from 1, like every one the client claims after it.
-const DEFAULT_TAB_NAME: &str = "Tab 1";
 
 /// Smallest share a split may hand a child, so a panel can always be grabbed again (`MIN_FRACTION`).
 const MIN_FRACTION: f64 = 0.05;
@@ -175,20 +173,7 @@ impl Default for Layout {
     /// The arrangement a fresh patch opens with: one tab holding one node-editor panel. Also the
     /// fallback a corrupt stored arrangement lands on.
     fn default() -> Layout {
-        let mut l = Layout { tabs: Vec::new(), seq: 0 };
-        let tab = l.mint("tab");
-        let panel = l.mint("panel");
-        l.tabs.push(Tab {
-            id: tab,
-            name: DEFAULT_TAB_NAME.into(),
-            root: Node::Panel {
-                id: panel,
-                size: 1.0,
-                panel_type: DEFAULT_PANEL_TYPE.into(),
-                state: Value::Null,
-            },
-        });
-        l
+        Layout { tabs: Vec::new(), seq: 0 }.add_tab(None, None, None).expect("an empty strip takes a tab").0
     }
 }
 
