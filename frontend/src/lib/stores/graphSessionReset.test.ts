@@ -6,17 +6,9 @@ import { history } from './history.svelte';
 import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
 import { arrayType, snapshot } from '$lib/test/store';
 
-/**
- * A fresh backend session is a GENERATION boundary, not merely a document swap.
- *
- * The projections assembled from the OLD document (`nodes`, `links`, `variables` — and the per-slot
- * viewer state each node record carries) must fall even when the fresh manager's graph is EMPTY,
- * or the browser keeps rendering the graph that went away — on uids the new session is about to
- * mint again from 1.
- *
- * So the fixture below must deliver an EMPTY document. A fixture that seeds the replacement
- * document with content would reconcile through the ordinary path and pass against the bug.
- */
+/** A fresh backend session is a generation boundary: the projections built from the old document
+ * must fall even when the new graph is empty. The fixture must therefore deliver an EMPTY
+ * document; one with content would reconcile through the ordinary path and pass against the bug. */
 describe('GraphStore — a new backend session clears what the old one drew', () => {
 	it('clears every document-derived projection, even when the fresh doc changes no type', () => {
 		const fc = new FakeControl();

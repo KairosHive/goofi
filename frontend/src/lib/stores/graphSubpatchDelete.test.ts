@@ -32,7 +32,7 @@ describe('a wholesale load resets the client history (lockstep with the manager)
 		expect(history().canUndo).toBe(true);
 
 		// A load replaces the graph in the SAME backend session — the manager cleared its command
-		// history (`load`/`new` → CommandHistory::clear), so the client's stale entries would pop
+		// history (`load`/`new` → History::clear), so the client's stale entries would pop
 		// mismatched. graph_replaced must reset the client history too.
 		fc.emit({ event: 'graph_replaced', payload: snapshot() });
 		expect(history().canUndo).toBe(false);
@@ -61,17 +61,15 @@ describe('deleting a collapsed sub-patch instance is undoable (manager owns the 
 		expect(fc.undoStack).toHaveLength(1);
 		expect(history().undoLabel).toBe('Delete 2 nodes');
 
-		// Undo is ONE manager `undo`, no client-side reload.
+		// Undo is one manager `undo` and nothing else; redo is its mirror.
 		const before = fc.recordedCalls().length;
 		await history().undo();
-		const undoCalls = fc.recordedCalls().slice(before);
-		expect(undoCalls.filter((c) => c.op === 'undo')).toHaveLength(1);
-		expect(undoCalls.some((c) => c.op === 'session load')).toBe(false);
+		expect(fc.recordedCalls().slice(before).map((c) => c.op)).toEqual(['undo']);
 		expect(history().canRedo).toBe(true);
 
 		const beforeRedo = fc.recordedCalls().length;
 		await history().redo();
-		expect(fc.recordedCalls().slice(beforeRedo).filter((c) => c.op === 'redo')).toHaveLength(1);
+		expect(fc.recordedCalls().slice(beforeRedo).map((c) => c.op)).toEqual(['redo']);
 		expect(history().canRedo).toBe(false);
 		expect(history().canUndo).toBe(true);
 	});

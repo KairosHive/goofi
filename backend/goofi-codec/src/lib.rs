@@ -320,6 +320,7 @@ pub fn wire_hashes(frame: &[u8]) -> std::result::Result<(u64, u64, goofi_core::M
     let mut said: Vec<(Mp, Mp)> =
         carried(&meta).into_iter().filter(|(k, _)| !k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k))).collect();
     said.sort_by(|(a, _), (b, _)| a.as_str().cmp(&b.as_str()));
+    said.push((Mp::from(META_CHANNELS), channels_to_mp(meta.channels())));
     let mut h = Xxh3::new();
     h.write_u8(tag);
     h.write(&pack(said).map_err(|e| e.to_string())?);

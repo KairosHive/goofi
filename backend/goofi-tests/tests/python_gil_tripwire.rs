@@ -45,7 +45,7 @@ fn a_serialized_interpreter_is_reported_every_tick_and_demotes_its_type() {
     assert_eq!(
         tier.get(),
         Isolation::Subprocess,
-        "tripping demotes the TYPE, so the next restart_node builds it in a subprocess"
+        "tripping demotes the TYPE, so the next `node restart` builds it in a subprocess"
     );
 
     // The condition is PERMANENT, and the 2 Hz stats sweep diffs SAMPLED state, so the error has

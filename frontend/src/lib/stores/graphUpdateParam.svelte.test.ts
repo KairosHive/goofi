@@ -12,7 +12,7 @@ function docAddNode(d: DocSeed, uid: string): void {
 	d.node(uid, 'Oscillator', uid);
 }
 
-/** The catalog (list_nodes) the manager provides — `g.nodeTypes = catalog()` flips the store
+/** The catalog (`library list`) the manager provides — `g.nodeTypes = catalog()` flips the store
  * doc-authoritative, so node identity + params come from the doc + these descriptors. */
 function catalog(): NodeTypeInfo[] {
 	return [

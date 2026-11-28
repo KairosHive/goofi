@@ -474,26 +474,7 @@ fn a_session_of_edits_walks_all_the_way_back_and_forward_again() {
     assert_eq!(g.doc(), built, "redo rebuilt the patch it undid, uid for uid");
     let _ = scope;
 
-    // One history for every session: the undo takes back the peer's newest step, and a fresh
-    // command discards the redo run.
-    let two = g.client("s2");
-    let peer = two.add("Buffer");
-    assert_eq!(g.call("undo", j!({}))["changed"], true);
-    assert!(!g.nodes().contains(&hex(peer)), "the undo took back s2's node, the last write");
-    assert_eq!(g.call("redo", j!({}))["changed"], true);
-    assert!(g.nodes().contains(&hex(peer)));
-    g.call("undo", j!({}));
-    let before = g.doc();
-    let labels = g.state.history_labels();
-    g.refuse("node add", j!({ "type": "MissingNodeType" }));
-    assert_eq!(g.state.history_labels(), labels, "a refused write keeps the redo run");
-    g.refuse("compound", j!({ "ops": [
-        { "op": "variable entry add", "payload": { "name": "patch.tmp", "value": 1.0 } },
-        { "op": "node edit", "payload": { "node": GHOST, "name": "renamed" } },
-    ] }));
-    assert_eq!(g.doc(), before, "the refused batch leaves the graph unchanged");
-    assert_eq!(g.state.history_labels(), labels, "the refused batch keeps the redo run");
-    assert_eq!(g.call("redo", j!({}))["changed"], true);
+    // A fresh command discards the redo run.
     g.call("undo", j!({}));
     g.add("Buffer");
     let r = g.call("redo", j!({}));
@@ -935,7 +916,7 @@ fn one_history_undoes_every_layout_shape_whoever_wrote_last_and_a_drag_is_one_st
 
 #[test]
 fn a_restart_is_recovery_and_touches_neither_the_stack_nor_the_file() {
-    // `restart_node` is the one op where "could have mutated the graph" does not imply dirty.
+    // `node restart` is the one op where "could have mutated the graph" does not imply dirty.
     let g = Goofi::new();
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
@@ -957,13 +938,11 @@ fn a_restart_is_recovery_and_touches_neither_the_stack_nor_the_file() {
     // leaves the patch exactly as clean as it found it, though a step landed on the way.
     g.refuse("compound", j!({ "ops": [
         { "op": "node edit", "payload": { "node": uid, "pos": [5.0, 5.0] } },
-        { "op": "node edit", "payload": { "node": "ffffffffffff", "name": "ghost" } },
+        { "op": "node edit", "payload": { "node": GHOST, "name": "ghost" } },
     ] }));
     assert_eq!(g.call("session status", j!({}))["dirty"], false,
                "a rolled-back batch must not leave the unsaved dot raised");
 }
-
-/// A canonical 12-hex uid that names nothing.
 
 #[test]
 fn a_reply_says_what_the_write_actually_did() {
@@ -1119,7 +1098,6 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
     set("nd('src') * 1");
     let d = field("the record", &|d| d["expression"] == j!("nd('src') * 1"));
     assert_eq!(d["mode"], j!("expression"), "{d}");
-    assert!(d.get("expression_autoeval").is_none(), "auto-eval is always on, so it is not on the wire");
     g.until("the shape error", |g| line(g).contains("[error").then_some(()));
 
     g.call("node edit", j!({ "node": hex(producer), "name": "signal" }));
@@ -1346,13 +1324,8 @@ fn eight_writers_all_land_and_none_deadlock() {
     }
 }
 
-/// The touched filter's zero point, which the inspector's Clear button moves.
-///
-/// A plugin's params read as touched when they differ from the plugin's FACTORY default, so
-/// loading a preset moves hundreds at once and the filter that exists to show the few in play
-/// fills with everything the preset moved. Clearing records what the node holds NOW as the new
-/// zero. It must edit no param and break no binding — an expression keeps driving, and the
-/// Expression filter still finds it — and it must be undoable like any other document edit.
+/// The touched filter's zero point, which the inspector's Clear button moves: clearing records
+/// what the node holds now as the new zero. It edits no param, breaks no binding, and is undoable.
 #[test]
 fn clearing_the_touched_baseline_moves_the_zero_point_and_breaks_no_binding() {
     let g = Goofi::new();

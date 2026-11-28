@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { serializeClipboard, parseClipboard, fragmentCentre, type GraphFragment } from './clipboard';
 
-/** The shape `copy_nodes` answers with: the `.gfi`'s own `{nodes, links}`, keyed by uid. */
+/** The shape `nodes copy` answers with: the `.gfi`'s own `{nodes, links}`, keyed by uid. */
 function fragment(): GraphFragment {
 	return {
 		nodes: {
@@ -16,7 +16,7 @@ describe('clipboard — the payload is the manager’s own fragment, carried ver
 	it('round-trips a fragment and refuses anything that is not one', () => {
 		const clip = serializeClipboard(fragment());
 		const back = parseClipboard(JSON.stringify(clip));
-		// Verbatim: the frontend never re-shapes what it will hand straight back to `paste_nodes`,
+		// Verbatim: the frontend never re-shapes what it will hand straight back to `nodes paste`,
 		// so a record it does not understand — a facade, a port — survives a copy and a paste.
 		expect(back?.doc).toEqual(fragment());
 

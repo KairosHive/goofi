@@ -12,20 +12,14 @@ const ev = (over: Partial<Key>): Key => ({
 });
 
 describe('shellKeyAction: undo and redo', () => {
-	it('Ctrl+Z → undo', () => {
-		expect(shellKeyAction(ev({ ctrlKey: true, key: 'z' }), false, false)).toBe('undo');
-	});
-	it('Cmd+Z → undo', () => {
-		expect(shellKeyAction(ev({ metaKey: true, key: 'z' }), false, false)).toBe('undo');
-	});
-	it('Ctrl+Shift+Z → redo', () => {
-		expect(shellKeyAction(ev({ ctrlKey: true, shiftKey: true, key: 'z' }), false, false)).toBe('redo');
-	});
-	it('Ctrl+Y → redo', () => {
-		expect(shellKeyAction(ev({ ctrlKey: true, key: 'y' }), false, false)).toBe('redo');
-	});
-	it('plain z → none', () => {
-		expect(shellKeyAction(ev({ key: 'z' }), false, false)).toBe(null);
+	it.each<[string, ReturnType<typeof shellKeyAction>, Partial<Key>]>([
+		['Ctrl+Z', 'undo', { ctrlKey: true, key: 'z' }],
+		['Cmd+Z', 'undo', { metaKey: true, key: 'z' }],
+		['Ctrl+Shift+Z', 'redo', { ctrlKey: true, shiftKey: true, key: 'z' }],
+		['Ctrl+Y', 'redo', { ctrlKey: true, key: 'y' }],
+		['plain z', null, { key: 'z' }]
+	])('%s → %s', (_, action, key) => {
+		expect(shellKeyAction(ev(key), false, false)).toBe(action);
 	});
 	// The expression editor's Ctrl+Z has to reach CodeMirror's history, not the graph's (D-X7);
 	// a text-editing target or an open modal is the stand-down.

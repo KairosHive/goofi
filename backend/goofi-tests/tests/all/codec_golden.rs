@@ -341,3 +341,17 @@ fn malformed_and_deep_frames_are_refused_before_reduction() {
     assert!(goofi_codec::decode(&frame).unwrap_err().contains("nesting"));
     assert!(goofi_codec::decode(&encode(&Data::string("next frame", Meta::new()))).is_ok());
 }
+
+#[test]
+fn an_axis_label_is_part_of_what_an_encoded_frame_says() {
+    // `content_hash` counts a frame's axis labels, and `wire_hashes` is that hash read off the
+    // encoded bytes: a frame the viewers are served ready-made must not keep the labels before it.
+    let labelled = |name: &str| {
+        let axes = Axes::new().with(0, Axis::coords(vec![Coord::Str(name.into()), Coord::Str("Cz".into())]));
+        arr(&[2], le_bytes(&[1.0, 2.0]), Meta::new().with_channels(axes))
+    };
+    let (fz, pz) = (labelled("Fz"), labelled("Pz"));
+    assert_ne!(goofi_codec::content_hash(&fz).unwrap(), goofi_codec::content_hash(&pz).unwrap());
+    let said = |d: &Data| goofi_codec::wire_hashes(&encode(d)).expect("a frame off the wire").0;
+    assert_ne!(said(&fz), said(&pz), "a label moved and the wire's hash stood");
+}
