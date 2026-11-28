@@ -90,8 +90,8 @@ impl Fleet {
         Fleet { shared: Arc::new(Shared::new(Arc::new(DrainWaker::default()))) }
     }
 
-    fn spawn(&self, uid: Uid) -> Node {
-        let (log, emit) = (Arc::new(Mutex::new(Log::default())), Arc::new(Mutex::new(None)));
+    /// A runtime of `uid` around the executor `make` builds.
+    fn start<E: Executor + 'static>(&self, uid: Uid, make: impl FnOnce() -> E + Send + 'static) -> Handle {
         let spawn = Spawn {
             engine: "signal",
             uid,
@@ -101,12 +101,13 @@ impl Fleet {
             params: Arc::new([AtomicU64::new(0)]),
             time: Arc::new(goofi_supervisor::timing::Time::new()),
         };
+        goofi_runtime::spawn(&goofi_tests::hub(), spawn, self.shared.clone(), make).expect("a runtime")
+    }
+
+    fn spawn(&self, uid: Uid) -> Node {
+        let (log, emit) = (Arc::new(Mutex::new(Log::default())), Arc::new(Mutex::new(None)));
         let (probe_log, probe_emit) = (log.clone(), emit.clone());
-        let handle = goofi_runtime::spawn(&goofi_tests::hub(), spawn, self.shared.clone(), move || Probe {
-            log: probe_log,
-            emit: probe_emit,
-        })
-        .expect("a runtime");
+        let handle = self.start(uid, move || Probe { log: probe_log, emit: probe_emit });
         Node { handle, log, emit }
     }
 
@@ -238,6 +239,37 @@ fn a_desired_state_reaches_the_executor_and_a_request_is_answered() {
     assert_eq!(options, Some(vec!["a".to_string(), "b".to_string()]));
     node.handle.request(goofi_core::node::Request { kind: goofi_core::node::RequestKind::Pulse, key });
     until("the pulse to fire", || (node.log.lock().pulses == [0]).then_some(()));
+}
+
+/// An executor whose pace is broken: the runtime's own loop unwinds on it, outside every guard a
+/// node's hooks run under.
+struct Unpaced;
+
+impl Executor for Unpaced {
+    fn arrive(&mut self, _: usize, _: usize, _: &Data) -> bool {
+        false
+    }
+    fn next_wake(&self, _: Instant) -> Option<Instant> {
+        panic!("the pace is broken")
+    }
+    fn run(&mut self, _: &Cx<'_>, _: &mut dyn FnMut(usize, Out<'_>)) -> Ticked {
+        Ticked::default()
+    }
+}
+
+#[test]
+fn a_runtime_whose_loop_unwinds_reports_the_fault_it_ends_on() {
+    // The thread is gone after it, so the report is the one thing left to say why the node
+    // stopped: a node that ends in silence reads as a healthy one that emits nothing.
+    let fleet = Fleet::new();
+    let _handle = fleet.start(Uid(30), || Unpaced);
+    let why = until("the unwound runtime's fault", || {
+        fleet.reports().into_iter().find_map(|(u, s)| match s {
+            Status::Fault { fault: Some(goofi_core::node::NodeFault::Process { msg, .. }) } if u == Uid(30) => Some(msg),
+            _ => None,
+        })
+    });
+    assert!(why.contains("the pace is broken"), "the fault carries the panic's own words: {why}");
 }
 
 #[test]

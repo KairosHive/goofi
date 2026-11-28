@@ -189,6 +189,16 @@ fn a_producer_paces_itself_to_its_rate_cap_and_follows_a_live_change() {
     g.set_param(osc, "lfo", "sfreq", 1000.0);
     g.until("the new cap to take hold", |_| probe.latest().filter(|d| d.meta().sfreq() == Some(1000.0)));
     at_most(200.0, 100);
+
+    // A cap whose period no wait can count is a node that does not run again on its own, and
+    // never the end of its thread: the next cap paces it as any other does.
+    g.set_param(osc, "common", "max_frequency", 1e-30);
+    g.until("the producer to rest under a cap of nothing", |g| {
+        let seen = probe.count();
+        g.stays(|_| probe.count() == seen).then_some(())
+    });
+    g.set_param(osc, "common", "max_frequency", 60.0);
+    until_faster_than(&g, &probe, 0.1);
 }
 
 #[test]
@@ -215,6 +225,33 @@ fn each_way_a_node_can_fail_is_reported_and_none_of_them_stops_the_patch() {
     assert!(g.probe(unborn, "out").latest().is_none(), "process must not run against a failed setup");
     g.until("the healthy chain to keep streaming", |_| probe.latest().map(|_| ()));
     assert_eq!(g.nodes().len(), 5, "and the control plane still answers");
+}
+
+#[test]
+fn a_cable_that_replaces_a_cable_takes_the_frame_of_the_one_it_replaced() {
+    // A single input holds the newest frame of the wire it has. A wire that gave way to another
+    // producer's takes its frame with it: the node must not run on a producer it left.
+    let g = Goofi::new();
+    let (a, b, echo) = (g.add("_TestScalar"), g.add("_TestScalar"), g.add("_TestEcho"));
+    g.set_param(a, "control", "value", 1.0);
+    g.set_param(b, "control", "value", 2.0);
+    // B runs when it is asked alone, so nothing of B arrives until the test says.
+    g.set_param(b, "common", "autotrigger", false);
+    g.link(a, "out", echo, "input");
+    let probe = g.probe(echo, "out");
+    g.until("the echo to carry A", |_| probe.latest().filter(|d| f32s(d)[0] == 1.0));
+
+    // One write: B's cable evicts A's on the echo's one input.
+    g.link(b, "out", echo, "input");
+    let rests = |g: &Goofi| {
+        let seen = probe.count();
+        g.stays(|_| probe.count() == seen)
+    };
+    g.until("the echo to fall silent with A gone", |g| rests(g).then_some(()));
+    g.call("node param request", j!({ "node": hex(echo), "param": "common/trigger", "request": "pulse" }));
+    assert!(rests(&g), "asked to run with nothing of B arrived, the echo has nothing to pass on: {:?}", probe.latest().map(|d| f32s(&d)));
+    g.call("node param request", j!({ "node": hex(b), "param": "common/trigger", "request": "pulse" }));
+    g.until("the echo to carry B", |_| probe.latest().filter(|d| f32s(d)[0] == 2.0));
 }
 
 #[test]

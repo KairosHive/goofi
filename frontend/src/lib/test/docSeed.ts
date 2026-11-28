@@ -89,17 +89,17 @@ function diffOps(before: Obj, after: Obj): Op[] {
 			ops.push({ op: 'put', path: [root], value: av as JsonValue });
 		} else if (isObj(bv) && isObj(av)) {
 			for (const [key, v] of Object.entries(av)) {
-				if (!(key in bv) || !same(bv[key], v)) ops.push({ op: 'put', path: [root, key], value: v as JsonValue });
+				if (!Object.hasOwn(bv, key) || !same(bv[key], v)) ops.push({ op: 'put', path: [root, key], value: v as JsonValue });
 			}
 			for (const key of Object.keys(bv)) {
-				if (!(key in av)) ops.push({ op: 'del', path: [root, key] });
+				if (!Object.hasOwn(av, key)) ops.push({ op: 'del', path: [root, key] });
 			}
-		} else if (!(root in before) || !same(bv, av)) {
+		} else if (!Object.hasOwn(before, root) || !same(bv, av)) {
 			ops.push({ op: 'put', path: [root], value: av as JsonValue });
 		}
 	}
 	for (const root of Object.keys(before)) {
-		if (!(root in after)) ops.push({ op: 'del', path: [root] });
+		if (!Object.hasOwn(after, root)) ops.push({ op: 'del', path: [root] });
 	}
 	return ops;
 }

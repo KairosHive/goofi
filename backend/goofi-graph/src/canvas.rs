@@ -32,8 +32,13 @@ fn cells(px: f64) -> i64 {
     (px / GRID).ceil() as i64
 }
 
+/// The furthest cell a place is read as: past any canvas a hand reaches, and far inside what
+/// the packer's sums hold. A position is whatever a caller wrote, so it is no bound of its own.
+const FAR: i64 = 1 << 40;
+
 fn rect_of(pos: [f64; 2], (w, h): (i64, i64)) -> Rect {
-    Rect { x: (pos[0] / GRID).round() as i64, y: (pos[1] / GRID).round() as i64, w, h }
+    let cell = |px: f64| ((px / GRID).round() as i64).clamp(-FAR, FAR);
+    Rect { x: cell(pos[0]), y: cell(pos[1]), w, h }
 }
 
 fn px(x: i64, y: i64) -> [f64; 2] {
@@ -68,7 +73,8 @@ fn clear_of(taken: &[Rect], r: Rect) -> bool {
 /// The clear place right of `from` in its own row, else down that column, else further right: a
 /// chain of adds runs left to right, and a fan-out stacks under the first.
 fn pack_right(taken: &[Rect], (w, h): (i64, i64), from: Option<Rect>) -> [f64; 2] {
-    let (x0, y0) = from.map_or((0, 0), |f| (f.x + f.w + GAP, f.y));
+    // The packer fills cells at or after the origin: a member before it is packed from there.
+    let (x0, y0) = from.map_or((0, 0), |f| ((f.x + f.w + GAP).max(0), f.y.max(0)));
     for x in x0.. {
         for y in y0..y0 + 400 {
             if clear_of(taken, Rect { x, y, w, h }) {

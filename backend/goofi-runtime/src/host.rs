@@ -101,11 +101,6 @@ impl HostExecutor {
         exec
     }
 
-    /// When the cap next admits a run: one period after the last one. `None` means now.
-    fn due(&self) -> Option<Instant> {
-        Some(self.last_run? + Duration::from_secs_f64(self.policy.period()?))
-    }
-
     /// The initialization gate: a node whose `setup()` failed is UNINITIALIZED, so nothing runs
     /// against it, and any interaction retries the initialization first. Answers whether it is up.
     fn ensure_initialized(&mut self) -> bool {
@@ -293,8 +288,9 @@ impl Executor for HostExecutor {
         false
     }
 
-    /// A surviving wire keeps its frame, and a wire that left takes its frame with it; a single
-    /// slot with no wire left holds no frame, or a node keeps running on a producer it left.
+    /// A surviving wire keeps its frame, and a wire that left takes its frame with it. A single
+    /// slot is told only when its wires moved, and it does not know which wire its frame came
+    /// from: it holds no frame after that, or a node keeps running on a producer it left.
     fn rewire(&mut self, inbox: usize, wires: &[(String, String)]) {
         let Some(decl) = self.manifest.inputs.get(inbox) else { return };
         if let Some(cells) = self.multi_wires.get_mut(decl.name) {
@@ -306,7 +302,7 @@ impl Executor for HostExecutor {
                     (service.clone(), source.clone(), held)
                 })
                 .collect();
-        } else if wires.is_empty() {
+        } else {
             self.inputs.insert(decl.name, None);
         }
     }
@@ -385,7 +381,13 @@ impl Executor for HostExecutor {
     /// are held to the rate cap, read fresh so a cap edited mid-park takes effect on the spot.
     /// `last_run` is in the past, so answering it is "due now".
     fn next_wake(&self, last_run: Instant) -> Option<Instant> {
-        (self.policy.autotrigger || self.trigger_pending).then(|| self.due().unwrap_or(last_run))
+        if !(self.policy.autotrigger || self.trigger_pending) {
+            return None;
+        }
+        let (Some(last), Some(period)) = (self.last_run, self.policy.period()) else { return Some(last_run) };
+        // A period no wait can count, as a cap next to nothing gives, is no wake of its own: a
+        // ring or a new cap is the next one.
+        Duration::try_from_secs_f64(period).ok().and_then(|period| last.checked_add(period))
     }
 
     fn run(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Ticked {
