@@ -22,11 +22,6 @@ pub fn repo_root() -> PathBuf {
     manifest.ancestors().nth(2).unwrap_or(manifest).to_path_buf()
 }
 
-/// The generated cargo config. Machine-specific and gitignored.
-fn config_path(root: &Path) -> PathBuf {
-    root.join(".cargo").join("config.toml")
-}
-
 /// The interpreter this build links against, as cargo resolved it — `None` until [`init`] has run.
 /// Read from the ENVIRONMENT, which cargo has already expanded, not from the config file's text.
 pub fn interpreter() -> Option<PathBuf> {
@@ -232,31 +227,29 @@ fn ensure_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) 
         progress::note(format!("the goofi wheel for {label} is built from these sources already"));
         return Ok(out);
     }
-    build_wheel(root, runtime, label, py)?;
+    build_wheel(root, runtime, label, py, &out)?;
     std::fs::write(&stamp, key).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(out)
 }
 
-/// Build the wheel for THIS interpreter into a directory of its own, emptied first, so the wheel
-/// just built is the only file in it. Answers that directory.
-fn build_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) -> Result<PathBuf, String> {
+/// Build the wheel for THIS interpreter into `out`, emptied first, so the wheel just built is the
+/// only file in it.
+fn build_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path, out: &Path) -> Result<(), String> {
     progress::report(format!("Building the goofi wheel for {label}"));
-    let out = root.join("target").join("wheels").join(label);
-    let _ = std::fs::remove_dir_all(&out);
-    std::fs::create_dir_all(&out).map_err(|e| format!("wheel output directory: {e}"))?;
+    let _ = std::fs::remove_dir_all(out);
+    std::fs::create_dir_all(out).map_err(|e| format!("wheel output directory: {e}"))?;
     run(
         uv(runtime, ["tool", "run", "maturin", "build", "--release", "-i"])
             .arg(py)
             .arg("-o")
-            .arg(&out)
+            .arg(out)
             .arg("-m")
             .arg(root.join("backend").join("goofi-pymod").join("Cargo.toml"))
             // Run from OUTSIDE the repo, or maturin's nested cargo picks `.cargo/config.toml` up
             // and builds against the free-threaded interpreter's home. Hence the absolute paths.
             .current_dir(std::env::temp_dir()),
         "build the goofi wheel",
-    )?;
-    Ok(out)
+    )
 }
 
 /// The bundles this repo ships: every directory under `node-bundles/`, sorted.
@@ -294,7 +287,7 @@ fn write_config(root: &Path, ft: &Path) -> Result<(), String> {
          PYO3_PYTHON = {ft:?}\n\
          {rpath}",
     );
-    let config = config_path(root);
+    let config = root.join(".cargo").join("config.toml");
     if let Some(parent) = config.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }

@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use goofi_bridge::text::Style;
 use goofi_supervisor::session::{self, Record};
 use serde_json::{json, Value};
 
@@ -14,17 +15,11 @@ const CONNECT: Duration = Duration::from_secs(2);
 /// Generous: a `session load` provisions nodes, a `library refresh` restarts them.
 const EXEC: Duration = Duration::from_secs(300);
 
-/// Every alive session. A session is alive while its process holds its lock — the one aliveness
-/// answer. A dead record is the server's sweep to remove; a list reads only.
-pub fn list() -> Vec<Record> {
-    session::sessions()
-}
-
 /// The server this command drives: `GOOFI_SESSION` names one; unset, exactly one candidate is
 /// unambiguous. Anything else is refused by naming what there is.
 pub fn resolve_target() -> Result<Record, String> {
-    let mut rows = list();
-    if let Ok(id) = std::env::var("GOOFI_SESSION") {
+    let mut rows = session::sessions();
+    if let Ok(id) = std::env::var(session::ENV) {
         return rows
             .into_iter()
             .find(|s| s.id == id)
@@ -43,24 +38,15 @@ pub fn resolve_target() -> Result<Record, String> {
     }
 }
 
-/// Send `lines` to `url`'s `/exec`. `actor` names the undo stack when the caller has one —
-/// absent, the server's own `"default"` stands. One line executes directly, several are one
-/// batch; a refusal is the server's own message. Each entry is the wire's own `{result, text}`.
-pub fn exec(url: &str, lines: &[String], actor: Option<&str>) -> Result<Vec<Value>, String> {
-    exec_styled(url, lines, actor, false, 0, false)
-}
-
-/// [`exec`] with the text of each entry laid out for a reader: `human` parts and aligns it to
-/// `width` columns (0 wraps nothing), and `color` paints it in ANSI; compact otherwise.
-pub fn exec_styled(url: &str, lines: &[String], actor: Option<&str>, human: bool, width: usize, color: bool) -> Result<Vec<Value>, String> {
+/// Send `lines` to `url`'s `/exec`, the text of each entry laid out in `style`. One line executes
+/// directly, several are one batch; a refusal is the server's own message. Each entry is the
+/// wire's own `{result, text}`.
+pub fn exec(url: &str, lines: &[String], style: Style) -> Result<Vec<Value>, String> {
     let mut body = json!({ "commands": lines });
-    if let Some(actor) = actor {
-        body["actor"] = json!(actor);
-    }
-    if human {
+    if style.human {
         body["style"] = json!("human");
-        body["width"] = json!(width);
-        body["color"] = json!(color);
+        body["width"] = json!(style.width);
+        body["color"] = json!(style.color);
     }
     let (status, reply) = http_post(url, &body.to_string()).map_err(|e| format!("{url} did not answer: {e}"))?;
     let mut reply: Value =

@@ -309,7 +309,6 @@ impl Agents {
             }),
             path: self.records_dir().join(format!("{id}.json")),
             registry: Arc::downgrade(&self.owned),
-            port,
             closing: AtomicBool::new(false),
             tree: child.process_id().and_then(|pid| child::Tree::by_pid(pid).ok()),
             writer: Mutex::new(writer),
@@ -502,7 +501,6 @@ struct Instance {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     /// The owner's list this instance is on, left on dismissal.
     registry: Weak<Mutex<Vec<Arc<Instance>>>>,
-    port: u16,
     /// Set when the acceptor is to stop; the close connects once to wake it.
     closing: AtomicBool,
     fanout: Mutex<Fanout>,
@@ -759,7 +757,8 @@ impl Instance {
     /// Stop serving views and join the workers, every view's included, within the deadline.
     fn close(&self, deadline: timing::Deadline) {
         self.closing.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), Duration::from_millis(100));
+        let port = self.record.lock().port;
+        let _ = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(100));
         // The exit frame is the reaper's, pushed once the child is waited: the views are taken only
         // after it, or every one of them would end without it. Bounded, for a child that stays.
         self.reaped_within(deadline.left());

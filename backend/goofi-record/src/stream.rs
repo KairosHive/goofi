@@ -3,10 +3,11 @@
 //! sidecar and the counts are kept here for all of them alike.
 
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use goofi_core::record::{Frame, VideoQuality};
 use goofi_core::Value;
+use goofi_supervisor::timing::Pace;
 
 use crate::beside::{Beside, Extent};
 use crate::csv::Csv;
@@ -14,7 +15,6 @@ use crate::manifest::Entry;
 use crate::npy::Npy;
 use crate::video::{Encoders, Video};
 use crate::wav::Wav;
-use crate::StreamId;
 
 /// What a stream's file IS, which is the shape of the thing being recorded rather than a choice:
 /// an array is a `.npy`, a table is a `.csv`, text is its own lines, audio is a `.wav`, a texture
@@ -63,18 +63,6 @@ impl Kind {
     }
 }
 
-/// How many bytes a frame's samples take: what a wav's room is measured against.
-pub fn size(frame: &Frame) -> usize {
-    match frame {
-        Frame::Data(d) => match d.value() {
-            Value::Array(a) => a.as_bytes().len(),
-            Value::Texture(t) => t.size().0 as usize * t.size().1 as usize * 4,
-            _ => 0,
-        },
-        Frame::Texels(t) => t.rgba.len(),
-    }
-}
-
 /// Whether the stream's own counter is the clock, or its tick reads are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Timeline {
@@ -104,8 +92,8 @@ pub trait Format {
     fn write(&mut self, frame: &Frame, at: f64) -> Result<Added, String>;
     /// Frames the file holds, in the file's own units.
     fn frames(&self) -> u64;
-    /// Whether a frame of `bytes` still fits: a file with a ceiling says no, and opens the next.
-    fn room_for(&self, _bytes: usize) -> bool {
+    /// Whether the frame still fits: a file with a ceiling says no, and opens the next.
+    fn room_for(&self, _frame: &Frame) -> bool {
         true
     }
     /// Reach the disk, on the cadence.
@@ -119,25 +107,18 @@ pub trait Format {
 const SYNC_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Stream {
-    pub file: String,
     pub kind: Kind,
-    sfreq: Option<f64>,
-    timeline: Timeline,
-    channels: Option<usize>,
-    pub t0_patch: f64,
-    pub t0_utc: SystemTime,
-    pub dropped: u64,
-    pub dropped_at: Option<f64>,
+    /// This file's manifest entry. It holds the gap and drift counts; the frame counts and the
+    /// shape are read off the file when an entry is made.
+    base: Entry,
     /// The last frame number this file holds; the gap to the next one is what went missing.
     numbered: Option<u64>,
     /// What shapes this file has held. The sidecar's line is written off it, and the manifest
     /// projects it: one shape while every frame agreed, none once one did not.
     shapes: Shapes,
-    /// What a derived timeline last measured itself against patch time.
-    pub drift: Option<f64>,
     sink: Box<dyn Format + Send>,
     beside: Beside,
-    synced: Instant,
+    synced: Pace,
 }
 
 /// What shapes one file has held: nothing yet, one that every frame agreed on, or several — in
@@ -168,19 +149,9 @@ impl Shapes {
 }
 
 impl Stream {
-    #[allow(clippy::too_many_arguments)]
-    pub fn create(
-        encoders: &dyn Encoders,
-        folder: &Path,
-        file: String,
-        kind: Kind,
-        sfreq: Option<f64>,
-        timeline: Timeline,
-        channels: Option<usize>,
-        t0_patch: f64,
-        t0_utc: SystemTime,
-    ) -> Result<Stream, String> {
-        let path = folder.join(&file);
+    /// Open the file `base` names, in `folder`, for frames of `kind`.
+    pub fn create(encoders: &dyn Encoders, folder: &Path, kind: Kind, base: Entry) -> Result<Stream, String> {
+        let path = folder.join(&base.file);
         let sink: Box<dyn Format + Send> = match &kind {
             Kind::Array => Box::new(Npy::create(&path)?),
             Kind::Table { columns } => Box::new(Csv::create(&path, columns)?),
@@ -190,21 +161,13 @@ impl Stream {
         };
         let beside = Beside::create(&path)?;
         Ok(Stream {
-            file,
             kind,
-            sfreq,
-            timeline,
-            channels,
-            t0_patch,
-            t0_utc,
-            dropped: 0,
-            dropped_at: None,
+            base,
             numbered: None,
             shapes: Shapes::None,
-            drift: None,
             sink,
             beside,
-            synced: Instant::now(),
+            synced: Pace::new(SYNC_EVERY),
         })
     }
 
@@ -224,8 +187,8 @@ impl Stream {
 
     /// Whether this stream can still take what the frame brings. A `false` is a NEW file, never a
     /// refused frame: a table with other columns, a full wav, a video of another size.
-    pub fn takes(&self, kind: &Kind, bytes: usize) -> bool {
-        self.kind == *kind && self.sink.room_for(bytes)
+    pub fn takes(&self, kind: &Kind, frame: &Frame) -> bool {
+        self.kind == *kind && self.sink.room_for(frame)
     }
 
     /// Why a frame of `kind` opens a new file after this one.
@@ -249,18 +212,18 @@ impl Stream {
         if let Some(n) = meta.index() {
             let missed = self.numbered.replace(n).map_or(0, |l| n.saturating_sub(l).saturating_sub(1));
             if missed > 0 {
-                self.dropped += missed;
-                self.dropped_at = Some(at);
+                self.base.dropped += missed;
+                self.base.dropped_at = Some(at);
             }
         }
         if let Some(goofi_core::MetaValue::Float(d)) = meta.get(goofi_core::META_DRIFT) {
-            self.drift = Some(*d);
+            self.base.drift = Some(*d);
         }
         self.beside.line(at, extent, Some(meta))?;
-        if self.synced.elapsed() >= SYNC_EVERY {
+        if self.synced.due() {
             self.sink.sync()?;
             self.beside.sync()?;
-            self.synced = Instant::now();
+            self.synced.reset();
         }
         Ok(())
     }
@@ -274,26 +237,17 @@ impl Stream {
     }
 
     /// This stream's manifest entry, with its counts so far.
-    pub fn entry(&self, id: &StreamId, because: Option<String>, error: Option<String>) -> Entry {
-        Entry {
-            drift: self.drift,
-            frame: self.frame(),
-            frames: self.frames(),
-            dropped: self.dropped,
-            dropped_at: self.dropped_at,
-            closed_because: because,
-            error,
-            ..Entry::base(id, &self.file, &self.kind, self.sfreq, self.timeline, self.channels, self.t0_patch, self.t0_utc)
-        }
+    pub fn entry(&self, because: Option<String>, error: Option<String>) -> Entry {
+        Entry { frame: self.frame(), frames: self.frames(), closed_because: because, error, ..self.base.clone() }
     }
 
     /// Refresh the counts an open entry carries.
     pub fn count_into(&self, entry: &mut Entry) {
         entry.frames = self.frames();
-        entry.dropped = self.dropped;
-        entry.dropped_at = self.dropped_at;
+        entry.dropped = self.base.dropped;
+        entry.dropped_at = self.base.dropped_at;
         entry.frame = self.frame();
-        entry.drift = self.drift;
+        entry.drift = self.base.drift;
     }
 }
 
@@ -316,10 +270,6 @@ impl Format for Text {
 
     fn sync(&mut self) -> Result<(), String> {
         sync_file(&mut self.0)
-    }
-
-    fn finish(&mut self) -> Result<(), String> {
-        self.sync()
     }
 }
 

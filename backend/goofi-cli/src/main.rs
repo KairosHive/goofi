@@ -192,7 +192,7 @@ fn forward(lines: &[String], json: bool) -> i32 {
         }
     };
     let style = style();
-    match goofi_cli::client::exec_styled(&target.url, lines, None, style.human, style.width, style.color) {
+    match goofi_cli::client::exec(&target.url, lines, style) {
         Ok(entries) => {
             use std::io::Write;
             let mut out = std::io::stdout().lock();
@@ -255,7 +255,7 @@ fn complete_line(rest: &[String]) -> i32 {
     let line = rest.first().map(String::as_str).unwrap_or_default();
     if let Ok(target) = goofi_cli::client::resolve_target() {
         let cmd = shell_words::join(["op", "complete", line]);
-        if let Ok(entries) = goofi_cli::client::exec(&target.url, &[cmd], None) {
+        if let Ok(entries) = goofi_cli::client::exec(&target.url, &[cmd], goofi_bridge::text::Style::COMPACT) {
             if let Some(text) = entries.first().and_then(|e| e["text"].as_str()) {
                 println!("{text}");
                 return 0;
@@ -333,8 +333,8 @@ fn client_stdin(rest: &[String]) -> i32 {
 }
 
 fn print_sessions(json: bool) -> i32 {
-    let rows = goofi_cli::client::list();
-    let current = std::env::var("GOOFI_SESSION").ok();
+    let rows = goofi_supervisor::session::sessions();
+    let current = std::env::var(goofi_supervisor::session::ENV).ok();
     let current = |s: &goofi_supervisor::session::Record| current.as_deref() == Some(&s.id);
     if json {
         let rows: Vec<serde_json::Value> = rows
@@ -366,7 +366,7 @@ fn print_sessions(json: bool) -> i32 {
 fn help_main(rest: &[String]) -> i32 {
     let mut rest = rest.to_vec();
     take_json(&mut rest); // help is text; the flag is not a word to look up
-    let rows = goofi_cli::client::list();
+    let rows = goofi_supervisor::session::sessions();
     let style = style();
     let resolved = goofi_cli::client::resolve_target().ok();
     let Some(live) = resolved.as_ref().or(rows.first()) else {
@@ -385,7 +385,7 @@ fn help_main(rest: &[String]) -> i32 {
     };
     let words: Vec<&str> =
         std::iter::once("help").chain(rest.iter().map(String::as_str)).collect();
-    match goofi_cli::client::exec_styled(&live.url, &[shell_words::join(words)], None, style.human, style.width, style.color) {
+    match goofi_cli::client::exec(&live.url, &[shell_words::join(words)], style) {
         Ok(entries) => {
             for e in &entries {
                 println!("{}", goofi_init::screen::fit(e["text"].as_str().unwrap_or_default()));
@@ -418,7 +418,8 @@ async fn run(
     mut screen: Option<Screen>,
 ) -> i32 {
     // Before ANY use of the embedded interpreter.
-    configure_embedded();
+    #[cfg(feature = "python")]
+    goofi_runtime::python::inproc::configure_embedded();
 
     let Cli { port, bind, extra_nodes, boot_only, headless, debug, demo, mcp, load: _, help: _ } = cli;
     let port = port.unwrap_or(DEFAULT_PORT);
@@ -648,14 +649,6 @@ fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluat
     goofi_supervisor::progress::note("the evaluator runs on free-threaded Python");
     Ok(Some(std::sync::Arc::new(ev)))
 }
-
-#[cfg(feature = "python")]
-fn configure_embedded() {
-    goofi_runtime::python::inproc::configure_embedded();
-}
-
-#[cfg(not(feature = "python"))]
-fn configure_embedded() {}
 
 /// Every node directory's requirements, checked against their interpreters before the scan imports
 /// anything. The terminal approves an install; a failed or declined one stops startup.

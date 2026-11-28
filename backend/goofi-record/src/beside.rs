@@ -8,9 +8,6 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::time::{Duration, Instant};
-
-const SYNC_EVERY: Duration = Duration::from_secs(1);
 
 /// What a line says about the frame's extent in the file — the one thing a reader needs to split
 /// a file whose frames are not all the same size. An array says its SHAPE, and only where that
@@ -29,7 +26,6 @@ pub struct Beside {
     /// Reused, both of them: a line is written on the drain's own budget, so it allocates nothing.
     body: Vec<u8>,
     scratch: Vec<u8>,
-    synced: Instant,
 }
 
 impl Beside {
@@ -42,7 +38,6 @@ impl Beside {
             said: goofi_core::Said::new(),
             body: Vec::new(),
             scratch: Vec::new(),
-            synced: Instant::now(),
         })
     }
 
@@ -82,16 +77,11 @@ impl Beside {
                 self.file.write_all(&self.body).map_err(|e| e.to_string())?;
             }
         }
-        writeln!(self.file, "}}").map_err(|e| e.to_string())?;
-        if self.synced.elapsed() >= SYNC_EVERY {
-            self.sync()?;
-        }
-        Ok(())
+        writeln!(self.file, "}}").map_err(|e| e.to_string())
     }
 
+    /// Reach the disk. The stream calls this on its own cadence.
     pub fn sync(&mut self) -> Result<(), String> {
-        crate::stream::sync_file(&mut self.file)?;
-        self.synced = Instant::now();
-        Ok(())
+        crate::stream::sync_file(&mut self.file)
     }
 }

@@ -1,8 +1,9 @@
 //! The CLI session: the serve command line the binary parses, then the client library against the
 //! real `/exec` door — target resolution over the machine's sessions, every phrase reachable, the
-//! batch as one undo step per actor, and the raw read round-tripped through NPY. The spawned
+//! batch as one undo step, and the raw read round-tripped through NPY. The spawned
 //! binary's argv-to-process path is e2e's.
 
+use goofi_bridge::text::Style;
 use goofi_cli::client;
 use goofi_supervisor::session;
 use goofi_tests::Goofi;
@@ -12,8 +13,8 @@ fn lines(cmds: &[&str]) -> Vec<String> {
 }
 
 /// One entry's rendered text, for a command that must succeed.
-fn ok(url: &str, actor: &str, cmd: &str) -> String {
-    let entries = client::exec(url, &lines(&[cmd]), Some(actor))
+fn ok(url: &str, cmd: &str) -> String {
+    let entries = client::exec(url, &lines(&[cmd]), Style::COMPACT)
         .unwrap_or_else(|e| panic!("`{cmd}` was refused: {e}"));
     entries.into_iter().next().map(|e| e["text"].as_str().unwrap_or_default().to_string()).unwrap_or_default()
 }
@@ -70,7 +71,7 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     let dead = session::system_dir(&gone);
     std::fs::create_dir_all(&dead).unwrap();
     std::fs::write(dead.join("session.json"), format!(r#"{{"id":"{gone}","url":"http://127.0.0.1:1"}}"#)).unwrap();
-    let rows = client::list();
+    let rows = session::sessions();
     assert!(rows.iter().any(|s| s.id == id && s.url == url), "{rows:?}");
     assert!(rows.iter().all(|s| s.id != gone) && dead.exists(), "a list reads only: {rows:?}");
     goofi_supervisor::session::sweep_dead();
@@ -81,10 +82,10 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     let peer = session::Session::hold().unwrap();
     let busy = peer.id().to_string();
     peer.record_url("http://127.0.0.1:1");
-    let listed = |who: &str| client::list().iter().any(|s| s.id == who);
-    assert!(listed(&busy) && listed(&id), "both alive: {:?}", client::list());
+    let listed = |who: &str| session::sessions().iter().any(|s| s.id == who);
+    assert!(listed(&busy) && listed(&id), "both alive: {:?}", session::sessions());
     session::sweep_dead();
-    assert!(listed(&busy) && listed(&id), "cleanup keeps both published sessions: {:?}", client::list());
+    assert!(listed(&busy) && listed(&id), "cleanup keeps both published sessions: {:?}", session::sessions());
     let why = client::resolve_target().unwrap_err();
     assert!(why.contains("several") && why.contains(&busy) && why.contains(&id), "{why}");
     // GOOFI_SESSION breaks the tie — and one naming NOTHING is refused by pointing at
@@ -97,10 +98,10 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     assert_eq!(target.id, id);
     // Released cleanly: gone from the listing at once.
     drop(peer);
-    assert!(!listed(&busy) && listed(&id), "{:?}", client::list());
+    assert!(!listed(&busy) && listed(&id), "{:?}", session::sessions());
 
     // Every phrase is reachable through the real door: `--help` on each resolves and answers.
-    let ops: serde_json::Value = serde_json::from_str(&ok(&url, "default", "op list")).unwrap();
+    let ops: serde_json::Value = serde_json::from_str(&ok(&url, "op list")).unwrap();
     let all: Vec<String> = ops["ops"]
         .as_array()
         .unwrap()
@@ -109,7 +110,7 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
         .collect();
     assert!(all.len() > 40, "the whole registry rides the index: {}", all.len());
     for phrase in &all {
-        let text = ok(&url, "default", &format!("{phrase} --help"));
+        let text = ok(&url, &format!("{phrase} --help"));
         assert!(text.contains(phrase) && text.contains("answers:"),
                 "`{phrase} --help` explains itself, result shape included: {text}");
     }
@@ -118,34 +119,34 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
         goofi_bridge::ops::RESERVED,
         ["help", "session list", "agent term", "completions"]
     );
-    let top = ok(&url, "default", "help");
+    let top = ok(&url, "help");
     assert!(top.contains("session list") && top.contains("node"), "{top}");
-    let group = ok(&url, "default", "help node");
+    let group = ok(&url, "help node");
     assert!(group.contains("node param edit"), "a group listing: {group}");
-    let err = client::exec(&url, &lines(&["frobnicate"]), None).unwrap_err();
+    let err = client::exec(&url, &lines(&["frobnicate"]), Style::COMPACT).unwrap_err();
     assert!(err.contains("unknown op"), "{err}");
 
     // A refusal teaches in the reader's style: compact is one line, why then what answers it;
     // human parts them and lays the answer out as help does — the op's usage row, or the group's
     // table under the words that matched. Only a batch names the command index.
-    let compact = client::exec(&url, &lines(&["node edit"]), None).unwrap_err();
+    let compact = client::exec(&url, &lines(&["node edit"]), Style::COMPACT).unwrap_err();
     assert_eq!(compact.lines().count(), 1, "{compact}");
     assert!(compact.starts_with("node edit: `--node` is required — `node edit` takes: <node>") && !compact.contains("command 0"), "{compact}");
-    let human = client::exec_styled(&url, &lines(&["node edit"]), None, true, 100, false).unwrap_err();
+    let human = client::exec(&url, &lines(&["node edit"]), Style { human: true, width: 100, color: false }).unwrap_err();
     assert!(human.starts_with("node edit: `--node` is required\n\n  node edit  <node> --name <string>"), "{human}");
-    let human = client::exec_styled(&url, &lines(&["node"]), None, true, 100, false).unwrap_err();
+    let human = client::exec(&url, &lines(&["node"]), Style { human: true, width: 100, color: false }).unwrap_err();
     assert!(human.starts_with("unknown op `node`\n\nnode — one node instance") && human.lines().any(|l| l.starts_with("  node param edit  ")),
             "the group under the word, as a table: {human}");
     // Color is the terminal's alone, asked for by the shell: the why is painted first of all, the
     // op's name and its arguments each in their role, and nothing is painted unless asked.
-    let painted = client::exec_styled(&url, &lines(&["node edit"]), None, true, 100, true).unwrap_err();
+    let painted = client::exec(&url, &lines(&["node edit"]), Style { human: true, width: 100, color: true }).unwrap_err();
     assert!(painted.starts_with("\x1b[1m\x1b[31mnode edit: `--node` is required\x1b[0m\n\n  \x1b[36mnode edit\x1b[0m  \x1b[2m<node>"), "{painted:?}");
     assert!(!human.contains('\x1b'), "{human:?}");
-    let batch = client::exec(&url, &lines(&["node add --type LFO", "node edit"]), None).unwrap_err();
+    let batch = client::exec(&url, &lines(&["node add --type LFO", "node edit"]), Style::COMPACT).unwrap_err();
     assert!(batch.starts_with("command 1: node edit:"), "{batch}");
     // …and a catalog answers a table for a person, a status its values then its lists as tables,
     // where a pipe gets the JSON it parses; a nested shape (`op list`'s typed args) stays JSON.
-    let human = |cmd: &str| client::exec_styled(&url, &lines(&[cmd]), None, true, 120, false).unwrap()[0]["text"].as_str().unwrap().to_string();
+    let human = |cmd: &str| client::exec(&url, &lines(&[cmd]), Style { human: true, width: 120, color: false }).unwrap()[0]["text"].as_str().unwrap().to_string();
     let types = human("library list");
     let mut rows = types.lines();
     assert_eq!(rows.next(), Some("types"), "{types}");
@@ -157,7 +158,7 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
 
     // Completion is a vocabulary read: every candidate is `word<TAB>doc`, and the walk follows
     // the phrase tree — groups with their own doc line, then an op's flags.
-    let complete = |line: &str| ok(&url, "default", &format!("op complete --line '{line}'"));
+    let complete = |line: &str| ok(&url, &format!("op complete --line '{line}'"));
     let top = complete("");
     assert!(top.lines().any(|l| l.starts_with("node\t") && l.contains("one node instance")),
             "a group word completes with its own doc: {top}");
@@ -175,49 +176,49 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     let under = complete("log ");
     assert!(under.lines().any(|l| l.starts_with("list\t")) && under.lines().any(|l| l.starts_with("write\t")), "{under}");
 
-    // A param edit lands on the graph, and a multi-line batch is ONE step in ITS actor's stack.
+    // A param edit lands on the graph, and a multi-line batch is ONE undo step.
     let born: serde_json::Value =
-        serde_json::from_str(&ok(&url, "shell_a", "node add --type LFO --name osc")).unwrap();
+        serde_json::from_str(&ok(&url, "node add --type LFO --name osc")).unwrap();
     let uid = born["uid"].as_str().unwrap().to_string();
-    ok(&url, "shell_a", &format!("node param edit {uid} lfo/sfreq --value 99"));
+    ok(&url, &format!("node param edit {uid} lfo/sfreq --value 99"));
     assert_eq!(
         g.doc()["nodes"][&uid]["params"]["lfo"]["sfreq"]["value"], 99.0,
         "the edit reached the graph"
     );
     // …and completion turns LIVE: a `uid` position offers the patch's own nodes, by the NAME a
     // human types, with the uid riding in the doc column.
-    assert!(ok(&url, "default", "op complete --line 'node edit '")
+    assert!(ok(&url, "op complete --line 'node edit '")
                 .contains(&format!("osc\t(signal:LFO) {uid}")),
             "a uid position completes from the graph");
     // A node reference is the uid OR the unique name — resolved server-side, in the one
     // namespace nd() reads, so every transport takes both and the endpoint's node half follows.
-    ok(&url, "names", "node param edit osc lfo/sfreq --value 55");
+    ok(&url, "node param edit osc lfo/sfreq --value 55");
     assert_eq!(
         g.doc()["nodes"][&uid]["params"]["lfo"]["sfreq"]["value"], 55.0,
         "the name reached the same node"
     );
-    let why = client::exec(&url, &lines(&["node state nosuch"]), None).unwrap_err();
+    let why = client::exec(&url, &lines(&["node state nosuch"]), Style::COMPACT).unwrap_err();
     assert!(why.contains("names no node"), "{why}");
     let batch = lines(&[
         "node add --type Buffer --name win",
         "node add --type Buffer --name sink",
     ]);
-    assert_eq!(client::exec(&url, &batch, Some("shell_a")).unwrap().len(), 2);
+    assert_eq!(client::exec(&url, &batch, Style::COMPACT).unwrap().len(), 2);
     // Both halves of a wire spelled by name, made and taken back — the round-trip proves both
     // endpoint spellings resolve to the same wire.
-    ok(&url, "names", "link add osc/out win/input");
+    ok(&url, "link add osc/out win/input");
     let gone: serde_json::Value =
-        serde_json::from_str(&ok(&url, "names", "link remove osc/out win/input")).unwrap();
+        serde_json::from_str(&ok(&url, "link remove osc/out win/input")).unwrap();
     assert_eq!(gone["removed"], true, "the named wire was there to remove");
     // One history for every shell: an undo takes back the last write whoever made it, and the
     // batch is one step of it.
-    let d: serde_json::Value = serde_json::from_str(&ok(&url, "default", "node add --type Buffer")).unwrap();
-    ok(&url, "default", "undo");
+    let d: serde_json::Value = serde_json::from_str(&ok(&url, "node add --type Buffer")).unwrap();
+    ok(&url, "undo");
     assert!(g.doc()["nodes"][d["uid"].as_str().unwrap()].is_null(), "the undo took back the last add");
-    assert_eq!(g.doc()["nodes"].as_object().unwrap().len(), 3, "shell_a's three still stand");
-    ok(&url, "shell_a", "undo"); // the named wire's removal
-    ok(&url, "shell_a", "undo"); // the named wire
-    ok(&url, "shell_a", "undo"); // the batch, as one step
+    assert_eq!(g.doc()["nodes"].as_object().unwrap().len(), 3, "the three adds before it still stand");
+    ok(&url, "undo"); // the named wire's removal
+    ok(&url, "undo"); // the named wire
+    ok(&url, "undo"); // the batch, as one step
     assert_eq!(
         g.doc()["nodes"].as_object().unwrap().len(), 1,
         "one undo took back the whole batch"
@@ -226,7 +227,7 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     // `--raw` round-trips: the entry's rendered form IS the NPY bytes, ready for a pipe.
     let npy = g.until("a frame to reach the raw read", |_| {
         let entries =
-            client::exec(&url, &lines(&[&format!("node snapshot {uid}/out --raw")]), None).unwrap();
+            client::exec(&url, &lines(&[&format!("node snapshot {uid}/out --raw")]), Style::COMPACT).unwrap();
         Some(client::rendered(&entries[0])).filter(|bytes| bytes.starts_with(b"\x93NUMPY"))
     });
     let hlen = u16::from_le_bytes([npy[8], npy[9]]) as usize;

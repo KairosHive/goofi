@@ -16,18 +16,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use goofi_core::record::VideoQuality;
 use goofi_supervisor::timing::{stamp, stamp_nanos, Time};
 use goofi_core::node::Uid;
 use goofi_supervisor::sync::{Condvar, Mutex};
-use goofi_supervisor::timing::Event;
+use goofi_supervisor::timing::{Event, Pace};
 use goofi_transport::Hub;
 
 pub use manifest::Manifest;
 pub use stream::{Kind, Stream, Timeline};
-pub use worker::Live;
 
 /// What a start and a stop ask of the engines: every control half delivers what it holds, so a
 /// frame rendered before the boundary is on its queue before the file closes; and the audio
@@ -106,7 +105,6 @@ pub struct Take {
     /// Raised once the engines have delivered what they held past the end: every frame of this
     /// take is on its queue, and a worker whose queue is empty is done.
     flushed: AtomicBool,
-    stopped_utc: Mutex<Option<SystemTime>>,
     pub closed: Mutex<Vec<manifest::Entry>>,
     /// The manifest versions minted and landed, so a slower writer never lands an older one.
     version: AtomicU64,
@@ -156,7 +154,7 @@ pub struct Recorder {
     running: Arc<AtomicBool>,
     encoders: Mutex<Arc<dyn video::Encoders>>,
     engines: Mutex<Option<Arc<dyn Engines>>>,
-    noted: Mutex<Instant>,
+    noted: Mutex<Pace>,
     transition: Mutex<()>,
 }
 
@@ -175,7 +173,7 @@ impl Recorder {
             running: Arc::new(AtomicBool::new(false)),
             encoders: Mutex::new(Arc::new(video::FfmpegEncoders)),
             engines: Mutex::new(None),
-            noted: Mutex::new(Instant::now()),
+            noted: Mutex::new(Pace::new(NOTE_EVERY)),
             transition: Mutex::new(()),
         }
     }
@@ -340,7 +338,6 @@ impl Recorder {
             begin: Boundary { time: started, block },
             end: Mutex::new(None),
             flushed: AtomicBool::new(false),
-            stopped_utc: Mutex::new(None),
             closed: Mutex::new(Vec::new()),
             version: AtomicU64::new(0),
             landed: Mutex::new(0),
@@ -364,7 +361,6 @@ impl Recorder {
         let engines = self.engines.lock().clone();
         let block = engines.as_ref().and_then(|e| e.audio_blocks()).unwrap_or(u64::MAX);
         *take.end.lock() = Some(Boundary { time: self.time.now(), block });
-        *take.stopped_utc.lock() = Some(self.time.utc());
         if let Some(engines) = engines {
             engines.flush()?;
         }
@@ -405,7 +401,7 @@ impl Recorder {
             patch: take.patch.as_ref().map(|p| p.display().to_string()),
             origin_utc: stamp_nanos(self.time.wall()),
             started_utc: stamp(self.time.utc_at(take.started)),
-            stopped_utc: take.stopped_utc.lock().map(stamp),
+            stopped_utc: take.end.lock().map(|end| stamp(self.time.utc_at(end.time))),
             streams,
         }
     }
@@ -429,10 +425,10 @@ impl Recorder {
     pub(crate) fn note(&self, take: &Take) {
         {
             let mut noted = self.noted.lock();
-            if noted.elapsed() < NOTE_EVERY {
+            if !noted.due() {
                 return;
             }
-            *noted = Instant::now();
+            noted.reset();
         }
         let _ = self.publish(take);
     }
