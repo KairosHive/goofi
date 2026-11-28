@@ -205,7 +205,7 @@ pub(crate) fn any_to_core(py: Python<'_>, v: &Bound<'_, PyAny>, meta: Meta) -> P
     if let Ok(dict) = v.cast::<PyDict>() {
         let mut map = goofi_core::indexmap::IndexMap::new();
         for (k, item) in dict.iter() {
-            map.insert(k.extract::<String>()?, any_to_core(py, &item, Meta::empty())?);
+            map.insert(k.extract::<String>()?, any_to_core(py, &item, Meta::new())?);
         }
         return Ok(CoreData::table(map, meta));
     }

@@ -13,7 +13,7 @@ pub struct Node {
     #[pyo3(get)]
     pub(crate) now: f64,
     /// The params `self.params` was last built from: an equal set is not built again.
-    pub(crate) applied: Option<crate::exec::Groups>,
+    pub(crate) applied: Option<goofi_core::node::ParamGroups>,
 }
 
 #[pymethods]

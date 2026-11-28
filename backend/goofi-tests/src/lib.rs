@@ -1075,7 +1075,7 @@ pub fn shape(d: &goofi_core::Data) -> Vec<usize> {
 /// A 1-D ARRAY frame over `values`, metadata-less.
 pub fn frame(values: &[f32]) -> goofi_core::Data {
     let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-    goofi_core::Data::array_f32(vec![values.len()], bytes, goofi_core::Meta::empty()).unwrap()
+    goofi_core::Data::array_f32(vec![values.len()], bytes, goofi_core::Meta::new()).unwrap()
 }
 
 /// Serializes a binary's Python-tier tests: every one of them spawns an interpreter.

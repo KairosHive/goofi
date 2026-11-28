@@ -10,27 +10,14 @@ use goofi_graph::Uid;
 use goofi_core::node::{DrainWaker, NodeManifest, OutputDecl, ParamDecl, ParamKey, ParamSpec, SlotDecl, Status};
 use goofi_runtime::{Cx, Desired, Executor, Handle, Out, Shared, Spawn, Sub, Ticked};
 use goofi_supervisor::sync::Mutex;
+use goofi_tests::fixtures::{manifest, slot};
 use goofi_tests::{f32s, frame, WAIT};
 use goofi_transport::{door_service, output_service, service_base, Doorbell, Payload};
 
-static INPUTS: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: true,
-    required: false,
-}];
+static INPUTS: &[SlotDecl] = &[SlotDecl { multi: true, ..slot("input", SlotType::Array) }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 static PARAMS: &[ParamDecl] = &[ParamDecl::new("control", "gain", ParamSpec::Str { default: "a", options: &["a", "b"], refresh: true })];
-static MANIFEST: NodeManifest = NodeManifest {
-    type_name: "_TransportTest",
-    tags: &[],
-    doc: "transport fixture",
-    inputs: INPUTS,
-    outputs: OUTPUTS,
-    params: PARAMS,
-    producer: false,
-};
+static MANIFEST: NodeManifest = manifest("_TransportTest", "transport fixture", INPUTS, OUTPUTS, PARAMS, false);
 
 /// This run's name scope.
 fn instance() -> String {

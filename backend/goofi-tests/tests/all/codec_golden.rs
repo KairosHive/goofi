@@ -124,34 +124,34 @@ fn build_cases() -> Vec<(&'static str, Case)> {
     let meta_index = Meta::new().with_index(Some(42));
 
     let mut table = IndexMap::new();
-    table.insert("a".to_string(), arr(&[2], le_bytes(&[1.0, 2.0]), Meta::empty()));
-    table.insert("b".to_string(), Data::string("x", Meta::empty()));
+    table.insert("a".to_string(), arr(&[2], le_bytes(&[1.0, 2.0]), Meta::new()));
+    table.insert("b".to_string(), Data::string("x", Meta::new()));
 
     vec![
-        ("f32_1d", arr(&[3], le_bytes(&[1.0, 2.0, 3.0]), Meta::empty())),
+        ("f32_1d", arr(&[3], le_bytes(&[1.0, 2.0, 3.0]), Meta::new())),
         // 0-d scalar promotes to shape (1,)
-        ("scalar_0d", arr(&[], le_bytes(&[3.0]), Meta::empty())),
-        ("empty_array", arr(&[0], vec![], Meta::empty())),
+        ("scalar_0d", arr(&[], le_bytes(&[3.0]), Meta::new())),
+        ("empty_array", arr(&[0], vec![], Meta::new())),
         (
             "with_sfreq_channels",
             arr(&[2, 3], le_bytes(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]), meta_sfreq_ch),
         ),
         ("with_index", arr(&[4], le_bytes(&[1.0, 2.0, 3.0, 4.0]), meta_index)),
-        ("string", Data::string("hello world éà", Meta::empty())),
-        ("string_empty", Data::string("", Meta::empty())),
-        ("table", Data::table(table, Meta::empty())),
-        ("table_empty", Data::table(IndexMap::new(), Meta::empty())),
+        ("string", Data::string("hello world éà", Meta::new())),
+        ("string_empty", Data::string("", Meta::new())),
+        ("table", Data::table(table, Meta::new())),
+        ("table_empty", Data::table(IndexMap::new(), Meta::new())),
         ("table_special_keys", Data::table(
             ["__proto__", "constructor", "toString"].into_iter()
-                .map(|key| (key.to_string(), Data::string(key, Meta::empty()))).collect(),
-            Meta::empty(),
+                .map(|key| (key.to_string(), Data::string(key, Meta::new()))).collect(),
+            Meta::new(),
         )),
     ]
     .into_iter()
     .map(|(name, d)| (name, Case::Frame(d)))
     .chain([
-        ("u8_image", Case::Texels(vec![1, 2, 3], vec![0, 255, 128, 255, 0, 128], Meta::empty())),
-        ("f16_line", Case::Halves(arr(&[4], le_bytes(&HALVES), Meta::empty()))),
+        ("u8_image", Case::Texels(vec![1, 2, 3], vec![0, 255, 128, 255, 0, 128], Meta::new())),
+        ("f16_line", Case::Halves(arr(&[4], le_bytes(&HALVES), Meta::new()))),
     ])
     .collect()
 }
@@ -243,8 +243,8 @@ fn framed(tag: u8, meta: &[u8], body: &[u8]) -> Vec<u8> {
 fn a_request_carries_each_multi_frame_with_its_source_and_a_big_one_by_reference() {
     // A multi slot's entries cross under one name repeated, each with the `node.slot` that sent
     // it; a single slot's entry crosses with no source, and an output never has one.
-    let a = &arr(&[3], le_bytes(&[1.0, 2.0, 3.0]), Meta::empty());
-    let b = &arr(&[2], le_bytes(&[4.0, 5.0]), Meta::empty());
+    let a = &arr(&[3], le_bytes(&[1.0, 2.0, 3.0]), Meta::new());
+    let b = &arr(&[2], le_bytes(&[4.0, 5.0]), Meta::new());
     let runs = goofi_codec::rpc::encode_request(&[("input", "alpha.out", a), ("input", "beta.out", b), ("gate", "", a)]).expect("a request");
     let slices: Vec<&[u8]> = runs.iter().map(|r| &**r).collect();
     let goofi_codec::rpc::Request::Process { slots, .. } = goofi_codec::rpc::decode_request(&slices).expect("a request") else {
@@ -257,7 +257,7 @@ fn a_request_carries_each_multi_frame_with_its_source_and_a_big_one_by_reference
 
     // A big frame's samples are a run of their own, the node's very bytes and never a copy of
     // them; what the runs say, read as one, is the same request.
-    let big = &arr(&[4096], le_bytes(&[0.5; 4096]), Meta::empty());
+    let big = &arr(&[4096], le_bytes(&[0.5; 4096]), Meta::new());
     let runs = goofi_codec::rpc::encode_request(&[("input", "", big), ("gate", "", a)]).expect("a request");
     let samples = big.as_array().unwrap().as_bytes();
     assert!(runs.iter().any(|r| matches!(r, std::borrow::Cow::Borrowed(s) if s.as_ptr() == samples.as_ptr())), "by reference");
@@ -329,7 +329,7 @@ fn malformed_and_deep_frames_are_refused_before_reduction() {
     assert_eq!(reduced.bytes, le_bytes(&[1.0]), "a subsample keeps entries the producer emitted");
 
     // Build nested table frames directly so the encoder cannot hide a decoder depth fault.
-    let mut frame = encode(&Data::string("leaf", Meta::empty()));
+    let mut frame = encode(&Data::string("leaf", Meta::new()));
     for _ in 0..70 {
         let mut body = 1u32.to_le_bytes().to_vec();
         body.extend_from_slice(&1u16.to_le_bytes());
@@ -339,5 +339,5 @@ fn malformed_and_deep_frames_are_refused_before_reduction() {
         frame = framed(2, &[], &body);
     }
     assert!(goofi_codec::decode(&frame).unwrap_err().contains("nesting"));
-    assert!(goofi_codec::decode(&encode(&Data::string("next frame", Meta::empty()))).is_ok());
+    assert!(goofi_codec::decode(&encode(&Data::string("next frame", Meta::new()))).is_ok());
 }

@@ -238,15 +238,8 @@ fn a_required_input_refuses_to_run_on_a_hole_and_says_so() {
 }
 
 /// A node whose FIRST instance fails to boot and whose second succeeds, so a restart shows as recovery.
-static FLAKY: goofi_core::node::NodeManifest = goofi_core::node::NodeManifest {
-    type_name: "_TestFlaky",
-    tags: &[],
-    doc: "fails setup once, then succeeds",
-    inputs: &[],
-    outputs: &[goofi_core::node::OutputDecl { name: "out", kind: goofi_core::SlotType::Array }],
-    params: &[],
-    producer: true,
-};
+static FLAKY: goofi_core::node::NodeManifest =
+    goofi_tests::fixtures::manifest("_TestFlaky", "fails setup once, then succeeds", &[], goofi_tests::fixtures::OUT_ARRAY, &[], true);
 
 /// Its frames carry WHICH instance emitted them; a per-instance run count cannot say.
 struct Flaky {

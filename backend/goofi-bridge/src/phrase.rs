@@ -365,11 +365,7 @@ fn key_value(_: usize, column: usize) -> Option<Role> {
 
 /// Whether a value fits on one line: a scalar, or a RECORD — an object with no container in it.
 fn flat(v: &Value) -> bool {
-    match v {
-        Value::Array(_) => false,
-        Value::Object(m) => m.values().all(|x| !matches!(x, Value::Array(_) | Value::Object(_))),
-        _ => true,
-    }
+    !v.is_array() && cellable(v)
 }
 
 /// JSON as a caller reads it, with ONE departure from a plain pretty print: a list of flat

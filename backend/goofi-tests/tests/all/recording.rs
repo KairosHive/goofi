@@ -114,7 +114,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     let t0 = time.now();
     // The first four frames come from a labelled 256 Hz source; the rest from one that says neither.
     let array = |shape: Vec<usize>, fill: f32, i: u64| {
-        let mut meta = goofi_core::Meta::empty();
+        let mut meta = goofi_core::Meta::new();
         meta.set_procstart(Some(t0 + i as f64 / 256.0));
         meta.set_index(Some(i));
         if i < 4 {
@@ -234,11 +234,11 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     let table_sender = hub.sender("test-rec-3", 64);
     rec.start(dir.path(), "table-fields", None, None).expect("table recording started");
     let at = time.now();
-    let mut meta = goofi_core::Meta::empty();
+    let mut meta = goofi_core::Meta::new();
     meta.set_procstart(Some(at));
     let table = goofi_core::Data::table([
-        ("left,right".into(), goofi_core::Data::string("a,b", goofi_core::Meta::empty())),
-        ("value \"quoted\"\nline".into(), goofi_core::Data::string("say \"yes\"", goofi_core::Meta::empty())),
+        ("left,right".into(), goofi_core::Data::string("a,b", goofi_core::Meta::new())),
+        ("value \"quoted\"\nline".into(), goofi_core::Data::string("say \"yes\"", goofi_core::Meta::new())),
     ].into_iter().collect(), meta);
     assert!(table_sender.send(Frame::Data(table)));
     until("the table to reach the disk", || (written(&rec) == 1).then_some(()));
@@ -258,7 +258,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     for (i, (channels, rate, samples)) in
         [(1, 48_000.0, 4), (1, 48_000.0, 6), (2, 48_000.0, 5), (2, 96_000.0, 3)].into_iter().enumerate()
     {
-        let mut meta = goofi_core::Meta::empty();
+        let mut meta = goofi_core::Meta::new();
         meta.set_sfreq(Some(rate));
         meta.set_index(Some(i as u64));
         meta.set_procstart(Some(i as f64));
@@ -656,7 +656,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.call("record arm", j!({ "output": goofi_tests::ep(&src, "out") }));
     g.until("the re-armed slot to reach the disk", |g| alone(g, &src_name).then_some(()));
     // Onto the slot's own queue, as the node would put it: the recorder is what refuses it.
-    let unwritable = goofi_core::Data::functional(Vec::new(), goofi_core::Meta::empty());
+    let unwritable = goofi_core::Data::functional(Vec::new(), goofi_core::Meta::new());
     let queue = {
         let graph = g.graph();
         let serial = graph.recorded(src_uid).expect("armed")[0].serial;

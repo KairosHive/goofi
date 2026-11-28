@@ -737,8 +737,8 @@ pub fn spawn_workers(state: &AppState) {
                 // Readers derive from settled state: a drain that moved none owes them no wake.
                 let epoch = g.epoch();
                 let was = epoch.load(std::sync::atomic::Ordering::Acquire);
-                let drained = g.drain_status();
-                if drained.staged || epoch.load(std::sync::atomic::Ordering::Acquire) != was {
+                let staged = g.drain_status();
+                if staged || epoch.load(std::sync::atomic::Ordering::Acquire) != was {
                     state.settled_now();
                 }
                 if live.due() {

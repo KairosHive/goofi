@@ -221,15 +221,7 @@ impl History {
     /// Take back the actor's drags in flight — what its socket's close does, and what an undo or
     /// a redo does first. Answers whether anything moved.
     pub fn end_previews(&mut self, g: &mut Graph, actor: &str) -> bool {
-        let mut mine = Vec::new();
-        let mut i = 0;
-        while i < self.previews.len() {
-            if self.previews[i].actor == actor {
-                mine.push(self.previews.remove(i));
-            } else {
-                i += 1;
-            }
-        }
+        let mine: Vec<_> = self.previews.extract_if(.., |p| p.actor == actor).collect();
         if mine.is_empty() {
             return false;
         }

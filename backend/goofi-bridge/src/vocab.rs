@@ -278,7 +278,7 @@ pub fn typescript() -> String {
          // in the table is a type error here and a teachable refusal there. The BEHAVIOUR keyed off\n\
          // a word stays client-side — which component renders a panel type (`panels/register.ts`),\n\
          // and whether a particular array draws (`viewers/registry.ts`). Regenerate by running\n\
-         // `cargo test -p goofi-bridge`, which rewrites this file when it drifts.\n\
+         // `cargo test -p goofi-tests contracts::`, which rewrites this file when it drifts.\n\
          import type {{ IconName }} from '$lib/ui';\n\
          import type {{ ControlKind }} from './generated';\n\
          \n\

@@ -14,46 +14,26 @@ use goofi_core::node::{
     DrainWaker, Engine, EventId, GraphView, LibraryEntry, NodeManifest, NodeStage,
     OutputDecl, ParamGroups, SlotDecl, Status, Uid,
 };
-use goofi_tests::{ep, f32s, fixtures::LibraryEngine, hex, j, shape, Goofi};
+use goofi_tests::fixtures::{manifest, slot, LibraryEngine};
+use goofi_tests::{ep, f32s, hex, j, shape, Goofi};
 
 static AUDIO_OUTS: &[OutputDecl] = &[
     OutputDecl { name: "out", kind: SlotType::Audio },
     OutputDecl { name: "echo", kind: SlotType::Array },
 ];
 static AUDIO_INS: &[SlotDecl] = &[
-    SlotDecl { name: "input", kind: SlotType::Array, trigger_process: false, multi: false, required: false },
-    SlotDecl { name: "audio", kind: SlotType::Audio, trigger_process: false, multi: false, required: false },
+    SlotDecl { trigger_process: false, ..slot("input", SlotType::Array) },
+    SlotDecl { trigger_process: false, ..slot("audio", SlotType::Audio) },
 ];
-static AUDIO: NodeManifest = NodeManifest {
-    type_name: "SkelAudioOsc",
-    tags: &[],
-    doc: "a fixed block per tick, and the freshest boundary input echoed back",
-    inputs: AUDIO_INS,
-    outputs: AUDIO_OUTS,
-    params: &[],
-    producer: true,
-};
+static AUDIO: NodeManifest =
+    manifest("SkelAudioOsc", "a fixed block per tick, and the freshest boundary input echoed back", AUDIO_INS, AUDIO_OUTS, &[], true);
 
 static GFX_OUTS: &[OutputDecl] = &[
     OutputDecl { name: "frame", kind: SlotType::Array },
     OutputDecl { name: "tex", kind: SlotType::Texture },
 ];
-static GFX_INS: &[SlotDecl] = &[SlotDecl {
-    name: "tex",
-    kind: SlotType::Texture,
-    trigger_process: false,
-    multi: false,
-    required: false,
-}];
-static GFX: NodeManifest = NodeManifest {
-    type_name: "SkelGfxFrame",
-    tags: &[],
-    doc: "a static frame per tick",
-    inputs: GFX_INS,
-    outputs: GFX_OUTS,
-    params: &[],
-    producer: true,
-};
+static GFX_INS: &[SlotDecl] = &[SlotDecl { trigger_process: false, ..slot("tex", SlotType::Texture) }];
+static GFX: NodeManifest = manifest("SkelGfxFrame", "a static frame per tick", GFX_INS, GFX_OUTS, &[], true);
 
 /// The doorbells one output slot rings after each publish.
 type Rings = Vec<(goofi_transport::Doorbell, EventId)>;
@@ -325,7 +305,7 @@ fn audio_block() -> goofi_core::Data {
 /// An 8×8 static gradient — the graphics skeleton's whole output.
 fn gfx_frame() -> goofi_core::Data {
     let bytes: Vec<u8> = (0..64).flat_map(|i| (i as f32 / 64.0).to_le_bytes()).collect();
-    goofi_core::Data::array_f32(vec![8, 8], bytes, goofi_core::Meta::empty()).expect("a frame")
+    goofi_core::Data::array_f32(vec![8, 8], bytes, goofi_core::Meta::new()).expect("a frame")
 }
 
 fn register_skeletons(t: &Goofi) {

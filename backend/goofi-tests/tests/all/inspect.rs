@@ -260,19 +260,10 @@ fn one_named_type_is_the_catalog_entry_plus_the_file_behind_it() {
 #[test]
 fn a_discovered_types_file_is_found_by_re_deriving_its_name() {
     // The path is RE-DERIVED from the type name rather than recorded, so this pins the derivation.
-    static OUT: &[goofi_core::node::OutputDecl] =
-        &[goofi_core::node::OutputDecl { name: "out", kind: goofi_core::SlotType::Array }];
     static BOOM_TIER: goofi_core::node::IsolationCell =
         goofi_core::node::IsolationCell::new(goofi_core::node::Isolation::InProcess);
-    static BOOM: goofi_core::node::NodeManifest = goofi_core::node::NodeManifest {
-        type_name: "Boom",
-        tags: &[],
-        doc: "a discovered type",
-        inputs: &[],
-        outputs: OUT,
-        params: &[],
-        producer: true,
-    };
+    static BOOM: goofi_core::node::NodeManifest =
+        goofi_tests::fixtures::manifest("Boom", "a discovered type", &[], goofi_tests::fixtures::OUT_ARRAY, &[], true);
 
     let g = Goofi::new();
     g.register_dyn(&BOOM, Box::new(|_| unreachable!()), &BOOM_TIER);

@@ -171,7 +171,7 @@ fn run_once(node: &mut PyNode, bytes: &[u8]) {
 use goofi_sdk::node::{Inputs, NodeCtx, Outputs};
     use indexmap::IndexMap;
     let frame =
-        Data::array_f32(vec![bytes.len() / 4], bytes.to_vec(), Meta::empty()).unwrap();
+        Data::array_f32(vec![bytes.len() / 4], bytes.to_vec(), Meta::new()).unwrap();
     let mut inmap: IndexMap<&'static str, Option<Data>> = IndexMap::new();
     inmap.insert("data", Some(frame));
     let inp = Inputs::new(&inmap);

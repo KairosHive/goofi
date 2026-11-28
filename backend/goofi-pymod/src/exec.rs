@@ -3,20 +3,16 @@
 
 use std::collections::HashSet;
 
+use goofi_core::node::ParamGroups;
 use goofi_core::{warn_cast_once, Data as CoreData, Meta, Param, SrcDtype, Value};
-use indexmap::IndexMap;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use pyo3::IntoPyObjectExt;
 
 use crate::data::{any_to_core, array_to_f32, dict_to_meta, Data};
 
-/// `group -> name -> Param` — the same shape as `goofi_core::node::ParamGroups`, so a caller passes
-/// its own directly.
-pub type Groups = IndexMap<String, IndexMap<String, Param>>;
-
 /// Apply the live params and the clock, then call `node.setup()`.
-pub fn run_setup(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &Groups, now: f64) -> PyResult<()> {
+pub fn run_setup(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &ParamGroups, now: f64) -> PyResult<()> {
     apply_params(py, instance, params)?;
     stamp(instance, now)?;
     instance.call_method0("setup")?;
@@ -41,7 +37,7 @@ pub fn run_stop(instance: &Bound<'_, PyAny>) {
 pub fn run_refresh(
     py: Python<'_>,
     instance: &Bound<'_, PyAny>,
-    params: &Groups,
+    params: &ParamGroups,
     group: &str,
     name: &str,
 ) -> Option<Vec<String>> {
@@ -69,7 +65,7 @@ pub fn run_refresh(
 
 /// Fire `pulse_<group>_<name>()` on the instance, against its current params; a node without the
 /// hook answers nothing. `Some` is the text of what the hook raised.
-pub fn run_pulse(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &Groups, group: &str, name: &str) -> Option<String> {
+pub fn run_pulse(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &ParamGroups, group: &str, name: &str) -> Option<String> {
     let Ok(method) = instance.getattr(format!("pulse_{group}_{name}").as_str()) else { return None };
     if let Err(e) = apply_params(py, instance, params) {
         return Some(e.to_string());
@@ -96,7 +92,7 @@ pub struct Ran {
 pub fn run_process(
     py: Python<'_>,
     instance: &Bound<'_, PyAny>,
-    params: &Groups,
+    params: &ParamGroups,
     inputs: &[(&str, SlotIn<'_>)],
     out_slots: &[&str],
     warned: &mut HashSet<SrcDtype>,
@@ -120,7 +116,7 @@ pub fn run_process(
 fn process_outputs(
     py: Python<'_>,
     instance: &Bound<'_, PyAny>,
-    params: &Groups,
+    params: &ParamGroups,
     inputs: &[(&str, SlotIn<'_>)],
     out_slots: &[&str],
     warned: &mut HashSet<SrcDtype>,
@@ -173,7 +169,7 @@ fn process_outputs(
 
 /// Set `instance.params` to nested `SimpleNamespace`, so a node reads `self.params.<group>.<name>`.
 /// Built again only when a value moved since the last call.
-fn apply_params(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &Groups) -> PyResult<()> {
+fn apply_params(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &ParamGroups) -> PyResult<()> {
     let node = instance.cast::<crate::node::Node>()?;
     if node.borrow().applied.as_ref() == Some(params) {
         return Ok(());
@@ -222,14 +218,14 @@ fn value_to_core(
         return Ok(d.borrow().core().clone());
     }
     if let Ok(s) = v.extract::<String>() {
-        return Ok(CoreData::string(s, Meta::empty()));
+        return Ok(CoreData::string(s, Meta::new()));
     }
     if let Ok(tup) = v.cast::<PyTuple>() {
         if tup.len() == 2 {
             let arr = tup.get_item(0)?;
             let meta_obj = tup.get_item(1)?;
             let meta = if meta_obj.is_none() {
-                Meta::empty()
+                Meta::new()
             } else {
                 dict_to_meta(meta_obj.cast::<PyDict>()?)?
             };
@@ -245,12 +241,12 @@ fn value_to_core(
         }
     }
     if v.cast::<PyDict>().is_ok() {
-        return any_to_core(py, v, Meta::empty());
+        return any_to_core(py, v, Meta::new());
     }
     let (shape, bytes) = array_f32_bytes(py, v, slot, warned)?;
     let meta = match primary {
         Some(p) if primary_shape(p) == Some(shape.as_slice()) => p.meta().clone(),
-        _ => Meta::empty(),
+        _ => Meta::new(),
     };
     CoreData::array_f32(shape, bytes, meta)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))

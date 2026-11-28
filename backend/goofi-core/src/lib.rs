@@ -384,21 +384,9 @@ impl Default for Meta {
 impl Meta {
     /// A meta with the builtin keys present but unset (`Null`, empty channels).
     pub fn new() -> Meta {
-        let mut m = IndexMap::with_capacity(BUILTIN_KEYS.len());
-        m.insert(META_SFREQ.to_string(), MetaValue::Null);
-        m.insert(META_UFREQ.to_string(), MetaValue::Null);
-        m.insert(META_PROCSTART.to_string(), MetaValue::Null);
-        m.insert(META_PROCEND.to_string(), MetaValue::Null);
-        m.insert(META_INDEX.to_string(), MetaValue::Null);
-        m.insert(META_NODE.to_string(), MetaValue::Null);
-        m.insert(META_SLOT.to_string(), MetaValue::Null);
-        m.insert(META_SOURCE.to_string(), MetaValue::Null);
+        let mut m: IndexMap<String, MetaValue> = BUILTIN_KEYS.iter().map(|k| (k.to_string(), MetaValue::Null)).collect();
         m.insert(META_CHANNELS.to_string(), MetaValue::Axes(Axes::new()));
-        m.insert(META_REDUCED.to_string(), MetaValue::Null);
         Meta(m)
-    }
-    pub fn empty() -> Meta {
-        Meta::new()
     }
 
     /// The value at `key`, or `None` if absent OR present-but-`Null` (an unset builtin).
@@ -613,7 +601,7 @@ impl crate::view::Reducible for Data {
 impl Data {
     pub fn texture(texture: texture::Texture, meta: Meta) -> std::result::Result<Data, String> {
         texture.validate()?;
-        Ok(Data(Arc::new(DataInner { value: Value::Texture(Arc::new(texture)), meta })))
+        Ok(Data::of(Value::Texture(Arc::new(texture)), meta))
     }
 
     pub fn value(&self) -> &Value {
@@ -621,7 +609,7 @@ impl Data {
     }
     /// The same value under `meta`. A texture or a table is shared, never copied.
     pub fn with_meta(&self, meta: Meta) -> Data {
-        Data(Arc::new(DataInner { value: self.0.value.clone(), meta }))
+        Data::of(self.0.value.clone(), meta)
     }
     /// Whether the two are ONE frame — the same allocation, not two that say the same thing.
     pub fn same(&self, other: &Data) -> bool {
@@ -637,10 +625,11 @@ impl Data {
 
     /// A pre-normalized array `Data` (caller guarantees the invariants).
     pub fn array(store: ArrayStore, meta: Meta) -> Data {
-        Data(Arc::new(DataInner {
-            value: Value::Array(store),
-            meta,
-        }))
+        Data::of(Value::Array(store), meta)
+    }
+
+    fn of(value: Value, meta: Meta) -> Data {
+        Data(Arc::new(DataInner { value, meta }))
     }
 
     /// A copy with the engine-owned stamps on — overwritten, never inherited: the run's, where
@@ -656,29 +645,20 @@ impl Data {
         meta.set(META_NODE, MetaValue::Str(node.to_string()));
         meta.set(META_SLOT, MetaValue::Str(slot.to_string()));
         meta.set(META_SOURCE, source);
-        Data(Arc::new(DataInner {
-            value: self.0.value.clone(),
-            meta,
-        }))
+        Data::of(self.0.value.clone(), meta)
     }
 
     pub fn string(s: impl Into<Arc<str>>, meta: Meta) -> Data {
-        Data(Arc::new(DataInner {
-            value: Value::Str(s.into()),
-            meta,
-        }))
+        Data::of(Value::Str(s.into()), meta)
     }
 
     pub fn table(map: IndexMap<String, Data>, meta: Meta) -> Data {
-        Data(Arc::new(DataInner {
-            value: Value::Table(Arc::new(map)),
-            meta,
-        }))
+        Data::of(Value::Table(Arc::new(map)), meta)
     }
 
     /// A functional: the marshaled code of a compiled expression of `t`.
     pub fn functional(code: impl Into<Arc<[u8]>>, meta: Meta) -> Data {
-        Data(Arc::new(DataInner { value: Value::Functional(code.into()), meta }))
+        Data::of(Value::Functional(code.into()), meta)
     }
 
     /// The code a functional carries, if this is one.

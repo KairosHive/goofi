@@ -54,7 +54,7 @@ fn run_loop(
     let mut served = goofi_transport::Served::open_from_env()?;
     let mut warned: HashSet<SrcDtype> = HashSet::new();
     // The live params, seeded by the setup and moved one at a time: a tick carries none.
-    let mut params = crate::exec::Groups::new();
+    let mut params = goofi_core::node::ParamGroups::new();
     loop {
         // DETACHED: holding the GIL over the wait would starve a node's own Python threads, and
         // a receiver thread started in `setup()` is this tier's canonical shape.
@@ -78,7 +78,7 @@ fn handle(
     in_slots: &[(String, bool)],
     out_slots: &[&str],
     warned: &mut HashSet<SrcDtype>,
-    params: &mut crate::exec::Groups,
+    params: &mut goofi_core::node::ParamGroups,
     now: f64,
     body: &[u8],
 ) -> PyResult<Vec<u8>> {

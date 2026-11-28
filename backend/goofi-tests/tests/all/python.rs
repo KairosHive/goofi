@@ -651,18 +651,11 @@ class Meeting(goofi.SignalNode):
             self.met = True
         return {"out": data.data * 2.0}
 "#;
-        static IN: &[goofi_core::node::SlotDecl] = &[goofi_core::node::SlotDecl {
-            name: "data", kind: goofi_core::SlotType::Array,
-            trigger_process: true, multi: false, required: false }];
-        static OUT: &[goofi_core::node::OutputDecl] =
-            &[goofi_core::node::OutputDecl { name: "out", kind: goofi_core::SlotType::Array }];
+        static IN: &[goofi_core::node::SlotDecl] = &[goofi_tests::fixtures::slot("data", goofi_core::SlotType::Array)];
         static MEETING_TIER: goofi_core::node::IsolationCell =
             goofi_core::node::IsolationCell::new(goofi_core::node::Isolation::InProcess);
-        static MANIFEST: goofi_core::node::NodeManifest = goofi_core::node::NodeManifest {
-            type_name: "Meeting", tags: &[], doc: "meets three siblings inside its first run",
-            inputs: IN, outputs: OUT, params: &[],
-            producer: false,
-        };
+        static MANIFEST: goofi_core::node::NodeManifest = goofi_tests::fixtures::manifest(
+            "Meeting", "meets three siblings inside its first run", IN, goofi_tests::fixtures::OUT_ARRAY, &[], false);
 
         let g = Goofi::new();
         g.register_dyn(&MANIFEST, Box::new(|_| {

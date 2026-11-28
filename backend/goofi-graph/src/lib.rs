@@ -154,13 +154,6 @@ pub struct Marks {
     pub plugins: bool,
 }
 
-/// What one drain of the engines' reports landed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Drained {
-    /// Whether a node's stage moved: what a reader waiting on a node's start re-reads for.
-    pub staged: bool,
-}
-
 /// What the running instance reports about itself — a one-way projection with two writers by
 /// construction: a BIRTH replaces the whole struct, and the status drain mutates it after.
 #[derive(Default)]
@@ -1135,22 +1128,22 @@ impl Graph {
             Target::NodeParam { name, .. } => names.contains(&name.as_str()),
             _ => false,
         };
+        self.readers(|_, t| spells(t))
+    }
+
+    /// The leaves with a binding that reads a target `reads` takes, asked with the leaf itself.
+    fn readers(&self, reads: impl Fn(Uid, &Target) -> bool) -> Vec<Uid> {
         self.runtime
             .bindings
             .iter()
-            .filter(|(_, m)| m.values().any(|b| b.refs.iter().any(|r| spells(&r.target))))
+            .filter(|(uid, m)| m.values().any(|b| b.refs.iter().any(|r| reads(**uid, &r.target))))
             .map(|(uid, _)| *uid)
             .collect()
     }
 
     /// The leaves whose bindings read a producer's stream: what a wire made or cut re-derives.
     fn stream_readers(&self) -> Vec<Uid> {
-        self.runtime
-            .bindings
-            .iter()
-            .filter(|(_, m)| m.values().any(|b| b.refs.iter().any(|r| matches!(r.target, Target::Node { .. }))))
-            .map(|(uid, _)| *uid)
-            .collect()
+        self.readers(|_, t| matches!(t, Target::Node { .. }))
     }
 
     /// The leaves whose bindings read one of the params `edited` names: a param read follows an
@@ -1170,12 +1163,7 @@ impl Graph {
             }
             _ => false,
         };
-        self.runtime
-            .bindings
-            .iter()
-            .filter(|(uid, m)| m.values().any(|b| b.refs.iter().any(|r| reads(**uid, &r.target))))
-            .map(|(uid, _)| *uid)
-            .collect()
+        self.readers(reads)
     }
 
     /// Derive one source against the graph, and keep the result when it says something the held
@@ -3563,17 +3551,15 @@ impl Graph {
             .collect()
     }
 
-    /// Take every engine's waiting reports and apply the health plane. Answers how many landed,
-    /// so a caller can tell a quiet graph from one it stopped hearing, and whether a node's
-    /// stage moved — what a reader of the health plane re-reads for.
-    pub fn drain_status(&mut self) -> Drained {
-        let mut drained = Drained::default();
+    /// Take every engine's waiting reports and apply the health plane. Answers whether a node's
+    /// stage moved: what a reader waiting on a node's start re-reads for.
+    pub fn drain_status(&mut self) -> bool {
+        let mut staged = false;
         {
             let Runtime { instances, refreshed, engines, bindings, .. } = &mut self.runtime;
             let nodes = &self.patch.nodes;
-            let staged = &mut drained.staged;
             let mut apply = |uid: Uid, status: Status| {
-                *staged |= matches!(status, Status::Stage { .. });
+                staged |= matches!(status, Status::Stage { .. });
                 apply_status_to(nodes, bindings, instances, refreshed, uid, status)
             };
             for e in engines.iter_mut() {
@@ -3583,7 +3569,7 @@ impl Graph {
         // A direct driver has no bridge to settle for it, and the drain-side settle lands what
         // the drain marked pending.
         self.settle();
-        drained
+        staged
     }
 
     /// The params whose options were re-enumerated since the last call — the worker's cue to echo

@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use goofi_bridge::ops::{find, registry, typescript};
 use goofi_bridge::vocab;
 use goofi_core::SlotType;
-use goofi_core::node::{Face, NodeManifest, OutputDecl, ParamDecl, ParamSpec, Show, SlotDecl};
-use goofi_tests::{fixtures::LibraryEngine, hex, j, Client, Goofi};
+use goofi_core::node::{Face, NodeManifest, ParamDecl, ParamSpec, Show, SlotDecl};
+use goofi_tests::fixtures::{manifest, slot, LibraryEngine, OUT_ARRAY};
+use goofi_tests::{hex, j, Client, Goofi};
 use serde_json::Value;
 
 /// A generated file, kept honest: on drift it is REWRITTEN and the test fails once.
@@ -149,30 +150,21 @@ fn the_generated_frontend_artifacts_still_match_the_tables_they_come_from() {
     regenerated("frontend/src/lib/codec/frame.ts", goofi_codec::typescript());
 }
 
-static OUT: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 fn never() -> Box<dyn goofi_sdk::node::Node> {
     unreachable!("the catalog never instantiates")
 }
-const fn manifest(type_name: &'static str, inputs: &'static [SlotDecl],
-                  params: &'static [ParamDecl], producer: bool) -> NodeManifest {
-    NodeManifest { type_name, tags: &[], doc: "a catalog fixture", inputs, outputs: OUT,
-                   params, producer }
-}
-static SOURCE: NodeManifest = manifest("MyPyThing", &[], &[], true);
-static MULTI_IN: &[SlotDecl] = &[
-    SlotDecl { name: "many", kind: SlotType::Table, trigger_process: true, multi: true, required: false },
-    SlotDecl { name: "one", kind: SlotType::Array, trigger_process: true, multi: false, required: false },
-];
-static TRANSFORM: NodeManifest = manifest("MultiThing", MULTI_IN, &[], false);
+static SOURCE: NodeManifest = manifest("MyPyThing", "a catalog fixture", &[], OUT_ARRAY, &[], true);
+static MULTI_IN: &[SlotDecl] = &[SlotDecl { multi: true, ..slot("many", SlotType::Table) }, slot("one", SlotType::Array)];
+static TRANSFORM: NodeManifest = manifest("MultiThing", "a catalog fixture", MULTI_IN, OUT_ARRAY, &[], false);
 static DOCUMENTED_PARAMS: &[ParamDecl] = &[ParamDecl {
     doc: Some("Samples per Welch segment: longer means finer frequency resolution."),
     ..ParamDecl::new("welch", "nperseg", ParamSpec::Num { default: &[256.0], min: 16.0, max: 4096.0, int: true, options: &[], face: Face::Plain })
 }];
-static DOCUMENTED: NodeManifest = manifest("DocumentedThing", &[], DOCUMENTED_PARAMS, true);
+static DOCUMENTED: NodeManifest = manifest("DocumentedThing", "a catalog fixture", &[], OUT_ARRAY, DOCUMENTED_PARAMS, true);
 static OVERRIDE_PARAMS: &[ParamDecl] = &[ParamDecl { doc: Some("On by default: this node is a source."), ..ParamDecl::new("common", "autotrigger", ParamSpec::Bool { default: true }) }];
-static OVERRIDES_COMMON: NodeManifest = manifest("OverridesCommon", &[], OVERRIDE_PARAMS, false);
+static OVERRIDES_COMMON: NodeManifest = manifest("OverridesCommon", "a catalog fixture", &[], OUT_ARRAY, OVERRIDE_PARAMS, false);
 static PULSE_PARAMS: &[ParamDecl] = &[ParamDecl { doc: Some("Start the count over."), ..ParamDecl::new("count", "reset", ParamSpec::Pulse) }];
-static PULSING: NodeManifest = manifest("PulsingThing", &[], PULSE_PARAMS, true);
+static PULSING: NodeManifest = manifest("PulsingThing", "a catalog fixture", &[], OUT_ARRAY, PULSE_PARAMS, true);
 const fn decl(group: &'static str, name: &'static str, spec: ParamSpec, section: u8, show: &'static [Show]) -> ParamDecl {
     ParamDecl { section, show, ..ParamDecl::new(group, name, spec) }
 }
@@ -186,7 +178,7 @@ static SECTIONED_PARAMS: &[ParamDecl] = &[
     decl("filter", "ripple", LEVEL, 2, &[Show { param: "order", any_of: &["4", "8"] }]),
     decl("shape", "gate", ParamSpec::Bool { default: false }, 0, &[Show { param: "filter.mode", any_of: &["iir"] }]),
 ];
-static SECTIONED: NodeManifest = manifest("SectionedThing", &[], SECTIONED_PARAMS, false);
+static SECTIONED: NodeManifest = manifest("SectionedThing", "a catalog fixture", &[], OUT_ARRAY, SECTIONED_PARAMS, false);
 
 fn row(g: &Goofi, type_name: &str) -> Value {
     g.call("library list", j!({ "full": true }))["types"].as_array().expect("a palette").iter()
@@ -325,7 +317,7 @@ fn a_param_shows_only_by_a_fixed_choice_of_another_param() {
     // A built node answers its manifest through `describe`, and every tier reads one back through
     // `leak_manifest`: the declaration crosses intact, and one the inspector cannot draw is refused.
     let read = |params: &[ParamDecl]| {
-        let json = goofi_core::node::describe("signal", &[], "a fixture", &[], OUT, params, false);
+        let json = goofi_core::node::describe("signal", &[], "a fixture", &[], OUT_ARRAY, params, false);
         goofi_core::node::leak_manifest("Shown".into(), &goofi_core::node::parse_introspection(&json).unwrap())
     };
     let crossed = read(SECTIONED_PARAMS).expect("a coherent declaration loads");

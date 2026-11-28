@@ -3,21 +3,15 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use goofi_tests::fixtures::{manifest, OUT_ARRAY};
 use goofi_tests::{f32s, hex, host, http, j, panels, tool, Client, Goofi, Message, Uid, Viewer, Ws, WAIT};
 use serde_json::Value;
 
 #[tokio::test]
 async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_from() {
     // The `hello` carries the runtime overlay, the one per-node truth the doc never holds.
-    static DISCOVERED: goofi_core::node::NodeManifest = goofi_core::node::NodeManifest {
-        type_name: "DiscoveredPyNode",
-        tags: &[],
-        doc: "a runtime type registered before serving",
-        inputs: &[],
-        outputs: &[goofi_core::node::OutputDecl { name: "out", kind: goofi_core::SlotType::Array }],
-        params: &[],
-        producer: true,
-    };
+    static DISCOVERED: goofi_core::node::NodeManifest =
+        manifest("DiscoveredPyNode", "a runtime type registered before serving", &[], OUT_ARRAY, &[], true);
     let g = Goofi::new();
     g.register_dyn(&DISCOVERED, Box::new(|_| unreachable!()), &goofi_core::node::NATIVE);
     let base = g.serve().await;

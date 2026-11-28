@@ -664,7 +664,7 @@ fn decode_table(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::Meta, 
 
 /// Parse the msgpack meta map written by [`pack_meta`] back into a typed `Meta`.
 fn parse_meta(bytes: &[u8]) -> std::result::Result<goofi_core::Meta, String> {
-    let mut meta = goofi_core::Meta::empty();
+    let mut meta = goofi_core::Meta::new();
     if bytes.is_empty() {
         return Ok(meta);
     }

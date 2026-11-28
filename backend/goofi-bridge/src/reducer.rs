@@ -321,20 +321,15 @@ pub const IDLE: Duration = Duration::from_secs(1);
 /// published between the feed opening and that landing rang nobody, and is collected here.
 const WATCH_GRACE: Duration = Duration::from_millis(250);
 
-/// One end of a slot's wire: the subscriber on it.
-struct SlotFeed {
-    subscriber: goofi_transport::Subscriber,
-}
-
 /// Open a subscriber on `(uid, slot)`'s current output, or `None` while the producer is not
 /// addressable; a miss is retried on the next re-home rather than being fatal. A variable's slot
 /// holds its last frame, which the subscription is handed at its first receive.
-fn open_feed(graph: &Mutex<Graph>, hub: &goofi_transport::Hub, uid: Uid, slot: &str) -> Option<SlotFeed> {
+fn open_feed(graph: &Mutex<Graph>, hub: &goofi_transport::Hub, uid: Uid, slot: &str) -> Option<goofi_transport::Subscriber> {
     let service = {
         let g = graph.lock();
         crate::producer_alive(&g, uid, slot).then(|| crate::output_service_of(&g, uid, slot))?
     };
-    Some(SlotFeed { subscriber: hub.subscribe(&service) })
+    Some(hub.subscribe(&service))
 }
 
 /// Spawn the slot's loop on a plain thread, parked on the view door the producer and the bridge
@@ -353,7 +348,7 @@ fn spawn_reducer(reducers: &SlotReducers, key: SlotKey, reducer: &SlotReducer, d
         let owed = |made: &Option<Bytes>, served: Option<u64>, pending: bool| {
             !specs.lock().is_empty() && (made.is_some() || latest.lock().is_some()) && (pending || served != Some(gen.load(Ordering::Acquire)))
         };
-        let mut feed: Option<SlotFeed> = None;
+        let mut feed: Option<goofi_transport::Subscriber> = None;
         let time = graph.lock().time();
         // The cache still belongs to this service after an idle port is dropped.
         let mut source: Option<String> = None;
@@ -472,7 +467,7 @@ fn spawn_reducer(reducers: &SlotReducers, key: SlotKey, reducer: &SlotReducer, d
             }
             let mut fresh = false;
             if let Some(f) = &mut feed {
-                match f.subscriber.receive() {
+                match f.receive() {
                     // A frame already in the viewers' own width is FORWARDED, the one buffer the
                     // producer made: decoding it to f32 only to quantize it back is the cost the
                     // demand exists to remove.

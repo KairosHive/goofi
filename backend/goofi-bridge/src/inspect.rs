@@ -53,7 +53,7 @@ fn scope_path(g: &Graph, scope: Uid) -> String {
 
 /// A node's full path, so an error listing says where the node is.
 fn node_path(g: &Graph, uid: Uid) -> String {
-    let name = g.name(uid).map(str::to_string).unwrap_or_else(|| uid.to_hex());
+    let name = crate::named(g, uid);
     match g.scope_of(uid) {
         Some(s) => format!("{}/{name}", scope_path(g, s)),
         None => name,

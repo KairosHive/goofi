@@ -1074,7 +1074,6 @@ dependencies = [
  "goofi-core",
  "goofi-supervisor",
  "goofi-transport",
- "indexmap",
  "pyo3",
  "pythonize",
  "serde_json",

@@ -14,7 +14,8 @@ use goofi_core::node::{Face, EditorAction, Engine, GraphView, LibraryEntry, Node
 };
 use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeResult, Outputs};
 
-const fn manifest(
+/// A manifest with no tags, as every test type has.
+pub const fn manifest(
     type_name: &'static str,
     doc: &'static str,
     inputs: &'static [SlotDecl],
@@ -53,33 +54,18 @@ pub fn register(g: &mut Graph) {
     add(g, manifest("_TestImage", "a 4x4 gradient image, gray and bipolar on request", &[], OUT_ARRAY, IMAGE_PARAMS, true), || Box::new(Image));
 }
 
-static IN_ARRAY: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: false,
-}];
-static IN_REQUIRED: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: true,
-}];
-static IN_MULTI: &[SlotDecl] = &[SlotDecl {
-    name: "input",
-    kind: SlotType::Array,
-    trigger_process: true,
-    multi: true,
-    required: false,
-}];
+/// An input that wakes `process`, takes one wire and is optional; a test varies one field by
+/// struct update.
+pub const fn slot(name: &'static str, kind: SlotType) -> SlotDecl {
+    SlotDecl { name, kind, trigger_process: true, multi: false, required: false }
+}
+
+static IN_ARRAY: &[SlotDecl] = &[slot("input", SlotType::Array)];
+static IN_REQUIRED: &[SlotDecl] = &[SlotDecl { required: true, ..slot("input", SlotType::Array) }];
+static IN_MULTI: &[SlotDecl] = &[SlotDecl { multi: true, ..slot("input", SlotType::Array) }];
 /// Two optional inputs, so a test can wire the second alone.
-static IN_PAIR: &[SlotDecl] = &[
-    SlotDecl { name: "a", kind: SlotType::Array, trigger_process: true, multi: false, required: false },
-    SlotDecl { name: "b", kind: SlotType::Array, trigger_process: true, multi: false, required: false },
-];
-static OUT_ARRAY: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
+static IN_PAIR: &[SlotDecl] = &[slot("a", SlotType::Array), slot("b", SlotType::Array)];
+pub static OUT_ARRAY: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 static OUT_STRING: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::String }];
 static NO_PARAMS: &[ParamDecl] = &[];
 static OUT_TAKE: &[OutputDecl] = &[
@@ -478,7 +464,7 @@ impl Node for TestConst {
         let value = if nan { f32::NAN } else { p.f64("constant", "value").unwrap_or(0.0) as f32 };
         let length = p.i64("constant", "length").unwrap_or(1).max(1) as usize;
         let buf: Vec<u8> = (0..length).flat_map(|_| value.to_le_bytes()).collect();
-        let data = Data::array_f32(vec![length], buf, Meta::empty())
+        let data = Data::array_f32(vec![length], buf, Meta::new())
             .map_err(|e| e.to_string())?;
         out.set("out", data);
         Ok(())
