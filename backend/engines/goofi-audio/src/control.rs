@@ -169,39 +169,21 @@ fn key_of(manifest: &NodeManifest, param: usize) -> ParamKey {
 
 /// The audio plane's half of a control thread.
 pub struct AudioHalf {
-    uid: goofi_core::node::Uid,
-    manifest: &'static NodeManifest,
-    /// The node's scalar params, which say how its inboxes play what enters them.
-    params: Arc<[AtomicU64]>,
+    /// What the engine handed it; `ports.play` is taken out into `play`.
+    birth: Birth,
     /// Per param, the functional a bare binding holds, and the ramp it is rendered by.
     functionals: Vec<Option<Arc<[u8]>>>,
     /// Per param, what its ramp's points were read from.
     ramped: Vec<Option<Ramped>>,
-    ramps: Arc<[crate::runtime::Ramps]>,
-    evaluator: goofi_runtime::SharedEvaluator,
     playback: crate::runtime::Playback,
     /// Why the last frame an oscillator was handed could not sound, shown on its `mode`.
     refused: Option<String>,
     /// The pulse params raised since the last run, by index.
     pulses: Vec<usize>,
-    inboxes: Vec<Inbox>,
-    /// The computed params' results to the audio thread, and per param the channel count the
-    /// plan sizes its region by.
-    blocks: rtrb::Producer<f32>,
-    param_chans: Vec<Arc<AtomicU16>>,
-    /// One per output: the ring the audio thread fills after every block.
-    taps: Vec<rtrb::Consumer<f32>>,
-    ports: Ports,
     io: Io,
-    /// One per output: the blocks the audio thread left, each wearing its own number.
-    recs: Vec<rtrb::Consumer<f32>>,
     /// An `AudioPlayback`'s file; every other node has none.
     play: Option<Play>,
-    audio: Arc<AudioShared>,
-    /// Raised once the node is on the audio thread: until then this half is a node in setup.
-    born: Arc<std::sync::atomic::AtomicBool>,
-    /// The audio thread's tally of this node's `process` cost, and how much of it is reported.
-    spent: Arc<crate::runtime::Spent>,
+    /// How much of the audio thread's tally of this node's `process` cost is reported.
     reported: (u64, u64),
     /// How much of a block's period one `process` took, over the blocks since the last tick.
     share: Option<f64>,
@@ -211,18 +193,25 @@ pub struct AudioHalf {
 pub struct Birth {
     pub uid: goofi_core::node::Uid,
     pub manifest: &'static NodeManifest,
+    /// The node's scalar params, which say how its inboxes play what enters them.
     pub params: Arc<[AtomicU64]>,
+    /// Per param, the ramp a functional is rendered by.
     pub ramps: Arc<[crate::runtime::Ramps]>,
     pub evaluator: goofi_runtime::SharedEvaluator,
     pub inboxes: Vec<Inbox>,
+    /// The computed params' results to the audio thread, and per param the channel count the
+    /// plan sizes its region by.
     pub blocks: rtrb::Producer<f32>,
     pub param_chans: Vec<Arc<AtomicU16>>,
+    /// One per output: the ring the audio thread fills after every block.
     pub taps: Vec<rtrb::Consumer<f32>>,
-    /// Per output: the recording ring's consumer.
+    /// One per output: the blocks the audio thread left, each wearing its own number.
     pub recs: Vec<rtrb::Consumer<f32>>,
     pub ports: Ports,
     pub audio: Arc<AudioShared>,
+    /// Raised once the node is on the audio thread: until then this half is a node in setup.
     pub born: Arc<std::sync::atomic::AtomicBool>,
+    /// The audio thread's tally of this node's `process` cost.
     pub spent: Arc<crate::runtime::Spent>,
 }
 
@@ -233,38 +222,25 @@ impl AudioHalf {
         (inboxes.iter().map(|i| i.chans.clone()).collect(), inboxes.iter().map(|i| i.wanted.clone()).collect())
     }
 
-    pub fn new(birth: Birth) -> AudioHalf {
-        let mut ports = birth.ports;
+    pub fn new(mut birth: Birth) -> AudioHalf {
+        let params = birth.manifest.params.len();
         AudioHalf {
-            uid: birth.uid,
-            manifest: birth.manifest,
-            functionals: vec![None; birth.manifest.params.len()],
-            ramped: vec![None; birth.manifest.params.len()],
-            ramps: birth.ramps,
-            evaluator: birth.evaluator,
-            params: birth.params,
+            functionals: vec![None; params],
+            ramped: vec![None; params],
             playback: crate::runtime::Playback::of(birth.manifest),
             refused: None,
             pulses: Vec::new(),
-            inboxes: birth.inboxes,
-            blocks: birth.blocks,
-            param_chans: birth.param_chans,
-            taps: birth.taps,
-            recs: birth.recs,
-            play: ports.play.take().map(Play::new),
-            ports,
             io: Io::default(),
-            audio: birth.audio,
-            born: birth.born,
-            spent: birth.spent,
+            play: birth.ports.play.take().map(Play::new),
             reported: (0, 0),
             share: None,
+            birth,
         }
     }
 
     /// The node's share of the block period: what a signal node's rate is to an audio node.
     fn block_share(&mut self, rate: f64) -> Option<f64> {
-        let now = (self.spent.blocks.load(Ordering::Relaxed), self.spent.nanos.load(Ordering::Relaxed));
+        let now = (self.birth.spent.blocks.load(Ordering::Relaxed), self.birth.spent.nanos.load(Ordering::Relaxed));
         let (blocks, nanos) = (now.0.wrapping_sub(self.reported.0), now.1.wrapping_sub(self.reported.1));
         if blocks > 0 && rate > 0.0 {
             self.reported = now;
@@ -278,12 +254,12 @@ impl AudioHalf {
     fn enumerate(&self) -> Option<Vec<String>> {
         let named = |kind: crate::host::Kind| {
             let mut names = vec![DEFAULT_DEVICE.to_string()];
-            if self.audio.cards() {
+            if self.birth.audio.cards() {
                 names.extend(crate::host::named(kind).into_iter().map(|(n, _)| n));
             }
             names
         };
-        match self.manifest.type_name {
+        match self.birth.manifest.type_name {
             // The browser device stands after the default: it is there on every machine.
             audio_out::TYPE => {
                 let mut names = named(crate::host::Kind::Output);
@@ -296,7 +272,7 @@ impl AudioHalf {
                 if let Ok(input) = midir::MidiInput::new("goofi") {
                     names.extend(input.ports().iter().filter_map(|p| input.port_name(p).ok()));
                 }
-                names.extend(self.audio.tracks.0.lock().0.iter().map(|track| format!("{TRACK}{track}")));
+                names.extend(self.birth.audio.tracks.0.lock().0.iter().map(|track| format!("{TRACK}{track}")));
                 Some(names)
             }
             _ => None,
@@ -306,9 +282,9 @@ impl AudioHalf {
     /// Open the device or port a param names when the name, the clock's rate or the stream moves;
     /// a name that failed stands as an error on that param until it moves.
     fn open_io(&mut self, consts: &[Param], errors: &mut Vec<(ParamKey, Option<String>)>) -> bool {
-        let manifest = self.manifest;
-        let (rate, clock, buffer) = (self.audio.rate(), self.audio.clock, self.audio.buffer());
-        let (io, ports) = (&mut self.io, &self.ports);
+        let manifest = self.birth.manifest;
+        let (rate, clock, buffer) = (self.birth.audio.rate(), self.birth.audio.clock, self.birth.audio.buffer());
+        let (io, ports) = (&mut self.io, &self.birth.ports);
         let mut replan = false;
         if io.dead.swap(false, Ordering::Acquire) {
             io.stream = None;
@@ -322,7 +298,7 @@ impl AudioHalf {
                 let (stream, error, sel_error) = match crate::chanmap::parse(&wanted.2) {
                     Err(why) => (None, None, Some(why)),
                     // An engine that opens no card has no input to open.
-                    Ok(_) if !self.audio.cards() => (None, Some(crate::NO_CARDS.to_string()), None),
+                    Ok(_) if !self.birth.audio.cards() => (None, Some(crate::NO_CARDS.to_string()), None),
                     Ok(sel) => match open_input(&wanted.0, wanted.1, wanted.3, sel.as_deref(), producer, io.dead.clone(), clock) {
                         Ok(Some((stream, c))) => {
                             chans.store(c, Ordering::Relaxed);
@@ -345,7 +321,7 @@ impl AudioHalf {
             let wanted = text(consts, midi_in::P::PORT);
             if io.port.as_deref() != Some(wanted.as_str()) {
                 io.midi = None;
-                let (ring, mut tracks) = (Arc::downgrade(&producer), self.audio.tracks.0.lock());
+                let (ring, mut tracks) = (Arc::downgrade(&producer), self.birth.audio.tracks.0.lock());
                 // The track the node leaves ends the notes that sound there.
                 for port in tracks.1.values_mut().filter(|port| port.rings.iter().any(|r| r.ptr_eq(&ring))) {
                     port.rings.retain(|r| !r.ptr_eq(&ring));
@@ -386,7 +362,7 @@ impl AudioHalf {
     /// The file, from settled state: a moved name opens, a moved `position` or a `reset` skips, and
     /// the ring is kept a second ahead. A name that will not open stands as an error until it moves.
     fn playback(&mut self, cx: &Cx<'_>) -> (Option<String>, bool) {
-        let rate = self.audio.rate();
+        let rate = self.birth.audio.rate();
         let named = text(cx.consts, audio_playback::P::FILE);
         let position = f64::from_bits(cx.params[audio_playback::P::POSITION].load(Ordering::Relaxed));
         let reset = self.pulses.contains(&audio_playback::P::RESET);
@@ -470,7 +446,7 @@ impl AudioHalf {
         if self.functionals.iter().all(Option::is_none) {
             return;
         }
-        let Some(ev) = self.evaluator.lock().clone() else { return };
+        let Some(ev) = self.birth.evaluator.lock().clone() else { return };
         let (first, epoch) = (anchor.blocks.load(Ordering::Relaxed), anchor.epoch());
         for (param, code) in self.functionals.iter().enumerate() {
             let Some(code) = code else { continue };
@@ -500,7 +476,7 @@ impl AudioHalf {
             // A functional that cannot be read holds its ramp where it is; the binding's own error
             // is the runtime's to report.
             if whole {
-                self.ramps[param].set(first, &values);
+                self.birth.ramps[param].set(first, &values);
                 self.ramped[param] = Some(key);
             }
         }
@@ -510,7 +486,7 @@ impl AudioHalf {
 impl Executor for AudioHalf {
     /// Setup while the node is still being made on its own thread; ready once it processes.
     fn stage(&self) -> goofi_core::node::NodeStage {
-        if self.born.load(Ordering::Acquire) { goofi_core::node::NodeStage::Ready } else { goofi_core::node::NodeStage::Setup }
+        if self.birth.born.load(Ordering::Acquire) { goofi_core::node::NodeStage::Ready } else { goofi_core::node::NodeStage::Setup }
     }
 
     /// One frame into the crossing that resamples it by its `speed`, or that enters its values as
@@ -518,8 +494,8 @@ impl Executor for AudioHalf {
     fn arrive(&mut self, inbox: usize, _wire: usize, frame: &Data) -> bool {
         // A texture crosses as the numbers its pixels are.
         let Ok(frame) = &frame.pixels_as_array() else { return false };
-        let rate = self.audio.rate();
-        let entry = self.playback.entry(&self.params);
+        let rate = self.birth.audio.rate();
+        let entry = self.playback.entry(&self.birth.params);
         self.refused = None;
         if let goofi_core::Value::Array(a) = frame.value() {
             match entry {
@@ -540,7 +516,7 @@ impl Executor for AudioHalf {
                 _ => {}
             }
         }
-        self.inboxes[inbox].enter(frame, entry).unwrap_or(false)
+        self.birth.inboxes[inbox].enter(frame, entry).unwrap_or(false)
     }
 
     /// A computed result, `[t]` or `[c, t]`, to the audio thread as one chunk; a moved channel
@@ -556,8 +532,8 @@ impl Executor for AudioHalf {
             _ => return false,
         };
         let width = (chans.min(crate::plan::CEILING as usize)) as u16;
-        let moved = chans * len > 0 && self.param_chans[param].swap(width, Ordering::Relaxed) != width;
-        if let Ok(chunk) = self.blocks.write_chunk_uninit(3 + chans * len) {
+        let moved = chans * len > 0 && self.birth.param_chans[param].swap(width, Ordering::Relaxed) != width;
+        if let Ok(chunk) = self.birth.blocks.write_chunk_uninit(3 + chans * len) {
             chunk.fill_from_iter([param as f32, chans as f32, len as f32].into_iter().chain(a.values()));
         }
         moved
@@ -567,7 +543,7 @@ impl Executor for AudioHalf {
     /// one the scalar fills as before.
     fn functional(&mut self, param: usize, code: Option<&Arc<[u8]>>) {
         if code.is_none() && self.functionals[param].is_some() {
-            self.ramps[param].clear();
+            self.birth.ramps[param].clear();
         }
         self.ramped[param] = None;
         self.functionals[param] = code.cloned();
@@ -575,7 +551,7 @@ impl Executor for AudioHalf {
 
     fn rewire(&mut self, inbox: usize, wires: &[(String, String)]) {
         if wires.is_empty() {
-            self.inboxes[inbox].pos = 0.0;
+            self.birth.inboxes[inbox].pos = 0.0;
         }
     }
 
@@ -588,23 +564,23 @@ impl Executor for AudioHalf {
         let mut ticked = Ticked::default();
         ticked.replan |= self.open_io(cx.consts, &mut ticked.errors);
         if let Some(mode) = self.playback.mode() {
-            ticked.errors.push((key_of(self.manifest, mode), self.refused.clone()));
+            ticked.errors.push((key_of(self.birth.manifest, mode), self.refused.clone()));
         }
         if self.play.is_some() {
             let (error, moved) = self.playback(cx);
-            let key = key_of(self.manifest, audio_playback::P::FILE);
+            let key = key_of(self.birth.manifest, audio_playback::P::FILE);
             ticked.errors.push((key, error));
             ticked.replan |= moved;
         }
         self.pulses.clear();
-        let rate = self.audio.rate();
+        let rate = self.birth.audio.rate();
         ticked.frame_share = self.block_share(rate);
-        let anchor = self.audio.anchor.clone();
+        let anchor = self.birth.audio.anchor.clone();
         self.breakpoints(cx, &anchor);
-        for (i, ring) in self.recs.iter_mut().enumerate() {
+        for (i, ring) in self.birth.recs.iter_mut().enumerate() {
             record_out(ring, cx, i, rate, &anchor, publish);
         }
-        for (i, tap) in self.taps.iter_mut().enumerate() {
+        for (i, tap) in self.birth.taps.iter_mut().enumerate() {
             let Some((c, planar)) = drain_blocks(tap) else { continue };
             if !cx.readers[i] {
                 continue;
@@ -616,21 +592,21 @@ impl Executor for AudioHalf {
             }
         }
         // After the drains, so what the old rings still held went out before they go.
-        let swap = self.audio.swaps.lock().remove(&self.uid);
+        let swap = self.birth.audio.swaps.lock().remove(&self.birth.uid);
         if let Some(swap) = swap {
-            let entry = self.playback.entry(&self.params);
+            let entry = self.playback.entry(&self.birth.params);
             for (i, ring) in swap.inboxes {
-                self.inboxes[i].ring = ring;
+                self.birth.inboxes[i].ring = ring;
                 // The frame the old ring could not take enters the one minted for it.
-                if let Some(frame) = self.inboxes[i].pending.take() {
-                    ticked.replan |= self.inboxes[i].enter(&frame, entry).unwrap_or(false);
+                if let Some(frame) = self.birth.inboxes[i].pending.take() {
+                    ticked.replan |= self.birth.inboxes[i].enter(&frame, entry).unwrap_or(false);
                 }
             }
             for (i, ring) in swap.taps {
-                self.taps[i] = ring;
+                self.birth.taps[i] = ring;
             }
             for (i, ring) in swap.recs {
-                self.recs[i] = ring;
+                self.birth.recs[i] = ring;
             }
         }
         ticked
@@ -642,8 +618,8 @@ impl Executor for AudioHalf {
         if self.io.stream.is_none() {
             self.io.device = None;
         }
-        if self.manifest.type_name == audio_out::TYPE {
-            self.audio.retry.store(true, Ordering::Release);
+        if self.birth.manifest.type_name == audio_out::TYPE {
+            self.birth.audio.retry.store(true, Ordering::Release);
         }
         self.enumerate()
     }
@@ -1006,13 +982,13 @@ where
     // new stream, as the callback holds this one by value.
     let emitted = sel.as_ref().map_or(opened, |s| s.len() as u16);
     let rate = config.sample_rate;
-    let mut realtime = crate::Realtime::Unasked;
+    let mut realtime = false;
     device
         .build_input_stream::<T, _, _>(
             config,
             move |data: &[T], _| {
                 let frames = data.len() / opened as usize;
-                realtime.claim(frames, rate);
+                crate::rt::claim(&mut realtime, frames, rate);
                 let Some(mut inbox) = producer.try_lock() else { return };
                 let len = frames * emitted as usize;
                 if let Ok(chunk) = inbox.write_chunk_uninit(2 + len) {

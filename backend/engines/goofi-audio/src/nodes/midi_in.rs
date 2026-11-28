@@ -18,7 +18,8 @@ goofi_sdk::audio::params! {
     },
     VOICES = ParamDecl {
         doc: Some(
-            "one channel per voice on every output; notes take voices round-robin. The bundled              `voices` output needs two channels per voice, so it carries the first 8 — past that,              wire gate, pitch and velocity separately",
+            "one channel per voice on gate, pitch and velocity; notes take voices round-robin. The bundled \
+             `voices` output has two channels per voice: every pitch, then every velocity",
         ),
         ..ParamDecl::new("midi", "voices", ParamSpec::Num { default: &[4.0], min: 1.0, max: VOICES as f64, int: true, options: &[], face: Face::Plain })
     },
@@ -147,7 +148,7 @@ impl MidiIn {
 impl AudioNode for MidiIn {
     /// The three plain outputs are one channel per voice; `voices` is pitches then velocities, so
     /// a reader halves the count. The gate is not carried because MIDI does not carry one either:
-    /// a velocity of zero IS the note off, which is what buys the eighth voice.
+    /// a velocity of zero IS the note off, so two channels per voice carry it all.
     fn channels(&self, _ins: &[u16], params: &[f64], outs: usize) -> Vec<u16> {
         let voices = (params.get(P::VOICES).copied().unwrap_or(1.0) as u16).clamp(1, VOICES);
         (0..outs).map(|i| if i == 3 { voices * 2 } else { voices }).collect()

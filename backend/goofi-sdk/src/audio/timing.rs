@@ -57,11 +57,7 @@ pub const fn in_seconds(group: &'static str, name: &'static str, unit: &'static 
 
 /// The time in beats, shown under the unit `beats`.
 pub const fn in_beats(group: &'static str, name: &'static str, unit: &'static Show, default: &'static [f64], max: f64) -> ParamDecl {
-    ParamDecl {
-        doc: Some("the time in beats of the tempo"),
-        show: std::slice::from_ref(unit),
-        ..ParamDecl::new(group, name, ParamSpec::Num { default, min: 0.0, max, int: false, options: &[], face: Face::Plain })
-    }
+    in_seconds(group, name, unit, default, max, "the time in beats of the tempo")
 }
 
 /// The time as a note division, shown under the unit `division`.

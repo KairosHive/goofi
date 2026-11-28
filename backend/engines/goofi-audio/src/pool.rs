@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::runtime::Spent;
+
 /// The most helpers a pool starts, whatever the machine has.
 const MOST: usize = 7;
 /// How long an idle helper spins before it parks: a wake from a park costs tens of microseconds.
@@ -34,10 +36,6 @@ struct Shared {
     /// Frames in the high half and rate in the low, once the clock's thread is real-time.
     realtime: AtomicU64,
     panicked: AtomicBool,
-    /// How long the clock thread has waited for the helpers' items after its own, in all and at
-    /// worst: what a helper late to its seat costs the block.
-    pub waited_ns: AtomicU64,
-    pub waited_max_ns: AtomicU64,
 }
 
 // SAFETY: `job` is the one non-Sync field, and the generation protocol above orders every access.
@@ -72,11 +70,14 @@ pub struct Pool {
     threads: Vec<std::thread::Thread>,
     workers: Vec<goofi_supervisor::worker::Worker>,
     generation: u32,
+    /// How long the clock thread has waited for the helpers' items after its own, in all and at
+    /// worst: what a helper late to its seat costs the block.
+    waited: Arc<Spent>,
 }
 
 impl Pool {
-    /// A pool of one helper per core beyond the caller's, at most [`MOST`].
-    pub fn new() -> Pool {
+    /// A pool of one helper per core beyond the caller's, at most [`MOST`], that adds its waits to `waited`.
+    pub fn new(waited: Arc<Spent>) -> Pool {
         let helpers = std::thread::available_parallelism().map_or(0, |n| n.get().saturating_sub(1)).min(MOST);
         let shared = Arc::new(Shared {
             next: AtomicU64::new(0),
@@ -88,8 +89,6 @@ impl Pool {
             parked: (0..helpers).map(|_| AtomicBool::new(false)).collect(),
             realtime: AtomicU64::new(0),
             panicked: AtomicBool::new(false),
-            waited_ns: AtomicU64::new(0),
-            waited_max_ns: AtomicU64::new(0),
         });
         let mut workers = Vec::new();
         for k in 0..helpers {
@@ -100,15 +99,7 @@ impl Pool {
             }
         }
         let threads = workers.iter().map(|w| w.thread().clone()).collect();
-        Pool { shared, threads, workers, generation: 0 }
-    }
-
-    /// What the clock thread has waited on the helpers so far: in all, and the longest once.
-    pub fn waited(&self) -> (Duration, Duration) {
-        (
-            Duration::from_nanos(self.shared.waited_ns.load(Ordering::Relaxed)),
-            Duration::from_nanos(self.shared.waited_max_ns.load(Ordering::Relaxed)),
-        )
+        Pool { shared, threads, workers, generation: 0, waited }
     }
 
     /// Ask every helper to take the clock thread's real-time grant, for `frames` at `rate`.
@@ -137,13 +128,11 @@ impl Pool {
             }
         }
         shared.drain(self.generation);
-        let waited = Instant::now();
+        let since = Instant::now();
         while shared.done.load(Ordering::Acquire) < count {
             std::hint::spin_loop();
         }
-        let ns = waited.elapsed().as_nanos() as u64;
-        shared.waited_ns.fetch_add(ns, Ordering::Relaxed);
-        shared.waited_max_ns.fetch_max(ns, Ordering::Relaxed);
+        self.waited.add(since.elapsed());
         // SAFETY: every item is done, and a late helper's claim fails on the finished word.
         unsafe { *shared.job.get() = None };
         if shared.panicked.swap(false, Ordering::Relaxed) {

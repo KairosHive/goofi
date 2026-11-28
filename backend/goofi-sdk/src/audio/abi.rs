@@ -1,4 +1,4 @@
-//! The C boundary a built audio node crosses: one vtable of `extern "C"` entries over §3's block
+//! The C boundary a built audio node crosses: one vtable of `extern "C"` entries over a [`Block`]
 //! as plain descriptors — the arena's own regions, no bytes and no codec — the shim that puts an
 //! author's [`AudioNode`] behind it, and the two macros a node file and its generated crate spell.
 //! Only code and plain data cross; never a Rust type, and never a panic.

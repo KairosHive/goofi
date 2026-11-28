@@ -9,23 +9,14 @@
 #[cfg(target_os = "linux")]
 const PRIORITY: libc::c_int = 80;
 
-/// The callback thread's real-time grant, asked for on its first run: cpal asks only under ALSA
-/// and WASAPI, and a callback left at ordinary priority loses its deadline to any busy thread.
-pub(crate) enum Realtime {
-    Unasked,
-    /// Granted or refused once: the grant outlives its handle, and a refusal is logged once.
-    Asked,
-}
-
-impl Realtime {
-    /// Promote and seat the calling thread once, for `frames` per callback at `rate`; a refusal is
-    /// logged once and the stream plays on at ordinary priority, which is the deadline lost.
-    pub(crate) fn claim(&mut self, frames: usize, rate: u32) {
-        if matches!(self, Realtime::Asked) {
-            return;
-        }
+/// The callback thread's real-time grant, asked for on its first run while `asked` is false: cpal
+/// asks only under ALSA and WASAPI, and a callback left at ordinary priority loses its deadline to
+/// any busy thread. Promote and seat the calling thread once, for `frames` per callback at `rate`:
+/// the grant outlives its handle, and a refusal is logged once and the stream plays on at ordinary
+/// priority, which is the deadline lost.
+pub(crate) fn claim(asked: &mut bool, frames: usize, rate: u32) {
+    if !std::mem::replace(asked, true) {
         promote(frames as u32, rate);
-        *self = Realtime::Asked;
     }
 }
 
@@ -64,7 +55,7 @@ pub(crate) fn seat() {
 
 /// The CPUs a render thread is seated on: the performance cores of a hybrid machine, in the
 /// kernel's own list spelling (`0-15`), or `None` where every core is the same.
-pub fn performance_cores() -> Option<Vec<usize>> {
+pub(crate) fn performance_cores() -> Option<Vec<usize>> {
     #[cfg(target_os = "linux")]
     {
         // Intel names its core kinds; an Arm big.LITTLE machine states each CPU's capacity.
@@ -82,9 +73,9 @@ pub fn performance_cores() -> Option<Vec<usize>> {
         if capacity.iter().all(|(_, cap)| *cap == most) {
             return None;
         }
-        return Some(capacity.into_iter().filter(|(_, cap)| *cap == most).map(|(c, _)| c).collect());
+        Some(capacity.into_iter().filter(|(_, cap)| *cap == most).map(|(c, _)| c).collect())
     }
-    #[allow(unreachable_code)]
+    #[cfg(not(target_os = "linux"))]
     None
 }
 

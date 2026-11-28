@@ -64,6 +64,14 @@ pub struct Slot {
     pub fault: Option<Fault>,
 }
 
+impl Slot {
+    /// Prepare the node, and each inbox's crossing, for `rate`.
+    pub fn prepare(&mut self, rate: f64) {
+        self.node.prepare(rate);
+        self.inboxes.iter_mut().for_each(|inbox| inbox.rate = rate);
+    }
+}
+
 /// A node's render cost, summed and maxed over its blocks: the audio thread adds, the status reads.
 #[derive(Default)]
 pub struct Spent {
@@ -73,7 +81,7 @@ pub struct Spent {
 }
 
 impl Spent {
-    fn add(&self, took: Duration) {
+    pub fn add(&self, took: Duration) {
         let ns = took.as_nanos() as u64;
         self.blocks.fetch_add(1, Ordering::Relaxed);
         self.nanos.fetch_add(ns, Ordering::Relaxed);
@@ -208,8 +216,6 @@ impl Inbox {
     }
 }
 
-/// Drop all but the newest `keep` (at most `QUEUED`) chunks queued `from` samples on; answers
-/// whether any went.
 /// A param's own region and its channel count: what a glide reads across blocks and plans.
 fn param_region(src: &Source) -> Option<(usize, usize)> {
     match src {
@@ -272,6 +278,8 @@ unsafe fn take_blocks(ring: &mut rtrb::Consumer<f32>, stage: &Stage, arena: Aren
     }
 }
 
+/// Drop all but the newest `keep` (at most `QUEUED`) chunks queued `from` samples on; answers
+/// whether any went.
 fn keep_newest(ring: &mut rtrb::Consumer<f32>, from: usize, keep: usize) -> bool {
     let Ok(readable) = ring.read_chunk(ring.slots()) else { return false };
     let (a, b) = readable.as_slices();
@@ -773,7 +781,7 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(slab: usize, inbox: rtrb::Consumer<Msg>, outbox: rtrb::Producer<Retired>, anchor: Arc<Anchor>) -> Runtime {
+    pub fn new(slab: usize, inbox: rtrb::Consumer<Msg>, outbox: rtrb::Producer<Retired>, anchor: Arc<Anchor>, pool_wait: Arc<Spent>) -> Runtime {
         Runtime {
             slab: (0..slab).map(|_| None).collect(),
             plan: Plan::default(),
@@ -784,7 +792,7 @@ impl Runtime {
             device: None,
             budget: Duration::from_secs_f64(BLOCK as f64 / crate::RATE) * BUDGET,
             anchor,
-            pool: crate::pool::Pool::new(),
+            pool: crate::pool::Pool::new(pool_wait),
             returned: Arc::new(goofi_supervisor::timing::Event::new()),
         }
     }

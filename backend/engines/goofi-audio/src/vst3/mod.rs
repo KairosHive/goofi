@@ -519,73 +519,48 @@ fn unit_groups(class: &ClassInfo) -> HashMap<i32, String> {
 /// A unit's name as a group identifier, which is also the tab a reader sees. A word with no lower
 /// case is lowered whole, so `VCF1` reads `vcf1` rather than the `vCF1` a plain camel would give.
 fn group_name(s: &str) -> Option<String> {
-    let words: Vec<String> = s
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| match w.chars().any(|c| c.is_ascii_lowercase()) {
-            true => w.to_string(),
-            false => w.to_ascii_lowercase(),
-        })
-        .collect();
-    let name: String =
-        words.iter().enumerate().map(|(i, w)| if i == 0 { w.clone() } else { w[..1].to_ascii_uppercase() + &w[1..] }).collect();
-    let name = match name.is_empty() {
-        true => return None,
-        false => name[..1].to_ascii_lowercase() + &name[1..],
-    };
-    goofi_core::variables::is_valid_name(&name).then_some(name)
+    lowered(&capitalized(s, true))
 }
 
 /// The `room` params worth showing, out of everything the plugin offers. A named unit's params come
 /// before the root's, and one unit at a time, so no single family fills a node on its own.
 fn chosen<'a>(offered: &[&'a ParamInfo], room: usize, groups: &HashMap<i32, String>) -> Vec<&'a ParamInfo> {
-    let mut queues: Vec<Vec<&'a ParamInfo>> = Vec::new();
-    let mut at: HashMap<i32, usize> = HashMap::new();
-    let mut root: Vec<&'a ParamInfo> = Vec::new();
-    for p in offered {
-        if !groups.contains_key(&p.unit) {
-            root.push(p);
-            continue;
+    let (named, root): (Vec<&'a ParamInfo>, Vec<&'a ParamInfo>) = offered.iter().partition(|p| groups.contains_key(&p.unit));
+    // One queue per unit, in the order the units are first seen.
+    let mut queues: Vec<(i32, Vec<&'a ParamInfo>)> = Vec::new();
+    for p in named {
+        match queues.iter_mut().find(|(unit, _)| *unit == p.unit) {
+            Some((_, queue)) => queue.push(p),
+            None => queues.push((p.unit, vec![p])),
         }
-        let slot = match at.get(&p.unit) {
-            Some(&slot) => slot,
-            None => {
-                queues.push(Vec::new());
-                at.insert(p.unit, queues.len() - 1);
-                queues.len() - 1
-            }
-        };
-        queues[slot].push(p);
     }
-    let mut out: Vec<&'a ParamInfo> = Vec::new();
-    let mut round = 0;
-    while out.len() < room && queues.iter().any(|q| round < q.len()) {
-        for q in &queues {
-            if out.len() == room {
-                break;
-            }
-            if let Some(p) = q.get(round) {
-                out.push(p);
-            }
-        }
-        round += 1;
-    }
-    out.extend(root.into_iter().take(room.saturating_sub(out.len())));
-    out
+    let longest = queues.iter().map(|(_, queue)| queue.len()).max().unwrap_or(0);
+    let rounds = (0..longest).flat_map(|round| queues.iter().filter_map(move |(_, queue)| queue.get(round).copied()));
+    rounds.chain(root).take(room).collect()
+}
+
+/// The alnum words of `s`, capitalized and joined; with `caps`, a word with no lower case is
+/// lowered whole first.
+fn capitalized(s: &str, caps: bool) -> String {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| if caps && !w.chars().any(|c| c.is_ascii_lowercase()) { w.to_ascii_lowercase() } else { w.to_string() })
+        .map(|w| w[..1].to_ascii_uppercase() + &w[1..])
+        .collect()
+}
+
+/// `name` with its first letter lowered: a legal name, or none.
+fn lowered(name: &str) -> Option<String> {
+    name.get(..1).map(|first| first.to_ascii_lowercase() + &name[1..]).filter(|n| goofi_core::variables::is_valid_name(n))
 }
 
 /// The alnum words of `s`, capitalized and joined: a legal name, or none.
 fn camel(s: &str) -> Option<String> {
-    let name: String = s
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w[..1].to_ascii_uppercase() + &w[1..])
-        .collect();
-    goofi_core::variables::is_valid_name(&name).then_some(name)
+    Some(capitalized(s, false)).filter(|n| goofi_core::variables::is_valid_name(n))
 }
 
 fn lower_camel(s: &str) -> Option<String> {
-    camel(s).map(|n| n[..1].to_ascii_lowercase() + &n[1..]).filter(|n| goofi_core::variables::is_valid_name(n))
+    camel(s).and_then(|n| lowered(&n))
 }
 
 fn numbered(base: &str, i: usize) -> String {

@@ -22,7 +22,6 @@ mod control;
 mod host;
 mod loaded;
 pub use host::{hosts, NO_ASIO_NOTE};
-pub(crate) use rt::Realtime;
 
 /// Open a stream through `$stream` in the sample format the DEVICE speaks, for input and output
 /// alike. DSD has no PCM conversion, and `$refused` words that.
@@ -65,8 +64,8 @@ use runtime::{Fault, Frames, Msg, Playback, Retired, Runtime, Slot, OVERRUNS};
 /// The rate until a device names one.
 pub(crate) const RATE: f64 = 48_000.0;
 
-/// A ceiling on a device open, which runs under the graph lock: a sound server that does not
-/// answer must not wedge every op.
+/// A ceiling on a device open, which runs on a thread of its own: a sound server that does not
+/// answer is an error on the clock's node, not an open that never lands.
 const OPEN_WAIT: Duration = Duration::from_secs(2);
 
 /// The same ceiling for an ASIO driver, which loads a vendor runtime before it answers.
@@ -77,7 +76,7 @@ const ASIO_OPEN_WAIT: Duration = Duration::from_secs(10);
 /// device whose period outruns this answers later, and what it answers is kept then.
 const RETURN_WAIT: Duration = Duration::from_millis(500);
 
-pub use goofi_supervisor::timing::Clock;
+use goofi_supervisor::timing::Clock;
 
 /// Hardware belongs to the internal clock alone: `drive(frames)` renders at the caller's speed,
 /// and no live stream has a timeline that can meet it.
@@ -128,8 +127,8 @@ pub(crate) struct Stats {
     contended: AtomicU64,
     render_max_us: AtomicU64,
     late: AtomicU64,
-    pool_wait_ns: AtomicU64,
-    pool_wait_max_ns: AtomicU64,
+    /// What the clock thread has waited for its render helpers, which the pool adds to.
+    pool_wait: Arc<runtime::Spent>,
     /// Raised by the stream's error callback; the drain closes the clock and tries the name once more.
     dead: AtomicBool,
 }
@@ -204,12 +203,12 @@ impl DeviceClock {
         goofi_supervisor::worker::spawn("goofi-audio-clock", move || {
             if on_go.recv().is_ok() {
                 let channels = usize::from(BROWSER_CHANNELS);
-                let mut realtime = Realtime::Unasked;
+                let mut realtime = false;
                 let mut scratch = vec![0.0; frames as usize * channels];
                 let mut pace = goofi_supervisor::timing::Pace::new(Duration::from_secs_f64(f64::from(frames) / f64::from(BROWSER_RATE)));
                 let mut first = 0u64;
                 while matches!(on_go.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                    realtime.claim(frames as usize, BROWSER_RATE);
+                    rt::claim(&mut realtime, frames as usize, BROWSER_RATE);
                     render_period(&runtime, &stats, &mut scratch, channels, BROWSER_RATE);
                     outlet.offer(first, &scratch);
                     first += u64::from(frames);
@@ -251,7 +250,7 @@ pub(crate) const NO_CARDS: &str = "this goofi opens no sound card: `browser` is 
 
 /// The device every browser on the app plays: no hardware, a paced clock, and the mix handed to
 /// whoever streams it. Always listed, so a goofi with no sound card is still heard.
-pub const BROWSER_DEVICE: &str = "browser";
+pub(crate) const BROWSER_DEVICE: &str = "browser";
 
 /// The browser device's rate and width, which Opus and a browser's audio context both take.
 pub const BROWSER_RATE: u32 = 48_000;
@@ -345,9 +344,6 @@ fn render_period(runtime: &Mutex<Runtime>, stats: &Stats, scratch: &mut [f32], c
                 scratch.fill(0.0);
                 goofi_supervisor::log::record(goofi_supervisor::log::Source::component("audio"), goofi_supervisor::log::Level::Error, None, format!("the render panicked: {}", goofi_core::node::panic_message(p)));
             }
-            let (waited, worst) = rt.pool.waited();
-            stats.pool_wait_ns.store(waited.as_nanos() as u64, Ordering::Relaxed);
-            stats.pool_wait_max_ns.store(worst.as_nanos() as u64, Ordering::Relaxed);
         }
         None => {
             scratch.fill(0.0);
@@ -376,12 +372,12 @@ where
     let died = stats.clone();
     let mut scratch: Vec<f32> = Vec::new();
     let (rate, channels) = (config.sample_rate, config.channels as usize);
-    let mut realtime = Realtime::Unasked;
+    let mut realtime = false;
     device
         .build_output_stream::<T, _, _>(
             config,
             move |data: &mut [T], _| {
-                realtime.claim(data.len() / channels, rate);
+                rt::claim(&mut realtime, data.len() / channels, rate);
                 scratch.resize(data.len(), 0.0);
                 render_period(&runtime, &stats, &mut scratch, channels, rate);
                 for (out, v) in data.iter_mut().zip(scratch.iter()) {
@@ -467,46 +463,9 @@ struct Making {
     node: goofi_supervisor::ready::Ready<Box<dyn AudioNode>>,
     /// The rate it is prepared at; one that moved by the landing is prepared again.
     rate: f64,
-    unborn: Unborn,
+    /// Its slot, whole but for the node: an `AudioOut`, which holds nothing, stands in until it lands.
+    slot: Slot,
     born: Arc<AtomicBool>,
-}
-
-/// A slot but its node.
-struct Unborn {
-    idx: usize,
-    serial: u64,
-    type_name: &'static str,
-    params: Arc<[AtomicU64]>,
-    ramps: Arc<[runtime::Ramps]>,
-    inboxes: Vec<Frames>,
-    blocks: rtrb::Consumer<f32>,
-    taps: Vec<rtrb::Producer<f32>>,
-    recs: Vec<rtrb::Producer<f32>>,
-    armed: Arc<[AtomicBool]>,
-    spent: Arc<runtime::Spent>,
-}
-
-impl Unborn {
-    fn slot(self, uid: Uid, node: Box<dyn AudioNode>) -> Slot {
-        Slot {
-            uid,
-            type_name: self.type_name,
-            serial: self.serial,
-            node,
-            params: self.params,
-            ramps: self.ramps,
-            inboxes: self.inboxes,
-            blocks: self.blocks,
-            taps: self.taps,
-            recs: self.recs,
-            armed: self.armed,
-            dead: false,
-            overruns: 0,
-            cost: None,
-            spent: self.spent,
-            fault: None,
-        }
-    }
 }
 
 /// A device being opened on a thread of its own, and the one to go back to if it refuses.
@@ -600,7 +559,8 @@ impl AudioEngine {
         let (inbox, to_audio) = rtrb::RingBuffer::new(QUEUE);
         let (from_audio, outbox) = rtrb::RingBuffer::new(QUEUE);
         let anchor = Arc::new(runtime::Anchor::new(time.clone()));
-        let runtime = Runtime::new(SLAB, to_audio, from_audio, anchor.clone());
+        let stats = Arc::new(Stats::default());
+        let runtime = Runtime::new(SLAB, to_audio, from_audio, anchor.clone(), stats.pool_wait.clone());
         let returned = runtime.returned.clone();
         Ok(AudioEngine {
             instance,
@@ -609,7 +569,7 @@ impl AudioEngine {
             device: None,
             tried: None,
             default_card: None,
-            stats: Arc::new(Stats::default()),
+            stats,
             outlet: Arc::new(Outlet::new()),
             shared: Arc::new(Shared::new(waker.clone())),
             audio: Arc::new(AudioShared {
@@ -661,7 +621,6 @@ impl AudioEngine {
         self.ui = ui;
     }
 
-    /// The timeline's note tracks as MIDI ports, for the thread that plays them.
     /// Open no sound card of this machine: the browser device is the one output, `default` names
     /// it, and no input opens. A public goofi's engine.
     pub fn browser_only(&mut self) {
@@ -673,6 +632,7 @@ impl AudioEngine {
         self.outlet.clone()
     }
 
+    /// The timeline's note tracks as MIDI ports, for the thread that plays them.
     pub fn track_ports(&self) -> TrackPorts {
         self.audio.tracks.clone()
     }
@@ -734,8 +694,8 @@ impl AudioEngine {
             contended: self.stats.contended.load(Ordering::Relaxed),
             render_max_us: self.stats.render_max_us.load(Ordering::Relaxed),
             late: self.stats.late.load(Ordering::Relaxed),
-            pool_wait_us: self.stats.pool_wait_ns.load(Ordering::Relaxed) / 1000,
-            pool_wait_max_us: self.stats.pool_wait_max_ns.load(Ordering::Relaxed) / 1000,
+            pool_wait_us: self.stats.pool_wait.nanos.load(Ordering::Relaxed) / 1000,
+            pool_wait_max_us: self.stats.pool_wait.max_nanos.load(Ordering::Relaxed) / 1000,
             period: self.device.as_ref().and_then(|d| d.period),
             cores: rt::seat_name(),
             nodes: self
@@ -959,14 +919,14 @@ impl AudioEngine {
         let mut refused: Vec<(Uid, String)> = Vec::new();
         for (uid, inst) in self.live.iter_mut() {
             let Some(outcome) = inst.making.as_ref().and_then(|m| m.node.take()) else { continue };
-            let Making { rate: made_at, mut unborn, born, .. } = inst.making.take().expect("read above");
+            let Making { rate: made_at, mut slot, born, .. } = inst.making.take().expect("read above");
             match outcome {
-                Ok(mut node) => {
+                Ok(node) => {
+                    slot.node = node;
                     if made_at != rate {
-                        node.prepare(rate);
-                        unborn.inboxes.iter_mut().for_each(|inbox| inbox.rate = rate);
+                        slot.prepare(rate);
                     }
-                    landed.push((unborn.idx, unborn.slot(*uid, node)));
+                    landed.push((inst.idx, slot));
                     born.store(true, Ordering::Release);
                 }
                 Err(why) => refused.push((*uid, why)),
@@ -1016,10 +976,7 @@ impl AudioEngine {
         let mut rt = self.runtime.lock();
         rt.apply_pending();
         if rate != self.audio.rate() {
-            for slot in rt.slab.iter_mut().flatten() {
-                slot.node.prepare(rate);
-                slot.inboxes.iter_mut().for_each(|inbox| inbox.rate = rate);
-            }
+            rt.slab.iter_mut().flatten().for_each(|slot| slot.prepare(rate));
             self.audio.rate.store(rate.to_bits(), Ordering::Relaxed);
             rt.budget = Duration::from_secs_f64(BLOCK as f64 / rate) * runtime::BUDGET;
         }
@@ -1119,32 +1076,24 @@ impl Engine for AudioEngine {
     /// Every live node's state: a plugin's through its saver, readable from any thread; an SDK
     /// node's off the box that processes, which lives on the audio thread. Under a live clock that
     /// thread saves it on its own block and answers, waited for here — the lock is never taken
-    /// beside a callback. Without a clock the lock is nobody's, and the box is read in place.
+    /// beside a callback. Without a clock the lock is nobody's, and the backlog is applied in place.
     fn persist(&mut self) {
         let savers: HashMap<Uid, control::Saver> = self.audio.savers.lock().clone();
-        if self.device.is_none() {
-            let states: Vec<(Uid, &'static str, Vec<u8>)> = {
-                let mut rt = self.runtime.lock();
-                rt.apply_pending();
-                rt.slab.iter().flatten().filter(|s| !savers.contains_key(&s.uid)).map(|s| (s.uid, s.type_name, s.node.save())).collect()
-            };
-            for (uid, type_name, bytes) in states {
-                self.write_state(uid, type_name, bytes);
-            }
-        } else {
-            let asked: Vec<(Uid, usize, u64)> = self
-                .live
-                .iter()
-                .filter(|(uid, inst)| inst.making.is_none() && !savers.contains_key(uid))
-                .map(|(uid, inst)| (*uid, inst.idx, inst.serial))
-                .collect();
-            for (uid, idx, serial) in asked {
-                self.saving.insert(uid);
-                self.send(Msg::Save { idx, serial });
-            }
-            self.await_retired(RETURN_WAIT, |e| e.saving.is_empty());
-            self.saving.clear();
+        let asked: Vec<(Uid, usize, u64)> = self
+            .live
+            .iter()
+            .filter(|(uid, inst)| inst.making.is_none() && !savers.contains_key(uid))
+            .map(|(uid, inst)| (*uid, inst.idx, inst.serial))
+            .collect();
+        for (uid, idx, serial) in asked {
+            self.saving.insert(uid);
+            self.send(Msg::Save { idx, serial });
         }
+        if self.device.is_none() {
+            self.runtime.lock().apply_pending();
+        }
+        self.await_retired(RETURN_WAIT, |e| e.saving.is_empty());
+        self.saving.clear();
         let plugins: Vec<(Uid, &'static str, control::Saver)> =
             self.live.iter().filter_map(|(uid, inst)| savers.get(uid).map(|s| (*uid, inst.manifest.type_name, s.clone()))).collect();
         for (uid, type_name, saver) in plugins {
@@ -1240,10 +1189,11 @@ impl Engine for AudioEngine {
         });
         let drain = self.shared.waker.clone();
         node.on_ready(move || drain.notify());
-        let unborn = Unborn {
-            idx,
-            serial,
+        let slot = Slot {
+            uid,
             type_name: manifest.type_name,
+            serial,
+            node: Box::new(audio_out::AudioOut),
             params: atomics,
             ramps,
             inboxes: inbox_out.into_iter().map(|ring| Frames::new(ring, Playback::of(manifest), rate)).collect(),
@@ -1251,11 +1201,15 @@ impl Engine for AudioEngine {
             taps: tap_in,
             recs: rec_in,
             armed: armed.clone(),
+            dead: false,
+            overruns: 0,
+            cost: None,
             spent: spent.clone(),
+            fault: None,
         };
         let twin = make(nodes::Birth { chans, ..Default::default() });
         let shown = plugin.map(|d| d.params.iter().map(|k| k.default).collect()).unwrap_or_default();
-        let making = Some(Making { node, rate, unborn, born });
+        let making = Some(Making { node, rate, slot, born });
         self.live.insert(uid, Instance { idx, serial, manifest, twin, control, chans: inbox_chans, param_chans, wanted, minted, armed, shown, spent, making });
         self.dirty = true;
         self.shared.waker.notify();
