@@ -163,6 +163,7 @@ pub struct Drained {
 
 /// What the running instance reports about itself — a one-way projection with two writers by
 /// construction: a BIRTH replaces the whole struct, and the status drain mutates it after.
+#[derive(Default)]
 struct Health {
     /// `Some` when INITIALIZATION failed — the param replay and `setup()` together, which are one
     /// unit. Not `last_error`, which a later process failure would overwrite.
@@ -193,17 +194,7 @@ impl Health {
     /// A birth's whole health: fresh, so a reborn node cannot show its predecessor's numbers,
     /// carrying the one fact only the birth knows — whether its services came up.
     fn born(boot_error: Option<String>) -> Health {
-        Health {
-            setup_error: boot_error,
-            last_error: None,
-            error_since: None,
-            stage: "creating",
-            ufreq: None,
-            frame_share: None,
-            evaluated: IndexMap::new(),
-            param_errors: IndexMap::new(),
-            options: IndexMap::new(),
-        }
+        Health { setup_error: boot_error, stage: "creating", ..Health::default() }
     }
 }
 
@@ -2587,33 +2578,6 @@ impl Graph {
         Ok(())
     }
 
-    /// Delete a whole sub-patch scope: tear down every member, recursing into nested scopes, then
-    /// drop the scope.
-    pub fn remove_instance(&mut self, scope: Uid) -> Result<(), String> {
-        if !self.is_facade(scope) {
-            return Err(format!("remove_instance: no such scope {scope}"));
-        }
-        for m in self.scope_members(scope) {
-            if self.is_facade(m) {
-                self.remove_instance(m)?; // nested scope subtree
-            } else {
-                let _ = self.remove_node(m); // leaf (tolerate an already-gone member)
-            }
-        }
-        self.patch.nodes.shift_remove(&scope);
-        Ok(())
-    }
-
-    /// Take every cable that touches `uid` off the graph, through the door `remove_link` is — so
-    /// the consumers it fed are re-planned rather than left holding a feed that has gone.
-    fn cut_cables(&mut self, uid: Uid) {
-        for l in self.links_view() {
-            if l.node_in == uid || l.node_out == uid {
-                let _ = self.remove_link(l.node_out, l.slot_out, l.node_in, l.slot_in);
-            }
-        }
-    }
-
     /// All links as resolved views (snapshot projection).
     pub fn links_view(&self) -> Vec<Link> {
         self.patch.links.values().copied().collect()
@@ -2647,18 +2611,12 @@ impl Graph {
             return Ok(false);
         }
         let bridges = if self.is_leaf(uid) { self.bridges_around(uid) } else { Vec::new() };
-        let gone: HashSet<Uid> = self.subtree_of(&[uid]).into_iter().collect();
-        let unbind = self.arrangement().unbind(&gone);
-        if self.stub(uid).is_some() {
-            // A boundary port: its wires go with it, both halves — through the ONE door that
-            // removes a link, and BEFORE the port does, so what the port relayed to is re-planned
-            // rather than left subscribed. Every `nd()` naming it goes unresolvable here.
-            self.cut_cables(uid);
-            self.patch.nodes.shift_remove(&uid);
-        } else if self.is_facade(uid) {
-            self.remove_instance(uid)?;
-        } else {
-            self.remove_node(uid)?;
+        // A leaf is its own subtree; a facade's is every member to any depth; a port's wires go
+        // with it, both halves, and every `nd()` naming it goes unresolvable here.
+        let gone = self.subtree_of(&[uid]);
+        let unbind = self.arrangement().unbind(&gone.iter().copied().collect());
+        for u in gone {
+            self.remove_node(u)?;
         }
         for (node_out, slot_out, node_in, slot_in) in bridges {
             let _ = self.add_link(node_out, slot_out, node_in, slot_in);
