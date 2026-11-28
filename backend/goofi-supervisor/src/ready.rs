@@ -89,14 +89,10 @@ impl<T> Ready<T> {
         if !self.is_ready() {
             return None;
         }
-        let mut outcome = self.0.outcome.lock();
-        match std::mem::replace(&mut *outcome, Outcome::Taken) {
+        // Ready, so the outcome is in or was taken: it is never pending here.
+        match std::mem::replace(&mut *self.0.outcome.lock(), Outcome::Taken) {
             Outcome::Done(result) => Some(result),
-            Outcome::Pending => {
-                *outcome = Outcome::Pending;
-                None
-            }
-            Outcome::Taken => None,
+            Outcome::Pending | Outcome::Taken => None,
         }
     }
 }
