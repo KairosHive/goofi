@@ -139,24 +139,22 @@ impl AudioNode for Plugin {
         declared.saturating_sub(self.class.params.len())
     }
 
+    /// Only the twin has no uid, and the twin is never prepared.
     fn prepare(&mut self, rate: f64) {
         let Plugin { class, ui, uid, shared, live, failed, blob } = self;
+        let (Some(uid), Some(shared)) = (*uid, shared.as_ref()) else { return };
         *failed = on(ui, |host| match live {
             Some(live) => live.retune(rate),
             None => Live::open(class, rate).map(|opened| {
                 let held = blob.lock().clone();
                 if !held.is_empty() {
                     opened.load(&held);
-                    if let (Some(uid), Some(shared)) = (*uid, shared.as_ref()) {
-                        opened.read_back(class, uid, shared, Origin::Restored);
-                    }
+                    opened.read_back(class, uid, shared, Origin::Restored);
                 }
-                if let (Some(uid), Some(shared)) = (*uid, shared.as_ref()) {
-                    let (component, blob) = (opened.component.clone(), blob.clone());
-                    shared.savers.lock().insert(uid, Arc::new(move || state_of(&component).unwrap_or_else(|| blob.lock().clone())));
-                }
-                if let (Some(_), Some(uid), Some(shared), Some(controller)) = (host, *uid, shared.clone(), opened.controller()) {
-                    editor::register(uid, controller, shared, class.clone(), opened.known.clone());
+                let (component, blob) = (opened.component.clone(), blob.clone());
+                shared.savers.lock().insert(uid, Arc::new(move || state_of(&component).unwrap_or_else(|| blob.lock().clone())));
+                if let (Some(_), Some(controller)) = (host, opened.controller()) {
+                    editor::register(uid, controller, shared.clone(), class.clone(), opened.known.clone());
                 }
                 *live = Some(opened)
             }),
@@ -164,19 +162,13 @@ impl AudioNode for Plugin {
         .err();
     }
 
+    /// Every instance is prepared before it reaches a slot: one that did not fail is live.
     fn process(&mut self, b: &mut Block<'_>) {
         if let Some(text) = &self.failed {
             std::panic::resume_unwind(Box::new(text.clone()));
         }
-        match self.live.as_mut() {
-            Some(live) => live.block(&self.class, b),
-            None => {
-                for out in b.outs.iter_mut() {
-                    for c in 0..out.channels() as usize {
-                        out.chan_mut(c).fill(0.0);
-                    }
-                }
-            }
+        if let Some(live) = self.live.as_mut() {
+            live.block(&self.class, b);
         }
     }
 
@@ -189,13 +181,10 @@ impl AudioNode for Plugin {
     fn load(&mut self, bytes: &[u8]) {
         *self.blob.lock() = bytes.to_vec();
         let Plugin { class, ui, uid, shared, live, .. } = self;
-        let Some(live) = live.as_mut() else { return };
+        let (Some(live), Some(uid), Some(shared)) = (live.as_mut(), *uid, shared.as_ref()) else { return };
         on(ui, move |_| {
-            let Some(uid) = *uid else { return live.load(bytes) };
             editor::quietly(uid, || live.load(bytes));
-            if let Some(shared) = shared.as_ref() {
-                live.read_back(class, uid, shared, Origin::Restored);
-            }
+            live.read_back(class, uid, shared, Origin::Restored);
         });
     }
 }

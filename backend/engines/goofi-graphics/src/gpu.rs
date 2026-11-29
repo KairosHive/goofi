@@ -130,8 +130,9 @@ pub fn shared() -> Result<Arc<Gpu>, String> {
 
 impl Gpu {
     fn open() -> Result<Gpu, String> {
-        // No display handle: this engine never opens a window, and asking for one would refuse
-        // the device on a headless machine — a server, a CI runner — that has a GPU regardless.
+        // No display handle: a window gives its own when its surface is made, and asking for one
+        // here would refuse the device on a headless machine — a server, a CI runner — that has
+        // a GPU regardless.
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::PRIMARY;
         // `with_env` LAST, so `WGPU_BACKEND` overrides rather than is overridden — Windows is the

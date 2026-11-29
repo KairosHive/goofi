@@ -219,7 +219,7 @@ impl Stream {
         if let Some(goofi_core::MetaValue::Float(d)) = meta.get(goofi_core::META_DRIFT) {
             self.base.drift = Some(*d);
         }
-        self.beside.line(at, extent, Some(meta))?;
+        self.beside.line(at, extent, meta)?;
         if self.synced.due() {
             self.sink.sync()?;
             self.beside.sync()?;

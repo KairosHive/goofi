@@ -785,8 +785,12 @@ impl AudioEngine {
 
     /// Take what the audio thread hands back until `done`, or `within` passes. Under a live clock
     /// the answer comes on the thread's own block: an op waits on the engine here, and the engine
-    /// never on an op. A stream that died answers nothing, and is not waited for.
+    /// never on an op. A stream that died answers nothing, and is not waited for. Without a clock
+    /// the lock is nobody's, and the backlog is applied in place.
     fn await_retired(&mut self, within: Duration, done: impl Fn(&AudioEngine) -> bool) {
+        if self.device.is_none() {
+            self.runtime.lock().apply_pending();
+        }
         let deadline = goofi_supervisor::timing::Deadline::within(within);
         loop {
             self.discard_retired();
@@ -848,7 +852,7 @@ impl AudioEngine {
             .live
             .iter()
             .filter(|(uid, inst)| inst.manifest.type_name == type_name && !self.disabled.contains_key(uid))
-            .filter_map(|(uid, inst)| Some((*uid, plan::str_of(view.nodes.get(uid)?.params, &inst.manifest.params[param]))))
+            .filter_map(|(uid, inst)| Some((*uid, goofi_runtime::param_of(view.nodes.get(uid)?.params, &inst.manifest.params[param]).as_str().unwrap_or_default().to_string())))
             .collect();
         named.sort_by_key(|(uid, _)| uid.0);
         named
@@ -864,7 +868,7 @@ impl AudioEngine {
             return Some(true);
         }
         if self.default_card.as_ref().is_none_or(|d| d.node != node) {
-            let asked = goofi_supervisor::ready::prepare("goofi-audio-default", || Ok(host::has_default(host::Kind::Output)));
+            let asked = goofi_supervisor::ready::prepare("goofi-audio-default", || Ok(host::has_default_output()));
             let drain = self.shared.waker.clone();
             asked.on_ready(move || drain.notify());
             self.default_card = Some(DefaultCard { node, asked, answer: None });
@@ -1076,7 +1080,7 @@ impl Engine for AudioEngine {
     /// Every live node's state: a plugin's through its saver, readable from any thread; an SDK
     /// node's off the box that processes, which lives on the audio thread. Under a live clock that
     /// thread saves it on its own block and answers, waited for here — the lock is never taken
-    /// beside a callback. Without a clock the lock is nobody's, and the backlog is applied in place.
+    /// beside a callback.
     fn persist(&mut self) {
         let savers: HashMap<Uid, control::Saver> = self.audio.savers.lock().clone();
         let asked: Vec<(Uid, usize, u64)> = self
@@ -1088,9 +1092,6 @@ impl Engine for AudioEngine {
         for (uid, idx, serial) in asked {
             self.saving.insert(uid);
             self.send(Msg::Save { idx, serial });
-        }
-        if self.device.is_none() {
-            self.runtime.lock().apply_pending();
         }
         self.await_retired(RETURN_WAIT, |e| e.saving.is_empty());
         self.saving.clear();
@@ -1138,7 +1139,6 @@ impl Engine for AudioEngine {
         let born = Arc::new(AtomicBool::new(false));
         let armed: Arc<[AtomicBool]> = manifest.outputs.iter().map(|_| AtomicBool::new(false)).collect();
         let control_birth = control::Birth {
-            uid,
             manifest,
             params: atomics.clone(),
             ramps: ramps.clone(),
@@ -1222,18 +1222,13 @@ impl Engine for AudioEngine {
             // A swap the half never took would be adopted by the uid's next half, over fresh rings.
             self.audio.swaps.lock().remove(&uid);
             self.send(Msg::Remove(inst.idx));
-            // The box comes back with its state kept, so a restart's birth finds it. Under a live
-            // clock it comes back on the audio thread's own block, waited for here; without one the
-            // lock is nobody's and the backlog is applied in place. A box never sent — a node still
-            // being made — has nothing to come back.
-            if self.device.is_none() {
-                self.runtime.lock().apply_pending();
-            } else if inst.making.is_none() {
+            // The box comes back with its state kept, so a restart's birth finds it, waited for
+            // here. A box never sent — a node still being made — has nothing to come back.
+            if inst.making.is_none() {
                 self.returning.insert(uid);
-                self.await_retired(RETURN_WAIT, |e| !e.returning.contains(&uid));
-                self.returning.remove(&uid);
             }
-            self.discard_retired();
+            self.await_retired(RETURN_WAIT, |e| !e.returning.contains(&uid));
+            self.returning.remove(&uid);
             self.free.push(inst.idx);
             self.disabled.remove(&uid);
             self.faults.forget(uid);

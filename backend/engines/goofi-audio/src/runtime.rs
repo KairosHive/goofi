@@ -219,8 +219,7 @@ impl Inbox {
 /// A param's own region and its channel count: what a glide reads across blocks and plans.
 fn param_region(src: &Source) -> Option<(usize, usize)> {
     match src {
-        Source::Scalar { at, .. } => Some((*at, 1)),
-        Source::Block { at, channels, .. } => Some((*at, *channels as usize)),
+        Source::Scalar { .. } | Source::Block { .. } => src.region().map(|(at, channels)| (at, channels as usize)),
         _ => None,
     }
 }
@@ -1200,22 +1199,14 @@ impl<'a> Carved<'a> {
     }
 
     fn port(&self, src: &Source) -> Port<'a> {
-        match src {
-            Source::Silence => Port::new(self.read(SILENCE, BLOCK), 1, false),
-            Source::Region { at, channels } | Source::Sum { at, channels, .. } | Source::Inbox { at, channels, .. } | Source::Block { at, channels, .. } => {
-                Port::new(self.read(*at, *channels as usize * BLOCK), *channels, true)
-            }
-            Source::Scalar { at, .. } => Port::new(self.read(*at, BLOCK), 1, true),
+        match src.region() {
+            Some((at, channels)) => Port::new(self.read(at, channels as usize * BLOCK), channels, true),
+            None => Port::new(self.read(SILENCE, BLOCK), 1, false),
         }
     }
 
     /// This block's one value for a param, whatever it is sourced from: where its glide lands.
     fn last(&self, src: &Source) -> f32 {
-        match src {
-            Source::Silence => 0.0,
-            Source::Region { at, .. } | Source::Sum { at, .. } | Source::Inbox { at, .. } | Source::Scalar { at, .. } | Source::Block { at, .. } => {
-                self.read(*at, BLOCK)[BLOCK - 1]
-            }
-        }
+        src.region().map_or(0.0, |(at, _)| self.read(at, BLOCK)[BLOCK - 1])
     }
 }

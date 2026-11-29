@@ -52,15 +52,10 @@ impl AudioNode for Fed {
         0
     }
 
+    /// Only the twin has no inbox, and the twin never processes.
     fn process(&mut self, b: &mut Block<'_>) {
-        let out = &mut b.outs[0];
-        match &mut self.inbox {
-            Some(inbox) => inbox.fill(out),
-            None => {
-                for c in 0..out.channels() as usize {
-                    out.chan_mut(c).fill(0.0);
-                }
-            }
+        if let Some(inbox) = &mut self.inbox {
+            inbox.fill(&mut b.outs[0]);
         }
     }
 }

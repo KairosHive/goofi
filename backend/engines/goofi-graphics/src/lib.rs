@@ -596,7 +596,7 @@ impl Engine for GraphicsEngine {
 
     /// The tap renders at the size its viewers will reduce it to anyway, so a 4K frame is not
     /// read back only to be averaged down on a CPU. Only the READBACK shrinks: the stage still
-    /// renders at its authored `output` size, which is what a window on the screen shows.
+    /// renders at its full size, which is what a window on the screen shows.
     /// It is one cell rather than plan state, because a viewer appearing or leaving must not be
     /// able to re-plan an engine — an accessory never reaches the engine's own scheduling.
     fn view_demand(&mut self, uid: Uid, _slot: &str, want: Option<goofi_core::view::ViewWant>) {

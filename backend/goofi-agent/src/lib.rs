@@ -321,7 +321,7 @@ impl Agents {
             sizes: Mutex::default(),
             size: Mutex::new(None),
             seats: AtomicU64::new(0),
-            workers: Mutex::default(),
+            workers: goofi_supervisor::scope::Scope::default(),
             reaped: Mutex::new(None),
             _lease: goofi_supervisor::scope::lease(goofi_supervisor::scope::Kind::Child, format!("harness {name} (pid {pid})")),
         });
@@ -329,7 +329,7 @@ impl Agents {
 
         // Drained unconditionally: a child whose output nobody reads blocks on a full buffer.
         let draining = inst.clone();
-        let drain = worker::spawn("goofi-agent-drain", move || {
+        inst.workers.spawn("goofi-agent-drain", move || {
             let mut buf = [0u8; 8192];
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
@@ -342,10 +342,9 @@ impl Agents {
             // AFTER the final push, so a view that waits on this was offered every byte.
             draining.eof.open();
         });
-        inst.workers.lock().extend(drain);
 
         let serving = inst.clone();
-        let accept = worker::spawn("goofi-agent-views", move || {
+        inst.workers.spawn("goofi-agent-views", move || {
             for stream in listener.incoming().flatten() {
                 if serving.closing.load(Ordering::Relaxed) {
                     break;
@@ -353,7 +352,6 @@ impl Agents {
                 serving.view(stream);
             }
         });
-        inst.workers.lock().extend(accept);
 
         // BEFORE the reaper starts, or a child that dies instantly leaves a roster this instance
         // is not yet on.
@@ -379,7 +377,7 @@ impl Agents {
         });
         if let Ok(reaper) = reaper {
             *inst.reaped.lock() = Some(reaper.done());
-            inst.workers.lock().push(reaper);
+            inst.workers.adopt(reaper);
         }
         Ok(id)
     }
@@ -519,7 +517,7 @@ struct Instance {
     /// Its entry in the resource index, for as long as the owner holds it.
     _lease: goofi_supervisor::scope::Lease,
     /// Its drain, its views' acceptor, its reaper and its stop: joined once it is dismissed.
-    workers: Mutex<Vec<worker::Worker>>,
+    workers: goofi_supervisor::scope::Scope,
     /// The reaper's end, which is the exit: what a stop's grace waits on.
     reaped: Mutex<Option<worker::Done>>,
 }
@@ -558,28 +556,24 @@ impl Instance {
         let (Ok(mut writing), Ok(held)) = (stream.try_clone(), stream.try_clone()) else { return };
         let seat = self.seats.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = sync_channel::<Out>(OUTPUT_BACKLOG);
-        let (tail, exited) = {
+        {
+            // Seed the tail, the settled size and the exit in a settle's lock order (size, then
+            // fanout): a view that arrives on a settled size gets no change event.
+            let size = self.size.lock();
             let mut fanout = self.fanout.lock();
+            if !fanout.tail.is_empty() {
+                let _ = tx.try_send(Out::Bytes(fanout.tail.clone()));
+            }
+            if let Some((cols, rows)) = *size {
+                let _ = tx.try_send(Out::Size(cols, rows));
+            }
+            if let Some(code) = fanout.exited {
+                let _ = tx.try_send(Out::Exit(code));
+            }
             fanout.views.push((seat, tx, held, None));
-            (fanout.tail.clone(), fanout.exited)
-        };
-        let settled = *self.size.lock();
+        }
         let writer = worker::spawn("goofi-agent-view", move || {
             let send = |w: &mut TcpStream, f: Frame| f.write(w).is_ok();
-            if !tail.is_empty() && !send(&mut writing, Frame::Bytes(tail)) {
-                return;
-            }
-            // Sent up front: a view arriving on a settled size has no change event coming.
-            if let Some((cols, rows)) = settled {
-                if !send(&mut writing, size_frame(cols, rows)) {
-                    return;
-                }
-            }
-            if let Some(code) = exited {
-                let _ = send(&mut writing, Frame::Control(json!({ "exit_code": code })));
-                let _ = writing.shutdown(std::net::Shutdown::Write);
-                return;
-            }
             while let Ok(out) = rx.recv() {
                 let ok = match out {
                     Out::Bytes(b) => send(&mut writing, Frame::Bytes(b)),
@@ -595,13 +589,14 @@ impl Instance {
             }
             let _ = writing.shutdown(std::net::Shutdown::Write);
         });
-        if let Ok(writer) = &writer {
+        if let Ok(writer) = writer {
             if let Some(view) = self.fanout.lock().views.iter_mut().find(|v| v.0 == seat) {
                 view.3 = Some(writer.done());
             }
+            self.workers.adopt(writer);
         }
         let inst = self.clone();
-        let reader = worker::spawn("goofi-agent-keys", move || {
+        self.workers.spawn("goofi-agent-keys", move || {
             let mut reading = stream;
             while let Ok(Some(frame)) = Frame::read(&mut reading) {
                 match frame {
@@ -614,11 +609,6 @@ impl Instance {
             inst.fanout.lock().views.retain(|(s, _, _, _)| *s != seat);
             let _ = reading.shutdown(std::net::Shutdown::Both);
         });
-        // Every request is a connection of its own, so the finished ones are let go here.
-        let mut workers = self.workers.lock();
-        workers.retain(|w| !w.is_done());
-        workers.extend(writer);
-        workers.extend(reader);
     }
 
     /// An inbound control frame: a size proposal, an entry to type, or a stop. Answers whether
@@ -656,12 +646,11 @@ impl Instance {
         let _ = self.publish();
         self.ask();
         let stopped = self.clone();
-        let stop = worker::spawn("goofi-agent-stop", move || {
+        self.workers.spawn("goofi-agent-stop", move || {
             if !stopped.reaped_within(GRACE) {
                 let _ = stopped.signal(child::Tree::kill);
             }
         });
-        self.workers.lock().extend(stop);
     }
 
     /// One typed entry: the text, bracketed when the child marks pastes, then Enter.
@@ -773,9 +762,7 @@ impl Instance {
         }
         // The reaper hangs up; this is for a child that outlived the deadline.
         self.hang_up();
-        for worker in std::mem::take(&mut *self.workers.lock()) {
-            let _ = worker.join_within(deadline.left());
-        }
+        self.workers.close(deadline.left());
     }
 }
 

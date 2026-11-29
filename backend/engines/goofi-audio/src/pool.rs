@@ -67,7 +67,6 @@ impl Shared {
 
 pub struct Pool {
     shared: Arc<Shared>,
-    threads: Vec<std::thread::Thread>,
     workers: Vec<goofi_supervisor::worker::Worker>,
     generation: u32,
     /// How long the clock thread has waited for the helpers' items after its own, in all and at
@@ -98,8 +97,7 @@ impl Pool {
                 Err(e) => goofi_supervisor::log::record(goofi_supervisor::log::Source::component("audio"), goofi_supervisor::log::Level::Error, None, format!("audio: a render helper did not start: {e}")),
             }
         }
-        let threads = workers.iter().map(|w| w.thread().clone()).collect();
-        Pool { shared, threads, workers, generation: 0, waited }
+        Pool { shared, workers, generation: 0, waited }
     }
 
     /// Ask every helper to take the clock thread's real-time grant, for `frames` at `rate`.
@@ -122,9 +120,9 @@ impl Pool {
         self.generation = self.generation.wrapping_add(1);
         shared.rest.store(false, Ordering::SeqCst);
         shared.next.store(u64::from(self.generation) << 32, Ordering::SeqCst);
-        for (k, thread) in self.threads.iter().enumerate().take(count - 1) {
+        for (k, worker) in self.workers.iter().enumerate().take(count - 1) {
             if shared.parked[k].load(Ordering::SeqCst) {
-                thread.unpark();
+                worker.thread().unpark();
             }
         }
         shared.drain(self.generation);
@@ -156,7 +154,7 @@ impl Pool {
 impl Drop for Pool {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        self.threads.iter().for_each(std::thread::Thread::unpark);
+        self.workers.iter().for_each(|w| w.thread().unpark());
         for w in self.workers.drain(..) {
             let _ = w.join_within(Duration::from_secs(1));
         }

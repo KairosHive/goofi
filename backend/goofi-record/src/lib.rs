@@ -22,7 +22,7 @@ use goofi_core::record::VideoQuality;
 use goofi_supervisor::timing::{stamp, stamp_nanos, Time};
 use goofi_core::node::Uid;
 use goofi_supervisor::sync::{Condvar, Mutex};
-use goofi_supervisor::timing::{Event, Pace};
+use goofi_supervisor::timing::Pace;
 use goofi_transport::Hub;
 
 pub use manifest::Manifest;
@@ -191,15 +191,13 @@ impl Recorder {
     /// Whether a video stream could be opened at all. `record start` asks it, and refuses only a
     /// recording that would hold nothing else.
     pub fn can_encode(&self) -> Result<(), String> {
-        let encoders = self.encoders.lock().clone();
-        encoders.probe()
+        self.encoders().probe()
     }
 
     /// Choose the encoder for a picture ahead of the take that records it: the choice can take
     /// a trial of every candidate, which is time a take's first frames do not have.
     pub fn prepare(&self, size: (u32, u32), fps: f64, quality: VideoQuality) {
-        let encoders = self.encoders.lock().clone();
-        encoders.prepare(size, fps, quality);
+        self.encoders().prepare(size, fps, quality);
     }
 
     /// Whether a take runs, as a flag an engine's clock reads without a lock.
@@ -467,6 +465,3 @@ impl Recorder {
         }
     }
 }
-
-/// The event a worker parks on, held by the recorder to wake it: the queue's own.
-pub(crate) type Wake = Arc<Event>;

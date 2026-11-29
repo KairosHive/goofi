@@ -191,7 +191,6 @@ pub struct AudioHalf {
 
 /// What the engine hands a birth for its half; the half itself is built on the control thread.
 pub struct Birth {
-    pub uid: goofi_core::node::Uid,
     pub manifest: &'static NodeManifest,
     /// The node's scalar params, which say how its inboxes play what enters them.
     pub params: Arc<[AtomicU64]>,
@@ -592,7 +591,7 @@ impl Executor for AudioHalf {
             }
         }
         // After the drains, so what the old rings still held went out before they go.
-        let swap = self.birth.audio.swaps.lock().remove(&self.birth.uid);
+        let swap = self.birth.audio.swaps.lock().remove(&cx.uid);
         if let Some(swap) = swap {
             let entry = self.playback.entry(&self.birth.params);
             for (i, ring) in swap.inboxes {

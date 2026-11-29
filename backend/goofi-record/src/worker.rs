@@ -10,7 +10,7 @@ use goofi_supervisor::sync::Mutex;
 use goofi_transport::Receiver;
 
 use crate::stream::{Kind, Stream};
-use crate::{manifest, Armed, Recorder, Take, Wake};
+use crate::{manifest, Armed, Recorder, Take};
 
 /// What a worker says of its stream: the entry of the file it has open, how full its queue is,
 /// and why it could not open one.
@@ -31,7 +31,7 @@ pub(crate) struct Shared {
     /// Why the worker is to leave, once it is: after what its queue already holds.
     pub leave: Mutex<Option<String>>,
     /// The queue's event, which the worker parks on and the recorder rings.
-    pub event: Wake,
+    pub event: Arc<goofi_supervisor::timing::Event>,
 }
 
 pub(crate) struct Handle {
@@ -155,7 +155,7 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
         let encoders = rec.encoders();
         let file = take.free_name(&stem, kind.extension(&*encoders));
         let channels = meta.channels().dims().next().map(|(_, c)| c.len());
-        let base = manifest::Entry::base(&a.id, &file, &kind, meta.sfreq(), a.timeline, channels, at, t0_utc);
+        let base = manifest::Entry::base(&a, &file, &kind, meta.sfreq(), channels, at, t0_utc);
         match Stream::create(&*encoders, &take.folder, kind, base.clone()) {
             Ok(stream) => {
                 let mut live = shared.live.lock();

@@ -52,7 +52,7 @@ impl Beside {
         &mut self,
         at: f64,
         extent: Extent<'_>,
-        meta: Option<&goofi_core::Meta>,
+        meta: &goofi_core::Meta,
     ) -> Result<(), String> {
         write!(self.file, "{{\"t\":{at}").map_err(|e| e.to_string())?;
         match extent {
@@ -67,15 +67,13 @@ impl Beside {
             }
             Extent::Shape(None) => {}
         }
-        if let Some(meta) = meta {
-            self.body.clear();
-            let wrote =
-                goofi_core::write_meta_delta(&mut self.body, meta, &mut self.said, &mut self.scratch)
-                    .map_err(|e| e.to_string())?;
-            if wrote {
-                self.file.write_all(b",\"meta\":").map_err(|e| e.to_string())?;
-                self.file.write_all(&self.body).map_err(|e| e.to_string())?;
-            }
+        self.body.clear();
+        let wrote =
+            goofi_core::write_meta_delta(&mut self.body, meta, &mut self.said, &mut self.scratch)
+                .map_err(|e| e.to_string())?;
+        if wrote {
+            self.file.write_all(b",\"meta\":").map_err(|e| e.to_string())?;
+            self.file.write_all(&self.body).map_err(|e| e.to_string())?;
         }
         writeln!(self.file, "}}").map_err(|e| e.to_string())
     }

@@ -76,13 +76,11 @@ impl Manifest {
 impl Entry {
     /// A stream's entry with no counts: what it is, and the shape a reader needs to fold the file
     /// back — for a video, also what its encoding costs.
-    #[allow(clippy::too_many_arguments)]
     pub fn base(
-        id: &crate::StreamId,
+        armed: &crate::Armed,
         file: &str,
         kind: &crate::Kind,
         sfreq: Option<f64>,
-        timeline: crate::Timeline,
         channels: Option<usize>,
         t0_patch: f64,
         t0_utc: std::time::SystemTime,
@@ -95,14 +93,14 @@ impl Entry {
         };
         Entry {
             file: file.to_string(),
-            node: id.node.clone(),
-            slot: id.slot.clone(),
-            uid: id.uid.to_hex(),
-            engine: id.engine,
+            node: armed.id.node.clone(),
+            slot: armed.id.slot.clone(),
+            uid: armed.id.uid.to_hex(),
+            engine: armed.id.engine,
             t0_utc: goofi_supervisor::timing::stamp_nanos(t0_utc),
             t0_patch,
             sfreq,
-            timeline: timeline.name(),
+            timeline: armed.timeline.name(),
             drift: None,
             channels,
             frame: None,

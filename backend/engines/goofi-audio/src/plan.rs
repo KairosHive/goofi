@@ -38,6 +38,17 @@ pub enum Source {
     Inbox { at: Region, channels: u16, inbox: usize },
 }
 
+impl Source {
+    /// Where the source is read and how wide it is; silence is read from nowhere.
+    pub fn region(&self) -> Option<(Region, u16)> {
+        match self {
+            Source::Silence => None,
+            Source::Scalar { at, .. } => Some((*at, 1)),
+            Source::Region { at, channels } | Source::Sum { at, channels, .. } | Source::Inbox { at, channels, .. } | Source::Block { at, channels, .. } => Some((*at, *channels)),
+        }
+    }
+}
+
 /// Whether a kind lands at once: only a continuous number is heard as a glide; a pulse, a bool,
 /// an int and a string are edges.
 fn steps(spec: &ParamSpec) -> bool {
@@ -252,8 +263,8 @@ pub fn compile(
         if inst.manifest.type_name == crate::nodes::audio_out::TYPE && !silent.contains(uid) {
             // A selection that does not parse plays NOTHING, never the whole device, and the
             // fault carries the parser's message.
-            let spec = str_of(view.nodes[uid].params, &inst.manifest.params[crate::nodes::audio_out::P::CHANNELS]);
-            match crate::chanmap::parse(&spec) {
+            let spec = param_of(view.nodes[uid].params, &inst.manifest.params[crate::nodes::audio_out::P::CHANNELS]);
+            match crate::chanmap::parse(spec.as_str().unwrap_or_default()) {
                 Ok(sel) => plan.sinks.push((
                     ins[0].clone(),
                     params[crate::nodes::audio_out::P::GAIN].clone(),
@@ -281,12 +292,7 @@ pub fn compile(
         .sinks
         .iter()
         .map(|(input, _, sel)| {
-            let own = match input {
-                Source::Region { channels, .. } | Source::Sum { channels, .. } | Source::Inbox { channels, .. } | Source::Block { channels, .. } => {
-                    *channels
-                }
-                Source::Silence | Source::Scalar { .. } => 1,
-            };
+            let own = input.region().map_or(1, |(_, channels)| channels);
             sel.as_deref().map_or(own, crate::chanmap::needed_width)
         })
         .max()
@@ -316,13 +322,4 @@ fn levels(order: &[Uid], inbound: &HashMap<Uid, Vec<Uid>>, looped: impl Fn(Uid) 
         level.insert(*u, l);
     }
     level
-}
-
-/// A `Str` param's text at plan time, off the node's record rather than a control half's consts:
-/// the plan is compiled from the desired state, and that is where a channel selection lives.
-pub(crate) fn str_of(params: &goofi_core::node::ParamGroups, d: &goofi_sdk::audio::ParamDecl) -> String {
-    match param_of(params, d) {
-        goofi_core::Param::Str { value, .. } => value,
-        _ => String::new(),
-    }
 }

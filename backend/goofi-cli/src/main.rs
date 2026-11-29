@@ -105,11 +105,11 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     report("Checking the Python environment");
     let python = match default_subproc_python() {
         Ok(p) => p,
-        Err(e) => refuse(screen, &e),
+        Err(e) => std::process::exit(refused(&mut Some(screen), &e)),
     };
     if !cli.boot_only {
         if let Err(e) = goofi_supervisor::log::capture_stdio() {
-            refuse(screen, &format!("Could not capture application output: {e}"));
+            std::process::exit(refused(&mut Some(screen), &format!("Could not capture application output: {e}")));
         }
     }
     let mode = goofi_bridge::Mode { headless: cli.headless, demo: cli.demo, mcp: cli.mcp };
@@ -118,7 +118,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     // its. What dead sessions left is swept once it is held, so the sweep can never take this one.
     let (session, hub) = match hold_session() {
         Ok(held) => held,
-        Err(e) => refuse(screen, &format!("Could not hold a session: {e}")),
+        Err(e) => std::process::exit(refused(&mut Some(screen), &format!("Could not hold a session: {e}"))),
     };
     let swept = goofi_supervisor::session::sweep_dead();
     goofi_supervisor::progress::note(match (swept.directories, swept.segments) {
@@ -145,13 +145,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     std::process::exit(code);
 }
 
-/// Startup stops before a session exists: the failed step and why, then exit.
-fn refuse(screen: Screen, error: &str) -> ! {
-    screen.failed("goofi could not start", error);
-    std::process::exit(1);
-}
-
-/// The end of a startup that holds a session: the failed step and why, and the exit code.
+/// The end of a failed startup: the failed step and why, and the exit code.
 fn refused(screen: &mut Option<Screen>, error: &str) -> i32 {
     match screen.take() {
         Some(screen) => screen.failed("goofi could not start", error),
@@ -238,10 +232,6 @@ fn client_main(mut words: Vec<String>) -> i32 {
         (Some("op"), Some("complete")) => return complete_line(&words[2..]),
         (Some("agent"), Some("term")) => {
             eprintln!("`agent term` is not built yet — the app's agent panel serves the terminal.");
-            return 1;
-        }
-        (Some("plugin"), _) => {
-            eprintln!("`plugin` is not built yet — the word is reserved for plugin ops.");
             return 1;
         }
         _ => {}
