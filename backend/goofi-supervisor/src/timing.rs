@@ -356,11 +356,6 @@ impl Event {
         }
     }
 
-    /// Park for at most `within`.
-    pub fn wait_for(&self, within: Duration) -> Woken {
-        self.wait_until(Instant::now() + within)
-    }
-
     /// Park until no ring has come for `quiet`, or `cap` passes: a debounce. Every id rung on
     /// the way is in the answer.
     pub fn wait_quiet(&self, quiet: Duration, cap: Deadline) -> Woken {

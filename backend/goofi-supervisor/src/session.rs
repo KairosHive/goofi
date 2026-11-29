@@ -272,21 +272,17 @@ pub fn shm_prefix(id: &str) -> String {
     format!("g{id}_")
 }
 
-/// Where POSIX shared memory is listed. Linux lists it here; macOS cannot list its namespace,
-/// and a Windows section goes with its last handle, so neither has anything to sweep.
-fn shm_dir() -> PathBuf {
-    PathBuf::from("/dev/shm")
-}
-
 /// The session id a segment name carries, when the name is one of ours.
 fn shm_owner(name: &str) -> Option<&str> {
     let id = name.strip_prefix('g')?.split_once('_')?.0;
     is_id(id).then_some(id)
 }
 
-/// Remove every segment of ours whose owning session `dead` says so of.
+/// Remove every segment of ours whose owning session `dead` says so of. Linux lists POSIX shared
+/// memory in `/dev/shm`; macOS cannot list its namespace, and a Windows section goes with its last
+/// handle, so neither has anything to sweep.
 fn sweep_shared_memory(mut dead: impl FnMut(&str) -> bool) -> usize {
-    let Ok(entries) = fs::read_dir(shm_dir()) else { return 0 };
+    let Ok(entries) = fs::read_dir("/dev/shm") else { return 0 };
     let mut swept = 0;
     for entry in entries.flatten() {
         let name = entry.file_name();

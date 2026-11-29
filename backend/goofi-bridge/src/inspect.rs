@@ -19,15 +19,6 @@ fn label(name: &str) -> String {
     name.replace(['"', '\n'], "'")
 }
 
-/// The direct members of a scope; `None` is the root, which holds everything `scope_of` places
-/// nowhere else.
-fn members(g: &Graph, scope: Option<Uid>) -> Vec<Uid> {
-    match scope {
-        Some(s) => g.scope_members(s),
-        None => g.all_uids().into_iter().filter(|u| g.scope_of(*u).is_none()).collect(),
-    }
-}
-
 /// Which member of `scope` contains `uid` — itself, or the ancestor facade it lives inside.
 fn member_in(g: &Graph, scope: Option<Uid>, uid: Uid) -> Option<Uid> {
     std::iter::successors(Some(uid), |u| g.scope_of(*u)).find(|u| g.scope_of(*u) == scope)
@@ -61,7 +52,7 @@ pub fn patch(g: &Graph, scope: Option<Uid>) -> Result<String, String> {
         scope.map_or("root".to_string(), |s| path(g, s)),
     );
 
-    let member = members(g, scope);
+    let member = g.scope_members(scope);
     if member.is_empty() {
         out.push_str("\n(no nodes)\n");
     } else {
@@ -168,7 +159,7 @@ pub fn node(
     // A port and a facade never run, so they wear no tier and reach no stage; everything else a
     // read says about a node, they answer.
     let runtime = match g.node_tier(uid) {
-        Some(tier) => format!(", {}, stage {}", tier.wire(), g.node_stage(uid)),
+        Some(tier) => format!(", {}, stage {}", tier.as_str(), g.node_stage(uid)),
         None => String::new(),
     };
     let mut out =
@@ -315,7 +306,7 @@ pub fn node_source(
     let found = files.next();
     let tier = g.type_tier(ty);
     info["language"] = json!(tier.map(goofi_core::node::Isolation::language));
-    info["tier"] = json!(tier.map(goofi_core::node::Isolation::wire));
+    info["tier"] = json!(tier.map(goofi_core::node::Isolation::as_str));
     info["provenance"] = json!(match &found {
         Some((_, p)) => *p,
         None => "no source file under any node root",

@@ -230,13 +230,10 @@ impl Engine for Skeleton {
         }
     }
 
-    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) -> usize {
-        let pending = std::mem::take(&mut self.pending);
-        let n = pending.len();
-        for (uid, status) in pending {
+    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) {
+        for (uid, status) in std::mem::take(&mut self.pending) {
             apply(uid, status);
         }
-        n
     }
 
     fn request(&mut self, _uid: Uid, _request: goofi_core::node::Request) {}
@@ -414,12 +411,9 @@ fn a_scheduled_engine_beside_the_signal_one() {
 
     // Step: an audio port is a node like any other — born in a sub-patch, wired on both faces,
     // relaying audio in and audio out — and the archive brings the whole arrangement back.
-    let inst = t.call("nodes group", j!({ "nodes": [hex(other)], "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().unwrap().to_string();
-    let port_in = t.call("node add", j!({ "type": "InAudio", "inst_id": inst, "pos": [0.0, 0.0] }))["uid"]
-        .as_str().unwrap().to_string();
-    let port_out = t.call("node add", j!({ "type": "OutAudio", "inst_id": inst, "pos": [0.0, 0.0] }))["uid"]
-        .as_str().unwrap().to_string();
+    let inst = t.group(&[hex(other)]);
+    let port_in = t.add_in("InAudio", &inst);
+    let port_out = t.add_in("OutAudio", &inst);
     t.call("link add", j!({ "from": ep(&port_in, "value"), "to": ep(hex(other), "audio") }));
     t.call("link add", j!({ "from": ep(hex(other), "out"), "to": ep(&port_out, "value") }));
     t.call("link add", j!({ "from": ep(hex(audio), "out"), "to": ep(&port_in, "value") }));
@@ -452,7 +446,7 @@ fn a_scheduled_engine_beside_the_signal_one() {
 
     // Step: signal → skeleton. The boundary is drained at the SKELETON's own tick — no doorbell
     // exists on a scheduled engine — and the echo slot republishes the freshest frame verbatim.
-    // Named by engine, since the twin registered above offers `Oscillator` too.
+    // Named by engine, since the twin registered above offers `LFO` too.
     let osc = t.add("signal:LFO");
     // Lifted off zero: its phase starts at 0, and a first sample equal to the meter's literal
     // 0 below would be no change, so the bound write the meter counts would never come.
@@ -549,12 +543,9 @@ fn a_scheduled_engine_beside_the_signal_one() {
 
     // Step: a texture port is a node like any other — born in a sub-patch and wired on both faces.
     // The archive is the audio port's step above: one mechanism, and a port type is a string in it.
-    let scope = t.call("nodes group", j!({ "nodes": [hex(gfx2)], "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().unwrap().to_string();
-    let port_in = t.call("node add", j!({ "type": "InTexture", "inst_id": scope, "pos": [0.0, 0.0] }))["uid"]
-        .as_str().unwrap().to_string();
-    let port_out = t.call("node add", j!({ "type": "OutTexture", "inst_id": scope, "pos": [0.0, 0.0] }))["uid"]
-        .as_str().unwrap().to_string();
+    let scope = t.group(&[hex(gfx2)]);
+    let port_in = t.add_in("InTexture", &scope);
+    let port_out = t.add_in("OutTexture", &scope);
     t.call("link add", j!({ "from": ep(&port_in, "value"), "to": ep(hex(gfx2), "tex") }));
     t.call("link add", j!({ "from": ep(hex(gfx2), "tex"), "to": ep(&port_out, "value") }));
     t.call("link add", j!({ "from": ep(hex(gfx), "tex"), "to": ep(&port_in, "value") }));

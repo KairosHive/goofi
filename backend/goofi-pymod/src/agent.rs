@@ -12,16 +12,12 @@ fn plane() -> PyResult<&'static Agents> {
     PLANE.get_or_init(Agents::current).as_ref().map_err(|e| PyRuntimeError::new_err(e.clone()))
 }
 
-fn refused(e: String) -> PyErr {
-    PyRuntimeError::new_err(e)
-}
-
 /// The agents the config offers to launch: `[{name, command, model, effort}]`, each flag a
 /// template with `{}` for the value, `None` where the harness takes no such option.
 #[pyfunction]
 fn agents(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let (offered, _) = Agents::offered();
-    pythonize::pythonize(py, &offered).map(Bound::unbind).map_err(|e| refused(e.to_string()))
+    pythonize::pythonize(py, &offered).map(Bound::unbind).map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
 /// Every instance of the session, in spawn order: `[{id, harness, model, effort, state,
@@ -30,7 +26,7 @@ fn agents(py: Python<'_>) -> PyResult<Py<PyAny>> {
 fn roster(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let plane = plane()?;
     let records = py.detach(|| plane.roster());
-    pythonize::pythonize(py, &records).map(Bound::unbind).map_err(|e| refused(e.to_string()))
+    pythonize::pythonize(py, &records).map(Bound::unbind).map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
 /// Launch the config entry `name` in the patch workspace, with `model` and `effort` as its
@@ -43,21 +39,21 @@ fn spawn(py: Python<'_>, name: String, model: Option<String>, effort: Option<Str
         let cwd = plane.workspace().ok_or_else(|| "the session has no patch workspace to run an agent in".to_string())?;
         plane.spawn(&name, Launch { model, effort }, &cwd, &goofi_agent::parent_env())
     })
-    .map_err(refused)
+    .map_err(PyRuntimeError::new_err)
 }
 
 /// Type `text` into a running instance as one entry, submitted with Enter.
 #[pyfunction]
 fn send(py: Python<'_>, instance: String, text: String) -> PyResult<()> {
     let plane = plane()?;
-    py.detach(|| plane.send(&instance, &text)).map_err(refused)
+    py.detach(|| plane.send(&instance, &text)).map_err(PyRuntimeError::new_err)
 }
 
 /// Stop a running instance, or dismiss one that exited.
 #[pyfunction]
 fn stop(py: Python<'_>, instance: String) -> PyResult<()> {
     let plane = plane()?;
-    py.detach(|| plane.stop(&instance)).map_err(refused)
+    py.detach(|| plane.stop(&instance)).map_err(PyRuntimeError::new_err)
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

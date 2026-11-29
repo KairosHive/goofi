@@ -32,10 +32,7 @@ const SETTLE: Duration = Duration::from_millis(250);
 const STUCK: Duration = Duration::from_secs(600);
 
 /// Every live owner by a token of its own, the test thread that booted it and its last wait.
-fn running() -> &'static goofi_supervisor::sync::Mutex<Vec<(u64, String, Instant)>> {
-    static RUNNING: goofi_supervisor::sync::Mutex<Vec<(u64, String, Instant)>> = goofi_supervisor::sync::Mutex::new(Vec::new());
-    &RUNNING
-}
+static RUNNING: goofi_supervisor::sync::Mutex<Vec<(u64, String, Instant)>> = goofi_supervisor::sync::Mutex::new(Vec::new());
 
 fn watchdog() {
     static ONE: std::sync::Once = std::sync::Once::new();
@@ -44,12 +41,12 @@ fn watchdog() {
             .name("goofi-tests-watchdog".into())
             .spawn(|| loop {
                 std::thread::sleep(Duration::from_secs(10));
-                let live: Vec<String> = running()
+                let live: Vec<String> = RUNNING
                     .lock()
                     .iter()
                     .map(|(_, name, since)| format!("{name} ({}s)", since.elapsed().as_secs()))
                     .collect();
-                let stuck = running()
+                let stuck = RUNNING
                     .lock()
                     .iter()
                     .any(|(_, _, since)| since.elapsed() > STUCK);
@@ -68,7 +65,7 @@ fn watchdog() {
 /// A sign of life from this thread: a situation that keeps entering bounded waits is not stuck.
 fn progressed() {
     let me = thread_name();
-    for entry in running().lock().iter_mut().filter(|e| e.1 == me) {
+    for entry in RUNNING.lock().iter_mut().filter(|e| e.1 == me) {
         entry.2 = Instant::now();
     }
 }
@@ -112,10 +109,7 @@ impl Gate {
     }
 }
 
-fn gate() -> &'static Gate {
-    static GATE: Gate = Gate { holders: goofi_supervisor::sync::Mutex::new(Vec::new()), freed: goofi_supervisor::sync::Condvar::new() };
-    &GATE
-}
+static GATE: Gate = Gate { holders: goofi_supervisor::sync::Mutex::new(Vec::new()), freed: goofi_supervisor::sync::Condvar::new() };
 
 fn thread_name() -> String {
     std::thread::current().name().unwrap_or("?").to_string()
@@ -138,9 +132,9 @@ pub struct Goofi {
 impl Drop for Goofi {
     fn drop(&mut self) {
         if let Some(manager) = self.manager.take() {
-            running().lock().retain(|(t, _, _)| *t != self.token);
+            RUNNING.lock().retain(|(t, _, _)| *t != self.token);
             drop(manager);
-            gate().leave();
+            GATE.leave();
             // Last: every plugin was unmade on it by the shutdown above.
             if let Some((ui, thread)) = self.windows.take() {
                 ui.stop();
@@ -261,26 +255,14 @@ impl Goofi {
         config.register = Some(Box::new(fixtures::register));
         // At most LIVE threads with a live instance at once; a thread booting a second one never
         // waits on itself.
-        gate().enter();
+        GATE.enter();
         let manager = goofi_bridge::boot(config).expect("the state boots");
         let state = manager.state.clone();
         watchdog();
         static TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let token = TOKENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        running().lock().push((token, thread_name(), Instant::now()));
+        RUNNING.lock().push((token, thread_name(), Instant::now()));
         Goofi { state, actor: "test".into(), manager: Some(manager), windows, token }
-    }
-
-    /// Boot one whose `/data` sockets probe on a short clock.
-    pub fn impatient() -> Goofi {
-        let mut g = Goofi::with_mode(goofi_bridge::Mode::default());
-        g.state.data_liveness = goofi_bridge::DataLiveness {
-            ping_interval: Duration::from_millis(100),
-            // Wide enough that a CI runner's scheduling stall cannot read as a dead peer.
-            pong_deadline: Duration::from_millis(3000),
-            send_timeout: Duration::from_millis(200),
-        };
-        g
     }
 
     /// The window thread this instance runs on. Screenless, so what it proves is the SEAM: a
@@ -335,6 +317,18 @@ impl Goofi {
         let node = self.add(type_name);
         self.ready(node);
         node
+    }
+
+    /// Group `members` into a new sub-patch at the origin and answer its uid.
+    #[track_caller]
+    pub fn group(&self, members: &[String]) -> String {
+        self.call("nodes group", json!({ "nodes": members, "pos": [0.0, 0.0] }))["inst_id"].as_str().expect("group answers an inst_id").to_string()
+    }
+
+    /// Add a node of `ty` inside the sub-patch `scope`, at the origin, and answer its uid.
+    #[track_caller]
+    pub fn add_in(&self, ty: &str, scope: &str) -> String {
+        self.call("node add", json!({ "type": ty, "inst_id": scope, "pos": [0.0, 0.0] }))["uid"].as_str().expect("a uid").to_string()
     }
 
     /// The graph under its lock, for a situation's own look at the runtime.
@@ -437,14 +431,14 @@ impl Goofi {
         format!("ws://{addr}")
     }
 
-    /// Register a node type with a per-instance factory, as the CLI does for a Python node.
+    /// Register a node type with a per-instance factory, as a scan registers a discovered one.
     pub fn register_dyn(
         &self,
         manifest: &'static goofi_core::node::NodeManifest,
         factory: goofi_sdk::node::NodeFactory,
         tier: &'static goofi_core::node::IsolationCell,
     ) {
-        goofi_bridge::register_dyn_type(&mut self.state.graph(), manifest, factory, tier);
+        fixtures::register_dyn(&mut self.state.graph(), manifest, factory, tier);
     }
 
     /// The LEAF node uids in the replicated projection, sorted. One map carries every entity, so
@@ -478,8 +472,7 @@ impl Goofi {
     /// The `(node, slot)` a port's inner wire names, read from `links` as any other cable is.
     pub fn inner(&self, port: &str) -> Option<(String, String)> {
         let doc = self.doc();
-        // A port now wears a cable on BOTH sides, so which one is "inner" is its direction's
-        // answer: an In port FEEDS the scope, an Out port drains it.
+        // A port wears a cable on BOTH sides: an In port FEEDS the scope, an Out port drains it.
         let inward = doc["nodes"][port]["type"].as_str()?.starts_with("In");
         doc["links"].as_object()?.values().find_map(|l| {
             let (a, b) = (l["node_out"].as_str()?, l["node_in"].as_str()?);
@@ -784,9 +777,6 @@ impl Client {
             .expect("a websocket error")
     }
 
-}
-
-impl Client {
     /// Send a raw text frame — for a test driving the envelope itself rather than an op.
     pub async fn send(&mut self, text: String) {
         self.ws.send(Message::Text(text.into())).await.unwrap();
@@ -1221,7 +1211,8 @@ pub const BLEW_UP: &str = "the expression blew up";
 
 /// The one-variable evaluator a modulation step needs: its first variable's frame, whole, which
 /// the reader coerces as it does any frame — no interpreter, so a scenario runs in the default
-/// suite. It counts its compiles, so a test can tell a refreshed binding from a rebuilt one, and
+/// suite. A text with no number in it is an error, as a Python arithmetic over it would be. It
+/// counts its compiles, so a test can tell a refreshed binding from a rebuilt one, and
 /// holds while `latch` is raised, so a test can see a stalled evaluation hold the value before it.
 /// While `broken` it refuses with [`BLEW_UP`]. A handle is live from its compile to its release,
 /// as the Python evaluator's is.
@@ -1254,7 +1245,12 @@ impl goofi_core::node::ExprEvaluator for FirstVar {
         if self.broken.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(goofi_core::node::ExprError(BLEW_UP.into()));
         }
-        first_var(ctx)
+        let (_, local) = ctx.locals.first().ok_or_else(|| goofi_core::node::ExprError("no local arrived".into()))?;
+        let frame = goofi_core::node::mailbox::pick(local, None).map_err(goofi_core::node::ExprError)?;
+        if goofi_core::control::numbers(&frame).next().is_none() {
+            return Err(goofi_core::node::ExprError(format!("no number in {:?}", frame.value())));
+        }
+        Ok(frame)
     }
     fn release(&self, id: goofi_core::node::BindingId) {
         self.live.lock().unwrap().remove(&id);
@@ -1262,17 +1258,6 @@ impl goofi_core::node::ExprEvaluator for FirstVar {
     fn run(&self, _code: &[u8], _ctx: &goofi_core::node::EvalCtx<'_>) -> Result<goofi_core::Data, goofi_core::node::ExprError> {
         Err(goofi_core::node::ExprError("the test evaluator runs no functional".into()))
     }
-}
-
-/// The first variable's frame, whole — what every test evaluator answers with. A text with no
-/// number in it is an error, as a Python arithmetic over it would be.
-pub fn first_var(ctx: &goofi_core::node::EvalCtx<'_>) -> Result<goofi_core::Data, goofi_core::node::ExprError> {
-    let (_, local) = ctx.locals.first().ok_or_else(|| goofi_core::node::ExprError("no local arrived".into()))?;
-    let frame = goofi_core::node::mailbox::pick(local, None).map_err(goofi_core::node::ExprError)?;
-    if goofi_core::control::numbers(&frame).next().is_none() {
-        return Err(goofi_core::node::ExprError(format!("no number in {:?}", frame.value())));
-    }
-    Ok(frame)
 }
 
 /// Run `node` once below the graph — `singles` on its single slots, `multis` on its multi ones —
@@ -1293,11 +1278,13 @@ pub fn run_once(
     (res, outmap.swap_remove("out").flatten())
 }
 
-/// The `p` quantile of `sorted`, nearest rank; NaN for none. What the measurement examples print.
-pub fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
+/// The `p` quantile of `v`, nearest rank; NaN for none. What the measurement examples print.
+pub fn percentile(v: &[f64], p: f64) -> f64 {
+    if v.is_empty() {
         return f64::NAN;
     }
+    let mut sorted = v.to_vec();
+    sorted.sort_by(f64::total_cmp);
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
@@ -1332,7 +1319,7 @@ pub fn fan_out(
     fixtures::register(&mut g);
     // Every producer's rate cap is `vars.signal.default_ufreq`; the patch default measures 30 Hz.
     g.apply_variable_change("signal.default_ufreq", Some(goofi_core::Data::number(1e6)), None).unwrap();
-    goofi_bridge::register_dyn_type(&mut g, manifest, factory, tier);
+    fixtures::register_dyn(&mut g, manifest, factory, tier);
     let src = g.create_node("_TestConst", None, "", None, None).unwrap();
     g.update_param(src, "constant", "value", goofi_core::Param::float(0.5, -1e9, 1e9)).unwrap();
     g.update_param(src, "constant", "length", goofi_core::Param::int(len, 1, 10_000_000)).unwrap();

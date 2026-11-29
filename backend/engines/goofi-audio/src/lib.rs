@@ -825,7 +825,7 @@ impl AudioEngine {
     /// Everything one node's runtime holds, read off the settled view: an audio-typed wire and a
     /// bare audio reference are plan edges, carried by the block rather than subscribed.
     fn desired_of(&self, view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>) -> Desired {
-        let plane = Plane { kind: self.carried(), planned: &|b| plan::is_edge(b, &self.live), records: true };
+        let plane = Plane { kind: self.carried(), planned: &|b| plan::is_edge(b, &self.live) };
         goofi_runtime::desired_of(view, uid, nv, nv.manifest.params, &plane)
     }
 
@@ -1309,8 +1309,7 @@ impl Engine for AudioEngine {
         let silent: Vec<Uid> = faults.iter().map(|(u, _)| *u).collect();
         faults.extend(self.disabled.iter().map(|(u, m)| (*u, m.clone())));
         // A node still being made is out of the plan, with no fault: it is in setup.
-        let mut out = self.disabled.clone();
-        out.extend(self.live.iter().filter(|(_, i)| i.making.is_some()).map(|(u, _)| (*u, String::new())));
+        let out: HashSet<Uid> = self.disabled.keys().chain(self.live.iter().filter(|(_, i)| i.making.is_some()).map(|(u, _)| u)).copied().collect();
         let (plan, looped) = plan::compile(view, &self.live, &silent, &out);
         faults.extend(looped);
         let since = self.time.now();
@@ -1342,7 +1341,7 @@ impl Engine for AudioEngine {
         ]
     }
 
-    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) -> usize {
+    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) {
         // A node or a device whose making answered lands at the settle this asks for, never here:
         // the slot and the plan that uses it go to the audio thread in one step.
         if self.live.values().any(|i| i.making.as_ref().is_some_and(|m| m.node.is_ready()))
@@ -1362,7 +1361,7 @@ impl Engine for AudioEngine {
             self.tried = None;
             self.dirty = true;
         }
-        self.shared.drain(&mut self.pending, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply)
+        self.shared.drain(&mut self.pending, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply);
     }
 
     /// A refresh runs on the node's own thread, never under the graph lock.

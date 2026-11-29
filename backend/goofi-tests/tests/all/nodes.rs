@@ -51,8 +51,7 @@ fn rescan(g: &Goofi) -> serde_json::Value {
 /// allows, and a scenario keeping several alive at once would spend the box on them.
 fn add_capped(g: &Goofi, type_name: &str) -> goofi_tests::Uid {
     let uid = g.add(type_name);
-    g.call("node param edit",
-           j!({ "node": uid.to_string(), "param": "common/max_frequency", "value": "20" }));
+    g.set_param(uid, "common", "max_frequency", "20");
     uid
 }
 
@@ -349,11 +348,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     std::fs::write(mount.join("nodes_signal").join("Twice.rs"), "fn broken( {\ngoofi_sdk::signal::export!(Twice, MANIFEST);\n").unwrap();
     std::fs::write(mount.join("nodes_audio").join("Level.rs"), "fn broken( {\ngoofi_sdk::audio::export!(Level, MANIFEST);\n").unwrap();
     rescan(&g);
-    let listed = g.call("library list", j!({ "full": true }));
-    let greyed = |ty: &str| {
-        listed["types"].as_array().unwrap().iter().find(|v| v["type"] == ty).cloned().expect("the type stays listed, greyed")
-    };
-    let (row, audio_row) = (greyed("signal:Twice"), greyed("audio:Level"));
+    let (row, audio_row) = (g.row("signal:Twice"), g.row("audio:Level"));
     for row in [&row, &audio_row] {
         assert_eq!(row["available"], false, "{row}");
         assert!(row["doc"].as_str().is_some_and(|d| d.contains("error")), "rustc's words reach the palette: {row}");

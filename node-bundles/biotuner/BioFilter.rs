@@ -12,7 +12,7 @@
 //! every band is at full amplitude.
 
 use goofi_sdk::audio::goofi_core::SlotType;
-use goofi_sdk::audio::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Lanes, Tag, BLOCK};
+use goofi_sdk::audio::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Lanes, Svf, Tag, BLOCK};
 
 goofi_sdk::audio::params! {
     SHIFT = ParamDecl {
@@ -70,8 +70,7 @@ static MANIFEST: Manifest = Manifest {
 struct BioFilter {
     rate: f32,
     /// One state-variable filter per band per channel, band-major.
-    ic1: Lanes<f32>,
-    ic2: Lanes<f32>,
+    svf: Lanes<Svf>,
     /// Where each band's sweep has reached, in cycles, and what it is worth this sample.
     phase: Lanes<f32>,
     level: Lanes<f32>,
@@ -106,7 +105,7 @@ impl AudioNode for BioFilter {
         let width = out.channels() as usize;
         let rate = self.rate;
         let (phase, level) = (self.phase.fit(bands), self.level.fit(bands));
-        let (ic1s, ic2s) = (self.ic1.fit(bands * width), self.ic2.fit(bands * width));
+        let svfs = self.svf.fit(bands * width);
 
         for i in 0..BLOCK {
             // Each band's sweep advances once a sample, not once a channel.
@@ -123,17 +122,7 @@ impl AudioNode for BioFilter {
                 let x = input.chan(c)[i];
                 let mut y = x;
                 for (bd, g) in level.iter().enumerate() {
-                    // Nyquist is the ceiling `tan` needs: at it the warp is infinite.
-                    let f = (peaks.chan(bd)[i] * octaves).clamp(1.0, 0.45 * rate);
-                    let w = (std::f32::consts::PI * f / rate).tan();
-                    let a1 = 1.0 / (1.0 + w * (w + k));
-                    let (a2, a3) = (w * a1, w * w * a1);
-                    let (ic1, ic2) = (&mut ic1s[bd * width + c], &mut ic2s[bd * width + c]);
-                    let v3 = x - *ic2;
-                    let v1 = a1 * *ic1 + a2 * v3;
-                    let v2 = *ic2 + a2 * *ic1 + a3 * v3;
-                    *ic1 = 2.0 * v1 - *ic1;
-                    *ic2 = 2.0 * v2 - *ic2;
+                    let (v1, _) = svfs[bd * width + c].step(Svf::tune(peaks.chan(bd)[i] * octaves, k, rate), x);
                     y += v1 * *g;
                 }
                 out.chan_mut(c)[i] = y;

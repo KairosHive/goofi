@@ -33,9 +33,6 @@ pub fn done() -> Vec<u8> {
 /// The slot entries of a run request: `(slot, source, frame)`, the source empty on a single slot.
 pub type SourcedSlots = Vec<(String, String, Data)>;
 
-/// The bytes a request is: runs of copied bytes around samples handed on by reference.
-pub type Runs<'a> = Vec<Cow<'a, [u8]>>;
-
 /// One named slot's head: `[u16 name_len][name][u16 src_len][src][u32 frame_len]`.
 fn slot_head(name: &str, source: &str, frame_len: usize) -> Result<Vec<u8>, EncodeError> {
     let mut out = Vec::with_capacity(8 + name.len() + source.len());
@@ -47,22 +44,6 @@ fn slot_head(name: &str, source: &str, frame_len: usize) -> Result<Vec<u8>, Enco
     Ok(out)
 }
 
-/// Append a named-slot list: `[u16 n]` then n × `[u16 name_len][name][u16 src_len][src]
-/// [u32 frame_len][GOOF frame]`; `src` is the `node.slot` a multi-slot frame came from, else empty.
-pub fn encode_slots<'a>(slots: &[(&str, &str, &'a Data)], out: &mut impl Out<'a>) -> Result<(), EncodeError> {
-    let count = u16_of("slot count", slots.len())?;
-    let mut heads = Vec::with_capacity(slots.len());
-    for (name, source, d) in slots {
-        heads.push(slot_head(name, source, encoded_len(d)?)?);
-    }
-    out.put(&count);
-    for (head, (_, _, d)) in heads.iter().zip(slots) {
-        out.put(head);
-        encode_into(d, out)?;
-    }
-    Ok(())
-}
-
 fn read_slot_head<'a>(cur: &mut Cursor<'_, 'a>) -> std::result::Result<(String, String, usize), String> {
     let nlen = cur.u16("slot name length")?;
     let name = std::str::from_utf8(cur.take(nlen, "slot name")?).map_err(|e| e.to_string())?.to_string();
@@ -72,7 +53,7 @@ fn read_slot_head<'a>(cur: &mut Cursor<'_, 'a>) -> std::result::Result<(String, 
     Ok((name, source, flen))
 }
 
-/// Decode the named-slot list written by [`encode_slots`], each frame copied out of the request.
+/// Decode the named-slot list written by [`encode_request`], each frame copied out of the request.
 fn decode_slots(cur: &mut Cursor<'_, '_>) -> std::result::Result<SourcedSlots, String> {
     let n = cur.u16("slot count")?;
     let mut out = Vec::with_capacity(n);
@@ -97,39 +78,47 @@ pub enum Request {
 
 /// Encode a setup request: `[3][params msgpack]` — the whole map the child seeds from.
 pub fn encode_setup_request(params: &ParamGroups) -> Result<Vec<u8>, EncodeError> {
-    let mut out = vec![3u8];
-    out.extend_from_slice(&packed("params", params)?);
-    Ok(out)
+    tagged(3, "params", params)
 }
 
-/// Encode a tick request: `[0][slots]`, each slot with its source.
-pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)]) -> Result<Runs<'a>, EncodeError> {
+/// Encode a tick request: `[0][u16 n]` then n × `[u16 name_len][name][u16 src_len][src]
+/// [u32 frame_len][GOOF frame]`; `src` is the `node.slot` a multi-slot frame came from, else empty.
+/// The request is runs of copied bytes around samples handed on by reference.
+pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)]) -> Result<Vec<Cow<'a, [u8]>>, EncodeError> {
+    let count = u16_of("slot count", slots.len())?;
+    let mut heads = Vec::with_capacity(slots.len());
+    for (name, source, d) in slots {
+        heads.push(slot_head(name, source, encoded_len(d)?)?);
+    }
     let mut out = Segments::default();
     out.put(&[0u8]);
-    encode_slots(slots, &mut out)?;
+    out.put(&count);
+    for (head, (_, _, d)) in heads.iter().zip(slots) {
+        out.put(head);
+        encode_into(d, &mut out)?;
+    }
     Ok(out.finish())
 }
 
 /// Encode one moved param: `[4][(group, name, Param) msgpack]`.
 pub fn encode_param_request(group: &str, name: &str, value: &goofi_core::Param) -> Result<Vec<u8>, EncodeError> {
-    let mut out = vec![4u8];
-    out.extend_from_slice(&packed("param", &(group, name, value))?);
-    Ok(out)
+    tagged(4, "param", &(group, name, value))
 }
 
 /// Encode a refresh request: `[1][(group, name) msgpack]`.
 pub fn encode_refresh_request(group: &str, name: &str) -> Result<Vec<u8>, EncodeError> {
-    encode_keyed_request(1, group, name)
+    tagged(1, "param key", &(group, name))
 }
 
 /// Encode a pulse request: `[2][(group, name) msgpack]`.
 pub fn encode_pulse_request(group: &str, name: &str) -> Result<Vec<u8>, EncodeError> {
-    encode_keyed_request(2, group, name)
+    tagged(2, "param key", &(group, name))
 }
 
-fn encode_keyed_request(tag: u8, group: &str, name: &str) -> Result<Vec<u8>, EncodeError> {
+/// `[tag][value msgpack]`.
+fn tagged<T: serde::Serialize + ?Sized>(tag: u8, what: &str, value: &T) -> Result<Vec<u8>, EncodeError> {
     let mut out = vec![tag];
-    out.extend_from_slice(&packed("param key", &(group, name))?);
+    out.extend_from_slice(&packed(what, value)?);
     Ok(out)
 }
 
@@ -221,9 +210,7 @@ pub fn encode_error_response(msg: &str) -> Vec<u8> {
 
 /// Encode a refresh response: `[2][Option<Vec<String>> msgpack]`.
 pub fn encode_options_response(options: &Option<Vec<String>>) -> Result<Vec<u8>, EncodeError> {
-    let mut out = vec![2u8];
-    out.extend_from_slice(&packed("options", options)?);
-    Ok(out)
+    tagged(2, "options", options)
 }
 
 /// Decode a response, which the outputs then keep: each frame is a view of the reply it came in.

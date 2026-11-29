@@ -92,8 +92,8 @@ fn every_op_and_vocabulary_row_is_well_formed_documented_and_reachable() {
 
     // A tier crosses its shared cell as a byte, and must come back as itself.
     for tier in goofi_core::node::Isolation::ALL {
-        let cell = goofi_core::node::IsolationCell::new(tier);
-        assert_eq!(cell.get().wire(), tier.wire(), "`{}` does not survive its cell", tier.wire());
+        let cell = goofi_core::node::IsolationCell::new(*tier);
+        assert_eq!(cell.get().as_str(), tier.as_str(), "`{}` does not survive its cell", tier.as_str());
     }
 
     // Each op that takes a vocabulary word enumerates the set in its own description, by expansion.
@@ -252,7 +252,7 @@ fn every_palette_row_carries_what_a_client_renders_a_node_from() {
                 "{ty}: the doc opens with a nutshell of 80 characters or less, not {}: {nutshell}", nutshell.len());
         let listed = index.iter().find(|v| v["type"] == ty).unwrap_or_else(|| panic!("{ty} is in the index"));
         assert_eq!(listed["doc"], j!(nutshell), "{ty}: the index shows the nutshell and stops there");
-        for key in ["tags", "source", "params", "input_slots", "output_slots"] {
+        for key in ["tags", "source", "available", "missing_deps", "params", "input_slots", "output_slots", "input_multi", "editor"] {
             assert!(listed.get(key).is_none(), "{ty}: the index carries `{key}`, which is `library get`'s");
         }
         let tags = row["tags"].as_array().expect("a tags list");
@@ -354,7 +354,7 @@ fn a_node_that_could_not_load_explains_itself_instead_of_vanishing() {
         let scipy = goofi_core::node::NodeFile { path: dir.join("PsdScipy.py"), type_name: "PsdScipy".into(), stamp: None,
                                                  engine: "signal".into(), read: Err("scipy".into()) };
         graph.scan_root(&dir, &[scipy]);
-        goofi_bridge::register_dyn_type(&mut graph, &SOURCE, Box::new(|_| never()), &goofi_core::node::NATIVE);
+        goofi_tests::fixtures::register_dyn(&mut graph, &SOURCE, Box::new(|_| never()), &goofi_core::node::NATIVE);
         // Provenance is the only thing the scan knows that the catalog cannot re-derive, greyed rows too.
         graph.add_patch_type("signal:PsdScipy");
     }
@@ -415,8 +415,7 @@ async fn the_palette_rides_the_snapshot_and_the_graph_never_does() {
 #[test]
 fn two_engines_may_share_a_type_name_and_never_an_id() {
     // A type id is `engine:Name`, so a name two engines both offer costs neither of them: both are
-    // advertised and both are addressable. It cost a shipped audio filter its name, and twice
-    // before that a node was renamed to dodge the silence a first-advertiser-wins lookup made.
+    // advertised and both are addressable.
     let g = Goofi::new();
     g.graph().register_engine(Box::new(LibraryEngine::named("twin", &["LFO"])));
 
@@ -486,9 +485,8 @@ fn every_declared_expression_reads_only_a_variable_a_fresh_patch_has() {
 
 #[test]
 fn the_control_plane_document_is_the_patch_and_a_delta_is_path_ops() {
-    // The replica is the archive's own shape with every root present, blobs as the JSON they are,
-    // and a delta names the record it moves. A panel's state and a node's viewers once rode as
-    // JSON strings for a merge patch's sake; a put of the record carries them whole.
+    // The replica is the archive's own shape with every root present, blobs (a panel's state, a
+    // node's viewers) as the JSON they are, and a delta names the record it moves.
     let g = Goofi::new();
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
@@ -497,8 +495,7 @@ fn the_control_plane_document_is_the_patch_and_a_delta_is_path_ops() {
     g.call("node param edit", j!({ "node": hex(osc), "param": "lfo/frequency",
                                    "expression": "vars.signal.default_ufreq" }));
     g.call("variable entry add", j!({ "name": "patch.subject", "value": "P07" }));
-    let inst = g.call("nodes group", j!({ "nodes": [hex(buf)], "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().unwrap().to_string();
+    let inst = g.group(&[hex(buf)]);
     let doc = g.doc();
     let ports: Vec<String> = doc["nodes"].as_object().unwrap().iter()
         .filter(|(_, n)| n["scope"] == inst).map(|(u, _)| u.clone()).collect();

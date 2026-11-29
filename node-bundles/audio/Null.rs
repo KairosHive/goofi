@@ -23,11 +23,7 @@ struct Null;
 impl AudioNode for Null {
 
     fn process(&mut self, b: &mut Block<'_>) {
-        let input = &b.ins[0];
-        let out = &mut b.outs[0];
-        for c in 0..out.channels() as usize {
-            out.chan_mut(c).copy_from_slice(input.chan(c));
-        }
+        b.pass();
     }
 }
 

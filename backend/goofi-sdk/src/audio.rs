@@ -147,6 +147,15 @@ pub struct Block<'a> {
     pub scalars: &'a [f32],
 }
 
+impl Block<'_> {
+    /// Input 0 copied whole to output 0.
+    pub fn pass(&mut self) {
+        for c in 0..self.outs[0].channels() as usize {
+            self.outs[0].chan_mut(c).copy_from_slice(self.ins[0].chan(c));
+        }
+    }
+}
+
 /// The DSP half of an audio node. It moves to the audio thread inside the plan and owns
 /// arithmetic only: no allocation, no lock, no syscall in `process`.
 pub trait AudioNode: Send {
@@ -195,21 +204,77 @@ pub fn hz_of(pitch: f32) -> f32 {
     C4_HZ * 2f32.powf(pitch)
 }
 
-/// The centre of band `b` of `bands`, in volts, spread evenly from `low` to `high` — the one
-/// layout a bank that measures and a bank that applies both read, so their channels line up.
-pub fn band_volts(b: usize, bands: usize, low: f32, high: f32) -> f32 {
-    match bands > 1 {
-        true => low + (high - low) * b as f32 / (bands - 1) as f32,
-        false => low,
+/// A trapezoidal state-variable filter: its two integrator states.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Svf {
+    ic1: f32,
+    ic2: f32,
+}
+
+impl Svf {
+    /// The step coefficients for `hz` at damping `k` (`1 / q`).
+    pub fn tune(hz: f32, k: f32, rate: f32) -> [f32; 3] {
+        // Nyquist is the ceiling `tan` needs: at it the warp is infinite.
+        let g = (std::f32::consts::PI * hz.clamp(1.0, 0.45 * rate) / rate).tan();
+        let a1 = 1.0 / (1.0 + g * (g + k));
+        [a1, g * a1, g * g * a1]
+    }
+
+    /// One sample through: the band and the low output.
+    pub fn step(&mut self, [a1, a2, a3]: [f32; 3], x: f32) -> (f32, f32) {
+        let v3 = x - self.ic2;
+        let v1 = a1 * self.ic1 + a2 * v3;
+        let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
+        self.ic1 = 2.0 * v1 - self.ic1;
+        self.ic2 = 2.0 * v2 - self.ic2;
+        (v1, v2)
     }
 }
 
-/// Band `b` of a bank standing on `voices` pitches: which voice it takes, and how far above that
-/// voice's own pitch it sits, in volts. Bands take the voices in turn, so each voice gets every
-/// `voices`th band as its next partial.
-pub fn band_partial(b: usize, voices: usize) -> (usize, f32) {
-    let voices = voices.max(1);
-    (b % voices, ((b / voices + 1) as f32).log2())
+/// The one band layout a bank that measures (`BandFollow`) and a bank that applies (`BandFilter`)
+/// both read, so their channels line up.
+pub mod band {
+    use super::{Face, ParamDecl, ParamSpec, Port};
+
+    pub const PITCH: ParamDecl = ParamDecl {
+        doc: Some("in `harmonic`, what the bands stand on, in volts per octave; an audio reference is one voice per channel"),
+        ..ParamDecl::new("band", "pitch", ParamSpec::Num { default: &[0.0], min: -6.0, max: 6.5, int: false, options: &[], face: Face::Plain })
+    };
+    pub const GATE: ParamDecl = ParamDecl {
+        doc: Some("in `harmonic`, what one voice's partials are worth — a released note keeps its pitch, so this is what lets it go; `MidiIn.gate` drops it at once and an `Env` fades it"),
+        ..ParamDecl::new("band", "gate", ParamSpec::Num { default: &[1.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
+    };
+    pub const LOW: ParamDecl = ParamDecl {
+        doc: Some("in `spread`, the lowest band's centre in volts per octave, 0 at C4 — the same units as `Osc.pitch`"),
+        ..ParamDecl::new("band", "low", ParamSpec::Num { default: &[-1.5], min: -6.0, max: 6.5, int: false, options: &[], face: Face::Plain })
+    };
+    pub const HIGH: ParamDecl = ParamDecl {
+        doc: Some("in `spread`, the highest band's centre; the rest sit evenly between, so a band is a fixed interval"),
+        ..ParamDecl::new("band", "high", ParamSpec::Num { default: &[4.25], min: -6.0, max: 6.5, int: false, options: &[], face: Face::Plain })
+    };
+    pub const Q: ParamDecl = ParamDecl {
+        doc: Some("how narrow one band is; near 4 the default sixteen meet without a gap"),
+        ..ParamDecl::new("band", "q", ParamSpec::Num { default: &[4.0], min: 0.5, max: 20.0, int: false, options: &[], face: Face::Plain })
+    };
+    pub const LAYOUT: ParamDecl = ParamDecl {
+        doc: Some("where the bands sit: `spread` evenly from `low` to `high`, or `harmonic` on the partials of `pitch`"),
+        ..ParamDecl::new("band", "layout", ParamSpec::Str { default: "spread", options: &["spread", "harmonic"], refresh: false })
+    };
+
+    /// Band `b` of `bands`: its centre in volts, and what it is worth. `spread` sets the centres
+    /// evenly from `low` to `high`. In `harmonic` the bands take the voices of `pitch` in turn, so
+    /// each voice gets every `voices`th band as its next partial, worth that voice's `gate`.
+    pub fn centre(b: usize, bands: usize, harmonic: bool, low: f32, high: f32, pitch: &Port, gate: &Port) -> (f32, f32) {
+        if harmonic {
+            let voices = (pitch.channels() as usize).max(1);
+            let voice = b % voices;
+            return (pitch.chan(voice)[0] + ((b / voices + 1) as f32).log2(), gate.chan(voice)[0]);
+        }
+        match bands > 1 {
+            true => (low + (high - low) * b as f32 / (bands - 1) as f32, 1.0),
+            false => (low, 1.0),
+        }
+    }
 }
 
 

@@ -679,10 +679,8 @@ fn one_history_walks_back_through_every_writer_and_a_refused_write_leaves_it_who
     assert!(one.nodes().contains(&hex(osc)) && !one.nodes().contains(&hex(buf)));
 
     // A port a peer removed under a rename: both are writes, and both walk back in order.
-    let inst = one.call("nodes group", j!({ "nodes": [hex(osc)], "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().unwrap().to_string();
-    let port = one.call("node add", j!({ "type": "InArray", "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().expect("a port uid").to_string();
+    let inst = one.group(&[hex(osc)]);
+    let port = one.add_in("InArray", &inst);
     one.call("node edit", j!({ "node": port, "name": "left" }));
     two.call("node remove", j!({ "node": port }));
     assert_eq!(one.call("undo", j!({}))["changed"], true, "the removal is taken back");
@@ -760,8 +758,7 @@ fn a_deleted_sub_patch_comes_back_whole_with_the_panels_that_named_it() {
     let a = g.add("LFO");
     let b = g.add("Buffer");
     g.link(a, "out", b, "input");
-    let inst = g.call("nodes group", j!({ "nodes": [hex(a), hex(b)], "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().unwrap().to_string();
+    let inst = g.group(&[hex(a), hex(b)]);
     let panel = first_panel(&g);
     g.call("layout panel edit", j!({ "panel": panel, "type": "viewer",
                                      "state": { "node": hex(a) } }));
@@ -769,8 +766,7 @@ fn a_deleted_sub_patch_comes_back_whole_with_the_panels_that_named_it() {
     // A panel can name a boundary PORT — it exposes a real stream — so a removed port has to take
     // its binding with it exactly as a removed node does, or the panel renders empty for good and
     // refuses even a change of viewer kind, because the dead uid has no slots to check against.
-    let port = g.call("node add", j!({ "type": "InArray", "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().expect("a port uid").to_string();
+    let port = g.add_in("InArray", &inst);
     let second = split(&g, &panel);
     g.call("layout panel edit", j!({ "panel": second, "type": "viewer",
                                      "state": { "node": port, "slot": "value" } }));
@@ -808,8 +804,7 @@ fn one_history_undoes_every_layout_shape_whoever_wrote_last_and_a_drag_is_one_st
             "the registry filter still finds the layout write ops: {ops:?}");
 
     // (shape, the op it goes out as). One row per way a caller can spell a layout write — the
-    // SHAPES are the truth here and the op names are not, which is how they survived the merged
-    // ops splitting into one op per record kind.
+    // SHAPES are the truth here and the op names are not.
     const SHAPES: &[(&str, &str)] = &[
         ("a fresh tab", "layout panel add"),
         ("a tab built around a subtree", "layout move"),
@@ -894,8 +889,7 @@ fn one_history_undoes_every_layout_shape_whoever_wrote_last_and_a_drag_is_one_st
     one.call("layout move", j!({ "entry": mover, "beside": target,
                                  "side": "top", "ratio": 0.3 }));
     assert_ne!(entries(&one), before, "the drop moved something");
-    // The SIDE really landed: `top` means a column split with the mover FIRST. This is the pin
-    // that caught `--side` being read off a dead key and every drop silently going right.
+    // The SIDE really landed: `top` means a column split with the mover FIRST.
     let parent = entries(&one)[&mover]["parent"].as_str().unwrap().to_string();
     let split = &entries(&one)[&parent];
     assert_eq!(split["axis"], "column", "a `top` drop splits vertically: {split}");
@@ -1174,9 +1168,8 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
     param(&g, j!({ "expression": "nd('gain')" }));
     // The runtime clears the shape error on its own clock, so the echo is not the oracle.
     reads("the expression is live again", "nd('gain')");
-    /* …and a client is TOLD, on the same plane that carries the value. Nothing was written for this
-       clear — no op, no doc delta — so with the error riding op echoes alone a replica kept showing
-       the previous source's failure under an expression that was working. */
+    // …and a client is TOLD, on the same plane that carries the value: nothing was written for this
+    // clear (no op, no doc delta), so no op echo can carry it.
     let mut live = g.events();
     let errors_of = |p: &serde_json::Value| p["errors"]["common"].get("max_frequency").cloned();
     param(&g, j!({ "expression": "nd('signal')[999]" }));
@@ -1269,7 +1262,7 @@ fn a_viewer_bag_persists_and_refuses_a_word_outside_its_vocabulary() {
     let yaml = g.call("session manifest", j!({}))["yaml"].as_str().unwrap().to_string();
     assert!(yaml.contains("yScale"), "the view state persists: {yaml}");
 
-    // `clear` removes the slot's stored view — the entry form's spelling of the old null.
+    // `clear` removes the slot's stored view.
     let why = g.refuse("node edit", j!({ "node": hex(osc),
                                          "viewer": [{ "slot": "out", "clear": false }] }));
     assert!(why.contains("clear"), "a false `clear` is refused rather than read as a set: {why}");

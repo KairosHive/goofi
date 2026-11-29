@@ -196,7 +196,7 @@ fn the_documented_builtins_are_the_harness_and_its_waveforms_scales_and_modes_ru
     assert_eq!(number(&format!("len([{names}])")).unwrap() as usize, goofi_core::node::expr::MATH.len() + goofi_core::node::expr::MATH_CONSTANTS.len());
     assert!(evaluate("time()").is_err(), "the wall clock is not in scope; `t` is the patch's");
 
-    // Every waveform spans the range over one cycle of `freq * src`; `sin` is the old default.
+    // Every waveform spans the range over one cycle of `freq * src`.
     let wave = |fn_: &str, src: f64| number(&format!("lfo(fn='{fn_}', src={src}, vmin=0, vmax=1)")).unwrap();
     for (fn_, src, expected) in [
         ("sin", 0.0, 0.5), ("sin", 0.25, 1.0), ("cos", 0.0, 1.0), ("cos", 0.5, 0.0),

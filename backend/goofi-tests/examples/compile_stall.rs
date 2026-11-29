@@ -24,7 +24,6 @@ fn ticks(g: &Goofi, for_: Duration) -> Vec<f64> {
         render(g, 1);
         out.push(tick.elapsed().as_secs_f64() * 1e3);
     }
-    out.sort_by(f64::total_cmp);
     out
 }
 

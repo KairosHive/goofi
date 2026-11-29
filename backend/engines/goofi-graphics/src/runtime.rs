@@ -50,6 +50,7 @@ pub type Troubles = Arc<Mailbox<HashMap<Uid, String>>>;
 
 /// What the render thread and the engine read of each other: counters, flags and one cell each
 /// way, nothing either waits on.
+#[derive(Clone)]
 pub struct Links {
     pub stats: Arc<Stats>,
     pub troubles: Troubles,
@@ -152,26 +153,18 @@ pub struct Runtime {
     plan: Plan,
     states: HashMap<Uid, State>,
     time: Arc<goofi_supervisor::timing::Time>,
-    stats: Arc<Stats>,
+    links: Links,
     /// The window thread, where a stage with a window on the machine's screen sends its frame.
     pub ui: Option<goofi_window::Ui>,
     presenting: HashMap<goofi_window::Id, Arc<Present>>,
     /// The swap chain configured on each presented window's surface, at the size it was last
     /// drawn at.
     chains: HashMap<goofi_window::Id, Chain>,
-    /// The rate the clock paces, as `graphics.fps` last settled: what a recording is stamped with.
-    pub fps: Arc<AtomicU32>,
-    viewer_fps: Arc<AtomicU32>,
     /// The pace every tap is read back at, the viewers' rate: one pace, so every watched stage's
     /// frame lands on the same tick and a page paints them once.
     taps: Pace,
-    /// Whether a recording runs, as the recorder says: what puts an armed stage in demand.
-    recording: Arc<AtomicBool>,
-    /// What a stage could not do, worn until it can: this thread's own copy, and the cell the
-    /// engine takes a snapshot of to fold into the faults it settles.
+    /// What a stage could not do, worn until it can: this thread's own copy of `links.troubles`.
     troubles: HashMap<Uid, String>,
-    troubles_out: Troubles,
-    shared: Arc<goofi_runtime::Shared>,
     /// What the graph asked for since the last tick. An op sends here and never waits on a
     /// render: a tick is long, and a lock a render holds is a lock an op cannot have.
     inbox: Receiver<Cmd>,
@@ -182,24 +175,18 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(gpu: Arc<Gpu>, time: Arc<goofi_supervisor::timing::Time>, links: Links, inbox: Receiver<Cmd>) -> Runtime {
-        let Links { stats, troubles, shared, recording, fps, viewer_fps } = links;
         Runtime {
             timer: Timer::new(&gpu),
             gpu,
             plan: Plan::default(),
             states: HashMap::new(),
             time,
-            stats,
+            links,
             ui: None,
             presenting: HashMap::new(),
             chains: HashMap::new(),
-            fps,
-            viewer_fps,
             taps: Pace::new(Duration::ZERO),
-            recording,
             troubles: HashMap::new(),
-            troubles_out: troubles,
-            shared,
             inbox,
         }
     }
@@ -400,7 +387,7 @@ impl Runtime {
         if wrong.is_some() || self.troubles.contains_key(&uid) {
             self.trouble(uid, wrong);
         }
-        note_share(&cells, began.elapsed().as_secs_f64() * f64::from(self.fps.load(Ordering::Relaxed)));
+        note_share(&cells, began.elapsed().as_secs_f64() * f64::from(self.links.fps.load(Ordering::Relaxed)));
         shows(&self.states)
     }
 
@@ -410,7 +397,7 @@ impl Runtime {
         self.drain_inbox();
         let began = Instant::now();
         let t = self.time.now();
-        let recording = self.recording.load(Ordering::Relaxed);
+        let recording = self.links.recording.load(Ordering::Relaxed);
         let want = self.plan.demanded(recording);
         // A stage no one asks for is not drawn: it takes none of the frame, and says so where
         // its turn is timed (a pass by the device's timestamps, a node's call by this clock).
@@ -420,7 +407,7 @@ impl Runtime {
             }
         }
         if !want.contains(&true) {
-            self.stats.frames.fetch_add(1, Ordering::Relaxed);
+            self.links.stats.frames.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         // BEFORE the take, because a map callback runs on a poll and nowhere else: polling only
@@ -428,7 +415,7 @@ impl Runtime {
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         // What an earlier tick put on the device and the device has finished since.
         self.take();
-        let (nanos, fps) = (f64::from(self.gpu.queue.get_timestamp_period()), f64::from(self.fps.load(Ordering::Relaxed)));
+        let (nanos, fps) = (f64::from(self.gpu.queue.get_timestamp_period()), f64::from(self.links.fps.load(Ordering::Relaxed)));
         if self.timer.as_mut().is_some_and(|timer| !timer.collect(nanos, fps)) {
             self.timer = None;
             goofi_supervisor::log::record(goofi_supervisor::log::Source::component("graphics"), goofi_supervisor::log::Level::Error, None, "graphics: the device refused to map the pass times; no node shows its share of the frame".to_string());
@@ -441,7 +428,7 @@ impl Runtime {
         let mut shown: Vec<(goofi_window::Id, wgpu::SurfaceTexture)> = Vec::new();
         // A tap is read back on the viewers' grid, not the clock's: a window and a recording take
         // every frame, a viewer only as many as it is served.
-        self.taps.set_period(Duration::from_secs_f64(1.0 / f64::from(self.viewer_fps.load(Ordering::Relaxed).max(1))));
+        self.taps.set_period(Duration::from_secs_f64(1.0 / f64::from(self.links.viewer_fps.load(Ordering::Relaxed).max(1))));
         let taps_due = self.taps.due();
         let mut tapped = false;
         for (i, drawn) in want.iter().enumerate() {
@@ -536,7 +523,7 @@ impl Runtime {
             }
             let stage = &self.plan.stages[i];
             let out_view = self.states[&stage.uid].out.as_ref().expect("output allocated").view.clone();
-            self.stats.stages.fetch_add(1, Ordering::Relaxed);
+            self.links.stats.stages.fetch_add(1, Ordering::Relaxed);
             self.states.get_mut(&stage.uid).expect("just borrowed").advance();
             // Straight into the window's own swap chain: no readback, no copy, no X server.
             if let (Some(id), Some(surface)) = (stage.window, stage.surface.clone()) {
@@ -593,8 +580,8 @@ impl Runtime {
                 ring.flight.push_back(slot);
             }
         }
-        self.stats.frames.fetch_add(1, Ordering::Relaxed);
-        self.stats.tick_max_us.fetch_max(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+        self.links.stats.frames.fetch_add(1, Ordering::Relaxed);
+        self.links.stats.tick_max_us.fetch_max(began.elapsed().as_micros() as u64, Ordering::Relaxed);
         true
     }
 
@@ -605,16 +592,16 @@ impl Runtime {
             None => self.troubles.remove(&uid),
         };
         if was != self.troubles.get(&uid).cloned() {
-            self.troubles_out.put(Box::new(self.troubles.clone()));
-            self.shared.replan.store(true, Ordering::Release);
-            self.shared.waker.notify();
+            self.links.troubles.put(Box::new(self.troubles.clone()));
+            self.links.shared.replan.store(true, Ordering::Release);
+            self.links.shared.waker.notify();
         }
     }
 
     /// Every frame the device has finished, handed to the reader that asked for it, mapped: the
     /// reader copies it out on its own thread and gives the slot back. Nothing here reads a texel.
     fn take(&mut self) {
-        let sfreq = f64::from(self.fps.load(Ordering::Relaxed));
+        let sfreq = f64::from(self.links.fps.load(Ordering::Relaxed));
         for i in 0..self.plan.stages.len() {
             let (uid, window) = {
                 let stage = &self.plan.stages[i];

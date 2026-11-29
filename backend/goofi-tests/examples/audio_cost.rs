@@ -33,7 +33,6 @@ fn bench(chains: usize, deep: bool) {
         drive(&g, BLOCK);
         per_block.push(t.elapsed().as_secs_f64() * 1e6);
     }
-    per_block.sort_by(f64::total_cmp);
     let status = g.call("session status", j!({}));
     let nodes = status["audio"]["nodes"].as_array().cloned().unwrap_or_default();
     let worst = nodes

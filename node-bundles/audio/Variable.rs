@@ -1,19 +1,13 @@
 //! Variable — a variable's frame crossing into the audio plane. The named variable's wire feeds
 //! `value` as a cable would; the crossing plays each frame as a waveform, a `[1]` value as a level.
 
+use goofi_sdk::audio::goofi_core::node::VARIABLE_FEED;
 use goofi_sdk::audio::goofi_core::SlotType;
-use goofi_sdk::audio::{AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, Role, SlotDecl, Tag};
+use goofi_sdk::audio::{AudioNode, Block, Manifest, OutputDecl, SlotDecl, Tag};
 
 goofi_sdk::audio::params! {
-    GROUP = ParamDecl {
-        doc: Some("the variable's group; the list is the patch's groups"),
-        ..ParamDecl::new("variable", "group", ParamSpec::Str { default: "", options: &[], refresh: true })
-    },
-    ELEMENT = ParamDecl {
-        doc: Some("the variable in that group; the list follows the group chosen"),
-        role: Some(Role::Feed { slot: "value", group: "group" }),
-        ..ParamDecl::new("variable", "element", ParamSpec::Str { default: "", options: &[], refresh: true })
-    },
+    GROUP = VARIABLE_FEED[0],
+    ELEMENT = VARIABLE_FEED[1],
 }
 
 static INS: &[SlotDecl] =
@@ -38,11 +32,7 @@ impl AudioNode for Variable {
 
     /// The engine plays the frames; what reaches here is already sound.
     fn process(&mut self, b: &mut Block<'_>) {
-        let input = &b.ins[0];
-        let out = &mut b.outs[0];
-        for c in 0..out.channels() as usize {
-            out.chan_mut(c).copy_from_slice(input.chan(c));
-        }
+        b.pass();
     }
 }
 

@@ -547,7 +547,7 @@ fn spawn_reducer(reducers: &SlotReducers, key: SlotKey, reducer: &SlotReducer, d
             let wire = made.as_ref().and_then(|ready| goofi_codec::wire_hashes(ready).ok());
             let (hash, stamps) = match &wire {
                 Some((hash, stamps, _)) => (Some(*hash), Some(*stamps)),
-                None => (held.as_ref().and_then(|d| goofi_codec::content_hash(d).ok()), held.as_ref().and_then(|d| goofi_codec::stamp_hash(d).ok())),
+                None => (held.as_ref().and_then(|d| goofi_codec::content_hash(d).ok()), held.as_ref().and_then(|d| goofi_codec::stamp_hash(d.meta()).ok())),
             };
             let same = hash.is_some() && served == Some(g_now) && hash == sent;
             if same && stamps == stamped {

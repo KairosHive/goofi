@@ -454,7 +454,7 @@ impl WriteOp for Remove {
         let uid = a.node.resolve(&tx.g)?;
         // A uid naming nothing succeeds; the reply says which of the two happened.
         let name = named(&tx.g, uid);
-        let existed = tx.g.remove_entry(uid)?;
+        let existed = tx.g.remove_entry(uid);
         Ok(json!({ "removed": existed, "name": name }))
     }
 

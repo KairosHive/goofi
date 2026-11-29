@@ -66,7 +66,7 @@ pub(crate) struct ClassInfo {
     params: Vec<ParamInfo>,
     /// The VST3 subcategory string, which holds `Instrument` for a synth.
     sub_categories: String,
-    /// The plugin's own parameter families, a tree by `parent`; empty where it declares none.
+    /// The plugin's own parameter families; empty where it declares none.
     units: Vec<UnitRow>,
 }
 
@@ -74,7 +74,6 @@ pub(crate) struct ClassInfo {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct UnitRow {
     id: i32,
-    parent: i32,
     name: String,
 }
 
@@ -199,7 +198,7 @@ unsafe fn units_of(c: &ComPtr<IEditController>) -> Vec<UnitRow> {
         .filter_map(|i| {
             let mut info: UnitInfo = std::mem::zeroed();
             (u.getUnitInfo(i, &mut info) == kResultOk)
-                .then(|| UnitRow { id: info.id, parent: info.parentUnitId, name: host::utf16(&info.name) })
+                .then(|| UnitRow { id: info.id, name: host::utf16(&info.name) })
         })
         .collect()
 }
@@ -437,7 +436,7 @@ fn introspection(vendor: &str, class: &ClassInfo) -> (probe::Introspection, Vec<
         .iter()
         .map(|p| {
             let group = groups.get(&p.unit).cloned().unwrap_or_else(|| "plugin".into());
-            let name = unique(lower_camel(&p.title).unwrap_or_else(|| "param".into()), names.entry(group.clone()).or_default());
+            let name = unique(camel(&p.title).and_then(|n| lowered(&n)).unwrap_or_else(|| "param".into()), names.entry(group.clone()).or_default());
             let (spec, steps, doc) = if p.steps <= 0 {
                 let shown = format!("{} {}", p.shown, p.units);
                 (float(p.default.clamp(0.0, 1.0), 0.0, 1.0), 1.0, format!("{}, normalized; {} by default.", p.title, shown.trim()))
@@ -512,14 +511,8 @@ fn unit_groups(class: &ClassInfo) -> HashMap<i32, String> {
         .units
         .iter()
         .filter(|u| u.id != 0)
-        .filter_map(|u| group_name(&u.name).map(|n| (u.id, unique(n, &mut used))))
+        .filter_map(|u| lowered(&capitalized(&u.name, true)).map(|n| (u.id, unique(n, &mut used))))
         .collect()
-}
-
-/// A unit's name as a group identifier, which is also the tab a reader sees. A word with no lower
-/// case is lowered whole, so `VCF1` reads `vcf1` rather than the `vCF1` a plain camel would give.
-fn group_name(s: &str) -> Option<String> {
-    lowered(&capitalized(s, true))
 }
 
 /// The `room` params worth showing, out of everything the plugin offers. A named unit's params come
@@ -540,7 +533,7 @@ fn chosen<'a>(offered: &[&'a ParamInfo], room: usize, groups: &HashMap<i32, Stri
 }
 
 /// The alnum words of `s`, capitalized and joined; with `caps`, a word with no lower case is
-/// lowered whole first.
+/// lowered whole first, so a unit `VCF1` reads `vcf1` rather than `vCF1`.
 fn capitalized(s: &str, caps: bool) -> String {
     s.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -559,10 +552,6 @@ fn camel(s: &str) -> Option<String> {
     Some(capitalized(s, false)).filter(|n| goofi_core::variables::is_valid_name(n))
 }
 
-fn lower_camel(s: &str) -> Option<String> {
-    camel(s).and_then(|n| lowered(&n))
-}
-
 fn numbered(base: &str, i: usize) -> String {
     match i {
         0 => base.to_string(),
@@ -571,14 +560,9 @@ fn numbered(base: &str, i: usize) -> String {
 }
 
 fn unique(name: String, used: &mut Vec<String>) -> String {
-    let mut candidate = name.clone();
-    let mut n = 1;
-    while used.contains(&candidate) {
-        n += 1;
-        candidate = format!("{name}{n}");
-    }
-    used.push(candidate.clone());
-    candidate
+    let name = if used.contains(&name) { goofi_core::fresh_name(&name, 2, |c| used.iter().any(|u| u == c)) } else { name };
+    used.push(name.clone());
+    name
 }
 
 /// Exactly `count` options, each distinct and none empty: a `Str` param's scalar is the index of

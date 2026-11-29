@@ -1,7 +1,6 @@
 //! The one pipeline from a node file to what goofi loads. An `.rs` file: generate a crate
 //! against the embedded SDK, build it with cargo, cache the artifact by content, load it behind a
-//! version symbol. Any file: `goofi_runtime::Library` reads it into its declaration. No engine lives here —
-//! the composition root's build script runs it over the shipped folders, and a scan over a root.
+//! version symbol. The composition root's build script runs it over the shipped folders, and a scan over a root.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
@@ -278,26 +277,18 @@ pub struct Opened {
     pub describe: String,
 }
 
-/// Load an artifact, once per path: `goofi_version` first — a mismatch of the version or the SDK
-/// hash is a refusal naming both, never a call into a stale ABI — then `goofi_describe`.
+/// Load an artifact: `goofi_version` first — a mismatch of the version or the SDK hash is a
+/// refusal naming both, never a call into a stale ABI — then `goofi_describe`.
 pub fn open(path: &Path) -> Result<Opened, String> {
     let library = library(path)?;
-    let mut opened = opened();
-    let entry = opened.get_mut(path).expect("`library` opened it");
-    if let Some(describe) = &entry.2 {
-        return Ok(Opened { library, describe: describe.clone() });
-    }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // SAFETY: the two symbols are the ones `cdylib!` emits, with these signatures, at every version.
     let version = unsafe { c_string(library, c"goofi_version") }?;
-    // The version and the SDK sources it was built against, so a node built on an SDK this
-    // binary does not carry is refused by name.
     let expected = format!("{VERSION}+{SDK_HASH}");
     if version != expected {
         return Err(format!("{name}: built for goofi {version}, and this is {expected}"));
     }
     let describe = unsafe { c_string(library, c"goofi_describe") }?;
-    entry.2 = Some(describe.clone());
     Ok(Opened { library, describe })
 }
 
@@ -311,7 +302,7 @@ pub fn library(path: &Path) -> Result<&'static libloading::Library, String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (library, handle) = load(path).map_err(|e| format!("{name}: could not load: {e}"))?;
     let library: &'static libloading::Library = Box::leak(Box::new(library));
-    opened.insert(path.to_path_buf(), (library, handle, None));
+    opened.insert(path.to_path_buf(), (library, handle));
     Ok(library)
 }
 
@@ -324,14 +315,14 @@ pub fn is_open(path: &Path) -> bool {
 /// The OS handle of a library [`library`] opened — what a module's own entry hook is handed.
 #[cfg(unix)]
 pub fn handle(path: &Path) -> Option<*mut std::ffi::c_void> {
-    opened().get(path).map(|(_, handle, _)| *handle as *mut std::ffi::c_void)
+    opened().get(path).map(|(_, handle)| *handle as *mut std::ffi::c_void)
 }
 
 /// Sendable across the map: a handle is an address the loader owns for the life of the process.
 type Handle = usize;
 
-/// Each opened library, its handle, and what it says it is once [`open`] asked.
-type Entry = (&'static libloading::Library, Handle, Option<String>);
+/// Each opened library and its handle.
+type Entry = (&'static libloading::Library, Handle);
 
 fn opened() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Entry>> {
     static OPENED: OnceLock<Mutex<HashMap<PathBuf, Entry>>> = OnceLock::new();

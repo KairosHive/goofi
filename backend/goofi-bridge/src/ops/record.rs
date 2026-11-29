@@ -138,7 +138,7 @@ impl EffectOp for Start {
         // A recording is many streams across three engines, so a missing video encoder costs the
         // graphics stream alone — unless every armed stream is one, which would record nothing.
         if armed.iter().all(|u| stream_id(&g, *u, "").engine == "graphics") {
-            state.recorder.can_encode()?;
+            state.recorder.encoders().probe()?;
         }
         let root = record_arg(&g, a.root.as_deref(), "root")
             .map(std::path::PathBuf::from)
@@ -158,7 +158,7 @@ impl EffectOp for Start {
         drop(g);
         // Chosen before the take begins: a trial of the encoders is no part of a take.
         for (size, fps, quality) in pictures {
-            state.recorder.prepare(size, fps, quality);
+            state.recorder.encoders().prepare(size, fps, quality);
         }
         let folder = state
             .recorder

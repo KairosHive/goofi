@@ -186,7 +186,7 @@ pub struct Exchange {
 impl Exchange {
     /// Open a fresh pair under `hub`'s session; [`Exchange::env`] is what the child is told.
     pub fn open(hub: &Hub) -> Result<Exchange, String> {
-        let exchange = hub.next_exchange();
+        let exchange = hub.exchanges.fetch_add(1, Ordering::Relaxed);
         let request = Mailbox::make(hub.id(), exchange, 'q', 0, FIRST_CAPACITY)?;
         let reply = Mailbox::make(hub.id(), exchange, 'a', 0, FIRST_CAPACITY)?;
         let host = link::Host::open()?;

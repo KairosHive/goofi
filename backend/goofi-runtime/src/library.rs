@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use goofi_core::probe::Introspection;
 use goofi_core::node::{Body, NodeFile, Read, Stamp};
+use goofi_supervisor::progress::{self, Progress};
 use goofi_supervisor::sync::Mutex;
 
 mod probe;
@@ -69,12 +70,12 @@ impl Library {
     /// not reach says so. A `.py` file it did not reach is probed here, on the caller's thread.
     pub fn read(&self, dir: &Path) -> Vec<NodeFile> {
         let files = goofi_core::node::node_files(dir);
-        goofi_supervisor::progress::scanning(dir, files.len());
+        progress::show(Progress::Scanning(dir.to_path_buf(), files.len()));
         files
             .into_iter()
             .map(|(path, type_name, stamp)| {
                 let file = self.read_file(dir, path, type_name, stamp);
-                goofi_supervisor::progress::scanned(dir, &file.path);
+                progress::show(Progress::Scanned(dir.to_path_buf(), file.path.clone()));
                 file
             })
             .collect()

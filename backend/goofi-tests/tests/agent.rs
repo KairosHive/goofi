@@ -35,7 +35,7 @@ static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 async fn start_server() -> (tokio::sync::MutexGuard<'static, ()>, Goofi, String, AppState) {
     let serial = ONE_AT_A_TIME.lock().await;
     let g = Goofi::mcp();
-    // The `_`-test agents are CONFIG entries now, written once into the test-scoped home the
+    // The `_`-test agents are CONFIG entries, written once into the test-scoped home the
     // fixture minted — never advertised, exactly as a user's own test entry would be.
     static CONFIG: std::sync::Once = std::sync::Once::new();
     CONFIG.call_once(|| {

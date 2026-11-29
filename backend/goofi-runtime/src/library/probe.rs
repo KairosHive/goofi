@@ -66,7 +66,7 @@ const PROBE_WAIT: Duration = Duration::from_secs(300);
 /// Run `goofi.introspect(path)` in `python` and parse the result. A file whose import fails
 /// still answers the engine its class names, read from its text.
 fn introspect(path: &Path, python: &str) -> Result<Introspection, super::Failed> {
-    goofi_supervisor::progress::reading(path);
+    goofi_supervisor::progress::show(goofi_supervisor::progress::Progress::Reading(path.to_path_buf()));
     // The payload is a dup of fd 1 taken before fd 1 is rerouted to stderr, so anything an
     // import prints to stdout — even from a C extension — cannot corrupt the JSON.
     const PROBE: &str = "\

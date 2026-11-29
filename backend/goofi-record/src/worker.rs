@@ -2,7 +2,7 @@
 //! file a frame belongs in and closes the one it no longer fits, and reports what it holds. It
 //! waits on nothing but its queue, so a slow disk or a slow encoder costs this stream alone.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use goofi_core::record::Frame;
@@ -89,7 +89,7 @@ fn run(rec: Weak<Recorder>, mut receiver: Receiver, armed: Arc<Mutex<Armed>>, sh
     let mut dead: Option<u64> = None;
     loop {
         let Some(rec) = rec.upgrade() else { break };
-        if rec.held() {
+        if rec.held.load(Ordering::Acquire) {
             drop(rec);
             receiver.wait();
             continue;
@@ -107,7 +107,7 @@ fn run(rec: Weak<Recorder>, mut receiver: Receiver, armed: Arc<Mutex<Armed>>, sh
             break;
         }
         if let Some(take) = rec.current() {
-            if take.stopping() {
+            if take.flushed.load(Ordering::Acquire) {
                 close(&rec, &shared, &mut open, "stopped");
                 // A frame that lands while the file closed is not a second file of this take.
                 dead = Some(take.id);
@@ -130,7 +130,7 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
         close(rec, shared, open, "stopped");
     }
     let meta = frame.meta();
-    let at = meta.procstart().unwrap_or_else(|| rec.time().now());
+    let at = meta.procstart().unwrap_or_else(|| rec.time.now());
     if !take.holds(a.timeline, at, meta.index()) || *dead == Some(take.id) {
         return;
     }
@@ -150,7 +150,7 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
         }
     }
     if open.is_none() {
-        let t0_utc = rec.time().utc_at(at);
+        let t0_utc = rec.time.utc_at(at);
         let stem = format!("{}-{}__{}Z", a.id.node, a.id.slot, goofi_supervisor::timing::stamp_nanos(t0_utc));
         let encoders = rec.encoders();
         let file = take.free_name(&stem, kind.extension(&*encoders));

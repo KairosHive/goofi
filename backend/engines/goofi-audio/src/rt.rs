@@ -9,11 +9,8 @@
 #[cfg(target_os = "linux")]
 const PRIORITY: libc::c_int = 80;
 
-/// The callback thread's real-time grant, asked for on its first run while `asked` is false: cpal
-/// asks only under ALSA and WASAPI, and a callback left at ordinary priority loses its deadline to
-/// any busy thread. Promote and seat the calling thread once, for `frames` per callback at `rate`:
-/// the grant outlives its handle, and a refusal is logged once and the stream plays on at ordinary
-/// priority, which is the deadline lost.
+/// Promote and seat the calling callback thread on its first run, while `asked` is false: the
+/// grant outlives its handle, and a refusal plays on at ordinary priority.
 pub(crate) fn claim(asked: &mut bool, frames: usize, rate: u32) {
     if !std::mem::replace(asked, true) {
         promote(frames as u32, rate);

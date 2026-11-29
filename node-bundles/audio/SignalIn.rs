@@ -88,11 +88,7 @@ impl AudioNode for SignalIn {
 
     /// The engine plays the frames by the `signal` params; what reaches here is already sound.
     fn process(&mut self, b: &mut Block<'_>) {
-        let input = &b.ins[0];
-        let out = &mut b.outs[0];
-        for c in 0..out.channels() as usize {
-            out.chan_mut(c).copy_from_slice(input.chan(c));
-        }
+        b.pass();
     }
 }
 

@@ -5,6 +5,7 @@
 use std::sync::OnceLock;
 
 use goofi_core::{Data, Meta, SlotType};
+use goofi_sdk::signal::sim::bytes;
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Show, SlotDecl, Tag};
 
 const G: &str = "vectorize";
@@ -351,14 +352,15 @@ struct Run {
     comp: u32,
 }
 
-fn components(v: &[u8], w: usize, h: usize, conn8: bool) -> Comps {
-    fn find(p: &mut [u32], mut a: u32) -> u32 {
-        while p[a as usize] != a {
-            p[a as usize] = p[p[a as usize] as usize];
-            a = p[a as usize];
-        }
-        a
+fn find(p: &mut [u32], mut a: u32) -> u32 {
+    while p[a as usize] != a {
+        p[a as usize] = p[p[a as usize] as usize];
+        a = p[a as usize];
     }
+    a
+}
+
+fn components(v: &[u8], w: usize, h: usize, conn8: bool) -> Comps {
     let mut runs: Vec<Run> = Vec::new();
     let mut row = Vec::with_capacity(h + 1);
     let mut parent: Vec<u32> = Vec::new();
@@ -491,13 +493,6 @@ fn merge_small(labels: &mut [u8], w: usize, h: usize, min_area: f32) {
     let mut area = comps.area.clone();
     // The components merged into each one, as a chain: their borders are its borders now.
     let (mut next, mut last): (Vec<u32>, Vec<u32>) = (vec![u32::MAX; n], (0..n as u32).collect());
-    fn find(parent: &mut [u32], mut c: u32) -> u32 {
-        while parent[c as usize] != c {
-            parent[c as usize] = parent[parent[c as usize] as usize];
-            c = parent[c as usize];
-        }
-        c
-    }
     let mut tally: Vec<(u32, u32)> = Vec::new();
     for c in order {
         if (area[c] as f32) >= min_area {
@@ -1647,18 +1642,11 @@ fn join(chains: &[Vec<u32>], pen: f32, w: usize, n: usize) -> Vec<Vec<P>> {
             ends.push((i, 1, xy(c[c.len() - 1], w)));
         }
     }
-    let mut parent: Vec<usize> = (0..ends.len()).collect();
-    fn find(p: &mut [usize], mut a: usize) -> usize {
-        while p[a] != a {
-            p[a] = p[p[a]];
-            a = p[a];
-        }
-        a
-    }
-    let unite = |p: &mut Vec<usize>, a: usize, b: usize| {
-        let (ra, rb) = (find(p, a), find(p, b));
+    let mut parent: Vec<u32> = (0..ends.len() as u32).collect();
+    let unite = |p: &mut Vec<u32>, a: usize, b: usize| {
+        let (ra, rb) = (find(p, a as u32), find(p, b as u32));
         if ra != rb {
-            p[ra] = rb;
+            p[ra as usize] = rb;
         }
     };
     for a in 0..ends.len() {
@@ -1686,10 +1674,10 @@ fn join(chains: &[Vec<u32>], pen: f32, w: usize, n: usize) -> Vec<Vec<P>> {
             unite(&mut parent, end_of[i][0], end_of[i][1]);
         }
     }
-    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    let mut groups: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
     for a in 0..ends.len() {
         if !bridge[ends[a].0] {
-            groups.entry(find(&mut parent, a)).or_default().push(a);
+            groups.entry(find(&mut parent, a as u32)).or_default().push(a);
         }
     }
     let mut link = vec![[None::<(usize, usize)>; 2]; chains.len()];
@@ -2295,14 +2283,6 @@ pub fn trace_frame(shape: &[usize], bytes: &[u8], cfg: &Config, warm: &mut Vec<L
     Ok(Traced { vector, ow, oh })
 }
 
-fn f32_bytes(v: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(v.len() * 4);
-    for x in v {
-        out.extend_from_slice(&x.to_le_bytes());
-    }
-    out
-}
-
 #[derive(Default)]
 struct Vectorize {
     /// The last frame's palette in Lab, and the mode it belongs to.
@@ -2326,10 +2306,10 @@ impl Node for Vectorize {
         let n = rows.len() / 4;
         let pal: Vec<f32> = v.palette.iter().flatten().copied().collect();
         let err = |e: goofi_core::GoofiError| e.to_string();
-        out.set("out", Data::array_f32(vec![t.oh, t.ow, 4], f32_bytes(&img), Meta::new()).map_err(err)?);
+        out.set("out", Data::array_f32(vec![t.oh, t.ow, 4], bytes(&img), Meta::new()).map_err(err)?);
         out.set("svg", Data::string(svg(v, t.ow, t.oh, &cfg), Meta::new()));
-        out.set("paths", Data::array_f32(vec![n, 4], f32_bytes(&rows), Meta::new()).map_err(err)?);
-        out.set("palette", Data::array_f32(vec![v.palette.len(), 3], f32_bytes(&pal), Meta::new()).map_err(err)?);
+        out.set("paths", Data::array_f32(vec![n, 4], bytes(&rows), Meta::new()).map_err(err)?);
+        out.set("palette", Data::array_f32(vec![v.palette.len(), 3], bytes(&pal), Meta::new()).map_err(err)?);
         Ok(())
     }
 }

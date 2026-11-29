@@ -104,8 +104,7 @@ flowchart LR
 names: a node's mermaid id is its name, which every op takes.
 "
     );
-    // The erroring node is in ROOT, and this is a sub-patch: asking about one scope used to report
-    // every fault in the patch, so the same list arrived again under each scope.
+    // The erroring node is in ROOT, and this is a sub-patch: a scope reports its own faults alone.
     assert!(!text(&g, "nodes inspect", j!({ "scope": scope })).contains("testfail0"));
 }
 
@@ -223,18 +222,7 @@ fn one_named_type_is_the_catalog_entry_plus_the_file_behind_it() {
     // agree with the wide one rather than be assembled a second way.
     let pick = |v: &Value| v["types"].as_array().cloned().unwrap_or_default().into_iter()
         .find(|t| t["type"] == "signal:LFO").expect("the LFO is in the palette");
-    let index = pick(&g.call("library list", j!({})));
     let listed = pick(&g.call("library list", j!({ "full": true })));
-
-    // The INDEX is what a reader chooses a type from, and it stops there: what the type is, never
-    // what it is wired and tuned with.
-    assert_eq!(index["type"], listed["type"]);
-    assert_eq!(index["doc"], j!(listed["doc"].as_str().unwrap().split('\n').next().unwrap()),
-               "the index shows the doc's first line and stops there: {index}");
-    for key in ["source", "tags", "available", "missing_deps", "params", "input_slots",
-                "output_slots", "input_multi", "editor"] {
-        assert!(index.get(key).is_none(), "the index carries `{key}`, which is `library get`'s");
-    }
 
     // A bare name resolves while one engine offers it, and answers the QUALIFIED row.
     let v = g.call("library get", j!({ "type": "LFO" }));

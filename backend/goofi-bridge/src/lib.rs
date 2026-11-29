@@ -758,7 +758,7 @@ pub fn spawn_workers(state: &AppState) {
                         let err = g.last_error(u).map(str::to_string);
                         // The tier rides the TRANSITION channel, not the snapshot alone: a node
                         // added after connecting is in no snapshot, and a demotion changes it live.
-                        let tier = g.node_tier(u).map(goofi_core::node::Isolation::wire);
+                        let tier = g.node_tier(u).map(goofi_core::node::Isolation::as_str);
                         stages.push((hex, leaves.contains(&u), (g.node_generation(u), g.node_stage(u), err, tier)));
                     }
                     let refreshed: Vec<Event> = refreshed
@@ -1065,22 +1065,6 @@ pub use goofi_supervisor::timing::Clock;
 /// The audio engine registered in `g` — its external clock is the concrete door a test drives.
 pub fn audio_engine(g: &mut Graph) -> &mut goofi_audio::AudioEngine {
     g.engine_mut("audio").and_then(|e| e.as_any_mut().downcast_mut()).expect("the audio engine is registered")
-}
-
-/// Register a signal type built in this process AND clear its greyed row — the one owner of that
-/// pairing: a name must never hold a live registration and an unavailable row at once.
-pub fn register_dyn_type(
-    g: &mut Graph,
-    manifest: &'static goofi_core::node::NodeManifest,
-    factory: goofi_sdk::node::NodeFactory,
-    tier: &'static goofi_core::node::IsolationCell,
-) -> bool {
-    let signal: &mut goofi_signal::SignalEngine = g.engine_mut("signal").and_then(|e| e.as_any_mut().downcast_mut()).expect("the signal engine is registered");
-    let replaced = signal.register_dyn_type(manifest, factory, tier);
-    let ty = goofi_core::node::qualify("signal", manifest.type_name);
-    g.forget_unavailable(&ty);
-    g.add_patch_type(&ty);
-    replaced
 }
 
 /// One output slot's data service name — the resolver over the graph's own birth facts, a

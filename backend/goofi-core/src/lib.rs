@@ -147,8 +147,8 @@ pub fn fresh_name(prefix: &str, start: usize, taken: impl Fn(&str) -> bool) -> S
     (start..).map(|n| format!("{prefix}{n}")).find(|c| !taken(c)).expect("an unbounded counter finds a free name")
 }
 
-/// Reinterpret a foreign little-endian buffer as f32 LE bytes; the flag is false when no cast ran.
-pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<(Vec<u8>, bool)> {
+/// Reinterpret a foreign little-endian buffer as f32 LE bytes.
+pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<Vec<u8>> {
     let sz = src.itemsize();
     if !bytes.len().is_multiple_of(sz) {
         return Err(GoofiError::Invalid(format!(
@@ -157,27 +157,26 @@ pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<(Vec<u8>, bool)> {
         )));
     }
     if src == SrcDtype::F32 {
-        return Ok((bytes.to_vec(), false));
+        return Ok(bytes.to_vec());
     }
     let n = bytes.len() / sz;
     let mut out = Vec::with_capacity(n * 4);
     for i in 0..n {
         out.extend_from_slice(&src.read_f32(bytes, i).to_le_bytes());
     }
-    Ok((out, true))
+    Ok(out)
 }
 
-/// Warn once per source dtype that `slot`'s output was cast to f32; true on the tick it warns.
-pub fn warn_cast_once(warned: &mut std::collections::HashSet<SrcDtype>, slot: &str, src: SrcDtype) -> bool {
+/// Warn once per source dtype that `slot`'s output was cast to f32.
+pub fn warn_cast_once(warned: &mut std::collections::HashSet<SrcDtype>, slot: &str, src: SrcDtype) {
     if src == SrcDtype::F32 || !warned.insert(src) {
-        return false;
+        return;
     }
     eprintln!(
         "warning: node output slot `{slot}` produced {} — cast to float32 (further {} casts suppressed)",
         src.numpy_name(),
         src.numpy_name(),
     );
-    true
 }
 
 /// A row-major, contiguous f32 LE array, a RANGE of an `Arc`-shared buffer: fan-out is a
@@ -278,41 +277,6 @@ impl Axes {
         }
         Axes(v)
     }
-
-    /// Remove dimension `dim`; the dimensions above it move down.
-    pub fn dropped(&self, dim: usize) -> Axes {
-        let mut v = self.0.clone();
-        if dim < v.len() {
-            v.remove(dim);
-        }
-        Axes(v)
-    }
-
-    /// Insert `axis` at `dim`; the dimensions from `dim` up move up.
-    pub fn inserted(&self, dim: usize, axis: Axis) -> Axes {
-        let mut v = self.0.clone();
-        if v.len() < dim {
-            v.resize(dim, Axis::default());
-        }
-        v.insert(dim, axis);
-        Axes(v)
-    }
-
-    /// Join `others` onto dimension `dim` in order; one unlabeled input leaves the axis unlabeled,
-    /// because a join never invents a name.
-    pub fn joined(&self, others: &[&Axes], dim: usize) -> Axes {
-        let mut coords = match self.get(dim).and_then(|a| a.coords.clone()) {
-            Some(c) => c.to_vec(),
-            None => return self.clone().with(dim, Axis::default()),
-        };
-        for o in others {
-            match o.get(dim).and_then(|a| a.coords.clone()) {
-                Some(c) => coords.extend(c.iter().cloned()),
-                None => return self.clone().with(dim, Axis::default()),
-            }
-        }
-        self.clone().with(dim, Axis::coords(coords))
-    }
 }
 
 /// A meta value. serde is `untagged`, so a value serializes as itself; `Bytes`/`Axes` are skipped
@@ -407,9 +371,6 @@ impl Meta {
     pub fn ufreq(&self) -> Option<f64> {
         as_f64(self.0.get(META_UFREQ))
     }
-    pub fn set_ufreq(&mut self, v: Option<f64>) {
-        self.set(META_UFREQ, v.map_or(MetaValue::Null, MetaValue::Float));
-    }
     /// Patch seconds when the run that made this frame began.
     pub fn procstart(&self) -> Option<f64> {
         as_f64(self.0.get(META_PROCSTART))
@@ -479,7 +440,11 @@ impl Meta {
 
     /// An axis removed takes its labels, and the rate goes with it when the axis was the last.
     pub fn drop_axis(&self, dim: usize, ndim: usize) -> Meta {
-        let m = self.clone().with_channels(self.channels().dropped(dim));
+        let mut axes = self.channels().0.clone();
+        if dim < axes.len() {
+            axes.remove(dim);
+        }
+        let m = self.clone().with_channels(Axes(axes));
         if dim + 1 == ndim {
             m.with_sfreq(None)
         } else {
@@ -492,16 +457,28 @@ impl Meta {
         self.clone().with_channels(self.channels().sliced(dim, indices))
     }
 
-    /// A joined axis keeps its labels only while EVERY input carries them, in wire order.
+    /// A joined axis keeps its labels only while EVERY input carries them, in wire order: one
+    /// unlabeled input leaves the axis unlabeled, because a join never invents a name.
     pub fn concat(&self, others: &[&Meta], dim: usize) -> Meta {
-        let axes: Vec<&Axes> = others.iter().map(|m| m.channels()).collect();
-        self.clone().with_channels(self.channels().joined(&axes, dim))
+        let mut coords = Vec::new();
+        for m in std::iter::once(self).chain(others.iter().copied()) {
+            match m.channels().get(dim).and_then(|a| a.coords.as_ref()) {
+                Some(c) => coords.extend(c.iter().cloned()),
+                None => return self.clone().with_channels(self.channels().clone().with(dim, Axis::default())),
+            }
+        }
+        self.clone().with_channels(self.channels().clone().with(dim, Axis::coords(coords)))
     }
 
     /// A new axis, labeled only where the caller can name every entry; it takes the rate away
     /// when it lands last, because the rate belongs to the time axis.
     pub fn insert_axis(&self, dim: usize, axis: Axis, ndim: usize) -> Meta {
-        let m = self.clone().with_channels(self.channels().inserted(dim, axis));
+        let mut axes = self.channels().0.clone();
+        if axes.len() < dim {
+            axes.resize(dim, Axis::default());
+        }
+        axes.insert(dim, axis);
+        let m = self.clone().with_channels(Axes(axes));
         if dim == ndim {
             m.with_sfreq(None)
         } else {
@@ -638,7 +615,7 @@ impl Data {
         meta.set_procstart(Some(run.procstart));
         meta.set_procend(Some(run.procend));
         meta.set_index(Some(run.index));
-        meta.set_ufreq(run.ufreq);
+        meta.set(META_UFREQ, run.ufreq.map_or(MetaValue::Null, MetaValue::Float));
         meta.0.shift_remove(META_DRIFT);
         meta.set(META_NODE, MetaValue::Str(node.to_string()));
         meta.set(META_SLOT, MetaValue::Str(slot.to_string()));
@@ -879,29 +856,18 @@ impl SlotType {
     }
 }
 
+crate::vocabulary! {
 /// What four numbers are to their reader: plain, an RGBA colour the inspector picks, or an ADSR
 /// envelope (attack, decay and release in seconds, sustain in 0..1) it draws with four knobs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
-pub enum Face {
-    #[default]
-    Plain,
-    Color,
-    Envelope,
+Face { #[default] Plain => "plain", Color => "color", Envelope => "envelope" }
 }
 
 /// The envelope a widget or an attribute is born with: a short pluck, held at full level.
 pub const ENVELOPE_BORN: [f64; 4] = [0.01, 0.1, 1.0, 0.3];
 
 impl Face {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Face::Plain => "plain",
-            Face::Color => "color",
-            Face::Envelope => "envelope",
-        }
-    }
-
     /// The dimensions a face fixes: four for a colour or an envelope; none for plain numbers.
     pub fn dims(self) -> Option<usize> {
         match self {

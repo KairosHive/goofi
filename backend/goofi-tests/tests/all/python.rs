@@ -522,7 +522,7 @@ mod inproc {
     use goofi_sdk::node::{MultiFrames, Node, NodeCtx};
     use goofi_runtime::python::inproc::PyNode;
     use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
-    use indexmap::IndexMap;
+    use goofi_core::indexmap::IndexMap;
 
     /// Run one node once with `data` on its single slot, one frame per source on its multi slot
     /// `input`, and params, reading back `out`. Below the graph: what is compared is the MARSHALLING.

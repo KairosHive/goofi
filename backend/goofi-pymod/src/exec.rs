@@ -15,14 +15,8 @@ use crate::data::{any_to_core, array_to_f32, dict_to_meta, Data};
 /// Apply the live params and the clock, then call `node.setup()`.
 pub fn run_setup(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &ParamGroups, now: f64) -> PyResult<()> {
     apply_params(py, instance, params)?;
-    stamp(instance, now)?;
-    instance.call_method0("setup")?;
-    Ok(())
-}
-
-/// Set `self.now` for the call about to run.
-fn stamp(instance: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
     instance.cast::<crate::node::Node>()?.borrow_mut().now = now;
+    instance.call_method0("setup")?;
     Ok(())
 }
 

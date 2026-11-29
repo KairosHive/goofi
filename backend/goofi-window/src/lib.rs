@@ -74,9 +74,7 @@ pub struct Place {
 trait Screen {
     fn waker(&self) -> Arc<dyn Wake>;
     /// The machine's monitors, the primary first. A screen with no desktop has none.
-    fn monitors(&self) -> Vec<Monitor> {
-        Vec::new()
-    }
+    fn monitors(&self) -> Vec<Monitor>;
     /// A window of `size` on `on`, or where the desktop puts it with no monitor; `cover` takes the
     /// whole monitor, without a frame.
     fn create(&mut self, title: &str, size: (u32, u32), on: Option<Monitor>, cover: bool) -> Result<(Id, *mut c_void), String>;

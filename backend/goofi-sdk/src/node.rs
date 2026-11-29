@@ -44,15 +44,12 @@ pub type MultiFrames = IndexMap<&'static str, Vec<(String, Data)>>;
 /// The per-run input view; the two maps are keyed disjointly, so a slot is single XOR multi.
 pub struct Inputs<'a> {
     singles: &'a IndexMap<&'static str, Option<Data>>,
-    multis: Option<&'a MultiFrames>,
+    multis: &'a MultiFrames,
 }
 
 impl<'a> Inputs<'a> {
-    pub fn new(singles: &'a IndexMap<&'static str, Option<Data>>) -> Inputs<'a> {
-        Inputs { singles, multis: None }
-    }
     pub fn with_multi(singles: &'a IndexMap<&'static str, Option<Data>>, multis: &'a MultiFrames) -> Inputs<'a> {
-        Inputs { singles, multis: Some(multis) }
+        Inputs { singles, multis }
     }
     /// The latest frame on a single slot, or the first present frame on a `multi` slot.
     pub fn get(&self, name: &str) -> Option<&Data> {
@@ -61,12 +58,12 @@ impl<'a> Inputs<'a> {
                 return Some(d);
             }
         }
-        self.multis.and_then(|m| m.get(name)).and_then(|v| v.first()).map(|(_, d)| d)
+        self.multis.get(name).and_then(|v| v.first()).map(|(_, d)| d)
     }
     /// The present frames on a `multi` slot, each with the `node.slot` that sent it, in wire
     /// order; an empty slice on a single slot.
     pub fn get_multi(&self, name: &str) -> &[(String, Data)] {
-        self.multis.and_then(|m| m.get(name)).map_or(&[], |v| v.as_slice())
+        self.multis.get(name).map_or(&[], |v| v.as_slice())
     }
     /// The frame at `index` of a slot: a single slot holds one, at 0; a `multi` slot its present
     /// frames in wire order.

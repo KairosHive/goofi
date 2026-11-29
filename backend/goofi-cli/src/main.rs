@@ -147,9 +147,8 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
 
 /// The end of a failed startup: the failed step and why, and the exit code.
 fn refused(screen: &mut Option<Screen>, error: &str) -> i32 {
-    match screen.take() {
-        Some(screen) => screen.failed("goofi could not start", error),
-        None => say(&format!("  {error}")),
+    if let Some(screen) = screen.take() {
+        screen.failed("goofi could not start", error);
     }
     1
 }
@@ -482,10 +481,12 @@ async fn run(
                 state.set_bound(addr);
                 // Only a real server writes into the home: its record, and the config seed.
                 layout::seed_config();
-                record_url(&state.local_url());
                 // The OPENABLE spelling, as the session file records it — `http://0.0.0.0` is
                 // not an address a browser can visit.
                 let url = state.local_url();
+                if let Some(session) = SESSION.lock().as_ref() {
+                    session.record_url(&url);
+                }
                 if let Some(screen) = screen.take() {
                     screen.ready("goofi is ready");
                 }
@@ -560,12 +561,6 @@ fn hold_session() -> Result<(String, std::sync::Arc<goofi_transport::Hub>), Stri
 fn release_session() {
     if let Some(mut session) = SESSION.lock().take() {
         session.release();
-    }
-}
-
-fn record_url(url: &str) {
-    if let Some(session) = SESSION.lock().as_ref() {
-        session.record_url(url);
     }
 }
 

@@ -3,7 +3,7 @@
 //! on the output of its kind.
 
 use goofi_core::{Data, Meta, SlotType, Value};
-use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamSpec, Params, Role, SlotDecl, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Variable;
@@ -20,17 +20,7 @@ impl Node for Variable {
     }
 }
 
-static PARAMS: &[ParamDecl] = &[
-    ParamDecl {
-        doc: Some("the variable's group; the list is the patch's groups"),
-        ..ParamDecl::new("variable", "group", ParamSpec::Str { default: "", options: &[], refresh: true })
-    },
-    ParamDecl {
-        doc: Some("the variable in that group; the list follows the group chosen"),
-        role: Some(Role::Feed { slot: "value", group: "group" }),
-        ..ParamDecl::new("variable", "element", ParamSpec::Str { default: "", options: &[], refresh: true })
-    },
-];
+static PARAMS: &[ParamDecl] = &goofi_core::node::VARIABLE_FEED;
 
 static INPUTS: &[SlotDecl] = &[SlotDecl { name: "value", kind: SlotType::Array, trigger_process: true, multi: false, required: false }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }, OutputDecl { name: "text", kind: SlotType::String }];

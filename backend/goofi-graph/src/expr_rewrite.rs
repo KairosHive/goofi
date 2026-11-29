@@ -1,4 +1,4 @@
-//! The expression rewrite (spec §5.3): `nd('lfo').out.sig.mean() * vars.desk.gain` becomes
+//! The expression rewrite: `nd('lfo').out.sig.mean() * vars.desk.gain` becomes
 //! `__v0.mean() * __v1` plus the variable map the graph resolves. Slots live behind `.out`,
 //! params behind `.params`, a bare `nd('x')` is the single output, `me` is this node and
 //! `sm('ph').x` a playhead's element. A machine's expression is rewritten by [`rewrite_machine`]

@@ -14,15 +14,8 @@ fn uid(hex: &str) -> goofi_graph::Uid {
     goofi_graph::Uid::from_hex(hex).expect("a uid")
 }
 
-fn group(g: &Goofi, members: &[String]) -> String {
-    g.call("nodes group", j!({ "nodes": members, "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().expect("group answers an inst_id").to_string()
-}
-
 fn boundary(g: &Goofi, inst: &str, dir: &str) -> String {
-    let ty = if dir == "in" { "InArray" } else { "OutArray" };
-    g.call("node add", j!({ "type": ty, "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().expect("a port uid").to_string()
+    g.add_in(if dir == "in" { "InArray" } else { "OutArray" }, inst)
 }
 
 /// The inner wire of a port, as the op vocabulary spells it: a link inside the sub-patch, with the
@@ -59,7 +52,7 @@ fn grouping_mints_a_port_for_every_crossing_cable_and_expanding_gives_them_back(
     // The SELECTION is what decides which side of the boundary a cable is on. Grouping the middle
     // node alone leaves both its cables crossing, so grouping has to mint a port for each — the
     // sub-patch would otherwise be born unreachable from the patch it was cut out of.
-    let inst = group(&g, &[hex(buf)]);
+    let inst = g.group(&[hex(buf)]);
     let rec = g.doc()["nodes"][&inst].clone();
     // A facade is a node record; a TOP-LEVEL one simply names no scope, exactly as a root node does.
     assert_eq!(rec["type"], "SubPatch", "the facade is a node record: {rec}");
@@ -118,7 +111,7 @@ fn grouping_mints_a_port_for_every_crossing_cable_and_expanding_gives_them_back(
     assert_eq!(g.doc()["links"].as_object().map(|l| l.len()), Some(2), "each cable whole once more");
 
     // Widen the selection and the cable between the two stops crossing, so nothing is minted for it.
-    let both = group(&g, &[hex(osc), hex(buf)]);
+    let both = g.group(&[hex(osc), hex(buf)]);
     let (drain, _) = port_of(&g, &both, "OutArray");
     assert_eq!(g.ports(&both), vec![drain.clone()], "only buf→sink still crosses");
     assert!(g.members(&both).contains(&hex(osc)), "both leaves are in the scope");
@@ -127,10 +120,9 @@ fn grouping_mints_a_port_for_every_crossing_cable_and_expanding_gives_them_back(
     // Two cables of the SAME direction cross at once. Each port is named from the patch's one
     // display-name namespace, so the second has to see the first — a batch that names every port
     // from the state it started in mints two `out0`s, which `nd()` cannot tell apart.
-    let far = g.call("node add", j!({ "type": "Buffer", "inst_id": both, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().unwrap().to_string();
+    let far = g.add_in("Buffer", &both);
     g.call("link add", j!({ "from": ep(hex(osc), "out"), "to": ep(&far, "input") }));
-    let pair = group(&g, &[hex(buf), hex(osc)]);
+    let pair = g.group(&[hex(buf), hex(osc)]);
     let doc = g.doc();
     let mut minted: Vec<&str> =
         g.ports(&pair).iter().map(|p| doc["nodes"][p]["name"].as_str().unwrap_or("?")).collect();
@@ -143,14 +135,14 @@ fn grouping_mints_a_port_for_every_crossing_cable_and_expanding_gives_them_back(
     // Group that sub-patch in turn. The cable still crosses, but the scope it crosses out of ALREADY
     // exposes it, so the outer port lands on the inner one's port rather than minting a rival for
     // the same stream — the reuse is what keeps one leaf slot behind exactly one chain of ports.
-    let outer = group(&g, std::slice::from_ref(&both));
+    let outer = g.group(std::slice::from_ref(&both));
     let (_, nested_inner) = port_of(&g, &outer, "OutArray");
     assert_eq!(nested_inner, Some((drain, "value".to_string())), "the outer port names the inner one");
     assert_eq!(g.ports(&both).len(), 1, "and nothing new was minted inside");
 
     // A selection that MIXES a sub-patch with plain nodes nests the sub-patch like any other
     // member — a facade is a node, so what it is made of is no business of the grouping.
-    let mixed = group(&g, &[outer.clone(), hex(sink)]);
+    let mixed = g.group(&[outer.clone(), hex(sink)]);
     let members = g.members(&mixed);
     assert!(members.contains(&outer), "the sub-patch went inside: {members:?}");
     assert!(members.contains(&hex(sink)), "…beside the leaf it was selected with: {members:?}");
@@ -166,7 +158,7 @@ fn a_node_added_inside_an_entered_scope_stays_inside_it_through_undo_and_redo() 
     let g = Goofi::new();
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
-    let scope = group(&g, &[hex(osc), hex(buf)]);
+    let scope = g.group(&[hex(osc), hex(buf)]);
 
     let inner = g.call("node add", j!({ "type": "Buffer", "inst_id": scope, "pos": [10.0, 20.0] }))
         ["uid"].as_str().unwrap().to_string();
@@ -196,7 +188,7 @@ fn removing_a_grouped_member_leaves_no_dangling_entry() {
     let g = Goofi::new();
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
-    let inst = group(&g, &[hex(osc), hex(buf)]);
+    let inst = g.group(&[hex(osc), hex(buf)]);
 
     g.call("node remove", j!({ "node": hex(osc) }));
     assert_eq!(g.members(&inst), vec![hex(buf)], "osc dropped from the scope's members too");
@@ -215,8 +207,7 @@ fn removing_a_grouped_member_leaves_no_dangling_entry() {
     assert_eq!(g.members(&inst), vec![bnd.clone()], "the port is all the scope still holds");
 
     // Standing means usable: a fresh member takes the port that is already there.
-    let member = g.call("node add", j!({ "type": "LFO", "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().expect("a uid").to_string();
+    let member = g.add_in("LFO", &inst);
     wire(&g, &bnd, "out", &member, "out");
     assert_eq!(g.inner(&bnd), Some((member, "out".into())), "the standing port re-wired");
 }
@@ -226,7 +217,7 @@ fn a_cable_onto_a_boundary_stops_at_the_port() {
     let g = Goofi::new();
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
-    let inst = group(&g, &[hex(buf)]); // no links yet, so no auto boundaries
+    let inst = g.group(&[hex(buf)]); // no links yet, so no auto boundaries
     let bnd = boundary(&g, &inst, "in");
     wire(&g, &bnd, "in", &hex(buf), "input");
 
@@ -249,7 +240,7 @@ fn a_boundary_is_authored_wired_and_renamed_without_changing_its_id() {
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
     g.link(osc, "out", buf, "input");
-    let inst = group(&g, &[hex(buf)]);
+    let inst = g.group(&[hex(buf)]);
 
     // Authoring alone gives the sub-patch its slot: the port's record is the facade's slot on the
     // parent canvas, with no inner wire needed.
@@ -260,8 +251,7 @@ fn a_boundary_is_authored_wired_and_renamed_without_changing_its_id() {
     assert!(g.inner(&feed).is_none(), "…while the inner wire is a separate act it has not had yet");
     assert!(g.members(&inst).contains(&feed), "an unwired port is a member like any other");
 
-    // The wire, the label and the pill are three node ops — `compound` is what keeps them one
-    // undo step now that the boundary has no op of its own.
+    // The wire, the label and the pill are three node ops — `compound` keeps them one undo step.
     let bnd = boundary(&g, &inst, "out");
     g.call("compound", j!({ "ops": [
         { "op": "node edit", "payload": { "node": bnd, "name": "wave", "pos": [12.0, 34.0] } },
@@ -286,8 +276,8 @@ fn a_boundary_wires_to_a_nested_scopes_own_port() {
     // A nested sub-patch's collapsed facade handles ARE its own stub ids.
     let g = Goofi::new();
     let buf = g.add("Buffer");
-    let inner = group(&g, &[hex(buf)]);
-    let outer = group(&g, std::slice::from_ref(&inner));
+    let inner = g.group(&[hex(buf)]);
+    let outer = g.group(std::slice::from_ref(&inner));
 
     let ib = boundary(&g, &inner, "out");
     wire(&g, &ib, "out", &hex(buf), "out");
@@ -322,8 +312,7 @@ fn a_boundary_wires_to_a_nested_scopes_own_port() {
 
     // A facade RUNS nothing, so its health is its members' — at ANY depth, which is what a nested
     // scope is here to prove.
-    let boom = g.call("node add", j!({ "type": "_TestFail", "inst_id": inner, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().unwrap().to_string();
+    let boom = g.add_in("_TestFail", &inner);
     let why = g.until("the fault to reach the facades", |g| g.error(uid(&outer)));
     assert_eq!(Some(&why), g.error(uid(&boom)).as_ref(), "in the member's own words");
     assert_eq!(Some(why), g.error(uid(&inner)), "…on the scope it sits in as well as the one above");
@@ -336,7 +325,7 @@ fn unwiring_a_boundary_prunes_its_target_and_keeps_the_pill() {
     // Deleting an In→member edge is an UNWIRE, and `Command::WireStub` is the only door to it.
     let g = Goofi::new();
     let buf = g.add("Buffer");
-    let inst = group(&g, &[hex(buf)]);
+    let inst = g.group(&[hex(buf)]);
     let bnd = boundary(&g, &inst, "in");
     wire(&g, &bnd, "in", &hex(buf), "input");
 
@@ -360,7 +349,7 @@ fn a_boundary_op_refuses_a_port_or_a_target_it_cannot_honour() {
     let g = Goofi::new();
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
-    let inst = group(&g, &[hex(buf)]);
+    let inst = g.group(&[hex(buf)]);
 
     // A port needs the sub-patch it is a port OF; at root it is not a thing that can exist.
     g.refuse("node add", j!({ "type": "InArray", "pos": [0.0, 0.0] }));
@@ -395,7 +384,7 @@ fn an_expression_reads_a_port_and_follows_the_wire_behind_it() {
     g.graph().set_evaluator(Arc::new(FirstVar::default()));
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
-    let inst = group(&g, &[hex(buf)]);
+    let inst = g.group(&[hex(buf)]);
 
     let inp = boundary(&g, &inst, "in");
     wire(&g, &inp, "in", &hex(buf), "input");
@@ -445,8 +434,7 @@ fn an_expression_reads_a_port_and_follows_the_wire_behind_it() {
 
     // A second output makes it ambiguous, and the refusal names the way out — again the node rule.
     // It drains a second member, because one leaf slot sits behind exactly one chain of ports.
-    let other_member = g.call("node add", j!({ "type": "LFO", "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().unwrap().to_string();
+    let other_member = g.add_in("LFO", &inst);
     let second = boundary(&g, &inst, "out");
     g.call("node edit", j!({ "node": second, "name": "other" }));
     wire(&g, &second, "out", &other_member, "out");
@@ -482,8 +470,7 @@ fn an_expression_reads_a_port_and_follows_the_wire_behind_it() {
 
     // A display name is read as an attribute in an expression (`nd('chain').out.drain`), so a name
     // Python cannot parse as one is refused, for every kind of node.
-    // Read once the node is settled: the dump carries its stage, and a boot that no longer waits on
-    // a probe can reach this line while the node is still creating.
+    // Read once the node is settled: the dump carries its stage, which can still be `creating`.
     g.ready(buf);
     let before_bad = g.call("node state", j!({ "node": hex(buf) }))["text"].as_str().unwrap().to_string();
     for bad in ["nd()", "a b", "1st", "a.b", "", "class", "it's"] {
@@ -557,7 +544,7 @@ fn a_port_wears_a_viewer_on_the_stream_it_exposes() {
     let g = Goofi::new();
     let osc = g.add("LFO");
     let buf = g.add("Buffer");
-    let inst = group(&g, &[hex(buf)]);
+    let inst = g.group(&[hex(buf)]);
     let inp = boundary(&g, &inst, "in");
     wire(&g, &inp, "in", &hex(buf), "input");
     g.call("link add", j!({ "from": ep(hex(osc), "out"), "to": ep(&inst, &inp) }));
@@ -642,8 +629,8 @@ fn a_sub_patch_is_copied_whole_and_the_copy_owes_the_original_nothing() {
     g.call("node param edit", j!({ "node": hex(buf), "param": "buffer/size", "expression": "nd('lfo')" }));
     let decoy = g.add("LFO");
     g.call("node edit", j!({ "node": hex(decoy), "name": "out" }));
-    let inner = group(&g, &[hex(buf), hex(lfo), hex(decoy)]);
-    let outer = group(&g, std::slice::from_ref(&inner));
+    let inner = g.group(&[hex(buf), hex(lfo), hex(decoy)]);
+    let outer = g.group(std::slice::from_ref(&inner));
     assert_eq!(g.doc()["nodes"][&outer]["name"], "subpatch1", "the second sub-patch is subpatch1");
 
     let before_nodes = g.nodes().len();
@@ -748,7 +735,7 @@ fn a_sub_patch_is_copied_whole_and_the_copy_owes_the_original_nothing() {
 
     // …and it lands INSIDE a named sub-patch when one is asked for, which is what a paste while
     // entered has to do — the roots go there, and what named a scope in the fragment keeps it.
-    let host = group(&elsewhere, &[elsewhere.add("Buffer")].map(hex));
+    let host = elsewhere.group(&[elsewhere.add("Buffer")].map(hex));
     let nested = elsewhere.call("nodes paste", j!({ "doc": g.call("nodes copy", j!({ "nodes": [inner] }))["doc"],
                                                     "inst_id": host }))["rename"][&inner].as_str().unwrap().to_string();
     assert!(elsewhere.members(&host).contains(&nested), "the pasted root went inside: {:?}", elsewhere.members(&host));
@@ -771,13 +758,12 @@ fn frames_cross_a_boundary_and_stop_when_the_cable_is_cut() {
     // Collapsing the consumer is pure bookkeeping: the wire is the same wire. Asked as a RISING
     // count, because `latest` is sticky — it answers with the last frame forever, so it cannot
     // tell a running stream from one that stopped a moment ago.
-    let inst = group(&g, &[hex(dst)]);
+    let inst = g.group(&[hex(dst)]);
     at_dst.flows(&g, "frames after grouping: grouping did not interrupt the stream");
 
     // A fresh member behind a fresh IN port: nothing feeds it until BOTH sides are wired, and each
     // half alone must leave it quiet rather than half-connected.
-    let mid = g.call("node add", j!({ "type": "_TestEcho", "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().unwrap().to_string();
+    let mid = g.add_in("_TestEcho", &inst);
     let mid_uid = uid(&mid);
     g.ready(mid_uid);
     let at_mid = g.probe(mid_uid, "out");
@@ -800,7 +786,7 @@ fn frames_cross_a_boundary_and_stop_when_the_cable_is_cut() {
     // frames must still arrive — a relay walk that stops at the first hop fails here.
     g.call("link add", j!({ "from": ep(hex(src), "out"), "to": ep(&inst, &port) }));
     g.until("frames again after re-wiring", |_| at_mid.latest());
-    let outer = group(&g, std::slice::from_ref(&inst));
+    let outer = g.group(std::slice::from_ref(&inst));
     at_mid.flows(&g, "frames after nesting: nesting kept the stream alive");
 
     // …and expanding splices the chain back to one hop without dropping a frame.

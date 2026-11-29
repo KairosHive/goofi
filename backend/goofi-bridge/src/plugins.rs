@@ -158,9 +158,10 @@ impl Service {
     fn spawn(
         python: &Path,
         sdk: &Path,
+        id: &str,
+        dir: &Path,
         config: Value,
     ) -> Result<(Arc<Self>, Contributions), String> {
-        let id = config["id"].as_str().unwrap_or_default().to_string();
         // stdout is the protocol channel; what the plugin says on stderr is its log.
         let mut child = goofi_supervisor::child::run(
             format!("plugin {id}"),
@@ -168,11 +169,7 @@ impl Service {
                 .args(["-u", "-m", "goofi_plugin"])
                 .arg(config.to_string())
                 .env("PYTHONPATH", sdk)
-                .current_dir(
-                    config["package_dir"]
-                        .as_str()
-                        .ok_or("missing package path")?,
-                ),
+                .current_dir(dir),
         )
         .source(goofi_supervisor::log::Source::component(&format!("plugin:{id}")))
         .stdin_piped()
@@ -395,8 +392,7 @@ fn run(command: &mut Command) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{} failed ({}):\n{}{}",
-            command.get_program().to_string_lossy(),
+            "{tool} failed ({}):\n{}{}",
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -758,7 +754,7 @@ impl Package {
             python.to_path_buf()
         };
         let config = json!({"id": self.manifest.id, "package_dir": self.root, "data_dir": data, "cache_dir": cache});
-        let (service, mut contributions) = Service::spawn(&interpreter, sdk, config)?;
+        let (service, mut contributions) = Service::spawn(&interpreter, sdk, &self.manifest.id, &self.root, config)?;
         for operation in &mut contributions.ops {
             if !operation.name.split(' ').all(valid_id)
                 || !["read", "effect"].contains(&operation.kind.as_str())

@@ -121,13 +121,7 @@ fn measure(label: &str, len: i64, hops: usize, cap: f64, window: Duration) {
     }
     let emitted = index(last).saturating_sub(first);
     let rate = emitted as f64 / t.elapsed().as_secs_f64();
-    e2e.sort_by(f64::total_cmp);
-    let p50 = |v: &Vec<f64>| {
-        let mut v = v.clone();
-        v.sort_by(f64::total_cmp);
-        percentile(&v, 0.5)
-    };
-    let per_hop: Vec<String> = hop_wait.iter().zip(&hop_run).map(|(w, r)| format!("{:.0}+{:.0}", p50(w), p50(r))).collect();
+    let per_hop: Vec<String> = hop_wait.iter().zip(&hop_run).map(|(w, r)| format!("{:.0}+{:.0}", percentile(w, 0.5), percentile(r, 0.5))).collect();
     println!(
         "{label:<36} {rate:>8.0} frames/s   e2e p50 {:>7.0} µs  p90 {:>7.0} µs  p99 {:>7.0} µs  (n={})  hop p50 wait+run: {}",
         percentile(&e2e, 0.5),

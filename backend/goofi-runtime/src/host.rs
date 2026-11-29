@@ -248,18 +248,24 @@ impl HostExecutor {
         });
         match result {
             Ok(()) => {
+                self.fault = None;
+                // Nothing emitted: no meta to stamp, and the meter moves only on a productive emit.
+                if outputs.values().all(Option::is_none) {
+                    return None;
+                }
                 // The engine's own meta goes on before anything leaves the node — there is no
                 // second stamping site. The clock is read once the run is over: its `procend`.
-                let procend = cx.time.now();
-                let source = self.source();
-                let ufreq = stamp_meta(&mut outputs, cx.now, procend, &cx.uid.to_hex(), source, &mut self.emits, &mut self.meter);
-                for (i, (_, frame)) in outputs.iter().enumerate() {
+                // A gap in `index` means a frame was LOST; `ufreq` is the node's own EMA of the
+                // inter-emit interval, inverted, `None` until the second emit, and never inherited.
+                let run = goofi_core::Run { procstart: cx.now, procend: cx.time.now(), index: self.emits, ufreq: self.meter.note(cx.now, UFREQ_EMA_ALPHA) };
+                self.emits += 1;
+                let (node, source) = (cx.uid.to_hex(), self.source());
+                for (i, (slot, frame)) in outputs.iter().enumerate() {
                     if let Some(frame) = frame {
-                        publish(i, Out::Frame(frame));
+                        publish(i, Out::Frame(&frame.with_stamps(&run, &node, slot, source.clone())));
                     }
                 }
-                self.fault = None;
-                ufreq
+                run.ufreq
             }
             Err(e) => {
                 self.fault = Some(Fault::Process(e.0));
@@ -409,34 +415,6 @@ impl Executor for HostExecutor {
     fn stage(&self) -> NodeStage {
         if self.initialized { NodeStage::Ready } else { NodeStage::Setup }
     }
-}
-
-/// Stamp the engine-owned meta on every frame just emitted, and answer the node's measured rate.
-/// `procstart`, `procend` and `index` are this run's: the patch seconds it began and ended at, and
-/// the node's count of emits, so a gap in the index means a frame was LOST. `ufreq` is the node's
-/// own EMA, never inherited.
-fn stamp_meta(
-    outputs: &mut IndexMap<&'static str, Option<Data>>,
-    procstart: f64,
-    procend: f64,
-    node: &str,
-    source: MetaValue,
-    emits: &mut u64,
-    meter: &mut goofi_supervisor::timing::RateMeter,
-) -> Option<f64> {
-    // Nothing emitted → no meta to stamp, and the meter only advances on a productive emit.
-    if outputs.values().all(|o| o.is_none()) {
-        return None;
-    }
-    // The smoothed inter-emit interval, inverted: `None` until the second emit.
-    let run = goofi_core::Run { procstart, procend, index: *emits, ufreq: meter.note(procstart, UFREQ_EMA_ALPHA) };
-    *emits += 1;
-    for (slot, d) in outputs.iter_mut() {
-        if let Some(d) = d {
-            *d = d.with_stamps(&run, node, slot, source.clone());
-        }
-    }
-    run.ufreq
 }
 
 /// An input frame as a `source` entry names it, off its own stamps: the node and output it came

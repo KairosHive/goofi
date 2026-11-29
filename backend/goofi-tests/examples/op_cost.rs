@@ -16,14 +16,12 @@ fn main() {
             g.call("node param edit", j!({ "node": hex(src), "param": "constant/value", "value": i as f64 * 0.01 }));
             edits.push(t.elapsed().as_secs_f64() * 1e6);
         }
-        edits.sort_by(f64::total_cmp);
         let mut moves: Vec<f64> = Vec::new();
         for i in 0..100u32 {
             let t = Instant::now();
             g.call("node edit", j!({ "node": hex(src), "pos": [i as f64 * 2.0, 0.0] }));
             moves.push(t.elapsed().as_secs_f64() * 1e6);
         }
-        moves.sort_by(f64::total_cmp);
         let t = Instant::now();
         let doc = g.doc();
         let doc_us = t.elapsed().as_secs_f64() * 1e6;

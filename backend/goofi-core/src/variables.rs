@@ -512,7 +512,7 @@ impl VariableStore {
     pub fn new() -> VariableStore {
         let mut s = VariableStore { entries: IndexMap::new(), groups: IndexMap::new(), plane: None, watch: None, version: 0, config: 0, moves: 0 };
         s.reconfigured();
-        s.seed_system(false);
+        s.seed_system();
         s
     }
 
@@ -560,12 +560,8 @@ impl VariableStore {
             .collect();
         self.entries = entries;
         self.groups = s.groups.clone();
-        self.moves += moved.len() as u64;
         for name in moved {
-            self.emit(&name, &self.entries[&name].value);
-            if let Some(watch) = &self.watch {
-                watch(&name);
-            }
+            self.moved(&name);
         }
     }
 
@@ -579,6 +575,15 @@ impl VariableStore {
         self.plane = Some(plane);
         for (name, v) in &self.entries {
             self.emit(name, &v.value);
+        }
+    }
+
+    /// Count a stored value that moved, and send it to the plane and the watch.
+    fn moved(&mut self, name: &str) {
+        self.moves += 1;
+        self.emit(name, &self.entries[name].value);
+        if let Some(watch) = &self.watch {
+            watch(name);
         }
     }
 
@@ -606,19 +611,16 @@ impl VariableStore {
             self.entries.shift_remove(name);
         }
         self.groups.retain(|_, rec| matches!(rec.owner, Some(Owner::Midi(_))));
-        self.seed_system(true);
+        self.seed_system();
     }
 
-    /// Give every missing system variable its default (every one, with `all`) and lock goofi's own
-    /// groups. An EPHEMERAL one is overwritten instead: goofi says what it holds, never a file.
-    fn seed_system(&mut self, all: bool) {
+    /// Give every system variable its default and lock goofi's own groups.
+    fn seed_system(&mut self) {
         for def in SYSTEM_VARIABLES {
-            if all || def.ephemeral || !self.entries.contains_key(def.name) {
-                let mut v = Variable::of((def.value)());
-                v.lock = def.ephemeral.then_some(Lock { config: false, value: true });
-                self.emit(def.name, &v.value);
-                self.entries.insert(def.name.to_string(), v);
-            }
+            let mut v = Variable::of((def.value)());
+            v.lock = def.ephemeral.then_some(Lock { config: false, value: true });
+            self.emit(def.name, &v.value);
+            self.entries.insert(def.name.to_string(), v);
         }
         for group in OWN_GROUPS {
             self.groups.insert(group.to_string(), Group { lock: Lock { config: true, value: false }, ..Group::default() });
@@ -677,11 +679,7 @@ impl VariableStore {
             return false;
         }
         existing.value = value;
-        self.moves += 1;
-        self.emit(name, &self.entries[name].value);
-        if let Some(watch) = &self.watch {
-            watch(name);
-        }
+        self.moved(name);
         true
     }
 
@@ -900,12 +898,8 @@ impl VariableStore {
         } else {
             self.version += 1;
         }
-        self.moves += 1;
-        self.emit(name, &value);
         self.entries[name].value = value;
-        if let Some(watch) = &self.watch {
-            watch(name);
-        }
+        self.moved(name);
         Ok(())
     }
 
@@ -921,12 +915,8 @@ impl VariableStore {
         if self.group_lock(group_of(name)).config {
             return Err(format!("group `{}` is config-locked", group_of(name)));
         }
-        self.moves += 1;
-        self.emit(name, &value);
         self.entries.insert(name.to_string(), Variable::of(value));
-        if let Some(watch) = &self.watch {
-            watch(name);
-        }
+        self.moved(name);
         Ok(())
     }
 

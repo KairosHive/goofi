@@ -94,11 +94,6 @@ impl Hub {
     pub fn receiver(&self, name: &str, depth: usize) -> Receiver {
         Receiver::new(Self::entry(&self.queues, name, || queue::Queue::new(depth)))
     }
-
-    /// A fresh exchange number: what names its mailboxes, unique for the session.
-    pub(crate) fn next_exchange(&self) -> u64 {
-        self.exchanges.fetch_add(1, Ordering::Relaxed)
-    }
 }
 
 /// A path for a file needed for a moment — a `.gfi` packed or uploaded — under the session's

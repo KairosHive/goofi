@@ -1127,20 +1127,6 @@ impl Graph {
             .collect()
     }
 
-    /// The leaves whose bindings read a producer's stream: what a wire made or cut re-derives.
-    fn stream_readers(&self) -> Vec<Uid> {
-        self.readers(|_, t| matches!(t, Target::Node { .. }))
-    }
-
-    /// The leaves whose bindings read one of the params `edited` names: a param read follows an
-    /// authored edit of that param, so each re-derives.
-    fn param_readers(&self, edited: &[(Uid, ParamKey)]) -> Vec<Uid> {
-        if edited.is_empty() {
-            return Vec::new();
-        }
-        self.readers(|consumer, t| self.reads_edited(consumer, t, edited))
-    }
-
     /// Whether `t`, as `consumer` reads it, names a param `edited` holds.
     fn reads_edited(&self, consumer: Uid, t: &Target, edited: &[(Uid, ParamKey)]) -> bool {
         let (uid, group, param) = match t {
@@ -1388,12 +1374,6 @@ impl Graph {
         }
     }
 
-    /// The entry a type reference resolves to, and the id of the engine that advertised it —
-    /// which IS the engine the type belongs to.
-    pub fn library_entry(&self, type_ref: &str) -> Option<(&'static str, LibraryEntry)> {
-        self.resolve_type(type_ref).ok()
-    }
-
     /// The universal param group an engine adds to every one of its nodes. By ENGINE and MANIFEST,
     /// because a name would have to be resolved, and two engines may offer one.
     pub fn universal_decls(&self, engine: &str, manifest: &'static NodeManifest) -> Vec<ParamDecl> {
@@ -1423,12 +1403,12 @@ impl Graph {
                 }
                 let outcome = match &file.read {
                     Ok(read) => engine.register(file, read),
-                    // The latest scan is the answer: a file that no longer reads displaces its type.
-                    Err(reason) => {
-                        engine.remove_type(&file.type_name);
-                        goofi_core::node::Scanned::Unavailable(reason.clone())
-                    }
+                    Err(reason) => goofi_core::node::Scanned::Unavailable(reason.clone()),
                 };
+                // The latest scan is the answer: a file that no longer reads or loads displaces its type.
+                if matches!(outcome, goofi_core::node::Scanned::Unavailable(_)) {
+                    engine.remove_type(&file.type_name);
+                }
                 out.push(goofi_core::node::ScannedType { type_name: goofi_core::node::qualify(engine.id(), &file.type_name), stamp: file.stamp, outcome });
             }
             for engine in &mut self.runtime.engines {
@@ -1436,7 +1416,7 @@ impl Graph {
             }
             self.forget_typed();
             let unavailable = out.iter().filter(|t| matches!(t.outcome, goofi_core::node::Scanned::Unavailable(_))).count();
-            goofi_supervisor::progress::indexed(root, out.len() - unavailable, unavailable);
+            goofi_supervisor::progress::show(goofi_supervisor::progress::Progress::Indexed(root.to_path_buf(), out.len() - unavailable, unavailable));
         }
         self.note_scanned(&out, &held);
         out
@@ -1472,7 +1452,7 @@ impl Graph {
                     self.runtime.unavailable.remove(&t.type_name);
                 }
                 // A name a library still answers is never greyed: one name, one row.
-                goofi_core::node::Scanned::Unavailable(reason) if self.library_entry(&t.type_name).is_none() => {
+                goofi_core::node::Scanned::Unavailable(reason) if self.resolve_type(&t.type_name).is_err() => {
                     // A file that broke keeps the manifest it last loaded: its instances are still
                     // running on it, still wired, and a row with no slots would erase them.
                     let last = held.get(&t.type_name).copied().or_else(|| self.last_owner(&t.type_name));
@@ -1565,7 +1545,7 @@ impl Graph {
 
     /// The engine whose library resolves `type_name`.
     pub fn type_engine(&self, type_name: &str) -> Option<&'static str> {
-        self.library_entry(type_name).map(|(id, _)| id)
+        self.resolve_type(type_name).ok().map(|(id, _)| id)
     }
 
     /// The ONE phrasing for a rejected type, shared by `create_node` and the load gate. An
@@ -1740,7 +1720,7 @@ impl Graph {
 
     /// A TYPE's tier, from whichever engine's library advertises it.
     pub fn type_tier(&self, type_name: &str) -> Option<Isolation> {
-        self.library_entry(type_name).map(|(_, l)| l.isolation.get())
+        self.resolve_type(type_name).ok().map(|(_, l)| l.isolation.get())
     }
 
     /// Derived fresh on read, so a binding that recovers on a node which never runs again still
@@ -1777,17 +1757,17 @@ impl Graph {
     }
     /// The record a fresh instance of `type_name` starts from — the owning engine's own
     /// normalization, resolved without constructing the node. Also what the palette renders.
-    pub fn default_params_of(&self, type_name: &str, supplied: Option<ParamGroups>) -> Result<ParamGroups, String> {
+    pub fn default_params_of(&self, type_name: &str) -> Result<ParamGroups, String> {
         let (id, manifest) = self.owner_of(type_name).ok_or_else(|| self.reject_type(type_name))?;
-        Ok(self.engine(id).expect("the owner named it").normalize_params(manifest, supplied))
+        Ok(self.engine(id).expect("the owner named it").normalize_params(manifest))
     }
 
     /// The engine and manifest a name resolves to — the library's, or the one a greyed name last
     /// had, whose instances are still running on it.
     fn owner_of(&self, type_name: &str) -> Option<(&'static str, &'static NodeManifest)> {
-        match self.library_entry(type_name) {
-            Some((id, entry)) => Some((id, entry.manifest)),
-            None => self.last_owner(type_name),
+        match self.resolve_type(type_name) {
+            Ok((id, entry)) => Some((id, entry.manifest)),
+            Err(_) => self.last_owner(type_name),
         }
     }
 
@@ -1997,7 +1977,7 @@ impl Graph {
     /// The class's params with `values` folded in, each coerced to its declared type; a value
     /// the class does not declare is ignored.
     fn folded(&self, type_ref: &str, values: &doc::Values) -> Result<ParamGroups, String> {
-        let mut params = self.default_params_of(type_ref, None)?;
+        let mut params = self.default_params_of(type_ref)?;
         for (group, names) in values {
             let Some(g) = params.get_mut(group) else { continue };
             for (name, value) in names {
@@ -2029,12 +2009,9 @@ impl Graph {
         if self.name_taken(name, None) {
             return Err(format!("display name `{name}` already in use"));
         }
-        // A facade, a boundary port and a leaf all wear a name in the ONE namespace `nd()` reads,
-        // and now in one map — so the rename is one write and the rewrite below is shared.
+        // A facade, a boundary port and a leaf all wear a name in the ONE namespace `nd()` reads.
         let e = self.entry_mut(uid).ok_or_else(|| format!("no such node {uid}"))?;
         let old_name = std::mem::replace(&mut e.name, name.to_string());
-        // `name_taken` guarantees `name != old_name`, so the rename moved the
-        // display name — propagate it into every expression that referenced it.
         let touched = self.rewrite_nd_refs_for_rename(uid, &old_name, name);
         Ok(touched)
     }
@@ -2151,9 +2128,9 @@ impl Graph {
     }
 
     /// Everything `scope_of` places inside `scope`, ports included — they are members like any
-    /// other node, which is the whole of what a scope holds.
-    pub fn scope_members(&self, scope: Uid) -> Vec<Uid> {
-        self.patch.nodes.keys().copied().filter(|u| self.scope_of(*u) == Some(scope)).collect()
+    /// other node, which is the whole of what a scope holds. `None` is the root.
+    pub fn scope_members(&self, scope: Option<Uid>) -> Vec<Uid> {
+        self.patch.nodes.keys().copied().filter(|u| self.scope_of(*u) == scope).collect()
     }
 
 
@@ -2248,8 +2225,7 @@ impl Graph {
         }
     }
 
-    /// The wire on a port's INSIDE — the member it feeds (an IN port) or drains (an OUT port). An
-    /// ordinary link, so this is a lookup rather than a field beside `links` to keep in step.
+    /// The wire on a port's INSIDE — the member it feeds (an IN port) or drains (an OUT port).
     fn port_inner(&self, port: Uid) -> Option<(Uid, &'static str)> {
         match self.stub(port)?.1.dir {
             Dir::In => self.patch.links.values().find(|l| l.node_out == port).map(|l| (l.node_in, l.slot_in)),
@@ -2292,21 +2268,6 @@ impl Graph {
                 m.inputs.iter().find(|s| s.name == slot).map(|s| SlotFace { name: s.name, kind: s.kind, multi: s.multi })
             }
         }
-    }
-
-    /// Move a node or scope into `scope` (`None` = ROOT) — the one validated re-parent seam.
-    /// Errors on an unknown uid or a `scope` that is not a live scope.
-    pub fn reparent(&mut self, uid: Uid, scope: Option<Uid>) -> Result<(), String> {
-        if !self.patch.nodes.contains_key(&uid) {
-            return Err(format!("reparent: no such node/scope {uid}"));
-        }
-        if let Some(s) = scope {
-            if !self.is_facade(s) {
-                return Err(format!("reparent: no such scope {s}"));
-            }
-        }
-        self.set_member_scope(uid, scope);
-        Ok(())
     }
 
     /// Re-tag a member's scope: the one place membership changes. `None` = ROOT scope.
@@ -2486,7 +2447,7 @@ impl Graph {
         if !self.is_facade(scope) {
             return Err(format!("expand_instance: no such scope {scope}"));
         }
-        let restored = self.scope_members(scope);
+        let restored = self.scope_members(Some(scope));
         let parent = self.scope_of(scope); // the grandparent scope members fall back to
 
         // Every port is about to go, and each carried half a cable on either side of it. Capture the
@@ -2544,17 +2505,25 @@ impl Graph {
     /// its outputs the first wired input of its own whose kind feeds that consumer's slot, so a
     /// chain stays one; a panel bound to a uid the removal takes stops naming it; a port comes off
     /// its scope, a facade tears its subtree down. Nothing live at the uid is the no-op, answered.
-    pub fn remove_entry(&mut self, uid: Uid) -> Result<bool, String> {
+    pub fn remove_entry(&mut self, uid: Uid) -> bool {
         if !self.exists(uid) {
-            return Ok(false);
+            return false;
         }
         let bridges = if self.is_leaf(uid) { self.bridges_around(uid) } else { Vec::new() };
         // A leaf is its own subtree; a facade's is every member to any depth; a port's wires go
         // with it, both halves, and every `nd()` naming it goes unresolvable here.
-        let gone = self.subtree_of(&[uid]);
-        let unbind = self.arrangement().unbind(&gone.iter().copied().collect());
-        for u in gone {
-            self.remove_node(u)?;
+        let gone: HashSet<Uid> = self.subtree_of(&[uid]).into_iter().collect();
+        let unbind = self.arrangement().unbind(&gone);
+        for u in &gone {
+            self.patch.nodes.shift_remove(u);
+            self.release_bindings(*u);
+        }
+        self.runtime.watched.retain(|(u, _)| !gone.contains(u));
+        self.runtime.view_wants.retain(|(u, _), _| !gone.contains(u));
+        // The links touching a removed node go with it: the settle re-plans every consumer slot one
+        // of them fed, and its own thread is halted with its services.
+        if self.patch.links.values().any(|l| gone.contains(&l.node_out) || gone.contains(&l.node_in)) {
+            self.links_mut().retain(|_, l| !gone.contains(&l.node_out) && !gone.contains(&l.node_in));
         }
         for (node_out, slot_out, node_in, slot_in) in bridges {
             let _ = self.add_link(node_out, slot_out, node_in, slot_in);
@@ -2562,7 +2531,7 @@ impl Graph {
         if !unbind.is_empty() {
             self.arrangement_mut().set_contents(&unbind);
         }
-        Ok(true)
+        true
     }
 
     /// The wires a leaf about to go leaves behind: each consumer of one of its outputs is fed by
@@ -2570,39 +2539,21 @@ impl Graph {
     /// slot.
     fn bridges_around(&self, uid: Uid) -> Vec<(Uid, &'static str, Uid, &'static str)> {
         let links = self.links_view();
-        let kind_of = |slots: Vec<(String, String, goofi_core::SlotType)>, name: &str| {
-            slots.into_iter().find(|(n, _, _)| n == name).map(|(_, _, kind)| kind)
-        };
         let sources: Vec<(Uid, &'static str, goofi_core::SlotType)> = self
             .slots(uid, Dir::In)
             .iter()
             .filter_map(|(name, _, _)| links.iter().find(|l| l.node_in == uid && l.slot_in == name.as_str()))
-            .filter_map(|l| kind_of(self.slots(l.node_out, Dir::Out), l.slot_out).map(|kind| (l.node_out, l.slot_out, kind)))
+            .filter_map(|l| self.slot_face(l.node_out, l.slot_out, Dir::Out).map(|f| (l.node_out, l.slot_out, f.kind)))
             .collect();
         links
             .iter()
             .filter(|l| l.node_out == uid && l.node_in != uid)
             .filter_map(|l| {
-                let into = kind_of(self.slots(l.node_in, Dir::In), l.slot_in)?;
+                let into = self.slot_face(l.node_in, l.slot_in, Dir::In)?.kind;
                 let &(node_out, slot_out, _) = sources.iter().find(|(src, _, kind)| *src != l.node_in && kind.feeds(into))?;
                 Some((node_out, slot_out, l.node_in, l.slot_in))
             })
             .collect()
-    }
-
-    pub fn remove_node(&mut self, uid: Uid) -> Result<(), String> {
-        if self.patch.nodes.shift_remove(&uid).is_none() {
-            return Err(format!("no such node {uid}"));
-        }
-        self.runtime.watched.retain(|(u, _)| *u != uid);
-        self.runtime.view_wants.retain(|(u, _), _| *u != uid);
-        self.release_bindings(uid);
-        // The links touching the node go with it: the settle re-plans every consumer slot one
-        // of them fed, and its own thread is halted with its services.
-        if self.patch.links.values().any(|l| l.node_out == uid || l.node_in == uid) {
-            self.links_mut().retain(|_, l| l.node_out != uid && l.node_in != uid);
-        }
-        Ok(())
     }
 
     /// Respawn a node's instance IN PLACE. Everything that identifies it in the patch survives, so
@@ -2611,7 +2562,7 @@ impl Graph {
         // A facade has no thread of its own, so restarting it is restarting what is inside it — to
         // any depth. A port has neither thread nor members, so it is a restart of nothing.
         if self.is_facade(uid) {
-            for m in self.scope_members(uid) {
+            for m in self.scope_members(Some(uid)) {
                 self.restart_node(m)?;
             }
             return Ok(());
@@ -2627,7 +2578,7 @@ impl Graph {
         let (engine, lib) = self.resolve_type(type_ref)?;
         // Only the saved VALUES carry over — bounds, options and variant are the edited file's
         // to state — and a value the class no longer declares goes.
-        let declared = self.default_params_of(type_ref, None)?;
+        let declared = self.default_params_of(type_ref)?;
 
         // A restart is a rebirth at this uid, which settle does: the corpse is halted and the
         // reborn node takes a fresh generation, so it never re-opens names the corpse still holds.
@@ -2842,11 +2793,7 @@ impl Graph {
         let Target::Node { name, slot } = &r.target else { return None };
         let uid = self.uid_by_name(name)?;
         let outputs = self.slots(uid, Dir::Out);
-        let (_, slot, kind) = match (slot, outputs.len()) {
-            (Some(slot), _) => outputs.into_iter().find(|(_, label, _)| label == slot)?,
-            (None, 1) => outputs.into_iter().next()?,
-            (None, _) => return None,
-        };
+        let (_, slot, kind) = pick_output(&outputs, |(_, label, _)| label, slot.as_deref(), "", String::new).ok()?;
         if kind.is_value() {
             return None;
         }
@@ -2941,11 +2888,6 @@ impl Graph {
         Ok((Uid::VARIABLES, goofi_core::variables::slot_name(&key)))
     }
 
-    /// The node output a machine's `nd('name')` term reads, resolved as a param's is.
-    pub fn machine_stream(&self, name: &str, slot: Option<&str>) -> Result<(Uid, &'static str), String> {
-        self.resolve_stream(name, slot)
-    }
-
     /// The param value an `nd('name').params.group.param` term reads, a machine's as a param's.
     pub fn machine_param(&self, name: &str, group: &str, param: &str) -> Result<Param, String> {
         let uid = self.uid_by_name(name).ok_or_else(|| format!("no node named `{name}`"))?;
@@ -3003,7 +2945,7 @@ impl Graph {
 
     /// The producer output a `nd('name')` term names, or why it names none. A bare reference to a
     /// multi-output node is refused HERE — the graph is what knows how many outputs a node has.
-    fn resolve_stream(&self, name: &str, slot: Option<&str>) -> Result<(Uid, &'static str), String> {
+    pub fn resolve_stream(&self, name: &str, slot: Option<&str>) -> Result<(Uid, &'static str), String> {
         let uid = self.uid_by_name(name).ok_or_else(|| format!("no node named `{name}`"))?;
         // The slot vocabulary is one question and the stream behind it another, and every node kind
         // answers both — a leaf, a facade whose outputs are its ports, and a port itself.
@@ -3102,8 +3044,7 @@ impl Graph {
         let (node_out, so) = self.normalise(node_out, slot_out);
         let (node_in, si) = self.normalise(node_in, slot_in);
         let (slot_out, slot_in) = (so.as_str(), si.as_str());
-        // Each slot's face, taken once: it carries both the `&'static` name a link is keyed by and
-        // the dtype the check below needs, so there is no second lookup that could fail on its own.
+        // Each slot's face carries both the `&'static` name a link is keyed by and the dtype the check below needs.
         let out = self
             .slot_face(node_out, slot_out, Dir::Out)
             .ok_or_else(|| format!("no output slot `{slot_out}` on {node_out}"))?;
@@ -3271,10 +3212,10 @@ impl Graph {
                 diff.renamed.iter().flat_map(|(a, b)| [a.as_str(), b.as_str()]).chain(diff.named.iter().map(String::as_str)).collect();
             let mut derive: Vec<Uid> = diff.changed.iter().chain(&diff.removed).copied().collect();
             derive.extend(self.referrers(&names));
-            derive.extend(self.param_readers(&diff.edited));
+            derive.extend(self.readers(|consumer, t| self.reads_edited(consumer, t, &diff.edited)));
             // A stream read resolves through the wires: one made or cut behind a port moves it.
             if diff.relinked {
-                derive.extend(self.stream_readers());
+                derive.extend(self.readers(|_, t| matches!(t, Target::Node { .. })));
             }
             derive
         };
@@ -3331,8 +3272,8 @@ impl Graph {
         let published = {
             let Runtime { generations, instance, engines, watched, bindings, .. } = &mut self.runtime;
             let variables = self.patch.variables.lock();
-            let settled = Settled { bindings, generations, watched, instance, machine_reads: &machine_reads };
-            let view = build_view(&self.patch.nodes, &settled, &typed, &edges, &variables);
+            let nodes = node_views(&self.patch.nodes, bindings, generations, watched, &typed);
+            let view = GraphView::new(instance, &edges, nodes, &variables, &machine_reads);
             for e in engines.iter_mut() {
                 e.settle(&view, &changed);
             }
@@ -3563,7 +3504,7 @@ impl Graph {
             }
             out.push(u);
             if self.is_facade(u) {
-                stack.extend(self.scope_members(u));
+                stack.extend(self.scope_members(Some(u)));
             }
         }
         out
@@ -3573,8 +3514,7 @@ impl Graph {
     /// a clipboard and a patch are ONE format.
     pub fn fragment(&self, uids: &[Uid]) -> doc::PatchDoc {
         let want: HashSet<Uid> = uids.iter().copied().collect();
-        // ONE loop over ONE map: a leaf, a facade and a port are all node records, and membership
-        // rides each record rather than a member list beside what `scope_of` owns.
+        // A leaf, a facade and a port are all node records, and membership rides each record.
         let nodes = self
             .patch
             .nodes
@@ -3582,8 +3522,7 @@ impl Graph {
             .filter(|(u, _)| want.contains(u))
             .map(|(uid, e)| (uid.to_hex(), self.node_record(*uid, e, &|p| want.contains(&p))))
             .collect();
-        // A port's inner wire is a link like any other — the same one `add_link` writes — so a
-        // fragment has one relation kind as well as one entity kind.
+        // A port's inner wire is a link like any other — the same one `add_link` writes.
         let links = self
             .patch
             .links
@@ -3793,7 +3732,7 @@ impl Graph {
                 continue;
             }
             self.resolve_type(&rec.type_id)?;
-            let declared = self.default_params_of(&rec.type_id, None)?;
+            let declared = self.default_params_of(&rec.type_id)?;
             rec.params.retain(|group, names| {
                 names.retain(|name, _| {
                     let kept = declared.get(group).is_some_and(|g| g.contains_key(name));
@@ -3904,7 +3843,11 @@ impl Graph {
             let inner = nodes[*old].scope.as_deref().and_then(|s| idmap.get(s)).copied();
             // A record naming no scope INSIDE the fragment is a root of it, so it lands where the
             // paste was aimed; one naming a scope in here keeps the shape it was copied with.
-            self.reparent(idmap[*old], inner.or(scope))?;
+            let target = inner.or(scope);
+            if let Some(s) = target.filter(|s| !self.is_facade(*s)) {
+                return Err(format!("reparent: no such scope {s}"));
+            }
+            self.set_member_scope(idmap[*old], target);
         }
         for l in doc.links.values() {
             let (Some(no), Some(ni)) = (idmap.get(&l.node_out).copied(), idmap.get(&l.node_in).copied()) else {
@@ -4062,8 +4005,7 @@ impl Graph {
             let (Some(no), Some(ni)) = (idmap.get(&l.node_out).copied(), idmap.get(&l.node_in).copied()) else {
                 continue;
             };
-            // A link with one end on a port IS that port's inner wire — the same dispatch
-            // `add_link` makes, so the file and the op vocabulary say one thing.
+            // A link with one end on a port IS that port's inner wire, as `add_link` makes it.
             if let Err(e) = self.add_link(no, &l.slot_out, ni, &l.slot_in) {
                 warnings.push(format!("link {}.{} > {}.{} dropped: {e}", l.node_out, l.slot_out, l.node_in, l.slot_in));
             }
@@ -4272,26 +4214,15 @@ fn apply_status_to(
     }
 }
 
-/// The runtime's part of a settled view, borrowed apart from the engines the view is handed to.
-struct Settled<'a> {
+/// The settled view's nodes, borrowed from the one model — built at the settle point and nowhere else.
+fn node_views<'a>(
+    nodes: &'a IndexMap<Uid, Arc<NodeEntry>>,
     bindings: &'a HashMap<Uid, HashMap<ParamKey, Binding>>,
     generations: &'a HashMap<Uid, u64>,
     watched: &'a HashSet<(Uid, String)>,
-    instance: &'a str,
-    /// The producer outputs the machines read.
-    machine_reads: &'a [(Uid, &'static str)],
-}
-
-/// The settled view, borrowed from the one model — built at the settle point and nowhere else.
-fn build_view<'a>(
-    nodes: &'a IndexMap<Uid, Arc<NodeEntry>>,
-    settled: &Settled<'a>,
     typed: &'a HashMap<Uid, Arc<ParamGroups>>,
-    edges: &'a [Edge],
-    variables: &'a goofi_core::variables::VariableStore,
-) -> GraphView<'a> {
-    let Settled { bindings, generations, watched, instance, machine_reads } = *settled;
-    let nodes = nodes
+) -> HashMap<Uid, NodeView<'a>> {
+    nodes
         .iter()
         .filter_map(|(uid, e)| {
             let leaf = e.leaf()?;
@@ -4321,8 +4252,7 @@ fn build_view<'a>(
                 },
             ))
         })
-        .collect();
-    GraphView::new(instance, edges, nodes, variables, machine_reads)
+        .collect()
 }
 
 /// One node's current error, derived fresh from the places one can arise. A free function so the

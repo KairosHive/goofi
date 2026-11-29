@@ -307,7 +307,6 @@ impl Gpu {
         pass.draw(0..3, 0..1);
     }
 
-    /// A buffer of `size` bytes, not mapped.
     pub fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
     }

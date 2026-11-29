@@ -241,7 +241,7 @@ fn components(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
 /// Each group of wired members is laid out on its own and the groups stack top to bottom, so
 /// two flows never share a column. Only links join a group; a param's expression does not.
 pub fn arrange_scope(g: &Graph, scope: Option<Uid>) -> Vec<(Uid, [f64; 2])> {
-    let members: Vec<Uid> = g.all_uids().into_iter().filter(|u| g.scope_of(*u) == scope).collect();
+    let members: Vec<Uid> = g.scope_members(scope);
     let index: HashMap<Uid, usize> = members.iter().enumerate().map(|(i, u)| (*u, i)).collect();
     let mut succ = vec![Vec::new(); members.len()];
     for l in g.links_view() {

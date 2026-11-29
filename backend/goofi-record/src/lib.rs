@@ -98,7 +98,6 @@ pub struct Take {
     pub folder: PathBuf,
     name: String,
     patch: Option<PathBuf>,
-    pub started: f64,
     pub begin: Boundary,
     /// Set by the stop, before the engines are flushed: a frame past it is the next take's.
     pub end: Mutex<Option<Boundary>>,
@@ -112,11 +111,6 @@ pub struct Take {
 }
 
 impl Take {
-    /// Whether the stop has delivered every frame of this take to the queues.
-    pub fn stopping(&self) -> bool {
-        self.flushed.load(Ordering::Acquire)
-    }
-
     /// Whether a frame dated `at`, numbered `index`, falls inside this take.
     pub fn holds(&self, timeline: Timeline, at: f64, index: Option<u64>) -> bool {
         let end = *self.end.lock();
@@ -188,18 +182,6 @@ impl Recorder {
         *self.engines.lock() = Some(engines);
     }
 
-    /// Whether a video stream could be opened at all. `record start` asks it, and refuses only a
-    /// recording that would hold nothing else.
-    pub fn can_encode(&self) -> Result<(), String> {
-        self.encoders().probe()
-    }
-
-    /// Choose the encoder for a picture ahead of the take that records it: the choice can take
-    /// a trial of every candidate, which is time a take's first frames do not have.
-    pub fn prepare(&self, size: (u32, u32), fps: f64, quality: VideoQuality) {
-        self.encoders().prepare(size, fps, quality);
-    }
-
     /// Whether a take runs, as a flag an engine's clock reads without a lock.
     pub fn running_flag(&self) -> Arc<AtomicBool> {
         self.running.clone()
@@ -214,12 +196,8 @@ impl Recorder {
         self.take.lock().clone()
     }
 
-    pub(crate) fn encoders(&self) -> Arc<dyn video::Encoders> {
+    pub fn encoders(&self) -> Arc<dyn video::Encoders> {
         self.encoders.lock().clone()
-    }
-
-    pub(crate) fn time(&self) -> &Time {
-        &self.time
     }
 
     /// Park every worker, or let them go. A held recorder's queues fill and overflow at their
@@ -229,10 +207,6 @@ impl Recorder {
         if !held {
             self.poke();
         }
-    }
-
-    pub(crate) fn held(&self) -> bool {
-        self.held.load(Ordering::Acquire)
     }
 
     /// Wake every worker, so one that parks on an empty queue reads what moved.
@@ -332,7 +306,6 @@ impl Recorder {
             folder: folder.clone(),
             name: name.to_string(),
             patch: patch.map(Path::to_path_buf),
-            started,
             begin: Boundary { time: started, block },
             end: Mutex::new(None),
             flushed: AtomicBool::new(false),
@@ -398,7 +371,7 @@ impl Recorder {
             name: take.name.clone(),
             patch: take.patch.as_ref().map(|p| p.display().to_string()),
             origin_utc: stamp_nanos(self.time.wall()),
-            started_utc: stamp(self.time.utc_at(take.started)),
+            started_utc: stamp(self.time.utc_at(take.begin.time)),
             stopped_utc: take.end.lock().map(|end| stamp(self.time.utc_at(end.time))),
             streams,
         }
@@ -460,7 +433,7 @@ impl Recorder {
         Status {
             running: take.is_some(),
             folder: take.as_ref().map(|t| t.folder.clone()),
-            started: take.as_ref().map(|t| t.started),
+            started: take.as_ref().map(|t| t.begin.time),
             streams,
         }
     }

@@ -11,10 +11,6 @@ struct AudioIn {
     held: Vec<Vec<f32>>,
 }
 
-fn read(bytes: &[u8], i: usize) -> f32 {
-    f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("four bytes"))
-}
-
 impl Node for AudioIn {
     fn process(
         &mut self,
@@ -41,9 +37,9 @@ impl Node for AudioIn {
         if self.held.len() != lanes {
             self.held = vec![Vec::new(); lanes];
         }
-        let src = a.as_bytes();
+        let src: Vec<f32> = a.values().collect();
         for (l, lane) in self.held.iter_mut().enumerate() {
-            lane.extend((0..t).map(|i| read(src, l * t + i)));
+            lane.extend_from_slice(&src[l * t..(l + 1) * t]);
         }
         let kept = self.held[0].len();
         let mut shape = shape[..shape.len() - 1].to_vec();

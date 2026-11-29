@@ -24,6 +24,7 @@ goofi-graph = { path = "../goofi-graph" }
 goofi-record = { path = "../goofi-record" }
 goofi-sdk = { path = "../goofi-sdk" }
 goofi-audio = { path = "../engines/goofi-audio" }
+goofi-signal = { path = "../engines/goofi-signal" }
 goofi-window = { path = "../goofi-window" }
 goofi-transport = { path = "../goofi-transport" }
 goofi-agent = { path = "../goofi-agent" }
@@ -65,8 +66,6 @@ bytes = "1"
 unsafe-libopus = "0.2"
 # A `.gfi` no goofi would write: the session scenario makes one by hand to prove the load's refusal.
 zip = { version = "8.6", default-features = false }
-# The Meta map type the codec round-trips.
-indexmap = "2"
 # The golden compares msgpack meta SEMANTICALLY — the two encoders are free to order a map
 # differently, and only a decoded comparison can say so.
 rmpv = "1"

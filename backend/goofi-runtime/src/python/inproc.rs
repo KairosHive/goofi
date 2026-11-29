@@ -2,10 +2,8 @@
 //! pyo3-embedded free-threaded CPython.
 
 mod log;
-mod discover;
 mod expr;
 mod host;
 
-pub use discover::build_routed;
 pub use expr::PyExprEvaluator;
-pub use host::{configure_embedded, PyNode};
+pub use host::{build_routed, configure_embedded, PyNode};

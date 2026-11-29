@@ -99,7 +99,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     }
     // Step: a frame that RESHAPES stays in the same file. The `.npy` is flat and the sidecar's
     // shape line is what splits it, so a node whose shape moves — a filling `Buffer`, a peak
-    // count — no longer mints a file per tick.
+    // count — keeps one file.
     sender.send(array(vec![6], 8.0, 8));
     sender.send(array(vec![6], 9.0, 9));
     until("ten frames to reach the disk", || (written(&rec) == 10).then_some(()));
@@ -480,11 +480,8 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     assert_eq!(g.refuse("record start", j!({ "root": root.path() })), "record start: a recording already runs");
 
     // The drain is what makes an armed slot reach the disk: nothing here writes a frame by hand.
-    let name_of = |g: &goofi_tests::Goofi, hex: &str| -> String {
-        g.doc()["nodes"][hex]["name"].as_str().expect("a name").to_string()
-    };
     let frames = |g: &goofi_tests::Goofi, node: &str| streams_sum(g, Some(node), "frames");
-    let src_name = name_of(&g, &src);
+    let src_name = g.name(&src);
     g.until("the armed slot to reach the disk", |g| (frames(g, &src_name) > 0).then_some(()));
     // A re-armed node's new stream, writing, with the stream the disarm departed closed: that one
     // writes what its queue already held, on its own thread, and the status lists it until it is done.
@@ -499,7 +496,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let late_hex = goofi_tests::hex(late);
     g.ready(late);
     g.call("record arm", j!({ "output": goofi_tests::ep(&late_hex, "out") }));
-    let late_name = name_of(&g, &late_hex);
+    let late_name = g.name(&late_hex);
     g.until("the late arm to reach the disk", |g| (frames(g, &late_name) > 0).then_some(()));
 
     // Step: a rebirth is a real discontinuity, so it is a NEW file and the manifest says why.
@@ -533,7 +530,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.set_param(shader, "common", "width", 32);
     g.set_param(shader, "common", "height", 16);
     g.set_param(shader, "constant", "colour", j!([0.5, 1.0, 1.0, 1.0]));
-    let shader_name = g.doc()["nodes"][&shader_hex]["name"].as_str().expect("a name").to_string();
+    let shader_name = g.name(&shader_hex);
     let stages = |g: &goofi_tests::Goofi| {
         g.call("session status", j!({}))["graphics"]["stages"].as_u64().expect("a stage count")
     };
@@ -547,21 +544,12 @@ fn arming_survives_a_rewire_and_rides_the_document() {
 
     // Step: a resize is a NEW file — a container holds one size — and a readback still in flight
     // from the size before it never lands in the file the new size opened.
-    let videos = |_g: &goofi_tests::Goofi| -> Vec<serde_json::Value> {
-        manifest_at(&folder)["streams"]
-            .as_array()
-            .expect("streams")
-            .iter()
-            .filter(|e| e["node"] == j!(shader_name) && e["engine"] == j!("graphics"))
-            .cloned()
-            .collect()
-    };
     g.set_param(shader, "common", "width", 48);
     g.until("the resized shader to open a second video", |g| {
         goofi_tests::render(g, 1);
-        (videos(g).len() >= 2).then_some(())
+        (mine(&folder, &shader_name).len() >= 2).then_some(())
     });
-    assert_eq!(videos(&g)[0]["closed_because"], j!("resized"), "{:?}", videos(&g)[0]);
+    assert_eq!(mine(&folder, &shader_name)[0]["closed_because"], j!("resized"), "{:?}", mine(&folder, &shader_name)[0]);
     let so_far = frames(&g, &shader_name);
     g.until("the second video to hold frames of its own", |g| {
         goofi_tests::render(g, 1);
@@ -572,7 +560,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // pair that cancels inside one tick and leaves the old encoder open.
     g.until("the disarmed video to be closed", |g| {
         goofi_tests::render(g, 1);
-        videos(g).iter().any(|e| e["closed_because"] == j!("disarmed")).then_some(())
+        mine(&folder, &shader_name).iter().any(|e| e["closed_because"] == j!("disarmed")).then_some(())
     });
 
     // Step: a machine that cannot encode costs the GRAPHICS stream and nothing else. The stream
@@ -647,13 +635,8 @@ fn arming_survives_a_rewire_and_rides_the_document() {
 
     // …and the video the graphics slot left is a file, an instant per encoded frame beside it,
     // and a manifest that says IN WORDS what the encoding cost. Never a bare "lossless".
-    let m = manifest_at(&folder);
-    let video = m["streams"]
-        .as_array()
-        .expect("streams")
-        .iter()
-        .find(|e| e["node"] == j!(shader_name))
-        .expect("the graphics stream is in the one manifest");
+    let videos = mine(&folder, &shader_name);
+    let video = videos.first().expect("the graphics stream is in the one manifest");
     assert_eq!(video["engine"], j!("graphics"), "{video}");
     assert_eq!(video["size"], j!([32, 16]), "{video}");
     let says = video["encoding"].as_str().expect("what the encoding cost, in words");
@@ -666,21 +649,19 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // The sidecar is the ONE shape every stream's is, video included: a line per frame.
     let counted = video["frames"].as_u64().expect("a count");
     assert!(counted >= 4, "every armed tick reached the encoder: {counted}");
-    let instants = beside_instants(&file);
+    let instants: Vec<f64> = sidecar(&file).iter().map(|line| line["t"].as_f64().expect("an instant")).collect();
     // A line per picture, and each says how many of the file's frames it added: a hole in the
     // hand-ticked clock holds the picture before it, and a tick ahead of the rate adds none.
-    assert_eq!(beside_added(&file), counted, "the lines add up to the file's frames");
+    assert_eq!(sidecar(&file).iter().map(|line| line["n"].as_u64().expect("a count")).sum::<u64>(), counted, "the lines add up to the file's frames");
     for pair in instants.windows(2) {
         assert!(pair[1] > pair[0], "the instants are the patch's own seconds, in order: {instants:?}");
     }
 
     // Both videos, each with its own size and its own instants: a resize costs no correspondence.
-    for entry in m["streams"].as_array().expect("streams").iter().filter(|e| {
-        e["node"] == j!(shader_name) && e["engine"] == j!("graphics") && e["frames"] != j!(0)
-    }) {
+    for entry in videos.iter().filter(|e| e["engine"] == j!("graphics") && e["frames"] != j!(0)) {
         let made = std::path::Path::new(&folder).join(entry["file"].as_str().expect("a name"));
         let held = entry["frames"].as_u64().expect("a count");
-        assert_eq!(beside_added(&made), held, "the lines add up to the file's frames: {entry}");
+        assert_eq!(sidecar(&made).iter().map(|line| line["n"].as_u64().expect("a count")).sum::<u64>(), held, "the lines add up to the file's frames: {entry}");
         assert!(held >= 4, "each file holds its own frames: {entry}");
         // Decoded, because only the container itself says whether the frames in it line up: a
         // readback of the wrong size makes a file that still counts but no longer decodes to it.
@@ -715,23 +696,12 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         let fps = entry["fps"].as_f64().expect("the rate the manifest states");
         assert_eq!(rate, format!("{fps}/1"), "the container is timed at the rate the manifest states");
     }
-    let sizes: Vec<&serde_json::Value> = m["streams"]
-        .as_array()
-        .expect("streams")
-        .iter()
-        .filter(|e| e["node"] == j!(shader_name) && e["frames"] != j!(0))
-        .map(|e| &e["size"])
-        .collect();
+    let sizes: Vec<&serde_json::Value> = videos.iter().filter(|e| e["frames"] != j!(0)).map(|e| &e["size"]).collect();
     assert_eq!(sizes, vec![&j!([32, 16]), &j!([48, 16])], "each file says the size it holds");
 
     // …and the stream that could not be encoded is an ENTRY, never a gap the folder leaves
     // unexplained.
-    let refused = m["streams"]
-        .as_array()
-        .expect("streams")
-        .iter()
-        .find(|e| e["node"] == j!(shader_name) && e["frames"] == j!(0))
-        .expect("the stream that never opened is in the manifest too");
+    let refused = videos.iter().find(|e| e["frames"] == j!(0)).expect("the stream that never opened is in the manifest too");
     assert_eq!(refused["closed_because"], j!("never opened"), "{refused}");
     assert!(refused["error"].as_str().is_some_and(|e| e.contains(NoEncoder::WHY)), "{refused}");
 
@@ -825,7 +795,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let index = || probe.latest().and_then(|d| d.meta().index());
     g.call("record arm", j!({ "output": goofi_tests::ep(&fast_hex, "out") }));
     let third = start(&g, j!({ "root": root.path() }));
-    let fast_name = name_of(&g, &fast_hex);
+    let fast_name = g.name(&fast_hex);
     g.until("the third recording to be writing", |g| (frames(g, &fast_name) > 0).then_some(()));
     // The recorder HELD parks every worker, so the producer publishes far past the 64 the queue
     // holds while nothing reads it.
@@ -839,10 +809,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         g.state.recorder.hold(false);
         reached
     };
-    let written = |g: &goofi_tests::Goofi| -> u64 {
-        g.state.recorder.status().streams.iter().filter(|s| s.node == fast_name).map(|s| s.frames).sum()
-    };
-    g.until("the departing feed to be drained and closed", |g| (written(g) == 0).then_some(()));
+    g.until("the departing feed to be drained and closed", |g| (frames(g, &fast_name) == 0).then_some(()));
     g.call("record stop", j!({}));
 
     let entry = mine(&third, &fast_name).pop().expect("one stream");
@@ -865,11 +832,11 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.link(osc, "out", gain, "input");
     g.ready(gain);
     let gain_hex = goofi_tests::hex(gain);
-    let gain_name = name_of(&g, &gain_hex);
+    let gain_name = g.name(&gain_hex);
     g.call("record arm", j!({ "output": goofi_tests::ep(&osc_hex, "out") }));
     g.call("record arm", j!({ "output": goofi_tests::ep(&gain_hex, "out") }));
     let fifth = start(&g, j!({ "root": root.path() }));
-    let osc_name = name_of(&g, &osc_hex);
+    let osc_name = g.name(&osc_hex);
     // ONE drive, then a wait: a poll that drives again outruns the drain by fifty to one.
     goofi_tests::drive(&g, 4_800);
     g.until("the audio engine's blocks to reach the disk", |g| {
@@ -1096,16 +1063,6 @@ fn an_armed_signal_slot_loses_no_tick_to_the_viewer_plane() {
     assert!((from..=to).all(|i| seen.contains(&i)), "the recording queue loses no tick: {from}..={to} in {seen:?}");
 }
 
-/// The frames a video's sidecar says its lines added to the file, summed.
-fn beside_added(file: &std::path::Path) -> u64 {
-    sidecar(file).iter().map(|line| line["n"].as_u64().expect("a count")).sum()
-}
-
-/// A stream's sidecar, read as the instants it carries — the one sidecar shape every kind has.
-fn beside_instants(file: &std::path::Path) -> Vec<f64> {
-    sidecar(file).iter().map(|line| line["t"].as_f64().expect("an instant")).collect()
-}
-
 #[test]
 fn video_quality_is_saved_undone_and_applied_to_each_file() {
     let g = goofi_tests::Goofi::new();
@@ -1166,7 +1123,7 @@ fn video_quality_is_saved_undone_and_applied_to_each_file() {
         let file = std::path::Path::new(&folder).join(stream["file"].as_str().unwrap());
         assert!(file.exists());
         let start = stream["t0_patch"].as_f64().unwrap();
-        assert!(beside_instants(&file).iter().all(|at| *at >= start), "no earlier readback enters the new file");
+        assert!(sidecar(&file).iter().all(|line| line["t"].as_f64().expect("an instant") >= start), "no earlier readback enters the new file");
         assert!(stream.get("error").is_none(), "{stream}");
     }
 }

@@ -162,7 +162,6 @@ impl Data {
     }
 }
 
-/// `np.ascontiguousarray(array)` → `(source dtype, shape, f32 bytes)`, the one numpy→f32 funnel.
 /// One Python value as a frame: a `str`, a `dict` of them, or anything numpy reads as an array.
 pub(crate) fn any_to_core(py: Python<'_>, v: &Bound<'_, PyAny>, meta: Meta) -> PyResult<CoreData> {
     if let Ok(d) = v.cast::<Data>() {
@@ -183,6 +182,7 @@ pub(crate) fn any_to_core(py: Python<'_>, v: &Bound<'_, PyAny>, meta: Meta) -> P
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }
 
+/// `np.ascontiguousarray(array)` → `(source dtype, shape, f32 bytes)`, the one numpy→f32 funnel.
 pub(crate) fn array_to_f32(
     py: Python<'_>,
     array: &Bound<'_, PyAny>,
@@ -194,7 +194,7 @@ pub(crate) fn array_to_f32(
     let raw: Vec<u8> = arr.call_method0("tobytes")?.extract()?;
     let src = SrcDtype::from_numpy_typestr(&dtype_str)
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("unsupported dtype {dtype_str}")))?;
-    let (bytes, _did_cast) = cast_to_f32(src, &raw)
+    let bytes = cast_to_f32(src, &raw)
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
     Ok((src, shape, bytes))
 }

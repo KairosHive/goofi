@@ -307,9 +307,9 @@ pub fn content_hash(d: &Data) -> Result<u64, EncodeError> {
 }
 
 /// A 64-bit hash of the stamps alone, the other half of [`content_hash`].
-pub fn stamp_hash(d: &Data) -> Result<u64, EncodeError> {
+pub fn stamp_hash(meta: &goofi_core::Meta) -> Result<u64, EncodeError> {
     let mut h = Xxh3::new();
-    h.write(&pack(stamps(d.meta()))?);
+    h.write(&pack(stamps(meta))?);
     Ok(h.finish())
 }
 
@@ -317,17 +317,11 @@ pub fn stamp_hash(d: &Data) -> Result<u64, EncodeError> {
 pub fn wire_hashes(frame: &[u8]) -> std::result::Result<(u64, u64, goofi_core::Meta), String> {
     let (tag, meta, body) = split_frame(frame)?;
     let meta = parse_meta(meta)?;
-    let mut said: Vec<(Mp, Mp)> =
-        carried(&meta).into_iter().filter(|(k, _)| !k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k))).collect();
-    said.sort_by(|(a, _), (b, _)| a.as_str().cmp(&b.as_str()));
-    said.push((Mp::from(META_CHANNELS), channels_to_mp(meta.channels())));
     let mut h = Xxh3::new();
     h.write_u8(tag);
-    h.write(&pack(said).map_err(|e| e.to_string())?);
+    h.write(&pack(said(&meta, false)).map_err(|e| e.to_string())?);
     h.write(body);
-    let mut s = Xxh3::new();
-    s.write(&pack(stamps(&meta)).map_err(|e| e.to_string())?);
-    Ok((h.finish(), s.finish(), meta))
+    Ok((h.finish(), stamp_hash(&meta).map_err(|e| e.to_string())?, meta))
 }
 
 /// The stamps of `meta` as a frame of their own, under [`STAMPS_TAG`].
@@ -339,16 +333,18 @@ fn stamps(meta: &goofi_core::Meta) -> Vec<(Mp, Mp)> {
     carried(meta).into_iter().filter(|(k, _)| k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k))).collect()
 }
 
-fn hash_into(d: &Data, h: &mut Xxh3, root: bool) -> Result<(), EncodeError> {
-    h.write_u8(d.dtype_tag());
-    let mut said: Vec<(Mp, Mp)> = carried(d.meta())
-        .into_iter()
-        .filter(|(k, _)| !root || !k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k)))
-        .collect();
+/// What `meta` says, the stamps only `with_stamps`, and the channels last.
+fn said(meta: &goofi_core::Meta, with_stamps: bool) -> Vec<(Mp, Mp)> {
+    let mut said: Vec<(Mp, Mp)> = carried(meta).into_iter().filter(|(k, _)| with_stamps || !k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k))).collect();
     // By key, so a frame that sets the same keys in another order says the same thing.
     said.sort_by(|(a, _), (b, _)| a.as_str().cmp(&b.as_str()));
-    said.push((Mp::from(META_CHANNELS), channels_to_mp(d.meta().channels())));
-    h.write(&pack(said)?);
+    said.push((Mp::from(META_CHANNELS), channels_to_mp(meta.channels())));
+    said
+}
+
+fn hash_into(d: &Data, h: &mut Xxh3, root: bool) -> Result<(), EncodeError> {
+    h.write_u8(d.dtype_tag());
+    h.write(&pack(said(d.meta(), !root))?);
     match d.value() {
         Value::Texture(t) => h.write(&packed("texture", &**t)?),
         Value::Array(store) => {
@@ -635,7 +631,7 @@ fn decode_array_body(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::M
     if src == goofi_core::SrcDtype::F32 {
         return Data::array_shared(shape, buf.clone(), samples, meta).map_err(|e| e.to_string());
     }
-    let (f32_bytes, _did_cast) = goofi_core::cast_to_f32(src, &buf[samples]).map_err(|e| e.to_string())?;
+    let f32_bytes = goofi_core::cast_to_f32(src, &buf[samples]).map_err(|e| e.to_string())?;
     Data::array_f32(shape, f32_bytes, meta).map_err(|e| e.to_string())
 }
 

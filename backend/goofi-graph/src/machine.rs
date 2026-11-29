@@ -1033,15 +1033,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// What `text` reads now, for `me`; one that cannot be read is reported and reads none.
+    fn reported(&self, text: &str, me: &Head, machine: &Machine) -> Option<Data> {
+        self.eval(text, Some((me, machine))).map_err(|why| self.errors.borrow_mut().push(format!("`{text}`: {why}"))).ok()
+    }
+
     /// The truth a condition holds now, for `me`; one that cannot be read is false.
     fn gate(&self, text: &str, me: &Head, machine: &Machine) -> bool {
-        match self.eval(text, Some((me, machine))) {
-            Ok(frame) => control::truth(&frame),
-            Err(why) => {
-                self.errors.borrow_mut().push(format!("`{text}`: {why}"));
-                false
-            }
-        }
+        self.reported(text, me, machine).is_some_and(|frame| control::truth(&frame))
     }
 }
 
@@ -1177,16 +1176,10 @@ fn interval_of(head: &Head, machine: &Machine, ctx: &Ctx) -> f64 {
     if s.interval_expression.is_empty() {
         return s.interval;
     }
-    match ctx.eval(&s.interval_expression, Some((head, machine))) {
-        Ok(frame) => match control::number_of(&frame) {
-            v if v.is_nan() => s.interval,
-            v if v < 0.0 => -1.0,
-            v => v,
-        },
-        Err(why) => {
-            ctx.errors.borrow_mut().push(format!("`{}`: {why}", s.interval_expression));
-            s.interval
-        }
+    match ctx.reported(&s.interval_expression, head, machine).map(|frame| control::number_of(&frame)) {
+        Some(v) if v < 0.0 => -1.0,
+        Some(v) if !v.is_nan() => v,
+        _ => s.interval,
     }
 }
 
@@ -1361,13 +1354,7 @@ fn decide(machine: &Machine, head: &mut Head, ctx: &Ctx, rng: &mut u64) -> Optio
         }
         Decision::Expression if s.expression.is_empty() => None,
         Decision::Expression => {
-            let index = match ctx.eval(&s.expression, Some((head, machine))) {
-                Ok(frame) => control::number_of(&frame),
-                Err(why) => {
-                    ctx.errors.borrow_mut().push(format!("`{}`: {why}", s.expression));
-                    return None;
-                }
-            };
+            let index = control::number_of(&ctx.reported(&s.expression, head, machine)?);
             if index < 0.0 || index.is_nan() {
                 return None;
             }

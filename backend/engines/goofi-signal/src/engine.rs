@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use goofi_core::node::{DrainWaker, Engine, GraphView, IsolationCell, LibraryEntry, NodeManifest, ParamGroups, Status, Uid};
+use goofi_core::node::{Body, DrainWaker, Engine, GraphView, Isolation, IsolationCell, LibraryEntry, NodeFile, NodeManifest, ParamGroups, Read, Scanned, Status, Uid};
 use goofi_runtime::{Handle, HostExecutor, Plane, Shared};
 
 /// A [`goofi_sdk::node::NodeFactory`] shared with the node's own thread, which is where the build happens.
@@ -20,7 +20,7 @@ pub(crate) struct DynType {
 
 pub struct SignalEngine {
     /// What every port of this engine and its nodes is built against.
-    pub(crate) hub: Arc<goofi_transport::Hub>,
+    hub: Arc<goofi_transport::Hub>,
     /// What service names are scoped by — handed down from the graph, whose resolver inputs it is.
     instance: String,
     time: Arc<goofi_supervisor::timing::Time>,
@@ -28,7 +28,7 @@ pub struct SignalEngine {
     hosts: HashMap<Uid, Handle>,
     /// A node was born since the last settle, and owes its runtime a first desired state.
     dirty: bool,
-    pub(crate) dyn_types: HashMap<&'static str, DynType>,
+    dyn_types: HashMap<&'static str, DynType>,
 }
 
 impl SignalEngine {
@@ -56,6 +56,20 @@ impl SignalEngine {
         self.dyn_types.insert(name, DynType { manifest, isolation, factory: Arc::from(factory) }).is_some()
     }
 
+    /// A Python node on the tier its imports allow, and a Rust node that names `goofi_sdk::signal`,
+    /// in this process or in a child.
+    fn load(&mut self, file: &NodeFile, read: &Read) -> Result<(bool, Isolation), String> {
+        let manifest = goofi_core::node::manifest_of(&file.type_name, &read.intro)?;
+        let (factory, tier) = match &read.body {
+            Body::Python { source, interpreter } => {
+                goofi_runtime::python::catalog::factory(self.hub.clone(), manifest, source.clone(), interpreter.clone(), read.intro.gil_safe)
+            }
+            Body::Rust { artifact, host } => goofi_runtime::hosted::factory(self.hub.clone(), artifact.clone(), host.clone(), manifest)?,
+            body => return Err(format!("the signal engine runs Python and Rust nodes, not {}", body.language())),
+        };
+        Ok((self.register_dyn_type(manifest, factory, tier), tier.get()))
+    }
+
     /// The params as this engine counts them: the author's, then the universal `common` group.
     fn decls_of(manifest: &'static NodeManifest) -> Vec<goofi_core::node::ParamDecl> {
         manifest.params.iter().copied().chain(goofi_runtime::common_decls(manifest)).collect()
@@ -71,8 +85,12 @@ impl Engine for SignalEngine {
         self.dirty || self.shared.replan.load(Ordering::Acquire)
     }
 
-    fn register(&mut self, file: &goofi_core::node::NodeFile, read: &goofi_core::node::Read) -> goofi_core::node::Scanned {
-        self.register_file(file, read)
+    /// The latest scan is the answer: a file that does not load displaces a stale registration.
+    fn register(&mut self, file: &NodeFile, read: &Read) -> Scanned {
+        match self.load(file, read) {
+            Ok((replaced, isolation)) => Scanned::Registered { isolation, replaced },
+            Err(reason) => Scanned::Unavailable(reason),
+        }
     }
 
     fn remove_type(&mut self, type_name: &str) -> bool {
@@ -126,7 +144,7 @@ impl Engine for SignalEngine {
     fn settle(&mut self, view: &GraphView<'_>, changed: &[Uid]) {
         self.dirty = false;
         self.shared.replan.store(false, Ordering::Release);
-        let plane = Plane { kind: None, planned: &|_| false, records: true };
+        let plane = Plane { kind: None, planned: &|_| false };
         for uid in changed {
             let (Some(handle), Some(nv)) = (self.hosts.get(uid), view.nodes.get(uid)) else { continue };
             let decls = Self::decls_of(nv.manifest);
@@ -134,8 +152,8 @@ impl Engine for SignalEngine {
         }
     }
 
-    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) -> usize {
-        self.shared.drain(&mut Vec::new(), &|u, born| self.hosts.get(&u).is_some_and(|h| h.born() == born), apply)
+    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) {
+        self.shared.drain(&mut Vec::new(), &|u, born| self.hosts.get(&u).is_some_and(|h| h.born() == born), apply);
     }
 
     fn request(&mut self, uid: Uid, request: goofi_core::node::Request) {

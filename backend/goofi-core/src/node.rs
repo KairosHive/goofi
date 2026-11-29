@@ -15,7 +15,7 @@ pub mod seam;
 pub mod sections;
 pub mod tags;
 pub mod type_id;
-pub use describe::{describe, digest_of, engine_of_folder, folder_of, illegal_param, interned, leak_manifest, manifest_of, node_files, parse_introspection, type_name_of};
+pub use describe::{describe, engine_of_folder, folder_of, illegal_param, interned, leak_manifest, manifest_of, node_files, parse_introspection, type_name_of};
 pub use mailbox::{Expression, Mailbox, Var};
 pub use seam::{
     Edit, Origin, EditorAction,
@@ -56,10 +56,10 @@ impl std::fmt::Display for Uid {
 /// (`as_str`), from one list.
 #[macro_export]
 macro_rules! vocabulary {
-    ($(#[$m:meta])* $name:ident { $($variant:ident => $word:literal),+ $(,)? }) => {
+    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $variant:ident => $word:literal),+ $(,)? }) => {
         $(#[$m])*
         pub enum $name {
-            $($variant),+
+            $($(#[$vm])* $variant),+
         }
         impl $name {
             pub const ALL: &'static [$name] = &[$($name::$variant),+];
@@ -179,6 +179,19 @@ pub enum Role {
     /// node reports and a saved patch leaves it out.
     Held,
 }
+
+/// The two params of a node that takes a variable's wire on its input `value`.
+pub const VARIABLE_FEED: [ParamDecl; 2] = [
+    ParamDecl {
+        doc: Some("the variable's group; the list is the patch's groups"),
+        ..ParamDecl::new("variable", "group", ParamSpec::Str { default: "", options: &[], refresh: true })
+    },
+    ParamDecl {
+        doc: Some("the variable in that group; the list follows the group chosen"),
+        role: Some(Role::Feed { slot: "value", group: "group" }),
+        ..ParamDecl::new("variable", "element", ParamSpec::Str { default: "", options: &[], refresh: true })
+    },
+];
 
 /// Every feed of a manifest: the input slot, the group param's name, and the element param.
 pub fn feed_decls(manifest: &NodeManifest) -> impl Iterator<Item = (&'static str, &'static str, &'static ParamDecl)> {
@@ -380,36 +393,26 @@ pub fn at(ev: &dyn ExprEvaluator, frame: &Data, t: f64, range: (f64, f64)) -> Re
     }
 }
 
+vocabulary! {
 /// Where a node type's code actually runs. This is the ONE owner of that fact: the palette shows
 /// it, the per-node runtime overlay reports it, and a Python type's factory BUILDS from it.
+/// Its word is the wire name: `inspect_type`'s `tier` and the per-node runtime overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Isolation {
+Isolation {
     /// Compiled into the binary, on the engine's own threads.
-    Native,
+    Native => "native",
     /// Python, in the embedded free-threaded interpreter.
-    InProcess,
+    InProcess => "in-process",
     /// Python, in a subprocess with its own GIL.
-    Subprocess,
+    Subprocess => "subprocess",
     /// A `.wgsl` file, run on the GPU by the graphics engine.
-    Shader,
+    Shader => "shader",
     /// Rust, built after boot and run in a child of goofi's own binary.
-    Hosted,
+    Hosted => "hosted",
+}
 }
 
 impl Isolation {
-    pub const ALL: [Isolation; 5] =
-        [Isolation::Native, Isolation::InProcess, Isolation::Subprocess, Isolation::Shader, Isolation::Hosted];
-
-    /// The wire name, shared by `inspect_type`'s `tier` and the per-node runtime overlay.
-    pub fn wire(self) -> &'static str {
-        match self {
-            Isolation::Native => "native",
-            Isolation::InProcess => "in-process",
-            Isolation::Subprocess => "subprocess",
-            Isolation::Shader => "shader",
-            Isolation::Hosted => "hosted",
-        }
-    }
     /// Which language the node is written in — a reading of the tier, never a second field.
     pub fn language(self) -> &'static str {
         match self {
@@ -421,7 +424,7 @@ impl Isolation {
     /// Back from the byte an [`IsolationCell`] holds. Searched, so a tier added to `ALL` needs no
     /// arm here.
     fn from_u8(v: u8) -> Isolation {
-        Isolation::ALL.into_iter().find(|i| *i as u8 == v).unwrap_or(Isolation::Native)
+        Isolation::ALL.iter().copied().find(|i| *i as u8 == v).unwrap_or(Isolation::Native)
     }
 }
 
@@ -499,22 +502,11 @@ impl NodeManifest {
     }
 }
 
-/// Where a node is in its own lifecycle. Two variants rather than the projection's four:
+vocabulary! {
+/// Where a node is in its own lifecycle, by the word the editor draws. Two variants rather than the projection's four:
 /// `creating` is the GRAPH's and `error` is derived from the fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum NodeStage {
-    Setup,
-    Ready,
-}
-
-impl NodeStage {
-    /// The projection the editor draws.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            NodeStage::Setup => "setup",
-            NodeStage::Ready => "ready",
-        }
-    }
+NodeStage { Setup => "setup", Ready => "ready" }
 }
 
 /// What is wrong with a node. Wall-clock `f64` rather than an `Instant`, because a fault is

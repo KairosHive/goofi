@@ -83,7 +83,7 @@ op!(ViewpointEdit, "layout viewpoint edit", 0, ViewpointEditArgs {
 
 /// Land a layout planner's arrangement, and answer with it drawn as `layout inspect` draws it.
 fn apply_layout(tx: &mut Txn, next: goofi_graph::layout::Layout) -> Result<Value, String> {
-    tx.g.arrangement_mut().apply(next);
+    *tx.g.arrangement_mut() = next;
     Ok(json!({ "text": inspect::layout_tree(&tx.g, None) }))
 }
 
@@ -143,12 +143,11 @@ impl WriteOp for PanelAdd {
 impl WriteOp for PanelEdit {
     fn run(tx: &mut Txn, a: PanelEditArgs) -> Result<Value, String> {
         let ty = a.ty.map(|t| t.0);
-        let panel_state = a.state;
-        if ty.is_none() && panel_state.is_none() {
+        if ty.is_none() && a.state.is_none() {
             return Err("give a type, a state, or both".into());
         }
         // A panel bound to a node that is not there renders empty and explains nothing.
-        let named = panel_state
+        let named = a.state
             .as_ref()
             .and_then(|s| s.get("node"))
             .and_then(|v| v.as_str())
@@ -165,10 +164,10 @@ impl WriteOp for PanelEdit {
                 tx.g.arrangement().panel_state(&a.panel).and_then(|s| s.get("node")).and_then(|v| v.as_str())
             })
             .and_then(Uid::from_hex);
-        vocab::check_panel(&tx.state.plugins, &tx.g, ty.as_deref(), panel_state.as_ref(), bound)?;
+        vocab::check_panel(&tx.state.plugins, &tx.g, ty.as_deref(), a.state.as_ref(), bound)?;
         // A panel over one of many instances is born over one, in the step that makes it, so no
         // panel ever waits on a name and no client has to mint one — which would fight undo.
-        let named = |key: &str| panel_state.as_ref().and_then(|s| s.get(key)).is_some();
+        let named = |key: &str| a.state.as_ref().and_then(|s| s.get(key)).is_some();
         // What the panel is born over, made in this same step.
         let mut born: Option<Born> = None;
         let instance: Option<(&str, String)> = match ty.as_deref() {
@@ -195,11 +194,11 @@ impl WriteOp for PanelEdit {
         };
         let panel_state = match instance {
             Some((key, value)) => {
-                let mut s = panel_state.and_then(|s| s.as_object().cloned()).unwrap_or_default();
+                let mut s = a.state.and_then(|s| s.as_object().cloned()).unwrap_or_default();
                 s.insert(key.into(), json!(value));
                 Some(Value::Object(s))
             }
-            None => panel_state,
+            None => a.state,
         };
         let writes = tx.g.arrangement().set_panel(&a.panel, ty.as_deref(), panel_state)?;
         match born {

@@ -37,13 +37,6 @@ pub struct Cell {
     readers: AtomicUsize,
 }
 
-impl Cell {
-    /// The number of the newest payload; zero before any.
-    fn seq(&self) -> u64 {
-        self.latest.load().as_ref().map_or(0, |l| l.seq)
-    }
-}
-
 /// A slot's writer.
 pub struct Publisher {
     cell: Arc<Cell>,
@@ -76,7 +69,7 @@ impl Subscriber {
     pub(crate) fn new(cell: Arc<Cell>) -> Subscriber {
         cell.readers.fetch_add(1, Ordering::Relaxed);
         // A held slot replays its newest payload; any other starts from what comes next.
-        let seen = if cell.held.load(Ordering::Relaxed) { 0 } else { cell.seq() };
+        let seen = if cell.held.load(Ordering::Relaxed) { 0 } else { cell.latest.load().as_ref().map_or(0, |l| l.seq) };
         Subscriber { cell, seen }
     }
 

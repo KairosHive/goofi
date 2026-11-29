@@ -270,21 +270,15 @@ pub fn interned(type_name: &str, digest: u64, build: impl FnOnce() -> NodeManife
     held.entry((type_name.to_string(), digest)).or_insert_with(|| Box::leak(Box::new(build())))
 }
 
-/// A digest of what a manifest is made of, for [`interned`].
-pub fn digest_of(what: &impl std::hash::Hash) -> u64 {
-    use std::hash::Hasher;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    what.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// The `'static NodeManifest` of an introspection, interned by type and declaration; a tag
 /// outside the vocabulary or an [`illegal_param`] refuses it.
 pub fn leak_manifest(
     type_name: String,
     intro: &probe::Introspection,
 ) -> Result<&'static NodeManifest, String> {
-    let digest = digest_of(&serde_json::to_string(intro).map_err(|e| e.to_string())?);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&serde_json::to_string(intro).map_err(|e| e.to_string())?, &mut hasher);
+    let digest = std::hash::Hasher::finish(&hasher);
     let tags = intro
         .tags
         .iter()

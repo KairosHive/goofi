@@ -13,7 +13,7 @@ bytes = "1"
 # A slot's cell: the newest payload, swapped in by its one writer and read by any number of
 # subscribers with no lock on either side, so a producer is never held by a reader.
 arc-swap = "1"
-# The exchange's shared memory and its doorbell socket's readiness.
+# The exchange's shared memory.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

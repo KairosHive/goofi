@@ -54,20 +54,19 @@ impl DrainWaker {
         self.0.ring(0);
     }
 
-    /// Park until a notify or `timeout`, and consume the wake either way. Answers whether a
-    /// notify came, so a caller can tell a quiet window from a wake.
-    pub fn wait_timeout(&self, timeout: Duration) -> bool {
-        !self.0.wait_for(timeout).is_empty()
+    /// Park until a notify or `timeout`, and consume the wake either way.
+    pub fn wait_timeout(&self, timeout: Duration) {
+        self.0.wait_until(std::time::Instant::now() + timeout);
     }
 
-    /// Park until a notify or `deadline`; whether a notify came.
-    pub fn wait_until(&self, deadline: std::time::Instant) -> bool {
-        !self.0.wait_until(deadline).is_empty()
+    /// Park until a notify or `deadline`.
+    pub fn wait_until(&self, deadline: std::time::Instant) {
+        self.0.wait_until(deadline);
     }
 
-    /// Park until no notify has come for `quiet`, or `cap` passes; whether one came at all.
-    pub fn wait_quiet(&self, quiet: Duration, cap: goofi_supervisor::timing::Deadline) -> bool {
-        !self.0.wait_quiet(quiet, cap).is_empty()
+    /// Park until no notify has come for `quiet`, or `cap` passes.
+    pub fn wait_quiet(&self, quiet: Duration, cap: goofi_supervisor::timing::Deadline) {
+        self.0.wait_quiet(quiet, cap);
     }
 }
 
@@ -324,13 +323,10 @@ pub trait Engine: Send {
     fn universal_decls(&self, _manifest: &'static NodeManifest) -> Vec<ParamDecl> {
         Vec::new()
     }
-    /// The declared defaults with `supplied` folded on top, then each universal group rebuilt LAST
-    /// in this engine's order. By MANIFEST, so a type the library no longer answers for still works.
-    fn normalize_params(&self, manifest: &'static NodeManifest, supplied: Option<ParamGroups>) -> ParamGroups {
+    /// The declared defaults, then each universal group rebuilt LAST in this engine's order. By
+    /// MANIFEST, so a type the library no longer answers for still works.
+    fn normalize_params(&self, manifest: &'static NodeManifest) -> ParamGroups {
         let mut params = manifest.default_params();
-        for (group, entries) in supplied.into_iter().flatten() {
-            params.entry(group).or_default().extend(entries);
-        }
         for (group, defaults) in crate::node::params_from_decls(&self.universal_decls(manifest)) {
             let mut held = params.shift_remove(&group).unwrap_or_default();
             let mut page: IndexMap<String, Param> =
@@ -359,7 +355,7 @@ pub trait Engine: Send {
     /// messages — drain collects, settle decides.
     fn settle(&mut self, view: &GraphView<'_>, changed: &[Uid]);
     /// Hand over every queued health report. A pull: the caller owns the pace.
-    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) -> usize;
+    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status));
     /// The facts this engine ALONE decides, such as a rate or a driver, for the graph to write into
     /// `system.*`. Every name must be an ephemeral variable, which no patch carries.
     fn published(&self) -> Vec<(&'static str, crate::Data)> {

@@ -17,7 +17,6 @@ pub struct Introspection {
     #[serde(default)]
     pub tags: Vec<String>,
     /// Whether the node makes frames on its own schedule rather than in answer to an input.
-    /// `serde(default)`: an older wheel emits no key, and a parse failure greys out every node.
     #[serde(default)]
     pub producer: bool,
     /// Whether the node reads its input as the PREVIOUS tick left it: the one kind of node a
@@ -50,7 +49,6 @@ pub struct Slot {
     #[serde(default)]
     pub multi: bool,
     /// Whether the engine refuses to tick the node while this slot's last-store is empty.
-    /// `serde(default)`: an older wheel emits no key, and a parse failure greys out every node.
     #[serde(default)]
     pub required: bool,
 }
@@ -66,7 +64,6 @@ pub struct Param {
     pub group: String,
     pub name: String,
     /// Help text for the UI tooltip.
-    /// `serde(default)`: an older wheel emits no key, and a parse failure greys out every node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
     /// A default expression binding, live from birth — `me.params.…`, `variables.…` and the rest.

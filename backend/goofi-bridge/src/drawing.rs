@@ -5,6 +5,8 @@
 //! Coordinates, width and softness span [`SPAN`] whatever the pad's size; the origin is the top
 //! left, y runs down.
 
+use tiny_skia::LineCap;
+
 /// The square that text coordinates, widths and softness span.
 pub const SPAN: f32 = 1000.0;
 /// The quantum coordinates are held in: 64 to one text unit, so whole text values stay exact.
@@ -14,13 +16,6 @@ const Q: f32 = 64000.0;
 pub enum Ink {
     Rgba([u8; 4]),
     Erase,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Cap {
-    Round,
-    Butt,
-    Square,
 }
 
 /// Dash patterns in multiples of the width: dash is 3 on 2 off, dot is 1 on 2 off.
@@ -36,7 +31,7 @@ pub struct Stroke {
     pub ink: Ink,
     pub width: u16,
     pub soft: u16,
-    pub cap: Cap,
+    pub cap: LineCap,
     pub dash: Dash,
 }
 
@@ -69,7 +64,7 @@ pub struct Op {
     pub kind: Kind,
 }
 
-const CAPS: [(Cap, &str); 3] = [(Cap::Round, "round"), (Cap::Butt, "butt"), (Cap::Square, "square")];
+const CAPS: [(LineCap, &str); 3] = [(LineCap::Round, "round"), (LineCap::Butt, "butt"), (LineCap::Square, "square")];
 const DASHES: [(Dash, &str); 3] = [(Dash::Solid, "solid"), (Dash::Dashed, "dash"), (Dash::Dot, "dot")];
 fn check_path(path: &[Segment]) -> Result<(), String> {
     match path.first() {
@@ -126,7 +121,7 @@ fn parse_op(words: &[&str]) -> Result<Op, String> {
     let path: Vec<&str> = w.collect();
     let mut head = head.into_iter();
     let mut ink = Ink::Rgba([0, 0, 0, 255]);
-    let mut stroke = Stroke { ink, width: quantize("10", "width")?, soft: 0, cap: Cap::Round, dash: Dash::Solid };
+    let mut stroke = Stroke { ink, width: quantize("10", "width")?, soft: 0, cap: LineCap::Round, dash: Dash::Solid };
     while let Some(word) = head.next() {
         if let Some(i) = parse_ink(word) {
             ink = i;
@@ -204,7 +199,7 @@ pub fn parse(text: &str) -> Result<Vec<Op>, String> {
 /// `ops` drawn onto `sheet`, an `[height, width, 4]` straight RGBA array in 0..1, row 0 the top:
 /// the array after the strokes, in the same form.
 pub fn raster(sheet: &[f32], width: u32, height: u32, ops: &[Op]) -> Result<Vec<f32>, String> {
-    use tiny_skia::{BlendMode, ColorU8, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, StrokeDash, Transform};
+    use tiny_skia::{BlendMode, ColorU8, FillRule, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, StrokeDash, Transform};
     let texels = (width as usize) * (height as usize);
     if sheet.len() != texels * 4 {
         return Err(format!("a {width}x{height} pad holds {} numbers, not {}", texels * 4, sheet.len()));
@@ -259,11 +254,7 @@ pub fn raster(sheet: &[f32], width: u32, height: u32, ops: &[Op]) -> Result<Vec<
                 let w = (s.width as f32 * scale).max(0.5);
                 let pen = tiny_skia::Stroke {
                     width: w,
-                    line_cap: match s.cap {
-                        Cap::Round => LineCap::Round,
-                        Cap::Butt => LineCap::Butt,
-                        Cap::Square => LineCap::Square,
-                    },
+                    line_cap: s.cap,
                     line_join: LineJoin::Round,
                     dash: match s.dash {
                         Dash::Solid => None,

@@ -4,7 +4,7 @@
 
 use goofi_codec::{encode_f16, encode_u8, split_frame, ALIGN, HEADER_SIZE};
 use goofi_core::{Axes, Axis, Coord, Data, Meta, MetaValue, Value};
-use indexmap::IndexMap;
+use goofi_core::indexmap::IndexMap;
 
 fn encode(d: &Data) -> Vec<u8> {
     goofi_codec::encode(d).expect("a frame that crosses")

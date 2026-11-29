@@ -556,6 +556,23 @@ impl Instance {
         let (Ok(mut writing), Ok(held)) = (stream.try_clone(), stream.try_clone()) else { return };
         let seat = self.seats.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = sync_channel::<Out>(OUTPUT_BACKLOG);
+        let writer = worker::spawn("goofi-agent-view", move || {
+            let send = |w: &mut TcpStream, f: Frame| f.write(w).is_ok();
+            while let Ok(out) = rx.recv() {
+                let ok = match out {
+                    Out::Bytes(b) => send(&mut writing, Frame::Bytes(b)),
+                    Out::Size(cols, rows) => send(&mut writing, Frame::Control(json!({ "op": "size", "cols": cols, "rows": rows }))),
+                    Out::Exit(code) => {
+                        let _ = send(&mut writing, Frame::Control(json!({ "exit_code": code })));
+                        false
+                    }
+                };
+                if !ok {
+                    break;
+                }
+            }
+            let _ = writing.shutdown(std::net::Shutdown::Write);
+        });
         {
             // Seed the tail, the settled size and the exit in a settle's lock order (size, then
             // fanout): a view that arrives on a settled size gets no change event.
@@ -570,29 +587,9 @@ impl Instance {
             if let Some(code) = fanout.exited {
                 let _ = tx.try_send(Out::Exit(code));
             }
-            fanout.views.push((seat, tx, held, None));
+            fanout.views.push((seat, tx, held, writer.as_ref().ok().map(|w| w.done())));
         }
-        let writer = worker::spawn("goofi-agent-view", move || {
-            let send = |w: &mut TcpStream, f: Frame| f.write(w).is_ok();
-            while let Ok(out) = rx.recv() {
-                let ok = match out {
-                    Out::Bytes(b) => send(&mut writing, Frame::Bytes(b)),
-                    Out::Size(cols, rows) => send(&mut writing, size_frame(cols, rows)),
-                    Out::Exit(code) => {
-                        let _ = send(&mut writing, Frame::Control(json!({ "exit_code": code })));
-                        false
-                    }
-                };
-                if !ok {
-                    break;
-                }
-            }
-            let _ = writing.shutdown(std::net::Shutdown::Write);
-        });
         if let Ok(writer) = writer {
-            if let Some(view) = self.fanout.lock().views.iter_mut().find(|v| v.0 == seat) {
-                view.3 = Some(writer.done());
-            }
             self.workers.adopt(writer);
         }
         let inst = self.clone();
@@ -764,10 +761,6 @@ impl Instance {
         self.hang_up();
         self.workers.close(deadline.left());
     }
-}
-
-fn size_frame(cols: u16, rows: u16) -> Frame {
-    Frame::Control(json!({ "op": "size", "cols": cols, "rows": rows }))
 }
 
 /// The terminal size every view of one instance shares: a PTY has ONE window, so the last view to

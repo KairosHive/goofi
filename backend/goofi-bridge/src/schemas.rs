@@ -293,7 +293,7 @@ pub fn palette_row(g: &Graph, engine: &str, ty: &str, m: Option<&'static NodeMan
         info["output_slots"] = m.map_or_else(|| json!({}), |m| slot_map(m.outputs.iter().map(|s| (s.name, s.kind.name()))));
         // The owning engine's own normalization, so palette and instance agree.
         info["params"] = m.map_or_else(|| json!({}), |m| {
-            describe_params(g, engine, &g.default_params_of(ty, None).unwrap_or_default(), m)
+            describe_params(g, engine, &g.default_params_of(ty).unwrap_or_default(), m)
         });
     }
     info
@@ -327,23 +327,13 @@ pub fn catalog_types(g: &Graph, d: Detail) -> Value {
     Value::Array(items.into_iter().map(|(_, _, v)| v).collect())
 }
 
-/// The per-node RUNTIME overlay that never enters the doc; its live stream pushes only
-/// transitions. EVERY node is in it, so a client never works out a facade's or a port's.
-pub fn runtime_overlay(g: &Graph) -> Value {
-    let mut m = Map::new();
-    for uid in g.all_uids() {
-        m.insert(uid.to_hex(), runtime_json(g, uid));
-    }
-    Value::Object(m)
-}
-
 /// The `{stage, error, runtime}` triple, ONE spelling for every wire site that carries it.
 /// `runtime` is absent for a port and a facade, which run nowhere — as `stage` is for inspect.
 pub(crate) fn runtime_json(g: &Graph, uid: Uid) -> Value {
     json!({
         "stage": g.node_stage(uid),
         "error": g.last_error(uid),
-        "runtime": g.node_tier(uid).map(goofi_core::node::Isolation::wire),
+        "runtime": g.node_tier(uid).map(goofi_core::node::Isolation::as_str),
     })
 }
 
@@ -361,7 +351,9 @@ pub fn snapshot(
         "instance_id": &*state.instance_id,
         // The document this session frame goes with; a replica behind it is still mid-load.
         "doc_version": state.doc.lock().version(),
-        "runtime": runtime_overlay(g),
+        // The per-node RUNTIME overlay that never enters the doc; its live stream pushes only
+        // transitions. EVERY node is in it, so a client never works out a facade's or a port's.
+        "runtime": g.all_uids().into_iter().map(|uid| (uid.to_hex(), runtime_json(g, uid))).collect::<Map<String, Value>>(),
         "record": crate::ops::record::record_state_at(state, g.time().now()),
         // Seeded for the same reason the runtime overlay is: `harness_changed` pushes transitions.
         "harnesses": harnesses,
@@ -431,7 +423,7 @@ pub fn typescript() -> String {
         ParamKind::decl(&cfg),
     ];
     let body = decls.iter().map(|d| format!("export {d}\n")).collect::<String>();
-    let tiers = goofi_core::node::Isolation::ALL.iter().map(|i| format!("'{}'", i.wire())).collect::<Vec<_>>().join(" | ");
+    let tiers = goofi_core::node::Isolation::ALL.iter().map(|i| format!("'{}'", i.as_str())).collect::<Vec<_>>().join(" | ");
     format!(
         "// GENERATED from the Rust types in goofi-core, goofi-graph and goofi-bridge — do not edit by\n\
          // hand. The document, its deltas, a variable and a param descriptor are each declared once,\n\

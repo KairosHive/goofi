@@ -7,7 +7,6 @@ license.workspace = true
 [dependencies]
 goofi-supervisor = { path = "../../goofi-supervisor" }
 goofi-core = { path = "../../goofi-core" }
-# The node contract its factories build.
 goofi-sdk = { path = "../../goofi-sdk" }
 goofi-transport = { path = "../../goofi-transport" }
 goofi-runtime = { path = "../../goofi-runtime" }

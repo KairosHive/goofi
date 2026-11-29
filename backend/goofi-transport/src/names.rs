@@ -21,7 +21,7 @@ pub fn service_base(instance: &str, uid: Uid, gen: u64) -> String {
     format!("{instance}_{}_{gen}", uid.to_hex())
 }
 
-/// The one event service a node parks on for its whole life (§3.2).
+/// The one event service a node parks on for its whole life.
 pub fn door_service(base: &str) -> ServiceName {
     format!("goofi_{base}_door")
 }

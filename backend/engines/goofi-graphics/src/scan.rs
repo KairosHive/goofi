@@ -100,7 +100,6 @@ impl GraphicsEngine {
                 Scanned::Registered { isolation: self.classes[name].isolation.get(), replaced }
             }
             Err(reason) => {
-                self.classes.remove(name.as_str());
                 self.stamps.remove(name);
                 Scanned::Unavailable(reason)
             }

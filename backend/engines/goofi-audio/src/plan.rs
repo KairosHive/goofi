@@ -116,13 +116,6 @@ fn alloc(channels: u16, len: &mut usize) -> Region {
     at
 }
 
-/// A strip of plain floats, for what is one value per block rather than one per frame.
-fn alloc_strip(floats: usize, len: &mut usize) -> Region {
-    let at = *len;
-    *len += floats;
-    at
-}
-
 /// One jack's source: silence, its one producer's region, or a sum — which one part also takes
 /// when it is this node's own output, so a self-loop never reads and writes one region at once.
 fn source_of(parts: Vec<(Region, u16)>, own: &[Region], len: &mut usize) -> Source {
@@ -148,9 +141,9 @@ pub fn compile(
     view: &GraphView<'_>,
     all: &HashMap<Uid, Instance>,
     silent: &[Uid],
-    disabled: &HashMap<Uid, String>,
+    disabled: &HashSet<Uid>,
 ) -> (Plan, Vec<(Uid, String)>) {
-    let live: HashMap<Uid, &Instance> = all.iter().filter(|(u, _)| !disabled.contains_key(u)).map(|(u, i)| (*u, i)).collect();
+    let live: HashMap<Uid, &Instance> = all.iter().filter(|(u, _)| !disabled.contains(u)).map(|(u, i)| (*u, i)).collect();
     let live = &live;
     let mut wires: HashMap<(Uid, &str), Vec<(Uid, &'static str)>> = HashMap::new();
     for e in view.edges {
@@ -274,7 +267,8 @@ pub fn compile(
             }
         }
         let audio_params = inst.twin.audio_params(params.len()).min(params.len());
-        let scalars_at = alloc_strip(params.len(), &mut plan.arena_len);
+        let scalars_at = plan.arena_len;
+        plan.arena_len += params.len();
         plan.stages.push(Stage { idx: inst.idx, serial: inst.serial, ins, params, outs, audio_params, scalars_at });
     }
     // Stable, so a level keeps the order it had: a later level is always further down the order.

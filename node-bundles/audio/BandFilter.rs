@@ -1,5 +1,5 @@
 use goofi_sdk::audio::goofi_core::SlotType;
-use goofi_sdk::audio::{Face, band_partial, band_volts, hz_of, AudioNode, Block, Lanes, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Tag,
+use goofi_sdk::audio::{Face, band, hz_of, AudioNode, Block, Lanes, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Svf, Tag,
     BLOCK,
 };
 
@@ -8,34 +8,16 @@ goofi_sdk::audio::params! {
         doc: Some("what each band is worth; an audio reference is one band per channel, and one number opens them all"),
         ..ParamDecl::new("band", "gains", ParamSpec::Num { default: &[1.0], min: 0.0, max: 4.0, int: false, options: &[], face: Face::Plain })
     },
-    PITCH = ParamDecl {
-        doc: Some("in `harmonic`, what the bands stand on, in volts per octave; an audio reference is one voice per channel"),
-        ..ParamDecl::new("band", "pitch", ParamSpec::Num { default: &[0.0], min: -6.0, max: 6.5, int: false, options: &[], face: Face::Plain })
-    },
-    GATE = ParamDecl {
-        doc: Some("in `harmonic`, what one voice's partials are worth — a released note keeps its pitch, so this is what lets it go; `MidiIn.gate` drops it at once and an `Env` fades it"),
-        ..ParamDecl::new("band", "gate", ParamSpec::Num { default: &[1.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
-    },
+    PITCH = band::PITCH,
+    GATE = band::GATE,
     BANDS = ParamDecl {
         doc: Some("how many bands the input is split into, while nothing drives `gains`; a shape that does is as wide as it is"),
         ..ParamDecl::new("band", "bands", ParamSpec::Num { default: &[16.0], min: 2.0, max: 128.0, int: true, options: &[], face: Face::Plain })
     },
-    LOW = ParamDecl {
-        doc: Some("in `spread`, the lowest band's centre in volts per octave, 0 at C4 — the same units as `Osc.pitch`"),
-        ..ParamDecl::new("band", "low", ParamSpec::Num { default: &[-1.5], min: -6.0, max: 6.5, int: false, options: &[], face: Face::Plain })
-    },
-    HIGH = ParamDecl {
-        doc: Some("in `spread`, the highest band's centre; the rest sit evenly between, so a band is a fixed interval"),
-        ..ParamDecl::new("band", "high", ParamSpec::Num { default: &[4.25], min: -6.0, max: 6.5, int: false, options: &[], face: Face::Plain })
-    },
-    Q = ParamDecl {
-        doc: Some("how narrow one band is; near 4 the default sixteen meet without a gap"),
-        ..ParamDecl::new("band", "q", ParamSpec::Num { default: &[4.0], min: 0.5, max: 20.0, int: false, options: &[], face: Face::Plain })
-    },
-    LAYOUT = ParamDecl {
-        doc: Some("where the bands sit: `spread` evenly from `low` to `high`, or `harmonic` on the partials of `pitch`"),
-        ..ParamDecl::new("band", "layout", ParamSpec::Str { default: "spread", options: &["spread", "harmonic"], refresh: false })
-    },
+    LOW = band::LOW,
+    HIGH = band::HIGH,
+    Q = band::Q,
+    LAYOUT = band::LAYOUT,
 }
 
 static INS: &[SlotDecl] =
@@ -62,8 +44,7 @@ static MANIFEST: Manifest = Manifest {
 struct BandFilter {
     rate: f32,
     /// One state-variable filter per band per channel, channel-major.
-    ic1: Lanes<f32>,
-    ic2: Lanes<f32>,
+    svf: Lanes<Svf>,
 }
 
 impl AudioNode for BandFilter {
@@ -92,36 +73,22 @@ impl AudioNode for BandFilter {
             false => (b.scalars[P::BANDS] as usize).max(1),
         };
         let harmonic = b.scalars[P::LAYOUT] as u8 == 1;
-        let voices = pitch.channels() as usize;
         let out = &mut b.outs[0];
         let width = out.channels() as usize;
-        let (ic1s, ic2s) = (self.ic1.fit(bands * width), self.ic2.fit(bands * width));
+        let svfs = self.svf.fit(bands * width);
         for c in 0..width {
             let x = input.chan(c);
-            let (ic1s, ic2s) = (&mut ic1s[c * bands..(c + 1) * bands], &mut ic2s[c * bands..(c + 1) * bands]);
+            let svfs = &mut svfs[c * bands..(c + 1) * bands];
             let y = out.chan_mut(c);
             y.fill(0.0);
             for band in 0..bands {
                 // The bank re-tunes once a block: a note lands on a block edge, and a tan per
                 // sample per band buys nothing for it.
-                let (volts, voiced) = match harmonic {
-                    true => {
-                        let (voice, partial) = band_partial(band, voices);
-                        (pitch.chan(voice)[0] + partial, gate.chan(voice)[0])
-                    }
-                    false => (band_volts(band, bands, low, high), 1.0),
-                };
-                let f = hz_of(volts).clamp(1.0, 0.45 * rate);
-                let g = (std::f32::consts::PI * f / rate).tan();
-                let a1 = 1.0 / (1.0 + g * (g + k));
-                let (a2, a3) = (g * a1, g * g * a1);
-                let (ic1, ic2, gain) = (&mut ic1s[band], &mut ic2s[band], gains.chan(band));
+                let (volts, voiced) = band::centre(band, bands, harmonic, low, high, pitch, gate);
+                let a = Svf::tune(hz_of(volts), k, rate);
+                let (svf, gain) = (&mut svfs[band], gains.chan(band));
                 for i in 0..BLOCK {
-                    let v3 = x[i] - *ic2;
-                    let v1 = a1 * *ic1 + a2 * v3;
-                    let v2 = *ic2 + a2 * *ic1 + a3 * v3;
-                    *ic1 = 2.0 * v1 - *ic1;
-                    *ic2 = 2.0 * v2 - *ic2;
+                    let (v1, _) = svf.step(a, x[i]);
                     // `k * v1` is the band at unity, where `Filter`'s own band output peaks at `q`.
                     y[i] += k * v1 * gain[i] * voiced;
                 }

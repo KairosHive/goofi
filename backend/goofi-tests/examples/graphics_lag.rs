@@ -40,7 +40,6 @@ async fn probe(label: &str, size: i64, spec: serde_json::Value, box_: usize, vie
         arrivals.push(last.elapsed().as_secs_f64() * 1e3);
         last = Instant::now();
     }
-    arrivals.sort_by(f64::total_cmp);
     let rate = arrivals.len() as f64 / t.elapsed().as_secs_f64();
     // Edit-to-pixel latency: a new red, and the first frame that carries it.
     let mut lat: Vec<f64> = Vec::new();
@@ -51,7 +50,6 @@ async fn probe(label: &str, size: i64, spec: serde_json::Value, box_: usize, vie
         viewer.until(|d| (red(d) - want).abs() < 0.01).await;
         lat.push(t.elapsed().as_secs_f64() * 1e3);
     }
-    lat.sort_by(f64::total_cmp);
     let status = g.call("session status", j!({}));
     println!(
         "{label:<22} {size}² -> {:?} cap {viewer_fps:>2}: {rate:>5.1} frames/s  gap p50 {:>5.1} ms p99 {:>6.1} ms  edit->pixel p50 {:>6.1} ms p90 {:>6.1} ms max {:>6.1} ms  tick max {} µs",

@@ -233,8 +233,8 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn of(bytes: &[u8]) -> Stream {
-        Stream { bytes: RefCell::new(bytes.to_vec()), pos: Cell::new(0) }
+    pub fn of(bytes: &[u8]) -> ComPtr<IBStream> {
+        ComWrapper::new(Stream { bytes: RefCell::new(bytes.to_vec()), pos: Cell::new(0) }).to_com_ptr().expect("a stream is an IBStream")
     }
 }
 

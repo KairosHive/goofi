@@ -29,8 +29,7 @@ fn size(g: &Goofi, node: Uid, width: u32, height: u32) {
     g.set_param(node, "common", "height", height);
 }
 
-/// The texel at `(row, col)`: four floats, row 0 the top. Read off the bytes in place: a 1024²
-/// frame is 16 MB, and decoding all of it to reach one texel is what made this suite slow.
+/// The texel at `(row, col)`: four floats, row 0 the top, read in place (a 1024² frame is 16 MB).
 fn px(d: &goofi_core::Data, row: usize, col: usize) -> [f32; 4] {
     let s = shape(d);
     let goofi_core::Value::Array(a) = d.value() else { panic!("not an array: {d:?}") };

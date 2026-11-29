@@ -3,8 +3,7 @@ name = "goofi-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# What a bare `cargo run` resolves to. The other two binaries are goofi-init, named explicitly
-# once per clone, and the suite's vst3scan fixture — neither is what "run goofi" means.
+# What a bare `cargo run` resolves to, not goofi-init or a fixture binary of the suite.
 default-run = "goofi"
 
 [[bin]]
@@ -25,11 +24,6 @@ goofi-runtime = { path = "../goofi-runtime" }
 goofi-audio = { path = "../engines/goofi-audio" }
 goofi-window = { path = "../goofi-window" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
-# BOTH Python node tiers + the param-expression evaluator. ON by default: `cargo run -p
-# goofi-init` creates the free-threaded venv in goofi's runtime and the `.cargo/config.toml` that
-# points pyo3 at it, so `cargo run` needs no env vars. The build script only CHECKS that this happened — it
-# cannot provision, because cargo reads that config once, at startup. Build a pure-native binary
-# (no Python, no interpreter needed) with `--no-default-features`.
 # How a development build is provisioned, and the requirements check the scan shares with it.
 goofi-init = { path = "../goofi-init" }
 # The terminal width the human style lays out for.

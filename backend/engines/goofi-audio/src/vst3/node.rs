@@ -316,13 +316,9 @@ impl Live {
         if bytes.is_empty() {
             return;
         }
-        let stream = ComWrapper::new(Stream::of(bytes));
-        let ptr = stream.to_com_ptr::<IBStream>().expect("a stream is an IBStream");
-        unsafe { self.component.setState(ptr.as_ptr()) };
+        unsafe { self.component.setState(Stream::of(bytes).as_ptr()) };
         if let Some(controller) = &self.controller {
-            let stream = ComWrapper::new(Stream::of(bytes));
-            let ptr = stream.to_com_ptr::<IBStream>().expect("a stream is an IBStream");
-            unsafe { controller.setComponentState(ptr.as_ptr()) };
+            unsafe { controller.setComponentState(Stream::of(bytes).as_ptr()) };
         }
     }
 
@@ -503,12 +499,8 @@ pub(super) unsafe fn pair(
         }
         _ => None,
     };
-    let state = ComWrapper::new(Stream::default());
-    if let Some(s) = state.to_com_ptr::<IBStream>() {
-        if component.getState(s.as_ptr()) == kResultOk {
-            s.seek(0, IBStream_::IStreamSeekMode_::kIBSeekSet as int32, std::ptr::null_mut());
-            controller.setComponentState(s.as_ptr());
-        }
+    if let Some(state) = state_of(component) {
+        controller.setComponentState(Stream::of(&state).as_ptr());
     }
     (Some(controller), wired)
 }

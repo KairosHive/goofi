@@ -28,7 +28,17 @@ pub const fn manifest(
 
 fn add(g: &mut Graph, manifest: NodeManifest, make: fn() -> Box<dyn Node>) {
     let manifest: &'static NodeManifest = Box::leak(Box::new(manifest));
-    goofi_bridge::register_dyn_type(g, manifest, Box::new(move |_| make()), &goofi_core::node::NATIVE);
+    register_dyn(g, manifest, Box::new(move |_| make()), &goofi_core::node::NATIVE);
+}
+
+/// Register a signal type built in this process and clear its greyed row: a name must never hold
+/// a live registration and an unavailable row at once.
+pub fn register_dyn(g: &mut Graph, manifest: &'static NodeManifest, factory: goofi_sdk::node::NodeFactory, tier: &'static goofi_core::node::IsolationCell) {
+    let signal: &mut goofi_signal::SignalEngine = g.engine_mut("signal").and_then(|e| e.as_any_mut().downcast_mut()).expect("the signal engine is registered");
+    signal.register_dyn_type(manifest, factory, tier);
+    let ty = goofi_core::node::qualify("signal", manifest.type_name);
+    g.forget_unavailable(&ty);
+    g.add_patch_type(&ty);
 }
 
 /// Every fixture into `g`.
@@ -47,7 +57,7 @@ pub fn register(g: &mut Graph) {
     add(g, manifest("_TestParamWrites", "emits how many param writes were delivered", IN_ARRAY, OUT_ARRAY, SINK_PARAMS, false), || Box::new(ParamWrites::default()));
     add(g, manifest("_TestRequired", "refuses to run without its input", IN_REQUIRED, OUT_ARRAY, NO_PARAMS, false), || Box::new(RequiredCounter::default()));
     add(g, manifest("_TestPicker", "a refreshable device list", &[], &[], PICKER_PARAMS, false), || Box::new(Picker));
-    add(g, manifest("_TestMute", "a refreshable list with no hook behind it", &[], &[], PICKER_PARAMS, false), || Box::new(MutePicker));
+    add(g, manifest("_TestMute", "a refreshable list with no hook behind it", &[], &[], PICKER_PARAMS, false), || Box::new(Sink));
     add(g, manifest("_TestConst", "constant float32 array source (value+length) — hidden test/bench scaffolding.", &[], OUT_ARRAY, CONST_PARAMS, true), || Box::new(TestConst));
     add(g, manifest("_TestRamp", "a [C, T] ramp frame at `sfreq`: channel c rises from c to c + 1", &[], OUT_ARRAY, RAMP_PARAMS, true), || Box::new(Ramp));
     add(g, manifest("_TestTake", "an array, a text and a table that change every run, for a recording to take", &[], OUT_TAKE, NO_PARAMS, true), || Box::new(Take::default()));
@@ -149,13 +159,10 @@ impl Engine for LibraryEngine {
         }))
     }
 
-    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) -> usize {
-        let pending = std::mem::take(&mut self.pending);
-        let n = pending.len();
-        for (uid, status) in pending {
+    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) {
+        for (uid, status) in std::mem::take(&mut self.pending) {
             apply(uid, status);
         }
-        n
     }
 
     fn request(&mut self, _uid: Uid, _request: goofi_core::node::Request) {}
@@ -403,14 +410,6 @@ impl Node for Picker {
         }
         let n = PICKER_SCANS.fetch_add(1, Ordering::Relaxed);
         Some(vec![format!("dev{n}"), "none".to_string()])
-    }
-}
-
-/// The same declaration with NO hook behind it, so the ⟳ spinner runs to its safety timeout.
-struct MutePicker;
-impl Node for MutePicker {
-    fn process(&mut self, _i: &Inputs<'_>, _o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
-        Ok(())
     }
 }
 

@@ -27,7 +27,7 @@ mod resources;
 
 use gpu::Gpu;
 use half::GraphicsHalf;
-use runtime::{Runtime, Stats};
+use runtime::Runtime;
 use scan::Class;
 
 /// What `graphics.fps`, the clock's pace, is held to. A tick the clock did not pace — the
@@ -105,12 +105,7 @@ pub struct GraphicsEngine {
     instance: String,
     time: Arc<goofi_supervisor::timing::Time>,
     clock: Clock,
-    /// The pace the clock thread keeps, written at settle from `graphics.fps`.
-    fps: Arc<AtomicU32>,
-    /// The pace a tap is read back at, written at settle from `system.viewer_fps`.
-    viewer_fps: Arc<AtomicU32>,
-    shared: Arc<Shared>,
-    /// Every registered node type, by its type name.
+    links: runtime::Links,
     pub(crate) classes: HashMap<String, Arc<Class>>,
     /// The file and stamp each class was registered from, so a rescan skips one that did not
     /// move rather than validating and recompiling every shipped shader for one edit elsewhere.
@@ -125,8 +120,6 @@ pub struct GraphicsEngine {
     inbox: std::sync::mpsc::Sender<runtime::Cmd>,
     /// The clock's door: a command, a reader and a recording ring it, and so does the stop.
     wake: Arc<goofi_supervisor::timing::Event>,
-    recording: Arc<AtomicBool>,
-    stats: Arc<Stats>,
     faults: goofi_runtime::Faults,
     ui: Option<goofi_window::Ui>,
     windows: HashMap<Uid, Opened>,
@@ -134,7 +127,6 @@ pub struct GraphicsEngine {
     dirty: bool,
     /// What the render thread found a stage could not do, as it last said it; taken at settle,
     /// kept here, and settled as a fault like any other.
-    troubles: runtime::Troubles,
     troubled: HashMap<Uid, String>,
     /// Every node's picture size, as the last settle planned it.
     sizes: HashMap<Uid, (u32, u32)>,
@@ -222,20 +214,15 @@ impl GraphicsEngine {
         recording: Arc<AtomicBool>,
     ) -> Result<GraphicsEngine, String> {
         let gpu = gpu::shared()?;
-        let shared = Arc::new(Shared::new(waker));
-        let stats = Arc::new(Stats::default());
-        let troubles = runtime::Troubles::default();
-        let fps = Arc::new(AtomicU32::new(fps_of(None)));
-        let viewer_fps = Arc::new(AtomicU32::new(viewer_fps_of(None)));
         let (inbox, asked) = std::sync::mpsc::channel();
         let wake = Arc::new(goofi_supervisor::timing::Event::new());
-        let links = runtime::Links { stats: stats.clone(), troubles: troubles.clone(), shared: shared.clone(), recording: recording.clone(), fps: fps.clone(), viewer_fps: viewer_fps.clone() };
-        let mut runtime = Runtime::new(gpu.clone(), time.clone(), links, asked);
+        let links = runtime::Links { stats: Arc::default(), troubles: runtime::Troubles::default(), shared: Arc::new(Shared::new(waker)), recording, fps: Arc::new(AtomicU32::new(fps_of(None))), viewer_fps: Arc::new(AtomicU32::new(viewer_fps_of(None))) };
+        let mut runtime = Runtime::new(gpu.clone(), time.clone(), links.clone(), asked);
         let ticker = match clock {
             Clock::External => Ticker::Hand(Box::new(runtime)),
             Clock::Internal => {
                 let stop = Arc::new(AtomicBool::new(false));
-                let (halt, pace, door, stats) = (stop.clone(), fps.clone(), wake.clone(), stats.clone());
+                let (halt, pace, door, stats) = (stop.clone(), links.fps.clone(), wake.clone(), links.stats.clone());
                 let thread = goofi_supervisor::worker::spawn("goofi-graphics-clock", move || {
                     let mut grid = goofi_supervisor::timing::Pace::new(Duration::from_secs_f64(1.0 / f64::from(pace.load(Ordering::Relaxed))));
                     while !halt.load(Ordering::Relaxed) {
@@ -268,25 +255,20 @@ impl GraphicsEngine {
             instance,
             time,
             clock,
-            fps,
-            viewer_fps,
+            links,
             gpu,
-            shared,
             classes: HashMap::new(),
             stamps: HashMap::new(),
             compiles: Vec::new(),
             live: HashMap::new(),
             inbox,
             wake,
-            recording,
-            stats,
             ticker: Some(ticker),
             faults: goofi_runtime::Faults::default(),
             ui: None,
             windows: HashMap::new(),
             pending: Vec::new(),
             dirty: false,
-            troubles,
             troubled: HashMap::new(),
             sizes: HashMap::new(),
             hub,
@@ -326,7 +308,7 @@ impl GraphicsEngine {
     /// The picture `uid` makes, as the last settle sized it, and the rate the clock paces: what a
     /// recording of it is opened at.
     pub fn picture(&self, uid: Uid) -> Option<((u32, u32), f64)> {
-        self.sizes.get(&uid).map(|size| (*size, f64::from(self.fps.load(Ordering::Relaxed))))
+        self.sizes.get(&uid).map(|size| (*size, f64::from(self.links.fps.load(Ordering::Relaxed))))
     }
 
     /// The window `uid` has open on the machine's screen, if it is a window node with one.
@@ -341,14 +323,14 @@ impl GraphicsEngine {
             timed: self.gpu.device.features().contains(wgpu::Features::TIMESTAMP_QUERY),
             shared: self.live.values().filter(|inst| inst.cells.node.as_ref().is_some_and(|meeting| meeting.linked.load(Ordering::Relaxed))).count() as u64,
             clock: self.clock.name(),
-            parked: self.stats.parked.load(Ordering::Relaxed),
-            fps: self.fps.load(Ordering::Relaxed),
+            parked: self.links.stats.parked.load(Ordering::Relaxed),
+            fps: self.links.fps.load(Ordering::Relaxed),
             windows: self.windows.len() as u64,
             surfaces: self.windows.values().filter(|o| o.surface.is_some()).count() as u64,
             pipelines: self.classes.values().filter(|c| matches!(&c.kind, scan::Kind::Shader(s) if s.built().is_some())).count() as u64,
-            frames: self.stats.frames.load(Ordering::Relaxed),
-            stages: self.stats.stages.load(Ordering::Relaxed),
-            tick_max_us: self.stats.tick_max_us.load(Ordering::Relaxed),
+            frames: self.links.stats.frames.load(Ordering::Relaxed),
+            stages: self.links.stats.stages.load(Ordering::Relaxed),
+            tick_max_us: self.links.stats.tick_max_us.load(Ordering::Relaxed),
         }
     }
 
@@ -356,7 +338,7 @@ impl GraphicsEngine {
     /// edge, carried by the stage rather than subscribed; an armed output's queue is the half's,
     /// fed with what the render thread read back.
     fn desired_of(&self, view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>) -> Desired {
-        let plane = Plane { kind: self.carried(), planned: &|_| false, records: true };
+        let plane = Plane { kind: self.carried(), planned: &|_| false };
         let manifest = self.live[&uid].class.manifest;
         let mut desired = goofi_runtime::desired_of(view, uid, nv, &decls_of(&self.live[&uid].class), &plane);
         // A texture input another engine feeds is a frame off the wire, as an ARRAY input's is.
@@ -442,7 +424,7 @@ impl Engine for GraphicsEngine {
     }
 
     fn dirty(&self) -> bool {
-        self.dirty || self.shared.replan.load(Ordering::Acquire)
+        self.dirty || self.links.shared.replan.load(Ordering::Acquire)
     }
 
     fn carried(&self) -> Option<SlotType> {
@@ -474,7 +456,7 @@ impl Engine for GraphicsEngine {
         };
         // The first node of a type asks the device for its pipeline; a type nobody uses costs none.
         if let scan::Kind::Shader(shader) = &class.kind {
-            if let Some(build) = shader.start(&self.gpu, &self.shared) {
+            if let Some(build) = shader.start(&self.gpu, &self.links.shared) {
                 self.compiles.retain(|build| !build.is_ready());
                 self.compiles.push(build);
             }
@@ -497,7 +479,7 @@ impl Engine for GraphicsEngine {
             // The half's own door: the render thread rings it once a readback is in a cell.
             bell: goofi_transport::Doorbell::on(self.hub.door(&goofi_transport::door_service(&base))),
             wake: self.wake.clone(),
-            recording: self.recording.clone(),
+            recording: self.links.recording.clone(),
         });
         let spawn = goofi_runtime::Spawn {
             engine: "graphics",
@@ -512,7 +494,7 @@ impl Engine for GraphicsEngine {
         let size = manifest.params.len();
         let node = self.node_build(&class, params, &cells);
         let make = move || GraphicsHalf::new(shared, size, node.map(|build| build()));
-        let control = match goofi_runtime::spawn(&self.hub, spawn, self.shared.clone(), make) {
+        let control = match goofi_runtime::spawn(&self.hub, spawn, self.links.shared.clone(), make) {
             Ok(handle) => handle,
             Err(e) => return Some(e),
         };
@@ -520,7 +502,7 @@ impl Engine for GraphicsEngine {
         self.ask(runtime::Cmd::Insert(uid, if class.node() { 0 } else { runtime::params_len(manifest) }));
         self.live.insert(uid, Instance { class: class.clone(), cells, control, settled_size: (None, None) });
         self.dirty = true;
-        self.shared.waker.notify();
+        self.links.shared.waker.notify();
         None
     }
 
@@ -542,9 +524,9 @@ impl Engine for GraphicsEngine {
 
     fn settle(&mut self, view: &GraphView<'_>, changed: &[Uid]) {
         self.dirty = false;
-        self.shared.replan.store(false, Ordering::Release);
-        self.fps.store(fps_of(view.variables.get("graphics.fps")), Ordering::Relaxed);
-        self.viewer_fps.store(viewer_fps_of(view.variables.get("system.viewer_fps")), Ordering::Relaxed);
+        self.links.shared.replan.store(false, Ordering::Release);
+        self.links.fps.store(fps_of(view.variables.get("graphics.fps")), Ordering::Relaxed);
+        self.links.viewer_fps.store(viewer_fps_of(view.variables.get("system.viewer_fps")), Ordering::Relaxed);
         for uid in changed.iter().copied().filter(|u| self.live.contains_key(u)).collect::<Vec<_>>() {
             let Some(nv) = view.nodes.get(&uid) else { continue };
             let desired = self.desired_of(view, uid, nv);
@@ -572,7 +554,7 @@ impl Engine for GraphicsEngine {
         self.sizes = sizes;
         faults.extend(refused);
         // The render thread's word, as it last said it; a node gone since is not in the plan.
-        if let Some(said) = self.troubles.take() {
+        if let Some(said) = self.links.troubles.take() {
             self.troubled = *said;
         }
         faults.extend(self.troubled.iter().filter(|(u, _)| self.live.contains_key(u)).map(|(u, w)| (*u, w.clone())));
@@ -580,12 +562,12 @@ impl Engine for GraphicsEngine {
         self.pending.extend(self.faults.settle(faults, since));
         self.ask(runtime::Cmd::Plan(plan));
         if !self.pending.is_empty() {
-            self.shared.waker.notify();
+            self.links.shared.waker.notify();
         }
     }
 
-    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) -> usize {
-        self.shared.drain(&mut self.pending, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply)
+    fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) {
+        self.links.shared.drain(&mut self.pending, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply);
     }
 
     fn request(&mut self, uid: Uid, request: goofi_core::node::Request) {
@@ -606,7 +588,7 @@ impl Engine for GraphicsEngine {
     }
 
     fn set_evaluator(&mut self, evaluator: Arc<dyn goofi_core::node::ExprEvaluator>) {
-        *self.shared.evaluator.lock() = Some(evaluator);
+        *self.links.shared.evaluator.lock() = Some(evaluator);
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {

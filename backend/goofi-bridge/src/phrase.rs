@@ -21,13 +21,6 @@ impl From<String> for Refusal {
     }
 }
 
-/// The compact line: what a transport with no style of its own says.
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.render(&Style::COMPACT))
-    }
-}
-
 impl Refusal {
     fn teaching(why: String, help: Value) -> Refusal {
         Refusal { why, help: Some(help) }

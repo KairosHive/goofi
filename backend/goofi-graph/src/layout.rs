@@ -54,8 +54,7 @@ impl Axis {
 }
 
 /// Which SIDE of a target a newcomer lands on — the op vocabulary, and the one place it becomes an
-/// axis and a half of the seam. An axis says which way a split runs, never which of its two halves
-/// the newcomer takes, so naming both took two arguments that could disagree.
+/// axis and a half of the seam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
@@ -65,22 +64,8 @@ pub enum Side {
     Bottom,
 }
 
-impl Side {
-    /// The axis a split along this side runs on.
-    pub fn axis(self) -> Axis {
-        match self {
-            Side::Left | Side::Right => Axis::Row,
-            Side::Top | Side::Bottom => Axis::Column,
-        }
-    }
-    /// Whether the newcomer takes the half BEFORE the target on that axis.
-    pub fn before(self) -> bool {
-        matches!(self, Side::Left | Side::Top)
-    }
-}
-
 /// One tab: a labelled root of the arrangement. Its POSITION in [`Layout::tabs`] is its position in
-/// the strip — there is no `order` field to keep in step with it.
+/// the strip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub id: Id,
@@ -184,14 +169,6 @@ impl Layout {
         format!("{prefix}-{}", self.seq)
     }
 
-    /// Raise the counter past an id being ADMITTED rather than minted — a revive putting dead ids
-    /// back, or a stored arrangement being read. Every id this arrangement held stays spent.
-    fn spend(&mut self, id: &str) {
-        if let Some(n) = id.rsplit_once('-').and_then(|(_, n)| n.parse::<u64>().ok()) {
-            self.seq = self.seq.max(n);
-        }
-    }
-
     /// The tabs, in strip order.
     pub fn tabs(&self) -> Vec<Id> {
         self.tabs.iter().map(|t| t.id.clone()).collect()
@@ -291,15 +268,6 @@ impl Layout {
         self.tabs.iter().flat_map(|t| t.root.walk())
     }
 
-    /// Every id the arrangement holds, its tabs' included.
-    fn ids(&self) -> Vec<Id> {
-        self.tabs
-            .iter()
-            .map(|t| t.id.clone())
-            .chain(self.nodes().map(|n| n.id().to_string()))
-            .collect()
-    }
-
     /// `root` and every descendant. `root` may name a tab, in which case the tab's id leads and its
     /// tree follows.
     fn subtree(&self, root: &str) -> Vec<Id> {
@@ -312,14 +280,6 @@ impl Layout {
                 .map(|n| n.walk().into_iter().map(|x| x.id().to_string()).collect())
                 .unwrap_or_default(),
         }
-    }
-
-    /// Adopt a planned arrangement. A structural plan is the whole next tree, so there is nothing
-    /// to merge and nothing that can half-land; the id counter only ever goes up.
-    pub fn apply(&mut self, next: Layout) {
-        let seq = self.seq.max(next.seq);
-        *self = next;
-        self.seq = seq;
     }
 
     /// Scale a split's children so their sizes sum to 1.
@@ -373,9 +333,15 @@ impl Layout {
         Layout::normalize(target);
     }
 
-    /// Put `node` beside `target` along `axis` — the ONE place split-or-wrap lives. `node`'s `size`
-    /// is READ as the share it asks for.
-    fn insert_at(&mut self, mut node: Node, target: &str, axis: Axis, before: bool) {
+    /// Put `node` on `side` of `target` — the ONE place split-or-wrap lives. `node`'s `size` is READ
+    /// as the share it asks for.
+    fn insert_at(&mut self, mut node: Node, target: &str, side: Side) {
+        let (axis, before) = match side {
+            Side::Left => (Axis::Row, true),
+            Side::Right => (Axis::Row, false),
+            Side::Top => (Axis::Column, true),
+            Side::Bottom => (Axis::Column, false),
+        };
         let Some((tab, at)) = self.path_of(target) else { return };
         let f = node.size();
         if let Some((&mine, up)) = at.split_last() {
@@ -393,11 +359,7 @@ impl Layout {
         let id = self.mint("split");
         let p = (tab, at);
         let slot = self.at(&p).size();
-        let held = std::mem::replace(
-            self.at_mut(&p),
-            Node::Panel { id: String::new(), size: 0.0, panel_type: String::new(), state: Value::Null },
-        );
-        let mut kept = held;
+        let mut kept = self.at(&p).clone();
         kept.set_size(1.0 - f);
         node.set_size(f);
         let children = if before { vec![node, kept] } else { vec![kept, node] };
@@ -490,7 +452,7 @@ impl Layout {
         // newcomer is about to share.
         let mut moved = next.take(subtree)?;
         moved.set_size(f);
-        next.insert_at(moved, target, side.axis(), side.before());
+        next.insert_at(moved, target, side);
         Ok(next)
     }
 
@@ -608,7 +570,7 @@ impl Layout {
             panel_type: EMPTY_PANEL_TYPE.into(),
             state: Value::Null,
         };
-        next.insert_at(born, panel, side.axis(), side.before());
+        next.insert_at(born, panel, side);
         Ok((next, fresh))
     }
 
@@ -739,9 +701,8 @@ impl Layout {
         Ok(next)
     }
 
-    /// The arrangement as plain JSON — the types' own `Serialize`, so there is no second
-    /// description of the wire. `tabs` is an ARRAY whose order IS the strip order, so a merge-patch
-    /// delta re-sends every tab.
+    /// The arrangement as plain JSON — the types' own `Serialize`. `tabs` is an ARRAY whose order
+    /// IS the strip order, so a merge-patch delta re-sends every tab.
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).unwrap_or_else(|_| Value::Object(Default::default()))
     }
@@ -752,14 +713,13 @@ impl Layout {
         let mut l: Layout = serde_json::from_value(v.clone()).map_err(|e| format!("arrangement: {e}"))?;
         l.validate()?;
         // Every id a stored arrangement carries is SPENT, so a reopened patch never mints one twice.
-        for id in l.ids() {
-            l.spend(&id);
-        }
+        let ids = l.tabs.iter().map(|t| t.id.as_str()).chain(l.nodes().map(Node::id));
+        l.seq = ids.filter_map(|id| id.rsplit_once('-')?.1.parse::<u64>().ok()).fold(l.seq, u64::max);
         Ok(l)
     }
 
     /// What a TREE can still get wrong. A duplicate id is the one class a tree admits and a keyed
-    /// map could not; the shapes flattening allowed have no spelling here at all.
+    /// map could not.
     fn validate(&self) -> Result<(), String> {
         if self.tabs.is_empty() {
             return Err("arrangement: no tabs".into());

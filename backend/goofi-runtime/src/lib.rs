@@ -66,11 +66,10 @@ pub enum Sub {
 }
 
 /// What an engine's own plan carries, so the runtime subscribes to the rest: the input kind whose
-/// wires are plan edges, the bindings that are, and whether the runtime records the outputs.
+/// wires are plan edges, and the bindings that are.
 pub struct Plane<'a> {
     pub kind: Option<SlotType>,
     pub planned: &'a dyn Fn(&BindingView<'_>) -> bool,
-    pub records: bool,
 }
 
 /// Everything one node's runtime holds, read off the settled view: the constants per `decls`,
@@ -134,7 +133,7 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
         .iter()
         .map(|o| goofi_transport::targets_of(view, uid, o.name, view.ringers(uid, o.name).into_iter().filter(|r| !rides(r))))
         .collect();
-    let record = if plane.records { nv.recorded.iter().map(|o| (o.slot.clone(), o.serial)).collect() } else { Vec::new() };
+    let record = nv.recorded.iter().map(|o| (o.slot.clone(), o.serial)).collect();
     Desired { consts, subs, targets, record }
 }
 
@@ -175,14 +174,12 @@ impl Shared {
     /// ONE lock over the reports, so nothing lands between a read and a clear. Only the halves
     /// `current` still names count: a halted half can speak once more, after its uid was reborn,
     /// and that is the corpse's.
-    pub fn drain(&self, pending: &mut Vec<(Uid, Status)>, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) -> usize {
+    pub fn drain(&self, pending: &mut Vec<(Uid, Status)>, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
         let mut all = std::mem::take(pending);
         all.extend(self.reports.lock().drain(..).filter(|(uid, born, _)| current(*uid, *born)).map(|(uid, _, status)| (uid, status)));
-        let n = all.len();
         for (uid, status) in all {
             apply(uid, status);
         }
-        n
     }
 }
 

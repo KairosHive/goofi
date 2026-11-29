@@ -11,7 +11,6 @@ use crate::nodes::Class;
 use crate::AudioEngine;
 
 impl AudioEngine {
-    /// A library that will not load displaces a stale registration and greys the type out.
     pub(crate) fn register_file(&mut self, file: &NodeFile, read: &Read) -> Scanned {
         let loaded = match &read.body {
             Body::Rust { artifact, .. } => self.load_rust(artifact, file, read),
@@ -20,10 +19,7 @@ impl AudioEngine {
         };
         match loaded {
             Ok(replaced) => Scanned::Registered { isolation: Isolation::Native, replaced },
-            Err(reason) => {
-                self.classes.remove(file.type_name.as_str());
-                Scanned::Unavailable(reason)
-            }
+            Err(reason) => Scanned::Unavailable(reason),
         }
     }
 

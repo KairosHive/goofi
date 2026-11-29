@@ -16,15 +16,6 @@ fn npy(r: &serde_json::Value) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-/// The f32 payload behind an NPY header; empty when there is no valid header.
-fn npy_f32s(bytes: &[u8]) -> Vec<f32> {
-    if bytes.len() < 10 {
-        return Vec::new();
-    }
-    let data = 10 + u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
-    bytes[data..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
-}
-
 #[test]
 fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
     let g = Goofi::new();
@@ -72,7 +63,7 @@ fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
     assert!(range["min"].as_f64() < range["max"].as_f64(), "a sine is not one value: {seen}");
     let snap = g.until("a 16-wide raw frame in the snapshot cache", |g| {
         Some(g.call("node snapshot", j!({ "output": ep(hex(buf), "out"), "raw": true })))
-            .filter(|r| npy_f32s(&npy(r)).len() == 16)
+            .filter(|r| goofi_core::replay::read_npy(&npy(r)).is_ok_and(|(shape, _)| shape == [16]))
     });
     let bytes = npy(&snap);
     assert!(bytes.starts_with(b"\x93NUMPY\x01\x00"), "an NPY magic: {:?}", &bytes[..10]);
@@ -80,7 +71,8 @@ fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
     assert_eq!((10 + hlen) % 64, 0, "the data offset is 64-aligned");
     let header = String::from_utf8_lossy(&bytes[10..10 + hlen]).to_string();
     assert!(header.contains("'descr': '<f4'") && header.contains("(16,)"), "{header}");
-    let vals = npy_f32s(&bytes);
+    let (_, raw) = goofi_core::replay::read_npy(&bytes).expect("an NPY");
+    let vals: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
     assert!(vals.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "the unit sine, raw: {vals:?}");
     assert_eq!(snap["meta"]["sfreq"], 64.0, "meta rides the snapshot: {snap}");
     assert!(snap["meta"]["procstart"].as_f64().is_some(), "…and so does the frame's run: {snap}");
@@ -397,8 +389,7 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
     // opening a second on a slot that produces nothing.
     let buf = g.add("Buffer");
     g.link(osc, "out", buf, "input");
-    let inst = g.call("nodes group", j!({ "nodes": [hex(buf)], "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().unwrap().to_string();
+    let inst = g.group(&[hex(buf)]);
     // The group minted the port itself: the cable it cut is what a boundary port IS.
     let port = g.ports(&inst).first().cloned().expect("the cut is exposed as a port");
     let mut through = Viewer::open(&base, &port, "value").await;
@@ -411,10 +402,8 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
     // An UNWIRED port is a node with no data, never a node that is absent: its socket opens and
     // idles, exactly as one on a leaf nobody has connected does. Nothing is behind it, so it joins
     // no reducer and opens none.
-    let mid = g.call("node add", j!({ "type": "Buffer", "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().unwrap().to_string();
-    let bare = g.call("node add", j!({ "type": "InArray", "inst_id": inst, "pos": [0.0, 0.0] }))
-        ["uid"].as_str().unwrap().to_string();
+    let mid = g.add_in("Buffer", &inst);
+    let bare = g.add_in("InArray", &inst);
     let mut pending = Viewer::open(&base, &bare, "value").await;
     pending.view(spec(32)).await;
     assert_eq!(g.state.reducers.active_slots(), 1, "nothing is behind it yet, so no second reducer");
@@ -516,7 +505,13 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_viewer_that_stops_answering_is_reclaimed_and_a_merely_slow_one_is_not() {
     // The hard half is the second one: a viewer on a slow link must not be mistaken for a dead one.
-    let g = Goofi::impatient();
+    let mut g = Goofi::new();
+    g.state.data_liveness = goofi_bridge::DataLiveness {
+        ping_interval: Duration::from_millis(100),
+        // Wide enough that a CI runner's scheduling stall cannot read as a dead peer.
+        pong_deadline: Duration::from_millis(3000),
+        send_timeout: Duration::from_millis(200),
+    };
     let base = g.serve().await;
     let osc = g.add("LFO");
     let key = (osc, "out".to_string());

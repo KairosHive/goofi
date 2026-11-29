@@ -245,24 +245,21 @@ fn goofi_home() -> String {
 /// The boot pass over the workspaces: a dead session's directory that carries an autosave is
 /// moved to the recovery base for safekeeping, one that carries none held no unsaved work and
 /// goes. Nothing a living session owns is touched, and an autosave another home's session took
-/// is left for that home's boot. Answers how many went either way.
-pub fn sweep_dead() -> usize {
-    let mut swept = 0;
+/// is left for that home's boot.
+pub fn sweep_dead() {
     let own = goofi_home();
     for (id, dir) in nonces(&goofi_supervisor::session::workspaces_base(), |id| !goofi_supervisor::session::alive(id)) {
         let Some(nonce) = dir.file_name() else { continue };
-        let done = if archive::has_manifest(&dir) {
+        if archive::has_manifest(&dir) {
             if sidecar(&dir)["goofi_home"] != own {
                 continue;
             }
-            move_tree(&dir, &goofi_supervisor::layout::recovery().join(&id).join(nonce)).is_ok()
+            let _ = move_tree(&dir, &goofi_supervisor::layout::recovery().join(&id).join(nonce));
         } else {
-            std::fs::remove_dir_all(&dir).is_ok()
-        };
-        swept += usize::from(done);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         let _ = std::fs::remove_dir(goofi_supervisor::session::workspace_dir(&id));
     }
-    swept
 }
 
 /// Every recovery on this machine, oldest session first.

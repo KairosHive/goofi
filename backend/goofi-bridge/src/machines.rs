@@ -98,7 +98,7 @@ fn node_reads(g: &Graph) -> NodeReads {
     for target in g.stepped_refs() {
         match target {
             Target::Node { name, slot } => {
-                let service = g.machine_stream(&name, slot.as_deref()).map(|(uid, s)| output_service(&service_base(g.instance(), uid, g.node_generation(uid)), s));
+                let service = g.resolve_stream(&name, slot.as_deref()).map(|(uid, s)| output_service(&service_base(g.instance(), uid, g.node_generation(uid)), s));
                 out.streams.insert((name, slot), service);
             }
             Target::NodeParam { name, group, param } => {
