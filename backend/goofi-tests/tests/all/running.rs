@@ -339,7 +339,7 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
     eventually("the undeclared viewer to leave before the counted ones arrive",
                || g.state.reducers.subscribers(&key) == 0).await;
 
-    let spec = |max: usize| j!([{ "dtype": "array", "ndim": [["le", 2]], "dims": [],
+    let spec = |max: usize| j!([{ "dtype": "array", "ndim": [["le", 2]],
                                   "reduce": [{ "dim": -1, "max": max }] }]);
     let mut wide = Viewer::open(&base, &hex(osc), "out").await;
     wide.view(spec(256)).await;
@@ -365,7 +365,7 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
     // A viewer that asks a dim WHOLE draws it whole, so the fold stops reducing that dim for
     // everyone: the narrow ones now see the raw frame too, and the cap returns once it leaves.
     let mut whole = Viewer::open(&base, &hex(osc), "out").await;
-    whole.view(j!([{ "dtype": "array", "ndim": [["le", 2]], "dims": [],
+    whole.view(j!([{ "dtype": "array", "ndim": [["le", 2]],
                      "reduce": [{ "dim": -1, "max": "whole" }] }])).await;
     for v in [&mut whole, &mut wide, &mut narrow] {
         let d = v.until(|d| !f32s(d).is_empty() && d.meta().reduced().is_none()).await;
@@ -378,7 +378,7 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
     // A viewer that names a dim neither way has no opinion on it: the fold is the others', and
     // it is served their subsample rather than pulling the whole frame for everyone.
     let mut silent = Viewer::open(&base, &hex(osc), "out").await;
-    silent.view(j!([{ "dtype": "array", "ndim": [["le", 2]], "dims": [], "reduce": [] }])).await;
+    silent.view(j!([{ "dtype": "array", "ndim": [["le", 2]], "reduce": [] }])).await;
     let d = silent.until(|d| f32s(d).len() == 256).await;
     assert!(d.meta().reduced().is_some(), "an unstated dim takes the fold of the stated ones");
     drop(silent);

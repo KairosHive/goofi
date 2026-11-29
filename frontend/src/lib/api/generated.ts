@@ -15,10 +15,10 @@ export type NodeRecord = { type: string, name: string, pos: [number, number],
 /**
  * The scope this record is a member of; absent is ROOT.
  */
-scope?: string, params: { [key in string]: { [key in string]: ParamEntry } }, viewers?: JsonValue, baseline?: JsonValue, record: Array<RecordedOutput>, };
+scope?: string, params?: { [key in string]: { [key in string]: ParamEntry } }, viewers?: JsonValue, baseline?: JsonValue, record?: Array<RecordedOutput>, };
 export type Link = { node_out: string, slot_out: string, node_in: string, slot_in: string, };
 export type ControlKind = "knob" | "slider" | "number" | "text" | "toggle" | "dropdown" | "paint" | "vector" | "color" | "envelope";
-export type Control = { kind: ControlKind, min?: number, max?: number, step?: number, options: Array<string>, 
+export type Control = { kind: ControlKind, min?: number, max?: number, step?: number, options?: Array<string>, 
 /**
  * A paint pad's side in texels; absent is 128.
  */
@@ -82,7 +82,7 @@ condition?: string,
  */
 duration: number, };
 export type Playhead = { name: string, color: string, start: string, };
-export type Machine = { name: string, attributes: { [key in string]: Attribute }, states: { [key in string]: State }, transitions: { [key in string]: Transition }, playheads: { [key in string]: Playhead }, 
+export type Machine = { name: string, attributes?: { [key in string]: Attribute }, states?: { [key in string]: State }, transitions?: { [key in string]: Transition }, playheads?: { [key in string]: Playhead }, 
 /**
  * What the random draws start from; absent is 0.
  */
@@ -113,11 +113,11 @@ nodes: { [key in string]: NodeRecord },
 /**
  * Keyed `out.slot>in.slot`, which is derived from the link and never read back.
  */
-links: { [key in string]: Link }, variables: { [key in string]: VariableRecord }, variable_groups: { [key in string]: Group }, machines: { [key in string]: Machine }, timeline: { [key in string]: Track }, arrangement?: JsonValue, 
+links?: { [key in string]: Link }, variables?: { [key in string]: VariableRecord }, variable_groups?: { [key in string]: Group }, machines?: { [key in string]: Machine }, timeline?: { [key in string]: Track }, arrangement?: JsonValue, 
 /**
  * What each plugin keeps with the patch, by plugin id; a plugin this host lacks keeps its own.
  */
-plugins: { [key in string]: JsonValue }, };
+plugins?: { [key in string]: JsonValue }, };
 export type Archive = { version: number, goofi: string, patch: PatchDoc, viewpoint?: JsonValue, };
 export type Op = { "op": "put", path: Array<string>, value: JsonValue, } | { "op": "del", path: Array<string>, };
 export type ParamShow = { group: string, name: string, any_of: Array<string>, };
@@ -149,6 +149,6 @@ refreshable: boolean, mode: Mode, expression: string | null,
 error: string | null, };
 export type ParamKind = { "type": "num", value: number | number[], vmin: number, vmax: number, int: boolean, options: Array<number>, face: Face, } | { "type": "bool", value: boolean, } | { "type": "string", value: string, options: Array<string> | null, } | { "type": "pulse", value: null, };
 /** The control plane's protocol version: a client on another one is told to reload. */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 /** Where a node's code runs. Absent for a port and a facade, which run nowhere. */
 export type NodeRuntime = 'native' | 'in-process' | 'subprocess' | 'shader' | 'hosted';

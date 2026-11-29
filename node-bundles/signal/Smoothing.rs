@@ -210,7 +210,7 @@ impl Node for Smoothing {
         } else {
             bytes(&self.across_ticks(a.values().collect(), p)?)
         };
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 

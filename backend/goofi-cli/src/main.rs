@@ -229,10 +229,6 @@ fn client_main(mut words: Vec<String>) -> i32 {
         (Some("session"), Some("list")) => return print_sessions(json),
         (Some("completions"), shell) => return print_completions(shell),
         (Some("op"), Some("complete")) => return complete_line(&words[2..]),
-        (Some("agent"), Some("term")) => {
-            eprintln!("`agent term` is not built yet — the app's agent panel serves the terminal.");
-            return 1;
-        }
         _ => {}
     }
     forward(&[shell_words::join(words.iter().map(String::as_str))], json)

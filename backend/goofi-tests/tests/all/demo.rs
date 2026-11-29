@@ -108,7 +108,8 @@ async fn a_public_goofi_serves_the_graph_and_none_of_the_host_around_it() {
     assert!(g.error(win).is_none(), "and the node is no fault");
 
     g.state.demo_base = Some("https://demo.example.com".into());
-    let base = g.serve().await;
+    // Served as production serves a demo: with the app on the fallback route.
+    let base = g.serve_spa_with(goofi_bridge::SPA, false).await;
     let addr = host(&base);
     let full_base = full.serve().await;
     let other = host(&full_base).to_string();

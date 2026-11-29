@@ -502,7 +502,7 @@ impl WriteOp for ControlPaint {
         let texels: Vec<f32> = held.values().collect();
         let drawn = crate::drawing::raster(&texels, *w as u32, *h as u32, &ops)?;
         let bytes = drawn.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let value = Data::array_f32(vec![*h, *w, 4], bytes, goofi_core::Meta::default()).map_err(|e| e.to_string())?;
+        let value = Data::array_f32(vec![*h, *w, 4], bytes, goofi_core::Meta::default())?;
         tx.key(format!("variable {name}"));
         tx.g.apply_variable_change(&name, Some(value), None)?;
         Ok(json!({ "ops": ops.len(), "shape": [h, w, 4] }))

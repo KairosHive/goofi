@@ -26,7 +26,7 @@ fn write_rust_node(dir: &Path, file: &str, value: &str) {
          impl Node for Emit {{\n    \
          fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {{\n        \
          let bytes = {value}f32.to_le_bytes().to_vec();\n        \
-         o.set(\"out\", Data::array_f32(vec![1], bytes, Meta::new()).map_err(|e| e.to_string())?);\n        \
+         o.set(\"out\", Data::array_f32(vec![1], bytes, Meta::new())?);\n        \
          Ok(())\n    }}\n}}\n\n\
          static OUTPUTS: &[OutputDecl] = &[OutputDecl {{ name: \"out\", kind: SlotType::Array }}];\n\
          static MANIFEST: Manifest = Manifest {{\n    \
@@ -496,8 +496,7 @@ impl Node for Consume {
             c.clear_input("data");
             return Ok(());
         }
-        o.set("out", Data::array_f32(vec![1], (-(self.frames as f32)).to_le_bytes().to_vec(), Meta::new())
-            .map_err(|e| e.to_string())?);
+        o.set("out", Data::array_f32(vec![1], (-(self.frames as f32)).to_le_bytes().to_vec(), Meta::new())?);
         Ok(())
     }
 }
@@ -661,4 +660,54 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
         assert_eq!(source(&opened, "signal:MyKept"), "patch", "…and the patch's own wins the name");
         emits(&opened, running(&opened), 1.0);
     }
+}
+
+#[test]
+fn a_rust_node_declares_an_expression_that_starts_off_and_it_registers_off() {
+    let g = Goofi::new();
+    g.graph().set_evaluator(std::sync::Arc::new(goofi_tests::FirstVar::default()));
+    let dir = g.state.mount().join("nodes_signal");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Carried.rs"),
+        "use goofi_core::SlotType;\n\
+         use goofi_sdk::signal::{ExprDecl, ExprMode, Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamSpec, Params};\n\n\
+         #[derive(Default)]\nstruct Carried;\n\n\
+         impl Node for Carried {\n    \
+         fn process(&mut self, _i: &Inputs<'_>, _o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {\n        Ok(())\n    }\n}\n\n\
+         static PARAMS: &[ParamDecl] = &[ParamDecl {\n    \
+         expression: Some(ExprDecl { source: \"vars.signal.default_ufreq\", mode: ExprMode::Off }),\n    \
+         ..ParamDecl::new(\"carried\", \"rate\", ParamSpec::Num { default: &[1.0], min: 0.0, max: 100.0, int: false, options: &[], face: Face::Plain })\n}];\n\
+         static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: \"out\", kind: SlotType::Array }];\n\
+         static MANIFEST: Manifest = Manifest {\n    \
+         tags: &[], doc: \"carries an expression it does not run\", inputs: &[], outputs: OUTPUTS, params: PARAMS, producer: true,\n};\n\n\
+         goofi_sdk::signal::export!(Carried, MANIFEST);\n",
+    )
+    .unwrap();
+    assert_eq!(rescan(&g)["added"], j!(["signal:Carried"]));
+    let uid = g.add("Carried");
+    let rate = g.doc()["nodes"][goofi_tests::hex(uid)]["params"]["carried"]["rate"].clone();
+    assert_eq!((&rate["expression"], &rate["mode"]), (&j!("vars.signal.default_ufreq"), &j!("constant")), "{rate}");
+}
+
+#[test]
+fn the_shipped_audio_in_takes_a_frame_with_no_lanes_without_a_panic() {
+    use goofi_core::node::{Body, ParamGroups, Params};
+    let g = Goofi::new();
+    let path = std::path::PathBuf::from(g.call("library get", j!({ "type": "signal:AudioIn" }))["path"].as_str().unwrap().to_string());
+    let file = g.state.library.read_one(&path).expect("a node file");
+    let read = file.read.expect("a declaration");
+    let manifest = goofi_core::node::manifest_of(&file.type_name, &read.intro).unwrap();
+    let Body::Rust { artifact, host } = &read.body else { panic!("a Rust node") };
+    let mut params = ParamGroups::new();
+    params.insert("audio".into(), goofi_core::indexmap::IndexMap::from([(
+        "mode".to_string(),
+        goofi_core::Param::Str { value: "window".into(), options: None, refresh: false },
+    )]));
+    let (factory, _) = goofi_runtime::hosted::factory(g.state.hub.clone(), artifact.clone(), host.clone(), manifest).unwrap();
+    let mut node = factory(&params);
+    node.setup(&mut goofi_sdk::node::NodeCtx::default(), &Params::new(&params)).expect("setup");
+    let empty = goofi_core::Data::array_f32(vec![0, 5], Vec::new(), goofi_core::Meta::new()).unwrap();
+    let (result, _) = goofi_tests::run_once(&mut *node, &[("input", Some(empty))], &Default::default(), &params);
+    assert!(result.is_ok(), "a frame with no lanes holds no samples to frame: {result:?}");
 }

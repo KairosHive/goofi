@@ -101,10 +101,6 @@ pub struct NodeCtx {
 }
 
 impl NodeCtx {
-    pub fn new() -> NodeCtx {
-        NodeCtx::default()
-    }
-
     /// Clear a held input after this process call succeeds.
     pub fn clear_input(&mut self, name: &str) {
         if !self.clear_inputs.iter().any(|slot| slot == name) {

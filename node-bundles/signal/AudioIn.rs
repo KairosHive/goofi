@@ -23,11 +23,14 @@ impl Node for AudioIn {
         let a = d.assert_ndims().at_least(1)?;
         let shape = a.shape();
         let t = *shape.last().expect("at least one axis");
-        let lanes: usize = shape[..shape.len() - 1].iter().product::<usize>().max(1);
+        let lanes: usize = shape[..shape.len() - 1].iter().product();
         let mode = p.str("audio", "mode").unwrap_or("stream");
         if mode == "stream" {
             self.held.clear();
             out.set("out", d.clone());
+            return Ok(());
+        }
+        if lanes * t == 0 {
             return Ok(());
         }
         let size = goofi_core::stream::window_count(
@@ -72,7 +75,7 @@ impl Node for AudioIn {
             }
             shape.push(size);
         }
-        out.set("out", Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, meta)?);
         Ok(())
     }
 }

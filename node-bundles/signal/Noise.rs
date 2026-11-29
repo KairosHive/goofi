@@ -187,7 +187,7 @@ impl Node for Noise {
             for s in &mut self.sources {
                 buf.extend_from_slice(&((s.sample(mode, c.now, &shape) * amp + offset) as f32).to_le_bytes());
             }
-            out.set("out", Data::array_f32(vec![channels], buf, Meta::new()).map_err(|e| e.to_string())?);
+            out.set("out", Data::array_f32(vec![channels], buf, Meta::new())?);
             return Ok(());
         }
 
@@ -207,7 +207,7 @@ impl Node for Noise {
             }
         }
         let meta = Meta::new().with_sfreq(Some(sfreq));
-        out.set("out", Data::array_f32(vec![channels, n], buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(vec![channels, n], buf, meta)?);
         Ok(())
     }
 

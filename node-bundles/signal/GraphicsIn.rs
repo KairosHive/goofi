@@ -59,7 +59,7 @@ impl Node for GraphicsIn {
                 Some(bytes) => {
                     let mut meta = d.meta().clone();
                     note_reduced(&mut meta, &noted);
-                    Data::array_f32(shape, bytes, meta).map_err(|e| e.to_string())?
+                    Data::array_f32(shape, bytes, meta)?
                 }
             };
             out.set("out", frame);
@@ -82,7 +82,7 @@ impl Node for GraphicsIn {
         let mut meta = Meta::new();
         note_reduced(&mut meta, &noted);
         let buf: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        out.set("out", Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, meta)?);
         Ok(())
     }
 }

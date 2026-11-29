@@ -225,7 +225,7 @@ impl Node for Filter {
             self.zero_phase(a.shape(), dim, a.as_bytes())
         };
         let buf = stream::unlanes(a.shape(), dim, &filtered);
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 

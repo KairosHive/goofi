@@ -508,8 +508,8 @@ fn routes(state: AppState) -> Router {
     Router::new()
         .route(
             "/control",
-            any(|ws: WebSocketUpgrade, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>, State(state): State<AppState>| async move {
-                ws.on_upgrade(move |socket| handle_control(socket, state, q.get("actor").cloned()))
+            any(|ws: WebSocketUpgrade, State(state): State<AppState>| async {
+                ws.on_upgrade(move |socket| handle_control(socket, state))
             }),
         )
         // One node's evaluated params, at a readout's pace — opened by whatever is DISPLAYING them.
@@ -551,43 +551,29 @@ fn routes(state: AppState) -> Router {
         .merge(host_routes(state))
 }
 
-/// The routes that reach the host rather than the graph. One a mode withholds is ABSENT, not
-/// refused: there is no handler to answer from.
+/// The routes that reach the host rather than the graph. One a mode withholds answers 404 itself:
+/// left out, the app's fallback would answer it with the page.
 fn host_routes(state: AppState) -> Router {
     use goofi_init::demo::Module;
     let mode = state.mode;
-    let mut router = Router::new();
-    if !mode.withholds(Module::PatchFile) {
-        // The body limit is lifted: axum caps at 2 MB and a patch with a workspace is larger.
-        router = router.route(
-            "/patch.gfi",
-            get(patchfile::download)
-                .post(patchfile::upload)
-                .layer(axum::extract::DefaultBodyLimit::disable()),
-        );
-    }
-    if !mode.withholds(Module::Exec) {
+    let offer = |held: bool, route: axum::routing::MethodRouter<AppState>| match held {
+        true => any(|| async { axum::http::StatusCode::NOT_FOUND }),
+        false => route,
+    };
+    // The body limit is lifted: axum caps at 2 MB and a patch with a workspace is larger.
+    let patch = get(patchfile::download).post(patchfile::upload).layer(axum::extract::DefaultBodyLimit::disable());
+    // A spawned harness's terminal: binary frames are PTY bytes, text frames JSON control.
+    let term = any(|Path(instance): Path<String>, ws: WebSocketUpgrade, State(state): State<AppState>| async {
+        ws.on_upgrade(move |socket| handle_term(socket, state, instance))
+    });
+    Router::new()
+        .route("/patch.gfi", offer(mode.withholds(Module::PatchFile), patch))
         // The CLI's door: the same lines, parse and batch semantics as `goofi_exec`.
-        router = router.route("/exec", post(exec_endpoint));
-    }
-    if !mode.withholds(Module::Plugins) {
-        router = router.route("/plugins/{id}/{*file}", get(plugins::asset));
-    }
-    if !mode.withholds(Module::Terminal) {
-        // A spawned harness's terminal: binary frames are PTY bytes, text frames JSON control.
-        router = router.route(
-            "/term/{instance}",
-            any(|Path(instance): Path<String>,
-                 ws: WebSocketUpgrade,
-                 State(state): State<AppState>| async {
-                ws.on_upgrade(move |socket| handle_term(socket, state, instance))
-            }),
-        );
-    }
-    if mode.mcp && !mode.withholds(Module::Mcp) {
-        router = router.route("/mcp", post(mcp::endpoint));
-    }
-    router.with_state(state)
+        .route("/exec", offer(mode.withholds(Module::Exec), post(exec_endpoint)))
+        .route("/plugins/{id}/{*file}", offer(mode.withholds(Module::Plugins), get(plugins::asset)))
+        .route("/term/{instance}", offer(mode.withholds(Module::Terminal), term))
+        .route("/mcp", offer(!mode.mcp || mode.withholds(Module::Mcp), post(mcp::endpoint)))
+        .with_state(state)
 }
 
 /// How often the drained reports are broadcast — the event rate, distinct from the drain, which
@@ -685,9 +671,7 @@ impl LiveHub {
         let mut watches = self.watches.lock();
         watches.retain(|_, w| w.receiver_count() > 0);
         for (uid, w) in watches.iter() {
-            let mut pair = live_pair(g, *uid);
-            pair["node"] = json!(uid.to_hex());
-            let text = pair.to_string();
+            let text = live_pair(g, *uid).to_string();
             w.send_if_modified(|held| if *held == text { false } else { *held = text; true });
         }
     }
@@ -1232,7 +1216,7 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
 /// The least time between two log batches on one control socket.
 const LOG_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 
-async fn handle_control(socket: WebSocket, state: AppState, named: Option<String>) {
+async fn handle_control(socket: WebSocket, state: AppState) {
     let (mut tx, mut rx) = socket.split();
 
     // Subscribe BEFORE snapshotting the document: in the other order a peer's edit lands in
@@ -1274,8 +1258,9 @@ async fn handle_control(socket: WebSocket, state: AppState, named: Option<String
     // What arrived while one ran, in order; a preview waiting here is replaced by a newer one of
     // its key, so a drag never replays the sizes it went through.
     let mut queue: std::collections::VecDeque<Request> = std::collections::VecDeque::new();
-    // Whose socket this is: the last actor it presented, whose drags in flight end with it.
-    let mut actor: Option<String> = named;
+    // Whose socket this is: the last actor it presented, whose drags in flight end with it. Every
+    // request names its actor, a preview included, so this is known before any drag opens.
+    let mut actor: Option<String> = None;
     loop {
         if pending.is_none() {
             if let Some(req) = queue.pop_front() {
@@ -1393,19 +1378,21 @@ impl AppState {
     }
 }
 
-/// A per-node `state_update` event with a node's options and error. `refreshed` names the params
-/// whose refresh completed, sent on EVERY outcome, or the button spins on.
+/// A per-node `state_update` event with a node's options. `refreshed` names the params whose
+/// refresh completed, sent on EVERY outcome, or the button spins on.
 pub(crate) fn param_state_update(g: &Graph, peer: Uid, refreshed: &[(&str, &str)]) -> Event {
-    let Value::Object(mut body) = schemas::runtime_json(g, peer) else {
-        unreachable!("runtime_json builds an object")
-    };
-    body.insert("node".into(), json!(peer.to_hex()));
-    body.insert("options".into(), schemas::node_options(g, peer));
-    body.insert(
-        "refreshed_params".into(),
-        refreshed.iter().map(|(g, n)| json!([g, n])).collect(),
-    );
-    Event::StateUpdate(Value::Object(body))
+    Event::StateUpdate(json!({
+        "node": peer.to_hex(),
+        "options": schemas::node_options(g, peer),
+        "refreshed_params": refreshed.iter().map(|(g, n)| json!([g, n])).collect::<Vec<_>>(),
+    }))
+}
+
+/// A node's stage, error and runtime, pushed at once: the status sweep sends the same event later.
+pub(crate) fn node_stage(g: &Graph, uid: Uid) -> Event {
+    let mut stage = schemas::runtime_json(g, uid);
+    stage["node"] = json!(uid.to_hex());
+    Event::NodeStage(stage)
 }
 
 /// How a read NAMES a node: the display name, which is what every op takes back. A uid is the
@@ -1437,7 +1424,7 @@ impl AppState {
         self.call_as(op, payload, &Caller::new(actor), true)
     }
 
-    /// What the next undo and redo would take back — what a write reply and the hello carry.
+    /// What the next undo and redo would take back — what the hello carries.
     pub fn history_labels(&self) -> Value {
         let (undo, redo) = self.history.lock().labels();
         json!({ "undo": undo, "redo": redo })
@@ -1495,8 +1482,8 @@ fn empty_payload() -> Value {
     json!({})
 }
 
-/// Run a request; `{id, result, history?}` or `{id, error}` out. A request with no numeric `id`
-/// wants no reply; a reply to a step the history took carries the actor's undo and redo.
+/// Run a request; `{id, result}` or `{id, error}` out. A request with no numeric `id` wants no
+/// reply.
 fn dispatch(state: &AppState, req: Request) -> Option<String> {
     let Request { id, op, payload, preview, mut caller } = req;
     // Absent actor ⇒ the one shared actor, so a caller that presents none still works.
@@ -1504,10 +1491,8 @@ fn dispatch(state: &AppState, req: Request) -> Option<String> {
         caller.actor = DEFAULT_ACTOR.to_string();
     }
     let result = state.call_as(&op, payload, &caller, preview.is_some());
-    let steps = state.find_op(&op).is_some_and(|o| o.handler.is_write() || o.moves_history());
     match id {
         Value::Number(_) => Some(match result {
-            Ok(r) if steps => json!({ "id": id, "result": r, "history": state.history_labels() }).to_string(),
             Ok(r) => json!({ "id": id, "result": r }).to_string(),
             Err(e) => json!({ "id": id, "error": e }).to_string(),
         }),
@@ -1617,7 +1602,7 @@ fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Follow
                         (_, None) => Ok(frame),
                     },
                     Ok(Some(goofi_core::node::mailbox::Inputs::Computed(locals))) => match (&evaluator, expr.id) {
-                        (Some(ev), Some(id)) => ev.eval(id, &goofi_core::node::EvalCtx { locals: &locals, t, range: (0.0, 1.0), state: None }).map_err(|e| e.0),
+                        (Some(ev), Some(id)) => ev.eval(id, &goofi_core::node::EvalCtx { locals: &locals, t, range: (0.0, 1.0), state: Some(&expr.state) }).map_err(|e| e.0),
                         _ => Err("no expression evaluator available".to_string()),
                     },
                     Ok(None) => continue,
@@ -1792,14 +1777,6 @@ async fn farewell(
     }
     // The peer's own close is what says it read everything; the bound is for one that never sends it.
     let _ = tokio::time::timeout(FAREWELL, async { while rx.next().await.is_some() {} }).await;
-}
-
-/// The inband `{op:"view", specs:[…], fps}` a page sends to declare what it draws. Latest-wins.
-#[derive(serde::Deserialize)]
-struct ViewMsg {
-    op: String,
-    #[serde(flatten)]
-    declared: reducer::Declared,
 }
 
 /// How a bounded `/data` write ended: delivered, given up on (peer stalled past the bound), or
@@ -1977,14 +1954,13 @@ async fn handle_data(socket: WebSocket, state: AppState, node: String, slot: Str
                 Some(Ok(Message::Close(_))) | None => break,
                 Some(Err(_)) => break,
                 Some(Ok(Message::Text(t))) => {
-                    if let Ok(m) = serde_json::from_str::<ViewMsg>(t.as_str()) {
-                        if m.op == "view" {
-                            // Held, because a re-subscribe onto another physical slot has to carry
-                            // this viewer's constraints with it or it asks for full resolution.
-                            declared = m.declared;
-                            if let Some(k) = &key {
-                                state.reducers.declare(k, conn, declared.clone());
-                            }
+                    // The page's `{specs, fps}`, latest-wins. Held, because a re-subscribe onto
+                    // another physical slot has to carry this viewer's constraints with it or it
+                    // asks for full resolution.
+                    if let Ok(d) = serde_json::from_str::<reducer::Declared>(t.as_str()) {
+                        declared = d;
+                        if let Some(k) = &key {
+                            state.reducers.declare(k, conn, declared.clone());
                         }
                     }
                 }

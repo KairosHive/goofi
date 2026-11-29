@@ -69,6 +69,9 @@ pub struct Param {
     /// A default expression binding, live from birth — `me.params.…`, `variables.…` and the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<String>,
+    /// The declared `expression` is carried as the param's text and does not start live.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expression_off: bool,
     /// The index of the param's section inside its group; the inspector draws a line between two.
     #[serde(default)]
     pub section: u8,

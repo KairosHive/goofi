@@ -408,6 +408,7 @@ fn introspection(vendor: &str, class: &ClassInfo) -> (probe::Introspection, Vec<
         name: name.into(),
         doc: Some(doc.into()),
         expression: None,
+        expression_off: false,
         section: 0,
         show: Vec::new(),
         role: None,
@@ -449,7 +450,7 @@ fn introspection(vendor: &str, class: &ClassInfo) -> (probe::Introspection, Vec<
                 let default = (p.default * p.steps as f64).round() as i64;
                 (probe::ParamSpec::Num { default: vec![default as f64], min: 0.0, max: p.steps as f64, int: true, options: vec![], face: goofi_core::Face::Plain }, p.steps as f64, p.title.clone())
             };
-            (Knob::new(p.id, steps, p.default), probe::Param { group, name, doc: Some(doc), expression: None, section: 0, show: Vec::new(), role: Some(probe::Role::Held), spec })
+            (Knob::new(p.id, steps, p.default), probe::Param { group, name, doc: Some(doc), expression: None, expression_off: false, section: 0, show: Vec::new(), role: Some(probe::Role::Held), spec })
         })
         .collect();
     // `chosen` bounds the KINDS too, which is what keeps a param's index and the id it writes back

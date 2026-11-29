@@ -49,7 +49,7 @@
 	import SidePane from './SidePane.svelte';
 	import Inspector from '$lib/inspector/Inspector.svelte';
 	import { arrayToPath, asStateObject, pathToArray } from 'panelty';
-	import { Button, EmptyState, Icon, Popover, isTextEditingTarget } from '$lib/ui';
+	import { Button, EmptyState, Icon, Popover, isAppEvent } from '$lib/ui';
 	import { onMount, tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 
@@ -961,12 +961,8 @@
 	}
 
 	function onKeydown(e: KeyboardEvent): void {
-		if (e.defaultPrevented || !isActive()) return;
+		if (!isActive() || !isAppEvent(e)) return;
 		const t = e.target as HTMLElement | null;
-		// The DOM says a modal owns the keyboard, NOT `ui().modalOpen` — that ref-count is also
-		// raised by a merely expanded in-panel textarea.
-		if (t?.closest?.('dialog[open]')) return;
-		if (isTextEditingTarget(t)) return;
 
 		const meta = e.ctrlKey || e.metaKey;
 		if (meta && e.key.toLowerCase() === 'a') {
@@ -1125,7 +1121,7 @@
 	/** Give the placed node birth in `step`, selected. */
 	async function bearNode(type: string, pos: [number, number], step: Step): Promise<string> {
 		const uid = await g.addNode(type, pos, entered ?? undefined, step);
-		// Safe before `node_added` lands: flowNodes derives `selected` from this set.
+		// Safe before the document holds the node: flowNodes derives `selected` from this set.
 		if (uid) sel.selectNodes(panelId, [uid]);
 		return uid;
 	}
@@ -1185,7 +1181,7 @@
 	 * Guarded as the key handler is: a text field or an inactive panel keeps its own paste. */
 	function onPaste(e: ClipboardEvent): void {
 		const t = e.target as HTMLElement | null;
-		if (e.defaultPrevented || !canvasHasClipboard(t) || t?.closest?.('dialog[open]')) return;
+		if (!isAppEvent(e) || !canvasHasClipboard(t)) return;
 		const text = e.clipboardData?.getData('text') ?? '';
 		if (!parseClipboard(text)) return; // not ours: leave it for whatever else is listening
 		e.preventDefault();

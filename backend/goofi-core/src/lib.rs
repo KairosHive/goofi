@@ -24,23 +24,6 @@ pub mod texture;
 pub use indexmap;
 pub use stream::Stream;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GoofiError {
-    Invalid(String),
-}
-
-impl std::fmt::Display for GoofiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            GoofiError::Invalid(m) => write!(f, "invalid Data: {m}"),
-        }
-    }
-}
-
-impl std::error::Error for GoofiError {}
-
-pub type Result<T> = std::result::Result<T, GoofiError>;
-
 /// An ingest-only source dtype, used to cast a foreign array to f32; never stored on a `Data`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum SrcDtype {
@@ -148,13 +131,10 @@ pub fn fresh_name(prefix: &str, start: usize, taken: impl Fn(&str) -> bool) -> S
 }
 
 /// Reinterpret a foreign little-endian buffer as f32 LE bytes.
-pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<Vec<u8>> {
+pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<Vec<u8>, String> {
     let sz = src.itemsize();
     if !bytes.len().is_multiple_of(sz) {
-        return Err(GoofiError::Invalid(format!(
-            "buffer length {} is not a multiple of {sz}-byte {src:?}",
-            bytes.len()
-        )));
+        return Err(format!("invalid Data: buffer length {} is not a multiple of {sz}-byte {src:?}", bytes.len()));
     }
     if src == SrcDtype::F32 {
         return Ok(bytes.to_vec());
@@ -574,7 +554,7 @@ impl crate::view::Reducible for Data {
 }
 
 impl Data {
-    pub fn texture(texture: texture::Texture, meta: Meta) -> std::result::Result<Data, String> {
+    pub fn texture(texture: texture::Texture, meta: Meta) -> Result<Data, String> {
         texture.validate()?;
         Ok(Data::of(Value::Texture(Arc::new(texture)), meta))
     }
@@ -645,46 +625,35 @@ impl Data {
     }
 
     /// Build an f32 array `Data`, promoting 0-d to 1-d and validating channel coords.
-    pub fn array_f32(shape: Vec<usize>, buf: Vec<u8>, meta: Meta) -> Result<Data> {
+    pub fn array_f32(shape: Vec<usize>, buf: Vec<u8>, meta: Meta) -> Result<Data, String> {
         let samples = 0..buf.len();
         Data::array_shared(shape, Arc::new(buf), samples, meta)
     }
 
     /// An f32 array `Data` over the `samples` range of a shared buffer, validated as
     /// [`Data::array_f32`] is: what a decoder builds so a frame keeps the bytes it arrived in.
-    pub fn array_shared(shape: Vec<usize>, buf: Arc<Vec<u8>>, samples: std::ops::Range<usize>, meta: Meta) -> Result<Data> {
+    pub fn array_shared(shape: Vec<usize>, buf: Arc<Vec<u8>>, samples: std::ops::Range<usize>, meta: Meta) -> Result<Data, String> {
         // Checked: a garbled shape could otherwise wrap `expect` down onto a short buffer.
         let nelem: usize = shape
             .iter()
             .try_fold(1usize, |a, &d| a.checked_mul(d))
-            .ok_or_else(|| GoofiError::Invalid("array element count overflows usize".into()))?;
+            .ok_or("invalid Data: array element count overflows usize")?;
         let expect = nelem
             .checked_mul(4) // f32 itemsize
-            .ok_or_else(|| GoofiError::Invalid("array byte length overflows usize".into()))?;
+            .ok_or("invalid Data: array byte length overflows usize")?;
         if samples.len() != expect || samples.end > buf.len() {
-            return Err(GoofiError::Invalid(format!(
-                "buffer length {} != nelem {nelem} * 4 = {expect}",
-                samples.len(),
-            )));
+            return Err(format!("invalid Data: buffer length {} != nelem {nelem} * 4 = {expect}", samples.len()));
         }
 
         let shape = if shape.is_empty() { vec![1] } else { shape };
 
         if meta.channels().0.len() > shape.len() {
-            return Err(GoofiError::Invalid(format!(
-                "channels has {} axes, exceeds ndim {}",
-                meta.channels().0.len(),
-                shape.len()
-            )));
+            return Err(format!("invalid Data: channels has {} axes, exceeds ndim {}", meta.channels().0.len(), shape.len()));
         }
         for (dim, axis) in meta.channels().0.iter().enumerate() {
             if let Some(coords) = &axis.coords {
                 if coords.len() != shape[dim] {
-                    return Err(GoofiError::Invalid(format!(
-                        "channels dim{dim} has {} coords, expected {}",
-                        coords.len(),
-                        shape[dim]
-                    )));
+                    return Err(format!("invalid Data: channels dim{dim} has {} coords, expected {}", coords.len(), shape[dim]));
                 }
             }
         }
@@ -693,7 +662,7 @@ impl Data {
     }
 
     /// The texture a `TEXTURE` frame holds.
-    pub fn as_texture(&self) -> std::result::Result<&texture::Texture, String> {
+    pub fn as_texture(&self) -> Result<&texture::Texture, String> {
         match &self.0.value {
             Value::Texture(t) => Ok(t),
             _ => Err(format!("expected a texture, got {}", self.value().dtype_name())),
@@ -701,14 +670,14 @@ impl Data {
     }
 
     /// A texture frame as the `[H, W, C]` array of its pixels, stamps kept; any other frame as it is.
-    pub fn pixels_as_array(&self) -> std::result::Result<Data, String> {
+    pub fn pixels_as_array(&self) -> Result<Data, String> {
         match &self.0.value {
             Value::Texture(t) => t.pixels()?.to_array(self.0.meta.clone()),
             _ => Ok(self.clone()),
         }
     }
 
-    pub fn as_array(&self) -> std::result::Result<&ArrayStore, String> {
+    pub fn as_array(&self) -> Result<&ArrayStore, String> {
         match &self.0.value {
             Value::Texture(_) => Err("expected an array, got a texture".into()),
             Value::Array(a) => Ok(a),
@@ -718,7 +687,7 @@ impl Data {
         }
     }
 
-    pub fn as_str(&self) -> std::result::Result<&str, String> {
+    pub fn as_str(&self) -> Result<&str, String> {
         match &self.0.value {
             Value::Texture(_) => Err("expected a string, got a texture".into()),
             Value::Str(s) => Ok(s),
@@ -728,7 +697,7 @@ impl Data {
         }
     }
 
-    pub fn as_table(&self) -> std::result::Result<&IndexMap<String, Data>, String> {
+    pub fn as_table(&self) -> Result<&IndexMap<String, Data>, String> {
         match &self.0.value {
             Value::Texture(_) => Err("expected a table, got a texture".into()),
             Value::Table(t) => Ok(t),
@@ -752,7 +721,7 @@ impl<'a> Ndims<'a> {
         self,
         holds: impl Fn(usize) -> bool,
         want: &str,
-    ) -> std::result::Result<&'a ArrayStore, String> {
+    ) -> Result<&'a ArrayStore, String> {
         let a = self.0.as_array()?;
         if holds(a.ndim()) {
             Ok(a)
@@ -761,14 +730,14 @@ impl<'a> Ndims<'a> {
         }
     }
 
-    pub fn at_least(self, n: usize) -> std::result::Result<&'a ArrayStore, String> {
+    pub fn at_least(self, n: usize) -> Result<&'a ArrayStore, String> {
         self.check(|d| d >= n, &format!("at least {n} dimension(s)"))
     }
 }
 
 /// Resolve a signed axis against a rank the way numpy does; out of range is an error, never a clamp.
 /// Throughout goofi time is the last dimension and channels the second-to-last.
-pub fn resolve_axis(axis: i64, ndim: usize) -> std::result::Result<usize, String> {
+pub fn resolve_axis(axis: i64, ndim: usize) -> Result<usize, String> {
     let n = ndim as i64;
     let resolved = if axis < 0 { n + axis } else { axis };
     if resolved < 0 || resolved >= n {
@@ -778,7 +747,7 @@ pub fn resolve_axis(axis: i64, ndim: usize) -> std::result::Result<usize, String
 }
 
 /// Which of `ndim` axes `spec` names, as comma-separated numbers; empty names `all` of them.
-pub fn resolve_axes(spec: &str, ndim: usize, all: &[bool]) -> std::result::Result<Vec<bool>, String> {
+pub fn resolve_axes(spec: &str, ndim: usize, all: &[bool]) -> Result<Vec<bool>, String> {
     let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {
         return Ok(all.to_vec());
@@ -1033,7 +1002,7 @@ pub fn write_meta_delta(
 pub struct MetaJson<'a>(pub &'a Meta);
 
 impl serde::Serialize for MetaJson<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let kept: Vec<(&String, &MetaValue)> = self.0.iter().filter(|(_, v)| in_json(v)).collect();
         let mut map = s.serialize_map(Some(kept.len()))?;
@@ -1056,7 +1025,7 @@ fn in_json(v: &MetaValue) -> bool {
 }
 
 impl serde::Serialize for MetaValueJson<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::{SerializeMap, SerializeSeq};
         match self.0 {
             MetaValue::Null | MetaValue::Bytes(_) => s.serialize_unit(),
@@ -1096,7 +1065,7 @@ impl serde::Serialize for MetaValueJson<'_> {
 struct CoordsJson<'a>(&'a [Coord]);
 
 impl serde::Serialize for CoordsJson<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = s.serialize_seq(Some(self.0.len()))?;
         for c in self.0 {

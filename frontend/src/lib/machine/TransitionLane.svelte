@@ -4,7 +4,7 @@
      transition hangs over the column it enters. An arc lights while the pointer rests on its chip,
      and a click on the chip selects the transition, on the canvas too. -->
 <script lang="ts">
-	import type { Machine } from '$lib/api/generated';
+	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { summary } from './model';
 	import { SCORE } from './layout';
 
@@ -16,7 +16,7 @@
 		selected,
 		onPick
 	}: {
-		m: Machine;
+		m: MachineView;
 		order: string[];
 		/** Each column's centre in px, in column order. */
 		centres: number[];

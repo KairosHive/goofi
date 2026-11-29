@@ -209,6 +209,7 @@
 		};
 		const residents =
 			unplanned('topbar-connection') +
+			unplanned('topbar-peers') +
 			unplanned('topbar-agents') +
 			unplanned('topbar-errors') +
 			unplanned('topbar-listen') +
@@ -262,6 +263,7 @@
 		void rec.running;
 		void dropping;
 		void hs.instances.length;
+		void pr.peers.length;
 		void strip;
 		widthCache.invalidate();
 		void tick().then(replan);

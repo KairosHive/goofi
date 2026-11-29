@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use super::{op, Any, EffectOp, Endpoint, NodeRef, ParamAddr, ReadOp, WriteOp};
-use crate::{inspect, named, param_state_update, schemas, vocab, AppState, Caller, Event, Txn};
+use crate::{inspect, named, schemas, vocab, AppState, Caller, Txn};
 use goofi_graph::{Graph, Uid};
 
 op!(State, "node state", 1, StateArgs {
@@ -253,8 +253,6 @@ impl WriteOp for Add {
             let bag = param_entries_bag(&entries)?;
             tx.g.apply_params(uid, &bag)?;
         }
-        // A bare uid: the node itself arrives via the doc mirror.
-        tx.emit(Event::NodeAdded { uid: uid.to_hex() });
         // The REPLY answers a caller with no doc replica. Read off the GRAPH, not a manifest: a
         // facade and a port have none.
         let slots = |v: Vec<(String, String, goofi_core::SlotType)>| {
@@ -485,7 +483,7 @@ impl EffectOp for Restart {
             let uid = a.node.resolve(&g)?;
             g.restart_node(uid)?;
             // Pushed at once, so the red border lifts on the click rather than on the sweep.
-            state.events.send(param_state_update(&g, uid, &[]));
+            state.events.send(crate::node_stage(&g, uid));
         }
         crate::resync_and_broadcast(state);
         Ok(json!({ "ok": true }))
@@ -527,9 +525,6 @@ impl WriteOp for NodesPaste {
         (fragment.doc, warnings) = tx.g.admit(fragment.doc)?;
         let rename = tx.g.import_fragment(&fragment.doc, scope, a.pos.unwrap_or([0.0, 0.0]))?;
         warnings.extend(tx.g.link_inputs(&fragment, &rename));
-        for uid in rename.values() {
-            tx.emit(Event::NodeAdded { uid: uid.clone() });
-        }
         Ok(json!({ "rename": rename, "warnings": warnings }))
     }
 }

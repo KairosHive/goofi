@@ -320,6 +320,40 @@ fn a_computed_expression_a_mode_or_an_undo_brings_back_runs_again() {
     g.until("the expression an undo brought back runs", |_| level(7.0));
 }
 
+/// A node removed inside a batch that is then refused comes back as it was: its expression runs on.
+#[test]
+fn a_node_a_refused_batch_removed_runs_its_expression_on() {
+    use goofi_tests::{f32s, hex, j, Goofi};
+    let g = Goofi::new();
+    g.graph().set_evaluator(std::sync::Arc::new(PyExprEvaluator::new().unwrap()));
+    let n = g.add("_TestScalar");
+    g.set_param(n, "common", "max_frequency", 50.0);
+    g.ready(n);
+    let probe = g.probe(n, "out");
+    let value = || probe.latest().map(|d| f32s(&d)[0]);
+    g.call("node param edit", j!({ "node": hex(n), "param": "control/value", "expression": "t + 1000" }));
+    g.until("the expression's value", |_| value().filter(|v| *v >= 1000.0));
+    g.refuse("compound", j!({ "ops": [
+        { "op": "node remove", "payload": { "node": hex(n) } },
+        { "op": "variable entry remove", "payload": { "name": "no.such" } },
+    ] }));
+    let held = value().unwrap();
+    let after = g.until("a value after the refusal", |_| value().filter(|v| *v < 1000.0 || *v > held));
+    assert!(after > held, "the expression runs on after the refusal, never its literal: {after}");
+}
+
+/// A variable computed by a stateful function keeps its state between the follower's evaluations,
+/// as a param's binding does: an edge opens the gate.
+#[test]
+fn a_variable_computed_by_a_stateful_function_sees_an_edge() {
+    use goofi_tests::{j, Goofi};
+    let g = Goofi::new();
+    g.graph().set_evaluator(std::sync::Arc::new(PyExprEvaluator::new().unwrap()));
+    g.call("variable entry add", j!({ "name": "desk.gate", "value": 0.0 }));
+    g.call("variable entry edit", j!({ "name": "desk.gate", "expression": "gte(t % 1 - 0.5, decay=1000)" }));
+    g.until("the gate to open on an edge", |g| g.variable("desk.gate").as_f64().filter(|v| *v == 1.0));
+}
+
 /// Every evaluator of a process shares the one harness module, and an evaluation reads its time,
 /// range and state off that module's thread local. One made while another evaluates leaves the
 /// evaluation the call it set.

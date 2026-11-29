@@ -9,7 +9,7 @@ use ts_rs::TS;
 use goofi_core::node::{NodeManifest, ParamGroups};
 use serde_json::{json, Map, Value};
 
-pub const PROTOCOL_VERSION: i64 = 5;
+pub const PROTOCOL_VERSION: i64 = 6;
 
 /// The examples a public deployment offers, compiled in beside the `.gfi` files they name.
 const EXAMPLES: &str = include_str!("../../../examples/demo.json");

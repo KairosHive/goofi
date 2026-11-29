@@ -1,8 +1,7 @@
 /** An attribute as a node's param: the faces the inspector offers, and the descriptor that draws a
  * value with the param widget of the attribute's kind. */
-import type { Attribute, AttributeKind, Literal } from '$lib/api/generated';
+import type { Attribute, AttributeKind, Control, Literal } from '$lib/api/generated';
 import { PARAM_BASE, type ParamDescriptor } from '$lib/api/types';
-import type { ControlView } from '$lib/crdt/graphDoc';
 import { KIND, bornValue } from '$lib/panels/controlLayout';
 
 export type Face = 'number' | 'vector' | 'color' | 'envelope' | 'toggle' | 'text' | 'select';
@@ -68,7 +67,7 @@ export function descriptorFor(a: Attribute, value: Literal): ParamDescriptor {
 
 /** A control widget's value as a param, driven by `expression` where the manager computes it;
  * null for a pad, whose sheet no param face draws. */
-export function controlDescriptor(c: ControlView, value: Literal | null, expression?: string, error?: string): ParamDescriptor | null {
+export function controlDescriptor(c: Control, value: Literal | null, expression?: string, error?: string): ParamDescriptor | null {
 	const draws = KIND[c.kind].draws;
 	if (draws === 'image') return null;
 	const kind: AttributeKind =

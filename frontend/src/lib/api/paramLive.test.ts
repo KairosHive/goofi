@@ -16,9 +16,7 @@ describe('the live param plane', () => {
 		const p = live();
 		p.watch('n1');
 		expect(FakeSocket.all.map((s) => s.url)).toEqual(['ws://here:8000/params/n1']);
-		FakeSocket.all[0].deliver(
-			JSON.stringify({ node: 'n1', values: { lfo: { frequency: 3 } }, errors: {} })
-		);
+		FakeSocket.all[0].deliver(JSON.stringify({ values: { lfo: { frequency: 3 } }, errors: {} }));
 		expect(seen).toEqual([['n1', { values: { lfo: { frequency: 3 } }, errors: {} }]]);
 	});
 
@@ -50,7 +48,7 @@ describe('the live param plane', () => {
 			FakeSocket.all[0].drop();
 			await vi.advanceTimersByTimeAsync(500);
 			expect(FakeSocket.all).toHaveLength(2);
-			FakeSocket.all[1].deliver(JSON.stringify({ node: 'n1', values: { lfo: { frequency: 4 } } }));
+			FakeSocket.all[1].deliver(JSON.stringify({ values: { lfo: { frequency: 4 } }, errors: {} }));
 			expect(seen.at(-1)?.[1].values.lfo.frequency).toBe(4);
 			b();
 			b();
@@ -69,21 +67,5 @@ describe('the live param plane', () => {
 		} finally {
 			vi.useRealTimers();
 		}
-	});
-
-	it('ignores a frame that names no node, rather than writing onto one', () => {
-		const p = live();
-		p.watch('n1');
-		FakeSocket.all[0].deliver(JSON.stringify({ values: {}, errors: {} }));
-		expect(seen).toEqual([]);
-	});
-
-	// A frame is BOTH maps or neither: an absent one reads as empty, never as "unchanged", or a
-	// param whose error cleared would keep showing it.
-	it('reads an absent map as empty', () => {
-		const p = live();
-		p.watch('n1');
-		FakeSocket.all[0].deliver(JSON.stringify({ node: 'n1' }));
-		expect(seen).toEqual([['n1', { values: {}, errors: {} }]]);
 	});
 });

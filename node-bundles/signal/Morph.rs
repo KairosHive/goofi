@@ -75,7 +75,7 @@ impl Node for Morph {
             }
         }
         let bytes = mix.iter().flat_map(|v| v.to_le_bytes()).collect();
-        out.set("out", Data::array_f32(shape, bytes, wires[0].1.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes, wires[0].1.meta().clone())?);
         self.made_of = Some((frames, position, curve.to_owned()));
         Ok(())
     }

@@ -3,7 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats, newest, square};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, newest, square};
 
 fn activate(kind: &str, x: f64) -> f64 {
     match kind {
@@ -134,7 +134,7 @@ impl Node for Reservoir {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("unit{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("state", Data::array_f32(shape, bytes(&states), meta).map_err(|e| e.to_string())?);
+        out.set("state", Data::array_f32(shape, bytes(&states), meta)?);
         Ok(())
     }
 
@@ -197,10 +197,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl { doc: Some("Draw the pool again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a signal."),
-        ..ParamDecl::new("output", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
-    },
+    MODE,
     ParamDecl {
         doc: Some("Updates per second of real time, and the sample rate of an emitted block."),
         ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })

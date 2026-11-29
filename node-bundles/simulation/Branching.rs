@@ -3,7 +3,7 @@
 
 use goofi_core::{Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats};
 
 #[derive(Default)]
 struct Branching {
@@ -100,10 +100,10 @@ impl Node for Branching {
         }
 
         let states: Vec<f32> = self.active.iter().map(|on| *on as u8 as f32).collect();
-        out.set("state", Data::array_f32(vec![n], bytes(&states), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("state", Data::array_f32(vec![n], bytes(&states), Meta::new())?);
         let meta = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("avalanche", Data::array_f32(vec![cols], bytes(&avalanche), meta).map_err(|e| e.to_string())?);
+        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), meta.clone())?);
+        out.set("avalanche", Data::array_f32(vec![cols], bytes(&avalanche), meta)?);
         Ok(())
     }
 
@@ -158,10 +158,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl { doc: Some("Wire the network again and silence it."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("`value` emits the step now; `block` emits every step since the last frame, which is a signal."),
-        ..ParamDecl::new("output", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
-    },
+    MODE,
     ParamDecl {
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
         ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 2000.0, int: false, options: &[], face: Face::Plain })

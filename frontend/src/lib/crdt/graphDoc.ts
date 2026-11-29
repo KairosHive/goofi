@@ -1,10 +1,10 @@
 /**
- * The browser replica of goofi's control-plane document, as `goofi_bridge::projection` builds it.
+ * The browser replica of goofi's control-plane document, as `goofi_graph::Graph::projection` builds it.
  * Every reader is total: an absent or wrongly-typed leaf answers a default rather than throwing.
  */
-import { EMPTY_PANEL_TYPE, OWN_GROUPS, SCOPE_TYPE, boundaryType } from '$lib/api/vocab';
+import { EMPTY_PANEL_TYPE, OWN_GROUPS, RESERVED, SCOPE_TYPE, boundaryType } from '$lib/api/vocab';
 import { VIDEO_QUALITIES, type VideoQuality } from '$lib/api/types';
-import type { ControlKind, Link, Literal, Lock, Machine } from '$lib/api/generated';
+import type { Control, Link, Literal, Lock, Machine } from '$lib/api/generated';
 import type { LayoutNode, Workspace } from 'panelty';
 import { obj, type Obj } from './ops';
 
@@ -84,21 +84,6 @@ export function linkViews(doc: Doc): Link[] {
 	}));
 }
 
-/** A control element's widget, its range and its place in the panel's grid. */
-export interface ControlView {
-	/** The generated union, never a restatement of it: a kind added in `vocab.rs` reaches this
-	    view without a second list to remember. */
-	kind: ControlKind;
-	min?: number;
-	max?: number;
-	step?: number;
-	options?: string[];
-	x: number;
-	y: number;
-	w: number;
-	h: number;
-}
-
 /** What holds a variable or a group: `config` its name, widget and membership, `value` its value. */
 export type LockView = Lock;
 
@@ -108,7 +93,7 @@ export interface VariableView {
 	group: string;
 	element: string;
 	/** Present when this variable is a control-panel element. */
-	control?: ControlView;
+	control?: Control;
 	/** Present when the manager COMPUTES this variable; nobody else may set it. */
 	expression?: string;
 	/** Why the expression delivers nothing: its node or output is gone, or it does not compile. */
@@ -162,11 +147,14 @@ export function controlGroups(doc: Doc): string[] {
 	return [...out];
 }
 
+/** A machine with its four maps always present. */
+export type MachineView = Machine & Required<Pick<Machine, 'attributes' | 'states' | 'transitions' | 'playheads'>>;
+
 /** Every state machine, by id. The wire leaves an empty map out; a view always has the four. */
-export function machineViews(doc: Doc): Record<string, Machine> {
-	const out: Record<string, Machine> = {};
+export function machineViews(doc: Doc): Record<string, MachineView> {
+	const out: Record<string, MachineView> = {};
 	for (const [id, raw] of Object.entries(obj(doc.machines))) {
-		const m = obj(raw) as Pick<Machine, 'name'> & Partial<Machine>;
+		const m = obj(raw) as Machine;
 		out[id] = {
 			...m,
 			attributes: m.attributes ?? {},
@@ -194,7 +182,7 @@ export function variableViews(doc: Doc): VariableView[] {
 				name,
 				group: name.slice(0, dot),
 				element: name.slice(dot + 1),
-				control: (g.control as ControlView | undefined) ?? undefined,
+				control: (g.control as Control | undefined) ?? undefined,
 				lock: lockOf(g.lock)
 			};
 			if (typeof g.expression === 'string') view.expression = g.expression;
@@ -266,22 +254,16 @@ export function arrangementTabs(doc: Doc): Workspace[] {
 	return out;
 }
 
-/** Python's keywords, plus goofi's own namespace token `variables`: a regex reads each as an
- * identifier and a parser does not. */
-const RESERVED = new Set(
-	`variables False None True and as assert async await break class continue def del elif else
-	 except finally for from global if import in is lambda nonlocal not or pass raise return try
-	 while with yield`.split(/\s+/)
-);
+const RESERVED_WORDS: ReadonlySet<string> = new Set(RESERVED);
 
 /** Whether `name` is legal in the ONE expression namespace, as the Rust `is_valid_identifier` says.
  * An expression reads every name as an ATTRIBUTE: `vars.desk.gain`, `nd('chain').drain`. */
 export function isValidIdentifier(name: string): boolean {
-	return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !RESERVED.has(name);
+	return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !RESERVED_WORDS.has(name);
 }
 
 /** The NODE name rule, the mirror of the Rust `is_valid_name`: a letter then letters or digits, not
  * a keyword. Variables keep the rule above. */
 export function isValidName(name: string): boolean {
-	return /^[A-Za-z][A-Za-z0-9]*$/.test(name) && !RESERVED.has(name);
+	return /^[A-Za-z][A-Za-z0-9]*$/.test(name) && !RESERVED_WORDS.has(name);
 }

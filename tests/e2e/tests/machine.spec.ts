@@ -152,6 +152,12 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await press(column0.getByTestId('column-settings'));
 		await expect(popover).toHaveAttribute('data-kind', 'state');
 		await expect(popover.getByTestId('state-name')).toHaveText('state0');
+		// The popover takes the widths the score gives it, beside its own place.
+		const widths = await popover.evaluate((el) => {
+			const [rem, s] = [parseFloat(getComputedStyle(document.documentElement).fontSize), getComputedStyle(el)];
+			return [parseFloat(s.minWidth) / rem, parseFloat(s.maxWidth) / rem];
+		});
+		expect(widths, 'the settings are 18 to 24 rem wide').toEqual([18, 24]);
 		await expect(popover.getByTestId('transitions-out').getByTestId('transition-row-t1')).toBeVisible();
 		await expect(popover.getByTestId('transitions-in').getByTestId('transition-row-t1')).toHaveCount(0);
 
@@ -161,6 +167,7 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		const dot = page.getByTestId('playhead-dot');
 		await expect(dot).toHaveAttribute('data-state', 'state0');
 		await expect(popover.getByTestId('playhead-state')).toHaveText('state0');
+		await expect(popover.getByRole('button', { name: 'playhead0 colour' }), 'the swatch is named for its playhead').toBeVisible();
 		await page.keyboard.press('Escape');
 		await expect(popover).toHaveCount(0);
 		await expect(column0.getByTestId('score-dot')).toHaveAttribute('data-playhead', 'playhead0');
@@ -598,6 +605,54 @@ test('a selection is wired as a group, chained across boxes, added by the handfu
 		expect(Math.abs((one.x + two.x + two.width) / 2 - aim.x), 'their middle is under the pointer').toBeLessThanOrEqual(24 * unit + 1);
 		expect(aim.y, 'and the pointer is on them').toBeGreaterThanOrEqual(one.y);
 		expect(aim.y).toBeLessThanOrEqual(one.y + one.height);
+		// A paste inside a dialog is the dialog's: the machine takes nothing of it. A write through
+		// the page's own socket after the paste answers after any write the paste sent.
+		const states = async (): Promise<number> => Object.keys((await machineState()).states).length;
+		await page.keyboard.press('Control+o');
+		const files = page.getByTestId('fs-browser');
+		await files.getByRole('button', { name: 'Close' }).focus();
+		await page.keyboard.press('Control+v');
+		await page.keyboard.press('Escape');
+		await expect(files).toHaveCount(0);
+		await page.evaluate(() => (window as any).goofi.commands.addVariable('probe.settled', 0));
+		expect(await states(), 'the paste in the dialog added no state').toBe(5);
+		// Two boxes taken out, or dragged, together are one step back.
+		await name('state0').click();
+		await name('state1').click({ modifiers: ['Shift'] });
+		await expect(score).toHaveAttribute('data-count', '2');
+		await page.keyboard.press('Delete');
+		await expect.poll(states).toBe(3);
+		await page.getByTestId('topbar-undo').click();
+		await expect.poll(states, 'one undo brings both boxes back').toBe(5);
+		const places = async (): Promise<number[][]> => {
+			const s = (await machineState()).states;
+			return [s.state0.pos, s.state1.pos];
+		};
+		const placed = await places();
+		await name('state0').click();
+		await name('state1').click({ modifiers: ['Shift'] });
+		await expect(score).toHaveAttribute('data-count', '2');
+		const grip = (await name('state0').boundingBox())!;
+		await dragPoints(page, false, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 }, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 - 96 });
+		await expect.poll(async () => (await places()).every((p, i) => p[1] < placed[i][1]), 'both boxes moved').toBe(true);
+		await page.getByTestId('topbar-undo').click();
+		await expect.poll(places, 'one undo brings both boxes back where they were').toEqual(placed);
+		// The group's menu and the settings of the two columns take both out as one step too.
+		await name('state0').click();
+		await name('state1').click({ modifiers: ['Shift'] });
+		await name('state0').click({ button: 'right' });
+		await page.locator('.context-menu .item', { hasText: 'Delete 2 states' }).click();
+		await expect.poll(states).toBe(3);
+		await page.getByTestId('topbar-undo').click();
+		await expect.poll(states, 'one undo brings back both boxes the menu took').toBe(5);
+		await name('state0').click();
+		await name('state1').click({ modifiers: ['Shift'] });
+		await score.getByTestId('column-state0').getByTestId('column-settings').click();
+		await expect(page.getByTestId('state-form')).toHaveAttribute('data-count', '2');
+		await page.getByTestId('state-remove').click();
+		await expect.poll(states).toBe(3);
+		await page.getByTestId('topbar-undo').click();
+		await expect.poll(states, 'one undo brings back both states the settings took').toBe(5);
 		// Hovering a box lights its column, and a column its box.
 		await card('c').hover();
 		await expect(score.getByTestId('column-c')).toHaveClass(/lit/);

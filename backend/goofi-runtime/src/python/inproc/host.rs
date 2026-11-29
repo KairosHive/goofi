@@ -109,14 +109,12 @@ fn watched<R>(f: impl FnOnce(Python<'_>) -> R) -> (R, bool) {
     })
 }
 
-/// Hand the EMBEDDED interpreter its venv's base, before any use of it: pyo3 links `libpython` from
-/// that venv's BASE install, which is told by `PYTHONHOME`. An existing value is the documented
-/// override. The venv's own site-packages joins the path on the first attach, through `site`.
+/// Hand the EMBEDDED interpreter its home, before any use of it: pyo3 links `libpython` from the
+/// venv's BASE install, which is told by `PYTHONHOME`. The venv's own site-packages joins the
+/// path on the first attach, through `site`.
 pub fn configure_embedded() {
-    if std::env::var_os("PYTHONHOME").is_none() {
-        if let Some(home) = layout::venv_prefix(&layout::runtime().python_ft()) {
-            std::env::set_var("PYTHONHOME", home);
-        }
+    if let Some(home) = layout::python_home() {
+        std::env::set_var("PYTHONHOME", home);
     }
 }
 

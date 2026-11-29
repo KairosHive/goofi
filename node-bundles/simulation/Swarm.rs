@@ -222,10 +222,10 @@ impl Node for Swarm {
         let axis = ["x", "y", "z"][..dims].iter().map(|n| Coord::Str((*n).into())).collect::<Vec<_>>();
         let meta = Meta::new().with_channels(Axes::new().with(1, Axis::coords(axis)));
         let cast = |v: &[f64]| bytes(&v.iter().map(|x| *x as f32).collect::<Vec<f32>>());
-        out.set("positions", Data::array_f32(vec![n, dims], cast(&self.pos), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("velocities", Data::array_f32(vec![n, dims], cast(&self.vel), meta).map_err(|e| e.to_string())?);
-        out.set("phases", Data::array_f32(vec![n], cast(&self.phase), Meta::new()).map_err(|e| e.to_string())?);
-        out.set("order", Data::array_f32(vec![1], bytes(&[order]), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("positions", Data::array_f32(vec![n, dims], cast(&self.pos), meta.clone())?);
+        out.set("velocities", Data::array_f32(vec![n, dims], cast(&self.vel), meta)?);
+        out.set("phases", Data::array_f32(vec![n], cast(&self.phase), Meta::new())?);
+        out.set("order", Data::array_f32(vec![1], bytes(&[order]), Meta::new())?);
         Ok(())
     }
 

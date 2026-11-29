@@ -7,13 +7,13 @@
      eases across a jump. -->
 <script lang="ts">
 	import type { Node } from '@xyflow/svelte';
-	import type { Machine } from '$lib/api/generated';
+	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { watchVariables } from '$lib/stores/variableValues.svelte';
 	import { course } from './geometry';
 	import { DOCK, DOT, cardBox } from './layout';
 	import { playheadsOf, playheadVariables } from './model';
 
-	let { m, nodes }: { m: Machine; nodes: Node[] } = $props();
+	let { m, nodes }: { m: MachineView; nodes: Node[] } = $props();
 	watchVariables(() => playheadVariables(m));
 
 	const where = $derived(playheadsOf(m));

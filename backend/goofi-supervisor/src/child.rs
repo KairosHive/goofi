@@ -243,50 +243,52 @@ impl Child {
             match self.inner.try_wait() {
                 Ok(Some(status)) => return Some(status),
                 Ok(None) => {
-                    let left = deadline.left();
-                    if left.is_zero() {
+                    if deadline.passed() {
                         return self.inner.try_wait().ok().flatten();
                     }
-                    self.park(left);
+                    self.park(deadline);
                 }
                 Err(_) => return None,
             }
         }
     }
 
-    /// Park up to `within` for the child to end, or 10 ms where the OS has no timed wait.
+    /// Park until the child ends or `deadline` passes, or 10 ms where the OS has no timed wait.
     #[cfg(target_os = "linux")]
-    fn park(&self, within: Duration) {
-        // SAFETY: `pidfd_open` on a child this process spawned and has not reaped; the fd is
-        // polled once and closed here.
+    fn park(&self, deadline: crate::timing::Deadline) {
+        use std::os::fd::FromRawFd;
+        // SAFETY: `pidfd_open` on a child this process spawned and has not reaped.
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.inner.id() as libc::pid_t, 0) };
         if pidfd < 0 {
-            std::thread::sleep(within.min(Duration::from_millis(10)));
-            return;
+            return nap(deadline);
         }
-        let mut fds = libc::pollfd { fd: pidfd as i32, events: libc::POLLIN, revents: 0 };
-        unsafe {
-            libc::poll(&mut fds, 1, within.as_millis().min(i32::MAX as u128) as i32);
-            libc::close(pidfd as i32);
-        }
+        // SAFETY: a fresh fd that nothing else owns; it closes when this drops.
+        let pidfd = unsafe { std::os::fd::OwnedFd::from_raw_fd(pidfd as i32) };
+        let _ = crate::timing::wait_readable(&pidfd, Some(deadline.instant()));
     }
 
     #[cfg(windows)]
-    fn park(&self, within: Duration) {
+    fn park(&self, deadline: crate::timing::Deadline) {
         use std::os::windows::io::AsRawHandle;
-        // SAFETY: a wait on the process handle std holds for this child, bounded by `within`.
+        // SAFETY: a wait on the process handle std holds for this child, bounded by the deadline.
         unsafe {
             windows_sys::Win32::System::Threading::WaitForSingleObject(
                 self.inner.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
-                within.as_millis().min(u32::MAX as u128) as u32,
+                deadline.left().as_millis().min(u32::MAX as u128) as u32,
             );
         }
     }
 
     #[cfg(not(any(target_os = "linux", windows)))]
-    fn park(&self, within: Duration) {
-        std::thread::sleep(within.min(Duration::from_millis(10)));
+    fn park(&self, deadline: crate::timing::Deadline) {
+        nap(deadline);
     }
+}
+
+/// Where the OS has no timed wait on a process: 10 ms, or what is left of `deadline`.
+#[cfg(not(windows))]
+fn nap(deadline: crate::timing::Deadline) {
+    crate::timing::sleep_until(deadline.instant().min(std::time::Instant::now() + Duration::from_millis(10)));
 }
 
 impl std::ops::Deref for Child {

@@ -82,7 +82,7 @@ impl Node for FreqShift {
             .collect();
         self.sent += n as u64;
         let buf = stream::unlanes(a.shape(), dim, &shifted);
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 

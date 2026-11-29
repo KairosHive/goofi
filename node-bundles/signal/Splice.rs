@@ -173,7 +173,7 @@ impl Node for Splice {
         let a_values: Vec<f32> = a.values().collect();
         let b_values: Vec<f32> = b.values().collect();
         let bytes = mix(&a_values, &b_values, &weights).iter().flat_map(|v| v.to_le_bytes()).collect();
-        out.set("out", Data::array_f32(shape, bytes, da.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes, da.meta().clone())?);
         Ok(())
     }
 }

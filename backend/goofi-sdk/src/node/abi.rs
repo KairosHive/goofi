@@ -49,7 +49,7 @@ pub struct Instance {
 /// reports as the node's setup error rather than unwinding across the boundary.
 pub fn instance(create: impl FnOnce() -> Box<dyn Node>, manifest: &'static Manifest) -> *mut c_void {
     match catch_unwind(AssertUnwindSafe(create)) {
-        Ok(node) => Box::into_raw(Box::new(Instance { node, manifest, ctx: NodeCtx::new(), params: Default::default() })) as *mut c_void,
+        Ok(node) => Box::into_raw(Box::new(Instance { node, manifest, ctx: NodeCtx::default(), params: Default::default() })) as *mut c_void,
         Err(_) => std::ptr::null_mut(),
     }
 }

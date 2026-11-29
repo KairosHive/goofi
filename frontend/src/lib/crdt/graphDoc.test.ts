@@ -14,7 +14,7 @@ import {
 } from './graphDoc';
 import { liveNode, type ViewSources } from './liveNode.svelte';
 
-/** A document in the exact shape `goofi_bridge::projection` builds. */
+/** A document in the exact shape `goofi_graph::Graph::projection` builds. */
 function seedDoc(): Doc {
 	return {
 		nodes: {

@@ -4,11 +4,10 @@ One [2,N] transition ARRAY contains the two endpoint ratio rows. Mix, step,
 phase and selected voice are metadata. Feed the same packet to HarmonicMorph
 and HarmonicModes. Each consumer derives the current state from these endpoints.
 The optional clock input contains one elapsed time in seconds. Without it the
-node uses a monotonic clock. Frame rate does not determine sequence speed.
+node reads the run time. Frame rate does not determine sequence speed.
 """
 
 from fractions import Fraction
-import time
 
 import numpy as np
 import goofi
@@ -84,7 +83,7 @@ class RatioSequence(goofi.SignalNode):
         if not np.isfinite(seconds) or seconds < 0.05 or not np.isfinite(glide) or not 0 <= glide <= 1:
             raise ValueError('seconds must be at least 0.05 and glide must be between 0 and 1')
         if clock is None:
-            now = time.monotonic()
+            now = self.now
         else:
             value = np.asarray(clock.data).ravel()
             if value.size != 1 or not np.isfinite(value[0]):

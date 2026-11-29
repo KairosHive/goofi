@@ -61,7 +61,7 @@ impl Node for Threshold {
             let emit = if edge_only { rose } else { state.high };
             buf.extend_from_slice(&if emit { 1.0f32 } else { 0.0f32 }.to_le_bytes());
         }
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 }

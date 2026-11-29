@@ -11,7 +11,7 @@ import { typeInfo } from '$lib/test/typeInfo';
 import { workspace } from 'panelty';
 
 // The MANAGER owns the history: every write is a step there, and this store mirrors the labels its
-// replies put on top. The fake control plays the manager's half, one entry per write.
+// `history` event puts on top. The fake control plays the manager's half, one entry per write.
 function booted(): { fc: FakeControl; g: GraphStore } {
 	const fc = new FakeControl();
 	const g = new GraphStore(fc);
@@ -27,7 +27,7 @@ describe('HistoryStore — a mirror of the manager', () => {
 		expect([h.canUndo, h.canRedo, h.undoLabel, h.redoLabel]).toEqual([false, false, null, null]);
 	});
 
-	it('a write reply carries the labels, and a later write clears the redo', async () => {
+	it('a write moves the labels, and a later write clears the redo', async () => {
 		const { g } = booted();
 		await g.removeNode('a');
 		expect(history().canUndo).toBe(true);

@@ -15,7 +15,7 @@ class Axes(goofi.SignalNode):
         "axes": {
             "rule": goofi.StringParam(
                 "drop_last",
-                options=["drop_last", "drop_first", "keep", "insert_first", "insert_last", "concat"],
+                options=["drop_last", "drop_first"],
                 doc="Which meta rule to apply to the frame.",
             )
         }
@@ -30,12 +30,4 @@ class Axes(goofi.SignalNode):
         rule = self.params.axes.rule
         if rule == "drop_last":
             return arr.mean(axis=-1), src.drop_axis(-1)
-        if rule == "drop_first":
-            return arr.mean(axis=0), src.drop_axis(0)
-        if rule == "keep":
-            return arr[:, [0, 2]], src.keep(-1, [0, 2])
-        if rule == "insert_first":
-            return arr[None, ...], src.insert_axis(0, ["only"])
-        if rule == "insert_last":
-            return arr[..., None], src.insert_axis(2)
-        return np.concatenate([arr, arr], axis=-1), src.concat([src], -1)
+        return arr.mean(axis=0), src.drop_axis(0)

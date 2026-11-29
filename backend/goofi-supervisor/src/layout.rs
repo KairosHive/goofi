@@ -228,6 +228,12 @@ pub fn site_packages(venv: &Path) -> Option<PathBuf> {
     found.pop()
 }
 
+/// The home of the embedded interpreter: `PYTHONHOME` where the user set it, else the base
+/// install of the free-threaded venv.
+pub fn python_home() -> Option<PathBuf> {
+    env_path("PYTHONHOME").or_else(|| venv_prefix(&runtime().python_ft()))
+}
+
 /// The base install a venv runs from — its `PYTHONHOME` — read from `pyvenv.cfg`, whose `home`
 /// is the base's `bin` on unix and the base itself on Windows.
 pub fn venv_prefix(venv: &Path) -> Option<PathBuf> {

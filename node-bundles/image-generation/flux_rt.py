@@ -671,7 +671,7 @@ class FluxRT(goofi.SignalNode):
         output, status, error = self.runtime.take()
         if error:
             raise ValueError(error)
-        now = time.monotonic()
+        now = self.now
         if output is not None:
             self.output_times.append(now)
         while self.output_times and self.output_times[0] < now-2:

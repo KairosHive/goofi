@@ -90,8 +90,8 @@ impl Pool {
             panicked: AtomicBool::new(false),
         });
         let mut workers = Vec::new();
-        for k in 0..helpers {
-            let shared = shared.clone();
+        for _ in 0..helpers {
+            let (shared, k) = (shared.clone(), workers.len());
             match goofi_supervisor::worker::spawn(format!("goofi-audio-pool-{k}"), move || help(&shared, k)) {
                 Ok(w) => workers.push(w),
                 Err(e) => goofi_supervisor::log::record(goofi_supervisor::log::Source::component("audio"), goofi_supervisor::log::Level::Error, None, format!("audio: a render helper did not start: {e}")),

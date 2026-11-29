@@ -11,53 +11,6 @@ pub struct Data {
     pub(crate) inner: CoreData,
 }
 
-/// A rank waiting to be compared: every comparison dunder raises unless the claim holds.
-#[pyclass]
-pub struct Ndims {
-    shape: Vec<usize>,
-}
-
-impl Ndims {
-    fn check(&self, holds: bool, op: &str, n: usize) -> PyResult<bool> {
-        if holds {
-            Ok(true)
-        } else {
-            Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "needs ndim {op} {n}, got {:?}",
-                self.shape
-            )))
-        }
-    }
-}
-
-#[pymethods]
-impl Ndims {
-    fn __gt__(&self, n: usize) -> PyResult<bool> {
-        self.check(self.shape.len() > n, ">", n)
-    }
-    fn __ge__(&self, n: usize) -> PyResult<bool> {
-        self.check(self.shape.len() >= n, ">=", n)
-    }
-    fn __lt__(&self, n: usize) -> PyResult<bool> {
-        self.check(self.shape.len() < n, "<", n)
-    }
-    fn __le__(&self, n: usize) -> PyResult<bool> {
-        self.check(self.shape.len() <= n, "<=", n)
-    }
-    fn __eq__(&self, n: usize) -> PyResult<bool> {
-        self.check(self.shape.len() == n, "==", n)
-    }
-    fn __ne__(&self, n: usize) -> PyResult<bool> {
-        self.check(self.shape.len() != n, "!=", n)
-    }
-    fn __int__(&self) -> usize {
-        self.shape.len()
-    }
-    fn __repr__(&self) -> String {
-        format!("ndim {} of shape {:?}", self.shape.len(), self.shape)
-    }
-}
-
 #[pymethods]
 impl Data {
     /// `Data(value, meta=None)` — an array-like becomes an array, a `str` a string, and a `dict`
@@ -65,14 +18,7 @@ impl Data {
     #[new]
     #[pyo3(signature = (value, meta=None))]
     fn new(py: Python<'_>, value: &Bound<'_, PyAny>, meta: Option<&Bound<'_, PyDict>>) -> PyResult<Data> {
-        let m = meta.map(dict_to_meta).transpose()?.unwrap_or_else(Meta::new);
-        Ok(Data { inner: any_to_core(py, value, m)? })
-    }
-
-    /// The frame's rank, ready to be compared: `data.assert_ndims > 1` raises unless it holds.
-    #[getter]
-    fn assert_ndims(&self) -> Ndims {
-        Ndims { shape: self.inner.shape().to_vec() }
+        Ok(Data { inner: any_to_core(py, value, meta.map(dict_to_meta).transpose()?)? })
     }
 
     /// Which kind this frame is, spelled as `goofi.DataType.<X>.value` is.
@@ -122,64 +68,38 @@ impl Data {
         meta_to_dict(py, &self.inner.meta().drop_axis(dim, ndim))
     }
 
-    /// The meta for a frame subset to `indices` along `axis`, in the given order.
-    fn keep<'py>(&self, py: Python<'py>, axis: i64, indices: Vec<usize>) -> PyResult<Bound<'py, PyDict>> {
-        let ndim = self.inner.shape().len();
-        let dim = resolve_axis(axis, ndim).map_err(pyo3::exceptions::PyValueError::new_err)?;
-        meta_to_dict(py, &self.inner.meta().keep(dim, &indices))
-    }
-
-    /// The meta for this frame joined with `others` along `axis`; one unlabeled input leaves the
-    /// axis unlabeled.
-    fn concat<'py>(
-        &self,
-        py: Python<'py>,
-        others: Vec<PyRef<'_, Data>>,
-        axis: i64,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let ndim = self.inner.shape().len();
-        let dim = resolve_axis(axis, ndim).map_err(pyo3::exceptions::PyValueError::new_err)?;
-        let metas: Vec<&Meta> = others.iter().map(|d| d.inner.meta()).collect();
-        meta_to_dict(py, &self.inner.meta().concat(&metas, dim))
-    }
-
-    /// The meta for a frame with a new axis at `axis`, labeled by `coords` when the caller can
-    /// name every entry; a new last axis takes the rate away.
-    #[pyo3(signature = (axis, coords=None))]
-    fn insert_axis<'py>(
-        &self,
-        py: Python<'py>,
-        axis: i64,
-        coords: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        let ndim = self.inner.shape().len();
-        let dim = resolve_axis(axis, ndim + 1).map_err(pyo3::exceptions::PyValueError::new_err)?;
-        let ax = match coords {
-            Some(c) => Axis::coords(list_to_coords(c)?),
-            None => Axis::default(),
-        };
-        meta_to_dict(py, &self.inner.meta().insert_axis(dim, ax, ndim))
-    }
 }
 
-/// One Python value as a frame: a `str`, a `dict` of them, or anything numpy reads as an array.
-pub(crate) fn any_to_core(py: Python<'_>, v: &Bound<'_, PyAny>, meta: Meta) -> PyResult<CoreData> {
+/// The frame a Python value is without numpy: a `Texture`, a `Data`, a `str`, or a `dict` of
+/// values. `None` leaves the value, and the `meta` not taken, to the array path.
+pub(crate) fn frame_of(py: Python<'_>, v: &Bound<'_, PyAny>, meta: &mut Option<Meta>) -> PyResult<Option<CoreData>> {
+    if let Ok(t) = v.cast::<crate::texture::Texture>() {
+        let frame = &t.borrow().frame;
+        return Ok(Some(meta.take().map_or_else(|| frame.clone(), |m| frame.with_meta(m))));
+    }
     if let Ok(d) = v.cast::<Data>() {
-        return Ok(d.borrow().inner.clone());
+        return Ok(Some(d.borrow().inner.clone()));
     }
     if let Ok(s) = v.extract::<String>() {
-        return Ok(CoreData::string(s, meta));
+        return Ok(Some(CoreData::string(s, meta.take().unwrap_or_default())));
     }
     if let Ok(dict) = v.cast::<PyDict>() {
         let mut map = goofi_core::indexmap::IndexMap::new();
         for (k, item) in dict.iter() {
-            map.insert(k.extract::<String>()?, any_to_core(py, &item, Meta::new())?);
+            map.insert(k.extract::<String>()?, any_to_core(py, &item, None)?);
         }
-        return Ok(CoreData::table(map, meta));
+        return Ok(Some(CoreData::table(map, meta.take().unwrap_or_default())));
+    }
+    Ok(None)
+}
+
+/// One Python value as a frame: what [`frame_of`] reads, or anything numpy reads as an array.
+pub(crate) fn any_to_core(py: Python<'_>, v: &Bound<'_, PyAny>, mut meta: Option<Meta>) -> PyResult<CoreData> {
+    if let Some(frame) = frame_of(py, v, &mut meta)? {
+        return Ok(frame);
     }
     let (_src, shape, bytes) = array_to_f32(py, v)?;
-    CoreData::array_f32(shape, bytes, meta)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    CoreData::array_f32(shape, bytes, meta.unwrap_or_default()).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 /// `np.ascontiguousarray(array)` → `(source dtype, shape, f32 bytes)`, the one numpy→f32 funnel.
@@ -194,8 +114,7 @@ pub(crate) fn array_to_f32(
     let raw: Vec<u8> = arr.call_method0("tobytes")?.extract()?;
     let src = SrcDtype::from_numpy_typestr(&dtype_str)
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("unsupported dtype {dtype_str}")))?;
-    let bytes = cast_to_f32(src, &raw)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let bytes = cast_to_f32(src, &raw).map_err(pyo3::exceptions::PyValueError::new_err)?;
     Ok((src, shape, bytes))
 }
 

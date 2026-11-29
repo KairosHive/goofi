@@ -137,6 +137,7 @@ pub fn describe(
                 name: p.name.to_string(),
                 doc: p.doc.map(str::to_string),
                 expression: p.expression.map(|e| e.source.to_string()),
+                expression_off: p.expression.is_some_and(|e| e.mode == crate::node::ExprMode::Off),
                 section: p.section,
                 show: p.show.iter().map(|s| probe::Show {
                     param: s.param.to_string(),
@@ -346,7 +347,7 @@ fn param_decl(p: &probe::Param) -> ParamDecl {
         spec,
         expression: p.expression.as_deref().map(|src| crate::node::ExprDecl {
             source: leak_str(src),
-            mode: crate::node::ExprMode::On,
+            mode: if p.expression_off { crate::node::ExprMode::Off } else { crate::node::ExprMode::On },
         }),
         doc: p.doc.as_deref().map(leak_str),
         section: p.section,

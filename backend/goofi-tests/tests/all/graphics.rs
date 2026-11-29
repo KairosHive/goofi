@@ -976,7 +976,7 @@ async fn a_viewer_sizes_the_readback_and_the_full_frame_is_still_reachable() {
     // aspect kept, so 1024x512 into 128x128 is 128x64 rather than a squashed square.
     let mut viewer = Viewer::open(&base, &hex(big), "out").await;
     viewer
-        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]], "dims": [],
+        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]],
                     "reduce": [{ "dim": 0, "max": 128 }, { "dim": 1, "max": 128 }], "aspect": true }]))
         .await;
     let small = made(vec![64, 128, 4]);
@@ -1041,7 +1041,7 @@ async fn a_viewer_sizes_the_readback_and_the_full_frame_is_still_reachable() {
     // for pixels, and a declaration that draws nothing must not cost the whole frame.
     let mut cannot = Viewer::open(&base, &hex(big), "out").await;
     cannot
-        .view(j!([{ "dtype": "array", "ndim": [["le", 2]], "dims": [],
+        .view(j!([{ "dtype": "array", "ndim": [["le", 2]],
                     "reduce": [{ "dim": 0, "max": 300 }, { "dim": -1, "max": 800 }] }]))
         .await;
     holds_at(vec![1, 1, 4], "a viewer that cannot draw the frame widened the readback");
@@ -1050,7 +1050,7 @@ async fn a_viewer_sizes_the_readback_and_the_full_frame_is_still_reachable() {
     // falling out to the whole frame — the line panel drops out, it does not uncouple the box.
     let mut draws = Viewer::open(&base, &hex(big), "out").await;
     draws
-        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]], "dims": [],
+        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]],
                     "reduce": [{ "dim": 0, "max": 128 }, { "dim": 1, "max": 128 }], "aspect": true }]))
         .await;
     holds_at(vec![64, 128, 4], "a viewer that cannot draw the frame shrank one that can");
@@ -1065,7 +1065,7 @@ async fn a_viewer_sizes_the_readback_and_the_full_frame_is_still_reachable() {
     // that says what the last one said goes once: after it, the stamps of each tick alone.
     let mut still = Viewer::open(&base, &hex(level), "out").await;
     still
-        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]], "dims": [],
+        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]],
                     "reduce": [{ "dim": 0, "max": 128 }, { "dim": 1, "max": 128 }], "aspect": true, "depth": "u8" }]))
         .await;
     still.raw_until(|dtype, shape| dtype == "|u1" && shape == [64, 128, 4]).await;
@@ -1081,7 +1081,7 @@ async fn a_viewer_sizes_the_readback_and_the_full_frame_is_still_reachable() {
     g.set_param(down, "graphics", "size", 16);
     let mut twice = Viewer::open(&base, &hex(down), "out").await;
     twice
-        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]], "dims": [],
+        .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]],
                     "reduce": [{ "dim": 1, "max": 8 }] }]))
         .await;
     // `GraphicsIn` bounds each axis at 16, so a width of 8 is the reducer's own cut.

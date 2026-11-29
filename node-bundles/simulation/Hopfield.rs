@@ -108,10 +108,10 @@ impl Node for Hopfield {
 
         let names: Vec<Coord> = (0..count).map(|m| Coord::Str(format!("pattern{m}").into())).collect();
         let cast = |v: &[f64]| bytes(&v.iter().map(|x| *x as f32).collect::<Vec<f32>>());
-        out.set("state", Data::array_f32(vec![width], cast(&self.state), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("state", Data::array_f32(vec![width], cast(&self.state), Meta::new())?);
         let meta = Meta::new().with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("overlap", Data::array_f32(vec![count], cast(&overlap), meta).map_err(|e| e.to_string())?);
-        out.set("energy", Data::array_f32(vec![1], bytes(&[energy as f32]), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("overlap", Data::array_f32(vec![count], cast(&overlap), meta)?);
+        out.set("energy", Data::array_f32(vec![1], bytes(&[energy as f32]), Meta::new())?);
         Ok(())
     }
 

@@ -33,7 +33,7 @@ export class FakeControl implements Control {
 		this._connected = connected;
 	}
 
-	/** The labels the manager would put on a reply. */
+	/** The labels the manager would put on its `history` event. */
 	labels(): { undo: string | null; redo: string | null } {
 		return {
 			undo: this.undoStack.at(-1)?.label ?? null,
@@ -70,12 +70,12 @@ export class FakeControl implements Control {
 			const entry = from.pop();
 			if (entry) to.push(entry);
 			const reply = { changed: !!entry, context: entry?.context ?? null, stale: null, ...this.labels() };
-			historyFeed.labels(this.labels());
+			this.emit({ event: 'history', payload: this.labels() });
 			return Promise.resolve(reply as T);
 		}
 		if (WRITE_OPS.has(op) || op === 'compound') {
 			this.step(op, step);
-			historyFeed.labels(this.labels());
+			this.emit({ event: 'history', payload: this.labels() });
 		}
 		return Promise.resolve(this.results.get(op) as T);
 	}

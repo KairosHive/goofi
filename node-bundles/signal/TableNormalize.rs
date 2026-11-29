@@ -51,7 +51,7 @@ impl Node for TableNormalize {
                 run.running.scale(mode)?
             };
             let buf: Vec<u8> = values.iter().flat_map(|x| apply(scale, *x).to_le_bytes()).collect();
-            let frame = Data::array_f32(a.shape().to_vec(), buf, member.meta().clone()).map_err(|e| e.to_string())?;
+            let frame = Data::array_f32(a.shape().to_vec(), buf, member.meta().clone())?;
             scaled.insert(name.clone(), frame);
         }
         out.set("out", Data::table(scaled, d.meta().clone()));

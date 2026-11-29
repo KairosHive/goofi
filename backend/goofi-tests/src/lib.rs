@@ -869,12 +869,12 @@ impl Viewer {
 
     /// Publish this viewer's constraints inband.
     pub async fn view(&mut self, specs: Value) {
-        self.declare(json!({ "op": "view", "specs": specs })).await;
+        self.declare(json!({ "specs": specs })).await;
     }
 
     /// Publish this viewer's constraints and the rate its display paints at.
     pub async fn view_at(&mut self, specs: Value, fps: f64) {
-        self.declare(json!({ "op": "view", "specs": specs, "fps": fps })).await;
+        self.declare(json!({ "specs": specs, "fps": fps })).await;
     }
 
     async fn declare(&mut self, msg: Value) {
@@ -1270,7 +1270,7 @@ pub fn run_once(
 ) -> (goofi_sdk::node::NodeResult, Option<goofi_core::Data>) {
     let singles: goofi_core::indexmap::IndexMap<&'static str, Option<goofi_core::Data>> = singles.iter().cloned().collect();
     let mut outmap = goofi_core::indexmap::IndexMap::from([("out", None)]);
-    let mut ctx = goofi_sdk::node::NodeCtx::new();
+    let mut ctx = goofi_sdk::node::NodeCtx::default();
     let res = {
         let mut out = goofi_sdk::node::Outputs::new(&mut outmap);
         node.process(&goofi_sdk::node::Inputs::with_multi(&singles, multis), &mut out, &mut ctx, &goofi_core::node::Params::new(params))

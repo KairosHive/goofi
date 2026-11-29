@@ -2305,11 +2305,10 @@ impl Node for Vectorize {
         let rows = paths(v);
         let n = rows.len() / 4;
         let pal: Vec<f32> = v.palette.iter().flatten().copied().collect();
-        let err = |e: goofi_core::GoofiError| e.to_string();
-        out.set("out", Data::array_f32(vec![t.oh, t.ow, 4], bytes(&img), Meta::new()).map_err(err)?);
+        out.set("out", Data::array_f32(vec![t.oh, t.ow, 4], bytes(&img), Meta::new())?);
         out.set("svg", Data::string(svg(v, t.ow, t.oh, &cfg), Meta::new()));
-        out.set("paths", Data::array_f32(vec![n, 4], bytes(&rows), Meta::new()).map_err(err)?);
-        out.set("palette", Data::array_f32(vec![v.palette.len(), 3], bytes(&pal), Meta::new()).map_err(err)?);
+        out.set("paths", Data::array_f32(vec![n, 4], bytes(&rows), Meta::new())?);
+        out.set("palette", Data::array_f32(vec![v.palette.len(), 3], bytes(&pal), Meta::new())?);
         Ok(())
     }
 }

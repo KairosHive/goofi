@@ -115,6 +115,8 @@ export const ME_FIELDS = ['name', 'state', 'arrived'] as const;
 export const PLAYHEAD_FIELDS = ['state', 'progress'] as const;
 /** The variable groups goofi owns: each named for life, and no control panel draws one. */
 export const OWN_GROUPS = ['system', 'signal', 'graphics', 'audio', 'clock'] as const;
+/** Python's keywords and goofi's own `variables`: no name an expression reads is one. */
+export const RESERVED = ['variables', 'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'] as const;
 /** The twelve notes by name, from C: what a root is one of. */
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
 /** The named scales, each as the semitones above its root nearest its degrees. */

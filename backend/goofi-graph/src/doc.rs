@@ -24,19 +24,25 @@ pub struct PatchDoc {
     pub nodes: IndexMap<String, NodeRecord>,
     /// Keyed `out.slot>in.slot`, which is derived from the link and never read back.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub links: IndexMap<String, Link>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub variables: IndexMap<String, VariableRecord>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub variable_groups: IndexMap<String, Group>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub machines: IndexMap<String, crate::machine::Machine>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub timeline: IndexMap<String, crate::timeline::Track>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrangement: Option<Value>,
     /// What each plugin keeps with the patch, by plugin id; a plugin this host lacks keeps its own.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub plugins: IndexMap<String, Value>,
 }
 
@@ -92,12 +98,14 @@ pub struct NodeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub params: IndexMap<String, IndexMap<String, ParamEntry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewers: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
     pub record: Vec<RecordedOutput>,
 }
 

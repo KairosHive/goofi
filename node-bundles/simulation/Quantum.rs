@@ -138,10 +138,10 @@ impl Node for Quantum {
         let basis: Vec<Coord> = (0..1usize << qubits).map(|i| Coord::Str(format!("{i:0width$b}", width = qubits).into())).collect();
         let axis = vec![Coord::Str("x".into()), Coord::Str("y".into()), Coord::Str("z".into())];
         let states = Meta::new().with_channels(Axes::new().with(0, Axis::coords(basis)));
-        out.set("probabilities", Data::array_f32(vec![1 << qubits], bytes(&probabilities), states).map_err(|e| e.to_string())?);
+        out.set("probabilities", Data::array_f32(vec![1 << qubits], bytes(&probabilities), states)?);
         let per_qubit = Meta::new().with_channels(Axes::new().with(1, Axis::coords(axis)));
-        out.set("bloch", Data::array_f32(vec![qubits, 3], bytes(&bloch), per_qubit).map_err(|e| e.to_string())?);
-        out.set("entropy", Data::array_f32(vec![1], bytes(&[entropy as f32]), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("bloch", Data::array_f32(vec![qubits, 3], bytes(&bloch), per_qubit)?);
+        out.set("entropy", Data::array_f32(vec![1], bytes(&[entropy as f32]), Meta::new())?);
         Ok(())
     }
 

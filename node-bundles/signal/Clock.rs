@@ -57,7 +57,7 @@ impl Node for Clock {
         };
         self.count += ticks;
 
-        let one = |v: f32| Data::array_f32(vec![1], v.to_le_bytes().to_vec(), Meta::new()).map_err(|e| e.to_string());
+        let one = |v: f32| Data::array_f32(vec![1], v.to_le_bytes().to_vec(), Meta::new());
         out.set("pulse", one(if ticks > 0 { 1.0 } else { 0.0 })?);
         out.set("phase", one(self.phase as f32)?);
         out.set("count", one(self.count as f32)?);

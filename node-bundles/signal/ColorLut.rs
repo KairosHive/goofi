@@ -78,7 +78,7 @@ impl Node for ColorLut {
         self.last.clone_from(&table);
         self.last_side = n;
         let bytes: Vec<u8> = table.iter().flat_map(|v| v.to_le_bytes()).collect();
-        out.set("lut", Data::array_f32(vec![n, n * n, 4], bytes, Meta::new()).map_err(|e| e.to_string())?);
+        out.set("lut", Data::array_f32(vec![n, n * n, 4], bytes, Meta::new())?);
         Ok(())
     }
 }

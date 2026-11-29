@@ -29,7 +29,7 @@
 	import TrackRange from '$lib/timeline/TrackRange.svelte';
 	import RenameField from '$lib/inspector/RenameField.svelte';
 	import TrackHead, { notesOf, pitchName, type Port } from '$lib/timeline/TrackHead.svelte';
-	import { Bar, Button, Chip, ConfirmDialog, EmptyState, Icon, IconButton, NumberInput, under, ContextMenu, isTextEditingTarget, clamp, fixed } from '$lib/ui';
+	import { Bar, Button, Chip, ConfirmDialog, EmptyState, Icon, IconButton, NumberInput, under, ContextMenu, isAppEvent, clamp, fixed } from '$lib/ui';
 
 	interface TimelineState {
 		/** The ids of the tracks this panel hides. */
@@ -339,16 +339,12 @@
 	}
 	/** One edit of each of several tracks, as one step of the history. */
 	function editAll(patches: [string, Record<string, unknown>][], label: string): void {
-		if (patches.length === 1) edit(...patches[0]);
-		else if (patches.length > 1) void history().transaction(label, async (step) => {
+		if (patches.length) void history().attempt(label, async (step) => {
 			for (const [track, patch] of patches) await g.op('timeline track edit', { track, ...patch }, step);
-		}).catch(fail('Edit track'));
+		}, 'Edit track');
 	}
 	/** Whether the active panel is this one, and an event outside its text fields and dialogs. */
-	const mine = (e: Event): boolean => {
-		const on = e.target as HTMLElement | null;
-		return !e.defaultPrevented && ws.activePanelId === panelId && !isTextEditingTarget(on) && !on?.closest?.('dialog[open]');
-	};
+	const mine = (e: Event): boolean => ws.activePanelId === panelId && isAppEvent(e);
 	/** The panel's keys: Escape lets a copy in hand go, or picks none; Ctrl+C copies what is
 	 * picked, where no text is selected; Delete takes it out. */
 	function onKeydown(e: KeyboardEvent): void {

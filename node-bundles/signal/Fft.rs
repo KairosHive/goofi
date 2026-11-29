@@ -72,7 +72,7 @@ impl Fft {
         let meta = d.meta().insert_axis(dim, Axis::coords(Arc::from(parts)), shape.len());
         let axes = meta.channels().clone().with(dim + 1, freqs);
         let meta = meta.with_channels(axes).with_sfreq(None);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 
@@ -127,7 +127,7 @@ impl Fft {
         let meta = d.meta().drop_axis(dim, shape.len());
         let axes = meta.channels().clone().with(dim, Axis::default());
         let meta = meta.with_channels(axes).with_sfreq(sfreq);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }

@@ -20,7 +20,7 @@ describe('nodes built from the doc, with descriptors from the catalog', () => {
 		d.node('n1', 'signal:Oscillator', 'osc0', [10, 20]);
 
 		const n = g.nodeById('n1');
-		expect(n, 'node exists purely from the doc — no node_added event').toBeDefined();
+		expect(n, 'node exists purely from the doc').toBeDefined();
 		expect([n!.type, n!.name, n!.pos]).toEqual(['signal:Oscillator', 'osc0', [10, 20]]);
 		// Descriptors come from the catalog by type.
 		expect(n!.doc).toBe('A generator');
@@ -44,13 +44,12 @@ describe('nodes built from the doc, with descriptors from the catalog', () => {
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
 		d.patch({ nodes: { n1: { params: { common: { max_frequency: { value: 55 } } } } } });
 
-		// A state_update carries options and stage, never a value or a param error: params are
-		// doc-owned, and an op's echo predates the re-evaluation of the source it moved.
-		fc.emit({ event: 'state_update', payload: { node: 'n1', options: {}, stage: 'ready', error: null } });
+		// A state_update carries options, never a value or a param error: params are doc-owned,
+		// and an op's echo predates the re-evaluation of the source it moved.
+		fc.emit({ event: 'state_update', payload: { node: 'n1', options: {}, refreshed_params: [] } });
 		const n = g.nodeById('n1')!;
 		expect(n.params.common.max_frequency.value).toBe(55); // doc value preserved
 		expect(n.params.common.max_frequency.error, 'the echo is one evaluation behind').toBeNull();
-		expect(n.stage).toBe('ready');
 
 		// The live plane is what carries a failure, and what clears it: both maps are WHOLE, so the
 		// tick that omits the param is the one that says the expression is working again.

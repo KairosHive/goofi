@@ -60,7 +60,7 @@ impl Node for Hold {
         for v in self.at(c.now, ramp) {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 

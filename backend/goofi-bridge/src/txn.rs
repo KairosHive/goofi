@@ -119,7 +119,7 @@ impl<'a> Txn<'a> {
     /// The echoes, for the nodes the batch left standing.
     fn echoes(&mut self) -> Vec<Event> {
         let g = &*self.g;
-        std::mem::take(&mut self.echo).into_iter().filter(|u| g.name(*u).is_some()).map(|u| crate::param_state_update(g, u, &[])).collect()
+        std::mem::take(&mut self.echo).into_iter().filter(|u| g.name(*u).is_some()).flat_map(|u| [crate::node_stage(g, u), crate::param_state_update(g, u, &[])]).collect()
     }
 }
 

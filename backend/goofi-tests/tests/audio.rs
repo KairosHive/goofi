@@ -829,6 +829,8 @@ fn a_patch_sounds_under_the_external_clock() {
     assert!(second[0] >= top - 0.001 && second.windows(2).all(|w| w[1] >= w[0]), "…and continues: {} after {top}", second[0]);
     let span = second[second.len() - 1] - second[0];
     assert!((span - 0.05).abs() < 0.002, "a whole tenth is a twentieth of the ramp: {span}");
+    let (ring, voice) = goofi_bridge::audio_engine(&mut g.graph()).inbox_room(signal_in, 0).expect("the crossing's inbox");
+    assert!(voice >= ring, "a grown ring's voices hold all it carries, so a take never allocates: ring {ring}, voice {voice}");
 
     // …and the crossing's rings, grown past their seed for a frame this long, do not outlive the
     // node: deleted and undone, it hears the ramp again through the rings its new half was born with.
@@ -967,7 +969,7 @@ fn a_patch_sounds_under_the_external_clock() {
         (peak(&x) < 1e-3).then_some(())
     });
     // …and with `pitch` in volts per octave, row 0 is volts above C4: the same 1200 Hz as volts.
-    let volts = (1200.0f64 / 261.63).log2();
+    let volts = (1200.0 / goofi_core::scale::C4_HZ).log2();
     g.set_param(written, "text", "value", format!(r#"{{"rows": [[{volts}, {volts}], [0.0, 0.0]]}}"#));
     g.set_param(signal_in, "signal", "pitch", "v/oct");
     g.until("two sines from volts", |g| {
@@ -1285,6 +1287,15 @@ fn a_patch_sounds_under_the_external_clock() {
     g.call("node remove", j!({ "node": hex(ticks) }));
     g.call("undo", j!({}));
     assert_eq!(born_at(&g, ticks, "the count after an undo"), 4.0 * blocks);
+
+    // The browser's download packs what a save packs: the live count at five tenths.
+    let web = tokio::runtime::Runtime::new().unwrap();
+    let addr = goofi_tests::host(&web.block_on(g.serve())).to_string();
+    let (status, _, packed) = web.block_on(goofi_tests::http(&addr, "GET", "/patch.gfi", "", b""));
+    assert_eq!(status, 200);
+    std::fs::write(&target, packed).unwrap();
+    g.call("session load", j!({ "path": target.to_string_lossy() }));
+    assert_eq!(born_at(&g, ticks, "the count after a downloaded patch is loaded"), 5.0 * blocks);
 
     // A delete leaves its blob for its undo, and a save packs it; the load that ends that undo
     // sweeps it, so the number minted again — or chosen — is born on nothing.

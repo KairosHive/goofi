@@ -91,7 +91,7 @@ pub fn open(path: &Path, fallback: Fallback) -> Result<Recording, String> {
                     samples
                         .chunks_exact(size)
                         .enumerate()
-                        .map(|(k, chunk)| Ok((k as f64 * per, array(frame.clone(), chunk, meta.clone())?)))
+                        .map(|(k, chunk)| Ok((k as f64 * per, Data::array_f32(frame.clone(), chunk.to_vec(), meta.clone())?)))
                         .collect::<Result<_, String>>()?
                 }
             }
@@ -176,14 +176,10 @@ fn arrays(samples: &[u8], lines: &[Line]) -> Result<Vec<(f64, Data)>, String> {
         // does at a shape no file holds.
         let Some(chunk) = bytes_of(&shape).and_then(|size| samples.get(at..at.checked_add(size)?)) else { break };
         let size = chunk.len();
-        out.push((line.t, array(shape, chunk, line.meta.clone())?));
+        out.push((line.t, Data::array_f32(shape, chunk.to_vec(), line.meta.clone())?));
         at += size;
     }
     Ok(out)
-}
-
-fn array(shape: Vec<usize>, chunk: &[u8], meta: Meta) -> Result<Data, String> {
-    Data::array_f32(shape, chunk.to_vec(), meta).map_err(|e| e.to_string())
 }
 
 fn shape_of(v: &Json) -> Option<Vec<usize>> {

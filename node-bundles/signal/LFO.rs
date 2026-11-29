@@ -3,6 +3,7 @@
 //! change bends the wave from where it sits and never jumps it.
 
 use goofi_core::{Data, Meta, SlotType};
+use goofi_sdk::signal::sim::Clock;
 use goofi_sdk::signal::{Face, ExprDecl, ExprMode, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Show, Tag};
 
 /// The waveform's value at `t` cycles in `[0, 1)`, in `[-1, 1]`.
@@ -36,10 +37,8 @@ struct LFO {
     phase: f64,
     /// `ctx.now` at the last `value` emit — what the next advance measures from.
     last: Option<f64>,
-    /// `ctx.now` at the first block — block pacing is measured from here.
-    start: Option<f64>,
-    /// Samples emitted since `start`; counting keeps the block size drift-free.
-    emitted: u64,
+    /// The samples a block owes.
+    clock: Clock,
 }
 
 impl LFO {
@@ -74,13 +73,10 @@ impl Node for LFO {
         let sample = |phase: f64| ((wave(kind, (phase + skew).rem_euclid(1.0), duty) * amp + offset) as f32).to_le_bytes();
 
         let (shape, buf, meta) = if block {
-            let start = *self.start.get_or_insert(c.now);
-            let total = (sfreq * (c.now - start)).round().max(0.0) as u64;
-            let n = total.saturating_sub(self.emitted) as usize;
+            let n = self.clock.due(c.now, sfreq);
             if n == 0 {
                 return Ok(());
             }
-            self.emitted = total;
             // Each sample advances the phase by one sample period at the frequency of the moment.
             let mut buf = Vec::with_capacity(n * 4);
             for _ in 0..n {
@@ -92,7 +88,7 @@ impl Node for LFO {
             self.last = Some(c.now);
             (vec![1], sample(self.advance(freq * elapsed)).to_vec(), Meta::new())
         };
-        out.set("out", Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, meta)?);
         Ok(())
     }
 
@@ -100,8 +96,7 @@ impl Node for LFO {
         // A new rate or mode re-anchors the pacing; the old count measures a gone clock. The
         // phase stays where it is, so the wave continues across the switch.
         if key.group == "lfo" && (key.name == "mode" || key.name == "sfreq") {
-            self.start = None;
-            self.emitted = 0;
+            self.clock = Clock::default();
             self.last = None;
         }
         Ok(())

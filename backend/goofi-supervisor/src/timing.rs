@@ -497,6 +497,17 @@ pub fn sleep_until(deadline: Instant) {
     }
 }
 
+/// Connect to `addr`, or fail as timed out once `within` passes.
+pub fn connect(addr: &std::net::SocketAddr, within: Duration) -> std::io::Result<std::net::TcpStream> {
+    std::net::TcpStream::connect_timeout(addr, within)
+}
+
+/// Bound each read and each write on `socket` to `each`: one that waits longer fails as timed out.
+pub fn bound(socket: &std::net::TcpStream, each: Duration) -> std::io::Result<()> {
+    socket.set_read_timeout(Some(each))?;
+    socket.set_write_timeout(Some(each))
+}
+
 /// Park until `socket` has bytes to read, or `deadline` passes; whether it is readable. With no
 /// deadline the wait ends on bytes alone. The socket's own timeout is never set.
 #[cfg(unix)]

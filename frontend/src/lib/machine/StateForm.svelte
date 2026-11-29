@@ -3,7 +3,8 @@
      opening on its own settings and each row out carrying its share of the state's draw. Opened
      from a column's cog in the score; the attributes are the score's own rows. -->
 <script lang="ts">
-	import type { Decision, Machine } from '$lib/api/generated';
+	import type { Decision } from '$lib/api/generated';
+	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { type MenuItem } from 'panelty';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
 	import ParamField from '$lib/inspector/ParamField.svelte';
@@ -15,10 +16,10 @@
 	import { hexOf, parseHex } from '$lib/ui/color';
 	import { numberDescriptor } from './attributes';
 	import { dotColor } from './layout';
-	import { DECISIONS, editEach, machineOp, outgoing as outgoingOf, relink, shares, stateOf, summary as transitionSummary, weightsOf } from './model';
+	import { DECISIONS, editEach, machineOp, outgoing as outgoingOf, relink, removeStates, shares, stateOf, summary as transitionSummary, weightsOf } from './model';
 	import TransitionForm from './TransitionForm.svelte';
 
-	let { name, m, ids, open = [] }: { name: string; m: Machine; ids: string[]; open?: string[] } = $props();
+	let { name, m, ids, open = [] }: { name: string; m: MachineView; ids: string[]; open?: string[] } = $props();
 
 	const g = graph();
 	const call = (op: MachineOp, payload: Record<string, unknown>): void => void machineOp(name, op, payload);
@@ -27,7 +28,7 @@
 	const transitions = $derived(Object.entries(m.transitions));
 	const incoming = $derived(one ? transitions.filter(([, t]) => t.to === one) : []);
 	const outgoing = $derived(one ? transitions.filter(([, t]) => t.from === one || t.from === '*') : []);
-	const arrow = (t: Machine['transitions'][string]): string => `${t.from === '*' ? 'any' : m.states[t.from]?.name} → ${m.states[t.to]?.name}`;
+	const arrow = (t: MachineView['transitions'][string]): string => `${t.from === '*' ? 'any' : m.states[t.from]?.name} → ${m.states[t.to]?.name}`;
 
 	// ---- the states, edited as one.
 	const states = $derived(ids.map((id) => m.states[id]));
@@ -71,11 +72,11 @@
 		const add = (to: string): void => void machineOp(name, 'machine transition add', { from: one, to }, 'Add transition');
 		picker = { ...under(e), items: Object.entries(m.states).map(([to, s]) => ({ label: s.name, action: () => add(to) })) };
 	}
-	/** The one delete path: a playhead starting here refuses it, as the manager says. */
-	const remove = (): void => ids.forEach((id) => call('machine state remove', { name: id }));
+	/** The states taken out as ONE step; a playhead that starts in one refuses it, as the manager says. */
+	const remove = (): void => void removeStates(name, ids);
 </script>
 
-{#snippet transitionList(title: string, list: [string, Machine['transitions'][string]][], testid: string, addable: boolean)}
+{#snippet transitionList(title: string, list: [string, MachineView['transitions'][string]][], testid: string, addable: boolean)}
 	<section class="section" data-testid={testid}>
 		<header>
 			<span>{title}</span>

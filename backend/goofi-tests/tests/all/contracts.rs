@@ -155,6 +155,55 @@ fn the_generated_frontend_artifacts_still_match_the_tables_they_come_from() {
     regenerated("frontend/src/lib/codec/frame.ts", goofi_codec::typescript());
 }
 
+#[test]
+fn a_document_field_the_wire_can_omit_is_optional_in_the_generated_types() {
+    // serde skips an empty collection, so the generated type that a client reads must not require it.
+    let ts = goofi_bridge::schemas::typescript();
+    let control: goofi_core::variables::Control = serde_json::from_value(j!({ "kind": "knob" })).unwrap();
+    let minimal = [
+        ("PatchDoc", serde_json::to_value(goofi_graph::doc::PatchDoc::default()).unwrap()),
+        ("NodeRecord", serde_json::to_value(goofi_graph::doc::NodeRecord::default()).unwrap()),
+        ("Machine", serde_json::to_value(goofi_graph::machine::Machine::default()).unwrap()),
+        ("Control", serde_json::to_value(control).unwrap()),
+    ];
+    let wrong: Vec<String> = minimal
+        .iter()
+        .flat_map(|(ty, wire)| required_fields(&ts, ty).into_iter().filter(|f| wire.get(f).is_none()).map(move |f| format!("{ty}.{f}")))
+        .collect();
+    assert!(wrong.is_empty(), "required in the generated types, omitted on the wire: {wrong:?}");
+}
+
+/// The fields the generated type `ty` declares without `?`, at its top level.
+fn required_fields(ts: &str, ty: &str) -> Vec<String> {
+    let body = ts.split(&format!("type {ty} = {{")).nth(1).expect("the type is generated");
+    let (mut depth, mut key, mut in_key, mut out) = (0, String::new(), true, Vec::new());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // A doc comment can hold any character.
+            '/' if chars.peek() == Some(&'*') => while let Some(c) = chars.next() {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            },
+            '{' | '[' | '(' | '<' => depth += 1,
+            '}' | ']' | ')' | '>' if depth == 0 => break,
+            '}' | ']' | ')' | '>' => depth -= 1,
+            ':' if depth == 0 && in_key => {
+                if !key.ends_with('?') {
+                    out.push(key.trim().to_string());
+                }
+                in_key = false;
+            }
+            ',' if depth == 0 => (key, in_key) = (String::new(), true),
+            c if in_key && !c.is_whitespace() => key.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn never() -> Box<dyn goofi_sdk::node::Node> {
     unreachable!("the catalog never instantiates")
 }

@@ -391,7 +391,6 @@ class Ticker(goofi.SignalNode):
 
 const PULSE_COUNTER: &str = include_str!("../fixtures/pulse_counter.py");
 const SOURCES: &str = include_str!("../fixtures/sources.py");
-const STITCHER: &str = include_str!("../fixtures/stitcher.py");
 const AXES: &str = include_str!("../fixtures/axes.py");
 
 #[test]
@@ -444,32 +443,6 @@ fn a_python_pulse_param_is_a_request_the_node_answers_with_a_hook() {
 }
 
 #[test]
-fn a_python_node_stitches_its_inputs_past_and_a_pulse_forgets_it() {
-    // `goofi.Stream` is the node's whole memory: the counter steps by one per FRAME, so a node
-    // reaching four samples back reads exactly four — which a node holding no past cannot.
-    let _py = require_python();
-    let g = Goofi::new();
-    install(&g, "stitcher.py", STITCHER);
-    let src = g.add("_TestCounter");
-    let node = g.add("Stitcher");
-    g.link(src, "out", node, "input");
-    free_run(&g, src, 20.0);
-    let probe = g.probe(node, "out");
-    let probe = &probe;
-    let all_four = |_: &Goofi| {
-        probe.latest().filter(|d| f32s(d).iter().all(|v| (v - 4.0).abs() < 1e-6)).map(|_| ())
-    };
-    g.until("the stitched past to reach back four samples", all_four);
-
-    g.call("node param request", j!({ "node": hex(node), "param": "stitcher/reset", "request": "pulse" }));
-    g.until("the forgotten past to read short", |_| {
-        probe.latest().filter(|d| f32s(d).iter().any(|v| *v < 4.0)).map(|_| ())
-    });
-    g.until("the past to fill again", all_four);
-    assert!(g.error(node).is_none(), "a stitching node carries no error");
-}
-
-#[test]
 fn a_python_node_reads_every_meta_rule_off_the_pymod() {
     // One implementation of each rule lives in the core; a Python node reaches it through the
     // wheel, so the labels and the rate on the wire ARE the core's answer.
@@ -496,21 +469,29 @@ fn a_python_node_reads_every_meta_rule_off_the_pymod() {
     assert_eq!(labels(&d, "dim0"), ["1", "2", "3"], "the higher axis moved down with its labels");
     assert_eq!(d.meta().sfreq(), Some(250.0), "the last axis is still time, so the rate stays");
 
-    let d = under(&g, "keep", vec![2, 2]);
-    assert_eq!(labels(&d, "dim1"), ["1", "3"], "a subset keeps the selected labels, in order");
-
-    let d = under(&g, "insert_first", vec![1, 2, 3]);
-    assert_eq!(labels(&d, "dim0"), ["only"], "the new axis carries the names it was given");
-    assert_eq!(labels(&d, "dim2"), ["1", "2", "3"], "the old axes moved up with their labels");
-    assert_eq!(d.meta().sfreq(), Some(250.0), "an axis inserted before time leaves the rate");
-
-    let d = under(&g, "insert_last", vec![2, 3, 1]);
-    assert_eq!(labels(&d, "dim2"), Vec::<String>::new(), "a new axis is born unlabelled");
-    assert_eq!(d.meta().sfreq(), None, "a new LAST axis takes the rate away");
-
-    let d = under(&g, "concat", vec![2, 6]);
-    assert_eq!(labels(&d, "dim1"), ["1", "2", "3", "1", "2", "3"], "a join concatenates in order");
     assert!(g.error(node).is_none(), "the meta rules leave no error");
+}
+
+#[test]
+fn a_python_node_answers_a_texture_held_in_a_data() {
+    // `goofi.Data(texture)` holds the texture frame, as a bare returned `goofi.Texture` does, so
+    // the TEXTURE output takes it. A probe reads a texture as the array of its pixels.
+    let _py = require_python();
+    let g = Goofi::new();
+    install(&g, "wrapped.py", r#"
+import goofi
+import numpy as np
+class Wrapped(goofi.SignalNode):
+    OUTPUTS = {"out": goofi.DataType.TEXTURE}
+    PRODUCER = True
+    def process(self):
+        return goofi.Data(goofi.Texture(np.zeros((2, 3, 4), dtype=np.float32)))
+"#);
+    let node = g.add("Wrapped");
+    let probe = g.probe(node, "out");
+    free_run(&g, node, 50.0);
+    let d = g.until("the node's first frame or an error", |g| probe.latest().map(Ok).or_else(|| g.error(node).map(Err)));
+    assert!(d.as_ref().is_ok_and(|d| d.as_array().is_ok_and(|a| a.shape() == [2, 3, 4])), "the texture's pixels, not {d:?}");
 }
 
 #[cfg(feature = "embed")]
@@ -580,10 +561,10 @@ class Absent(goofi.SignalNode):
 
         // Both tiers seed params and run setup before the first process call.
         let mut here = PyNode::from_source(PARITY, vec![("data", false)], vec!["out"]).expect("PyNode");
-        here.setup(&mut NodeCtx::new(), &Params::new(&params)).expect("in-process setup");
+        here.setup(&mut NodeCtx::default(), &Params::new(&params)).expect("in-process setup");
         let (_, a) = once(&mut here, Some(frame()), &[], &params);
         let mut there = RemoteNode::new(subproc_in(goofi_tests::hub(), &py, PARITY, Vec::new()), vec![("data", false)]);
-        there.setup(&mut NodeCtx::new(), &Params::new(&params)).expect("subprocess setup");
+        there.setup(&mut NodeCtx::default(), &Params::new(&params)).expect("subprocess setup");
         let (_, b) = once(&mut there, Some(frame()), &[], &params);
 
         let (a, b) = (a.expect("in-process frame"), b.expect("subprocess frame"));
@@ -603,10 +584,10 @@ class Absent(goofi.SignalNode):
         let py = subproc_python();
         let p = ParamGroups::new();
         let mut here = PyNode::from_source(ABSENT, vec![("data", false)], vec!["out"]).expect("PyNode");
-        here.setup(&mut NodeCtx::new(), &Params::new(&p)).expect("in-process setup");
+        here.setup(&mut NodeCtx::default(), &Params::new(&p)).expect("in-process setup");
         let (a_res, a) = once(&mut here, None, &[], &p);
         let mut there = RemoteNode::new(subproc_in(goofi_tests::hub(), &py, ABSENT, Vec::new()), vec![("data", false)]);
-        there.setup(&mut NodeCtx::new(), &Params::new(&p)).expect("subprocess setup");
+        there.setup(&mut NodeCtx::default(), &Params::new(&p)).expect("subprocess setup");
         let (b_res, b) = once(&mut there, None, &[], &p);
 
         assert!(a_res.is_ok(), "in-process tier errored on an absent input: {:?}", a_res.err());

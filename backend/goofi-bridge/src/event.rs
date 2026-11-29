@@ -14,7 +14,6 @@ pub enum Event {
     DocPatch { from: u64, v: u64, ops: Vec<crate::doc::Op> },
     UnsavedChanges { unsaved_changes: bool },
     SavePathChanged { save_path: Value },
-    NodeAdded { uid: String },
     NodeTypes { types: Value },
     StateUpdate(Value),
     ParamValues { nodes: Value },

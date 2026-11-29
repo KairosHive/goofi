@@ -77,7 +77,7 @@ impl Node for Cycle {
             meta.set_channels(axes);
         }
         let buf = stream::unlanes(&shape_out, dim, &mean);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }

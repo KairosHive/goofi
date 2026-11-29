@@ -74,7 +74,7 @@ impl Node for Buffer {
             let axes = meta.channels().clone().with(axis, Axis::default());
             meta.set_channels(axes);
         }
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }

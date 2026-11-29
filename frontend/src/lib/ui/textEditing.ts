@@ -11,6 +11,14 @@ export function isTextEditingTarget(target: EventTarget | null): boolean {
 }
 const NO_TEXT = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file']);
 
+/** Whether a key or clipboard event is the app's to act on: no handler took it, and it is neither
+ * typed into a text field nor sent inside an open dialog. The DOM says a modal owns the keyboard,
+ * NOT `ui().modalOpen`: that count also rises for a merely expanded in-panel textarea. */
+export function isAppEvent(e: Event): boolean {
+	const t = e.target as Element | null;
+	return !e.defaultPrevented && !isTextEditingTarget(t) && !t?.closest?.('dialog[open]');
+}
+
 /** An action for a field that opens to be typed over: it takes the focus with its text selected. */
 export function focusSelect(el: HTMLInputElement): void {
 	el.focus();

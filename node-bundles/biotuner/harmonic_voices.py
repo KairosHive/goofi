@@ -39,6 +39,6 @@ class HarmonicVoices(goofi.SignalNode):
         hz[:count, 0] = base * r[:count] * 2**p.transpose
         if np.any(hz > 24000):
             raise ValueError("Voice frequency exceeds 24 kHz; lower base_freq or transpose")
-        pitch[:count, 0] = np.log2(hz[:count, 0] / 261.63)
+        pitch[:count, 0] = np.log2(hz[:count, 0] / 261.6255653005986)
         gain[:count, 0] = a[:count] / max(1.0, a.sum()) * p.level
         return {"pitch": (pitch, {"units": "V/oct"}), "gain": (gain, {})}

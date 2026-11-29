@@ -2,7 +2,7 @@
 
 use goofi_core::Data;
 
-use super::Inputs;
+use super::{Inputs, ParamDecl, ParamSpec};
 
 /// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
 pub struct Rng(u64);
@@ -43,6 +43,12 @@ impl Rng {
         (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
     }
 }
+
+/// The `output.mode` param every model node declares.
+pub const MODE: ParamDecl = ParamDecl {
+    doc: Some("`value` emits the state now; `block` emits every step since the last frame, one sample per step."),
+    ..ParamDecl::new("output", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
+};
 
 /// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
 /// second's worth so a stalled frame does not become a freeze.

@@ -71,7 +71,7 @@ impl Node for Join {
             let bytes: Vec<&[u8]> = arrays.iter().map(|a| a.as_bytes()).collect();
             let buf = interleave(&stacked, axis, &lens, &bytes);
             let meta = first.meta().insert_axis(axis, Axis::coords(coords), ndim);
-            out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+            out.set("out", Data::array_f32(shape_out, buf, meta)?);
             return Ok(());
         }
 
@@ -81,7 +81,7 @@ impl Node for Join {
         let bytes: Vec<&[u8]> = arrays.iter().map(|a| a.as_bytes()).collect();
         let buf = interleave(base.shape(), axis, &lens, &bytes);
         let meta = first.meta().concat(&metas, axis);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }

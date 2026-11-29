@@ -9,7 +9,7 @@
 	import { graph } from '$lib/stores/graph.svelte';
 	import { selection } from '$lib/stores/selection.svelte';
 	import { machineHover } from './hover.svelte';
-	import { DECISIONS, allToAll, byPosition, chained, connect, machineOp, outgoing } from './model';
+	import { DECISIONS, allToAll, byPosition, chained, connect, machineOp, outgoing, removeStates } from './model';
 	import { CARD_H, CARD_W, dotColor } from './layout';
 
 	let { id, data }: NodeProps = $props();
@@ -54,7 +54,7 @@
 				{
 					label: group ? `Delete ${group.length} states` : 'Delete state',
 					icon: 'x',
-					action: () => (group ?? [id]).forEach((s) => void machineOp(machine, 'machine state remove', { name: s }, 'Remove state'))
+					action: () => void removeStates(machine, group ?? [id])
 				}
 			]
 		};

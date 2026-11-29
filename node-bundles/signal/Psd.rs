@@ -103,7 +103,7 @@ impl Node for Psd {
         meta.set_channels(axes);
         meta.set_sfreq(None);
         let buf = stream::unlanes(&shape_out, dim, &spectra);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }

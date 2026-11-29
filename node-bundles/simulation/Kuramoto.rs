@@ -3,7 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, square};
 
 #[derive(Default)]
 struct Kuramoto {
@@ -44,15 +44,10 @@ impl Kuramoto {
 
 impl Node for Kuramoto {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-        let matrix = inp.get("coupling").map(floats).transpose()?;
+        let matrix = square(inp, "coupling")?;
         let wired = inp.get("frequencies").map(floats).transpose()?;
-        if let Some((shape, _)) = &matrix {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("coupling needs a square matrix, got {shape:?}").into());
-            }
-        }
         let n = match (&matrix, &wired) {
-            (Some((shape, _)), _) => shape[0],
+            (Some((side, _)), _) => *side,
             (None, Some((_, v))) => v.len(),
             (None, None) => p.i64("kuramoto", "size").unwrap_or(8).clamp(1, 1024) as usize,
         };
@@ -112,10 +107,10 @@ impl Node for Kuramoto {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("osc{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("phases", Data::array_f32(shape.clone(), bytes(&phases), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("waveforms", Data::array_f32(shape, bytes(&waves), meta).map_err(|e| e.to_string())?);
+        out.set("phases", Data::array_f32(shape.clone(), bytes(&phases), meta.clone())?);
+        out.set("waveforms", Data::array_f32(shape, bytes(&waves), meta)?);
         let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("order", Data::array_f32(vec![cols], bytes(&order), scalar).map_err(|e| e.to_string())?);
+        out.set("order", Data::array_f32(vec![cols], bytes(&order), scalar)?);
         Ok(())
     }
 
@@ -174,13 +169,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl { doc: Some("Draw the model again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some(
-            "`value` emits the state now, which a param reference reads as a number; \
-             `block` emits every step since the last frame, which is a signal.",
-        ),
-        ..ParamDecl::new("output", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
-    },
+    MODE,
     ParamDecl {
         doc: Some("Integration steps per second of real time, and the sample rate of an emitted block."),
         ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })

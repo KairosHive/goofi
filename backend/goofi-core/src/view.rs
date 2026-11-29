@@ -23,7 +23,7 @@ impl ViewDtype {
     }
 }
 
-/// Comparison operators for the dim-count and per-dim length constraints.
+/// Comparison operators for the dim-count constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DimCmp {
@@ -45,14 +45,6 @@ impl DimCmp {
             DimCmp::Gt => actual > n,
         }
     }
-}
-
-/// A constraint on ONE dimension's length; a negative `dim` counts from the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DimConstraint {
-    pub dim: i32,
-    pub cmp: DimCmp,
-    pub n: usize,
 }
 
 /// What a viewer wants of one axis: at most `max` entries, subsampled, or the axis whole. A dim
@@ -125,9 +117,6 @@ pub struct ViewSpec {
     /// Dim-count comparisons — ALL must hold to admit (empty ⇒ any ndim).
     #[serde(default)]
     pub ndim: Vec<(DimCmp, usize)>,
-    /// Per-dim length comparisons (ALL must hold to admit).
-    #[serde(default)]
-    pub dims: Vec<DimConstraint>,
     /// Desired per-axis reductions.
     #[serde(default)]
     pub reduce: Vec<AxisReduce>,
@@ -167,14 +156,6 @@ impl ViewSpec {
         let ndim = frame.shape().len();
         for &(cmp, n) in &self.ndim {
             if !cmp.holds(ndim, n) {
-                return false;
-            }
-        }
-        for c in &self.dims {
-            let Some(d) = canon_dim(c.dim, ndim) else {
-                return false;
-            };
-            if !c.cmp.holds(frame.shape()[d], c.n) {
                 return false;
             }
         }

@@ -485,6 +485,25 @@ impl Frames {
         }
     }
 
+    /// Take `fresh`'s ring, and its buffers where they hold more than these: what they hold moves
+    /// into them within their capacity, so nothing allocates and the frame in hand plays on.
+    pub fn refit(&mut self, fresh: &mut Frames) {
+        std::mem::swap(&mut self.ring, &mut fresh.ring);
+        let held = [&mut self.now.buf, &mut self.next.buf, &mut self.prev.buf, &mut self.spare.buf, &mut self.re, &mut self.im];
+        let room = [&mut fresh.now.buf, &mut fresh.next.buf, &mut fresh.prev.buf, &mut fresh.spare.buf, &mut fresh.re, &mut fresh.im];
+        for (held, room) in held.into_iter().zip(room).filter(|(h, r)| r.capacity() > h.capacity()) {
+            room.clear();
+            room.extend_from_slice(held);
+            std::mem::swap(held, room);
+        }
+    }
+
+    /// The ring's capacity, and the least a voice or a bank of sines holds.
+    pub fn room(&self) -> (usize, usize) {
+        let held = [&self.now.buf, &self.next.buf, &self.prev.buf, &self.spare.buf, &self.re, &self.im].map(|v| v.capacity());
+        (self.ring.buffer().capacity(), held.into_iter().min().unwrap_or(0))
+    }
+
     /// Empty the ring and forget the frame in hand — what the previous producer left.
     pub fn flush(&mut self) {
         if let Ok(chunk) = self.ring.read_chunk(self.ring.slots()) {
@@ -824,10 +843,10 @@ impl Runtime {
             Msg::Remove(idx) => self.slab[idx].take().map(Retired::Slot),
             Msg::Rings { idx, serial, mut rings } => {
                 // Swapped in place, the old ends going back; rings for a slot that left go back whole.
-                // An inbox swaps its ring alone: the frame in hand and its morph play on.
+                // An inbox takes the new ring and the room for it: the frame in hand and its morph play on.
                 if let Some(slot) = self.slab[idx].as_mut().filter(|s| s.serial == serial) {
                     for (i, frames) in &mut rings.inboxes {
-                        std::mem::swap(&mut slot.inboxes[*i].ring, &mut frames.ring);
+                        slot.inboxes[*i].refit(frames);
                     }
                     for (i, tap) in &mut rings.taps {
                         std::mem::swap(&mut slot.taps[*i], tap);

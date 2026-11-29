@@ -229,7 +229,7 @@ impl Node for Select {
             shape_out.remove(axis);
             meta = d.meta().keep(axis, &nearest).drop_axis(axis, shape.len());
         }
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }

@@ -30,8 +30,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
 
     let uid = c.call("node add", j!({ "type": "LFO", "pos": [10.0, 20.0] })).await["uid"]
         .as_str().unwrap().to_string();
-    let added = c.event("node_added").await;
-    assert_eq!(added, j!({ "uid": uid }), "no graph state rides an event: {added}");
+    c.until_doc(|d| d.to_json()["nodes"][&uid]["pos"] == j!([10.0, 20.0])).await;
 
     let mut v = Viewer::open(&base, &uid, "out").await;
     let frame = v.frame().await;
@@ -43,7 +42,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     // a colour frame over the [0, 1] the viewer clamps to anyway.
     let img = g.add_ready("_TestImage");
     let mut v8 = Viewer::open(&base, &hex(img), "out").await;
-    v8.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [], "depth": "u8" }])).await;
+    v8.view(j!([{ "dtype": "array", "ndim": [], "reduce": [], "depth": "u8" }])).await;
     let frame = v8.raw_until(|dtype, shape| dtype == "|u1" && shape == [4, 4, 3]).await;
     let (tag, meta, body) = goofi_codec::split_frame(&frame).unwrap();
     assert_eq!(tag, 0, "an ARRAY frame, whatever its texel width");
@@ -56,7 +55,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     // Step: a second viewer that draws only f32 folds the ONE stream back for both of them,
     // and the stream returns to 8-bit when that viewer leaves.
     let mut v32 = Viewer::open(&base, &hex(img), "out").await;
-    v32.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [] }])).await;
+    v32.view(j!([{ "dtype": "array", "ndim": [], "reduce": [] }])).await;
     v8.raw_until(|dtype, _| dtype == "<f4").await;
     drop(v32);
     v8.raw_until(|dtype, _| dtype == "|u1").await;
@@ -73,7 +72,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     // Step: the depth rides BESIDE an axis reduction, which is what a real image viewer asks for
     // — its box is a reduction of both picture axes — so neither block displaces the other.
     g.set_param(img, "control", "gray", false);
-    v8.view(j!([{ "dtype": "array", "ndim": [], "dims": [],
+    v8.view(j!([{ "dtype": "array", "ndim": [],
                   "reduce": [{ "dim": 0, "max": 2 }], "aspect": true, "depth": "u8" }])).await;
     let frame = v8.raw_until(|dtype, shape| dtype == "|u1" && shape == [2, 4, 3]).await;
     let (_, meta, _) = goofi_codec::split_frame(&frame).unwrap();
@@ -83,7 +82,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
 
     // Step: a line viewer draws half floats and is served them — half the bytes of the f32
     // subsample — and the codec widens them back to the f32 the producer emitted.
-    v.view(j!([{ "dtype": "array", "ndim": [], "dims": [],
+    v.view(j!([{ "dtype": "array", "ndim": [],
                  "reduce": [{ "dim": -1, "max": 8 }], "depth": "f16" }])).await;
     let frame = v.raw_until(|dtype, _| dtype == "<f2").await;
     let (_, _, body) = goofi_codec::split_frame(&frame).unwrap();
@@ -137,7 +136,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     tables.until(|d| leaf(d).is_some_and(|v| f32s(&v) == [4.0] && v.meta().index().is_some_and(|n| n > index))).await;
 
     // Step: on a half-float ask, a value no half holds arrives as the f32 it is — THAT frame alone.
-    held.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [], "depth": "f16" }])).await;
+    held.view(j!([{ "dtype": "array", "ndim": [], "reduce": [], "depth": "f16" }])).await;
     held.raw_until(|dtype, _| dtype == "<f2").await;
     g.set_param(konst, "constant", "value", 1e6);
     let wide = held.raw_until(|dtype, _| dtype == "<f4").await;
@@ -347,7 +346,7 @@ async fn a_viewer_that_stops_reading_parks_nothing_and_reading_again_draws_the_n
     g.link(lfo, "out", buf, "input");
     let key = (buf, "out".to_string());
     let path = format!("/data/{}/out", hex(buf));
-    let whole = j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [] }]);
+    let whole = j!([{ "dtype": "array", "ndim": [], "reduce": [] }]);
     let mut leaving = Viewer { ws: narrow(&base, &path).await };
     let mut back = Viewer { ws: narrow(&base, &path).await };
     for v in [&mut leaving, &mut back] {

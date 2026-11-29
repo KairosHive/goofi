@@ -79,9 +79,9 @@ impl Node for Readout {
         }
 
         let cast = |v: &[f64]| bytes(&v.iter().map(|x| *x as f32).collect::<Vec<f32>>());
-        out.set("prediction", Data::array_f32(vec![outputs], cast(&prediction), Meta::new()).map_err(|e| e.to_string())?);
-        out.set("error", Data::array_f32(vec![outputs], cast(&error), Meta::new()).map_err(|e| e.to_string())?);
-        out.set("weights", Data::array_f32(vec![outputs, n], cast(&self.w), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("prediction", Data::array_f32(vec![outputs], cast(&prediction), Meta::new())?);
+        out.set("error", Data::array_f32(vec![outputs], cast(&error), Meta::new())?);
+        out.set("weights", Data::array_f32(vec![outputs, n], cast(&self.w), Meta::new())?);
         Ok(())
     }
 

@@ -16,8 +16,7 @@ impl Node for PluginNumber {
     ) -> NodeResult {
         out.set(
             "out",
-            Data::array_f32(vec![1], 7.0_f32.to_le_bytes().to_vec(), Meta::new())
-                .map_err(|e| e.to_string())?,
+            Data::array_f32(vec![1], 7.0_f32.to_le_bytes().to_vec(), Meta::new())?,
         );
         Ok(())
     }

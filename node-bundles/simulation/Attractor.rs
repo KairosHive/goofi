@@ -3,7 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes};
 
 /// What one system IS: its rank, where it starts, the size it grows to, and whether time is
 /// continuous. The constants are folded into `flow` and `map` below.
@@ -153,7 +153,7 @@ impl Node for Attractor {
         let names: Vec<Coord> = ["x", "y", "z"][..s.rank].iter().map(|n| Coord::Str((*n).into())).collect();
         let shape = if block { vec![s.rank, cols] } else { vec![s.rank] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 
@@ -212,10 +212,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl { doc: Some("Start over from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("`value` emits the point now; `block` emits every step since the last frame, which is a signal."),
-        ..ParamDecl::new("output", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
-    },
+    MODE,
     ParamDecl {
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
         ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[500.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })

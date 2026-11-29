@@ -23,11 +23,10 @@ pub struct Settings {
     pub peak_threshold: f64,
 }
 
-/// One fitted spectrum: the aperiodic params (offset, [knee,] exponent), the gaussians as
-/// (cf, pw, bw), and both components in log10 power over the fitted frequencies.
+/// One fitted spectrum: the aperiodic params (offset, [knee,] exponent), and both components in
+/// log10 power over the fitted frequencies.
 pub struct Fit {
     pub aperiodic: Vec<f64>,
-    pub gaussians: Vec<[f64; 3]>,
     pub ap_fit: Vec<f64>,
     pub peak_fit: Vec<f64>,
 }
@@ -739,12 +738,11 @@ pub fn fit_spectrum(freqs: &[f64], powers: &[f64], s: &Settings) -> Result<Fit, 
     let temp = robust_ap_fit(freqs, powers, s.knee)?;
     let temp_fit = aperiodic(freqs, &temp);
     let flat: Vec<f64> = powers.iter().zip(&temp_fit).map(|(p, a)| p - a).collect();
-    let gaussians_fit = fit_peaks(freqs, &flat, s)?;
-    let peak_fit = gaussians(freqs, &gaussians_fit.concat());
+    let peak_fit = gaussians(freqs, &fit_peaks(freqs, &flat, s)?.concat());
     let peak_rm: Vec<f64> = powers.iter().zip(&peak_fit).map(|(p, g)| p - g).collect();
     let ap = simple_ap_fit(freqs, &peak_rm, ap_guess(freqs, &peak_rm, s.knee))?;
     let ap_fit = aperiodic(freqs, &ap);
-    Ok(Fit { aperiodic: ap, gaussians: gaussians_fit, ap_fit, peak_fit })
+    Ok(Fit { aperiodic: ap, ap_fit, peak_fit })
 }
 
 #[derive(Default)]
@@ -812,10 +810,10 @@ impl Node for Specparam {
         shape_out[dim] = kept.len();
         let component_meta = d.meta().keep(dim, &kept).with_sfreq(None);
         let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-        out.set("offset", Data::array_f32(scalar_shape.clone(), bytes(&offset), scalar_meta.clone()).map_err(|e| e.to_string())?);
-        out.set("exponent", Data::array_f32(scalar_shape, bytes(&exponent), scalar_meta).map_err(|e| e.to_string())?);
-        out.set("aperiodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &ap_fits), component_meta.clone()).map_err(|e| e.to_string())?);
-        out.set("periodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &peak_fits), component_meta).map_err(|e| e.to_string())?);
+        out.set("offset", Data::array_f32(scalar_shape.clone(), bytes(&offset), scalar_meta.clone())?);
+        out.set("exponent", Data::array_f32(scalar_shape, bytes(&exponent), scalar_meta)?);
+        out.set("aperiodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &ap_fits), component_meta.clone())?);
+        out.set("periodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &peak_fits), component_meta)?);
         Ok(())
     }
 }

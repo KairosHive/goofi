@@ -90,7 +90,7 @@ impl HostExecutor {
             last_run: None,
             inputs: manifest.inputs.iter().filter(|s| !s.multi).map(|s| (s.name, None)).collect(),
             multi_wires: manifest.inputs.iter().filter(|s| s.multi).map(|s| (s.name, Vec::new())).collect(),
-            ctx: NodeCtx::new(),
+            ctx: NodeCtx::default(),
             emits: 0,
             meter: goofi_supervisor::timing::RateMeter::default(),
             initialized: false,

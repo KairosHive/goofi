@@ -13,6 +13,7 @@
 		onInput,
 		disabled = false,
 		class: klass = '',
+		'aria-label': label,
 		...rest
 	}: ComponentProps<typeof ColorPanel> = $props();
 
@@ -31,6 +32,7 @@
 		class="ui-color-swatch"
 		bind:this={swatch}
 		{disabled}
+		aria-label={label}
 		aria-haspopup="dialog"
 		aria-expanded={open}
 		title={css(rgba)}
@@ -65,7 +67,7 @@
 	}
 	.ui-color-swatch:disabled {
 		cursor: default;
-		opacity: 0.6;
+		opacity: var(--disabled-opacity);
 	}
 	.ui-color-ink {
 		display: block;

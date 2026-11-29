@@ -1,7 +1,8 @@
 /** The machine as the panel and the inspector read it: a state's decision and the transitions out
  * of it in the order the manager picks among them, the shares of a `random` draw linked so they
  * sum to one, a transition's label, and an edit of several states as one step. */
-import type { Decision, Machine, State } from '$lib/api/generated';
+import type { Decision, State } from '$lib/api/generated';
+import type { MachineView } from '$lib/crdt/graphDoc';
 import { graph, type MachineOp } from '$lib/stores/graph.svelte';
 import { history } from '$lib/stores/history.svelte';
 import { notify } from '$lib/stores/notify.svelte';
@@ -19,7 +20,7 @@ export const DECISIONS: { id: Decision; label: string; title: string }[] = [
 ];
 
 /** The ids of the transitions out of `state`, in authored order: `*` ones included. */
-export function outgoing(m: Machine, state: string): string[] {
+export function outgoing(m: MachineView, state: string): string[] {
 	return Object.entries(m.transitions)
 		.filter(([, t]) => t.from === state || t.from === '*')
 		.map(([id]) => id);
@@ -50,7 +51,7 @@ export function weightsOf(p: number[], out: string[]): { noop: number; weights: 
 /** A transition's label: its part in its state's decision (its share of the draw, its turn in the
  * sequence, or its index; nothing for a `*` transition, which has no one state), then its
  * duration. A condition shows in the inspector, where it is read whole. */
-export function summary(m: Machine, id: string): string {
+export function summary(m: MachineView, id: string): string {
 	const t = m.transitions[id];
 	const s = m.states[t.from];
 	const out = outgoing(m, t.from);
@@ -67,19 +68,27 @@ export async function editEach(machine: string, ids: string[], patch: Record<str
 	});
 }
 
+/** The states `ids` taken out as ONE undo step, each with its own transitions. */
+export async function removeStates(machine: string, ids: string[]): Promise<void> {
+	const g = graph();
+	await history().attempt(ids.length === 1 ? 'Delete state' : `Delete ${ids.length} states`, async (step) => {
+		for (const id of ids) await g.op('machine state remove', { machine, name: id }, step);
+	}, 'Remove state');
+}
+
 /** The id of the state the playhead `p` is in, or is moving to: its `state` variable spells the
  * name; before its first frame, the state it starts in. */
-export function stateOf(m: Machine, p: string): string {
+export function stateOf(m: MachineView, p: string): string {
 	const name = variableValue(`${m.playheads[p].name}.state`);
 	return name === null ? m.playheads[p].start : (Object.keys(m.states).find((id) => m.states[id].name === name) ?? '');
 }
 
 /** The variables a playhead's place is read from: its `state` and its `progress`. */
-export const playheadVariables = (m: Machine): string[] => Object.values(m.playheads).flatMap(({ name: p }) => [`${p}.state`, `${p}.progress`]);
+export const playheadVariables = (m: MachineView): string[] => Object.values(m.playheads).flatMap(({ name: p }) => [`${p}.state`, `${p}.progress`]);
 
 /** Every playhead of `m` as its variables tell it: the state it rests in or flies to, the one it
  * left, how far it is, and when it arrived. Read in a reactive scope, it follows them. */
-export function playheadsOf(m: Machine) {
+export function playheadsOf(m: MachineView) {
 	return Object.entries(m.playheads).map(([id, { name: p, color }], i) => {
 		const progress = Number(variableValue(`${p}.progress`) ?? 1);
 		// The flight's own frame says where it left from; a jump moves the state frame alone and
@@ -97,7 +106,7 @@ export function machineOp(machine: string, op: MachineOp, payload: Record<string
 }
 
 /** Transitions `pairs` as ONE step, each `[from, to]`; a pair already wired is left alone. */
-export async function connect(machine: string, m: Machine, pairs: [string, string][], label = 'Connect states'): Promise<void> {
+export async function connect(machine: string, m: MachineView, pairs: [string, string][], label = 'Connect states'): Promise<void> {
 	const wired = new Set(Object.values(m.transitions).map((t) => `${t.from}>${t.to}`));
 	const fresh = pairs.filter(([from, to]) => from !== to && !wired.has(`${from}>${to}`));
 	if (fresh.length === 0) return;
@@ -118,7 +127,7 @@ export const chained = (states: string[], ring = false): [string, string][] => {
 };
 
 /** `states` in reading order on the canvas: by row of their boxes, then left to right. */
-export function byPosition(m: Machine, states: string[]): string[] {
+export function byPosition(m: MachineView, states: string[]): string[] {
 	const row = (s: string): number => Math.round(m.states[s].pos[1] / CARD_H);
 	return [...states].sort((a, b) => row(a) - row(b) || m.states[a].pos[0] - m.states[b].pos[0]);
 }
@@ -144,10 +153,10 @@ export async function addStates(machine: string, n: number, chain: boolean, afte
 export interface Fragment {
 	kind: 'goofi-machine';
 	states: Record<string, State>;
-	transitions: Machine['transitions'][string][];
+	transitions: MachineView['transitions'][string][];
 }
 
-export function fragmentOf(m: Machine, states: string[]): Fragment {
+export function fragmentOf(m: MachineView, states: string[]): Fragment {
 	const set = new Set(states);
 	const named = <T>(by: Record<string, T> = {}): Record<string, T> => Object.fromEntries(Object.entries(by).map(([a, v]) => [m.attributes[a]?.name ?? a, v]));
 	return {

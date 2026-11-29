@@ -57,8 +57,8 @@ impl Node for Quantize {
             index.extend_from_slice(&i.to_le_bytes());
         }
         let shape = a.shape().to_vec();
-        out.set("out", Data::array_f32(shape.clone(), values, d.meta().clone()).map_err(|e| e.to_string())?);
-        out.set("index", Data::array_f32(shape, index, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape.clone(), values, d.meta().clone())?);
+        out.set("index", Data::array_f32(shape, index, d.meta().clone())?);
         Ok(())
     }
 }

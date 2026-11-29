@@ -85,12 +85,16 @@ fn one() -> f64 {
 pub struct Machine {
     pub name: String,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub attributes: IndexMap<String, Attribute>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub states: IndexMap<String, State>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub transitions: IndexMap<String, Transition>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub playheads: IndexMap<String, Playhead>,
     /// What the random draws start from; absent is 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]

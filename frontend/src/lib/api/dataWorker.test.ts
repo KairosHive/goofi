@@ -39,9 +39,9 @@ describe('the data worker', () => {
 		inbound({ data: { op: 'spec', node: 'n', slot: 'out', specs: [], frames: true } });
 		const ws = FakeSocket.all.at(-1)!;
 		ws.open();
-		expect(ws.control().at(-1)).toEqual({ op: 'view', specs: [] });
+		expect(ws.control().at(-1)).toEqual({ specs: [] });
 		inbound({ data: { op: 'rate', fps: 60 } });
-		expect(ws.control().at(-1), 'a rate reaches every open stream').toEqual({ op: 'view', specs: [], fps: 60 });
+		expect(ws.control().at(-1), 'a rate reaches every open stream').toEqual({ specs: [], fps: 60 });
 
 		const frame = bytes(golden.entries.find((e) => e.name === 'f32_1d')!.hex);
 		ws.deliver(frame);

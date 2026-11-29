@@ -78,7 +78,7 @@ impl Node for Hilbert {
         let shape = a.shape().to_vec();
         for (name, lanes) in [("envelope", &env), ("phase", &ang), ("frequency", &hz)] {
             let buf = stream::unlanes(&shape, dim, lanes);
-            out.set(name, Data::array_f32(shape.clone(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+            out.set(name, Data::array_f32(shape.clone(), buf, d.meta().clone())?);
         }
         Ok(())
     }

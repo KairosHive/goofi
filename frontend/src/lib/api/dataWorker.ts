@@ -70,7 +70,7 @@ const send = (m: ToMain): void => (self as unknown as Worker).postMessage(m);
 function sendSpecs(st: SlotState): void {
 	if (!st.ws || st.ws.readyState !== WebSocket.OPEN) return;
 	try {
-		st.ws.send(JSON.stringify({ op: 'view', specs: st.specs, fps }));
+		st.ws.send(JSON.stringify({ specs: st.specs, fps }));
 	} catch {
 		// Closed mid-send; the next (re)connect re-sends from st.specs.
 	}

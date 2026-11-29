@@ -36,7 +36,7 @@ impl Node for Constant {
             return Err(format!("`shape` asks for {count} entries, which is more than 16 million").into());
         }
         let buf: Vec<u8> = (value as f32).to_le_bytes().repeat(count);
-        out.set("out", Data::array_f32(shape, buf, Meta::new()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, Meta::new())?);
         Ok(())
     }
 }

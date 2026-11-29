@@ -8,7 +8,7 @@
 	import { graph } from '$lib/stores/graph.svelte';
 	import { history } from '$lib/stores/history.svelte';
 	import { notify } from '$lib/stores/notify.svelte';
-	import type { ControlView, VariableView, LockView } from '$lib/crdt/graphDoc';
+	import type { VariableView, LockView } from '$lib/crdt/graphDoc';
 	import { effectiveLock, isValidIdentifier } from '$lib/crdt/graphDoc';
 	import { drag, draggable, dropTarget, DropHint, type DragSource, type DropTargetOptions, type Outcome, type Point } from '$lib/drag';
 	import MidiLearn from '$lib/inspector/MidiLearn.svelte';
@@ -30,7 +30,7 @@
 		TextInput,
 		isTextEditingTarget
 	} from '$lib/ui';
-	import type { Literal } from '$lib/api/generated';
+	import type { Control, Literal } from '$lib/api/generated';
 	import { CONTROL_COLUMNS, CONTROL_KINDS } from '$lib/api/vocab';
 	import { variableForm, variableImage, variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
 	import { KIND, bornValue, cellAt, kindFits, minRows, movedBy, resizedBy, sameCell, type Cell, type Kind, type Units } from './controlLayout';
@@ -87,7 +87,7 @@
 	});
 
 	function cellOf(gv: VariableView): Cell {
-		const c = gv.control as ControlView;
+		const c = gv.control as Control;
 		return { x: c.x, y: c.y, w: c.w, h: c.h };
 	}
 
@@ -183,7 +183,7 @@
 		props.setState({ edit: on }, 'authored', on ? 'Edit panel' : 'Done editing');
 	}
 
-	function setControl(gv: VariableView, patch: Partial<ControlView>): void {
+	function setControl(gv: VariableView, patch: Partial<Control>): void {
 		void g.editControl(group, gv.element, patch).catch(() => {});
 	}
 
@@ -197,7 +197,7 @@
 	}
 
 	/** The form a widget's expression takes and gives: a text, one number, or a list of them. */
-	function tagOf(c: ControlView): 'text' | 'number' | 'list' {
+	function tagOf(c: Control): 'text' | 'number' | 'list' {
 		const draws = KIND[c.kind].draws;
 		return draws === 'text' ? 'text' : draws === 'number' || draws === 'any' ? 'number' : 'list';
 	}
@@ -208,7 +208,7 @@
 		if (edit && board) moving = { name: gv.name, from: cellOf(gv), units: unitsOf(board) };
 		return {
 			key: gv.name,
-			tags: [tagOf(gv.control as ControlView)],
+			tags: [tagOf(gv.control as Control)],
 			label: `vars.${gv.name}`,
 			home: edit ? wrap : null,
 			expression: () => `vars.${gv.name}`
@@ -265,7 +265,7 @@
 		e.stopPropagation();
 		e.preventDefault();
 		const [from, units, start] = [cellOf(gv), unitsOf(board), { x: e.clientX, y: e.clientY }];
-		const rows = minRows((gv.control as ControlView).kind);
+		const rows = minRows((gv.control as Control).kind);
 		resizing = { name: gv.name, to: from };
 		beginDrag(e.currentTarget as HTMLElement, e.pointerId, {
 			move: (m) => (resizing = { name: gv.name, to: resizedBy(from, m.clientX - start.x, m.clientY - start.y, units, CONTROL_COLUMNS, rows) }),
@@ -282,7 +282,7 @@
 	function takesExpression(gv: VariableView): DropTargetOptions {
 		return {
 			id: `${props.panelId}#${gv.name}`,
-			tags: [tagOf(gv.control as ControlView)],
+			tags: [tagOf(gv.control as Control)],
 			accept: (s) => s.key !== gv.name,
 			onDrop: async ({ source, tag, at }) => {
 				const expression = await source.expression?.(tag, at);
@@ -380,7 +380,7 @@
 					</div>
 				{/if}
 				{#each elements as gv (gv.name)}
-					{@const c = gv.control as ControlView}
+					{@const c = gv.control as Control}
 					{@const at = placed(gv)}
 					{@const held = effectiveLock(gv, groupLock)}
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -498,7 +498,7 @@
 	     a pointer over them would read as carried beyond it, and they hide the board it lands on. -->
 	{#if pickedView && !moving && !resizing}
 		{@const pv = pickedView}
-		{@const pc = pv.control as ControlView}
+		{@const pc = pv.control as Control}
 		{@const pheld = effectiveLock(pv, groupLock)}
 		{@const descriptor = controlDescriptor(pc, variableValue(pv.name), pv.expression, pv.error)}
 		{#key `${pv.name}:${placed(pv).x},${placed(pv).y}`}

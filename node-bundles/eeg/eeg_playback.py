@@ -1,7 +1,7 @@
 """EegPlayback — replays a recording as a live stream, through mne's `read_raw`.
 
 Any format mne reads: FIF, EDF, BDF, BrainVision, and the rest. Each tick emits the samples the
-wall clock has passed since the last one, so the stream runs at the recording's own rate. The
+run time has passed since the last one, so the stream runs at the recording's own rate. The
 file is read when its path changes, so a new path needs no restart. By default `file` follows an
 expression into goofi's own sample folder, and a sample not there yet downloads on a background
 thread — the node is silent until it lands, then plays.
@@ -10,7 +10,6 @@ thread — the node is silent until it lands, then plays.
 import os
 import shutil
 import threading
-import time
 import urllib.request
 
 import mne
@@ -78,7 +77,7 @@ class EegPlayback(goofi.SignalNode):
                 self.loaded = None
             return None
 
-        now = time.monotonic()
+        now = self.now
         n = int((now - self.last) * self.sfreq)
         if n <= 0:
             return None
@@ -105,7 +104,7 @@ class EegPlayback(goofi.SignalNode):
         self.sfreq = float(raw.info["sfreq"])
         self.channels = list(raw.ch_names)
         self.cursor = 0
-        self.last = time.monotonic()
+        self.last = self.now
 
     def fetch(self, target):
         def run():

@@ -1,13 +1,12 @@
 //! `goofi.introspect(path)` — the discovery probe: import a node module in THIS interpreter,
 //! and return its declaration constants and GIL state as [`goofi_core::probe`] JSON.
 
-use goofi_core::probe::{Introspection, OutSlot, Param, ParamSpec, Show, Slot};
-use goofi_core::Face;
+use goofi_core::probe::{Introspection, OutSlot, Param, Slot};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyModule};
 
 use crate::loader::{find_node_class, module_from_path};
-use crate::params::{BoolParam, ColorParam, DataType, EnvelopeParam, InputSlot, NumParam, PulseParam, StringParam};
+use crate::params::{BoolParam, ColorParam, DataType, Declared, EnvelopeParam, InputSlot, NumParam, PulseParam, StringParam};
 
 #[pyfunction]
 pub fn introspect(py: Python<'_>, path: &str) -> PyResult<String> {
@@ -121,9 +120,8 @@ fn params(d: &Bound<'_, PyAny>) -> PyResult<Vec<Param>> {
             let section = u8::try_from(section)
                 .map_err(|_| pyo3::exceptions::PyValueError::new_err(format!("group `{group}` has more than 256 sections")))?;
             for (name, descr) in names.cast::<PyDict>()?.iter() {
-                let (spec, doc, expression, show) = param_spec(&descr)?;
-                let show = show.into_iter().map(|(param, any_of)| Show { param, any_of }).collect();
-                out.push(Param { group: group.clone(), name: name.extract()?, doc, expression, section, show, role: None, spec });
+                let Declared { spec, doc, expression, show } = declared(&descr)?;
+                out.push(Param { group: group.clone(), name: name.extract()?, doc, expression, expression_off: false, section, show, role: None, spec });
             }
         }
     }
@@ -141,52 +139,13 @@ enum ParamDescr<'py> {
     Pulse(Bound<'py, PulseParam>),
 }
 
-/// The kind-specific spec plus the kind-independent `doc=`, `expression=` and `show=`.
-fn param_spec(descr: &Bound<'_, PyAny>) -> PyResult<(ParamSpec, Option<String>, Option<String>, crate::params::Show)> {
+fn declared(descr: &Bound<'_, PyAny>) -> PyResult<Declared> {
     Ok(match descr.extract::<ParamDescr>()? {
-        ParamDescr::Num(p) => {
-            let p = p.borrow();
-            (
-                ParamSpec::Num { default: p.default.clone(), min: p.min, max: p.max, int: p.int, options: p.options.clone(), face: Face::Plain },
-                p.doc.clone(),
-                p.expression.clone(),
-                p.show.clone(),
-            )
-        }
-        ParamDescr::Color(p) => {
-            let p = p.borrow();
-            (
-                ParamSpec::Num { default: p.default.clone(), min: 0.0, max: 1.0, int: false, options: Vec::new(), face: Face::Color },
-                p.doc.clone(),
-                p.expression.clone(),
-                p.show.clone(),
-            )
-        }
-        ParamDescr::Envelope(p) => {
-            let p = p.borrow();
-            (
-                ParamSpec::Num { default: p.default.clone(), min: 0.0, max: p.max, int: false, options: Vec::new(), face: Face::Envelope },
-                p.doc.clone(),
-                p.expression.clone(),
-                p.show.clone(),
-            )
-        }
-        ParamDescr::Bool(p) => {
-            let p = p.borrow();
-            (ParamSpec::Bool { default: p.default }, p.doc.clone(), p.expression.clone(), p.show.clone())
-        }
-        ParamDescr::Str(p) => {
-            let p = p.borrow();
-            (
-                ParamSpec::Str { default: p.default.clone(), options: p.options.clone(), refresh: p.refresh },
-                p.doc.clone(),
-                p.expression.clone(),
-                p.show.clone(),
-            )
-        }
-        ParamDescr::Pulse(p) => {
-            let p = p.borrow();
-            (ParamSpec::Pulse {}, p.doc.clone(), None, p.show.clone())
-        }
+        ParamDescr::Num(p) => p.borrow().0.clone(),
+        ParamDescr::Color(p) => p.borrow().0.clone(),
+        ParamDescr::Envelope(p) => p.borrow().0.clone(),
+        ParamDescr::Bool(p) => p.borrow().0.clone(),
+        ParamDescr::Str(p) => p.borrow().0.clone(),
+        ParamDescr::Pulse(p) => p.borrow().0.clone(),
     })
 }

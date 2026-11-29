@@ -116,7 +116,7 @@ impl Node for Emd {
         let buf = stream::unlanes(&shape_out, dim + 1, &modes);
         let names: Vec<Coord> = (1..=count).map(|i| Coord::Str(format!("IMF{i}").into())).collect();
         let meta = d.meta().insert_axis(dim, Axis::coords(names), a.shape().len());
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }

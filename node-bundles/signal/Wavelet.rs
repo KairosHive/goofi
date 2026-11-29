@@ -101,7 +101,7 @@ impl Node for Wavelet {
                 lanes.to_vec()
             };
             let buf = stream::unlanes(&shape_out, dim + 1, &scaled);
-            out.set(name, Data::array_f32(shape_out.clone(), buf, meta.clone()).map_err(|e| e.to_string())?);
+            out.set(name, Data::array_f32(shape_out.clone(), buf, meta.clone())?);
         }
         Ok(())
     }

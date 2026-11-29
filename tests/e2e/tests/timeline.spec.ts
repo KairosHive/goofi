@@ -341,6 +341,7 @@ test('tracks are stacked, hidden per panel, edited by gesture, and play on the c
 		await expect(pickedMenu).toHaveCount(0);
 		await page.keyboard.press('Delete');
 		await expect.poll(async () => (await trackNamed(page, 'track0')).notes.length).toBe(0);
+		await expect(page.getByTestId('topbar-undo'), 'the step is named for the gesture, on one track too').toHaveAttribute('title', 'Undo Delete notes and keyframes');
 		await page.evaluate(() => (window as any).goofi.commands.undo());
 		await expect.poll(async () => (await trackNamed(page, 'track0')).notes.length, 'the delete is one step back').toBe(2);
 		await page.evaluate(() => (window as any).goofi.commands.redo());

@@ -3,7 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-use goofi_sdk::signal::sim::{Clock, bytes};
+use goofi_sdk::signal::sim::{MODE, Clock, bytes};
 
 /// What each model tracks, and where it starts.
 fn start(model: &str) -> (&'static [&'static str], Vec<f64>) {
@@ -122,7 +122,7 @@ impl Node for Population {
         let coords: Vec<Coord> = names.iter().map(|n| Coord::Str((*n).into())).collect();
         let shape = if block { vec![rank, cols] } else { vec![rank] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(coords)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 
@@ -172,10 +172,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.01], min: 1.0e-6, max: 0.5, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl { doc: Some("Start the model over."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a signal."),
-        ..ParamDecl::new("output", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
-    },
+    MODE,
     ParamDecl {
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
         ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })

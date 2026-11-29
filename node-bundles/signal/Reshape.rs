@@ -114,7 +114,7 @@ impl Node for Reshape {
             // A re-cut makes entries the input never had, so no label and no rate survives it.
             meta = Meta::new();
         }
-        out.set("out", Data::array_f32(cut, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(cut, buf, meta)?);
         Ok(())
     }
 }

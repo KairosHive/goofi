@@ -117,7 +117,9 @@
 		{...rest}
 		bind:this={menuEl}
 		class={`ui-popover ${klass}`.trim()}
-		style="left:{pos.left}px; top:{pos.top}px; visibility:{placed ? 'visible' : 'hidden'}"
+		style:left="{pos.left}px"
+		style:top="{pos.top}px"
+		style:visibility={placed ? 'visible' : 'hidden'}
 		onkeydown={onInnerKeydown}
 		use:portal
 	>

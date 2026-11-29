@@ -102,6 +102,7 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
     pub options: Vec<String>,
     /// A paint pad's side in texels; absent is 128.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,9 +324,9 @@ pub static SYSTEM_VARIABLES: &[VariableDef] = &[
 /// Python's keywords, plus goofi's own namespace token `variables`. A regex reads each as an
 /// identifier and a parser does not, so a name that is one cannot be an attribute — which is the
 /// position every name here is read in.
-const RESERVED: &[&str] = &[
+pub const RESERVED: &[&str] = &[
     "variables", "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
-    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "variable", "if",
+    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
     "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
     "while", "with", "yield",
 ];
@@ -700,7 +701,6 @@ impl VariableStore {
     /// Open a device as a group: the device's flag, which locks the group whole, and its entries
     /// at rest. Not a command — the session owns it, as it owns the system group.
     pub fn grab_midi(&mut self, group: &str, port: &str) -> Result<(), String> {
-        self.reconfigured();
         if self.has_group(group) {
             return Err(format!("variable group `{group}` already exists"));
         }
@@ -713,7 +713,6 @@ impl VariableStore {
     /// and takes the widget, a new one is born at its value, one not named is retired. The owner's
     /// write, never a command; a group that is somebody else's is refused.
     pub fn claim(&mut self, group: &str, record: Group, entries: Entries) -> Result<(), String> {
-        self.reconfigured();
         if !is_valid_identifier(group) || is_own_group(group) {
             return Err(format!("invalid group name `{group}`: {VARIABLE_NAME_RULE}"));
         }
@@ -723,6 +722,7 @@ impl VariableStore {
         if let Some((name, ..)) = entries.iter().find(|(n, ..)| split_variable(n).is_none_or(|(g, _)| g != group)) {
             return Err(format!("invalid variable name `{name}`: {VARIABLE_NAME_RULE}"));
         }
+        self.reconfigured();
         let gone: Vec<String> =
             self.entries.keys().filter(|n| group_of(n) == group && !entries.iter().any(|(e, ..)| e == *n)).cloned().collect();
         for name in &gone {
@@ -744,10 +744,10 @@ impl VariableStore {
 
     /// Close an owned group: its entries retired, its record gone. Nothing if `group` is nobody's.
     pub fn release(&mut self, group: &str) {
-        self.reconfigured();
         if !self.owned(group) {
             return;
         }
+        self.reconfigured();
         let gone: Vec<String> = self.entries.keys().filter(|n| group_of(n) == group).cloned().collect();
         for name in &gone {
             self.retire(name);
@@ -800,13 +800,14 @@ impl VariableStore {
 
     /// Set a variable's own lock, answering the one it held. Goofi's own groups' are not a caller's.
     pub fn set_lock(&mut self, name: &str, lock: Lock) -> Result<Lock, String> {
-        self.reconfigured();
         if is_own_group(group_of(name)) {
             return Err(format!("`{name}` is goofi's own; its lock is not yours to set"));
         }
-        let Some(v) = self.entries.get_mut(name) else {
+        if !self.entries.contains_key(name) {
             return Err(format!("no such variable `{name}`"));
-        };
+        }
+        self.reconfigured();
+        let v = &mut self.entries[name];
         let old = v.own_lock();
         v.lock = (!lock.is_default()).then_some(lock);
         Ok(old)
@@ -814,7 +815,6 @@ impl VariableStore {
 
     /// Set or remove a group record, answering the previous record for undo.
     pub fn set_group_lock(&mut self, group: &str, lock: Option<Lock>) -> Result<Option<Lock>, String> {
-        self.reconfigured();
         if is_own_group(group) {
             return Err(format!("`{group}` is goofi's own; its lock is not yours to set"));
         }
@@ -824,6 +824,7 @@ impl VariableStore {
         if let Some(rec) = self.groups.get(group).filter(|r| r.owned()) {
             return Err(format!("group `{group}` is {}; it is locked whole", rec.owner()));
         }
+        self.reconfigured();
         let old = self.groups.get(group).map(|rec| rec.lock);
         match lock {
             Some(lock) => self.groups.entry(group.to_string()).or_default().lock = lock,
@@ -836,20 +837,19 @@ impl VariableStore {
 
     /// Create an empty group, last.
     pub fn add_group(&mut self, group: &str) -> Result<(), String> {
-        self.reconfigured();
         if !is_valid_identifier(group) {
             return Err(format!("invalid group name `{group}`: {VARIABLE_NAME_RULE}"));
         }
         if self.has_group(group) {
             return Err(format!("variable group `{group}` already exists"));
         }
+        self.reconfigured();
         self.groups.insert(group.to_string(), Group::default());
         Ok(())
     }
 
     /// Remove an empty, unlocked group.
     pub fn remove_group(&mut self, group: &str) -> Result<(), String> {
-        self.reconfigured();
         if self.group_lock(group).config || self.group_lock(group).value {
             return Err(format!("variable group `{group}` is locked"));
         }
@@ -857,6 +857,7 @@ impl VariableStore {
             return Err(format!("variable group `{group}` is not empty"));
         }
         self.groups.shift_remove(group).ok_or_else(|| format!("no variable group `{group}`"))?;
+        self.reconfigured();
         Ok(())
     }
 
@@ -905,7 +906,6 @@ impl VariableStore {
 
     /// Add a NEW user variable, last. Errors on an invalid name or a collision.
     pub fn add(&mut self, name: &str, value: Data) -> Result<(), String> {
-        self.reconfigured();
         if !is_valid_variable_name(name) {
             return Err(format!("invalid variable name `{name}`: {VARIABLE_NAME_RULE}"));
         }
@@ -915,6 +915,7 @@ impl VariableStore {
         if self.group_lock(group_of(name)).config {
             return Err(format!("group `{}` is config-locked", group_of(name)));
         }
+        self.reconfigured();
         self.entries.insert(name.to_string(), Variable::of(value));
         self.moved(name);
         Ok(())
@@ -923,11 +924,11 @@ impl VariableStore {
 
     /// Remove a variable; errors when it is config-locked or absent.
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
-        self.reconfigured();
         if !self.entries.contains_key(name) {
             return Err(format!("no such variable `{name}`"));
         }
         self.config_locked(name)?;
+        self.reconfigured();
         self.entries.shift_remove(name);
         self.retire(name);
         Ok(())
@@ -935,7 +936,6 @@ impl VariableStore {
 
     /// Rename a variable, keeping its ordered position; its own lock travels with it.
     pub fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
-        self.reconfigured();
         if !self.entries.contains_key(from) {
             return Err(format!("no such variable `{from}`"));
         }
@@ -949,6 +949,7 @@ impl VariableStore {
         if self.group_lock(group_of(to)).config && group_of(to) != group_of(from) {
             return Err(format!("group `{}` is config-locked", group_of(to)));
         }
+        self.reconfigured();
         self.move_entry(from, to);
         Ok(())
     }
@@ -966,7 +967,6 @@ impl VariableStore {
     /// is not refused here: a control panel naming it is what makes it a group, and only the graph
     /// sees panels.
     pub fn rename_group(&mut self, from: &str, to: &str) -> Result<Vec<(String, String)>, String> {
-        self.reconfigured();
         if !is_valid_identifier(to) {
             return Err(format!("invalid group name `{to}`: {VARIABLE_NAME_RULE}"));
         }
@@ -990,6 +990,7 @@ impl VariableStore {
             }
             self.config_locked(old)?;
         }
+        self.reconfigured();
         for (old, new) in &moved {
             self.move_entry(old, new);
         }

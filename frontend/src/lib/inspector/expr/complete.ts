@@ -387,7 +387,7 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 					...cat.machine.playheads.map((label) => entry({ label, detail: 'playhead', type: 'variable', apply: apply(label) }, 'A playhead: its `.name`, `.state`, `.arrived` and one field per attribute.'))
 				];
 			}
-			return cat.playheads.map((p) => entry({ label: p.name, detail: `playhead of ${p.machine}`, type: 'variable', apply: apply(p.name) }, `A playhead of ${p.machine}: \`.state\`, \`.prev\`, \`.progress\`, \`.arrived\` or an attribute.`));
+			return cat.playheads.map((p) => entry({ label: p.name, detail: `playhead of ${p.machine}`, type: 'variable', apply: apply(p.name) }, `A playhead of ${p.machine}: \`.state\`, \`.progress\` or an attribute.`));
 		}
 		case 'path':
 			if ('machine' in ctx.target) {

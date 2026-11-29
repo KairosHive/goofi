@@ -1,8 +1,7 @@
 <!-- One control widget, drawn by its kind: what a control panel's cell puts on screen. Values arrive
      as literals; a pad reads its own array. -->
 <script lang="ts">
-	import type { Literal } from '$lib/api/generated';
-	import type { ControlView } from '$lib/crdt/graphDoc';
+	import type { Control, Literal } from '$lib/api/generated';
 	import type { ArrayData } from '$lib/codec/decode';
 	import { ColorPicker, EnvelopePanel, Knob, NumberInput, PaintPad, Select, Slider, TextInput, Toggle } from '$lib/ui';
 
@@ -15,7 +14,7 @@
 		image = null,
 		onStroke
 	}: {
-		control: ControlView;
+		control: Control;
 		value: Literal | null;
 		label: string;
 		onChange: (v: Literal) => unknown;

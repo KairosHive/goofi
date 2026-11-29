@@ -34,7 +34,7 @@ impl Node for Meta {
             let axes = meta.channels().clone().with(axis, Axis::coords(coords));
             meta.set_channels(axes);
         }
-        out.set("out", Data::array_f32(a.shape().to_vec(), a.as_bytes().to_vec(), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), a.as_bytes().to_vec(), meta)?);
         Ok(())
     }
 }

@@ -193,7 +193,7 @@ pub trait AudioNode: Send {
 /// The conventions, stated once: a bipolar signal lives in `[-1, 1]` and `1` is full scale; a
 /// unipolar one in `[0, 1]`; a gate is HIGH above zero; pitch is volts per octave, zero at C4,
 /// so transposition is an addition.
-pub const C4_HZ: f32 = 261.63;
+pub const C4_HZ: f32 = goofi_core::scale::C4_HZ as f32;
 
 /// Whether a gate is HIGH, by goofi's one rule for it — the same one `control::truth` reads.
 pub fn high(v: f32) -> bool {

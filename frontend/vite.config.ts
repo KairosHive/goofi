@@ -2,14 +2,15 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
 
 const BRIDGE = process.env.GOOFI_BRIDGE ?? 'http://127.0.0.1:8000';
+/** Every bridge route the app opens or fetches; the dev server serves the rest. */
+const ROUTES = ['/control', '/params', '/presence', '/audio', '/data', '/patch.gfi', '/exec', '/plugins', '/term'];
 
 export default defineConfig({
 	plugins: [sveltekit()],
+	// panelty ships TypeScript source, which the dependency optimizer cannot compile.
+	optimizeDeps: { exclude: ['panelty'] },
 	server: {
-		proxy: {
-			'/control': { target: BRIDGE, ws: true, changeOrigin: true },
-			'/data': { target: BRIDGE, ws: true, changeOrigin: true }
-		}
+		proxy: Object.fromEntries(ROUTES.map((route) => [route, { target: BRIDGE, ws: true, changeOrigin: true }]))
 	},
 	test: {
 		projects: [

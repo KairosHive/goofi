@@ -3,7 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats};
 
 /// Each model in its own units: where it rests, where it fires, and the current that means "one".
 struct Cell {
@@ -220,10 +220,10 @@ impl Node for Spiking {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("n{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("potentials", Data::array_f32(shape.clone(), bytes(&potentials), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("spikes", Data::array_f32(shape, bytes(&spikes), meta).map_err(|e| e.to_string())?);
+        out.set("potentials", Data::array_f32(shape.clone(), bytes(&potentials), meta.clone())?);
+        out.set("spikes", Data::array_f32(shape, bytes(&spikes), meta)?);
         let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("rate", Data::array_f32(vec![cols], bytes(&rate), scalar).map_err(|e| e.to_string())?);
+        out.set("rate", Data::array_f32(vec![cols], bytes(&rate), scalar)?);
         Ok(())
     }
 
@@ -321,10 +321,7 @@ static PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl { doc: Some("Wire the network again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
-    ParamDecl {
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a spike raster."),
-        ..ParamDecl::new("output", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
-    },
+    MODE,
     ParamDecl {
         doc: Some("Steps per second of real time. At the default `sim.dt` this runs the network in real time."),
         ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[2000.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })

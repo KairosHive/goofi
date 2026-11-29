@@ -2,7 +2,7 @@
      the buttons that fire it by hand and delete it, the condition that takes it on its own, and
      how long the move takes; each attribute eases over it by its own curve. -->
 <script lang="ts">
-	import type { Machine } from '$lib/api/generated';
+	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { type MenuItem } from 'panelty';
 	import ParamField from '$lib/inspector/ParamField.svelte';
 	import type { MachineOp } from '$lib/stores/graph.svelte';
@@ -12,7 +12,7 @@
 	import { numberDescriptor } from './attributes';
 	import { machineOp, stateOf } from './model';
 
-	let { name, m, id }: { name: string; m: Machine; id: string } = $props();
+	let { name, m, id }: { name: string; m: MachineView; id: string } = $props();
 
 	const t = $derived(m.transitions[id]);
 	const playheads = $derived(Object.keys(m.playheads));

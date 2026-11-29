@@ -2,7 +2,7 @@
  * largest loop leads, each smaller loop opens at the state it shares with what is placed, and a
  * state in no loop follows the state that leads to it; so a melody reads left to right along
  * the way a playhead most often goes. */
-import type { Machine } from '$lib/api/generated';
+import type { MachineView } from '$lib/crdt/graphDoc';
 
 /** How many simple cycles are enumerated before the search stops: a machine wired all-to-all has
  * more than anyone would read, and the longest are found first. */
@@ -36,7 +36,7 @@ function rotated(cycle: number[], at: number): number[] {
 }
 
 /** The states in column order. */
-export function columnOrder(m: Machine): string[] {
+export function columnOrder(m: MachineView): string[] {
 	const names = Object.keys(m.states);
 	const n = names.length;
 	if (n === 0) return [];
@@ -92,13 +92,13 @@ export function columnOrder(m: Machine): string[] {
 }
 
 /** Whether a transition joins `a` and `b` either way: a `*` leaves `a` for `b` as any other does. */
-export function joined(m: Machine, a: string, b: string): boolean {
+export function joined(m: MachineView, a: string, b: string): boolean {
 	return Object.values(m.transitions).some((t) => ((t.from === a || t.from === '*') && t.to === b) || ((t.from === b || t.from === '*') && t.to === a));
 }
 
 /** Each state's share of the score's width: its interval in seconds, nothing for a state that
  * decides once or never. */
-export function duration(m: Machine, state: string): number {
+export function duration(m: MachineView, state: string): number {
 	const s = m.states[state];
 	return s && s.interval > 0 ? s.interval : 0;
 }

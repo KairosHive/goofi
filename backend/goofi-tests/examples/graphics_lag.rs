@@ -65,9 +65,9 @@ async fn probe(label: &str, size: i64, spec: serde_json::Value, box_: usize, vie
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
-    let u8_box = |n: usize| j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]], "dims": [],
+    let u8_box = |n: usize| j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]],
         "reduce": [{ "dim": 0, "max": n }, { "dim": 1, "max": n }], "aspect": true, "depth": "u8" }]);
-    let f32_box = |n: usize| j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]], "dims": [],
+    let f32_box = |n: usize| j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]],
         "reduce": [{ "dim": 0, "max": n }, { "dim": 1, "max": n }], "aspect": true }]);
     probe("u8 box 128", 256, u8_box(128), 128, 30.0).await;
     probe("u8 box 128", 256, u8_box(128), 128, 60.0).await;

@@ -684,7 +684,7 @@ fn read_variable_file(workspace: &std::path::Path, name: &str) -> Result<Data, S
     let path = variable_file(workspace, name);
     let file = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (shape, samples) = goofi_core::replay::read_npy(&file).map_err(|e| format!("{}: {e}", path.display()))?;
-    Data::array_f32(shape, samples, goofi_core::Meta::default()).map_err(|e| e.to_string())
+    Data::array_f32(shape, samples, goofi_core::Meta::default())
 }
 
 /// The lowest free doorbell id in the expression range, or `None` when a node has spent all 64.
@@ -2516,10 +2516,7 @@ impl Graph {
         let unbind = self.arrangement().unbind(&gone);
         for u in &gone {
             self.patch.nodes.shift_remove(u);
-            self.release_bindings(*u);
         }
-        self.runtime.watched.retain(|(u, _)| !gone.contains(u));
-        self.runtime.view_wants.retain(|(u, _), _| !gone.contains(u));
         // The links touching a removed node go with it: the settle re-plans every consumer slot one
         // of them fed, and its own thread is halted with its services.
         if self.patch.links.values().any(|l| gone.contains(&l.node_out) || gone.contains(&l.node_in)) {
@@ -3206,7 +3203,7 @@ impl Graph {
             self.derive_variables();
         }
         let derive: Vec<Uid> = if redeliver {
-            self.leaves().map(|(u, _)| u).collect()
+            self.leaves().map(|(u, _)| u).chain(diff.removed.iter().copied()).collect()
         } else {
             let names: Vec<&str> =
                 diff.renamed.iter().flat_map(|(a, b)| [a.as_str(), b.as_str()]).chain(diff.named.iter().map(String::as_str)).collect();
@@ -3466,13 +3463,8 @@ impl Graph {
     }
     /// Remove all nodes and links.
     pub fn clear(&mut self) {
-        // Release each node's compiled expression handles before dropping them (load_doc
-        // goes through here, so a File→Open cycle can't leak the evaluator's registry).
-        let held: Vec<Uid> = self.runtime.bindings.keys().copied().collect();
-        for uid in held {
-            self.release_bindings(uid);
-        }
-        // The nodes go wholesale; the settle reads each removal off the snapshot and halts it.
+        // The nodes go wholesale; the settle reads each removal off the snapshot, halts it and
+        // releases its bindings.
         // The generations stay, keeping whatever is born at those uids next clear of what died.
         self.patch.nodes.clear();
         self.links_mut().clear();

@@ -1,5 +1,5 @@
 /** Undo/redo as the manager keeps it: one history for every client, every write a step in it, and
- * this store mirrors the labels the replies and the `history` event put on top. */
+ * this store mirrors the labels the hello, the flips' replies and the `history` event put on top. */
 import { getControl, historyFeed, type Control, type HistoryLabels, type Step } from '$lib/api/control';
 import { asNavContext, captureNavContext, restoreNavContext } from './navContext';
 import { flash } from './flash.svelte';
@@ -29,7 +29,6 @@ export class HistoryStore {
 	private graph: () => GraphStore = graph;
 
 	constructor() {
-		historyFeed.labels = (h) => this.adopt(h);
 		historyFeed.context = captureNavContext;
 	}
 
@@ -39,7 +38,7 @@ export class HistoryStore {
 		this.graph = graph;
 	}
 
-	/** Take the labels a reply, the hello or the `history` event carried. */
+	/** Take the labels a flip's reply, the hello or the `history` event carried. */
 	adopt(h: HistoryLabels): void {
 		this.undoLabel = h.undo;
 		this.redoLabel = h.redo;

@@ -112,7 +112,7 @@ impl Node for Normalize {
             .enumerate()
             .flat_map(|(j, x)| place(*x, scales[group[at + j]], p).to_le_bytes())
             .collect();
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 

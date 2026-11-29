@@ -69,7 +69,7 @@ impl Node for Autocorrelation {
         // A lag is spaced like a sample, so the rate still reads as the lag axis's spacing; any
         // coordinates the time axis wore do not.
         let meta = d.meta().clone().with_channels(d.meta().channels().clone().with(dim, Axis::default()));
-        out.set("out", Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, meta)?);
         Ok(())
     }
 }

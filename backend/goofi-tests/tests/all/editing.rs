@@ -338,8 +338,9 @@ fn a_session_of_edits_walks_all_the_way_back_and_forward_again() {
     // A value of the form it had reaches its readers over the plane: the settle delivers nothing
     // again. A new form, and a value of goofi's own, is configuration, and every node hears it.
     let settled = g.graph().revision();
+    g.refuse("variable entry remove", j!({ "name": "desk.nothing" }));
     g.call("variable entry edit", j!({ "name": "desk.handle", "value": "P04" }));
-    assert_eq!(g.graph().revision(), settled, "a value edit of a user's variable settles nothing");
+    assert_eq!(g.graph().revision(), settled, "a value edit of a user's variable settles nothing, after a refused op as well");
     let handle = |g: &Goofi| g.call("variable list", j!({}))["variables"].as_array().unwrap().iter()
         .find(|e| e["name"] == "desk.handle").cloned().unwrap()["value"].clone();
     assert_eq!(handle(&g), "P04", "and the store holds it");
@@ -1038,7 +1039,7 @@ fn a_refusal_names_what_the_caller_could_try_instead() {
     // An expression reads a name as an ATTRIBUTE — `vars.gain`, `nd('sub').out.slot` — so a name
     // Python cannot parse as one is refused, whatever makes it unparseable. The refusal says the
     // rule rather than the one character it caught.
-    for bad in ["a'b", "a\\b", "a\"b", "a b-2", "a_b", "nd()", "1st", "class", ""] {
+    for bad in ["a'b", "a\\b", "a\"b", "a b-2", "a_b", "nd()", "1st", "class", "global", ""] {
         let why = g.refuse("node edit", j!({ "node": hex(osc), "name": bad }));
         assert!(why.contains("letters or digits"), "the refusal states the rule: {why}");
         // The same rule at birth — refused, never silently swapped for a minted name.
@@ -1047,8 +1048,10 @@ fn a_refusal_names_what_the_caller_could_try_instead() {
             assert!(why.contains("letters or digits"), "{why}");
         }
     }
+    // A word Python does not reserve is a name like any other.
+    g.call("node edit", j!({ "node": hex(osc), "name": "variable" }));
     g.call("node edit", j!({ "node": hex(osc), "name": "ab2" }));
-    // The command tolerates a collision so replay converges; the RPC boundary raises the user error.
+    // A name another node wears is refused.
     g.add("Buffer");
     g.refuse("node edit", j!({ "node": hex(osc), "name": "buffer0" }));
     // Nothing at all is a caller error: an op that means "edit" must be told what to edit.
@@ -1205,13 +1208,11 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
 
 #[test]
 fn a_node_can_be_born_configured_at_a_chosen_uid_and_name() {
-    // Params are applied under the graph lock, before `node_added`, so the node is born configured.
+    // Params are applied under the graph lock, before the document holds the node, so it is born configured.
     let g = Goofi::new();
-    let mut ev = g.events();
     let born = g.call("node add", j!({ "type": "LFO",
                                        "param": [{ "name": "common/max_frequency", "value": 42.0 }] }));
     let uid = born["uid"].as_str().unwrap().to_string();
-    assert_eq!(ev.next("node_added")["uid"], uid);
     assert_eq!(g.doc()["nodes"][&uid]["params"]["common"]["max_frequency"]["value"], 42.0);
 
     // Undo/redo do NOT come through here — they restore via the command history.

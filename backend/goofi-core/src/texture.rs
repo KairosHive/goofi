@@ -84,7 +84,7 @@ impl Pixels {
             }
         }
         let shape = vec![self.height as usize, self.width as usize, channels];
-        crate::Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())
+        crate::Data::array_f32(shape, buf, meta)
     }
 }
 

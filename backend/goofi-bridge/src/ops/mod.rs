@@ -164,7 +164,7 @@ impl Row {
         }
     }
 
-    /// The arguments as JSON Schema — what an MCP client or a form reads.
+    /// The arguments as JSON Schema — the payload a script or an agent sends as JSON.
     pub fn schema(&self) -> Value {
         match self.args {
             ArgSpec::Typed(schema) => schema().to_value(),
@@ -567,7 +567,7 @@ pub static TREE: &[Entry] = &[
 
 /// The phrases the CLIENT owns — the door words. Never registrable, and prefix-free with the
 /// registry: the contracts invariant checks both together.
-pub static RESERVED: &[&str] = &["help", "session list", "agent term", "completions"];
+pub static RESERVED: &[&str] = &["help", "session list", "completions"];
 
 /// The flat rows the tree spells, collected once per process — what the socket, `op list` and
 /// the generated `OpName` union read. A leaf filed under the wrong group is refused here.

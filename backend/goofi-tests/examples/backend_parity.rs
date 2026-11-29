@@ -41,8 +41,7 @@ impl Node for NativeMul {
             let x = f32::from_le_bytes(c.try_into().unwrap());
             buf.extend_from_slice(&(x * 2.0 + 1.0).to_le_bytes());
         }
-        let data = Data::array_f32(s.shape().to_vec(), buf, d.meta().clone())
-            .map_err(|e| e.to_string())?;
+        let data = Data::array_f32(s.shape().to_vec(), buf, d.meta().clone())?;
         out.set("out", data);
         Ok(())
     }

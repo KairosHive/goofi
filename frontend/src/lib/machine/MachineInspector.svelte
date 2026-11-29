@@ -5,7 +5,8 @@
      classic widget; a drag on a column's edge sets its interval. The canvas's selection lights its
      columns, a paint in one of them lands in all, and the pointer on either lights the other. -->
 <script lang="ts">
-	import type { Attribute, Literal, Machine } from '$lib/api/generated';
+	import type { Attribute, Literal } from '$lib/api/generated';
+	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { beginDrag } from 'panelty';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
 	import ParamField from '$lib/inspector/ParamField.svelte';
@@ -24,7 +25,7 @@
 	import TransitionForm from './TransitionForm.svelte';
 	import TransitionLane from './TransitionLane.svelte';
 
-	let { name, m, subject, panelId, onClose }: { name: string; m: Machine; subject: Subject; panelId: string; onClose: () => void } = $props();
+	let { name, m, subject, panelId, onClose }: { name: string; m: MachineView; subject: Subject; panelId: string; onClose: () => void } = $props();
 
 	const g = graph();
 	const sel = selection();
@@ -49,7 +50,7 @@
 	const total = $derived(cols.reduce((a, b) => a + b, 0));
 	/** A thick edge after column `i` where no transition joins it to the next. */
 	const bold = (i: number): boolean => i < order.length - 1 && !joined(m, order[i], order[i + 1]);
-	const beat = (s: Machine['states'][string]): string => (s.interval_expression ? 'ƒ' : s.interval < 0 ? 'never' : s.interval === 0 ? 'once' : `${s.interval.toFixed(2)}s`);
+	const beat = (s: MachineView['states'][string]): string => (s.interval_expression ? 'ƒ' : s.interval < 0 ? 'never' : s.interval === 0 ? 'once' : `${s.interval.toFixed(2)}s`);
 	const MODE = { sequence: 'seq', random: 'rand', expression: 'expr' } as const;
 
 	// ---- the cells: a state's value of an attribute, or the default it shows unset.

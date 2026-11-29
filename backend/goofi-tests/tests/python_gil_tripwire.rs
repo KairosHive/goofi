@@ -25,7 +25,7 @@ fn a_serialized_interpreter_is_reported_every_tick_and_demotes_its_type() {
     // it is the whole re-route.
     let tier = IsolationCell::leak(Isolation::InProcess);
     let mut node = PyNode::from_source(SRC, vec![], vec!["out"]).expect("PyNode").routed_by(tier);
-    node.setup(&mut NodeCtx::new(), &Params::new(&p)).expect("setup");
+    node.setup(&mut NodeCtx::default(), &Params::new(&p)).expect("setup");
     assert_eq!(tier.get(), Isolation::InProcess, "the probe cleared this type on its import");
 
     let first = goofi_tests::run_once(&mut node, &[], &Default::default(), &p).0;

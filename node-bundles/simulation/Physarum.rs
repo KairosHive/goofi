@@ -129,10 +129,10 @@ impl Node for Physarum {
             positions.push(self.y[i] / side as f32);
         }
         let field = Meta::new();
-        out.set("trail", Data::array_f32(vec![side, side], bytes(&self.trail), field).map_err(|e| e.to_string())?);
+        out.set("trail", Data::array_f32(vec![side, side], bytes(&self.trail), field)?);
         let axis = vec![Coord::Str("x".into()), Coord::Str("y".into())];
         let meta = Meta::new().with_channels(Axes::new().with(1, Axis::coords(axis)));
-        out.set("positions", Data::array_f32(vec![agents, 2], bytes(&positions), meta).map_err(|e| e.to_string())?);
+        out.set("positions", Data::array_f32(vec![agents, 2], bytes(&positions), meta)?);
         Ok(())
     }
 

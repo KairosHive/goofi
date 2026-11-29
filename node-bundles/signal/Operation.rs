@@ -216,7 +216,7 @@ impl Node for Operation {
                     shape.insert(0, others.len());
                 }
                 let meta = correlation_meta(first.meta(), mode, axis, base.shape().len(), &offsets, &others, wires);
-                out.set("out", Data::array_f32(shape, bytes(&v), meta).map_err(|e| e.to_string())?);
+                out.set("out", Data::array_f32(shape, bytes(&v), meta)?);
                 return Ok(());
             }
             "mean" => {
@@ -254,7 +254,7 @@ impl Node for Operation {
             }
         }
         meta.set_channels(axes);
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 }

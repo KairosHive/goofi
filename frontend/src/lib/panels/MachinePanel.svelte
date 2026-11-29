@@ -29,7 +29,7 @@
 	import { history } from '$lib/stores/history.svelte';
 	import { notify } from '$lib/stores/notify.svelte';
 	import { selection } from '$lib/stores/selection.svelte';
-	import { Button, EmptyState, Field, FieldGrid, Icon, IconButton, NumberInput, Popover, Toggle, isTextEditingTarget } from '$lib/ui';
+	import { Button, EmptyState, Field, FieldGrid, Icon, IconButton, NumberInput, Popover, Toggle, isAppEvent } from '$lib/ui';
 	import InstanceBar from './InstanceBar.svelte';
 	import SidePane from './SidePane.svelte';
 
@@ -247,16 +247,18 @@
 		}
 	}
 
-	/** The one delete path: the selected transitions first, then the states, which take their own
-	 * transitions with them. */
+	/** The one delete path, as ONE step: the selected transitions first, then the states, which take
+	 * their own transitions with them. */
 	function deleteSelection(): void {
 		const nodes = flowNodes.filter((n) => sel.nodes(panelId).has(n.id));
 		const edges = flowEdges.filter((e) => sel.edges(panelId).has(e.id));
 		const gone = new Set(nodes.map((n) => n.id));
-		for (const e of edges) {
-			if (!gone.has(e.source) && !gone.has(e.target)) void call('machine transition remove', { id: e.id });
-		}
-		for (const n of nodes) void call('machine state remove', { name: n.id });
+		void history().attempt('Delete selection', async (step) => {
+			for (const e of edges) {
+				if (!gone.has(e.source) && !gone.has(e.target)) await g.op('machine transition remove', { machine: name, id: e.id }, step);
+			}
+			for (const n of nodes) await g.op('machine state remove', { machine: name, name: n.id }, step);
+		}, 'Delete');
 	}
 
 	// ---- copy and paste: the selected states and their transitions, as text on the clipboard and
@@ -278,7 +280,7 @@
 		if (names.length) sel.setSelection(panelId, names, []);
 	}
 	function onPaste(e: ClipboardEvent): void {
-		if (ws.activePanelId !== panelId || isTextEditingTarget(e.target as HTMLElement | null)) return;
+		if (ws.activePanelId !== panelId || !isAppEvent(e)) return;
 		const text = e.clipboardData?.getData('text/plain') ?? '';
 		if (parseFragment(text) || held) {
 			e.preventDefault();
@@ -376,11 +378,11 @@
 				return;
 			}
 		}
-		for (const n of args.nodes) {
-			const pos = snapped(n);
-			pinned.set(n.id, { x: pos[0], y: pos[1] });
-			void call('machine state edit', { name: n.id, pos }).finally(() => pinned.delete(n.id));
-		}
+		const moves = args.nodes.map((n) => [n.id, snapped(n)] as const);
+		for (const [id, [x, y]] of moves) pinned.set(id, { x, y });
+		void history().attempt('Move selection', async (step) => {
+			for (const [id, pos] of moves) await g.op('machine state edit', { machine: name, name: id, pos }, step);
+		}, 'Move state').finally(() => moves.forEach(([id]) => pinned.delete(id)));
 	}
 
 	/** The keys of the active panel, outside its text fields and dialogs: Escape drops a lift or the
@@ -388,8 +390,7 @@
 	 * every box. Nothing reaches a panel that is not the active one. */
 	function onKeydown(e: KeyboardEvent): void {
 		alt = e.altKey;
-		const t = e.target as HTMLElement | null;
-		if (e.defaultPrevented || ws.activePanelId !== panelId || isTextEditingTarget(t) || t?.closest?.('dialog[open]')) return;
+		if (ws.activePanelId !== panelId || !isAppEvent(e)) return;
 		const selected = sel.nodes(panelId).size || sel.edges(panelId).size;
 		const mod = e.ctrlKey || e.metaKey;
 		if (e.key === 'Escape' && selected) {

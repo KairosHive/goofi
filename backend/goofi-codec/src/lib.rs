@@ -629,10 +629,10 @@ fn decode_array_body(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::M
     let samples = body.start + cur.off..body.end;
     // The shape×4 overflow guard lives in `array_shared`, deliberately.
     if src == goofi_core::SrcDtype::F32 {
-        return Data::array_shared(shape, buf.clone(), samples, meta).map_err(|e| e.to_string());
+        return Data::array_shared(shape, buf.clone(), samples, meta);
     }
-    let f32_bytes = goofi_core::cast_to_f32(src, &buf[samples]).map_err(|e| e.to_string())?;
-    Data::array_f32(shape, f32_bytes, meta).map_err(|e| e.to_string())
+    let f32_bytes = goofi_core::cast_to_f32(src, &buf[samples])?;
+    Data::array_f32(shape, f32_bytes, meta)
 }
 
 fn decode_table(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::Meta, depth: usize) -> std::result::Result<Data, String> {

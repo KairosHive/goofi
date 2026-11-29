@@ -345,7 +345,7 @@ impl PyExprEvaluator {
             let (shape, bytes) = result
                 .extract::<(Vec<usize>, Bound<'_, PyBytes>)>()
                 .map_err(|_| ExprError("expression result is not a number, a sequence of numbers or a string".into()))?;
-            Data::array_f32(shape, bytes.as_bytes().to_vec(), Meta::default()).map_err(|e| ExprError(e.to_string()))
+            Data::array_f32(shape, bytes.as_bytes().to_vec(), Meta::default()).map_err(ExprError)
     }
 }
 

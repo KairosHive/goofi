@@ -221,6 +221,7 @@ pub fn typescript() -> String {
     let me_fields = quoted(&goofi_graph::machine::ME_FIELDS);
     let playhead_fields = quoted(&goofi_graph::machine::OWN);
     let own_groups = quoted(&goofi_core::variables::OWN_GROUPS);
+    let reserved = quoted(goofi_core::variables::RESERVED);
     let note_names = quoted(goofi_core::scale::NOTES);
     // Each named scale as the semitones above its root nearest its degrees: what a keyboard marks.
     let scales: String = goofi_core::scale::PRESET_NAMES
@@ -345,6 +346,8 @@ pub fn typescript() -> String {
          export const PLAYHEAD_FIELDS = [{playhead_fields}] as const;\n\
          /** The variable groups goofi owns: each named for life, and no control panel draws one. */\n\
          export const OWN_GROUPS = [{own_groups}] as const;\n\
+         /** Python's keywords and goofi's own `variables`: no name an expression reads is one. */\n\
+         export const RESERVED = [{reserved}] as const;\n\
          /** The twelve notes by name, from C: what a root is one of. */\n\
          export const NOTE_NAMES = [{note_names}] as const;\n\
          /** The named scales, each as the semitones above its root nearest its degrees. */\n\

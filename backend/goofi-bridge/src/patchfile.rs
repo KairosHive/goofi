@@ -24,16 +24,22 @@ fn download_name(state: &AppState) -> String {
         .unwrap_or_else(|| "patch.gfi".into())
 }
 
-/// Pack the open patch under the graph lock, so the manifest and the workspace describe one moment.
+/// What a pack of the open patch takes, under the graph lock the caller holds, so the manifest and
+/// the workspace describe one moment: every live node's state and the wide variables written into
+/// `mount`, then the manifest and the custom types it bundles. A save and a download both pack this.
+pub(crate) fn taken(state: &AppState, g: &mut goofi_graph::Graph, mount: &std::path::Path) -> Result<(String, Vec<(String, std::path::PathBuf)>), String> {
+    g.persist();
+    g.persist_variables(mount)?;
+    Ok((g.serialize(), crate::bundled_custom(state, g)))
+}
+
+/// Pack the open patch, its mount held through the zip so a load meanwhile cannot delete it.
 fn pack(state: &AppState) -> Result<Vec<u8>, String> {
-    let mount = state.mount();
+    let held = state.hold_mount().ok_or("the session has no workspace")?;
+    let mount = held.path();
     let tmp = crate::nonce_hex().and_then(|n| goofi_transport::scratch(state.hub.id(), &format!("export-{n}.gfi")))?;
     let tmp = goofi_supervisor::scope::PathLease::new(tmp);
-    let (manifest, extra) = {
-        let g = state.graph.lock();
-        g.persist_variables(&mount)?;
-        (g.serialize(), crate::bundled_custom(state, &g))
-    };
+    let (manifest, extra) = taken(state, &mut state.graph.lock(), &mount)?;
     let packed = goofi_graph::archive::write_gfi(tmp.path(), &manifest, &mount, &extra);
     packed.and_then(|()| std::fs::read(tmp.path()).map_err(|e| format!("{}: {e}", tmp.path().display())))
 }

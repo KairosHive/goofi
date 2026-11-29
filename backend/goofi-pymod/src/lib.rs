@@ -14,7 +14,6 @@ mod node;
 mod params;
 #[cfg(feature = "extension-module")]
 mod serve;
-mod stream;
 
 pub use data::numpy_f32;
 
@@ -30,7 +29,6 @@ pub fn goofi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_submodule(&PyModule::from_code(m.py(), source.as_c_str(), c"goofi.gpu", c"goofi.gpu")?)?;
     m.add_submodule(&agent::module(m.py())?)?;
     m.add_class::<data::Data>()?;
-    m.add_class::<data::Ndims>()?;
     m.add_class::<node::Node>()?;
     m.add_class::<node::SignalNode>()?;
     m.add_class::<node::GraphicsNode>()?;
@@ -43,7 +41,6 @@ pub fn goofi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<params::BoolParam>()?;
     m.add_class::<params::StringParam>()?;
     m.add_class::<params::PulseParam>()?;
-    m.add_class::<stream::Stream>()?;
     m.add_function(wrap_pyfunction!(introspect::introspect, m)?)?;
     m.add_function(wrap_pyfunction!(introspect::declared_engine, m)?)?;
     #[cfg(feature = "extension-module")]

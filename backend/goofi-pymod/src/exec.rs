@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use pyo3::IntoPyObjectExt;
 
-use crate::data::{any_to_core, array_to_f32, dict_to_meta, Data};
+use crate::data::{array_to_f32, dict_to_meta, frame_of, Data};
 
 /// Apply the live params and the clock, then call `node.setup()`.
 pub fn run_setup(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &ParamGroups, now: f64) -> PyResult<()> {
@@ -196,7 +196,8 @@ pub fn param_to_py<'py>(py: Python<'py>, p: &Param) -> PyResult<Bound<'py, PyAny
     })
 }
 
-/// Coerce one returned slot value into a core `Data`. `slot` names it in the cast warning.
+/// Coerce one returned slot value, bare or as `(value, meta)`, into a core `Data`. `slot` names it
+/// in the cast warning; a bare array takes the primary's meta where the shapes match.
 fn value_to_core(
     py: Python<'_>,
     v: &Bound<'_, PyAny>,
@@ -204,44 +205,23 @@ fn value_to_core(
     primary: Option<&CoreData>,
     warned: &mut HashSet<SrcDtype>,
 ) -> PyResult<CoreData> {
-    if let Ok(texture) = v.cast::<crate::texture::Texture>() { return Ok(texture.borrow().frame.clone()); }
-    if let Ok(d) = v.cast::<Data>() {
-        return Ok(d.borrow().inner.clone());
-    }
-    if let Ok(s) = v.extract::<String>() {
-        return Ok(CoreData::string(s, Meta::new()));
-    }
-    if let Ok(tup) = v.cast::<PyTuple>() {
-        if tup.len() == 2 {
-            let arr = tup.get_item(0)?;
-            let meta_obj = tup.get_item(1)?;
-            let meta = if meta_obj.is_none() {
-                Meta::new()
-            } else {
-                dict_to_meta(meta_obj.cast::<PyDict>()?)?
-            };
-            if let Ok(texture) = arr.cast::<crate::texture::Texture>() {
-                return Ok(texture.borrow().frame.with_meta(meta));
-            }
-            if arr.extract::<String>().is_ok() || arr.cast::<PyDict>().is_ok() {
-                return any_to_core(py, &arr, meta);
-            }
-            let (shape, bytes) = array_f32_bytes(py, &arr, slot, warned)?;
-            return CoreData::array_f32(shape, bytes, meta)
-                .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()));
+    let (value, mut meta) = match v.cast::<PyTuple>() {
+        Ok(tup) if tup.len() == 2 => {
+            let meta = tup.get_item(1)?;
+            (tup.get_item(0)?, Some(if meta.is_none() { Meta::new() } else { dict_to_meta(meta.cast::<PyDict>()?)? }))
         }
+        _ => (v.clone(), None),
+    };
+    if let Some(frame) = frame_of(py, &value, &mut meta)? {
+        return Ok(frame);
     }
-    if v.cast::<PyDict>().is_ok() {
-        return any_to_core(py, v, Meta::new());
-    }
-    let (shape, bytes) = array_f32_bytes(py, v, slot, warned)?;
-    let meta = match primary {
+    let (shape, bytes) = array_f32_bytes(py, &value, slot, warned)?;
+    let meta = meta.unwrap_or_else(|| match primary {
         // `ascontiguousarray` is never rank 0, so a non-array primary's empty shape never matches.
         Some(p) if p.shape() == shape.as_slice() => p.meta().clone(),
         _ => Meta::new(),
-    };
-    CoreData::array_f32(shape, bytes, meta)
-        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+    });
+    CoreData::array_f32(shape, bytes, meta).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 /// [`array_to_f32`] plus the deduped cast warning, which the `Data::new` path elides.

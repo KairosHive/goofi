@@ -672,6 +672,15 @@ impl AudioEngine {
         }
     }
 
+    /// The room of `uid`'s Array input `inbox` on the audio thread: its ring's capacity, and the
+    /// least a voice of it holds. A take never allocates while the second is not less.
+    pub fn inbox_room(&mut self, uid: Uid, inbox: usize) -> Option<(usize, usize)> {
+        let &Instance { idx, serial, .. } = self.live.get(&uid)?;
+        let mut rt = self.runtime.lock();
+        rt.apply_pending();
+        rt.slab[idx].as_ref().filter(|s| s.serial == serial)?.inboxes.get(inbox).map(Frames::room)
+    }
+
     pub fn flush_recording(&self) -> Vec<mpsc::Receiver<Result<(), String>>> {
         self.live.values().map(|node| node.control.flush()).collect()
     }

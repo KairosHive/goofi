@@ -4,7 +4,7 @@ import { arrayType, boot, snapshot } from '$lib/test/store';
 const catalog = () => [arrayType('PSD')];
 
 describe('node lifecycle stage', () => {
-	it('seeds stage from the doc and follows state_update and node_stage, the error with it', () => {
+	it('seeds stage from the doc and follows node_stage, the error with it', () => {
 		const { fc, g, d } = boot(catalog());
 		d.node('n1', 'PSD', 'psd0', [0, 0]);
 		// The node's identity is doc-owned; its lifecycle stage is event-sourced. A node the client
@@ -13,24 +13,16 @@ describe('node lifecycle stage', () => {
 		expect(g.nodeById('n1')).toBeDefined();
 		expect(g.nodeById('n1')?.stage).toBe('creating');
 
-		// a setup() failure rides the idempotent state plane
+		// a setup() failure rides the stage plane
 		fc.emit({
-			event: 'state_update',
-			payload: {
-				node: 'n1',
-				options: {},
-				stage: 'setup',
-				error: 'RuntimeError: setup boom'
-			}
+			event: 'node_stage',
+			payload: { node: 'n1', stage: 'setup', error: 'RuntimeError: setup boom' }
 		});
 		expect(g.nodeById('n1')?.stage).toBe('setup');
 		expect(g.nodeById('n1')?.error).toContain('setup boom');
 
-		// a healthy respawn's state push carries error=null -> the chip clears
-		fc.emit({
-			event: 'state_update',
-			payload: { node: 'n1', options: {}, stage: 'ready', error: null }
-		});
+		// a healthy respawn's stage push carries error=null -> the chip clears
+		fc.emit({ event: 'node_stage', payload: { node: 'n1', stage: 'ready', error: null } });
 		expect(g.nodeById('n1')?.stage).toBe('ready');
 		expect(g.nodeById('n1')?.error).toBe(null);
 
@@ -62,11 +54,6 @@ describe('node lifecycle stage', () => {
 		d.node('n2', 'PSD', 'psd1', [1, 1]);
 		expect(g.nodeById('n1')?.name).toBe('renamed');
 		expect(runtime()).toEqual(seeded);
-
-		// …and a state_update, which carries no runtime at all, must not blank it either.
-		fc.emit({ event: 'state_update', payload: { node: 'n1', options: {}, stage: 'error', error: 'GIL' } });
-		expect(g.nodeById('n1')?.stage).toBe('error');
-		expect(g.nodeById('n1')?.runtime).toBe('subprocess');
 
 		// A reconnect and a load re-send the overlay for a node already here.
 		fc.emit({

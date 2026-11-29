@@ -706,6 +706,27 @@ test.describe('the control socket', () => {
 					.poll(() => replicaNodes(other), { message: 'and the peer saw its node go' })
 					.toEqual([mine]);
 			});
+
+			await test.step('the peers badge comes off the bar\'s overflow plan, so the tabs keep their room', async () => {
+				// The tab strip scrolls only where the bar has spilled everything, undo last.
+				await page.evaluate(() => (window as any).goofi.commands.addTab());
+				const kept = (): Promise<boolean> =>
+					page.evaluate(() => {
+						const scroller = document.querySelector('[data-testid="workspace-tabs"]')!.parentElement!;
+						const spilledAll = document.querySelector('[data-testid="topbar-undo"]')!.classList.contains('spilled');
+						return spilledAll || scroller.scrollWidth <= scroller.clientWidth + 1;
+					});
+				const size = page.viewportSize()!;
+				try {
+					for (let width = 400; width <= size.width; width += 8) {
+						await page.setViewportSize({ width, height: size.height });
+						await expect.poll(kept, `the tabs fit a bar ${width} px wide`).toBe(true);
+					}
+				} finally {
+					await page.setViewportSize(size);
+					await closeAddedTab(page);
+				}
+			});
 		} finally {
 			await resetPatch(page);
 			await second.close();

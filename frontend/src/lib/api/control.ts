@@ -122,7 +122,7 @@ export interface GraphSnapshot {
 	instance_id: string;
 	/** The document version this frame goes with; a replica behind it is still mid-load. */
 	doc_version: number;
-	/** This actor's undo and redo on top at the manager, carried on `hello` alone. */
+	/** The undo and redo on top of the manager's one history, carried on `hello` alone. */
 	history?: HistoryLabels;
 	/** Per-node runtime state, seeded here because its live stream pushes only transitions. */
 	runtime: Record<string, { stage?: NodeStage; error?: string | null; runtime?: NodeRuntime }>;
@@ -215,21 +215,14 @@ export interface RecordStatus {
 export type ControlEvent =
 	| { event: 'logs'; payload: LogBatch }
 	| { event: 'hello'; payload: GraphSnapshot }
-	// The node itself arrives via the doc; this carries no projection of it.
-	| { event: 'node_added'; payload: { uid: string } }
 	| {
 			event: 'state_update';
 			payload: {
 				node: string;
 				/** Every string param's options as the instance shows them, refreshed lists included. */
 				options: Record<string, Record<string, string[]>>;
-				stage?: NodeStage;
-				// Re-pushed on the state plane, so a lost first error still surfaces and a clear lifts it.
-				error?: string | null;
-				// Which tier the node's type runs on now; a GIL demotion moves it mid-session.
-				runtime?: NodeRuntime | null;
 				// Params whose ⟳ refresh completed on this push, so the UI can clear the spinner.
-				refreshed_params?: [string, string][];
+				refreshed_params: [string, string][];
 			};
 	  }
 	| {
@@ -264,7 +257,7 @@ type Pending = {
 	reject: (e: Error) => void;
 };
 
-/** What the actor's next undo and redo would take back, by label; null where there is none. */
+/** What the next undo and redo would take back, by label; null where there is none. */
 export interface HistoryLabels {
 	undo: string | null;
 	redo: string | null;
@@ -276,10 +269,9 @@ export interface Step {
 	label: string;
 }
 
-/** The two seams between the control plane and the history store, so neither imports the other:
- * every call asks for the actor's context, and every reply that moved the history reports it. */
+/** The seam between the control plane and the history store, so neither imports the other:
+ * every call asks for the actor's context. */
 export const historyFeed = {
-	labels: (_: HistoryLabels): void => {},
 	context: (): unknown => null
 };
 
@@ -296,8 +288,6 @@ export interface Control {
 	onConnect(fn: (c: boolean) => void): () => void;
 }
 
-const isLabels = (v: unknown): v is HistoryLabels =>
-	typeof v === 'object' && v !== null && 'undo' in v && 'redo' in v;
 
 /** This tab's stable actor id, minted once per tab in `sessionStorage`. */
 function readOrMintActor(): string {
@@ -334,8 +324,7 @@ export class ControlClient implements Control {
 	private retryMs = 250;
 
 	constructor(url?: string) {
-		// The actor rides the URL so the hello already carries this tab's undo and redo.
-		this.url = url ?? `${wsUrl(['control'])}?actor=${encodeURIComponent(this.actor)}`;
+		this.url = url ?? wsUrl(['control']);
 	}
 
 	connect(): void {
@@ -373,7 +362,6 @@ export class ControlClient implements Control {
 			this.pending.delete(id);
 			if ('error' in obj) pending.reject(new Error(String(obj.error)));
 			else pending.resolve(obj.result);
-			if (isLabels(obj.history)) historyFeed.labels(obj.history);
 			return;
 		}
 		if ('event' in obj && typeof obj.event === 'string') {

@@ -142,7 +142,7 @@ pub struct View {
 impl View {
     fn connect(record: &Record) -> Result<View, String> {
         let addr = SocketAddr::from(([127, 0, 0, 1], record.port));
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        let stream = timing::connect(&addr, Duration::from_secs(2))
             .map_err(|e| format!("harness instance `{}`: its owner does not answer: {e}", record.id))?;
         let _ = stream.set_nodelay(true);
         let writer = stream.try_clone().map_err(|e| e.to_string())?;
@@ -744,7 +744,7 @@ impl Instance {
     fn close(&self, deadline: timing::Deadline) {
         self.closing.store(true, Ordering::Relaxed);
         let port = self.record.lock().port;
-        let _ = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(100));
+        let _ = timing::connect(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(100));
         // The exit frame is the reaper's, pushed once the child is waited: the views are taken only
         // after it, or every one of them would end without it. Bounded, for a child that stays.
         self.reaped_within(deadline.left());

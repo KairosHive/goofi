@@ -430,7 +430,7 @@ impl Node for Take {
         let buf: Vec<u8> = (0..2 * width).flat_map(|i| (k as f32 + i as f32 / 7.0).to_le_bytes()).collect();
         let mut meta = Meta::new().with_sfreq(Some(250.0)).with_channels(Axes::new().with(0, Axis::coords(vec![Coord::Str("a".into()), Coord::Str("b".into())])));
         meta.set("take", MetaValue::Int(k as i64 / 2));
-        out.set("array", Data::array_f32(vec![2, width], buf, meta).map_err(|e| e.to_string())?);
+        out.set("array", Data::array_f32(vec![2, width], buf, meta)?);
         let text = format!("run {k}, said \"twice\"\nand again");
         out.set("text", Data::string(text.clone(), Meta::new()));
         let cells = [("half", Data::number(k as f64 * 0.5)), ("text", Data::string(text, Meta::new())), ("blank", Data::string("", Meta::new()))];
@@ -448,8 +448,7 @@ impl Node for TestConst {
         let value = if nan { f32::NAN } else { p.f64("constant", "value").unwrap_or(0.0) as f32 };
         let length = p.i64("constant", "length").unwrap_or(1).max(1) as usize;
         let buf: Vec<u8> = (0..length).flat_map(|_| value.to_le_bytes()).collect();
-        let data = Data::array_f32(vec![length], buf, Meta::new())
-            .map_err(|e| e.to_string())?;
+        let data = Data::array_f32(vec![length], buf, Meta::new())?;
         out.set("out", data);
         Ok(())
     }
@@ -491,7 +490,7 @@ impl Node for Ramp {
                 .collect();
             meta.set_channels(Axes::new().with(0, Axis::coords(names)));
         }
-        let data = Data::array_f32(vec![channels, length], buf, meta).map_err(|e| e.to_string())?;
+        let data = Data::array_f32(vec![channels, length], buf, meta)?;
         out.set("out", data);
         Ok(())
     }

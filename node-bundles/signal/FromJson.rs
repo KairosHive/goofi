@@ -185,7 +185,7 @@ fn frame(j: Json) -> Result<Data, String> {
             Some(dims) => {
                 let mut buf = Vec::new();
                 flatten(&other, &mut buf);
-                Data::array_f32(dims, buf, Meta::new()).map_err(|e| e.to_string())
+                Data::array_f32(dims, buf, Meta::new())
             }
             // A list of strings, or a ragged one, is no array: it comes through keyed by position.
             None => {

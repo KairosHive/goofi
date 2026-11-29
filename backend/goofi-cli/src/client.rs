@@ -3,7 +3,6 @@
 //! are the server's, shared verbatim with the MCP tool.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::time::Duration;
 
 use goofi_bridge::text::Style;
@@ -84,7 +83,7 @@ fn http_post(url: &str, body: &str) -> Result<(u16, String), String> {
     // host answered, and nothing listens there — plus, on Windows, the dropped SYN a closed port
     // gets, is one failure; everything else is the caller's OWN side saying it could not even ask
     // (an agent harness sandboxes shells with no network by default), and is named as such.
-    let mut s = TcpStream::connect_timeout(&addr, CONNECT).map_err(|e| {
+    let mut s = goofi_supervisor::timing::connect(&addr, CONNECT).map_err(|e| {
         use std::io::ErrorKind as K;
         match e.kind() {
             K::ConnectionRefused => "nothing is listening".to_string(),
@@ -96,8 +95,7 @@ fn http_post(url: &str, body: &str) -> Result<(u16, String), String> {
                 .to_string(),
         }
     })?;
-    s.set_read_timeout(Some(EXEC)).map_err(after)?;
-    s.set_write_timeout(Some(EXEC)).map_err(after)?;
+    goofi_supervisor::timing::bound(&s, EXEC).map_err(after)?;
     let req = format!(
         "POST /exec HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",

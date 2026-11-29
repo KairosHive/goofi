@@ -108,10 +108,8 @@ impl EffectOp for Save {
         // baselining after would call a file written during the zip packed, which LOSES an edit.
         let (manifest, extra, packed, revision) = {
             let mut g = state.graph.lock();
-            g.persist();
-            g.persist_variables(&mount)?;
-            let revision = state.doc.lock().version();
-            (g.serialize(), crate::bundled_custom(state, &g), goofi_graph::archive::fingerprint(&mount), revision)
+            let (manifest, extra) = crate::patchfile::taken(state, &mut g, &mount)?;
+            (manifest, extra, goofi_graph::archive::fingerprint(&mount), state.doc.lock().version())
         };
         crate::save_archive(std::path::Path::new(&path), &manifest, &mount, &extra, a.overwrite.unwrap_or(true))?;
         // Adopted under the graph guard, which orders every commit, and only while the packed patch
@@ -211,10 +209,8 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         // A load fully resets the session: there is nothing to undo across it.
         state.history.lock().clear();
         // A recovery IS unsaved work — that is what it was kept for — and, taken up, it is done
-        // with; a load from a file is exactly what the file holds.
-        if let Some(e) = state.set_dirty(recovered.is_some()) {
-            state.events.send(e);
-        }
+        // with; a load from a file is exactly what the file holds. `graph_replaced` announces it.
+        state.set_dirty(recovered.is_some());
         if let Some(dir) = &recovered {
             let _ = autosave::discard(dir);
         }
@@ -231,9 +227,6 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         )));
         // The patch brought its own node types, which `graph_replaced` does not carry.
         state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Full) });
-        if let Some(path) = from_path {
-            state.events.send(Event::SavePathChanged { save_path: json!(path) });
-        }
         // What the load dropped on the way in — a link it could not make, an arrangement it could
         // not render — is said here rather than left unexplained.
         json!({ "ok": true, "warnings": warnings })

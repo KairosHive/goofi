@@ -26,7 +26,7 @@ is pressed beside it.
 import numpy as np
 import goofi
 
-C4_HZ = 261.63
+C4_HZ = 261.6255653005986
 
 
 class MicrotonalKeys(goofi.SignalNode):

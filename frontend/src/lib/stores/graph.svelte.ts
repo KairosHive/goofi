@@ -36,10 +36,10 @@ import {
 	arrangementTabs,
 	type Doc,
 	type VariableView,
-	type ControlView,
-	type LockView
+	type LockView,
+	type MachineView
 } from '$lib/crdt/graphDoc';
-import type { Literal, Machine, Track } from '$lib/api/generated';
+import type { Control as PanelControl, Literal, Track } from '$lib/api/generated';
 import type { Cell } from '$lib/panels/controlLayout';
 import { liveNode, type RuntimeOverlay, type ViewSources } from '$lib/crdt/liveNode.svelte';
 import { ParamLive, type LiveSource } from '$lib/api/paramLive';
@@ -151,7 +151,7 @@ export class GraphStore {
 	midiGroups: Record<string, string> = $derived(ownedGroups(this.doc, 'midi'));
 	machineGroups: Record<string, string> = $derived(ownedGroups(this.doc, 'machine'));
 	/** Every state machine, by id, doc-authoritative. */
-	machines: Record<string, Machine> = $derived(machineViews(this.doc));
+	machines: Record<string, MachineView> = $derived(machineViews(this.doc));
 	/** Every track of the timeline, by id, in the order a panel draws them: the manager's. */
 	timeline = $derived((this.doc.timeline ?? {}) as Record<string, Track>);
 
@@ -308,18 +308,11 @@ export class GraphStore {
 				break;
 			case 'state_update': {
 				const t = (this._rt[ev.payload.node] ??= {});
-				// Only the refreshed options are the runtime's. Not the param error: an echo predates
-				// the re-evaluation, so it carries the previous source's failure.
-				for (const [group, names] of Object.entries(ev.payload.options ?? {})) {
+				for (const [group, names] of Object.entries(ev.payload.options)) {
 					for (const [name, options] of Object.entries(names)) ((t.options ??= {})[group] ??= {})[name] = options;
 				}
-				if (ev.payload.stage) t.stage = ev.payload.stage;
-				// The state plane re-pushes the current error, so backend truth wins here even
-				// when no diff-driven `error` event fired.
-				if ('error' in ev.payload) t.error = ev.payload.error ?? null;
-				if (ev.payload.runtime !== undefined) t.runtime = ev.payload.runtime ?? undefined;
 				// Lift each spinner exactly when the fresh options land. Keyed by node, not by `t`.
-				for (const [group, name] of ev.payload.refreshed_params ?? []) {
+				for (const [group, name] of ev.payload.refreshed_params) {
 					this._endRefresh(refreshKey(ev.payload.node, group, name));
 				}
 				break;
@@ -529,7 +522,7 @@ export class GraphStore {
 
 	/** Add a NEW user variable; the server refuses a name the patch already holds. A `control` makes
 	 * it a control-panel element. */
-	async addVariable(name: string, value: Literal, control?: ControlView): Promise<void> {
+	async addVariable(name: string, value: Literal, control?: PanelControl): Promise<void> {
 		await this.ctl.call('variable entry add', control ? { name, value, control } : { name, value });
 	}
 
@@ -579,14 +572,14 @@ export class GraphStore {
 
 	/** Bear a widget in a control panel's group through the `control` door, which lifts the
 	 * group's lock for the one command: the manager mints the name and the cell when none is given. */
-	async addControl(group: string, kind: ControlView['kind'], cell?: Cell): Promise<string> {
+	async addControl(group: string, kind: PanelControl['kind'], cell?: Cell): Promise<string> {
 		const r = await this.ctl.call('control add', { group, kind, ...(cell ?? {}) });
 		return String((r as { name?: unknown }).name ?? '');
 	}
 
 	/** Change a widget's name, kind, range, options or place, through the `control` door. An
 	 * `expression` computes the widget; an empty text hands it back to the hand. */
-	async editControl(group: string, element: string, patch: Partial<ControlView> & { name?: string; expression?: string }): Promise<void> {
+	async editControl(group: string, element: string, patch: Partial<PanelControl> & { name?: string; expression?: string }): Promise<void> {
 		await this.ctl.call('control edit', { group, element, ...patch });
 	}
 
@@ -726,7 +719,7 @@ export class GraphStore {
 		return this.ctl.call<{ path: string }>('session save', { path, overwrite });
 	}
 
-	/** Reset to an empty, unnamed patch. Nothing is written here: a New emits no
+	/** Reset to an empty, unnamed patch. Nothing is written here: like every load, a New emits no
 	 * `save_path_changed`, so the `graph_replaced` snapshot is the sole carrier of the null path. */
 	async newPatch(): Promise<void> {
 		await this.ctl.call('session new', {});
