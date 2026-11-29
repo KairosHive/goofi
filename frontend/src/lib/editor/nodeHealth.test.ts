@@ -20,7 +20,6 @@ describe('nodeHealth', () => {
 			kind: 'booting',
 			tone: 'warning',
 			title: 'creating…',
-			label: 'creating…',
 			status: 'ini',
 			hint: 'creating…',
 			runtime: undefined
@@ -29,7 +28,6 @@ describe('nodeHealth', () => {
 			kind: 'booting',
 			tone: 'warning',
 			title: 'setting up…',
-			label: 'setting up…',
 			status: 'ini',
 			hint: 'setting up…',
 			runtime: undefined

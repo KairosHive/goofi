@@ -436,11 +436,8 @@ export class GraphStore {
 		this.ctl.preview(`param ${node} ${group}/${name}`, 'node param edit', { node, param: `${group}/${name}`, value });
 	}
 
-	/** Send a param op on `group/name`; a guarded call refuses a param the node does not hold. */
-	private _paramCall(op: OpName, node: string, group: string, name: string, extra: Record<string, unknown>, guard = true): Promise<unknown> {
-		// `name[i]` addresses one element of a vector param; the param it belongs to must exist.
-		if (guard && !this.nodeById(node)?.params?.[group]?.[name.replace(/\[\d+\]$/, '')])
-			return Promise.reject(new Error(`${op}: no param ${group}.${name} on node ${node}`));
+	/** Send a param op on `group/name`; the manager refuses a param the node does not hold. */
+	private _paramCall(op: OpName, node: string, group: string, name: string, extra: Record<string, unknown>): Promise<unknown> {
 		return this.ctl.call(op, { node, param: `${group}/${name}`, ...extra });
 	}
 
@@ -452,18 +449,17 @@ export class GraphStore {
 	private _listSlots(node: string, group: string, section: string): { count: string; bases: Map<string, ParamDescriptor[]> } | null {
 		const params = this.nodeById(node)?.params?.[group];
 		if (!params) return null;
-		let count: string | null = null;
 		const bases = new Map<string, ParamDescriptor[]>();
-		for (const [name, d] of Object.entries(params)) {
+		for (const d of Object.values(params)) {
 			const role = d.role;
-			if (role?.as === 'count' && role.section === section) count = name;
 			if (role?.as === 'member' && role.section === section && role.slot != null) {
 				const held = bases.get(role.base) ?? [];
 				held[role.slot] = d;
 				bases.set(role.base, held);
 			}
 		}
-		return count ? { count, bases } : null;
+		// A list's count is the param named as its section.
+		return params[section]?.role?.as === 'count' ? { count: section, bases } : null;
 	}
 
 	/** Re-store a list so slot `k` holds what slot `order[k]` held, as ONE undo step; `count` sets
@@ -535,7 +531,6 @@ export class GraphStore {
 	/** Add a NEW user variable; the server refuses a name the patch already holds. A `control` makes
 	 * it a control-panel element. */
 	async addVariable(name: string, value: Literal, control?: ControlView): Promise<void> {
-		if (this.variables.some((g) => g.name === name)) throw new Error(`variable ${name} already exists`);
 		await this.ctl.call('variable entry add', control ? { name, value, control } : { name, value });
 	}
 
@@ -650,7 +645,7 @@ export class GraphStore {
 		const key = refreshKey(node, group, name);
 		this._beginRefresh(key);
 		try {
-			await this._paramCall('node param request', node, group, name, { request: 'refresh' }, false);
+			await this._paramCall('node param request', node, group, name, { request: 'refresh' });
 		} catch (e) {
 			// A failed dispatch means the node never re-scans, so do not wait out the safety timeout.
 			this._endRefresh(key);

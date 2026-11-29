@@ -138,7 +138,6 @@
 		{#snippet start()}
 			<StatusDot
 				tone={rec.running ? (dropping ? 'warning' : 'success') : 'danger'}
-				size="sm"
 				pulse={rec.running}
 				title={rec.running ? 'A recording runs' : 'No recording runs'}
 			/>
@@ -202,7 +201,6 @@
 						<div class="stream-status">
 							<StatusDot
 								tone={r.error ? 'danger' : r.losing ? 'warning' : 'success'}
-								size="sm"
 								title={r.error
 									? `Not recorded: ${r.error}`
 									: r.losing

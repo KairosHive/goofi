@@ -1,7 +1,7 @@
 /** One value per channel on the scalp, or the connectivity between channels: a topomap, a ring of
  * chords, or the electrodes in 3-D, turned by a drag. A field plot under paths; names are DOM text. */
 import type { ArrayData, DataFrame } from '$lib/codec/decode';
-import { extent, paths, seriesColor, type FieldPlot, type PathBuilder, type PathPlot, type Rgba, type Surface } from '$lib/plotluck';
+import { extent, paths, seriesRgba, type FieldPlot, type PathBuilder, type PathPlot, type Rgba, type Surface } from '$lib/plotluck';
 import { project, type Camera } from './brain3d';
 import { makeLUT } from './colormaps';
 import { Drawing, type DrawBox, type PlacedText } from './drawing';
@@ -318,7 +318,7 @@ export class BrainDrawing extends Drawing {
 			p.stroke(
 				[(cx + dx * radius) / w, (cy + dy * radius) / h, (cx + dx * (radius + block * 1.5)) / w, (cy + dy * (radius + block * 1.5)) / h],
 				block,
-				seriesColor(k)
+				seriesRgba(k)
 			);
 			// Text reads outward on the right half and is flipped on the left, never upside down.
 			const flip = dx < 0;

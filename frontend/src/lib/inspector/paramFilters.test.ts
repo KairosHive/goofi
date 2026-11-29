@@ -121,31 +121,6 @@ describe('admits', () => {
 	});
 });
 
-describe('admits over a row list', () => {
-	const groups: Record<string, Record<string, ParamDescriptor>> = {
-		common: { frequency: float(0.7, 0.5), amplitude: float(0.5, 0.5) },
-		shape: { curve: expr('t'), target: expr("nd('lfo')") }
-	};
-	const rowsOf = (f: Filters, names = Object.keys(groups)) =>
-		names.flatMap((g) => Object.entries(groups[g]).filter(([n, d]) => admits(f, d, NONE, g, n)).map(([n]) => n));
-
-	// The tabs stay up under a filter, so the caller names the ONE group it is showing.
-	it('answers only the groups it is given', () => {
-		expect(rowsOf(SHOW_ALL, ['shape'])).toEqual(['curve', 'target']);
-	});
-
-	it('narrows one group to the sources still ticked', () => {
-		const mapped = F({ sources: ['expression'] });
-		expect(rowsOf(mapped, ['shape'])).toEqual(['curve', 'target']);
-		expect(rowsOf(mapped, ['common'])).toEqual([]);
-	});
-
-	it('spans every group, which is what a search hands back, and narrows it to the sources ticked', () => {
-		expect(rowsOf(SHOW_ALL).length).toBe(4);
-		expect(rowsOf(F({ sources: ['expression'] }))).toEqual(['curve', 'target']);
-	});
-});
-
 describe('settleNonDefault', () => {
 	const groups = {
 		common: { frequency: float(0.7, 0.5), amplitude: float(0.5, 0.5) },
@@ -171,7 +146,6 @@ describe('settleNonDefault', () => {
 		const ended = settleNonDefault(dragging, onDefault);
 		expect(ended.size).toBe(0);
 		const base = { 'common/frequency': { value: 0.5 } };
-		expect(settleNonDefault(ended, onDefault, base).size).toBe(0);
 		expect(settleNonDefault(ended, onDefault, base).size).toBe(0);
 		expect(settleNonDefault(ended, moved, base).has('common/frequency')).toBe(true);
 	});

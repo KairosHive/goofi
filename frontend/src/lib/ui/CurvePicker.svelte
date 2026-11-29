@@ -37,7 +37,7 @@
 	</button>
 </div>
 
-<Popover anchor={button} {open} onDismiss={() => (open = false)} class="ui-curve-pop" role="dialog" aria-label="curve" style="--popover-min-width: 14rem; --popover-max-width: 16rem">
+<Popover anchor={button} {open} onDismiss={() => (open = false)} role="dialog" aria-label="curve" style="--popover-min-width: 14rem; --popover-max-width: 16rem">
 	<CurvePanel {value} {onChange} {onInput} {smooth} {disabled} />
 </Popover>
 

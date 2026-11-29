@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,13 +16,10 @@ const SRC = fileURLToPath(new URL('../..', import.meta.url));
 const DEP = fileURLToPath(new URL('../../../node_modules/panelty/src', import.meta.url));
 
 /** Every `x.svelte` / `x.svelte.ts` / `x.ts` under a tree, tests excluded. */
-function sources(dir: string, out: string[] = []): string[] {
-	for (const entry of readdirSync(dir)) {
-		const path = join(dir, entry);
-		if (statSync(path).isDirectory()) sources(path, out);
-		else if (/\.(svelte|ts)$/.test(path) && !path.endsWith('.test.ts')) out.push(path);
-	}
-	return out;
+function sources(dir: string): string[] {
+	return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+		.filter((f) => /\.(svelte|ts)$/.test(f) && !f.endsWith('.test.ts'))
+		.map((f) => join(dir, f));
 }
 
 /** The lazy-singleton accessors, read from the stores themselves so a new one is covered the day it

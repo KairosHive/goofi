@@ -910,15 +910,13 @@
 		--number-width: max(calc(var(--space-8) * 1.75), var(--hit));
 		--head-pad: var(--space-2);
 		padding: var(--head-pad);
+		/* Between what a track says and its lane stand the bar of what the lane shows and the room a
+		   keyboard has: a note track's keys, or a curve's two limits. */
+		padding-right: calc(var(--keys) + var(--bar) + var(--head-pad));
 		overflow: hidden;
 		font-size: var(--fs-small);
 		color: var(--text-muted);
 		cursor: grab;
-	}
-	/* Between what a track says and its lane stand the bar of what the lane shows and the room a
-	   keyboard has: a note track's keys, or a curve's two limits. */
-	.info {
-		padding-right: calc(var(--keys) + var(--bar) + var(--head-pad));
 	}
 	.range {
 		position: absolute;
@@ -1048,18 +1046,22 @@
 		top: var(--y);
 		width: var(--w);
 		height: var(--h);
+		background: var(--hover-fill);
+		pointer-events: none;
 	}
-	/* A note is inside its cells, clear of the lines at its top and its start. */
+	/* A note is inside its cells, clear of the lines at its top and its start. Its fill is as strong
+	   as its velocity; the shortest still shows. */
 	.note {
 		position: absolute;
 		left: calc(var(--x) + 1px);
 		top: calc(var(--y) + 1px);
 		width: calc(var(--w) - 1px);
 		height: calc(var(--h) - 1px);
-	}
-	.cell {
-		background: var(--hover-fill);
-		pointer-events: none;
+		min-width: var(--note-w-min);
+		min-height: var(--note-h-min);
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, var(--accent) calc(var(--v, 1) * 100%), transparent);
+		cursor: grab;
 	}
 	.note.taking {
 		background: var(--danger);
@@ -1075,14 +1077,6 @@
 		width: var(--end-w);
 		height: var(--end-h);
 		cursor: var(--end-cursor);
-	}
-	/* A note's fill is as strong as its velocity; the shortest still shows. */
-	.note {
-		min-width: var(--note-w-min);
-		min-height: var(--note-h-min);
-		border-radius: var(--radius-sm);
-		background: color-mix(in srgb, var(--accent) calc(var(--v, 1) * 100%), transparent);
-		cursor: grab;
 	}
 	svg {
 		position: absolute;
@@ -1258,6 +1252,8 @@
 			--bar: var(--space-8);
 			/* A curve's limits stand in a column this wide, each a press as large as any. */
 			--keys: max(calc(var(--space-8) * 1.5), var(--hit));
+			--end-long: min(var(--space-6), 34%);
+			--grip-thick: var(--space-5);
 		}
 		.ground {
 			isolation: isolate;
@@ -1267,10 +1263,6 @@
 			position: absolute;
 			inset: calc((100% - var(--hit)) / 2);
 			z-index: -1;
-		}
-		.timeline {
-			--end-long: min(var(--space-6), 34%);
-			--grip-thick: var(--space-5);
 		}
 	}
 </style>

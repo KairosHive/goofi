@@ -7,7 +7,8 @@
 	import type { HTMLAttributes } from 'svelte/elements';
 	import Knob from './Knob.svelte';
 	import NumberInput from './NumberInput.svelte';
-	import { ADSR, ADSR_SHORT, HOLD, envelopePoints, pathOf, readout, withStage } from './envelope';
+	import EnvelopeShape from './EnvelopeShape.svelte';
+	import { ADSR, ADSR_SHORT, HOLD, readout, withStage } from './envelope';
 
 	let {
 		value,
@@ -36,11 +37,6 @@
 	/** The envelope under a turn in flight, so the shape follows the knob before the commit. */
 	let draft = $state<number[] | null>(null);
 	const adsr = $derived(draft ?? withStage(value, -1, 0));
-	const W = 100;
-	const H = 40;
-	const points = $derived(envelopePoints(adsr, W, H));
-	const line = $derived(pathOf(points));
-	const area = $derived(`${line} Z`);
 
 	function turn(i: number, v: number): void {
 		draft = withStage(adsr, i, v);
@@ -59,20 +55,17 @@
 </script>
 
 <div {...rest} class={`ui-envelope ${klass}`.trim()} class:disabled role="group" aria-label={label}>
-	<svg class="ui-envelope-shape" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
-		<path class="ui-envelope-fill" d={area} />
-		<path class="ui-envelope-line" d={line} vector-effect="non-scaling-stroke" />
-	</svg>
+	<EnvelopeShape class="ui-envelope-shape" value={adsr} />
 	<div class="ui-envelope-knobs">
 		{#each ADSR as stage, i (stage)}
 			<div class="ui-envelope-knob" data-stage={stage}>
 				<span class="ui-envelope-cap"><b>{ADSR_SHORT[i]}</b> {stage}</span>
-				<Knob value={adsr[i]} min={0} max={i === 2 ? 1 : max} step={0} disabled={disabled || (i === 3 && held)} label={label ? `${label} ${stage}` : stage}
+				<Knob value={adsr[i]} min={0} max={i === 2 ? 1 : max} disabled={disabled || (i === 3 && held)} label={label ? `${label} ${stage}` : stage}
 					onInput={(v) => turn(i, v)} onChange={(v) => land(i, v)} />
 				{#if hold && i === 3 && held}
 					<button type="button" class="ui-envelope-hold" aria-pressed="true" {disabled} title="Let the release go" onclick={toggleHold}>∞</button>
 				{:else}
-					<NumberInput value={i === 2 ? Math.round(adsr[i] * 100) / 100 : adsr[i]} min={0} max={i === 2 ? 1 : max} step={i === 2 ? 0.01 : 0.01} {disabled}
+					<NumberInput value={i === 2 ? Math.round(adsr[i] * 100) / 100 : adsr[i]} min={0} max={i === 2 ? 1 : max} step={0.01} {disabled}
 						aria-label={`${stage} value`} title={readout(i, adsr[i])} data-testid={`envelope-${stage}`} onChange={(v) => typed(i, v)} />
 				{/if}
 				{#if hold && i === 3 && !held}
@@ -94,21 +87,13 @@
 		min-width: 0;
 		min-height: 0;
 	}
-	.ui-envelope-shape {
+	.ui-envelope > :global(.ui-envelope-shape) {
 		flex: 1 1 2rem;
 		min-height: 2rem;
 		width: 100%;
 		border-radius: var(--radius-sm);
 		background: var(--surface-1);
-	}
-	.ui-envelope-fill {
-		fill: var(--accent-fill);
-	}
-	.ui-envelope-line {
-		fill: none;
-		stroke: var(--accent);
-		stroke-width: 2;
-		stroke-linejoin: round;
+		--envelope-stroke: 2;
 	}
 	.ui-envelope-knobs {
 		display: grid;
@@ -155,7 +140,7 @@
 		outline: var(--focus-width) solid var(--focus-ink);
 		outline-offset: 2px;
 	}
-	.ui-envelope.disabled .ui-envelope-line {
+	.ui-envelope.disabled :global(.ui-envelope-line) {
 		opacity: var(--disabled-opacity);
 	}
 </style>

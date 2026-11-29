@@ -1,5 +1,5 @@
 import { grayLut, lutTexture, type Program } from './gl';
-import { BasePlot, type PlotGpu } from './plot';
+import { DataPlot, type PlotGpu } from './plot';
 import type { Rect } from './math';
 
 /** The most centres a field may sum: the shader's uniform array. */
@@ -32,21 +32,11 @@ interface FieldGpu extends PlotGpu {
 	lutUploaded: Uint8Array | null;
 }
 
-export class FieldPlot extends BasePlot<FieldGpu> {
+export class FieldPlot extends DataPlot<FieldData, FieldGpu> {
 	private settings: FieldSettings = { lut: grayLut(), bands: 0 };
-	private data: FieldData | null = null;
 
 	setSettings(s: Partial<FieldSettings>): void {
 		this.settings = { ...this.settings, ...s };
-		this.invalidate();
-	}
-	/** Drop the field: `draw` paints the background alone until the next push. */
-	clear(): void {
-		this.data = null;
-		this.invalidate();
-	}
-	push(data: FieldData): void {
-		this.data = data;
 		this.invalidate();
 	}
 

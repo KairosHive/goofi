@@ -31,7 +31,7 @@
 
 	// ---- the states, edited as one.
 	const states = $derived(ids.map((id) => m.states[id]));
-	const editStates = (patch: Record<string, unknown>): void => void editEach(name, 'machine state edit', 'name', ids, patch);
+	const editStates = (patch: Record<string, unknown>): void => void editEach(name, ids, patch);
 	const preview = (patch: Parameters<typeof g.previewState>[2]): void => ids.forEach((id) => g.previewState(name, id, patch));
 	const tag = (label: string, values: unknown[]): string => (mixed(values) ? `${label} (mixed)` : label);
 	const SEGMENTS = DECISIONS.map((d) => ({ id: d.id, label: d.label, title: d.title, testid: `state-mode-${d.id}` }));

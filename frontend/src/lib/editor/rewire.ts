@@ -67,11 +67,6 @@ export function wireEdit(types: readonly NodeTypeInfo[], from: End, to: End): Ed
 	return { op: 'add', link: linkOf({ from, to }), via: b === 'direct' ? null : b };
 }
 
-/** The wire `from` to `to` as a bare cable; null when the kinds differ. */
-function addBare(from: End, to: End): Edit | null {
-	return feeds(from.dtype as SlotDtype, to.dtype as SlotDtype) ? { op: 'add', link: linkOf({ from, to }), via: null } : null;
-}
-
 const all = (edits: (Edit | null)[]): Edit[] | null => (edits.every((e) => e !== null) ? (edits as Edit[]) : null);
 
 /** Whether a plan places a converter: what the glow of its cable says. */
@@ -107,7 +102,7 @@ export function moveEdits(moved: readonly Cable[], side: 'source' | 'target', to
 		...moved.map((c): Edit => ({ op: 'remove', link: linkOf(c) })),
 		...moved.map((c) => {
 			const next = reseat(c, side, to);
-			return addBare(next.from, next.to);
+			return wireEdit([], next.from, next.to);
 		})
 	]);
 }
@@ -120,7 +115,7 @@ export function swapEdits(cables: readonly Cable[], side: 'source' | 'target', a
 	const reseated = [...atA.map((c) => reseat(c, side, b)), ...atB.map((c) => reseat(c, side, a))];
 	return all([
 		...[...atA, ...atB].map((c): Edit => ({ op: 'remove', link: linkOf(c) })),
-		...reseated.map((c) => addBare(c.from, c.to))
+		...reseated.map((c) => wireEdit([], c.from, c.to))
 	]);
 }
 

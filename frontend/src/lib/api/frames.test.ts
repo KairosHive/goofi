@@ -176,7 +176,7 @@ describe('per-stream drop accounting', () => {
 		const off = bindViewer('osc', 'out', 'd', [line(256)], null);
 		await settle();
 		const w = MockWorker.instances[0];
-		expect(opsOf(w, 'sub')).toEqual([{ op: 'sub', node: 'osc', slot: 'out', frames: false }]);
+		expect(opsOf(w, 'spec')).toEqual([{ op: 'spec', node: 'osc', slot: 'out', specs: [line(256)], frames: false }]);
 		w.emit({ batch: [{ node: 'osc', slot: 'out', head: { dtype: 'ARRAY', meta: { index: 7 }, array: { dtype: '<f4', shape: [8] } } }] });
 		expect(latestFrame('osc', 'out')).toBeNull();
 		expect(latestHead('osc', 'out')?.meta.index).toBe(7);
@@ -238,8 +238,8 @@ describe('what the registry tells the backend', () => {
 		const offB = bind('osc', 'out');
 		await settle();
 		const w = MockWorker.instances[0];
-		expect(opsOf(w, 'sub'), 'two viewers, one stream').toEqual([
-			{ op: 'sub', node: 'osc', slot: 'out', frames: true }
+		expect(opsOf(w, 'spec'), 'two viewers, one stream').toEqual([
+			{ op: 'spec', node: 'osc', slot: 'out', specs: [], frames: true }
 		]);
 
 		offA();

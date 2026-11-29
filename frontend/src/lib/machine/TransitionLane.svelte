@@ -1,16 +1,14 @@
 <!-- The score's transition lane: every transition as an arc from the column it leaves to the one
      it enters, a loop over its own column, and a chip near its end that sums it up — its share or
      turn, then its duration — so the chips of arcs into different columns stand apart. A `*`
-     transition hangs over the column it enters. An arc lights with the pointer on its line on the
-     canvas, and a click selects it there too. -->
+     transition hangs over the column it enters. An arc lights while the pointer rests on its chip,
+     and a click on the chip selects the transition, on the canvas too. -->
 <script lang="ts">
 	import type { Machine } from '$lib/api/generated';
 	import { summary } from './model';
-	import { machineHover } from './hover.svelte';
 	import { SCORE } from './layout';
 
 	let {
-		name,
 		m,
 		order,
 		centres,
@@ -18,7 +16,6 @@
 		selected,
 		onPick
 	}: {
-		name: string;
 		m: Machine;
 		order: string[];
 		/** Each column's centre in px, in column order. */
@@ -28,7 +25,8 @@
 		onPick: (id: string, e: MouseEvent) => void;
 	} = $props();
 
-	const hover = machineHover();
+	/** The transition whose chip the pointer rests on. */
+	let lit = $state<string | null>(null);
 	const LANE_H = SCORE.lane;
 	const BASE = LANE_H - 4;
 	const at = (state: string): number => centres[order.indexOf(state)] ?? -1;
@@ -73,13 +71,13 @@
 <div class="lane" style={`width: ${width}px; height: ${LANE_H}px`} data-testid="transition-lane">
 	<svg {width} height={LANE_H} aria-hidden="true">
 		{#each arcs as a (a.id)}
-			<path class="arc" class:picked={selected.has(a.id)} class:lit={hover.litTransition(name, a.id)} d={a.d} />
+			<path class="arc" class:picked={selected.has(a.id)} class:lit={lit === a.id} d={a.d} />
 		{/each}
 	</svg>
 	{#each arcs as a (a.id)}
-		<button type="button" class="chip" class:picked={selected.has(a.id)} class:lit={hover.litTransition(name, a.id)} class:any={a.any}
+		<button type="button" class="chip" class:picked={selected.has(a.id)} class:lit={lit === a.id} class:any={a.any}
 			style={`left: ${a.x}px; top: ${a.y}px`} title={`${m.states[m.transitions[a.id].from]?.name ?? '*'} → ${m.states[m.transitions[a.id].to]?.name}: its settings`} data-testid={`arc-${a.id}`}
-			onpointerenter={() => hover.overTransition(name, a.id)} onpointerleave={() => hover.clear()}
+			onpointerenter={() => (lit = a.id)} onpointerleave={() => (lit = null)}
 			onclick={(e) => onPick(a.id, e)}>{a.any ? 'any' : summary(m, a.id)}</button>
 	{/each}
 </div>

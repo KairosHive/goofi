@@ -2,9 +2,8 @@
      <select> commits on `change`, so it needs no `useLiveValue` latch. -->
 <script lang="ts">
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { Icon } from 'panelty';
-	import { IconButton } from 'panelty';
-		import { claimFieldControlId } from './field';
+	import { Icon, IconButton } from 'panelty';
+	import { claimFieldControlId } from './field';
 
 	let {
 		value,

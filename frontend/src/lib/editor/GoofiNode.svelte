@@ -124,7 +124,7 @@
 			/>
 			<span class="name">{label}</span>
 			{#if isBooting}
-				<span class="boot-label" data-testid="boot-label">{health.label}</span>
+				<span class="boot-label" data-testid="boot-label">{health.title}</span>
 			{:else if rateLabel}
 				<span class="rate" title={rateTitle}>{rateLabel}</span>
 			{/if}

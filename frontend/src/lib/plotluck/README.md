@@ -60,7 +60,7 @@ trajectory or a phase portrait, drawn without distortion.
 The grid follows the window: 1-2-5 steps on a linear axis, decades with fainter mantissa lines on
 a log axis, each axis on its own.
 
-Series colours are procedural. `seriesColor(i)` takes the hue that bisects the widest arc left by
+Series colours are procedural. `seriesRgba(i)` takes the hue that bisects the widest arc left by
 the series before it, at one OKLCH lightness and chroma per ring of eight, so any count stays
 distinct and a series keeps its colour when more are added. Use it for your legends.
 
@@ -79,7 +79,7 @@ keeps its aspect ratio inside its rect unless `stretch` is set.
 
 ```ts
 const path = surface.addPath();
-path.push(paths().stroke([x0, y0, x1, y1, ...], width, '#c5c8d6').dot(x, y, diameter, rgba).build());
+path.push(paths().stroke([x0, y0, x1, y1, ...], width, rgba).dot(x, y, diameter, rgba).build());
 ```
 
 Strokes and round dots the host lays out itself, in fractions of the rect (x right, y down), each

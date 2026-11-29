@@ -1,16 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { flushSync } from 'svelte';
-import type { DocSeed } from '$lib/test/docSeed';
 import { history } from './history.svelte';
-import { nodesMap } from '$lib/crdt/graphDoc';
 import type { NodeTypeInfo } from '$lib/api/control';
 import { arrayType, boot } from '$lib/test/store';
 import { floatParam, pulseParam } from '$lib/test/param';
-
-/** Seed a node — a param leaf-write targets the replica's node, so it no-ops unless it is there. */
-function docAddNode(d: DocSeed, uid: string): void {
-	d.node(uid, 'Oscillator', uid);
-}
 
 /** The catalog (`library list`) the manager provides — `g.nodeTypes = catalog()` flips the store
  * doc-authoritative, so node identity + params come from the doc + these descriptors. */
@@ -22,46 +15,17 @@ function catalog(): NodeTypeInfo[] {
 	];
 }
 
-describe('GraphStore.updateParam — guards a non-existent param', () => {
+describe('GraphStore.updateParam — one op, one step', () => {
 	beforeEach(() => history().reset());
 
-	it('throws (recording nothing, sending no RPC) when the param does not exist', async () => {
-		const { fc, g, d } = boot();
-		docAddNode(d, 'uidA');
-
-		// A missing group/name (agent typo, or a pre-hydration race) must not record a
-		// poisoned undo entry whose inverse would send value:undefined → backend KeyError.
-		await expect(g.updateParam('uidA', 'nope', 'missing', 5)).rejects.toThrow();
-		expect(fc.recordedCalls().some((c) => c.op === 'node param edit')).toBe(false);
-		expect(history().canUndo).toBe(false);
-	});
-
-	it('treats a falsy current value (0) as present, not missing', async () => {
+	it('sends the node, the joined address and the value, and records an undoable step', async () => {
 		const { fc, g, d } = boot(catalog()); // catalog present → node identity + params come from the doc
 		d.node('uidA', 'Oscillator', 'osc0', [0, 0]);
-		d.patch({ nodes: { uidA: { params: { common: { frequency: { value: 0 } } } } } }); // the current value the guard must treat as present
 
-		// The guard keys on the param's EXISTENCE, not the truthiness of its value, so editing a
-		// param whose current value is 0/false/'' still issues the command (a missing param throws).
 		await g.updateParam('uidA', 'common', 'frequency', 5);
 		const call = fc.recordedCalls().find((c) => c.op === 'node param edit');
 		expect(call?.payload).toEqual({ node: 'uidA', param: 'common/frequency', value: 5 });
 		expect(history().canUndo).toBe(true);
-	});
-});
-
-describe('GraphStore.setSource — guards a non-existent param', () => {
-	beforeEach(() => history().reset());
-
-	it('throws (recording nothing, minting no phantom doc binding) when the param does not exist', async () => {
-		const { g, d } = boot();
-		docAddNode(d, 'uidA'); // the node exists in the doc; the PARAM does not
-
-		// A missing group/name (agent typo, or a call racing hydration) must not leaf-write an
-		// `expr` onto a phantom param entry — the graph rejects it and the re-mirror never prunes it.
-		await expect(g.setSource('uidA', 'nope', 'missing', { expression: "nd('x')" })).rejects.toThrow();
-		expect(history().canUndo).toBe(false);
-		expect(nodesMap(g.doc).uidA?.params).toBeUndefined();
 	});
 });
 

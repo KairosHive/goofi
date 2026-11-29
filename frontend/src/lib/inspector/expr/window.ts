@@ -7,7 +7,7 @@ import type { Extension } from '@codemirror/state';
 import { acceptCompletion, completionStatus, currentCompletions, selectedCompletionIndex, setSelectedCompletion, type Completion } from '@codemirror/autocomplete';
 import { MARGIN, overlayViewport } from 'panelty';
 import { docSite, type GoofiCompletion } from './complete';
-import { brief, el, renderBuiltin, renderScope } from './doc';
+import { el, renderBuiltin, renderScope } from './doc';
 import type { ExprCatalogue } from './catalogue';
 
 /** What the keys decide about the window: Escape dismisses it until Ctrl+Space or a new focus. */
@@ -79,7 +79,7 @@ function row(o: Completion): HTMLElement {
 	li.setAttribute('role', 'option');
 	li.append(
 		el('span', `gx-win-label gx-win-${o.type ?? 'name'}`, o.displayLabel ?? o.label),
-		el('span', 'gx-win-brief', doc ? brief(doc).replace(/`/g, '') : ''),
+		el('span', 'gx-win-brief', doc ? doc.replace(/`/g, '') : ''),
 		el('span', 'gx-win-detail', o.detail ?? '')
 	);
 	return li;

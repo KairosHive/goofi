@@ -8,8 +8,7 @@ export default defineConfig({
 	server: {
 		proxy: {
 			'/control': { target: BRIDGE, ws: true, changeOrigin: true },
-			'/data': { target: BRIDGE, ws: true, changeOrigin: true },
-			'/api': { target: BRIDGE, changeOrigin: true }
+			'/data': { target: BRIDGE, ws: true, changeOrigin: true }
 		}
 	},
 	test: {

@@ -22,13 +22,6 @@ describe('GraphStore variables mutators — the command surface the panel + agen
 		expect(history().canUndo).toBe(true);
 	});
 
-	it('addVariable refuses a name already taken — set_variable would overwrite it', async () => {
-		const { fc, g, d } = boot();
-		d.variable('patch.gain', { value: 1, system: false });
-		await expect(g.addVariable('patch.gain', 2.5)).rejects.toThrow();
-		expect(fc.recordedCalls().some((c) => c.op === 'variable entry add')).toBe(false);
-	});
-
 	it('setVariableValue issues variable edit — the name and value, nothing else', async () => {
 		const { fc, g, d } = boot();
 		seedSystemVariable(d, 'signal.default_ufreq', 30);

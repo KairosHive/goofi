@@ -59,11 +59,11 @@ export function summary(m: Machine, id: string): string {
 	return part + (t.duration > 0 ? ` ${t.duration}s` : '');
 }
 
-/** `patch` into each of `ids` through `op`, the id under `key`, as ONE undo step. */
-export async function editEach(machine: string, op: MachineOp, key: 'name' | 'id', ids: string[], patch: Record<string, unknown>): Promise<void> {
+/** `patch` into each of the states `ids`, as ONE undo step. */
+export async function editEach(machine: string, ids: string[], patch: Record<string, unknown>): Promise<void> {
 	const g = graph();
-	await history().attempt(op, async (step) => {
-		for (const id of ids) await g.op(op, { machine, [key]: id, ...patch }, step);
+	await history().attempt('machine state edit', async (step) => {
+		for (const id of ids) await g.op('machine state edit', { machine, name: id, ...patch }, step);
 	});
 }
 

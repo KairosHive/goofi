@@ -8,7 +8,6 @@ import type { EditorState, Extension } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
 import { EXPR_BUILTINS, EXPR_MATH, EXPR_MATH_CONSTANTS, STATE_FIELDS, type ExprArgInfo, type ExprBuiltinInfo } from '$lib/api/vocab';
 import type { CatalogueNode, ExprCatalogue } from './catalogue';
-import type { Doc } from './doc';
 
 /** What a member chain hangs off: `me`, `nd('name')` or `sm('name')`. */
 export type RefTarget = { self: true } | { name: string } | { machine: string };
@@ -32,7 +31,7 @@ export interface CallSite {
 }
 
 /** An option with the doc its row and the window show. */
-export type GoofiCompletion = Completion & { doc: Doc };
+export type GoofiCompletion = Completion & { doc: string };
 
 export type ExprContext =
 	| NameContext
@@ -306,7 +305,7 @@ const NUMPY_NAMES =
 	'unwrap var vstack where zeros';
 
 /** One option with its doc attached for the window. */
-function entry(c: Completion, doc: Doc): GoofiCompletion {
+function entry(c: Completion, doc: string): GoofiCompletion {
 	return { ...c, doc };
 }
 
@@ -327,7 +326,7 @@ function nodeEntry(node: CatalogueNode, ctx: NameContext): Completion {
 	const slots = node.slots.map((s) => `${s.name}: ${s.dtype}`).join(', ');
 	return entry(
 		{ label: node.name, detail, type: 'variable', apply },
-		{ title: `nd('${node.name}')`, text: `A ${node.engine ?? 'port'} node. ${n === 0 ? 'No outputs.' : `Outputs: ${slots}.`} ${multi ? 'Read one as `.out.<slot>`.' : n === 1 ? 'Bare `nd()` is its one output.' : ''}`.trim() }
+		`A ${node.engine ?? 'port'} node. ${n === 0 ? 'No outputs.' : `Outputs: ${slots}.`} ${multi ? 'Read one as `.out.<slot>`.' : n === 1 ? 'Bare `nd()` is its one output.' : ''}`.trim()
 	);
 }
 
@@ -342,14 +341,13 @@ function scopeEntries(cat: ExprCatalogue): Completion[] {
 	const own = builtins(!!cat.machine).map((b) => {
 		const type = b.kind === 'function' ? 'function' : b.kind === 'namespace' ? 'namespace' : 'variable';
 		const base: Completion = { label: b.name, type, detail: b.signature, boost: 90 };
-		const doc: Doc = { builtin: b };
-		if (b.kind === 'function') return entry(snippetCompletion(`${b.name}(#{})`, base), doc);
-		if (b.kind === 'namespace') return entry({ ...base, apply: `${b.name}.` }, doc);
-		return entry(base, doc);
+		if (b.kind === 'function') return entry(snippetCompletion(`${b.name}(#{})`, base), b.doc);
+		if (b.kind === 'namespace') return entry({ ...base, apply: `${b.name}.` }, b.doc);
+		return entry(base, b.doc);
 	});
 	const math = [
-		...EXPR_MATH.map((label) => entry({ label, type: 'function', detail: 'math', boost: 50 }, { title: `${label}()`, text: `Python’s math.${label}, in scope as itself.` })),
-		...EXPR_MATH_CONSTANTS.map((label) => entry({ label, type: 'constant', detail: 'math', boost: 50 }, { title: label, text: `Python’s math.${label}.` }))
+		...EXPR_MATH.map((label) => entry({ label, type: 'function', detail: 'math', boost: 50 }, `Python’s math.${label}, in scope as itself.`)),
+		...EXPR_MATH_CONSTANTS.map((label) => entry({ label, type: 'constant', detail: 'math', boost: 50 }, `Python’s math.${label}.`))
 	];
 	return [...own, ...math];
 }
@@ -357,7 +355,7 @@ function scopeEntries(cat: ExprCatalogue): Completion[] {
 /** A playhead's fields, under `sm('name').` in a param's expression, or a machine's playhead's. */
 function playheadFields(fields: string[]): Completion[] {
 	return fields.map((label) =>
-		entry({ label, type: 'property', detail: PLAYHEAD_FIELD_DOC[label] ? 'the machine’s own' : 'attribute' }, { title: `.${label}`, text: PLAYHEAD_FIELD_DOC[label] ?? 'An attribute the states set and the transitions ease.' })
+		entry({ label, type: 'property', detail: PLAYHEAD_FIELD_DOC[label] ? 'the machine’s own' : 'attribute' }, PLAYHEAD_FIELD_DOC[label] ?? 'An attribute the states set and the transitions ease.')
 	);
 }
 
@@ -369,7 +367,7 @@ function optionEntries(call: CallSite, quote: string, terminated: boolean): Comp
 	return arg.options.map((o) =>
 		entry(
 			{ label: o, type: 'constant', detail: arg.name, boost: 100, apply: quote ? `${o}${terminated ? '' : quote}` : `${open}${o}${open}` },
-			{ title: `${arg.name}=${open}${o}${open}`, text: `One of \`${arg.name}\`’s ${arg.options.length} options for ${call.fn.name}().`, arg }
+			`One of \`${arg.name}\`’s ${arg.options.length} options for ${call.fn.name}().`
 		)
 	);
 }
@@ -385,18 +383,18 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 			const apply = (label: string) => (open || tail ? `${open}${label}${tail}` : undefined);
 			if (cat.machine) {
 				return [
-					...cat.machine.states.map((label) => entry({ label, detail: 'state', type: 'variable', apply: apply(label) }, { title: `sm('${label}')`, text: 'A state: its census, `.residents`, `.playheads`, `.arrivals` and `.departures`.' })),
-					...cat.machine.playheads.map((label) => entry({ label, detail: 'playhead', type: 'variable', apply: apply(label) }, { title: `sm('${label}')`, text: 'A playhead: its `.name`, `.state`, `.arrived` and one field per attribute.' }))
+					...cat.machine.states.map((label) => entry({ label, detail: 'state', type: 'variable', apply: apply(label) }, 'A state: its census, `.residents`, `.playheads`, `.arrivals` and `.departures`.')),
+					...cat.machine.playheads.map((label) => entry({ label, detail: 'playhead', type: 'variable', apply: apply(label) }, 'A playhead: its `.name`, `.state`, `.arrived` and one field per attribute.'))
 				];
 			}
-			return cat.playheads.map((p) => entry({ label: p.name, detail: `playhead of ${p.machine}`, type: 'variable', apply: apply(p.name) }, { title: `sm('${p.name}')`, text: `A playhead of ${p.machine}: \`.state\`, \`.prev\`, \`.progress\`, \`.arrived\` or an attribute.` }));
+			return cat.playheads.map((p) => entry({ label: p.name, detail: `playhead of ${p.machine}`, type: 'variable', apply: apply(p.name) }, `A playhead of ${p.machine}: \`.state\`, \`.prev\`, \`.progress\`, \`.arrived\` or an attribute.`));
 		}
 		case 'path':
 			if ('machine' in ctx.target) {
 				const name = ctx.target.machine;
 				if (cat.machine) {
 					if (cat.machine.states.includes(name)) {
-						return STATE_FIELDS.map((label) => entry({ label, detail: STATE_FIELD_DOC[label], type: 'property' }, { title: `.${label}`, text: STATE_FIELD_DOC[label] }));
+						return STATE_FIELDS.map((label) => entry({ label, detail: STATE_FIELD_DOC[label], type: 'property' }, STATE_FIELD_DOC[label]));
 					}
 					return cat.machine.playheads.includes(name) ? playheadFields(cat.machine.fields) : [];
 				}
@@ -407,31 +405,31 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 				return 'self' in ctx.target ? playheadFields(cat.machine.fields) : [];
 			}
 			return [
-				entry({ label: 'out', type: 'namespace', detail: 'output slots — .out.<slot>', apply: 'out.' }, { title: '.out.<slot>', text: 'One output slot by name. A node with one output needs no slot.' }),
-				entry({ label: 'params', type: 'namespace', detail: 'params — .params.<group>.<param>', apply: 'params.' }, { title: '.params.<group>.<param>', text: 'A param’s current value, as the node holds it.' })
+				entry({ label: 'out', type: 'namespace', detail: 'output slots — .out.<slot>', apply: 'out.' }, 'One output slot by name. A node with one output needs no slot.'),
+				entry({ label: 'params', type: 'namespace', detail: 'params — .params.<group>.<param>', apply: 'params.' }, 'A param’s current value, as the node holds it.')
 			];
 		case 'slot':
-			return (nodeOf(cat, ctx.target)?.slots ?? []).map((s) => entry({ label: s.name, detail: s.dtype, type: 'property' }, { title: `.out.${s.name}`, text: `An output of dtype ${s.dtype}.` }));
+			return (nodeOf(cat, ctx.target)?.slots ?? []).map((s) => entry({ label: s.name, detail: s.dtype, type: 'property' }, `An output of dtype ${s.dtype}.`));
 		case 'group':
 			return (nodeOf(cat, ctx.target)?.params ?? []).map((g) =>
-				entry({ label: g.group, detail: `${g.names.length} param${g.names.length === 1 ? '' : 's'}`, type: 'namespace', apply: `${g.group}.` }, { title: `.params.${g.group}`, text: `Params: ${g.names.join(', ')}.` })
+				entry({ label: g.group, detail: `${g.names.length} param${g.names.length === 1 ? '' : 's'}`, type: 'namespace', apply: `${g.group}.` }, `Params: ${g.names.join(', ')}.`)
 			);
 		case 'param':
 			return (nodeOf(cat, ctx.target)?.params ?? [])
 				.filter((g) => g.group === ctx.group)
-				.flatMap((g) => g.names.map((n) => entry({ label: n, type: 'property' }, { title: `.params.${g.group}.${n}`, text: 'The param’s current value: a number, a list, a bool or a text.' })));
+				.flatMap((g) => g.names.map((n) => entry({ label: n, type: 'property' }, 'The param’s current value: a number, a list, a bool or a text.')));
 		case 'variables': {
 			const counts = new Map<string, number>();
 			for (const v of cat.variables) counts.set(v.group, (counts.get(v.group) ?? 0) + 1);
-			return [...counts].map(([label, n]) => entry({ label, detail: `${n} variable${n === 1 ? '' : 's'}`, type: 'namespace', apply: `${label}.` }, { title: `vars.${label}`, text: `A group of ${n} variable${n === 1 ? '' : 's'}.` }));
+			return [...counts].map(([label, n]) => entry({ label, detail: `${n} variable${n === 1 ? '' : 's'}`, type: 'namespace', apply: `${label}.` }, `A group of ${n} variable${n === 1 ? '' : 's'}.`));
 		}
 		case 'variableGroup':
-			return cat.variables.filter((g) => g.group === ctx.group).map((g) => entry({ label: g.element, detail: g.form ?? 'variable', type: 'variable' }, { title: `vars.${g.name}`, text: g.form ? `Holds a ${g.form} right now.` : 'A variable; its value arrives as a frame.' }));
+			return cat.variables.filter((g) => g.group === ctx.group).map((g) => entry({ label: g.element, detail: g.form ?? 'variable', type: 'variable' }, g.form ? `Holds a ${g.form} right now.` : 'A variable; its value arrives as a frame.'));
 		case 'numpy':
 			return [
-				...NUMPY_NAMES.split(' ').map((label) => entry({ label, type: 'function' }, { title: `np.${label}()`, text: `numpy.${label}.` })),
-				...'e inf nan newaxis pi'.split(' ').map((label) => entry({ label, type: 'constant' }, { title: `np.${label}`, text: `numpy.${label}.` })),
-				...'fft linalg random'.split(' ').map((label) => entry({ label, type: 'namespace', apply: `${label}.` }, { title: `np.${label}`, text: `The numpy.${label} module.` }))
+				...NUMPY_NAMES.split(' ').map((label) => entry({ label, type: 'function' }, `numpy.${label}.`)),
+				...'e inf nan newaxis pi'.split(' ').map((label) => entry({ label, type: 'constant' }, `numpy.${label}.`)),
+				...'fft linalg random'.split(' ').map((label) => entry({ label, type: 'namespace', apply: `${label}.` }, `The numpy.${label} module.`))
 			];
 		case 'argument': {
 			const { call, written } = ctx;
@@ -452,7 +450,7 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 					.map((a) =>
 						entry(
 							{ label: `${a.name}=`, displayLabel: a.name, type: 'property', detail: `${a.kind}${a.default ? ` · ${a.default}` : ''}`, boost: a === call.arg ? 99 : 98, apply: `${a.name}=` },
-							{ title: `${a.name}=`, text: a.doc, arg: a }
+							a.doc
 						)
 					)
 			);
@@ -474,7 +472,7 @@ function pythonEntries(ctx: CompletionContext, from: number): Completion[] {
 		if (!r || r instanceof Promise || r.from !== from) continue;
 		for (const c of r.options) {
 			const kind = c.type === 'keyword' ? 'Python keyword' : source === localCompletionSource ? 'a name in this expression' : `Python ${c.type ?? 'builtin'}`;
-			out.push(entry({ ...c, boost: -1 }, { title: c.label, text: `${kind}.` }));
+			out.push(entry({ ...c, boost: -1 }, `${kind}.`));
 		}
 	}
 	return out;

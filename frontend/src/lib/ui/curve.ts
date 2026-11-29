@@ -54,7 +54,7 @@ function cubic(a: number, b: number, c: number, d: number, t: number): number {
 
 /** The blend at progress `x` in 0..1: 0 is where the move began, 1 is the target. */
 export function curveAt(c: Curve, x: number): number {
-	x = Math.min(1, Math.max(0, x));
+	x = clamp(x, 0, 1);
 	if (isCustom(c)) {
 		const i = c.custom.findIndex((p, k) => k > 0 && x <= p[0]);
 		if (i < 1) return x;

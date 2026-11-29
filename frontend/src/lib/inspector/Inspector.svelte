@@ -204,14 +204,12 @@
 			: activeGroup ? Object.entries(n.params[activeGroup]).map(([name, descriptor]) => ({ group: activeGroup, name, descriptor })) : [];
 		return all.filter((r) => admits(filters, r.descriptor, nonDefault, r.group, r.name) && shown(n.params, r.group, r.name) && !inWidget(r));
 	});
-	/** The count of a list section, whose role says what widget draws the list whole. */
-	const countOf = (group: string, section: string): ParamDescriptor | undefined =>
-		Object.values(node?.params?.[group] ?? {}).find((d) => d.role?.as === 'count' && d.role.section === section);
-	/** Whether a row is a slot's member that its section's widget draws, so it has no row of its own. */
+	/** Whether a row is a slot's member that its section's widget draws, so it has no row of its own.
+	 *  A list's count is the param named as its section. */
 	const inWidget = (r: ParamHit): boolean => {
 		const role = r.descriptor.role;
 		if (role?.as !== 'member' || role.slot == null) return false;
-		const count = countOf(r.group, role.section)?.role;
+		const count = node?.params?.[r.group]?.[role.section]?.role;
 		return count?.as === 'count' && count.widget != null;
 	};
 	/** A colormap list's open slots as stops, and whether a hand may set them: the count and every
@@ -273,8 +271,7 @@
 	}
 	/** Whether a slot of the list may go: its count is a hand-set value above its floor. */
 	function canCloseSlot(group: string, section: string): boolean {
-		const params = node?.params?.[group] ?? {};
-		const count = Object.values(params).find((d) => d.role?.as === 'count' && d.role.section === section);
+		const count = node?.params?.[group]?.[section];
 		return count?.type === 'num' && count.mode === 'constant' && numValue(count) > count.vmin;
 	}
 	type Block = { key: string; slot: { section: string; index: number } | null; rows: (ParamHit & { index: number })[] };

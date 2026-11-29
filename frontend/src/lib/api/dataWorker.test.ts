@@ -59,7 +59,7 @@ function stampsFrame(meta: Record<string, unknown>): ArrayBuffer {
 describe('the data worker', () => {
 	it('declares specs and the display rate, and posts what each frame decodes in one batch per flush', () => {
 		vi.useFakeTimers();
-		inbound({ data: { op: 'sub', node: 'n', slot: 'out', frames: true } });
+		inbound({ data: { op: 'spec', node: 'n', slot: 'out', specs: [], frames: true } });
 		const ws = MockSocket.last;
 		ws.fire('open');
 		expect(ws.sent.at(-1)).toEqual({ op: 'view', specs: [] });
@@ -100,7 +100,7 @@ describe('the data worker', () => {
 
 	it('holds no socket while the page is hidden, and opens each again when it shows', () => {
 		vi.useFakeTimers();
-		inbound({ data: { op: 'sub', node: 'h', slot: 'out', frames: true } });
+		inbound({ data: { op: 'spec', node: 'h', slot: 'out', specs: [], frames: true } });
 		const ws = MockSocket.last;
 		ws.fire('open');
 		inbound({ data: { op: 'hidden', hidden: true } });

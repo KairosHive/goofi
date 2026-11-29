@@ -48,3 +48,20 @@ export abstract class BasePlot<G extends PlotGpu = PlotGpu> {
 	/** Delete the handles of a live context. */
 	protected abstract free(g: G): void;
 }
+
+/** A plot that draws the data its last push gave; handles with an `uploaded` field hold a copy of it. */
+export abstract class DataPlot<D, G extends PlotGpu & { uploaded?: D | null }> extends BasePlot<G> {
+	protected data: D | null = null;
+
+	/** The caller's data is kept, not copied: a frame is never written after it is decoded. */
+	push(data: D): void {
+		this.data = data;
+		this.invalidate();
+	}
+	/** Drop the data: `draw` paints the background alone until the next push. */
+	clear(): void {
+		this.data = null;
+		if (this.gpu?.uploaded) this.gpu.uploaded = null;
+		this.invalidate();
+	}
+}

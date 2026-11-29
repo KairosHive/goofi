@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -43,13 +43,10 @@ const FONT_TOKEN = new Set([
 ]);
 
 function svelteFiles(dir: string): string[] {
-	const out: string[] = [];
-	for (const entry of readdirSync(dir)) {
-		const p = join(dir, entry);
-		if (statSync(p).isDirectory()) out.push(...svelteFiles(p));
-		else if (entry.endsWith('.svelte')) out.push(slash(p));
-	}
-	return out.sort();
+	return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+		.filter((f) => f.endsWith('.svelte'))
+		.map((f) => slash(join(dir, f)))
+		.sort();
 }
 
 const stripComments = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, ' ');

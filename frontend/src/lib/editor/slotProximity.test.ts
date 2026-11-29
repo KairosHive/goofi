@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { NODE, inputPorts } from './nodeMetrics';
+import { inputPorts } from './nodeMetrics';
 import { inputAnchors, nearSlots, sameKeys, type AnchorNode } from './slotProximity';
 
 /* The arithmetic of the input-name reveal: while a cable is in flight, the inputs the pointer

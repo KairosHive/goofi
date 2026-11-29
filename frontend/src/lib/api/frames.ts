@@ -85,7 +85,6 @@ function reconcile(node: string, slot: string, k: string, s: Slot): void {
 	const { specs, frames } = demand(s);
 	const want = JSON.stringify({ specs, frames });
 	if (want === s.synced) return;
-	if (s.synced === null) post({ op: 'sub', node, slot, frames });
 	post({ op: 'spec', node, slot, specs, frames });
 	s.synced = want;
 }

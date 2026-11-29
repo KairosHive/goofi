@@ -14,7 +14,6 @@
 	import { playheadsOf, playheadVariables } from './model';
 
 	let { m, nodes }: { m: Machine; nodes: Node[] } = $props();
-	const names = $derived(Object.values(m.playheads).map((p) => p.name));
 	watchVariables(() => playheadVariables(m));
 
 	const where = $derived(playheadsOf(m));
@@ -22,7 +21,7 @@
 	// Who rests where: the machine stamps each arrival, so a state's residents dock in that order.
 	const order = $derived.by(() => {
 		const docked: Record<string, string[]> = {};
-		for (const w of [...where].filter((w) => !w.flying).sort((a, b) => a.arrived - b.arrived || names.indexOf(a.p) - names.indexOf(b.p))) {
+		for (const w of [...where].filter((w) => !w.flying).sort((a, b) => a.arrived - b.arrived)) {
 			(docked[w.state] ??= []).push(w.p);
 		}
 		return docked;

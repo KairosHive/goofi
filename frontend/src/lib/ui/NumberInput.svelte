@@ -6,6 +6,7 @@
 	import { useLiveValue } from './liveValue.svelte';
 	import { claimFieldControlId } from './field';
 	import { onStep } from './knob';
+	import { clamp } from './math';
 
 	let {
 		value,
@@ -39,18 +40,14 @@
 	function fmt(n: number): string {
 		return Number.isFinite(n) ? String(n) : '';
 	}
-	function clamp(n: number): number {
-		if (min !== undefined) n = Math.max(min, n);
-		if (max !== undefined) n = Math.min(max, n);
-		return n;
-	}
+	const bounded = (n: number): number => clamp(n, min ?? -Infinity, max ?? Infinity);
 
 	// Each press is a complete gesture, so it commits at once, from the buffer and not the prop.
 	function stepBy(e: KeyboardEvent, dir: 1 | -1): void {
 		e.preventDefault();
 		const held = Number(text.trim());
 		const base = text.trim() !== '' && Number.isFinite(held) ? held : live.value;
-		const v = clamp(onStep(base + dir * step, step));
+		const v = bounded(onStep(base + dir * step, step));
 		text = fmt(v);
 		typed = false;
 		live.commit(v);
@@ -62,7 +59,7 @@
 		const raw = text.trim();
 		const n = Number(raw);
 		if (typed && raw !== '' && Number.isFinite(n)) {
-			const v = clamp(n);
+			const v = bounded(n);
 			text = fmt(v);
 			live.commit(v);
 		}

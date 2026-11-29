@@ -2,25 +2,31 @@
      editor's and the state machine's, each filling it with its own content. It sits IN the host's
      flow, so the canvas beside it shrinks rather than being covered. It stays mounted and parked at
      zero size when closed, so open and close are the same visible slide; while parked, the ◧ over
-     the canvas is the switch that brings it back. -->
+     the canvas is the switch that brings it back. The content's ✕ DISMISSES, holding only until the
+     selection changes; the ◧ is the standing preference. -->
 <script lang="ts" generics="T">
 	import { beginDrag } from 'panelty';
 	import { onDestroy, type Snippet } from 'svelte';
 	import { Icon, IconButton } from '$lib/ui';
+	import { selection } from '$lib/stores/selection.svelte';
 
 	let {
 		subject,
-		enabled,
-		onToggle,
+		panelId,
 		children
 	}: {
 		/** What the pane shows; null parks it. */
 		subject: T | null;
-		enabled: boolean;
-		/** The ◧: flip the standing preference. */
-		onToggle: () => void;
-		children: Snippet<[T]>;
+		/** The host panel, whose ◧ and ✕ the selection store holds. */
+		panelId: string;
+		/** The content, given the ✕'s verb. */
+		children: Snippet<[T, () => void]>;
 	} = $props();
+
+	const sel = selection();
+	// The standing ◧ preference MINUS a live ✕ dismissal.
+	const enabled = $derived(sel.inspectorVisibleFor(panelId));
+	const dismiss = (): void => sel.dismissInspectorFor(panelId);
 
 	/** Closing is a real outro, so the last subject stays rendered until the slide finishes. */
 	let rendered = $state<T | null>(null);
@@ -116,7 +122,7 @@
 		data-testid="panel-resize-handle"
 	></div>
 	{#if rendered !== null}
-		{@render children(rendered)}
+		{@render children(rendered, dismiss)}
 	{/if}
 </aside>
 
@@ -129,7 +135,7 @@
 		title={enabled ? 'Hide the inspector' : 'Show the inspector'}
 		aria-pressed={enabled}
 		data-testid="inspector-toggle"
-		onclick={onToggle}
+		onclick={() => sel.setInspector(panelId, !enabled)}
 	>
 		<Icon name="panel-right" />
 	</IconButton>

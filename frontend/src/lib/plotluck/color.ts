@@ -21,12 +21,7 @@ function lch(i: number): [number, number, number] {
 	return [l, c, (BASE_HUE + 360 * bisect(i)) % 360];
 }
 
-/** Series `i` as `#rrggbb`; `seriesColor(0)` is a blue and no two indices agree. */
-export function seriesColor(i: number): string {
-	return oklchHex(...lch(i));
-}
-
-/** The colour as floats in 0..1, for a GL upload. */
+/** Series `i` as floats in 0..1, for a GL upload; `seriesRgba(0)` is a blue and no two indices agree. */
 export function seriesRgba(i: number): [number, number, number, number] {
 	return oklchRgba(...lch(i));
 }
@@ -41,11 +36,6 @@ export function oklchRgba(l: number, c: number, h: number): [number, number, num
 	}
 	const g = gamma(oklabToLinear(l, 0, 0)[0]);
 	return [g, g, g, 1];
-}
-
-export function oklchHex(l: number, c: number, h: number): string {
-	const [r, g, b] = oklchRgba(l, c, h);
-	return '#' + [r, g, b].map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0')).join('');
 }
 
 function oklabToLinear(L: number, a: number, b: number): [number, number, number] {

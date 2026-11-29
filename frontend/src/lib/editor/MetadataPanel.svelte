@@ -13,15 +13,13 @@
 	const { node }: Props = $props();
 
 	const slots = $derived(Object.keys(node.output_slots ?? {}));
-	let internalSlot = $state<string | null>(null);
+	let picked = $state<string | null>(null);
+	/** The slot shown: the one picked while the node has it, else the node's first. */
+	const internalSlot = $derived(picked !== null && slots.includes(picked) ? picked : (slots[0] ?? null));
 	let lastFrame = $state.raw<FrameHead | null>(null);
 	/** This panel's identity in the slot's viewer registry; it binds with a null spec, so it
 	 *  constrains nothing a real viewer asked for. */
 	const token = $props.id();
-	$effect(() => {
-		const fst = slots[0] ?? null;
-		if (internalSlot === null || !slots.includes(internalSlot)) internalSlot = fst;
-	});
 
 	// The binding keeps the stream served and asks for no frame here: the interval reads its head.
 	$effect(() => {
@@ -68,7 +66,7 @@
 			<Select
 				class="slot-select"
 				value={internalSlot ?? ''}
-				onChange={(v) => (internalSlot = v)}
+				onChange={(v) => (picked = v)}
 				options={slots}
 				labels={node.slot_labels}
 			/>

@@ -66,10 +66,6 @@
 
 	const selectedNode = $derived(sel.selectedNode(panelId));
 
-	// The standing ◧ preference MINUS a live ✕ dismissal, which holds only until the selection
-	// next changes.
-	const inspectorOn = $derived(sel.inspectorVisibleFor(panelId));
-
 	$effect(() => {
 		if (ws.activePanelId === panelId) sel.setActiveEditor(panelId);
 	});
@@ -1002,7 +998,7 @@
 			e.preventDefault();
 		} else if ((e.key === 'Delete' || e.key === 'Backspace') && hasSelection()) {
 			e.preventDefault();
-			deleteSelection();
+			void deleteSelection();
 		} else if (e.key.toLowerCase() === 'f') {
 			fitView();
 		}
@@ -1010,7 +1006,9 @@
 
 	/** The single delete path, for the Delete key and the header's Delete row. Nodes go as ONE
 	 * batch, ports included, so undo restores them all BEFORE their links. */
-	async function deleteElements({ nodes, edges }: { nodes: Node[]; edges: Edge[] }): Promise<void> {
+	async function deleteSelection(): Promise<void> {
+		if (!hasSelection()) return;
+		const { nodes, edges } = selectedElements();
 		const nodeIds = nodes.map((n) => n.id);
 		const deleted = new Set(nodeIds);
 		const links = edges.filter((e) => !deleted.has(e.source) && !deleted.has(e.target));
@@ -1032,10 +1030,6 @@
 	function hasSelection(): boolean {
 		const { nodes, edges } = selectedElements();
 		return nodes.length > 0 || edges.length > 0;
-	}
-
-	function deleteSelection(): void {
-		if (hasSelection()) void deleteElements(selectedElements());
 	}
 
 	/** Select what is on screen: the entered scope's members, group nodes included. */
@@ -1203,7 +1197,7 @@
 			focusNode: (uid) => sel.selectNodes(panelId, [uid]),
 			selectAll,
 			clearSelection: () => sel.clear(panelId),
-			deleteSelection,
+			deleteSelection: () => void deleteSelection(),
 			groupSelection: () => void groupSelection(),
 			copySelection: () => void copySelection(),
 			cutSelection: () => void cutSelection(),
@@ -1357,14 +1351,9 @@
 		/>
 	{/if}
 
-	<!-- Its ✕ DISMISSES, holding only until the selection changes; its ◧ is the switch. -->
-	<SidePane
-		subject={selectedNode}
-		enabled={inspectorOn}
-		onToggle={() => sel.setInspector(panelId, !inspectorOn)}
-	>
-		{#snippet children(node)}
-			<Inspector {node} onClose={() => sel.dismissInspectorFor(panelId)} />
+	<SidePane subject={selectedNode} {panelId}>
+		{#snippet children(node, dismiss)}
+			<Inspector {node} onClose={dismiss} />
 		{/snippet}
 	</SidePane>
 </FlowCanvas>

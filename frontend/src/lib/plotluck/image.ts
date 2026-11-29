@@ -1,5 +1,5 @@
 import { clampTexture, grayLut, lutTexture, type Program } from './gl';
-import { BasePlot, type PlotGpu } from './plot';
+import { DataPlot, type PlotGpu } from './plot';
 import { fitImage, type Rect } from './math';
 
 export interface ImageSettings {
@@ -29,27 +29,13 @@ interface ImageGpu extends PlotGpu {
 	floatLinear: boolean;
 }
 
-export class ImagePlot extends BasePlot<ImageGpu> {
+export class ImagePlot extends DataPlot<ImageData, ImageGpu> {
 	private settings: ImageSettings = { lut: grayLut(), stretch: false };
-	private data: ImageData | null = null;
 
 	setSettings(s: Partial<ImageSettings>): void {
 		this.settings = { ...this.settings, ...s };
 		this.invalidate();
 	}
-	/** Drop the image: `draw` paints the background alone until the next push. */
-	clear(): void {
-		this.data = null;
-		if (this.gpu) this.gpu.uploaded = null;
-		this.invalidate();
-	}
-
-	/** The caller's array is kept, not copied: a frame is never written after it is decoded. */
-	push(data: ImageData): void {
-		this.data = data;
-		this.invalidate();
-	}
-
 	/** @internal */
 	draw(gl: WebGL2RenderingContext, prog: Program, d: Rect, canvas: [number, number]): void {
 		const data = this.data;

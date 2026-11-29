@@ -31,8 +31,6 @@ export interface Health {
 	status: string;
 	/** The pill's tooltip: the status spelled out, plus the runtime when there is one. */
 	hint: string;
-	/** Stage label rendered next to the dot while `kind` is 'booting'. */
-	label?: string;
 	/** Compact runtime token for the status pill; absent for a node that runs nowhere. */
 	runtime?: string;
 }
@@ -48,9 +46,7 @@ export function nodeHealth(node: Partial<Pick<NodeInstanceInfo, 'error' | 'stage
 	if (node?.stage === 'error')
 		return done({ kind: 'dead', tone: 'danger', title: node.error ?? 'not running', ...base });
 	if (node?.error) return done({ kind: 'error', tone: 'danger', title: node.error, ...base });
-	if (node?.stage === 'creating' || node?.stage === 'setup') {
-		const label = node.stage === 'creating' ? 'creating…' : 'setting up…';
-		return done({ kind: 'booting', tone: 'warning', title: label, label, ...base });
-	}
+	if (node?.stage === 'creating' || node?.stage === 'setup')
+		return done({ kind: 'booting', tone: 'warning', title: node.stage === 'creating' ? 'creating…' : 'setting up…', ...base });
 	return done({ kind: 'ok', tone: 'success', title: 'running', ...base });
 }

@@ -4,9 +4,9 @@ import { paths, PATH_STRIDE } from './path';
 describe('paths', () => {
 	it('lays strokes out one pad apart, dots one after another, both padded for the instanced read', () => {
 		const d = paths()
-			.stroke([0, 0, 1, 1], 2, '#ff0000')
+			.stroke([0, 0, 1, 1], 2, [1, 0, 0, 1])
 			.stroke([0.5, 0.5, 0.5, 1], 1, [0, 1, 0, 0.5])
-			.dot(0.25, 0.75, 6, '#0000ff')
+			.dot(0.25, 0.75, 6, [0, 0, 1, 1])
 			.build();
 		const nan = (v: number) => (Number.isNaN(v) ? 'nan' : v);
 		const vertex = (buf: Float32Array, k: number) => [...buf.subarray(k * PATH_STRIDE, (k + 1) * PATH_STRIDE)].map(nan);

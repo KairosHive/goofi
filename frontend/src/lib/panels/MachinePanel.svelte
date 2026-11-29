@@ -72,13 +72,11 @@
 
 	// ---- the selection and the score: the editor's store, so a dismissed pane re-arms the same way.
 	// The score shows the whole machine always; the selection lights its columns and arcs.
-	const inspectorOn = $derived(sel.inspectorVisibleFor(panelId));
 	const subject = $derived.by<Subject | null>(() => {
 		const m = machine;
 		if (!m) return null;
 		return { selected: [...sel.nodes(panelId)].filter((id) => id in m.states), open: [...sel.edges(panelId)].filter((id) => id in m.transitions) };
 	});
-	const dismiss = (): void => sel.dismissInspectorFor(panelId);
 	const selectedStates = (): string[] => [...sel.nodes(panelId)].filter((id) => machine !== undefined && id in machine.states);
 
 	// ---- the flow's nodes and edges, derived from the document; a drag pins a box until the doc agrees.
@@ -124,7 +122,6 @@
 				zIndex: 1001,
 				selected: selected.has(id),
 				data: {
-					machine: name,
 					summary: summary(m, id),
 					k: siblings.indexOf(id),
 					n: siblings.length,
@@ -391,11 +388,6 @@
 		}
 	}
 
-	/** The ◇ button: the manager puts the states on a ring. The camera stays; the fit button frames. */
-	function arrange(): Promise<unknown> {
-		return call('machine arrange', {});
-	}
-
 	/** The keys of the active panel, outside its text fields and dialogs: Escape drops a lift or the
 	 * selection, Delete takes the selection, Ctrl+C copies it, Ctrl+D duplicates it, Ctrl+A takes
 	 * every box. Nothing reaches a panel that is not the active one. */
@@ -496,7 +488,8 @@
 			onpaneclick={onPaneClick}
 		>
 			{#snippet controls()}
-				<ControlButton title="Arrange the states on a ring" aria-label="Arrange" data-testid="arrange" onclick={() => void arrange()}>
+				<!-- The manager puts the states on a ring. The camera stays; the fit button frames. -->
+				<ControlButton title="Arrange the states on a ring" aria-label="Arrange" data-testid="arrange" onclick={() => void call('machine arrange', {})}>
 					<Icon name="workflow" />
 				</ControlButton>
 				<ControlButton title="Chain: a connection wires every box it crosses, in turn (or hold Alt)" aria-label="Chain tool" aria-pressed={chainTool} class={chainTool ? 'on' : ''}
@@ -531,9 +524,8 @@
 					<span class="add-go"><Button size="sm" data-testid="add-states-go" onclick={() => void addMany()}>add</Button></span>
 				</FieldGrid>
 			</Popover>
-			<!-- Its ✕ DISMISSES, holding only until the selection changes; its ◧ is the switch. -->
-			<SidePane {subject} enabled={inspectorOn} onToggle={() => sel.setInspector(panelId, !inspectorOn)}>
-				{#snippet children(shown)}
+			<SidePane {subject} {panelId}>
+				{#snippet children(shown, dismiss)}
 					<MachineInspector {name} m={machine} subject={shown} {panelId} onClose={dismiss} />
 				{/snippet}
 			</SidePane>

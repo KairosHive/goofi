@@ -13,8 +13,7 @@
 	import { history } from '$lib/stores/history.svelte';
 	import { selection } from '$lib/stores/selection.svelte';
 	import { variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
-	import { Button, ENVELOPE_BORN, EmptyState, EnvelopePicker, Field, FieldGrid, Icon, IconButton, Popover, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
-	import { envelopePoints, pathOf } from '$lib/ui/envelope';
+	import { Button, ENVELOPE_BORN, EmptyState, EnvelopeShape, Field, FieldGrid, Icon, IconButton, Popover, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
 	import AttributeForm from './AttributeForm.svelte';
 	import { FACES, brief, descriptorFor, envelopeDescriptor, faceOf, fractionOf, literalOf, valueAt } from './attributes';
 	import { machineHover } from './hover.svelte';
@@ -84,8 +83,7 @@
 			if (!r || e.clientX < r.left || e.clientX >= r.right) continue;
 			const fraction = 1 - (e.clientY - r.top) / Math.max(1, r.height);
 			const dim = Math.min(dims(paint.attr) - 1, Math.floor(((e.clientX - r.left) / Math.max(1, r.width)) * dims(paint.attr)));
-			const targets = selected.includes(state) ? selected : [state];
-			for (const t of targets) {
+			for (const t of cellTargets(state)) {
 				const v = valueAt(a, fraction, valueOf(t, paint.attr), dim);
 				if (v === null) continue;
 				paint.touched.set(t, v);
@@ -151,11 +149,10 @@
 	const show = (what: Pick, e: Event): void => {
 		pick = { what, anchor: (e.currentTarget as HTMLElement).closest('[data-anchor]') ?? (e.currentTarget as HTMLElement) };
 	};
-	/** The states a cell's popover writes to: every selected one when the cell's is among them. */
+	/** The states an edit at `state` reaches: every selected one when `state` is among them. */
 	const cellTargets = (state: string): string[] => (selected.includes(state) ? selected : [state]);
-	const editCell = (state: string, attr: string, patch: Record<string, unknown>): void => void editEach(name, 'machine state edit', 'name', cellTargets(state), patch);
+	const editCell = (state: string, attr: string, patch: Record<string, unknown>): void => void editEach(name, cellTargets(state), patch);
 	const envelopeOf = (state: string, attr: string): number[] | null => m.states[state]?.envelopes?.[attr] ?? null;
-	const LONGEST = 10;
 	// The pick follows the document: a state or an attribute gone takes its popover with it, in
 	// the same render — a cell's popover reads its attribute's default.
 	const live = $derived.by(() => {
@@ -221,10 +218,7 @@
 		{:else if face === 'color'}
 			<div class="ink" style={`background: ${colorCss(v as number[])}`}></div>
 		{:else if face === 'envelope'}
-			<svg class="shape" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
-				<path class="shape-fill" d={`${pathOf(envelopePoints(v as number[], 100, 40))} Z`} />
-				<path class="shape-line" d={pathOf(envelopePoints(v as number[], 100, 40))} vector-effect="non-scaling-stroke" />
-			</svg>
+			<EnvelopeShape class="shape" value={v as number[]} />
 		{/if}
 		{#if face === 'text'}
 			<div class="text" data-testid="cell-text">{String(v)}</div>
@@ -251,13 +245,13 @@
 			<Button size="sm" data-testid="score-add-state" onclick={() => void appendState()}><Icon name="plus" />state</Button>
 		</div>
 	{:else}
-		<div class="sheet" style={`width: ${SCORE.gutter + total + SCORE.add}px`}>
+		<div class="sheet" style={`width: ${SCORE.gutter + total + SCORE.add}px; --gutter: ${SCORE.gutter}px; --add: ${SCORE.add}px`}>
 			<!-- The lane: the transitions as arcs over the columns, its gutter holding the ✕. -->
 			<div class="line lane-line" style={`height: ${SCORE.lane}px`}>
 				<div class="gutter lane-gutter">
 					<IconButton variant="ghost" size="sm" label="Close inspector" title="Close the inspector" data-testid="inspector-close" onclick={onClose}><Icon name="x" /></IconButton>
 				</div>
-				<TransitionLane {name} {m} {order} {centres} width={total} selected={picked} onPick={pickTransition} />
+				<TransitionLane {m} {order} {centres} width={total} selected={picked} onPick={pickTransition} />
 			</div>
 			<!-- The head: each state's name, beat and decision, its dots, its cog, and its edge. -->
 			<div class="line head-line" style={`height: ${SCORE.head}px`}>
@@ -279,7 +273,7 @@
 						</span>
 						<span class="cog head-cog">
 							<button type="button" class="cog-btn" aria-label={`${s.name} settings`} title="How it decides and how often, its playheads and transitions" data-testid="column-settings"
-								onclick={(e) => show({ kind: 'state', ids: selected.includes(state) && selected.length > 1 ? selected : [state] }, e)}><Icon name="settings" /></button>
+								onclick={(e) => show({ kind: 'state', ids: cellTargets(state) }, e)}><Icon name="settings" /></button>
 						</span>
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<span class="edge" title="Drag: the state's interval" data-testid="column-edge" onpointerdown={(e) => resizeDown(e, i)}></span>
@@ -362,7 +356,7 @@
 						</Field>
 					</FieldGrid>
 					{#if env}
-						<ParamField paramName={`${a.name} envelope`} label="shape" descriptor={envelopeDescriptor(env, LONGEST)} literal viewKey={`${name}/cell/${w.attr}/envelope`}
+						<ParamField paramName={`${a.name} envelope`} label="shape" descriptor={envelopeDescriptor(env)} literal viewKey={`${name}/cell/${w.attr}/envelope`}
 							data-testid="state-attribute-envelope"
 							onCommit={(x) => editCell(w.state, w.attr, { envelopes: { [w.attr]: x } })}
 							onPreview={(x) => targets.forEach((t) => g.previewState(name, t, { envelopes: { [w.attr]: x as number[] } }))} />
@@ -425,9 +419,6 @@
 		padding: 0 var(--space-3);
 		background: var(--surface-1);
 		border-right: 1px solid var(--border);
-	}
-	.sheet {
-		--gutter: 112px;
 	}
 	.lane-gutter {
 		justify-content: flex-end;
@@ -578,7 +569,7 @@
 		z-index: 1;
 	}
 	.add-col {
-		flex: 0 0 36px;
+		flex: 0 0 var(--add);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -642,19 +633,11 @@
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border);
 	}
-	.shape {
+	.cell > :global(.shape) {
 		position: absolute;
 		inset: var(--space-2);
 		width: calc(100% - 2 * var(--space-2));
 		height: calc(100% - 2 * var(--space-2));
-	}
-	.shape-fill {
-		fill: var(--accent-fill);
-	}
-	.shape-line {
-		fill: none;
-		stroke: var(--accent);
-		stroke-width: 1.5;
 	}
 	.readout {
 		position: absolute;

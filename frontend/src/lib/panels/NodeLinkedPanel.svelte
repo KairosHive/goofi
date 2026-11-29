@@ -47,7 +47,6 @@
 					{@const health = nodeHealth(node)}
 					<StatusDot
 						tone={health.tone}
-						size="sm"
 						pulse={health.kind === 'dead'}
 						title={health.title}
 					/>

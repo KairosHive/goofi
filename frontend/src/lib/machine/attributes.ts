@@ -57,11 +57,10 @@ export function numberDescriptor(value: number, vmin: number, vmax: number, fall
 	return { ...constant(fallback), ...source, type: 'num', value, vmin, vmax, int: false, options: [], face: 'plain' };
 }
 
-/** Four ADSR numbers as a constant envelope param, its times up to `vmax` seconds and its
- * release down to -1, the hold: a state's
- * envelope over one of its attributes. */
-export function envelopeDescriptor(value: number[], vmax: number): ParamDescriptor {
-	return { ...constant(null), type: 'num', value, vmin: -1, vmax, int: false, options: [], face: 'envelope' };
+/** Four ADSR numbers as a constant envelope param, its times up to 10 seconds as the envelope
+ * face's, and its release down to -1, the hold: a state's envelope over one of its attributes. */
+export function envelopeDescriptor(value: number[]): ParamDescriptor {
+	return { ...constant(null), type: 'num', value, vmin: -1, vmax: 10, int: false, options: [], face: 'envelope' };
 }
 
 /** `value` of attribute `a` as a constant param, for ParamField to draw. */

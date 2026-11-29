@@ -132,6 +132,11 @@
 		'topbar-redo',
 		'topbar-undo'
 	]);
+	/** Undo and redo: each a button in the bar, and a row of the overflow menu once it spills. */
+	const steps = $derived([
+		{ id: 'topbar-undo', label: 'Undo', icon: 'undo-2', can: h.canUndo, title: h.undoLabel ? `Undo ${h.undoLabel}` : 'Nothing to undo', run: () => void h.undo() },
+		{ id: 'topbar-redo', label: 'Redo', icon: 'redo-2', can: h.canRedo, title: h.redoLabel ? `Redo ${h.redoLabel}` : 'Nothing to redo', run: () => void h.redo() }
+	] as const);
 	/** The floor under the tab reservation, in tap targets, so a one-tab strip stays hittable. */
 	const TABSLOT_HITS = 2;
 
@@ -322,15 +327,7 @@
 				action: () => {}
 			});
 		}
-		if (isSpilled('topbar-undo'))
-			items.push({
-				label: 'Undo',
-				icon: 'undo-2',
-				disabled: !h.canUndo,
-				action: () => void h.undo()
-			});
-		if (isSpilled('topbar-redo'))
-			items.push({ label: 'Redo', icon: 'redo-2', disabled: !h.canRedo, action: () => void h.redo() });
+		for (const s of steps) if (isSpilled(s.id)) items.push({ label: s.label, icon: s.icon, disabled: !s.can, action: s.run });
 		if (!g.demo) {
 			if (isSpilled('topbar-save')) items.push({ label: 'Save', icon: 'save', action: onSave });
 			if (isSpilled('topbar-save-caret')) items.push(...saveOptions());
@@ -414,7 +411,7 @@
 				data-testid="topbar-errors"
 				aria-expanded={menu?.key === 'errors'}
 				title={errored.length === 1 ? 'One node in error' : `${errored.length} nodes in error`}
-				onclick={openErrors}><StatusDot tone="danger" size="sm" />{errored.length}</Button
+				onclick={openErrors}><StatusDot tone="danger" />{errored.length}</Button
 			>
 		{/if}
 		<div class="actions" bind:this={actionsEl}>
@@ -454,24 +451,17 @@
 					<span class="path-value">{g.unsavedChanges ? '● ' : ''}{pathName}</span>
 				</span>
 			{/if}
-			<IconButton
-				variant="ghost"
-				data-testid="topbar-undo"
-				class={isSpilled('topbar-undo') ? 'spilled' : ''}
-				disabled={!h.canUndo}
-				title={h.undoLabel ? `Undo ${h.undoLabel}` : 'Nothing to undo'}
-				label="Undo"
-				onclick={() => void h.undo()}><Icon name="undo-2" /></IconButton
-			>
-			<IconButton
-				variant="ghost"
-				data-testid="topbar-redo"
-				class={isSpilled('topbar-redo') ? 'spilled' : ''}
-				disabled={!h.canRedo}
-				title={h.redoLabel ? `Redo ${h.redoLabel}` : 'Nothing to redo'}
-				label="Redo"
-				onclick={() => void h.redo()}><Icon name="redo-2" /></IconButton
-			>
+			{#each steps as s (s.id)}
+				<IconButton
+					variant="ghost"
+					data-testid={s.id}
+					class={isSpilled(s.id) ? 'spilled' : ''}
+					disabled={!s.can}
+					title={s.title}
+					label={s.label}
+					onclick={s.run}><Icon name={s.icon} /></IconButton
+				>
+			{/each}
 			<!-- A demo has no patch file to write or read, so neither button is drawn. -->
 			{#if !g.demo}
 			<!-- `.no-caret` restores Save's right-hand corners once the caret has spilled. -->

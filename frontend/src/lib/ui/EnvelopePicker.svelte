@@ -5,7 +5,8 @@
 	import type { ComponentProps } from 'svelte';
 	import Popover from './Popover.svelte';
 	import EnvelopePanel from './EnvelopePanel.svelte';
-	import { ADSR_SHORT, envelopePoints, pathOf, readout, withStage } from './envelope';
+	import EnvelopeShape from './EnvelopeShape.svelte';
+	import { ADSR_SHORT, readout, withStage } from './envelope';
 	import { claimFieldControlId } from './field';
 
 	let {
@@ -23,9 +24,6 @@
 	const ownId = $props.id();
 	const fieldId = claimFieldControlId(ownId);
 	const adsr = $derived(withStage(value, -1, 0));
-	const W = 100;
-	const H = 20;
-	const line = $derived(pathOf(envelopePoints(adsr, W, H)));
 	const title = $derived(ADSR_SHORT.map((s, i) => `${s} ${readout(i, adsr[i])}`).join('  '));
 
 	let open = $state(false);
@@ -35,14 +33,11 @@
 <div {...rest} class={`ui-envelope-pick ${klass}`.trim()}>
 	<button id={fieldId} type="button" class="ui-envelope-bar" bind:this={bar} {disabled} aria-haspopup="dialog" aria-expanded={open} aria-label={label} {title}
 		onclick={() => (open = !open)}>
-		<svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
-			<path class="ui-envelope-bar-fill" d={`${line} Z`} />
-			<path class="ui-envelope-bar-line" d={line} vector-effect="non-scaling-stroke" />
-		</svg>
+		<EnvelopeShape value={adsr} h={20} />
 	</button>
 </div>
 
-<Popover anchor={bar} {open} onDismiss={() => (open = false)} class="ui-envelope-pop" role="dialog" aria-label="envelope" style="--popover-min-width: 16rem; --popover-max-width: 20rem">
+<Popover anchor={bar} {open} onDismiss={() => (open = false)} role="dialog" aria-label="envelope" style="--popover-min-width: 16rem; --popover-max-width: 20rem">
 	<EnvelopePanel {value} {onChange} {onInput} {max} {hold} {disabled} {label} />
 </Popover>
 
@@ -71,18 +66,9 @@
 		cursor: default;
 		opacity: var(--disabled-opacity);
 	}
-	.ui-envelope-bar svg {
+	.ui-envelope-bar :global(svg) {
 		display: block;
 		width: 100%;
 		height: 100%;
-	}
-	.ui-envelope-bar-fill {
-		fill: var(--accent-fill);
-	}
-	.ui-envelope-bar-line {
-		fill: none;
-		stroke: var(--accent);
-		stroke-width: 1.5;
-		stroke-linejoin: round;
 	}
 </style>

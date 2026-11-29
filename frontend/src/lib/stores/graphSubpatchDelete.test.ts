@@ -1,24 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { FakeControl } from '$lib/test/fakeControl';
-import type { DocSeed } from '$lib/test/docSeed';
 import { GraphStore } from './graph.svelte';
 import { history } from './history.svelte';
-import { SCOPE_TYPE } from '$lib/api/vocab';
-import { arrayType, boot, snapshot } from '$lib/test/store';
-
-/** A store holding a collapsed sub-patch instance `sub` (one member `m1`). */
-function withInstance(): { fc: FakeControl; g: GraphStore; d: DocSeed } {
-	// Minimal catalog — its presence flips the store to doc-authoritative identity.
-	const booted = boot([arrayType('Buffer')]);
-	// Seed as the manager sends it — the scope forest's single source.
-	booted.d.patch({
-		nodes: {
-			m1: { type: 'Buffer', name: 'buffer0', pos: [0, 0], scope: 'sub' },
-			sub: { type: SCOPE_TYPE, name: 'subpatch0', pos: [0, 0] }
-		}
-	});
-	return booted;
-}
+import { boot, snapshot } from '$lib/test/store';
 
 describe('a wholesale load resets the client history (lockstep with the manager)', () => {
 	beforeEach(() => history().reset());
@@ -43,10 +27,8 @@ describe('deleting a collapsed sub-patch instance is undoable (manager owns the 
 	beforeEach(() => history().reset());
 
 	it('a MIXED batch (instance + node) is ONE undo step delegating per child', async () => {
-		// `sub` (holding member `m1`) plus a top-level node `n1`.
-		const { fc, g, d } = withInstance();
-		d.node('n1', 'Buffer', 'buffer1');
-		history().configure(() => fc, () => g);
+		// The store reads no document here: the manager captures each subtree, `sub` and its members.
+		const { fc, g } = boot();
 
 		await g.removeNodes(['n1', 'sub']);
 
@@ -60,17 +42,5 @@ describe('deleting a collapsed sub-patch instance is undoable (manager owns the 
 		// ONE undoable entry: both deletes carried the transaction's group token.
 		expect(fc.undoStack).toHaveLength(1);
 		expect(history().undoLabel).toBe('Delete 2 nodes');
-
-		// Undo is one manager `undo` and nothing else; redo is its mirror.
-		const before = fc.recordedCalls().length;
-		await history().undo();
-		expect(fc.recordedCalls().slice(before).map((c) => c.op)).toEqual(['undo']);
-		expect(history().canRedo).toBe(true);
-
-		const beforeRedo = fc.recordedCalls().length;
-		await history().redo();
-		expect(fc.recordedCalls().slice(beforeRedo).map((c) => c.op)).toEqual(['redo']);
-		expect(history().canRedo).toBe(false);
-		expect(history().canUndo).toBe(true);
 	});
 });

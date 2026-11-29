@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { bisect, oklchHex, seriesColor } from './color';
+import { bisect, oklchRgba, seriesRgba } from './color';
+
+const bytes = (c: number[]) => c.map((v) => Math.round(v * 255));
 
 describe('series palette', () => {
 	it('bisects the widest arc without moving earlier points', () => {
@@ -14,13 +16,14 @@ describe('series palette', () => {
 		expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1 / 22);
 	});
 	it('starts blue and never repeats within sixty-four series', () => {
-		const [r, , b] = [1, 3, 5].map((k) => parseInt(seriesColor(0).slice(k, k + 2), 16));
+		const [r, , b] = bytes(seriesRgba(0));
 		expect(b - r).toBeGreaterThan(40);
-		const seen = new Set(Array.from({ length: 64 }, (_, i) => seriesColor(i)));
+		const seen = new Set(Array.from({ length: 64 }, (_, i) => bytes(seriesRgba(i)).join()));
 		expect(seen.size).toBe(64);
 	});
 	it('keeps every colour inside the sRGB gamut', () => {
-		for (let i = 0; i < 64; i++) expect(seriesColor(i)).toMatch(/^#[0-9a-f]{6}$/);
-		expect(oklchHex(0.78, 0, 0)).toMatch(/^#([0-9a-f]{2})\1\1$/);
+		for (let i = 0; i < 64; i++) for (const v of seriesRgba(i)) expect(v >= 0 && v <= 1).toBe(true);
+		const [r, g, b] = bytes(oklchRgba(0.78, 0, 0));
+		expect([g, b]).toEqual([r, r]);
 	});
 });

@@ -2,14 +2,6 @@
  *  scope's own line. Plain DOM, mounted by `window.ts`; the classes are themed in `theme.ts`. */
 import type { ExprArgInfo, ExprBuiltinInfo } from '$lib/api/vocab';
 
-/** What one option documents: a builtin whole, or a title and a line, maybe about one argument. */
-export type Doc = { builtin: ExprBuiltinInfo } | { title: string; text: string; arg?: ExprArgInfo };
-
-/** An option's one line, for its row. */
-export function brief(doc: Doc): string {
-	return 'builtin' in doc ? doc.builtin.doc : doc.text;
-}
-
 /** An element of `tag` wearing `cls`, holding `text` when given. */
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
 	const node = document.createElement(tag);

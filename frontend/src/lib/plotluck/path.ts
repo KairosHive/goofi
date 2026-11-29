@@ -1,6 +1,6 @@
 import { bindPath, type Program } from './gl';
-import { BasePlot, type PlotGpu } from './plot';
-import { rgba, type Rect } from './math';
+import { DataPlot, type PlotGpu } from './plot';
+import type { Rect } from './math';
 
 /** A colour as floats in 0..1. */
 export type Rgba = [number, number, number, number];
@@ -24,8 +24,7 @@ export class PathBuilder {
 	private dots: number[] = [...PAD];
 
 	/** A polyline through `points` (x, y pairs), `width` CSS px wide; a NaN point breaks it. */
-	stroke(points: ArrayLike<number>, width: number, color: Rgba | string): this {
-		const c = typeof color === 'string' ? rgba(color) : color;
+	stroke(points: ArrayLike<number>, width: number, c: Rgba): this {
 		for (let i = 0; i + 1 < points.length; i += 2) {
 			this.strokes.push(points[i], points[i + 1], width, c[0], c[1], c[2], c[3]);
 		}
@@ -34,8 +33,7 @@ export class PathBuilder {
 	}
 
 	/** A round dot at (`x`, `y`) of `diameter` CSS px. */
-	dot(x: number, y: number, diameter: number, color: Rgba | string): this {
-		const c = typeof color === 'string' ? rgba(color) : color;
+	dot(x: number, y: number, diameter: number, c: Rgba): this {
 		this.dots.push(x, y, diameter, c[0], c[1], c[2], c[3]);
 		return this;
 	}
@@ -61,20 +59,7 @@ interface PathGpu extends PlotGpu {
 
 /** Strokes and dots the host lays out itself, in fractions of the rect: a picture the surface
  * has no data model for, such as a diagram or a projection. */
-export class PathPlot extends BasePlot<PathGpu> {
-	private data: PathData | null = null;
-
-	/** Drop the picture: `draw` paints the background alone until the next push. */
-	clear(): void {
-		this.data = null;
-		if (this.gpu) this.gpu.uploaded = null;
-		this.invalidate();
-	}
-	push(data: PathData): void {
-		this.data = data;
-		this.invalidate();
-	}
-
+export class PathPlot extends DataPlot<PathData, PathGpu> {
 	/** @internal Draw into `d`, the rect on the device; the surface has set scissor and cleared. */
 	draw(gl: WebGL2RenderingContext, prog: Program, d: Rect, canvas: [number, number], dpr: number): void {
 		const data = this.data;

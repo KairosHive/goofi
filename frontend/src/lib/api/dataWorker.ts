@@ -15,7 +15,7 @@ interface SlotState {
 	slot: string;
 	ws: WebSocket | null;
 	url: string;
-	/** Whether a 'sub' has opened the socket; a drawing may attach before the registry settles. */
+	/** Whether a 'spec' has opened the socket; a drawing may attach before the registry settles. */
 	opened: boolean;
 	closed: boolean;
 	reconnectMs: number;
@@ -188,7 +188,7 @@ function report(): void {
 		st.drops = 0;
 	}
 	if (paints === 0 && streams.length === 0) {
-		// No stream left to count: the next 'sub' starts the timer again.
+		// No stream left to count: the next stream's first 'spec' starts the timer again.
 		if (slots.size === 0 && statsTimer !== null) {
 			clearInterval(statsTimer);
 			statsTimer = null;
@@ -253,7 +253,7 @@ function detach(d: DrawingState): void {
 }
 
 // ── messages ─────────────────────────────────────────────────────────────────────────────────
-/** The slot record for a stream, made on first mention: by 'sub', or by a drawing's 'attach'
+/** The slot record for a stream, made on first mention: by 'spec', or by a drawing's 'attach'
  * that lands before the registry has settled its demand. */
 function ensureSlot(node: string, slot: string): SlotState {
 	const k = streamKey(node, slot);
@@ -298,18 +298,8 @@ self.addEventListener('message', (e: MessageEvent) => {
 				else if (st.opened) openWs(st);
 			}
 			break;
-		case 'sub': {
-			const st = ensureSlot(m.node, m.slot);
-			if (st.opened) break;
-			st.opened = true;
-			st.frames = m.frames;
-			statsTimer ??= setInterval(report, 250);
-			openWs(st);
-			requestFlush();
-			break;
-		}
 		case 'head': {
-			// The ask can precede the settled tick's 'sub'; the slot it makes is the one 'sub' opens.
+			// The ask can precede the settled tick's 'spec'; the slot it makes is the one 'spec' opens.
 			const st = ensureSlot(m.node, m.slot);
 			if (st.heads) break;
 			st.heads = true;
@@ -318,12 +308,18 @@ self.addEventListener('message', (e: MessageEvent) => {
 			break;
 		}
 		case 'spec': {
-			// A 'sub' always precedes a 'spec', so a spec for an absent slot is a post-unsub straggler.
-			const st = slots.get(streamKey(m.node, m.slot));
-			if (!st) break;
+			// A stream's first spec opens its socket, which sends the specs once it is open.
+			const st = ensureSlot(m.node, m.slot);
 			st.specs = m.specs;
 			st.frames = m.frames;
-			sendSpecs(st);
+			if (st.opened) {
+				sendSpecs(st);
+				break;
+			}
+			st.opened = true;
+			statsTimer ??= setInterval(report, 250);
+			openWs(st);
+			requestFlush();
 			break;
 		}
 		case 'unsub': {

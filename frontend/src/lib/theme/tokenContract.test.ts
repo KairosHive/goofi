@@ -2,8 +2,8 @@
  * reads, what its stylesheet defaults and what this app maps in `app.css` must be one set: an
  * unmapped token falls through to the default with no error. */
 import { describe, it, expect } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** The package's own source, read out of `node_modules`. Unusual for a test, and the point: the
@@ -28,13 +28,9 @@ const HOOKS = new Set([
 ]);
 
 function sources(dir: string): string[] {
-	const out: string[] = [];
-	for (const entry of readdirSync(dir)) {
-		const p = join(dir, entry);
-		if (statSync(p).isDirectory()) out.push(...sources(p));
-		else if (/\.(svelte|css)$/.test(entry) && entry !== 'tokens.css') out.push(p);
-	}
-	return out;
+	return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+		.filter((f) => /\.(svelte|css)$/.test(f) && basename(f) !== 'tokens.css')
+		.map((f) => join(dir, f));
 }
 
 const packageCss = (): string =>
