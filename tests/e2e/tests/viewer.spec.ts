@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { waitForApp, resetPatch } from '../lib/app';
+import { openApp, resetPatch } from '../lib/app';
 import { addLink, addNode, addReadyNode, frameSummary, selectNode, updateParam, waitForNode } from '../lib/goofi';
 import { backendDoc, rawCall } from '../lib/raw';
 
@@ -46,8 +46,7 @@ test('the plot surface draws a viewer inside its card, and only while the card s
 		if (m.text().includes('INVALID_OPERATION')) glErrors.push(m.text());
 	});
 	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const osc = await addReadyNode(page, 'LFO', [120, 80]);
 		await updateParam(page, osc, 'lfo', 'mode', 'block');
@@ -323,23 +322,16 @@ async function expectBox(page: Page, uid: string, feed: Locator, message: string
 
 async function reductionFollowsTheScreen(page: Page): Promise<void> {
 	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		// 20000 samples a frame and a picture: more than any viewer here has pixels for.
 		const osc = await addNode(page, 'LFO', [80, 60]);
 		const buf = await addNode(page, 'Buffer', [80, 320]);
 		const ramp = await addNode(page, 'graphics:Gradient', [420, 60]);
 		for (const u of [osc, buf, ramp]) await waitForNode(page, u);
-		await page.evaluate(
-			async ([a, b]) => {
-				const g = (window as any).goofi;
-				g.commands.updateParam(a, 'lfo', 'mode', 'block');
-				g.commands.updateParam(a, 'lfo', 'sfreq', 10000);
-				await g.commands.addLink({ node_out: a, slot_out: 'out', node_in: b, slot_in: 'input' });
-			},
-			[osc, buf] as const
-		);
+		await updateParam(page, osc, 'lfo', 'mode', 'block');
+		await updateParam(page, osc, 'lfo', 'sfreq', 10000);
+		await addLink(page, osc, 'out', buf, 'input');
 		const feedOf = (uid: string) => page.locator(`.svelte-flow__node[data-id="${uid}"] .viewer-feed`);
 		const line = feedOf(buf);
 		const picture = feedOf(ramp);
@@ -413,8 +405,7 @@ test('the brain draws a scalp on the surface, names its channels in the DOM, and
 	// text the surface never draws; in 3-D a press on it must not start a node drag, and the ring
 	// has no drag, so the same press moves the node as a press on any viewer does.
 	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const c = await addReadyNode(page, 'signal:Constant', [160, 120]);
 		await updateParam(page, c, 'constant', 'shape', '4');
@@ -471,8 +462,7 @@ test('the cog opens a card\'s settings, a click elsewhere closes them, and the h
 	// The menu portals to <body> from between the cog and the slot name; a dismiss must remove the
 	// menu and nothing else of the header. A setting picked in it lands in the document.
 	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const osc = await addReadyNode(page, 'LFO', [300, 200]);
 		const card = page.locator(`.svelte-flow__node[data-id="${osc}"]`);

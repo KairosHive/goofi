@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import { waitForApp, setPanelType } from '../lib/app';
+import { openApp, setPanelType } from '../lib/app';
 import { rawCall, backendDoc } from '../lib/raw';
-import { addNode, frameSummary, selectNode, nodeParams } from '../lib/goofi';
+import { addNode, addVariable, frameSummary, selectNode, nodeParams } from '../lib/goofi';
 import { REPO_ROOT } from '../playwright.config';
 
 const KEYS = path.join(REPO_ROOT, 'target', 'debug', `midikeys${process.platform === 'win32' ? '.exe' : ''}`);
@@ -53,8 +53,7 @@ async function openGroups(page: Page): Promise<string[]> {
 test('MIDI learn opens every device, maps the first moved element, and keeps only the devices read', async ({ page }) => {
 	const keys = new Keys('Test Keys');
 	const pads = new Keys('Pads');
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		test.skip(!(await keys.ready()), 'no sequencer to make a virtual port on');
 		const consumer = await addNode(page, 'LFO');
@@ -100,11 +99,8 @@ test('MIDI learn opens every device, maps the first moved element, and keeps onl
 		await expect(field.getByTestId('param-number')).toHaveValue('1');
 		await expect.poll(() => openGroups(page)).toEqual(['midikeys_pads']);
 
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.25, { kind: 'knob', x: 0, y: 0, w: 3, h: 3 });
-			await g.commands.addVariable('desk.text', '', { kind: 'text', x: 3, y: 0, w: 3, h: 3 });
-		});
+		await addVariable(page, 'desk.level', 0.25, { kind: 'knob', x: 0, y: 0, w: 3, h: 3 });
+		await addVariable(page, 'desk.text', '', { kind: 'text', x: 3, y: 0, w: 3, h: 3 });
 		await setPanelType(page, 'control', { state: { group: 'desk' } });
 		await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
 		await expect(page.getByTestId('control-desk-text').getByTestId('control-learn')).toHaveCount(0);

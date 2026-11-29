@@ -1,21 +1,16 @@
 import { test, expect } from '@playwright/test';
 import { rawCall } from '../lib/raw';
-import { waitForApp, restorePanelType } from '../lib/app';
+import { openApp, restorePanelType, setPanelType } from '../lib/app';
+import { addVariable } from '../lib/goofi';
 
 test.use({ hasTouch: true });
 
 test('variables group markers stay at the right edge on desktop and touch', async ({ page }, testInfo) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.5, {
-				kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3
-			});
-			await g.commands.addVariable('other.value', 1);
-			await g.commands.setPanelType(g.query.panels()[0].panelId, 'variables');
-		});
+		await addVariable(page, 'desk.level', 0.5, { kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3 });
+		await addVariable(page, 'other.value', 1);
+		await setPanelType(page, 'variables');
 		const panel = page.getByTestId('variables-panel');
 		const desk = panel.locator('[data-group="desk"]');
 		await expect(desk.getByRole('img', { name: 'Control panel' })).toBeVisible();
@@ -129,10 +124,7 @@ test('variables group markers stay at the right edge on desktop and touch', asyn
 		// A list taller than the panel scrolls inside it: the panel keeps its height and the last
 		// row comes into view.
 		await page.setViewportSize({ width: 390, height: 500 });
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			for (let i = 0; i < 24; i += 1) await g.commands.addVariable(`renamed.row${i}`, i);
-		});
+		for (let i = 0; i < 24; i += 1) await addVariable(page, `renamed.row${i}`, i);
 		await expect(group.getByTestId('variable-row')).toHaveCount(26);
 		const panelBox = (await panel.boundingBox())!;
 		expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(500);

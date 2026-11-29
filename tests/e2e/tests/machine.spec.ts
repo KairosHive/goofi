@@ -10,8 +10,8 @@
 // Tab in a param's editor and in a condition's, and sends the Delete key to the active panel alone.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { closeSplit, restorePanelType, splitRight, waitForApp, setPanelType } from '../lib/app';
-import { addReadyNode, dropOnRow, nodeParams, nodes, selectNode, waitForNoNode } from '../lib/goofi';
+import { closeSplit, restorePanelType, splitRight, openApp, setPanelType } from '../lib/app';
+import { addReadyNode, addVariable, dropOnRow, nodeParams, nodes, selectNode, waitForNoNode } from '../lib/goofi';
 import { expectIntact } from '../lib/invariants';
 import { backendDoc, rawCall } from '../lib/raw';
 import { swipe, touchSession } from '../lib/touch';
@@ -68,17 +68,13 @@ async function machineNamed(page: Page, name: string): Promise<any> {
 }
 
 test('a machine is built by gesture, scored as columns and rows, and its playhead crosses on a tap', async ({ page, hasTouch }, testInfo) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const press = (l: Locator): Promise<void> => (hasTouch ? l.tap() : l.click());
 	try {
 		// A vector widget and a bare array, listed by the variables panel and drawn by a control panel.
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.vec', [0.1, 0.2, 0.3], { kind: 'vector', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 8, h: 2 });
-			await g.commands.addVariable('desk.arr', [1, 2, 3, 4]);
-			await g.commands.setPanelType(g.query.panels()[0].panelId, 'variables');
-		});
+		await addVariable(page, 'desk.vec', [0.1, 0.2, 0.3], { kind: 'vector', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 8, h: 2 });
+		await addVariable(page, 'desk.arr', [1, 2, 3, 4]);
+		await setPanelType(page, 'variables');
 		const desk = page.getByTestId('variables-panel').locator('[data-group="desk"]');
 		await press(desk.getByTestId('variable-group-toggle'));
 		await expect(desk.locator('[data-name="desk.vec"]')).toHaveAttribute('data-control', 'vector');
@@ -483,8 +479,7 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 
 test('a selection is wired as a group, chained across boxes, added by the handful, and pasted', async ({ page, hasTouch }) => {
 	test.skip(hasTouch, 'group wiring is a mouse drag with a modifier and a quick pick; the phone has the menu');
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await setPanelType(page, 'machine');
 		const panel = page.getByTestId('machine-panel');
@@ -618,8 +613,7 @@ test('a selection is wired as a group, chained across boxes, added by the handfu
 
 test('a box dropped on a param maps an attribute, Tab completes, and Delete takes the active panel alone', async ({ page, hasTouch }) => {
 	test.skip(hasTouch, 'a box onto a row is a mouse drag between two panels; the phone has one');
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		// The editor on the left, a machine on the right: one state that sets two numbers, and a
 		// playhead born in it, whose variables a param can read.

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
-import { waitForApp, resetPatch } from '../lib/app';
-import { addLink, addReadyNode, selectNode } from '../lib/goofi';
+import { openApp, resetPatch } from '../lib/app';
+import { addLink, addReadyNode, redo, selectNode, undo } from '../lib/goofi';
 
 /* The cable gestures of the node canvas: a node put into a cable, a cable put onto a cable, the
  * swap between two slots of a node, and the Ctrl-drag that unplugs a slot. Each is asked of the
@@ -39,8 +39,7 @@ async function drag(page: Page, from: At, to: At, opts: { ctrl?: boolean; held?:
 }
 
 test('cables are inserted into, replaced, swapped and unplugged by drags', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const names: Record<string, string> = {};
 		const born = async (name: string, type: string, pos: [number, number]): Promise<string> => {
@@ -59,7 +58,6 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 		};
 		const lit = page.locator('.svelte-flow__edge.cable-drop');
 		const picker = page.getByTestId('slot-picker');
-		const undo = (): Promise<void> => page.evaluate(() => (window as any).goofi.commands.undo());
 
 		const a = await born('a', 'signal:Constant', [0, 0]);
 		const m = await born('m', 'signal:Math', [720, 0]);
@@ -96,9 +94,9 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 		});
 
 		await test.step('the insert and its pick are one undo step', async () => {
-			await undo();
+			await undo(page);
 			await expect.poll(links).toEqual(['a.out>m.input']);
-			await page.evaluate(() => (window as any).goofi.commands.redo());
+			await redo(page);
 			await expect.poll(links).toEqual(['a.out>s.mask', 's.out>m.input']);
 		});
 
@@ -118,7 +116,7 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 			const b = await handle(page, s, 'b', 'target');
 			await drag(page, b, { x: b.x - 60, y: b.y + 160 }, { ctrl: true });
 			await expect.poll(links).toEqual(['s.out>m.input']);
-			await undo();
+			await undo(page);
 			await expect.poll(links).toEqual(['a.out>s.b', 's.out>m.input']);
 		});
 

@@ -36,18 +36,16 @@ what a dead session's exchanges left, by the session's prefix and the lock that 
   `integrity` is the responsive test, and re-asking it is what makes it one.
 - `globalSetup.ts` — the backend fleet: spawn, readiness, per-worker logs, the cache warm,
   and the reaper Playwright runs as global teardown.
-- `lib/app.ts` — `waitForApp` readiness gate (catalog arrived over the control WS), plus the
-  split/tab helpers the shell specs share.
+- `lib/app.ts` — `openApp`, the spec entry: load `/` and wait at the `waitForApp` readiness gate
+  (catalog arrived over the control WS), plus the split/tab helpers the shell specs share.
 - `lib/goofi.ts` — typed thin wrappers over the `window.goofi` façade, plus `waitForNode` /
   `waitForNoNode` (the doc round-trip must land before a just-added/removed node is read).
 - `lib/raw.ts` — a `/control` socket of the test's OWN, which is what lets the seam spec ask the
   manager what it holds instead of asking the accused to testify.
 - `lib/touch.ts` — real CDP touch input (`page.mouse` still reports `pointerType: 'mouse'`, which
   is exactly what the coarse doors stand down for) plus `emptySpot`.
-- `lib/invariants.ts` / `lib/geometry.ts` — the structural sweep: box
-  arithmetic and the checks for a page that scrolls, text clipped away, or a tap target under
-  `--hit`. Never a design value — the net catches things falling apart, not things changing.
-- `lib/inspector.ts` — the locator of the inspector pane that `touch.spec.ts` uses.
+- `lib/invariants.ts` — the structural sweep: the checks for a page that scrolls, text clipped
+  away, or a tap target under `--hit`. Never a design value — the net catches things falling apart, not things changing.
 - `lib/harness.ts` — the agent-harness helpers `agent.spec.ts` drives.
 - `tests/*.spec.ts` — the situations: `socket` (the seam), `integrity` (structural), `touch`
   (gestures), `agent` (the harness), and one per panel or flow the browser owns: `cables`, `console`,

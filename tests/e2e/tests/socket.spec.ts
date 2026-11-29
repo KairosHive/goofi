@@ -5,7 +5,7 @@
 type Link = { node_out: string; node_in: string; slot_in: string };
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { touchSession } from '../lib/touch';
-import { appReady, closeAddedTab, closeSplit, restorePanelType, setPanelType, splitRight, waitForApp } from '../lib/app';
+import { appReady, closeAddedTab, closeSplit, resetPatch, restorePanelType, setPanelType, splitRight, openApp } from '../lib/app';
 import {
 	armSocketControl,
 	backendDoc,
@@ -20,11 +20,13 @@ import {
 	addLink,
 	addNode,
 	addReadyNode,
+	addVariable,
 	dropOnRow,
 	frameSummary,
 	nodeParams,
 	nodes,
 	redo,
+	removeVariable,
 	renameNode,
 	selectNode,
 	selectedCount,
@@ -61,16 +63,6 @@ async function expectAgreement(page: Page, what: string): Promise<string[]> {
 	return last.backend;
 }
 
-/** Remove every node the manager holds, and wait until the manager holds none. */
-async function clearGraph(page: Page): Promise<void> {
-	await page.evaluate(async () => {
-		const g = (window as any).goofi;
-		const uids = g.query.graph().nodes.map((n: { uid: string }) => n.uid);
-		if (uids.length) await g.commands.removeNodes(uids);
-	});
-	await expect.poll(async () => (await backendNodes(page)).length).toBe(0);
-}
-
 /** Run every hand-back step, so one that fails does not leave the rest undone; rethrow the first. */
 async function handBack(...steps: (() => Promise<unknown>)[]): Promise<void> {
 	let first: unknown;
@@ -102,9 +94,7 @@ test.describe('the control socket', () => {
 				}
 			};
 		});
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		try {
 			await test.step('a fresh tab is synced, and both halves hold nothing', async () => {
 				expect(await page.evaluate(() => (window as any).goofi.query.docSynced())).toBe(true);
@@ -133,10 +123,7 @@ test.describe('the control socket', () => {
 			});
 
 			await test.step('a param edit round-trips to the manager’s own document', async () => {
-				await page.evaluate(
-					(u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.42),
-					osc
-				);
+				await updateParam(page, osc, 'lfo', 'amplitude', 0.42);
 				await expect
 					.poll(async () => (await backendDoc(page)).nodes[osc].params.lfo.amplitude.value)
 					.toBeCloseTo(0.42, 5);
@@ -178,7 +165,7 @@ test.describe('the control socket', () => {
 				await page.getByTestId('param-search').fill('amplitude');
 				await page.getByTestId('param-non-default-only').click();
 				await expect(page.getByTestId('param-field-amplitude')).toHaveCount(0);
-				await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.7), osc);
+				await updateParam(page, osc, 'lfo', 'amplitude', 0.7);
 				const field = page.getByTestId('param-field-amplitude');
 				await expect(field).toBeVisible();
 				// Held by its name: a press on the slider would preview the slider's own position, and
@@ -188,7 +175,7 @@ test.describe('the control socket', () => {
 				const name = (await label.boundingBox())!;
 				await page.mouse.move(name.x + name.width / 2, name.y + name.height / 2);
 				await page.mouse.down();
-				await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.42), osc);
+				await updateParam(page, osc, 'lfo', 'amplitude', 0.42);
 				await expect.poll(async () => (await nodeParams(page, osc)).lfo.amplitude.value).toBeCloseTo(0.42);
 				await expect.soft(field).toBeVisible();
 				await page.mouse.up();
@@ -197,7 +184,7 @@ test.describe('the control socket', () => {
 					await rawCall(page, 'node baseline', { node: osc });
 					await expect.soft(field).toHaveCount(0);
 				}
-				await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.6), osc);
+				await updateParam(page, osc, 'lfo', 'amplitude', 0.6);
 				await expect(field).toBeVisible();
 				await rawCall(page, 'node baseline', { node: osc });
 				await expect(field).toHaveCount(0);
@@ -248,7 +235,7 @@ test.describe('the control socket', () => {
 			});
 
 			await test.step('a variable is patch state, and lands the same way', async () => {
-				await page.evaluate(() => (window as any).goofi.commands.addVariable('patch.seam_probe', 7));
+				await addVariable(page, 'patch.seam_probe', 7);
 				// A value is a frame, not a document field: the list answers it.
 				await expect
 					.poll(async () => (await rawCall(page, 'variable list', {})).result.variables.find((v: any) => v.name === 'patch.seam_probe')?.value)
@@ -365,7 +352,7 @@ test.describe('the control socket', () => {
 					.click();
 
 				// Rename and move go through the ORDINARY node ops, not doors of their own.
-				await page.evaluate((p) => (window as any).goofi.commands.renameNode(p, 'left'), port);
+				await renameNode(page, port, 'left');
 				await page.evaluate((p) => (window as any).goofi.commands.setNodePos(p, [7, 9]), port);
 				await expect.poll(async () => (await backendDoc(page)).nodes[port].name).toBe('left');
 				expect((await backendDoc(page)).nodes[port].pos).toEqual([7, 9]);
@@ -601,10 +588,7 @@ test.describe('the control socket', () => {
 					Array.from(el.getContext('2d')!.getImageData(Math.round(el.width * 0.2), Math.round(el.height * 0.8), 1, 1).data)
 				);
 				expect(red).toEqual([255, 0, 0, 255]);
-				await page.evaluate(async () => {
-					const g = (window as any).goofi;
-					await g.commands.removeVariable('review.picture');
-				});
+				await removeVariable(page, 'review.picture');
 			});
 			await test.step('a text widget writes each key, and its cross removes it', async () => {
 				await rawCall(page, 'control add', { group: 'review', kind: 'text', element: 'note', x: 0, y: 0, w: 6, h: 3 });
@@ -625,7 +609,7 @@ test.describe('the control socket', () => {
 
 		} finally {
 			await restorePanelType(page);
-			await clearGraph(page);
+			await resetPatch(page);
 		}
 	});
 
@@ -636,14 +620,11 @@ test.describe('the control socket', () => {
 		page: Page;
 		browser: Browser;
 	}) => {
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		const second = await browser.newContext({ baseURL: page.url() });
 		const other = await second.newPage();
 		try {
-			await other.goto('/');
-			await waitForApp(other);
+			await openApp(other);
 
 			let mine = '';
 			await test.step('what this tab adds, the other tab sees', async () => {
@@ -744,7 +725,7 @@ test.describe('the control socket', () => {
 					.toEqual([mine]);
 			});
 		} finally {
-			await clearGraph(page);
+			await resetPatch(page);
 			await second.close();
 		}
 	});
@@ -759,14 +740,11 @@ test.describe('the control socket', () => {
 		// A client that reconnects must not merge its stale replica onto a document that moved.
 		// Only a real drop shows it: the backend never sees the tab go, and a fake socket never closed.
 		await armSocketControl(page);
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		const peerCtx = await browser.newContext({ baseURL: page.url() });
 		const peer = await peerCtx.newPage();
 		try {
-			await peer.goto('/');
-			await waitForApp(peer);
+			await openApp(peer);
 
 			let doomed = '';
 			await test.step('the tab holds a node before it goes dark', async () => {
@@ -830,7 +808,7 @@ test.describe('the control socket', () => {
 			});
 		} finally {
 			await restoreSocket(page).catch(() => {});
-			await clearGraph(peer);
+			await resetPatch(peer);
 			await peerCtx.close();
 		}
 	});
@@ -838,9 +816,7 @@ test.describe('the control socket', () => {
 	test('a reloaded tab keeps the undo the manager still holds for it', async ({ page }) => {
 		// The actor lives in sessionStorage, so a reload rejoins as the same editor. The hello then
 		// carries this actor's history, and the fresh-session reset must not drop it on the floor.
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		const undoButton = page.getByTestId('topbar-undo');
 		try {
 			const uid = await addReadyNode(page, 'LFO');
@@ -859,7 +835,7 @@ test.describe('the control socket', () => {
 				.poll(() => backendNodes(page), { message: 'and the undo reaches the manager' })
 				.toEqual([]);
 		} finally {
-			await clearGraph(page);
+			await resetPatch(page);
 		}
 	});
 
@@ -897,8 +873,7 @@ test.describe('the control socket', () => {
 	}) => {
 		// The OTHER socket. `/data` is binary and its format is pinned by a golden in `goofi-tests`;
 		// what only the browser can say is that the decoder and its worker are wired to it.
-		await page.goto('/');
-		await waitForApp(page);
+		await openApp(page);
 		try {
 			const osc = await addReadyNode(page, 'LFO');
 			await updateParam(page, osc, 'lfo', 'mode', 'block');
@@ -957,25 +932,18 @@ test.describe('the control socket', () => {
 				).toBeGreaterThan(0);
 			});
 		} finally {
-			await handBack(() => clearGraph(page), () => closeSplit(page));
+			await handBack(() => closeSplit(page), () => resetPatch(page));
 		}
 	});
 });
 
 test('widget drags set parameter expressions with one undo step', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
+	await openApp(page);
 	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	await splitRight(page);
 	try {
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.5, {
-				kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3
-			});
-		});
+		await addVariable(page, 'desk.level', 0.5, { kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3 });
 		await setPanelType(page, 'control', { last: true, state: { group: 'desk' } });
 		await page.getByTestId('control-edit-toggle').click();
 		const widget = page.getByTestId('control-desk-level');
@@ -1029,23 +997,18 @@ test('widget drags set parameter expressions with one undo step', async ({ page 
 		expect((await backendDoc(page)).variables['desk.level']).toEqual(before);
 	} finally {
 		await handBack(
-			() => clearGraph(page),
 			() => closeSplit(page),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.level'))
+			() => removeVariable(page, 'desk.level'),
+			() => resetPatch(page)
 		);
 	}
 });
 
 test('a widget moves through its own settings, which stand down for the drag', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
+	await openApp(page);
 	await splitRight(page);
 	try {
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.5, { kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3 });
-		});
+		await addVariable(page, 'desk.level', 0.5, { kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3 });
 		await setPanelType(page, 'control', { last: true, state: { group: 'desk' } });
 		const widget = page.getByTestId('control-desk-level');
 		const props = page.getByTestId('control-props');
@@ -1091,15 +1054,13 @@ test('a widget moves through its own settings, which stand down for the drag', a
 	} finally {
 		await handBack(
 			() => closeSplit(page),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.level'))
+			() => removeVariable(page, 'desk.level')
 		);
 	}
 });
 
 test('a node with several outputs dropped on a param asks which, in a list the keyboard walks', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
+	await openApp(page);
 	const osc = await addNode(page, 'LFO', [40, 40]);
 	const quant = await addNode(page, 'signal:Quantize', [40, 300]);
 	await waitForNode(page, osc);
@@ -1130,14 +1091,12 @@ test('a node with several outputs dropped on a param asks which, in a list the k
 		await expect(page.locator('.svelte-flow__node.dragging')).toHaveCount(0);
 		expect((await source()).expression).toBe(`nd('${name}').out.index`);
 	} finally {
-		await handBack(() => clearGraph(page));
+		await handBack(() => resetPatch(page));
 	}
 });
 
 test('the add-node list wraps its arrow keys and keeps the lit row in view', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
+	await openApp(page);
 	await page.setViewportSize({ width: 1280, height: 500 });
 	await page.locator('.svelte-flow__pane').first().dblclick();
 	const search = page.getByTestId('add-menu-search');
@@ -1166,19 +1125,14 @@ test('the add-node list wraps its arrow keys and keeps the lit row in view', asy
 });
 
 test('a variables row drags its variable onto a parameter of its own form', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
+	await openApp(page);
 	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	await splitRight(page);
 	try {
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.5);
-			await g.commands.addVariable('desk.title', 'hi');
-			await g.commands.setPanelType(g.query.panels()[1].panelId, 'variables');
-		});
+		await addVariable(page, 'desk.level', 0.5);
+		await addVariable(page, 'desk.title', 'hi');
+		await setPanelType(page, 'variables', { last: true });
 		const desk = page.getByTestId('variables-panel').locator('[data-group="desk"]');
 		await desk.getByTestId('variable-group-toggle').click();
 		// The form a row offers is the one its stream shows, so the text row is a text row first.
@@ -1209,7 +1163,7 @@ test('a variables row drags its variable onto a parameter of its own form', asyn
 		// A list param is one target for a list while it has one source. Opened as entries, each
 		// entry is a target for a number, and the row itself is none.
 		const thr = await addReadyNode(page, 'graphics:Threshold', [400, 300]);
-		await page.evaluate(() => (window as any).goofi.commands.addVariable('desk.tint', [1, 0, 0, 1]));
+		await addVariable(page, 'desk.tint', [1, 0, 0, 1]);
 		await expect(desk.locator('[data-name="desk.tint"]').getByTestId('variable-type').locator('select')).toHaveValue('list');
 		await selectNode(page, thr);
 		const above = page.getByTestId('param-field-above');
@@ -1238,19 +1192,17 @@ test('a variables row drags its variable onto a parameter of its own form', asyn
 		await above.getByTestId('param-view-list').click();
 	} finally {
 		await handBack(
-			() => clearGraph(page),
 			() => closeSplit(page),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.tint')),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.level')),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.title'))
+			() => removeVariable(page, 'desk.tint'),
+			() => removeVariable(page, 'desk.level'),
+			() => removeVariable(page, 'desk.title'),
+			() => resetPatch(page)
 		);
 	}
 });
 
 test('parameter modulation menu and hover keys use expressions with undo', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
+	await openApp(page);
 	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	const row = page.getByTestId('param-field-frequency');
@@ -1351,13 +1303,11 @@ test('parameter modulation menu and hover keys use expressions with undo', async
 	await page.mouse.move(0, 0);
 	await page.keyboard.press('n');
 	expect(await source()).toEqual(original);
-	await clearGraph(page);
+	await resetPatch(page);
 });
 
 test('a node click clears inspector text selection before copying nodes', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
+	await openApp(page);
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 	const uid = await addReadyNode(page, 'LFO');
 	await selectNode(page, uid);
@@ -1378,5 +1328,5 @@ test('a node click clears inspector text selection before copying nodes', async 
 	await expect.poll(textSelection).not.toBe('');
 	await page.getByTestId('param-search').click();
 	await expect.poll(textSelection).toBe('');
-	await clearGraph(page);
+	await resetPatch(page);
 });

@@ -1,11 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { resetPatch, waitForApp } from '../lib/app';
+import { resetPatch, openApp } from '../lib/app';
 import { addNode, addReadyNode, selectNode, waitForNode } from '../lib/goofi';
 import { rawCall, writeNode } from '../lib/raw';
 
 test('each node opens on the param group last fronted on it, else on its first', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await writeNode(page, 'two_groups.py', [
 			'import goofi',
@@ -35,8 +34,7 @@ test('each node opens on the param group last fronted on it, else on its first',
 });
 
 test('a plain vector opens as one list or as its entries', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await writeNode(page, 'shifted.py', 'import goofi\nclass Shifted(goofi.SignalNode):\n    OUTPUTS = {"out": goofi.DataType.ARRAY}\n    PARAMS = {"look": {"shift": goofi.NumParam([0.1, 0.2, 0.3, 0.4], 0.0, 1.0)}}\n');
 		const uid = await addReadyNode(page, 'Shifted', [300, 60]);

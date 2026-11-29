@@ -1,5 +1,5 @@
 import { test, expect, type Locator } from '@playwright/test';
-import { appReady, waitForApp, splitRight, closeSplit, restorePanelType, setPanelType } from '../lib/app';
+import { appReady, openApp, splitRight, closeSplit, restorePanelType, setPanelType } from '../lib/app';
 import { addNode, addReadyNode } from '../lib/goofi';
 import { armSocketControl, dropSocket, restoreSocket, backendDoc, rawCall } from '../lib/raw';
 
@@ -8,8 +8,7 @@ for (const narrow of [false, true]) {
 		test.use({ hasTouch: narrow });
 		test(`recorder selects outputs and stores row quality${narrow ? ' on a narrow screen' : ''}`, async ({ page }, testInfo) => {
 			if (narrow) await page.setViewportSize({ width: 390, height: 844 });
-			await page.goto('/');
-			await waitForApp(page);
+			await openApp(page);
 			const press = (target: Locator) => narrow ? target.tap() : target.click();
 			// A press beside an open menu closes it and does nothing else: it lands on the layer under it.
 			const away = () => press(page.locator('.ui-catcher').last());
@@ -92,8 +91,7 @@ for (const narrow of [false, true]) {
 
 test('recorder refreshes after patch load and reconnect', async ({ page }, testInfo) => {
 	await armSocketControl(page);
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const node = await addNode(page, 'signal:Quantize', [30, 60]);
 	await rawCall(page, 'record arm', { output: `${node}/out` });
 	await setPanelType(page, 'recorder');

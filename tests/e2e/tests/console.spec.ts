@@ -1,12 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { rawCall } from '../lib/raw';
-import { appReady, waitForApp, restorePanelType, setPanelType } from '../lib/app';
+import { appReady, openApp, restorePanelType, setPanelType } from '../lib/app';
 
 test.use({ hasTouch: true });
 
 test('console groups repeats, filters history and runs the shared op vocabulary', async ({ page }, testInfo) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await setPanelType(page, 'console');
 		for (const text of ['first message', 'middle message', 'first message']) {

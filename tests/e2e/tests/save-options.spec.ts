@@ -2,14 +2,13 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { waitForApp } from '../lib/app';
+import { openApp } from '../lib/app';
 import { rawCall, backendDoc, writeNode } from '../lib/raw';
 import { addNode, selectNode } from '../lib/goofi';
 
 test('save dialogs and axis presets keep the user in control', async ({ page }) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'goofi-save-'));
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const uid = await addNode(page, 'Buffer');
 		await selectNode(page, uid);

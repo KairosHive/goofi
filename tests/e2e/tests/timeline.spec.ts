@@ -10,7 +10,7 @@
 // where it would land, until a press places it. A track records its input.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { closeSplit, restorePanelType, splitRight, waitForApp, setPanelType } from '../lib/app';
+import { closeSplit, restorePanelType, splitRight, openApp, setPanelType } from '../lib/app';
 import { addReadyNode, dropOnRow } from '../lib/goofi';
 import { expectIntact } from '../lib/invariants';
 import { backendDoc, rawCall } from '../lib/raw';
@@ -47,8 +47,7 @@ async function dragBy(page: Page, what: Locator, dx: number, dy: number): Promis
 
 test('tracks are stacked, hidden per panel, edited by gesture, and play on the clock the bar steers', async ({ page, hasTouch }) => {
 	test.skip(hasTouch, 'the mouse walk; the finger has the test below');
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const menuItem = (label: string): Locator => page.locator('.context-menu .item', { hasText: label }).first();
 	try {
 		// The walk begins with the clock at rest at 0, where the view begins, and at a tempo of 60:
@@ -732,8 +731,7 @@ test('tracks are stacked, hidden per panel, edited by gesture, and play on the c
 
 test('what is picked is copied, and a paste holds the copy over the lanes until a press places it', async ({ page, hasTouch }) => {
 	test.skip(hasTouch, 'the keys and the pointer that hovers are a desk\'s; the menu doors are walked here by a mouse');
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const menuItem = (label: string): Locator => page.locator('.context-menu .item', { hasText: label }).first();
 	try {
 		await rawCall(page, 'clock set', { playing: false, time: 0 });
@@ -836,8 +834,7 @@ test('what is picked is copied, and a paste holds the copy over the lanes until 
 
 test('a held finger opens a track\'s menu or a note\'s, and a tap makes a note and then takes it out', async ({ page, hasTouch }) => {
 	test.skip(!hasTouch, 'the finger walk');
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await setPanelType(page, 'timeline');
 		await rawCall(page, 'clock set', { playing: false, time: 0 });
@@ -924,8 +921,7 @@ test('a held finger opens a track\'s menu or a note\'s, and a tap makes a note a
 });
 
 test('a track records its input into itself: a curve an expression, notes a MIDI device', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await rawCall(page, 'clock set', { playing: false, time: 0 });
 		await setPanelType(page, 'timeline');
@@ -973,8 +969,7 @@ test('a track records its input into itself: a curve an expression, notes a MIDI
 
 test('a node dropped on a curve track\'s input is what the track records', async ({ page, hasTouch }) => {
 	test.skip(hasTouch, 'a node onto a row is a mouse drag between two panels; the phone has one');
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const lfo = await addReadyNode(page, 'LFO', [40, 40]);
 	try {
 		// The editor on the left with a node in it, the timeline on the right with a curve track.

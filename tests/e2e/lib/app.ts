@@ -5,9 +5,9 @@ import { expect, type Page } from '@playwright/test';
 const DEFAULT_PANEL_TYPE = 'node-editor';
 
 /** The bare readiness gate: `window.goofi` is published (AppShell mounted) and the node catalog
- * has arrived over the control WS (`query.nodeTypes()` non-empty ⇒ `hello` landed). On its own
- * this is only for a RELOAD mid-spec, where the spec's own state is legitimately still live —
- * everything else enters through `waitForApp`, which adds the hermeticity backstop. */
+ * has arrived over the control WS (`query.nodeTypes()` non-empty ⇒ `hello` landed). On its own it
+ * is for a RELOAD mid-spec, where the spec's own state is still live, and for the plugin host specs;
+ * every product spec enters through `waitForApp`, which adds the hermeticity backstop. */
 export async function appReady(page: Page): Promise<void> {
 	await page.waitForFunction(() => {
 		const g = (window as any).goofi;
@@ -20,6 +20,12 @@ export async function appReady(page: Page): Promise<void> {
 export async function waitForApp(page: Page): Promise<void> {
 	await appReady(page);
 	await handBack(page);
+}
+
+/** Load the app at `/` and wait at the [[waitForApp]] gate: how a spec enters. */
+export async function openApp(page: Page): Promise<void> {
+	await page.goto('/');
+	await waitForApp(page);
 }
 
 /**
@@ -52,9 +58,7 @@ async function handBack(page: Page): Promise<void> {
 /**
  * Hand the shared backend back an empty, unnamed, clean patch — one manager transaction (`new`).
  *
- * The `finally` half of the save-path contract `waitForApp` hands back at the other end,
- * and the successor to the `loadText(<the file we just saved>)` trick five specs used to play: a
- * `.gfi` is a zip archive now, so the façade carries no content-load door left to abuse for a reset.
+ * The `finally` half of the save-path contract `waitForApp` hands back at the other end.
  */
 export async function resetPatch(page: Page): Promise<void> {
 	await page.evaluate(() => (window as any).goofi.commands.newPatch());
@@ -94,7 +98,9 @@ export async function splitRight(page: Page): Promise<void> {
  * retry stacked up, so a `finally` may call it without knowing how many panels are open.
  */
 export async function closeSplit(page: Page): Promise<void> {
-	await releasePointer(page);
+	// Let go of a drag a failed step left mid-air: a held button swallows the clicks a cleanup makes.
+	await page.keyboard.press('Escape');
+	await page.mouse.up();
 	// Counted by header: `.panel` also matches the inspector's pane when it is open.
 	const headers = page.getByTestId('panel-header');
 	let open = await headers.count();
@@ -105,12 +111,6 @@ export async function closeSplit(page: Page): Promise<void> {
 		open -= 1;
 	}
 	await expect(headers, 'the workspace is back to one panel').toHaveCount(1);
-}
-
-/** Let go of a drag a failed step left mid-air: a held button swallows the clicks a cleanup makes. */
-export async function releasePointer(page: Page): Promise<void> {
-	await page.keyboard.press('Escape');
-	await page.mouse.up();
 }
 
 /** Make the first panel (with `last`, the last panel) one of `type`, and give it `state` when set. */

@@ -1,11 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { waitForApp } from '../lib/app';
+import { openApp } from '../lib/app';
 import { rawCall, writeNode } from '../lib/raw';
 import { addNode, selectNode, updateParam } from '../lib/goofi';
 
 test('metadata fits inline and expands only when it has more to show', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await writeNode(page, 'metadata_rows.py', `import goofi
 import numpy as np

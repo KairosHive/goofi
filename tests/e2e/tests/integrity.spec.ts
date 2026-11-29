@@ -3,7 +3,7 @@
 // token. It runs in every viewport project, which makes it the responsive test.
 
 import { test, expect, type Page } from '@playwright/test';
-import { closeAddedTab, closeSplit, splitRight, waitForApp } from '../lib/app';
+import { closeAddedTab, closeSplit, splitRight, openApp, resetPatch } from '../lib/app';
 import { expectIntact } from '../lib/invariants';
 import { addLink, addReadyNode, frameSummary, selectNode } from '../lib/goofi';
 import { rawCall, writeNode } from '../lib/raw';
@@ -42,23 +42,10 @@ async function choosePanelType(page: Page, name: string): Promise<void> {
 	await expect(page.locator('.context-menu')).toHaveCount(0);
 }
 
-/** Everything this scene put on the backend, so the next spec meets a pristine workspace. */
-async function tearDown(page: Page): Promise<void> {
-	await page.evaluate(async () => {
-		const g = (window as any).goofi;
-		const uids = g.query.graph().nodes.map((n: { uid: string }) => n.uid);
-		if (uids.length) await g.commands.removeNodes(uids);
-	});
-	await expect
-		.poll(() => page.evaluate(() => (window as any).goofi.query.graph().nodes.length))
-		.toBe(0);
-}
-
 test('a patch under construction holds together at every stage', async ({ page }) => {
 	const thrown: string[] = [];
 	page.on('pageerror', (e) => thrown.push(String(e)));
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const wide = (page.viewportSize()?.width ?? 0) >= 900;
 	try {
 		await test.step('an empty workspace', async () => {
@@ -273,7 +260,7 @@ test('a patch under construction holds together at every stage', async ({ page }
 			expect(thrown).toEqual([]);
 		});
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
@@ -287,8 +274,7 @@ test('the primitive gallery holds together', async ({ page }) => {
 
 
 test('parameter groups keep readable widths and scroll to the last group', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		// Nine groups of its own, wider together than the inspector, beside the one every node has.
 		const groups = ['texture', 'warp', 'octaves', 'palette', 'lighting', 'feedback', 'camera', 'timing', 'output'];
@@ -331,13 +317,12 @@ test('parameter groups keep readable widths and scroll to the last group', async
 		}
 		await expectIntact(page, 'the last parameter group after scrolling');
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
 test('a dropdown shows and hides the params, sections and group that depend on it', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		// Three sections of `filter`: the second shows only for `iir`, and `ripple` only while the
 		// shown `order` is 4 or 8. The `iir` group shows only for `iir` too.
@@ -390,13 +375,12 @@ test('a dropdown shows and hides the params, sections and group that depend on i
 		await expect(row('filter/taps')).toBeVisible();
 		await expect(lines).toHaveCount(1);
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
 test('a list section opens one slot per count, and its + button opens another', async ({ page, hasTouch }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		// Gradient's stops are a list: a count row heads it, and each open slot shows its members under
 		// its own number. A slot past the count keeps its value but draws nothing.
@@ -460,13 +444,12 @@ test('a list section opens one slot per count, and its + button opens another', 
 		await expect(slot(0).getByTestId('param-slot-remove'), 'the floor closes no slot').toBeDisabled();
 		await expect(page.locator('.pf-rows'), 'no gap between params').toHaveCSS('row-gap', 'normal');
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
 test('a colormap list is one row, and its configurator seeds, blends, adds, drags and removes stops', async ({ page, hasTouch }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		// SignalIn's stops are a list the inspector draws whole: hidden under a preset colormap, and
 		// under `custom` one row — the map — with no count row and no slot of its own.
@@ -526,13 +509,12 @@ test('a colormap list is one row, and its configurator seeds, blends, adds, drag
 		await expect(pop.getByTestId('colormap-remove-0'), 'the floor of the list').toBeDisabled();
 		await expectIntact(page, 'a custom colormap');
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
 test('a colour param is picked, and its alpha slid', async ({ page, hasTouch }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const uid = await addReadyNode(page, 'graphics:Threshold', [300, 60]);
 		await selectNode(page, uid);
@@ -625,6 +607,6 @@ test('a colour param is picked, and its alpha slid', async ({ page, hasTouch }) 
 		await page.keyboard.press('Escape');
 		await expectIntact(page, 'a colour row');
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });

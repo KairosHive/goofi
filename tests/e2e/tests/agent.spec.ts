@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BIN, E2E_HOME } from '../playwright.config';
-import { appReady, closeSplit, resetPatch, setPanelType, splitRight, waitForApp } from '../lib/app';
+import { appReady, closeSplit, resetPatch, setPanelType, splitRight, openApp } from '../lib/app';
 import { dismiss, spawnSh, stateOf } from '../lib/harness';
 
 /**
@@ -64,8 +64,7 @@ test.afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 test('a harness runs in a panel, and its transcript survives closing that panel', async ({
 	page
 }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	let id = '';
 	let threw = true;
 	try {
@@ -200,8 +199,7 @@ const boxes = (page: Page): Promise<{ grid: [number, number]; host: [number, num
 	});
 
 test('a freshly launched harness is sized to its panel, with no manual resize', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	let id = '';
 	let threw = true;
 	try {
@@ -244,8 +242,7 @@ test('a freshly launched harness is sized to its panel, with no manual resize', 
 });
 
 test('a harness that dies hands its panel back to the launcher, and says why', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	let id = '';
 	let threw = true;
 	try {
@@ -286,8 +283,7 @@ test('a second view of one harness is live, and both views see the same stream',
 	page,
 	context
 }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	let id = '';
 	let threw = true;
 	const second = await context.newPage();

@@ -3,11 +3,13 @@
 // and font sizes under a finger are invariants swept by `integrity.spec.ts`, not asserted here.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { restorePanelType, setPanelType, waitForApp } from '../lib/app';
-import { addNode, addReadyNode, frameSummary, nodeParams, nodes, selectedCount, tapNode, updateParam, waitForNode } from '../lib/goofi';
+import { restorePanelType, setPanelType, openApp, resetPatch } from '../lib/app';
+import { addNode, addReadyNode, addVariable, frameSummary, nodeParams, nodes, selectedCount, tapNode, updateParam, waitForNode } from '../lib/goofi';
 import { rawCall } from '../lib/raw';
 import { emptySpot, pinch, swipe, touchSession } from '../lib/touch';
-import { pane } from '../lib/inspector';
+
+/** The inspector pane. */
+const pane = (page: Page): Locator => page.getByTestId('auto-side-panel').first();
 
 /** A long press at `p`, the coarse door onto everything hover and right-click own on a desktop:
  * the finger stays down until `opened` shows. */
@@ -19,8 +21,7 @@ async function longPress(page: Page, p: { x: number; y: number }, opened: Locato
 }
 
 test('a held parameter opens modulation without toggling its disclosure', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const uid = await addNode(page, 'LFO');
 	try {
 		await waitForNode(page, uid);
@@ -36,15 +37,14 @@ test('a held parameter opens modulation without toggling its disclosure', async 
 		await choice.tap();
 		await expect.poll(async () => (await nodeParams(page, uid))?.lfo.frequency.mode).toBe('expression');
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
 test('a pinch far out keeps a viewer\'s stream, however small the card draws', async ({ page }) => {
 	// A pinch must not let the stream go for zoom alone: `/data` keeps arriving for the slot past
 	// a 0.3 zoom. The fingers close about the card, so it never leaves the viewport.
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const osc = await addReadyNode(page, 'LFO', [40, 200]);
 		await updateParam(page, osc, 'lfo', 'mode', 'block');
@@ -80,24 +80,12 @@ test('a pinch far out keeps a viewer\'s stream, however small the card draws', a
 		await pinchTo((z) => z > 0.4, 2);
 		await expect.poll(rate, 'and back in, it still does').toBeGreaterThan(0);
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
-async function tearDown(page: Page): Promise<void> {
-	await page.evaluate(async () => {
-		const g = (window as any).goofi;
-		const uids = g.query.graph().nodes.map((n: { uid: string }) => n.uid);
-		if (uids.length) await g.commands.removeNodes(uids);
-	});
-	await expect
-		.poll(() => page.evaluate(() => (window as any).goofi.query.graph().nodes.length))
-		.toBe(0);
-}
-
 test('a patch authored with a finger, and every door hover owns on a desktop', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		await test.step('a long press on bare canvas opens the add-node menu, where the finger was', async () => {
 			// The coarse door onto right-click. Without it the canvas has no way in at all on a phone.
@@ -234,12 +222,7 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 		await test.step('a control widget turns under a finger, and MOVES once the panel is in edit mode', async () => {
 			// LAST: it turns the editor panel into a control panel, so every canvas step above
 			// still has its canvas.
-			await page.evaluate(async () => {
-				const g = (window as any).goofi;
-				await g.commands.addVariable('desk.level', 0.5, {
-					kind: 'knob', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 3, h: 3
-				});
-			});
+			await addVariable(page, 'desk.level', 0.5, { kind: 'knob', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 3, h: 3 });
 			await setPanelType(page, 'control', { state: { group: 'desk' } });
 			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
 			await page.getByTestId('control-edit-toggle').tap();
@@ -326,12 +309,8 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 		});
 	} finally {
 		await restorePanelType(page);
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			for (const v of g.query.variables().filter((v: { name: string }) => v.name.startsWith('desk.')))
-				await g.commands.removeVariable(v.name);
-		});
-		await tearDown(page);
+		await rawCall(page, 'variable group remove', { group: 'desk' });
+		await resetPatch(page);
 	}
 });
 
@@ -339,8 +318,7 @@ test('a viewer panel\'s strip is one group that slides as a whole, under a short
 	// The dot, the node picker, the slot, the kind and the cog scroll together when the panel is
 	// narrower than they are; none stays pinned while the rest clip. Their floor is shorter than
 	// the 44px hit, so the phone keeps its height for the data.
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const c = await addReadyNode(page, 'signal:Constant', [40, 200]);
 		await page.evaluate((u) => {
@@ -358,7 +336,7 @@ test('a viewer panel\'s strip is one group that slides as a whole, under a short
 		expect(height, 'the slot picker reads as the node header\'s does').toBeLessThanOrEqual(28);
 	} finally {
 		await restorePanelType(page);
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
@@ -366,11 +344,10 @@ test('a finger held on a viewer reads it, and follows as it moves, without movin
 	// There is no hover on a touch screen, so the finger IS the hover: the readout shows while it
 	// is down and follows it. The finger is reading the picture, not carrying the node. An image
 	// answers under every cell, so the readout's presence is the finger's alone.
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	try {
 		const c = await addReadyNode(page, 'signal:Constant', [40, 200]);
-		await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'constant', 'shape', '4,4'), c);
+		await updateParam(page, c, 'constant', 'shape', '4,4');
 		await rawCall(page, 'node edit', { node: c, viewer: [{ slot: 'out', kind: 'image' }] });
 		const card = page.locator(`.svelte-flow__node[data-id="${c}"]`);
 		const body = card.locator('.slot-viewer .body');
@@ -390,13 +367,12 @@ test('a finger held on a viewer reads it, and follows as it moves, without movin
 		const after = (await card.boundingBox())!;
 		expect([after.x, after.y], 'the card stayed where it was').toEqual([before.x, before.y]);
 	} finally {
-		await tearDown(page);
+		await resetPatch(page);
 	}
 });
 
 test('a held slot or control element is picked for reference, and a held param takes it', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const param = async (u: string, name: string, key: 'mode' | 'expression'): Promise<unknown> =>
 		(await nodeParams(page, u))?.lfo[name][key];
 	const centre = async (l: Locator) => {
@@ -451,12 +427,7 @@ test('a held slot or control element is picked for reference, and a held param t
 		});
 
 		await test.step('a held control element is picked, and a held param reads it', async () => {
-			await page.evaluate(async () => {
-				const g = (window as any).goofi;
-				await g.commands.addVariable('desk.level', 0.5, {
-					kind: 'knob', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 3, h: 3
-				});
-			});
+			await addVariable(page, 'desk.level', 0.5, { kind: 'knob', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 3, h: 3 });
 			await setPanelType(page, 'control', { state: { group: 'desk' } });
 			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
 			await page.getByTestId('control-edit-toggle').tap();
@@ -494,11 +465,7 @@ test('a held slot or control element is picked for reference, and a held param t
 		});
 	} finally {
 		await restorePanelType(page);
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			for (const v of g.query.variables().filter((v: { name: string }) => v.name.startsWith('desk.')))
-				await g.commands.removeVariable(v.name);
-		});
-		await tearDown(page);
+		await rawCall(page, 'variable group remove', { group: 'desk' });
+		await resetPatch(page);
 	}
 });

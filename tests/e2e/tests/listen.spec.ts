@@ -2,12 +2,11 @@
 // the engine's mix unless a press there turned it off, and the button goes with the device.
 
 import { test, expect } from '@playwright/test';
-import { waitForApp } from '../lib/app';
+import { openApp } from '../lib/app';
 import { rawCall } from '../lib/raw';
 
 test('the browser device is heard in a tab unless its button is off', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const made: string[] = [];
 	const listening = (): Promise<{ on: boolean; frames: number; error: string | null }> => page.evaluate(() => (window as any).goofi.query.listening());
 	try {

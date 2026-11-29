@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { E2E_HOME } from '../playwright.config';
-import { resetPatch, waitForApp } from '../lib/app';
+import { resetPatch, openApp, waitForApp } from '../lib/app';
 import { backendDoc, rawCall } from '../lib/raw';
 
 /** What a goofi that died leaves, once a boot has moved it into its backend's recovery
@@ -21,8 +21,7 @@ function crashed(manifest: string, home: string | null): string {
 }
 
 test('a crash is offered at the start: one recovery opened as unsaved work, one removed', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	// The manifest of a patch with one node, minted by the manager itself and taken back off it.
 	expect((await rawCall(page, 'node add', { type: 'LFO', pos: [0, 0] })).error).toBeUndefined();
 	const manifest = (await rawCall(page, 'session manifest')).result.yaml as string;
@@ -62,8 +61,7 @@ test('a crash is offered at the start: one recovery opened as unsaved work, one 
 });
 
 test('skip keeps every recovery for next time; remove all takes them off disk at once', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
+	await openApp(page);
 	const manifest = (await rawCall(page, 'session manifest')).result.yaml as string;
 	const dirs = [crashed(manifest, '/home/someone/patches/a.gfi'), crashed(manifest, null), crashed(manifest, null)];
 	try {

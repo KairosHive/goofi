@@ -118,6 +118,16 @@ export function updateParam(
 	);
 }
 
+/** Add a patch variable, drawn as `control` when set (a doc write). */
+export function addVariable(page: Page, name: string, value: unknown, control?: Record<string, unknown>): Promise<void> {
+	return page.evaluate(([n, v, c]) => (window as any).goofi.commands.addVariable(n, v, c), [name, value, control] as const);
+}
+
+/** Remove a patch variable (a doc write). */
+export function removeVariable(page: Page, name: string): Promise<void> {
+	return page.evaluate((n) => (window as any).goofi.commands.removeVariable(n), name);
+}
+
 /** Link `a`'s output slot to `b`'s input slot (a doc write). */
 export function addLink(page: Page, a: string, slotOut: string, b: string, slotIn: string): Promise<void> {
 	return page.evaluate((l) => (window as any).goofi.commands.addLink(l), { node_out: a, slot_out: slotOut, node_in: b, slot_in: slotIn });
