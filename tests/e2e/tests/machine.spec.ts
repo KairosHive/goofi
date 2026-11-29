@@ -10,8 +10,8 @@
 // Tab in a param's editor and in a condition's, and sends the Delete key to the active panel alone.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { closeSplit, restorePanelType, splitRight, openApp, setPanelType } from '../lib/app';
-import { addReadyNode, addVariable, dropOnRow, nodeParams, nodes, selectNode, waitForNoNode } from '../lib/goofi';
+import { splitRight, openApp, setPanelType } from '../lib/app';
+import { addReadyNode, addVariable, dropOnRow, nodeParams, nodes, selectNode } from '../lib/goofi';
 import { expectIntact } from '../lib/invariants';
 import { backendDoc, rawCall } from '../lib/raw';
 import { swipe, touchSession } from '../lib/touch';
@@ -472,7 +472,6 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 
 		await expectIntact(page, 'the machine panel');
 	} finally {
-		await restorePanelType(page);
 		await rawCall(page, 'session new');
 	}
 });
@@ -606,7 +605,6 @@ test('a selection is wired as a group, chained across boxes, added by the handfu
 		await expect(card('a')).toHaveClass(/lit/);
 		await expectIntact(page, 'the machine panel after group wiring');
 	} finally {
-		await restorePanelType(page);
 		await rawCall(page, 'session new');
 	}
 });
@@ -701,12 +699,10 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		await card1.getByTestId('state-card-name').click();
 		await selectNode(page, osc);
 		await page.keyboard.press('Delete');
-		await waitForNoNode(page, osc);
+		await expect.poll(async () => (await nodes(page)).some((n) => n.uid === osc)).toBe(false);
 		await expect(card1).toBeVisible();
 		await expectIntact(page, 'the machine panel beside the editor');
 	} finally {
-		await closeSplit(page);
-		await restorePanelType(page);
 		await rawCall(page, 'session new');
 	}
 });

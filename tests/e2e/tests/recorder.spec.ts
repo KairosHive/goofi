@@ -1,5 +1,5 @@
 import { test, expect, type Locator } from '@playwright/test';
-import { appReady, openApp, splitRight, closeSplit, restorePanelType, setPanelType } from '../lib/app';
+import { appReady, openApp, splitRight, setPanelType } from '../lib/app';
 import { addNode, addReadyNode } from '../lib/goofi';
 import { armSocketControl, dropSocket, restoreSocket, backendDoc, rawCall } from '../lib/raw';
 
@@ -12,15 +12,11 @@ for (const narrow of [false, true]) {
 			const press = (target: Locator) => narrow ? target.tap() : target.click();
 			// A press beside an open menu closes it and does nothing else: it lands on the layer under it.
 			const away = () => press(page.locator('.ui-catcher').last());
-			let split = false;
 			try {
 				const multi = await addNode(page, 'signal:Quantize', [30, 60]);
 				const video = await addReadyNode(page, 'graphics:Constant', [300, 60]);
 				const doc = await backendDoc(page);
-				if (!narrow) {
-					await splitRight(page);
-					split = true;
-				}
+				if (!narrow) await splitRight(page);
 				await setPanelType(page, 'recorder', { last: true });
 				const panel = page.getByTestId('recorder-panel');
 				await expect(panel).toBeVisible();
@@ -81,8 +77,6 @@ for (const narrow of [false, true]) {
 				expect(dimensions.content).toBeLessThanOrEqual(dimensions.width + 1);
 				await page.screenshot({ path: testInfo.outputPath('recorder.png') });
 			} finally {
-				if (split) await closeSplit(page);
-				await restorePanelType(page);
 				await rawCall(page, 'session new');
 			}
 		});
@@ -121,6 +115,5 @@ test('recorder refreshes after patch load and reconnect', async ({ page }, testI
 	} finally {
 		await restoreSocket(page);
 		await rawCall(page, 'session new');
-		await restorePanelType(page);
 	}
 });

@@ -5,7 +5,7 @@
 type Link = { node_out: string; node_in: string; slot_in: string };
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { touchSession } from '../lib/touch';
-import { appReady, closeAddedTab, closeSplit, resetPatch, restorePanelType, setPanelType, splitRight, openApp } from '../lib/app';
+import { appReady, closeAddedTab, closeSplit, resetPatch, setPanelType, splitRight, openApp } from '../lib/app';
 import {
 	armSocketControl,
 	backendDoc,
@@ -61,19 +61,6 @@ async function expectAgreement(page: Page, what: string): Promise<string[]> {
 		)
 		.toBe(true);
 	return last.backend;
-}
-
-/** Run every hand-back step, so one that fails does not leave the rest undone; rethrow the first. */
-async function handBack(...steps: (() => Promise<unknown>)[]): Promise<void> {
-	let first: unknown;
-	for (const step of steps) {
-		try {
-			await step();
-		} catch (e) {
-			first ??= e;
-		}
-	}
-	if (first !== undefined) throw first;
 }
 
 test.describe('the control socket', () => {
@@ -378,10 +365,8 @@ test.describe('the control socket', () => {
 			await test.step('a sub-patch is copied whole, and a selection is CUT into one', async () => {
 				// Only a browser carries a payload out through the platform clipboard and back in.
 				await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-				const a = await addNode(page, 'LFO', [0, 300]);
-				const b = await addNode(page, 'Buffer', [280, 300]);
-				await waitForNode(page, a);
-				await waitForNode(page, b);
+				const a = await addReadyNode(page, 'LFO', [0, 300]);
+				const b = await addReadyNode(page, 'Buffer', [280, 300]);
 				const scope = await page.evaluate(
 					(us) => (window as any).goofi.commands.groupNodes(us, [140, 300]),
 					[a, b]
@@ -482,10 +467,8 @@ test.describe('the control socket', () => {
 				// CUT a plain selection, then paste it INSIDE a sub-patch. Cut is a copy and a
 				// delete in one undo step; the paste lands where the editor is ENTERED, which is
 				// the only way a node reaches the inside of a sub-patch by gesture.
-				const c = await addNode(page, 'LFO', [0, 600]);
-				const d = await addNode(page, 'Buffer', [280, 600]);
-				await waitForNode(page, c);
-				await waitForNode(page, d);
+				const c = await addReadyNode(page, 'LFO', [0, 600]);
+				const d = await addReadyNode(page, 'Buffer', [280, 600]);
 				await addLink(page, c, 'out', d, 'input');
 				// A two-node selection is SETUP here; the gesture under test is the cut and the paste.
 				await page.evaluate((us) => (window as any).goofi.commands.select(us), [c, d]);
@@ -608,7 +591,6 @@ test.describe('the control socket', () => {
 			});
 
 		} finally {
-			await restorePanelType(page);
 			await resetPatch(page);
 		}
 	});
@@ -900,14 +882,7 @@ test.describe('the control socket', () => {
 				await expect.poll(read, { message: 'the canvas viewer is served' }).not.toBeNull();
 
 				await splitRight(page);
-				const fresh = await page.evaluate(() => {
-					const g = (window as any).goofi;
-					const panels = g.query.panels();
-					const p = panels[panels.length - 1].panelId;
-					g.commands.setPanelType(p, 'viewer');
-					g.commands.bindNodeToPanel(p, g.query.graph().nodes[0].uid);
-					return p;
-				});
+				const fresh = await setPanelType(page, 'viewer', { last: true, node: osc });
 				expect(fresh, 'the split gave us a second panel to bind').toBeTruthy();
 				await expect
 					.poll(read, { message: 'both viewers live, and the slot still answers' })
@@ -932,7 +907,7 @@ test.describe('the control socket', () => {
 				).toBeGreaterThan(0);
 			});
 		} finally {
-			await handBack(() => closeSplit(page), () => resetPatch(page));
+			await resetPatch(page);
 		}
 	});
 });
@@ -996,11 +971,7 @@ test('widget drags set parameter expressions with one undo step', async ({ page 
 		await expect.poll(async () => (await source()).expression).toBe('vars.desk.level');
 		expect((await backendDoc(page)).variables['desk.level']).toEqual(before);
 	} finally {
-		await handBack(
-			() => closeSplit(page),
-			() => removeVariable(page, 'desk.level'),
-			() => resetPatch(page)
-		);
+		await resetPatch(page);
 	}
 });
 
@@ -1052,19 +1023,14 @@ test('a widget moves through its own settings, which stand down for the drag', a
 		await expect(value.getByTestId('param-number')).toBeEnabled();
 		await page.getByTestId('control-edit-toggle').click();
 	} finally {
-		await handBack(
-			() => closeSplit(page),
-			() => removeVariable(page, 'desk.level')
-		);
+		await resetPatch(page);
 	}
 });
 
 test('a node with several outputs dropped on a param asks which, in a list the keyboard walks', async ({ page }) => {
 	await openApp(page);
-	const osc = await addNode(page, 'LFO', [40, 40]);
-	const quant = await addNode(page, 'signal:Quantize', [40, 300]);
-	await waitForNode(page, osc);
-	await waitForNode(page, quant);
+	const osc = await addReadyNode(page, 'LFO', [40, 40]);
+	const quant = await addReadyNode(page, 'signal:Quantize', [40, 300]);
 	await selectNode(page, osc);
 	try {
 		const row = page.getByTestId('param-field-frequency');
@@ -1091,7 +1057,7 @@ test('a node with several outputs dropped on a param asks which, in a list the k
 		await expect(page.locator('.svelte-flow__node.dragging')).toHaveCount(0);
 		expect((await source()).expression).toBe(`nd('${name}').out.index`);
 	} finally {
-		await handBack(() => resetPatch(page));
+		await resetPatch(page);
 	}
 });
 
@@ -1191,13 +1157,7 @@ test('a variables row drags its variable onto a parameter of its own form', asyn
 		await expect.poll(text).not.toMatch(/above = expr:/);
 		await above.getByTestId('param-view-list').click();
 	} finally {
-		await handBack(
-			() => closeSplit(page),
-			() => removeVariable(page, 'desk.tint'),
-			() => removeVariable(page, 'desk.level'),
-			() => removeVariable(page, 'desk.title'),
-			() => resetPatch(page)
-		);
+		await resetPatch(page);
 	}
 });
 

@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { openApp, resetPatch } from '../lib/app';
-import { addLink, addNode, addReadyNode, frameSummary, selectNode, updateParam, waitForNode } from '../lib/goofi';
+import { addLink, addReadyNode, frameSummary, selectNode, updateParam } from '../lib/goofi';
 import { backendDoc, rawCall } from '../lib/raw';
 
 type Clip = { x: number; y: number; width: number; height: number };
@@ -325,10 +325,9 @@ async function reductionFollowsTheScreen(page: Page): Promise<void> {
 	await openApp(page);
 	try {
 		// 20000 samples a frame and a picture: more than any viewer here has pixels for.
-		const osc = await addNode(page, 'LFO', [80, 60]);
-		const buf = await addNode(page, 'Buffer', [80, 320]);
-		const ramp = await addNode(page, 'graphics:Gradient', [420, 60]);
-		for (const u of [osc, buf, ramp]) await waitForNode(page, u);
+		const osc = await addReadyNode(page, 'LFO', [80, 60]);
+		const buf = await addReadyNode(page, 'Buffer', [80, 320]);
+		const ramp = await addReadyNode(page, 'graphics:Gradient', [420, 60]);
 		await updateParam(page, osc, 'lfo', 'mode', 'block');
 		await updateParam(page, osc, 'lfo', 'sfreq', 10000);
 		await addLink(page, osc, 'out', buf, 'input');

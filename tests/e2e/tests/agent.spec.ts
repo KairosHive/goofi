@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { BIN, E2E_HOME } from '../playwright.config';
 import { appReady, closeSplit, resetPatch, setPanelType, splitRight, openApp } from '../lib/app';
-import { dismiss, spawnSh, stateOf } from '../lib/harness';
+import { rawCall } from '../lib/raw';
 
 /**
  * The agent panel, driven end to end against a real PTY. The harness is `_sh`, a plain `sh` that
@@ -13,6 +13,15 @@ import { dismiss, spawnSh, stateOf } from '../lib/harness';
  * the launcher lists no `_` entry. The markers are spelled `goofi''markN`: only the child prints
  * them joined, so no assertion passes on the echo of the input.
  */
+
+const spawnSh = async (page: Page): Promise<string> =>
+	(await rawCall(page, 'agent start', { name: '_sh' })).result.instance_id;
+
+/** An instance's state on the manager's roster, or 'gone' once it has been dismissed. */
+async function stateOf(page: Page, id: string): Promise<string> {
+	const roster = (await rawCall(page, 'agent list', {})).result;
+	return roster.instances.find((i: { id: string }) => i.id === id)?.state ?? 'gone';
+}
 
 /** Make the last panel an agent panel and wait for it to attach. A fresh agent panel claims a
  * running instance no other panel is showing — which is what makes closing and reopening one a
@@ -31,10 +40,15 @@ async function say(page: Page, marker: string): Promise<void> {
 	await expect(page.getByTestId('agent-terminal')).toContainText(`goofi${marker}`);
 }
 
-/** Hand the instance back, and wait for the CLIENT to agree: a panel still bound to it would keep
- * a ✕ that asks instead of closing, which is how this raced the first time. */
+/** Stop and then DISMISS an instance, leaving nothing on the roster for the next spec. The second
+ * stop is what dismisses, and only an ALREADY-EXITED instance is dismissed by one — so it waits
+ * for the exit first. Then wait for the CLIENT to agree: a panel still bound to it would keep a ✕
+ * that asks instead of closing, which is how this raced the first time. */
 async function sweep(page: Page, id: string): Promise<void> {
-	await dismiss(page, id);
+	await rawCall(page, 'agent stop', { instance: id });
+	await expect.poll(() => stateOf(page, id)).toMatch(/exited|gone/);
+	if ((await stateOf(page, id)) === 'exited') await rawCall(page, 'agent stop', { instance: id });
+	await expect.poll(() => stateOf(page, id)).toBe('gone');
 	await expect(page.getByTestId('agent-launcher')).toBeVisible();
 }
 
@@ -143,8 +157,7 @@ test('a harness runs in a panel, and its transcript survives closing that panel'
 		await expect.poll(() => unsaved(page)).toBe(false);
 
 		// The badge is the door onto an agent from outside its panel — including now, with NO agent
-		// panel open. That is where it used to open a TAB to hold the question: `add_tab` +
-		// `edit_panel`, an unsaved dot and two undo steps for asking. Asking is not authoring.
+		// panel open. It opens no tab to hold the question: asking is not authoring.
 		await page.getByTestId('topbar-agents').click();
 		await page.locator('.context-menu .item').first().click();
 		await expect(page.getByTestId('agent-close-dialog')).toBeVisible();

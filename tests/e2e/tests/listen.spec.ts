@@ -2,19 +2,17 @@
 // the engine's mix unless a press there turned it off, and the button goes with the device.
 
 import { test, expect } from '@playwright/test';
-import { openApp } from '../lib/app';
+import { openApp, resetPatch } from '../lib/app';
 import { rawCall } from '../lib/raw';
 
 test('the browser device is heard in a tab unless its button is off', async ({ page }) => {
 	await openApp(page);
-	const made: string[] = [];
 	const listening = (): Promise<{ on: boolean; frames: number; error: string | null }> => page.evaluate(() => (window as any).goofi.query.listening());
 	try {
 		// The device is named at the node's birth: an AudioOut on `default` would open a sound card.
 		const osc = await rawCall(page, 'node add', { type: 'audio:Osc' });
 		const out = await rawCall(page, 'node add', { type: 'audio:AudioOut', param: [{ name: 'audio/device', value: 'browser' }] });
 		expect(osc.error ?? out.error).toBeUndefined();
-		made.push(osc.result.name, out.result.name);
 		expect((await rawCall(page, 'link add', { from: `${osc.result.name}/out`, to: `${out.result.name}/input` })).error).toBeUndefined();
 
 		// The button is there while the patch's clock is the browser device, and on with no press.
@@ -34,10 +32,9 @@ test('the browser device is heard in a tab unless its button is off', async ({ p
 
 		// With the device gone the button goes, and a tab that was playing stops.
 		await rawCall(page, 'node remove', { node: out.result.name });
-		made.pop();
 		await expect(button).toHaveCount(0);
 		await expect.poll(async () => (await listening()).on).toBe(false);
 	} finally {
-		for (const node of made) await rawCall(page, 'node remove', { node });
+		await resetPatch(page);
 	}
 });

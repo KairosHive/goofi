@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { rawCall } from '../lib/raw';
-import { openApp, restorePanelType, setPanelType } from '../lib/app';
+import { openApp, resetPatch, setPanelType } from '../lib/app';
 import { addVariable } from '../lib/goofi';
 
 test.use({ hasTouch: true });
@@ -136,7 +135,6 @@ test('variables group markers stay at the right edge on desktop and touch', asyn
 		expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
 	} finally {
-		await restorePanelType(page);
-		await rawCall(page, 'session new');
+		await resetPatch(page);
 	}
 });

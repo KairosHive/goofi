@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { resetPatch, openApp } from '../lib/app';
-import { addNode, addReadyNode, selectNode, waitForNode } from '../lib/goofi';
+import { addReadyNode, selectNode } from '../lib/goofi';
 import { rawCall, writeNode } from '../lib/raw';
 
 test('each node opens on the param group last fronted on it, else on its first', async ({ page }) => {
@@ -12,10 +12,8 @@ test('each node opens on the param group last fronted on it, else on its first',
 			'    PARAMS = {"shape": {"amount": goofi.NumParam(0.5, 0.0, 1.0)}, "timing": {"rate": goofi.NumParam(1.0, 0.0, 10.0)}}',
 			''
 		].join('\n'));
-		const a = await addNode(page, 'TwoGroups', [0, 0]);
-		const b = await addNode(page, 'TwoGroups', [0, 120]);
-		await waitForNode(page, a);
-		await waitForNode(page, b);
+		const a = await addReadyNode(page, 'TwoGroups', [0, 0]);
+		const b = await addReadyNode(page, 'TwoGroups', [0, 120]);
 		const front = page.getByTestId('param-tabs').getByRole('tab', { selected: true });
 
 		await selectNode(page, a);

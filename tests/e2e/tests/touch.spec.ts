@@ -4,7 +4,7 @@
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { restorePanelType, setPanelType, openApp, resetPatch } from '../lib/app';
-import { addNode, addReadyNode, addVariable, frameSummary, nodeParams, nodes, selectedCount, tapNode, updateParam, waitForNode } from '../lib/goofi';
+import { addReadyNode, addVariable, frameSummary, nodeParams, nodes, selectedCount, tapNode, updateParam } from '../lib/goofi';
 import { rawCall } from '../lib/raw';
 import { emptySpot, pinch, swipe, touchSession } from '../lib/touch';
 
@@ -22,9 +22,8 @@ async function longPress(page: Page, p: { x: number; y: number }, opened: Locato
 
 test('a held parameter opens modulation without toggling its disclosure', async ({ page }) => {
 	await openApp(page);
-	const uid = await addNode(page, 'LFO');
 	try {
-		await waitForNode(page, uid);
+		const uid = await addReadyNode(page, 'LFO');
 		await tapNode(page, uid);
 		const field = pane(page).getByTestId('param-field-frequency');
 		await field.scrollIntoViewIfNeeded();
@@ -185,8 +184,7 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 
 		await test.step('the sheet resizes by dragging its own seam, and a finger cannot throw it away', async () => {
 			// The one gesture the pane has, identical to the mouse's. Dragging it far past its floor
-			// used to dismiss the pane, which made the only way out of the inspector a swipe nobody
-			// documented; the ✕ is the whole of it now.
+			// does not dismiss the pane: the ✕ is the one way out of the inspector.
 			const grip = page.getByTestId('panel-resize-handle').first();
 			const g = (await grip.boundingBox())!;
             const from = { x: Math.round(g.x + g.width / 2), y: Math.round(g.y + g.height / 2) };
@@ -308,8 +306,6 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			}
 		});
 	} finally {
-		await restorePanelType(page);
-		await rawCall(page, 'variable group remove', { group: 'desk' });
 		await resetPatch(page);
 	}
 });
@@ -321,12 +317,7 @@ test('a viewer panel\'s strip is one group that slides as a whole, under a short
 	await openApp(page);
 	try {
 		const c = await addReadyNode(page, 'signal:Constant', [40, 200]);
-		await page.evaluate((u) => {
-			const g = (window as any).goofi;
-			const p = g.query.panels()[0].panelId;
-			g.commands.setPanelType(p, 'viewer');
-			g.commands.bindNodeToPanel(p, u);
-		}, c);
+		await setPanelType(page, 'viewer', { node: c });
 		const strip = page.getByTestId('panel-strip');
 		await expect(strip.getByTestId('panel-node')).toBeVisible();
 		await expect(strip.getByTestId('viewer-slot')).toBeAttached();
@@ -335,7 +326,6 @@ test('a viewer panel\'s strip is one group that slides as a whole, under a short
 		const height = (await strip.getByTestId('viewer-slot').locator('select').boundingBox())!.height;
 		expect(height, 'the slot picker reads as the node header\'s does').toBeLessThanOrEqual(28);
 	} finally {
-		await restorePanelType(page);
 		await resetPatch(page);
 	}
 });
@@ -384,10 +374,8 @@ test('a held slot or control element is picked for reference, and a held param t
 		return { x: Math.round(b.x + 2), y: Math.round(b.y + 2) };
 	};
 	try {
-		const osc = await addNode(page, 'LFO', [40, 40]);
-		const lfo = await addNode(page, 'LFO', [40, 260]);
-		await waitForNode(page, osc);
-		await waitForNode(page, lfo);
+		const osc = await addReadyNode(page, 'LFO', [40, 40]);
+		const lfo = await addReadyNode(page, 'LFO', [40, 260]);
 
 		await test.step('a double tap on the inspector\'s name field renames the node', async () => {
 			await tapNode(page, lfo);
@@ -464,8 +452,6 @@ test('a held slot or control element is picked for reference, and a held param t
 			).toHaveText('desk.level');
 		});
 	} finally {
-		await restorePanelType(page);
-		await rawCall(page, 'variable group remove', { group: 'desk' });
 		await resetPatch(page);
 	}
 });

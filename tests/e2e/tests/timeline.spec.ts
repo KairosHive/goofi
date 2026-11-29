@@ -10,7 +10,7 @@
 // where it would land, until a press places it. A track records its input.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { closeSplit, restorePanelType, splitRight, openApp, setPanelType } from '../lib/app';
+import { closeSplit, resetPatch, splitRight, openApp, setPanelType } from '../lib/app';
 import { addReadyNode, dropOnRow } from '../lib/goofi';
 import { expectIntact } from '../lib/invariants';
 import { backendDoc, rawCall } from '../lib/raw';
@@ -719,13 +719,7 @@ test('tracks are stacked, hidden per panel, edited by gesture, and play on the c
 		await page.setViewportSize(screen);
 		await expect(panel).not.toHaveClass(/vertical/);
 	} finally {
-		// The clock and the tracks are the running patch's: the next spec on this worker starts clean.
-		await rawCall(page, 'clock set', { section: [0, 0] });
-		for (const [name, value] of [['length', 0], ['bpm', 120]] as const) await rawCall(page, 'variable entry edit', { name: `clock.${name}`, value });
-		await rawCall(page, 'clock set', { playing: true });
-		for (const id of Object.keys((await backendDoc(page)).timeline ?? {})) await rawCall(page, 'timeline track remove', { track: id });
-		await closeSplit(page);
-		await restorePanelType(page);
+		await resetPatch(page);
 	}
 });
 
@@ -825,10 +819,7 @@ test('what is picked is copied, and a paste holds the copy over the lanes until 
 		await expect(fade.locator('.key.picked')).toHaveCount(2);
 		await expectIntact(page, 'the timeline panel after a paste');
 	} finally {
-		for (const [name, value] of [['length', 0], ['bpm', 120]] as const) await rawCall(page, 'variable entry edit', { name: `clock.${name}`, value });
-		await rawCall(page, 'clock set', { playing: true });
-		for (const id of Object.keys((await backendDoc(page)).timeline ?? {})) await rawCall(page, 'timeline track remove', { track: id });
-		await restorePanelType(page);
+		await resetPatch(page);
 	}
 });
 
@@ -914,9 +905,7 @@ test('a held finger opens a track\'s menu or a note\'s, and a tap makes a note a
 		await expect(fade).toHaveCount(0);
 		await expect(page.getByTestId('timeline-hidden')).toBeVisible();
 	} finally {
-		await rawCall(page, 'clock set', { playing: true });
-		for (const id of Object.keys((await backendDoc(page)).timeline ?? {})) await rawCall(page, 'timeline track remove', { track: id });
-		await restorePanelType(page);
+		await resetPatch(page);
 	}
 });
 
@@ -960,10 +949,7 @@ test('a track records its input into itself: a curve an expression, notes a MIDI
 		await expect((await settings(page.getByTestId('track-played'), '[data-testid="track-device"] select')).locator('option:checked')).toHaveText('auto');
 		await expectIntact(page, 'the timeline panel with a track that recorded');
 	} finally {
-		await rawCall(page, 'clock set', { playing: true });
-		for (const id of Object.keys((await backendDoc(page)).timeline ?? {})) await rawCall(page, 'timeline track remove', { track: id });
-		await rawCall(page, 'variable group remove', { group: 'desk' });
-		await restorePanelType(page);
+		await resetPatch(page);
 	}
 });
 
@@ -985,9 +971,6 @@ test('a node dropped on a curve track\'s input is what the track records', async
 		const name = (await backendDoc(page)).nodes[lfo].name;
 		await expect.poll(async () => (await trackNamed(page, 'take')).input).toBe(`nd('${name}')`);
 	} finally {
-		for (const id of Object.keys((await backendDoc(page)).timeline ?? {})) await rawCall(page, 'timeline track remove', { track: id });
-		await closeSplit(page);
-		await restorePanelType(page);
-		await rawCall(page, 'node remove', { node: lfo });
+		await resetPatch(page);
 	}
 });

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { rawCall } from '../lib/raw';
-import { appReady, openApp, restorePanelType, setPanelType } from '../lib/app';
+import { appReady, openApp, resetPatch, setPanelType } from '../lib/app';
 
 test.use({ hasTouch: true });
 
@@ -94,7 +94,6 @@ test('console groups repeats, filters history and runs the shared op vocabulary'
 			await page.screenshot({ path: testInfo.outputPath(`console-${width}.png`) });
 		}
 	} finally {
-		await rawCall(page, 'variable entry remove', { name: 'console.value' });
-		await restorePanelType(page);
+		await resetPatch(page);
 	}
 });

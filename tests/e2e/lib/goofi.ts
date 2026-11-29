@@ -39,14 +39,14 @@ async function pressNode(page: Page, uid: string, how: 'click' | 'tap', position
 }
 
 /** Carry `from` (a node header, a state box) onto a param `row` with the mouse: press at its centre,
- * jog 30px, move to the row's centre, wait until the row is lit `over`, and release. */
-export async function dropOnRow(page: Page, from: Locator, row: Locator): Promise<void> {
+ * jog 30px, move to the row's centre, wait until the row is `lit`, and release. */
+export async function dropOnRow(page: Page, from: Locator, row: Locator, lit = /over/): Promise<void> {
 	const [a, b] = await Promise.all([from.boundingBox(), row.boundingBox()]);
 	await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
 	await page.mouse.down();
 	await page.mouse.move(a!.x + a!.width / 2 + 30, a!.y + a!.height / 2 + 30, { steps: 4 });
 	await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 12 });
-	await expect(row).toHaveClass(/over/);
+	await expect(row).toHaveClass(lit);
 	await page.mouse.up();
 }
 
@@ -80,15 +80,6 @@ export function frameSummary(page: Page, uid: string, slot = 'out'): Promise<any
 /** A node's params object (`{group: {name: {value, …}}}`). */
 export function nodeParams(page: Page, uid: string): Promise<any> {
 	return page.evaluate((u) => (window as any).goofi.query.nodeParams(u), uid);
-}
-
-/** Wait until a node with `uid` is ABSENT from the reactive graph (an undo-of-add / delete
- * round-trip has landed). */
-export async function waitForNoNode(page: Page, uid: string): Promise<void> {
-	await page.waitForFunction(
-		(u) => !((window as any).goofi.query.graph().nodes as Array<{ uid: string }>).some((n) => n.uid === u),
-		uid
-	);
 }
 
 /** Rename a node — a doc write that redraws every card the panel holds. */

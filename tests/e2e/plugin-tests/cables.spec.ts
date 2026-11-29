@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { appReady, splitRight, closeSplit, restorePanelType, setPanelType } from '../lib/app';
-import { addNode, waitForNode } from '../lib/goofi';
+import { addNode, dropOnRow, waitForNode } from '../lib/goofi';
 import { backendDoc, rawCall } from '../lib/raw';
 
 // The plugin host runs on the test clocks, so an AudioOut here opens no device: naming a cable
@@ -32,12 +32,7 @@ test('a node dropped on a cable row names that cable as its device', async ({ pa
 
 		const header = page.locator(`.svelte-flow__node[data-id="${out}"] .header`);
 		const from = (await header.boundingBox())!;
-		const to = (await row.boundingBox())!;
-		await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-		await page.mouse.down();
-		await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 20 });
-		await expect(row).toHaveClass(/target/);
-		await page.mouse.up();
+		await dropOnRow(page, header, row, /target/);
 		await expect.poll(async () => (await backendDoc(page)).nodes[out!].params.audio.device.value)
 			.toBe(`PulseAudio: ${cable}`);
 		// The drop landed on the row, so the node never moved on the canvas.

@@ -35,8 +35,7 @@ export async function openApp(page: Page): Promise<void> {
  * One backend serves every spec on this worker (`globalSetup.ts` spawns one per worker slot, and
  * `fullyParallel: false` keeps a worker's files running one after another), and the patch is
  * MANAGER state: a node, a variable group, a named save path or a panel type a spec leaves behind
- * outlives its page and reaches every later spec on the worker through `hello`. The suite was
- * red five times over such leaks, each time on an innocent file.
+ * outlives its page and reaches every later spec on the worker through `hello`.
  *
  * So every spec starts from the empty patch, which is one manager transaction (`session new`),
  * and then reads back that the workspace is the one a fresh boot shows: one tab, one panel of the
@@ -55,11 +54,7 @@ async function handBack(page: Page): Promise<void> {
 		.toBe(DEFAULT_PANEL_TYPE);
 }
 
-/**
- * Hand the shared backend back an empty, unnamed, clean patch — one manager transaction (`new`).
- *
- * The `finally` half of the save-path contract `waitForApp` hands back at the other end.
- */
+/** Hand the shared backend back an empty, unnamed, clean patch — one manager transaction (`new`). */
 export async function resetPatch(page: Page): Promise<void> {
 	await page.evaluate(() => (window as any).goofi.commands.newPatch());
 	await expect
@@ -70,10 +65,8 @@ export async function resetPatch(page: Page): Promise<void> {
 		.toBe(0);
 }
 
-/** Hand back a tab the spec added: close the last one. The close IS the command — there is no
- * debounced push to outwait any more — so the arrangement the manager keeps is pristine as soon as
- * the tab strip says so. The `finally` half of the contract `waitForApp` hands back at
- * the other end. */
+/** Hand back a tab the spec added: close the last one. The close IS the command, so the
+ * arrangement the manager keeps is pristine as soon as the tab strip says so. */
 export async function closeAddedTab(page: Page): Promise<void> {
 	const tabs = page.getByTestId('workspace-tabs');
 	await tabs.getByRole('button', { name: 'Close tab' }).last().click();
@@ -113,21 +106,23 @@ export async function closeSplit(page: Page): Promise<void> {
 	await expect(headers, 'the workspace is back to one panel').toHaveCount(1);
 }
 
-/** Make the first panel (with `last`, the last panel) one of `type`, and give it `state` when set. */
+/** Make the first panel (with `last`, the last panel) one of `type`, with `state` and `node` when set; returns its id. */
 export async function setPanelType(
 	page: Page,
 	type: string,
-	{ last = false, state }: { last?: boolean; state?: Record<string, unknown> } = {}
-): Promise<void> {
-	await page.evaluate(
-		([type, last, state]) => {
+	{ last = false, state, node }: { last?: boolean; state?: Record<string, unknown>; node?: string } = {}
+): Promise<string> {
+	return page.evaluate(
+		([type, last, state, node]) => {
 			const g = (window as any).goofi;
 			const panels = g.query.panels();
 			const id = panels[last ? panels.length - 1 : 0].panelId;
 			g.commands.setPanelType(id, type);
 			if (state) g.commands.setPanelState(id, state);
+			if (node) g.commands.bindNodeToPanel(id, node);
+			return id;
 		},
-		[type, last, state] as const
+		[type, last, state, node] as const
 	);
 }
 
@@ -135,7 +130,7 @@ export async function setPanelType(
  * Put the sole panel back on the node editor. A panel's type is a field in the RUNNING PATCH like
  * a split or a tab, so a spec that switches it and leaves early hands every later spec on that
  * worker a page with no canvas on it — and the red lands on whichever project measures a viewer
- * next. The `finally` half of the contract `waitForApp` hands back at the other end.
+ * next.
  */
 export async function restorePanelType(page: Page): Promise<void> {
 	await setPanelType(page, DEFAULT_PANEL_TYPE);

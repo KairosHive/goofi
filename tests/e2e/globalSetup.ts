@@ -9,21 +9,17 @@ type Backend = { child: ChildProcess; port: number; log: string };
 /**
  * One PREBUILT backend per worker slot, on `BASE_PORT + slot`.
  *
- * This replaces `webServer`, which can only ever spawn one — and one backend is why the suite ran
- * `workers: 1`. A single backend is shared variable state (`waitForApp` in `lib/app.ts`, which hands
- * back the patch, is written against exactly that), so a second worker against it trips it:
- * measured, `--workers=4` on the shared backend failed 132 of 343. A backend per SLOT keeps the
- * contract intact rather than weakening it — a worker still owns its backend alone, so every
- * intra-worker ordering assumption survives; only a cross-worker one would not, and the suite has none.
+ * A backend is shared variable state (`waitForApp` in `lib/app.ts`, which hands back the patch, is
+ * written against exactly that), so a worker owns its backend alone: every intra-worker ordering
+ * assumption holds; only a cross-worker one would not, and the suite has none.
  *
  * There is deliberately NO `/dev/shm` sweep here. Unlinking a same-user tmpfs file never fails,
  * so a JS sweep cannot tell a corpse from a LIVE sibling's segment — it once severed a running
  * dev server's wires, silently. The fleet's own boots reclaim what the last run's SIGKILL left,
  * through the session sweep, which reads the lock that says a session is dead.
  *
- * Backend stdout also moves here: `webServer: { stdout: 'pipe' }` interleaved it into the report;
- * N of those would be unreadable even if Playwright offered it. Each backend gets its own log file
- * instead, and the directory is announced at start so a red test still has somewhere to look.
+ * Each backend logs to its own file, and the directory is announced at start so a red test still
+ * has somewhere to look.
  */
 export default async function spawnFleet(config: FullConfig): Promise<() => Promise<void>> {
 	if (!fs.existsSync(BIN))
