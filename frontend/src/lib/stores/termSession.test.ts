@@ -1,111 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TerminalLike } from './termSession';
-
-/** A stand-in for xterm's own element: what `open()` BUILDS and every later attach moves. */
-class FakeEl {
-	kids: unknown[] = [];
-	constructor(readonly name: string) {}
-	appendChild(c: unknown): void {
-		this.kids.push(c);
-	}
-	replaceChildren(...kids: unknown[]): void {
-		this.kids = kids;
-	}
-}
-
-/** A stand-in for xterm's `Terminal` — the calls the session drives, recorded. `open` builds an
- * element and, like the real one from 5.3 on, does nothing at all once it has. */
-class FakeTerm implements TerminalLike {
-	element: HTMLElement | undefined;
-	written: string[] = [];
-	opened: unknown[] = [];
-	size: [number, number] | null = null;
-	disposed = false;
-	fits: { cols: number; rows: number } | undefined;
-	private typed: ((d: string) => void) | null = null;
-	open(el: HTMLElement): void {
-		this.opened.push(el);
-		// xterm's own `open` BUILDS its element and inserts it into the parent — which is how a
-		// first-time-open session lands beside a terminal the host was already showing.
-		this.element ??= new FakeEl('xterm') as unknown as HTMLElement;
-		(el as unknown as FakeEl).appendChild(this.element);
-	}
-	write(d: Uint8Array | string): void {
-		this.written.push(typeof d === 'string' ? d : new TextDecoder().decode(d));
-	}
-	resize(cols: number, rows: number): void {
-		this.size = [cols, rows];
-	}
-	onData(cb: (d: string) => void): { dispose(): void } {
-		this.typed = cb;
-		return { dispose() {} };
-	}
-	proposeDimensions(): { cols: number; rows: number } | undefined {
-		return this.fits;
-	}
-	dispose(): void {
-		this.disposed = true;
-	}
-	/** The user pressing a key. */
-	type(s: string): void {
-		this.typed?.(s);
-	}
-}
-
-/** A stand-in for the browser's `WebSocket`. It starts CONNECTING, because the panel's first
- * resize arrives inside the handshake. */
-class FakeSocket {
-	static all: FakeSocket[] = [];
-	static CONNECTING = 0;
-	static OPEN = 1;
-	binaryType = '';
-	readyState = 0;
-	sent: unknown[] = [];
-	closed = false;
-	private listeners: Record<string, ((e: unknown) => void)[]> = {};
-	constructor(readonly url: string) {
-		FakeSocket.all.push(this);
-	}
-	addEventListener(t: string, cb: (e: unknown) => void): void {
-		(this.listeners[t] ??= []).push(cb);
-	}
-	send(d: unknown): void {
-		this.sent.push(d);
-	}
-	close(): void {
-		this.closed = true;
-		this.readyState = 3;
-	}
-	/** The handshake completing. */
-	open(): void {
-		this.readyState = 1;
-		for (const cb of this.listeners.open ?? []) cb({});
-	}
-	/** The connection going away under us — a backend restart, a dropped link. */
-	drop(): void {
-		this.readyState = 3;
-		for (const cb of this.listeners.close ?? []) cb({});
-	}
-	/** A frame from the manager. */
-	deliver(data: unknown): void {
-		for (const cb of this.listeners.message ?? []) cb({ data });
-	}
-	/** Everything this socket sent, JSON control frames parsed. */
-	control(): Record<string, unknown>[] {
-		return this.sent
-			.filter((s): s is string => typeof s === 'string')
-			.map((s) => JSON.parse(s) as Record<string, unknown>);
-	}
-}
+import { FakeEl, FakeSocket, FakeTerm, stubSockets } from '$lib/test/socket';
 
 let mod: typeof import('./termSession');
 let term: FakeTerm;
 
 beforeEach(async () => {
 	vi.resetModules();
-	FakeSocket.all = [];
-	vi.stubGlobal('WebSocket', FakeSocket as unknown as typeof WebSocket);
-	vi.stubGlobal('location', { protocol: 'http:', host: 'here:8000' });
+	stubSockets();
 	mod = await import('./termSession');
 	term = new FakeTerm();
 });
@@ -266,8 +167,7 @@ describe('the terminal store', () => {
 	});
 
 	// One host, one terminal. A panel switching instances keeps its host element (`{#if id}` never
-	// goes false), so an attach that only appended stacked the incoming terminal underneath the
-	// outgoing one — both live, the old one still on screen.
+	// goes false), so an attach replaces what the host shows.
 	it('draws into a host ALONE, so switching instances does not stack two terminals', () => {
 		const host = el('panel');
 		const first = mod.termSession('a', () => term);
@@ -285,8 +185,6 @@ describe('the terminal store', () => {
 		expect(term.opened, 'never opened twice').toHaveLength(1);
 	});
 
-	// A socket that closed under us is not a socket. Nothing nulled it, so `attach`'s `if (!this.ws)`
-	// saw one and reused a CLOSED connection — a terminal that stayed dead until the page reloaded.
 	it('opens a fresh socket when the panel is shown again after the link dropped', () => {
 		const s = mod.termSession('abc', () => term);
 		sock().open();

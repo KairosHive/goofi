@@ -1,7 +1,7 @@
 /** What a viewer says about the point under the pointer: each kind defines its own probe, and
  * the feed draws the answer. Positions are in the body's layout px. */
 import type { ArrayData } from '$lib/codec/decode';
-import type { LineData, Range } from '$lib/plotluck';
+import { mapped, type LineData, type Range } from '$lib/plotluck';
 import { sampleRange, toUnit } from './depth';
 import { formatTick } from './format';
 
@@ -45,10 +45,6 @@ function coord(v: number, names: string[] | null): string {
 	return Number.isInteger(v) ? String(v) : formatTick(v);
 }
 
-function log(v: number, on: boolean): number {
-	return on ? Math.log10(v) : v;
-}
-
 export interface LineAxes {
 	logX: boolean;
 	logY: boolean;
@@ -68,17 +64,17 @@ export function lineProbe(data: LineData, range: Range, axes: LineAxes, names: L
 	// One row of positions shared by every series; a trajectory's per-row xs take `trajectoryProbe`.
 	const xs = data.xs as ArrayLike<number> | null | undefined;
 	const xAt = (i: number) => (xs ? xs[i] : i + base);
-	const x0 = log(range.xMin, axes.logX);
-	const x1 = log(range.xMax, axes.logX);
-	const y0 = log(range.yMin, axes.logY);
-	const y1 = log(range.yMax, axes.logY);
+	const x0 = mapped(range.xMin, axes.logX);
+	const x1 = mapped(range.xMax, axes.logX);
+	const y0 = mapped(range.yMin, axes.logY);
+	const y1 = mapped(range.yMax, axes.logY);
 	return (px, py, box) => {
 		const pad = box.pad;
 		const w = box.w - 2 * pad;
 		const h = box.h - 2 * pad;
 		if (m === 0 || w <= 0 || h <= 0) return null;
-		const toPx = (x: number) => pad + ((log(x, axes.logX) - x0) / (x1 - x0 || 1)) * w;
-		const toPy = (y: number) => pad + (1 - (log(y, axes.logY) - y0) / (y1 - y0 || 1)) * h;
+		const toPx = (x: number) => pad + ((mapped(x, axes.logX) - x0) / (x1 - x0 || 1)) * w;
+		const toPy = (y: number) => pad + (1 - (mapped(y, axes.logY) - y0) / (y1 - y0 || 1)) * h;
 		// The first vertex at or right of the pointer, then outward while the x distance allows.
 		let lo = 0;
 		let hi = m;

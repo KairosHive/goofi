@@ -1,20 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FakeControl } from '$lib/test/fakeControl';
 import { HarnessStore } from './harness.svelte';
-import { endTermSession, liveTermSessions, termSession, type TerminalLike } from './termSession';
+import { endTermSession, liveTermSessions, termSession } from './termSession';
 import { notify } from './notify.svelte';
-import type { GraphSnapshot, HarnessRoster } from '$lib/api/control';
-
-/** A terminal that needs no DOM — the session store's own test drives the real behaviour. */
-const fakeTerm = (): TerminalLike => ({
-	element: undefined,
-	open: () => {},
-	write: () => {},
-	resize: () => {},
-	onData: () => ({ dispose: () => {} }),
-	proposeDimensions: () => undefined,
-	dispose: () => {}
-});
+import type { HarnessRoster } from '$lib/api/control';
+import { snapshot } from '$lib/test/store';
+import { FakeTerm, stubSockets } from '$lib/test/socket';
 
 type Row = [string, HarnessRoster['instances'][number]['state'], number?];
 
@@ -23,11 +14,7 @@ const roster = (...ids: Row[]): HarnessRoster => ({
 	agents: [{ name: 'claude', command: 'claude' }]
 });
 
-const hello = (h: HarnessRoster) =>
-	({
-		event: 'hello',
-		payload: { harnesses: h } as unknown as GraphSnapshot
-	}) as const;
+const hello = (h: HarnessRoster) => ({ event: 'hello', payload: snapshot({ harnesses: h }) }) as const;
 
 describe('the harness roster', () => {
 	it('is seeded by the snapshot and replaced by every harness_changed', () => {
@@ -40,7 +27,7 @@ describe('the harness roster', () => {
 		expect(h.agents[0].name).toBe('claude');
 
 		// A dead harness is not part of the app's roster: it has no interactivity and no state left,
-		// so it is dropped rather than kept as a frozen screen (user, 2026-08-10).
+		// so it is dropped rather than kept as a frozen screen.
 		ctl.emit({ event: 'harness_changed', payload: roster(['a', 'exited', 0], ['b', 'running']) });
 		expect(h.instances.map((i) => i.id)).toEqual(['b']);
 		expect(h.instances.length).toBe(1);
@@ -50,18 +37,8 @@ describe('the harness roster', () => {
 		const ctl = new FakeControl();
 		const h = new HarnessStore(ctl);
 		ctl.emit(hello(roster(['a', 'running'])));
-		vi.stubGlobal(
-			'WebSocket',
-			class {
-				binaryType = '';
-				readyState = 3;
-				addEventListener(): void {}
-				send(): void {}
-				close(): void {}
-			}
-		);
-		vi.stubGlobal('location', { protocol: 'http:', host: 'h' });
-		termSession('a', fakeTerm);
+		stubSockets();
+		termSession('a', () => new FakeTerm());
 		h.mount('panel-1');
 		expect(h.instanceFor('panel-1')).toBe('a');
 
@@ -163,15 +140,8 @@ describe('the harness roster', () => {
 		const ctl = new FakeControl();
 		const h = new HarnessStore(ctl);
 		ctl.emit(hello(roster(['a', 'running'])));
-		vi.stubGlobal('WebSocket', class {
-			binaryType = '';
-			readyState = 3;
-			addEventListener(): void {}
-			send(): void {}
-			close(): void {}
-		});
-		vi.stubGlobal('location', { protocol: 'http:', host: 'h' });
-		termSession('a', fakeTerm);
+		stubSockets();
+		termSession('a', () => new FakeTerm());
 		h.mount('panel-1');
 		expect(liveTermSessions()).toEqual(['a']);
 

@@ -1,22 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { FakeControl } from '$lib/test/fakeControl';
 import { seed, type DocSeed } from '$lib/test/docSeed';
-import { GraphStore } from './graph.svelte';
 import { history } from './history.svelte';
 import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
-import { arrayType, snapshot } from '$lib/test/store';
+import { arrayType, boot, snapshot } from '$lib/test/store';
 
 /** A fresh backend session is a generation boundary: the projections built from the old document
  * must fall even when the new graph is empty. The fixture must therefore deliver an EMPTY
  * document; one with content would reconcile through the ordinary path and pass against the bug. */
 describe('GraphStore — a new backend session clears what the old one drew', () => {
 	it('clears every document-derived projection, even when the fresh doc changes no type', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
-		fc.emit({ event: 'hello', payload: snap('sess1') });
-
-		hydrate(fc, { out: { collapsed: true, kind: 'image' } });
+		const { fc, g, d } = boot(catalog(), { instance_id: 'sess1' });
+		hydrate(d, { out: { collapsed: true, kind: 'image' } });
 		expect(g.nodes.length, 'precondition: the old session is on screen').toBe(2);
 		expect(g.links.length).toBe(1);
 		// Collapsed, not expanded: `isSlotExpanded` answers true for a slot with no stored flag, so a
@@ -28,7 +22,7 @@ describe('GraphStore — a new backend session clears what the old one drew', ()
 		// carries an empty document — which is the case a reset has to survive, because nothing in
 		// the arriving document mentions the old session's uids at all.
 		fc.emit({ event: 'hello', payload: snap('sess2') });
-		seed(fc);
+		const fresh = seed(fc);
 
 		expect(g.nodes, 'nodes').toEqual([]);
 		expect(g.links, 'links').toEqual([]);
@@ -38,7 +32,7 @@ describe('GraphStore — a new backend session clears what the old one drew', ()
 
 		// The new session mints `n1` again, and what it draws is the fresh document's alone: no kind,
 		// and a slot that starts open.
-		hydrate(fc);
+		hydrate(fresh);
 		expect(slotView(g.nodeById('n1'), 'out').kind, 'per-uid inline view state').toBeUndefined();
 		expect(isSlotExpanded(g.nodeById('n1'), 'out'), 'per-uid slot expansion is at its default').toBe(
 			true
@@ -48,11 +42,8 @@ describe('GraphStore — a new backend session clears what the old one drew', ()
 	it('leaves a same-session reconnect alone', () => {
 		// The other half: a transient drop re-delivers `hello` with the SAME instance_id, and the
 		// replica is still valid. Clearing there would blank the canvas on every reconnect.
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
-		fc.emit({ event: 'hello', payload: snap('sess1') });
-		hydrate(fc);
+		const { fc, g, d } = boot(catalog(), { instance_id: 'sess1' });
+		hydrate(d);
 
 		fc.emit({ event: 'hello', payload: snap('sess1') });
 
@@ -65,10 +56,7 @@ describe('GraphStore — a new backend session clears what the old one drew', ()
 		// A reloaded tab keeps its actor, so the manager still holds its steps and the hello says
 		// so. The reset a first hello runs must not win over the labels it arrived with.
 		history().reset();
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
-		fc.emit({ event: 'hello', payload: { ...snap('sess1'), history: { undo: 'Add node', redo: null } } });
+		const { fc } = boot(catalog(), { instance_id: 'sess1', history: { undo: 'Add node', redo: null } });
 
 		expect(history().undoLabel, 'the undo on top at the manager').toBe('Add node');
 		expect(history().canUndo).toBe(true);
@@ -81,8 +69,8 @@ describe('GraphStore — a new backend session clears what the old one drew', ()
 
 /** Two nodes and a link, the way the manager sends them. `viewers` rides `n1` when the caller wants
  * the session to have view state to lose (the leaf is a JSON string, as the projection writes it). */
-function hydrate(fc: FakeControl, viewers?: Record<string, unknown>): DocSeed {
-	return seed(fc).patch({
+function hydrate(d: DocSeed, viewers?: Record<string, unknown>): DocSeed {
+	return d.patch({
 		nodes: {
 			n1: {
 				type: 'Oscillator',

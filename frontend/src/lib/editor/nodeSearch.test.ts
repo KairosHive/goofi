@@ -10,7 +10,6 @@ import {
 } from './nodeSearch';
 import type { NodeTypeInfo } from '$lib/api/control';
 import { typeInfo } from '$lib/test/typeInfo';
-import { nodeTypeSource } from './nodeTypeSource';
 
 const node = (type: string, tags: NodeTypeInfo['tags'], doc = '') =>
 	typeInfo({ type, tags, doc });
@@ -119,7 +118,6 @@ describe('search reaches the tree a node came from', () => {
 	// search for its own name, which is every row of it at once.
 	it('still finds a greyed node by its bundle', () => {
 		const greyed = typeInfo({ type: 'signal:PhiId', bundle: 'complexity', available: false });
-		expect(nodeTypeSource(greyed)).toBe('unavailable');
 		expect(order([greyed], 'complexity')).toEqual(['signal:PhiId']);
 	});
 });

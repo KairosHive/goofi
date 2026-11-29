@@ -54,7 +54,6 @@
 		machine,
 		accept,
 		viewKey = '',
-		literal = false,
 		...rest
 	}: HTMLAttributes<HTMLDivElement> & {
 		paramName: string;
@@ -72,7 +71,7 @@
 		onCommit: (value: unknown) => unknown;
 		/** A step of a drag on the value, ahead of its commit. */
 		onPreview?: (value: number | number[]) => unknown;
-		/** Absent on a literal row, which takes no source. */
+		/** Absent on a literal row — a machine attribute's value — with no source to pick, trigger or learn. */
 		onSetSource?: (source: SourcePatch) => void;
 		/** One element of a vector: its literal into its dimension, and its own source. */
 		onCommitElement?: (index: number, value: number) => unknown;
@@ -90,8 +89,6 @@
 		accept?: (source: DragSource) => boolean;
 		/** `uid/group/name`, under which a colour's view (picker or vector) is remembered. */
 		viewKey?: string;
-		/** A value alone — a machine attribute's — with no source to pick, trigger or learn. */
-		literal?: boolean;
 	} = $props();
 
 	const learnId = $props.id();
@@ -108,7 +105,7 @@
 	/** A row with nothing of its own to show. */
 	const NONE: Omit<RowPlan, 'face'> & { face: null } = { face: null, viewSwitch: false, disabled: false, list: false, elements: false, source: false, foot: false };
 	/** Every part the row shows, from the descriptor and the reader's view; see `rowPlan`. */
-	const plan = $derived(descriptor ? rowPlan(descriptor, { individual: uiStore.paramView[viewKey] === 'individual', sources: !literal, entrySources: onSetElementSource !== undefined }) : NONE);
+	const plan = $derived(descriptor ? rowPlan(descriptor, { individual: uiStore.paramView[viewKey] === 'individual', sources: onSetSource !== undefined, entrySources: onSetElementSource !== undefined }) : NONE);
 	/** The form the row takes a dropped value in: a text, one number, or a list for a whole vector. */
 	const tag = $derived<DragTag>(descriptor?.type === 'string' ? 'text' : descriptor && isList(descriptor) ? 'list' : 'number');
 	/** What lands a dropped value's expression: the whole's source, or one entry's. */
@@ -118,7 +115,7 @@
 	};
 	/** The row is one target while it has one source; opened as entries, each entry is its own. */
 	const target = $derived<DropTargetOptions | null>(
-		literal || !descriptor || plan.elements ? null : { tags: [tag], accept, onDrop: lands((s) => onSetSource?.(s)) }
+		!onSetSource || !descriptor || plan.elements ? null : { tags: [tag], accept, onDrop: lands((s) => onSetSource?.(s)) }
 	);
 	const armed = $derived(target !== null && engine.source !== null && takes(target, engine.source) !== null);
 	const over = $derived(row !== undefined && engine.isOver(row));
@@ -184,7 +181,7 @@
 	}
 	/** The row's menu, from a right click or a held touch: LFO and Noise on a numeric row, and the pick. */
 	function menuItems(): MenuItem[] {
-		if (literal || !descriptor || !onSetSource) return [];
+		if (!descriptor || !onSetSource) return [];
 		const items: MenuItem[] = isNumeric(descriptor)
 			? [
 					{ label: 'LFO', action: () => modulate('lfo') },
@@ -212,7 +209,7 @@
 	 * act on the row under the pointer, or failing that the one holding the focus. */
 	function onKey(event: KeyboardEvent): void {
 		const d = descriptor;
-		if (literal || !d || !row || menu) return;
+		if (!onSetSource || !d || !row || menu) return;
 		if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing) return;
 		const key = event.key;
 		if (!['l', 'n', 'r', 'x', 'c', 'e'].includes(key) || isTextEditingTarget(event.target)) return;
@@ -220,7 +217,6 @@
 		const focused = (event.target as Element | null)?.closest?.('.pf-param') === row && !document.querySelector('.pf-param:hover');
 		if (!hovered && !focused) return;
 		if (key === 'c' || key === 'e') {
-			if (!onSetSource) return;
 			event.preventDefault();
 			choose(key === 'c' ? 'constant' : 'expression');
 		} else if (key === 'r') {
@@ -239,7 +235,7 @@
 				return d.int ? Math.min(max, min + Math.floor(fraction * (max - min + 1))) : min * (1 - fraction) + max * fraction;
 			};
 			onCommit(Array.isArray(d.value) ? d.value.map(draw) : draw());
-		} else if (onSetSource) {
+		} else {
 			event.preventDefault();
 			modulate(key === 'l' ? 'lfo' : 'nse');
 		}
@@ -248,9 +244,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-{#if menu}
-	<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-{/if}
+<ContextMenu bind:menu />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -303,7 +297,6 @@
 		{label}
 		doc={descriptor?.doc ?? undefined}
 		expanded={open}
-		stretchSummary
 		onExpand={openable ? toggle : undefined}
 	>
 		<!-- `display: contents` so the face inherits WITHOUT laying out: Field requires paired controls to

@@ -4,7 +4,7 @@
 	import { MODULES } from './registry';
 	import type { SettingDescriptor } from './module';
 	import type { ViewBinding } from './viewBinding';
-	import { Field, FieldGrid, EmptyState, Icon, IconButton, NumberInput, Popover, ScrollArea, Select, Toggle } from '$lib/ui';
+	import { Field, FieldGrid, Icon, IconButton, NumberInput, Popover, ScrollArea, Select, Toggle } from '$lib/ui';
 
 	let { binding }: { binding: ViewBinding } = $props();
 
@@ -32,11 +32,6 @@
 	<Popover {anchor} {open} onDismiss={() => (open = false)} role="group" aria-label="viewer settings" class="vs-menu" data-testid="viewer-settings-menu">
 		<div class="vs-body">
 			<ScrollArea>
-				{#if schema.length === 0}
-					<EmptyState>
-						{#snippet hint()}No settings{/snippet}
-					</EmptyState>
-				{/if}
 				<FieldGrid>
 					{#each schema.filter(visible) as s (s.key)}
 						<Field label={s.label} row>

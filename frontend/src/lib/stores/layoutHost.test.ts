@@ -145,8 +145,7 @@ describe('a frozen gesture is a layout command', () => {
 	});
 
 	it('writes a panel that lives on a page in the background', async () => {
-		// The replica is page-agnostic, and the façade an agent drives addresses any panel. Scoping
-		// the lookup to the page in FRONT made a write to any other one silently do nothing.
+		// The replica is page-agnostic, and the façade an agent drives addresses any panel.
 		const ws = boot([...split(), tab('tab-7', 'Second', 'panel-8', 'viewer')]);
 		ws.linkNodeToPanel('panel-8', 'a1b2');
 		await Promise.resolve();
@@ -177,8 +176,7 @@ describe('a frozen gesture is a layout command', () => {
 
 	it('…and forward all the same when the delta BEATS the answer', async () => {
 		// The two race, and a `place_panel` that also types its panel is two round trips wide — long
-		// enough that the tab is usually drawn before the ids come back. Waiting for a later sync that
-		// nothing is going to send left the new tab sitting behind the one it was added from.
+		// enough that the tab is usually drawn before the ids come back.
 		const ws = boot();
 		fc.setCallResult('layout panel add', { tab: 'tab-3', id: 'panel-4' });
 		ws.addTab('variables');
@@ -255,9 +253,8 @@ describe('a frozen gesture is a layout command', () => {
 	});
 
 	it('asks for NO tab name — the strip it would have to guess at is the manager’s', async () => {
-		// This used to claim `Tab n` here, with an in-flight reservation set, because three taps
-		// inside one round trip would otherwise all ask for the same free name. The manager sees the
-		// whole strip under the lock the add runs on, so the race has nowhere to happen.
+		// The manager sees the whole strip under the lock the add runs on, so taps inside one round
+		// trip cannot race for one free name.
 		const ws = boot();
 		ws.addTab();
 		ws.addTab();
@@ -374,9 +371,7 @@ describe('viewpoint stays here', () => {
 		expect(ws.state.activeWorkspaceId).toBe('tab-7');
 		expect(ws.viewpoint().tab).toBe('tab-7');
 
-		// A maximize belongs to the PAGE it happened on. Looking at another tab used to end it —
-		// switching focused that page's first panel, and focusing cleared the one maximize the whole
-		// client had — so a user came back to a layout they had already put away.
+		// A maximize belongs to the PAGE it happened on: looking at another tab does not end it.
 		ws.selectTab('tab-1');
 		expect(ws.maximizedPanelId, 'the other page is showing its layout').toBeNull();
 		ws.toggleMaximize('panel-3');

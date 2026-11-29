@@ -1,33 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ParamLive, type LiveSource } from './paramLive';
+import { FakeSocket, stubSockets } from '$lib/test/socket';
 
-/** A stand-in for the browser's `WebSocket`, CONNECTING at birth as a real one is. */
-class FakeSocket {
-	static all: FakeSocket[] = [];
-	readyState = 0;
-	closed = false;
-	private listeners: Record<string, ((e: unknown) => void)[]> = {};
-	constructor(readonly url: string) {
-		FakeSocket.all.push(this);
-	}
-	addEventListener(t: string, cb: (e: unknown) => void): void {
-		(this.listeners[t] ??= []).push(cb);
-	}
-	close(): void {
-		this.closed = true;
-		this.readyState = 3;
-		for (const cb of this.listeners.close ?? []) cb({});
-	}
-	deliver(data: unknown): void {
-		for (const cb of this.listeners.message ?? []) cb({ data });
-	}
-}
-
-beforeEach(() => {
-	FakeSocket.all = [];
-	vi.stubGlobal('WebSocket', FakeSocket as unknown as typeof WebSocket);
-	vi.stubGlobal('location', { protocol: 'http:', host: 'here:8000' });
-});
+beforeEach(stubSockets);
 afterEach(() => vi.unstubAllGlobals());
 
 const seen: [string, LiveSource][] = [];
@@ -72,7 +47,7 @@ describe('the live param plane', () => {
 			await Promise.resolve();
 			expect(FakeSocket.all).toHaveLength(1);
 			expect(FakeSocket.all[0].closed).toBe(false);
-			FakeSocket.all[0].close();
+			FakeSocket.all[0].drop();
 			await vi.advanceTimersByTimeAsync(500);
 			expect(FakeSocket.all).toHaveLength(2);
 			FakeSocket.all[1].deliver(JSON.stringify({ node: 'n1', values: { lfo: { frequency: 4 } } }));
@@ -81,7 +56,7 @@ describe('the live param plane', () => {
 			b();
 			await Promise.resolve();
 			expect(FakeSocket.all[1].closed).toBe(false);
-			FakeSocket.all[1].close();
+			FakeSocket.all[1].drop();
 			c();
 			await Promise.resolve();
 			await vi.advanceTimersByTimeAsync(1000);

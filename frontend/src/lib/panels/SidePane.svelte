@@ -246,46 +246,44 @@
 	}
 
 	/* PORTRAIT — the bottom sheet, and the whole of it. The question is asked of the HOST PANEL, not
-	   of the viewport. The `@media all` no-op keeps a touch-only flip a one-line edit. */
-	@media all {
-		@container (orientation: portrait) {
-			.side-panel {
-				--pane-axis: y;
-				--pane-size: clamp(10%, var(--pane-h, 60%), 90%);
-				width: auto;
-				height: var(--pane-size);
-				/* `--kb-inset` is the soft keyboard's overlap, which CSS cannot see. */
-				margin-bottom: var(--kb-inset, 0px);
-				padding-bottom: var(--safe-bottom);
-				border-left: none;
-				border-top: 1px solid var(--border);
-				box-shadow: var(--shadow-sheet);
-			}
-			.side-panel:not(.open) {
-				width: auto;
-				height: 0;
-				padding-bottom: 0;
-			}
-			.resize-handle {
-				left: 0;
-				right: 0;
-				top: -4px;
-				bottom: auto;
-				width: auto;
-				height: 8px;
-				cursor: row-resize;
-			}
-			/* Turning the seam is ALL this branch says about it; how it PAINTS is modality's above. */
-			.resize-handle::after {
-				inset: 3px 0 auto 0;
-				width: var(--grab-len, 100%);
-				height: 2px;
-			}
-			/* The band turns; it leans outward on both geometries, away from the pane's own controls. */
-			@media (hover: none) and (pointer: coarse) {
-				.resize-handle::before {
-					inset: -36px 0 0 0;
-				}
+	   of the viewport. */
+	@container (orientation: portrait) {
+		.side-panel {
+			--pane-axis: y;
+			--pane-size: clamp(10%, var(--pane-h, 60%), 90%);
+			width: auto;
+			height: var(--pane-size);
+			/* `--kb-inset` is the soft keyboard's overlap, which CSS cannot see. */
+			margin-bottom: var(--kb-inset, 0px);
+			padding-bottom: var(--safe-bottom);
+			border-left: none;
+			border-top: 1px solid var(--border);
+			box-shadow: var(--shadow-sheet);
+		}
+		.side-panel:not(.open) {
+			width: auto;
+			height: 0;
+			padding-bottom: 0;
+		}
+		.resize-handle {
+			left: 0;
+			right: 0;
+			top: -4px;
+			bottom: auto;
+			width: auto;
+			height: 8px;
+			cursor: row-resize;
+		}
+		/* Turning the seam is ALL this branch says about it; how it PAINTS is modality's above. */
+		.resize-handle::after {
+			inset: 3px 0 auto 0;
+			width: var(--grab-len, 100%);
+			height: 2px;
+		}
+		/* The band turns; it leans outward on both geometries, away from the pane's own controls. */
+		@media (hover: none) and (pointer: coarse) {
+			.resize-handle::before {
+				inset: -36px 0 0 0;
 			}
 		}
 	}

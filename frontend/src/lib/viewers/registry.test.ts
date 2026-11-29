@@ -147,10 +147,6 @@ describe('isRenderable', () => {
 		expect(isRenderable('image', spec(4, 4, 3), {})).toBe(true);
 		expect(isRenderable('image', spec(4, 4, 5), {})).toBe(false);
 	});
-
-	it('a non-array frame is always renderable by its own dedicated viewer', () => {
-		expect(isRenderable('string', null, {})).toBe(true);
-	});
 });
 
 describe('resolveSettings', () => {

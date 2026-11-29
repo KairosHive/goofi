@@ -10,3 +10,9 @@ export function isTextEditingTarget(target: EventTarget | null): boolean {
 	return tag === 'TEXTAREA' || tag === 'SELECT';
 }
 const NO_TEXT = new Set(['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file']);
+
+/** An action for a field that opens to be typed over: it takes the focus with its text selected. */
+export function focusSelect(el: HTMLInputElement): void {
+	el.focus();
+	el.select();
+}

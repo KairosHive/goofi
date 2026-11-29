@@ -24,7 +24,6 @@
 	import IdentityBar from './IdentityBar.svelte';
 	import RenameField from './RenameField.svelte';
 	import { modeSegments } from './paramSeed';
-	import SubPatchInspector from '$lib/editor/SubPatchInspector.svelte';
 	import MetadataPanel from '$lib/editor/MetadataPanel.svelte';
 	import { matchParams, type ParamHit } from './paramSearch';
 	import {
@@ -371,7 +370,16 @@
 			{/if}
 
 			{#if node.subpatch}
-				<SubPatchInspector {node} />
+				{@const members = node.subpatch.memberCount}
+				<section class="pf-subpatch" data-testid="subpatch-inspector">
+					<div class="pf-members">
+						<span class="pf-glyph"><Icon name="group" /></span>
+						<Badge tone="accent">{members} member{members === 1 ? '' : 's'}</Badge>
+					</div>
+					<Button variant="ghost" data-testid="subpatch-expand-inspector" onclick={() => send('expand', (uid) => g.expandInstance(uid))}
+						>Expand (dissolve into nodes)</Button
+					>
+				</section>
 			{:else}
 				<div class="pf-tools" data-testid="param-filters">
 					<!-- Native, not `TextInput`: this filters per keystroke and owns Escape. -->
@@ -675,6 +683,22 @@
 		flex-direction: column;
 		padding: var(--space-6);
 		background: var(--surface-1);
+	}
+	.pf-subpatch {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-6);
+		min-width: 0;
+		padding: var(--space-6);
+	}
+	.pf-members {
+		display: flex;
+		gap: var(--space-6);
+		align-items: center;
+	}
+	.pf-glyph {
+		font-size: var(--fs-strong);
+		color: var(--accent);
 	}
 	.pf-empty-group {
 		color: var(--text-muted);

@@ -25,7 +25,7 @@ export { clamp, fixed } from './math';
 export { default as Dialog } from './Dialog.svelte';
 export { default as ConfirmDialog } from './ConfirmDialog.svelte';
 
-export { isTextEditingTarget } from './textEditing';
+export { isTextEditingTarget, focusSelect } from './textEditing';
 export { reveal, stepWrapped } from './listNav';
 
 export { default as Badge, type BadgeTone } from './Badge.svelte';

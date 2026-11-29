@@ -126,14 +126,14 @@
 </script>
 
 {#if g.demo}
-	<div class="panel-wrap recorder" data-testid="recorder-panel">
+	<div class="panel-wrap" data-testid="recorder-panel">
 		<EmptyState>
 			{#snippet title()}Recording is off in this demo{/snippet}
 			{#snippet hint()}A public goofi writes no files. Run goofi locally to record.{/snippet}
 		</EmptyState>
 	</div>
 {:else}
-<div class="panel-wrap recorder" data-testid="recorder-panel" use:dropTarget={{ id: panelId, tags: ['node'], onDrop: ({ source, at }) => chooseSlots(source.key, at) }}>
+<div class="panel-wrap" data-testid="recorder-panel" use:dropTarget={{ id: panelId, tags: ['node'], onDrop: ({ source, at }) => chooseSlots(source.key, at) }}>
 	<Bar>
 		{#snippet start()}
 			<StatusDot
@@ -245,17 +245,10 @@
 </div>
 {/if}
 
-{#if nodeMenu}
-	<ContextMenu x={nodeMenu.x} y={nodeMenu.y} items={nodeItems} onClose={() => (nodeMenu = null)} />
-{/if}
-{#if slotMenu}
-	<ContextMenu x={slotMenu.at.x} y={slotMenu.at.y} items={slotItems} closeOnSelect={false} onClose={applySlots} />
-{/if}
+<ContextMenu menu={nodeMenu && { ...nodeMenu, items: nodeItems }} onClose={() => (nodeMenu = null)} />
+<ContextMenu menu={slotMenu && { ...slotMenu.at, items: slotItems }} closeOnSelect={false} onClose={applySlots} />
 
 <style>
-	.recorder {
-		position: relative;
-	}
 	.elapsed,
 	.num {
 		font-family: var(--font-mono);

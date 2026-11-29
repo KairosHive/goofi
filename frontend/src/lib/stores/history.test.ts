@@ -47,7 +47,7 @@ describe('HistoryStore — a mirror of the manager', () => {
 	});
 });
 
-describe('HistoryStore — re-entrancy (report B13: held Ctrl+Z)', () => {
+describe('HistoryStore — re-entrancy (held Ctrl+Z)', () => {
 	beforeEach(() => history().reset());
 
 	const flips = (fc: FakeControl, op: string) => fc.recordedCalls().filter((c) => c.op === op);
@@ -68,7 +68,7 @@ describe('HistoryStore — re-entrancy (report B13: held Ctrl+Z)', () => {
 	});
 });
 
-describe('HistoryStore — the failure surface (#9)', () => {
+describe('HistoryStore — the failure surface', () => {
 	beforeEach(() => {
 		history().reset();
 		notify().clear();

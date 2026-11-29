@@ -345,7 +345,7 @@
 					<Button variant="ghost" size="sm" title="Unset: a playhead entering keeps what it holds" disabled={!isSet(w.state, w.attr)} data-testid="cell-unset"
 						onclick={() => editCell(w.state, w.attr, { values: { [w.attr]: null } })}>unset</Button>
 				</div>
-				<ParamField paramName={a.name} descriptor={descriptorFor(a, v)} literal viewKey={`${name}/cell/${w.attr}`}
+				<ParamField paramName={a.name} descriptor={descriptorFor(a, v)} viewKey={`${name}/cell/${w.attr}`}
 					onCommit={(x) => editCell(w.state, w.attr, { values: { [w.attr]: literalOf(x) } })}
 					onPreview={(x) => targets.forEach((t) => g.previewState(name, t, { values: { [w.attr]: x } }))} />
 				{#if a.kind.type === 'num'}
@@ -356,7 +356,7 @@
 						</Field>
 					</FieldGrid>
 					{#if env}
-						<ParamField paramName={`${a.name} envelope`} label="shape" descriptor={envelopeDescriptor(env)} literal viewKey={`${name}/cell/${w.attr}/envelope`}
+						<ParamField paramName={`${a.name} envelope`} label="shape" descriptor={envelopeDescriptor(env)} viewKey={`${name}/cell/${w.attr}/envelope`}
 							data-testid="state-attribute-envelope"
 							onCommit={(x) => editCell(w.state, w.attr, { envelopes: { [w.attr]: x } })}
 							onPreview={(x) => targets.forEach((t) => g.previewState(name, t, { envelopes: { [w.attr]: x as number[] } }))} />

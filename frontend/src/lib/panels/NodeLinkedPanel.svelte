@@ -75,9 +75,6 @@
 </div>
 
 <style>
-	.linked {
-		position: relative;
-	}
 	/* `gap: inherit` — the bar group's own gap, so the picker and these read as one row of siblings. */
 	.controls {
 		flex: 0 1 auto;

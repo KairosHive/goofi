@@ -1,13 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import type { FakeControl } from '$lib/test/fakeControl';
-import type { DocSeed } from '$lib/test/docSeed';
 import { history } from './history.svelte';
 import { boot } from '$lib/test/store';
-
-/** Seed a system variable the way the manager sends one. */
-function seedSystemVariable(d: DocSeed, name: string, value: number): void {
-	d.variable(name, { value, system: true });
-}
 
 // The server validates a variable op. This file covers the client's part: each mutator sends
 // the right op and payload, records one undo step and passes a rejection on.
@@ -24,7 +18,7 @@ describe('GraphStore variables mutators — the command surface the panel + agen
 
 	it('setVariableValue issues variable edit — the name and value, nothing else', async () => {
 		const { fc, g, d } = boot();
-		seedSystemVariable(d, 'signal.default_ufreq', 30);
+		d.variable('signal.default_ufreq', { value: 30, system: true });
 		await g.setVariableValue('signal.default_ufreq', 45);
 		expect(found(fc, 'variable entry edit')).toEqual({ name: 'signal.default_ufreq', value: 45 });
 	});

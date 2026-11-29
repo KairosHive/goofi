@@ -39,9 +39,8 @@ describe('a positioned SyntaxError anchors to its line', () => {
 });
 
 describe('a positionless error spans the document', () => {
-	// `expr.rs:37` verbatim — the raise D-X10's completion detail exists to prevent.
 	it('spans it all: ValueError', () => {
-		const msg = "ValueError: nd('spectrum0') is ambiguous: it has multiple outputs; use nd('spectrum0').slot";
+		const msg = "ValueError: nd('spectrum0') is ambiguous: it has multiple outputs; use nd('spectrum0').out.<slot>";
 		const d = expressionDiagnostics(msg, doc("nd('spectrum0') * 2"));
 		expect(d).toHaveLength(1);
 		expect([d[0].from, d[0].to]).toEqual([0, 19]);

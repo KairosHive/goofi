@@ -64,7 +64,6 @@ export interface ViewerModule {
 export function drawnNdim(kind: ViewerKind): [DimCmp, number][] {
 	const d = VIEWER_KINDS.find((k) => k.id === kind)?.draws;
 	if (!d) return [];
-	if (d[0] === d[1]) return [['eq', d[1]]];
 	return d[0] === 0 ? [['le', d[1]]] : [['ge', d[0]], ['le', d[1]]];
 }
 

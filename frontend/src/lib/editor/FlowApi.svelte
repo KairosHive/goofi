@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Bridges the SvelteFlow API up to the panel's <script>, which cannot call useSvelteFlow()
+	// Bridges the SvelteFlow API up to FlowCanvas's <script>, which cannot call useSvelteFlow()
 	// itself, and holds the one rule every flow canvas has for a selection. Render this inside
 	// <SvelteFlow> and bind the functions you need.
 	import { useStore, useSvelteFlow, type FitViewOptions, type Viewport } from '@xyflow/svelte';

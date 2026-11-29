@@ -10,8 +10,7 @@ export function literalFor(d: ParamDescriptor): string {
 	return JSON.stringify(v);
 }
 
-/** The source switch's face per mode, shared by the row's switch and the form's filter strip. */
-export const MODE_FACE: Record<ParamMode, { label: string; name: string }> = {
+const MODE_FACE: Record<ParamMode, { label: string; name: string }> = {
 	constant: { label: 'C', name: 'Constant' },
 	expression: { label: 'E', name: 'Expression' }
 };

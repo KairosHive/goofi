@@ -11,7 +11,6 @@
 		doc,
 		adornment,
 		expanded = false,
-		stretchSummary = false,
 		row = false,
 		onExpand,
 		class: klass = '',
@@ -25,11 +24,10 @@
 		adornment?: Snippet;
 		/** Whether what this row reveals is open; announced, and the hover is the one affordance. */
 		expanded?: boolean;
-		/** Extend the disclosure target to its positioned parent with isolated stacking. */
-		stretchSummary?: boolean;
 		/** One line, the control trailing the label, at any width. */
 		row?: boolean;
-		/** Makes the label a disclosure summary rather than a `<label>`. */
+		/** Makes the label a disclosure summary rather than a `<label>`, whose target fills the positioned
+		 * parent; that parent isolates its stacking. */
 		onExpand?: () => void;
 		children?: Snippet;
 	} = $props();
@@ -45,7 +43,6 @@
 		<button
 			type="button"
 			class="ui-field-label ui-field-summary"
-			class:stretched={stretchSummary}
 			aria-expanded={expanded}
 			tabindex="-1"
 			onclick={() => {
@@ -105,29 +102,23 @@
 		background: none;
 		font: inherit;
 		text-align: left;
-	}
-	.ui-field-summary:not(.stretched):focus-visible {
-		outline-offset: 2px;
-		border-radius: var(--radius-sm);
-	}
-	.ui-field-summary.stretched {
 		overflow: visible;
 	}
-	.ui-field-summary.stretched::before,
-	.ui-field-summary.stretched::after {
+	.ui-field-summary::before,
+	.ui-field-summary::after {
 		content: '';
 		position: absolute;
 		inset: 0;
 		border-radius: var(--radius-sm);
 	}
-	.ui-field-summary.stretched::after {
+	.ui-field-summary::after {
 		z-index: -1;
 		pointer-events: none;
 	}
-	.ui-field-summary.stretched:hover::after {
+	.ui-field-summary:hover::after {
 		background: var(--surface-3);
 	}
-	.ui-field-summary.stretched:focus-visible::before {
+	.ui-field-summary:focus-visible::before {
 		outline: var(--focus-width) solid var(--focus-ink);
 		outline-offset: 2px;
 	}

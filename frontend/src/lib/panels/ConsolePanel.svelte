@@ -96,7 +96,6 @@
 
 	/** The row's content floor in px, read from the same token and query the CSS floors with. */
 	function contentFloor(): number {
-		if (typeof window === 'undefined') return 0;
 		if (!window.matchMedia('(hover: none) and (pointer: coarse)').matches) return 0;
 		return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--hit')) || 0;
 	}
@@ -329,9 +328,6 @@
 	time { color: var(--text-muted); white-space: nowrap; font-size: var(--fs-micro); line-height: 16px; }
 	.row.warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 9%, transparent); }
 
-	.wrap {
-		position: relative;
-	}
 	/* A native div, not ScrollArea: the virtual scroller keeps its own DOM handle. */
 	.scroll {
 		flex: 1;

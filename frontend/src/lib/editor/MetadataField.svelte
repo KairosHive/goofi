@@ -7,8 +7,9 @@
 	const multiline = $derived(firstLine.length < inline.length);
 	let preview = $state<HTMLSpanElement>();
 	let overflow = $state(false);
-	let open = $state(false);
 	const expandable = $derived(multiline || overflow);
+	// A value that stops being expandable closes.
+	let open = $derived((void expandable, false));
 
 	function measure(): void {
 		if (preview) overflow = preview.scrollWidth > preview.clientWidth;
@@ -24,9 +25,6 @@
 		const observer = new ResizeObserver(measure);
 		observer.observe(preview);
 		return () => observer.disconnect();
-	});
-	$effect(() => {
-		if (!expandable) open = false;
 	});
 </script>
 

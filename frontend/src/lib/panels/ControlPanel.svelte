@@ -3,7 +3,7 @@
 <script lang="ts">
 	import type { PanelProps } from 'panelty';
 	import { asStateObject, beginDrag, type MenuItem } from 'panelty';
-	import { ContextMenu } from '$lib/ui';
+	import { ContextMenu, focusSelect } from '$lib/ui';
 	import { selection } from '$lib/stores/selection.svelte';
 	import { graph } from '$lib/stores/graph.svelte';
 	import { history } from '$lib/stores/history.svelte';
@@ -334,10 +334,6 @@
 		draft = gv.element;
 		renaming = gv.name;
 	}
-	function focusInput(el: HTMLInputElement): void {
-		el.focus();
-		el.select();
-	}
 
 	const learn = (gv: VariableView) => (variable: string, index: number) =>
 		void g.editControl(group, gv.element, { expression: `${variable}[${index}]` }).catch(() => {});
@@ -352,9 +348,7 @@
 	}
 </script>
 
-{#if menu}
-	<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-{/if}
+<ContextMenu bind:menu />
 
 <div class="panel-wrap" data-testid="control-panel" data-group={group} data-edit={edit} bind:this={wrap}>
 	<InstanceBar testid="control-tabs" items={tabs} active={group} onSelect={pick} onAdd={() => void addGroup()} onRename={nameGroup} onClose={(t) => void removeGroup(t)}>
@@ -460,7 +454,7 @@
 										if (e.key === 'Enter') e.currentTarget.blur();
 										else if (e.key === 'Escape') renaming = null;
 									}}
-									use:focusInput
+									use:focusSelect
 								/>
 							{:else}
 								<!-- svelte-ignore a11y_no_static_element_interactions -->

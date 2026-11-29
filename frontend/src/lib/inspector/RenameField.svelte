@@ -1,7 +1,7 @@
 <!-- A value that is a button until it is clicked, then a field: the one rename control, for a
      name in an identity bar, a playhead, or a number of the timeline. -->
 <script lang="ts">
-	import { MODE_ATTRS } from '$lib/ui';
+	import { MODE_ATTRS, focusSelect } from '$lib/ui';
 
 	let {
 		value,
@@ -37,10 +37,6 @@
 		// A draft nobody changed renames nothing, whatever the value has become meanwhile.
 		if (name !== began && name !== value) onRename(name);
 	}
-	function focusInput(el: HTMLInputElement): void {
-		el.focus();
-		el.select();
-	}
 </script>
 
 {#if editing}
@@ -61,7 +57,7 @@
 			else if (e.key === 'Escape') editing = false;
 		}}
 		data-testid={`${testid}-input`}
-		use:focusInput
+		use:focusSelect
 	/>
 {:else}
 	<button class="name" title="Click to rename" onclick={start} data-testid={testid}>{value}</button>
@@ -82,8 +78,7 @@
 		padding: 0;
 		cursor: text;
 		border-radius: var(--radius-sm);
-		/* The truncation is the BUTTON's own: `text-overflow` on the title reaches the text in it,
-		   never an overflowing child element, so a long name was cut mid-word with no ellipsis. */
+		/* The truncation is the BUTTON's own: `text-overflow` reaches the text in it, never a child. */
 		display: block;
 		max-width: 100%;
 		overflow: hidden;

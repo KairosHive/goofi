@@ -1,5 +1,5 @@
-<!-- One control widget, drawn by its kind: what a control panel's cell, a state card's row and an
-     attribute's default all put on screen. Values arrive as literals; a pad reads its own array. -->
+<!-- One control widget, drawn by its kind: what a control panel's cell puts on screen. Values arrive
+     as literals; a pad reads its own array. -->
 <script lang="ts">
 	import type { Literal } from '$lib/api/generated';
 	import type { ControlView } from '$lib/crdt/graphDoc';
@@ -13,8 +13,7 @@
 		onChange,
 		onInput,
 		image = null,
-		onStroke,
-		disabled = false
+		onStroke
 	}: {
 		control: ControlView;
 		value: Literal | null;
@@ -25,7 +24,6 @@
 		image?: ArrayData | null;
 		/** A pad's strokes; a pad with none to give is read-only. */
 		onStroke?: (ops: string) => void;
-		disabled?: boolean;
 	} = $props();
 
 	function num(v: Literal | null): number {
@@ -44,29 +42,29 @@
 </script>
 
 {#if c.kind === 'knob'}
-	<Knob {label} value={num(value)} min={c.min ?? 0} max={c.max ?? 1} step={c.step ?? 0} {disabled} {onChange} {onInput} />
+	<Knob {label} value={num(value)} min={c.min ?? 0} max={c.max ?? 1} step={c.step ?? 0} {onChange} {onInput} />
 {:else if c.kind === 'slider'}
-	<Slider value={num(value)} min={c.min ?? 0} max={c.max ?? 1} step={c.step} {disabled} {onChange} {onInput} />
+	<Slider value={num(value)} min={c.min ?? 0} max={c.max ?? 1} step={c.step} {onChange} {onInput} />
 {:else if c.kind === 'number'}
-	<NumberInput value={num(value)} min={c.min} max={c.max} step={c.step ?? 1} {disabled} aria-label={label} {onChange} />
+	<NumberInput value={num(value)} min={c.min} max={c.max} step={c.step ?? 1} aria-label={label} {onChange} />
 {:else if c.kind === 'toggle'}
-	<Toggle value={truth(value)} {disabled} onChange={(v) => onChange(v ? 1 : 0)} />
+	<Toggle value={truth(value)} onChange={(v) => onChange(v ? 1 : 0)} />
 {:else if c.kind === 'dropdown'}
-	<Select value={String(value ?? '')} options={c.options ?? []} {disabled} aria-label={label} {onChange} />
+	<Select value={String(value ?? '')} options={c.options ?? []} aria-label={label} {onChange} />
 {:else if c.kind === 'paint'}
-	<PaintPad value={image} disabled={disabled || !onStroke} onStroke={(ops) => onStroke?.(ops)} />
+	<PaintPad value={image} disabled={!onStroke} onStroke={(ops) => onStroke?.(ops)} />
 {:else if c.kind === 'vector'}
 	<div class="vector" role="group" aria-label={label}>
 		{#each nums(value) as v, i (i)}
-			<NumberInput value={v} min={c.min} max={c.max} step={c.step ?? 0.01} {disabled} aria-label={`${label}[${i}]`} onChange={(n) => onChange(withAt(i, n))} />
+			<NumberInput value={v} min={c.min} max={c.max} step={c.step ?? 0.01} aria-label={`${label}[${i}]`} onChange={(n) => onChange(withAt(i, n))} />
 		{/each}
 	</div>
 {:else if c.kind === 'color'}
-	<ColorPicker value={nums(value)} {disabled} aria-label={label} {onChange} {onInput} />
+	<ColorPicker value={nums(value)} aria-label={label} {onChange} {onInput} />
 {:else if c.kind === 'envelope'}
-	<EnvelopePanel value={nums(value)} max={c.max ?? 10} {disabled} {label} {onChange} {onInput} />
+	<EnvelopePanel value={nums(value)} max={c.max ?? 10} {label} {onChange} {onInput} />
 {:else}
-	<TextInput multiline value={String(value ?? '')} {disabled} aria-label={label} {onChange} {onInput} />
+	<TextInput multiline value={String(value ?? '')} aria-label={label} {onChange} {onInput} />
 {/if}
 
 <style>

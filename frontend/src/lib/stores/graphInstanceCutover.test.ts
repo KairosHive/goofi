@@ -1,16 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { FakeControl } from '$lib/test/fakeControl';
-import { seed } from '$lib/test/docSeed';
-import { GraphStore } from './graph.svelte';
 import { SCOPE_TYPE, BOUNDARY_SLOT, boundaryType } from '$lib/api/vocab';
 import { ROOT_ID } from '$lib/editor/subpatchScene';
 import type { NodeTypeInfo } from '$lib/api/control';
 import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
 import { liveCatalogue, machineCatalogue } from '$lib/inspector/expr/catalogue';
 import { fragmentOf, stateOf } from '$lib/machine/model';
-import { arrayType, boot, snapshot } from '$lib/test/store';
+import { arrayType, boot } from '$lib/test/store';
 
-/** Minimal catalog — its presence flips the store to doc-authoritative identity. */
 const catalog = (): NodeTypeInfo[] => [arrayType('signal:Oscillator'), arrayType('signal:Buffer')];
 
 /** A node, as the projection writes it. `scope` names the sub-patch it belongs to; a top-level
@@ -58,7 +54,7 @@ function scope(
 	return { nodes, links };
 }
 
-describe('scope-forest read cutover — scopes built from the doc when the catalog is present', () => {
+describe('scopes built from the doc', () => {
 	it('assembles a scope from the doc forest, as one node record among the rest', () => {
 		const { g, d } = boot(catalog());
 		const sp = scope('i1', {
@@ -130,21 +126,15 @@ describe('scope-forest read cutover — scopes built from the doc when the catal
 
 describe('a collapsed scope’s inline viewer, which is a node’s inline viewer', () => {
 	it('goes out as edit_node, rides the doc back, and a re-minted uid inherits nothing of it', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = catalog();
+		// The snapshot's runtime overlay lands BEFORE the doc materializes the nodes it names — the
+		// two ride separate channels in no defined order.
+		const { fc, g, d } = boot(catalog(), { runtime: { i9: { stage: 'ready', error: 'a member of it was failing' } } });
 		const sp9 = scope('i9', {
 			name: 'sp9',
 			ports: [{ uid: 'p9', type: 'OutArray', name: 'wave', inner: ['m9', 'out'] }]
 		});
 		const spec = { nodes: { m9: node('signal:Buffer', 'buffer9', 'i9'), ...sp9.nodes }, links: sp9.links };
-		// The snapshot's runtime overlay lands BEFORE the doc materializes the nodes it names — the
-		// two ride separate channels in no defined order.
-		fc.emit({
-			event: 'hello',
-			payload: snapshot({ runtime: { i9: { stage: 'ready', error: 'a member of it was failing' } } })
-		});
-		const d = seed(fc).patch(spec);
+		d.patch(spec);
 		expect(g.nodeById('i9')!.error, 'the overlay reaches a node that arrives after it').toBe(
 			'a member of it was failing'
 		);

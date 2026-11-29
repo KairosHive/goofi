@@ -37,9 +37,8 @@ describe('controlKind', () => {
 		expect(controlKind(pulseParam({ mode: 'expression', expression: "nd('clock')" }))).toBe('pulse');
 	});
 
-	/* The mode used to win here, and the driven row rendered the source's editor INSTEAD of the
-	   param's control. The control is what a reader recognises a param by, so it stays and reads out
-	   what the source produces — which leaves this mapping a function of the type alone. */
+	/* The control is what a reader recognises a param by, so a driven row keeps it and reads out what
+	   the source produces: this mapping is a function of the type alone. */
 	it('gives a driven param the very control its type gets, whatever drives it', () => {
 		expect(controlKind(floatParam({ mode: 'expression' }))).toBe('numeric');
 		expect(controlKind(intParam({ mode: 'expression' }))).toBe('numeric');

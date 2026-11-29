@@ -199,20 +199,15 @@
 	let alt = false;
 	/** The boxes a connection in flight has crossed, the source first, each once in a row. */
 	let crossed: string[] | null = null;
+	function inBox(id: string, q: { x: number; y: number } | undefined): boolean {
+		const b = cardBox(flowNodes, id);
+		return !!b && !!q && q.x >= b.x && q.x <= b.x + b.w && q.y >= b.y && q.y <= b.y + b.h;
+	}
 	function boxAt(p: { x: number; y: number }): string | null {
 		const q = screenToFlow?.(p);
-		if (!q) return null;
-		for (const n of flowNodes) {
-			const b = cardBox(flowNodes, n.id)!;
-			if (q.x >= b.x && q.x <= b.x + b.w && q.y >= b.y && q.y <= b.y + b.h) return n.id;
-		}
-		return null;
+		return flowNodes.find((n) => inBox(n.id, q))?.id ?? null;
 	}
-	function overTarget(c: Connection | Edge): boolean {
-		const box = cardBox(flowNodes, c.target ?? '');
-		const p = screenToFlow?.(pointer);
-		return !!box && !!p && p.x >= box.x && p.x <= box.x + box.w && p.y >= box.y && p.y <= box.y + box.h;
-	}
+	const overTarget = (c: Connection | Edge): boolean => inBox(c.target ?? '', screenToFlow?.(pointer));
 	function onConnect(c: Connection): false {
 		const path = crossed;
 		crossed = null;

@@ -13,9 +13,8 @@
 		inputmode = 'text',
 		multiline = false,
 		class: klass = '',
-		onkeydown,
 		...rest
-	}: Omit<HTMLInputAttributes, 'value' | 'type' | 'inputmode' | 'oninput' | 'onchange'> & {
+	}: Omit<HTMLInputAttributes, 'value' | 'type' | 'inputmode' | 'oninput' | 'onchange' | 'onkeydown'> & {
 		value: string;
 		onChange: (v: string) => void;
 		/** Each key, before the blur commits it. */
@@ -51,7 +50,6 @@
 		onfocus={() => live.begin()}
 		onblur={blur}
 		onkeydown={(e) => {
-			onkeydown?.(e as never);
 			if (e.key === 'Escape') e.currentTarget.blur();
 			else e.stopPropagation();
 		}}
@@ -68,7 +66,6 @@
 		onfocus={() => live.begin()}
 		onblur={blur}
 		onkeydown={(e) => {
-			onkeydown?.(e);
 			if (e.key === 'Enter') e.currentTarget.blur();
 		}}
 		oninput={typed}

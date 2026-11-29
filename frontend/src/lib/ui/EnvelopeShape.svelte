@@ -1,6 +1,6 @@
 <!-- EnvelopeShape — an ADSR's outline: the area under it filled, the line over it. The svg takes
      the box its owner gives it, `h` high in its own units over a width of 100; `--envelope-stroke`
-     sets the line's width. -->
+     sets the line's width and `--envelope-line-opacity` its opacity. -->
 <script lang="ts">
 	import type { SVGAttributes } from 'svelte/elements';
 	import { envelopePath } from './envelope';
@@ -32,5 +32,6 @@
 		stroke: var(--accent);
 		stroke-width: var(--envelope-stroke, 1.5);
 		stroke-linejoin: round;
+		opacity: var(--envelope-line-opacity, 1);
 	}
 </style>

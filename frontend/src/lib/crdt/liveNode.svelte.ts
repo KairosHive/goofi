@@ -1,7 +1,7 @@
 /** A node as the editor reads it: ONE stable object per uid, whose fields read the replica, the
  * catalog and the runtime overlay on each access, so a reader re-runs for its own leaf alone. */
 import type { NodeInstanceInfo, NodeTypeInfo, NodeStage, NodeStats, NodeRuntime } from '$lib/api/control';
-import { PARAM_MODES, type ElementSource, type ParamDescriptor, type ParamMode } from '$lib/api/types';
+import { PARAM_BASE, PARAM_MODES, type ElementSource, type ParamDescriptor, type ParamMode } from '$lib/api/types';
 import { boundaryType } from '$lib/api/vocab';
 import { nodesMap, optStr, type Doc, type FacadeFace } from './graphDoc';
 import { ROOT_ID } from '$lib/editor/subpatchScene';
@@ -39,19 +39,7 @@ function accessors<T extends object>(target: T, getters: Record<string, () => un
 }
 
 /** A descriptor for a param whose node type is absent from the catalog: no bounds, no options. */
-const UNKNOWN: ParamDescriptor = {
-	type: 'unknown',
-	value: undefined,
-	default: null,
-	doc: null,
-	refreshable: false,
-	mode: 'constant',
-	expression: null,
-	error: null,
-	section: 0,
-	show: [],
-	role: null
-};
+const UNKNOWN: ParamDescriptor = { ...PARAM_BASE, type: 'unknown', value: undefined };
 
 /** One param: the catalog's static fields, and the document's and the runtime's live ones. */
 function liveParam(uid: string, group: string, name: string, catalog: ParamDescriptor | undefined, cx: ViewSources): ParamDescriptor {

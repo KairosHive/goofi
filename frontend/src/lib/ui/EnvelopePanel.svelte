@@ -50,8 +50,6 @@
 	const held = $derived(adsr[3] < 0);
 	/** A hold let go lands the release where a fresh envelope has it. */
 	const toggleHold = (): void => land(3, held ? 0.3 : HOLD);
-	/** A typed number lands on the stage's own bounds: a time in 0..max, the sustain in 0..1. */
-	const typed = (i: number, v: number): void => land(i, Math.min(i === 2 ? 1 : max, Math.max(0, v)));
 </script>
 
 <div {...rest} class={`ui-envelope ${klass}`.trim()} class:disabled role="group" aria-label={label}>
@@ -66,7 +64,7 @@
 					<button type="button" class="ui-envelope-hold" aria-pressed="true" {disabled} title="Let the release go" onclick={toggleHold}>∞</button>
 				{:else}
 					<NumberInput value={i === 2 ? Math.round(adsr[i] * 100) / 100 : adsr[i]} min={0} max={i === 2 ? 1 : max} step={0.01} {disabled}
-						aria-label={`${stage} value`} title={readout(i, adsr[i])} data-testid={`envelope-${stage}`} onChange={(v) => typed(i, v)} />
+						aria-label={`${stage} value`} title={readout(i, adsr[i])} data-testid={`envelope-${stage}`} onChange={(v) => land(i, v)} />
 				{/if}
 				{#if hold && i === 3 && !held}
 					<button type="button" class="ui-envelope-hold" aria-pressed="false" {disabled} title="Hold the sustain: no release" onclick={toggleHold}>hold</button>
@@ -140,7 +138,7 @@
 		outline: var(--focus-width) solid var(--focus-ink);
 		outline-offset: 2px;
 	}
-	.ui-envelope.disabled :global(.ui-envelope-line) {
-		opacity: var(--disabled-opacity);
+	.ui-envelope.disabled {
+		--envelope-line-opacity: var(--disabled-opacity);
 	}
 </style>

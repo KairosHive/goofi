@@ -1,7 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import { FakeControl } from '$lib/test/fakeControl';
-import { seed } from '$lib/test/docSeed';
-import { GraphStore } from './graph.svelte';
 import type { NodeTypeInfo } from '$lib/api/control';
 import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
 import { arrayType, boot, snapshot } from '$lib/test/store';
@@ -17,9 +14,9 @@ function catalog(): NodeTypeInfo[] {
 	];
 }
 
-describe('node-identity read cutover — nodes built from the doc when the catalog is present', () => {
+describe('nodes built from the doc, with descriptors from the catalog', () => {
 	it('assembles a node from doc identity + catalog descriptors', () => {
-		const { g, d } = boot(catalog()); // catalog present → the doc becomes authoritative for node identity
+		const { g, d } = boot(catalog());
 		d.node('n1', 'signal:Oscillator', 'osc0', [10, 20]);
 
 		const n = g.nodeById('n1');
@@ -119,19 +116,16 @@ describe('expression live value survives a doc rebuild', () => {
 });
 
 describe('catalog-in-hello — the palette rides on the snapshot, no async `library list`', () => {
-	it('a hello carrying node_types sets the catalog synchronously (doc-authoritative from render 1)', () => {
+	it('a hello carrying node_types sets the catalog synchronously', () => {
 		const { fc, g } = boot();
 		fc.emit({ event: 'hello', payload: snapshot({ node_types: catalog() }) });
-		// The catalog is in hand immediately — the doc becomes authoritative with no fallback window.
 		expect(g.nodeTypes?.length).toBe(1);
 	});
 
 	it('a load is settled only once the replica reaches the version the snapshot names', () => {
 		// The snapshot-first order: a fit armed on the epoch would frame the OUTGOING nodes.
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		fc.emit({ event: 'hello', payload: snapshot({ node_types: catalog() }) });
-		const d = seed(fc).node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
+		const { fc, g, d } = boot(undefined, { node_types: catalog() });
+		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0]);
 		expect(g.loadSettled).toBe(true);
 
 		fc.emit({ event: 'graph_replaced', payload: snapshot({ doc_version: d.version + 1 }) });
@@ -160,11 +154,7 @@ describe('inline viewer state — the document is the one holder, so it follows 
 	});
 
 	it('an in-session load onto a re-used uid draws the loaded patch, not the outgoing one', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
-		g.nodeTypes = [...catalog(), { ...catalog()[0], type: 'signal:Buffer' }];
-		fc.emit({ event: 'hello', payload: snapshot() });
-		const d = seed(fc);
+		const { fc, g, d } = boot([...catalog(), { ...catalog()[0], type: 'signal:Buffer' }], {});
 		d.node('n1', 'signal:Oscillator', 'osc0', [0, 0], blob({ out: { collapsed: true, kind: 'image' } }));
 		expect(isSlotExpanded(g.nodeById('n1'), 'out')).toBe(false);
 

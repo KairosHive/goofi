@@ -3,22 +3,25 @@
      held finger on the bare pane. A panel gives it the nodes, the edges and its own handlers; every
      other prop is SvelteFlow's. -->
 <script lang="ts" module>
-	import type { FitViewOptions } from '@xyflow/svelte';
+	import type { FitViewOptions, Viewport } from '@xyflow/svelte';
 
 	/** Framing for every programmatic fit. */
 	export const FIT_OPTIONS = { maxZoom: 1, padding: 0.18 } satisfies FitViewOptions;
 	/** How far a canvas may be zoomed; the double-tap zoom clamps itself to the same pair. */
 	export const MIN_ZOOM = 0.05;
 	export const MAX_ZOOM = 4;
+
+	/** Each panel's camera: where it looks (`null` until its flow reports one), and the load epoch it
+	 * was framed for (-1 until its first fit). Never pruned: a panel id is never reissued. */
+	const cameras = new Map<string, { viewport: Viewport | null; fittedEpoch: number }>();
 </script>
 
 <script lang="ts">
-	import { Background, Controls, SvelteFlow, SvelteFlowProvider, type Edge, type Node, type SvelteFlowProps, type Viewport } from '@xyflow/svelte';
+	import { Background, Controls, SvelteFlow, SvelteFlowProvider, type Edge, type Node, type SvelteFlowProps } from '@xyflow/svelte';
 	import { createLongPress } from 'panelty';
 	import { untrack, type Snippet } from 'svelte';
 	import { on } from 'svelte/events';
 	import { graph } from '$lib/stores/graph.svelte';
-	import { camera } from './camera';
 	import { bindTapZoom } from './doubleTapZoom';
 	import FlowApi from './FlowApi.svelte';
 	import { GRID } from './nodeMetrics';
@@ -84,7 +87,8 @@
 
 	// A layout reshape or a page switch DESTROYS this component, so the camera outliving it is what
 	// carries the framing across.
-	const cam = camera(untrack(() => panelId));
+	const cam = cameras.get(untrack(() => panelId)) ?? { viewport: null, fittedEpoch: -1 };
+	cameras.set(untrack(() => panelId), cam);
 	let viewport = $state<Viewport>(cam.viewport ?? { x: 0, y: 0, zoom: untrack(() => zoom) });
 
 	// Frame the whole canvas after a wholesale load, never on an interactive add.
@@ -135,7 +139,6 @@
 		<SvelteFlow
 			bind:nodes
 			bind:edges
-			fitViewOptions={FIT_OPTIONS}
 			minZoom={MIN_ZOOM}
 			maxZoom={MAX_ZOOM}
 			bind:viewport={() => viewport, (v) => (viewport = cam.viewport = v)}
@@ -172,11 +175,9 @@
 		min-width: 0;
 		min-height: 0;
 	}
-	@media all {
-		@container (orientation: portrait) {
-			.flow-canvas {
-				flex-direction: column;
-			}
+	@container (orientation: portrait) {
+		.flow-canvas {
+			flex-direction: column;
 		}
 	}
 	/* `margin: 0` is load-bearing: Flow's own `.svelte-flow__panel` sets `margin: 15px`, which STACKS

@@ -133,10 +133,11 @@
 				else cleanup = dispose;
 			}).catch((error) => notify().failure('Plugins', error));
 		});
-		window.addEventListener('pointerdown', onPointerDown, true);
-		window.addEventListener('keydown', onKeydown);
+		const stop = new AbortController();
+		window.addEventListener('pointerdown', onPointerDown, { capture: true, signal: stop.signal });
+		window.addEventListener('keydown', onKeydown, { signal: stop.signal });
 		// No leave-page prompt: the manager holds the state; only the debounced viewpoint is flushed.
-		window.addEventListener('beforeunload', flushViewpoint);
+		window.addEventListener('beforeunload', flushViewpoint, { signal: stop.signal });
 		const offProto = getControl().onProtocolMismatch(() => (protocolMismatch = true));
 		const leave = presence().start();
 		return () => {
@@ -144,9 +145,7 @@
 			disposed = true;
 			offPlugins();
 			cleanup?.();
-			window.removeEventListener('pointerdown', onPointerDown, true);
-			window.removeEventListener('keydown', onKeydown);
-			window.removeEventListener('beforeunload', flushViewpoint);
+			stop.abort();
 			offProto();
 			if (pushTimer) clearTimeout(pushTimer);
 		};

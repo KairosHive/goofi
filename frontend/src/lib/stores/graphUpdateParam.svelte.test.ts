@@ -5,8 +5,7 @@ import type { NodeTypeInfo } from '$lib/api/control';
 import { arrayType, boot } from '$lib/test/store';
 import { floatParam, pulseParam } from '$lib/test/param';
 
-/** The catalog (`library list`) the manager provides — `g.nodeTypes = catalog()` flips the store
- * doc-authoritative, so node identity + params come from the doc + these descriptors. */
+/** The catalog (`library list`) the manager provides: the param descriptors by type. */
 function catalog(): NodeTypeInfo[] {
 	return [
 		arrayType('Oscillator', {
@@ -19,7 +18,7 @@ describe('GraphStore.updateParam — one op, one step', () => {
 	beforeEach(() => history().reset());
 
 	it('sends the node, the joined address and the value, and records an undoable step', async () => {
-		const { fc, g, d } = boot(catalog()); // catalog present → node identity + params come from the doc
+		const { fc, g, d } = boot(catalog());
 		d.node('uidA', 'Oscillator', 'osc0', [0, 0]);
 
 		await g.updateParam('uidA', 'common', 'frequency', 5);
@@ -44,7 +43,7 @@ describe('GraphStore.refreshParam — asks the node to re-evaluate options', () 
 
 describe('GraphStore.pulse — fires a param that holds no value', () => {
 	it('sends the pulse with the uid and joined address, and records no undo entry', async () => {
-		const { fc, g, d } = boot(catalog()); // catalog present → node identity + params come from the doc
+		const { fc, g, d } = boot(catalog());
 		d.node('uidA', 'Oscillator', 'osc0', [0, 0]);
 		history().reset();
 

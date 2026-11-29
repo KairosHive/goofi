@@ -798,9 +798,7 @@
 	</div>
 </div>
 
-{#if menu}
-	<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-{/if}
+<ContextMenu bind:menu />
 {#if opened}
 	{@const [of, t] = [opened.track, g.timeline[opened.track]]}
 	{@const first = held(t)[pickedIn(of)[0]]}

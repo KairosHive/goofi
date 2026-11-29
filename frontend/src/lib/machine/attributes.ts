@@ -1,7 +1,7 @@
 /** An attribute as a node's param: the faces the inspector offers, and the descriptor that draws a
  * value with the param widget of the attribute's kind. */
 import type { Attribute, AttributeKind, Literal } from '$lib/api/generated';
-import type { ParamDescriptor } from '$lib/api/types';
+import { PARAM_BASE, type ParamDescriptor } from '$lib/api/types';
 import type { ControlView } from '$lib/crdt/graphDoc';
 import { KIND, bornValue } from '$lib/panels/controlLayout';
 
@@ -37,18 +37,7 @@ export function formOf(a: Attribute): 'number' | 'list' | 'text' {
 }
 
 /** The part of a constant param's descriptor that is the same for every literal. */
-const constant = (fallback: Literal | null) => ({
-	doc: null,
-	default: fallback,
-	section: 0,
-	show: [],
-	role: null,
-	refreshable: false,
-	mode: 'constant' as const,
-	expression: null,
-	triggers: false,
-	error: null
-});
+const constant = (fallback: Literal | null) => ({ ...PARAM_BASE, default: fallback });
 
 /** A bare number as a param with a slider over `vmin..vmax`: a transition's or a state's setting,
  * driven by `expression` where one is given. */

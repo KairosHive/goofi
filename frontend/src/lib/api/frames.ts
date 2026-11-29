@@ -232,11 +232,6 @@ export function arrivalRate(node: string, slot: string): number | null {
 	return s.arrivals.rate;
 }
 
-/** The latest frame for a (node, slot), or null when no reader on this thread holds one. */
-export function latestFrame(node: string, slot: string): DataFrame | null {
-	return slots.get(streamKey(node, slot))?.current ?? null;
-}
-
 /** What the latest frame said of itself: the frame a reader here was given, else the head the
  * worker told of one it kept for a drawing. Null before anything was handed over. */
 export function latestHead(node: string, slot: string): FrameHead | null {

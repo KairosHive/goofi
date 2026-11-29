@@ -175,7 +175,6 @@
 				<NumberInput
 					value={Math.round(held[i] * (i < 3 ? 255 : 100))}
 					onChange={(v) => take(held.map((c, k) => (k === i ? unit(v / (i < 3 ? 255 : 100)) : c)))}
-					step={1}
 					data-testid={`color-channel-${i}`}
 				/>
 			</label>
@@ -189,10 +188,6 @@
 		flex-direction: column;
 		gap: var(--space-3);
 		width: 100%;
-	}
-	/* A checkerboard under the ink, so the alpha shows on the strip. */
-	.ui-color-alpha {
-		--check: repeating-conic-gradient(var(--surface-3) 0 25%, var(--surface-1) 0 50%) 0 0 / 10px 10px;
 	}
 	/* Square-cornered: the purest colour sits in the top-right pixel, which a radius would cut off. */
 	.ui-color-square {

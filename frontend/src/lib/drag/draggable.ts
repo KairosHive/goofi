@@ -97,21 +97,19 @@ export function draggable(el: HTMLElement, opts: DraggableOptions | null): Actio
 		now?.onEnd?.(outcome);
 	}
 
-	el.addEventListener('pointerdown', down);
-	el.addEventListener('pointermove', move);
-	el.addEventListener('pointerup', up);
-	el.addEventListener('pointercancel', cancel);
-	el.addEventListener('lostpointercapture', cancel);
+	const stop = new AbortController();
+	const on = { signal: stop.signal };
+	el.addEventListener('pointerdown', down, on);
+	el.addEventListener('pointermove', move, on);
+	el.addEventListener('pointerup', up, on);
+	el.addEventListener('pointercancel', cancel, on);
+	el.addEventListener('lostpointercapture', cancel, on);
 	return {
 		update(next) {
 			now = next;
 		},
 		destroy() {
-			el.removeEventListener('pointerdown', down);
-			el.removeEventListener('pointermove', move);
-			el.removeEventListener('pointerup', up);
-			el.removeEventListener('pointercancel', cancel);
-			el.removeEventListener('lostpointercapture', cancel);
+			stop.abort();
 			if (press?.begun) engine.cancel();
 			press = null;
 			hold.cancel();

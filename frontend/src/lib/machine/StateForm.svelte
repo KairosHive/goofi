@@ -15,7 +15,7 @@
 	import { hexOf, parseHex } from '$lib/ui/color';
 	import { numberDescriptor } from './attributes';
 	import { dotColor } from './layout';
-	import { DECISIONS, editEach, machineOp, mixed, outgoing as outgoingOf, relink, shares, stateOf, summary as transitionSummary, weightsOf } from './model';
+	import { DECISIONS, editEach, machineOp, outgoing as outgoingOf, relink, shares, stateOf, summary as transitionSummary, weightsOf } from './model';
 	import TransitionForm from './TransitionForm.svelte';
 
 	let { name, m, ids, open = [] }: { name: string; m: Machine; ids: string[]; open?: string[] } = $props();
@@ -33,7 +33,7 @@
 	const states = $derived(ids.map((id) => m.states[id]));
 	const editStates = (patch: Record<string, unknown>): void => void editEach(name, ids, patch);
 	const preview = (patch: Parameters<typeof g.previewState>[2]): void => ids.forEach((id) => g.previewState(name, id, patch));
-	const tag = (label: string, values: unknown[]): string => (mixed(values) ? `${label} (mixed)` : label);
+	const tag = (label: string, values: unknown[]): string => (new Set(values.map((v) => JSON.stringify(v))).size > 1 ? `${label} (mixed)` : label);
 	const SEGMENTS = DECISIONS.map((d) => ({ id: d.id, label: d.label, title: d.title, testid: `state-mode-${d.id}` }));
 	const DECISION_HINT: Record<Decision, string> = {
 		sequence: 'Each interval, the next transition out in its turn',
@@ -57,10 +57,7 @@
 		draft = null;
 		editStates(weightsOf(p, out));
 	}
-	let opens = $state<Record<string, boolean>>({});
-	$effect(() => {
-		opens = Object.fromEntries(open.map((id) => [id, true]));
-	});
+	let opens = $derived<Record<string, boolean>>(Object.fromEntries(open.map((id) => [id, true])));
 
 	// ---- the playheads: those that start in the one state, and those resting in it now.
 	const playheads = $derived(Object.keys(m.playheads));
@@ -91,16 +88,16 @@
 			<div class="empty">None.</div>
 		{/if}
 		{#if addable && s?.mode === 'random' && list.length > 0}
-			<ParamField paramName="wait" descriptor={numberDescriptor(shown[0], 0, 1)} literal viewKey={`${name}/${one}/wait`} data-testid="state-share-wait"
+			<ParamField paramName="wait" descriptor={numberDescriptor(shown[0], 0, 1)} viewKey={`${name}/${one}/wait`} data-testid="state-share-wait"
 				onPreview={(v) => drag(0, Number(v))} onCommit={(v) => land(0, Number(v))} />
 		{/if}
 		{#each list as [id, t] (id)}
 			{@const k = out.indexOf(id)}
 			{@const share = addable && s?.mode === 'random' && k >= 0}
 			<ParamField paramName={id} label={arrow(t)} note={`${transitionSummary(m, id)}${t.condition ? ` · if ${t.condition}` : ''}`}
-				descriptor={share ? numberDescriptor(shown[k + 1], 0, 1) : undefined} literal viewKey={`${name}/${id}/share`}
+				descriptor={share ? numberDescriptor(shown[k + 1], 0, 1) : undefined} viewKey={`${name}/${id}/share`}
 				onPreview={(v) => drag(k + 1, Number(v))} onCommit={(v) => land(k + 1, Number(v))}
-				open={opens[id] === true} onToggle={() => (opens[id] = !opens[id])} data-testid={`transition-row-${id}`} data-open={opens[id] === true}>
+				open={opens[id] === true} onToggle={() => (opens = { ...opens, [id]: !opens[id] })} data-testid={`transition-row-${id}`} data-open={opens[id] === true}>
 				{#snippet more()}
 					<TransitionForm {name} {m} {id} />
 				{/snippet}
@@ -109,9 +106,7 @@
 	</section>
 {/snippet}
 
-{#if picker}
-	<ContextMenu x={picker.x} y={picker.y} items={picker.items} onClose={() => (picker = null)} />
-{/if}
+<ContextMenu bind:menu={picker} />
 
 <div class="state-form" data-testid="state-form" data-count={ids.length}>
 	<div class="head">

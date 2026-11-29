@@ -23,7 +23,6 @@ class MockWorker {
 
 let bindViewer: typeof import('./frames').bindViewer;
 let dropRate: typeof import('./frames').dropRate;
-let latestFrame: typeof import('./frames').latestFrame;
 let latestHead: typeof import('./frames').latestHead;
 
 /** Let the reconcile microtask run. */
@@ -51,9 +50,8 @@ beforeEach(async () => {
 	vi.useFakeTimers();
 	MockWorker.instances = [];
 	vi.stubGlobal('Worker', MockWorker as unknown as typeof Worker);
-	vi.stubGlobal('URL', URL);
 	seq = 0;
-	({ bindViewer, dropRate, latestFrame, latestHead } = await import('./frames'));
+	({ bindViewer, dropRate, latestHead } = await import('./frames'));
 });
 
 afterEach(() => {
@@ -147,9 +145,9 @@ describe('a joining viewer', () => {
 });
 
 describe('a held frame’s stamps', () => {
-	it('land on the latest frame as a new object, without a delivery', async () => {
+	it('land on the latest head, without a delivery', async () => {
 		// The reducer sends a frame that says what the last one said as its stamps alone. The
-		// metadata panel polls `latestFrame`, so the stamps must show there; the viewers drew
+		// metadata panel polls `latestHead`, so the stamps must show there; the viewers drew
 		// nothing new, so no callback runs.
 		const got: DataFrame[] = [];
 		const off = bind('osc', 'out', (f) => got.push(f));
@@ -158,12 +156,11 @@ describe('a held frame’s stamps', () => {
 		const frame = { dtype: 'ARRAY', data: { dtype: '<f4', shape: [1], values: [3] }, meta: { procstart: 1, index: 1 } };
 		w.emit({ batch: [{ node: 'osc', slot: 'out', frame }] });
 		expect(got.length).toBe(1);
-		const before = latestFrame('osc', 'out');
 		w.emit({ batch: [{ node: 'osc', slot: 'out', stamps: { procstart: 2, index: 2 } }] });
-		const after = latestFrame('osc', 'out');
-		expect(after).not.toBe(before);
-		expect(after?.meta).toEqual({ procstart: 2, index: 2 });
-		expect(after?.data, 'the body is the held one').toBe(frame.data);
+		const head = latestHead('osc', 'out');
+		expect(head?.meta).toEqual({ procstart: 2, index: 2 });
+		expect(head?.array?.max, 'the body is the held one').toBe(3);
+		expect(got[0].meta, 'the delivered frame is not changed').toEqual({ procstart: 1, index: 1 });
 		expect(got.length, 'stamps alone deliver nothing').toBe(1);
 		off();
 	});
@@ -178,7 +175,6 @@ describe('per-stream drop accounting', () => {
 		const w = MockWorker.instances[0];
 		expect(opsOf(w, 'spec')).toEqual([{ op: 'spec', node: 'osc', slot: 'out', specs: [line(256)], frames: false }]);
 		w.emit({ batch: [{ node: 'osc', slot: 'out', head: { dtype: 'ARRAY', meta: { index: 7 }, array: { dtype: '<f4', shape: [8] } } }] });
-		expect(latestFrame('osc', 'out')).toBeNull();
 		expect(latestHead('osc', 'out')?.meta.index).toBe(7);
 		w.emit({ batch: [{ node: 'osc', slot: 'out', stamps: { index: 8 } }] });
 		expect(latestHead('osc', 'out')?.meta.index, 'stamps land on the head').toBe(8);

@@ -1,23 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { FakeControl } from '$lib/test/fakeControl';
-import { seed } from '$lib/test/docSeed';
-import { GraphStore } from './graph.svelte';
-import type { NodeTypeInfo } from '$lib/api/control';
-import { typeInfo } from '$lib/test/typeInfo';
-import { boot, snapshot } from '$lib/test/store';
+import { arrayType, boot, snapshot } from '$lib/test/store';
 
-/** The catalog (`library list`) the manager provides — its presence flips the store to
- * doc-authoritative for node identity. */
-function catalog(): NodeTypeInfo[] {
-	return [
-		typeInfo({
-			type: 'PSD',
-			input_slots: { data: 'ARRAY' },
-			output_slots: { psd: 'ARRAY' },
-			params: {}
-		})
-	];
-}
+const catalog = () => [arrayType('PSD')];
 
 describe('node lifecycle stage', () => {
 	it('seeds stage from the doc and follows state_update and node_stage, the error with it', () => {
@@ -60,15 +44,10 @@ describe('node lifecycle stage', () => {
 	});
 
 	it('the snapshot overlay reaches a node before and after the doc holds it, and a doc change keeps it', () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
 		// The hello lands first and resets the replica: the overlay waits for a node yet to come.
-		fc.emit({
-			event: 'hello',
-			payload: snapshot({ runtime: { n1: { stage: 'error', error: 'ImportError: no scipy', runtime: 'subprocess' } } })
+		const { fc, g, d } = boot(catalog(), {
+			runtime: { n1: { stage: 'error', error: 'ImportError: no scipy', runtime: 'subprocess' } }
 		});
-		const d = seed(fc);
-		g.nodeTypes = catalog();
 		d.node('n1', 'PSD', 'psd0', [0, 0]);
 		const runtime = () => {
 			const n = g.nodeById('n1')!;

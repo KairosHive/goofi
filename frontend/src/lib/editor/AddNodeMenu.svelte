@@ -32,7 +32,6 @@
 		)
 	);
 	let inputEl = $state<HTMLInputElement | null>(null);
-	let highlighted = $state(0);
 
 	const seedName = $derived(seed ? (g.nodeById(seed.node)?.name ?? seed.node) : null);
 
@@ -55,6 +54,8 @@
 	const tab = $derived(tabs.some((t) => t.id === family) ? family : ALL_TAB);
 	const scoped = $derived(byTab(offered, tab));
 	const filtered = $derived(rankNodeTypes(scoped, query));
+	// Each new list highlights its first row.
+	let highlighted = $derived((void filtered, 0));
 
 	// A tag reaches the list through the search, so panelty's Tabs carries the only facet left —
 	// and it has no ink hook, so the engine's colour goes on the tokens a tab reads.
@@ -86,12 +87,6 @@
 			rescanning = false;
 		}
 	}
-
-	$effect(() => {
-		highlighted = 0;
-		// The effect's only dependency; without it the list would not re-highlight.
-		void filtered;
-	});
 
 	onMount(() => {
 		tick().then(() => inputEl?.focus());

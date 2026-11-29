@@ -20,11 +20,7 @@ interface Decoded {
 	entries?: Record<string, Decoded>;
 }
 
-function hexToBytes(hex: string): Uint8Array {
-	const out = new Uint8Array(hex.length / 2);
-	for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-	return out;
-}
+const bytes = (hex: string): ArrayBuffer => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16)).buffer;
 
 function checkDecoded(frame: DataFrame, exp: Decoded): void {
 	expect(frame.dtype).toBe(exp.dtype);
@@ -33,8 +29,7 @@ function checkDecoded(frame: DataFrame, exp: Decoded): void {
 		const a = frame.data as ArrayData;
 		expect(a.dtype).toBe(exp.arrayDtype);
 		expect(a.shape).toEqual(exp.shape);
-		// Number() coerces BigInt64Array (i8/u8) elements; all fixture values < 2^53.
-		expect(Array.from(a.values, (v) => Number(v))).toEqual(exp.values!.map(Number));
+		expect(Array.from(a.values)).toEqual(exp.values!.map(Number));
 	} else if (exp.dtype === 'STRING') {
 		expect(frame.data).toBe(exp.value);
 	} else {
@@ -47,7 +42,7 @@ function checkDecoded(frame: DataFrame, exp: Decoded): void {
 describe('codec golden parity (rust encode → ts decode)', () => {
 	for (const entry of GOLDEN.entries) {
 		it(`decodes ${entry.name} as the encoder meant it`, () => {
-			checkDecoded(decodeData(hexToBytes(entry.hex)), entry.decoded);
+			checkDecoded(decodeData(bytes(entry.hex)), entry.decoded);
 		});
 	}
 });
@@ -58,7 +53,7 @@ describe('codec golden parity on an engine without Float16Array', () => {
 
 	for (const entry of GOLDEN.entries.filter((e) => e.name.includes('f16'))) {
 		it(`widens ${entry.name} bit by bit`, () => {
-			checkDecoded(decodeData(hexToBytes(entry.hex)), entry.decoded);
+			checkDecoded(decodeData(bytes(entry.hex)), entry.decoded);
 		});
 	}
 });

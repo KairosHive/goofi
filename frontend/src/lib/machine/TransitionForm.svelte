@@ -30,9 +30,7 @@
 	}
 </script>
 
-{#if picker}
-	<ContextMenu x={picker.x} y={picker.y} items={picker.items} onClose={() => (picker = null)} />
-{/if}
+<ContextMenu bind:menu={picker} />
 
 {#if t}
 	<div class="form" data-testid="machine-transition">
@@ -46,7 +44,7 @@
 		<Field label="condition" doc="Taken the instant this turns true, for each playhead resting here; empty, the decision and the fire button alone take it">
 			<ExprEditor machine={name} label="condition" value={t.condition ?? ''} testid="transition-condition" onCommit={(condition) => edit({ condition })} />
 		</Field>
-		<ParamField paramName="duration" descriptor={numberDescriptor(t.duration, 0, 10, 0)} literal viewKey={`${name}/${id}/duration`}
+		<ParamField paramName="duration" descriptor={numberDescriptor(t.duration, 0, 10, 0)} viewKey={`${name}/${id}/duration`}
 			data-testid="transition-duration" onCommit={(v) => edit({ duration: Math.max(0, Number(v)) })} />
 	</div>
 {/if}

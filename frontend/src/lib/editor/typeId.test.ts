@@ -17,6 +17,5 @@ describe('the engine:Name type id', () => {
 	});
 	it('inks a plugin format the same way, off the palette tab rather than the engine', () => {
 		expect(familyColor('vst')).toBe('var(--engine-vst, var(--text-muted))');
-		expect(familyColor(null)).toBe('var(--text-muted)');
 	});
 });

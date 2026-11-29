@@ -39,14 +39,13 @@ export class PresenceStore {
 		this.connect();
 		const move = (e: PointerEvent) => this.queue({ x: e.clientX / window.innerWidth, y: e.clientY / window.innerHeight });
 		const leave = () => this.queue(null);
-		window.addEventListener('pointermove', move);
-		document.addEventListener('pointerleave', leave);
-		window.addEventListener('blur', leave);
+		const stop = new AbortController();
+		window.addEventListener('pointermove', move, { signal: stop.signal });
+		document.addEventListener('pointerleave', leave, { signal: stop.signal });
+		window.addEventListener('blur', leave, { signal: stop.signal });
 		return () => {
 			this.stopped = true;
-			window.removeEventListener('pointermove', move);
-			document.removeEventListener('pointerleave', leave);
-			window.removeEventListener('blur', leave);
+			stop.abort();
 			if (this.retry) clearTimeout(this.retry);
 			cancelAnimationFrame(this.frame);
 			this.ws?.close();

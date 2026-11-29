@@ -156,9 +156,9 @@
 
 	<section>
 		<h2>Field as a disclosure summary (the param row)</h2>
-		<div class="form">
+		<div class="form row-frame">
 			<Field label="frequency" expanded={fieldOpen} onExpand={() => (fieldOpen = !fieldOpen)}>
-				<Slider value={cutoff} onChange={(v) => (cutoff = v)} min={20} max={20000} />
+				<Slider class="lifted" value={cutoff} onChange={(v) => (cutoff = v)} min={20} max={20000} />
 			</Field>
 			{#if fieldOpen}
 				<span class="readout">what the caret revealed</span>
@@ -460,6 +460,13 @@
 		gap: var(--space-6);
 		width: 18rem;
 		max-width: 100%;
+	}
+	.row-frame {
+		position: relative;
+		isolation: isolate;
+	}
+	.row-frame :global(.lifted) {
+		position: relative;
 	}
 	.readout {
 		font-size: var(--fs-micro);

@@ -6,7 +6,7 @@
 	import AddNodeMenu from '$lib/editor/AddNodeMenu.svelte';
 	import PlacementPreview from '$lib/editor/PlacementPreview.svelte';
 	import { GHOST_UID, ghostNode } from '$lib/editor/placementGhost';
-	import FlowCanvas, { FIT_OPTIONS, MIN_ZOOM } from '$lib/editor/FlowCanvas.svelte';
+	import FlowCanvas from '$lib/editor/FlowCanvas.svelte';
 	import FlowSurface from '$lib/editor/FlowSurface.svelte';
 	import { provideSurface } from '$lib/viewers/plotHost';
 	import type { SurfaceHandle } from '$lib/api/drawings';
@@ -1288,7 +1288,7 @@
 	{/snippet}
 	{#snippet inside()}
 		<FlowSurface bind:surface={plotSurface} />
-		<SubpatchZoomExit {entered} options={FIT_OPTIONS} minZoom={MIN_ZOOM} onExit={() => exitToDepth(enteredPath.length - 1)} />
+		<SubpatchZoomExit {entered} onExit={() => exitToDepth(enteredPath.length - 1)} />
 		{#if pendingPlacement && ghost}
 			<PlacementPreview
 				initialClient={pendingPlacement.initialClient}

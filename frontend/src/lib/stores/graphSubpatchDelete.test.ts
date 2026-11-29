@@ -1,6 +1,4 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { FakeControl } from '$lib/test/fakeControl';
-import { GraphStore } from './graph.svelte';
 import { history } from './history.svelte';
 import { boot, snapshot } from '$lib/test/store';
 
@@ -8,10 +6,8 @@ describe('a wholesale load resets the client history (lockstep with the manager)
 	beforeEach(() => history().reset());
 
 	it('graph_replaced (in-session load) drops pre-load undo steps', async () => {
-		const fc = new FakeControl();
-		const g = new GraphStore(fc);
 		// Establish the session, then record a pre-load graph step.
-		fc.emit({ event: 'hello', payload: snapshot() });
+		const { fc, g } = boot(undefined, {});
 		await g.removeNode('x');
 		expect(history().canUndo).toBe(true);
 

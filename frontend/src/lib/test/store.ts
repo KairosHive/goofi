@@ -25,10 +25,12 @@ export function arrayType(type: string, over: Partial<NodeTypeInfo> = {}): NodeT
 	return typeInfo({ type, input_slots: { in: 'ARRAY' }, output_slots: { out: 'ARRAY' }, ...over });
 }
 
-/** A store whose replica is seeded empty; `types` is its palette when given. */
-export function boot(types?: NodeTypeInfo[]): { fc: FakeControl; g: GraphStore; d: DocSeed } {
+/** A store whose replica is seeded empty; `types` is its palette and `hello` its first snapshot
+ * when given. A first hello resets the replica, so it goes out before the seed. */
+export function boot(types?: NodeTypeInfo[], hello?: Partial<GraphSnapshot>): { fc: FakeControl; g: GraphStore; d: DocSeed } {
 	const fc = new FakeControl();
 	const g = new GraphStore(fc);
+	if (hello) fc.emit({ event: 'hello', payload: snapshot(hello) });
 	const d = seed(fc);
 	if (types) g.nodeTypes = types;
 	return { fc, g, d };

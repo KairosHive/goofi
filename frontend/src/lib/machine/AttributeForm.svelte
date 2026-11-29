@@ -65,7 +65,7 @@
 			</Field>
 		{/if}
 	</FieldGrid>
-	<ParamField paramName={a.name} label="default" descriptor={descriptorFor(a, a.default)} literal viewKey={`${name}/${attr}`}
+	<ParamField paramName={a.name} label="default" descriptor={descriptorFor(a, a.default)} viewKey={`${name}/${attr}`}
 		onCommit={(v) => call('machine attribute edit', { value: literalOf(v) })} />
 </div>
 

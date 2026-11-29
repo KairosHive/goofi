@@ -5,7 +5,7 @@ import { ControlClient } from './control';
 // per-tab session id can be minted + read back deterministically.
 beforeEach(() => {
 	const store = new Map<string, string>();
-	const g = globalThis as unknown as { sessionStorage: Storage; location: { protocol: string; host: string } };
+	const g = globalThis as unknown as { sessionStorage: Storage };
 	g.sessionStorage = {
 		getItem: (k: string) => store.get(k) ?? null,
 		setItem: (k: string, v: string) => void store.set(k, v),
@@ -14,8 +14,6 @@ beforeEach(() => {
 		key: () => null,
 		length: 0
 	} as Storage;
-	// The constructor reads `location.protocol` to derive ws:// vs wss:// (even when a url is given).
-	g.location = { protocol: 'http:', host: 'test' };
 });
 
 describe('ControlClient per-tab command session', () => {

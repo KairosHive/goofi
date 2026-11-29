@@ -446,7 +446,7 @@ export class GraphStore {
 	}
 
 	/** The slots of a list section as they are stored: each member's whole source, by base and slot. */
-	private _listSlots(node: string, group: string, section: string): { count: string; bases: Map<string, ParamDescriptor[]> } | null {
+	private _listSlots(node: string, group: string, section: string): Map<string, ParamDescriptor[]> | null {
 		const params = this.nodeById(node)?.params?.[group];
 		if (!params) return null;
 		const bases = new Map<string, ParamDescriptor[]>();
@@ -459,16 +459,16 @@ export class GraphStore {
 			}
 		}
 		// A list's count is the param named as its section.
-		return params[section]?.role?.as === 'count' ? { count: section, bases } : null;
+		return params[section]?.role?.as === 'count' ? bases : null;
 	}
 
 	/** Re-store a list so slot `k` holds what slot `order[k]` held, as ONE undo step; `count` sets
 	 * how many are open. A slot past the order keeps what it has. */
 	private async _restoreSlots(node: string, group: string, section: string, order: number[], count?: number): Promise<void> {
-		const list = this._listSlots(node, group, section);
-		if (!list) throw new Error(`no list ${group}/${section} on node ${node}`);
+		const bases = this._listSlots(node, group, section);
+		if (!bases) throw new Error(`no list ${group}/${section} on node ${node}`);
 		const ops: { op: string; payload: Record<string, unknown> }[] = [];
-		for (const [base, slots] of list.bases) {
+		for (const [base, slots] of bases) {
 			order.forEach((from, to) => {
 				const d = slots[from];
 				if (from === to || !d) return;
@@ -484,7 +484,7 @@ export class GraphStore {
 				});
 			});
 		}
-		if (count !== undefined) ops.push({ op: 'node param edit', payload: { node, param: `${group}/${list.count}`, value: count } });
+		if (count !== undefined) ops.push({ op: 'node param edit', payload: { node, param: `${group}/${section}`, value: count } });
 		if (ops.length === 0) return;
 		await this.ctl.call('compound', { ops });
 	}
@@ -492,8 +492,7 @@ export class GraphStore {
 	/** Store a list whole, as ONE undo step: slot `k` takes `slots[k]`'s value for every base it
 	 * names, and the count becomes how many there are. A value a slot already holds is not resent. */
 	async writeListSlots(node: string, group: string, section: string, slots: object[]): Promise<void> {
-		const list = this._listSlots(node, group, section);
-		if (!list) throw new Error(`no list ${group}/${section} on node ${node}`);
+		if (!this._listSlots(node, group, section)) throw new Error(`no list ${group}/${section} on node ${node}`);
 		const params = this.nodeById(node)?.params?.[group] ?? {};
 		const ops: { op: string; payload: Record<string, unknown> }[] = [];
 		slots.forEach((slot, k) => {
@@ -502,8 +501,8 @@ export class GraphStore {
 				ops.push({ op: 'node param edit', payload: { node, param: `${group}/${base}_${k}`, value } });
 			}
 		});
-		if (params[list.count]?.value !== slots.length) {
-			ops.push({ op: 'node param edit', payload: { node, param: `${group}/${list.count}`, value: slots.length } });
+		if (params[section]?.value !== slots.length) {
+			ops.push({ op: 'node param edit', payload: { node, param: `${group}/${section}`, value: slots.length } });
 		}
 		if (ops.length === 0) return;
 		await this.ctl.call('compound', { ops });
@@ -521,7 +520,7 @@ export class GraphStore {
 	/** Close the slot at `index`: the slots after it move up one, and the list is one shorter. */
 	async removeListSlot(node: string, group: string, section: string, index: number): Promise<void> {
 		const list = this._listSlots(node, group, section);
-		const held = list && this.nodeById(node)?.params?.[group]?.[list.count];
+		const held = list && this.nodeById(node)?.params?.[group]?.[section];
 		const count = held && typeof held.value === 'number' ? held.value : 0;
 		if (!list || index >= count) return;
 		const order = Array.from({ length: count }, (_, i) => (i < index ? i : i + 1));

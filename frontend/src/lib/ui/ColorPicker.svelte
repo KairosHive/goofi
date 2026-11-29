@@ -53,7 +53,6 @@
 	}
 	/* A checkerboard under the ink, so the alpha shows on the swatch. */
 	.ui-color-swatch {
-		--check: repeating-conic-gradient(var(--surface-3) 0 25%, var(--surface-1) 0 50%) 0 0 / 10px 10px;
 		flex: 1 1 auto;
 		min-width: var(--chrome-control-h);
 		height: var(--chrome-control-h);

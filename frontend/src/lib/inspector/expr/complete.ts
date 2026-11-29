@@ -60,7 +60,7 @@ function builtinOf(state: EditorState, call: SyntaxNode | null, machine: boolean
 }
 
 /** The builtins a scope reads: the shared ones and the scope's own, one entry per name. */
-export function builtins(machine: boolean): ExprBuiltinInfo[] {
+function builtins(machine: boolean): ExprBuiltinInfo[] {
 	return EXPR_BUILTINS.filter((b) => b.scope === 'all' || b.scope === (machine ? 'machine' : 'node'));
 }
 

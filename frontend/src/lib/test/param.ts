@@ -1,20 +1,8 @@
-import type { ParamBase, NumParam, BoolParam, StringParam, PulseParam, UnknownParam } from '$lib/api/types';
+import { PARAM_BASE, type NumParam, type BoolParam, type StringParam, type PulseParam, type UnknownParam } from '$lib/api/types';
 
 /** Param descriptors with every field the client reads, overridden where a test cares. */
-const base: ParamBase = {
-	default: null,
-	doc: null,
-	refreshable: false,
-	expression: null,
-	mode: 'constant',
-	error: null,
-	section: 0,
-	show: [],
-	role: null
-};
-
 export const floatParam = (over: Partial<NumParam> = {}): NumParam => ({
-	...base,
+	...PARAM_BASE,
 	type: 'num',
 	value: 0,
 	default: 0,
@@ -32,14 +20,14 @@ export const intParam = (over: Partial<NumParam> = {}): NumParam => ({
 	...over
 });
 export const boolParam = (over: Partial<BoolParam> = {}): BoolParam => ({
-	...base,
+	...PARAM_BASE,
 	type: 'bool',
 	value: false,
 	default: false,
 	...over
 });
 export const stringParam = (over: Partial<StringParam> = {}): StringParam => ({
-	...base,
+	...PARAM_BASE,
 	type: 'string',
 	value: '',
 	default: '',
@@ -47,14 +35,14 @@ export const stringParam = (over: Partial<StringParam> = {}): StringParam => ({
 	...over
 });
 export const pulseParam = (over: Partial<PulseParam> = {}): PulseParam => ({
-	...base,
+	...PARAM_BASE,
 	type: 'pulse',
 	value: null,
 	default: null,
 	...over
 });
 export const unknownParam = (over: Partial<UnknownParam> = {}): UnknownParam => ({
-	...base,
+	...PARAM_BASE,
 	type: 'unknown',
 	value: null,
 	default: null,

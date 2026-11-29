@@ -96,9 +96,6 @@ export function machineOp(machine: string, op: MachineOp, payload: Record<string
 	return graph().op(op, { machine, ...payload }).catch((e) => notify().failure(verb, e));
 }
 
-/** Whether `values` hold more than one value. */
-export const mixed = (values: unknown[]): boolean => new Set(values.map((v) => JSON.stringify(v))).size > 1;
-
 /** Transitions `pairs` as ONE step, each `[from, to]`; a pair already wired is left alone. */
 export async function connect(machine: string, m: Machine, pairs: [string, string][], label = 'Connect states'): Promise<void> {
 	const wired = new Set(Object.values(m.transitions).map((t) => `${t.from}>${t.to}`));

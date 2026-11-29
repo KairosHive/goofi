@@ -21,16 +21,14 @@ describe('nodeHealth', () => {
 			tone: 'warning',
 			title: 'creating…',
 			status: 'ini',
-			hint: 'creating…',
-			runtime: undefined
+			hint: 'creating…'
 		});
 		expect(nodeHealth({ stage: 'setup' })).toEqual({
 			kind: 'booting',
 			tone: 'warning',
 			title: 'setting up…',
 			status: 'ini',
-			hint: 'setting up…',
-			runtime: undefined
+			hint: 'setting up…'
 		});
 		expect(nodeHealth({ stage: 'ready' }).kind).toBe('ok');
 	});
@@ -39,7 +37,6 @@ describe('nodeHealth', () => {
 		// Four kinds, four tokens — the pill is a few characters wide, so none of them spells a word.
 		expect(nodeHealth({ stage: 'ready' }).status).toBe('run');
 		expect(nodeHealth({ error: 'boom' }).status).toBe('err');
-		expect(nodeHealth({ stage: 'setup' }).status).toBe('ini');
 		expect(nodeHealth({ stage: 'error' }).status).toBe('off');
 
 		// The hint is where the long form lives — for an error, that is the message itself, and
@@ -58,9 +55,6 @@ describe('nodeHealth', () => {
 		// Every token is `<language>.<where>`, both halves two letters — the tier is never hover-only.
 		expect(nodeHealth({ stage: 'ready', runtime: 'in-process' }).runtime).toBe('py.ip');
 		expect(nodeHealth({ stage: 'ready', runtime: 'subprocess' }).runtime).toBe('py.sp');
-		expect(nodeHealth({ stage: 'ready', runtime: 'subprocess' }).hint).toBe(
-			'running — Python, in a subprocess'
-		);
 		expect(nodeHealth({ stage: 'ready' }).runtime).toBeUndefined();
 
 		// A demoted node is usually ALSO erroring, so the token has to survive every branch.

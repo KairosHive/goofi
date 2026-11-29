@@ -1,9 +1,28 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { contrastRatio, relativeLuminance } from './contrast';
 
 const css = readFileSync(fileURLToPath(new URL('../../app.css', import.meta.url)), 'utf8');
+
+/** WCAG relative luminance + contrast ratio for #rrggbb hex colours. */
+function channel(c: number): number {
+	const s = c / 255;
+	return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(hex: string): number {
+	const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+	if (!m) throw new Error(`not a #rrggbb hex: ${hex}`);
+	const n = parseInt(m[1], 16);
+	return 0.2126 * channel((n >> 16) & 0xff) + 0.7152 * channel((n >> 8) & 0xff) + 0.0722 * channel(n & 0xff);
+}
+
+function contrastRatio(a: string, b: string): number {
+	const la = relativeLuminance(a);
+	const lb = relativeLuminance(b);
+	const [hi, lo] = la >= lb ? [la, lb] : [lb, la];
+	return (hi + 0.05) / (lo + 0.05);
+}
 
 /** Resolve a `--token` to its #rrggbb value from the :root block (one level of var() alias). */
 function token(name: string): string {
@@ -63,7 +82,6 @@ describe('semantic + dtype colours stay legible on the lightest surface', () => 
 });
 
 describe('ink on a filled semantic surface is one answer, and AA-legible', () => {
-	// `--on-accent` and `--on-danger` are the text colours on a filled accent or danger surface.
 	for (const t of ['accent', 'danger']) {
 		it(`--on-${t} clears AA (4.5:1) on --${t}`, () =>
 			expect(contrastRatio(token(`on-${t}`), token(t))).toBeGreaterThanOrEqual(4.5));
@@ -86,22 +104,14 @@ describe('scale tokens exist and are ordered', () => {
 	});
 });
 
-describe('the success green is differentiated from the accent (D-M1)', () => {
-	// --success and --accent were byte-identical #50d0a0, so a selected+healthy node's accent ring
-	// and its success health dot read as one colour. M nudges --success to a distinct green.
+describe('the success green is differentiated from the accent', () => {
 	it('--success and --accent are perceptually separated (>1.1:1)', () => {
 		expect(contrastRatio(token('success'), token('accent'))).toBeGreaterThan(1.1);
 	});
 });
 
-/* The syntax-highlighting family (X, D-X2). Two asks that look opposed and are not: the COLOURS are
-   conventional at full strength (code is read by colour, so the app's reduced-saliency brief stops at
-   the editor's edge), and their LOCATION is still app.css — a CodeMirror theme object carrying hex
-   would be the one palette in the app outside the SSOT.
-   The expression editor sits on --surface-1 (app.css's `input` background, which the editor host
-   keeps), so that is the background every --syn-* is measured against. The floor is AA 4.5:1, not the
-   3:1 the semantic/dtype inks get: those are marks and washes, this is body text being read. */
-describe('syntax colours clear the AA floor on the editor background (D-X2)', () => {
+/* The syntax-highlighting family: why it is measured on --surface-1 at AA is in app.css. */
+describe('syntax colours clear the AA floor on the editor background', () => {
 	const SYN = [
 		'keyword',
 		'name',

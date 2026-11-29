@@ -4,23 +4,19 @@
      line or on its label selects it; the label, its share or turn, sits halfway along and shows
      only while the transition or one of its boxes is selected. -->
 <script lang="ts">
-	import { BaseEdge, EdgeLabel, useStore, type EdgeProps, type InternalNode } from '@xyflow/svelte';
-	import { course, lane, marked, type Box } from './geometry';
-	import { CARD_H, CARD_W } from './layout';
+	import { BaseEdge, EdgeLabel, useStore, type EdgeProps } from '@xyflow/svelte';
+	import { course, lane, marked } from './geometry';
+	import { cardBox } from './layout';
 
 	let { id, source, target, selected, data }: EdgeProps = $props();
 	const d = $derived(data as { summary: string; k: number; n: number; labelled: boolean; onPick: (e: MouseEvent) => void });
 
 	const store = useStore();
-	const boxOf = (n: InternalNode | undefined): Box | null =>
-		n ? { x: n.internals.positionAbsolute.x, y: n.internals.positionAbsolute.y, w: n.measured.width ?? CARD_W, h: n.measured.height ?? CARD_H } : null;
 	const geometry = $derived.by(() => {
-		// Read through `nodes`, as the hook does: a measurement lands there before the lookup moves.
-		void store.nodes;
-		const a = boxOf(store.nodeLookup.get(source));
-		const b = boxOf(store.nodeLookup.get(target));
+		const a = cardBox(store.nodes, source);
+		const b = cardBox(store.nodes, target);
 		if (!a || !b) return null;
-		const c = course(a, source === target ? a : b, lane(d.k, d.n, source, target));
+		const c = course(a, b, lane(d.k, d.n, source, target));
 		return { d: marked(c), label: c.at(0.5) };
 	});
 </script>

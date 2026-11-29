@@ -6,10 +6,9 @@ const ROOT = path.resolve(__dirname, '../../..');
 const FONTS = path.join(ROOT, 'static/fonts');
 const appCss = (): string => fs.readFileSync(path.join(ROOT, 'src/app.css'), 'utf8');
 
-describe('the shipped faces (two-face typography, D-T1)', () => {
-	// The stylesheet named JetBrains Mono for a month while every machine rendered an unknown
-	// fontconfig fallback — the fonts must BE here, valid, and declared, or the whole optical
-	// centring story silently reverts to nondeterminism.
+describe('the shipped faces (two-face typography)', () => {
+	// The fonts must BE here, valid, and declared, or every machine renders an unknown fontconfig
+	// fallback and the optical centring silently reverts to nondeterminism.
 	for (const file of ['InterVariable.woff2', 'JetBrainsMono.woff2']) {
 		it(`${file} is present and is a real woff2`, () => {
 			const p = path.join(FONTS, file);

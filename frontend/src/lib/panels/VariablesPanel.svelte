@@ -5,7 +5,7 @@
 	import type { Literal } from '$lib/api/generated';
 	import { effectiveLock, groupedVariables, isValidIdentifier, type VariableView } from '$lib/crdt/graphDoc';
 	import { variableForm, variableValue, watchVariables, type Form } from '$lib/stores/variableValues.svelte';
-	import { Button, Icon, IconButton, MODE_ATTRS, NumberInput, ScrollArea, Select, TextInput } from '$lib/ui';
+	import { Button, Icon, IconButton, MODE_ATTRS, NumberInput, ScrollArea, Select, TextInput, focusSelect } from '$lib/ui';
 	import { draggable, type DragSource } from '$lib/drag';
 
 	let {}: PanelProps = $props();
@@ -37,8 +37,7 @@
 			focusEntry = null;
 			void tick().then(() => {
 				const input = panel.querySelector<HTMLInputElement>(`[data-name="${name}"] [data-testid="variable-name"]`);
-				input?.focus();
-				input?.select();
+				if (input) focusSelect(input);
 			});
 		}
 	});
@@ -51,11 +50,6 @@
 		editing = group;
 		groupName = group;
 		error = '';
-	}
-
-	function selectName(input: HTMLInputElement): void {
-		input.focus();
-		input.select();
 	}
 
 	async function guarded(op: () => Promise<void>): Promise<void> {
@@ -136,7 +130,7 @@
 						<span class="grp-caret"><Icon name={open[grp.group] ? 'chevron-down' : 'chevron-right'} /></span>
 						{#if editing === grp.group}
 							<input {...MODE_ATTRS.search} class="group-name-input" data-testid="variable-group-name"
-								aria-label="Group name" bind:value={groupName} use:selectName
+								aria-label="Group name" bind:value={groupName} use:focusSelect
 								onblur={() => void renameGroup(grp.group)}
 								onkeydown={(event) => {
 									if (event.key === 'Enter') event.currentTarget.blur();
@@ -275,9 +269,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		background: none;
-		border: none;
-		padding: 0;
 	}
 	.group-name-input {
 		width: 12ch;

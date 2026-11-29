@@ -1,11 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { ROOT_ID } from '$lib/editor/subpatchScene';
-import { arrayType, boot } from '$lib/test/store';
+import { boot } from '$lib/test/store';
 
 describe('root-as-scope: ROOT is the canvas, and no record is it', () => {
 	it('a top-level record NAMES the root scope, and ROOT itself resolves to no node', () => {
-		// The catalog makes the doc authoritative for node + scope identity (see the node cutover).
-		const { g, d } = boot([arrayType('Buffer')]);
+		const { g, d } = boot();
 		d.node('m1', 'Buffer', 'buffer0');
 
 		expect(g.nodeById('m1')!.scope).toBe(ROOT_ID); // a record with no `scope` is drawn at ROOT
