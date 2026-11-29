@@ -42,7 +42,7 @@ pub fn register(g: &mut Graph) {
     add(g, manifest("_TestSetupFail", "setup always errors, so process never runs", &[], OUT_ARRAY, NO_PARAMS, true), || Box::new(SetupFail));
     add(g, manifest("_TestCounter", "emits its own run count", IN_ARRAY, OUT_ARRAY, NO_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestSenders", "names the senders on its multi slot, in wire order", IN_MULTI, OUT_STRING, NO_PARAMS, false), || Box::new(Senders));
-    add(g, manifest("_TestResettable", "counts up, and starts over on a pulse", &[], OUT_ARRAY, RESETTABLE_PARAMS, true), || Box::new(Resettable::default()));
+    add(g, manifest("_TestResettable", "counts up, and starts over on a pulse", &[], OUT_ARRAY, RESETTABLE_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestCommonFirst", "declares its common page first, with its own max_frequency", &[], OUT_ARRAY, COMMON_FIRST_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestParamWrites", "emits how many param writes were delivered", IN_ARRAY, OUT_ARRAY, SINK_PARAMS, false), || Box::new(ParamWrites::default()));
     add(g, manifest("_TestRequired", "refuses to run without its input", IN_REQUIRED, OUT_ARRAY, NO_PARAMS, false), || Box::new(RequiredCounter::default()));
@@ -264,8 +264,7 @@ impl Node for Sink {
 struct Scalar;
 impl Node for Scalar {
     fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-        let value = p.f64("control", "value").unwrap_or(0.0) as f32;
-        o.set("out", Data::array_f32(vec![1], value.to_le_bytes().to_vec(), Meta::new()).unwrap());
+        o.set("out", Data::number(p.f64("control", "value").unwrap_or(0.0)));
         Ok(())
     }
 }
@@ -317,12 +316,13 @@ impl Node for SetupFail {
         Err("the device did not open".into())
     }
     fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
-        o.set("out", Data::array_f32(vec![1], 0f32.to_le_bytes().to_vec(), Meta::new()).unwrap());
+        o.set("out", Data::number(0.0));
         Ok(())
     }
 }
 
-/// Emits how many times it has run, as a length-1 array.
+/// Emits how many times it has run, as a length-1 array, and starts over on a pulse — the request
+/// a rising edge and the op both make. A type that declares no pulse never hears one.
 #[derive(Default)]
 struct Counter {
     runs: u64,
@@ -330,8 +330,11 @@ struct Counter {
 impl Node for Counter {
     fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
         self.runs += 1;
-        let bytes = (self.runs as f32).to_le_bytes().to_vec();
-        o.set("out", Data::array_f32(vec![1], bytes, Meta::new()).map_err(|e| e.to_string())?);
+        o.set("out", Data::number(self.runs as f64));
+        Ok(())
+    }
+    fn on_pulse(&mut self, _key: &ParamKey, _p: &Params<'_>) -> NodeResult {
+        self.runs = 0;
         Ok(())
     }
 }
@@ -353,24 +356,6 @@ static COMMON_FIRST_PARAMS: &[ParamDecl] = &[
 
 static RESETTABLE_PARAMS: &[ParamDecl] = &[ParamDecl { doc: Some("Start the count over."), ..ParamDecl::new("count", "reset", ParamSpec::Pulse) }];
 
-/// The same count, with a pulse behind it: the request a rising edge and the op both make.
-#[derive(Default)]
-struct Resettable {
-    n: u32,
-}
-impl Node for Resettable {
-    fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
-        self.n += 1;
-        let bytes = (self.n as f32).to_le_bytes().to_vec();
-        o.set("out", Data::array_f32(vec![1], bytes, Meta::new()).map_err(|e| e.to_string())?);
-        Ok(())
-    }
-    fn on_pulse(&mut self, _key: &ParamKey, _p: &Params<'_>) -> NodeResult {
-        self.n = 0;
-        Ok(())
-    }
-}
-
 /// Emits how many param writes the engine DELIVERED — the settle dedup's own meter. Not a
 /// producer, so no seeded binding can move the count between a test's reads.
 #[derive(Default)]
@@ -379,8 +364,7 @@ struct ParamWrites {
 }
 impl Node for ParamWrites {
     fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
-        let bytes = (self.writes as f32).to_le_bytes().to_vec();
-        o.set("out", Data::array_f32(vec![1], bytes, Meta::new()).map_err(|e| e.to_string())?);
+        o.set("out", Data::number(self.writes as f64));
         Ok(())
     }
     fn on_param_changed(&mut self, _k: &ParamKey, _v: &goofi_core::Param) -> NodeResult {
@@ -398,8 +382,7 @@ impl Node for RequiredCounter {
     fn process(&mut self, i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
         let _ = i.get("input").expect("a required slot is never empty when process runs");
         self.runs += 1;
-        let bytes = (self.runs as f32).to_le_bytes().to_vec();
-        o.set("out", Data::array_f32(vec![1], bytes, Meta::new()).map_err(|e| e.to_string())?);
+        o.set("out", Data::number(self.runs as f64));
         Ok(())
     }
 }
@@ -431,7 +414,6 @@ impl Node for MutePicker {
     }
 }
 
-/// `_TestConst` — a constant float32 array source.
 /// `_TestTake` — each run, an array whose shape moves, with labelled channels and a key of its
 /// own; a text with a newline, a comma and quotes; and a table of a number, such a text and an
 /// empty cell. What a recording that is played back and recorded again must keep.
@@ -452,13 +434,13 @@ impl Node for Take {
         out.set("array", Data::array_f32(vec![2, width], buf, meta).map_err(|e| e.to_string())?);
         let text = format!("run {k}, said \"twice\"\nand again");
         out.set("text", Data::string(text.clone(), Meta::new()));
-        let half = Data::array_f32(vec![1], (k as f32 * 0.5).to_le_bytes().to_vec(), Meta::new()).map_err(|e| e.to_string())?;
-        let cells = [("half", half), ("text", Data::string(text, Meta::new())), ("blank", Data::string("", Meta::new()))];
+        let cells = [("half", Data::number(k as f64 * 0.5)), ("text", Data::string(text, Meta::new())), ("blank", Data::string("", Meta::new()))];
         out.set("table", Data::table(cells.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), Meta::new()));
         Ok(())
     }
 }
 
+/// `_TestConst` — a constant float32 array source.
 struct TestConst;
 
 impl Node for TestConst {

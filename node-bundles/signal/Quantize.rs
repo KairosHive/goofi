@@ -44,8 +44,7 @@ impl Node for Quantize {
 
         let mut values = Vec::with_capacity(a.as_bytes().len());
         let mut index = Vec::with_capacity(a.as_bytes().len());
-        for x in a.as_bytes().chunks_exact(4) {
-            let v = f32::from_le_bytes(x.try_into().expect("four bytes"));
+        for v in a.values() {
             let (y, i) = match cents_of(v) {
                 Some(cents) => {
                     let (snapped, degree) = recipe.snap(degrees, cents - root);

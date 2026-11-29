@@ -201,7 +201,10 @@ fn a_frame_is_laid_out_as_the_codec_says_and_survives_its_round_trip() {
 
     // What a frame SAYS does not depend on the order its meta keys were set in.
     let said = |keys: [(&str, f64); 2]| {
-        let meta = keys.iter().fold(Meta::new(), |m, (k, v)| m.with(*k, MetaValue::Float(*v)));
+        let mut meta = Meta::new();
+        for (k, v) in keys {
+            meta.set(k, MetaValue::Float(v));
+        }
         goofi_codec::content_hash(&arr(&[2], le_bytes(&[1.0, 2.0]), meta)).unwrap()
     };
     assert_eq!(said([("zz", 1.0), ("aa", 2.0)]), said([("aa", 2.0), ("zz", 1.0)]), "a key order changed the hash");

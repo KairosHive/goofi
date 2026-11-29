@@ -3,7 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
+use goofi_sdk::signal::sim::{Clock, Rng, bytes, square};
 
 /// Whether the box wraps for this model. Gravity and the swarmalators need real distance, so they
 /// bounce off the walls instead.
@@ -148,14 +148,9 @@ impl Node for Swarm {
         let model = p.str("swarm", "model").unwrap_or("boids").to_string();
         let n = p.i64("swarm", "count").unwrap_or(300).clamp(2, 2000) as usize;
         let dims = p.i64("swarm", "dims").unwrap_or(2).clamp(2, 3) as usize;
-        let wired = inp.get("attraction").map(floats).transpose()?;
-        if let Some((shape, _)) = &wired {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("attraction needs a square matrix, got {shape:?}").into());
-            }
-        }
+        let wired = square(inp, "attraction")?;
         let kinds = match &wired {
-            Some((shape, _)) => shape[0].max(1),
+            Some((side, _)) => (*side).max(1),
             None => p.i64("swarm", "species").unwrap_or(4).clamp(1, 16) as usize,
         };
         if self.stale || self.phase.len() != n || self.pos.len() != n * dims || self.kinds != kinds || self.running != model {

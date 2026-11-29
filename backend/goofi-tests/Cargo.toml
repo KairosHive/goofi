@@ -3,8 +3,9 @@ name = "goofi-tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# Nothing depends on this crate; it holds the suite and the harness the suite runs on. Its one
-# binary is the scanner the harness hands the audio engine, a stand-in for `goofi`'s own door.
+# Nothing depends on this crate; it holds the suite and the harness the suite runs on. Its two
+# binaries are the scanner the harness hands the audio engine, a stand-in for `goofi`'s own door,
+# and `midikeys`, the virtual MIDI controller the browser suite plays.
 publish = false
 
 [features]

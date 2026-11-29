@@ -83,7 +83,6 @@ fn intermediate() {
 /// with it, because the pipe's write end closes with the parent and the child exits on EOF.
 #[test]
 fn a_hard_killed_parent_still_stops_its_child() {
-    goofi_tests::walled_home();
     goofi_tests::session_id();
     let mut parent = Command::new(std::env::current_exe().expect("this test binary"))
         .args([&format!("{}::intermediate", crate::situation(module_path!())), "--exact", "--nocapture"])
@@ -119,7 +118,6 @@ fn a_hard_killed_parent_still_stops_its_child() {
 
 #[test]
 fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
-    goofi_tests::walled_home();
     goofi_tests::session_id();
     let listed = || scope::inventory().into_iter().filter(|e| e.kind == Kind::Child).map(|e| e.name).collect::<Vec<_>>();
 
@@ -136,11 +134,7 @@ fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
             .filter_map(|g| g.message)
             .find(|m| m.source.component == "sleeper" && m.text.starts_with("SLEEPING"))
     };
-    let deadline = Instant::now() + WAIT;
-    while said().is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let line = said().expect("the child's line reached the log");
+    let line = goofi_tests::until("the child's line to reach the log", said);
     assert_eq!(line.text, format!("SLEEPING {}", goofi_tests::session_id()));
     assert_eq!(line.stream.as_deref(), Some("stdout"));
 
@@ -154,7 +148,6 @@ fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
 
 #[test]
 fn a_dropped_child_does_not_outlive_its_owner() {
-    goofi_tests::walled_home();
     goofi_tests::session_id();
     let pid = {
         let child = child::run("sleeper", &mut sleeper_command()).spawn().expect("spawn");
@@ -165,7 +158,6 @@ fn a_dropped_child_does_not_outlive_its_owner() {
 
 #[test]
 fn a_tool_past_its_deadline_is_killed_and_reported() {
-    goofi_tests::walled_home();
     goofi_tests::session_id();
     let refused = child::output("sleeper", &mut sleeper_command(), Duration::from_millis(500));
     let err = refused.expect_err("a tool that never finishes is refused");
@@ -182,11 +174,7 @@ fn a_tool_past_its_deadline_is_killed_and_reported() {
             .expect_err("an output pipe past the deadline is refused");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
         let pid: u32 = std::fs::read_to_string(record.path()).expect("the holder's pid").parse().expect("a pid");
-        let deadline = Instant::now() + WAIT;
-        while alive(pid) && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(!alive(pid), "the output holder left with its owner");
+        goofi_tests::until("the output holder to leave with its owner", || (!alive(pid)).then_some(()));
     }
 
     // One that finishes answers with its output, status and all.

@@ -95,10 +95,7 @@ fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
     g.set_param(late, "common", "autotrigger", false);
     let lp = g.probe(late, "out");
     g.ready(late);
-    let runs = g.until("the late oscillator to settle", |g| {
-        let c = lp.count();
-        g.stays(|_| lp.count() == c).then_some(c)
-    });
+    let runs = lp.settled(&g, "the late oscillator to settle");
     let read = |d: goofi_core::Data| Some(((f32s(&d).first().copied()? as f64 + 1.0) / 2.0, d.meta().procstart()?));
     let pulse = |g: &Goofi| g.call("node param request", j!({ "node": hex(late), "param": "common/trigger", "request": "pulse" }));
     pulse(&g);
@@ -193,10 +190,7 @@ fn a_producer_paces_itself_to_its_rate_cap_and_follows_a_live_change() {
     // A cap whose period no wait can count is a node that does not run again on its own, and
     // never the end of its thread: the next cap paces it as any other does.
     g.set_param(osc, "common", "max_frequency", 1e-30);
-    g.until("the producer to rest under a cap of nothing", |g| {
-        let seen = probe.count();
-        g.stays(|_| probe.count() == seen).then_some(())
-    });
+    probe.settled(&g, "the producer to rest under a cap of nothing");
     g.set_param(osc, "common", "max_frequency", 60.0);
     until_faster_than(&g, &probe, 0.1);
 }
@@ -617,22 +611,14 @@ fn a_refreshable_param_is_re_enumerated_on_the_nodes_own_thread() {
     g.ready(mute);
     let mut ev = g.events();
 
-    g.call("node param request", j!({ "node": hex(picker), "param": "io/device", "request": "refresh" }));
-    let p = g.until("the picker's echo", |_| {
-        let p = ev.next("state_update");
-        (p["node"] == hex(picker)).then_some(p)
-    });
+    let p = g.refresh(picker, "io", "device");
     let options = p["options"]["io"]["device"].as_array().cloned().unwrap_or_default();
     assert!(options.iter().any(|o| o.as_str().is_some_and(|s| s.starts_with("dev"))),
             "the re-enumerated list reached the client: {options:?}");
     assert_eq!(p["refreshed_params"], j!([["io", "device"]]), "…and the spinner is cleared");
 
     // A node with no hook must still get its echo, or the button spins for its full safety timeout.
-    g.call("node param request", j!({ "node": hex(mute), "param": "io/device", "request": "refresh" }));
-    let p = g.until("the mute picker's echo", |_| {
-        let p = ev.next("state_update");
-        (p["node"] == hex(mute)).then_some(p)
-    });
+    let p = g.refresh(mute, "io", "device");
     assert_eq!(p["refreshed_params"], j!([["io", "device"]]), "the spinner is cleared regardless");
     assert_eq!(p["options"]["io"]["device"], j!(["none"]), "options left as declared");
 
@@ -686,10 +672,7 @@ fn a_pulse_fires_from_the_op_and_from_a_rising_edge_and_holds_no_value() {
     g.set_param(gate, "common", "autotrigger", false);
     g.call("node param edit", j!({ "node": hex(gate), "param": "control/value", "expression": "lfo(freq=1000)" }));
     let gate_probe = g.probe(gate, "out");
-    let runs = g.until("the gate to settle", |g| {
-        let c = gate_probe.count();
-        g.stays(|_| gate_probe.count() == c).then_some(c)
-    });
+    let runs = gate_probe.settled(&g, "the gate to settle");
     // The value each run read, as the state shows it.
     let value = |g: &Goofi| {
         let text = g.call("node state", j!({ "node": hex(gate) }))["text"].as_str().unwrap_or_default().to_string();
@@ -712,10 +695,7 @@ fn a_pulse_fires_from_the_op_and_from_a_rising_edge_and_holds_no_value() {
     g.graph().set_evaluator(Arc::new(goofi_tests::FirstVar::default()));
 
     // A reference on a pulse is a gate, and a low one fires nothing.
-    let bound = g.call("node param edit",
-                       j!({ "node": hex(n), "param": "count/reset",
-                            "expression": format!("nd('{gate_name}')") }));
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(n, "count", "reset", format!("nd('{gate_name}')"));
     g.until("the count to climb under a low gate", |_| past(20.0).then_some(()));
 
     // The gate rises and the pulse fires ONCE: the count starts over, then climbs clear of where
@@ -741,10 +721,7 @@ fn a_pulse_fires_from_the_op_and_from_a_rising_edge_and_holds_no_value() {
 
 
     // An expression drives the same pulse the same way — one door for both sources.
-    let bound = g.call("node param edit",
-                       j!({ "node": hex(n), "param": "count/reset",
-                            "expression": format!("nd('{gate_name}')[0] >= 0.5") }));
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(n, "count", "reset", format!("nd('{gate_name}')[0] >= 0.5"));
     g.until("the count to climb under the expression's low gate", |_| past(100.0).then_some(()));
     g.set_param(gate, "control", "value", 1.0);
     g.until("the reset the expression fired", |_| under(100.0).then_some(()));
@@ -798,8 +775,7 @@ fn a_gate_expression_opens_on_a_rising_edge_and_closes_after_its_decay() {
         heard(0.0);
         g.set_param(out, "control", "value", 0.75);
         g.until("the constant under the binding", |_| level().filter(|v| *v == 0.75).map(|_| ()));
-        let bound = g.call("node param edit", j!({ "node": hex(out), "param": "control/value", "expression": expression }));
-        assert!(bound["error"].is_null(), "{bound}");
+        g.bind(out, "control", "value", expression);
         g.until("the binding live over a low source", |_| level().filter(|v| *v == 0.0).map(|_| ()));
     };
     bind_low(format!("gte(nd('{src_name}')[0], decay=0.5)"));

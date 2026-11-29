@@ -40,20 +40,8 @@ fn a_folder_plugin_registers_ops_nodes_hooks_and_persistent_sessions() {
     );
     let completion = goofi.call("op complete", j!({"line": "plugin example subject "}));
     assert!(completion["text"].as_str().unwrap().contains("select"));
-    assert!(goofi
-        .state
-        .call(
-            "plugin example subject select",
-            j!({"subject": 9}),
-            "operator"
-        )
-        .unwrap_err()
-        .contains("str"));
-    assert!(goofi
-        .state
-        .call("plugin example cycle", j!({}), "operator")
-        .unwrap_err()
-        .contains("recursive"));
+    assert!(goofi.refuse("plugin example subject select", j!({"subject": 9})).contains("str"));
+    assert!(goofi.refuse("plugin example cycle", j!({})).contains("recursive"));
     assert_eq!(goofi.call("plugin example host", j!({}))["running"], false);
 
     // Step: a plugin keeps state with the patch and hears every change of it: an edit, an undo,
@@ -77,49 +65,25 @@ fn a_folder_plugin_registers_ops_nodes_hooks_and_persistent_sessions() {
     assert_eq!(goofi.call("plugin example status", j!({}))["kept"], j!({"note": "first"}));
     assert!(goofi.refuse("plugin state edit", j!({"plugin": "Not An Id", "value": 1})).contains("not a plugin id"));
     goofi.call("library refresh", j!({}));
-    let node = goofi.call("node add", j!({"type": "signal:PluginNumber"}))["uid"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let echo = goofi.call("node add", j!({"type": "signal:PluginEcho"}))["uid"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    goofi.call(
-        "link add",
-        j!({"from": format!("{node}/out"), "to": format!("{echo}/input")}),
-    );
-    let output = goofi.probe(goofi_tests::Uid::from_hex(&echo).unwrap(), "out");
+    let node = goofi.add("signal:PluginNumber");
+    let echo = goofi.add("signal:PluginEcho");
+    goofi.link(node, "out", echo, "input");
+    let output = goofi.probe(echo, "out");
     let frame = goofi.until("bundled Rust source through bundled Python node", |_| output.latest());
     assert_eq!(goofi_tests::f32s(&frame), vec![7.0]);
     let before = goofi.nodes();
-    let error = goofi
-        .state
-        .call(
-            "compound",
-            j!({"ops": [
-                {"op": "node add", "payload": {"type": "signal:PluginNumber"}},
-                {"op": "session state", "payload": {}}
-            ]}),
-            "operator",
-        )
-        .unwrap_err();
+    let error = goofi.refuse("compound", j!({"ops": [
+        {"op": "node add", "payload": {"type": "signal:PluginNumber"}},
+        {"op": "session state", "payload": {}}
+    ]}));
     assert!(error.contains("must run alone"), "{error}");
     assert_eq!(goofi.nodes(), before);
     goofi.call("record arm", j!({"output": format!("{node}/out")}));
     goofi.call("plugin example mode", j!({"mode": "reject"}));
-    assert!(goofi
-        .state
-        .call("record start", j!({}), "operator")
-        .unwrap_err()
-        .contains("select a session"));
+    assert!(goofi.refuse("record start", j!({})).contains("select a session"));
     assert_eq!(goofi.call("record status", j!({}))["running"], false);
     goofi.call("plugin example mode", j!({"mode": "invalid"}));
-    assert!(goofi
-        .state
-        .call("record start", j!({}), "operator")
-        .unwrap_err()
-        .contains("expected a string"));
+    assert!(goofi.refuse("record start", j!({})).contains("expected a string"));
     goofi.call("plugin example mode", j!({"mode": "normal"}));
     let started = goofi.call("record start", j!({"root": home.path().join("ignored")}));
     let folder = Path::new(started["folder"].as_str().unwrap());
@@ -147,11 +111,7 @@ fn a_folder_plugin_registers_ops_nodes_hooks_and_persistent_sessions() {
         reopened.call("plugin example status", j!({}))["subject"],
         "Bob"
     );
-    assert!(reopened
-        .state
-        .call("plugin example crash", j!({}), "operator")
-        .unwrap_err()
-        .contains("stopped"));
+    assert!(reopened.refuse("plugin example crash", j!({})).contains("stopped"));
     assert!(reopened.call("plugin list", j!({}))["plugins"][0]["error"].is_string());
     assert_eq!(reopened.call("record status", j!({}))["running"], false);
 }
@@ -180,10 +140,7 @@ fn conflicting_hooks_and_invalid_packages_leave_the_recorder_idle() {
         .unwrap()
         .iter()
         .any(|p| p["id"] == "broken" && p["error"].is_string()));
-    let error = goofi
-        .state
-        .call("record start", j!({}), "operator")
-        .unwrap_err();
+    let error = goofi.refuse("record start", j!({}));
     assert!(error.contains("pre_op conflict"), "{error}");
     assert_eq!(goofi.call("record status", j!({}))["running"], false);
 }
@@ -225,12 +182,7 @@ fn a_virtual_cable_is_a_device_the_audio_nodes_can_name() {
 
     // A node's own picker offers the cable, spelled as the plugin said it would be.
     let inn = goofi.add("audio:AudioIn");
-    let mut ev = goofi.events();
-    goofi.call("node param request", j!({"node": hex(inn), "param": "audio/device", "request": "refresh"}));
-    let echo = goofi.until("the picker's echo", |_| {
-        let p = ev.next("state_update");
-        (p["node"] == hex(inn) && p["refreshed_params"] == j!([["audio", "device"]])).then_some(p)
-    });
+    let echo = goofi.refresh(inn, "audio", "device");
     let options = echo["options"]["audio"]["device"].as_array().cloned().unwrap_or_default();
     assert!(options.contains(&j!(input)), "the cable's monitor is an input device: {options:?}");
 
@@ -306,19 +258,19 @@ fn the_latency_plugin_times_every_tick_from_one_node_to_the_next() {
         goofi.call("log list", j!({}))
     );
     goofi.call("library refresh", j!({}));
-    let number = goofi.call("node add", j!({"type": "signal:PluginNumber"}))["uid"].as_str().unwrap().to_string();
-    let echo = goofi.call("node add", j!({"type": "signal:PluginEcho"}))["uid"].as_str().unwrap().to_string();
-    goofi.call("link add", j!({"from": format!("{number}/out"), "to": format!("{echo}/input")}));
-    let output = goofi.probe(goofi_tests::Uid::from_hex(&echo).unwrap(), "out");
+    let number = goofi.add("signal:PluginNumber");
+    let echo = goofi.add("signal:PluginEcho");
+    goofi.link(number, "out", echo, "input");
+    let output = goofi.probe(echo, "out");
     goofi.until("the echo runs", |_| output.latest());
     assert_eq!(goofi.call("plugin latency status", j!({}))["running"], false);
 
     // A run arms both outputs and records them; the first output is the one timed.
-    let started = goofi.call("plugin latency start", j!({"source": number, "target": echo}));
+    let started = goofi.call("plugin latency start", j!({"source": hex(number), "target": hex(echo)}));
     assert_eq!(started["running"], true, "{started}");
     assert_eq!(started["source"]["slot"], "out");
     assert_eq!(started["target"]["slot"], "out");
-    assert!(goofi.refuse("plugin latency start", j!({"source": number, "target": echo})).contains("in progress"));
+    assert!(goofi.refuse("plugin latency start", j!({"source": hex(number), "target": hex(echo)})).contains("in progress"));
     assert_eq!(goofi.call("record status", j!({}))["running"], true);
     goofi.until("five ticks paired", |g| {
         let s = g.call("plugin latency status", j!({}));
@@ -336,11 +288,11 @@ fn the_latency_plugin_times_every_tick_from_one_node_to_the_next() {
     let lines: Vec<&str> = csv.lines().collect();
     // One hop on this path, so the total is that hop's wait and run: from the instant the source's
     // frame left to the instant the echo's did.
-    let echo_name = goofi.doc()["nodes"][&echo]["name"].as_str().unwrap().to_string();
+    let echo_name = goofi.name(&hex(echo));
     assert_eq!(lines[0], format!("target_procend,target_index,source_procend,source_index,latency_ms,{echo_name}_wait_ms,{echo_name}_run_ms"));
     assert_eq!(lines.len() as u64 - 1, ticks);
     assert_eq!(stopped["unpaired"], 0, "{stopped}");
-    assert_eq!(stopped["path"], j!([goofi.doc()["nodes"][&number]["name"], echo_name]));
+    assert_eq!(stopped["path"], j!([goofi.name(&hex(number)), echo_name]));
     let mut last_index = -1i64;
     for line in &lines[1..] {
         let cols: Vec<&str> = line.split(',').collect();
@@ -360,8 +312,8 @@ fn the_latency_plugin_times_every_tick_from_one_node_to_the_next() {
     assert_eq!(goofi.call("plugin latency status", j!({}))["ticks"], ticks, "the summary stays readable");
     assert_eq!(goofi.call("record status", j!({}))["running"], false);
     let doc = goofi.doc();
-    for uid in [&number, &echo] {
-        assert!(doc["nodes"][uid].get("record").is_none(), "the run's arms are gone: {}", doc["nodes"][uid]);
+    for uid in [hex(number), hex(echo)] {
+        assert!(doc["nodes"][&uid].get("record").is_none(), "the run's arms are gone: {}", doc["nodes"][&uid]);
     }
     assert!(goofi.refuse("plugin latency stop", j!({})).contains("no latency run"));
 }

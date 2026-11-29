@@ -4,29 +4,12 @@
 //!   cargo run -p goofi-tests --example op_cost --release
 use std::time::Instant;
 
-use goofi_tests::{hex, j, Goofi};
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
-}
+use goofi_tests::{echo_chain, hex, j, percentile, Goofi};
 
 fn main() {
     for n in [10usize, 50, 200, 500] {
         let g = Goofi::new();
-        let src = g.add("_TestConst");
-        let mut prev = src;
-        for i in 0..n {
-            let e = g.add("_TestEcho");
-            if i % 10 == 0 {
-                prev = src;
-            }
-            g.link(prev, "out", e, "input");
-            prev = e;
-        }
-        g.ready(prev);
+        let src = echo_chain(&g, n);
         let mut edits: Vec<f64> = Vec::new();
         for i in 0..200u32 {
             let t = Instant::now();

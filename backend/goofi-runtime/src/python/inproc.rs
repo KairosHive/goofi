@@ -8,4 +8,4 @@ mod host;
 
 pub use discover::build_routed;
 pub use expr::PyExprEvaluator;
-pub use host::{configure_embedded, interpreter_path, PyNode};
+pub use host::{configure_embedded, PyNode};

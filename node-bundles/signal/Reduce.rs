@@ -1,7 +1,7 @@
 //! Reduce — a set of axes becomes one number per position on the others, so those axes and their
 //! labels go.
 
-use goofi_core::{resolve_axis, Data, SlotType};
+use goofi_core::{axis_groups, resolve_axes, Data, SlotType};
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
@@ -47,31 +47,6 @@ fn position(v: &[f32], beats: fn(f32, f32) -> bool) -> f32 {
     best.map_or(f32::NAN, |b| b as f32)
 }
 
-/// Which of `ndim` axes `spec` names, as comma-separated numbers; empty names every axis.
-fn axes(spec: &str, ndim: usize) -> Result<Vec<bool>, String> {
-    let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return Ok(vec![true; ndim]);
-    }
-    let mut over = vec![false; ndim];
-    for part in parts {
-        let axis: i64 = part.parse().map_err(|_| format!("`axes` takes axis numbers, not `{part}`"))?;
-        over[resolve_axis(axis, ndim)?] = true;
-    }
-    Ok(over)
-}
-
-/// Each element's group — its position on the axes NOT in `over`, flattened — and the group count.
-fn groups(shape: &[usize], over: &[bool]) -> (Vec<usize>, usize) {
-    let len: usize = shape.iter().product();
-    let strides: Vec<usize> = (0..shape.len()).map(|d| shape[d + 1..].iter().product()).collect();
-    let count = (0..shape.len()).filter(|&d| !over[d]).map(|d| shape[d]).product::<usize>().max(1);
-    let of = |i: usize| {
-        (0..shape.len()).filter(|&d| !over[d]).fold(0, |key, d| key * shape[d] + (i / strides[d]) % shape[d])
-    };
-    ((0..len).map(of).collect(), count)
-}
-
 impl Node for Reduce {
     fn process(
         &mut self,
@@ -83,16 +58,16 @@ impl Node for Reduce {
         let d = inp.get("input").ok_or("`input` is required")?;
         let a = d.assert_ndims().at_least(1)?;
         let shape = a.shape();
-        let over = axes(p.str("reduce", "axes").unwrap_or("-1"), shape.len())?;
+        let over = resolve_axes(p.str("reduce", "axes").unwrap_or("-1"), shape.len(), &vec![true; shape.len()])?;
         let mode = p.str("reduce", "mode").unwrap_or("mean");
         if shape.iter().zip(&over).any(|(n, o)| *o && *n == 0) {
             return Err("cannot reduce an axis of no length".to_string().into());
         }
 
-        let (group, count) = groups(shape, &over);
+        let (group, count) = axis_groups(shape, &over);
         let mut members = vec![Vec::new(); count];
-        for (bytes, g) in a.as_bytes().chunks_exact(4).zip(&group) {
-            members[*g].push(f32::from_le_bytes(bytes.try_into().expect("four bytes")));
+        for (v, g) in a.values().zip(&group) {
+            members[*g].push(v);
         }
         let mut buf = Vec::with_capacity(count * 4);
         for lane in &mut members {

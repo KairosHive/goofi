@@ -51,6 +51,22 @@ pub fn lanes(shape: &[usize], dim: usize, src: &[u8]) -> Vec<Vec<f32>> {
     out
 }
 
+/// A periodic cosine window: `a0 - a1·cos(x) + a2·cos(2x)`, which covers the three on offer.
+pub fn window(kind: &str, n: usize) -> Vec<f32> {
+    let (a0, a1, a2) = match kind {
+        "hamming" => (0.54, 0.46, 0.0),
+        "blackman" => (0.42, 0.5, 0.08),
+        "hann" => (0.5, 0.5, 0.0),
+        _ => return vec![1.0; n],
+    };
+    (0..n)
+        .map(|i| {
+            let x = std::f64::consts::TAU * i as f64 / n as f64;
+            (a0 - a1 * x.cos() + a2 * (2.0 * x).cos()) as f32
+        })
+        .collect()
+}
+
 /// Lay lanes back into `shape` along `dim` — the inverse of [`lanes`].
 pub fn unlanes(shape: &[usize], dim: usize, lanes: &[Vec<f32>]) -> Vec<u8> {
     let (outer, steps, inner) = split(shape, dim);

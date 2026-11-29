@@ -4,18 +4,23 @@
 
 use std::sync::Arc;
 
-use goofi_tests::{drive, ep, f32s, hex, j, render, shape, Goofi, Uid, Viewer};
+use goofi_tests::{drive, ep, f32s, hex, install, install_all, j, render, shape, Goofi, Uid, Viewer};
 
 const NO_GPU: &str = "no graphics engine here. The suite needs a GPU adapter: install a Vulkan \
                       driver, or Mesa's lavapipe (`mesa-vulkan-drivers`)";
 
+/// Tick once a look until `f` answers, and hand back what it answered.
+fn ticked<T>(g: &Goofi, what: &str, mut f: impl FnMut(&Goofi) -> Option<T>) -> T {
+    g.until(what, |g| {
+        render(g, 1);
+        f(g)
+    })
+}
+
 /// Tick until the probe on `uid`'s output holds a frame `want` accepts, and hand it back.
 fn drawn(g: &Goofi, uid: Uid, what: &str, want: impl Fn(&goofi_core::Data) -> bool) -> goofi_core::Data {
     let probe = g.probe(uid, "out");
-    g.until(what, |g| {
-        render(g, 1);
-        probe.latest().filter(&want)
-    })
+    ticked(g, what, |_| probe.latest().filter(&want))
 }
 
 /// Set a graphics node's picture size.
@@ -107,10 +112,8 @@ fn shaders_render_on_the_gpu() {
     // red there and clear below. The shader is wired first; the sheet is sent once.
     g.call("control add", j!({ "group": "paint", "kind": "paint", "element": "pad", "resolution": 4 }));
     g.call("control paint", j!({ "group": "paint", "element": "pad", "ops": "fill #ff0000 : M 0 0 L 1000 0 L 1000 500 L 0 500 Z" }));
-    let var = g.add("signal:VariableTexture");
-    let sheet = g.add("graphics:Math");
-    g.ready(var);
-    g.ready(sheet);
+    let var = g.add_ready("signal:VariableTexture");
+    let sheet = g.add_ready("graphics:Math");
     g.link(var, "out", sheet, "input");
     g.set_param(var, "variable", "group", "paint");
     g.set_param(var, "variable", "element", "pad");
@@ -381,8 +384,7 @@ fn shaders_render_on_the_gpu() {
     let sink = g.add("audio:AudioOut");
     g.link(into_audio, "out", sink, "input");
     // A whole drive of it: one that straddles the texture's arrival still opens on zeros.
-    let (rgba, chans) = g.until("the texture's channels as channels, opaque throughout", |g| {
-        render(g, 1);
+    let (rgba, chans) = ticked(&g, "the texture's channels as channels, opaque throughout", |g| {
         let (x, c) = drive(g, 480);
         (c == 4 && x.chunks_exact(4).all(|t| (t[3] - 1.0).abs() < 0.01)).then_some((x, c))
     });
@@ -393,8 +395,7 @@ fn shaders_render_on_the_gpu() {
             red.iter().copied().fold(f32::INFINITY, f32::min), red.iter().copied().fold(0.0f32, f32::max));
     // Brightness is the other way to take it, on one channel, the weights summing to one.
     g.set_param(into_audio, "graphics", "channels", "luma");
-    g.until("the picture's brightness on one channel", |g| {
-        render(g, 1);
+    ticked(&g, "the picture's brightness on one channel", |g| {
         let (x, c) = drive(g, 480);
         (c == 1 && x.iter().any(|v| *v > 0.9) && x.iter().any(|v| *v < 0.1)).then_some(())
     });
@@ -450,15 +451,10 @@ fn shaders_render_on_the_gpu() {
     assert!(px(&after, 0, 0)[0] < 10.0, "a tenth a tick, not a runaway: {:?}", px(&after, 0, 0));
     assert!(g.error(fb).is_none() && g.error(acc).is_none(), "a loop through Feedback is not a fault");
     // A loop with no feedback node in it faults and does not render; the rest of the patch does.
-    let (one, two) = (g.add("graphics:Level"), g.add("graphics:Level"));
-    g.ready(one);
-    g.ready(two);
+    let (one, two) = (g.add_ready("graphics:Level"), g.add_ready("graphics:Level"));
     g.link(one, "out", two, "input");
     g.link(two, "out", one, "input");
-    g.until("a loop with no feedback node faults", |g| {
-        render(g, 1);
-        g.error(one).filter(|e| e.contains("feedback"))
-    });
+    ticked(&g, "a loop with no feedback node faults", |g| g.error(one).filter(|e| e.contains("feedback")));
     g.call("node remove", j!({ "node": hex(one) }));
     g.call("node remove", j!({ "node": hex(two) }));
 
@@ -467,10 +463,7 @@ fn shaders_render_on_the_gpu() {
     for ty in ["graphics:Level", "graphics:Feedback"] {
         let solo = g.add_ready(ty);
         g.link(solo, "out", solo, "input");
-        g.until("a self-wired node faults", |g| {
-            render(g, 1);
-            g.error(solo).filter(|e| e.contains("its own output"))
-        });
+        ticked(&g, "a self-wired node faults", |g| g.error(solo).filter(|e| e.contains("its own output")));
         drawn(&g, acc, "and the rest of the patch draws on", |d| px(d, 0, 0)[0] > 0.05);
         g.call("node remove", j!({ "node": hex(solo) }));
     }
@@ -488,9 +481,7 @@ fn shaders_render_on_the_gpu() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Broken.wgsl"), BROKEN).unwrap();
     g.call("library refresh", j!({}));
-    let listed = g.call("library list", j!({ "full": true }));
-    let greyed = listed["types"].as_array().unwrap().iter().find(|r| r["type"] == "graphics:Broken").cloned();
-    let greyed = greyed.expect("a file that does not compile is still a row");
+    let greyed = g.row("graphics:Broken");
     assert_eq!(greyed["available"], false, "{greyed}");
     let why = greyed["doc"].as_str().unwrap_or_default();
     assert!(why.contains(":4:"), "the file's OWN line 4, not the prelude's: {why}");
@@ -521,9 +512,7 @@ fn shaders_render_on_the_gpu() {
     // crossing.
     std::fs::write(dir.join("Texty.wgsl"), TEXTY).unwrap();
     g.call("library refresh", j!({}));
-    let listed = g.call("library list", j!({ "full": true }));
-    let row = listed["types"].as_array().unwrap().iter().find(|r| r["type"] == "graphics:Texty").cloned();
-    let row = row.expect("a shader that names a string slot is still a row");
+    let row = g.row("graphics:Texty");
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().unwrap_or_default().contains("TEXTURE, ARRAY or AUDIO"), "{row}");
 
@@ -538,17 +527,13 @@ fn shaders_render_on_the_gpu() {
     let hue = &g.call("library get", j!({ "type": "graphics:Tinted" }))["params"]["look"]["colour_hue"];
     assert_eq!((&hue["section"], &hue["show"]), (&j!(1), &j!([{ "group": "look", "name": "tint", "any_of": ["true"] }])));
     assert_eq!(hue["role"], j!({ "as": "member", "section": "colour", "base": "hue", "slot": null }));
-    let listed = g.call("library list", j!({ "full": true }));
-    let row = listed["types"].as_array().unwrap().iter().find(|r| r["type"] == "graphics:Untinted").cloned();
-    let row = row.expect("a shader whose param shows by nothing is still a row");
+    let row = g.row("graphics:Untinted");
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().unwrap_or_default().contains("`tone`, which this node does not declare"), "{row}");
-    let row = listed["types"].as_array().unwrap().iter().find(|r| r["type"] == "graphics:Overlong").cloned();
-    let row = row.expect("a shader whose list is too long is still a row");
+    let row = g.row("graphics:Overlong");
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().unwrap_or_default().contains("section `many` repeats 1 to 100 times"), "{row}");
-    let row = listed["types"].as_array().unwrap().iter().find(|r| r["type"] == "graphics:Widgeted").cloned();
-    let row = row.expect("a shader whose widget lists params is still a row");
+    let row = g.row("graphics:Widgeted");
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().unwrap_or_default().contains("section `stops` is a widget, which declares its own params"), "{row}");
 
@@ -676,13 +661,9 @@ fn shaders_render_on_the_gpu() {
     size(&g, counter, 64, 64);
     let counted = g.probe(counter, "out");
     let read = || counted.latest().map(|d| px(&d, 0, 0));
-    let opened = g.until("a frame off the node's own buffer", |g| {
-        render(g, 1);
-        read().filter(|t| t[0] > 0.0)
-    });
+    let opened = ticked(&g, "a frame off the node's own buffer", |_| read().filter(|t| t[0] > 0.0));
     let mut held = opened;
-    g.until("the buffer to accumulate", |g| {
-        render(g, 1);
+    ticked(&g, "the buffer to accumulate", |_| {
         let now = read()?;
         // Green is what the seed wrote and nothing since has touched; red is what each tick adds
         // to what the last one left. A buffer remade under the node loses both.
@@ -702,10 +683,7 @@ fn shaders_render_on_the_gpu() {
     let grid = g.probe(life, "out");
     let alive = || grid.latest().filter(|d| shape(d) == vec![64, 64, 4])
         .map(|d| f32s(&d).chunks_exact(4).map(|t| t[0]).sum::<f32>() / 4096.0);
-    let sown = g.until("a generation off the grid", |g| {
-        render(g, 1);
-        alive().filter(|v| *v > 0.0)
-    });
+    let sown = ticked(&g, "a generation off the grid", |_| alive().filter(|v| *v > 0.0));
     assert!(sown < 0.5, "a 35% seed, not a grid that came up full: {sown}");
     let settled = g.until("the population thins and holds", |g| {
         render(g, 20);
@@ -722,10 +700,7 @@ fn shaders_render_on_the_gpu() {
     render(&g, 10);
     assert_eq!(stages(&g), before, "ten ticks, no reader, no work");
     let probe = g.probe(lonely, "out");
-    g.until("a reader wakes it", |g| {
-        render(g, 1);
-        probe.latest()
-    });
+    ticked(&g, "a reader wakes it", |_| probe.latest());
     // EXACTLY one stage a tick, with several nodes live: "it moved" would pass a demand walk that
     // wakes the whole patch whenever anybody reads anything.
     let watched = stages(&g);
@@ -733,10 +708,7 @@ fn shaders_render_on_the_gpu() {
     assert_eq!(stages(&g), watched + 3, "one reader, one stage a tick, whatever else is live");
 
     // Step: a texture output is read by the ONE snapshot op, and the source door answers the file.
-    let shot = g.until("a snapshot of a texture slot", |g| {
-        render(g, 1);
-        g.call("node snapshot", j!({ "output": ep(hex(half), "out") }))["shape"].as_array().cloned()
-    });
+    let shot = ticked(&g, "a snapshot of a texture slot", |g| g.call("node snapshot", j!({ "output": ep(hex(half), "out") }))["shape"].as_array().cloned());
     assert_eq!(shot.len(), 3, "a texture reads back as [H, W, 4]: {shot:?}");
     let source = g.call("library get", j!({ "type": "graphics:Half", "source": true }));
     assert!(source["text"].as_str().is_some_and(|t| t.contains("textureSample")), "{source}");
@@ -800,11 +772,8 @@ fn shaders_render_on_the_gpu() {
     size(&g, win, 64, 32);
     g.link(c, "out", win, "input");
     let ui = g.ui();
-    let opened = |g: &Goofi| goofi_bridge::graphics_engine(&mut g.graph()).window_of(win);
-    let id = g.until("the window is open", |g| {
-        render(g, 1);
-        opened(g)
-    });
+    let opened = |g: &Goofi| goofi_bridge::try_graphics_engine(&mut g.graph()).expect("the graphics engine").window_of(win);
+    let id = ticked(&g, "the window is open", |g| opened(g));
     let status = g.call("session status", j!({}))["graphics"].clone();
     assert_eq!(status["windows"], j!(1), "status names the window");
     // The suite's screen answers no handles, so the frame goes through the window thread.
@@ -814,8 +783,7 @@ fn shaders_render_on_the_gpu() {
     assert_eq!(g.call("session status", j!({}))["graphics"]["fps"], j!(24), "`graphics.fps` sets the pace");
     g.call("variable entry edit", j!({ "name": "graphics.fps", "value": 100000 }));
     assert_eq!(g.call("session status", j!({}))["graphics"]["fps"], j!(240), "held to the range");
-    let frames = g.until("and the screen is given frames", |g| {
-        render(g, 1);
+    let frames = ticked(&g, "and the screen is given frames", |_| {
         let seen = ui.run(move |host| host.presents(id));
         (seen > 0).then_some(seen)
     });
@@ -829,25 +797,16 @@ fn shaders_render_on_the_gpu() {
     // Step: fullscreen reopens the window over its monitor, and the frame takes the monitor's
     // size; the suite's screen has one monitor of 1280 by 720.
     g.set_param(win, "window", "fullscreen", true);
-    let covering = g.until("the window reopens fullscreen", |g| {
-        render(g, 1);
-        opened(g).filter(|now| *now != id)
-    });
+    let covering = ticked(&g, "the window reopens fullscreen", |g| opened(g).filter(|now| *now != id));
     drawn(&g, win, "a frame of the monitor's size", |d| shape(d) == vec![720, 1280, 4]);
     // A screen the machine does not have is refused by name, and no window stands.
     g.set_param(win, "window", "screen", 1);
-    g.until("the missing screen is refused", |g| {
-        render(g, 1);
-        g.error(win).filter(|e| e.contains("no screen 1"))
-    });
+    ticked(&g, "the missing screen is refused", |g| g.error(win).filter(|e| e.contains("no screen 1")));
     assert!(opened(&g).is_none_or(|now| now != covering), "the fullscreen window closed");
     // Back on the primary, windowed: the frame is the node's own size again.
     g.set_param(win, "window", "screen", 0);
     g.set_param(win, "window", "fullscreen", false);
-    let id = g.until("the window reopens windowed", |g| {
-        render(g, 1);
-        opened(g)
-    });
+    let id = ticked(&g, "the window reopens windowed", |g| opened(g));
     drawn(&g, win, "a frame of the node's own size", |d| shape(d) == vec![32, 64, 4]);
     assert!(g.error(win).is_none(), "a window that opened clears the refusal: {:?}", g.error(win));
     g.call("node remove", j!({ "node": hex(win) }));
@@ -892,9 +851,8 @@ fn shaders_render_on_the_gpu() {
     g.call("node remove", j!({ "node": hex(door) }));
     // A loop that follows itself at 0,0 can follow nothing: it takes the patch's default too, not
     // the number the variables were born with.
-    let (fb, comp) = (g.add("graphics:Feedback"), g.add("graphics:Composite"));
+    let (fb, comp) = (g.add_ready("graphics:Feedback"), g.add_ready("graphics:Composite"));
     for node in [fb, comp] {
-        g.ready(node);
         size(&g, node, 0, 0);
     }
     g.link(fb, "out", comp, "a");
@@ -912,12 +870,7 @@ fn shaders_render_on_the_gpu() {
         let v = reds(d);
         v.iter().fold(f32::MIN, |a, b| a.max(*b)) - v.iter().fold(f32::MAX, |a, b| a.min(*b))
     };
-    let settle = |what: &str, want: &dyn Fn(&goofi_core::Data) -> bool| {
-        g.until(what, |g| {
-            render(g, 1);
-            probe.latest().filter(|d| want(d))
-        })
-    };
+    let settle = |what: &str, want: &dyn Fn(&goofi_core::Data) -> bool| ticked(&g, what, |_| probe.latest().filter(|d| want(d)));
     g.set_param(gen, "move", "speed", 0.0);
     let still = g.until("a still field", |g| {
         render(g, 2);
@@ -1116,13 +1069,7 @@ async fn a_viewer_sizes_the_readback_and_the_full_frame_is_still_reachable() {
         .view(j!([{ "dtype": "array", "ndim": [["ge", 2], ["le", 3]], "dims": [],
                     "reduce": [{ "dim": 0, "max": 128 }, { "dim": 1, "max": 128 }], "aspect": true, "depth": "u8" }]))
         .await;
-    loop {
-        let frame = still.frame().await;
-        let (_, _, body) = goofi_codec::split_frame(&frame).expect("a GOOF frame");
-        if goofi_codec::array_head(body).is_some_and(|(dtype, shape, _)| dtype == b"|u1" && shape == [64, 128, 4]) {
-            break;
-        }
-    }
+    still.raw_until(|dtype, shape| dtype == "|u1" && shape == [64, 128, 4]).await;
     assert!(still.silent_for(std::time::Duration::from_millis(700)).await, "an unchanged picture was sent again");
     let (first, next) = (still.stamps().await, still.stamps().await);
     assert!(next.procstart() > first.procstart(), "its stamps keep moving: {first:?} then {next:?}");
@@ -1161,15 +1108,9 @@ fn an_oversized_readback_reports_an_error_and_recovers_after_resize() {
     let node = g.add_ready("graphics:Gradient");
     size(&g, node, 8192, 8192);
     let probe = g.probe(node, "out");
-    g.until("oversized readback is refused", |g| {
-        render(g, 1);
-        g.error(node).filter(|e| e.contains("readback:"))
-    });
+    ticked(&g, "oversized readback is refused", |g| g.error(node).filter(|e| e.contains("readback:")));
     size(&g, node, 32, 32);
-    g.until("readback resumes after resize", |g| {
-        render(g, 1);
-        probe.latest().filter(|d| shape(d) == vec![32, 32, 4])
-    });
+    ticked(&g, "readback resumes after resize", |_| probe.latest().filter(|d| shape(d) == vec![32, 32, 4]));
     g.until("readback error clears", |g| g.error(node).is_none().then_some(()));
 }
 
@@ -1178,25 +1119,18 @@ fn an_oversized_readback_reports_an_error_and_recovers_after_resize() {
 #[test]
 fn a_rust_node_makes_a_texture_a_shader_reads() {
     let g = Goofi::new();
-    let dir = g.state.mount().join("nodes_signal");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("TextureHost.rs"), include_str!("../fixtures/texture_host.rs")).unwrap();
-    g.call("library refresh", j!({}));
+    install(&g, "TextureHost.rs", include_str!("../fixtures/texture_host.rs"));
     let r = g.call("library get", j!({ "type": "signal:TextureHost" }));
     assert_eq!((&r["provenance"], &r["language"], &r["tier"]), (&j!("patch"), &j!("rust"), &j!("hosted")), "{r}");
-    let source = g.add("signal:TextureHost");
-    let math = g.add("graphics:Math");
-    let readback = g.add("signal:GraphicsIn");
-    for uid in [source, math, readback] { g.ready(uid); }
+    let source = g.add_ready("signal:TextureHost");
+    let math = g.add_ready("graphics:Math");
+    let readback = g.add_ready("signal:GraphicsIn");
     let direct = g.probe(source, "out");
     g.link(source, "out", math, "input");
     g.link(math, "out", readback, "input");
     let probe = g.probe(readback, "out");
     g.until("the texture on its own wire, as a viewer reads it", |_| direct.latest().filter(|d| shape(d) == vec![2, 2, 3]));
-    let frame = g.until("the node's texture reaches a CPU consumer through a shader", |g| {
-        render(g, 1);
-        probe.latest().filter(|d| shape(d) == vec![2, 2, 4] && close(px(d, 0, 0), [1.0, 0.0, 0.0, 1.0]))
-    });
+    let frame = ticked(&g, "the node's texture reaches a CPU consumer through a shader", |_| probe.latest().filter(|d| shape(d) == vec![2, 2, 4] && close(px(d, 0, 0), [1.0, 0.0, 0.0, 1.0])));
     assert!(close(px(&frame, 0, 1), [0.0, 1.0, 0.0, 1.0]));
     assert!(close(px(&frame, 1, 0), [0.0, 0.0, 1.0, 1.0]));
     assert!(close(px(&frame, 1, 1), [1.0; 4]));
@@ -1207,15 +1141,10 @@ fn a_rust_node_makes_a_texture_a_shader_reads() {
 #[test]
 fn a_rust_node_runs_on_the_graphics_tick() {
     let g = Goofi::new();
-    let dir = g.state.mount().join("nodes_graphics");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("TextureHost.rs"), include_str!("../fixtures/texture_host.rs").replace("goofi_sdk::signal", "goofi_sdk::graphics")).unwrap();
-    g.call("library refresh", j!({}));
+    install_all(&g, "graphics", &[("TextureHost.rs", &include_str!("../fixtures/texture_host.rs").replace("goofi_sdk::signal", "goofi_sdk::graphics"))]);
     let r = g.call("library get", j!({ "type": "graphics:TextureHost" }));
     assert_eq!((&r["provenance"], &r["language"], &r["tier"]), (&j!("patch"), &j!("rust"), &j!("hosted")), "{r}");
-    let (node, math) = (g.add("graphics:TextureHost"), g.add("graphics:Math"));
-    g.ready(node);
-    g.ready(math);
+    let (node, math) = (g.add_ready("graphics:TextureHost"), g.add_ready("graphics:Math"));
     g.link(node, "out", math, "input");
     drawn(&g, math, "the node's picture through a shader", |d| shape(d) == vec![2, 2, 4] && close(px(d, 0, 0), [1.0, 0.0, 0.0, 1.0]));
 }
@@ -1226,16 +1155,11 @@ fn a_rust_node_runs_on_the_graphics_tick() {
 fn a_python_node_makes_a_texture_a_shader_follows() {
     let _python = goofi_tests::require_python();
     let g = Goofi::new();
-    let dir = g.state.mount().join("nodes_signal");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("texture_python.py"), include_str!("../fixtures/texture_python.py")).unwrap();
-    g.call("library refresh", j!({}));
+    install(&g, "texture_python.py", include_str!("../fixtures/texture_python.py"));
     let row = g.call("library get", j!({"type": "signal:TexturePython"}));
     assert_eq!(row["tier"], if goofi_runtime::python::catalog::free_threaded().is_some() { "in-process" } else { "subprocess" }, "{row}");
-    let source = g.add("signal:TexturePython");
-    let math = g.add("graphics:Math");
-    g.ready(source);
-    g.ready(math);
+    let source = g.add_ready("signal:TexturePython");
+    let math = g.add_ready("graphics:Math");
     g.link(source, "out", math, "input");
     drawn(&g, math, "Python float pixels", |d| shape(d) == vec![2, 3, 4] && close(px(d, 0, 0), [0.25, 0.5, 0.75, 0.5]));
     g.set_param(source, "image", "width", 7);
@@ -1281,14 +1205,8 @@ fn a_texture_read_by_a_python_node_carries_the_tick_that_drew_it() {
     let stamp = g.add("Stamp");
     g.link(field, "out", stamp, "input");
     let read = g.probe(stamp, "out");
-    let first = g.until("a texture frame with the tick that drew it", |g| {
-        render(g, 1);
-        read.latest().map(|d| f32s(&d)[0]).filter(|at| *at > 0.0)
-    });
-    g.until("a later frame carries a later tick", |g| {
-        render(g, 1);
-        read.latest().map(|d| f32s(&d)[0]).filter(|at| *at > first)
-    });
+    let first = ticked(&g, "a texture frame with the tick that drew it", |_| read.latest().map(|d| f32s(&d)[0]).filter(|at| *at > 0.0));
+    ticked(&g, "a later frame carries a later tick", |_| read.latest().map(|d| f32s(&d)[0]).filter(|at| *at > first));
 }
 
 /// A Python node that derives `goofi.GraphicsNode` is a stage of the plan. The tick calls it at its
@@ -1298,22 +1216,12 @@ fn a_python_node_runs_on_the_graphics_tick() {
     let _python = goofi_tests::require_python();
     let g = Goofi::new();
     let mut ev = g.events();
-    let dir = g.state.mount().join("nodes_graphics");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("texture_tick.py"), include_str!("../fixtures/texture_tick.py")).unwrap();
-    std::fs::write(dir.join("Count.wgsl"), COUNT).unwrap();
-    std::fs::write(dir.join("Apart.wgsl"), APART).unwrap();
-    let signal = g.state.mount().join("nodes_signal");
-    std::fs::create_dir_all(&signal).unwrap();
-    std::fs::write(signal.join("texture_python.py"), include_str!("../fixtures/texture_python.py")).unwrap();
-    g.call("library refresh", j!({}));
+    install_all(&g, "graphics", &[("texture_tick.py", include_str!("../fixtures/texture_tick.py")), ("Count.wgsl", COUNT), ("Apart.wgsl", APART)]);
+    install(&g, "texture_python.py", include_str!("../fixtures/texture_python.py"));
     let row = g.call("library get", j!({"type": "graphics:TextureTick"}));
     assert_eq!(row["tier"], "subprocess", "{row}");
     assert!(row["params"].get("common").is_none(), "its picture is the size the node makes it: {row}");
-    let (count, node, apart) = (g.add("graphics:Count"), g.add("graphics:TextureTick"), g.add("graphics:Apart"));
-    for uid in [count, node, apart] {
-        g.ready(uid);
-    }
+    let (count, node, apart) = (g.add_ready("graphics:Count"), g.add_ready("graphics:TextureTick"), g.add_ready("graphics:Apart"));
     size(&g, count, 8, 4);
     g.link(count, "out", node, "image");
     g.link(count, "out", apart, "a");
@@ -1338,31 +1246,20 @@ fn a_python_node_runs_on_the_graphics_tick() {
 
     // Step: a raise is the node's error, its last picture stays, and it runs again once it can.
     g.set_param(node, "look", "fail", true);
-    let why = g.until("the node's raise is its error", |g| {
-        render(g, 1);
-        g.error(node)
-    });
+    let why = ticked(&g, "the node's raise is its error", |g| g.error(node));
     assert!(why.contains("asked to fail"), "{why}");
     drawn(&g, node, "a failed node keeps its last picture", |d| shape(d) == vec![4, 8, 4] && px(d, 0, 0)[0] > 0.0);
     g.set_param(node, "look", "fail", false);
-    g.until("the error clears", |g| {
-        render(g, 1);
-        g.error(node).is_none().then_some(())
-    });
+    ticked(&g, "the error clears", |g| g.error(node).is_none().then_some(()));
 
     // Step: a picture a signal node made reaches the node as the frame that node sent.
-    let (source, fed) = (g.add("signal:TexturePython"), g.add("graphics:TextureTick"));
-    g.ready(source);
-    g.ready(fed);
+    let (source, fed) = (g.add_ready("signal:TexturePython"), g.add_ready("graphics:TextureTick"));
     g.link(source, "out", fed, "image");
     drawn(&g, fed, "a signal node's picture through the tick node", |d| shape(d) == vec![2, 3, 4] && close(px(d, 0, 0), [0.25, 0.5, 0.75, 0.5]));
 
     // Step: where a shader says how long its pass took, the node says how long its call took.
     let viewer = g.probe(node, "out");
-    g.until("the node's share of the frame", |g| {
-        render(g, 1);
-        ev.next("node_stats")["stats"][hex(node)]["frame_share"].as_f64().filter(|share| *share > 0.0)
-    });
+    ticked(&g, "the node's share of the frame", |_| ev.next("node_stats")["stats"][hex(node)]["frame_share"].as_f64().filter(|share| *share > 0.0));
     drop(viewer);
 }
 
@@ -1373,16 +1270,8 @@ fn a_python_node_runs_on_the_graphics_tick() {
 fn a_tick_node_keeps_its_pictures_on_the_device() {
     let _python = goofi_tests::require_python();
     let g = Goofi::new();
-    let dir = g.state.mount().join("nodes_graphics");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("texture_cuda.py"), include_str!("../fixtures/texture_cuda.py")).unwrap();
-    std::fs::write(dir.join("Count.wgsl"), COUNT).unwrap();
-    std::fs::write(dir.join("Apart.wgsl"), APART).unwrap();
-    g.call("library refresh", j!({}));
-    let (count, node, apart) = (g.add("graphics:Count"), g.add("graphics:TextureCuda"), g.add("graphics:Apart"));
-    for uid in [count, node, apart] {
-        g.ready(uid);
-    }
+    install_all(&g, "graphics", &[("texture_cuda.py", include_str!("../fixtures/texture_cuda.py")), ("Count.wgsl", COUNT), ("Apart.wgsl", APART)]);
+    let (count, node, apart) = (g.add_ready("graphics:Count"), g.add_ready("graphics:TextureCuda"), g.add_ready("graphics:Apart"));
     size(&g, count, 8, 4);
     g.link(count, "out", node, "image");
     g.link(count, "out", apart, "a");
@@ -1417,11 +1306,8 @@ fn a_tick_node_keeps_its_pictures_on_the_device() {
     // Step: a source's 8-bit picture is the same picture on the device: bytes over 255. RGBA
     // leaves in the form this machine has; RGB crosses as pixels, opaque; a new size is followed.
     const BYTES: &str = include_str!("../fixtures/texture_bytes.py");
-    std::fs::write(dir.join("texture_bytes.py"), BYTES).unwrap();
-    let signal = g.state.mount().join("nodes_signal");
-    std::fs::create_dir_all(&signal).unwrap();
-    std::fs::write(signal.join("texture_bytes.py"), BYTES.replacen("goofi.GraphicsNode", "goofi.SignalNode", 1)).unwrap();
-    g.call("library refresh", j!({}));
+    install_all(&g, "graphics", &[("texture_bytes.py", BYTES)]);
+    install(&g, "texture_bytes.py", &BYTES.replacen("goofi.GraphicsNode", "goofi.SignalNode", 1));
     let source = g.add_ready("graphics:TextureBytes");
     for width in [3, 5] {
         g.set_param(source, "picture", "width", width);
@@ -1432,9 +1318,7 @@ fn a_tick_node_keeps_its_pictures_on_the_device() {
     assert_eq!(g.error(source), None);
 
     // Step: a shader reads a signal node's 8-bit picture and the tick node's as the same values.
-    let (other, both) = (g.add("signal:TextureBytes"), g.add("graphics:Apart"));
-    g.ready(other);
-    g.ready(both);
+    let (other, both) = (g.add_ready("signal:TextureBytes"), g.add_ready("graphics:Apart"));
     g.link(other, "out", both, "a");
     g.link(source, "out", both, "b");
     drawn(&g, both, "the two 8-bit pictures side by side", |d| close(px(d, 0, 0), [0.0, 0.2, 0.2, 1.0]));

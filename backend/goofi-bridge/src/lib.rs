@@ -1055,12 +1055,7 @@ pub fn fresh_graph(hub: Arc<goofi_transport::Hub>, clock: Clock, render: Clock) 
     Ok((g, recorder))
 }
 
-/// The graphics engine registered in `g` — its external clock is the door a test renders through.
-pub fn graphics_engine(g: &mut Graph) -> &mut goofi_graphics::GraphicsEngine {
-    try_graphics_engine(g).expect("the graphics engine is registered")
-}
-
-/// …or nothing, where no GPU adapter answered.
+/// The graphics engine registered in `g`, or nothing where no GPU adapter answered.
 pub fn try_graphics_engine(g: &mut Graph) -> Option<&mut goofi_graphics::GraphicsEngine> {
     g.engine_mut("graphics").and_then(|e| e.as_any_mut().downcast_mut())
 }

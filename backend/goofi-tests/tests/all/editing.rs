@@ -455,8 +455,7 @@ fn a_session_of_edits_walks_all_the_way_back_and_forward_again() {
             assert_eq!(g.doc()["nodes"][hex(meter)]["params"]["control"]["value"]["value"], j!(2));
         })
     });
-    let scope = g.call("nodes group", j!({ "nodes": [hex(osc), hex(buf)], "pos": [0.0, 0.0] }))["inst_id"]
-        .as_str().unwrap().to_string();
+    g.call("nodes group", j!({ "nodes": [hex(osc), hex(buf)], "pos": [0.0, 0.0] }));
     let built = g.doc();
 
     // A compound is ONE step though it is an add plus a remove composed.
@@ -472,7 +471,6 @@ fn a_session_of_edits_walks_all_the_way_back_and_forward_again() {
 
     while g.call("redo", j!({}))["changed"] == true {}
     assert_eq!(g.doc(), built, "redo rebuilt the patch it undid, uid for uid");
-    let _ = scope;
 
     // A fresh command discards the redo run.
     g.call("undo", j!({}));
@@ -1076,12 +1074,14 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
 
     // A binding that cannot compile is STORED, so the refusal has to travel in the reply.
     // An expression given with no `mode` binds: that is what writing one means.
-    let set = |expr: &str| g.call("node param edit", j!({ "node": hex(consumer),
-                                                          "param": "common/max_frequency",
-                                                          "expression": expr }));
-    assert!(set("@@ not an expression @@")["error"].as_str().is_some_and(|e| !e.is_empty()),
+    let param = |g: &Goofi, spec: serde_json::Value| {
+        let mut payload = j!({ "node": hex(consumer), "param": "common/max_frequency" });
+        payload.as_object_mut().unwrap().extend(spec.as_object().unwrap().clone());
+        g.call("node param edit", payload)
+    };
+    assert!(param(&g, j!({ "expression": "@@ not an expression @@" }))["error"].as_str().is_some_and(|e| !e.is_empty()),
             "the compile error must ride the reply");
-    assert!(set("")["error"].is_null(), "an empty expression clears the binding");
+    assert!(param(&g, j!({ "expression": "" }))["error"].is_null(), "an empty expression clears the binding");
 
     let mut ev = g.events();
     // The record is the document's; `error` is runtime-derived and read back through `node state`.
@@ -1089,13 +1089,19 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
         let text = g.call("node state", j!({ "node": hex(consumer) }))["text"].as_str().unwrap().to_string();
         text.lines().find(|l| l.contains("common.max_frequency")).unwrap_or("").to_string()
     };
+    let reads = |what: &str, expr: &str| {
+        g.until(what, |g| {
+            let l = line(g);
+            (l.contains(&format!("expr: {expr}")) && !l.contains("[error")).then_some(())
+        })
+    };
     let field = |what: &str, want: &dyn Fn(&serde_json::Value) -> bool| {
         g.until(what, |g| {
             let d = g.doc()["nodes"][hex(consumer)]["params"]["common"]["max_frequency"].clone();
             want(&d).then_some(d)
         })
     };
-    set("nd('src') * 1");
+    param(&g, j!({ "expression": "nd('src') * 1" }));
     let d = field("the record", &|d| d["expression"] == j!("nd('src') * 1"));
     assert_eq!(d["mode"], j!("expression"), "{d}");
     g.until("the shape error", |g| line(g).contains("[error").then_some(()));
@@ -1103,23 +1109,18 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
     g.call("node edit", j!({ "node": hex(producer), "name": "signal" }));
     field("the referrer's nd() term followed the rename", &|d| d["expression"] == j!("nd('signal') * 1"));
     // A term in a comment or a string is text: one scan decides what is text for every reader.
-    set("nd('signal') + len(\"nd('signal') me\")  # me nd('signal') vars.a.b");
+    param(&g, j!({ "expression": "nd('signal') + len(\"nd('signal') me\")  # me nd('signal') vars.a.b" }));
     g.call("node edit", j!({ "node": hex(producer), "name": "src" }));
     let d = field("the referrer's record", &|d| d["expression"].as_str().is_some_and(|e| e.starts_with("nd('src')")));
     assert_eq!(d["expression"], "nd('src') + len(\"nd('signal') me\")  # me nd('signal') vars.a.b");
     g.call("node edit", j!({ "node": hex(producer), "name": "signal" }));
-    set("nd('signal')");
+    param(&g, j!({ "expression": "nd('signal')" }));
 
     // A BARE expression — one target, an optional index — never enters Python: the one frame is
     // copied on arrival, in Rust. The text is RETAINED across a mode switch, which is never destructive.
     let level = g.add("_TestScalar");
     g.call("node edit", j!({ "node": hex(level), "name": "level" }));
     g.call("node param edit", j!({ "node": hex(level), "param": "control/value", "value": 0.25 }));
-    let param = |g: &Goofi, spec: serde_json::Value| {
-        let mut payload = j!({ "node": hex(consumer), "param": "common/max_frequency" });
-        payload.as_object_mut().unwrap().extend(spec.as_object().unwrap().clone());
-        g.call("node param edit", payload)
-    };
     for bad in ["nd('nosuch')", "nd('level').out.nope", "nd('level').nope", "nd('a b')"] {
         let why = param(&g, j!({ "expression": bad }))["error"].clone();
         assert!(why.as_str().is_some_and(|e| !e.is_empty()), "`{bad}` is refused or unresolvable: {why}");
@@ -1128,10 +1129,7 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
     assert!(bound["error"].is_null(), "a bare read of a running scalar producer binds: {bound}");
     let d = field("the record shows the expression", &|d| d["expression"] == j!("nd('level')"));
     assert_eq!(d["mode"], j!("expression"), "{d}");
-    g.until("the bare read carries no error", |g| {
-        let l = line(g);
-        (l.contains("expr: nd('level')") && !l.contains("[error")).then_some(())
-    });
+    reads("the bare read carries no error", "nd('level')");
     // The value lands with NO evaluator in this process: the runtime copied the frame's one element.
     g.until("the bare value lands", |_| {
         (ev.next("param_values")["nodes"][hex(consumer)]["values"]["common"]["max_frequency"] == j!(0.25)).then_some(())
@@ -1160,10 +1158,7 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
     }
     // A frame with more than one element reads whole: its first element, no error.
     param(&g, j!({ "expression": "nd('signal')" }));
-    g.until("the wide frame to read", |g| {
-        let l = line(g);
-        (l.contains("expr: nd('signal')") && !l.contains("[error")).then_some(())
-    });
+    reads("the wide frame to read", "nd('signal')");
     // A literal on a driven param switches it to constant; the text stays retained, and a mode
     // alone brings it back. A value edit echoes no descriptor: the document carries the mode.
     param(&g, j!({ "value": 7 }));
@@ -1172,19 +1167,13 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
     param(&g, j!({ "mode": "expression" }));
     let d = field("the retained expression is live", &|d| d["mode"] == j!("expression"));
     assert_eq!(d["expression"], j!("nd('signal')"), "{d}");
-    g.until("the expression reads again", |g| {
-        let l = line(g);
-        (l.contains("expr: nd('signal')") && !l.contains("[error")).then_some(())
-    });
+    reads("the expression reads again", "nd('signal')");
     param(&g, j!({ "expression": "" }));
     let d = field("an empty expression clears it", &|d| d["mode"] != j!("expression"));
     assert_eq!(d["expression"], j!(null), "{d}");
     param(&g, j!({ "expression": "nd('gain')" }));
     // The runtime clears the shape error on its own clock, so the echo is not the oracle.
-    g.until("the expression is live again", |g| {
-        let l = line(g);
-        (l.contains("expr: nd('gain')") && !l.contains("[error")).then_some(())
-    });
+    reads("the expression is live again", "nd('gain')");
     /* …and a client is TOLD, on the same plane that carries the value. Nothing was written for this
        clear — no op, no doc delta — so with the error riding op echoes alone a replica kept showing
        the previous source's failure under an expression that was working. */
@@ -1206,10 +1195,7 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
     assert!(l.contains("expr: nd('gain')"), "the expression stands while its producer is gone: {l}");
     let mut fresh = g.events();
     g.call("undo", j!({}));
-    g.until("undo brought the producer back", |g| {
-        let l = line(g);
-        (l.contains("expr: nd('gain')") && !l.contains("[error")).then_some(())
-    });
+    reads("undo brought the producer back", "nd('gain')");
     let value_of = |p: &serde_json::Value| p["values"]["common"].get("max_frequency").cloned();
     // A beat sends only what moved: a removal and its undo inside one beat move nothing on the wire.
     g.until("…and its value lands again", |g| line(g).contains("→ 0.25").then_some(()));

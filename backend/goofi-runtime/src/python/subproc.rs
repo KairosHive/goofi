@@ -10,13 +10,8 @@ use crate::hosted::Spawned;
 /// A Python node in an isolated GIL subprocess, spawned lazily on its first call.
 pub type RemoteNode = CodecNode<Spawned>;
 
-/// The child interpreter that runs `source`. The source rides stdin, never the environment:
-/// Windows caps a whole environment block at 32767 characters.
-pub fn subproc(hub: Arc<goofi_transport::Hub>, python: impl Into<String>, source: impl Into<String>) -> Spawned {
-    subproc_in(hub, python, source, Vec::new())
-}
-
-/// [`subproc`], with `env` set in the child besides.
+/// The child interpreter that runs `source`, with `env` set in it besides. The source rides
+/// stdin, never the environment: Windows caps a whole environment block at 32767 characters.
 pub fn subproc_in(hub: Arc<goofi_transport::Hub>, python: impl Into<String>, source: impl Into<String>, env: Vec<(&'static str, String)>) -> Spawned {
     let python = python.into();
     let name = format!("python node ({python})");

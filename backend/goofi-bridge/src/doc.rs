@@ -76,15 +76,6 @@ pub fn apply_ops(target: &mut Value, ops: &[Op]) {
     }
 }
 
-/// What a replica did with a delta.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Receipt {
-    Applied,
-    Stale,
-    /// This replica is missing everything between `at` and `from`, and can only be re-seeded.
-    Gap { from: u64, at: u64 },
-}
-
 /// The control-plane document, and the version every change advances.
 pub struct GraphDoc {
     state: Value,
@@ -134,39 +125,6 @@ impl GraphDoc {
         apply_ops(&mut self.state, &ops);
         self.version += 1;
         Some(ops)
-    }
-
-    /// Apply a delta a peer produced. A result already held is stale and skipped; one reaching
-    /// forward of this replica is a gap and refused.
-    pub fn apply_patch(&mut self, from: u64, to: u64, ops: &[Op]) -> Receipt {
-        if to <= self.version {
-            return Receipt::Stale;
-        }
-        if from != self.version {
-            return Receipt::Gap { from, at: self.version };
-        }
-        apply_ops(&mut self.state, ops);
-        self.version = to;
-        Receipt::Applied
-    }
-
-    /// Adopt a peer's whole document.
-    pub fn reset_to(&mut self, version: u64, state: Value) {
-        self.state = state;
-        self.version = version;
-    }
-
-    /// Read the JSON value at a path, or `None` if any segment is missing.
-    pub fn read_at(&self, path: &[&str]) -> Option<Value> {
-        let mut cur = &self.state;
-        for seg in path {
-            cur = cur.get(seg)?;
-        }
-        Some(cur.clone())
-    }
-
-    pub fn node_ids(&self) -> Vec<String> {
-        self.state["nodes"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default()
     }
 }
 

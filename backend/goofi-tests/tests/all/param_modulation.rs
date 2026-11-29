@@ -4,15 +4,18 @@ use goofi_core::{control, Param};
 use goofi_core::node::{EvalCtx, ExprEvaluator, ExprState, Local};
 use goofi_runtime::python::inproc::PyExprEvaluator;
 
+/// What `source` evaluates to once, at `t` on a target of `range`.
+fn once(evaluator: &PyExprEvaluator, source: &str, t: f64, range: (f64, f64)) -> Result<goofi_core::Data, goofi_core::node::ExprError> {
+    let code = evaluator.compile(source).unwrap();
+    let result = evaluator.eval(code.id, &EvalCtx { locals: &[], t, range, state: None });
+    evaluator.release(code.id);
+    result
+}
+
 #[test]
 fn modulation_uses_the_current_target_range_and_coordinate() {
     let evaluator = PyExprEvaluator::new().unwrap();
-    let evaluate = |source: &str, t: f64, lo: f64, hi: f64| {
-        let code = evaluator.compile(source).unwrap();
-        let result = evaluator.eval(code.id, &EvalCtx { locals: &[], t, range: (lo, hi), state: None });
-        evaluator.release(code.id);
-        result.map(|d| control::number_of(&d))
-    };
+    let evaluate = |source: &str, t: f64, lo: f64, hi: f64| once(&evaluator, source, t, (lo, hi)).map(|d| control::number_of(&d));
     for (t, expected) in [(0.0, 4.0), (0.25, 6.0), (0.75, 2.0)] {
         assert!((evaluate("lfo()", t, 2.0, 6.0).unwrap() - expected).abs() < 1e-10);
     }
@@ -128,12 +131,7 @@ fn concurrent_compile_eval_and_collection_all_finish() {
 #[test]
 fn qtz_snaps_volts_per_octave_onto_a_scale() {
     let evaluator = PyExprEvaluator::new().unwrap();
-    let evaluate = |source: &str| {
-        let code = evaluator.compile(source).unwrap();
-        let result = evaluator.eval(code.id, &EvalCtx { locals: &[], t: 0.0, range: (-5.0, 5.0), state: None });
-        evaluator.release(code.id);
-        result
-    };
+    let evaluate = |source: &str| once(&evaluator, source, 0.0, (-5.0, 5.0));
     let semis = |source: &str| control::number_of(&evaluate(source).unwrap()) * 12.0;
     let near = |source: &str, want: f64| {
         let got = semis(source);
@@ -171,12 +169,7 @@ fn qtz_snaps_volts_per_octave_onto_a_scale() {
 #[test]
 fn the_documented_builtins_are_the_harness_and_its_waveforms_scales_and_modes_run() {
     let evaluator = PyExprEvaluator::new().unwrap();
-    let evaluate = |source: &str| {
-        let code = evaluator.compile(source).unwrap();
-        let result = evaluator.eval(code.id, &EvalCtx { locals: &[], t: 0.0, range: (0.0, 1.0), state: None });
-        evaluator.release(code.id);
-        result
-    };
+    let evaluate = |source: &str| once(&evaluator, source, 0.0, (0.0, 1.0));
     let number = |source: &str| evaluate(source).map(|d| control::number_of(&d));
     let text = |source: &str| evaluate(source).map(|d| control::text(&d));
 

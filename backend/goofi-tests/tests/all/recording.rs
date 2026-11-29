@@ -8,49 +8,6 @@ impl NoEncoder {
     const WHY: &'static str = "install the `ffmpeg` package";
 }
 
-/// An encoder whose `finish` blocks until it is let go — what a slow ffmpeg finalize is. It is
-/// the same seam a second codec would arrive through, driven from the other end.
-struct SlowEncoders {
-    inside: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    release: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-struct Slow {
-    inside: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    release: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl goofi_record::video::Encoders for SlowEncoders {
-    fn probe(&self) -> Result<(), String> {
-        Ok(())
-    }
-    fn extension(&self) -> &'static str {
-        "mkv"
-    }
-    fn open(
-        &self,
-        _file: &std::path::Path,
-        _size: (u32, u32),
-        _fps: f64,
-        _quality: goofi_core::record::VideoQuality,
-    ) -> Result<Box<dyn goofi_record::video::Encoder>, String> {
-        Ok(Box::new(Slow { inside: self.inside.clone(), release: self.release.clone() }))
-    }
-}
-
-impl goofi_record::video::Encoder for Slow {
-    fn write(&mut self, _rows: &[u8]) -> Result<(), String> {
-        Ok(())
-    }
-    fn finish(&mut self) -> Result<(), String> {
-        self.inside.store(true, std::sync::atomic::Ordering::Relaxed);
-        while !self.release.load(std::sync::atomic::Ordering::Relaxed) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        Ok(())
-    }
-}
-
 impl goofi_record::video::Encoders for NoEncoder {
     fn probe(&self) -> Result<(), String> {
         Err(NoEncoder::WHY.into())
@@ -75,6 +32,28 @@ use goofi_tests::{j, until};
 /// The frames every open stream of `rec` holds.
 fn written(rec: &goofi_record::Recorder) -> u64 {
     rec.status().streams.iter().map(|s| s.frames).sum()
+}
+
+/// The manifest of the take in `folder`.
+fn manifest_at(folder: impl AsRef<std::path::Path>) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(folder.as_ref().join("manifest.json")).expect("a manifest")).expect("json")
+}
+
+/// The sidecar beside `file`: a JSON value a frame.
+fn sidecar(file: &std::path::Path) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(file.with_extension("jsonl")).expect("the sidecar");
+    text.lines().map(|line| serde_json::from_str(line).expect("a json line")).collect()
+}
+
+/// Start a take, as `payload` asks, and answer its folder.
+fn start(g: &goofi_tests::Goofi, payload: serde_json::Value) -> String {
+    g.call("record start", payload)["folder"].as_str().expect("a folder").to_string()
+}
+
+/// The sum of `key` over the streams `record status` lists, of `node` alone where one is named.
+fn streams_sum(g: &goofi_tests::Goofi, node: Option<&str>, key: &str) -> u64 {
+    let status = g.call("record status", j!({}));
+    status["streams"].as_array().into_iter().flatten().filter(|e| node.is_none_or(|n| e["node"] == n)).filter_map(|e| e[key].as_u64()).sum()
 }
 
 #[test]
@@ -132,9 +111,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     until("the reborn stream to reach the disk alone", || (rec.status().streams.len() == 1 && written(&rec) == 1).then_some(()));
     let folder = rec.stop().expect("the manifest written").expect("a folder");
 
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).expect("a manifest"))
-            .expect("json");
+    let manifest = manifest_at(&folder);
     assert_eq!(manifest["streams"][0]["frames"], 10, "eight of one shape, then two of another");
     assert_eq!(manifest["streams"][0]["closed_because"], "reborn", "{manifest}");
     assert_eq!(manifest["streams"][1]["frames"], 1);
@@ -177,9 +154,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     // …and the sidecar, one line per frame, carrying the instant, the shape where it MOVED, and
     // the meta a .npy cannot hold. The shape supersedes a row count: `n` would say the same
     // thing twice, so an array line does not carry one.
-    let beside = std::fs::read_to_string(file.with_extension("jsonl")).expect("the sidecar");
-    let lines: Vec<serde_json::Value> =
-        beside.lines().map(|l| serde_json::from_str(l).expect("a json line")).collect();
+    let lines = sidecar(&file);
     assert_eq!(lines.len(), 10, "one line per frame");
     assert_eq!(lines[0]["t"].as_f64(), Some(t0), "the line carries the frame's own instant");
     assert_eq!(lines[0]["shape"], j!([4]), "…and the shape the first frame came in");
@@ -230,9 +205,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     assert!(table_sender.send(Frame::Data(table)));
     until("the table to reach the disk", || (written(&rec) == 1).then_some(()));
     let folder = rec.stop().expect("table stopped").expect("table folder");
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(folder.join("manifest.json")).expect("table manifest"),
-    ).expect("json");
+    let manifest = manifest_at(&folder);
     let csv = std::fs::read_to_string(folder.join(manifest["streams"][0]["file"].as_str().expect("table file"))).expect("CSV");
     assert_eq!(csv, format!("t,\"left,right\",\"value \"\"quoted\"\"\nline\"\n{at},\"a,b\",\"say \"\"yes\"\"\"\n"),
         "column names and values use the same CSV quoting rule");
@@ -261,9 +234,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     }
     until("the last block to reach its own file", || (rec.status().streams.len() == 1 && written(&rec) == 3).then_some(()));
     let folder = rec.stop().expect("audio stopped").expect("audio folder");
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(folder.join("manifest.json")).expect("audio manifest"),
-    ).expect("json");
+    let manifest = manifest_at(&folder);
     let entries = manifest["streams"].as_array().expect("streams");
     assert_eq!(entries.len(), 3, "block length stays legal; each format change opens a file");
     for (entry, (channels, rate, counts)) in entries.iter().zip([
@@ -281,10 +252,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
         assert_eq!(entry["channels"], channels);
         assert_eq!(entry["sfreq"].as_f64(), Some(f64::from(rate)));
         assert_eq!(entry["timeline"], "derived", "{entry}");
-        let beside = std::fs::read_to_string(path.with_extension("jsonl")).expect("sidecar");
-        let written: Vec<u64> = beside.lines().map(|line| {
-            serde_json::from_str::<serde_json::Value>(line).expect("sidecar row")["n"].as_u64().unwrap()
-        }).collect();
+        let written: Vec<u64> = sidecar(&path).iter().map(|line| line["n"].as_u64().unwrap()).collect();
         assert_eq!(written, counts);
     }
 
@@ -295,7 +263,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     for restart in [false, true] {
         let inside = std::sync::Arc::new(AtomicBool::new(false));
         let release = std::sync::Arc::new(AtomicBool::new(false));
-        rec.set_encoders(std::sync::Arc::new(SlowEncoders { inside: inside.clone(), release: release.clone() }));
+        rec.set_encoders(std::sync::Arc::new(Witness { at_finish: true, inside: inside.clone(), release: release.clone(), ..Default::default() }));
         let queue = format!("test-rec-video-{restart}");
         rec.arm(vec![armed(&queue, "graphics", goofi_record::Timeline::Measured)]);
         let video = hub.sender(&queue, 4);
@@ -318,18 +286,19 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
         assert!(old_manifest["stopped_utc"].is_string());
         if let Some(next) = next {
             rec.stop().expect("next recording stopped");
-            let next_manifest: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(next.join("manifest.json")).expect("next manifest"),
-            ).expect("json");
+            let next_manifest = manifest_at(&next);
             assert_eq!(next_manifest["streams"], j!([]));
         }
     }
 }
 
 /// An encoder that keeps the first byte of each picture it is given, in order, and the sizes it
-/// was told of ahead. Its first write waits for `release`, as an encoder that is starting does.
+/// was told of ahead. It holds until `release`: at its first write, as an encoder that is starting
+/// does, or with `at_finish` at its finish, as a slow ffmpeg finalize does. It is the same seam a
+/// second codec would arrive through, driven from the other end.
 #[derive(Default)]
 struct Witness {
+    at_finish: bool,
     prepared: std::sync::Mutex<Vec<(u32, u32)>>,
     shades: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     inside: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -337,9 +306,19 @@ struct Witness {
 }
 
 struct Witnessed {
+    at_finish: bool,
     shades: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     inside: std::sync::Arc<std::sync::atomic::AtomicBool>,
     release: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Witnessed {
+    fn hold(&self) {
+        self.inside.store(true, std::sync::atomic::Ordering::Relaxed);
+        while !self.release.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 }
 
 impl goofi_record::video::Encoders for Witness {
@@ -356,7 +335,7 @@ impl goofi_record::video::Encoders for Witness {
         _fps: f64,
         _quality: goofi_core::record::VideoQuality,
     ) -> Result<Box<dyn goofi_record::video::Encoder>, String> {
-        Ok(Box::new(Witnessed { shades: self.shades.clone(), inside: self.inside.clone(), release: self.release.clone() }))
+        Ok(Box::new(Witnessed { at_finish: self.at_finish, shades: self.shades.clone(), inside: self.inside.clone(), release: self.release.clone() }))
     }
     fn prepare(&self, size: (u32, u32), _fps: f64, _quality: goofi_core::record::VideoQuality) {
         let mut prepared = self.prepared.lock().expect("unpoisoned");
@@ -368,14 +347,16 @@ impl goofi_record::video::Encoders for Witness {
 
 impl goofi_record::video::Encoder for Witnessed {
     fn write(&mut self, rows: &[u8]) -> Result<(), String> {
-        self.inside.store(true, std::sync::atomic::Ordering::Relaxed);
-        while !self.release.load(std::sync::atomic::Ordering::Relaxed) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        if !self.at_finish {
+            self.hold();
         }
         self.shades.lock().expect("unpoisoned").push(rows[0]);
         Ok(())
     }
     fn finish(&mut self) -> Result<(), String> {
+        if self.at_finish {
+            self.hold();
+        }
         Ok(())
     }
 }
@@ -434,18 +415,12 @@ fn a_video_loses_no_frame_to_its_encoders_start_and_keeps_real_time() {
     filmed.extend([17, 17, 50, 51]);
     assert_eq!(shades(), filmed, "places 17 and 18 hold picture 17, and shade 52 has no place");
 
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).expect("a manifest")).expect("json");
+    let manifest = manifest_at(&folder);
     let entry = &manifest["streams"][0];
     assert_eq!(entry["frames"], j!(21), "the file is as long as the time it covers: {entry}");
     assert_eq!(entry["dropped"], j!(0), "no picture was lost to the encoder's start: {entry}");
     // The sidecar says how many of the file's frames each picture added.
-    let beside = folder.join(entry["file"].as_str().expect("a name")).with_extension("jsonl");
-    let added: Vec<u64> = std::fs::read_to_string(&beside)
-        .expect("a sidecar")
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["n"].as_u64())
-        .collect();
+    let added: Vec<u64> = sidecar(&folder.join(entry["file"].as_str().expect("a name"))).iter().filter_map(|l| l["n"].as_u64()).collect();
     assert_eq!(added[17..], [3, 1, 0], "{added:?}");
 }
 
@@ -498,10 +473,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.until("the worker of the first arming to leave", |g| (workers(g) == 1).then_some(()));
 
     let root = tempfile::tempdir().expect("a temp root");
-    let folder = g.call("record start", j!({ "name": "walk", "root": root.path() }))["folder"]
-        .as_str()
-        .expect("a folder")
-        .to_string();
+    let folder = start(&g, j!({ "name": "walk", "root": root.path() }));
     let status = g.call("record status", j!({}));
     assert_eq!(status["running"], j!(true));
     assert_eq!(status["folder"], j!(folder));
@@ -511,16 +483,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let name_of = |g: &goofi_tests::Goofi, hex: &str| -> String {
         g.doc()["nodes"][hex]["name"].as_str().expect("a name").to_string()
     };
-    let frames = |g: &goofi_tests::Goofi, node: &str| -> u64 {
-        g.call("record status", j!({}))["streams"]
-            .as_array()
-            .map(|s| s.iter().filter(|e| e["node"] == j!(node)).filter_map(|e| e["frames"].as_u64()).sum())
-            .unwrap_or(0)
-    };
-    let manifest = |folder: &str| -> serde_json::Value {
-        let path = std::path::Path::new(folder).join("manifest.json");
-        serde_json::from_slice(&std::fs::read(path).expect("a manifest")).expect("json")
-    };
+    let frames = |g: &goofi_tests::Goofi, node: &str| streams_sum(g, Some(node), "frames");
     let src_name = name_of(&g, &src);
     g.until("the armed slot to reach the disk", |g| (frames(g, &src_name) > 0).then_some(()));
     // A re-armed node's new stream, writing, with the stream the disarm departed closed: that one
@@ -541,7 +504,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
 
     // Step: a rebirth is a real discontinuity, so it is a NEW file and the manifest says why.
     let mine = |folder: &str, node: &str| -> Vec<serde_json::Value> {
-        manifest(folder)["streams"]
+        manifest_at(folder)["streams"]
             .as_array()
             .expect("streams")
             .iter()
@@ -585,7 +548,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // Step: a resize is a NEW file — a container holds one size — and a readback still in flight
     // from the size before it never lands in the file the new size opened.
     let videos = |_g: &goofi_tests::Goofi| -> Vec<serde_json::Value> {
-        manifest(&folder)["streams"]
+        manifest_at(&folder)["streams"]
             .as_array()
             .expect("streams")
             .iter()
@@ -684,7 +647,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
 
     // …and the video the graphics slot left is a file, an instant per encoded frame beside it,
     // and a manifest that says IN WORDS what the encoding cost. Never a bare "lossless".
-    let m = manifest(&folder);
+    let m = manifest_at(&folder);
     let video = m["streams"]
         .as_array()
         .expect("streams")
@@ -787,11 +750,10 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let release = std::sync::Arc::new(AtomicBool::new(false));
     g.state
         .recorder
-        .set_encoders(std::sync::Arc::new(SlowEncoders { inside: inside.clone(), release: release.clone() }));
+        .set_encoders(std::sync::Arc::new(Witness { at_finish: true, inside: inside.clone(), release: release.clone(), ..Default::default() }));
     g.call("record arm", j!({ "output": goofi_tests::ep(&src, "out") }));
     g.call("record arm", j!({ "output": goofi_tests::ep(&shader_hex, "out") }));
-    let closing_folder = g.call("record start", j!({ "root": root.path() }))["folder"]
-        .as_str().expect("a folder").to_string();
+    let closing_folder = start(&g, j!({ "root": root.path() }));
     g.until("both streams to reach the disk", |g| {
         goofi_tests::render(g, 1);
         (frames(g, &src_name) > 0 && frames(g, &shader_name) > 0).then_some(())
@@ -828,8 +790,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         }
         if went.load(Ordering::Relaxed) {
             g.call("record stop", j!({}));
-            next_folder = Some(g.call("record start", j!({ "root": root.path(), "name": "after-close" }))["folder"]
-                .as_str().expect("a folder").to_string());
+            next_folder = Some(start(&g, j!({ "root": root.path(), "name": "after-close" })));
         }
         release.store(true, Ordering::Relaxed);
     });
@@ -846,10 +807,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // A recording whose folder went out from under it: the load still opens its patch, because the
     // patch the caller asked for is not the recording's disk.
     g.call("record arm", j!({ "output": goofi_tests::ep(&src, "out") }));
-    let second = g.call("record start", j!({ "root": root.path() }))["folder"]
-        .as_str()
-        .expect("a folder")
-        .to_string();
+    let second = start(&g, j!({ "root": root.path() }));
     // Moved in one step: a delete races the writer, which can add a file between the walk and the
     // last `rmdir`. The temporary root takes the moved folder with it.
     std::fs::rename(&second, format!("{second}.gone")).expect("the folder goes away");
@@ -866,10 +824,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let probe = g.probe(fast, "out");
     let index = || probe.latest().and_then(|d| d.meta().index());
     g.call("record arm", j!({ "output": goofi_tests::ep(&fast_hex, "out") }));
-    let third = g.call("record start", j!({ "root": root.path() }))["folder"]
-        .as_str()
-        .expect("a folder")
-        .to_string();
+    let third = start(&g, j!({ "root": root.path() }));
     let fast_name = name_of(&g, &fast_hex);
     g.until("the third recording to be writing", |g| (frames(g, &fast_name) > 0).then_some(()));
     // The recorder HELD parks every worker, so the producer publishes far past the 64 the queue
@@ -894,14 +849,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // The samples are a bare stack of numbers, so what witnesses a LOSS is the sidecar: the
     // frames' own indices, whose gaps are the frames that never reached the file.
     let file = std::path::Path::new(&third).join(entry["file"].as_str().expect("a name"));
-    let beside = std::fs::read_to_string(file.with_extension("jsonl")).expect("the sidecar");
-    let indices: Vec<u64> = beside
-        .lines()
-        .map(|line| {
-            let v: serde_json::Value = serde_json::from_str(line).expect("a json line");
-            v["meta"]["index"].as_u64().expect("a frame index")
-        })
-        .collect();
+    let indices: Vec<u64> = sidecar(&file).iter().map(|v| v["meta"]["index"].as_u64().expect("a frame index")).collect();
     let gaps: u64 = indices.windows(2).map(|p| p[1] - p[0] - 1).sum();
     assert!(gaps > 0, "the file itself is missing frames: {} written", indices.len());
     assert_eq!(entry["dropped"], j!(gaps), "every frame the subscriber overflowed is counted, and never silently");
@@ -920,10 +868,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let gain_name = name_of(&g, &gain_hex);
     g.call("record arm", j!({ "output": goofi_tests::ep(&osc_hex, "out") }));
     g.call("record arm", j!({ "output": goofi_tests::ep(&gain_hex, "out") }));
-    let fifth = g.call("record start", j!({ "root": root.path() }))["folder"]
-        .as_str()
-        .expect("a folder")
-        .to_string();
+    let fifth = start(&g, j!({ "root": root.path() }));
     let osc_name = name_of(&g, &osc_hex);
     // ONE drive, then a wait: a poll that drives again outruns the drain by fifty to one.
     goofi_tests::drive(&g, 4_800);
@@ -951,11 +896,9 @@ fn arming_survives_a_rewire_and_rides_the_document() {
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")))
             .collect();
-        let beside = std::fs::read_to_string(path.with_extension("jsonl")).expect("the sidecar");
         let mut held = Vec::new();
         let mut at = 0usize;
-        for line in beside.lines() {
-            let v: serde_json::Value = serde_json::from_str(line).expect("a json line");
+        for v in sidecar(&path) {
             let n = v["n"].as_u64().expect("the block's own length") as usize;
             held.push((
                 v["meta"]["index"].as_u64().expect("every block is numbered"),
@@ -1017,10 +960,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // block it begins at — where a t0 read at the first drain is the wall clock's.
     g.call("record disarm", j!({ "output": goofi_tests::ep(&osc_hex, "out") }));
     g.call("record arm", j!({ "output": goofi_tests::ep(&osc_hex, "out") }));
-    let sixth = g.call("record start", j!({ "root": root.path() }))["folder"]
-        .as_str()
-        .expect("a folder")
-        .to_string();
+    let sixth = start(&g, j!({ "root": root.path() }));
     goofi_tests::drive(&g, 4_800);
     g.until("the second audio recording to reach the disk", |g| (frames(g, &osc_name) >= 64).then_some(()));
     g.call("record stop", j!({}));
@@ -1042,16 +982,8 @@ fn arming_survives_a_rewire_and_rides_the_document() {
 
     // Step: a block the recorder could not take is one it COUNTS. It carries its own number, so the
     // gap says how many went — one rebuilt at the drain would close it silently.
-    let seventh = g.call("record start", j!({ "root": root.path() }))["folder"]
-        .as_str()
-        .expect("a folder")
-        .to_string();
-    let dropped = |g: &goofi_tests::Goofi| -> u64 {
-        g.call("record status", j!({}))["streams"]
-            .as_array()
-            .map(|s| s.iter().filter(|e| e["node"] == j!(osc_name)).filter_map(|e| e["dropped"].as_u64()).sum())
-            .unwrap_or(0)
-    };
+    let seventh = start(&g, j!({ "root": root.path() }));
+    let dropped = |g: &goofi_tests::Goofi| streams_sum(g, Some(&osc_name), "dropped");
     // The file has to be OPEN across the loss, or a truncated head would read as a late start
     // rather than as a gap.
     goofi_tests::drive(&g, 64 * 16);
@@ -1095,16 +1027,13 @@ fn arming_survives_a_rewire_and_rides_the_document() {
 
     inside.store(false, Ordering::Relaxed);
     release.store(false, Ordering::Relaxed);
-    g.state.recorder.set_encoders(std::sync::Arc::new(SlowEncoders {
-        inside: inside.clone(), release: release.clone(),
-    }));
+    g.state.recorder.set_encoders(std::sync::Arc::new(Witness { at_finish: true, inside: inside.clone(), release: release.clone(), ..Default::default() }));
     let video = g.add("graphics:Constant");
     g.set_param(video, "common", "width", 32);
     g.set_param(video, "common", "height", 16);
     g.ready(video);
     g.call("record arm", j!({ "output": goofi_tests::ep(video, "out") }));
-    let last = g.call("record start", j!({ "root": root.path(), "name": "shutdown" }))["folder"]
-        .as_str().expect("a folder").to_string();
+    let last = start(&g, j!({ "root": root.path(), "name": "shutdown" }));
     g.until("video frames before shutdown", |g| {
         goofi_tests::render(g, 1);
         g.call("record status", j!({}))["streams"].as_array()
@@ -1112,7 +1041,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
             .then_some(())
     });
     g.graph().shutdown();
-    assert_eq!(g.graph().node_count(), 0);
+    assert_eq!(g.graph().all_uids().len(), 0);
     std::thread::scope(|scope| {
         let (done, finished) = std::sync::mpsc::channel();
         let state = &g.state;
@@ -1129,9 +1058,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         finished.recv_timeout(goofi_tests::WAIT).expect("shutdown drains the recorder");
         assert!(draining, "shutdown waits for video after the engines have stopped");
     });
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::path::Path::new(&last).join("manifest.json")).unwrap(),
-    ).unwrap();
+    let manifest = manifest_at(&last);
     assert!(manifest["stopped_utc"].is_string(), "shutdown finalizes the manifest");
 
 }
@@ -1150,13 +1077,8 @@ fn an_armed_signal_slot_loses_no_tick_to_the_viewer_plane() {
     g.ready(source);
     g.call("record arm", j!({ "output": goofi_tests::ep(&hex, "out") }));
     let root = tempfile::tempdir().expect("a temp root");
-    let folder = g.call("record start", j!({ "root": root.path() }))["folder"].as_str().expect("a folder").to_string();
-    let frames = |g: &goofi_tests::Goofi| -> u64 {
-        g.call("record status", j!({}))["streams"]
-            .as_array()
-            .map(|s| s.iter().filter_map(|e| e["frames"].as_u64()).sum())
-            .unwrap_or(0)
-    };
+    let folder = start(&g, j!({ "root": root.path() }));
+    let frames = |g: &goofi_tests::Goofi| streams_sum(g, None, "frames");
     g.until("the armed slot to reach the disk", |g| (frames(g) > 0).then_some(()));
     // The recorder held: a latest-wins wire keeps the newest of the frames published meanwhile,
     // and the queue keeps every one for the stop to drain.
@@ -1167,34 +1089,21 @@ fn an_armed_signal_slot_loses_no_tick_to_the_viewer_plane() {
     };
     g.state.recorder.hold(false);
     g.call("record stop", j!({}));
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(std::path::Path::new(&folder).join("manifest.json")).expect("a manifest")).expect("json");
-    let file = manifest["streams"][0]["file"].as_str().expect("the one stream's file");
-    let beside = std::fs::read_to_string(std::path::Path::new(&folder).join(file).with_extension("jsonl")).expect("the sidecar");
-    let seen: Vec<u64> = beside
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("a json line")["meta"]["index"].as_u64().expect("the engine stamps every frame"))
+    let file = manifest_at(&folder)["streams"][0]["file"].as_str().expect("the one stream's file").to_string();
+    let seen: Vec<u64> = sidecar(&std::path::Path::new(&folder).join(file)).iter()
+        .map(|line| line["meta"]["index"].as_u64().expect("the engine stamps every frame"))
         .collect();
     assert!((from..=to).all(|i| seen.contains(&i)), "the recording queue loses no tick: {from}..={to} in {seen:?}");
 }
 
 /// The frames a video's sidecar says its lines added to the file, summed.
 fn beside_added(file: &std::path::Path) -> u64 {
-    let text = std::fs::read_to_string(file.with_extension("jsonl")).expect("the sidecar");
-    text.lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("a json line")["n"].as_u64().expect("a count"))
-        .sum()
+    sidecar(file).iter().map(|line| line["n"].as_u64().expect("a count")).sum()
 }
 
 /// A stream's sidecar, read as the instants it carries — the one sidecar shape every kind has.
 fn beside_instants(file: &std::path::Path) -> Vec<f64> {
-    let text = std::fs::read_to_string(file.with_extension("jsonl")).expect("the sidecar");
-    text.lines()
-        .map(|line| {
-            let v: serde_json::Value = serde_json::from_str(line).expect("a json line");
-            v["t"].as_f64().expect("an instant")
-        })
-        .collect()
+    sidecar(file).iter().map(|line| line["t"].as_f64().expect("an instant")).collect()
 }
 
 #[test]
@@ -1230,7 +1139,7 @@ fn video_quality_is_saved_undone_and_applied_to_each_file() {
     assert_eq!(seen.shades.lock().expect("unpoisoned").len(), 0, "and no frame was encoded before it did");
     g.call("record stop", j!({}));
     g.state.recorder.set_encoders(std::sync::Arc::new(goofi_record::video::FfmpegEncoders));
-    let folder = g.call("record start", j!({ "root": root.path() }))["folder"].as_str().unwrap().to_string();
+    let folder = start(&g, j!({ "root": root.path() }));
     let frames = || g.state.recorder.status().streams.iter().map(|stream| stream.frames).sum::<u64>();
     g.until("the small-quality video to write frames", |_| {
         goofi_tests::render(&g, 1);
@@ -1331,7 +1240,7 @@ fn record_streams(g: &goofi_tests::Goofi, outputs: &[(goofi_tests::Uid, &str)], 
 
 /// The file the manifest in `folder` names for `node`'s `slot`.
 fn stream_file(g: &goofi_tests::Goofi, folder: &std::path::Path, node: goofi_tests::Uid, slot: &str) -> std::path::PathBuf {
-    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).expect("a manifest")).expect("json");
+    let manifest = manifest_at(folder);
     let name = g.name(&goofi_tests::hex(node));
     let entry = manifest["streams"].as_array().unwrap().iter().find(|s| s["node"] == name.as_str() && s["slot"] == slot);
     folder.join(entry.unwrap_or_else(|| panic!("no `{name}.{slot}` stream: {manifest}"))["file"].as_str().unwrap())

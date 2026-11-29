@@ -3,8 +3,7 @@
 
 use std::path::Path;
 
-use goofi_core::Data;
-use goofi_tests::{drive, j, require_python, Goofi, OutputProbe};
+use goofi_tests::{drive, f32s, j, require_python, Goofi};
 
 /// A producer that emits the number it was written with — which FILE a node runs, observable.
 fn write_node(dir: &Path, file: &str, value: &str) {
@@ -37,21 +36,11 @@ fn write_rust_node(dir: &Path, file: &str, value: &str) {
     std::fs::write(dir.join(file), source).unwrap();
 }
 
-fn first_f32(d: &Data) -> f32 {
-    match d.value() {
-        goofi_core::Value::Array(s) => f32::from_le_bytes(s.as_bytes()[0..4].try_into().unwrap()),
-        _ => panic!("not an array"),
-    }
-}
-
 /// Watch one node's `out` slot until it carries `want`. The probe is opened per call because a
 /// restart is a REBIRTH onto the next generation's service, and the frame in flight may be old.
 fn emits(g: &Goofi, uid: goofi_tests::Uid, want: f32) {
-    let probe = OutputProbe::open(&g.state.hub, &g.graph(), uid, "out");
-    g.until(&format!("{uid} to emit {want}"), |g| {
-        let mut graph = g.graph();
-        probe.frame(&mut graph).filter(|d| first_f32(d) == want)
-    });
+    let probe = g.probe(uid, "out");
+    g.until(&format!("{uid} to emit {want}"), |_| probe.latest().filter(|d| f32s(d)[0] == want));
 }
 
 fn rescan(g: &Goofi) -> serde_json::Value {
@@ -125,15 +114,11 @@ fn a_patch_local_node_wins_the_name_and_is_marked_as_the_patchs_own() {
 
     let uid = g.add("MyThing");
     emits(&g, uid, 9.0); // the patch's own file wins the name
-    let source = |ty: &str| g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == ty).unwrap()["source"].clone();
-    assert_eq!(source("signal:MyThing"), "patch", "…and says where it came from");
-    assert_eq!(source("signal:OnlyShipped"), "builtin", "the shipped root's own node is not the patch's");
-    let bundle = |ty: &str| g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == ty).unwrap()["bundle"].clone();
+    assert_eq!(g.row("signal:MyThing")["source"], "patch", "…and says where it came from");
+    assert_eq!(g.row("signal:OnlyShipped")["source"], "builtin", "the shipped root's own node is not the patch's");
     let dir = shipped.path().file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(bundle("signal:OnlyShipped"), j!(dir), "a root's node names the root, by its own directory name");
-    assert!(bundle("signal:MyThing").is_null(), "the patch's own names no bundle");
+    assert_eq!(g.row("signal:OnlyShipped")["bundle"], j!(dir), "a root's node names the root, by its own directory name");
+    assert!(g.row("signal:MyThing")["bundle"].is_null(), "the patch's own names no bundle");
 }
 
 #[test]
@@ -229,10 +214,10 @@ const PY_LEVEL: &str = "import goofi\nimport numpy as np\nclass Level(goofi.Sign
 
 /// Drive the audio clock and watch one node's `out` tap until it holds `want`.
 fn holds(g: &Goofi, uid: goofi_tests::Uid, want: f32) {
-    let probe = OutputProbe::open(&g.state.hub, &g.graph(), uid, "out");
+    let probe = g.probe(uid, "out");
     g.until(&format!("{uid} to hold {want}"), |g| {
         drive(g, 4800);
-        probe.frame(&mut g.graph()).filter(|d| first_f32(d) == want)
+        probe.latest().filter(|d| f32s(d)[0] == want)
     });
 }
 
@@ -420,7 +405,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     assert_eq!(rescan(&g)["added"], j!(["signal:Doomed"]));
     let doomed = g.add("Doomed");
     g.call("node remove", j!({ "node": goofi_tests::hex(doomed) }));
-    g.until("the doomed instance to be gone", |g| (g.graph().node_count() == 2).then_some(()));
+    g.until("the doomed instance to be gone", |g| (g.graph().all_uids().len() == 2).then_some(()));
     assert!(g.call("library list", j!({}))["types"].as_array().is_some(), "the server answers after the drop");
 
     // A hosted node that ABORTS takes its child, not goofi: the node reports the exit, and the
@@ -477,8 +462,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     )
     .unwrap();
     rescan(&g);
-    let loud = g.call("library list", j!({}))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == "signal:Loud").cloned().expect("listed, greyed");
+    let loud = g.row("signal:Loud");
     assert_eq!(loud["available"], false, "{loud}");
     assert!(loud["doc"].as_str().is_some_and(|d| d.contains("goofi_sdk::audio")), "{loud}");
 
@@ -489,9 +473,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     let kept = std::fs::metadata(&shipped_osc).unwrap().modified().unwrap();
     std::fs::File::options().write(true).open(&copy).unwrap().set_modified(kept).unwrap();
     assert!(rescan(&g)["changed"].as_array().unwrap().contains(&j!("signal:LFO")));
-    let source = g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == "signal:LFO").unwrap()["source"].clone();
-    assert_eq!(source, "patch");
+    assert_eq!(g.row("signal:LFO")["source"], "patch");
 
     // The archive carries the SOURCE; a second goofi builds or finds the artifact and runs it.
     let tmp = tempfile::tempdir().unwrap();
@@ -537,10 +519,10 @@ goofi_sdk::signal::export!(Consume, MANIFEST);
     let consumed = g.probe(consume, "out");
     g.link(live, "out", consume, "data");
     let first = g.until("a Rust node to clear without an output", |_| {
-        consumed.latest().filter(|d| first_f32(d) < 0.0).map(|d| first_f32(&d))
+        consumed.latest().filter(|d| f32s(d)[0] < 0.0).map(|d| f32s(&d)[0])
     });
     g.until("the cleared Rust input to receive another frame", |_| {
-        consumed.latest().filter(|d| first_f32(d) < first)
+        consumed.latest().filter(|d| f32s(d)[0] < first)
     });
 }
 
@@ -561,10 +543,7 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
 
     let live = add_capped(&g, "MyKept");
     emits(&g, live, 1.0);
-    let source = |g: &Goofi, ty: &str| {
-        g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-            .find(|v| v["type"] == ty).unwrap()["source"].clone()
-    };
+    let source = |g: &Goofi, ty: &str| g.row(ty)["source"].clone();
     assert_eq!(source(&g, "signal:MyKept"), "patch");
     // A shipped node cannot be saved as a custom node.
     assert!(g.refuse("library save", j!({ "type": "LFO" })).contains("not a custom node"));

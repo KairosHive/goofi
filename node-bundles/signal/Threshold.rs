@@ -41,8 +41,7 @@ impl Node for Threshold {
             self.states = vec![State::default(); count];
         }
         let mut buf = Vec::with_capacity(count * 4);
-        for (x, state) in a.as_bytes().chunks_exact(4).zip(&mut self.states) {
-            let v = f32::from_le_bytes(x.try_into().expect("four bytes"));
+        for (v, state) in a.values().zip(&mut self.states) {
             // The band is crossed from whichever side the state is on, so noise at the level
             // cannot rattle the decision.
             let past = if state.high { v > level - band } else { v > level + band };

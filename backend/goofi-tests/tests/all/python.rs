@@ -29,8 +29,7 @@ fn a_python_file_in_the_workspace_becomes_a_node_that_runs_and_takes_its_params(
     let ty = install(&g, "affine.py", AFFINE);
     assert_eq!(ty, "Affine", "the type is named after the file stem");
 
-    let row = g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|t| t["type"] == "signal:Affine").expect("Affine is in the palette").clone();
+    let row = g.row("signal:Affine");
     assert_eq!(row["input_slots"]["data"], "ARRAY", "{row}");
     assert_eq!(row["output_slots"]["out"], "ARRAY", "{row}");
     assert_eq!(row["params"]["gain"]["factor"]["value"], 1, "{row}");
@@ -338,11 +337,10 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
     };
     let file = probe();
     assert_eq!((file.type_name.as_str(), file.engine.as_str()), ("NeedsScipy", "signal"), "a file whose import fails still says its engine");
-    let reason = file.read.err().expect("a node with a missing import must not probe as loadable");
+    let reason = file.read.as_ref().err().expect("a node with a missing import must not probe as loadable");
     assert!(reason.contains(&module), "the reason names the module: {reason}");
-    g.graph().register_unavailable(goofi_core::node::qualify(&file.engine, &file.type_name), reason);
-    let row = g.call("library list", j!({}))["types"].as_array().unwrap().iter()
-        .find(|t| t["type"] == "signal:NeedsScipy").expect("the greyed row is in the palette").clone();
+    g.graph().scan_root(&dir, &[file]);
+    let row = g.row("signal:NeedsScipy");
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().unwrap().contains(&module), "{row}");
     g.refuse("node add", j!({ "type": "NeedsScipy" }));
@@ -403,8 +401,7 @@ fn a_python_multi_slot_names_its_senders_and_follows_a_rename() {
     let _py = require_python();
     let g = Goofi::new();
     install(&g, "sources.py", SOURCES);
-    let row = g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|t| t["type"] == "signal:Sources").expect("Sources is in the palette").clone();
+    let row = g.row("signal:Sources");
     assert_eq!(row["input_multi"], j!(["input"]), "{row}");
 
     let a = g.add("_TestCounter");
@@ -432,8 +429,7 @@ fn a_python_pulse_param_is_a_request_the_node_answers_with_a_hook() {
     let _py = require_python();
     let g = Goofi::new();
     install(&g, "pulse_counter.py", PULSE_COUNTER);
-    let row = g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|t| t["type"] == "signal:PulseCounter").expect("PulseCounter is in the palette").clone();
+    let row = g.row("signal:PulseCounter");
     assert_eq!(row["params"]["count"]["reset"]["type"], "pulse", "{row}");
     assert!(row["params"]["count"]["reset"]["value"].is_null(), "{row}");
 
@@ -523,27 +519,17 @@ mod inproc {
     use super::*;
     use goofi_core::{Data, Meta, Param, Value};
     use goofi_core::node::{ParamGroups, Params};
-    use goofi_sdk::node::{Inputs, MultiFrames, Node, NodeCtx, Outputs};
+    use goofi_sdk::node::{MultiFrames, Node, NodeCtx};
     use goofi_runtime::python::inproc::PyNode;
-    use goofi_runtime::python::subproc::{subproc, RemoteNode};
+    use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
     use indexmap::IndexMap;
 
     /// Run one node once with `data` on its single slot, one frame per source on its multi slot
     /// `input`, and params, reading back `out`. Below the graph: what is compared is the MARSHALLING.
     fn once(node: &mut dyn Node, input: Option<Data>, sources: &[&str], params: &ParamGroups)
         -> (goofi_sdk::node::NodeResult, Option<Data>) {
-        let singles: IndexMap<&'static str, Option<Data>> = IndexMap::from([("data", input)]);
-        let mut multis = MultiFrames::new();
-        multis.insert("input", sources.iter().map(|s| (s.to_string(), frame())).collect());
-        let inp = Inputs::with_multi(&singles, &multis);
-        let mut outmap: IndexMap<&'static str, Option<Data>> = IndexMap::new();
-        outmap.insert("out", None);
-        let mut ctx = NodeCtx::new();
-        let res = {
-            let mut out = Outputs::new(&mut outmap);
-            node.process(&inp, &mut out, &mut ctx, &Params::new(params))
-        };
-        (res, outmap.get("out").unwrap().clone())
+        let multis = MultiFrames::from([("input", sources.iter().map(|s| (s.to_string(), frame())).collect())]);
+        goofi_tests::run_once(node, &[("data", input)], &multis, params)
     }
 
     fn frame() -> Data {
@@ -553,7 +539,7 @@ mod inproc {
 
     /// The interpreter the subprocess half of a parity test spawns.
     fn subproc_python() -> String {
-        let ft = goofi_runtime::python::inproc::interpreter_path()
+        let ft = goofi_runtime::python::catalog::free_threaded()
             .expect("no FT interpreter in the runtime — run `cargo run -p goofi-init`");
         std::env::var("GOOFI_SUBPROC_TEST_PYTHON").unwrap_or(ft)
     }
@@ -596,7 +582,7 @@ class Absent(goofi.SignalNode):
         let mut here = PyNode::from_source(PARITY, vec![("data", false)], vec!["out"]).expect("PyNode");
         here.setup(&mut NodeCtx::new(), &Params::new(&params)).expect("in-process setup");
         let (_, a) = once(&mut here, Some(frame()), &[], &params);
-        let mut there = RemoteNode::new(subproc(goofi_tests::hub(), &py, PARITY), vec![("data", false)]);
+        let mut there = RemoteNode::new(subproc_in(goofi_tests::hub(), &py, PARITY, Vec::new()), vec![("data", false)]);
         there.setup(&mut NodeCtx::new(), &Params::new(&params)).expect("subprocess setup");
         let (_, b) = once(&mut there, Some(frame()), &[], &params);
 
@@ -619,7 +605,7 @@ class Absent(goofi.SignalNode):
         let mut here = PyNode::from_source(ABSENT, vec![("data", false)], vec!["out"]).expect("PyNode");
         here.setup(&mut NodeCtx::new(), &Params::new(&p)).expect("in-process setup");
         let (a_res, a) = once(&mut here, None, &[], &p);
-        let mut there = RemoteNode::new(subproc(goofi_tests::hub(), &py, ABSENT), vec![("data", false)]);
+        let mut there = RemoteNode::new(subproc_in(goofi_tests::hub(), &py, ABSENT, Vec::new()), vec![("data", false)]);
         there.setup(&mut NodeCtx::new(), &Params::new(&p)).expect("subprocess setup");
         let (b_res, b) = once(&mut there, None, &[], &p);
 
@@ -684,9 +670,7 @@ class Meeting(goofi.SignalNode):
         g.set_param(osc, "lfo", "mode", "block");
         g.set_param(osc, "lfo", "frequency", 8.0);
         // `me` is this node: the amplitude follows the node's OWN frequency param.
-        let r = g.call("node param edit", j!({ "node": hex(osc), "param": "lfo/amplitude",
-            "expression": "me.params.lfo.frequency / 4" }));
-        assert!(r["error"].is_null(), "{r}");
+        g.bind(osc, "lfo", "amplitude", "me.params.lfo.frequency / 4");
         g.until("the amplitude to read 2 through `me`", |_| {
             probe.latest().filter(|d| f32s(d).iter().any(|v| v.abs() > 1.5)).map(|_| ())
         });
@@ -701,9 +685,7 @@ class Meeting(goofi.SignalNode):
         g.ready(osc2);
         g.set_param(osc2, "lfo", "mode", "block");
         let name = g.doc()["nodes"][hex(osc)]["name"].as_str().unwrap().to_string();
-        let r = g.call("node param edit", j!({ "node": hex(osc2), "param": "lfo/amplitude",
-            "expression": format!("nd('{name}').params.lfo.frequency + 1") }));
-        assert!(r["error"].is_null(), "{r}");
+        g.bind(osc2, "lfo", "amplitude", format!("nd('{name}').params.lfo.frequency + 1"));
         g.until("the cross-node read to evaluate", |_| {
             probe2.latest().filter(|d| f32s(d).iter().any(|v| v.abs() > 2.0)).map(|_| ())
         });
@@ -729,9 +711,8 @@ class Meeting(goofi.SignalNode):
         goofi_tests::until_faster_than(&g, &probe, 0.1);
 
         // The evaluator's namespace: `math`'s names and `t` are simply there, beside `np`.
-        let r = g.call("node param edit", j!({ "node": hex(osc), "param": "lfo/amplitude",
-            "expression": "2 * sin(pi / 2) + exp(0) * (1 if t >= 0 else 0)" }));
-        assert!(r["error"].is_null(), "the namespace compiles: {r}");
+        // The namespace compiles.
+        g.bind(osc, "lfo", "amplitude", "2 * sin(pi / 2) + exp(0) * (1 if t >= 0 else 0)");
         // The doc keeps the STORED value; the evaluated one shows in `node state`'s text.
         // Observed in the output, where an amplitude IS observable: a ±1 sine cannot cross 2.
         g.until("math and t to evaluate into the output's swing", |_| {
@@ -763,7 +744,7 @@ fn nodes_sharing_a_cyclic_package_all_construct_when_added_at_once() {
             );
             (format!("{stem}.py"), source)
         }).collect();
-    let names = goofi_tests::install_all(&g, &files.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect::<Vec<_>>());
+    let names = goofi_tests::install_all(&g, "signal", &files.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect::<Vec<_>>());
     let added: Vec<Uid> = names.iter().map(|n| g.add(n)).collect();
     for (name, uid) in names.iter().zip(&added) {
         g.ready(*uid);

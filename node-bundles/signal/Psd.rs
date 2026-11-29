@@ -19,22 +19,6 @@ impl Default for Psd {
     }
 }
 
-/// A periodic cosine window: `a0 - a1·cos(x) + a2·cos(2x)`, which covers the three on offer.
-fn window(kind: &str, n: usize) -> Vec<f32> {
-    let (a0, a1, a2) = match kind {
-        "hamming" => (0.54, 0.46, 0.0),
-        "blackman" => (0.42, 0.5, 0.08),
-        "hann" => (0.5, 0.5, 0.0),
-        _ => return vec![1.0; n],
-    };
-    (0..n)
-        .map(|i| {
-            let x = std::f64::consts::TAU * i as f64 / n as f64;
-            (a0 - a1 * x.cos() + a2 * (2.0 * x).cos()) as f32
-        })
-        .collect()
-}
-
 impl Node for Psd {
     fn process(
         &mut self,
@@ -72,7 +56,7 @@ impl Node for Psd {
         };
 
         let bins = seg / 2 + 1;
-        let taper = window(taper, seg);
+        let taper = stream::window(taper, seg);
         // Dividing by `sfreq · Σw²` makes the result a DENSITY: the segment length cannot move a peak.
         let norm = 1.0 / (sfreq as f32 * taper.iter().map(|w| w * w).sum::<f32>());
         let fft = self.planner.plan_fft_forward(seg);

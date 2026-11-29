@@ -1,6 +1,6 @@
 //! Scale each table member from its own history.
 
-use goofi_core::normalize::{apply, scale_of, validate, Running};
+use goofi_core::normalize::{apply, scale_with, validate, Running};
 use goofi_core::{indexmap::IndexMap, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 
@@ -34,8 +34,7 @@ impl Node for TableNormalize {
             let meta = if unit == "seconds (ufreq)" { d.meta() } else { member.meta() };
             let window = goofi_core::stream::window_count(size, unit, meta)?;
             validate(mode, window)?;
-            let values: Vec<f32> =
-                a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes"))).collect();
+            let values: Vec<f32> = a.values().collect();
             let run = self.seen.entry(name.clone()).or_default();
             if !hold {
                 for x in &values {
@@ -47,7 +46,7 @@ impl Node for TableNormalize {
                 }
             }
             let scale = if window > 0 {
-                scale_of(mode, &run.past)
+                scale_with(mode, &run.past, 0.25)
             } else {
                 run.running.scale(mode)?
             };

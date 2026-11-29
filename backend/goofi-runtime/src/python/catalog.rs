@@ -1,14 +1,14 @@
 //! How a Python node the library read is built: on the tier its type's cell names.
 
-/// The interpreter this build embeds, which runs a node in-process; none without one.
-#[cfg(feature = "embed")]
+/// The interpreter this build embeds, which runs a node in-process; none without one. It is the
+/// free-threaded one in the layout's runtime, the one this binary was linked against. Never
+/// `sys.executable`: embedded, that is the host binary rather than a python.
 pub fn free_threaded() -> Option<String> {
-    crate::python::inproc::interpreter_path()
-}
-
-#[cfg(not(feature = "embed"))]
-pub fn free_threaded() -> Option<String> {
-    None
+    if !cfg!(feature = "embed") {
+        return None;
+    }
+    let runtime = goofi_supervisor::layout::runtime();
+    goofi_supervisor::layout::venv_python(&runtime.python_ft()).map(|p| p.display().to_string())
 }
 
 /// The factory of a Python type and its tier cell. The cell decides the tier at every build, so
@@ -28,7 +28,7 @@ pub fn factory(
     let factory: goofi_sdk::node::NodeFactory = Box::new(move |_p| match tier.get() {
         #[cfg(feature = "embed")]
         goofi_core::node::Isolation::InProcess => crate::python::inproc::build_routed(&source, in_slots.clone(), out_slots.clone(), tier),
-        _ => Box::new(crate::python::subproc::RemoteNode::new(crate::python::subproc::subproc(hub.clone(), &interpreter, &source), in_slots.clone()))
+        _ => Box::new(crate::python::subproc::RemoteNode::new(crate::python::subproc::subproc_in(hub.clone(), &interpreter, &source, Vec::new()), in_slots.clone()))
             as Box<dyn goofi_sdk::node::Node>,
     });
     (factory, tier)

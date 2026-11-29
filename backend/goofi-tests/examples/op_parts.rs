@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use goofi_core::Param;
-use goofi_tests::{hex, j, Goofi};
+use goofi_tests::{echo_chain, hex, j, Goofi};
 
 fn us(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e6
@@ -19,17 +19,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 fn main() {
     for n in [50usize, 200, 500] {
         let g = Goofi::new();
-        let src = g.add("_TestConst");
-        let mut prev = src;
-        for i in 0..n {
-            let e = g.add("_TestEcho");
-            if i % 10 == 0 {
-                prev = src;
-            }
-            g.link(prev, "out", e, "input");
-            prev = e;
-        }
-        g.ready(prev);
+        let src = echo_chain(&g, n);
         let whole = median(
             (0..7)
                 .map(|i| {

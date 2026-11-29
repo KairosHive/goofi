@@ -20,7 +20,7 @@ const SETUP_RETRY: Duration = Duration::from_secs(1);
 const UFREQ_EMA_ALPHA: f64 = 0.2;
 
 /// How a node's instance is BUILT, deferred so the building happens on the node's own thread. A
-/// Python node's construction executes its module, and `Graph::add_node` holds the graph mutex.
+/// Python node's construction executes its module, and `Graph::create_node` holds the graph mutex.
 pub type NodeBuild = Box<dyn FnOnce(&ParamGroups) -> Box<dyn Node> + Send>;
 
 fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {

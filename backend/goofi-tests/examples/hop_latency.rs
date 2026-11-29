@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use goofi_core::{Data, MetaValue};
 use goofi_graph::Uid;
-use goofi_tests::{j, Goofi, OutputProbe};
+use goofi_tests::{j, percentile, Goofi, OutputProbe};
 
 /// The input frame a frame was made from, on its one input: the producer's index and the
 /// instant the frame left it.
@@ -48,13 +48,6 @@ impl Recent {
     fn frame(&self, index: u64) -> Option<&Data> {
         self.0.iter().rev().find(|(i, _)| *i == index).map(|(_, d)| d)
     }
-}
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
 fn build(len: i64, hops: usize, cap: f64) -> (Goofi, Uid, Vec<Uid>, Vec<OutputProbe>) {

@@ -44,11 +44,7 @@ impl Node for Hold {
         let a = d.as_array()?;
         let ramp = p.f64("hold", "ramp").unwrap_or(0.0).max(0.0);
 
-        let values: Vec<f32> = a
-            .as_bytes()
-            .chunks_exact(4)
-            .map(|x| f32::from_le_bytes(x.try_into().expect("four bytes")))
-            .collect();
+        let values: Vec<f32> = a.values().collect();
         // A frame of a different width is a different signal: there is nothing to glide from.
         let fresh = !self.taken || values.len() != self.to.len();
         if fresh || self.armed {

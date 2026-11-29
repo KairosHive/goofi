@@ -75,11 +75,7 @@ impl Writer {
             Value::Functional(_) => return Err("a functional cannot be written as JSON".into()),
             Value::Str(s) => quote(s, out),
             Value::Array(a) => {
-                let values: Vec<f32> = a
-                    .as_bytes()
-                    .chunks_exact(4)
-                    .map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")))
-                    .collect();
+                let values: Vec<f32> = a.values().collect();
                 self.rows(a.shape(), &values, depth, out);
             }
             Value::Table(t) => {

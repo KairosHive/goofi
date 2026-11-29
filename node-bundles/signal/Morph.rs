@@ -13,10 +13,6 @@ struct Morph {
     made_of: Option<(Vec<Stamp>, f64, String)>,
 }
 
-fn floats(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
-    bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes")))
-}
-
 /// The weights of the frame before, the two around and the one after a point `s` into a gap.
 fn weights(curve: &str, s: f32) -> [f32; 4] {
     if curve == "spline" {
@@ -74,7 +70,7 @@ impl Node for Morph {
                 continue;
             }
             let a = wires[(k + step).rem_euclid(n as i64) as usize].1.as_array()?;
-            for (m, v) in mix.iter_mut().zip(floats(a.as_bytes())) {
+            for (m, v) in mix.iter_mut().zip(a.values()) {
                 *m += weight * v;
             }
         }

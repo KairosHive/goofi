@@ -593,11 +593,6 @@ pub fn registry() -> &'static [Row] {
     })
 }
 
-/// The row for `name`, if the op exists.
-pub fn find(name: &str) -> Option<&'static Row> {
-    registry().iter().find(|o| o.name == name)
-}
-
 /// The rows one server serves. A mode does not REGISTER what it withholds — the one spelling of
 /// each mode, so `op list`, the phrase resolver and the MCP all shrink with it.
 pub fn table(mode: crate::Mode) -> Vec<Row> {

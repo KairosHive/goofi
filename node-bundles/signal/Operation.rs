@@ -8,10 +8,6 @@ use goofi_sdk::signal::sim::{bytes};
 #[derive(Default)]
 struct Operation;
 
-fn floats(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes"))).collect()
-}
-
 /// The shape two frames combine into: aligned from the right, a length of one stretches.
 fn broadcast(a: &[usize], b: &[usize]) -> Result<Vec<usize>, String> {
     let rank = a.len().max(b.len());
@@ -167,7 +163,7 @@ impl Node for Operation {
         let mode = p.str("operation", "mode").unwrap_or("add");
 
         let frames: Result<Vec<(Vec<usize>, Vec<f32>)>, String> =
-            wires.iter().map(|(_, d)| d.as_array().map(|a| (a.shape().to_vec(), floats(a.as_bytes())))).collect();
+            wires.iter().map(|(_, d)| d.as_array().map(|a| (a.shape().to_vec(), a.values().collect()))).collect();
         let frames = frames?;
 
         let (shape, values) = match mode {

@@ -1,7 +1,7 @@
 //! A machine with no toolchain: the shipped nodes load from the artifacts built into the binary,
 //! and only authoring is absent — named as such, never a silent gap.
 
-use goofi_tests::{drive, f32s, j, Goofi, OutputProbe};
+use goofi_tests::{drive, f32s, j, Goofi};
 
 #[test]
 fn a_shipped_node_runs_with_no_cargo_and_an_authored_one_says_what_it_needs() {
@@ -23,21 +23,20 @@ fn a_shipped_node_runs_with_no_cargo_and_an_authored_one_says_what_it_needs() {
     assert!(g.call("library list", j!({}))["types"].as_array().unwrap().iter().all(|v| v["type"] != "signal:Stale"),
             "a file an earlier build left in the home is not a node");
     let uid = g.add("LFO");
-    let probe = OutputProbe::open(&g.state.hub, &g.graph(), uid, "out");
-    g.until("the shipped LFO to emit", |g| probe.frame(&mut g.graph()));
+    let probe = g.probe(uid, "out");
+    g.until("the shipped LFO to emit", |_| probe.latest());
     let osc = g.add("Osc");
-    let tap = OutputProbe::open(&g.state.hub, &g.graph(), osc, "out");
+    let tap = g.probe(osc, "out");
     g.until("the shipped audio oscillator to sound", |g| {
         drive(g, 4800);
-        tap.frame(&mut g.graph()).filter(|d| f32s(d).iter().any(|v| v.abs() > 0.5))
+        tap.latest().filter(|d| f32s(d).iter().any(|v| v.abs() > 0.5))
     });
 
     let dir = g.state.mount().join("nodes_signal");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Twice.rs"), "goofi_sdk::signal::export!(Twice);\n").unwrap();
     g.call("library refresh", j!({}));
-    let row = g.call("library list", j!({}))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == "signal:Twice").cloned().expect("the file is listed, greyed");
+    let row = g.row("signal:Twice");
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().is_some_and(|d| d.contains("cargo")), "what is missing is named: {row}");
 }

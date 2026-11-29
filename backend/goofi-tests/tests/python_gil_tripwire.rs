@@ -1,11 +1,9 @@
 //! The runtime GIL tripwire, in its own test BINARY: once a node re-enables the GIL it stays on
 //! for the whole interpreter. Runs with `embed` and a free-threaded interpreter.
 
-use goofi_core::Data;
 use goofi_core::node::{Isolation, IsolationCell, ParamGroups, Params};
-use goofi_sdk::node::{Inputs, Node, NodeCtx, Outputs};
+use goofi_sdk::node::{Node, NodeCtx};
 use goofi_runtime::python::inproc::PyNode;
-use indexmap::IndexMap;
 
 /// A source node whose first `process` re-enables the GIL — and once on, it STAYS on.
 const SRC: &str = r#"
@@ -19,13 +17,7 @@ class Tripper(goofi.SignalNode):
 "#;
 
 fn tick(node: &mut PyNode, params: &ParamGroups) -> goofi_sdk::node::NodeResult {
-    let inmap: IndexMap<&'static str, Option<Data>> = IndexMap::new();
-    let inp = Inputs::new(&inmap);
-    let mut outmap: IndexMap<&'static str, Option<Data>> = IndexMap::new();
-    outmap.insert("out", None);
-    let mut ctx = NodeCtx::new();
-    let mut out = Outputs::new(&mut outmap);
-    node.process(&inp, &mut out, &mut ctx, &Params::new(params))
+    goofi_tests::run_once(node, &[], &Default::default(), params).0
 }
 
 #[test]

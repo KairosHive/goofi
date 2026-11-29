@@ -4,14 +4,7 @@
 //!   cargo run -p goofi-tests --example graphics_lag --release
 use std::time::{Duration, Instant};
 
-use goofi_tests::{hex, j, shape, Goofi, Viewer};
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
-}
+use goofi_tests::{hex, j, percentile, shape, Goofi, Viewer};
 
 /// The red of the top-left texel on a 0..1 scale, whatever width it arrived in.
 fn red(d: &goofi_core::Data) -> f32 {

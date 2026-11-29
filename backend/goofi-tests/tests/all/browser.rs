@@ -1,4 +1,4 @@
-//! What a browser tab meets: the socket, the replica, the file door, the tab — and the guard that
+//! What a browser tab meets: the socket, the replica, the file door, the tab — and the origin guard before them.
 
 use std::time::Duration;
 
@@ -45,7 +45,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     let img = g.add_ready("_TestImage");
     let mut v8 = Viewer::open(&base, &hex(img), "out").await;
     v8.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [], "depth": "u8" }])).await;
-    let frame = raw_until(&mut v8, |dtype, shape| dtype == "|u1" && shape == [4, 4, 3]).await;
+    let frame = v8.raw_until(|dtype, shape| dtype == "|u1" && shape == [4, 4, 3]).await;
     let (tag, meta, body) = goofi_codec::split_frame(&frame).unwrap();
     assert_eq!(tag, 0, "an ARRAY frame, whatever its texel width");
     let (_, _, texels) = array_body(body);
@@ -58,14 +58,14 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     // and the stream returns to 8-bit when that viewer leaves.
     let mut v32 = Viewer::open(&base, &hex(img), "out").await;
     v32.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [] }])).await;
-    raw_until(&mut v8, |dtype, _| dtype == "<f4").await;
+    v8.raw_until(|dtype, _| dtype == "<f4").await;
     drop(v32);
-    raw_until(&mut v8, |dtype, _| dtype == "|u1").await;
+    v8.raw_until(|dtype, _| dtype == "|u1").await;
 
     // Step: a frame that is not a colour one quantizes over ITS OWN range, and carries it, so a
     // viewer can map a texel back to what the node emitted.
     g.set_param(img, "control", "gray", true);
-    let frame = raw_until(&mut v8, |dtype, shape| dtype == "|u1" && shape == [4, 4]).await;
+    let frame = v8.raw_until(|dtype, shape| dtype == "|u1" && shape == [4, 4]).await;
     let (_, meta, body) = goofi_codec::split_frame(&frame).unwrap();
     let (_, _, texels) = array_body(body);
     assert_eq!(depth_range(meta), (-2.0, 2.0), "a gray frame spans its own");
@@ -76,7 +76,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     g.set_param(img, "control", "gray", false);
     v8.view(j!([{ "dtype": "array", "ndim": [], "dims": [],
                   "reduce": [{ "dim": 0, "max": 2 }], "aspect": true, "depth": "u8" }])).await;
-    let frame = raw_until(&mut v8, |dtype, shape| dtype == "|u1" && shape == [2, 4, 3]).await;
+    let frame = v8.raw_until(|dtype, shape| dtype == "|u1" && shape == [2, 4, 3]).await;
     let (_, meta, _) = goofi_codec::split_frame(&frame).unwrap();
     assert_eq!(depth_range(meta), (0.0, 1.0), "the colour range survives the reduction");
     let axis = at(&reduced(meta), "0").expect("the reduced axis stands beside the depth");
@@ -86,7 +86,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     // subsample — and the codec widens them back to the f32 the producer emitted.
     v.view(j!([{ "dtype": "array", "ndim": [], "dims": [],
                  "reduce": [{ "dim": -1, "max": 8 }], "depth": "f16" }])).await;
-    let frame = raw_until(&mut v, |dtype, _| dtype == "<f2").await;
+    let frame = v.raw_until(|dtype, _| dtype == "<f2").await;
     let (_, _, body) = goofi_codec::split_frame(&frame).unwrap();
     let (_, shape, halves) = array_body(body);
     assert_eq!(halves.len(), 2 * shape.iter().product::<usize>(), "two bytes per sample, not four");
@@ -139,9 +139,9 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
 
     // Step: on a half-float ask, a value no half holds arrives as the f32 it is — THAT frame alone.
     held.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [], "depth": "f16" }])).await;
-    raw_until(&mut held, |dtype, _| dtype == "<f2").await;
+    held.raw_until(|dtype, _| dtype == "<f2").await;
     g.set_param(konst, "constant", "value", 1e6);
-    let wide = raw_until(&mut held, |dtype, _| dtype == "<f4").await;
+    let wide = held.raw_until(|dtype, _| dtype == "<f4").await;
     assert_eq!(f32s(&goofi_codec::decode(&wide).unwrap()), [1e6], "beyond a half's range, unchanged");
 }
 
@@ -168,21 +168,6 @@ fn depth_range(meta: &[u8]) -> (f64, f64) {
     (f("lo"), f("hi"))
 }
 
-/// Raw frames until one whose body `want` accepts. A viewer's constraints reach the reducer
-/// inband, so the frames before it applies them are the ones this reads past.
-async fn raw_until(v: &mut Viewer, want: impl Fn(&str, &[usize]) -> bool) -> Vec<u8> {
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        let frame = v.frame().await;
-        let (_, _, body) = goofi_codec::split_frame(&frame).unwrap();
-        let (dtype, shape, _) = array_body(body);
-        if want(&dtype, &shape) {
-            return frame;
-        }
-        assert!(std::time::Instant::now() < deadline, "no frame matched before the deadline");
-    }
-}
-
 #[tokio::test]
 async fn an_op_that_unwinds_answers_its_caller_and_the_socket_serves_on() {
     // A call over the socket waits for the reply that carries its id, and nothing else ends the
@@ -207,14 +192,13 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     let mut peer = Client::connect(&base).await.0;
 
     c.until_doc(|d| d.version() > 0).await; // the unprompted `doc_state` every connection is sent
-    assert!(c.doc().node_ids().is_empty(), "seeded from the empty graph");
+    assert_eq!(c.doc().to_json()["nodes"], j!({}), "seeded from the empty graph");
     assert_eq!(c.doc().version(), 1, "and at the manager's version, not at its own zero");
 
     // `call` reads past the delta on the way to the reply, and the replica takes it as it goes by.
     let uid = c.call("node add", j!({ "type": "LFO" })).await["uid"].as_str().unwrap().to_string();
-    c.until_doc(|d| d.node_ids().contains(&uid)).await;
-    assert_eq!(c.doc().read_at(&["nodes", uid.as_str(), "type"]).as_ref().and_then(Value::as_str),
-               Some("signal:LFO"), "the delta carried the node");
+    c.until_doc(|d| d.to_json()["nodes"][&uid].is_object()).await;
+    assert_eq!(c.doc().to_json()["nodes"][&uid]["type"], "signal:LFO", "the delta carried the node");
 
     let panel = panels(c.doc()).first().cloned().expect("the default tab's one panel");
     let fresh = peer.call("layout panel add", j!({ "beside": panel,
@@ -225,17 +209,17 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     assert_eq!(born.map(|n| n["panel_type"].clone()), Some(j!("empty")),
                "the peer's split converged, and a split births an EMPTY panel");
 
-    assert_eq!(c.doc().read_at(&["variable_groups", "system", "lock", "config"]), Some(j!(true)),
+    assert_eq!(c.doc().to_json()["variable_groups"]["system"]["lock"]["config"], j!(true),
                "the system group's lock rides the replica");
     peer.call("variable entry add", j!({ "name": "patch.subject", "value": "P07" })).await;
-    c.until_doc(|d| d.read_at(&["variables", "patch.subject"]).is_some()).await;
-    assert_eq!(c.doc().read_at(&["variables", "patch.subject"]), Some(j!({})), "a value is no document field");
-    assert_eq!(c.doc().read_at(&["variables", "patch.subject", "lock"]), None,
+    c.until_doc(|d| !d.to_json()["variables"]["patch.subject"].is_null()).await;
+    assert_eq!(c.doc().to_json()["variables"]["patch.subject"], j!({}), "a value is no document field");
+    assert!(c.doc().to_json()["variables"]["patch.subject"].get("lock").is_none(),
                "a user variable carries no lock until one is set");
     // A rename keeps its place, and a list shows the replica's key order: it must be the manager's.
     peer.call("variable entry add", j!({ "name": "patch.tail", "value": 1.0 })).await;
     peer.call("variable entry rename", j!({ "name": "patch.subject", "to": "patch.zed" })).await;
-    c.until_doc(|d| d.read_at(&["variables", "patch.zed"]).is_some()).await;
+    c.until_doc(|d| !d.to_json()["variables"]["patch.zed"].is_null()).await;
     let order = |v: &Value| v["variables"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>());
     assert_eq!(order(&c.doc().to_json()), order(&g.call("session state", j!({}))), "the replica's variable order");
 
@@ -243,7 +227,7 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     // `state_update` this node sends is the expression's.
     let mut ev = g.events();
     c.call("node param edit", j!({ "node": uid.clone(), "param": "lfo/amplitude", "value": 0.25 })).await;
-    c.until_doc(|d| d.read_at(&["nodes", uid.as_str(), "params", "lfo", "amplitude", "value"]) == Some(j!(0.25))).await;
+    c.until_doc(|d| d.to_json()["nodes"][&uid]["params"]["lfo"]["amplitude"]["value"] == j!(0.25)).await;
     c.call("node param edit", j!({ "node": uid.clone(), "param": "lfo/amplitude", "expression": "7" })).await;
     // The echo follows the delta it belongs with, so the first one comes after the source moved.
     let mut sourced = false;
@@ -275,7 +259,7 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
 
     // A merge patch spells a delete as an explicit `null`, and the gate compares the whole projection.
     peer.call("node remove", j!({ "node": uid.clone() })).await;
-    c.until_doc(|d| !d.node_ids().contains(&uid)).await;
+    c.until_doc(|d| d.to_json()["nodes"].get(&uid).is_none()).await;
 
     // One socket's ops are answered in the order sent, the slow one first: they run on the
     // socket's own worker, in turn, while its event drain goes on.
@@ -441,7 +425,7 @@ async fn the_app_is_served_out_of_the_binary_and_the_client_router_owns_the_rest
          that asserts the app is served"
     );
     let g = Goofi::new();
-    let addr = host(&g.serve_spa(goofi_bridge::SPA).await).to_string();
+    let addr = host(&g.serve_spa_with(goofi_bridge::SPA, false).await).to_string();
 
     let (status, head, body) = http(&addr, "GET", "/index.html", "", b"").await;
     assert_eq!(status, 200, "{head}");
@@ -515,7 +499,7 @@ async fn ask(addr: &str, path: &str, method: &str, headers: &str, host: &str) ->
 async fn every_route_answers_the_same_origin_question_the_same_way() {
     // Served WITH `/mcp`, so the route walk below covers it: a route added later inherits the guard.
     let g = Goofi::mcp();
-    let addr = host(&g.serve_spa(&[("index.html", b"<!doctype html>goofi")]).await).to_string();
+    let addr = host(&g.serve_spa_with(&[("index.html", b"<!doctype html>goofi")], false).await).to_string();
     let port = addr.rsplit(':').next().unwrap().to_string();
 
     // (what the caller sends, the Host it sends it to, whether it is served, why)
@@ -608,13 +592,13 @@ async fn three_devices_edit_one_patch_at_once_and_end_on_the_same_document() {
         assert_eq!(client.doc().to_json(), want, "the device that {device}");
     }
 
-    let d = c.doc();
-    assert_eq!(d.node_ids().len(), BURST, "every node device A added");
+    let d = c.doc().to_json();
+    assert_eq!(d["nodes"].as_object().map(|m| m.len()), Some(BURST), "every node device A added");
     for i in 0..BURST {
-        let uid = d.to_json()["nodes"].as_object().unwrap().iter()
+        let uid = d["nodes"].as_object().unwrap().iter()
             .find(|(_, n)| n["name"] == j!(format!("osc{i}"))).map(|(u, _)| u.clone())
             .unwrap_or_else(|| panic!("osc{i} is missing from the replica"));
-        let amplitude = d.read_at(&["nodes", uid.as_str(), "params", "lfo", "amplitude", "value"]).and_then(|v| v.as_f64());
+        let amplitude = d["nodes"][&uid]["params"]["lfo"]["amplitude"]["value"].as_f64();
         assert!((amplitude.unwrap_or(f64::NAN) - 0.1 * i as f64).abs() < 1e-6,
                 "A's rename and its param edit both landed on osc{i}: {amplitude:?}");
         assert_eq!(g.variable(&format!("patch.g{i}")), j!(i), "device B's variable g{i}");

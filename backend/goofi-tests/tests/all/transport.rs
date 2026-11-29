@@ -11,7 +11,7 @@ use goofi_core::node::{DrainWaker, NodeManifest, OutputDecl, ParamDecl, ParamKey
 use goofi_runtime::{Cx, Desired, Executor, Handle, Out, Shared, Spawn, Sub, Ticked};
 use goofi_supervisor::sync::Mutex;
 use goofi_tests::fixtures::{manifest, slot};
-use goofi_tests::{f32s, frame, until, WAIT};
+use goofi_tests::{f32s, until, WAIT};
 use goofi_transport::{door_service, output_service, service_base, Doorbell, Payload};
 
 static INPUTS: &[SlotDecl] = &[SlotDecl { multi: true, ..slot("input", SlotType::Array) }];
@@ -149,8 +149,8 @@ fn a_slot_is_latest_wins_and_a_link_never_replays() {
     let publisher = hub.publisher(&name, false);
     let mut early = hub.subscribe(&name);
     assert!(early.receive().is_none(), "nothing published yet");
-    publisher.publish(Payload::Data(frame(&[1.0])));
-    publisher.publish(Payload::Data(frame(&[2.0])));
+    publisher.publish(Payload::Data(Data::number(1.0)));
+    publisher.publish(Payload::Data(Data::number(2.0)));
     let got = early.receive().expect("the newest frame");
     assert!(matches!(got, Payload::Data(ref d) if f32s(d) == [2.0]), "latest wins, one deep");
     assert!(early.receive().is_none(), "and once");
@@ -161,7 +161,7 @@ fn a_slot_is_latest_wins_and_a_link_never_replays() {
     assert_eq!(publisher.readers(), 1);
 
     let held = hub.publisher(&output_service(&base_of(Uid(1)), "held"), true);
-    held.publish(Payload::Data(frame(&[3.0])));
+    held.publish(Payload::Data(Data::number(3.0)));
     let mut late = hub.subscribe(&output_service(&base_of(Uid(1)), "held"));
     assert!(matches!(late.receive(), Some(Payload::Data(d)) if f32s(&d) == [3.0]), "a held slot replays its newest frame");
 }
@@ -269,7 +269,7 @@ fn a_frame_reaches_a_wired_consumer_and_a_new_bell_rings_once() {
     consumer.handle.send_if_changed(drinking(&[Uid(5)]));
     until("the consumer to subscribe", || consumer.log.lock().wired.last().filter(|(_, w)| w.len() == 1).map(|_| ()));
     producer.handle.send_if_changed(ringing(&[]));
-    *producer.emit.lock() = Some(frame(&[1.0, 2.0, 3.0]));
+    *producer.emit.lock() = Some(Data::numbers([1.0, 2.0, 3.0]));
     until("the producer to emit", || producer.emit.lock().is_none().then_some(()));
     producer.handle.send_if_changed(ringing(&[Uid(6)]));
     until("the frame to reach the consumer", || (!arrived(&consumer).is_empty()).then_some(()));
@@ -277,7 +277,7 @@ fn a_frame_reaches_a_wired_consumer_and_a_new_bell_rings_once() {
 
     // A frame of any size crosses as the `Arc` it is.
     let big: Vec<f32> = (0..80_000).map(|i| i as f32).collect();
-    *producer.emit.lock() = Some(frame(&big));
+    *producer.emit.lock() = Some(Data::numbers(big.iter().map(|&v| f64::from(v))));
     until("the large frame to land", || (arrived(&consumer).len() == 2).then_some(()));
     assert_eq!(arrived(&consumer)[1].2, big);
 
@@ -309,20 +309,20 @@ fn a_re_sent_wire_set_keeps_what_it_names_and_drops_what_it_omits() {
     added.handle.send_if_changed(ringing(&[Uid(10)]));
     consumer.handle.send_if_changed(drinking(&[Uid(9)]));
     until("the consumer to subscribe", || consumer.log.lock().wired.last().filter(|(_, w)| w.len() == 1).map(|_| ()));
-    *held.emit.lock() = Some(frame(&[1.0]));
+    *held.emit.lock() = Some(Data::number(1.0));
     until("the first frame", || (arrived(&consumer).len() == 1).then_some(()));
 
     consumer.handle.send_if_changed(drinking(&[Uid(9), Uid(11)]));
     until("the set to grow", || consumer.log.lock().wired.last().filter(|(_, w)| w.len() == 2).map(|_| ()));
-    *added.emit.lock() = Some(frame(&[2.0]));
+    *added.emit.lock() = Some(Data::number(2.0));
     until("the added wire's frame", || (arrived(&consumer).len() == 2).then_some(()));
     assert_eq!(arrived(&consumer), vec![(0, 0, vec![1.0]), (0, 1, vec![2.0])], "the first wire kept its index");
 
     consumer.handle.send_if_changed(drinking(&[Uid(11)]));
     until("the set to shrink", || consumer.log.lock().wired.last().filter(|(_, w)| w.len() == 1).map(|_| ()));
-    *held.emit.lock() = Some(frame(&[3.0]));
+    *held.emit.lock() = Some(Data::number(3.0));
     until("the dropped producer to emit", || held.emit.lock().is_none().then_some(()));
-    *added.emit.lock() = Some(frame(&[4.0]));
+    *added.emit.lock() = Some(Data::number(4.0));
     until("the kept wire's frame", || (arrived(&consumer).len() == 3).then_some(()));
     assert_eq!(arrived(&consumer)[2], (0, 0, vec![4.0]), "the dropped wire delivered nothing, and the kept one moved to index 0");
 }
@@ -338,7 +338,7 @@ fn a_slot_feeds_any_number_of_consumers() {
     }
     until("every consumer to subscribe", || consumers.iter().all(|c| !c.log.lock().wired.is_empty()).then_some(()));
     producer.handle.send_if_changed(ringing(&(0..CONSUMERS).map(|i| Uid(100 + i)).collect::<Vec<_>>()));
-    *producer.emit.lock() = Some(frame(&[7.0]));
+    *producer.emit.lock() = Some(Data::number(7.0));
     for (i, consumer) in consumers.iter().enumerate() {
         until(&format!("consumer {i} of {CONSUMERS} to get the frame"), || (arrived(consumer) == vec![(0, 0, vec![7.0])]).then_some(()));
     }
@@ -357,7 +357,7 @@ fn a_multi_input_keeps_one_cell_per_wire_in_the_order_it_was_given() {
     until("the consumer to subscribe", || consumer.log.lock().wired.last().filter(|(_, w)| w.len() == WIRES as usize).map(|_| ()));
     for (i, producer) in producers.iter().enumerate() {
         producer.handle.send_if_changed(ringing(&[Uid(21)]));
-        *producer.emit.lock() = Some(frame(&[i as f32]));
+        *producer.emit.lock() = Some(Data::number(i as f64));
     }
     until("every wire's frame", || (arrived(&consumer).len() == WIRES as usize).then_some(()));
     let mut got = arrived(&consumer);

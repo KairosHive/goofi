@@ -91,13 +91,11 @@ async fn a_public_goofi_serves_the_graph_and_none_of_the_host_around_it() {
     // No screen: the steps that open a `Window` node's window on a full server open none on a
     // demo, where the node stands as a pass-through.
     let wired = |g: &Goofi| {
-        let (c, win) = (g.add("graphics:Constant"), g.add("graphics:Window"));
-        g.ready(c);
-        g.ready(win);
+        let (c, win) = (g.add_ready("graphics:Constant"), g.add_ready("graphics:Window"));
         g.link(c, "out", win, "input");
         win
     };
-    let opened = |g: &Goofi, win| goofi_bridge::graphics_engine(&mut g.graph()).window_of(win);
+    let opened = |g: &Goofi, win| goofi_bridge::try_graphics_engine(&mut g.graph()).expect("the graphics engine").window_of(win);
     let shown = wired(&full);
     full.until("a full server opens the window", |full| {
         render(full, 1);
@@ -186,9 +184,7 @@ async fn heard(base: &str, codec: &str, count: usize) -> (serde_json::Value, Vec
 #[tokio::test]
 async fn a_public_goofi_is_heard_in_its_visitors_browsers_and_opens_no_sound_card() {
     let g = Goofi::demo();
-    let (osc, out) = (g.add("audio:Osc"), g.add("audio:AudioOut"));
-    g.ready(osc);
-    g.ready(out);
+    let (osc, out) = (g.add_ready("audio:Osc"), g.add_ready("audio:AudioOut"));
     g.link(osc, "out", out, "input");
     // `default` names the one device a demo has, and that device is the browser's.
     let device = |g: &Goofi| g.call("session status", j!({}))["audio"]["device"].clone();

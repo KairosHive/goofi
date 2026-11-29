@@ -4,11 +4,7 @@
 //!   cargo run -p goofi-tests --example compile_stall --release
 use std::time::{Duration, Instant};
 
-use goofi_tests::{j, render, Goofi};
-
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
-}
+use goofi_tests::{j, percentile, render, Goofi};
 
 /// A shader whose pipeline takes the driver a while: one `shade` of many dependent lines.
 fn heavy(lines: usize) -> String {

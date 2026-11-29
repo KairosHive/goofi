@@ -335,11 +335,6 @@ pub fn encode_stamps(meta: &goofi_core::Meta) -> Result<Vec<u8>, EncodeError> {
     frame(STAMPS_TAG, pack(stamps(meta))?, Vec::new())
 }
 
-/// Whether `frame` is a stamps frame: its meta is read with [`frame_meta`], and it has no data.
-pub fn is_stamps(frame: &[u8]) -> bool {
-    split_frame(frame).is_ok_and(|(tag, _, _)| tag == STAMPS_TAG)
-}
-
 fn stamps(meta: &goofi_core::Meta) -> Vec<(Mp, Mp)> {
     carried(meta).into_iter().filter(|(k, _)| k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k))).collect()
 }

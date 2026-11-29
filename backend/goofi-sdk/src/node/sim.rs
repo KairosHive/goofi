@@ -2,6 +2,8 @@
 
 use goofi_core::Data;
 
+use super::Inputs;
+
 /// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
 pub struct Rng(u64);
 
@@ -63,8 +65,28 @@ impl Clock {
 /// One input frame as its shape and its values.
 pub fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
     let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
+    Ok((a.shape().to_vec(), a.values().map(f64::from).collect()))
+}
+
+/// The `name` input as a square matrix: its side and its values. Any other shape is an error.
+pub fn square(inp: &Inputs<'_>, name: &str) -> Result<Option<(usize, Vec<f64>)>, String> {
+    let Some((shape, v)) = inp.get(name).map(floats).transpose()? else { return Ok(None) };
+    if shape.len() != 2 || shape[0] != shape[1] {
+        return Err(format!("{name} needs a square matrix, got {shape:?}"));
+    }
+    Ok(Some((shape[0], v)))
+}
+
+/// The frame as it stands NOW: the last column of the last axis, so a block reads as its newest
+/// sample and a vector reads as itself.
+pub fn newest(shape: &[usize], v: &[f64]) -> Vec<f64> {
+    match shape.len() {
+        0 | 1 => v.to_vec(),
+        _ => {
+            let t = (*shape.last().expect("a shape with a last axis")).max(1);
+            (0..v.len() / t).map(|i| v[i * t + t - 1]).collect()
+        }
+    }
 }
 
 /// Samples as the bytes an array frame holds.

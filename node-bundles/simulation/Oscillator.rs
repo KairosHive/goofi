@@ -8,8 +8,7 @@ use goofi_sdk::signal::sim::{Clock, Rng, bytes};
 /// The newest value of a wired frame, which is what an external forcing reads as.
 fn newest(d: &Data) -> Result<f64, String> {
     let a = d.as_array()?;
-    let last = a.as_bytes().chunks_exact(4).next_back().ok_or("the drive frame is empty")?;
-    Ok(f32::from_le_bytes(last.try_into().expect("four bytes")) as f64)
+    Ok(a.values().last().ok_or("the drive frame is empty")? as f64)
 }
 
 /// Where each model starts, so a reset lands somewhere the trajectory can leave.

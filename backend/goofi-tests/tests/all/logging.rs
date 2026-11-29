@@ -46,18 +46,13 @@ fn process_capture_child() {
     goofi_supervisor::log::terminal_line("  ✓ Capture test ready").unwrap();
     println!("native stdout marker");
     eprintln!("native stderr marker");
-    let deadline = std::time::Instant::now() + goofi_tests::WAIT;
-    loop {
+    let snapshot = goofi_tests::until("the capture to drain both streams", || {
         let snapshot = serde_json::to_value(log::since(None)).unwrap();
         let rows = snapshot["groups"].as_array().unwrap();
-        if ["native stdout marker", "native stderr marker"].iter()
-            .all(|text| rows.iter().any(|row| row["text"] == *text)) {
-            std::fs::write(path, snapshot.to_string()).unwrap();
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "capture did not drain both streams");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+        let drained = ["native stdout marker", "native stderr marker"].iter().all(|text| rows.iter().any(|row| row["text"] == *text));
+        drained.then_some(snapshot)
+    });
+    std::fs::write(path, snapshot.to_string()).unwrap();
 }
 
 #[test]

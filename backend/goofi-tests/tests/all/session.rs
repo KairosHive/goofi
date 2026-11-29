@@ -626,18 +626,7 @@ fn autosave_dir(g: &Goofi) -> std::path::PathBuf {
 fn crashed_copy(dir: &std::path::Path) -> (String, String) {
     let id = goofi_supervisor::session::fresh_id().unwrap();
     let dead = goofi_supervisor::session::workspace_dir(&id).join(dir.file_name().unwrap());
-    fn copy(from: &std::path::Path, to: &std::path::Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap().flatten() {
-            let target = to.join(entry.file_name());
-            if entry.path().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), &target).unwrap();
-            }
-        }
-    }
-    copy(dir, &dead);
+    goofi_graph::archive::copy_tree(dir, &dead).unwrap();
     let kept = goofi_supervisor::layout::recovery().join(&id).join(dir.file_name().unwrap());
     (goofi_core::path::to_slash(&dead), goofi_core::path::to_slash(&kept))
 }

@@ -4,13 +4,18 @@
 
 use std::collections::HashSet;
 
-use goofi_bridge::ops::{find, registry, typescript};
+use goofi_bridge::ops::{registry, typescript, Row};
 use goofi_bridge::vocab;
 use goofi_core::SlotType;
 use goofi_core::node::{Face, NodeManifest, ParamDecl, ParamSpec, Show, SlotDecl};
 use goofi_tests::fixtures::{manifest, slot, LibraryEngine, OUT_ARRAY};
 use goofi_tests::{hex, j, Client, Goofi};
 use serde_json::Value;
+
+/// The registry's row for the op `name`.
+fn op_row(name: &str) -> &'static Row {
+    registry().iter().find(|o| o.name == name).expect("registered")
+}
 
 /// A generated file, kept honest: on drift it is REWRITTEN and the test fails once.
 fn regenerated(rel: &str, want: String) {
@@ -65,7 +70,7 @@ fn every_op_and_vocabulary_row_is_well_formed_documented_and_reachable() {
     // The declarations are READ off the `Args` type: a required field, an optional one, and the
     // vocabulary words a newtype spells.
     let spelled = |name: &str| -> Vec<(String, String, bool)> {
-        find(name).expect("registered").args().iter().map(|a| (a.name.clone(), a.ty.clone(), a.required)).collect()
+        op_row(name).args().iter().map(|a| (a.name.clone(), a.ty.clone(), a.required)).collect()
     };
     let add = spelled("node add");
     assert_eq!((&add[0], &add[1]), (&("type".into(), "string".into(), true), &("pos".into(), "float2".into(), false)));
@@ -92,17 +97,17 @@ fn every_op_and_vocabulary_row_is_well_formed_documented_and_reachable() {
     }
 
     // Each op that takes a vocabulary word enumerates the set in its own description, by expansion.
-    let doc = find("layout panel edit").expect("registered").doc();
+    let doc = op_row("layout panel edit").doc();
     for word in ["inspector", "node-editor", "viewer", "line", "image", "brain"] {
         assert!(doc.contains(word), "`{word}` is not offered by the panel edit doc: {doc}");
     }
     // The description is the ONLY text an agent reads, so node edit's has to carry the viewer
     // vocabulary, and node param edit's the two words that decide what an expression does.
-    let doc = find("node edit").expect("registered").doc();
+    let doc = op_row("node edit").doc();
     for word in ["line", "brain", "table"] {
         assert!(doc.contains(word), "`{word}` is not offered by node edit's doc: {doc}");
     }
-    let doc = find("node param edit").expect("registered").doc();
+    let doc = op_row("node param edit").doc();
     for word in ["never runs a node", "`common.trigger`"] {
         assert!(doc.contains(word), "`{word}` is not offered by node param edit's doc: {doc}");
     }
@@ -179,12 +184,6 @@ static SECTIONED_PARAMS: &[ParamDecl] = &[
     decl("shape", "gate", ParamSpec::Bool { default: false }, 0, &[Show { param: "filter.mode", any_of: &["iir"] }]),
 ];
 static SECTIONED: NodeManifest = manifest("SectionedThing", "a catalog fixture", &[], OUT_ARRAY, SECTIONED_PARAMS, false);
-
-fn row(g: &Goofi, type_name: &str) -> Value {
-    g.call("library list", j!({ "full": true }))["types"].as_array().expect("a palette").iter()
-        .find(|v| v["type"] == type_name)
-        .unwrap_or_else(|| panic!("{type_name} is in the palette")).clone()
-}
 
 #[test]
 fn every_palette_row_carries_what_a_client_renders_a_node_from() {
@@ -347,14 +346,19 @@ fn a_param_shows_only_by_a_fixed_choice_of_another_param() {
 #[test]
 fn a_node_that_could_not_load_explains_itself_instead_of_vanishing() {
     let g = Goofi::new();
+    // A scan of a file whose import failed on `scipy`, as the probe answers it.
+    let dir = g.state.mount().join("nodes_signal");
+    std::fs::create_dir_all(&dir).unwrap();
     {
         let mut graph = g.graph();
-        graph.register_unavailable("signal:PsdScipy".into(), "scipy".into());
+        let scipy = goofi_core::node::NodeFile { path: dir.join("PsdScipy.py"), type_name: "PsdScipy".into(), stamp: None,
+                                                 engine: "signal".into(), read: Err("scipy".into()) };
+        graph.scan_root(&dir, &[scipy]);
         goofi_bridge::register_dyn_type(&mut graph, &SOURCE, Box::new(|_| never()), &goofi_core::node::NATIVE);
         // Provenance is the only thing the scan knows that the catalog cannot re-derive, greyed rows too.
         graph.add_patch_type("signal:PsdScipy");
     }
-    let ty = row(&g, "signal:PsdScipy");
+    let ty = g.row("signal:PsdScipy");
     assert_eq!(ty["available"], false);
     assert_eq!(ty["missing_deps"], j!(["scipy"]), "the machine-readable reason");
     // `reason` is a bare module name only for a ModuleNotFoundError, so the sentence is phrased here.
@@ -362,10 +366,10 @@ fn a_node_that_could_not_load_explains_itself_instead_of_vanishing() {
     assert_eq!(ty["input_slots"], j!({}), "the probe never got far enough to report them");
 
     assert_eq!(ty["source"], "patch", "a greyed row is provenanced too");
-    assert_eq!(row(&g, "signal:MyPyThing")["source"], "patch");
-    assert_eq!(row(&g, "signal:LFO")["source"], "builtin", "a shipped node ships with goofi");
-    assert_eq!(row(&g, "signal:LFO")["bundle"], "signal", "…and names the bundle it ships in");
-    assert!(row(&g, "signal:MyPyThing").get("bundle").is_none(), "the patch's own names no bundle");
+    assert_eq!(g.row("signal:MyPyThing")["source"], "patch");
+    assert_eq!(g.row("signal:LFO")["source"], "builtin", "a shipped node ships with goofi");
+    assert_eq!(g.row("signal:LFO")["bundle"], "signal", "…and names the bundle it ships in");
+    assert!(g.row("signal:MyPyThing").get("bundle").is_none(), "the patch's own names no bundle");
 }
 
 #[tokio::test]
@@ -428,7 +432,7 @@ fn two_engines_may_share_a_type_name_and_never_an_id() {
     }));
     assert!(twice.is_err(), "a second engine was allowed to take the id `twin`");
     // The refusal panicked under the graph lock, and the instance's workers still get it.
-    assert_eq!(g.graph().node_count(), 2);
+    assert_eq!(g.graph().all_uids().len(), 2);
 }
 
 #[test]

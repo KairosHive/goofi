@@ -60,15 +60,8 @@ fn state(g: &Goofi, uid: Uid) -> String {
 
 /// Ask for a param's list and read it off the `state_update` every client gets — the echo that
 /// clears the spinner — rather than through any door of the test's own.
-fn refreshed(g: &Goofi, ev: &mut goofi_tests::Events, uid: Uid, group: &str, name: &str) -> Vec<String> {
-    // Read from here on: the echo of the node's own refresh at its birth is not this answer.
-    *ev = g.events();
-    g.call("node param request", j!({ "node": hex(uid), "param": format!("{group}/{name}"), "request": "refresh" }));
-    let p = g.until("the refresh echo", |_| {
-        let p = ev.next("state_update");
-        (p["node"] == hex(uid) && p["refreshed_params"] == j!([[group, name]])).then_some(p)
-    });
-    p["options"][group][name].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
+fn refreshed(g: &Goofi, uid: Uid, group: &str, name: &str) -> Vec<String> {
+    g.refresh(uid, group, name)["options"][group][name].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
 }
 
 /// A constant one: an envelope gated open with no attack, which sustains at one for as long as
@@ -178,11 +171,7 @@ fn a_patch_sounds_under_the_external_clock() {
     // Step: a bare expression over an audio output is a plan edge at audio rate — the gain reads
     // the oscillator itself, so the output is its square: never negative, full scale.
     let osc_name = g.doc()["nodes"][hex(osc)]["name"].as_str().unwrap().to_string();
-    let bound = g.call(
-        "node param edit",
-        j!({ "node": hex(gain), "param": "gain/gain", "expression": format!("nd('{osc_name}')") }),
-    );
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(gain, "gain", "gain", format!("nd('{osc_name}')"));
     let (d, _) = drive(&g, TENTH);
     assert!(d.iter().all(|x| *x >= -1e-6), "sin² is never negative: min {}", d.iter().cloned().fold(f32::MAX, f32::min));
     assert!((peak(&d) - 1.0).abs() < 0.01, "sin² peaks at one: {}", peak(&d));
@@ -451,8 +440,7 @@ fn a_patch_sounds_under_the_external_clock() {
 
     // Step: the device list is a refresh answered by the node's own thread and echoed to every
     // client, the host default first; the clock itself reports through `session status`.
-    let mut ev = g.events();
-    let devices = refreshed(&g, &mut ev, out, "audio", "device");
+    let devices = refreshed(&g, out, "audio", "device");
     assert_eq!(devices[..2], ["default", "browser"], "the two names every machine has stand first");
     let status = g.call("session status", j!({}));
     assert_eq!(status["audio"]["clock"], "external", "{status}");
@@ -510,7 +498,7 @@ fn a_patch_sounds_under_the_external_clock() {
     g.set_param(mic, "audio", "device", "nowhere");
     let why = g.until("the absent device to be named", |g| g.error(mic).filter(|e| e.contains("nowhere")));
     assert!(why.contains("no input device `nowhere`"), "{why}");
-    assert_eq!(refreshed(&g, &mut ev, mic, "audio", "device")[0], "default");
+    assert_eq!(refreshed(&g, mic, "audio", "device")[0], "default");
     g.call("node remove", j!({ "node": hex(mic) }));
     let midi = g.add("audio:MidiIn");
     g.set_param(midi, "midi", "port", "nowhere");
@@ -520,15 +508,11 @@ fn a_patch_sounds_under_the_external_clock() {
     assert_eq!(why.contains("no MIDI port `nowhere`"), sequencer, "{why}");
     g.set_param(midi, "midi", "port", "none");
     g.until("the port error to clear", |g| g.error(midi).is_none().then_some(()));
-    assert_eq!(refreshed(&g, &mut ev, midi, "midi", "port")[0], "none");
+    assert_eq!(refreshed(&g, midi, "midi", "port")[0], "none");
     g.set_param(midi, "midi", "voices", 3);
     let voices = g.add("Env");
     let midi_name = g.doc()["nodes"][hex(midi)]["name"].as_str().unwrap().to_string();
-    let bound = g.call(
-        "node param edit",
-        j!({ "node": hex(voices), "param": "env/gate", "expression": format!("nd('{midi_name}').out.gate") }),
-    );
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(voices, "env", "gate", format!("nd('{midi_name}').out.gate"));
     g.link(voices, "out", out, "input");
     g.until("three silent voices", |g| {
         let (x, channels) = drive(g, TENTH);
@@ -547,7 +531,7 @@ fn a_patch_sounds_under_the_external_clock() {
                 .create_virtual("goofi-test-out")
                 .expect("a virtual MIDI port");
             let port = g.until("the virtual port to be listed", |g| {
-                refreshed(g, &mut ev, midi, "midi", "port").into_iter().find(|n| n.contains("goofi-test-out"))
+                refreshed(g, midi, "midi", "port").into_iter().find(|n| n.contains("goofi-test-out"))
             });
             g.set_param(midi, "midi", "port", port.as_str());
             let pitch = g.probe(midi, "pitch");
@@ -586,7 +570,7 @@ fn a_patch_sounds_under_the_external_clock() {
     let note = |at: f64, length: f64, pitch: u8| j!({ "at": at, "length": length, "pitch": pitch, "velocity": 100.0 / 127.0 });
     g.call("timeline track edit", j!({ "track": "keys", "notes": [note(0.0, 1000.0, 69), note(500.0, 1e6, 69), note(550.0, 150.0, 60), note(1400.0, 1e6, 72)] }));
     g.call("clock set", j!({ "playing": true, "time": 10.0 }));
-    assert_eq!(refreshed(&g, &mut ev, midi, "midi", "port").last().map(String::as_str), Some("timeline: keys"), "a note track is listed as a port");
+    assert_eq!(refreshed(&g, midi, "midi", "port").last().map(String::as_str), Some("timeline: keys"), "a note track is listed as a port");
     g.set_param(midi, "midi", "port", "timeline: keys");
     let pitch = g.probe(midi, "pitch");
     // The pitches of the voices that sound, in volts per octave, lowest first.
@@ -653,11 +637,7 @@ fn a_patch_sounds_under_the_external_clock() {
     // behind, and it HOLDS while the evaluator is away: the audio thread never waits for Python.
     let evaluator = Arc::new(FirstVar::default());
     g.graph().set_evaluator(evaluator.clone());
-    let bound = g.call(
-        "node param edit",
-        j!({ "node": hex(gain3), "param": "gain/gain", "expression": format!("nd('{source_name}') * 1") }),
-    );
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(gain3, "gain", "gain", format!("nd('{source_name}') * 1"));
     g.set_param(source, "constant", "value", 0.5);
     sounds(&g, "the computed gain to land", |x| (peak(x) - 0.5).abs() < 0.01);
     evaluator.latch.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -754,11 +734,7 @@ fn a_patch_sounds_under_the_external_clock() {
     // Step: a bare read of a frame wider than one reads its first element, no error; back on a
     // constant, the literal lands.
     g.set_param(source, "constant", "length", 4);
-    let bound = g.call(
-        "node param edit",
-        j!({ "node": hex(gain3), "param": "gain/gain", "expression": format!("nd('{source_name}')") }),
-    );
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(gain3, "gain", "gain", format!("nd('{source_name}')"));
     assert!(g.stays(|g| g.error(gain3).is_none()), "a wide frame reads whole");
     g.call("node param edit", j!({ "node": hex(gain3), "param": "gain/gain", "value": 0.5, "mode": "constant" }));
     sounds(&g, "the literal to land", |x| (peak(x) - 0.5).abs() < 0.01);
@@ -1023,11 +999,7 @@ fn a_patch_sounds_under_the_external_clock() {
     let gate = g.add("_TestConst");
     g.link(env, "out", out, "input");
     let gate_name = g.doc()["nodes"][hex(gate)]["name"].as_str().unwrap().to_string();
-    let bound = g.call(
-        "node param edit",
-        j!({ "node": hex(env), "param": "env/gate", "expression": format!("nd('{gate_name}')") }),
-    );
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(env, "env", "gate", format!("nd('{gate_name}')"));
     audio_ready(&g);
     let (shut, _) = drive(&g, TENTH);
     assert_eq!(peak(&shut), 0.0, "a low gate is silence");
@@ -1063,11 +1035,7 @@ fn a_patch_sounds_under_the_external_clock() {
     g.link(ramp4, "out", under, "input");
     g.link(under, "out", in4, "input");
     let in4_name = g.doc()["nodes"][hex(in4)]["name"].as_str().unwrap().to_string();
-    let bound = g.call(
-        "node param edit",
-        j!({ "node": hex(env), "param": "env/gate", "expression": format!("nd('{in4_name}')") }),
-    );
-    assert!(bound["error"].is_null(), "{bound}");
+    g.bind(env, "env", "gate", format!("nd('{in4_name}')"));
     g.until("four voices, one shut", |g| {
         let (x, channels) = drive(g, TENTH);
         let last = &x[x.len() - 4..];
@@ -1375,13 +1343,11 @@ fn a_patch_sounds_under_the_external_clock() {
     }
     // Each parameter shape by its own rule: stepped within the ceiling is a list of the plugin's
     // own words, stepped past it a number, and read-only is not a param at all.
-    let row = |ty: &str| g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == ty).cloned().unwrap_or_else(|| panic!("{ty} is in the palette"));
-    let plugin = row("audio:GoofiFixture");
+    let plugin = g.row("audio:GoofiFixture");
     // A plugin declares no tag: its VST3 subcategories place it, and the vendor rides the doc line.
     assert_eq!(plugin["tags"], j!(["transform"]), "an effect, not an instrument: {plugin}");
     assert_eq!(plugin["doc"], j!("goofi: GoofiFixture"), "{plugin}");
-    let synth = row("audio:GoofiSynth");
+    let synth = g.row("audio:GoofiSynth");
     assert_eq!(synth["tags"], j!(["generator"]), "`Instrument` in its subcategories: {synth}");
     let schema = plugin["params"].clone();
     assert_eq!(schema["plugin"]["shape"]["options"], j!(["soft", "mid", "hard"]), "{schema}");
@@ -1439,8 +1405,7 @@ fn a_patch_sounds_under_the_external_clock() {
 
     let crasher = bundled("Crasher", built("crash"));
     assert_eq!(g.call("library refresh", j!({}))["added"], j!(["audio:Crasher"]));
-    let row = g.call("library list", j!({}))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == "audio:Crasher").cloned().expect("greyed, not absent");
+    let row = g.row("audio:Crasher");
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().is_some_and(|d| d.contains("scanner")), "the scanner's death is the reason: {row}");
     assert!(g.refuse("node add", j!({ "type": "Crasher" })).contains("unavailable"));
@@ -1449,13 +1414,11 @@ fn a_patch_sounds_under_the_external_clock() {
     // The scanner's verdict is remembered by the binary's own stamp, its REFUSAL included: a
     // refresh that finds nothing changed runs no child at all, and the crasher comes back greyed
     // without being asked again. This is what a machine full of plugins pays at every patch load.
-    let listed = |ty: &str| g.call("library list", j!({ "full": true }))["types"].as_array().unwrap().iter()
-        .find(|v| v["type"] == ty).cloned().unwrap_or_else(|| panic!("{ty} is in the palette"));
     assert_eq!(scanned(), 3, "one child per bundle: the fixture, the deaf one, the crasher");
     g.call("library refresh", j!({}));
     assert_eq!(scanned(), 3, "an unchanged tree spawns no scanner at all");
-    assert_eq!(listed("audio:Crasher")["available"], false, "the refusal came back off the cache");
-    assert_eq!(listed("audio:GoofiFixture")["available"], true, "and so did the answer");
+    assert_eq!(g.row("audio:Crasher")["available"], false, "the refusal came back off the cache");
+    assert_eq!(g.row("audio:GoofiFixture")["available"], true, "and so did the answer");
     // A binary whose BYTES moved is a source that changed. Appended to rather than re-copied,
     // because `fs::copy` keeps the source's mtime on macOS and Windows — so re-copying a fixture
     // cargo did not rebuild moves no stamp at all, and the cache is right to answer from memory.
@@ -1469,7 +1432,7 @@ fn a_patch_sounds_under_the_external_clock() {
     // scanner exits it. Its names begin with a digit, so its vendor leads them.
     bundled("Strict", built("strict"));
     assert_eq!(g.call("library refresh", j!({}))["added"], j!(["audio:Goofi1Strict", "audio:Goofi1StrictSynth"]));
-    assert_eq!(listed("audio:Goofi1Strict")["available"], true, "{}", listed("audio:Goofi1Strict"));
+    assert_eq!(g.row("audio:Goofi1Strict")["available"], true, "{}", g.row("audio:Goofi1Strict"));
 
     // The plugin's state is its own blob, the one place its values are stored: the fixture latches
     // the first time `shape` reaches its last step and halves its tone for ever after, which no

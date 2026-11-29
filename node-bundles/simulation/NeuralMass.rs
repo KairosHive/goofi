@@ -3,7 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
+use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats, square};
 
 /// How many state variables one population carries.
 fn rank(model: &str) -> usize {
@@ -93,14 +93,9 @@ impl Node for NeuralMass {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
         let model = p.str("mass", "model").unwrap_or("jansenrit").to_string();
         let vars = rank(&model);
-        let matrix = inp.get("connectivity").map(floats).transpose()?;
-        if let Some((shape, _)) = &matrix {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("connectivity needs a square matrix, got {shape:?}").into());
-            }
-        }
+        let matrix = square(inp, "connectivity")?;
         let n = match &matrix {
-            Some((shape, _)) => shape[0],
+            Some((side, _)) => *side,
             None => p.i64("mass", "size").unwrap_or(1).clamp(1, 512) as usize,
         };
         if self.stale || self.running != model || self.state.len() != n * vars {

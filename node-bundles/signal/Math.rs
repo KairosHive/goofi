@@ -56,8 +56,7 @@ impl Node for Math {
         let (lo, hi) = if to_low <= to_high { (to_low, to_high) } else { (to_high, to_low) };
 
         let mut buf = Vec::with_capacity(a.as_bytes().len());
-        for x in a.as_bytes().chunks_exact(4) {
-            let v = f32::from_le_bytes(x.try_into().expect("four bytes"));
+        for v in a.values() {
             let v = (v + pre) * mul + post;
             let v = to_low + (v - from_low) * scale;
             buf.extend_from_slice(&bind(v, lo, hi, bound).to_le_bytes());

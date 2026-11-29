@@ -299,7 +299,7 @@ fn audio_block() -> goofi_core::Data {
     let mut arena = [0f32; BLOCK];
     let mut outs = [PortMut::new(&mut arena, 1)];
     Tone.process(&mut Block { ins: &[], outs: &mut outs, params: &params, scalars: &[level[0]] });
-    goofi_tests::frame(&arena)
+    goofi_core::Data::numbers(arena.map(f64::from))
 }
 
 /// An 8×8 static gradient — the graphics skeleton's whole output.

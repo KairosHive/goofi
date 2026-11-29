@@ -63,22 +63,26 @@ impl OutputProbe {
         self.latest.borrow().clone()
     }
 
-    /// The newest frame, looking once after the graph drains its status. `None` while silent.
-    pub fn frame(&self, g: &mut Graph) -> Option<Data> {
-        g.drain_status();
-        self.latest()
+    /// The newest frame of a graph driven directly, its status drained at each look; a failure
+    /// names what was being waited for. A [`crate::Goofi`] waits with `until`.
+    pub fn expect_frame(&self, g: &mut Graph, what: &str) -> Data {
+        crate::until(&format!("a frame: {what}"), || {
+            g.drain_status();
+            self.latest()
+        })
     }
 
-    /// The newest frame of a graph driven directly, pumped while it waits against the harness
-    /// budget; a failure names what was being waited for. A [`crate::Goofi`] waits with `until`.
-    pub fn expect_frame(&self, g: &mut Graph, what: &str) -> Data {
-        let deadline = std::time::Instant::now() + crate::WAIT;
-        loop {
-            if let Some(frame) = self.frame(g) {
-                return frame;
-            }
-            assert!(std::time::Instant::now() < deadline, "timed out waiting for a frame: {what}; {}", crate::said());
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+    /// Wait until a settle window passes with no frame, and answer how many have arrived.
+    pub fn settled(&self, g: &crate::Goofi, what: &str) -> u64 {
+        g.until(what, |g| {
+            let seen = self.count();
+            g.stays(|_| self.count() == seen).then_some(seen)
+        })
+    }
+
+    /// Wait until a frame arrives past the ones seen so far.
+    pub fn flows(&self, g: &crate::Goofi, what: &str) {
+        let seen = self.count();
+        g.until(what, |_| (self.count() > seen).then_some(()));
     }
 }

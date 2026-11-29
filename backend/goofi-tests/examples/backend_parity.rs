@@ -4,15 +4,14 @@
 //!     cargo run -p goofi-tests --features embed --example backend_parity --release
 //! GOOFI_SUBPROC_PYTHON names an interpreter with the goofi wheel for the subprocess tier.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use goofi_core::{Data, Param, Value};
-use goofi_tests::OutputProbe;
-use goofi_graph::Graph;
-use goofi_core::node::{Isolation, IsolationCell, NodeManifest, OutputDecl, ParamDecl, ParamGroups, Params, SlotDecl};
-use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeResult, Outputs};
+use goofi_core::{Data, SlotType, Value};
+use goofi_core::node::{Isolation, IsolationCell, NodeManifest, Params, SlotDecl};
+use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeFactory, NodeResult, Outputs};
 use goofi_runtime::python::inproc::PyNode;
-use goofi_runtime::python::subproc::{subproc, RemoteNode};
+use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
+use goofi_tests::fixtures::{manifest, slot, OUT_ARRAY};
 
 static BENCH_TIER: IsolationCell = IsolationCell::new(Isolation::InProcess);
 
@@ -49,62 +48,15 @@ impl Node for NativeMul {
     }
 }
 
-static IN: &[SlotDecl] = &[SlotDecl {
-    name: "data",
-    kind: goofi_core::SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: false,
-}];
-static OUT: &[OutputDecl] = &[OutputDecl {
-    name: "out",
-    kind: goofi_core::SlotType::Array,
-}];
-static NO_PARAMS: &[ParamDecl] = &[];
-static NATIVE_M: NodeManifest = manifest("bench_native");
-static FTPY_M: NodeManifest = manifest("bench_ftpy");
-static SUBPY_M: NodeManifest = manifest("bench_subpy");
-const fn manifest(type_name: &'static str) -> NodeManifest {
-    NodeManifest {
-        type_name,
-        tags: &[],
-        doc: "",
-        inputs: IN,
-        outputs: OUT,
-        params: NO_PARAMS,
-        producer: false,
-    }
-}
-
-type Factory = Box<dyn Fn(&ParamGroups) -> Box<dyn Node> + Send + Sync>;
+static IN: &[SlotDecl] = &[slot("data", SlotType::Array)];
+static NATIVE_M: NodeManifest = manifest("bench_native", "", IN, OUT_ARRAY, &[], false);
+static FTPY_M: NodeManifest = manifest("bench_ftpy", "", IN, OUT_ARRAY, &[], false);
+static SUBPY_M: NodeManifest = manifest("bench_subpy", "", IN, OUT_ARRAY, &[], false);
 
 /// Fan `n` nodes off one _TestConst and measure the rate each sustains, counted from
 /// `meta["index"]`, plus whether every error channel stayed clean.
-fn bench(manifest: &'static NodeManifest, factory: Factory, len: i64, n: usize, window: Duration) -> (f64, bool) {
-    let (mut g, _) = goofi_bridge::fresh_graph(goofi_tests::hub(), goofi_bridge::Clock::External, goofi_bridge::Clock::External).unwrap();
-    goofi_tests::fixtures::register(&mut g);
-    // Every producer's rate cap is `vars.signal.default_ufreq`; the patch default measures 30 Hz.
-    g.apply_variable_change("signal.default_ufreq", Some(goofi_core::Data::number(1e6)), None).unwrap();
-    goofi_bridge::register_dyn_type(&mut g, manifest, factory, &BENCH_TIER);
-    let src = g.add_node("_TestConst", None).unwrap();
-    g.update_param(src, "constant", "value", Param::float(0.5, -1e9, 1e9)).unwrap();
-    g.update_param(src, "constant", "length", Param::int(len, 1, 10_000_000)).unwrap();
-    let mut nodes = Vec::new();
-    let mut probes = Vec::new();
-    for _ in 0..n {
-        let node = g.add_node(manifest.type_name, None).unwrap();
-        g.settle();
-        probes.push(OutputProbe::open(&goofi_tests::hub(), &g, node, "out"));
-        g.add_link(src, "out", node, "data").unwrap();
-        nodes.push(node);
-    }
-
-    // A link attaches over a sequence that advances on acks, so nothing flows until status drains.
-    let warm = Instant::now();
-    while warm.elapsed() < Duration::from_secs(3) {
-        g.drain_status();
-        std::thread::sleep(Duration::from_millis(1));
-    }
+fn bench(manifest: &'static NodeManifest, factory: NodeFactory, len: i64, n: usize, window: Duration) -> (f64, bool) {
+    let (mut g, nodes, probes) = goofi_tests::fan_out(manifest, factory, &BENCH_TIER, len, n, Duration::from_secs(3));
     // 0.5*2+1 = 2.0.
     for (&node, probe) in nodes.iter().zip(&probes) {
         let frame = probe.expect_frame(&mut g, "the backend to emit");
@@ -115,18 +67,7 @@ fn bench(manifest: &'static NodeManifest, factory: Factory, len: i64, n: usize, 
         assert!(g.last_error(node).is_none(), "faulted: {:?}", g.last_error(node));
     }
 
-    let index = |g: &mut Graph, p: &OutputProbe| {
-        p.expect_frame(g, "the backend to emit").meta().index().unwrap_or(0)
-    };
-    let first: Vec<u64> = probes.iter().map(|p| index(&mut g, p)).collect();
-    let t = Instant::now();
-    std::thread::sleep(window);
-    let emitted: u64 = probes
-        .iter()
-        .zip(&first)
-        .map(|(p, start)| index(&mut g, p).saturating_sub(*start))
-        .sum();
-    let per_node = emitted as f64 / n as f64 / t.elapsed().as_secs_f64();
+    let per_node = goofi_tests::rate(&mut g, &probes, "the backend to emit", window);
 
     g.drain_status();
     let stable = nodes.iter().all(|&node| g.last_error(node).is_none());
@@ -169,13 +110,13 @@ fn main() {
 }
 
 /// Rebuild the per-backend factory, once per pass, because a closure is not `Clone`.
-fn rebuild(m: &'static NodeManifest, python: &str) -> Factory {
+fn rebuild(m: &'static NodeManifest, python: &str) -> NodeFactory {
     match m.type_name {
         "bench_native" => Box::new(|_| Box::new(NativeMul) as Box<dyn Node>),
         "bench_ftpy" => Box::new(|_| Box::new(PyNode::from_source(PY_SRC, vec![("data", false)], vec!["out"]).expect("PyNode")) as Box<dyn Node>),
         _ => {
             let py = python.to_string();
-            Box::new(move |_| Box::new(RemoteNode::new(subproc(goofi_tests::hub(), py.clone(), PY_SRC), vec![("data", false)])) as Box<dyn Node>)
+            Box::new(move |_| Box::new(RemoteNode::new(subproc_in(goofi_tests::hub(), py.clone(), PY_SRC, Vec::new()), vec![("data", false)])) as Box<dyn Node>)
         }
     }
 }

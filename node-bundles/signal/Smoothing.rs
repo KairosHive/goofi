@@ -26,10 +26,6 @@ struct Smoothing {
     frames: std::collections::VecDeque<Vec<f32>>,
 }
 
-fn values(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes"))).collect()
-}
-
 /// The pull per step towards a value above the level and towards one below: one `alpha` for
 /// `exponential`, `attack` and `decay` apart for the follower.
 fn rates(p: &Params<'_>, method: &str) -> (f32, f32) {
@@ -212,7 +208,7 @@ impl Node for Smoothing {
                 .collect::<Result<Vec<_>, _>>()?;
             stream::unlanes(a.shape(), dim, &lanes)
         } else {
-            bytes(&self.across_ticks(values(a.as_bytes()), p)?)
+            bytes(&self.across_ticks(a.values().collect(), p)?)
         };
         out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
         Ok(())

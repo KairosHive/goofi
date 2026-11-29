@@ -1667,18 +1667,6 @@ impl Graph {
         self.runtime.revision += 1;
     }
 
-    /// Record a type that could not be loaded, and why. Refused while any engine's library still
-    /// advertises the name — the scanner displaces a stale runtime type BEFORE recording it.
-    pub fn register_unavailable(&mut self, type_name: String, reason: String) -> bool {
-        if self.library_entry(&type_name).is_some() {
-            return false;
-        }
-        // A name greyed twice keeps the manifest it had the first time.
-        let last = self.last_owner(&type_name);
-        self.runtime.unavailable.insert(type_name, Greyed { reason, last });
-        true
-    }
-
     /// The unloadable types, `(type_name, reason)`, sorted by name.
     pub fn unavailable_types(&self) -> impl Iterator<Item = (&str, &str)> {
         self.runtime.unavailable.iter().map(|(k, v)| (k.as_str(), v.reason.as_str()))
@@ -1698,10 +1686,6 @@ impl Graph {
     /// Where `type_name` was scanned from (see [`Graph::set_type_origins`]).
     pub fn origin(&self, type_name: &str) -> Option<&Origin> {
         self.runtime.origins.get(type_name)
-    }
-
-    pub fn node_count(&self) -> usize {
-        self.patch.nodes.len()
     }
 
     /// The RUNNING node at `uid`, or `None` for a facade, a port, or nothing at all — the one seam
@@ -1805,11 +1789,6 @@ impl Graph {
             Some((id, entry)) => Some((id, entry.manifest)),
             None => self.last_owner(type_name),
         }
-    }
-
-    /// Instantiate a node by type name. `params` defaults to the type's defaults.
-    pub fn add_node(&mut self, type_name: &str, params: Option<ParamGroups>) -> Result<Uid, String> {
-        self.create_node(type_name, None, "", params.as_ref().map(values_of), None)
     }
 
     /// Create a leaf, a sub-patch facade or a boundary port at `uid`, or at a fresh mint. A port

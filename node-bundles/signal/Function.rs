@@ -49,8 +49,7 @@ impl Node for Function {
         let a = d.as_array()?;
         let name = p.str("function", "function").unwrap_or("abs");
         let mut buf = Vec::with_capacity(a.as_bytes().len());
-        for x in a.as_bytes().chunks_exact(4) {
-            let v = f32::from_le_bytes(x.try_into().expect("four bytes"));
+        for v in a.values() {
             buf.extend_from_slice(&apply(name, v).to_le_bytes());
         }
         out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);

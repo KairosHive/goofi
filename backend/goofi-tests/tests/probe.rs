@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use goofi_core::node::Isolation;
+use goofi_tests::answers;
 
 /// What the library's read of one file answers, as these tests ask it.
 struct Found {
@@ -17,11 +18,12 @@ enum Discovery {
     Skip,
 }
 
-/// Read `path` through the library with `py` alone: as the in-process interpreter for that tier.
-fn discover_one(path: &Path, py: &str, tier: Isolation, memo: &Path) -> Discovery {
+/// Read the fixture `file` through the library with `py` alone: as the in-process interpreter for
+/// that tier. The probe memo is this process's own.
+fn discover_one(file: &str, py: &str, tier: Isolation) -> Discovery {
     let free_threaded = (tier == Isolation::InProcess).then(|| py.to_string());
-    let python = goofi_runtime::Python { subproc: py.to_string(), free_threaded, memo: memo.to_path_buf() };
-    let Some(file) = goofi_runtime::Library::new(Some(python), None).read_one(path) else { return Discovery::Skip };
+    let python = goofi_runtime::Python { subproc: py.to_string(), free_threaded, memo: memo() };
+    let Some(file) = goofi_runtime::Library::new(Some(python), None).read_one(&fixtures().join(file)) else { return Discovery::Skip };
     let declared = file.read.and_then(|read| Ok(Found { manifest: goofi_core::node::manifest_of(&file.type_name, &read.intro)?, gil_safe: read.intro.gil_safe }));
     match declared {
         Ok(found) => Discovery::Found(found),
@@ -29,16 +31,20 @@ fn discover_one(path: &Path, py: &str, tier: Isolation, memo: &Path) -> Discover
     }
 }
 
-/// Whether `py` runs `code` cleanly, with the host's Python variables stripped as the probe strips them.
-fn answers(py: &str, code: &str) -> bool {
-    std::process::Command::new(py)
-        .args(["-c", code])
-        .env_remove("PYTHONPATH")
-        .env_remove("PYTHONHOME")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// What the fixture `file` declares, or a panic naming it.
+fn found(file: &str, py: &str, tier: Isolation) -> Found {
+    match discover_one(file, py, tier) {
+        Discovery::Found(found) => found,
+        _ => panic!("{file} must discover"),
+    }
+}
+
+/// The type the fixture `file` names and why it is unavailable, or a panic naming it.
+fn unavailable(file: &str, py: &str, tier: Isolation) -> (String, String) {
+    match discover_one(file, py, tier) {
+        Discovery::Unavailable { type_name, reason } => (type_name, reason),
+        _ => panic!("{file} must be Unavailable, not Found and not skipped"),
+    }
 }
 
 /// A runtime venv's interpreter, where goofi-init made it.
@@ -103,10 +109,7 @@ fn memo() -> std::path::PathBuf {
 #[test]
 fn discovers_a_valid_node_with_declarations() {
     let py = test_python();
-    let Discovery::Found(d) = discover_one(&fixtures().join("negate.py"), &py, Isolation::Subprocess, &memo())
-    else {
-        panic!("negate.py discovers")
-    };
+    let d = found("negate.py", &py, Isolation::Subprocess);
     assert_eq!(d.manifest.type_name, "Negate");
     assert_eq!(d.manifest.doc, "Negate the input.");
     assert_eq!(d.manifest.inputs[0].name, "data");
@@ -118,11 +121,7 @@ fn a_python_input_slot_declares_required_and_trigger_independently() {
     // A bare `DataType` is the pre-`InputSlot` behaviour and must stay it — triggering, not
     // required — while `InputSlot` makes each authorable WITHOUT touching the other.
     let py = test_python();
-    let Discovery::Found(d) =
-        discover_one(&fixtures().join("declared.py"), &py, Isolation::Subprocess, &memo())
-    else {
-        panic!("declared.py discovers")
-    };
+    let d = found("declared.py", &py, Isolation::Subprocess);
     let slot = |name: &str| {
         d.manifest.inputs.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("slot {name}"))
     };
@@ -136,18 +135,10 @@ fn a_python_node_can_declare_itself_a_producer() {
     // `#[serde(default)]` on the schema is load-bearing: an older installed wheel emits no key, and
     // a hard parse failure greys out every node it discovers.
     let py = test_python();
-    let Discovery::Found(d) =
-        discover_one(&fixtures().join("producer.py"), &py, Isolation::InProcess, &memo())
-    else {
-        panic!("producer.py discovers")
-    };
+    let d = found("producer.py", &py, Isolation::InProcess);
     assert!(d.manifest.producer, "the class attribute reached the manifest");
 
-    let Discovery::Found(n) =
-        discover_one(&fixtures().join("negate.py"), &py, Isolation::InProcess, &memo())
-    else {
-        panic!("negate.py discovers")
-    };
+    let n = found("negate.py", &py, Isolation::InProcess);
     assert!(!n.manifest.producer, "and a node that does not declare it is not one");
 }
 
@@ -155,13 +146,9 @@ fn a_python_node_can_declare_itself_a_producer() {
 fn a_producer_that_is_not_a_bool_is_refused_rather_than_read_as_false() {
     // `Manifest` refuses a non-bool where it is WRITTEN, so the import fails and the node greys out.
     let py = test_python();
-    match discover_one(&fixtures().join("bad_producer.py"), &py, Isolation::InProcess, &memo()) {
-        Discovery::Unavailable { type_name, reason } => {
-            assert_eq!(type_name, "BadProducer");
-            assert!(!reason.is_empty(), "the palette tooltip gets something to show");
-        }
-        _ => panic!("a non-bool `producer` must not discover as a healthy node"),
-    }
+    let (type_name, reason) = unavailable("bad_producer.py", &py, Isolation::InProcess);
+    assert_eq!(type_name, "BadProducer");
+    assert!(!reason.is_empty(), "the palette tooltip gets something to show");
 }
 
 #[test]
@@ -169,44 +156,28 @@ fn a_file_that_declares_no_node_or_a_bad_one_is_unavailable_for_its_own_reason()
     let py = test_python();
     // A file that imports CLEANLY and simply declares no node is Unavailable too, and for a reason
     // of its own — the palette must be able to say which of the two happened.
-    match discover_one(&fixtures().join("no_node.py"), &py, Isolation::Subprocess, &memo()) {
-        Discovery::Unavailable { type_name, reason } => {
-            assert_eq!(type_name, "NoNode");
-            assert!(!reason.is_empty(), "a file with no node says so rather than greying out blank");
-        }
-        _ => panic!("a file declaring no node is Unavailable, not Found and not skipped"),
-    }
+    let (type_name, reason) = unavailable("no_node.py", &py, Isolation::Subprocess);
+    assert_eq!(type_name, "NoNode");
+    assert!(!reason.is_empty(), "a file with no node says so rather than greying out blank");
     // A file that is not OFFERED as a node at all is a different outcome entirely.
     assert!(matches!(
-        discover_one(&fixtures().join("_hidden.py"), &py, Isolation::Subprocess, &memo()),
+        discover_one("_hidden.py", &py, Isolation::Subprocess),
         Discovery::Skip
     ));
     // A slot an expression could not read as an attribute — `in` is a keyword — greys the type out
     // with the slot quoted, so a bad name cannot enter through a Python node.
-    match discover_one(&fixtures().join("bad_slot.py"), &py, Isolation::Subprocess, &memo()) {
-        Discovery::Unavailable { type_name, reason } => {
-            assert_eq!(type_name, "BadSlot");
-            assert!(reason.contains("slot `in`") && reason.contains("letters or digits"), "{reason}");
-        }
-        _ => panic!("a node declaring an illegal slot name is Unavailable, with the slot named"),
-    }
+    let (type_name, reason) = unavailable("bad_slot.py", &py, Isolation::Subprocess);
+    assert_eq!(type_name, "BadSlot");
+    assert!(reason.contains("slot `in`") && reason.contains("letters or digits"), "{reason}");
     // A tag outside the closed vocabulary greys the type out the same way, and the reason lists
     // the vocabulary — the author is told what to write instead.
-    match discover_one(&fixtures().join("bad_tag.py"), &py, Isolation::Subprocess, &memo()) {
-        Discovery::Unavailable { type_name, reason } => {
-            assert_eq!(type_name, "BadTag");
-            assert!(reason.contains("unknown tag `sparkly`") && reason.contains("transform"), "{reason}");
-        }
-        _ => panic!("a node declaring a tag the vocabulary does not hold is Unavailable"),
-    }
+    let (type_name, reason) = unavailable("bad_tag.py", &py, Isolation::Subprocess);
+    assert_eq!(type_name, "BadTag");
+    assert!(reason.contains("unknown tag `sparkly`") && reason.contains("transform"), "{reason}");
     // A param name is one address in its group, whichever section declares it.
-    match discover_one(&fixtures().join("bad_section.py"), &py, Isolation::Subprocess, &memo()) {
-        Discovery::Unavailable { type_name, reason } => {
-            assert_eq!(type_name, "BadSection");
-            assert!(reason.contains("`kinds.gain` is declared twice"), "{reason}");
-        }
-        _ => panic!("a node declaring one param in two sections is Unavailable"),
-    }
+    let (type_name, reason) = unavailable("bad_section.py", &py, Isolation::Subprocess);
+    assert_eq!(type_name, "BadSection");
+    assert!(reason.contains("`kinds.gain` is declared twice"), "{reason}");
 }
 
 #[test]
@@ -214,11 +185,7 @@ fn a_node_whose_import_prints_still_discovers() {
     // A dependency that greets stdout on import would prepend itself to the payload, so the probe
     // child routes fd 1 to stderr the way the serve loop already does.
     let py = test_python();
-    let Discovery::Found(d) =
-        discover_one(&fixtures().join("chatty.py"), &py, Isolation::Subprocess, &memo())
-    else {
-        panic!("a node whose import prints to stdout still discovers")
-    };
+    let d = found("chatty.py", &py, Isolation::Subprocess);
     assert_eq!(d.manifest.type_name, "Chatty");
     assert_eq!(d.manifest.doc, "A node whose dependency prints on import.");
 }
@@ -238,7 +205,7 @@ fn probe_ignores_a_host_pythonpath() {
 
     // Every probe Command strips PYTHONPATH, so setting it here cannot leak into sibling tests.
     std::env::set_var("PYTHONPATH", &poison);
-    let d = discover_one(&fixtures().join("negate.py"), &py, Isolation::Subprocess, &memo());
+    let d = discover_one("negate.py", &py, Isolation::Subprocess);
     std::env::remove_var("PYTHONPATH");
     let _ = std::fs::remove_dir_all(&poison);
 
@@ -253,11 +220,7 @@ fn every_param_kind_carries_its_doc_section_and_show_across_the_probe() {
     // `doc=` and `show=` cross Python, the wheel's introspect and ParamDecl — one arm per param kind
     // on each side. A list of dicts is a group's sections; `4` and `True` compare as text.
     let py = test_python();
-    let Discovery::Found(d) =
-        discover_one(&fixtures().join("documented.py"), &py, Isolation::Subprocess, &memo())
-    else {
-        panic!("documented.py discovers")
-    };
+    let d = found("documented.py", &py, Isolation::Subprocess);
     let doc = |name: &str| {
         d.manifest
             .params
@@ -290,24 +253,14 @@ fn every_param_kind_carries_its_doc_section_and_show_across_the_probe() {
 fn the_probe_is_the_gil_routing_gate_and_samples_after_the_whole_import() {
     // `Discovered.gil_safe` is the ONE oracle deciding which tier a Python node runs on; a wrong
     // answer either quarantines a fast node or re-enables the GIL for every in-process node.
-    let node = fixtures().join("negate.py");
-
-    let Discovery::Found(ft) = discover_one(&node, &ft_python(), Isolation::InProcess, &memo()) else {
-        panic!("negate.py discovers on the free-threaded interpreter")
-    };
+    let ft = found("negate.py", &ft_python(), Isolation::InProcess);
     assert!(ft.gil_safe, "a free-threaded probe whose imports left the GIL disabled → in-process tier");
 
-    let Discovery::Found(gil) = discover_one(&node, &gil_python(), Isolation::Subprocess, &memo()) else {
-        panic!("negate.py discovers on the GIL interpreter")
-    };
+    let gil = found("negate.py", &gil_python(), Isolation::Subprocess);
     assert!(!gil.gil_safe, "a GIL interpreter can never host in-process → subprocess tier");
 
     // The GIL state is read after the module has been IMPORTED: a C extension built without
     // free-threading support re-enables it, and sampled earlier such a node routes to the wrong tier.
-    let Discovery::Found(flip) =
-        discover_one(&fixtures().join("gil_flip.py"), &ft_python(), Isolation::InProcess, &memo())
-    else {
-        panic!("gil_flip.py discovers on the free-threaded interpreter")
-    };
+    let flip = found("gil_flip.py", &ft_python(), Isolation::InProcess);
     assert!(!flip.gil_safe, "an import that re-enabled the GIL must route to the subprocess tier");
 }

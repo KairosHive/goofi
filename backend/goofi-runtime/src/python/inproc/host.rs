@@ -109,12 +109,6 @@ fn watched<R>(f: impl FnOnce(Python<'_>) -> R) -> (R, bool) {
     })
 }
 
-/// The free-threaded interpreter in the layout's runtime, the one this binary was linked against.
-/// Never `sys.executable`: embedded, that is the host binary rather than a python.
-pub fn interpreter_path() -> Option<String> {
-    layout::venv_python(&layout::runtime().python_ft()).map(|p| p.display().to_string())
-}
-
 /// Hand the EMBEDDED interpreter its venv's base, before any use of it: pyo3 links `libpython` from
 /// that venv's BASE install, which is told by `PYTHONHOME`. An existing value is the documented
 /// override. The venv's own site-packages joins the path on the first attach, through `site`.

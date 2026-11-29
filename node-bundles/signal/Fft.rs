@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use goofi_core::{resolve_axis, Axis, Coord, Data, SlotType};
+use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 use rustfft::{num_complex::Complex32, FftPlanner};
 
@@ -17,22 +17,6 @@ impl Default for Fft {
     }
 }
 
-/// A periodic cosine window: `a0 - a1·cos(x) + a2·cos(2x)`, which covers the three on offer.
-fn window(kind: &str, n: usize) -> Vec<f32> {
-    let (a0, a1, a2) = match kind {
-        "hamming" => (0.54, 0.46, 0.0),
-        "blackman" => (0.42, 0.5, 0.08),
-        "hann" => (0.5, 0.5, 0.0),
-        _ => return vec![1.0; n],
-    };
-    (0..n)
-        .map(|i| {
-            let x = std::f64::consts::TAU * i as f64 / n as f64;
-            (a0 - a1 * x.cos() + a2 * (2.0 * x).cos()) as f32
-        })
-        .collect()
-}
-
 impl Fft {
     fn forward(&mut self, d: &Data, dim: usize, polar: bool, taper: &str, out: &mut Outputs<'_>) -> NodeResult {
         let a = d.as_array()?;
@@ -43,7 +27,7 @@ impl Fft {
         }
         let bins = t / 2 + 1;
         let (outer, inner) = (shape[..dim].iter().product::<usize>(), shape[dim + 1..].iter().product::<usize>());
-        let taper = window(taper, t);
+        let taper = stream::window(taper, t);
         let fft = self.planner.plan_fft_forward(t);
         let src = a.as_bytes();
         let read = |o: usize, k: usize, i: usize| {

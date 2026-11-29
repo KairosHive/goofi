@@ -2,7 +2,7 @@
 //! the node keeps across ticks, of the frame itself, or of a buffer the frame already is.
 
 use goofi_core::normalize::{apply, scale_with, Scale};
-use goofi_core::{resolve_axis, Data, SlotType};
+use goofi_core::{axis_groups, resolve_axes, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Show,
     SlotDecl, Tag,
 };
@@ -24,35 +24,6 @@ struct Normalize {
     frames: std::collections::VecDeque<Vec<f32>>,
     /// The statistics `hold` froze, kept so the freeze survives the next frame.
     held: Option<Vec<Scale>>,
-}
-
-fn values(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes"))).collect()
-}
-
-/// Which of `ndim` axes `spec` names, as comma-separated numbers; empty names `all` of them.
-fn axes(spec: &str, ndim: usize, all: &[bool]) -> Result<Vec<bool>, String> {
-    let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return Ok(all.to_vec());
-    }
-    let mut over = vec![false; ndim];
-    for part in parts {
-        let axis: i64 = part.parse().map_err(|_| format!("`axes` takes axis numbers, not `{part}`"))?;
-        over[resolve_axis(axis, ndim)?] = true;
-    }
-    Ok(over)
-}
-
-/// Each element's group — its position on the axes NOT in `over`, flattened — and the group count.
-fn groups(shape: &[usize], over: &[bool]) -> (Vec<usize>, usize) {
-    let len: usize = shape.iter().product();
-    let strides: Vec<usize> = (0..shape.len()).map(|d| shape[d + 1..].iter().product()).collect();
-    let count = (0..shape.len()).filter(|&d| !over[d]).map(|d| shape[d]).product::<usize>().max(1);
-    let of = |i: usize| {
-        (0..shape.len()).filter(|&d| !over[d]).fold(0, |key, d| key * shape[d] + (i / strides[d]) % shape[d])
-    };
-    ((0..len).map(of).collect(), count)
 }
 
 /// The scale of every group of `array`, by the strategy and its own params.
@@ -92,7 +63,7 @@ impl Node for Normalize {
     ) -> NodeResult {
         let d = inp.get("input").ok_or("`input` is required")?;
         let a = d.assert_ndims().at_least(1)?;
-        let frame = values(a.as_bytes());
+        let frame: Vec<f32> = a.values().collect();
         let mode = p.str("window", "mode").unwrap_or(BUFFERED);
         let spec = p.str("window", "axes").unwrap_or("");
 
@@ -127,9 +98,9 @@ impl Node for Normalize {
         let over = if elementwise {
             time
         } else {
-            axes(spec, shape.len(), &if mode == BUFFER { time } else { vec![true; shape.len()] })?
+            resolve_axes(spec, shape.len(), &if mode == BUFFER { time } else { vec![true; shape.len()] })?
         };
-        let (group, count) = groups(&shape, &over);
+        let (group, count) = axis_groups(&shape, &over);
         let scales = match &self.held {
             Some(held) if held.len() == count => held.clone(),
             _ => scales(&array, &group, count, p),

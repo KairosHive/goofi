@@ -3,19 +3,7 @@
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
-
-/// The frame as it stands NOW: the last column of the last axis, so a block reads as its newest
-/// sample and a vector reads as itself.
-fn newest(shape: &[usize], v: &[f64]) -> Vec<f64> {
-    match shape.len() {
-        0 | 1 => v.to_vec(),
-        _ => {
-            let t = (*shape.last().expect("a shape with a last axis")).max(1);
-            (0..v.len() / t).map(|i| v[i * t + t - 1]).collect()
-        }
-    }
-}
+use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats, newest, square};
 
 fn activate(kind: &str, x: f64) -> f64 {
     match kind {
@@ -93,14 +81,9 @@ impl Reservoir {
 
 impl Node for Reservoir {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-        let matrix = inp.get("connectivity").map(floats).transpose()?;
-        if let Some((shape, _)) = &matrix {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("connectivity needs a square matrix, got {shape:?}").into());
-            }
-        }
+        let matrix = square(inp, "connectivity")?;
         let n = match &matrix {
-            Some((shape, _)) => shape[0],
+            Some((side, _)) => *side,
             None => p.i64("reservoir", "size").unwrap_or(100).clamp(2, 1000) as usize,
         };
         if self.stale || self.x.len() != n {

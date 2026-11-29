@@ -3,80 +3,21 @@
 //!     cargo run -p goofi-tests --features embed --example py_latency --release
 use std::time::{Duration, Instant};
 
-use goofi_core::Param;
-use goofi_tests::OutputProbe;
-use goofi_graph::Graph;
-use goofi_core::node::{Isolation, IsolationCell, NodeManifest, OutputDecl, ParamDecl, ParamGroups, SlotDecl};
+use goofi_core::SlotType;
+use goofi_core::node::{Isolation, IsolationCell, NodeManifest, ParamGroups, SlotDecl};
 use goofi_sdk::node::Node;
 use goofi_runtime::python::inproc::PyNode;
+use goofi_tests::fixtures::{manifest, slot, OUT_ARRAY};
 
-static PY_IN: &[SlotDecl] = &[SlotDecl {
-    name: "data",
-    kind: goofi_core::SlotType::Array,
-    trigger_process: true,
-    multi: false,
-    required: false,
-}];
-static PY_OUT: &[OutputDecl] = &[OutputDecl {
-    name: "out",
-    kind: goofi_core::SlotType::Array,
-}];
-static PY_PARAMS: &[ParamDecl] = &[];
+static PY_IN: &[SlotDecl] = &[slot("data", SlotType::Array)];
 static PY_TIER: IsolationCell = IsolationCell::new(Isolation::InProcess);
-static PY_MANIFEST: NodeManifest = NodeManifest {
-    type_name: "PyNode",
-    tags: &[],
-    doc: "",
-    inputs: PY_IN,
-    outputs: PY_OUT,
-    params: PY_PARAMS,
-    producer: false,
-};
+static PY_MANIFEST: NodeManifest = manifest("PyNode", "", PY_IN, OUT_ARRAY, &[], false);
 
-fn build(n: usize, src: &'static str, len: i64) -> (Graph, Vec<OutputProbe>) {
-    let (mut g, _) = goofi_bridge::fresh_graph(goofi_tests::hub(), goofi_bridge::Clock::External, goofi_bridge::Clock::External).unwrap();
-    goofi_tests::fixtures::register(&mut g);
-    // Every producer's rate cap is `vars.signal.default_ufreq`; the patch default measures 30 Hz.
-    g.apply_variable_change("signal.default_ufreq", Some(goofi_core::Data::number(1e6)), None).unwrap();
-    goofi_bridge::register_dyn_type(&mut g, 
-        &PY_MANIFEST,
-        Box::new(move |_| Box::new(PyNode::from_source(src, vec![("data", false)], vec!["out"]).unwrap()) as Box<dyn Node>),
-        &PY_TIER,
-    );
-    let osc = g.add_node("_TestConst", None).unwrap();
-    g.update_param(osc, "constant", "value", Param::float(0.5, -1e9, 1e9)).unwrap();
-    g.update_param(osc, "constant", "length", Param::int(len, 1, 10_000_000)).unwrap();
-    let mut probes = Vec::new();
-    for _ in 0..n {
-        let py = g.add_node("PyNode", None).unwrap();
-        g.settle();
-        probes.push(OutputProbe::open(&goofi_tests::hub(), &g, py, "out"));
-        g.add_link(osc, "out", py, "data").unwrap();
-    }
-    (g, probes)
-}
-
-/// The rate the fan-out sustains, counted from `meta["index"]` rather than from the frames a probe
-/// catches — the data services are latest-wins one deep.
-fn bench(label: &str, g: &mut Graph, probes: &[OutputProbe], window: Duration) {
-    // A link attaches over a sequence that advances on acks, so nothing flows until status drains.
-    let warm = Instant::now();
-    while warm.elapsed() < Duration::from_secs(2) {
-        g.drain_status();
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let index = |g: &mut Graph, p: &OutputProbe| {
-        p.expect_frame(g, "a python node to emit").meta().index().unwrap_or(0)
-    };
-    let first: Vec<u64> = probes.iter().map(|p| index(g, p)).collect();
-    let t = Instant::now();
-    std::thread::sleep(window);
-    let emitted: u64 = probes
-        .iter()
-        .zip(&first)
-        .map(|(p, start)| index(g, p).saturating_sub(*start))
-        .sum();
-    let per_node = emitted as f64 / probes.len() as f64 / t.elapsed().as_secs_f64();
+/// The rate a fan-out of `n` nodes running `src` sustains on a `len` array.
+fn bench(label: &str, n: usize, src: &'static str, len: i64, window: Duration) {
+    let factory = Box::new(move |_: &ParamGroups| Box::new(PyNode::from_source(src, vec![("data", false)], vec!["out"]).unwrap()) as Box<dyn Node>);
+    let (mut g, _, probes) = goofi_tests::fan_out(&PY_MANIFEST, factory, &PY_TIER, len, n, Duration::from_secs(2));
+    let per_node = goofi_tests::rate(&mut g, &probes, "a python node to emit", window);
     println!("{label:<44} {per_node:>8.0} frames/s per node  ({:>7.0} total)", per_node * probes.len() as f64);
 }
 
@@ -122,15 +63,13 @@ fn main() {
 
     // (1) Single-node sustained rate at a few array sizes.
     for len in [64i64, 1024, 16384] {
-        let (mut g, probes) = build(1, work, len);
-        bench(&format!("1 Python node, len={len}"), &mut g, &probes, Duration::from_secs(2));
+        bench(&format!("1 Python node, len={len}"), 1, work, len, Duration::from_secs(2));
     }
 
     // (2) Concurrency scaling: ideal free-threaded scaling holds the per-node rate flat.
     println!("--- fan-out scaling on the async runtime (len=1024, real numpy) ---");
     for n in [1usize, 2, 4, 8, 16] {
-        let (mut g, probes) = build(n, work, 1024);
-        bench(&format!("{n} Python nodes"), &mut g, &probes, Duration::from_secs(2));
+        bench(&format!("{n} Python nodes"), n, work, 1024, Duration::from_secs(2));
     }
 
     // (3) The same work on raw threads: a collapse here is Python/numpy, not the scheduler.
@@ -166,19 +105,6 @@ fn main() {
 
 /// One process() call driving `bytes` through the node's `data` input.
 fn run_once(node: &mut PyNode, bytes: &[u8]) {
-    use goofi_core::{Data, Meta};
-    use goofi_core::node::Params;
-use goofi_sdk::node::{Inputs, NodeCtx, Outputs};
-    use indexmap::IndexMap;
-    let frame =
-        Data::array_f32(vec![bytes.len() / 4], bytes.to_vec(), Meta::new()).unwrap();
-    let mut inmap: IndexMap<&'static str, Option<Data>> = IndexMap::new();
-    inmap.insert("data", Some(frame));
-    let inp = Inputs::new(&inmap);
-    let mut outbuf: IndexMap<&'static str, Option<Data>> = IndexMap::new();
-    outbuf.insert("out", None);
-    let mut ctx = NodeCtx::new();
-    let params = ParamGroups::new();
-    let mut out = Outputs::new(&mut outbuf);
-    node.process(&inp, &mut out, &mut ctx, &Params::new(&params)).unwrap();
+    let frame = goofi_core::Data::array_f32(vec![bytes.len() / 4], bytes.to_vec(), goofi_core::Meta::new()).unwrap();
+    goofi_tests::run_once(node, &[("data", Some(frame))], &Default::default(), &ParamGroups::new()).0.unwrap();
 }

@@ -476,10 +476,6 @@ impl Meta {
         self.set_channels(ch);
         self
     }
-    pub fn with(mut self, key: impl Into<String>, v: MetaValue) -> Meta {
-        self.set(key, v);
-        self
-    }
 
     /// An axis removed takes its labels, and the rate goes with it when the axis was the last.
     pub fn drop_axis(&self, dim: usize, ndim: usize) -> Meta {
@@ -802,6 +798,31 @@ pub fn resolve_axis(axis: i64, ndim: usize) -> std::result::Result<usize, String
         return Err(format!("axis {axis} is out of range for {ndim} dimension(s)"));
     }
     Ok(resolved as usize)
+}
+
+/// Which of `ndim` axes `spec` names, as comma-separated numbers; empty names `all` of them.
+pub fn resolve_axes(spec: &str, ndim: usize, all: &[bool]) -> std::result::Result<Vec<bool>, String> {
+    let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return Ok(all.to_vec());
+    }
+    let mut over = vec![false; ndim];
+    for part in parts {
+        let axis: i64 = part.parse().map_err(|_| format!("`axes` takes axis numbers, not `{part}`"))?;
+        over[resolve_axis(axis, ndim)?] = true;
+    }
+    Ok(over)
+}
+
+/// Each element's group — its position on the axes NOT in `over`, flattened — and the group count.
+pub fn axis_groups(shape: &[usize], over: &[bool]) -> (Vec<usize>, usize) {
+    let len: usize = shape.iter().product();
+    let strides: Vec<usize> = (0..shape.len()).map(|d| shape[d + 1..].iter().product()).collect();
+    let count = (0..shape.len()).filter(|&d| !over[d]).map(|d| shape[d]).product::<usize>().max(1);
+    let of = |i: usize| {
+        (0..shape.len()).filter(|&d| !over[d]).fold(0, |key, d| key * shape[d] + (i / strides[d]) % shape[d])
+    };
+    ((0..len).map(of).collect(), count)
 }
 
 /// The `Data` kind a slot carries.

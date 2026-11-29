@@ -772,9 +772,7 @@ fn frames_cross_a_boundary_and_stop_when_the_cable_is_cut() {
     // count, because `latest` is sticky — it answers with the last frame forever, so it cannot
     // tell a running stream from one that stopped a moment ago.
     let inst = group(&g, &[hex(dst)]);
-    let before_group = at_dst.count();
-    assert!(g.until("frames after grouping", |_| (at_dst.count() > before_group).then_some(true)),
-            "grouping did not interrupt the stream");
+    at_dst.flows(&g, "frames after grouping: grouping did not interrupt the stream");
 
     // A fresh member behind a fresh IN port: nothing feeds it until BOTH sides are wired, and each
     // half alone must leave it quiet rather than half-connected.
@@ -795,44 +793,32 @@ fn frames_cross_a_boundary_and_stop_when_the_cable_is_cut() {
     // Cutting the outer cable stops it, through the same door. The cut reaches the node OFF the
     // graph lock, so a frame already in flight may still land — the baseline is taken from settled
     // state: re-read until one whole settle window passes with no frame.
-    let stopped = |what: &str| {
-        g.until(what, |g| {
-            let n = at_mid.count();
-            g.stays(|_| at_mid.count() == n).then_some(())
-        });
-    };
     g.call("link remove", j!({ "from": ep(hex(src), "out"), "to": ep(&inst, &port) }));
-    stopped("the stream to stop after the cut");
+    at_mid.settled(&g, "the stream to stop after the cut");
 
     // Re-wire, then nest the whole sub-patch one level deeper. The chain of ports lengthens and the
     // frames must still arrive — a relay walk that stops at the first hop fails here.
     g.call("link add", j!({ "from": ep(hex(src), "out"), "to": ep(&inst, &port) }));
     g.until("frames again after re-wiring", |_| at_mid.latest());
     let outer = group(&g, std::slice::from_ref(&inst));
-    let before_nest = at_mid.count();
-    assert!(g.until("frames after nesting", |_| (at_mid.count() > before_nest).then_some(true)),
-            "nesting kept the stream alive");
+    at_mid.flows(&g, "frames after nesting: nesting kept the stream alive");
 
     // …and expanding splices the chain back to one hop without dropping a frame.
     g.call("nodes ungroup", j!({ "subpatch": outer }));
-    let before = at_mid.count();
-    assert!(g.until("frames after the expand", |_| (at_mid.count() > before).then_some(true)),
-            "expanding spliced the cable rather than cutting it");
+    at_mid.flows(&g, "frames after the expand: expanding spliced the cable rather than cutting it");
 
     // Deleting the SOURCE stops it, and that is a different door from cutting the cable: the wire
     // it drops ends on a PORT, and a re-plan aimed at a port re-plans nothing by itself — what has
     // to be reached is the leaf behind it.
     g.call("node remove", j!({ "node": hex(src) }));
-    stopped("the stream to stop after the source left");
+    at_mid.settled(&g, "the stream to stop after the source left");
 
     // Feed it again, then delete the PORT itself. A port relays, so its removal has to end the
     // relay — dropping its cables without re-planning leaves the member behind it subscribed to a
     // feed that no longer exists, and nothing above notices.
     let src2 = g.add_ready("_TestCounter");
     g.call("link add", j!({ "from": ep(hex(src2), "out"), "to": ep(&inst, &port) }));
-    let refed = at_mid.count();
-    assert!(g.until("frames from the second source", |_| (at_mid.count() > refed).then_some(true)),
-            "the sub-patch takes a new feed on the same port");
+    at_mid.flows(&g, "frames from the second source: the sub-patch takes a new feed on the same port");
     g.call("node remove", j!({ "node": port }));
-    stopped("the stream to stop after the port left");
+    at_mid.settled(&g, "the stream to stop after the port left");
 }

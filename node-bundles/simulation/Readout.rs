@@ -3,19 +3,7 @@
 
 use goofi_core::{Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-use goofi_sdk::signal::sim::{bytes, floats};
-
-/// The frame as it stands NOW: the last column of the last axis, so a block reads as its newest
-/// sample and a vector reads as itself.
-fn newest(shape: &[usize], v: &[f64]) -> Vec<f64> {
-    match shape.len() {
-        0 | 1 => v.to_vec(),
-        _ => {
-            let t = (*shape.last().expect("a shape with a last axis")).max(1);
-            (0..v.len() / t).map(|i| v[i * t + t - 1]).collect()
-        }
-    }
-}
+use goofi_sdk::signal::sim::{bytes, floats, newest};
 
 #[derive(Default)]
 struct Readout {
