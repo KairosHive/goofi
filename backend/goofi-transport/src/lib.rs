@@ -26,10 +26,6 @@ pub use slot::*;
 /// A service name: a wire's identity, which is why a payload carries no source uid.
 pub type ServiceName = String;
 
-/// The id a door is rung with: `0` is a control message; `1..=64` an input slot, the slots past
-/// 63 sharing 64; `65..=128` an `nd()` channel; the rest a door's own.
-pub use goofi_core::node::EventId;
-
 /// The per-session registry: every slot, door and queue by name, made by whichever end asks
 /// first and gone when the last end lets go.
 pub struct Hub {
@@ -81,11 +77,6 @@ impl Hub {
     /// A reader of a slot — a wire's consumer end, a viewer's feed, a probe.
     pub fn subscribe(&self, name: &str) -> Subscriber {
         Subscriber::new(Self::entry(&self.slots, name, slot::Cell::default))
-    }
-
-    /// How many readers a slot has right now: its demand, as its producer reads it.
-    pub fn readers(&self, name: &str) -> usize {
-        self.slots.lock().get(name).and_then(std::sync::Weak::upgrade).map_or(0, |cell| cell.readers())
     }
 
     /// The door `name` names: parked on by its owner, rung by anyone holding it.

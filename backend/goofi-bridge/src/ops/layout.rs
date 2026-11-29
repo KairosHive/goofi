@@ -143,7 +143,7 @@ impl WriteOp for PanelAdd {
 impl WriteOp for PanelEdit {
     fn run(tx: &mut Txn, a: PanelEditArgs) -> Result<Value, String> {
         let ty = a.ty.map(|t| t.0);
-        let panel_state = a.state.filter(|v| !v.is_null());
+        let panel_state = a.state;
         if ty.is_none() && panel_state.is_none() {
             return Err("give a type, a state, or both".into());
         }
@@ -203,7 +203,7 @@ impl WriteOp for PanelEdit {
         };
         let writes = tx.g.arrangement().set_panel(&a.panel, ty.as_deref(), panel_state)?;
         match born {
-            Some(Born::Group(group)) => tx.g.add_variable_group(&group, None)?,
+            Some(Born::Group(group)) => tx.g.add_variable_group(&group)?,
             Some(Born::Machine(id)) => {
                 tx.g.set_machine(&id, Some(Machine { name: "machine0".into(), ..Machine::default() }))?;
             }

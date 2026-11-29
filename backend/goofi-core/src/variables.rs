@@ -13,52 +13,25 @@ pub trait Plane: Send + Sync {
     fn retire(&self, name: &str);
 }
 
-/// What a control element is drawn as.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "lowercase")]
-pub enum ControlKind {
-    Knob,
-    Slider,
-    Number,
-    Text,
-    Toggle,
-    Dropdown,
-    Paint,
-    Vector,
-    Color,
-    Envelope,
+crate::vocabulary! {
+    /// What a control element is drawn as, in the order a palette offers the kinds.
+    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+    #[serde(rename_all = "lowercase")]
+    ControlKind {
+        Knob => "knob",
+        Slider => "slider",
+        Number => "number",
+        Text => "text",
+        Toggle => "toggle",
+        Dropdown => "dropdown",
+        Paint => "paint",
+        Vector => "vector",
+        Color => "color",
+        Envelope => "envelope",
+    }
 }
 
 impl ControlKind {
-    /// Every kind, in the order a palette offers them.
-    pub const ALL: [ControlKind; 10] = [
-        ControlKind::Knob,
-        ControlKind::Slider,
-        ControlKind::Number,
-        ControlKind::Text,
-        ControlKind::Toggle,
-        ControlKind::Dropdown,
-        ControlKind::Paint,
-        ControlKind::Vector,
-        ControlKind::Color,
-        ControlKind::Envelope,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ControlKind::Knob => "knob",
-            ControlKind::Slider => "slider",
-            ControlKind::Number => "number",
-            ControlKind::Text => "text",
-            ControlKind::Toggle => "toggle",
-            ControlKind::Dropdown => "dropdown",
-            ControlKind::Paint => "paint",
-            ControlKind::Vector => "vector",
-            ControlKind::Color => "color",
-            ControlKind::Envelope => "envelope",
-        }
-    }
-
     /// What a widget of this kind draws: one `number`, a `text`, an `image` (an `[h, w, 4]` RGBA array
     /// in 0..1), a `vector` (`[n]`), a `color` (`[4]` RGBA in 0..1), an `envelope` (`[4]` ADSR), or `any` frame's truth.
     pub fn draws(self) -> &'static str {
@@ -538,7 +511,8 @@ impl Default for VariableStore {
 impl VariableStore {
     pub fn new() -> VariableStore {
         let mut s = VariableStore { entries: IndexMap::new(), groups: IndexMap::new(), plane: None, watch: None, version: 0, config: 0, moves: 0 };
-        s.reassert_system();
+        s.reconfigured();
+        s.seed_system(false);
         s
     }
 
@@ -635,14 +609,8 @@ impl VariableStore {
         self.seed_system(true);
     }
 
-    /// Back-fill any missing system variable with its default — on construction and after a load —
-    /// and re-lock goofi's own groups. An EPHEMERAL one is overwritten instead: goofi says what it
-    /// holds, never a file.
-    pub fn reassert_system(&mut self) {
-        self.reconfigured();
-        self.seed_system(false);
-    }
-
+    /// Give every missing system variable its default (every one, with `all`) and lock goofi's own
+    /// groups. An EPHEMERAL one is overwritten instead: goofi says what it holds, never a file.
     fn seed_system(&mut self, all: bool) {
         for def in SYSTEM_VARIABLES {
             if all || def.ephemeral || !self.entries.contains_key(def.name) {
@@ -673,15 +641,15 @@ impl VariableStore {
         self.entries.get(name)?.expression.as_deref()
     }
 
-    /// Set or clear the expression a variable is computed by, answering the one it replaced. An
-    /// expression is config.
-    pub fn set_expression(&mut self, name: &str, expression: Option<String>) -> Result<Option<String>, String> {
+    /// Set the expression a variable is computed by; a blank one clears it. An expression is config.
+    pub fn set_expression(&mut self, name: &str, expression: String) -> Result<(), String> {
         if !self.entries.contains_key(name) {
             return Err(format!("no such variable `{name}`"));
         }
         self.config_locked(name)?;
         self.reconfigured();
-        Ok(std::mem::replace(&mut self.entries[name].expression, expression.filter(|e| !e.trim().is_empty())))
+        self.entries[name].expression = Some(expression).filter(|e| !e.trim().is_empty());
+        Ok(())
     }
 
     /// The follower's own write: what the expression delivered. A value-locked variable takes
@@ -868,8 +836,8 @@ impl VariableStore {
         Ok(old)
     }
 
-    /// Create an empty group at its saved position.
-    pub fn add_group(&mut self, group: &str, at: Option<usize>) -> Result<(), String> {
+    /// Create an empty group, last.
+    pub fn add_group(&mut self, group: &str) -> Result<(), String> {
         self.reconfigured();
         if !is_valid_identifier(group) {
             return Err(format!("invalid group name `{group}`: {VARIABLE_NAME_RULE}"));
@@ -877,8 +845,7 @@ impl VariableStore {
         if self.has_group(group) {
             return Err(format!("variable group `{group}` already exists"));
         }
-        let at = at.unwrap_or(self.groups.len()).min(self.groups.len());
-        self.groups.shift_insert(at, group.to_string(), Group::default());
+        self.groups.insert(group.to_string(), Group::default());
         Ok(())
     }
 
@@ -942,9 +909,8 @@ impl VariableStore {
         Ok(())
     }
 
-    /// Add a NEW user variable, at ordered position `at` (clamped) when given — the re-add a
-    /// delete/rename undo needs. Errors on an invalid name or a collision.
-    pub fn add(&mut self, name: &str, value: Data, at: Option<usize>) -> Result<(), String> {
+    /// Add a NEW user variable, last. Errors on an invalid name or a collision.
+    pub fn add(&mut self, name: &str, value: Data) -> Result<(), String> {
         self.reconfigured();
         if !is_valid_variable_name(name) {
             return Err(format!("invalid variable name `{name}`: {VARIABLE_NAME_RULE}"));
@@ -955,10 +921,9 @@ impl VariableStore {
         if self.group_lock(group_of(name)).config {
             return Err(format!("group `{}` is config-locked", group_of(name)));
         }
-        let at = at.unwrap_or(usize::MAX).min(self.entries.len());
         self.moves += 1;
         self.emit(name, &value);
-        self.entries.shift_insert(at, name.to_string(), Variable::of(value));
+        self.entries.insert(name.to_string(), Variable::of(value));
         if let Some(watch) = &self.watch {
             watch(name);
         }
@@ -1050,13 +1015,12 @@ impl VariableStore {
         self.groups.contains_key(group) || self.entries.keys().any(|k| group_of(k) == group)
     }
 
-    /// Apply one change: `Some(v)` sets or adds (a NEW variable lands at `at`); `None` leaves the
+    /// Apply one change: `Some(v)` sets or adds (a NEW variable lands last); `None` leaves the
     /// value alone, which is what an edit to the widget beside it means.
     pub fn apply_change(
         &mut self,
         name: &str,
         value: Option<Data>,
-        at: Option<usize>,
         control: Option<Option<Control>>,
     ) -> Result<(), String> {
         // The widget that will be held must fit the value that will be held, checked before any write.
@@ -1074,7 +1038,7 @@ impl VariableStore {
         }
         match value {
             Some(v) if self.entries.contains_key(name) => self.set(name, v)?,
-            Some(v) => self.add(name, v, at)?,
+            Some(v) => self.add(name, v)?,
             None => {}
         }
         if let Some(c) = control {

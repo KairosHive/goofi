@@ -18,18 +18,6 @@ pub struct Mailbox {
 }
 
 impl Mailbox {
-    /// A variable awaiting its first arrival. Empty is not an error: the literal stands.
-    pub fn empty() -> Mailbox {
-        Mailbox::default()
-    }
-    /// A variable the graph resolved and delivered inline (a `variables.*` read).
-    pub fn seeded(value: Param) -> Mailbox {
-        Mailbox { value: Some(Local::Value(value)), unresolved: None }
-    }
-    /// A variable the graph could not resolve.
-    pub fn missing(reason: impl Into<String>) -> Mailbox {
-        Mailbox { value: None, unresolved: Some(reason.into()) }
-    }
     pub fn put(&mut self, value: Local) {
         self.value = Some(value);
         self.unresolved = None;
@@ -103,9 +91,11 @@ impl Expression {
             .into_iter()
             .map(|(name, v)| {
                 let mailbox = match v {
-                    Var::Stream { .. } => Mailbox::empty(),
-                    Var::Value(value) => Mailbox::seeded(value),
-                    Var::Missing(reason) => Mailbox::missing(reason),
+                    // Awaiting its first arrival. Empty is not an error: the literal stands.
+                    Var::Stream { .. } => Mailbox::default(),
+                    // Resolved by the graph and delivered inline (a `variables.*` read).
+                    Var::Value(value) => Mailbox { value: Some(Local::Value(value)), unresolved: None },
+                    Var::Missing(reason) => Mailbox { value: None, unresolved: Some(reason) },
                 };
                 (name, mailbox)
             })

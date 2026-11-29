@@ -243,9 +243,6 @@ impl Axes {
     pub fn new() -> Axes {
         Axes(Vec::new())
     }
-    pub fn is_empty(&self) -> bool {
-        self.0.iter().all(Axis::is_empty)
-    }
     /// The ONE wire spelling of positional axes: a `dimN` key per labeled dimension. Every
     /// projection (msgpack, Python dict, JSON) maps these pairs into its own value type.
     pub fn dims(&self) -> impl Iterator<Item = (String, &[Coord])> {
@@ -566,6 +563,11 @@ impl Value {
             Value::Functional(_) => 4,
         }
     }
+
+    /// The name of the kind: `ARRAY`, `STRING`, `TABLE`, `TEXTURE` or `FUNCTIONAL`.
+    pub fn dtype_name(&self) -> &'static str {
+        DTYPE_NAMES[usize::from(self.dtype_tag())]
+    }
 }
 
 #[derive(Debug)]
@@ -721,7 +723,7 @@ impl Data {
     pub fn as_texture(&self) -> std::result::Result<&texture::Texture, String> {
         match &self.0.value {
             Value::Texture(t) => Ok(t),
-            _ => Err(format!("expected a texture, got {}", DTYPE_NAMES[usize::from(self.dtype_tag())])),
+            _ => Err(format!("expected a texture, got {}", self.value().dtype_name())),
         }
     }
 

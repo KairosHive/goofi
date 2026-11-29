@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use goofi_core::node::ParamGroups;
 use goofi_core::Data;
 
 use crate::{decode_at, decode_owned, encode_into, encoded_len, packed, u16_of, u32_of, Cursor, EncodeError, Out, Segments};
@@ -28,9 +29,6 @@ pub fn done() -> Vec<u8> {
     encode_response(&[], &[], &mut out).expect("an empty response encodes");
     out
 }
-
-/// `group -> name -> Param`, spelled out because the codec has no `goofi_core::node` dep.
-pub type ParamMap = indexmap::IndexMap<String, indexmap::IndexMap<String, goofi_core::Param>>;
 
 /// The slot entries of a run request: `(slot, source, frame)`, the source empty on a single slot.
 pub type SourcedSlots = Vec<(String, String, Data)>;
@@ -89,7 +87,7 @@ fn decode_slots(cur: &mut Cursor<'_, '_>) -> std::result::Result<SourcedSlots, S
 /// A decoded request. The params cross ONCE, on the setup, and then only as the one that moved:
 /// the child keeps the map, so a tick, a ⟳ and a pulse carry no params at all.
 pub enum Request {
-    Setup { params: ParamMap },
+    Setup { params: ParamGroups },
     Process { slots: SourcedSlots },
     Param { group: String, name: String, value: goofi_core::Param },
     Refresh { group: String, name: String },
@@ -98,7 +96,7 @@ pub enum Request {
 }
 
 /// Encode a setup request: `[3][params msgpack]` — the whole map the child seeds from.
-pub fn encode_setup_request(params: &ParamMap) -> Result<Vec<u8>, EncodeError> {
+pub fn encode_setup_request(params: &ParamGroups) -> Result<Vec<u8>, EncodeError> {
     let mut out = vec![3u8];
     out.extend_from_slice(&packed("params", params)?);
     Ok(out)

@@ -60,10 +60,6 @@ impl Condvar {
     pub const fn new() -> Self { Condvar(std::sync::Condvar::new()) }
     pub fn notify_all(&self) { self.0.notify_all() }
 
-    pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
-        self.0.wait(guard).unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub fn wait_while<'a, T>(&self, guard: MutexGuard<'a, T>, condition: impl FnMut(&mut T) -> bool) -> MutexGuard<'a, T> {
         self.0.wait_while(guard, condition).unwrap_or_else(PoisonError::into_inner)
     }

@@ -270,7 +270,7 @@ fn a_request_carries_each_multi_frame_with_its_source_and_a_big_one_by_reference
     }
 
     // The params cross on the setup, whole, and after that one at a time; a run carries none.
-    let mut params = goofi_codec::rpc::ParamMap::new();
+    let mut params = goofi_core::node::ParamGroups::new();
     params.entry("gain".into()).or_default().insert("factor".into(), goofi_core::Param::float(2.0, 0.0, 4.0));
     let setup = goofi_codec::rpc::encode_setup_request(&params).expect("a setup");
     let goofi_codec::rpc::Request::Setup { params: seeded } = goofi_codec::rpc::decode_request(&[&setup]).expect("a setup") else { panic!("a setup") };

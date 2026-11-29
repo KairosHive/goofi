@@ -158,13 +158,9 @@ impl Time {
         *self.wall.lock()
     }
 
-    /// The UTC of now, anchored ONCE at the origin and advanced by the monotonic clock. An NTP
-    /// step moves `SystemTime::now()` and does not move this, which is what aligns two files.
-    pub fn utc(&self) -> SystemTime {
-        self.utc_at(self.now())
-    }
-
-    /// The UTC a patch second falls on.
+    /// The UTC a patch second falls on, anchored ONCE at the origin and advanced by the monotonic
+    /// clock. An NTP step moves `SystemTime::now()` and does not move this, which is what aligns
+    /// two files.
     pub fn utc_at(&self, seconds: f64) -> SystemTime {
         self.wall() + Duration::from_secs_f64(seconds.max(0.0))
     }

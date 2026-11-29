@@ -17,7 +17,6 @@ use indexmap::IndexMap;
 pub mod archive;
 pub mod canvas;
 pub mod doc;
-pub use doc::MANIFEST_VERSION;
 
 pub mod subpatch;
 pub mod layout;
@@ -806,16 +805,15 @@ impl Graph {
         out
     }
 
-    /// Apply one variable change; a NEW variable lands at position `at`, and `None` leaves the value
-    /// alone. The next settle re-sends every binding that reads it.
+    /// Apply one variable change; a NEW variable lands last, and `None` leaves the value alone. The
+    /// next settle re-sends every binding that reads it.
     pub fn apply_variable_change(
         &mut self,
         name: &str,
         value: Option<Data>,
-        at: Option<usize>,
         control: Option<Option<goofi_core::variables::Control>>,
     ) -> Result<(), String> {
-        self.variables().apply_change(name, value, at, control)?;
+        self.variables().apply_change(name, value, control)?;
         // An engine reads goofi's own groups off the settled view, so a value there is delivered by
         // a settle.
         if goofi_core::variables::split_variable(name).is_some_and(|(g, _)| goofi_core::variables::is_own_group(g)) {
@@ -824,12 +822,10 @@ impl Graph {
         Ok(())
     }
 
-    /// Set or clear the expression a variable is computed by, answering the one it replaced. The
-    /// text is held to the spelling a param's is; what it names is resolved at every settle.
-    pub fn set_variable_expression(&mut self, name: &str, expression: Option<String>) -> Result<Option<String>, String> {
-        if let Some(e) = &expression {
-            expr_rewrite::rewrite(e).map_err(|e| e.0)?;
-        }
+    /// Set the expression a variable is computed by; a blank one clears it. The text is held to the
+    /// spelling a param's is; what it names is resolved at every settle.
+    pub fn set_variable_expression(&mut self, name: &str, expression: String) -> Result<(), String> {
+        expr_rewrite::rewrite(&expression).map_err(|e| e.0)?;
         self.variables().set_expression(name, expression)
     }
 
@@ -889,11 +885,11 @@ impl Graph {
     }
 
     /// Add an empty group.
-    pub fn add_variable_group(&mut self, group: &str, at: Option<usize>) -> Result<(), String> {
+    pub fn add_variable_group(&mut self, group: &str) -> Result<(), String> {
         if self.group_taken(group) {
             return Err(format!("variable group `{group}` already exists"));
         }
-        self.variables().add_group(group, at)
+        self.variables().add_group(group)
     }
 
     /// Remove an empty group's record. A control panel naming it keeps the name, over nothing.
@@ -1030,9 +1026,21 @@ impl Graph {
         }
     }
 
-    /// Re-set every expression of what steps on the clock that `edit` rewrites: a machine's, and
-    /// a track's input.
-    fn rewrite_stepped(&mut self, edit: impl Fn(&str) -> Option<String>) {
+    /// Follow a set of variable renames into every expression that spells one — a variable's, a
+    /// source's, a machine's, a track's input — answering the nodes whose source text changed.
+    fn rewrite_variable_reads(&mut self, moved: &[(String, String)]) -> Vec<Uid> {
+        let rename = |name: &str| moved.iter().find(|(old, _)| old == name).map(|(_, new)| new.clone());
+        self.rewrite_expressions(|e| expr_rewrite::rename_variables(e, rename))
+    }
+
+    /// Re-set every expression `edit` rewrites: a variable's, a machine's, a track's input and a
+    /// source's, answering the distinct nodes whose source changed.
+    fn rewrite_expressions(&mut self, edit: impl Fn(&str) -> Option<String>) -> Vec<Uid> {
+        let edits: Vec<(String, String)> =
+            self.variables().entries().filter_map(|(n, v)| Some((n.to_string(), edit(v.expression.as_deref()?)?))).collect();
+        for (name, expression) in edits {
+            let _ = self.variables().set_expression(&name, expression);
+        }
         let stepped = Arc::make_mut(&mut self.patch.stepped);
         for m in stepped.machines.values_mut() {
             m.rewrite_expressions(&edit);
@@ -1042,34 +1050,12 @@ impl Graph {
                 track.input = next;
             }
         }
-    }
-
-    /// Follow a set of variable renames into every expression that spells one — a variable's, a
-    /// source's, a machine's, a track's input — answering the nodes whose source text changed.
-    fn rewrite_variable_reads(&mut self, moved: &[(String, String)]) -> Vec<Uid> {
-        let rename = |name: &str| moved.iter().find(|(old, _)| old == name).map(|(_, new)| new.clone());
-        self.rewrite_variable_expressions(|e| expr_rewrite::rename_variables(e, rename));
-        self.rewrite_stepped(|e| expr_rewrite::rename_variables(e, rename));
-        self.rewrite_sources(|s| {
-            Some(SourceState { expression: expr_rewrite::rename_variables(&s.expression, rename)?, ..s.clone() })
-        })
-    }
-
-    /// Re-set every variable expression `edit` rewrites.
-    fn rewrite_variable_expressions(&mut self, edit: impl Fn(&str) -> Option<String>) {
-        let edits: Vec<(String, String)> =
-            self.variables().entries().filter_map(|(n, v)| Some((n.to_string(), edit(v.expression.as_deref()?)?))).collect();
-        for (name, expression) in edits {
-            let _ = self.variables().set_expression(&name, Some(expression));
-        }
-    }
-
-    /// Re-set every source `edit` rewrites, answering the distinct nodes whose source changed.
-    fn rewrite_sources(&mut self, edit: impl Fn(&SourceState) -> Option<SourceState>) -> Vec<Uid> {
         let edit = &edit;
         let edits: Vec<(Uid, ParamKey, SourceState)> = self
             .leaves()
-            .flat_map(|(uid, l)| l.sources.iter().filter_map(move |(k, state)| Some((uid, k.clone(), edit(state)?))))
+            .flat_map(|(uid, l)| {
+                l.sources.iter().filter_map(move |(k, s)| Some((uid, k.clone(), SourceState { expression: edit(&s.expression)?, ..s.clone() })))
+            })
             .collect();
         let mut referrers: Vec<Uid> = Vec::new();
         for (uid, key, state) in edits {
@@ -1152,18 +1138,17 @@ impl Graph {
         if edited.is_empty() {
             return Vec::new();
         }
-        let named: Vec<(&str, &ParamKey)> =
-            edited.iter().filter_map(|(u, k)| Some((self.name(*u)?, k))).collect();
-        let reads = |consumer: Uid, t: &Target| match t {
-            Target::NodeParam { name, group, param } => {
-                named.iter().any(|(n, k)| *n == name && k.group == *group && k.name == *param)
-            }
-            Target::MeParam { group, param } => {
-                edited.iter().any(|(u, k)| *u == consumer && k.group == *group && k.name == *param)
-            }
-            _ => false,
+        self.readers(|consumer, t| self.reads_edited(consumer, t, edited))
+    }
+
+    /// Whether `t`, as `consumer` reads it, names a param `edited` holds.
+    fn reads_edited(&self, consumer: Uid, t: &Target, edited: &[(Uid, ParamKey)]) -> bool {
+        let (uid, group, param) = match t {
+            Target::NodeParam { name, group, param } => (self.uid_by_name(name), group, param),
+            Target::MeParam { group, param } => (Some(consumer), group, param),
+            _ => return false,
         };
-        self.readers(reads)
+        uid.is_some_and(|uid| edited.iter().any(|(u, k)| *u == uid && k.group == *group && k.name == *param))
     }
 
     /// Derive one source against the graph, and keep the result when it says something the held
@@ -1202,12 +1187,7 @@ impl Graph {
             return true;
         }
         prior.vars.iter().zip(&next.vars).zip(&next.refs).any(|((was, now), r)| match &r.target {
-            Target::NodeParam { name, group, param } => {
-                self.uid_by_name(name).is_some_and(|uid| edited.iter().any(|(u, k)| *u == uid && k.group == *group && k.name == *param))
-            }
-            Target::MeParam { group, param } => {
-                edited.iter().any(|(u, k)| *u == consumer && k.group == *group && k.name == *param)
-            }
+            t @ (Target::NodeParam { .. } | Target::MeParam { .. }) => self.reads_edited(consumer, t, edited),
             _ => was != now,
         })
     }
@@ -1555,32 +1535,30 @@ impl Graph {
 /// Write `wide` into `workspace` as one `.npy` per variable, and remove the files of variables that
 /// are no longer wide. Needs no graph: a caller takes the values under the lock and writes after.
 pub fn write_variables(workspace: &std::path::Path, wide: &[(String, Data)]) -> Result<(), String> {
-    {
-        let dir = workspace.join("variables");
-        if let Ok(held) = std::fs::read_dir(&dir) {
-            for entry in held.flatten() {
-                let keep = wide.iter().any(|(n, _)| entry.path() == variable_file(workspace, n));
-                if !keep {
-                    let _ = std::fs::remove_file(entry.path());
-                }
+    let dir = workspace.join("variables");
+    if let Ok(held) = std::fs::read_dir(&dir) {
+        for entry in held.flatten() {
+            let keep = wide.iter().any(|(n, _)| entry.path() == variable_file(workspace, n));
+            if !keep {
+                let _ = std::fs::remove_file(entry.path());
             }
         }
-        if wide.is_empty() {
-            let _ = std::fs::remove_dir(&dir);
-            return Ok(());
-        }
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for (name, value) in wide {
-            let goofi_core::Value::Array(a) = value.value() else { continue };
-            let (path, bytes) = (variable_file(workspace, name), goofi_record::npy::bytes(a.shape(), a.as_bytes()));
-            // An unchanged file is left alone: a write is an edit to the watcher and the baseline.
-            if std::fs::read(&path).is_ok_and(|held| held == bytes) {
-                continue;
-            }
-            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        Ok(())
     }
+    if wide.is_empty() {
+        let _ = std::fs::remove_dir(&dir);
+        return Ok(());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, value) in wide {
+        let goofi_core::Value::Array(a) = value.value() else { continue };
+        let (path, bytes) = (variable_file(workspace, name), goofi_record::npy::bytes(a.shape(), a.as_bytes()));
+        // An unchanged file is left alone: a write is an edit to the watcher and the baseline.
+        if std::fs::read(&path).is_ok_and(|held| held == bytes) {
+            continue;
+        }
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 impl Graph {
@@ -1590,7 +1568,7 @@ impl Graph {
         self.library_entry(type_name).map(|(id, _)| id)
     }
 
-    /// The ONE phrasing for a rejected type, shared by `build_node` and the load gate. An
+    /// The ONE phrasing for a rejected type, shared by `create_node` and the load gate. An
     /// unavailable type names its missing dependency; anything else reads as the typo it is.
     fn reject_type(&self, type_name: &str) -> String {
         // The overlay is keyed by the qualified name the scan registered; a bare reference to a
@@ -1925,14 +1903,14 @@ impl Graph {
     }
 
     /// What a restore re-applies after the create: the place, the sources and the blobs it carried.
-    pub(crate) fn restore_extras(
+    fn restore_extras(
         &mut self,
         uid: Uid,
         pos: [f64; 2],
         sources: &[(String, String, SourceState)],
         viewers: Option<serde_json::Value>,
         baseline: Option<serde_json::Value>,
-        record: Option<Vec<RecordedOutput>>,
+        record: Vec<RecordedOutput>,
     ) {
         let _ = self.set_node_pos(uid, pos);
         for (group, name, s) in sources {
@@ -1944,9 +1922,7 @@ impl Graph {
         if let Some(v) = viewers {
             let _ = self.set_node_viewers(uid, v);
         }
-        if let Some(r) = record {
-            let _ = self.set_recorded(uid, r);
-        }
+        let _ = self.set_recorded(uid, record);
     }
 
     /// Where a leaf's record lands, whichever door it came through — a fresh add, an undo of a
@@ -1971,8 +1947,7 @@ impl Graph {
             .map(|(u, e)| (*u, e.name.as_str()))
     }
 
-    /// Is `name` already worn by something other than `except`? The commands tolerate a collision
-    /// as a no-op, so the user-facing error is raised at the RPC boundary.
+    /// Is `name` already worn by something other than `except`?
     pub fn name_taken(&self, name: &str, except: Option<Uid>) -> bool {
         self.named().any(|(u, n)| Some(u) != except && n == name)
     }
@@ -2099,11 +2074,7 @@ impl Graph {
         };
         // A variable's, a machine's and a track's expression spell a producer as a param's does,
         // so the one rename reaches them.
-        self.rewrite_variable_expressions(|e| expr_rewrite::rename_refs(e, rename));
-        self.rewrite_stepped(|e| expr_rewrite::rename_refs(e, rename));
-        self.rewrite_sources(|s| {
-            Some(SourceState { expression: expr_rewrite::rename_refs(&s.expression, rename)?, ..s.clone() })
-        })
+        self.rewrite_expressions(|e| expr_rewrite::rename_refs(e, rename))
     }
 
     pub fn set_node_pos(&mut self, uid: Uid, pos: [f64; 2]) -> Result<(), String> {
@@ -2922,7 +2893,7 @@ impl Graph {
     }
 
     /// Resolve a rewrite's variables against the graph: a producer output, a variable's value, or the
-    /// reason neither was found. Event ids come from §3.2's `65..=128` budget, lowest free first.
+    /// reason neither was found. Event ids come from the `65..=128` budget, lowest free first.
     fn resolve_vars(&self, consumer: Uid, key: &ParamKey, refs: &[expr_rewrite::VarRef]) -> Vec<BoundVar> {
         let mut taken: Vec<EventId> = self
             .bindings_of(consumer)
@@ -2965,11 +2936,7 @@ impl Graph {
                 Target::MeOut { slot } => {
                     stream(var, &mut taken, self.resolve_own_stream(consumer, slot.as_deref()))
                 }
-                Target::NodeParam { name, group, param } => {
-                    value(var, self.uid_by_name(name)
-                        .ok_or_else(|| format!("no node named `{name}`"))
-                        .and_then(|uid| self.param_value_of(uid, name, group, param)))
-                }
+                Target::NodeParam { name, group, param } => value(var, self.machine_param(name, group, param)),
                 Target::MeParam { group, param } => {
                     value(var, self.param_value_of(consumer, "me", group, param))
                 }
@@ -3000,7 +2967,7 @@ impl Graph {
         self.resolve_stream(name, slot)
     }
 
-    /// The param value a machine's `nd('name').params.group.param` term reads, as a param's is.
+    /// The param value an `nd('name').params.group.param` term reads, a machine's as a param's.
     pub fn machine_param(&self, name: &str, group: &str, param: &str) -> Result<Param, String> {
         let uid = self.uid_by_name(name).ok_or_else(|| format!("no node named `{name}`"))?;
         self.param_value_of(uid, name, group, param)
@@ -3951,7 +3918,7 @@ impl Graph {
                 // NOT slot-remapped: a baseline is keyed by `group/param`, which a paste does not
                 // renumber the way it renumbers the slot uids a viewer blob is keyed by.
                 rec.baseline.clone(),
-                Some(rec.record.clone()),
+                rec.record.clone(),
             );
         }
         for old in &order {
@@ -4050,12 +4017,12 @@ impl Graph {
                 },
             };
             let mut variables = self.variables();
-            let _ = variables.apply_change(name, Some(value), None, None);
+            let _ = variables.apply_change(name, Some(value), None);
             if let Some(c) = &v.control {
-                let _ = variables.apply_change(name, None, None, Some(Some(c.clone())));
+                let _ = variables.apply_change(name, None, Some(Some(c.clone())));
             }
             if let Some(e) = &v.expression {
-                let _ = variables.set_expression(name, Some(e.clone()));
+                let _ = variables.set_expression(name, e.clone());
             }
             if let Some(l) = v.lock {
                 let _ = variables.set_lock(name, l);
@@ -4104,7 +4071,7 @@ impl Graph {
             }
             let params = (!structural(&rec.type_id)).then(|| self.record_params(rec)).transpose()?;
             let uid = self.create_node(&rec.type_id, Some(idmap[old]), &rec.name, params, scope)?;
-            self.restore_extras(uid, rec.pos, &sources_of(rec), rec.viewers.clone(), rec.baseline.clone(), Some(rec.record.clone()));
+            self.restore_extras(uid, rec.pos, &sources_of(rec), rec.viewers.clone(), rec.baseline.clone(), rec.record.clone());
         }
         // Membership, from each record's own `scope`, once every record that can hold one is in.
         for (old, rec) in &doc.nodes {
@@ -4276,7 +4243,7 @@ fn apply_status_to(
         Status::Stage { stage } => health.stage = stage.as_str(),
         Status::Ufreq { hz } => health.ufreq = Some(hz),
         Status::FrameShare { share } => health.frame_share = Some(share),
-        // The options are the node's answer to a refresh (§8.5). They land in the health
+        // The options are the node's answer to a refresh. They land in the health
         // OVERLAY, never a reply or the record: the RPC that asked has already returned.
         Status::RefreshOptions { key, options } => {
             if let Some(options) = options {
@@ -4288,7 +4255,7 @@ fn apply_status_to(
         }
         Status::Fault { fault } => match fault {
             // A clean run clears Setup/Process/Boot together and never touches a binding
-            // error, which only that binding evaluating successfully clears (§6).
+            // error, which only that binding evaluating successfully clears.
             None => {
                 health.setup_error = None;
                 health.last_error = None;

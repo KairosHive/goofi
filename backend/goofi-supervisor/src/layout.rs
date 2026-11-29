@@ -19,11 +19,12 @@ fn user_home() -> PathBuf {
 
 /// The `.goofi` folder: what a user edits and keeps — custom nodes, recordings, plugins, config.
 pub fn home() -> PathBuf {
-    std::env::var_os(HOME_ENV)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(user_home)
-        .join(".goofi")
+    env_path(HOME_ENV).unwrap_or_else(user_home).join(".goofi")
+}
+
+/// The path an environment variable names. One that is set but empty is unset.
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The folders of the last patches loaded or saved, newest first: one path per line. The user's,
@@ -108,27 +109,20 @@ pub fn agents() -> (Vec<Agent>, Option<String>) {
 /// The platform's per-user data directory, where the runtime goes by default.
 fn data_dir() -> PathBuf {
     if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| user_home().join("AppData").join("Local"))
+        env_path("LOCALAPPDATA").unwrap_or_else(|| user_home().join("AppData").join("Local"))
     } else if cfg!(target_os = "macos") {
         user_home().join("Library").join("Application Support")
     } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| user_home().join(".local").join("share"))
+        env_path("XDG_DATA_HOME").unwrap_or_else(|| user_home().join(".local").join("share"))
     }
 }
 
 /// The runtime this process uses: `$GOOFI_RUNTIME`, else the platform's data directory.
 pub fn runtime() -> Runtime {
-    let root = std::env::var_os(RUNTIME_ENV)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_dir().join("goofi"));
-    Runtime::at(root)
+    let root = env_path(RUNTIME_ENV).unwrap_or_else(|| data_dir().join("goofi"));
+    // Absolutised: a generated crate names the SDK by path, and cargo resolves that against the
+    // crate's own directory.
+    Runtime { root: std::path::absolute(&root).unwrap_or(root) }
 }
 
 /// A program goofi runs, found on PATH: a development build asks the machine for its tools.
@@ -168,13 +162,6 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// A runtime rooted at `root`, absolutised: a generated crate names the SDK by path, and
-    /// cargo resolves that against the crate's own directory.
-    pub fn at(root: impl Into<PathBuf>) -> Runtime {
-        let root = root.into();
-        Runtime { root: std::path::absolute(&root).unwrap_or(root) }
-    }
-
     pub fn root(&self) -> &Path {
         &self.root
     }

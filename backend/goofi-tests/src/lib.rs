@@ -95,9 +95,7 @@ impl Gate {
             h.1 += 1;
             return;
         }
-        while holders.len() >= LIVE {
-            holders = self.freed.wait(holders);
-        }
+        holders = self.freed.wait_while(holders, |holders| holders.len() >= LIVE);
         holders.push((me, 1));
     }
 

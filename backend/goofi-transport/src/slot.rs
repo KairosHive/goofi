@@ -38,10 +38,6 @@ pub struct Cell {
 }
 
 impl Cell {
-    pub(crate) fn readers(&self) -> usize {
-        self.readers.load(Ordering::Relaxed)
-    }
-
     /// The number of the newest payload; zero before any.
     fn seq(&self) -> u64 {
         self.latest.load().as_ref().map_or(0, |l| l.seq)

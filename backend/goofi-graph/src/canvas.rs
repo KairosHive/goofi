@@ -305,10 +305,6 @@ pub fn arrange_machine(m: &Machine) -> Machine {
         }
     }
     let (w, h) = state_size();
-    if n == 1 {
-        next.states[names[0]].pos = px(0, 0);
-        return next;
-    }
     // The smallest ring, grown a cell at a time, on which no two cards meet.
     let ring = |rx: f64| -> Vec<(i64, i64)> {
         let ry = rx * 0.72;

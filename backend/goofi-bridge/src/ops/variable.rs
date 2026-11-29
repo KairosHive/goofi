@@ -165,11 +165,11 @@ impl WriteOp for EntryAdd {
         if tx.g.variables().get(&name).is_some() {
             return Err(format!("`{name}` already exists — `variable entry edit` changes it"));
         }
-        let value = match (a.group.is_some(), a.value.map(|v| v.0).filter(|v| !v.is_null())) {
+        let value = match (a.group.is_some(), a.value.map(|v| v.0)) {
             (true, None) => Data::number(0.0),
             (_, val) => literal(val.ok_or("missing value")?)?,
         };
-        tx.g.apply_variable_change(&name, Some(value.clone()), None, a.control)?;
+        tx.g.apply_variable_change(&name, Some(value.clone()), a.control)?;
         Ok(json!({ "name": name, "value": value }))
     }
 
@@ -186,7 +186,7 @@ impl WriteOp for EntryEdit {
         };
         // A control-only edit is what the panel sends when it moves a widget, so the value is optional
         // once a `control` or an `expression` is given — and the entry keeps the one it holds.
-        let value = match a.value.map(|v| v.0).filter(|v| !v.is_null()) {
+        let value = match a.value.map(|v| v.0) {
             Some(val) => Some(literal(val)?),
             None if a.control.is_some() || a.expression.is_some() => None,
             None => return Err("missing value".to_string()),
@@ -194,10 +194,10 @@ impl WriteOp for EntryEdit {
         let stored = value.clone().unwrap_or(held);
         tx.key(format!("variable {name}"));
         if value.is_some() || a.control.is_some() {
-            tx.g.apply_variable_change(&name, value, None, a.control)?;
+            tx.g.apply_variable_change(&name, value, a.control)?;
         }
         if let Some(expression) = a.expression {
-            tx.g.set_variable_expression(&name, Some(expression))?;
+            tx.g.set_variable_expression(&name, expression)?;
         }
         Ok(json!({ "value": stored }))
     }
@@ -254,7 +254,7 @@ impl WriteOp for EntryRename {
 impl WriteOp for GroupAdd {
     fn run(tx: &mut Txn, a: GroupAddArgs) -> Result<Value, String> {
         let group = a.group.unwrap_or_else(|| goofi_core::fresh_name("group", 0, |n| tx.g.group_taken(n)));
-        tx.g.add_variable_group(&group, None)?;
+        tx.g.add_variable_group(&group)?;
         Ok(json!({ "group": group }))
     }
 
@@ -400,11 +400,11 @@ impl WriteOp for ControlAdd {
             }
         }
         let control: Control = serde_json::from_value(record.clone()).map_err(|e| e.to_string())?;
-        let value = match a.value.map(|v| v.0).filter(|v| !v.is_null()) {
+        let value = match a.value.map(|v| v.0) {
             Some(v) => literal(v)?,
             None => control.born_value(),
         };
-        tx.g.apply_variable_change(&name, Some(value), None, Some(Some(control)))?;
+        tx.g.apply_variable_change(&name, Some(value), Some(Some(control)))?;
         Ok(json!({ "name": name, "control": record }))
     }
 
@@ -447,11 +447,11 @@ impl WriteOp for ControlEdit {
             let control: Control = serde_json::from_value(record).map_err(|e| e.to_string())?;
             // A pad re-sized starts clear: its array is the one shape the widget draws.
             let value = (a.resolution.is_some() && control.kind == ControlKind::Paint).then(|| control.born_value());
-            tx.g.apply_variable_change(&target, value, None, Some(Some(control)))?;
+            tx.g.apply_variable_change(&target, value, Some(Some(control)))?;
             changed = true;
         }
         if let Some(expression) = a.expression {
-            tx.g.set_variable_expression(&target, Some(expression))?;
+            tx.g.set_variable_expression(&target, expression)?;
             changed = true;
         }
         if !changed {
@@ -504,7 +504,7 @@ impl WriteOp for ControlPaint {
         let bytes = drawn.iter().flat_map(|v| v.to_le_bytes()).collect();
         let value = Data::array_f32(vec![*h, *w, 4], bytes, goofi_core::Meta::default()).map_err(|e| e.to_string())?;
         tx.key(format!("variable {name}"));
-        tx.g.apply_variable_change(&name, Some(value), None, None)?;
+        tx.g.apply_variable_change(&name, Some(value), None)?;
         Ok(json!({ "ops": ops.len(), "shape": [h, w, 4] }))
     }
 

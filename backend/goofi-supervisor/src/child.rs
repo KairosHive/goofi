@@ -59,11 +59,6 @@ pub fn run(name: impl Into<String>, cmd: &mut Command) -> Spawn<'_> {
     Spawn { name, cmd, source, stdin: false, stdout: Out::Log, stderr: Out::Log, windowless: false }
 }
 
-/// Spawn `cmd` as `name` with the default wiring.
-pub fn spawn(name: impl Into<String>, cmd: &mut Command) -> io::Result<Child> {
-    run(name, cmd).spawn()
-}
-
 impl Spawn<'_> {
     /// File what the child prints under `source` — a node's, say — instead of its name.
     pub fn source(mut self, source: Source) -> Self {

@@ -74,7 +74,7 @@ fn intermediate() {
     if std::env::var(INTERMEDIATE).is_err() {
         return;
     }
-    let grandchild = child::spawn("sleeper", &mut sleeper_command()).expect("spawn");
+    let grandchild = child::run("sleeper", &mut sleeper_command()).spawn().expect("spawn");
     println!("GRANDCHILD {}", grandchild.id());
     let _ = std::io::stdin().read_line(&mut String::new());
 }
@@ -123,7 +123,7 @@ fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
     goofi_tests::session_id();
     let listed = || scope::inventory().into_iter().filter(|e| e.kind == Kind::Child).map(|e| e.name).collect::<Vec<_>>();
 
-    let mut child = child::spawn("sleeper", &mut sleeper_command()).expect("spawn");
+    let mut child = child::run("sleeper", &mut sleeper_command()).spawn().expect("spawn");
     let pid = child.id();
     // Other situations in this binary spawn their own; this one's entry is the one checked.
     let mine = |n: &String| n.starts_with("sleeper") && n.contains(&format!("pid {pid})"));
@@ -157,7 +157,7 @@ fn a_dropped_child_does_not_outlive_its_owner() {
     goofi_tests::walled_home();
     goofi_tests::session_id();
     let pid = {
-        let child = child::spawn("sleeper", &mut sleeper_command()).expect("spawn");
+        let child = child::run("sleeper", &mut sleeper_command()).spawn().expect("spawn");
         child.id()
     };
     assert!(!alive(pid), "dropping the handle killed and reaped pid {pid}");

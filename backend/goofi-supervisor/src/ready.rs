@@ -131,7 +131,7 @@ pub fn prepare<T: Send + 'static>(name: impl Into<String>, work: impl FnOnce() -
     let spawned = crate::worker::spawn(name.clone(), move || {
         let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
             Ok(outcome) => outcome,
-            Err(payload) => Err(format!("panicked: {}", panic_message(&payload))),
+            Err(payload) => Err(format!("panicked: {}", panic_text(&*payload, "a payload that is not text"))),
         };
         filled.set(outcome);
     });
@@ -141,10 +141,11 @@ pub fn prepare<T: Send + 'static>(name: impl Into<String>, work: impl FnOnce() -
     ready
 }
 
-fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+/// What a caught panic said: the `&str` or `String` it carried, else `unsaid`.
+pub fn panic_text(payload: &(dyn std::any::Any + Send), unsaid: &str) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|s| s.to_string())
         .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a payload that is not text".to_string())
+        .unwrap_or_else(|| unsaid.to_string())
 }

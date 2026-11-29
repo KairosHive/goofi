@@ -506,6 +506,7 @@ struct Due {
 
 /// One playhead's run: at rest in `state` since `arrived`, or in flight toward it; what each
 /// attribute is doing; and what is armed. Every key is an id, so a rename moves nothing here.
+#[derive(Default)]
 struct Head {
     id: String,
     state: String,
@@ -1089,14 +1090,8 @@ fn leaves(t: &Transition, state: &str) -> bool {
 fn born(machine: &Machine, id: &str, state: &str, ctx: &Ctx) -> Head {
     let mut head = Head {
         id: id.to_string(),
-        state: String::new(),
-        arrived: ctx.now,
         attrs: machine.attributes.iter().map(|(a, attr)| (a.clone(), Motion::still(attr.default.clone()))).collect(),
-        flight: None,
-        left: None,
-        due: None,
-        cursor: HashMap::new(),
-        gates: HashMap::new(),
+        ..Head::default()
     };
     place(&mut head, machine, state);
     arrive(&mut head, machine, state, ctx.now, ctx);

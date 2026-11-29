@@ -19,16 +19,15 @@ pub enum Contents {
 }
 
 /// The panel type a fresh tab starts with, and the placeholder a split births (which is what keeps
-/// a split from assuming content). Both mirror `model.ts`.
+/// a split from assuming content). Both are generated into the frontend's `vocab.ts`.
 pub const DEFAULT_PANEL_TYPE: &str = "node-editor";
 pub const EMPTY_PANEL_TYPE: &str = "empty";
 
-/// Smallest share a split may hand a child, so a panel can always be grabbed again (`MIN_FRACTION`).
+/// Smallest share a split may hand a child, so a panel can always be grabbed again.
 const MIN_FRACTION: f64 = 0.05;
 
 
-/// A newcomer's share of the slot it is taking over, clamped so neither side becomes ungrabbable —
-/// `insertNodeAtPanel`'s `Math.max(0.05, Math.min(0.95, fraction))`.
+/// A newcomer's share of the slot it is taking over, clamped so neither side becomes ungrabbable.
 fn fraction(ratio: f64) -> Result<f64, String> {
     if !ratio.is_finite() {
         return Err("ratio must be a number between 0 and 1".into());
@@ -364,21 +363,14 @@ impl Layout {
     }
 
     /// Put `node` under the split at `parent` at `index`. The newcomer takes an EQUAL share (the
-    /// average of what is there) and the siblings keep their relative proportions.
-    fn attach(&mut self, mut node: Node, parent: &str, index: usize) -> Result<(), String> {
-        let Some(target) = self.node_mut(parent) else {
-            return Err(format!("no such layout entry `{parent}`"));
-        };
-        let Node::Split { children, .. } = target else {
-            return Err(format!(
-                "`{parent}` is a {} — a subtree moves into a split (split a panel first)",
-                target.kind()
-            ));
-        };
+    /// average of what is there) and the siblings keep their relative proportions. The caller has
+    /// checked that `parent` is a split, and a detach elsewhere keeps it one.
+    fn attach(&mut self, mut node: Node, parent: &str, index: usize) {
+        let target = self.node_mut(parent).expect("checked by the caller");
+        let Node::Split { children, .. } = target else { unreachable!("checked by the caller") };
         node.set_size(if children.is_empty() { 1.0 } else { 1.0 / children.len() as f64 });
         children.insert(index.min(children.len()), node);
         Layout::normalize(target);
-        Ok(())
     }
 
     /// Put `node` beside `target` along `axis` — the ONE place split-or-wrap lives. `node`'s `size`
@@ -494,8 +486,8 @@ impl Layout {
         }
         let f = fraction(ratio)?;
         let mut next = self.clone();
-        // Lifted first, exactly as `_takeNode` runs before `insertNodeAtPanel`: closing up behind
-        // the source can promote a sibling into the slot the newcomer is about to share.
+        // Lifted first: closing up behind the source can promote a sibling into the slot the
+        // newcomer is about to share.
         let mut moved = next.take(subtree)?;
         moved.set_size(f);
         next.insert_at(moved, target, side.axis(), side.before());
@@ -732,7 +724,7 @@ impl Layout {
             children.insert(order_index.min(children.len()), moved);
         } else {
             let moved = next.detach(root)?;
-            next.attach(moved, new_parent, order_index)?;
+            next.attach(moved, new_parent, order_index);
         }
         Ok(next)
     }

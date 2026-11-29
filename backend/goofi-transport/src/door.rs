@@ -5,13 +5,10 @@ use std::sync::Arc;
 
 use goofi_supervisor::timing::Event;
 
-use crate::EventId;
+use goofi_core::node::EventId;
 
 /// A door is an event: parked on by its owner, rung by anyone holding it.
 pub type Door = Event;
-
-/// The end a thread parks on.
-pub type Listener = Arc<Door>;
 
 /// A bell onto a door; the ringer knows nothing else about the door's owner.
 #[derive(Clone)]

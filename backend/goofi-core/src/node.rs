@@ -52,6 +52,27 @@ impl std::fmt::Display for Uid {
     }
 }
 
+/// Defines a closed vocabulary: the enum, every variant in its order (`ALL`) and each one's word
+/// (`as_str`), from one list.
+#[macro_export]
+macro_rules! vocabulary {
+    ($(#[$m:meta])* $name:ident { $($variant:ident => $word:literal),+ $(,)? }) => {
+        $(#[$m])*
+        pub enum $name {
+            $($variant),+
+        }
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $word),+
+                }
+            }
+        }
+    };
+}
+
 /// Defines a `pub struct $name(pub String)` error newtype with its Display / Error / `From` impls.
 #[macro_export]
 macro_rules! string_error {
@@ -535,13 +556,7 @@ pub enum Status {
 
 /// What a caught panic said, as the node's own words: the `&str` or `String` it carried.
 pub fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = p.downcast_ref::<&str>() {
-        s.to_string()
-    } else if let Some(s) = p.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "in node".to_string()
-    }
+    goofi_supervisor::ready::panic_text(&*p, "in node")
 }
 
 /// A caught panic as the fault text every engine reports it with.

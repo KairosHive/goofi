@@ -177,7 +177,7 @@ pub fn form(d: &Data) -> String {
     match d.value() {
         Value::Str(_) => "a string".to_string(),
         Value::Array(a) => format!("an array of shape {:?}", a.shape()),
-        other => format!("a {}", crate::DTYPE_NAMES[other.dtype_tag() as usize].to_lowercase()),
+        other => format!("a {}", other.dtype_name().to_lowercase()),
     }
 }
 

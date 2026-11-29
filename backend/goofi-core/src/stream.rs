@@ -68,10 +68,6 @@ pub fn unlanes(shape: &[usize], dim: usize, lanes: &[Vec<f32>]) -> Vec<u8> {
 }
 
 impl Stream {
-    pub fn new() -> Stream {
-        Stream::default()
-    }
-
     /// Forget the past — what a `reset` pulse clears.
     pub fn reset(&mut self) {
         self.data.clear();

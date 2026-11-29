@@ -42,7 +42,7 @@ pub struct Instance {
     manifest: &'static Manifest,
     ctx: NodeCtx,
     /// The live params, seeded by the setup and moved one at a time: a run carries none.
-    params: goofi_codec::rpc::ParamMap,
+    params: goofi_core::node::ParamGroups,
 }
 
 /// Box a fresh node for the host; a constructor that panics answers null, which the host

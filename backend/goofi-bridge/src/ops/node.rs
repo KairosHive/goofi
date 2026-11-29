@@ -44,7 +44,7 @@ op!(Edit, "node edit", 1, EditArgs {
     "Edit a node's own record: rename it, move it, set viewers — any of them, in one step and one undo. An omitted field is left alone. Params are `node param edit`'s. A sub-patch boundary port takes every field: its name is in the one namespace nd() reads, so a collision is refused exactly as a leaf's is, and its `value` slot takes a viewer exactly as a leaf's output does.\n\n\
                    A `name` is a letter then letters or digits, and not a Python keyword, for every kind of node. An expression reads a name as an ATTRIBUTE — a sub-patch's slot in `nd('chain').out.drain` — so one that cannot be read there breaks every source naming it, and the rewrite that follows the NEXT rename can no longer find what it broke.\n\n\
                    Each `--viewer` is one slot's inline view, `{\"slot\": \"out\", \"kind\": …, \"settings\": …}`, merged slot by slot so only the slots named move; `{\"slot\": \"out\", \"clear\": true}` removes that slot's stored view. `kind` is one of: {viewer_kinds}.",
-    "{ok: true}");
+    "{ok: true, name} — the node's name as it now stands");
 
 op!(ParamEdit, "node param edit", 2, ParamEditArgs {
     pub node: NodeRef,
@@ -301,8 +301,7 @@ fn param_entries_bag(list: &[Value]) -> Result<Value, String> {
 impl WriteOp for Edit {
     fn run(tx: &mut Txn, a: EditArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
-        // The rename command tolerates a collision as a no-op so a stale replay converges; the
-        // user-facing error therefore belongs here, at the forward RPC.
+        // A chosen name is refused in the words `node add` uses, before any write.
         if let Some(n) = &a.name {
             check_name(&tx.g, n, Some(uid))?;
         }
@@ -396,17 +395,12 @@ impl WriteOp for ParamEdit {
     fn run(tx: &mut Txn, a: ParamEditArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
         let (group, name) = a.param.split()?;
-        let mut entry = serde_json::Map::new();
         let given = [
             ("value", a.value.map(|v| v.0)),
             ("expression", a.expression.map(Value::String)),
             ("mode", a.mode.map(Value::String)),
         ];
-        for (key, v) in given {
-            if let Some(v) = v.filter(|v| !v.is_null()) {
-                entry.insert(key.into(), v);
-            }
-        }
+        let entry: serde_json::Map<String, Value> = given.into_iter().filter_map(|(key, v)| Some((key.to_string(), v?))).collect();
         // A value rides the doc patch and its error the live plane; a source edit changes the
         // descriptor, which only the echo carries.
         let describes = entry.keys().any(|k| k != "value");

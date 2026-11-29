@@ -565,8 +565,8 @@ pub static TREE: &[Entry] = &[
     ]),
 ];
 
-/// The phrases the CLIENT owns — the door words, and the future `plugin` prefix. Never
-/// registrable, and prefix-free with the registry: the contracts invariant checks both together.
+/// The phrases the CLIENT owns — the door words. Never registrable, and prefix-free with the
+/// registry: the contracts invariant checks both together.
 pub static RESERVED: &[&str] = &["help", "session list", "agent term", "completions"];
 
 /// The flat rows the tree spells, collected once per process — what the socket, `op list` and

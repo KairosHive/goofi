@@ -11,7 +11,7 @@ op!(OpList, "op list", 0, OpListArgs {
     pub doc: Option<bool>,
 },
     "Every op this server speaks: its name, its arguments (`!` marks a required one) and its kind — a `write` is undoable and may ride in a batch, an `effect` runs alone. Every argument is reachable as `--name value`, which is all a caller needs to write one. What an op DOES is `<op> --help`; `--doc` answers the whole vocabulary explained, which is the manual and costs like one.",
-    "{ops: [{op, args, kind}]}, each row also carrying {positional, doc, result} under `--doc`");
+    "{ops: [{op, args, kind}]}, each row also carrying {positional, doc, result, schema} under `--doc`");
 
 op!(OpVocabulary, "op vocabulary", 0, NoArgs,
     "The words the ops and a patch are written in, and what this goofi is: its version and protocol, the data types and what each feeds, the panel types, the viewer kinds, the sub-patch boundary types, the node tags, the control widgets, what an expression can call, and the examples a public instance offers. With `op list --doc` and `library list --full` it is everything a reference of goofi is written from.",

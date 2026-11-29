@@ -375,7 +375,7 @@ impl Host {
         let taken = find(&mut self.runloop.borrow_mut()).and_then(Option::take);
         if let Some(mut handler) = taken {
             if let Err(p) = catch_unwind(AssertUnwindSafe(&mut handler)) {
-                goofi_supervisor::log::record(goofi_supervisor::log::Source::component("window"), goofi_supervisor::log::Level::Error, None, format!("a plugin's run-loop handler panicked and is retired: {}", panic_text(p)));
+                goofi_supervisor::log::record(goofi_supervisor::log::Source::component("window"), goofi_supervisor::log::Level::Error, None, format!("a plugin's run-loop handler panicked and is retired: {}", goofi_supervisor::ready::panic_text(&*p, "no message")));
                 return;
             }
             if let Some(slot) = find(&mut self.runloop.borrow_mut()) {
@@ -391,13 +391,6 @@ impl Host {
 pub struct Runloop {
     timers: Vec<Timer>,
     fds: Vec<Fd>,
-}
-
-/// What a panic payload says, when it says anything.
-fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
-    p.downcast_ref::<&str>().map(|s| s.to_string())
-        .or_else(|| p.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "no message".into())
 }
 
 struct Timer {

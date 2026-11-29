@@ -203,9 +203,7 @@ impl Gate {
     fn pass(&self) {
         let mut state = self.state.lock();
         state.1 += 1;
-        while !state.0 {
-            state = self.wake.wait(state);
-        }
+        state = self.wake.wait_while(state, |state| !state.0);
         state.1 -= 1;
     }
 }

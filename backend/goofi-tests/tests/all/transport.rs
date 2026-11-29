@@ -156,9 +156,9 @@ fn a_slot_is_latest_wins_and_a_link_never_replays() {
     assert!(early.receive().is_none(), "and once");
     let mut late = hub.subscribe(&name);
     assert!(late.receive().is_none(), "a link never replays a previous output");
-    assert_eq!(hub.readers(&name), 2, "both readers count as the slot's demand");
+    assert_eq!(publisher.readers(), 2, "both readers count as the slot's demand");
     drop(late);
-    assert_eq!(hub.readers(&name), 1);
+    assert_eq!(publisher.readers(), 1);
 
     let held = hub.publisher(&output_service(&base_of(Uid(1)), "held"), true);
     held.publish(Payload::Data(frame(&[3.0])));
