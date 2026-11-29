@@ -5,8 +5,8 @@ use pyo3::prelude::*;
 
 /// `goofi.DataType.ARRAY|STRING|TABLE` — the slot element type; `.value` is the wire name.
 /// The variants are the Python-facing API, so they stay screaming-case despite the acronym lint.
-#[pyclass(eq, eq_int)]
-#[derive(PartialEq)]
+#[pyclass(eq, eq_int, skip_from_py_object)]
+#[derive(Clone, Copy, PartialEq)]
 #[allow(clippy::upper_case_acronyms)]
 pub enum DataType {
     ARRAY,
@@ -19,12 +19,8 @@ pub enum DataType {
 impl DataType {
     #[getter]
     fn value(&self) -> &'static str {
-        match self {
-            DataType::ARRAY => "ARRAY",
-            DataType::STRING => "STRING",
-            DataType::TABLE => "TABLE",
-            DataType::TEXTURE => "TEXTURE",
-        }
+        // The variants are in the dtype tag order.
+        goofi_core::DTYPE_NAMES[*self as usize]
     }
 }
 

@@ -181,8 +181,7 @@ impl Service {
         .map_err(|e| format!("start Python: {e}"))?;
         let input = child.stdin.take().ok_or("missing Python stdin")?;
         let output = child.stdout.take().ok_or("missing Python stdout")?;
-        let (tx, rx) = mpsc::channel();
-        let handshake_worker = goofi_supervisor::worker::spawn("goofi-plugin-handshake", move || {
+        let handshake = goofi_supervisor::worker::spawn("goofi-plugin-handshake", move || {
             let mut reader = BufReader::new(output);
             let mut line = String::new();
             let result = reader
@@ -196,18 +195,17 @@ impl Service {
                     serde_json::from_value::<Contributions>(v["ready"].clone())
                         .map_err(|e| e.to_string())
                 });
-            let _ = tx.send((reader, result));
-        });
-        let handshake = rx.recv_timeout(TIMEOUT);
-        if let Ok(worker) = handshake_worker {
-            let _ = worker.join_within(Duration::from_secs(1));
-        }
+            (reader, result)
+        })
+        .ok()
+        .and_then(|worker| worker.join_within(TIMEOUT))
+        .and_then(Result::ok);
         let (reader, contributions) = match handshake {
-            Ok((reader, Ok(contributions))) => (reader, contributions),
+            Some((reader, Ok(contributions))) => (reader, contributions),
             other => {
                 child.stop(Duration::ZERO);
                 return Err(match other {
-                    Ok((_, Err(e))) => e,
+                    Some((_, Err(e))) => e,
                     _ => "plugin startup timed out".into(),
                 });
             }
@@ -414,22 +412,12 @@ impl Plugins {
         }
         let home = std::path::absolute(home).map_err(|e| e.to_string())?;
         let home = home.as_path();
-        if !state.plugins.packages.is_empty() {
-            return Err("plugins are already loaded; restart to change packages".into());
-        }
         let sdk = goofi_supervisor::layout::runtime()
             .build()
             .join("plugin-sdk")
             .join(goofi_build::digest([SDK.as_bytes(), MAIN.as_bytes()]));
-        std::fs::create_dir_all(sdk.join("goofi_plugin")).map_err(|e| e.to_string())?;
         for (name, source) in [("__init__.py", SDK), ("__main__.py", MAIN)] {
-            let destination = sdk.join("goofi_plugin").join(name);
-            if !destination.is_file() {
-                let temporary = destination.with_extension(format!("{}.tmp", goofi_supervisor::session::tag()));
-                std::fs::write(&temporary, source)
-                    .and_then(|()| std::fs::rename(temporary, destination))
-                    .map_err(|e| e.to_string())?;
-            }
+            goofi_build::place(&sdk.join("goofi_plugin").join(name), source.as_bytes()).map_err(|e| e.to_string())?;
         }
         let root = home.join("plugins");
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -708,11 +696,7 @@ impl Package {
                 ));
                 let prepared = || -> Result<(), String> {
                     for (relative, bytes) in &sources {
-                        let destination = work.join(relative);
-                        if let Some(parent) = destination.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                        }
-                        std::fs::write(destination, bytes).map_err(|e| e.to_string())?;
+                        goofi_build::place(&work.join(relative), bytes).map_err(|e| e.to_string())?;
                     }
                     let frontend = work.join("frontend");
                     let out = work.join("output");
@@ -769,11 +753,7 @@ impl Package {
                 .arg(python)
                 .env("UV_PROJECT_ENVIRONMENT", &env)
                 .current_dir(&self.root))?;
-            env.join(if cfg!(windows) {
-                "Scripts/python.exe"
-            } else {
-                "bin/python"
-            })
+            goofi_supervisor::layout::venv_python(&env).ok_or("uv sync made no interpreter")?
         } else {
             python.to_path_buf()
         };

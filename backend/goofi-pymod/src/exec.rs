@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 
 use goofi_core::node::ParamGroups;
-use goofi_core::{warn_cast_once, Data as CoreData, Meta, Param, SrcDtype, Value};
+use goofi_core::view::Reducible;
+use goofi_core::{warn_cast_once, Data as CoreData, Meta, Param, SrcDtype};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use pyo3::IntoPyObjectExt;
@@ -73,13 +74,6 @@ pub fn run_pulse(py: Python<'_>, instance: &Bound<'_, PyAny>, params: &ParamGrou
     method.call0().err().map(|e| e.to_string())
 }
 
-/// What one declared input slot holds for a run: a single slot's latest frame, or a `multi`
-/// slot's frames with their `node.slot` sources, in wire order.
-pub enum SlotIn<'a> {
-    Single(Option<&'a CoreData>),
-    Multi(Vec<(&'a str, &'a CoreData)>),
-}
-
 /// Outputs and input clears from a successful process call.
 pub struct Ran {
     pub outputs: Vec<(String, CoreData)>,
@@ -87,14 +81,15 @@ pub struct Ran {
 }
 
 /// Apply the live params, call `node.process(**inputs)`, and marshal the return into per-slot
-/// `Data`. `inputs` names every DECLARED slot in order; `out_slots` names the slot a bare
-/// (non-dict) return goes to.
+/// `Data`. `in_slots` names every DECLARED slot in order, with whether it is `multi`; `present`
+/// is every frame there is, `(slot, source, frame)` in slot order, a `multi` slot's in wire
+/// order; `out_slots` names the slot a bare (non-dict) return goes to.
 pub fn run_process(
     py: Python<'_>,
     instance: &Bound<'_, PyAny>,
     params: &ParamGroups,
-    inputs: &[(&str, SlotIn<'_>)],
-    out_slots: &[&str],
+    (in_slots, out_slots): (&[(&str, bool)], &[&str]),
+    present: &[(&str, &str, &CoreData)],
     warned: &mut HashSet<SrcDtype>,
     now: f64,
 ) -> PyResult<Ran> {
@@ -104,10 +99,10 @@ pub fn run_process(
         node.clear_inputs = Some(Vec::new());
         node.now = now;
     }
-    let result = process_outputs(py, instance, params, inputs, out_slots, warned);
+    let result = process_outputs(py, instance, params, in_slots, present, out_slots, warned);
     let clear_inputs = node.borrow_mut().clear_inputs.take().unwrap_or_default();
     let outputs = result?;
-    if let Some(name) = clear_inputs.iter().find(|name| !inputs.iter().any(|(slot, _)| slot == name)) {
+    if let Some(name) = clear_inputs.iter().find(|name| !in_slots.iter().any(|(slot, _)| slot == name)) {
         return Err(pyo3::exceptions::PyValueError::new_err(format!("no input slot `{name}`")));
     }
     Ok(Ran { outputs, clear_inputs })
@@ -117,23 +112,28 @@ fn process_outputs(
     py: Python<'_>,
     instance: &Bound<'_, PyAny>,
     params: &ParamGroups,
-    inputs: &[(&str, SlotIn<'_>)],
+    in_slots: &[(&str, bool)],
+    present: &[(&str, &str, &CoreData)],
     out_slots: &[&str],
     warned: &mut HashSet<SrcDtype>,
 ) -> PyResult<Vec<(String, CoreData)>> {
     apply_params(py, instance, params)?;
 
+    // One kwarg per declared slot: a `multi` slot's every frame with its `node.slot` source, a
+    // single one's frame or `None`.
     let kwargs = PyDict::new(py);
-    for (name, slot) in inputs {
-        match slot {
-            SlotIn::Single(Some(c)) => kwargs.set_item(*name, Py::new(py, Data::from_core((*c).clone()))?)?,
-            SlotIn::Single(None) => kwargs.set_item(*name, py.None())?,
-            SlotIn::Multi(frames) => {
-                let list = PyList::empty(py);
-                for (source, c) in frames {
-                    list.append((*source, Py::new(py, Data::from_core((*c).clone()))?))?;
-                }
-                kwargs.set_item(*name, list)?;
+    for (name, multi) in in_slots {
+        let mut frames = present.iter().filter(|(slot, ..)| slot == name);
+        if *multi {
+            let list = PyList::empty(py);
+            for (_, source, c) in frames {
+                list.append((*source, Py::new(py, Data { inner: (*c).clone() })?))?;
+            }
+            kwargs.set_item(*name, list)?;
+        } else {
+            match frames.next_back() {
+                Some((.., c)) => kwargs.set_item(*name, Py::new(py, Data { inner: (*c).clone() })?)?,
+                None => kwargs.set_item(*name, py.None())?,
             }
         }
     }
@@ -144,10 +144,7 @@ fn process_outputs(
 
     // The first PRESENT frame, not the first declared slot: a node whose leading slot is unwired
     // must still carry meta from the input it did get.
-    let primary = inputs.iter().find_map(|(_, slot)| match slot {
-        SlotIn::Single(c) => *c,
-        SlotIn::Multi(frames) => frames.first().map(|(_, d)| *d),
-    });
+    let primary = present.first().map(|(.., d)| *d);
     if let Ok(dict) = ret.cast::<PyDict>() {
         let mut outs = Vec::with_capacity(dict.len());
         for (k, v) in dict.iter() {
@@ -215,7 +212,7 @@ fn value_to_core(
 ) -> PyResult<CoreData> {
     if let Ok(texture) = v.cast::<crate::texture::Texture>() { return Ok(texture.borrow().frame.clone()); }
     if let Ok(d) = v.cast::<Data>() {
-        return Ok(d.borrow().core().clone());
+        return Ok(d.borrow().inner.clone());
     }
     if let Ok(s) = v.extract::<String>() {
         return Ok(CoreData::string(s, Meta::new()));
@@ -245,7 +242,8 @@ fn value_to_core(
     }
     let (shape, bytes) = array_f32_bytes(py, v, slot, warned)?;
     let meta = match primary {
-        Some(p) if primary_shape(p) == Some(shape.as_slice()) => p.meta().clone(),
+        // `ascontiguousarray` is never rank 0, so a non-array primary's empty shape never matches.
+        Some(p) if p.shape() == shape.as_slice() => p.meta().clone(),
         _ => Meta::new(),
     };
     CoreData::array_f32(shape, bytes, meta)
@@ -262,11 +260,4 @@ fn array_f32_bytes(
     let (src, shape, bytes) = array_to_f32(py, arr)?;
     warn_cast_once(warned, slot, src);
     Ok((shape, bytes))
-}
-
-fn primary_shape(d: &CoreData) -> Option<&[usize]> {
-    match d.value() {
-        Value::Array(s) => Some(s.shape()),
-        _ => None,
-    }
 }

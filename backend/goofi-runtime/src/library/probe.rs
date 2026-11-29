@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use goofi_core::probe::Introspection;
 use goofi_supervisor::sync::Mutex;
-use sha2::{Digest, Sha256};
 
 /// The interpreters a file is probed and run with. The subprocess one is the caller's; the
 /// free-threaded one is the one this build links, if any, and it is what runs a file in-process.
@@ -110,14 +109,10 @@ finally:
 /// again from the same requirements answers from the memo. `None` only for a file that cannot
 /// be read.
 pub fn probe_key(path: &Path, pythons: &[&str]) -> Option<String> {
-    let mut hash = Sha256::new();
-    hash.update(env!("CARGO_PKG_VERSION").as_bytes());
-    hash.update(std::fs::read(path).ok()?);
-    for python in pythons {
-        hash.update(python.as_bytes());
-        hash.update(installed(Path::new(python)).as_bytes());
-    }
-    Some(format!("{:x}", hash.finalize())[..32].to_string())
+    let file = std::fs::read(path).ok()?;
+    let installed: Vec<String> = pythons.iter().map(|python| installed(Path::new(python))).collect();
+    let interpreters = pythons.iter().zip(&installed).flat_map(|(python, held)| [python.as_bytes(), held.as_bytes()]);
+    Some(goofi_build::digest([env!("CARGO_PKG_VERSION").as_bytes(), file.as_slice()].into_iter().chain(interpreters)))
 }
 
 /// What `python`'s environment holds, as one string: its `pyvenv.cfg` (the interpreter's version

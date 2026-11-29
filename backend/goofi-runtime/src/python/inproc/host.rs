@@ -38,7 +38,7 @@ impl PyNode {
         let (built, flipped) = watched(|py| -> PyResult<Py<PyAny>> {
             super::log::install(py)?;
             let module = goofi_pymod::loader::module_from_source(py, &name, source)?;
-            let instance = goofi_pymod::loader::instantiate(py, &module)?;
+            let instance = goofi_pymod::loader::find_node_class(py, &module)?.0.call0()?;
             // The instance keeps its module alive through `__globals__`, so evicting the
             // `sys.modules` entry `from_code` inserted only bounds that map's growth.
             py.import("sys")?.getattr("modules")?.call_method1("pop", (&name, py.None()))?;
@@ -156,21 +156,9 @@ impl Node for PyNode {
     }
 
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, ctx: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-        let inputs: Vec<(&str, goofi_pymod::exec::SlotIn<'_>)> = self
-            .in_slots
-            .iter()
-            .map(|(name, multi)| {
-                let slot = if *multi {
-                    goofi_pymod::exec::SlotIn::Multi(inp.get_multi(name).iter().map(|(s, d)| (s.as_str(), d)).collect())
-                } else {
-                    goofi_pymod::exec::SlotIn::Single(inp.get(name))
-                };
-                (*name, slot)
-            })
-            .collect();
-
+        let present = crate::loaded::present(self.in_slots.iter().copied(), inp);
         let (outs, flipped) = watched(|py| {
-            goofi_pymod::exec::run_process(py, self.instance.bind(py), p.groups(), &inputs, &self.out_slots, &mut self.cast_warned, ctx.now)
+            goofi_pymod::exec::run_process(py, self.instance.bind(py), p.groups(), (&self.in_slots, &self.out_slots), &present, &mut self.cast_warned, ctx.now)
         });
         self.saw(flipped);
         let outs = outs.map_err(|e| e.to_string())?;

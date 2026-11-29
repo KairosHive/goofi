@@ -7,9 +7,7 @@ use std::collections::HashSet;
 use goofi_codec::rpc::{decode_request, encode_error_response, encode_options_response, encode_response, is_stop, split_call, Emitted, Request};
 use goofi_core::SrcDtype;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 
-use crate::exec::SlotIn;
 use crate::loader::{find_node_class, module_from_source};
 
 
@@ -31,17 +29,12 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
 
     let module = module_from_source(py, "goofi_node_main", &source)?;
     let instance = find_node_class(py, &module)?.0.call0()?;
-    let out_slots = slot_names(&instance, "OUTPUTS")?;
+    let out_slots: Vec<String> = crate::introspect::out_slots(&instance.getattr("OUTPUTS")?)?.into_iter().map(|s| s.name).collect();
     let in_slots: Vec<(String, bool)> =
         crate::introspect::slots(&instance.getattr("INPUTS")?)?.into_iter().map(|s| (s.name, s.multi)).collect();
     let out_refs: Vec<&str> = out_slots.iter().map(|s| s.as_str()).collect();
 
     run_loop(py, &instance, &in_slots, &out_refs).map_err(pyo3::exceptions::PyRuntimeError::new_err)
-}
-
-/// The slot names one declaration constant holds, in declaration order.
-fn slot_names(instance: &Bound<'_, PyAny>, constant: &str) -> PyResult<Vec<String>> {
-    instance.getattr(constant)?.cast::<PyDict>()?.iter().map(|(k, _)| k.extract()).collect()
 }
 
 /// Open the child's end of the exchange and answer calls until the parent says stop.
@@ -111,20 +104,10 @@ fn handle(
             });
         }
     };
-    // The wire carries only the frames that arrived; widen it back to every declared slot — a
-    // `multi` slot gathers every entry under its name in order, a single one takes the last.
-    let inputs: Vec<(&str, SlotIn<'_>)> = in_slots
-        .iter()
-        .map(|(name, multi)| {
-            let slot = if *multi {
-                SlotIn::Multi(arrived.iter().filter(|(n, _, _)| n == name).map(|(_, s, d)| (s.as_str(), d)).collect())
-            } else {
-                SlotIn::Single(arrived.iter().rev().find(|(n, _, _)| n == name).map(|(_, _, d)| d))
-            };
-            (name.as_str(), slot)
-        })
-        .collect();
-    match crate::exec::run_process(py, instance, params, &inputs, out_slots, warned, now) {
+    // The wire carries only the frames that arrived, in the order the parent's `present` made them.
+    let in_slots: Vec<(&str, bool)> = in_slots.iter().map(|(name, multi)| (name.as_str(), *multi)).collect();
+    let present: Vec<(&str, &str, &goofi_core::Data)> = arrived.iter().map(|(name, source, d)| (name.as_str(), source.as_str(), d)).collect();
+    match crate::exec::run_process(py, instance, params, (&in_slots, out_slots), &present, warned, now) {
         Ok(result) => {
             let slots: Vec<(&str, Emitted<'_>)> = result.outputs.iter().map(|(n, d)| (n.as_str(), Emitted::Frame(d))).collect();
             Ok(response(&slots, &result.clear_inputs))

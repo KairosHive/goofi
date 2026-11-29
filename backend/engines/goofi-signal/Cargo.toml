@@ -7,8 +7,7 @@ license.workspace = true
 [dependencies]
 goofi-supervisor = { path = "../../goofi-supervisor" }
 goofi-core = { path = "../../goofi-core" }
-# The scan's Python door: both tiers' probes and node types.
+# The node contract its factories build.
 goofi-sdk = { path = "../../goofi-sdk" }
-# The scan's Rust door: build a node file, load the artifact.
 goofi-transport = { path = "../../goofi-transport" }
 goofi-runtime = { path = "../../goofi-runtime" }

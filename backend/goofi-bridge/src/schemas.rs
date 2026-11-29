@@ -244,17 +244,6 @@ pub fn param_value_map(params: &goofi_core::node::ParamGroups) -> Value {
 fn slot_map<'a>(slots: impl Iterator<Item = (&'a str, &'a str)>) -> Value {
     Value::Object(slots.map(|(name, dtype)| (name.to_string(), json!(dtype))).collect())
 }
-fn input_slots(m: &NodeManifest) -> Value {
-    slot_map(m.inputs.iter().map(|s| (s.name, s.kind.name())))
-}
-
-/// The names of the node type's `multi` (variadic) input slots — static shape, not per-instance.
-fn input_multi(m: &NodeManifest) -> Value {
-    Value::Array(m.inputs.iter().filter(|s| s.multi).map(|s| json!(s.name)).collect())
-}
-fn output_slots(m: &NodeManifest) -> Value {
-    slot_map(m.outputs.iter().map(|s| (s.name, s.kind.name())))
-}
 
 /// Where a palette row's type came from, for the add-menu badge: the open patch, the user's own
 /// private library, an engine's own find, or `builtin` — every other root.
@@ -298,9 +287,10 @@ pub fn palette_row(g: &Graph, engine: &str, ty: &str, m: Option<&'static NodeMan
         info["available"] = json!(greyed.is_none());
         info["missing_deps"] = json!(greyed.into_iter().collect::<Vec<_>>());
         info["editor"] = json!(greyed.is_none() && m.is_some_and(|m| g.type_has_editor(engine, m.type_name)));
-        info["input_slots"] = m.map_or_else(|| json!({}), input_slots);
-        info["input_multi"] = m.map_or_else(|| json!([]), input_multi);
-        info["output_slots"] = m.map_or_else(|| json!({}), output_slots);
+        info["input_slots"] = m.map_or_else(|| json!({}), |m| slot_map(m.inputs.iter().map(|s| (s.name, s.kind.name()))));
+        // The names of the `multi` (variadic) input slots: the type's static shape, not an instance's.
+        info["input_multi"] = json!(m.map_or(Vec::new(), |m| m.inputs.iter().filter(|s| s.multi).map(|s| s.name).collect()));
+        info["output_slots"] = m.map_or_else(|| json!({}), |m| slot_map(m.outputs.iter().map(|s| (s.name, s.kind.name()))));
         // The owning engine's own normalization, so palette and instance agree.
         info["params"] = m.map_or_else(|| json!({}), |m| {
             describe_params(g, engine, &g.default_params_of(ty, None).unwrap_or_default(), m)
@@ -309,7 +299,7 @@ pub fn palette_row(g: &Graph, engine: &str, ty: &str, m: Option<&'static NodeMan
     info
 }
 
-/// The `list_nodes` palette catalog, sorted by (engine, bare name). Hidden test nodes
+/// The `library list` palette catalog, sorted by (engine, bare name). Hidden test nodes
 /// (`_`-prefixed) are excluded.
 pub fn catalog_types(g: &Graph, d: Detail) -> Value {
     let mut items: Vec<(String, String, Value)> = g

@@ -24,8 +24,8 @@ pub fn factory(
     Ok(match host {
         Some(host) => (Box::new(move |_| Box::new(node(hub.clone(), host.clone(), artifact.clone(), manifest))), &goofi_core::node::HOSTED),
         None => {
-            let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::open(&artifact)?.library, manifest) }?;
-            (Box::new(move |_| loaded.instantiate()), &goofi_core::node::NATIVE)
+            let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::open(&artifact)?.library) }?;
+            (Box::new(move |_| loaded.instantiate(manifest)), &goofi_core::node::NATIVE)
         }
     })
 }
@@ -117,11 +117,12 @@ fn end((mut child, mut exchange): (Child, Exchange), now: f64) {
 }
 
 /// The child side, `goofi host …`: `describe <artifact>` prints what the library says it is;
-/// `serve <artifact> <type>` answers the parent's requests until the parent is gone.
+/// `serve <artifact> <type>` answers the parent's requests until the parent is gone. The type
+/// only names the process: a user, and a test, find a node's child by it.
 pub fn host_main(args: &[String]) -> i32 {
     let ran = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["describe", artifact] => goofi_build::open(Path::new(artifact)).map(|opened| println!("{}", opened.describe)),
-        ["serve", artifact, type_name] => serve(Path::new(artifact), type_name),
+        ["serve", artifact, _type] => serve(Path::new(artifact)),
         _ => Err("usage: goofi host describe <artifact> | serve <artifact> <type>".into()),
     };
     match ran {
@@ -133,14 +134,11 @@ pub fn host_main(args: &[String]) -> i32 {
     }
 }
 
-fn serve(artifact: &Path, type_name: &str) -> Result<(), String> {
+fn serve(artifact: &Path) -> Result<(), String> {
     // FIRST, before the library loads, so a child orphaned during a slow load still stops.
     goofi_supervisor::child::watch_parent().map_err(|e| format!("parent-liveness watcher: {e}"))?;
-    let opened = goofi_build::open(artifact)?;
-    let intro = goofi_core::node::parse_introspection(&opened.describe)?;
-    let manifest = goofi_core::node::leak_manifest(type_name.to_string(), &intro)?;
     // SAFETY: `open` matched the library's version before handing it out.
-    let loaded = unsafe { crate::loaded::Loaded::open(opened.library, manifest) }?;
+    let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::open(artifact)?.library) }?;
     let mut raw = loaded.raw();
     let mut served = Served::open_from_env()?;
     loop {

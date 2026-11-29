@@ -147,8 +147,7 @@ impl Streams {
 }
 
 pub fn spawn(state: AppState, rx: Receiver<Msg>) {
-    let owner = state.clone();
-    owner.scope.spawn("goofi-machines", move || {
+    state.scope.clone().spawn("goofi-machines", move || {
         let (store, time, door) = {
             let g = state.graph.lock();
             (g.variable_store(), g.time(), state.hub.door(&machines_door(g.instance())))

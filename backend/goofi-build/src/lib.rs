@@ -1,6 +1,6 @@
 //! The one pipeline from a node file to what goofi loads. An `.rs` file: generate a crate
 //! against the embedded SDK, build it with cargo, cache the artifact by content, load it behind a
-//! version symbol. Any file: [`Library`] reads it into its declaration. No engine lives here —
+//! version symbol. Any file: `goofi_runtime::Library` reads it into its declaration. No engine lives here —
 //! the composition root's build script runs it over the shipped folders, and a scan over a root.
 
 use std::collections::HashMap;
@@ -19,12 +19,6 @@ include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
 /// The goofi version every artifact is stamped with and checked against.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// What an artifact's `goofi_version` must answer: the version and the SDK sources it was built
-/// against, so a node built on an SDK this binary does not carry is refused by name.
-pub fn built_against() -> String {
-    format!("{VERSION}+{SDK_HASH}")
-}
 
 /// One engine as a node file names it: the module of `goofi_sdk` whose `export!` the file
 /// spells, and the crates it may reach beyond the SDK.
@@ -68,19 +62,12 @@ pub const NO_SDK: &str = "the file exports no node: end it with `goofi_sdk::sign
 const BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(1800);
 
 /// What one source builds to, keyed by everything that decides it: the goofi version, the SDK
-/// sources, the crates the SDK lets a node reach, and the file's own bytes.
+/// sources and the engine (both in the glue), the crates the SDK lets a node reach, and the
+/// file's own bytes.
 fn cache_key(sdk: &Sdk, source: &[u8]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(VERSION.as_bytes());
-    hash.update(SDK_HASH.as_bytes());
-    hash.update(sdk.engine.as_bytes());
-    for (name, version) in sdk.allow {
-        hash.update(name.as_bytes());
-        hash.update(version.as_bytes());
-    }
-    hash.update(sdk.glue().as_bytes());
-    hash.update(source);
-    format!("{:x}", hash.finalize())[..32].to_string()
+    let glue = sdk.glue();
+    let allow = sdk.allow.iter().flat_map(|(name, version)| [name.as_bytes(), version.as_bytes()]);
+    digest([VERSION.as_bytes(), glue.as_bytes()].into_iter().chain(allow).chain([source]))
 }
 
 /// A short content key over `parts`, in order: what a set of files IS, whatever it is called.
@@ -303,7 +290,9 @@ pub fn open(path: &Path) -> Result<Opened, String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // SAFETY: the two symbols are the ones `cdylib!` emits, with these signatures, at every version.
     let version = unsafe { c_string(library, c"goofi_version") }?;
-    let expected = built_against();
+    // The version and the SDK sources it was built against, so a node built on an SDK this
+    // binary does not carry is refused by name.
+    let expected = format!("{VERSION}+{SDK_HASH}");
     if version != expected {
         return Err(format!("{name}: built for goofi {version}, and this is {expected}"));
     }

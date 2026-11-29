@@ -24,20 +24,11 @@ pub struct Tap {
     pub var: String,
 }
 
-/// One computed variable as the follower holds it: the rewritten text, the evaluator's handle —
-/// none for a bare source — and every variable it names.
-pub struct Following {
-    pub name: String,
-    pub rewritten: String,
-    pub id: Option<goofi_core::node::BindingId>,
-    pub vars: Vec<(String, goofi_core::node::Var)>,
-}
-
-/// What reaches the follower: a tap's frame, or the whole set of variables it computes, from
-/// settled state, with the evaluator the graph compiled them against.
+/// What reaches the follower: a tap's frame, or the whole set of variables it computes, each by
+/// name, from settled state, with the evaluator the graph compiled them against.
 pub enum Followed {
     Frame { variable: String, var: String, frame: goofi_core::Data },
-    Desired(Vec<Following>, Option<Arc<dyn goofi_core::node::ExprEvaluator>>),
+    Desired(Vec<(String, goofi_core::node::Expression)>, Option<Arc<dyn goofi_core::node::ExprEvaluator>>),
 }
 
 /// What one connection declares for a slot: the viewers' specs and the rate its display paints at.
@@ -321,17 +312,6 @@ pub const IDLE: Duration = Duration::from_secs(1);
 /// published between the feed opening and that landing rang nobody, and is collected here.
 const WATCH_GRACE: Duration = Duration::from_millis(250);
 
-/// Open a subscriber on `(uid, slot)`'s current output, or `None` while the producer is not
-/// addressable; a miss is retried on the next re-home rather than being fatal. A variable's slot
-/// holds its last frame, which the subscription is handed at its first receive.
-fn open_feed(graph: &Mutex<Graph>, hub: &goofi_transport::Hub, uid: Uid, slot: &str) -> Option<goofi_transport::Subscriber> {
-    let service = {
-        let g = graph.lock();
-        crate::producer_alive(&g, uid, slot).then(|| crate::output_service_of(&g, uid, slot))?
-    };
-    Some(hub.subscribe(&service))
-}
-
 /// Spawn the slot's loop on a plain thread, parked on the view door the producer and the bridge
 /// ring; a held serve, an idle expiry, a watch's grace and a snapshot's window are its deadlines.
 fn spawn_reducer(reducers: &SlotReducers, key: SlotKey, reducer: &SlotReducer, door: String) -> Option<goofi_supervisor::worker::Worker> {
@@ -453,7 +433,9 @@ fn spawn_reducer(reducers: &SlotReducers, key: SlotKey, reducer: &SlotReducer, d
             if asked_at.elapsed() > IDLE {
                 feed = None;
             } else if feed.is_none() {
-                feed = open_feed(&graph, &hub, uid, &slot);
+                // The address the last re-home read. A variable's slot holds its last frame, which
+                // the subscription is handed at its first receive.
+                feed = source.as_deref().map(|service| hub.subscribe(service));
             }
             // Watched exactly while the feed is open: the producer rings this door once each
             // frame is out, and stops when nobody reads them.

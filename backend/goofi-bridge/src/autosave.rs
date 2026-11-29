@@ -25,8 +25,6 @@ const PARK: Duration = Duration::from_secs(86_400);
 /// The sidecar beside the manifest: the patch's home and when the autosave was taken.
 const SIDECAR: &str = "autosave.json";
 
-/// What the last autosave wrote: the manifest and the workspace, so a tick where nothing moved
-/// writes nothing.
 /// What the last autosave wrote from: the graph's revision and the store's value version then, the
 /// workspace's fingerprint, and the manifest text — so a quiet patch costs a walk and no archive.
 type Stamp = (u64, u64, archive::Fingerprint, String);
@@ -38,8 +36,7 @@ fn dir_of(mount: &Path) -> PathBuf {
 
 /// Start the worker; it ends with `state.stopping`, before the mount goes.
 pub(crate) fn spawn(state: AppState) {
-    let owner = state.clone();
-    owner.scope.spawn("goofi-autosave", move || {
+    state.scope.clone().spawn("goofi-autosave", move || {
         let mut last: Option<Stamp> = None;
         let mut watch = Watch::new(&state);
         loop {

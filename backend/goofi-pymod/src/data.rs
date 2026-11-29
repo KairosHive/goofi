@@ -3,11 +3,12 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use goofi_core::view::Reducible;
 use goofi_core::{cast_to_f32, resolve_axis, Axes, Axis, Coord, Data as CoreData, Meta, MetaValue, SrcDtype, Value};
 
 #[pyclass]
 pub struct Data {
-    inner: CoreData,
+    pub(crate) inner: CoreData,
 }
 
 /// A rank waiting to be compared: every comparison dunder raises unless the claim holds.
@@ -57,16 +58,6 @@ impl Ndims {
     }
 }
 
-impl Data {
-    /// The array's shape; empty (rank 0) for a string/table frame.
-    fn shape_or_empty(&self) -> Vec<usize> {
-        match self.inner.value() {
-            Value::Array(a) => a.shape().to_vec(),
-            _ => Vec::new(),
-        }
-    }
-}
-
 #[pymethods]
 impl Data {
     /// `Data(value, meta=None)` — an array-like becomes an array, a `str` a string, and a `dict`
@@ -81,36 +72,25 @@ impl Data {
     /// The frame's rank, ready to be compared: `data.assert_ndims > 1` raises unless it holds.
     #[getter]
     fn assert_ndims(&self) -> Ndims {
-        Ndims { shape: self.shape_or_empty() }
+        Ndims { shape: self.inner.shape().to_vec() }
     }
 
-    /// Which of the three kinds this frame is, spelled as `goofi.DataType.<X>.value` is.
+    /// Which kind this frame is, spelled as `goofi.DataType.<X>.value` is.
     #[getter]
     fn kind(&self) -> &'static str {
-        match self.inner.value() {
-            Value::Array(_) => "ARRAY",
-            Value::Str(_) => "STRING",
-            Value::Table(_) => "TABLE",
-            Value::Texture(_) => "TEXTURE",
-            Value::Functional(_) => "FUNCTIONAL",
-        }
+        self.inner.value().dtype_name()
     }
 
     /// The string a string frame holds.
     #[getter]
     fn text(&self) -> PyResult<&str> {
-        match self.inner.value() {
-            Value::Str(s) => Ok(s),
-            _ => Err(pyo3::exceptions::PyTypeError::new_err("Data is not a string")),
-        }
+        self.inner.as_str().map_err(|_| pyo3::exceptions::PyTypeError::new_err("Data is not a string"))
     }
 
     /// The entries a table frame holds, each one a `Data` of its own.
     #[getter]
     fn table<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let Value::Table(t) = self.inner.value() else {
-            return Err(pyo3::exceptions::PyTypeError::new_err("Data is not a table"));
-        };
+        let t = self.inner.as_table().map_err(|_| pyo3::exceptions::PyTypeError::new_err("Data is not a table"))?;
         let out = PyDict::new(py);
         for (k, v) in t.iter() {
             out.set_item(k, Py::new(py, Data { inner: v.clone() })?)?;
@@ -137,14 +117,14 @@ impl Data {
     /// The meta for a frame with `axis` removed: its labels go, the higher axes move down, and
     /// the rate goes with the last axis.
     fn drop_axis<'py>(&self, py: Python<'py>, axis: i64) -> PyResult<Bound<'py, PyDict>> {
-        let ndim = self.shape_or_empty().len();
+        let ndim = self.inner.shape().len();
         let dim = resolve_axis(axis, ndim).map_err(pyo3::exceptions::PyValueError::new_err)?;
         meta_to_dict(py, &self.inner.meta().drop_axis(dim, ndim))
     }
 
     /// The meta for a frame subset to `indices` along `axis`, in the given order.
     fn keep<'py>(&self, py: Python<'py>, axis: i64, indices: Vec<usize>) -> PyResult<Bound<'py, PyDict>> {
-        let ndim = self.shape_or_empty().len();
+        let ndim = self.inner.shape().len();
         let dim = resolve_axis(axis, ndim).map_err(pyo3::exceptions::PyValueError::new_err)?;
         meta_to_dict(py, &self.inner.meta().keep(dim, &indices))
     }
@@ -157,7 +137,7 @@ impl Data {
         others: Vec<PyRef<'_, Data>>,
         axis: i64,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let ndim = self.shape_or_empty().len();
+        let ndim = self.inner.shape().len();
         let dim = resolve_axis(axis, ndim).map_err(pyo3::exceptions::PyValueError::new_err)?;
         let metas: Vec<&Meta> = others.iter().map(|d| d.inner.meta()).collect();
         meta_to_dict(py, &self.inner.meta().concat(&metas, dim))
@@ -172,24 +152,13 @@ impl Data {
         axis: i64,
         coords: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let ndim = self.shape_or_empty().len();
+        let ndim = self.inner.shape().len();
         let dim = resolve_axis(axis, ndim + 1).map_err(pyo3::exceptions::PyValueError::new_err)?;
         let ax = match coords {
             Some(c) => Axis::coords(list_to_coords(c)?),
             None => Axis::default(),
         };
         meta_to_dict(py, &self.inner.meta().insert_axis(dim, ax, ndim))
-    }
-}
-
-impl Data {
-    /// Wrap an existing core `Data` (no numpy round-trip).
-    pub fn from_core(inner: CoreData) -> Data {
-        Data { inner }
-    }
-    /// The wrapped core `Data`.
-    pub fn core(&self) -> &CoreData {
-        &self.inner
     }
 }
 

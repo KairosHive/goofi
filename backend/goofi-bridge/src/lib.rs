@@ -55,9 +55,6 @@ use goofi_graph::{Graph, Uid};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-/// Where the development surfaces live. One literal, so the gate and the app agree on the prefix.
-pub const DEV_ROUTE_PREFIX: &str = "/dev/";
-
 /// The actor for a caller that names none — what a preview's drag is keyed by.
 pub const DEFAULT_ACTOR: &str = "default";
 
@@ -244,7 +241,7 @@ impl AppState {
         let midi = Arc::new(midi::Midi::new(graph_val.variable_store()));
         let listen = listen::Listen::new(audio_engine(&mut graph_val).outlet());
         let graph = Arc::new(Mutex::new(graph_val));
-        record::attach(&recorder, &graph);
+        recorder.set_engines(Arc::new(record::Engines(Arc::downgrade(&graph))));
         let (follow_tx, follow_rx) = std::sync::mpsc::channel();
         let (machines, machines_rx) = machines::Driver::new(&hub, &mut graph.lock());
         graph.lock().variable_store().lock().set_watch(machines.watch());
@@ -712,16 +709,13 @@ fn logged() -> &'static tokio::sync::watch::Sender<u64> {
 /// dirty only for a node that changed its own state, and FORGETS a uid on removal so a stale error
 /// cannot outlive its node.
 pub fn spawn_workers(state: &AppState) {
-    let owner = state.clone();
     let state = state.clone();
-    let (graph, events) = (state.graph.clone(), state.events.clone());
-    owner.scope.spawn("goofi-status-drain", move || {
-        let waker = graph.lock().drain_waker();
-        let period = BROADCAST_PERIOD;
+    state.scope.clone().spawn("goofi-status-drain", move || {
+        let waker = state.graph.lock().drain_waker();
         // A node's stage changes on its own thread, with no RPC to ride on. It carries the error
         // too, because a facade HAS health and never reports one.
         let mut last: HashMap<String, NodeState> = HashMap::new();
-        let mut broadcast = goofi_supervisor::timing::Pace::new(period);
+        let mut broadcast = goofi_supervisor::timing::Pace::new(BROADCAST_PERIOD);
         let mut live = goofi_supervisor::timing::Pace::new(LIVE_PERIOD);
         let mut held = ops::host::Held::new(&state.agents);
         let mut last_roster = held.roster(&state.agents);
@@ -733,7 +727,7 @@ pub fn spawn_workers(state: &AppState) {
             }
             let due = broadcast.due();
             let (edits, collected) = {
-                let mut g = graph.lock();
+                let mut g = state.graph.lock();
                 // Readers derive from settled state: a drain that moved none owes them no wake.
                 let epoch = g.epoch();
                 let was = epoch.load(std::sync::atomic::Ordering::Acquire);
@@ -788,14 +782,13 @@ pub fn spawn_workers(state: &AppState) {
             // patch changes only when the plugin changed it, not when a load restored it.
             if !projected.is_empty() {
                 let mut changed = false;
-                let mut g = graph.lock();
+                let mut g = state.graph.lock();
                 for e in projected {
                     let moved = g.project_param(e.uid, &e.key, e.value).unwrap_or(false);
                     changed |= moved && e.origin == goofi_core::node::Origin::Changed;
                 }
                 let (doc, projection) = settle_and_project(&state, &mut g);
                 drop(g);
-                state.settled_now();
                 let outbox: Vec<Event> = if changed { state.set_dirty(true).into_iter().collect() } else { Vec::new() };
                 reconcile_and_broadcast(&state, doc, projection, outbox);
             }
@@ -807,25 +800,25 @@ pub fn spawn_workers(state: &AppState) {
             // spawned, or one of its own that exited, shows up here.
             let roster = held.roster(&state.agents);
             if roster != last_roster {
-                events.send(Event::HarnessChanged(roster.clone()));
+                state.events.send(Event::HarnessChanged(roster.clone()));
                 last_roster = roster;
             }
             for ev in refreshed {
-                events.send(ev);
+                state.events.send(ev);
             }
             // A running recording re-announces itself on this beat: its elapsed time and buffer
             // health advance with no op to ride on.
             if state.recorder.running() {
-                events.send(ops::record::record_changed(&state));
+                state.events.send(ops::record::record_changed(&state));
             }
             // What moved since the last beat, each node's pair whole; a new client is seeded with
             // the beat itself, so nothing here is a delta it had to have heard.
             let (pairs, stats) = state.beat.lock().advance(live.into_iter().collect(), measures.into_iter().collect());
             if !pairs.is_empty() {
-                events.send(Event::ParamValues { nodes: Value::Object(pairs) });
+                state.events.send(Event::ParamValues { nodes: Value::Object(pairs) });
             }
             if !stats.is_empty() {
-                events.send(Event::NodeStats { stats: Value::Object(stats) });
+                state.events.send(Event::NodeStats { stats: Value::Object(stats) });
             }
             last.retain(|h, _| stages.iter().any(|(s, ..)| s == h));
             for (node, leaf, now) in stages {
@@ -842,7 +835,7 @@ pub fn spawn_workers(state: &AppState) {
                 }
                 let ev =
                     json!({ "node": &node, "stage": now.1, "error": &now.2, "runtime": now.3 });
-                events.send(Event::NodeStage(ev));
+                state.events.send(Event::NodeStage(ev));
                 last.insert(node, now);
             }
         }
@@ -890,7 +883,7 @@ pub fn app(state: AppState, spa: Spa, dev_routes: bool) -> Router {
 async fn serve_spa_file(uri: axum::http::Uri, dev_routes: bool) -> Response {
     // The client router owns unknown paths, so withholding a dev route means refusing it HERE —
     // handing back the page would let the router mount it anyway.
-    if !dev_routes && uri.path().starts_with(DEV_ROUTE_PREFIX) {
+    if !dev_routes && uri.path().starts_with("/dev/") {
         return axum::response::IntoResponse::into_response((
             axum::http::StatusCode::NOT_FOUND,
             "development routes are off — start with --debug (or GOOFI_DEBUG=1) to open them",
@@ -1052,7 +1045,7 @@ pub fn prebuild(state: &AppState, patch: &std::path::Path) {
 pub fn fresh_graph(hub: Arc<goofi_transport::Hub>, clock: Clock, render: Clock) -> Result<(Graph, Arc<goofi_record::Recorder>), String> {
     let mut g = Graph::new(goofi_supervisor::session::fresh_id()?);
     let recorder = Arc::new(goofi_record::Recorder::new(g.time(), hub.clone()));
-    let signal = goofi_signal::SignalEngine::new(hub.clone(), g.instance().to_string(), g.time(), g.drain_waker())?;
+    let signal = goofi_signal::SignalEngine::new(hub.clone(), g.instance().to_string(), g.time(), g.drain_waker());
     g.register_engine(Box::new(signal));
     g.register_engine(Box::new(goofi_audio::AudioEngine::new(hub.clone(), g.instance().to_string(), g.time(), g.drain_waker(), clock)?));
     match goofi_graphics::GraphicsEngine::open(hub, g.instance().to_string(), g.time(), g.drain_waker(), render, recorder.running_flag()) {
@@ -1554,8 +1547,9 @@ pub(crate) fn history_event(history: &goofi_graph::History) -> Event {
 pub(crate) fn settle_and_project<'a>(state: &'a AppState, g: &mut Graph) -> (MutexGuard<'a, crate::doc::GraphDoc>, goofi_graph::Projection) {
     g.settle();
     let marks = g.take_marks();
+    // A settle is the one place an arming, a disarm, a rebirth or a quality change becomes settled state.
     if marks.armed {
-        record::follow(state, g);
+        state.recorder.arm(record::armed(g));
     }
     state.changed.notify();
     sync_followers(state, g, marks);
@@ -1563,9 +1557,11 @@ pub(crate) fn settle_and_project<'a>(state: &'a AppState, g: &mut Graph) -> (Mut
     (state.doc.lock(), g.projection())
 }
 
-/// Take the document to what `projection` says and broadcast the delta, then `outbox` behind it,
-/// under the document guard: nothing a later tail says can overtake what this one said.
+/// Wake the readers of settled state, then take the document to what `projection` says and
+/// broadcast the delta, then `outbox` behind it, under the document guard: nothing a later tail
+/// says can overtake what this one said.
 pub(crate) fn reconcile_and_broadcast(state: &AppState, mut doc: MutexGuard<crate::doc::GraphDoc>, projection: goofi_graph::Projection, outbox: Vec<Event>) {
+    state.settled_now();
     let from = doc.version();
     if let Some(ops) = doc.apply_projection(projection) {
         state.events.send(Event::DocPatch { from, v: doc.version(), ops });
@@ -1580,8 +1576,7 @@ pub(crate) fn reconcile_and_broadcast(state: &AppState, mut doc: MutexGuard<crat
 /// the value is written into the store — which publishes it — under the store's lock alone. The
 /// manager writing, so no undo entry, no dirty mark, and no document.
 fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Followed>) {
-    let owner = state.clone();
-    owner.scope.spawn("goofi-follower", move || {
+    state.scope.clone().spawn("goofi-follower", move || {
         let (store, time) = {
             let g = state.graph.lock();
             (g.variable_store(), g.time())
@@ -1612,13 +1607,12 @@ fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Follow
                     reducer::Followed::Desired(wanted, ev) => {
                         evaluator = ev;
                         let previous = std::mem::take(&mut held);
-                        for f in wanted {
-                            let mut expr = goofi_core::node::Expression::new(f.rewritten, f.id, f.vars);
-                            if let Some(p) = previous.get(&f.name) {
+                        for (name, mut expr) in wanted {
+                            if let Some(p) = previous.get(&name) {
                                 expr.carry(p, |var| p.vars.contains_key(var));
                             }
-                            held.insert(f.name.clone(), expr);
-                            touched.push(f.name);
+                            held.insert(name.clone(), expr);
+                            touched.push(name);
                         }
                     }
                     reducer::Followed::Frame { variable, var, frame } => {
@@ -1690,7 +1684,7 @@ fn sync_followers(state: &AppState, g: &Graph, marks: goofi_graph::Marks) {
             };
             (var.clone(), resolved)
         });
-        wanted.push(reducer::Following { name: b.name.to_string(), rewritten: b.rewritten.to_string(), id: b.id, vars: vars.collect() });
+        wanted.push((b.name.to_string(), goofi_core::node::Expression::new(b.rewritten.to_string(), b.id, vars)));
     }
     state.reducers.follow(reducer::Followed::Desired(wanted, g.evaluator()));
     state.reducers.set_taps(taps);
@@ -1708,8 +1702,7 @@ const MIDI_POLL_ABSENT: Duration = Duration::from_secs(60);
 /// The MIDI watch: the host's ports asked for on a clock, the devices the patch reads opened and
 /// the ones it stopped reading — or a learn ran out on — closed, each move broadcast.
 fn spawn_midi(state: AppState) {
-    let owner = state.clone();
-    owner.scope.spawn("goofi-midi", move || {
+    state.scope.clone().spawn("goofi-midi", move || {
         while !state.stopping.stopped() {
             let absent = state.midi.probe().is_some();
             if resync_midi(&state) {
@@ -1739,7 +1732,6 @@ pub(crate) fn resync_and_broadcast(state: &AppState) {
     let mut g = state.graph.lock();
     let (doc, projection) = settle_and_project(state, &mut g);
     drop(g);
-    state.settled_now();
     reconcile_and_broadcast(state, doc, projection, Vec::new());
 }
 

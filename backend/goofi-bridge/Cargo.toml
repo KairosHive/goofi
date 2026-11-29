@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# goofi-init owns the one line the build script prints when provisioning is missing; none of these
-# has a build script of its own, so provisioning cannot depend on the build it provisions.
+# goofi-init owns the one line the build script prints when provisioning is missing; it has no
+# build script of its own, so provisioning cannot depend on the build it provisions.
 [build-dependencies]
 goofi-init = { path = "../goofi-init" }
 # The node pipeline, run here over the shipped folders so the artifacts ship inside the binary.
@@ -37,7 +37,6 @@ goofi-init = { path = "../goofi-init" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 futures-util = "0.3"
-# The mount nonce only has to be unguessable-enough to keep two concurrent goofis apart.
 notify = "8"
 serde = { version = "1", features = ["derive"] }
 # A palette row lists its pages in the manifest's declared order, so the map keeps insertion order.

@@ -16,7 +16,7 @@ mod params;
 mod serve;
 mod stream;
 
-pub use data::{numpy_f32, Data};
+pub use data::numpy_f32;
 
 use pyo3::prelude::*;
 

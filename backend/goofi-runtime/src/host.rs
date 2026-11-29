@@ -1,4 +1,4 @@
-//! The host executor: a node behind the host SDK's `Node`, run when its inputs or its own
+//! The host executor: a node behind `goofi_sdk::node::Node`, run when its inputs or its own
 //! schedule ask and held to its rate cap. Its params are the runtime's values, its faults are the
 //! node's own, and what it emits is a frame the runtime puts on the wire.
 

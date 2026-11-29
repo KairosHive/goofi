@@ -102,13 +102,8 @@ fn tree(root: &Path) -> Vec<(String, PathBuf)> {
     println!("cargo:rerun-if-changed={}", root.display());
     let mut files = Vec::new();
     for dir in dirs_under(root) {
-        println!("cargo:rerun-if-changed={}", dir.display());
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-        for path in files_under(&dir) {
-            println!("cargo:rerun-if-changed={}", path.display());
-            let within = path.strip_prefix(&dir).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
-            files.push((format!("{name}/{within}"), path));
-        }
+        files.extend(files_under(&dir).into_iter().map(|(within, path)| (format!("{name}/{within}"), path)));
     }
     files
 }
@@ -126,11 +121,14 @@ fn dirs_under(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Every file under `dir` at any depth, sorted, skipping what git skips: `__pycache__` and dot-files.
-fn files_under(dir: &Path) -> Vec<PathBuf> {
+/// Every file under `dir` at any depth, keyed by its slash path within `dir` and sorted by path,
+/// skipping what git skips: `__pycache__` and dot-files. Each directory and file is watched: a
+/// file APPEARING in a directory changes no file's own mtime.
+fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(d) = pending.pop() {
+        println!("cargo:rerun-if-changed={}", d.display());
         for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') || name == "__pycache__" {
@@ -140,11 +138,13 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
             if path.is_dir() {
                 pending.push(path);
             } else {
-                files.push(path);
+                println!("cargo:rerun-if-changed={}", path.display());
+                let within = path.strip_prefix(dir).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                files.push((within, path));
             }
         }
     }
-    files.sort();
+    files.sort_by(|a, b| a.1.cmp(&b.1));
     files
 }
 
@@ -242,19 +242,8 @@ fn newest_mtime(path: &Path, watch: bool) -> Option<SystemTime> {
 /// Every embedded file is watched: `include_bytes!` names an absolute path, so a `build/` rewritten
 /// behind cargo's back would leave this table naming hashed files that are gone.
 fn embed_spa(build: &Path, headless: bool) {
-    let mut files = Vec::new();
-    if !headless {
-        walk(build, build, &mut files);
-        files.sort();
-        println!("cargo:rerun-if-changed={}", build.display());
-        for (_, abs) in &files {
-            println!("cargo:rerun-if-changed={abs}");
-        }
-    }
-    let rows: String = files
-        .iter()
-        .map(|(url, abs)| format!("    ({url:?}, include_bytes!({abs:?})),\n"))
-        .collect();
+    let files = if headless { Vec::new() } else { files_under(build) };
+    let rows: String = files.iter().map(|(url, path)| row(url, path)).collect();
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("spa.rs");
     std::fs::write(
         &out,
@@ -266,19 +255,4 @@ fn embed_spa(build: &Path, headless: bool) {
         ),
     )
     .expect("write spa.rs");
-}
-
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.filter_map(Result::ok) {
-        let path = e.path();
-        if path.is_dir() {
-            // Watched so a file APPEARING in it re-runs this script; no file's own mtime says that.
-            println!("cargo:rerun-if-changed={}", path.display());
-            walk(root, &path, out);
-        } else if let Ok(rel) = path.strip_prefix(root) {
-            let url = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-            out.push((url, path.to_string_lossy().into_owned()));
-        }
-    }
 }

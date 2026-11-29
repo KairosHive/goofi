@@ -95,7 +95,7 @@ pub(crate) fn slots(d: &Bound<'_, PyAny>) -> PyResult<Vec<Slot>> {
 }
 
 /// `{name: DataType}` → the output slots.
-fn out_slots(d: &Bound<'_, PyAny>) -> PyResult<Vec<OutSlot>> {
+pub(crate) fn out_slots(d: &Bound<'_, PyAny>) -> PyResult<Vec<OutSlot>> {
     d.cast::<PyDict>()?
         .iter()
         .map(|(k, v)| Ok(OutSlot { name: k.extract()?, kind: slot_kind(&v)? }))

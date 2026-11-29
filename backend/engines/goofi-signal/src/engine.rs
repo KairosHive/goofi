@@ -32,8 +32,8 @@ pub struct SignalEngine {
 }
 
 impl SignalEngine {
-    pub fn new(hub: Arc<goofi_transport::Hub>, instance: String, time: Arc<goofi_supervisor::timing::Time>, waker: Arc<DrainWaker>) -> Result<SignalEngine, String> {
-        Ok(SignalEngine {
+    pub fn new(hub: Arc<goofi_transport::Hub>, instance: String, time: Arc<goofi_supervisor::timing::Time>, waker: Arc<DrainWaker>) -> SignalEngine {
+        SignalEngine {
             shared: Arc::new(Shared::new(waker)),
             hub,
             instance,
@@ -41,7 +41,7 @@ impl SignalEngine {
             hosts: HashMap::new(),
             dirty: false,
             dyn_types: HashMap::new(),
-        })
+        }
     }
 
     /// Register a type; `manifest` leaks, once per type. A name another type held is REPLACED,

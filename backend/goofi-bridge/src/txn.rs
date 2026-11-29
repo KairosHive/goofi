@@ -113,7 +113,6 @@ impl<'a> Txn<'a> {
         let (doc, projection) = crate::settle_and_project(state, &mut self.g);
         outbox.extend(self.echoes());
         drop(self);
-        state.settled_now();
         crate::reconcile_and_broadcast(state, doc, projection, outbox);
     }
 

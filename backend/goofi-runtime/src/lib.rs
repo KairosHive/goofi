@@ -15,7 +15,7 @@ use goofi_core::node::{
 };
 use goofi_supervisor::sync::Mutex;
 use goofi_transport::{
-    door_service, output_service, record_depth, record_service, take_where, Doorbell, Halt, Hub, Listener, Payload,
+    door_service, output_service, record_depth, record_service, take_where, Door, Doorbell, Halt, Hub, Payload,
     Publisher, Sender, ServiceName, Subscriber,
 };
 use indexmap::IndexMap;
@@ -171,10 +171,10 @@ impl Shared {
         self.waker.notify();
     }
 
-    /// Hand the engine's own pending statuses and every runtime's reports to `apply`, and answer
-    /// how many. ONE lock over the reports, so nothing lands between a read and a clear.
-    /// Apply the engine's own `pending`, then what the halves said — only the halves `current`
-    /// still names: a halted half can speak once more, after its uid was reborn, and that is the corpse's.
+    /// Hand the engine's own `pending`, then what the halves said, to `apply`, and answer how many.
+    /// ONE lock over the reports, so nothing lands between a read and a clear. Only the halves
+    /// `current` still names count: a halted half can speak once more, after its uid was reborn,
+    /// and that is the corpse's.
     pub fn drain(&self, pending: &mut Vec<(Uid, Status)>, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) -> usize {
         let mut all = std::mem::take(pending);
         all.extend(self.reports.lock().drain(..).filter(|(uid, born, _)| current(*uid, *born)).map(|(uid, _, status)| (uid, status)));
@@ -619,7 +619,7 @@ struct Runtime<E: Executor> {
     last_run: Instant,
     /// When the rate was last REPORTED, which is not when it was last measured.
     last_measured: Option<Instant>,
-    listener: Listener,
+    listener: Arc<Door>,
     exec: E,
     /// Queues a newer arming replaced, each kept until the recorder has let go of it.
     retired: Vec<Sender>,

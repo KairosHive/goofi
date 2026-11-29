@@ -30,34 +30,14 @@ fn members(g: &Graph, scope: Option<Uid>) -> Vec<Uid> {
 
 /// Which member of `scope` contains `uid` — itself, or the ancestor facade it lives inside.
 fn member_in(g: &Graph, scope: Option<Uid>, uid: Uid) -> Option<Uid> {
-    let mut at = uid;
-    loop {
-        if g.scope_of(at) == scope {
-            return Some(at);
-        }
-        at = g.scope_of(at)?;
-    }
+    std::iter::successors(Some(uid), |u| g.scope_of(*u)).find(|u| g.scope_of(*u) == scope)
 }
 
-/// A scope's full path from the root, as display names.
-fn scope_path(g: &Graph, scope: Uid) -> String {
-    let mut parts = vec![g.name(scope).unwrap_or("?").to_string()];
-    let mut at = scope;
-    while let Some(parent) = g.scope_of(at) {
-        parts.push(g.name(parent).unwrap_or("?").to_string());
-        at = parent;
-    }
+/// A node's full path from the root, as display names, so a listing says where the node is.
+fn path(g: &Graph, uid: Uid) -> String {
+    let mut parts: Vec<String> = std::iter::successors(Some(uid), |u| g.scope_of(*u)).map(|u| crate::named(g, u)).collect();
     parts.reverse();
     parts.join("/")
-}
-
-/// A node's full path, so an error listing says where the node is.
-fn node_path(g: &Graph, uid: Uid) -> String {
-    let name = crate::named(g, uid);
-    match g.scope_of(uid) {
-        Some(s) => format!("{}/{name}", scope_path(g, s)),
-        None => name,
-    }
 }
 
 /// How long an error has stood, to one decimal of a second.
@@ -78,7 +58,7 @@ pub fn patch(g: &Graph, scope: Option<Uid>) -> Result<String, String> {
     }
     let mut out = format!(
         "scope: {}\n",
-        scope.map_or("root".to_string(), |s| scope_path(g, s)),
+        scope.map_or("root".to_string(), |s| path(g, s)),
     );
 
     let member = members(g, scope);
@@ -135,7 +115,7 @@ pub fn errors(g: &Graph) -> Vec<Value> {
         .map(|uid| {
             serde_json::json!({
                 "node": crate::named(g, uid),
-                "path": node_path(g, uid),
+                "path": path(g, uid),
                 "error": g.last_error(uid).unwrap_or(""),
                 "standing": g.error_age(uid).map(|d| d.as_secs_f64()),
             })

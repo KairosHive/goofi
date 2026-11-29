@@ -542,10 +542,7 @@ fn strings(v: &Value) -> Vec<String> {
 fn render_help(h: &Value, style: &Style) -> String {
     if let Some(op) = h.get("op") {
         let (name, args, doc, answers) = (text::cell(&op["op"]), strings(&op["args"]), text::cell(&op["doc"]), text::cell(&op["answers"]));
-        let usage = match args.is_empty() {
-            true => format!("`{name}` takes no arguments"),
-            false => format!("`{name}` takes: {}", args.join(" ")),
-        };
+        let usage = usage_words(&name, &args);
         return match style.human {
             false => format!("{usage}\n\n{doc}\n\nanswers: {answers}"),
             true => format!(
@@ -563,13 +560,7 @@ fn render_help(h: &Value, style: &Style) -> String {
         if !style.human {
             let lines: Vec<String> = ops
                 .iter()
-                .map(|o| {
-                    let args = strings(&o["args"]);
-                    match args.is_empty() {
-                        true => format!("  `{}` takes no arguments", text::cell(&o["op"])),
-                        false => format!("  `{}` takes: {}", text::cell(&o["op"]), args.join(" ")),
-                    }
-                })
+                .map(|o| format!("  {}", usage_words(&text::cell(&o["op"]), &strings(&o["args"]))))
                 .chain(doors.iter().map(|d| format!("  `{d}` — the client's own door")))
                 .collect();
             return format!("under `{}`:\n{}", text::cell(&g["word"]), lines.join("\n"));

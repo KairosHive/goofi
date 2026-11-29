@@ -88,8 +88,3 @@ pub fn find_node_class<'py>(
         "no `goofi.SignalNode` or `goofi.GraphicsNode` subclass in the module"
     }))
 }
-
-/// Find + instantiate the node module's `Node` subclass (no args to `__init__`).
-pub fn instantiate<'py>(py: Python<'py>, module: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyAny>> {
-    find_node_class(py, module)?.0.call0()
-}

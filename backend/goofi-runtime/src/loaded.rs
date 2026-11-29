@@ -10,22 +10,22 @@ use goofi_core::node::{NodeManifest, ParamKey, Params};
 use goofi_sdk::node::abi::{collect, Bytes, Ctx, Segments, VTable};
 use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeError, NodeResult, Outputs};
 
-/// One loaded node type: its vtable and the manifest the host leaked from `goofi_describe`.
+/// One loaded node type: its vtable.
 pub struct Loaded {
     vtable: &'static VTable,
-    manifest: &'static NodeManifest,
 }
 
 impl Loaded {
     /// # Safety
     /// `library` was built by [`goofi_sdk::node::cdylib!`] at this SDK's version — its `goofi_version`
     /// was read and matched before this is called.
-    pub unsafe fn open(library: &'static libloading::Library, manifest: &'static NodeManifest) -> Result<Loaded, String> {
-        Ok(Loaded { vtable: goofi_build::vtable::<VTable>(library, c"goofi_host_node")?, manifest })
+    pub unsafe fn open(library: &'static libloading::Library) -> Result<Loaded, String> {
+        Ok(Loaded { vtable: goofi_build::vtable::<VTable>(library, c"goofi_host_node")? })
     }
 
-    pub fn instantiate(&self) -> Box<dyn Node> {
-        Box::new(CodecNode::new(self.raw(), in_slots(self.manifest)))
+    /// A fresh instance of the type `manifest` declares.
+    pub fn instantiate(&self, manifest: &'static NodeManifest) -> Box<dyn Node> {
+        Box::new(CodecNode::new(self.raw(), in_slots(manifest)))
     }
 
     /// A fresh instance, request bytes in and reply bytes out — what a hosted child forwards
