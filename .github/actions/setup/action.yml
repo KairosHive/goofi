@@ -25,10 +25,12 @@ runs:
         node-version: '24'
 
     # The frontend's packages, which `goofi-init` installs: a hit makes its `npm install` a check.
+    # Keyed on the manifest: the lock is not in the repository, and a file that is absent hashes
+    # to nothing, which is one key for ever.
     - uses: actions/cache@v4
       with:
         path: frontend/node_modules
-        key: frontend-npm-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+        key: frontend-npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
 
     # The bundles' packages, keyed on the requirement files goofi-init installs from.
     - uses: astral-sh/setup-uv@v7
@@ -76,11 +78,12 @@ runs:
     # so the cache is keyed on what can change them: the SDKs, the bundles, the build pipeline
     # and the lock. An exact hit saves nothing; a changed key starts from the last cache and
     # saves once. The nodes' own cargo target dir stays out: it is most of the bytes, and only a
-    # run whose key moved builds a node.
+    # run whose key moved builds a node. The pattern names the entries of `build`, not `build`:
+    # a directory that is matched goes to tar whole, and an exclusion below it does nothing.
     - uses: actions/cache@v4
       with:
         path: |
-          target/goofi-runtime/*/build
+          target/goofi-runtime/*/build/*
           !target/goofi-runtime/*/build/target
         key: goofi-runtime-${{ runner.os }}-${{ hashFiles('backend/**/*-sdk/**', 'backend/goofi-build/**', 'node-bundles/**', 'Cargo.lock', 'Cargo.toml') }}
         restore-keys: |

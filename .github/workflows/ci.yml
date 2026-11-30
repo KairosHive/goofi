@@ -66,7 +66,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: tests/e2e/node_modules
-          key: e2e-npm-${{ runner.os }}-${{ hashFiles('tests/e2e/package-lock.json') }}
+          key: e2e-npm-${{ runner.os }}-${{ hashFiles('tests/e2e/package.json') }}
       - run: npm install
         working-directory: tests/e2e
       - id: playwright
@@ -114,7 +114,9 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Windows with no cache at all (a new compiler, an evicted cache) provisions for 5 minutes and
+    # builds for 13 before it boots. A limit of 20 cut that run, and a cut run saves no cache.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
     steps:
       - uses: actions/checkout@v7
       # Windows only boots, so its build carries no debug info: the PDB is most of an MSVC link.
