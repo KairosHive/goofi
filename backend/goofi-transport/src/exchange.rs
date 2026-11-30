@@ -209,21 +209,24 @@ impl Exchange {
     /// The answer to request `seq`. With `by`, the wait is a stop's and ends at that deadline;
     /// without it, at the thread's halt.
     pub fn answer(&mut self, child: &mut goofi_supervisor::child::Child, seq: u32, by: Option<Instant>) -> Result<Vec<u8>, String> {
+        // What ends the wait is reported one read late: a child that answered and then exited is
+        // found gone before its answer is read, and the answer goes through first.
+        let mut ended: Option<Result<String, std::io::Error>> = None;
         loop {
             if let Some((_, frame)) = self.reply.read()?.filter(|(s, _)| *s == seq) {
                 return Ok(frame);
             }
-            // Checked AFTER reading, so a child that answered and then exited still gets its answer through.
-            check(child, by)?;
-            let line = self.line.as_mut().ok_or("the child's doorbell is not connected")?;
-            if let Err(e) = line.wait_until(Some(Instant::now() + SLICE)) {
+            match ended {
+                None => {}
+                Some(Ok(why)) => return Err(why),
                 // A peer that closed its doorbell is a child that died or is dying: its exit is
                 // the cause to report, the closed socket only how it was noticed.
-                if let Some(status) = child.ended_within(SLICE) {
-                    return Err(format!("the child exited: {status}"));
-                }
-                return Err(format!("the doorbell: {e}"));
+                Some(Err(e)) => return Err(child.ended_within(SLICE).map_or_else(|| format!("the doorbell: {e}"), |status| format!("the child exited: {status}"))),
             }
+            ended = match check(child, by) {
+                Err(why) => Some(Ok(why)),
+                Ok(()) => self.line.as_mut().ok_or("the child's doorbell is not connected")?.wait_until(Some(Instant::now() + SLICE)).err().map(Err),
+            };
         }
     }
 

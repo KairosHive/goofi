@@ -168,10 +168,14 @@ pub fn walled_home() {
 }
 
 /// Held by a situation that holds or counts SESSIONS of its own — a second record on the
-/// machine, a killed child's — so two of them never see each other's records.
-pub fn sole_session() -> std::sync::MutexGuard<'static, ()> {
+/// machine, a killed child's — so two of them never see each other's records: the mutex holds
+/// off this process's, the file's lock another test process's, as the sessions' base is the machine's.
+pub fn sole_session() -> (std::sync::MutexGuard<'static, ()>, std::fs::File) {
     static SOLE: goofi_supervisor::sync::Mutex<()> = goofi_supervisor::sync::Mutex::new(());
-    SOLE.lock()
+    let held = SOLE.lock();
+    let file = std::fs::File::create(std::env::temp_dir().join("goofi-test-sole.lock")).expect("the lock file");
+    file.lock().expect("the machine's lock");
+    (held, file)
 }
 
 /// The one session this test process holds, and the hub every slot and door is found through,
