@@ -140,8 +140,8 @@ impl Diff {
 /// runs on its mark alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
-    /// A binding was derived anew, or a node was born, reborn or removed: the variable
-    /// producer's ringers, the reducers' taps and the follower's expressions may have moved.
+    /// A binding was derived anew, a feed was edited, or a node was born, reborn or removed: the
+    /// variable producer's ringers, the reducers' taps and the follower's expressions may have moved.
     pub ringers: bool,
     /// The machines root moved.
     pub machines: bool,
@@ -1125,6 +1125,15 @@ impl Graph {
             .filter(|(uid, m)| m.values().any(|b| b.refs.iter().any(|r| reads(**uid, &r.target))))
             .map(|(uid, _)| *uid)
             .collect()
+    }
+
+    /// Whether an edited param is a feed's group or element: the variable it names rings the
+    /// node by them, and no binding moves when one is edited.
+    fn feed_edited(&self, edited: &[(Uid, ParamKey)]) -> bool {
+        edited.iter().any(|(uid, key)| {
+            let feeds = self.leaf(*uid).into_iter().flat_map(|leaf| goofi_core::node::feed_decls(leaf.manifest));
+            feeds.into_iter().any(|(_, group, d)| key.group == d.group && (key.name == group || key.name == d.name))
+        })
     }
 
     /// Whether `t`, as `consumer` reads it, names a param `edited` holds.
@@ -3219,7 +3228,7 @@ impl Graph {
         let derive: Vec<Uid> = derive.into_iter().collect::<HashSet<_>>().into_iter().collect();
         let rebound = self.derive_nodes(&derive, &diff.edited);
         let lives_moved = !born.is_empty() || !reborn.is_empty() || !gone.is_empty();
-        self.runtime.marks.ringers |= !rebound.is_empty() || lives_moved || self.runtime.binds_moved || redeliver;
+        self.runtime.marks.ringers |= !rebound.is_empty() || lives_moved || self.runtime.binds_moved || redeliver || self.feed_edited(&diff.edited);
         // A machine's node reads resolve through names, wires, generations and param values.
         self.runtime.marks.machines |= !self.machine_node_refs().is_empty()
             && (redeliver || lives_moved || diff.relinked || !diff.renamed.is_empty() || !diff.named.is_empty() || !diff.edited.is_empty());

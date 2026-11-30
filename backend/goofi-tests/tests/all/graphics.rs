@@ -108,14 +108,24 @@ fn shaders_render_on_the_gpu() {
     assert!(close(px(&frame, 31, 63), [0.25, 0.5, 1.0, 1.0]));
     // Step: a pad's sheet reaches the GPU through a VariableTexture node, a signal node whose
     // texture a shader takes off the wire: top row first, so the red painted over the top half is
-    // red there and clear below. The shader is wired first; the sheet is sent once.
+    // red there and clear below. The wire carries first, each sheet painted once the last left
+    // the node: a node's frame from before its reader subscribed is lost. Then ONE sheet.
     g.call("control add", j!({ "group": "paint", "kind": "paint", "element": "pad", "resolution": 4 }));
-    g.call("control paint", j!({ "group": "paint", "element": "pad", "ops": "fill #ff0000 : M 0 0 L 1000 0 L 1000 500 L 0 500 Z" }));
+    let paint = |ops: String| g.call("control paint", j!({ "group": "paint", "element": "pad", "ops": ops }));
     let var = g.add_ready("signal:VariableTexture");
     let sheet = g.add_ready("graphics:Math");
     g.link(var, "out", sheet, "input");
     g.set_param(var, "variable", "group", "paint");
     g.set_param(var, "variable", "element", "pad");
+    let (left, carried, mut sent) = (g.probe(var, "out"), g.probe(sheet, "out"), 0);
+    ticked(&g, "the wire to the shader", |_| {
+        if left.count() >= sent {
+            sent += 1;
+            paint(format!("fill #00{:02x}ff : M 0 0 L 1000 0 L 1000 1000 L 0 1000 Z", sent % 2 * 255));
+        }
+        carried.latest().filter(|d| shape(d) == vec![4, 4, 4] && px(d, 3, 3)[2] > 0.99)
+    });
+    paint("clear; fill #ff0000 : M 0 0 L 1000 0 L 1000 500 L 0 500 Z".into());
     drawn(&g, sheet, "the pad as a texture", |d| shape(d) == vec![4, 4, 4] && close(px(d, 0, 0), [1.0, 0.0, 0.0, 1.0]) && px(d, 3, 3)[3] < 0.01);
     g.call("node remove", j!({ "node": hex(sheet) }));
     g.call("node remove", j!({ "node": hex(var) }));
