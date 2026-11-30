@@ -8,7 +8,7 @@ use goofi_core::control;
 use goofi_core::ease::Curve;
 use goofi_core::variables::{is_valid_identifier, Control, ControlKind};
 use goofi_core::{Data, Face, Meta, MetaValue, Param, Value};
-use goofi_core::node::{EvalCtx, ExprEvaluator, Field, Local};
+use goofi_core::node::{EvalCtx, ExprEvaluator, ExprState, Field, Local};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -21,8 +21,10 @@ use crate::timeline::{Lanes, Recording, Take, Timeline, Track, RECORDING, TAKE};
 /// variables: they ride both frames as metadata, for the canvas to draw by.
 pub const OWN: [&str; 2] = ["state", "progress"];
 /// The metadata keys on a playhead's `state` and `progress` frames: the id of the state its
-/// flight left (empty at rest), and the patch second it arrived where it rests or is heading.
+/// flight left and the id of the transition it takes (both empty at rest), and the patch second
+/// it arrived where it rests or is heading.
 pub const META_PREV: &str = "prev";
+pub const META_TRANSITION: &str = "transition";
 pub const META_ARRIVED: &str = "arrived";
 
 /// What `sm('name')` answers an expression for a state: how many playheads rest in it, their names
@@ -429,17 +431,22 @@ impl Machine {
 }
 
 /// One expression as the machines run it: compiled once per text, what it reads by variable name.
+/// `state` is the cell of a text read for nobody, a track's input, as long as the text is held; a
+/// text read for a playhead keeps its state in the playhead's own cell.
+#[derive(Default)]
 struct Expr {
     rewritten: String,
     refs: Vec<VarRef>,
     id: Option<goofi_core::node::BindingId>,
     error: Option<String>,
+    state: ExprState,
 }
 
-/// A playhead's travel along a transition: the state it left, and when it left and lands, for
-/// `prev` and `progress`.
+/// A playhead's travel along a transition: the state it left, the transition it takes, and when
+/// it left and lands, for `prev`, `transition` and `progress`.
 struct Flight {
     from: String,
+    transition: String,
     start: f64,
     end: f64,
 }
@@ -526,6 +533,17 @@ struct Head {
     cursor: HashMap<String, usize>,
     /// Per transition out of the state with a condition: the condition read, and its truth as last read.
     gates: HashMap<String, (String, bool)>,
+    /// Per expression read for it in the state: what the text's functions that keep state keep,
+    /// for this rest as a gate is.
+    cells: std::cell::RefCell<HashMap<String, ExprState>>,
+}
+
+impl Head {
+    /// Forget what was armed in the state it leaves or arrives in anew.
+    fn disarm(&mut self) {
+        self.gates.clear();
+        self.cells.get_mut().clear();
+    }
 }
 
 struct Run {
@@ -714,18 +732,18 @@ impl Machines {
     }
 
     fn compile(&self, text: &str, rewrite: impl Fn(&str) -> Result<(String, Vec<VarRef>), goofi_core::node::ExprError>) -> Expr {
-        let none = |error: String| Expr { rewritten: String::new(), refs: Vec::new(), id: None, error: Some(error) };
+        let none = |error: String| Expr { error: Some(error), ..Expr::default() };
         let (rewritten, refs) = match rewrite(text) {
             Ok(r) => r,
             Err(e) => return none(e.0),
         };
         if expr_rewrite::is_bare(&rewritten) {
-            return Expr { rewritten, refs, id: None, error: None };
+            return Expr { rewritten, refs, ..Expr::default() };
         }
         match &self.evaluator {
             None => none("no expression evaluator available".to_string()),
             Some(ev) => match ev.compile(&rewritten) {
-                Ok(c) => Expr { rewritten, refs, id: Some(c.id), error: None },
+                Ok(c) => Expr { rewritten, refs, id: Some(c.id), ..Expr::default() },
                 Err(e) => none(e.0),
             },
         }
@@ -836,6 +854,7 @@ impl Machines {
                 // state alone, a landing the progress alone.
                 let mut meta = Meta::default();
                 meta.set(META_PREV, MetaValue::Str(head.flight.as_ref().map_or(String::new(), |f| f.from.clone())));
+                meta.set(META_TRANSITION, MetaValue::Str(head.flight.as_ref().map_or(String::new(), |f| f.transition.clone())));
                 meta.set(META_ARRIVED, MetaValue::Float(head.arrived));
                 out.push((format!("{ph}.state"), Data::string(name_of(&machine.states, &head.state), meta.clone())));
                 let progress = match &head.flight {
@@ -1031,8 +1050,13 @@ impl<'a> Ctx<'a> {
             let local = locals.iter().find(|(v, _)| v == var).map(|(_, l)| l).ok_or("no local")?;
             return goofi_core::node::mailbox::pick(local, index);
         }
+        let mut cells = me.map(|(head, _)| head.cells.borrow_mut());
+        let state = match &mut cells {
+            Some(cells) => &*cells.entry(text.to_string()).or_default(),
+            None => &e.state,
+        };
         match (self.evaluator, e.id) {
-            (Some(ev), Some(id)) => ev.eval(id, &EvalCtx { locals: &locals, t: self.now, range: (0.0, 1.0), state: None }).map_err(|e| e.0),
+            (Some(ev), Some(id)) => ev.eval(id, &EvalCtx { locals: &locals, t: self.now, range: (0.0, 1.0), state: Some(state) }).map_err(|e| e.0),
             _ => Err("no expression evaluator available".to_string()),
         }
     }
@@ -1147,7 +1171,7 @@ fn relocate(head: &mut Head, machine: &Machine, state: &str, ctx: &Ctx) {
 fn arm(head: &mut Head, machine: &Machine, ctx: &Ctx, fresh: bool) {
     if fresh {
         head.due = None;
-        head.gates.clear();
+        head.disarm();
     }
     let state = head.state.clone();
     let interval = interval_of(head, machine, ctx);
@@ -1241,8 +1265,8 @@ fn depart(head: &mut Head, machine: &Machine, id: &str, ctx: &Ctx) {
     }
     head.state = t.to.clone();
     head.due = None;
-    head.gates.clear();
-    head.flight = Some(Flight { from, start: ctx.now, end: ctx.now + t.duration });
+    head.disarm();
+    head.flight = Some(Flight { from, transition: id.to_string(), start: ctx.now, end: ctx.now + t.duration });
 }
 
 /// Take the requests stamped by this instant, land the flights done by it, then let what fires

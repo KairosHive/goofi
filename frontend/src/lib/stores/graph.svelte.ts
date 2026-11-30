@@ -131,7 +131,7 @@ export class GraphStore {
 		return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
 	});
 
-	/** The streams whose drop count MOVED on the last report, keyed `node/slot`. */
+	/** The streams whose drop count MOVED on the last report, keyed `uid/slot`. */
 	dropping = $state.raw<ReadonlySet<string>>(new Set());
 
 	/** What each stream's cumulative `dropped` was on the last report. */
@@ -365,7 +365,7 @@ export class GraphStore {
 		const now: Record<string, number> = {};
 		const moved = new Set<string>();
 		for (const s of status.streams) {
-			const key = `${s.node}/${s.slot}`;
+			const key = `${s.uid}/${s.slot}`;
 			now[key] = s.dropped;
 			if (s.dropped > (before[key] ?? s.dropped)) moved.add(key);
 		}

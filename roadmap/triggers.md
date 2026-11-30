@@ -3,8 +3,8 @@
 A trigger is an event a node runs on: it happened once, at an instant, and every node that
 listens runs once for it. goofi has no such thing today. A signal node runs on `autotrigger`,
 on a frame at a triggering input, or on the `common.trigger` pulse (`goofi_runtime::common`);
-a state machine says what happened through variable frames (`<playhead>.state`, `.prev`,
-`.progress`, `.arrived`) and `st().arrivals` and `st().departures` count what happened AT the
+a state machine says what happened through variable frames (`<playhead>.state` and
+`.progress`, with the flight's facts as their metadata) and `st().arrivals` and `st().departures` count what happened AT the
 instant they are read. A node that wants to act on a transition must read those on the tick
 that carries it: a node slower than the machine misses a short state, and a node faster than
 it sees one transition on several ticks. The same holds for a threshold crossing in a signal

@@ -722,6 +722,19 @@ test.describe('the control socket', () => {
 						await page.setViewportSize({ width, height: size.height });
 						await expect.poll(kept, `the tabs fit a bar ${width} px wide`).toBe(true);
 					}
+					// A chip that comes with no resize is planned for too: a node goes into error,
+					// and the tabs keep their room.
+					const lfo = await addReadyNode(page, 'LFO', [300, 300]);
+					const expression = (text: string) => rawCall(page, 'node param edit', { node: lfo, param: 'common/max_frequency', expression: text });
+					for (let width = 440; width <= 520; width += 8) {
+						await page.setViewportSize({ width, height: size.height });
+						await expect.poll(kept, `the tabs fit a bar ${width} px wide`).toBe(true);
+						await expression('@@@ not an expression @@@');
+						await expect(page.getByTestId('topbar-errors')).toBeVisible();
+						await expect.poll(kept, `the tabs fit a bar ${width} px wide beside the error chip`).toBe(true);
+						await expression('');
+						await expect(page.getByTestId('topbar-errors')).toHaveCount(0);
+					}
 				} finally {
 					await page.setViewportSize(size);
 					await closeAddedTab(page);

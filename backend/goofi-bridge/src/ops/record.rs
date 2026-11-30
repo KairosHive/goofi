@@ -8,7 +8,7 @@ use goofi_graph::{Graph, Uid};
 
 op!(Status, "record status", 0, NoArgs,
     "Whether a recording runs, where it writes, and every armed stream's health: frames written, frames dropped, and how full its buffer is. The one read a panel, an agent and a test all use.",
-    "{running: bool, folder: string | null, elapsed: number | null, streams: [{node, slot, engine, file, frames, dropped, fill}], error: null} — `error` is what the `record_changed` event puts a failed finalize in; a status read always answers null");
+    "{running: bool, folder: string | null, elapsed: number | null, streams: [{uid, slot, engine, file, frames, dropped, fill}], error: null} — `error` is what the `record_changed` event puts a failed finalize in; a status read always answers null");
 
 op!(Arm, "record arm", 1, ArmArgs {
     pub output: Endpoint,
@@ -44,7 +44,7 @@ op!(Stop, "record stop", 0, NoArgs,
 /// The recorder's name for one armed output slot: the node's identity, plus the engine behind it.
 pub(crate) fn stream_id(g: &Graph, uid: Uid, slot: &str) -> goofi_record::StreamId {
     let engine = g.node_type(uid).and_then(|ty| g.type_engine(&ty)).unwrap_or("signal");
-    goofi_record::StreamId { uid, node: crate::named(g, uid), slot: slot.to_string(), engine }
+    goofi_record::StreamId { uid, slot: slot.to_string(), engine }
 }
 
 /// The slot half of an endpoint, for a label: the node is where the user is looking already.

@@ -191,7 +191,8 @@ export interface HarnessRoster {
 
 /** One armed stream, as the recorder reports it. `fill` is the buffer's occupancy, 0…1. */
 export interface RecordStreamStatus {
-	node: string;
+	/** The node's uid, which a rename leaves as it is. */
+	uid: string;
 	slot: string;
 	engine: string;
 	file: string;

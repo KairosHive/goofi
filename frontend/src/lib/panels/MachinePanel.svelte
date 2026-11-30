@@ -18,6 +18,7 @@
 	import FlowCanvas from '$lib/editor/FlowCanvas.svelte';
 	import MachineInspector from '$lib/machine/MachineInspector.svelte';
 	import PlayheadDots from '$lib/machine/PlayheadDots.svelte';
+	import { laneOf } from '$lib/machine/geometry';
 	import StateCard from '$lib/machine/StateCard.svelte';
 	import TransitionEdge from '$lib/machine/TransitionEdge.svelte';
 	import { GRID } from '$lib/editor/nodeMetrics';
@@ -107,12 +108,7 @@
 		const boxes = sel.nodes(panelId);
 		// A `*` transition has no box to leave from; it is listed under every state and fired there.
 		const drawn = Object.entries(m.transitions).filter(([, t]) => t.from in m.states && t.to in m.states);
-		// The transitions between one pair of boxes, either way, take lanes side by side.
-		const pairKey = (t: { from: string; to: string }): string => [t.from, t.to].sort().join('|');
-		const lanes = new Map<string, string[]>();
-		for (const [id, t] of drawn) lanes.set(pairKey(t), [...(lanes.get(pairKey(t)) ?? []), id]);
 		flowEdges = drawn.map(([id, t]) => {
-			const siblings = lanes.get(pairKey(t))!;
 			return {
 				id,
 				source: t.from,
@@ -123,8 +119,7 @@
 				selected: selected.has(id),
 				data: {
 					summary: summary(m, id),
-					k: siblings.indexOf(id),
-					n: siblings.length,
+					offset: laneOf(m, id),
 					// The label shows while the transition or either of its boxes is selected.
 					labelled: selected.has(id) || boxes.has(t.from) || boxes.has(t.to),
 					onPick: (e: MouseEvent) => {

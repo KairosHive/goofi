@@ -50,10 +50,10 @@ fn start(g: &goofi_tests::Goofi, payload: serde_json::Value) -> String {
     g.call("record start", payload)["folder"].as_str().expect("a folder").to_string()
 }
 
-/// The sum of `key` over the streams `record status` lists, of `node` alone where one is named.
-fn streams_sum(g: &goofi_tests::Goofi, node: Option<&str>, key: &str) -> u64 {
+/// The sum of `key` over the streams `record status` lists, of the node `uid` alone where one is named.
+fn streams_sum(g: &goofi_tests::Goofi, uid: Option<&str>, key: &str) -> u64 {
     let status = g.call("record status", j!({}));
-    status["streams"].as_array().into_iter().flatten().filter(|e| node.is_none_or(|n| e["node"] == n)).filter_map(|e| e[key].as_u64()).sum()
+    status["streams"].as_array().into_iter().flatten().filter(|e| uid.is_none_or(|u| e["uid"] == u)).filter_map(|e| e[key].as_u64()).sum()
 }
 
 #[test]
@@ -63,11 +63,12 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     let time = std::sync::Arc::new(Time::new());
     let hub = goofi_tests::hub();
     let rec = std::sync::Arc::new(goofi_record::Recorder::new(time.clone(), hub.clone()));
-    let id = goofi_record::StreamId { uid: goofi_core::node::Uid(1), node: "src".into(), slot: "out".into(), engine: "signal" };
+    let id = goofi_record::StreamId { uid: goofi_core::node::Uid(1), slot: "out".into(), engine: "signal" };
     // An arming, as the settled graph would name it: the queue its frames ride, and how its
     // frames are dated.
     let armed = |queue: &str, engine: &'static str, timeline: goofi_record::Timeline| goofi_record::Armed {
         id: goofi_record::StreamId { engine, ..id.clone() },
+        node: "src".into(),
         service: queue.into(),
         depth: 64,
         timeline,
@@ -375,7 +376,8 @@ fn a_video_loses_no_frame_to_its_encoders_start_and_keeps_real_time() {
     // Armed as the settled graph arms a graphics slot: on the queue depth the engine sends at.
     let depth = goofi_transport::record_depth("graphics");
     rec.arm(vec![goofi_record::Armed {
-        id: goofi_record::StreamId { uid: goofi_core::node::Uid(1), node: "stage".into(), slot: "out".into(), engine: "graphics" },
+        id: goofi_record::StreamId { uid: goofi_core::node::Uid(1), slot: "out".into(), engine: "graphics" },
+        node: "stage".into(),
         service: "test-rec-film".into(),
         depth,
         timeline: goofi_record::Timeline::Measured,
@@ -480,14 +482,14 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     assert_eq!(g.refuse("record start", j!({ "root": root.path() })), "record start: a recording already runs");
 
     // The drain is what makes an armed slot reach the disk: nothing here writes a frame by hand.
-    let frames = |g: &goofi_tests::Goofi, node: &str| streams_sum(g, Some(node), "frames");
+    let frames = |g: &goofi_tests::Goofi, uid: &str| streams_sum(g, Some(uid), "frames");
     let src_name = g.name(&src);
-    g.until("the armed slot to reach the disk", |g| (frames(g, &src_name) > 0).then_some(()));
+    g.until("the armed slot to reach the disk", |g| (frames(g, &src) > 0).then_some(()));
     // A re-armed node's new stream, writing, with the stream the disarm departed closed: that one
     // writes what its queue already held, on its own thread, and the status lists it until it is done.
-    let alone = |g: &goofi_tests::Goofi, node: &str| -> bool {
+    let alone = |g: &goofi_tests::Goofi, uid: &str| -> bool {
         let status = g.call("record status", j!({}));
-        let mine: Vec<&serde_json::Value> = status["streams"].as_array().into_iter().flatten().filter(|e| e["node"] == j!(node)).collect();
+        let mine: Vec<&serde_json::Value> = status["streams"].as_array().into_iter().flatten().filter(|e| e["uid"] == j!(uid)).collect();
         mine.len() == 1 && mine[0]["frames"].as_u64().unwrap_or(0) > 0
     };
 
@@ -496,8 +498,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let late_hex = goofi_tests::hex(late);
     g.ready(late);
     g.call("record arm", j!({ "output": goofi_tests::ep(&late_hex, "out") }));
-    let late_name = g.name(&late_hex);
-    g.until("the late arm to reach the disk", |g| (frames(g, &late_name) > 0).then_some(()));
+    g.until("the late arm to reach the disk", |g| (frames(g, &late_hex) > 0).then_some(()));
 
     // Step: a rebirth is a real discontinuity, so it is a NEW file and the manifest says why.
     let mine = |folder: &str, node: &str| -> Vec<serde_json::Value> {
@@ -515,7 +516,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // lists it open until then.
     g.until("the reborn slot to write a second file", |g| {
         let held = mine(&folder, &src_name);
-        (held.len() >= 2 && held[0]["closed_because"].is_string() && frames(g, &src_name) > 0).then_some(())
+        (held.len() >= 2 && held[0]["closed_because"].is_string() && frames(g, &src) > 0).then_some(())
     });
     let held = mine(&folder, &src_name);
     assert_eq!(held[0]["closed_because"], j!("reborn"), "the manifest names why the second file began");
@@ -538,7 +539,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.call("record arm", j!({ "output": goofi_tests::ep(&shader_hex, "out") }));
     g.until("the armed shader to reach the encoder", |g| {
         goofi_tests::render(g, 1);
-        (frames(g, &shader_name) >= 4).then_some(())
+        (frames(g, &shader_hex) >= 4).then_some(())
     });
     assert!(stages(&g) > idle, "arming is what puts the stage in demand");
 
@@ -550,10 +551,10 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         (mine(&folder, &shader_name).len() >= 2).then_some(())
     });
     assert_eq!(mine(&folder, &shader_name)[0]["closed_because"], j!("resized"), "{:?}", mine(&folder, &shader_name)[0]);
-    let so_far = frames(&g, &shader_name);
+    let so_far = frames(&g, &shader_hex);
     g.until("the second video to hold frames of its own", |g| {
         goofi_tests::render(g, 1);
-        (frames(g, &shader_name) >= so_far + 4).then_some(())
+        (frames(g, &shader_hex) >= so_far + 4).then_some(())
     });
     g.call("record disarm", j!({ "output": goofi_tests::ep(&shader_hex, "out") }));
     // The ENGINE closes what a disarm departed, so the re-arm below is a new file rather than a
@@ -566,33 +567,33 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // Step: a machine that cannot encode costs the GRAPHICS stream and nothing else. The stream
     // carries the error in the recording's own status, and the recording carries on.
     g.state.recorder.set_encoders(std::sync::Arc::new(NoEncoder));
-    let before = frames(&g, &src_name);
+    let before = frames(&g, &src);
     g.call("record arm", j!({ "output": goofi_tests::ep(&shader_hex, "out") }));
-    let stream_error = |g: &goofi_tests::Goofi, node: &str| -> Option<String> {
-        g.call("record status", j!({}))["streams"].as_array()?.iter().find(|e| e["node"] == j!(node))?["error"].as_str().map(str::to_string)
+    let stream_error = |g: &goofi_tests::Goofi, uid: &str| -> Option<String> {
+        g.call("record status", j!({}))["streams"].as_array()?.iter().find(|e| e["uid"] == j!(uid))?["error"].as_str().map(str::to_string)
     };
     let said = g.until("the stream to say what it could not record", |g| {
         goofi_tests::render(g, 1);
-        stream_error(g, &shader_name)
+        stream_error(g, &shader_hex)
     });
     assert!(said.contains(NoEncoder::WHY), "the error names the package to install: {said}");
     assert_eq!(g.call("record status", j!({}))["running"], j!(true), "one stream's failure ends nothing");
-    g.until("the signal streams to keep recording through it", |g| (frames(g, &src_name) > before).then_some(()));
+    g.until("the signal streams to keep recording through it", |g| (frames(g, &src) > before).then_some(()));
     g.call("record disarm", j!({ "output": goofi_tests::ep(&shader_hex, "out") }));
     g.until("the error to go with the arming that caused it", |g| {
         goofi_tests::render(g, 1);
-        stream_error(g, &shader_name).is_none().then_some(())
+        stream_error(g, &shader_hex).is_none().then_some(())
     });
 
     g.call("record disarm", j!({ "output": goofi_tests::ep(&src, "out") }));
     assert!(g.doc()["nodes"][&src]["record"].as_array().is_none_or(|r| r.is_empty()), "disarming empties the node's record");
-    g.until("the disarmed stream to leave the take", |g| (frames(g, &src_name) == 0).then_some(()));
+    g.until("the disarmed stream to leave the take", |g| (frames(g, &src) == 0).then_some(()));
 
     // Step: a stream whose disk refused a frame is dead for THAT arming only: what follows is
     // refused rather than counted as written, and a re-arm starts afresh and writes.
     let refused = |folder: &str| mine(folder, &src_name).iter().any(|e| e["closed_because"].as_str().is_some_and(|w| w.starts_with("the frame could not be written")));
     g.call("record arm", j!({ "output": goofi_tests::ep(&src, "out") }));
-    g.until("the re-armed slot to reach the disk", |g| alone(g, &src_name).then_some(()));
+    g.until("the re-armed slot to reach the disk", |g| alone(g, &src).then_some(()));
     // Onto the slot's own queue, as the node would put it: the recorder is what refuses it.
     let unwritable = goofi_core::Data::functional(Vec::new(), goofi_core::Meta::new());
     let queue = {
@@ -603,13 +604,13 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     };
     assert!(g.state.hub.sender(&queue, goofi_transport::record_depth("signal")).send(goofi_core::record::Frame::Data(unwritable)), "the queue takes what the recorder cannot write");
     g.until("the refused frame to end the stream", |_| refused(&folder).then_some(()));
-    let late_before = frames(&g, &late_name);
-    g.until("a sweep after the end", |g| (frames(g, &late_name) > late_before).then_some(()));
-    assert_eq!(frames(&g, &src_name), 0, "a frame the dead lane refused is not a frame written");
+    let late_before = frames(&g, &late_hex);
+    g.until("a sweep after the end", |g| (frames(g, &late_hex) > late_before).then_some(()));
+    assert_eq!(frames(&g, &src), 0, "a frame the dead lane refused is not a frame written");
     assert_eq!(g.call("record status", j!({}))["running"], j!(true), "one stream's end ends nothing");
     g.call("record disarm", j!({ "output": goofi_tests::ep(&src, "out") }));
     g.call("record arm", j!({ "output": goofi_tests::ep(&src, "out") }));
-    g.until("the re-armed slot to reach the disk again", |g| alone(g, &src_name).then_some(()));
+    g.until("the re-armed slot to reach the disk again", |g| alone(g, &src).then_some(()));
     g.call("record disarm", j!({ "output": goofi_tests::ep(&src, "out") }));
 
     // Step: a load whose source cannot be read ends nothing — the recording runs on. A manifest
@@ -726,7 +727,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     let closing_folder = start(&g, j!({ "root": root.path() }));
     g.until("both streams to reach the disk", |g| {
         goofi_tests::render(g, 1);
-        (frames(g, &src_name) > 0 && frames(g, &shader_name) > 0).then_some(())
+        (frames(g, &src) > 0 && frames(g, &shader_hex) > 0).then_some(())
     });
     let went = AtomicBool::new(false);
     let mut next_folder = None;
@@ -745,11 +746,11 @@ fn arming_survives_a_rewire_and_rides_the_document() {
                 return;
             }
             g.call("node state", j!({ "node": &src }));
-            let seen = frames(&g, &src_name);
-            while frames(&g, &src_name) <= seen && std::time::Instant::now() < deadline {
+            let seen = frames(&g, &src);
+            while frames(&g, &src) <= seen && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
-            went.store(frames(&g, &src_name) > seen && !release.load(Ordering::Relaxed), Ordering::Relaxed);
+            went.store(frames(&g, &src) > seen && !release.load(Ordering::Relaxed), Ordering::Relaxed);
         });
         // The ENGINE closes what a disarm departed, so the finalize begins on a tick: nothing in
         // this scope reaches `finish` unless something keeps the graphics engine running.
@@ -796,7 +797,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.call("record arm", j!({ "output": goofi_tests::ep(&fast_hex, "out") }));
     let third = start(&g, j!({ "root": root.path() }));
     let fast_name = g.name(&fast_hex);
-    g.until("the third recording to be writing", |g| (frames(g, &fast_name) > 0).then_some(()));
+    g.until("the third recording to be writing", |g| (frames(g, &fast_hex) > 0).then_some(()));
     // The recorder HELD parks every worker, so the producer publishes far past the 64 the queue
     // holds while nothing reads it.
     let reached = {
@@ -809,7 +810,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         g.state.recorder.hold(false);
         reached
     };
-    g.until("the departing feed to be drained and closed", |g| (frames(g, &fast_name) == 0).then_some(()));
+    g.until("the departing feed to be drained and closed", |g| (frames(g, &fast_hex) == 0).then_some(()));
     g.call("record stop", j!({}));
 
     let entry = mine(&third, &fast_name).pop().expect("one stream");
@@ -840,13 +841,13 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // ONE drive, then a wait: a poll that drives again outruns the drain by fifty to one.
     goofi_tests::drive(&g, 4_800);
     g.until("the audio engine's blocks to reach the disk", |g| {
-        (frames(g, &osc_name) >= 4_800 && frames(g, &gain_name) >= 4_800).then_some(())
+        (frames(g, &osc_hex) >= 4_800 && frames(g, &gain_hex) >= 4_800).then_some(())
     });
     // A wav counts SAMPLES, which is what a wav holds — 480 blocks of the engine's 64. Waited for
     // rather than slept on: the drain is a thread, and a busy machine parks it past any sleep.
     goofi_tests::drive(&g, 64 * 480);
     g.until("every block to reach the disk", |g| {
-        (frames(g, &osc_name) >= 4_800 + 480 * 64).then_some(())
+        (frames(g, &osc_hex) >= 4_800 + 480 * 64).then_some(())
     });
     g.call("record stop", j!({}));
 
@@ -929,7 +930,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.call("record arm", j!({ "output": goofi_tests::ep(&osc_hex, "out") }));
     let sixth = start(&g, j!({ "root": root.path() }));
     goofi_tests::drive(&g, 4_800);
-    g.until("the second audio recording to reach the disk", |g| (frames(g, &osc_name) >= 64).then_some(()));
+    g.until("the second audio recording to reach the disk", |g| (frames(g, &osc_hex) >= 64).then_some(()));
     g.call("record stop", j!({}));
     let later = blocks_of(&sixth, &mine(&sixth, &osc_name).pop().expect("the second entry"));
     let apart = later[0].1 - held[0].1;
@@ -950,17 +951,17 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     // Step: a block the recorder could not take is one it COUNTS. It carries its own number, so the
     // gap says how many went — one rebuilt at the drain would close it silently.
     let seventh = start(&g, j!({ "root": root.path() }));
-    let dropped = |g: &goofi_tests::Goofi| streams_sum(g, Some(&osc_name), "dropped");
+    let dropped = |g: &goofi_tests::Goofi| streams_sum(g, Some(&osc_hex), "dropped");
     // The file has to be OPEN across the loss, or a truncated head would read as a late start
     // rather than as a gap.
     goofi_tests::drive(&g, 64 * 16);
-    g.until("the overflow recording to be writing", |g| (frames(g, &osc_name) == 64 * 16).then_some(()));
+    g.until("the overflow recording to be writing", |g| (frames(g, &osc_hex) == 64 * 16).then_some(()));
     // Held as above, the recorder leaves a burst to the queue, which keeps its newest `capacity`
     // blocks. A worker mid-frame when the hold came took one first, and is held again.
     let capacity = goofi_transport::record_depth("audio") as u64;
     let burst = capacity * 3 / 2;
     let lost = g.until("a burst the held queue kept its depth of", |g| {
-        let (kept, lost) = (frames(g, &osc_name) / 64, dropped(g));
+        let (kept, lost) = (frames(g, &osc_hex) / 64, dropped(g));
         g.state.recorder.hold(true);
         {
             let mut graph = g.graph();
@@ -976,7 +977,7 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         }
         g.state.recorder.hold(false);
         let (kept, lost) = g.until("every block of the burst to be accounted for", |g| {
-            let (k, l) = (frames(g, &osc_name) / 64 - kept, dropped(g) - lost);
+            let (k, l) = (frames(g, &osc_hex) / 64 - kept, dropped(g) - lost);
             (k + l == burst).then_some((k, l))
         });
         (kept <= capacity).then(|| {
@@ -1061,6 +1062,32 @@ fn an_armed_signal_slot_loses_no_tick_to_the_viewer_plane() {
         .map(|line| line["meta"]["index"].as_u64().expect("the engine stamps every frame"))
         .collect();
     assert!((from..=to).all(|i| seen.contains(&i)), "the recording queue loses no tick: {from}..={to} in {seen:?}");
+}
+
+#[test]
+fn a_stream_keeps_its_status_under_its_uid_when_its_node_is_renamed() {
+    let g = goofi_tests::Goofi::new();
+    let source = g.add("_TestConst");
+    let hex = goofi_tests::hex(source);
+    g.ready(source);
+    g.call("record arm", j!({ "output": goofi_tests::ep(&hex, "out") }));
+    let root = tempfile::tempdir().expect("a temp root");
+    let folder = start(&g, j!({ "root": root.path() }));
+    let frames = |g: &goofi_tests::Goofi, uid: &str| -> Option<u64> {
+        g.call("record status", j!({}))["streams"].as_array()?.iter().find(|s| s["uid"] == j!(uid) && s["slot"] == "out")?["frames"].as_u64()
+    };
+    let before = g.until("the armed slot to reach the disk", |g| frames(g, &hex).filter(|&n| n > 0));
+    g.call("node edit", j!({ "node": &hex, "name": "renamed" }));
+    g.until("the renamed node's stream to write on under its uid", |g| frames(g, &hex).filter(|&n| n > before));
+    // The stream is the node's, not the name's: the next arming leaves its file open.
+    let late = g.add("_TestConst");
+    g.ready(late);
+    let late = goofi_tests::hex(late);
+    g.call("record arm", j!({ "output": goofi_tests::ep(&late, "out") }));
+    g.until("the late arm to reach the disk", |g| frames(g, &late).filter(|&n| n > 0));
+    g.call("record stop", j!({}));
+    let files: Vec<serde_json::Value> = manifest_at(&folder)["streams"].as_array().expect("streams").iter().filter(|e| e["uid"] == j!(hex)).cloned().collect();
+    assert_eq!(files.len(), 1, "a rename ends no file: {files:?}");
 }
 
 #[test]
@@ -1172,14 +1199,12 @@ fn record_streams(g: &goofi_tests::Goofi, outputs: &[(goofi_tests::Uid, &str)], 
     let root = tempfile::tempdir().expect("a temp root").keep();
     let folder = g.call("record start", j!({ "root": root }))["folder"].as_str().expect("a folder").to_string();
     start();
-    let names: Vec<String> = outputs.iter().map(|(uid, _)| g.name(&goofi_tests::hex(*uid))).collect();
     let frames = |g: &goofi_tests::Goofi| -> Vec<u64> {
         let status = g.call("record status", j!({}));
         outputs
             .iter()
-            .zip(&names)
-            .map(|((_, slot), name)| {
-                status["streams"].as_array().into_iter().flatten().filter(|s| s["node"] == name.as_str() && s["slot"] == *slot).filter_map(|s| s["frames"].as_u64()).sum()
+            .map(|(uid, slot)| {
+                status["streams"].as_array().into_iter().flatten().filter(|s| s["uid"] == goofi_tests::hex(*uid) && s["slot"] == *slot).filter_map(|s| s["frames"].as_u64()).sum()
             })
             .collect()
     };

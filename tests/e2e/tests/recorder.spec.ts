@@ -87,7 +87,8 @@ test('recorder refreshes after patch load and reconnect', async ({ page }, testI
 	await armSocketControl(page);
 	await openApp(page);
 	const node = await addNode(page, 'signal:Quantize', [30, 60]);
-	await rawCall(page, 'record arm', { output: `${node}/out` });
+	const lfo = await addReadyNode(page, 'LFO', [30, 260]);
+	for (const output of [`${node}/out`, `${lfo}/out`]) await rawCall(page, 'record arm', { output });
 	await setPanelType(page, 'recorder');
 	const toggle = page.getByTestId('recorder-toggle');
 	const root = testInfo.outputPath('recordings');
@@ -95,6 +96,13 @@ test('recorder refreshes after patch load and reconnect', async ({ page }, testI
 	try {
 		expect((await rawCall(page, 'record start', { root })).error).toBeUndefined();
 		await expect(toggle).toHaveText('Stop');
+		// A row keeps its stream's frame count when its node is renamed during the take.
+		const written = page.locator(`[data-testid="recorder-stream"][data-output="${lfo}/out"]`).getByTitle('Frames written');
+		const frames = async (): Promise<number> => Number(await written.innerText());
+		await expect.poll(frames).toBeGreaterThan(0);
+		expect((await rawCall(page, 'node edit', { node: lfo, name: 'renamed' })).error).toBeUndefined();
+		const before = await frames();
+		await expect.poll(frames).toBeGreaterThan(before);
 		expect((await rawCall(page, 'session save', { path })).error).toBeUndefined();
 		expect((await rawCall(page, 'session load', { path })).error).toBeUndefined();
 		await expect(toggle).toHaveText('Start');

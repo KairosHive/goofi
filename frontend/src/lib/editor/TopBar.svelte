@@ -12,7 +12,7 @@
 	import { patchName } from '$lib/api/patchFile';
 	import { activeOrOnlyEditor } from '$lib/panels/editorCommands';
 	import { sameKeys } from './slotProximity';
-	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import type { MenuItem } from 'panelty';
 	import { createWidthCache, planOverflow, type OverflowItem } from 'panelty';
 	import { IconButton, Badge, Button, Icon, StatusDot, ContextMenu } from '$lib/ui';
@@ -233,9 +233,22 @@
 
 	$effect(() => {
 		const bar = barEl;
-		if (!bar || !zoneEl || !actionsEl) return;
-		const ro = new ResizeObserver(replan);
-		ro.observe(bar);
+		const zone = zoneEl;
+		const actions = actionsEl;
+		if (!bar || !zone || !actions) return;
+		// What the plan measures is what it watches: the bar, each resident of the zone and of its
+		// actions, and each tab. One that comes, goes or changes width replans, whatever moved it.
+		const ro = new ResizeObserver((seen) => {
+			if (seen.some((e) => e.target !== bar)) widthCache.invalidate();
+			replan();
+		});
+		const watch = (): void => {
+			const tabs = bar.querySelector('[data-testid="workspace-tabs"]')?.children ?? [];
+			for (const el of [bar, ...zone.children, ...actions.children, ...tabs]) ro.observe(el);
+		};
+		const mo = new MutationObserver(watch);
+		mo.observe(bar, { childList: true, subtree: true });
+		watch();
 		// `untrack`: replan reads `spilled`, so a tracked call makes this effect its own dependency.
 		untrack(replan);
 		// The first measurement can land before the webfont, which no resize afterwards reports.
@@ -248,25 +261,8 @@
 		return () => {
 			live = false;
 			ro.disconnect();
+			mo.disconnect();
 		};
-	});
-
-	// Content changes width without a resize. The `tick()` lets the sibling tab strip render first;
-	// `strip` is what it draws, so a layout edit inside a tab does not replan.
-	const strip = $derived(`${ws.state.activeWorkspaceId}\n${ws.state.workspaces.map((w) => w.name).join('\n')}`);
-	$effect(() => {
-		void pluginHeaders.entries;
-		void g.savePath;
-		void g.unsavedChanges;
-		void hudActive;
-		void heard;
-		void rec.running;
-		void dropping;
-		void hs.instances.length;
-		void pr.peers.length;
-		void strip;
-		widthCache.invalidate();
-		void tick().then(replan);
 	});
 
 	/** The canvas commands, overflow-resident at every width. They address the active editor — or,

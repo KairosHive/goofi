@@ -22,6 +22,7 @@ pub(crate) fn armed(g: &Graph) -> Vec<Armed> {
                 depth: goofi_transport::record_depth(id.engine),
                 timeline: if id.engine == "audio" { Timeline::Derived } else { Timeline::Measured },
                 quality: output.quality,
+                node: crate::named(g, uid),
                 id,
             });
         }

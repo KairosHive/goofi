@@ -522,8 +522,8 @@ fn a_rename_moves_a_name_and_nothing_of_the_run() {
         let frame = g.call("node snapshot", j!({ "output": format!("variables/{playhead}.progress") }));
         (frame["meta"]["prev"].clone(), frame["meta"]["arrived"].clone())
     };
-    let left = flight(&g, "lead");
-    assert_eq!(left.0, j!(top), "the flight left the state the playhead rested in");
+    // The snapshot is a reducer that can be one behind the store, so it is polled.
+    let left = g.until("the flight to have left the state the playhead rested in", |g| Some(flight(g, "lead")).filter(|(prev, _)| *prev == j!(top)));
     g.call("machine state edit", j!({ "machine": m, "name": "top", "to": "peak" }));
     g.call("machine state edit", j!({ "machine": m, "name": "low", "to": "floor" }));
     g.call("machine playhead edit", j!({ "machine": m, "name": "lead", "to": "solo" }));
@@ -772,6 +772,113 @@ fn an_envelope_scales_a_states_value_from_a_playheads_arrival_and_a_transition_e
     m.jump(13.0, "m", "p", "still");
     m.advance(13.0, &none);
     assert_eq!(&gain_at(&mut m, 14.5), &Data::number(0.0));
+    assert!(m.take_errors().is_empty());
+}
+
+/// The transition a frame's flight takes, off its metadata under the key the canvas reads: empty
+/// at rest.
+fn transition_of(d: &Data) -> String {
+    match d.meta().get("transition") {
+        Some(goofi_core::MetaValue::Str(s)) => s.clone(),
+        other => panic!("no transition on the frame: {other:?}"),
+    }
+}
+
+#[test]
+fn a_flight_names_the_transition_it_takes_and_a_rest_names_none() {
+    // Two transitions from A to B: the state it left cannot tell them apart, the transition can.
+    let ev = Arc::new(PyExprEvaluator::new().unwrap());
+    let model = stepped(j!({ "m": {
+        "states": {
+            "A": { "mode": "expression", "expression": "-1" },
+            "B": { "mode": "expression", "expression": "-1" },
+            "C": { "mode": "expression", "expression": "-1" }
+        },
+        "transitions": {
+            "ab": { "from": "A", "to": "B", "duration": 1.0 },
+            "ab2": { "from": "A", "to": "B", "duration": 1.0 },
+            "bc": { "from": "B", "to": "C", "duration": 1.0 }
+        },
+        "playheads": { "p": { "start": "A" } }
+    } }));
+    let none = |t: &Target| Err(format!("{t:?} is not readable here"));
+    let mut m = Machines::default();
+    m.configure(model, Default::default(), Some(ev));
+    let taken = |w: &[(String, Data)]| (written(w, "p.state").as_str().unwrap().to_string(), transition_of(written(w, "p.state")), transition_of(written(w, "p.progress")));
+    let at = |state: &str, transition: &str| (state.to_string(), transition.to_string(), transition.to_string());
+    assert_eq!(taken(&m.advance(0.0, &none)), at("A", ""), "at rest");
+    m.fire(1.0, "m", "p", "ab2");
+    assert_eq!(taken(&m.advance(1.0, &none)), at("B", "ab2"), "in flight");
+    // A transition taken out of a flight redirects it, and the frame names the new one.
+    m.fire(1.5, "m", "p", "bc");
+    assert_eq!(taken(&m.advance(1.5, &none)), at("C", "bc"), "redirected");
+    assert_eq!(taken(&m.advance(3.0, &none)), at("C", ""), "landed");
+    // A jump out of a flight is an arrival: no transition.
+    m.jump(4.0, "m", "p", "A");
+    m.advance(4.0, &none);
+    m.fire(5.0, "m", "p", "ab");
+    assert_eq!(taken(&m.advance(5.0, &none)), at("B", "ab"));
+    m.jump(5.5, "m", "p", "C");
+    assert_eq!(taken(&m.advance(5.5, &none)), at("C", ""), "jumped");
+    assert!(m.take_errors().is_empty());
+}
+
+#[test]
+fn a_condition_keeps_the_state_of_a_function_that_keeps_one() {
+    // `gte()` keeps what it saw: on a param it opens on the edge of its input. A condition is the
+    // same expression, so the edge of the gate fires the transition.
+    let ev = Arc::new(PyExprEvaluator::new().unwrap());
+    let model = stepped(j!({ "m": {
+        "states": {
+            "A": { "mode": "expression", "expression": "-1" },
+            "B": { "mode": "expression", "expression": "-1" }
+        },
+        "transitions": { "ab": { "from": "A", "to": "B", "condition": "gte(vars.desk.gate, decay=0.5) > 0" } },
+        "playheads": { "p": { "start": "A" } }
+    } }));
+    let gate = std::cell::Cell::new(0.0);
+    let read = |t: &Target| match t {
+        Target::Variable { key } if key == "desk.gate" => Ok(Local::Frame(Data::number(gate.get()))),
+        t => Err(format!("{t:?} is not readable here")),
+    };
+    let mut m = Machines::default();
+    m.configure(model, Default::default(), Some(ev));
+    assert_eq!(written(&m.advance(0.0, &read), "p.state").as_str().unwrap(), "A");
+    assert_eq!(written(&m.advance(1.0, &read), "p.state").as_str().unwrap(), "A", "no edge yet");
+    gate.set(1.0);
+    assert_eq!(written(&m.advance(2.0, &read), "p.state").as_str().unwrap(), "B", "the edge opens the gate");
+    assert!(m.take_errors().is_empty());
+
+    // What the function keeps is the playhead's, for one rest, as a condition's truth is. Two
+    // playheads read one text over their own records, and neither fires on the name the other
+    // read; a playhead that arrives starts anew, so the envelope that brought it there is not
+    // what the next edge is read against.
+    let model = stepped(j!({
+        "names": {
+            "states": { "A": { "mode": "expression", "expression": "-1" }, "B": { "mode": "expression", "expression": "-1" } },
+            "transitions": { "ab": { "from": "A", "to": "B", "condition": "gte(me.name, decay=1000) > 0" } },
+            "playheads": { "p": { "start": "A" }, "q": { "start": "A" } }
+        },
+        "rests": {
+            "states": { "A": { "mode": "expression", "expression": "-1" }, "B": { "mode": "expression", "expression": "-1" } },
+            "transitions": {
+                "ab": { "from": "A", "to": "B", "condition": "gte(vars.desk.gate, decay=1000) > 0" },
+                "ba": { "from": "B", "to": "A", "condition": "gte(vars.desk.gate, decay=1000) > 0" }
+            },
+            "playheads": { "r": { "start": "A" } }
+        }
+    }));
+    let mut m = Machines::default();
+    m.configure(model, Default::default(), Some(Arc::new(PyExprEvaluator::new().unwrap())));
+    let mut states = |gate_at: f64, now: f64| {
+        gate.set(gate_at);
+        let w = m.advance(now, &read);
+        ["p.state", "q.state", "r.state"].map(|name| written(&w, name).as_str().unwrap().to_string())
+    };
+    assert_eq!(states(0.0, 0.0), ["A", "A", "A"]);
+    assert_eq!(states(1.0, 1.0), ["A", "A", "B"], "the edge takes `r` over, and no name is an edge");
+    assert_eq!(states(0.0, 2.0), ["A", "A", "B"]);
+    assert_eq!(states(1.0, 3.0), ["A", "A", "A"], "the next edge takes `r` back");
     assert!(m.take_errors().is_empty());
 }
 

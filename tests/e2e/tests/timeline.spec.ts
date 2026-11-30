@@ -556,7 +556,7 @@ test('tracks are stacked, hidden per panel, edited by gesture, and play on the c
 		await bpm.fill('60');
 		await bpm.press('Enter');
 		await expect.poll(() => clock(page, 'bpm')).toBe(60);
-		// The section is the clock's own, and no variable: `clock set` says what it is.
+		// The section is the clock's own: `clock set` says what it is.
 		const section = async (): Promise<[number, number] | null> => (await rawCall(page, 'clock set', {})).result.section;
 		const span = async (): Promise<number> => {
 			const now = await section();
@@ -604,6 +604,14 @@ test('tracks are stacked, hidden per panel, edited by gesture, and play on the c
 		await mark();
 		await ruler.click({ position: { x: axis.width * 0.75, y: 4 } });
 		await expect.poll(span).toBe(0);
+		// A section that another client sets shows in the open panel, and goes when that client
+		// clears it.
+		await rawCall(page, 'clock set', { section: [start, start + 1] });
+		await expect(panel.getByTestId('timeline-loop')).toBeVisible();
+		await expect(panel.getByTestId('clock-loop')).toBeVisible();
+		await rawCall(page, 'clock set', { section: [0, 0] });
+		await expect(panel.getByTestId('timeline-loop')).toHaveCount(0);
+		await expect(panel.getByTestId('clock-loop')).toHaveCount(0);
 
 		// The timeline's length is the `dur` field, a variable: with one, a double click on the
 		// ruler looks at that much.

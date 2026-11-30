@@ -47,16 +47,17 @@ const LEAVE_WAIT: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StreamId {
     pub uid: Uid,
-    pub node: String,
     pub slot: String,
     pub engine: &'static str,
 }
 
-/// One armed output, as the settled graph names it: the queue its frames ride, how deep, how its
-/// frames are dated, and the quality a video of it is encoded at.
+/// One armed output, as the settled graph names it: the node's name, which a file takes at its
+/// opening, the queue its frames ride, how deep, how its frames are dated, and the quality a video
+/// of it is encoded at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Armed {
     pub id: StreamId,
+    pub node: String,
     pub service: String,
     pub depth: usize,
     pub timeline: Timeline,
@@ -72,7 +73,8 @@ pub struct Status {
 
 #[derive(serde::Serialize)]
 pub struct StreamStatus {
-    pub node: String,
+    /// The node's uid, in hex: a rename leaves it as it is.
+    pub uid: String,
     pub slot: String,
     pub engine: &'static str,
     pub file: String,
@@ -232,7 +234,8 @@ impl Recorder {
 
     /// The streams to record, whole: the settled graph's armed outputs. A stream named here and
     /// not before gets a worker on its queue; one no longer named has its worker close its file and
-    /// leave, after what the queue already holds; one named under a new queue is reborn.
+    /// leave, after what the queue already holds; one named under a new queue is reborn. One that
+    /// stays takes the node's name and the quality as they are now, for the next file it opens.
     pub fn arm(self: &Arc<Self>, armed: Vec<Armed>) {
         let mut workers = self.workers.lock();
         let mut departing = self.departing.lock();
@@ -241,7 +244,7 @@ impl Recorder {
             let wanted = armed.iter().find(|a| a.id == id);
             match wanted {
                 Some(a) if a.service == handle.armed.lock().service => {
-                    handle.armed.lock().quality = a.quality;
+                    *handle.armed.lock() = a.clone();
                     workers.insert(id, handle);
                 }
                 Some(_) => departing.push(handle.leave("reborn")),
@@ -419,7 +422,7 @@ impl Recorder {
                     return None;
                 }
                 Some(StreamStatus {
-                    node: id.node.clone(),
+                    uid: id.uid.to_hex(),
                     slot: id.slot.clone(),
                     engine: id.engine,
                     file: entry.map(|e| e.file.clone()).unwrap_or_default(),

@@ -93,7 +93,7 @@ impl Entry {
         };
         Entry {
             file: file.to_string(),
-            node: armed.id.node.clone(),
+            node: armed.node.clone(),
             slot: armed.id.slot.clone(),
             uid: armed.id.uid.to_hex(),
             engine: armed.id.engine,

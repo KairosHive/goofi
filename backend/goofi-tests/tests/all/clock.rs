@@ -50,7 +50,7 @@ fn the_position_pauses_jumps_and_restarts_and_the_run_time_goes_on() {
         (now < std::mem::replace(&mut last, now)).then_some(())
     });
     assert!(g.stays(|g| time(g) < 0.2), "the position stays under its length");
-    // A section loops the position inside it, and is the clock's own: no variable holds it.
+    // A section loops the position inside it.
     g.call("variable entry edit", j!({ "name": "clock.length", "value": 20.0 }));
     g.call("clock set", j!({ "playing": false, "time": 0.0 }));
     assert_eq!(g.call("clock set", j!({ "section": [1.0, 1.2] }))["section"], j!([1.0, 1.2]));
@@ -91,6 +91,24 @@ fn the_position_pauses_jumps_and_restarts_and_the_run_time_goes_on() {
     assert_eq!((number(&g, "clock.playing"), number(&g, "clock.bpm")), (1.0, 90.0), "the clock plays, and its tempo rode the file");
     assert!(time(&g) < 50.0, "the position began again");
     assert!(g.call("clock set", j!({}))["section"].is_null(), "a section is of the patch that was");
+}
+
+#[test]
+fn the_variables_say_the_section_every_client_sets() {
+    let g = Goofi::new();
+    let section = |g: &Goofi| (number(g, "clock.from"), number(g, "clock.to"));
+    assert_eq!(section(&g), (0.0, 0.0), "no section at boot");
+    g.call("clock set", j!({ "section": [1.0, 3.0] }));
+    assert_eq!(section(&g), (1.0, 3.0));
+    g.call("clock set", j!({ "section": [0.0, 0.0] }));
+    assert_eq!(section(&g), (0.0, 0.0));
+    // A load clears the section, and the variables with it.
+    g.call("clock set", j!({ "section": [1.0, 3.0] }));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("section.gfi");
+    g.call("session save", j!({ "path": path.to_string_lossy() }));
+    g.call("session load", j!({ "path": path.to_string_lossy() }));
+    assert_eq!(section(&g), (0.0, 0.0), "a section is of the patch that was");
 }
 
 #[test]

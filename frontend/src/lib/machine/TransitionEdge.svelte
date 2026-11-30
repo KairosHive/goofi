@@ -5,18 +5,18 @@
      only while the transition or one of its boxes is selected. -->
 <script lang="ts">
 	import { BaseEdge, EdgeLabel, useStore, type EdgeProps } from '@xyflow/svelte';
-	import { course, lane, marked } from './geometry';
+	import { course, marked } from './geometry';
 	import { cardBox } from './layout';
 
 	let { id, source, target, selected, data }: EdgeProps = $props();
-	const d = $derived(data as { summary: string; k: number; n: number; labelled: boolean; onPick: (e: MouseEvent) => void });
+	const d = $derived(data as { summary: string; offset: number; labelled: boolean; onPick: (e: MouseEvent) => void });
 
 	const store = useStore();
 	const geometry = $derived.by(() => {
 		const a = cardBox(store.nodes, source);
 		const b = cardBox(store.nodes, target);
 		if (!a || !b) return null;
-		const c = course(a, b, lane(d.k, d.n, source, target));
+		const c = course(a, b, d.offset);
 		return { d: marked(c), label: c.at(0.5) };
 	});
 </script>

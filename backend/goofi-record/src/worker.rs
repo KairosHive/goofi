@@ -69,7 +69,7 @@ pub(crate) fn spawn(rec: &Arc<Recorder>, armed: Armed) -> Option<Handle> {
         leave: Mutex::new(None),
         event: receiver.event(),
     });
-    let name = format!("goofi-record {}/{}", armed.id.node, armed.id.slot);
+    let name = format!("goofi-record {}/{}", armed.node, armed.id.slot);
     let armed = Arc::new(Mutex::new(armed));
     let (weak, held, said) = (Arc::downgrade(rec), armed.clone(), shared.clone());
     let thread = goofi_supervisor::worker::spawn(name, move || run(weak, receiver, held, said)).ok()?;
@@ -151,7 +151,7 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
     }
     if open.is_none() {
         let t0_utc = rec.time.utc_at(at);
-        let stem = format!("{}-{}__{}Z", a.id.node, a.id.slot, goofi_supervisor::timing::stamp_nanos(t0_utc));
+        let stem = format!("{}-{}__{}Z", a.node, a.id.slot, goofi_supervisor::timing::stamp_nanos(t0_utc));
         let encoders = rec.encoders();
         let file = take.free_name(&stem, kind.extension(&*encoders));
         let channels = meta.channels().dims().next().map(|(_, c)| c.len());

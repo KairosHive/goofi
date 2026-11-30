@@ -95,8 +95,9 @@ export function playheadsOf(m: MachineView) {
 		// a landing the progress frame alone, so the later arrival of the two is the one that holds.
 		const flight = variableFrame(`${p}.progress`)?.meta ?? {};
 		const prev = String(flight.prev ?? '');
+		const transition = String(flight.transition ?? '');
 		const arrived = Math.max(Number(flight.arrived ?? 0), Number(variableFrame(`${p}.state`)?.meta.arrived ?? 0));
-		return { id, p, color: dotColor(color, i), state: stateOf(m, id), prev, progress, arrived, flying: prev !== '' && progress < 1 };
+		return { id, p, color: dotColor(color, i), state: stateOf(m, id), prev, transition, progress, arrived, flying: prev !== '' && progress < 1 };
 	});
 }
 

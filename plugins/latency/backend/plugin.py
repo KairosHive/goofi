@@ -298,7 +298,7 @@ async def locate(ctx, r: Run) -> None:
     r.folder = Path(status["folder"])
     for h in r.hops:
         for s in status["streams"]:
-            if s["node"] == h.name and s["slot"] == h.slot_out and s["file"]:
+            if s["uid"] == h.uid and s["slot"] == h.slot_out and s["file"]:
                 h.path = r.folder / Path(s["file"]).with_suffix(".jsonl")
     r.csv = r.folder / "latency.csv"
 

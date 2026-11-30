@@ -1,6 +1,6 @@
 <!-- Every playhead as a coloured dot: at rest on its state's top edge, in the order it arrived;
-     in flight along the transition's course from the state it left to `.state` at `.progress`. Where
-     it came from and when it arrived are no variables: they ride the `state` and `progress` frames
+     in flight along the course of the transition it takes, on that transition's lane, from the state
+     it left to `.state` at `.progress`. Where it came from, how and when it arrived are no variables: they ride the `state` and `progress` frames
      as metadata, each frame carrying the facts as of its own write. Rendered inside
      a front ViewportPortal, so flow units are its pixels. A glide between two frames of ONE flight
      keeps it smooth at the cap; a new course, or coming to rest, is a new element, so a dot never
@@ -9,7 +9,7 @@
 	import type { Node } from '@xyflow/svelte';
 	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { watchVariables } from '$lib/stores/variableValues.svelte';
-	import { course } from './geometry';
+	import { course, laneOf } from './geometry';
 	import { DOCK, DOT, cardBox } from './layout';
 	import { playheadsOf, playheadVariables } from './model';
 
@@ -36,13 +36,13 @@
 		}
 		const from = cardBox(nodes, w.prev);
 		if (!from) return { x: to.x + DOCK.x, y: to.y };
-		const { x, y } = course(from, to).at(w.progress);
+		const { x, y } = course(from, to, laneOf(m, w.transition)).at(w.progress);
 		return { x, y };
 	}
 </script>
 
 <div class="dots" data-testid="playhead-dots">
-	{#each where as w (`${w.id}:${w.flying ? `${w.prev}>${w.state}` : `rest:${w.state}`}`)}
+	{#each where as w (`${w.id}:${w.flying ? w.transition : `rest:${w.state}`}`)}
 		{@const p = at(w)}
 		{#if p}
 			<div

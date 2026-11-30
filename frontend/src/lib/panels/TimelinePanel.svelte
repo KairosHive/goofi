@@ -56,7 +56,7 @@
 	const vertical = $derived(tall > wide);
 
 	// ---- the clock.
-	watchVariables(() => [...['time', 'playing', 'bpm', 'length'].map((n) => `clock.${n}`), ...Object.values(g.timeline).map((t) => `${t.name}.recording`)]);
+	watchVariables(() => [...['time', 'playing', 'bpm', 'length', 'from', 'to'].map((n) => `clock.${n}`), ...Object.values(g.timeline).map((t) => `${t.name}.recording`)]);
 	function clock(name: string): number {
 		const v = variableValue(`clock.${name}`);
 		return typeof v === 'number' ? v : 0;
@@ -66,21 +66,11 @@
 	const spb = $derived(beatSeconds(clock('bpm')));
 	/** The clock's position, in beats. */
 	const beat = $derived(clock('time') / spb);
-	/** The section the clock loops in, in seconds as the clock holds it: the clock's own, and no
-	 * variable. In beats it is `loop`. */
-	let looped = $state<[number, number] | null>(null);
-	const loop = $derived<[number, number] | null>(looped && [looped[0] / spb, looped[1] / spb]);
+	/** The section the clock loops in, in beats; none where it ends at 0. */
+	const loop = $derived<[number, number] | null>(clock('to') > 0 ? [clock('from') / spb, clock('to') / spb] : null);
 	const steer = (to: { playing?: boolean; time?: number }): void => void g.op('clock set', to).catch(fail('Set clock'));
 	/** Mark the section the clock loops in, from and to in beats; with no length, clear it. */
-	const setLoop = (from: number, to: number): void =>
-		void g
-			.op<{ section: [number, number] | null }>('clock set', { section: [from * spb, to * spb] })
-			.then((r) => (looped = r.section))
-			.catch(fail('Set loop'));
-	void g
-		.op<{ section: [number, number] | null }>('clock set', {})
-		.then((r) => (looped = r.section))
-		.catch(() => {});
+	const setLoop = (from: number, to: number): void => void g.op('clock set', { section: [from * spb, to * spb] }).catch(fail('Set loop'));
 
 	// ---- the view: the beats of the axis this panel looks at.
 	/** Where everything there is ends, in beats: the timeline's length, or without one the tracks'

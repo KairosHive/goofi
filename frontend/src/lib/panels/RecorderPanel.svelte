@@ -98,9 +98,7 @@
 		g.armed.map((a) => {
 			const node = g.nodeById(a.uid);
 			const label = node?.name ?? a.uid;
-			const st = rec.streams.find(
-				(s) => (s.node === label || s.node === a.uid) && s.slot === a.slot
-			);
+			const st = rec.streams.find((s) => s.uid === a.uid && s.slot === a.slot);
 			return {
 				uid: a.uid,
 				slot: a.slot,
@@ -109,7 +107,7 @@
 				video: node?.output_slots?.[a.slot] === 'TEXTURE',
 				frames: st?.frames ?? 0,
 				dropped: st?.dropped ?? 0,
-				losing: g.dropping.has(`${st?.node ?? label}/${a.slot}`),
+				losing: g.dropping.has(`${a.uid}/${a.slot}`),
 				fill: st?.fill ?? 0,
 				error: st?.error
 			};

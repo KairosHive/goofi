@@ -145,7 +145,7 @@ op!(PlayheadAdd, "machine playhead add", 2, PlayheadAddArgs {
     pub color: Option<String>,
     pub start: String,
 },
-    "Add a playhead, starting in state `start`. Its name is its variable group: `vars.<name>.<attribute>`, or `sm('<name>').<attribute>` for every attribute, and the machine's own `vars.<name>.state` (the state it is in, or is moving to) and `.progress` (0..1 along the transition, 1 at rest); the state a flight left and the second it arrived ride those frames as metadata, for the canvas, not as variables. The group is the machine's: locked whole, written by the machine alone, removed with the playhead. Without a name, use the first free playhead0/playhead1/... name. `color` is what the canvas draws it as.",
+    "Add a playhead, starting in state `start`. Its name is its variable group: `vars.<name>.<attribute>`, or `sm('<name>').<attribute>` for every attribute, and the machine's own `vars.<name>.state` (the state it is in, or is moving to) and `.progress` (0..1 along the transition, 1 at rest); the state a flight left, the transition it takes and the second it arrived ride those frames as metadata, for the canvas, not as variables. The group is the machine's: locked whole, written by the machine alone, removed with the playhead. Without a name, use the first free playhead0/playhead1/... name. `color` is what the canvas draws it as.",
     "{id, name} — the playhead as stored");
 
 op!(PlayheadEdit, "machine playhead edit", 2, PlayheadEditArgs {

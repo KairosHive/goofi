@@ -319,6 +319,8 @@ pub static SYSTEM_VARIABLES: &[VariableDef] = &[
     VariableDef { name: "clock.length", value: || Data::number(0.0), doc: "The timeline's length in beats: the clock's position restarts from 0 when it reaches it. 0 is endless, the position counts up from the load.", ephemeral: false },
     VariableDef { name: "clock.time", value: || Data::number(0.0), doc: "The clock's position in seconds: what `t` is. `clock set` pauses and places it.", ephemeral: true },
     VariableDef { name: "clock.playing", value: || Data::number(1.0), doc: "Whether the clock's position plays: 0 while it is paused.", ephemeral: true },
+    VariableDef { name: "clock.from", value: || Data::number(0.0), doc: "Where the section the clock's position loops in begins, in seconds; 0 where there is none. `clock set` sets it.", ephemeral: true },
+    VariableDef { name: "clock.to", value: || Data::number(0.0), doc: "Where the section the clock's position loops in ends, in seconds; 0 where there is none. `clock set` sets it.", ephemeral: true },
 ];
 
 /// Python's keywords, plus goofi's own namespace token `variables`. A regex reads each as an

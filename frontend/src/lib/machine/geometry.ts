@@ -1,3 +1,5 @@
+import type { MachineView } from '$lib/crdt/graphDoc';
+
 /** A transition's course between two state boxes, in FLOW units: a straight line from centre to
  * centre cut at each border, or a loop off the right side when a state re-enters itself. The edge
  * draws it and the playhead dots fly along it, so both agree on every point. */
@@ -67,11 +69,21 @@ export function course(from: Box, to: Box, offset = 0): Course {
  * so the labels of a pair clear each other on a short line too. */
 export const LANE_GAP = 44;
 
-/** A transition's lane among the `n` between its pair of boxes: how far off the centre line it
- * runs, in the pair's one frame so the two directions take opposite sides. */
-export function lane(k: number, n: number, source: string, target: string): number {
-	const side = source <= target ? 1 : -1;
-	return side * (k - (n - 1) / 2) * LANE_GAP;
+/** Transition `id`'s lane among those drawn between its pair of states, either way: how far off
+ * the centre line its course runs, in the pair's one frame so the two directions take opposite
+ * sides. Its edge is drawn on it, and a playhead in flight on it flies along it; one not drawn,
+ * a `*` transition, has none. */
+export function laneOf(m: Pick<MachineView, 'states' | 'transitions'>, id: string): number {
+	const t = m.transitions[id];
+	if (!t) return 0;
+	const pair = (u: { from: string; to: string }): string => [u.from, u.to].sort().join('|');
+	const siblings = Object.entries(m.transitions)
+		.filter(([, u]) => u.from in m.states && u.to in m.states && pair(u) === pair(t))
+		.map(([sibling]) => sibling);
+	const k = siblings.indexOf(id);
+	if (k < 0) return 0;
+	const side = t.from <= t.to ? 1 : -1;
+	return side * (k - (siblings.length - 1) / 2) * LANE_GAP;
 }
 
 /** A loop out of the right side and back in, bulging past the box by LOOP_R. */
