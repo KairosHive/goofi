@@ -90,7 +90,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     assert_eq!(halves.len(), 2 * shape.iter().product::<usize>(), "two bytes per sample, not four");
     let back = goofi_codec::decode(&frame).expect("the half-float hop decodes");
     let goofi_core::Value::Array(a) = back.value() else { panic!("an array") };
-    assert!(a.as_bytes().chunks_exact(4).all(|b| f32::from_le_bytes(b.try_into().unwrap()).abs() <= 1.0),
+    assert!(a.as_bytes().as_chunks::<4>().0.iter().all(|b| f32::from_le_bytes(*b).abs() <= 1.0),
             "a unit LFO's samples, widened");
 
     // Step: a page that declares a slow display is served no faster than it paints, however fast

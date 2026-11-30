@@ -182,7 +182,7 @@ impl ArrayStore {
     }
     /// The samples, each a little-endian f32.
     pub fn values(&self) -> impl Iterator<Item = f32> + '_ {
-        self.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.as_bytes().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b))
     }
     pub fn ndim(&self) -> usize {
         self.shape.len()

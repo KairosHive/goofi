@@ -15,7 +15,7 @@ op!(OpList, "op list", 0, OpListArgs {
 
 op!(OpVocabulary, "op vocabulary", 0, NoArgs,
     "The words the ops and a patch are written in, and what this goofi is: its version and protocol, the data types and what each feeds, the panel types, the viewer kinds, the sub-patch boundary types, the node tags, the control widgets, what an expression can call, and the example patches goofi ships. With `op list --doc` and `library list --full` it is everything a reference of goofi is written from.",
-    "{version, protocol_version, rust_toolchain, data_types: [{name, feeds, engine_local}], panel_types: [{id, title, icon, accepts_node, doc}], default_panel_type, viewer_kinds: [{id, dtype, draws, accepts, doc}], boundary_types: [{type, dir, dtype}], boundary_slot, scope_type, tags, control_kinds: [{id, draws}], expression: {builtins: [{name, kind, scope, signature, doc, args}], math, math_constants}, examples: [{slug, label, blurb}]}");
+    "{version, protocol_version, data_types: [{name, feeds, engine_local}], panel_types: [{id, title, icon, accepts_node, doc}], default_panel_type, viewer_kinds: [{id, dtype, draws, accepts, doc}], boundary_types: [{type, dir, dtype}], boundary_slot, scope_type, tags, control_kinds: [{id, draws}], expression: {builtins: [{name, kind, scope, signature, doc, args}], math, math_constants}, examples: [{slug, label, blurb}]}");
 
 op!(OpComplete, "op complete", 1, OpCompleteArgs {
     pub line: Option<String>,
@@ -64,7 +64,6 @@ impl ReadOp for OpVocabulary {
         let mut words = crate::vocab::catalog();
         words["version"] = json!(env!("CARGO_PKG_VERSION"));
         words["protocol_version"] = json!(crate::schemas::PROTOCOL_VERSION);
-        words["rust_toolchain"] = json!(crate::schemas::rust_toolchain());
         words["examples"] = crate::schemas::example_list();
         Ok(words)
     }

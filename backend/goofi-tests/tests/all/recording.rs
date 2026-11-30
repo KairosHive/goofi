@@ -145,7 +145,7 @@ fn a_recording_is_a_folder_of_files_their_own_tools_open() {
     let (head, body) = npy(&bytes);
     assert!(head.contains("'descr': '<f4'") && head.contains("(44,)"), "{head}");
     let values: Vec<f32> =
-        body.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four"))).collect();
+        body.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     assert_eq!(values.len(), 44, "eight frames of four, then two of six");
     assert_eq!(values[0], 0.0, "{values:?}");
     assert_eq!(values[28], 7.0, "the last frame of the first shape: {values:?}");
@@ -861,8 +861,8 @@ fn arming_survives_a_rewire_and_rides_the_document() {
         assert_eq!(&bytes[8..12], b"WAVE", "…and it says so in its own header");
         assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 3, "IEEE float, which is what a sample is");
         let samples: Vec<f32> = bytes[44..]
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")))
+            .as_chunks::<4>().0.iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         let mut held = Vec::new();
         let mut at = 0usize;
@@ -1161,7 +1161,7 @@ fn taken(file: &std::path::Path) -> (Vec<String>, Vec<String>) {
     let body: Vec<String> = match file.extension().and_then(|e| e.to_str()) {
         Some("npy") => {
             let (_, samples) = goofi_core::replay::read_npy(&std::fs::read(file).expect("the npy")).expect("an npy");
-            samples.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap()).to_bits().to_string()).collect()
+            samples.as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes(*v).to_bits().to_string()).collect()
         }
         // A row's first cell is its instant, which a replay keeps only to the run it lands on.
         Some("csv") => std::fs::read_to_string(file).expect("the csv").lines().map(|l| l.split_once(',').map_or("", |(_, r)| r).to_string()).collect(),

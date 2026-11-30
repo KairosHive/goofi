@@ -449,8 +449,8 @@ pub(crate) fn pictures(gpu: &Gpu, buffers: &[(wgpu::Buffer, (u32, u32))]) -> Vec
             let texel = texel_bytes(crate::gpu::FORMAT);
             let mut bytes = Vec::with_capacity(size.0 as usize * size.1 as usize * 16);
             for row in texels.chunks_exact(padded_row(size.0, texel) as usize) {
-                for half in row[..(size.0 * texel) as usize].chunks_exact(2) {
-                    bytes.extend(half::f16::from_bits(u16::from_le_bytes([half[0], half[1]])).to_f32().to_le_bytes());
+                for half in row[..(size.0 * texel) as usize].as_chunks::<2>().0 {
+                    bytes.extend(half::f16::from_bits(u16::from_le_bytes(*half)).to_f32().to_le_bytes());
                 }
             }
             drop(texels);

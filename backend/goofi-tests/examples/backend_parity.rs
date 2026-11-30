@@ -37,8 +37,8 @@ impl Node for NativeMul {
             return Ok(());
         };
         let mut buf = Vec::with_capacity(s.as_bytes().len());
-        for c in s.as_bytes().chunks_exact(4) {
-            let x = f32::from_le_bytes(c.try_into().unwrap());
+        for c in s.as_bytes().as_chunks::<4>().0 {
+            let x = f32::from_le_bytes(*c);
             buf.extend_from_slice(&(x * 2.0 + 1.0).to_le_bytes());
         }
         let data = Data::array_f32(s.shape().to_vec(), buf, d.meta().clone())?;

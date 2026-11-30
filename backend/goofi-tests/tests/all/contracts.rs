@@ -138,7 +138,7 @@ fn every_op_and_vocabulary_row_is_well_formed_documented_and_reachable() {
     // The same tables are an op's reply, with what this goofi is: a reference is written from it.
     let words = Goofi::new().call("op vocabulary", j!({}));
     assert_eq!(words["version"], j!(env!("CARGO_PKG_VERSION")));
-    assert!(words["protocol_version"].as_i64().is_some_and(|v| v > 0) && words["rust_toolchain"].is_string(), "{words}");
+    assert!(words["protocol_version"].as_i64().is_some_and(|v| v > 0), "{words}");
     let ids = |rows: &Value, key: &str| -> Vec<String> { rows.as_array().unwrap().iter().map(|r| r[key].as_str().unwrap().to_string()).collect() };
     assert_eq!(ids(&words["panel_types"], "id"), vocab::PANEL_TYPES.iter().map(|p| p.id).collect::<Vec<_>>());
     assert_eq!(ids(&words["viewer_kinds"], "id"), vocab::VIEWER_KINDS.iter().map(|k| k.id).collect::<Vec<_>>());

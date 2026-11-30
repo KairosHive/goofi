@@ -72,7 +72,7 @@ fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
     let header = String::from_utf8_lossy(&bytes[10..10 + hlen]).to_string();
     assert!(header.contains("'descr': '<f4'") && header.contains("(16,)"), "{header}");
     let (_, raw) = goofi_core::replay::read_npy(&bytes).expect("an NPY");
-    let vals: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+    let vals: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
     assert!(vals.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "the unit sine, raw: {vals:?}");
     assert_eq!(snap["meta"]["sfreq"], 64.0, "meta rides the snapshot: {snap}");
     assert!(snap["meta"]["procstart"].as_f64().is_some(), "…and so does the frame's run: {snap}");

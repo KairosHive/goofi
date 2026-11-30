@@ -206,7 +206,7 @@ pub fn raster(sheet: &[f32], width: u32, height: u32, ops: &[Op]) -> Result<Vec<
     }
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let data: Vec<u8> = sheet
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .flat_map(|t| {
             let c = ColorU8::from_rgba(byte(t[0]), byte(t[1]), byte(t[2]), byte(t[3])).premultiply();
             [c.red(), c.green(), c.blue(), c.alpha()]

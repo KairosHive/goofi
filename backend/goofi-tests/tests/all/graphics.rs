@@ -385,10 +385,10 @@ fn shaders_render_on_the_gpu() {
     // A whole drive of it: one that straddles the texture's arrival still opens on zeros.
     let (rgba, chans) = ticked(&g, "the texture's channels as channels, opaque throughout", |g| {
         let (x, c) = drive(g, 480);
-        (c == 4 && x.chunks_exact(4).all(|t| (t[3] - 1.0).abs() < 0.01)).then_some((x, c))
+        (c == 4 && x.as_chunks::<4>().0.iter().all(|t| (t[3] - 1.0).abs() < 0.01)).then_some((x, c))
     });
     assert_eq!(chans, 4, "a texture is RGBA, so it crosses as four");
-    let lanes = |c: usize| rgba.chunks_exact(4).map(|t| t[c]).collect::<Vec<f32>>();
+    let lanes = |c: usize| rgba.as_chunks::<4>().0.iter().map(|t| t[c]).collect::<Vec<f32>>();
     let red = lanes(0);
     assert!(red.iter().any(|v| *v < 0.1) && red.iter().any(|v| *v > 0.9), "the gradient sweeps: {} .. {}",
             red.iter().copied().fold(f32::INFINITY, f32::min), red.iter().copied().fold(0.0f32, f32::max));
@@ -681,7 +681,7 @@ fn shaders_render_on_the_gpu() {
     size(&g, life, 64, 64);
     let grid = g.probe(life, "out");
     let alive = || grid.latest().filter(|d| shape(d) == vec![64, 64, 4])
-        .map(|d| f32s(&d).chunks_exact(4).map(|t| t[0]).sum::<f32>() / 4096.0);
+        .map(|d| f32s(&d).as_chunks::<4>().0.iter().map(|t| t[0]).sum::<f32>() / 4096.0);
     let sown = ticked(&g, "a generation off the grid", |_| alive().filter(|v| *v > 0.0));
     assert!(sown < 0.5, "a 35% seed, not a grid that came up full: {sown}");
     let settled = g.until("the population thins and holds", |g| {

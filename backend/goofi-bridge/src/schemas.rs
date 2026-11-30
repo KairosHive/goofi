@@ -19,11 +19,6 @@ pub(crate) fn example_list() -> Value {
     serde_json::from_str::<Value>(EXAMPLES).expect("the compiled example manifest")["examples"].take()
 }
 
-/// The compiler this build is gated with: the channel `rust-toolchain.toml` pins.
-pub(crate) fn rust_toolchain() -> Option<&'static str> {
-    include_str!("../../../rust-toolchain.toml").lines().find_map(|l| l.strip_prefix("channel = \"")?.strip_suffix('"'))
-}
-
 /// A param descriptor's shared half: the declaration's help and default, and the source record's
 /// state. An empty source text is `null`, and a param with no record is a constant.
 #[derive(Serialize, TS)]

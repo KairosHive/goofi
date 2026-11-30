@@ -161,7 +161,7 @@ pub fn walled_home() {
         #[cfg(feature = "embed")]
         goofi_runtime::python::inproc::configure_embedded();
         // Under THIS binary's target dir.
-        let target = std::env::current_exe().ok().and_then(|e| e.ancestors().nth(3).map(Path::to_path_buf));
+        let target = profile_dir().and_then(|profile| profile.parent().map(Path::to_path_buf));
         let nested = target.unwrap_or_else(std::env::temp_dir).join("goofi-test-cargo-target");
         std::env::set_var("CARGO_TARGET_DIR", nested);
     });
@@ -609,8 +609,16 @@ fn window_thread() -> (goofi_window::Ui, std::thread::JoinHandle<()>) {
 
 /// `target/<profile>/vst3scan`: the package's bin, which cargo builds beside every test.
 fn scanner() -> PathBuf {
-    let exe = std::env::current_exe().expect("a test has a path");
-    exe.ancestors().nth(2).expect("target/<profile>/deps/<test>").join(format!("vst3scan{}", std::env::consts::EXE_SUFFIX))
+    profile_dir().expect("the test binary is under target/<profile>").join(SCANNER)
+}
+
+const SCANNER: &str = if cfg!(windows) { "vst3scan.exe" } else { "vst3scan" };
+
+/// `target/<profile>`: the directory above this test binary that holds the package's bin. Found
+/// by that file, because the depth of a test binary under it differs between cargo versions.
+fn profile_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().find(|dir| dir.join(SCANNER).is_file()).map(Path::to_path_buf)
 }
 
 /// The last warnings and errors of the process log: what the engines said while a wait ran out,
@@ -1091,7 +1099,7 @@ pub async fn tool(addr: &str, command: &str) -> String {
 /// One ARRAY frame's payload as f32s — the LE decode every scenario reads frames with.
 pub fn f32s(d: &goofi_core::Data) -> Vec<f32> {
     let goofi_core::Value::Array(a) = d.value() else { panic!("not an array: {d:?}") };
-    a.as_bytes().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    a.as_bytes().as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 /// A STRING frame's text; `None` for any other kind.

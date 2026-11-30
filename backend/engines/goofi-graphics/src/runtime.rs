@@ -129,7 +129,7 @@ impl Timer {
             _ => return false,
         }
         let Ok(times) = self.read.slice(..Timer::len(self.flight.len())).get_mapped_range() else { return false };
-        for (cells, pair) in self.flight.iter().zip(times.chunks_exact(16)) {
+        for (cells, pair) in self.flight.iter().zip(times.as_chunks::<16>().0) {
             let stamp = |at: usize| u64::from_le_bytes(pair[at..at + 8].try_into().expect("eight bytes"));
             // A pair the device left unordered measured nothing.
             let Some(ticks) = stamp(8).checked_sub(stamp(0)) else { continue };
