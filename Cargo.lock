@@ -1060,9 +1060,7 @@ dependencies = [
  "console",
  "goofi-supervisor",
  "indicatif",
- "serde",
  "sha2",
- "toml",
 ]
 
 [[package]]

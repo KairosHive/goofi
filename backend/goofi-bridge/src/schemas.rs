@@ -11,8 +11,8 @@ use serde_json::{json, Map, Value};
 
 pub const PROTOCOL_VERSION: i64 = 6;
 
-/// The examples a public deployment offers, compiled in beside the `.gfi` files they name.
-const EXAMPLES: &str = include_str!("../../../examples/demo.json");
+/// The example patches goofi ships, compiled in beside the `.gfi` files they name.
+const EXAMPLES: &str = include_str!("../../../examples/index.json");
 
 /// The examples as the manifest lists them: {slug, label, blurb} each.
 pub(crate) fn example_list() -> Value {
@@ -22,26 +22,6 @@ pub(crate) fn example_list() -> Value {
 /// The compiler this build is gated with: the channel `rust-toolchain.toml` pins.
 pub(crate) fn rust_toolchain() -> Option<&'static str> {
     include_str!("../../../rust-toolchain.toml").lines().find_map(|l| l.strip_prefix("channel = \"")?.strip_suffix('"'))
-}
-
-/// One row per example: where it answers under `base`, and which of them is `current`.
-pub(crate) fn examples(base: &str, current: Option<&str>) -> Value {
-    let base = base.trim_end_matches('/');
-    let manifest: Value = serde_json::from_str(EXAMPLES).expect("the compiled example manifest");
-    manifest["examples"]
-        .as_array()
-        .expect("the manifest lists examples")
-        .iter()
-        .map(|e| {
-            let slug = e["slug"].as_str().unwrap_or_default();
-            json!({
-                "slug": slug,
-                "label": e["label"],
-                "url": format!("{base}/{slug}"),
-                "current": Some(slug) == current,
-            })
-        })
-        .collect()
 }
 
 /// A param descriptor's shared half: the declaration's help and default, and the source record's
@@ -366,10 +346,6 @@ pub fn snapshot(
     snap["node_stats"] = stats;
     if with_protocol {
         snap["protocol_version"] = json!(PROTOCOL_VERSION);
-        snap["demo"] = json!(state.mode.demo);
-        if let Some(examples) = state.examples() {
-            snap["examples"] = examples;
-        }
     }
     snap
 }

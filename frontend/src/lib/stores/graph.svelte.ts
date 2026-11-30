@@ -5,7 +5,6 @@ import {
 	getControl,
 	type Control,
 	type ControlEvent,
-	type DemoExample,
 	type GraphSnapshot,
 	type LinkInfo,
 	type NodeInstanceInfo,
@@ -109,10 +108,6 @@ export class GraphStore {
 	links: LinkInfo[] = $derived(linkViews(this.doc));
 	savePath = $state<string | null>(null);
 	unsavedChanges = $state(false);
-	/** What the server said it is. Every affordance a demo withholds reads this. */
-	demo = $state(false);
-	/** The public set this instance belongs to, empty everywhere else. */
-	examples = $state<DemoExample[]>([]);
 	connected = $state(false);
 	/** Latches on the first connect and never clears — see {@link disconnected}. */
 	private _everConnected = $state(false);
@@ -256,9 +251,6 @@ export class GraphStore {
 		this._setRecord(snap.record);
 		this.savePath = snap.save_path;
 		this.unsavedChanges = snap.unsaved_changes;
-		// `hello` alone carries it; a `graph_replaced` snapshot must not clear what the mode is.
-		if (snap.demo !== undefined) this.demo = snap.demo;
-		if (snap.examples !== undefined) this.examples = snap.examples;
 
 		// The arrangement rides the doc; what the snapshot carries is the VIEWPOINT, this client's
 		// alone — persisted, never converged.

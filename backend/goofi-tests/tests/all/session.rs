@@ -483,7 +483,7 @@ fn the_workspace_counts_as_unsaved_work_a_load_is_clean_and_a_new_patch_inherits
     assert!(!dirty(&booted), "a boot load is no more unsaved work than any other load");
 
     // `new` is the EMPTY patch, reached from a patch with a graph, an arrangement, a history and a
-    // file; each half fails separately. Only a demo reads the reset as a return to what it booted into.
+    // file; each half fails separately.
     let old_mount = g.state.mount();
     g.call("session new", j!({}));
     assert!(g.nodes().is_empty(), "no nodes");

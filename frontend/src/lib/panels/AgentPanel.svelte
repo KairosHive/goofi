@@ -3,7 +3,6 @@
 <script lang="ts">
 	import '@xterm/xterm/css/xterm.css';
 	import type { PanelProps } from 'panelty';
-	import { graph } from '$lib/stores/graph.svelte';
 	import { harnesses, harnessLabel } from '$lib/stores/harness.svelte';
 	import { termSession, type TerminalLike } from '$lib/stores/termSession';
 	import { ChoiceGrid, EmptyState, type Choice } from '$lib/ui';
@@ -13,7 +12,6 @@
 
 	let { panelId }: PanelProps = $props();
 	const hs = harnesses();
-	const g = graph();
 
 	// `untrack`: claiming WRITES the map it reads, so a tracked effect would remount on every
 	// roster event and re-claim the instance a Detach just let go of.
@@ -97,17 +95,15 @@
 	{:else}
 		<div class="launcher" data-testid="agent-launcher">
 			<EmptyState>
-				{#snippet title()}{g.demo ? 'Agents are off in this demo' : 'No agent running here'}{/snippet}
+				{#snippet title()}No agent running here{/snippet}
 				{#snippet hint()}
-					{g.demo
-						? 'A public goofi runs no terminal and spawns no agent. Run goofi locally for those.'
-						: hs.configError
-							? hs.configError
-							: hs.agents.length === 0
-								? 'The config lists no agents — add [[agents]] entries to config.toml in your goofi home.'
-								: 'It runs in this patch workspace, editing the patch with you.'}
+					{hs.configError
+						? hs.configError
+						: hs.agents.length === 0
+							? 'The config lists no agents — add [[agents]] entries to config.toml in your goofi home.'
+							: 'It runs in this patch workspace, editing the patch with you.'}
 				{/snippet}
-				{#if !g.demo}<ChoiceGrid {choices} />{/if}
+				<ChoiceGrid {choices} />
 			</EmptyState>
 		</div>
 	{/if}

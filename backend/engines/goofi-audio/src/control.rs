@@ -81,8 +81,6 @@ pub struct AudioShared {
     pub buffer: AtomicU32,
     /// What drives the blocks: a live stream is opened only where the device does.
     pub clock: Clock,
-    /// Whether this engine opens the machine's sound cards; a public goofi opens none.
-    pub cards: AtomicBool,
     /// An `AudioOut` read the device list again: a clock device that failed its open is tried again.
     pub retry: AtomicBool,
     /// What a plugin reported of its own values — node, plugin param id, normalized value, and
@@ -154,10 +152,6 @@ impl AudioShared {
 
     pub fn buffer(&self) -> u32 {
         self.buffer.load(Ordering::Relaxed)
-    }
-
-    pub fn cards(&self) -> bool {
-        self.cards.load(Ordering::Relaxed)
     }
 }
 
@@ -253,9 +247,7 @@ impl AudioHalf {
     fn enumerate(&self) -> Option<Vec<String>> {
         let named = |kind: crate::host::Kind| {
             let mut names = vec![DEFAULT_DEVICE.to_string()];
-            if self.birth.audio.cards() {
-                names.extend(crate::host::named(kind).into_iter().map(|(n, _)| n));
-            }
+            names.extend(crate::host::named(kind).into_iter().map(|(n, _)| n));
             names
         };
         match self.birth.manifest.type_name {
@@ -296,8 +288,6 @@ impl AudioHalf {
                 // A selection that does not parse is the CHANNELS param's error, not the device's.
                 let (stream, error, sel_error) = match crate::chanmap::parse(&wanted.2) {
                     Err(why) => (None, None, Some(why)),
-                    // An engine that opens no card has no input to open.
-                    Ok(_) if !self.birth.audio.cards() => (None, Some(crate::NO_CARDS.to_string()), None),
                     Ok(sel) => match open_input(&wanted.0, wanted.1, wanted.3, sel.as_deref(), producer, io.dead.clone(), clock) {
                         Ok(Some((stream, c))) => {
                             chans.store(c, Ordering::Relaxed);

@@ -137,21 +137,6 @@ export interface GraphSnapshot {
 	viewpoint?: unknown;
 	/** The spawned agent harnesses and the installed ones. */
 	harnesses?: HarnessRoster;
-	/** A PUBLIC goofi: no terminal, no agents, no filesystem, no save or load, no audio. Carried
-	 * on `hello` alone, because it is decided once at start. */
-	demo?: boolean;
-	/** The other examples of a public set, this one among them. Absent unless the deployment
-	 * named where its siblings answer. */
-	examples?: DemoExample[];
-}
-
-/** One example of a public set, and the address it answers at — a whole instance, not a patch to
- * load: switching is a navigation, so nobody else's session is replaced. */
-export interface DemoExample {
-	slug: string;
-	label: string;
-	url: string;
-	current: boolean;
 }
 
 /** One autosave a goofi that did not shut down cleanly left behind, as `session recoverable`

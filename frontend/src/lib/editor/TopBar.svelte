@@ -71,21 +71,6 @@
 		return [{ label: 'Save As…', action: onSaveAs }];
 	}
 
-	/** Which of the set this instance is. The server marks it; nothing here derives it. */
-	const example = $derived(g.examples.find((e) => e.current));
-
-	// A whole instance each, so this is a NAVIGATION: nobody else's session is replaced by it.
-	function openExamples(e: MouseEvent): void {
-		const items: MenuItem[] = g.examples.map((x) => ({
-			label: x.label,
-			disabled: x.current,
-			action: () => {
-				location.href = x.url;
-			}
-		}));
-		openMenu(e, 'examples', items, 220);
-	}
-
 	/** Raise the detach-or-kill question, and show the terminal it is about. Writes no layout: a
 	 * question must not dirty the patch. */
 	function askClose(id: string): void {
@@ -212,8 +197,7 @@
 			unplanned('topbar-peers') +
 			unplanned('topbar-agents') +
 			unplanned('topbar-errors') +
-			unplanned('topbar-listen') +
-			unplanned('topbar-examples');
+			unplanned('topbar-listen');
 		const budget =
 			bar.clientWidth -
 			px(bar, 'padding-left') -
@@ -270,16 +254,7 @@
 	function canvasItems(): MenuItem[] {
 		const ed = activeOrOnlyEditor(sel.activeEditorId);
 		const has = ed?.hasSelection() ?? false;
-		// A demo withholds Load, so this is the only way back to the example it serves — and it
-		// serves one patch to everyone, which is what makes a way back worth having.
-		const reset: MenuItem[] = example
-			? [
-					{ label: `Reset to ${example.label}`, icon: 'refresh-cw', action: () => void g.newPatch() },
-					{ separator: true }
-				]
-			: [];
 		return [
-			...reset,
 			{ label: 'Select all', icon: 'square-dashed', disabled: !ed, action: () => ed?.selectAll() },
 			// Multi-select's only pointer way out: with the mode on, a tap on empty canvas keeps.
 			{ label: 'Clear selection', disabled: !has, action: () => ed?.clearSelection() },
@@ -326,12 +301,9 @@
 			});
 		}
 		for (const s of steps) if (isSpilled(s.id)) items.push({ label: s.label, icon: s.icon, disabled: !s.can, action: s.run });
-		if (!g.demo) {
-			if (isSpilled('topbar-save')) items.push({ label: 'Save', icon: 'save', action: onSave });
-			if (isSpilled('topbar-save-caret')) items.push(...saveOptions());
-			if (isSpilled('topbar-load'))
-				items.push({ label: 'Load…', icon: 'folder-open', action: onLoad });
-		}
+		if (isSpilled('topbar-save')) items.push({ label: 'Save', icon: 'save', action: onSave });
+		if (isSpilled('topbar-save-caret')) items.push(...saveOptions());
+		if (isSpilled('topbar-load')) items.push({ label: 'Load…', icon: 'folder-open', action: onLoad });
 		return items;
 	}
 
@@ -346,28 +318,7 @@
 		<div class="tabslot" bind:this={tabslotEl}>{@render tabs()}</div>
 	{/if}
 
-	<!-- What this instance IS, so a visitor to the public one can see it is not their own. Centred
-	     on the BAR rather than placed in the flow, which the overflow plan measures. -->
-	{#if g.demo}
-		<span
-			class="demo"
-			title="The public demo: one patch, shared by everyone here, and no files"
-			data-testid="topbar-demo">demo</span
-		>
-	{/if}
-
 	<div class="action-zone" bind:this={zoneEl}>
-		<!-- One instance per example, so the set is a set of ADDRESSES and this is a link. -->
-		{#if example}
-			<Button
-				variant="ghost"
-				size="sm"
-				data-testid="topbar-examples"
-				aria-expanded={menu?.key === 'examples'}
-				title="Open another example"
-				onclick={openExamples}>{example.label}<Icon name="chevron-down" /></Button
-			>
-		{/if}
 		<!-- The connection speaks only when it needs attention, and never spills into a menu. -->
 		{#if g.disconnected}
 			<Badge tone="warning" data-testid="topbar-connection">disconnected</Badge>
@@ -460,8 +411,6 @@
 					onclick={s.run}><Icon name={s.icon} /></IconButton
 				>
 			{/each}
-			<!-- A demo has no patch file to write or read, so neither button is drawn. -->
-			{#if !g.demo}
 			<!-- `.no-caret` restores Save's right-hand corners once the caret has spilled. -->
 			<div class="split" class:spilled={isSpilled('topbar-save')} class:no-caret={isSpilled('topbar-save-caret')}>
 				<IconButton
@@ -486,7 +435,6 @@
 				label="Load…"
 				onclick={onLoad}><Icon name="folder-open" /></IconButton
 			>
-			{/if}
 		</div>
 		<!-- Resident at every width; its accent is multi-select mode's always-visible tell. -->
 		<IconButton
@@ -514,24 +462,6 @@
 		/* No fixed height: the resident --hit-sized controls set it, so it grows on a coarse pointer. */
 		font-size: var(--fs-body);
 		z-index: 10;
-	}
-	/* Out of the flow entirely, so the bar's centre is the bar's, not the leftover between two
-	   boxes whose widths move. It reads, and it is never a target. */
-	.demo {
-		position: absolute;
-		left: 50%;
-		transform: translateX(-50%);
-		font-weight: 700;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: var(--text);
-		pointer-events: none;
-	}
-	/* Where the strip fills the bar there is no centre left to stand in. */
-	@media (max-width: 46rem) {
-		.demo {
-			display: none;
-		}
 	}
 	.tabslot {
 		flex: 1 1 auto;

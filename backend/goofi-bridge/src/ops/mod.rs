@@ -596,11 +596,9 @@ pub fn registry() -> &'static [Row] {
 /// The rows one server serves. A mode does not REGISTER what it withholds — the one spelling of
 /// each mode, so `op list`, the phrase resolver and the MCP all shrink with it.
 pub fn table(mode: crate::Mode) -> Vec<Row> {
-    let demo = goofi_init::demo::demo();
     registry()
         .iter()
         .filter(|o| !mode.headless || !o.name.starts_with("layout "))
-        .filter(|o| !mode.demo || !demo.op(o.name))
         .copied()
         .collect()
 }

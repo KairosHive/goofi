@@ -245,9 +245,6 @@ pub(crate) const DEFAULT_DEVICE: &str = "default";
 /// What an input names its device to say the name resolved and nothing was opened.
 pub(crate) const NO_DEVICE: &str = "the external clock owns no device";
 
-/// What a card's name answers on an engine that opens none.
-pub(crate) const NO_CARDS: &str = "this goofi opens no sound card: `browser` is its one device";
-
 /// The device every browser on the app plays: no hardware, a paced clock, and the mix handed to
 /// whoever streams it. Always listed, so a goofi with no sound card is still heard.
 pub(crate) const BROWSER_DEVICE: &str = "browser";
@@ -576,7 +573,6 @@ impl AudioEngine {
                 rate: AtomicU64::new(RATE.to_bits()),
                 buffer: AtomicU32::new(goofi_core::variables::DEFAULT_BUFFER),
                 clock,
-                cards: AtomicBool::new(true),
                 retry: AtomicBool::new(false),
                 edits: Mutex::new(Vec::new()),
                 waker,
@@ -619,12 +615,6 @@ impl AudioEngine {
     /// The window thread every plugin from here on is made on — before anything scans.
     pub fn set_ui(&mut self, ui: Option<goofi_window::Ui>) {
         self.ui = ui;
-    }
-
-    /// Open no sound card of this machine: the browser device is the one output, `default` names
-    /// it, and no input opens. A public goofi's engine.
-    pub fn browser_only(&mut self) {
-        self.audio.cards.store(false, Ordering::Relaxed);
     }
 
     /// The browser device's outlet, for the one that streams its mix to the browsers.
@@ -868,11 +858,8 @@ impl AudioEngine {
     }
 
     /// Whether `default` is a sound card for `node`, the first AudioOut that names it: `None`
-    /// while the platform is asked. A goofi with no cards has none; the external clock asks nothing.
+    /// while the platform is asked. The external clock asks nothing.
     fn default_card(&mut self, node: Uid) -> Option<bool> {
-        if !self.audio.cards() {
-            return Some(false);
-        }
         if !owns_devices(self.clock) {
             return Some(true);
         }
@@ -904,10 +891,6 @@ impl AudioEngine {
             if tried == name && *buffer == self.audio.buffer() {
                 return error.clone();
             }
-        }
-        if !self.audio.cards() && name != BROWSER_DEVICE {
-            self.tried = Some((name.to_string(), self.audio.buffer(), Some(NO_CARDS.to_string())));
-            return Some(NO_CARDS.to_string());
         }
         if self.opening.as_ref().is_some_and(|o| o.name == name && o.buffer == self.audio.buffer()) {
             return None;

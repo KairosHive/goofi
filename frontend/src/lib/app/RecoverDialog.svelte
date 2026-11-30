@@ -25,9 +25,9 @@
 	});
 
 	// Once per SERVER session, on the startup hook: a page that stayed open across a restart is
-	// offered what that restart found, without a reload. A demo has no host to have crashed on.
+	// offered what that restart found, without a reload.
 	$effect(() => {
-		if (g.sessionEpoch === 0 || g.demo) return;
+		if (g.sessionEpoch === 0) return;
 		dismissed = false;
 		ctl.call<{ recoveries: Recovery[] }>('session recoverable', {}).then(
 			(r) => (recoveries = r.recoveries),

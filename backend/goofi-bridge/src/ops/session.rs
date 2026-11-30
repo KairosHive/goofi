@@ -258,11 +258,7 @@ impl EffectOp for Load {
 
 impl EffectOp for New {
     fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
-        // A demo withholds Load, so the reset is the only way back to the example it was given.
-        match state.load.as_deref().filter(|_| state.mode.demo) {
-            Some(example) => load_file(state, example),
-            None => load_patch(state, &Source::Empty),
-        }
+        load_patch(state, &Source::Empty)
     }
 }
 

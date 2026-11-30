@@ -89,18 +89,8 @@ include!(concat!(env!("OUT_DIR"), "/spa.rs"));
 pub struct Mode {
     /// The API alone: no app is served, and the layout group leaves the vocabulary.
     pub headless: bool,
-    /// A PUBLIC goofi: it withholds what `demo.toml` names. It is NOT a sandbox — a param
-    /// expression is still Python.
-    pub demo: bool,
     /// Serve `/mcp`. Off unless asked: a door with no auth that only an MCP client needs.
     pub mcp: bool,
-}
-
-impl Mode {
-    /// Whether this server withholds `module`: a demo withholds the ones `demo.toml` names.
-    pub fn withholds(&self, module: goofi_init::demo::Module) -> bool {
-        self.demo && goofi_init::demo::demo().module(module)
-    }
 }
 
 #[derive(Clone)]
@@ -111,12 +101,8 @@ pub struct AppState {
     pub(crate) graph: Arc<Mutex<Graph>>,
     /// What this instance serves, one owner: the op table, the routes and the engines read it.
     pub mode: Mode,
-    /// The patch `--load` named, opened before the first client connects. A demo reads it as the
-    /// visitor's reset too, having no Load to find the file again.
+    /// The patch `--load` named, opened before the first client connects.
     pub load: Option<PathBuf>,
-    /// Where a public set's other examples answer. Unset everywhere else, which is what withholds
-    /// the chooser.
-    pub demo_base: Option<String>,
     pub events: Broadcaster,
     pub instance_id: Arc<str>,
     /// The op rows THIS instance serves — headless leaves the layout group out.
@@ -254,7 +240,6 @@ impl AppState {
             instance_id: Arc::from(instance.as_str()),
             mode,
             load: None,
-            demo_base: None,
             ops: Arc::new(ops::table(mode)),
             doc: Arc::new(Mutex::new(doc)),
             dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -268,7 +253,7 @@ impl AppState {
             beat: Arc::new(Mutex::new(Readings::default())),
             history: Arc::default(),
             data_liveness: DataLiveness::DEFAULT,
-            roots: materialise_shipped(mode),
+            roots: materialise_shipped(),
             custom: goofi_supervisor::layout::custom_nodes(),
             library: Arc::new(goofi_runtime::Library::new(None, None)),
             node_index: Arc::new(Mutex::new(Default::default())),
@@ -337,14 +322,6 @@ impl AppState {
     /// Where the open patch lives on disk, if anywhere.
     pub(crate) fn save_path(&self) -> Option<String> {
         self.save_path.lock().clone()
-    }
-
-    /// The examples a public set offers, this instance's own among them. The patch file's STEM is the
-    /// slug, so one image serves every example and only `--load` differs.
-    pub(crate) fn examples(&self) -> Option<Value> {
-        let base = self.demo_base.as_deref()?;
-        let stem = self.load.as_deref().and_then(std::path::Path::file_stem);
-        Some(schemas::examples(base, stem.and_then(|s| s.to_str())))
     }
 
     /// The graph under its lock: the harness's and the CLI's door for a READ. An op is the way
@@ -551,14 +528,12 @@ fn routes(state: AppState) -> Router {
         .merge(host_routes(state))
 }
 
-/// The routes that reach the host rather than the graph. One a mode withholds answers 404 itself:
+/// The routes that reach the host rather than the graph. `/mcp` unasked answers 404 itself:
 /// left out, the app's fallback would answer it with the page.
 fn host_routes(state: AppState) -> Router {
-    use goofi_init::demo::Module;
-    let mode = state.mode;
-    let offer = |held: bool, route: axum::routing::MethodRouter<AppState>| match held {
-        true => any(|| async { axum::http::StatusCode::NOT_FOUND }),
-        false => route,
+    let mcp = match state.mode.mcp {
+        true => post(mcp::endpoint),
+        false => any(|| async { axum::http::StatusCode::NOT_FOUND }),
     };
     // The body limit is lifted: axum caps at 2 MB and a patch with a workspace is larger.
     let patch = get(patchfile::download).post(patchfile::upload).layer(axum::extract::DefaultBodyLimit::disable());
@@ -567,12 +542,12 @@ fn host_routes(state: AppState) -> Router {
         ws.on_upgrade(move |socket| handle_term(socket, state, instance))
     });
     Router::new()
-        .route("/patch.gfi", offer(mode.withholds(Module::PatchFile), patch))
+        .route("/patch.gfi", patch)
         // The CLI's door: the same lines, parse and batch semantics as `goofi_exec`.
-        .route("/exec", offer(mode.withholds(Module::Exec), post(exec_endpoint)))
-        .route("/plugins/{id}/{*file}", offer(mode.withholds(Module::Plugins), get(plugins::asset)))
-        .route("/term/{instance}", offer(mode.withholds(Module::Terminal), term))
-        .route("/mcp", offer(!mode.mcp || mode.withholds(Module::Mcp), post(mcp::endpoint)))
+        .route("/exec", post(exec_endpoint))
+        .route("/plugins/{id}/{*file}", get(plugins::asset))
+        .route("/term/{instance}", term)
+        .route("/mcp", mcp)
         .with_state(state)
 }
 
@@ -852,14 +827,13 @@ type NodeState = (u64, &'static str, Option<String>, Option<&'static str>);
 /// The full router, optionally serving the SPA on the fallback; `dev_routes` opens `/dev/*`. The
 /// [`origin`] guard goes on LAST, so it wraps every route, the WebSocket upgrades included.
 pub fn app(state: AppState, spa: Spa, dev_routes: bool) -> Router {
-    let mode = state.mode;
     let base = routes(state);
     let served = if spa.is_empty() {
         base
     } else {
         base.fallback(move |uri| serve_spa_file(uri, dev_routes))
     };
-    served.layer(axum::middleware::from_fn_with_state(mode, origin::guard))
+    served.layer(axum::middleware::from_fn(origin::guard))
 }
 
 /// One embedded file, or the page itself for anything else: the client router owns every route
@@ -947,19 +921,12 @@ pub fn seed_skills(mount: &std::path::Path) {
 }
 
 /// The shipped bundles, written once into the runtime, keyed by the embed's content, beside the
-/// artifacts goofi's build made, so a shipped node loads with no toolchain. A demo has a tree of
-/// its own, without the bundles `demo.toml` names; the node types it names, a scan passes by.
-fn materialise_shipped(mode: Mode) -> Vec<PathBuf> {
+/// artifacts goofi's build made, so a shipped node loads with no toolchain.
+fn materialise_shipped() -> Vec<PathBuf> {
     let runtime = goofi_supervisor::layout::runtime();
-    let demo = mode.demo.then(goofi_init::demo::demo);
-    let key = match demo {
-        Some(d) => goofi_build::digest(std::iter::once(SHIPPED_KEY).chain(d.bundles.iter().map(String::as_str)).map(str::as_bytes)),
-        None => SHIPPED_KEY.to_string(),
-    };
-    let tree = runtime.shipped().join(key);
-    let withheld = |rel: &str| demo.is_some_and(|demo| demo.bundle(rel.split('/').next().unwrap_or(rel)));
+    let tree = runtime.shipped().join(SHIPPED_KEY);
     let mut roots = Vec::new();
-    for (rel, bytes) in SHIPPED_SOURCES.iter().filter(|(rel, _)| !withheld(rel)) {
+    for (rel, bytes) in SHIPPED_SOURCES {
         goofi_build::write_if_changed(&tree.join(rel), bytes);
         let bundle = tree.join(rel.split('/').next().unwrap_or(rel));
         if !roots.contains(&bundle) {
@@ -1102,11 +1069,8 @@ pub fn rescan(
     let mut found: std::collections::BTreeMap<String, Seen> = Default::default();
     let mut origins: std::collections::HashMap<String, goofi_graph::Origin> = Default::default();
     let mut outcomes = Vec::new();
-    // The node types a demo withholds are passed by here, where each file says its engine.
-    let demo = state.mode.demo.then(goofi_init::demo::demo);
     for (root, origin) in scan_dirs(state, &g.engine_ids(), patch) {
-        let mut files = state.library.read(&root);
-        files.retain(|file| !demo.is_some_and(|demo| demo.node(&file.engine, &file.type_name)));
+        let files = state.library.read(&root);
         for t in g.scan_root(&root, &files) {
             origins.insert(t.type_name.clone(), origin.clone());
             found.insert(t.type_name.clone(), (Some(root.clone()), t.stamp));

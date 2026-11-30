@@ -8,9 +8,6 @@ license.workspace = true
 # buildable before one is. The layout is where it puts what it provisions.
 [dependencies]
 goofi-supervisor = { path = "../goofi-supervisor" }
-# `demo.toml`, the list of what a public demo withholds.
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
 # The terminal screen goofi and goofi-init draw.
 indicatif = "0.18"
 console = "0.16"

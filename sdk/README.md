@@ -3,7 +3,7 @@
 A plugin is a trusted local folder in `$GOOFI_HOME/.goofi/plugins/<id>/` (the user's home when
 `GOOFI_HOME` is unset). Restart goofi and reload browser clients after adding or changing a plugin. Startup prepares its
 backend environment and frontend, then includes its `nodes/` directory in the normal node scan.
-`plugin list` reports preparation and service failures. No plugin is loaded in demo mode.
+`plugin list` reports preparation and service failures.
 
 ```text
 example/
