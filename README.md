@@ -10,10 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://goofi.kairos-hive.org"><b>Website</b></a> ·
   <a href="https://goofi.kairos-hive.org/docs/"><b>Documentation</b></a> ·
-  <a href="https://goofi.kairos-hive.org/docs/nodes/"><b>Node reference</b></a> ·
-  <a href="#examples"><b>Examples</b></a>
+  <a href="https://goofi-demo.kairos-hive.org"><b>Online-Demo</b></a>
 </p>
 
 <p align="center">
