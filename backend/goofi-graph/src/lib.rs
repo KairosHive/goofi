@@ -115,6 +115,9 @@ struct Diff {
     edited: Vec<(Uid, ParamKey)>,
     /// Resolved edges one snapshot has and the other has not.
     rewired: Vec<Edge>,
+    /// The edges resolved again, where the batch could have moved one: a link, a node that
+    /// came, went or changed class, a port or a facade.
+    edges: Option<Vec<Edge>>,
     /// Whether the links root moved at all: what a stream read through a port follows.
     relinked: bool,
     /// Whether the machines root, the arrangement, or the plugins' state moved: what their
@@ -601,7 +604,7 @@ struct Runtime {
     /// the patch, pointer by pointer, and then holds the patch here.
     settled: Patch,
     /// The resolved edges of that snapshot: what a wire that moved is told apart against.
-    settled_edges: Vec<Edge>,
+    settled_edges: goofi_core::node::Wires,
     /// The producer outputs the machines read, as of the last settle.
     machine_reads: Vec<(Uid, &'static str)>,
     /// The snapshot the document last projected, and the variable store's version then: what
@@ -645,7 +648,7 @@ struct Runtime {
     refreshed: Vec<(Uid, ParamKey)>,
     /// The output slots a reducer watches; each producer rings the slot's view door once its
     /// frame is out, so the reducer wakes on the frame rather than on a clock.
-    watched: HashSet<(Uid, String)>,
+    watched: HashMap<Uid, Vec<&'static str>>,
     /// What each watched slot's viewers asked the producer to make; offered only while no wire
     /// reads the slot, since a consumer takes the frame itself, never a viewer's preview.
     view_wants: HashMap<(Uid, String), Option<goofi_core::view::ViewWant>>,
@@ -1279,12 +1282,12 @@ impl Graph {
             return;
         }
         self.runtime.view_wants.insert((uid, slot.to_string()), want);
-        let edges = self.resolved_edges();
-        self.offer_view_wants(&edges);
+        self.offer_view_wants(|u| u == uid);
     }
 
-    /// Offer every engine its viewers' demand, or the full frame where a wire reads the slot.
-    fn offer_view_wants(&mut self, edges: &[Edge]) {
+    /// Offer every engine its viewers' demand of the producers `of` takes, or the full frame
+    /// where a wire reads the slot. The wires are the settled ones: a settle offers again what moved.
+    fn offer_view_wants(&mut self, of: impl Fn(Uid) -> bool) {
         // A wire the producer's engine carries in its plan reads no frame off the slot.
         let planned = |e: &Edge| {
             let (Some(p), Some(c)) = (self.leaf(e.producer.0), self.leaf(e.consumer.0)) else { return false };
@@ -1295,8 +1298,9 @@ impl Graph {
             .runtime
             .view_wants
             .iter()
+            .filter(|((uid, _), _)| of(*uid))
             .map(|((uid, slot), want)| {
-                let wired = edges.iter().any(|e| e.producer.0 == *uid && e.producer.1 == slot && !planned(e));
+                let wired = self.runtime.settled_edges.leaving(*uid).iter().any(|e| e.producer.1 == slot && !planned(e));
                 (*uid, slot.clone(), if wired { None } else { *want })
             })
             .collect();
@@ -1310,13 +1314,25 @@ impl Graph {
     /// Start or stop watching a producer's output: while watched, its every frame rings the
     /// slot's view door. Answers whether that moved, which the settle then delivers.
     pub fn set_view_watch(&mut self, uid: Uid, slot: &str, on: bool) -> bool {
-        let key = (uid, slot.to_string());
         // A node removed since the caller looked is never marked watched: its removal ran past.
-        if !self.leaf(uid).is_some_and(|l| l.manifest.outputs.iter().any(|o| o.name == slot)) {
-            return !on && self.runtime.watched.remove(&key);
+        let declared = self.leaf(uid).and_then(|l| l.manifest.outputs.iter().find(|o| o.name == slot)).map(|o| o.name);
+        let slots = self.runtime.watched.entry(uid).or_default();
+        let held = slots.iter().position(|s| *s == slot);
+        let changed = match (declared, held, on) {
+            (Some(name), None, true) => {
+                slots.push(name);
+                true
+            }
+            (_, Some(at), false) => {
+                slots.remove(at);
+                true
+            }
+            _ => false,
+        };
+        if slots.is_empty() {
+            self.runtime.watched.remove(&uid);
         }
-        let changed = if on { self.runtime.watched.insert(key) } else { self.runtime.watched.remove(&key) };
-        if changed {
+        if changed && declared.is_some() {
             self.runtime.rewatched.push(uid);
         }
         changed
@@ -1324,7 +1340,7 @@ impl Graph {
 
     /// Whether a viewer's feed watches this output now (test/diagnostic).
     pub fn view_watched(&self, uid: Uid, slot: &str) -> bool {
-        self.runtime.watched.contains(&(uid, slot.to_string()))
+        self.runtime.watched.get(&uid).is_some_and(|slots| slots.contains(&slot))
     }
 
     pub fn engine_mut(&mut self, id: &str) -> Option<&mut dyn Engine> {
@@ -1969,10 +1985,14 @@ impl Graph {
     /// the one derivation of a typed param, so no record can carry a stale bound or option.
     /// Memoized on the record until it is written or the library moves.
     fn typed(&self, leaf: &Leaf) -> Arc<ParamGroups> {
+        self.typed_of(leaf).clone()
+    }
+
+    /// The memo [`Graph::typed`] answers from, derived where it is not held.
+    fn typed_of<'l>(&self, leaf: &'l Leaf) -> &'l Arc<ParamGroups> {
         leaf.values
             .typed
             .get_or_init(|| Arc::new(self.folded(&goofi_core::node::qualify(leaf.engine, leaf.manifest.type_name), leaf.values.get()).unwrap_or_default()))
-            .clone()
     }
 
     /// The library moved: every typed memo derives again on its next read.
@@ -3158,7 +3178,7 @@ impl Graph {
         let redeliver = std::mem::take(&mut self.runtime.redeliver) || vars_moved;
         let restarts = std::mem::take(&mut self.runtime.restarts);
         let rewatched = std::mem::take(&mut self.runtime.rewatched);
-        let diff = self.diff();
+        let mut diff = self.diff();
         let replan = self.engines().any(|e| e.dirty());
         if diff.is_empty() && restarts.is_empty() && rewatched.is_empty() && !redeliver && !replan {
             return;
@@ -3192,7 +3212,7 @@ impl Graph {
             .into_iter()
             .collect();
         for uid in &diff.removed {
-            self.runtime.watched.retain(|(u, _)| u != uid);
+            self.runtime.watched.remove(uid);
             self.runtime.view_wants.retain(|(u, _), _| u != uid);
         }
         for uid in &gone {
@@ -3240,11 +3260,14 @@ impl Graph {
         // the neighbours of a node born or reborn (its service names moved), a consumer whose
         // producer was renamed (a multi slot labels its senders), a binding that moved, a watch
         // that moved — or every leaf, when a fact every node reads moved.
-        let edges = self.resolved_edges();
+        if let Some(edges) = diff.edges.take() {
+            self.runtime.settled_edges = goofi_core::node::Wires::new(edges);
+        }
         let machine_reads = self.machine_reads();
         let mut changed: Vec<Uid> = if redeliver {
             self.leaves().map(|(u, _)| u).collect()
         } else {
+            let wires = &self.runtime.settled_edges;
             let mut set: HashSet<Uid> = diff.changed.iter().copied().collect();
             set.extend(rewatched);
             set.extend(rebound);
@@ -3252,16 +3275,12 @@ impl Graph {
                 set.insert(e.producer.0);
                 set.insert(e.consumer.0);
             }
-            let renamed: HashSet<Uid> = diff.renamed_uids.iter().copied().collect();
-            let moved: HashSet<Uid> = born.iter().chain(&reborn).copied().collect();
-            for e in &edges {
-                if moved.contains(&e.producer.0) || moved.contains(&e.consumer.0) {
-                    set.insert(e.producer.0);
-                    set.insert(e.consumer.0);
-                }
-                if renamed.contains(&e.producer.0) {
-                    set.insert(e.consumer.0);
-                }
+            for uid in born.iter().chain(&reborn) {
+                set.extend(wires.leaving(*uid).iter().map(|e| e.consumer.0));
+                set.extend(wires.entering(*uid).iter().map(|e| e.producer.0));
+            }
+            for uid in &diff.renamed_uids {
+                set.extend(wires.leaving(*uid).iter().map(|e| e.consumer.0));
             }
             set.into_iter().filter(|u| self.is_leaf(*u)).collect()
         };
@@ -3275,25 +3294,39 @@ impl Graph {
                 }
             }
         }
-        let typed: HashMap<Uid, Arc<ParamGroups>> = self.leaves().map(|(u, l)| (u, self.typed(l))).collect();
+        // The view reads each leaf's typed params off its memo: a record written since holds none.
+        for (_, leaf) in self.leaves() {
+            self.typed_of(leaf);
+        }
         let published = {
-            let Runtime { generations, instance, engines, watched, bindings, .. } = &mut self.runtime;
+            let Runtime { generations, instance, engines, watched, bindings, settled_edges, .. } = &mut self.runtime;
             let variables = self.patch.variables.lock();
-            let nodes = node_views(&self.patch.nodes, bindings, generations, watched, &typed);
-            let view = GraphView::new(instance, &edges, nodes, &variables, &machine_reads);
+            let nodes = Views { nodes: &self.patch.nodes, bindings, generations, watched };
+            let view = GraphView::new(instance, settled_edges, &nodes, &variables, nodes.reading(), &machine_reads);
             for e in engines.iter_mut() {
                 e.settle(&view, &changed);
             }
             engines.iter().flat_map(|e| e.published()).collect::<Vec<_>>()
         };
-        // A wire made or cut, or a node reborn, changes what its producer owes its viewers.
-        self.offer_view_wants(&edges);
+        // A wire made or cut, or a node at either end born again, changes what the producer owes
+        // its viewers.
+        if redeliver {
+            self.offer_view_wants(|_| true);
+        } else if !self.runtime.view_wants.is_empty() {
+            let mut owing: HashSet<Uid> = diff.rewired.iter().map(|e| e.producer.0).collect();
+            for uid in born.iter().chain(&reborn) {
+                owing.insert(*uid);
+                owing.extend(self.runtime.settled_edges.entering(*uid).iter().map(|e| e.producer.0));
+            }
+            if !owing.is_empty() {
+                self.offer_view_wants(|uid| owing.contains(&uid));
+            }
+        }
         // The engines' own facts into `system.*`, from the state this settle reached. Not a
         // write of the user's: the undoable act is the param they moved.
         for (name, value) in published {
             self.variables().publish(name, value);
         }
-        self.runtime.settled_edges = edges;
         self.runtime.machine_reads = machine_reads;
     }
 
@@ -3302,8 +3335,10 @@ impl Graph {
         let prev = &self.runtime.settled;
         let next = &self.patch;
         let mut d = Diff::default();
+        let mut rewires = false;
         for (uid, e) in &next.nodes {
             let Some(p) = prev.nodes.get(uid) else {
+                rewires = true;
                 d.changed.push(*uid);
                 d.named.push(e.name.clone());
                 if !e.record.is_empty() {
@@ -3322,9 +3357,12 @@ impl Graph {
             if p.record != e.record {
                 d.rearmed.push(*uid);
             }
+            // A wire resolves through ports and facades, and ends at a leaf of a class.
+            rewires |= p.leaf().is_none() || e.leaf().is_none();
             if let (Some(a), Some(b)) = (p.leaf(), e.leaf()) {
                 if !std::ptr::eq(a.manifest, b.manifest) || a.engine != b.engine {
                     d.reclassed.push(*uid);
+                    rewires = true;
                 }
                 // An authored edit of a param: its literal or its source moved.
                 let keys = b.values.get().iter().flat_map(|(g, names)| names.keys().map(move |n| ParamKey::new(g, n)));
@@ -3350,12 +3388,14 @@ impl Graph {
         d.machines = !Arc::ptr_eq(&prev.stepped, &next.stepped);
         d.arrangement = !Arc::ptr_eq(&prev.arrangement, &next.arrangement);
         d.plugins = !Arc::ptr_eq(&prev.plugins, &next.plugins);
-        if d.relinked || !d.changed.is_empty() || !d.removed.is_empty() {
+        if d.relinked || rewires || !d.removed.is_empty() {
             // A port's wires resolve to leaves, so a wire that moved shows as a resolved edge
             // that one settle's walk found and the other's did not.
-            let before: HashSet<Edge> = self.runtime.settled_edges.iter().copied().collect();
-            let after: HashSet<Edge> = self.resolved_edges().into_iter().collect();
+            let edges = self.resolved_edges();
+            let before: HashSet<Edge> = self.runtime.settled_edges.edges().iter().copied().collect();
+            let after: HashSet<Edge> = edges.iter().copied().collect();
             d.rewired = before.symmetric_difference(&after).copied().collect();
+            d.edges = Some(edges);
         }
         d
     }
@@ -4216,45 +4256,52 @@ fn apply_status_to(
     }
 }
 
-/// The settled view's nodes, borrowed from the one model — built at the settle point and nowhere else.
-fn node_views<'a>(
+/// The settled view's nodes, read off the one model where an engine asks for one.
+struct Views<'a> {
     nodes: &'a IndexMap<Uid, Arc<NodeEntry>>,
     bindings: &'a HashMap<Uid, HashMap<ParamKey, Binding>>,
     generations: &'a HashMap<Uid, u64>,
-    watched: &'a HashSet<(Uid, String)>,
-    typed: &'a HashMap<Uid, Arc<ParamGroups>>,
-) -> HashMap<Uid, NodeView<'a>> {
-    nodes
-        .iter()
-        .filter_map(|(uid, e)| {
-            let leaf = e.leaf()?;
-            let bindings = bindings
-                .get(uid)
-                .into_iter()
-                .flat_map(|m| m.iter())
-                .map(|(key, b)| BindingView {
-                    key,
-                    rewritten: &b.rewritten,
-                    vars: &b.vars,
-                    id: b.id,
-                    live: b.live(),
+    watched: &'a HashMap<Uid, Vec<&'static str>>,
+}
+
+impl<'a> Views<'a> {
+    /// Every live stream binding with the producer output it reads, a binding indexed as
+    /// [`NodeView::bindings`] holds it.
+    fn reading(&self) -> impl Iterator<Item = ((Uid, &'static str), goofi_core::node::Reader)> + 'a {
+        let nodes = self.nodes;
+        self.bindings.iter().filter(move |(uid, _)| nodes.get(*uid).is_some_and(|e| e.leaf().is_some())).flat_map(|(uid, held)| {
+            held.values().enumerate().filter(|(_, b)| b.live()).flat_map(move |(i, b)| {
+                b.vars.iter().filter_map(move |v| match v {
+                    BoundVar::Stream { producer, slot, event_id, .. } => Some(((*producer, *slot), (*uid, i, *event_id))),
+                    _ => None,
                 })
-                .collect();
-            Some((
-                *uid,
-                NodeView {
-                    engine: leaf.engine,
-                    name: e.name.as_str(),
-                    generation: generations.get(uid).copied().unwrap_or(0),
-                    manifest: leaf.manifest,
-                    params: &typed[uid],
-                    bindings,
-                    recorded: e.record.as_slice(),
-                    watched: leaf.manifest.outputs.iter().filter(|o| watched.contains(&(*uid, o.name.to_string()))).map(|o| o.name).collect(),
-                },
-            ))
+            })
         })
-        .collect()
+    }
+}
+
+impl goofi_core::node::Nodes for Views<'_> {
+    fn node(&self, uid: Uid) -> Option<NodeView<'_>> {
+        let e = self.nodes.get(&uid)?;
+        let leaf = e.leaf()?;
+        let bindings = self
+            .bindings
+            .get(&uid)
+            .into_iter()
+            .flat_map(|m| m.iter())
+            .map(|(key, b)| BindingView { key, rewritten: &b.rewritten, vars: &b.vars, id: b.id, live: b.live() })
+            .collect();
+        Some(NodeView {
+            engine: leaf.engine,
+            name: e.name.as_str(),
+            generation: self.generations.get(&uid).copied().unwrap_or(0),
+            manifest: leaf.manifest,
+            params: leaf.values.typed.get()?,
+            bindings,
+            recorded: e.record.as_slice(),
+            watched: self.watched.get(&uid).map_or(&[], Vec::as_slice),
+        })
+    }
 }
 
 /// One node's current error, derived fresh from the places one can arise. A free function so the

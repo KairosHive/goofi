@@ -851,7 +851,7 @@ impl AudioEngine {
             .live
             .iter()
             .filter(|(uid, inst)| inst.manifest.type_name == type_name && !self.disabled.contains_key(uid))
-            .filter_map(|(uid, inst)| Some((*uid, goofi_runtime::param_of(view.nodes.get(uid)?.params, &inst.manifest.params[param]).as_str().unwrap_or_default().to_string())))
+            .filter_map(|(uid, inst)| Some((*uid, goofi_runtime::param_of(view.node(*uid)?.params, &inst.manifest.params[param]).as_str().unwrap_or_default().to_string())))
             .collect();
         named.sort_by_key(|(uid, _)| uid.0);
         named
@@ -1238,12 +1238,12 @@ impl Engine for AudioEngine {
         }
         self.shared.replan.store(false, Ordering::Release);
         for uid in changed.iter().copied().filter(|u| self.live.contains_key(u)).collect::<Vec<_>>() {
-            let Some(nv) = view.nodes.get(&uid) else { continue };
+            let Some(nv) = view.node(uid) else { continue };
             // Before the op that armed it returns, so no block after it misses the ring.
             for (o, armed) in nv.manifest.outputs.iter().zip(self.live[&uid].armed.iter()) {
                 armed.store(nv.recorded.iter().any(|r| r.slot == o.name), Ordering::Relaxed);
             }
-            let desired = self.desired_of(view, uid, nv);
+            let desired = self.desired_of(view, uid, &nv);
             let values = self.plugin_values(uid, &desired.consts);
             if !self.live[&uid].control.send_if_changed(desired) {
                 continue;

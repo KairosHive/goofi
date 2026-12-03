@@ -20,7 +20,7 @@ pub use mailbox::{Expression, Mailbox, Var};
 pub use seam::{
     Edit, Origin, EditorAction,
     BindingView, Body, BoundVar, DrainWaker, Edge, Engine, EventId, GraphView, LibraryEntry, NodeFile,
-    NodeView, Read, Request, RequestKind, Ringer, Scanned, ScannedType, Stamp, Via,
+    NodeView, Nodes, Read, Reader, Request, RequestKind, Ringer, Scanned, ScannedType, Stamp, Via, Wires,
 };
 pub use tags::Tag;
 pub use type_id::{bare, qualify, split as split_type_id};

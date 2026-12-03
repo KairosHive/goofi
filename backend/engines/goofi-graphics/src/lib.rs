@@ -375,7 +375,7 @@ impl GraphicsEngine {
             .filter(|(_, inst)| inst.class.window)
             .map(|(uid, _)| {
                 let size = sizes.get(uid).copied().unwrap_or_else(|| plan::generator(view));
-                (*uid, (size, view.nodes.get(uid).map(place_of).unwrap_or_default()))
+                (*uid, (size, view.node(*uid).as_ref().map(place_of).unwrap_or_default()))
             })
             .collect();
         // A window no longer wanted closes, and so does one wanted at a new place.
@@ -394,7 +394,7 @@ impl GraphicsEngine {
                 }
                 None => {
                     // The node's own name, because a patch may open several.
-                    let title = view.nodes.get(&uid).map_or_else(String::new, |nv| nv.name.to_string());
+                    let title = view.node(uid).map_or_else(String::new, |nv| nv.name.to_string());
                     let gpu = self.gpu.clone();
                     // The surface is made where the handles are valid: on the window thread.
                     let opened = ui.run(move |host| {
@@ -528,8 +528,8 @@ impl Engine for GraphicsEngine {
         self.links.fps.store(fps_of(view.variables.get("graphics.fps")), Ordering::Relaxed);
         self.links.viewer_fps.store(viewer_fps_of(view.variables.get("system.viewer_fps")), Ordering::Relaxed);
         for uid in changed.iter().copied().filter(|u| self.live.contains_key(u)).collect::<Vec<_>>() {
-            let Some(nv) = view.nodes.get(&uid) else { continue };
-            let desired = self.desired_of(view, uid, nv);
+            let Some(nv) = view.node(uid) else { continue };
+            let desired = self.desired_of(view, uid, &nv);
             // The universal group ends the decls: width, then height. A constant is read here,
             // settled; a bound axis is left to the half, which writes what it evaluates.
             let n = desired.consts.len();
@@ -537,7 +537,7 @@ impl Engine for GraphicsEngine {
                 let bound = desired.subs.iter().any(|s| matches!(s, goofi_runtime::Sub::Bind { param, .. } if *param == i));
                 (!bound).then(|| goofi_runtime::scalar(&desired.consts[i]).clamp(0.0, plan::MAX_SIZE as f64) as u32)
             };
-            let covered = self.covered(&self.live[&uid], nv);
+            let covered = self.covered(&self.live[&uid], &nv);
             let inst = self.live.get_mut(&uid).expect("listed above");
             inst.settled_size = match covered {
                 Some((w, h)) => (Some(w), Some(h)),

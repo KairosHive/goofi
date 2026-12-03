@@ -33,27 +33,33 @@ fn main() {
         let t = Instant::now();
         let replica = graph.replica();
         let whole_replica = us(t);
-        let t = Instant::now();
-        graph.update_param(src, "constant", "value", Param::float(0.25, -1e9, 1e9)).unwrap();
-        let command = us(t);
-        let t = Instant::now();
-        graph.settle();
-        let settle = us(t);
-        let t = Instant::now();
-        let projection = graph.projection();
-        let project = us(t);
+        // Each piece is the median of several rounds: one sample reads the machine's noise.
+        let (mut commands, mut settles, mut projects, mut idle_settles, mut idle_drains) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut records = 0;
+        for i in 0..15 {
+            let t = Instant::now();
+            graph.update_param(src, "constant", "value", Param::float(0.25 + i as f64, -1e9, 1e9)).unwrap();
+            commands.push(us(t));
+            let t = Instant::now();
+            graph.settle();
+            settles.push(us(t));
+            let t = Instant::now();
+            records = graph.projection().nodes.len();
+            projects.push(us(t));
+            // Nothing touched: what the drain's settle and the drain itself cost on a quiet graph.
+            let t = Instant::now();
+            graph.settle();
+            idle_settles.push(us(t));
+            let t = Instant::now();
+            graph.drain_status();
+            idle_drains.push(us(t));
+        }
+        let (command, settle, project, idle_settle, idle_drain) = (median(commands), median(settles), median(projects), median(idle_settles), median(idle_drains));
         let text = replica.to_string();
-        // Nothing touched: what the drain's settle and the drain itself cost on a quiet graph.
-        let t = Instant::now();
-        graph.settle();
-        let idle_settle = us(t);
-        let t = Instant::now();
-        graph.drain_status();
-        let idle_drain = us(t);
         drop(graph);
         println!(
             "{n:>4} nodes: whole op {whole:>9.0} µs | update_param {command:>8.0} µs | settle {settle:>8.0} µs | projection {project:>8.0} µs ({} records) | idle settle {idle_settle:>8.0} µs | idle drain {idle_drain:>8.0} µs | whole replica {whole_replica:>8.0} µs ({} KB)",
-            projection.nodes.len(),
+            records,
             text.len() / 1024,
         );
     }

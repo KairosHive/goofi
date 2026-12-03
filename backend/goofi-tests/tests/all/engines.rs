@@ -180,11 +180,8 @@ impl Engine for Skeleton {
         let hub = goofi_tests::hub();
         let mut s = self.shared.lock();
         let Shared { feeds, block } = &mut *s;
-        for (uid, node) in &view.nodes {
-            if node.engine != self.id {
-                continue;
-            }
-            let Some(feed) = feeds.get_mut(uid) else { continue };
+        for (uid, feed) in feeds.iter_mut() {
+            let Some(node) = view.node(*uid).filter(|n| n.engine == self.id) else { continue };
             let base = goofi_transport::service_base(view.instance, *uid, node.generation);
             // A rebirth renamed every service, so its publishers are rebuilt; a same-generation
             // settle reuses each slot's publisher, taken by NAME before anything is created —
@@ -209,7 +206,7 @@ impl Engine for Skeleton {
             feed.ins = view
                 .wires_into(*uid, "input")
                 .filter_map(|(producer, slot)| {
-                    let p = view.nodes.get(&producer)?;
+                    let p = view.node(producer)?;
                     let service = goofi_transport::output_service(
                         &goofi_transport::service_base(view.instance, producer, p.generation),
                         slot,

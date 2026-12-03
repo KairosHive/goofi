@@ -146,9 +146,9 @@ impl Engine for SignalEngine {
         self.shared.replan.store(false, Ordering::Release);
         let plane = Plane { kind: None, planned: &|_| false };
         for uid in changed {
-            let (Some(handle), Some(nv)) = (self.hosts.get(uid), view.nodes.get(uid)) else { continue };
+            let (Some(handle), Some(nv)) = (self.hosts.get(uid), view.node(*uid)) else { continue };
             let decls = Self::decls_of(nv.manifest);
-            handle.send_if_changed(goofi_runtime::desired_of(view, *uid, nv, &decls, &plane));
+            handle.send_if_changed(goofi_runtime::desired_of(view, *uid, &nv, &decls, &plane));
         }
     }
 

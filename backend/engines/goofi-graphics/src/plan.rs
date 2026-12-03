@@ -232,7 +232,7 @@ pub fn compile(
 /// Whether a node's TEXTURE output is armed, from the settled view. A slot the node does not
 /// have, or one that carries no texture, is nothing to record.
 fn recorded(view: &GraphView<'_>, uid: Uid, inst: &Instance) -> bool {
-    view.nodes.get(&uid).is_some_and(|nv| {
+    view.node(uid).is_some_and(|nv| {
         inst.class.manifest.outputs.iter().any(|o| o.kind == SlotType::Texture && nv.recorded.iter().any(|r| r.slot == o.name))
     })
 }

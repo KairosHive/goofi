@@ -43,8 +43,7 @@ params, H heads.
 
 | where | recomputes | scoped to | gain |
 |---|---|---|---|
-| `build_view` | a `NodeView` with its bindings vector for every leaf, per settle | the view built once per snapshot, nodes borrowed; or built for the changed set and the neighbours the engines ask for | O(N) allocations per settle → O(changed) (estimate) |
-| `typed` map, `resolved_edges`, `offer_view_wants` | every leaf's memo collected, every link resolved, every want scanned against every edge, per settle | memos on the snapshot's pointers; the edge index kept across settles; wants offered per changed key | O(N + E + W·E) → O(changed) (estimate) |
+| the view's `readers` index | every live stream binding of every node indexed by the output it reads, per settle | an index kept with the bindings, moved where one is derived or released | O(B) per settle → O(changed) (estimate) |
 | audio and graphics `plan::compile` | the whole plan, every settle, even one that changed a param alone; graphics sends it with no comparison | a stage memo per node, the order a memo over the edges, `Plan: PartialEq` | part of the settle figure (estimate) |
 | `derive_variables` | every variable expression re-derived when any node changed | the referrers of what moved, as a param's binding is | O(variables) parses per settle → O(moved) (estimate) |
 
@@ -68,7 +67,6 @@ params, H heads.
 | `fit_rings`, `land_births`, `drain`'s `making` scan | every stage matched against every instance; every node visited for a ready | per settle, per drain wake | the instance whose ring moved; `on_ready` sets the bit | O(S·N) → O(changed) (estimate) |
 | VST3 mirrors `seen`, `shown`, `known` | K params scanned per block on the audio thread and per settle | per block, per settle | dirty params | O(K) per block → O(changed) on the realtime thread (estimate) |
 | audio plan apply | `stages.iter().find` per stage and `reads_inbox` per inbox on the callback thread: O(S²) | per plan swap | a stage index; a per-stage diff | realtime-thread risk, not CPU (estimate) |
-| `set_view_demand` | one viewer's want rebuilds `resolved_edges` and re-offers every want to every engine; again on every settle | per demand change, per settle | the one key | O(W·E·engines) → O(engines) (estimate) |
 
 ### D. The node halves and the frame paths
 
@@ -78,7 +76,6 @@ params, H heads.
 | `apply` / `apply_binds` | every const stored, every binding rebuilt (`Expression::new`) and re-evaluated, `take_where` O(B²) | every `Desired` that differs, so every param edit | the field that moved | O(P + B·eval) → O(1 + bindings on it) (estimate) |
 | `Status::ParamValues` | the whole evaluated map cloned and the graph's copy replaced; `entry_error` re-derived on every report of any kind | per pass with a moved value; `Ufreq` at 4 Hz per node | a delta per key; the error on `Fault` and `BindingErrors` alone | O(B) per pass → O(changed) (estimate) |
 | graphics render tick | three bind groups made per stage, the resolution written, `plan.demanded()` walked | per frame, up to 240/s | plan or size changes; demand when a reader cell moved | O(S) GPU objects per frame → 0 when unchanged (estimate) |
-| `HostExecutor::source` | the whole upstream lineage copied and remapped per emission | per emission | a memo of the topology skeleton; the numbers patched | O(lineage) per emission → O(1) (estimate; `hop_latency` to confirm) |
 | reducer loop | `asked_box` over every spec per frame, `union_specs` and `plan` per served frame, two store-lock takes for the cap, the taps cloned | per frame per slot | memos on (specs version, frame shape, cap) | O(specs) and lock contention per frame → O(1) (estimate) |
 | recorder worker | `armed.lock().clone()` of two Strings per frame | per recorded frame | an `Arc<Armed>` swapped on arm | small (estimate) |
 

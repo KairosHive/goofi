@@ -91,7 +91,7 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
         let mut wire = 0;
         for (producer, out) in view.wires_into(uid, s.name) {
             if let Some(service) = goofi_transport::output_of(view, producer, out) {
-                let source = match (s.multi, view.nodes.get(&producer)) {
+                let source = match (s.multi, view.node(producer)) {
                     (true, Some(p)) => format!("{}.{out}", p.name),
                     _ => String::new(),
                 };
@@ -121,11 +121,10 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
     // another engine subscribes to the wire whatever its slot's kind.
     let rides = |r: &goofi_core::node::Ringer<'_>| match r.via {
         goofi_core::node::Via::Slot(s) => view
-            .nodes
-            .get(&r.consumer)
+            .node(r.consumer)
             .filter(|c| c.engine == nv.engine)
             .is_some_and(|c| c.manifest.inputs.iter().any(|i| i.name == s && carried(i))),
-        goofi_core::node::Via::Binding(b) => (plane.planned)(b),
+        goofi_core::node::Via::Binding(b) => (plane.planned)(&b),
     };
     let targets = nv
         .manifest

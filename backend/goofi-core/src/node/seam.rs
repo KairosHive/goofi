@@ -139,6 +139,7 @@ pub enum Scanned {
 }
 
 /// One binding as settle ships it: the derived state an engine reads, never the authored record.
+#[derive(Clone, Copy)]
 pub struct BindingView<'a> {
     pub key: &'a ParamKey,
     pub rewritten: &'a str,
@@ -159,24 +160,61 @@ pub struct NodeView<'a> {
     /// The output slots armed for recording.
     pub recorded: &'a [RecordedOutput],
     /// The output slots a reducer watches: each rings the slot's view door once its frame is out.
-    pub watched: Vec<&'static str>,
+    pub watched: &'a [&'static str],
+}
+
+/// Where the settled view reads a node: the graph's own records, one lookup per question.
+pub trait Nodes {
+    fn node(&self, uid: Uid) -> Option<NodeView<'_>>;
+}
+
+/// The settled wires, indexed by node at both ends: built when a wire moved, held between settles.
+#[derive(Default)]
+pub struct Wires {
+    edges: Vec<Edge>,
+    into: HashMap<Uid, Vec<Edge>>,
+    out_of: HashMap<Uid, Vec<Edge>>,
+}
+
+impl Wires {
+    pub fn new(edges: Vec<Edge>) -> Wires {
+        let mut into: HashMap<Uid, Vec<Edge>> = HashMap::new();
+        let mut out_of: HashMap<Uid, Vec<Edge>> = HashMap::new();
+        for e in &edges {
+            into.entry(e.consumer.0).or_default().push(*e);
+            out_of.entry(e.producer.0).or_default().push(*e);
+        }
+        Wires { edges, into, out_of }
+    }
+
+    /// Every wire, in link order.
+    pub fn edges(&self) -> &[Edge] {
+        &self.edges
+    }
+
+    /// The wires into a consumer, in wire order.
+    pub fn entering(&self, uid: Uid) -> &[Edge] {
+        self.into.get(&uid).map_or(&[], Vec::as_slice)
+    }
+
+    /// The wires out of a producer, in wire order.
+    pub fn leaving(&self, uid: Uid) -> &[Edge] {
+        self.out_of.get(&uid).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// One live stream binding reading a producer output: the consumer, the index of the binding on
 /// it, and the doorbell id it is rung with.
-type Reader = (Uid, usize, EventId);
+pub type Reader = (Uid, usize, EventId);
 
 /// The settled graph, as every engine reads it after a batch: the WHOLE graph, indexed by node
 /// at both ends of every wire and every stream binding, so a node's question costs its degree.
 pub struct GraphView<'a> {
     pub instance: &'a str,
     pub edges: &'a [Edge],
-    pub nodes: HashMap<Uid, NodeView<'a>>,
     pub variables: &'a crate::variables::VariableStore,
-    /// The edges into each consumer, in wire order.
-    into: HashMap<Uid, Vec<Edge>>,
-    /// The edges out of each producer, in wire order.
-    out_of: HashMap<Uid, Vec<Edge>>,
+    nodes: &'a dyn Nodes,
+    wires: &'a Wires,
     /// Per producer output, every live stream binding reading it: the consumer, the index of the
     /// binding on it, and the doorbell id.
     readers: HashMap<(Uid, &'static str), Vec<Reader>>,
@@ -187,28 +225,22 @@ pub struct GraphView<'a> {
 impl<'a> GraphView<'a> {
     pub fn new(
         instance: &'a str,
-        edges: &'a [Edge],
-        nodes: HashMap<Uid, NodeView<'a>>,
+        wires: &'a Wires,
+        nodes: &'a dyn Nodes,
         variables: &'a crate::variables::VariableStore,
+        reading: impl IntoIterator<Item = ((Uid, &'static str), Reader)>,
         machine_reads: &[(Uid, &'static str)],
     ) -> GraphView<'a> {
-        let mut into: HashMap<Uid, Vec<Edge>> = HashMap::new();
-        let mut out_of: HashMap<Uid, Vec<Edge>> = HashMap::new();
-        for e in edges {
-            into.entry(e.consumer.0).or_default().push(*e);
-            out_of.entry(e.producer.0).or_default().push(*e);
-        }
         let mut readers: HashMap<(Uid, &'static str), Vec<Reader>> = HashMap::new();
-        for (uid, n) in &nodes {
-            for (i, b) in n.bindings.iter().enumerate().filter(|(_, b)| b.live) {
-                for v in b.vars {
-                    if let BoundVar::Stream { producer, slot, event_id, .. } = v {
-                        readers.entry((*producer, slot)).or_default().push((*uid, i, *event_id));
-                    }
-                }
-            }
+        for (output, reader) in reading {
+            readers.entry(output).or_default().push(reader);
         }
-        GraphView { instance, edges, nodes, variables, into, out_of, readers, machine_reads: machine_reads.iter().copied().collect() }
+        GraphView { instance, edges: wires.edges(), variables, nodes, wires, readers, machine_reads: machine_reads.iter().copied().collect() }
+    }
+
+    /// One running node as the settled patch holds it; `None` for a uid that is no leaf.
+    pub fn node(&self, uid: Uid) -> Option<NodeView<'a>> {
+        self.nodes.node(uid)
     }
 
     /// Whether a machine's expression reads `(producer, slot)`: the machines' door is rung for it.
@@ -222,7 +254,7 @@ impl<'a> GraphView<'a> {
         uid: Uid,
         slot: &'s str,
     ) -> impl Iterator<Item = (Uid, &'static str)> + 's {
-        self.into.get(&uid).into_iter().flatten().filter(move |e| e.consumer.1 == slot).map(|e| e.producer)
+        self.wires.entering(uid).iter().filter(move |e| e.consumer.1 == slot).map(|e| e.producer)
     }
 }
 
@@ -400,20 +432,20 @@ pub struct Ringer<'a> {
 
 pub enum Via<'a> {
     Slot(&'static str),
-    Binding(&'a BindingView<'a>),
+    Binding(BindingView<'a>),
 }
 
 impl GraphView<'_> {
     /// Every doorbell `(producer, slot)` rings: wired slots by manifest position, `nd()` channels
     /// by event id, slots past the budget sharing the last. One order per settled state.
     pub fn ringers(&self, producer: Uid, slot: &str) -> Vec<Ringer<'_>> {
-        let wired = self.out_of.get(&producer).into_iter().flatten().filter(|e| e.producer.1 == slot).filter_map(|e| {
-            let node = self.nodes.get(&e.consumer.0)?;
+        let wired = self.wires.leaving(producer).iter().filter(|e| e.producer.1 == slot).filter_map(|e| {
+            let node = self.node(e.consumer.0)?;
             let at = node.manifest.inputs.iter().position(|s| s.name == e.consumer.1)?;
             Some(Ringer { consumer: e.consumer.0, event_id: (at + 1).min(64) as EventId, via: Via::Slot(e.consumer.1) })
         });
         let bound = self.readers.get(&(producer, slot)).into_iter().flatten().filter_map(|(uid, i, event_id)| {
-            Some(Ringer { consumer: *uid, event_id: *event_id, via: Via::Binding(self.nodes.get(uid)?.bindings.get(*i)?) })
+            Some(Ringer { consumer: *uid, event_id: *event_id, via: Via::Binding(*self.node(*uid)?.bindings.get(*i)?) })
         });
         let mut ringers: Vec<Ringer<'_>> = wired.chain(bound).collect();
         ringers.sort_by_key(|r| (r.consumer.0, r.event_id));

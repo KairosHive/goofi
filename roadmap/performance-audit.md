@@ -50,8 +50,6 @@ status drain 25, MIDI 5, machines 2). The other rows were not measured again.
   `roadmap/reactivity.md` holds the measurements and the remaining work.
 - A Python node copies an array three times out (`tobytes`, the extract, the cast) and once in.
   Read the array through the buffer protocol; an empty array has no byte view to cast.
-- `HostExecutor::source` rebuilds and remaps the whole upstream lineage on every emission; a
-  32-node chain stays slow uncapped. Measure the lineage's share of a deep hop before changing it.
 
 ## Audio
 
@@ -112,8 +110,6 @@ are in `roadmap/reactivity.md` (B, D). The 2026-11-23 measure of the first: 99 w
 
 - The MIDI probe asks its one sequencer client for the ports every 2 s, and "Midi Through" is
   always listed, so the no-device back-off never applies. Follow `System:Announce` on ALSA.
-- The store's other writers (`add`, `remove`, `rename`, the locks, the groups) still move its
-  configuration version before they validate, so a refused one redelivers every binding once.
 - A timeline edit re-serializes the whole `machines` and `timeline` roots, a drag preview sends a
   track's whole note or key array, and `Timeline::new` recompiles every curve track. Project each
   track and machine as its own record; cache the functionals by source text.

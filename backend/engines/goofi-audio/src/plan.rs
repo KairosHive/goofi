@@ -157,7 +157,7 @@ pub fn compile(
     // A computed param reads the worker's block, a region of its own.
     let mut computed: HashSet<(Uid, usize)> = HashSet::new();
     for (uid, inst) in live {
-        let Some(nv) = view.nodes.get(uid) else { continue };
+        let Some(nv) = view.node(*uid) else { continue };
         for (i, d) in inst.manifest.params.iter().enumerate() {
             let bound = nv.bindings.iter().find(|b| b.key.group == d.group && b.key.name == d.name);
             if let Some(b) = bound.filter(|b| is_edge(b, all)) {
@@ -202,7 +202,7 @@ pub fn compile(
     let mut outs_of: HashMap<(Uid, &'static str), (Region, u16)> = HashMap::new();
     for uid in &order {
         let inst = &live[uid];
-        let nv = &view.nodes[uid];
+        let nv = view.node(*uid).expect("a live node is in the settled view");
         let mut counts: Vec<u16> = inst
             .manifest
             .inputs
@@ -225,7 +225,7 @@ pub fn compile(
     }
     for uid in &order {
         let inst = &live[uid];
-        let nv = &view.nodes[uid];
+        let nv = view.node(*uid).expect("a live node is in the settled view");
         let outs: Vec<(Region, u16)> = inst.manifest.outputs.iter().map(|o| outs_of[&(*uid, o.name)]).collect();
         let own: Vec<Region> = outs.iter().map(|o| o.0).collect();
         let ins: Vec<Source> = inst
@@ -235,7 +235,7 @@ pub fn compile(
             .enumerate()
             .map(|(i, s)| match inbox_of(inst.manifest, i) {
                 // Fed by a cable, or by the variable a feed param names; else silence.
-                Some(_) if view.wires_into(*uid, s.name).next().is_none() && !fed(view, nv, s.name) => Source::Silence,
+                Some(_) if view.wires_into(*uid, s.name).next().is_none() && !fed(view, &nv, s.name) => Source::Silence,
                 Some(inbox) => {
                     let channels = inst.chans[inbox].load(Ordering::Relaxed);
                     Source::Inbox { at: alloc(channels, &mut plan.arena_len), channels, inbox }
@@ -256,7 +256,7 @@ pub fn compile(
         if inst.manifest.type_name == crate::nodes::audio_out::TYPE && !silent.contains(uid) {
             // A selection that does not parse plays NOTHING, never the whole device, and the
             // fault carries the parser's message.
-            let spec = param_of(view.nodes[uid].params, &inst.manifest.params[crate::nodes::audio_out::P::CHANNELS]);
+            let spec = param_of(view.node(*uid).expect("a live node is in the settled view").params, &inst.manifest.params[crate::nodes::audio_out::P::CHANNELS]);
             match crate::chanmap::parse(spec.as_str().unwrap_or_default()) {
                 Ok(sel) => plan.sinks.push((
                     ins[0].clone(),
