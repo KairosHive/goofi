@@ -118,7 +118,19 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 			await expect.poll(links).toEqual(['s.out>m.input']);
 			await undo(page);
 			await expect.poll(links).toEqual(['a.out>s.b', 's.out>m.input']);
+			// Put back on the slot it came off, the cable stays and the lift presses nothing.
+			await page.mouse.move(b.x, b.y);
+			await page.keyboard.down('Control');
+			await page.mouse.down();
+			await page.mouse.move(b.x - 80, b.y + 60, { steps: 5 });
+			await page.mouse.move(b.x, b.y, { steps: 5 });
+			await page.mouse.up();
+			await page.keyboard.up('Control');
+			await expect(page.getByTestId('add-menu-search')).toHaveCount(0);
+			await expect.poll(links).toEqual(['a.out>s.b', 's.out>m.input']);
 		});
+		// A selected node's cables lie over its neighbours' handles (roadmap/audit.md), where drags below start.
+		await page.evaluate(() => (window as any).goofi.commands.clearSelection());
 
 		const c = await born('c', 'signal:Constant', [0, 600]);
 		const n = await born('n', 'signal:Null', [720, 480]);

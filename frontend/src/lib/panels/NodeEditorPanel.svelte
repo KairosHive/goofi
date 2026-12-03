@@ -78,19 +78,19 @@
 	let menuOpen = $state(false);
 	let menuAt = $state<{ x: number; y: number; align: MenuAlign }>({ x: 120, y: 120, align: 'start' });
 	let menuSeed = $state<SlotClickSeed | null>(null);
-	// A long press opens the menu with the finger still down, so the touchend arrives as a compat
-	// click. At the WINDOW in capture, because which layer that click lands on is not knowable.
-	let swallowMenuClick = $state(false);
+	// The click a held gesture's lift sends is the gesture's own: a long press that opened the menu,
+	// an unplug drag. At the WINDOW in capture: which layer that click lands on is not knowable.
+	let swallowLift = $state(false);
 	$effect(() => {
-		if (!swallowMenuClick) return;
+		if (!swallowLift) return;
 		const eat = (e: MouseEvent): void => {
 			e.stopPropagation();
-			swallowMenuClick = false;
+			swallowLift = false;
 		};
 		// A lift that sends no click (a slide past the slop) must not leave the next tap eaten.
 		let timer = 0;
 		const lifted = (): void => {
-			timer = window.setTimeout(() => (swallowMenuClick = false), 400);
+			timer = window.setTimeout(() => (swallowLift = false), 400);
 		};
 		const opts = { capture: true, once: true } as const;
 		window.addEventListener('click', eat, opts);
@@ -115,7 +115,7 @@
 	): void {
 		menuAt = { x, y, align };
 		menuSeed = seed;
-		swallowMenuClick = swallowNextDismiss;
+		swallowLift = swallowNextDismiss;
 		menuOpen = true;
 	}
 
@@ -569,6 +569,7 @@
 			ids: new Set(held.map((c) => c.id)),
 			anchors: held.flatMap((c) => handlePoint(fixed === 'source' ? c.cable.from : c.cable.to, fixed) ?? [])
 		};
+		swallowLift = true;
 		// The loose end of an input's cable looks for an input, so the inputs name themselves.
 		if (h.side === 'target') armNames();
 		window.addEventListener('mousemove', onUnplugMove);

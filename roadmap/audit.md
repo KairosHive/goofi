@@ -67,6 +67,11 @@ are under `backend/goofi-tests/examples/`.
 - A replica's gap recovery closes the control socket and reports ops the manager executed as
   failed (`crdt/syncClient.svelte.ts`).
 - One preview key serves every state of a machine (`stores/graph.svelte.ts`, `previewState`).
+- A selected node's cables are drawn over every other node (the flow library's
+  `elevateEdgesOnSelect` default), so a cable's hit path lies over the handle of the neighbour it
+  ends on: a press there takes the cable, and a drag pans the canvas. Seen in `cables.spec.ts`
+  with the node selected (one probe); the spec clears the selection for it. The lift of a plain
+  cable drag between two slots of one node also selects that node.
 - ColorPanel keeps `dragging` after a strip press with no change; a cancelled touch cable leaves
   the window listener and highlight tags; a side pane that closes unpainted keeps a stale
   inspector and its sockets; Ctrl+F refits the canvas; touch placement commits on the first lift
