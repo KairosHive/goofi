@@ -2314,6 +2314,11 @@ impl Graph {
         }
     }
 
+    /// The member of `scope` that holds `uid`: itself, or the facade of the sub-patch it is in.
+    pub fn member_in(&self, scope: Option<Uid>, uid: Uid) -> Option<Uid> {
+        self.ancestors(uid).find(|u| self.scope_of(*u) == scope)
+    }
+
     /// `uid` and every scope above it, innermost first.
     fn ancestors(&self, uid: Uid) -> impl Iterator<Item = Uid> + '_ {
         std::iter::successors(Some(uid), |u| self.scope_of(*u))
@@ -2350,7 +2355,7 @@ impl Graph {
         }
         // No port exposes the leaf — mint one. Its inner is the leaf directly when the leaf is a
         // direct member, else the (recursively ensured) port on the intermediate nested scope.
-        let child = self.ancestors(leaf).find(|u| self.scope_of(*u) == Some(member)).unwrap_or(leaf);
+        let child = self.member_in(Some(member), leaf).unwrap_or(leaf);
         let inner = if child == leaf {
             (leaf, slot.to_string())
         } else {

@@ -109,18 +109,6 @@ fn pack_around(taken: &[Rect], (w, h): (i64, i64)) -> [f64; 2] {
     best.map_or(px(x0, y0), |(_, x, y)| px(x, y))
 }
 
-/// The member of `scope` that holds `uid`: itself, or the facade of the sub-patch it is in.
-fn member_in(g: &Graph, scope: Option<Uid>, uid: Uid) -> Option<Uid> {
-    let mut at = uid;
-    loop {
-        let parent = g.scope_of(at);
-        if parent == scope {
-            return Some(at);
-        }
-        at = parent?;
-    }
-}
-
 /// Where a node of a scope goes when its caller names no place: right of the member added before
 /// it, which is what it is most often wired from. `uid` is the node as born, so its footprint is
 /// read, not guessed.
@@ -245,7 +233,7 @@ pub fn arrange_scope(g: &Graph, scope: Option<Uid>) -> Vec<(Uid, [f64; 2])> {
     let index: HashMap<Uid, usize> = members.iter().enumerate().map(|(i, u)| (*u, i)).collect();
     let mut succ = vec![Vec::new(); members.len()];
     for l in g.links_view() {
-        let (Some(a), Some(b)) = (member_in(g, scope, l.node_out), member_in(g, scope, l.node_in)) else { continue };
+        let (Some(a), Some(b)) = (g.member_in(scope, l.node_out), g.member_in(scope, l.node_in)) else { continue };
         if a != b && !succ[index[&a]].contains(&index[&b]) {
             succ[index[&a]].push(index[&b]);
         }

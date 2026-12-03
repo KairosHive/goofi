@@ -4,72 +4,39 @@
      drawn as the shape given. -->
 <script lang="ts">
 	import type { ComponentProps } from 'svelte';
-	import Popover from './Popover.svelte';
+	import Picker from './Picker.svelte';
 	import CurvePanel from './CurvePanel.svelte';
 	import { curveName, curvePath } from './curve';
-	import { claimFieldControlId } from './field';
 
-	let {
-		value,
-		onChange,
-		onInput,
-		smooth,
-		disabled = false,
-		class: klass = '',
-		...rest
-	}: ComponentProps<typeof CurvePanel> = $props();
-
-	const ownId = $props.id();
-	const fieldId = claimFieldControlId(ownId);
-	let open = $state(false);
-	let button = $state<HTMLButtonElement | null>(null);
+	let { value, onChange, onInput, smooth, disabled = false, ...rest }: ComponentProps<typeof CurvePanel> = $props();
 	const W = 24;
 	const H = 16;
 </script>
 
-<div {...rest} class={`ui-curve ${klass}`.trim()}>
-	<button id={fieldId} type="button" class="ui-curve-button" bind:this={button} {disabled} aria-haspopup="dialog" aria-expanded={open}
-		title="How the attribute eases over a transition" onclick={() => (open = !open)}>
-		<svg class="ui-curve-glyph" viewBox={`-1 -1 ${W + 2} ${H + 2}`} aria-hidden="true">
-			<path d={curvePath(value === 'smooth' && smooth ? smooth : value, W, H, 24)} vector-effect="non-scaling-stroke" />
-		</svg>
-		<span class="ui-curve-name">{curveName(value)}</span>
-	</button>
-</div>
-
-<Popover anchor={button} {open} onDismiss={() => (open = false)} role="dialog" aria-label="curve" style="--popover-min-width: 14rem; --popover-max-width: 16rem">
-	<CurvePanel {value} {onChange} {onInput} {smooth} {disabled} />
-</Popover>
+<Picker {...rest} kind="curve" {disabled} title="How the attribute eases over a transition" popover="--popover-min-width: 14rem; --popover-max-width: 16rem">
+	{#snippet face()}
+		<span class="ui-curve-face">
+			<svg class="ui-curve-glyph" viewBox={`-1 -1 ${W + 2} ${H + 2}`} aria-hidden="true">
+				<path d={curvePath(value === 'smooth' && smooth ? smooth : value, W, H, 24)} vector-effect="non-scaling-stroke" />
+			</svg>
+			<span class="ui-curve-name">{curveName(value)}</span>
+		</span>
+	{/snippet}
+	{#snippet panel()}
+		<CurvePanel {value} {onChange} {onInput} {smooth} {disabled} />
+	{/snippet}
+</Picker>
 
 <style>
-	.ui-curve {
+	.ui-curve-face {
 		display: flex;
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-	.ui-curve-button {
-		display: inline-flex;
 		align-items: center;
 		gap: var(--space-2);
-		flex: 1 1 auto;
-		min-width: 0;
-		height: var(--chrome-control-h);
+		height: 100%;
 		padding: 0 var(--space-3);
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--surface-2);
 		color: var(--text);
-		font: inherit;
 		font-family: var(--font-mono);
 		font-size: var(--fs-small);
-		cursor: pointer;
-	}
-	.ui-curve-button:hover {
-		border-color: var(--border-strong);
-	}
-	.ui-curve-button:disabled {
-		cursor: default;
-		opacity: var(--disabled-opacity);
 	}
 	.ui-curve-glyph {
 		flex: 0 0 auto;

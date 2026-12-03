@@ -19,11 +19,6 @@ fn label(name: &str) -> String {
     name.replace(['"', '\n'], "'")
 }
 
-/// Which member of `scope` contains `uid` — itself, or the ancestor facade it lives inside.
-fn member_in(g: &Graph, scope: Option<Uid>, uid: Uid) -> Option<Uid> {
-    std::iter::successors(Some(uid), |u| g.scope_of(*u)).find(|u| g.scope_of(*u) == scope)
-}
-
 /// A node's full path from the root, as display names, so a listing says where the node is.
 fn path(g: &Graph, uid: Uid) -> String {
     let mut parts: Vec<String> = std::iter::successors(Some(uid), |u| g.scope_of(*u)).map(|u| crate::named(g, u)).collect();
@@ -76,7 +71,7 @@ pub fn patch(g: &Graph, scope: Option<Uid>) -> Result<String, String> {
         let mut edges: Vec<String> = Vec::new();
         for l in g.links_view() {
             let (Some(a), Some(b)) =
-                (member_in(g, scope, l.node_out), member_in(g, scope, l.node_in))
+                (g.member_in(scope, l.node_out), g.member_in(scope, l.node_in))
             else {
                 continue;
             };
