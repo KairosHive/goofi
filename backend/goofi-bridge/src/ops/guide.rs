@@ -3,8 +3,8 @@
 
 use serde_json::{json, Value};
 
-use super::{op, NoArgs, ReadOp};
-use crate::Txn;
+use super::{op, EffectOp, NoArgs};
+use crate::{AppState, Caller};
 
 /// The guide every other one assumes.
 const ORIENTATION: &str = "orientation";
@@ -23,8 +23,8 @@ op!(Get, "guide get", 1, GetArgs {
     "{text}");
 
 /// The skills under the workspace, sorted: each a directory holding a `SKILL.md`.
-fn skills(tx: &Txn) -> Vec<(String, std::path::PathBuf)> {
-    let dir = tx.state.mount().join(crate::SKILLS_DIR);
+fn skills(state: &AppState) -> Vec<(String, std::path::PathBuf)> {
+    let dir = state.mount().join(crate::SKILLS_DIR);
     let mut found: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&dir)
         .into_iter()
         .flatten()
@@ -51,10 +51,10 @@ fn description(text: &str) -> String {
         .to_string()
 }
 
-impl ReadOp for List {
-    fn run(tx: &mut Txn, _: NoArgs) -> Result<Value, String> {
+impl EffectOp for List {
+    fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
         let mut guides = vec![json!({ "name": ORIENTATION, "doc": "how goofi is driven — read first" })];
-        for (name, file) in skills(tx) {
+        for (name, file) in skills(state) {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             guides.push(json!({ "name": name, "doc": description(&text) }));
         }
@@ -62,12 +62,12 @@ impl ReadOp for List {
     }
 }
 
-impl ReadOp for Get {
-    fn run(tx: &mut Txn, a: GetArgs) -> Result<Value, String> {
+impl EffectOp for Get {
+    fn run(state: &AppState, a: GetArgs, _: &Caller) -> Result<Value, String> {
         if a.name == ORIENTATION {
             return Ok(json!({ "text": crate::orientation::ORIENTATION }));
         }
-        let skills = skills(tx);
+        let skills = skills(state);
         match skills.iter().find(|(name, _)| *name == a.name) {
             Some((_, file)) => {
                 let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;

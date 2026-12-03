@@ -3968,8 +3968,7 @@ impl Graph {
 
     /// Replace the graph from a `.gfi` manifest, born into `workspace`. A rejected document leaves
     /// the graph as it was; what was dropped on the way in is answered as warnings.
-    pub fn load_doc(&mut self, text: &str, workspace: &std::path::Path) -> Result<Vec<String>, String> {
-        let archive = doc::Archive::parse(text)?;
+    pub fn load_doc(&mut self, archive: doc::Archive, workspace: &std::path::Path) -> Result<Vec<String>, String> {
         let (mut doc, mut warnings) = self.admit(archive.patch)?;
         let mut types = HashMap::new();
         drop_held(&mut doc, |_, record| *types.entry(record.type_id.clone()).or_insert_with(|| self.owner_of(&record.type_id).map(|(_, m)| m)));

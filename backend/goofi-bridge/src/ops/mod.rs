@@ -54,7 +54,8 @@ pub trait WriteOp: Op {
     }
 }
 
-/// An effect: it holds what it needs itself and owns its consequences.
+/// An effect: it holds what it needs itself and owns its consequences. A read of the host, a
+/// disk or a device, is one too: it waits on no graph lock and holds none.
 pub trait EffectOp: Op {
     fn run(cx: &AppState, a: Self::Args, caller: &Caller) -> Result<Value, String>;
 }
@@ -401,12 +402,12 @@ pub static TREE: &[Entry] = &[
     ]),
     Group("session", "the goofi instance as a whole — identity, the open patch, save and load", &[
         Leaf(read::<session::Status>()),
-        Leaf(read::<session::State>()),
+        Leaf(effect::<session::State>()),
         Leaf(read::<session::Manifest>()),
         Leaf(effect::<session::Save>()),
         Leaf(effect::<session::Load>()),
         Leaf(effect::<session::New>()),
-        Leaf(read::<session::Recoverable>()),
+        Leaf(effect::<session::Recoverable>()),
         Leaf(effect::<session::Recover>()),
         Leaf(effect::<session::Discard>()),
     ]),
@@ -496,7 +497,7 @@ pub static TREE: &[Entry] = &[
         ]),
     ]),
     Group("midi", "the MIDI devices on the variable bus — a port the patch reads is a group, open while it is read", &[
-        Leaf(read::<midi::List>()),
+        Leaf(effect::<midi::List>()),
         Leaf(effect::<midi::Learn>()),
     ]),
     Group("control", "a control panel: one group of variables drawn as widgets, and the door that edits them", &[
@@ -513,11 +514,11 @@ pub static TREE: &[Entry] = &[
         Leaf(effect::<library::Refresh>()),
     ]),
     Group("dir", "the goofi host's filesystem", &[
-        Leaf(read::<host::DirStat>()),
-        Leaf(read::<host::DirList>()),
+        Leaf(effect::<host::DirStat>()),
+        Leaf(effect::<host::DirList>()),
     ]),
     Group("log", "application messages", &[
-        Leaf(read::<host::LogList>()),
+        Leaf(effect::<host::LogList>()),
         Leaf(effect::<host::LogWrite>()),
     ]),
     Group("op", "the vocabulary itself", &[
@@ -526,11 +527,11 @@ pub static TREE: &[Entry] = &[
         Leaf(read::<history::OpComplete>()),
     ]),
     Group("guide", "what an agent reads first: the orientation, then the skill for its task", &[
-        Leaf(read::<guide::List>()),
-        Leaf(read::<guide::Get>()),
+        Leaf(effect::<guide::List>()),
+        Leaf(effect::<guide::Get>()),
     ]),
     Group("agent", "the agent harnesses goofi launches", &[
-        Leaf(read::<host::AgentList>()),
+        Leaf(effect::<host::AgentList>()),
         Leaf(effect::<host::AgentStart>()),
         Leaf(effect::<host::AgentStop>()),
     ]),

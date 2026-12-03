@@ -159,14 +159,14 @@ impl Shared {
         let paced = matches!(status, Status::ParamValues { .. } | Status::Ufreq { .. } | Status::FrameShare { .. });
         self.reports.lock().push((uid, born, status));
         if !paced {
-            self.waker.notify();
+            self.waker.ring(0);
         }
     }
 
     /// Ask the engine for a settle, and wake the drain that runs one.
     pub fn ask_settle(&self) {
         self.replan.store(true, Ordering::Release);
-        self.waker.notify();
+        self.waker.ring(0);
     }
 
     /// Hand the engine's own `pending`, then what the halves said, to `apply`, and answer how many.

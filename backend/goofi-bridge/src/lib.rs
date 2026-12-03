@@ -288,7 +288,7 @@ impl AppState {
         self.stop_recording();
         self.stopping.stop();
         // Parked workers read the stop when they wake.
-        self.changed.notify();
+        self.changed.ring(0);
         self.variables.poke();
         self.midi.release_all();
         self.listen.close();
@@ -1180,6 +1180,9 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
 /// The least time between two log batches on one control socket.
 const LOG_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The most requests one control socket holds behind the op in flight; one more is refused.
+const QUEUE: usize = 1024;
+
 async fn handle_control(socket: WebSocket, state: AppState) {
     let (mut tx, mut rx) = socket.split();
 
@@ -1222,9 +1225,8 @@ async fn handle_control(socket: WebSocket, state: AppState) {
     // What arrived while one ran, in order; a preview waiting here is replaced by a newer one of
     // its key, so a drag never replays the sizes it went through.
     let mut queue: std::collections::VecDeque<Request> = std::collections::VecDeque::new();
-    // Whose socket this is: the last actor it presented, whose drags in flight end with it. Every
-    // request names its actor, a preview included, so this is known before any drag opens.
-    let mut actor: Option<String> = None;
+    // Whose socket this is: the last actor it presented, whose drags in flight end with it.
+    let mut actor = DEFAULT_ACTOR.to_string();
     loop {
         if pending.is_none() {
             if let Some(req) = queue.pop_front() {
@@ -1264,13 +1266,29 @@ async fn handle_control(socket: WebSocket, state: AppState) {
             },
             incoming = rx.next() => match incoming {
                 Some(Ok(Message::Text(t))) => {
-                    let Ok(req) = serde_json::from_str::<Request>(&t) else { continue };
-                    if !req.caller.actor.is_empty() {
-                        actor = Some(req.caller.actor.clone());
-                    }
-                    match req.preview.as_ref().and_then(|k| queue.iter().position(|q| q.preview.as_ref() == Some(k))) {
-                        Some(i) => queue[i] = req,
-                        None => queue.push_back(req),
+                    // What is no request, or one more than the socket queues, is answered so: a
+                    // caller waits on the reply that carries its id.
+                    let req = serde_json::from_str::<Request>(&t).map_err(|e| format!("not a request: {e}"));
+                    let req = req.and_then(|r| if queue.len() < QUEUE { Ok(r) } else { Err(format!("`{}` is refused: {QUEUE} requests wait on this socket", r.op)) });
+                    match req {
+                        Ok(req) => {
+                            if !req.caller.actor.is_empty() {
+                                actor.clone_from(&req.caller.actor);
+                            }
+                            match req.preview.as_ref().and_then(|k| queue.iter().position(|q| q.preview.as_ref() == Some(k))) {
+                                Some(i) => queue[i] = req,
+                                None => queue.push_back(req),
+                            }
+                        }
+                        Err(why) => {
+                            let id = serde_json::from_str::<Value>(&t).ok().map(|v| v["id"].clone()).filter(Value::is_number);
+                            let reply = id.map(|id| json!({ "id": id, "error": why }).to_string());
+                            if let Some(reply) = reply {
+                                if tx.send(Message::Text(reply.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => break,
@@ -1294,10 +1312,7 @@ async fn handle_control(socket: WebSocket, state: AppState) {
             },
         }
     }
-    if let Some(actor) = actor {
-        let state = state.clone();
-        let _ = tokio::task::spawn_blocking(move || state.end_previews(&actor)).await;
-    }
+    let _ = tokio::task::spawn_blocking(move || state.end_previews(&actor)).await;
     farewell(tx, rx, 1000, "").await;
 }
 
@@ -1337,7 +1352,7 @@ impl AppState {
         if was == dirty {
             return None;
         }
-        self.changed.notify();
+        self.changed.ring(0);
         Some(Event::UnsavedChanges { unsaved_changes: dirty })
     }
 }
@@ -1479,7 +1494,7 @@ pub(crate) fn settle_and_project<'a>(state: &'a AppState, g: &mut Graph) -> (Mut
     if marks.armed {
         state.recorder.arm(record::armed(g));
     }
-    state.changed.notify();
+    state.changed.ring(0);
     sync_followers(state, g, marks);
     state.live.fill(g);
     (state.doc.lock(), g.projection())

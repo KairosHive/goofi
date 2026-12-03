@@ -469,7 +469,7 @@ pub(super) fn read_back(controller: &ComPtr<IEditController>, class: &Derived, k
         edits.push((uid, knob.id, v, origin));
     }
     drop(edits);
-    shared.waker.notify();
+    shared.waker.ring(0);
 }
 
 /// What pairing yields: the other half, and the connection to undo before tearing it down.

@@ -161,58 +161,45 @@ pub fn describe_params(g: &Graph, engine: &str, p: &ParamGroups, m: &'static Nod
     Value::Object(groups)
 }
 
-/// A node instance's string-param options as it shows them, `{group: {name: options}}`: the live
-/// list where a refresh answered one, else the declared one. The rest of a param rides the doc.
-pub fn node_options(g: &Graph, uid: Uid) -> Value {
+/// Rows of `(group, name, value)` as `{group: {name: value}}`.
+fn grouped<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str, Value)>) -> Value {
     let mut groups = Map::new();
-    for (group, names) in g.params(uid).iter().flat_map(|p| p.iter()) {
-        for (name, p) in names {
-            if let Param::Str { options: Some(options), .. } = g.shown_param(uid, group, name, p) {
-                insert_at(&mut groups, group, name, json!(options));
-            }
+    for (group, name, v) in rows {
+        let entry = groups.entry(group.to_string()).or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(names) = entry {
+            names.insert(name.to_string(), v);
         }
     }
     Value::Object(groups)
 }
 
+/// A node instance's string-param options as it shows them, `{group: {name: options}}`: the live
+/// list where a refresh answered one, else the declared one. The rest of a param rides the doc.
+pub fn node_options(g: &Graph, uid: Uid) -> Value {
+    let params = g.params(uid);
+    let rows = params.iter().flat_map(|p| p.iter()).flat_map(|(group, names)| names.iter().map(move |(name, p)| (group, name, p)));
+    grouped(rows.filter_map(|(group, name, p)| match g.shown_param(uid, group, name, p) {
+        Param::Str { options: Some(options), .. } => Some((group.as_str(), name.as_str(), json!(options))),
+        _ => None,
+    }))
+}
+
 /// The live values of a node's expression-driven params, `{group: {name: value}}`. Values only, so
 /// the frontend applies it surgically and cannot clobber a concurrent edit.
 pub fn expression_value_map(g: &Graph, uid: Uid) -> Value {
-    let mut groups = Map::new();
-    for (group, name, p) in g.driven_values(uid) {
-        insert_at(&mut groups, group, name, goofi_graph::param_value_json(p));
-    }
-    Value::Object(groups)
+    grouped(g.driven_values(uid).into_iter().map(|(group, name, p)| (group, name, goofi_graph::param_value_json(p))))
 }
 
 /// A node's param errors in that same `{group: {name: …}}` shape — the whole map, so a param it no
 /// longer names is one whose failure has cleared.
 pub fn param_error_map(g: &Graph, uid: Uid) -> Value {
-    let mut groups = Map::new();
-    for (group, name, msg) in g.param_errors(uid) {
-        insert_at(&mut groups, group, name, json!(msg));
-    }
-    Value::Object(groups)
-}
-
-fn insert_at(groups: &mut Map<String, Value>, group: &str, name: &str, v: Value) {
-    let entry = groups.entry(group.to_string()).or_insert_with(|| Value::Object(Map::new()));
-    if let Value::Object(names) = entry {
-        names.insert(name.to_string(), v);
-    }
+    grouped(g.param_errors(uid).into_iter().map(|(group, name, msg)| (group, name, json!(msg))))
 }
 
 /// A node instance's param VALUES, `{group: {name: value}}`, without descriptor metadata.
 pub fn param_value_map(params: &goofi_core::node::ParamGroups) -> Value {
-    Value::Object(
-        params
-            .iter()
-            .map(|(gname, group)| {
-                let names = group.iter().map(|(n, p)| (n.clone(), goofi_graph::param_value_json(p)));
-                (gname.clone(), Value::Object(names.collect()))
-            })
-            .collect(),
-    )
+    let rows = params.iter().flat_map(|(group, names)| names.iter().map(move |(name, p)| (group, name, p)));
+    grouped(rows.map(|(group, name, p)| (group.as_str(), name.as_str(), goofi_graph::param_value_json(p))))
 }
 
 /// Project `(slot_name, dtype_name)` pairs into a `{name: dtype}` JSON object.

@@ -178,7 +178,7 @@ impl DeviceClock {
                 if let Err(e) = stream.play() {
                     goofi_supervisor::log::record(goofi_supervisor::log::Source::component("audio"), goofi_supervisor::log::Level::Error, None, format!("audio: {e}"));
                     stats.dead.store(true, Ordering::Release);
-                    waker.notify();
+                    waker.ring(0);
                 }
                 let _ = on_go.recv();
             }
@@ -386,7 +386,7 @@ where
             move |e| match e.kind() {
                 cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => {
                     died.dead.store(true, Ordering::Release);
-                    waker.notify();
+                    waker.ring(0);
                 }
                 // The stream plays on at ordinary priority, so this is the deadline lost rather
                 // than a period missed: counting it as an xrun would hide the very thing to read.
@@ -866,7 +866,7 @@ impl AudioEngine {
         if self.default_card.as_ref().is_none_or(|d| d.node != node) {
             let asked = goofi_supervisor::ready::prepare("goofi-audio-default", || Ok(host::has_default_output()));
             let drain = self.shared.waker.clone();
-            asked.on_ready(move || drain.notify());
+            asked.on_ready(move || drain.ring(0));
             self.default_card = Some(DefaultCard { node, asked, answer: None });
         }
         let card = self.default_card.as_mut().expect("asked above");
@@ -902,7 +902,7 @@ impl AudioEngine {
         let device = name.to_string();
         let clock = goofi_supervisor::ready::prepare(format!("goofi-audio-open {name}"), move || DeviceClock::open(&device, buffer, runtime, stats, waker, outlet));
         let drain = self.shared.waker.clone();
-        clock.on_ready(move || drain.notify());
+        clock.on_ready(move || drain.ring(0));
         self.opening = Some(Opening { name: name.to_string(), buffer, clock, previous });
         None
     }
@@ -1180,7 +1180,7 @@ impl Engine for AudioEngine {
             Ok(node)
         });
         let drain = self.shared.waker.clone();
-        node.on_ready(move || drain.notify());
+        node.on_ready(move || drain.ring(0));
         let slot = Slot {
             uid,
             type_name: manifest.type_name,
@@ -1204,7 +1204,7 @@ impl Engine for AudioEngine {
         let making = Some(Making { node, rate, slot, born });
         self.live.insert(uid, Instance { idx, serial, manifest, twin, control, chans: inbox_chans, param_chans, wanted, minted, armed, shown, spent, making });
         self.dirty = true;
-        self.shared.waker.notify();
+        self.shared.waker.ring(0);
         None
     }
 
@@ -1313,7 +1313,7 @@ impl Engine for AudioEngine {
             self.last = plan;
         }
         if !self.pending.is_empty() {
-            self.shared.waker.notify();
+            self.shared.waker.ring(0);
         }
     }
 

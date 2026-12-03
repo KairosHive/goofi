@@ -172,7 +172,7 @@ impl IComponentHandlerTrait for Handler {
             return kResultOk;
         }
         self.shared.edits.lock().push((self.uid, id, value, goofi_core::node::Origin::Authored));
-        self.shared.waker.notify();
+        self.shared.waker.ring(0);
         kResultOk
     }
 

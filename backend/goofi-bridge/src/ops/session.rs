@@ -80,9 +80,9 @@ impl ReadOp for Status {
     }
 }
 
-impl ReadOp for State {
-    fn run(tx: &mut Txn, _: NoArgs) -> Result<Value, String> {
-        Ok(tx.state.doc.lock().to_json())
+impl EffectOp for State {
+    fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
+        Ok(state.doc.lock().to_json())
     }
 }
 
@@ -159,9 +159,10 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         goofi_supervisor::progress::report(format!("Opening {}", path.rsplit('/').next().unwrap_or(path)));
     }
     let (content, from_path, recovered) = crate::stage_load(&staged, &state.custom, source)?;
+    let archive = goofi_graph::doc::Archive::parse(&content)?;
     crate::prebuild(state, &staged);
-    // Stopped once the source is staged, as the load restarts the clock. Its end is SAID here: the
-    // manifest can still refuse below, and then no GraphReplaced would carry it.
+    // Stopped once the manifest is read, as the load restarts the clock. Its end is SAID here: a
+    // type the library lacks can still refuse below, and then no GraphReplaced would carry it.
     match state.recorder.stop() {
         Ok(Some(_)) => state.events.send(super::record::record_changed(state)),
         Ok(None) => {}
@@ -179,7 +180,7 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         crate::rescan(state, &mut g, &staged);
         // Parse BEFORE anything is announced or committed.
         goofi_supervisor::progress::report("Starting the patch's nodes");
-        let warnings = match g.load_doc(&content, &staged) {
+        let warnings = match g.load_doc(archive, &staged) {
             Ok(warnings) => warnings,
             Err(e) => {
                 // Refused, so the registry the scan above swapped is re-derived from the mount
@@ -262,9 +263,9 @@ impl EffectOp for New {
     }
 }
 
-impl ReadOp for Recoverable {
+impl EffectOp for Recoverable {
     /// Every crash's autosave on this machine — read from disk on ask, never mirrored.
-    fn run(_: &mut Txn, _: NoArgs) -> Result<Value, String> {
+    fn run(_: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
         Ok(json!({ "recoveries": autosave::recoverable() }))
     }
 }

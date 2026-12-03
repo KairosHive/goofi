@@ -594,7 +594,7 @@ impl Runtime {
         if was != self.troubles.get(&uid).cloned() {
             self.links.troubles.put(Box::new(self.troubles.clone()));
             self.links.shared.replan.store(true, Ordering::Release);
-            self.links.shared.waker.notify();
+            self.links.shared.waker.ring(0);
         }
     }
 

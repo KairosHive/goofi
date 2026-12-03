@@ -4,15 +4,16 @@ Found by reading. Each fix lands with a fixture that fails on the broken variant
 
 ## Deadlock and ordering
 
-- A preview in flight when its `/control` socket closes stays applied, with no history entry and no
-  dirty flag: `end_previews` is not ordered after the pending dispatch (`goofi-bridge/src/lib.rs:1297`).
-  Await `pending` first. Also: an unparsable request gets no reply; the per-socket queue is unbounded.
+- A preview op in flight when its `/control` socket closes is not ordered before `end_previews`
+  (`goofi-bridge/src/lib.rs`, the end of `handle_control`): one that lands after it would stay
+  applied with no history entry. By reading only: 200 cut drags did not reproduce it, because the
+  op reaches the graph lock first. A fixture needs a way to hold an op before that lock.
 - `Recorder::stop` waits with no deadline for every armed worker to close its file, and a worker
   closing a video waits in `Ffmpeg::finish` for the child; an encoder that never ends its
   container holds `record stop` and shutdown. Bound the finish, and file the entry as unfinished.
-- `load_patch` stops a running recording before the parse can refuse (`ops/session.rs:512`).
-- Host reads (`dir list`, `session status`, `midi list`, `log list`) run as read ops under the graph
-  and history locks. Serve them off the lock, as `fsbrowse.rs` already claims.
+- A load refused for a type the library lacks has already stopped a running recording
+  (`ops/session.rs`, `load_patch`): that refusal needs the staged scan under the graph lock, and
+  the stop flushes the engines through the same lock.
 
 ## Engines
 

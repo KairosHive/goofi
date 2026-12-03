@@ -298,7 +298,7 @@ impl EffectOp for ViewpointEdit {
         state.graph.lock().set_viewpoint(a.value);
         // No projection: the viewpoint is the manifest's alone. The pulse is for the autosave,
         // which takes the new viewpoint on its next tick of an already dirty patch.
-        state.changed.notify();
+        state.changed.ring(0);
         Ok(json!({ "ok": true }))
     }
 }

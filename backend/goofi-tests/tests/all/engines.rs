@@ -165,7 +165,7 @@ impl Engine for Skeleton {
         // A synchronous engine is ready the moment its insert answers.
         self.pending.push((uid, Status::Stage { stage: NodeStage::Ready }));
         self.dirty = true;
-        self.waker.notify();
+        self.waker.ring(0);
         None
     }
 

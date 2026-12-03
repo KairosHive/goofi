@@ -7,7 +7,6 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::Param;
 use indexmap::IndexMap;
@@ -45,30 +44,8 @@ impl BoundVar {
 }
 
 /// Wakes the status drain the moment any engine has something to hand over — the alternative to a
-/// poll-to-discover. Every node report notifies; the worker parks on it between paced duties.
-#[derive(Default)]
-pub struct DrainWaker(goofi_supervisor::timing::Event);
-
-impl DrainWaker {
-    pub fn notify(&self) {
-        self.0.ring(0);
-    }
-
-    /// Park until a notify or `timeout`, and consume the wake either way.
-    pub fn wait_timeout(&self, timeout: Duration) {
-        self.0.wait_until(std::time::Instant::now() + timeout);
-    }
-
-    /// Park until a notify or `deadline`.
-    pub fn wait_until(&self, deadline: std::time::Instant) {
-        self.0.wait_until(deadline);
-    }
-
-    /// Park until no notify has come for `quiet`, or `cap` passes.
-    pub fn wait_quiet(&self, quiet: Duration, cap: goofi_supervisor::timing::Deadline) {
-        self.0.wait_quiet(quiet, cap);
-    }
-}
+/// poll-to-discover. Every node report rings; the worker parks on it between paced duties.
+pub type DrainWaker = goofi_supervisor::timing::Event;
 
 /// One port-resolved leaf-to-leaf edge, in link order — which IS a multi input's wire order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

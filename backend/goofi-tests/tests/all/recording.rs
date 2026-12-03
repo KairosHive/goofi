@@ -613,15 +613,19 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     g.until("the re-armed slot to reach the disk again", |g| alone(g, &src).then_some(()));
     g.call("record disarm", j!({ "output": goofi_tests::ep(&src, "out") }));
 
-    // Step: a load whose source cannot be read ends nothing — the recording runs on. A manifest
-    // refused once staged DOES end it, and every client hears so even though no patch replaced.
+    // Step: a load whose source cannot be read, or is no manifest, ends nothing — the recording
+    // runs on. One refused for a type the library lacks was staged and DOES end it, and every
+    // client hears so even though no patch replaced.
     let mut events = g.events();
     let nodes_before = g.doc()["nodes"].as_object().expect("nodes").len();
     g.refuse("session load", j!({ "path": root.path().join("missing.gfi") }));
     assert_eq!(g.call("record status", j!({}))["running"], j!(true), "an unreadable path ends no recording");
     assert_eq!(g.call("record status", j!({}))["folder"], j!(folder));
     g.refuse("session load", j!({ "content": "nodes: [" }));
-    assert_eq!(g.call("record status", j!({}))["running"], j!(false), "a refused manifest still restarted the clock");
+    assert_eq!(g.call("record status", j!({}))["running"], j!(true), "what is no manifest ends no recording");
+    let foreign = j!({ "version": 1, "goofi": "test", "patch": { "nodes": { "aaaaaaaaaaa1": { "type": "signal:Nowhere" } } } });
+    g.refuse("session load", j!({ "content": foreign.to_string() }));
+    assert_eq!(g.call("record status", j!({}))["running"], j!(false), "a load refused past its manifest had stopped it");
     // The beat re-announces a running recording, so one sent before the end may still be queued.
     let ended = loop {
         let announced = events.next("record_changed");

@@ -157,7 +157,8 @@ fn usage_words(name: &str, spelled: &[String]) -> String {
 
 /// An op's usage line for a person, wrapped: the name painted as a title, its arguments after it.
 fn usage_lines(name: &str, args: &[String], style: &Style) -> String {
-    let lines = text::wrap(&format!("{name} {}", args.join(" ")), style.width);
+    // The name wraps as one word, so the first line holds all of it however narrow the width.
+    let lines = text::wrap(&format!("{} {}", name.replace(' ', "_"), args.join(" ")), style.width);
     lines
         .iter()
         .enumerate()

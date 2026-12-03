@@ -180,6 +180,40 @@ async fn an_op_that_unwinds_answers_its_caller_and_the_socket_serves_on() {
     // The socket and the manager serve on: the next call lands.
     let uid = c.call("node add", j!({ "type": "LFO" })).await["uid"].as_str().unwrap().to_string();
     assert!(g.doc()["nodes"][&uid].is_object());
+
+    // What is no request is answered by its id too, and so is help at a width under the op's name.
+    let answer_to = async |c: &mut Client, id: i64| loop {
+        let m = c.text().await;
+        if m["id"] == id {
+            break m["error"].as_str().unwrap_or_default().to_string();
+        }
+    };
+    c.send(j!({ "id": 90, "payload": {} }).to_string()).await;
+    assert!(answer_to(&mut c, 90).await.contains("not a request"));
+    let narrow = j!({ "commands": ["node param edit --help"], "style": "human", "width": 3 }).to_string();
+    let (status, _, body) = http(host(&base), "POST", "/exec", "Content-Type: application/json\r\n", narrow.as_bytes()).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+
+    // While a long write holds the graph, a read of the host answers, and the socket holds a
+    // bounded line behind its op in flight: one request more is refused.
+    let (locked, ready) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let state = g.state.clone();
+    let holder = std::thread::spawn(move || {
+        let _graph = state.graph();
+        locked.send(()).unwrap();
+        let _ = held.recv();
+    });
+    ready.recv().unwrap();
+    for op in ["dir list", "log list", "guide list", "session state", "agent list"] {
+        g.call(op, j!({}));
+    }
+    for id in 100..=1125 {
+        c.send(j!({ "id": id, "op": "session status" }).to_string()).await;
+    }
+    assert!(answer_to(&mut c, 1125).await.contains("wait on this socket"));
+    release.send(()).unwrap();
+    holder.join().unwrap();
 }
 
 #[tokio::test]

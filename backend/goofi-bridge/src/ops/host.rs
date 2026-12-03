@@ -96,8 +96,8 @@ impl WriteOp for PluginStateEdit {
     }
 }
 
-impl ReadOp for DirStat {
-    fn run(_: &mut Txn, a: DirStatArgs) -> Result<Value, String> {
+impl EffectOp for DirStat {
+    fn run(_: &AppState, a: DirStatArgs, _: &Caller) -> Result<Value, String> {
         let path = fsbrowse::resolve(&a.path);
         let kind = match std::fs::metadata(&path) {
             Ok(meta) if meta.is_dir() => "dir",
@@ -109,15 +109,15 @@ impl ReadOp for DirStat {
     }
 }
 
-impl ReadOp for DirList {
-    fn run(_: &mut Txn, a: DirListArgs) -> Result<Value, String> {
+impl EffectOp for DirList {
+    fn run(_: &AppState, a: DirListArgs, _: &Caller) -> Result<Value, String> {
         let sort = fsbrowse::Sort::parse(a.sort.as_deref().unwrap_or("name"))?;
         Ok(fsbrowse::list_dir(a.path.as_deref(), a.hidden.unwrap_or(false), sort, a.reverse.unwrap_or(false)))
     }
 }
 
-impl ReadOp for LogList {
-    fn run(_: &mut Txn, _: NoArgs) -> Result<Value, String> {
+impl EffectOp for LogList {
+    fn run(_: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
         serde_json::to_value(goofi_supervisor::log::since(None)).map_err(|e| e.to_string())
     }
 }
@@ -182,9 +182,9 @@ impl Held {
     }
 }
 
-impl ReadOp for AgentList {
-    fn run(tx: &mut Txn, _: NoArgs) -> Result<Value, String> {
-        Ok(roster(&tx.state.agents, goofi_agent::Agents::offered()))
+impl EffectOp for AgentList {
+    fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
+        Ok(roster(&state.agents, goofi_agent::Agents::offered()))
     }
 }
 

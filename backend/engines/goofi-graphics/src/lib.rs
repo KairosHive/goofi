@@ -502,7 +502,7 @@ impl Engine for GraphicsEngine {
         self.ask(runtime::Cmd::Insert(uid, if class.node() { 0 } else { runtime::params_len(manifest) }));
         self.live.insert(uid, Instance { class: class.clone(), cells, control, settled_size: (None, None) });
         self.dirty = true;
-        self.links.shared.waker.notify();
+        self.links.shared.waker.ring(0);
         None
     }
 
@@ -562,7 +562,7 @@ impl Engine for GraphicsEngine {
         self.pending.extend(self.faults.settle(faults, since));
         self.ask(runtime::Cmd::Plan(plan));
         if !self.pending.is_empty() {
-            self.links.shared.waker.notify();
+            self.links.shared.waker.ring(0);
         }
     }
 

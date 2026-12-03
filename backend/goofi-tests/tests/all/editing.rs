@@ -568,6 +568,13 @@ async fn a_drag_previews_and_commits_as_one_step_and_a_cut_socket_takes_it_back(
     drop(tab);
     peer.until_doc(|d| d.to_json()["nodes"][hex(osc)]["params"]["lfo"]["amplitude"]["value"] == j!(0.7)).await;
     assert!(dirty(&g), "the commit before the drag is still an edit");
+
+    // A socket that names no actor drags as the shared one, and its close ends that drag too.
+    let (mut nameless, _) = Client::connect_as(&base, "").await;
+    nameless.preview("node param edit", edit(0.2), "lfo/amplitude").await;
+    peer.until_doc(|d| d.to_json()["nodes"][hex(osc)]["params"]["lfo"]["amplitude"]["value"] == j!(0.2)).await;
+    drop(nameless);
+    peer.until_doc(|d| d.to_json()["nodes"][hex(osc)]["params"]["lfo"]["amplitude"]["value"] == j!(0.7)).await;
 }
 
 /// A drag is a layer over the committed state: a write another client lands meanwhile records the

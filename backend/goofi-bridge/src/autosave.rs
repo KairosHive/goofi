@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use goofi_supervisor::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use goofi_graph::archive;
 use notify::Watcher;
@@ -40,7 +40,7 @@ pub(crate) fn spawn(state: AppState) {
         let mut last: Option<Stamp> = None;
         let mut watch = Watch::new(&state);
         loop {
-            state.changed.wait_timeout(if watch.at.is_some() { PARK } else { CAP });
+            state.changed.wait_until(Instant::now() + if watch.at.is_some() { PARK } else { CAP });
             // Debounce: wait for a quiet window, but no longer than the cap since the first pulse.
             state.changed.wait_quiet(QUIET, goofi_supervisor::timing::Deadline::within(CAP));
             if state.stopping.stopped() {
@@ -122,7 +122,7 @@ impl Watch {
         if watch(&mount, notify::RecursiveMode::Recursive) {
             let real = goofi_core::path::canonical(&mount).unwrap_or_else(|_| mount.clone());
             let changed = self.changed.clone();
-            MOUNTS.lock().push((mount.clone(), real, Arc::new(move || changed.notify())));
+            MOUNTS.lock().push((mount.clone(), real, Arc::new(move || changed.ring(0))));
             self.at = Some(mount);
         }
     }
