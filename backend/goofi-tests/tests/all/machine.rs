@@ -146,9 +146,13 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     let why = g.refuse("machine state edit", j!({ "machine": "seq", "name": "A", "envelopes": { "gain": [0.1, 0.2, 0.5, -2.0] } }));
     assert!(why.contains("-1 to hold"), "{why}");
     write("machine state edit", j!({ "machine": "seq", "name": "A", "envelopes": { "gain": [0.1, 0.2, 0.5, -1.0] } }));
-    // The interval is seconds, or -1 for none.
-    let why = g.refuse("machine state edit", j!({ "machine": "seq", "name": "A", "interval": -0.5 }));
-    assert!(why.contains("-1 for none"), "{why}");
+    // The interval is seconds, or -1 for none; a time shorter than a machine counts is none it takes.
+    for short in [-0.5, 1e-18] {
+        let why = g.refuse("machine state edit", j!({ "machine": "seq", "name": "A", "interval": short }));
+        assert!(why.contains("-1 for none"), "{why}");
+    }
+    let why = g.refuse("machine transition add", j!({ "machine": "seq", "from": "A", "to": "B", "duration": 1e-18 }));
+    assert!(why.contains("microsecond"), "{why}");
     write("machine state edit", j!({ "machine": "seq", "name": "A", "interval": -1.0 }));
     assert_eq!(named(&g)["seq"]["states"]["A"]["interval"], j!(-1.0));
     write("machine state edit", j!({ "machine": "seq", "name": "A", "interval": 1.0 }));
@@ -914,6 +918,12 @@ fn a_state_decides_in_sequence_by_weight_or_by_expression_once_per_interval() {
     assert_eq!(walk(j!({ "mode": "sequence" }), &none).0, "XYZXYZ", "the next spoke in authored order, round the ring");
     assert_eq!(walk(j!({ "mode": "sequence", "interval": -1.0 }), &none).0, "------", "an interval of -1 never decides by time");
     assert_eq!(walk(j!({ "mode": "sequence", "interval_expression": "len(me.name) + 1" }), &none), ("-X-Y-Z".to_string(), Vec::new()), "an interval expression is read as each beat is armed");
+    // A beat read as shorter than a machine counts is a microsecond: the position still moves on.
+    let mut m = Machines::default();
+    m.configure(stepped(j!({ "m": { "states": { "S": { "interval_expression": "1e-18" } }, "playheads": { "p": { "start": "S" } } } })), Default::default(), Some(ev.clone()));
+    m.advance(1.0, &none);
+    m.advance(1.001, &none);
+    assert!(m.next_deadline().is_some_and(|at| at > 1.001), "{:?}", m.next_deadline());
     let (path, _) = walk(j!({}), &none);
     assert!(path.len() == 6 && !path.contains('-'), "a new state draws evenly and never waits: {path}");
     let (path, _) = walk(j!({ "noop": 0.0, "weights": { "hx": 1.0, "hy": 2.0 } }), &none);

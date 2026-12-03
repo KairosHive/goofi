@@ -1,18 +1,6 @@
-# Stability audit, 2026-10-10: remaining fixes
+# Stability: open defects
 
-Found by reading; each fix lands with a fixture that fails on the broken variant first.
-
-## Panics and hangs under the graph lock
-
-- `pack_right` scans rows `y0..y0 + 400` but `clear_of` refuses `y < 0`; a node moved far above the
-  origin followed by an add with no `pos` loops for ever (`goofi-graph/src/canvas.rs:70-80`).
-  Scan from `max(y0, 0)` and bound the columns.
-- A hand-edited document can install a scope cycle or a non-facade parent; `ancestors` and
-  `member_in` have no cycle guard, so group and arrange never return. `admit` must check scopes.
-- A `000000000000` record key restores a node at `Uid::VARIABLES`; refuse the key.
-- A machine `after` interval too small to move f64 time spins the machines thread; a non-finite
-  duration prints `inf` into Python source. `Machine::check` must require a finite, representable step.
-- `free_cell` spins on a control box with a huge or NaN height.
+Found by reading. Each fix lands with a fixture that fails on the broken variant first.
 
 ## Deadlock and ordering
 
@@ -31,11 +19,11 @@ Found by reading; each fix lands with a fixture that fails on the broken variant
 - A playing audio file settles the whole graph every control tick: each chunk is under a sixteenth
   of the playback ring, `room` reports a resize, and the playback ring's size cell is not in the
   instance's `wanted` list, so `fit_rings` never clears it (`goofi-audio/src/control.rs:529`).
-- `Msg::Rings` swaps only the ring; voice and phasor buffers keep the seed capacity and the first
-  large frame reallocates on the audio callback (`goofi-audio/src/runtime.rs:306-373`). Smaller
-  callback allocations: VST3 `Changes::moved`, `midi_in` voices, `Inbox::last`, the RTKit claim.
-- `Ui::run` turns a window-thread panic into a caller panic, also inside `Plugin::drop`; VST3 open
-  and retune run on the window thread under the runtime lock and the graph lock.
+- Allocations on the audio callback: `midi_in` voices (`midi_in.rs:100,159-161`), `Inbox::last`
+  (`runtime.rs:170,192-194`), the RTKit claim.
+- `Ui::run` turns a window-thread panic into a caller panic, also inside `Plugin::drop`
+  (`goofi-window/src/lib.rs:123-125`); a VST3 retune runs on the window thread under the runtime
+  lock and the graph lock (`goofi-audio/src/lib.rs:971-978`).
 - A computed param wider than `BLOCKS_RING` is dropped with no error on `/control`.
 
 ## Supervisor and tools
@@ -43,27 +31,24 @@ Found by reading; each fix lands with a fixture that fails on the broken variant
 - Boot removes every other version's runtime tree with no liveness check
   (`goofi-supervisor/src/session.rs:85`); a dev build and a release share the root.
 - `goofi-init` sweeps `target/` by mtime without cargo's build lock.
-- The dist tool download and the `cargo --version` probe have no timeout.
+- The `cargo --version` probe has no timeout (`goofi-build/src/lib.rs:173`).
 - `WORKING` encoder cache is never invalidated and stores a candidate index.
 
 ## Frontend
 
-- A refused delete leaves the canvas without the nodes while the document keeps them: xyflow removes
-  them before `ondelete` and the catch never re-derives (`NodeEditorPanel.svelte:794`).
 - The data worker treats every 4000+ close as permanent, but the backend sends 4004 whenever a slot
   does not resolve at connect time, which a reload does (`dataWorker.ts:89`). Reconnect, or have the
   registry rebind.
 - Rejected param and control edits display as accepted: `liveValue` resets only when the source
   moves, and the inspector and control panel swallow refusals. Reset `pending` on rejection and notify.
 - Duplicate and paste reject unhandled; add, group and auto-link log to the console only.
-- The runtime overlay stash grows for nodes that left the document; agent kill has no catch; the
+- Agent kill has no catch; the
   params socket retries every 500 ms with no backoff; `JSON.parse` on inbound frames is unguarded in
   `paramLive`, `presence` and `termSession`; a replica's gap recovery closes the control socket and
   reports ops the manager executed as failed.
 - ColorPicker keeps `dragging` after a strip press with no change; a cancelled touch cable leaves the
   window listener and highlight tags; a side pane that closes unpainted keeps a stale inspector and
-  its sockets; Ctrl+F refits the canvas; touch placement commits on the first lift under a pinch;
-  machine multi-delete is N history steps.
+  its sockets; Ctrl+F refits the canvas; touch placement commits on the first lift under a pinch.
 - `recording::arming_survives_a_rewire_and_rides_the_document` failed once in a run of the whole
   suite: after `node restart` the manifest said the first file closed because `disarmed`, where
   the fixture wants `reborn` (`goofi_record::Recorder::arm` saw a settled set without the

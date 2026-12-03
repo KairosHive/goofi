@@ -38,6 +38,14 @@ pub const ME_FIELDS: [&str; 3] = ["name", "state", "arrived"];
 /// How many instant transitions the playheads take at one instant before the chain is an error.
 const HOPS: usize = 64;
 
+/// The shortest time a machine counts, a microsecond: a shorter step would not move the position.
+const STEP: f64 = 1e-6;
+
+/// Whether `seconds` is a time a machine counts: none at all, or a finite one of at least a step.
+fn counts(seconds: f64) -> bool {
+    seconds == 0.0 || (seconds.is_finite() && seconds >= STEP)
+}
+
 /// What a name has to be, said once.
 pub const NAME_RULE: &str = "a letter or underscore then letters, digits or underscores, and not a Python keyword";
 
@@ -376,8 +384,8 @@ impl Machine {
                     return Err(format!("state `{name}`: `{spelled}`'s envelope is an attack and a decay of at least 0, a sustain in 0..1 and a release of at least 0, or -1 to hold"));
                 }
             }
-            if !(state.interval.is_finite() && (state.interval >= 0.0 || state.interval == -1.0)) {
-                return Err(format!("state `{name}`: interval is seconds of at least 0, or -1 for none"));
+            if !(counts(state.interval) || state.interval == -1.0) {
+                return Err(format!("state `{name}`: interval is 0, seconds of at least a microsecond, or -1 for none"));
             }
             if !(state.noop.is_finite() && state.noop >= 0.0) || state.weights.values().any(|w| !(w.is_finite() && *w >= 0.0)) {
                 return Err(format!("state `{name}`: a weight is at least 0"));
@@ -396,8 +404,8 @@ impl Machine {
             if !self.states.contains_key(&t.to) {
                 return Err(format!("transition `{id}` enters `{}`, which is no state of the machine", t.to));
             }
-            if t.duration.is_nan() || t.duration < 0.0 {
-                return Err(format!("transition `{id}`: duration is at least 0"));
+            if !counts(t.duration) {
+                return Err(format!("transition `{id}`: duration is 0 or seconds of at least a microsecond"));
             }
             if !t.condition.is_empty() {
                 self.check_expression(&t.condition).map_err(|why| format!("transition `{id}`: {why}"))?;
@@ -1206,7 +1214,8 @@ fn interval_of(head: &Head, machine: &Machine, ctx: &Ctx) -> f64 {
     }
     match ctx.reported(&s.interval_expression, head, machine).map(|frame| control::number_of(&frame)) {
         Some(v) if v < 0.0 => -1.0,
-        Some(v) if !v.is_nan() => v,
+        Some(v) if v > 0.0 => v.max(STEP),
+        Some(v) if v == 0.0 => v,
         _ => s.interval,
     }
 }
