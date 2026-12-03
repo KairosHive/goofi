@@ -4,9 +4,6 @@ Found by reading; each fix lands with a fixture that fails on the broken variant
 
 ## Panics and hangs under the graph lock
 
-- A bare generated-variable expression (`__v0`, `__v3[1]`) passes the rewriter with no refs and
-  `derive` indexes `refs[0]` (`goofi-graph/src/lib.rs:2681`). A variable expression repeats the
-  panic on every settle. Refuse `__v` identifiers at the rewriter, or make the bare check demand a ref.
 - `pack_right` scans rows `y0..y0 + 400` but `clear_of` refuses `y < 0`; a node moved far above the
   origin followed by an add with no `pos` loops for ever (`goofi-graph/src/canvas.rs:70-80`).
   Scan from `max(y0, 0)` and bound the columns.

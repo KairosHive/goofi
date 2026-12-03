@@ -2783,7 +2783,8 @@ impl Graph {
                     let vars = self.resolve_vars(uid, key, &refs);
                     // A bare read is a cable: it crosses a plane only where a cable may.
                     let bare = expr_rewrite::is_bare(&rewritten);
-                    let error = missing(&vars).or_else(|| bare.then(|| self.bare_kind_error(uid, &refs[0], param.as_ref())).flatten());
+                    let read = refs.first().filter(|_| bare);
+                    let error = missing(&vars).or_else(|| read.and_then(|r| self.bare_kind_error(uid, r, param.as_ref())));
                     Derived { rewritten, vars, refs, error }
                 }
                 Some(Err(e)) => Derived { rewritten: state.expression.clone(), vars: Vec::new(), refs: Vec::new(), error: Some(e.0) },

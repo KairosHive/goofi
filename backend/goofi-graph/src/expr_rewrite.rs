@@ -121,6 +121,7 @@ fn machine_calls(source: &str) -> Result<Vec<MachineCall<'_>>, ExprError> {
 /// Rewrite every `nd(..)`, `sm(..)`, `me` and `vars.*` term into a generated variable, answering
 /// the rewritten source and the variables it names, in first-seen order.
 pub fn rewrite(source: &str) -> Result<(String, Vec<VarRef>), ExprError> {
+    refuse_generated(source)?;
     let mut terms: Vec<Term> = Vec::new();
     node_terms(source, &mut terms)?;
     for (call, field) in machine_calls(source)? {
@@ -156,6 +157,7 @@ pub fn rewrite(source: &str) -> Result<(String, Vec<VarRef>), ExprError> {
 /// Rewrite a machine's expression: every `nd(..)`, `vars.*`, bare `me` and `sm('name')` term into
 /// a generated variable, answering the rewritten source and what each names, in first-seen order.
 pub fn rewrite_machine(source: &str) -> Result<(String, Vec<VarRef>), ExprError> {
+    refuse_generated(source)?;
     let mut terms: Vec<Term> = Vec::new();
     node_terms(source, &mut terms)?;
     for (call, _) in machine_calls(source)? {
@@ -171,6 +173,22 @@ pub fn rewrite_machine(source: &str) -> Result<(String, Vec<VarRef>), ExprError>
     Ok(generate(source, terms))
 }
 
+/// The prefix of every generated variable. A source may not spell a name that starts with it.
+const GENERATED: &str = "__v";
+
+/// Refuse a source that spells a generated name: it would read as a reference that names nothing.
+fn refuse_generated(source: &str) -> Result<(), ExprError> {
+    let spelled = goofi_core::node::expr::tokens(source)
+        .into_iter()
+        .filter(|t| t.kind == goofi_core::node::expr::Kind::Ident)
+        .map(|t| &source[t.start..t.end])
+        .find(|name| name.starts_with(GENERATED));
+    match spelled {
+        Some(name) => Err(ExprError(format!("`{name}` is a reserved name: names that start with `{GENERATED}` are goofi's own"))),
+        None => Ok(()),
+    }
+}
+
 /// Splice `terms` out of `source`, each for a generated variable, in first-seen order.
 fn generate(source: &str, terms: Vec<Term>) -> (String, Vec<VarRef>) {
     let mut vars: Vec<VarRef> = Vec::new();
@@ -182,7 +200,7 @@ fn generate(source: &str, terms: Vec<Term>) -> (String, Vec<VarRef>) {
         let var = match vars.iter().find(|v| v.target == term.target) {
             Some(v) => v.var.clone(),
             None => {
-                let var = format!("__v{}", vars.len());
+                let var = format!("{GENERATED}{}", vars.len());
                 vars.push(VarRef { var: var.clone(), target: term.target });
                 var
             }
@@ -292,9 +310,10 @@ fn splice(source: &str, mut edits: Vec<(usize, usize, String)>) -> Option<String
 
 /// Whether a rewritten expression is BARE: exactly one target with an optional flat index, which
 /// an engine reads in Rust and never hands the interpreter. The one owner of that predicate.
+/// The space around it is ASCII, as the tokens are: any other byte is part of a name.
 pub fn is_bare(rewritten: &str) -> bool {
-    let Ok((var, _)) = goofi_core::node::mailbox::split_index(rewritten.trim()) else { return false };
-    var.strip_prefix("__v").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    let Ok((var, _)) = goofi_core::node::mailbox::split_index(rewritten.trim_ascii()) else { return false };
+    var.strip_prefix(GENERATED).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The identifier after a `.` at `end`, and where it stops. `None` when the next thing is a

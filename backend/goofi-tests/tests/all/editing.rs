@@ -1122,6 +1122,17 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
         let why = param(&g, j!({ "expression": bad }))["error"].clone();
         assert!(why.as_str().is_some_and(|e| !e.is_empty()), "`{bad}` is refused or unresolvable: {why}");
     }
+    // A generated name is goofi's own: spelled by hand it is a reference that names nothing.
+    for own in ["__v0", "__v3[1]", "__v0 + nd('level')"] {
+        let why = param(&g, j!({ "expression": own }))["error"].clone();
+        assert!(why.as_str().is_some_and(|e| e.contains("reserved")), "`{own}` names the rule: {why}");
+    }
+    // A space that is not ASCII is part of the name, so this is no generated name and no bare read.
+    let why = param(&g, j!({ "expression": "\u{a0}__v0" }))["error"].clone();
+    assert!(why.as_str().is_some_and(|e| !e.is_empty()), "a name that only looks generated is an error, not a read: {why}");
+    g.call("variable entry add", j!({ "name": "desk.own", "value": 0.0 }));
+    let why = g.refuse("variable entry edit", j!({ "name": "desk.own", "expression": "__v0" }));
+    assert!(why.contains("reserved"), "a variable's expression is held to the same spelling: {why}");
     let bound = param(&g, j!({ "expression": "nd('level')" }));
     assert!(bound["error"].is_null(), "a bare read of a running scalar producer binds: {bound}");
     let d = field("the record shows the expression", &|d| d["expression"] == j!("nd('level')"));
