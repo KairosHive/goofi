@@ -1215,6 +1215,13 @@ fn an_expression_binds_carries_its_error_and_follows_the_rename_of_what_it_names
         let p = fresh.next("param_values")["nodes"][hex(consumer)].take();
         (!p.is_null() && value_of(&p).is_none()).then_some(())
     });
+
+    // A `.vars` after a read is an attribute of its value, no second read: a rename moves the one.
+    g.call("variable entry add", j!({ "name": "vars.vars", "value": 1.0 }));
+    g.call("variable entry add", j!({ "name": "vars.x", "value": 2.0 }));
+    param(&g, j!({ "expression": "vars.vars.vars.x" }));
+    g.call("variable group rename", j!({ "from": "vars", "to": "w" }));
+    field("one read moved", &|d| d["expression"] == "vars.w.vars.x");
 }
 
 #[test]
@@ -1231,6 +1238,9 @@ fn a_node_can_be_born_configured_at_a_chosen_uid_and_name() {
     let again = g.call("node add", j!({ "type": "LFO", "member_uid": uid.clone(),
                                         "name": "restoredOsc" }));
     assert_eq!((&again["uid"], &g.doc()["nodes"][&uid]["name"]), (&j!(uid), &j!("restoredOsc")));
+    // The uid of all zeros is the variables' own: no node is born there.
+    let why = g.refuse("node add", j!({ "type": "LFO", "member_uid": "000000000000" }));
+    assert!(why.contains("in use"), "{why}");
 }
 
 #[test]

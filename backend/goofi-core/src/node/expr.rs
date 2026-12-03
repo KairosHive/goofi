@@ -144,12 +144,12 @@ pub struct VariableRead<'a> {
 }
 
 /// Every `vars.<group>.<element>` read in `source`. Every variable is `group.element`, so one
-/// identifier alone names nothing.
+/// identifier alone names nothing, and a `.vars` is an attribute of what it follows.
 pub fn scan_variables(source: &str) -> Vec<VariableRead<'_>> {
     let toks = tokens(source);
     let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate() {
-        if t.kind != Kind::Ident || &source[t.start..t.end] != "vars" {
+        if t.kind != Kind::Ident || &source[t.start..t.end] != "vars" || attribute(&toks, i) {
             continue;
         }
         let path = [1, 2, 3, 4].map(|k| toks.get(i + k));
@@ -162,13 +162,17 @@ pub fn scan_variables(source: &str) -> Vec<VariableRead<'_>> {
     out
 }
 
+/// Whether the token at `i` follows a dot: an attribute of what is before it, no name of its own.
+fn attribute(toks: &[Token], i: usize) -> bool {
+    i > 0 && toks[i - 1].kind == Kind::Punct(b'.')
+}
+
 /// Every bare `me` in `source`: a word of its own, not an attribute (`x.me`), never text.
 pub fn scan_me(source: &str) -> Vec<(usize, usize)> {
     let toks = tokens(source);
     let mut out = Vec::new();
     for (i, t) in toks.iter().enumerate() {
-        let attribute = i > 0 && toks[i - 1].kind == Kind::Punct(b'.');
-        if t.kind == Kind::Ident && &source[t.start..t.end] == "me" && !attribute {
+        if t.kind == Kind::Ident && &source[t.start..t.end] == "me" && !attribute(&toks, i) {
             out.push((t.start, t.end));
         }
     }

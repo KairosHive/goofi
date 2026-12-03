@@ -68,6 +68,9 @@ impl ControlKind {
 /// How many columns a control panel's grid is, whatever its pixel width.
 pub const CONTROL_COLUMNS: f64 = 16.0;
 
+/// The furthest a widget's box reaches on either axis, in grid units: what bounds a packer's scan.
+pub const CONTROL_REACH: f64 = 4096.0;
+
 /// Where a `w × h` box lands among `taken` boxes `(x, y, w, h)`: the first free cell in reading
 /// order, never off the right edge.
 pub fn free_cell(taken: &[(f64, f64, f64, f64)], w: f64, h: f64) -> (f64, f64) {
@@ -118,6 +121,13 @@ pub struct Control {
 }
 
 impl Control {
+    /// Why this widget's box is no place on the grid: each side a number within the grid's reach.
+    pub fn misplaced(&self) -> Option<String> {
+        let on_grid = |v: f64| v.is_finite() && v.abs() <= CONTROL_REACH;
+        (![self.x, self.y, self.w, self.h].into_iter().all(on_grid))
+            .then(|| format!("a `{}` is placed within {CONTROL_REACH} grid units, not at x {} y {} w {} h {}", self.kind.as_str(), self.x, self.y, self.w, self.h))
+    }
+
     /// Whether this widget can draw `value`, by what its kind draws.
     pub fn fits(&self, value: &Data) -> bool {
         match (self.kind.draws(), value.value()) {
@@ -1028,6 +1038,9 @@ impl VariableStore {
         };
         if let Some(c) = widget.filter(|c| !c.fits(held)) {
             return Err(c.mismatch(held));
+        }
+        if let Some(why) = control.as_ref().and_then(|c| c.as_ref()).and_then(Control::misplaced) {
+            return Err(why);
         }
         match value {
             Some(v) if self.entries.contains_key(name) => self.set(name, v)?,

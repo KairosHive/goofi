@@ -739,6 +739,20 @@ fn a_sub_patch_is_copied_whole_and_the_copy_owes_the_original_nothing() {
     let nested = elsewhere.call("nodes paste", j!({ "doc": g.call("nodes copy", j!({ "nodes": [inner] }))["doc"],
                                                     "inst_id": host }))["rename"][&inner].as_str().unwrap().to_string();
     assert!(elsewhere.members(&host).contains(&nested), "the pasted root went inside: {:?}", elsewhere.members(&host));
+
+    // A scope is a sub-patch under the root. A fragment written by hand whose record is its own
+    // scope, or names a leaf as one, lands those at the paste target, and every walk up ends.
+    let ring = j!({ "nodes": { "aaaaaaaaaaa1": { "type": "SubPatch", "name": "ring", "scope": "aaaaaaaaaaa1" },
+                               "aaaaaaaaaaa2": { "type": "LFO", "name": "leaf" },
+                               "aaaaaaaaaaa3": { "type": "Buffer", "name": "inside", "scope": "aaaaaaaaaaa2" } } });
+    let pasted = elsewhere.call("nodes paste", j!({ "doc": ring }));
+    assert_eq!(pasted["warnings"].as_array().map(Vec::len), Some(2), "each scope is said dropped: {pasted}");
+    let ring = pasted["rename"]["aaaaaaaaaaa1"].as_str().unwrap().to_string();
+    let inside = pasted["rename"]["aaaaaaaaaaa3"].as_str().unwrap().to_string();
+    assert!(elsewhere.members(&ring).is_empty(), "the ring holds nothing, itself least of all");
+    assert!(elsewhere.doc()["nodes"][&inside].get("scope").is_none(), "and the leaf's member is at the root");
+    elsewhere.call("node restart", j!({ "node": ring }));
+    elsewhere.call("nodes arrange", j!({}));
 }
 
 #[test]

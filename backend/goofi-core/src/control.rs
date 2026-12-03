@@ -8,9 +8,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::{Data, Meta, Param, Value};
 
 /// A literal as a document spells it; the shape of a list is the shape of the array it reads as.
+/// `null` is the number no document can spell: what a value that is not finite was written as.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Literal {
+    Nan(()),
     Bool(bool),
     Num(f64),
     Str(String),
@@ -21,7 +23,10 @@ impl Literal {
     /// Flatten into `out`, answering the shape below this level; a ragged list has none.
     fn flatten(self, out: &mut Vec<f64>) -> Result<Vec<usize>, String> {
         match self {
+            Literal::Nan(()) => out.push(f64::NAN),
             Literal::Bool(b) => out.push(if b { 1.0 } else { 0.0 }),
+            // A number wider than the array holds would be stored as an infinity nothing wrote.
+            Literal::Num(v) if v.is_finite() && !(v as f32).is_finite() => return Err(format!("{v} is wider than a number here holds")),
             Literal::Num(v) => out.push(v),
             Literal::Str(_) => return Err("a list holds numbers, not strings".into()),
             Literal::List(items) => {

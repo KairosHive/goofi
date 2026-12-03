@@ -1771,7 +1771,8 @@ impl Graph {
     /// The uid a loaded record restores at — the one the archive named, unless it is unreadable or
     /// already `claimed`. Restoring rather than reminting is what makes a load restore IDENTITY.
     fn restore_uid(&mut self, key: &str, claimed: &HashSet<Uid>) -> Uid {
-        match Uid::from_hex(key).filter(|u| !claimed.contains(u)) {
+        // The variables' own uid is no node's: a record keyed by it is minted afresh.
+        match Uid::from_hex(key).filter(|u| *u != Uid::VARIABLES && !claimed.contains(u)) {
             Some(u) => {
                 // `from_hex` admits only the 48-bit canonical domain, so `+ 1` cannot overflow.
                 self.runtime.next_uid = self.runtime.next_uid.max(u.0 + 1);
@@ -1806,7 +1807,7 @@ impl Graph {
         params: Option<doc::Values>,
         scope: Option<Uid>,
     ) -> Result<Uid, String> {
-        if let Some(u) = uid.filter(|u| self.patch.nodes.contains_key(u)) {
+        if let Some(u) = uid.filter(|u| *u == Uid::VARIABLES || self.patch.nodes.contains_key(u)) {
             return Err(format!("node add: uid {} already in use", u.to_hex()));
         }
         if let Some(s) = scope.filter(|s| !self.is_facade(*s)) {
@@ -3786,6 +3787,18 @@ impl Graph {
                 !names.is_empty()
             });
         }
+        // A scope is a sub-patch whose own scopes end at the root: a record that names a leaf,
+        // itself or a ring of scopes as its scope lands at the root instead.
+        let up = |rec: &doc::NodeRecord| rec.scope.as_ref().and_then(|s| doc.nodes.get(s));
+        let ends = |rec: &doc::NodeRecord| {
+            let scopes: Vec<_> = std::iter::successors(up(rec), |s| up(s)).take(doc.nodes.len()).collect();
+            scopes.len() < doc.nodes.len() && scopes.iter().all(|s| s.type_id == subpatch::SCOPE_TYPE)
+        };
+        let rootless: Vec<String> = doc.nodes.iter().filter(|(_, rec)| !ends(rec)).map(|(key, _)| key.clone()).collect();
+        for key in rootless {
+            warnings.push(format!("{key}: its scope is no sub-patch under the root, dropped"));
+            doc.nodes[&key].scope = None;
+        }
         let nodes = &doc.nodes;
         doc.links.retain(|_, l| {
             let kept = nodes.contains_key(&l.node_out) && nodes.contains_key(&l.node_in);
@@ -3983,7 +3996,9 @@ impl Graph {
             let mut variables = self.variables();
             let _ = variables.apply_change(name, Some(value), None);
             if let Some(c) = &v.control {
-                let _ = variables.apply_change(name, None, Some(Some(c.clone())));
+                if let Err(e) = variables.apply_change(name, None, Some(Some(c.clone()))) {
+                    warnings.push(format!("variable `{name}`: its widget is dropped: {e}"));
+                }
             }
             if let Some(e) = &v.expression {
                 let _ = variables.set_expression(name, e.clone());
@@ -4009,7 +4024,8 @@ impl Graph {
         }
         // A loaded record's id, `prefix-N`, advances the mint past N, so one minted later is its own.
         let ids = doc.machines.iter().flat_map(|(id, m)| [id].into_iter().chain(m.attributes.keys()).chain(m.states.keys()).chain(m.playheads.keys())).chain(doc.timeline.keys());
-        for n in ids.filter_map(|id| id.rsplit_once('-')?.1.parse::<u64>().ok()) {
+        // Only a number a uid can hold: a wider one is no minted id, and would mint past the domain.
+        for n in ids.filter_map(|id| id.rsplit_once('-')?.1.parse::<u64>().ok()).filter(|n| *n < Uid::DOMAIN) {
             self.runtime.next_uid = self.runtime.next_uid.max(n + 1);
         }
         // Every uid this load hands out, restored or minted — what keeps two records from landing

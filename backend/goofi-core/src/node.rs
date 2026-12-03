@@ -32,6 +32,8 @@ pub struct Uid(pub u64);
 impl Uid {
     /// The patch's own producer, whose output slots are its variables. Nodes are minted from 1.
     pub const VARIABLES: Uid = Uid(0);
+    /// One past the widest uid: 12 hex digits hold 48 bits.
+    pub const DOMAIN: u64 = 1 << 48;
 
     pub fn to_hex(self) -> String {
         format!("{:012x}", self.0)

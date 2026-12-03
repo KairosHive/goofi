@@ -413,6 +413,39 @@ fn a_save_packs_the_live_mount_refuses_to_pack_into_it_and_never_truncates_a_goo
 }
 
 #[test]
+fn a_document_written_by_hand_opens_with_what_can_stand() {
+    // A file can hold what no editor writes: a record at the variables' uid, a sub-patch that is
+    // its own scope, a null element, a widget off the grid, an id no uid holds. The patch opens,
+    // says what it dropped, and every op after it answers.
+    let g = Goofi::new();
+    let doc = j!({ "version": 1, "goofi": "by hand", "patch": {
+        "nodes": { "000000000000": { "type": "LFO", "name": "zero" },
+                   "aaaaaaaaaaa1": { "type": "SubPatch", "name": "ring", "scope": "aaaaaaaaaaa1" } },
+        "variables": { "desk.wave": { "value": [null, 0.5] },
+                       "desk.tall": { "value": 0, "control": { "kind": "knob", "x": 0, "y": 0, "w": 16, "h": 1e15 } } },
+        "timeline": { "k-18446744073709551615": { "name": "keys", "input": "", "kind": "note" } } } });
+    // …and an arrangement whose id counter is spent, which costs the arrangement alone.
+    let mut doc = doc;
+    doc["patch"]["arrangement"] = g.doc()["arrangement"].clone();
+    doc["patch"]["arrangement"]["#seq"] = j!(u64::MAX);
+    let warnings = g.call("session load", j!({ "content": doc.to_string() }))["warnings"].to_string();
+    assert!(warnings.contains("scope") && warnings.contains("widget") && warnings.contains("counter"), "what was dropped is said: {warnings}");
+    g.call("layout panel add", j!({ "beside": panel(&g), "side": "right" }));
+    assert!(g.nodes().len() == 1 && g.instances().len() == 1 && !g.nodes().contains(&"000000000000".to_string()), "{:?}", g.nodes());
+    let wave = f32s(&g.graph().variables().get("desk.wave").cloned().expect("the variable came in"));
+    assert!(wave[0].is_nan() && wave[1] == 0.5, "a null element is the number no document spells: {wave:?}");
+    g.call("nodes arrange", j!({}));
+    g.call("control add", j!({ "group": "desk", "kind": "knob" }));
+    g.call("node state", j!({ "node": hex(g.add("LFO")) }));
+    // What a save writes of a value that is not finite, a load reads back.
+    let yaml = g.call("session manifest", j!({}))["yaml"].as_str().unwrap().to_string();
+    g.call("session load", j!({ "content": yaml }));
+    // A number wider than a variable holds, and a widget off the grid, are refused where written.
+    assert!(g.refuse("variable entry add", j!({ "name": "desk.wide", "value": [1e39, 0] })).contains("wider"));
+    assert!(g.refuse("control add", j!({ "group": "desk", "kind": "knob", "y": 0, "x": 0, "h": 1e15 })).contains("grid"));
+}
+
+#[test]
 fn a_variable_file_whose_shape_no_file_holds_costs_that_variable_alone() {
     // A wide variable's array is a file beside the manifest, and a load is best-effort: a file
     // it cannot read costs that variable its value and nothing else. A header that names more

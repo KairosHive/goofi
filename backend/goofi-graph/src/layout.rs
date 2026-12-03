@@ -715,6 +715,9 @@ impl Layout {
         // Every id a stored arrangement carries is SPENT, so a reopened patch never mints one twice.
         let ids = l.tabs.iter().map(|t| t.id.as_str()).chain(l.nodes().map(Node::id));
         l.seq = ids.filter_map(|id| id.rsplit_once('-')?.1.parse::<u64>().ok()).fold(l.seq, u64::max);
+        if l.seq == u64::MAX {
+            return Err("arrangement: its id counter cannot count on".to_string());
+        }
         Ok(l)
     }
 
