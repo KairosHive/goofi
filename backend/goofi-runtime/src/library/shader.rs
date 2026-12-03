@@ -15,8 +15,9 @@ pub(crate) fn read(path: &Path) -> Result<Read, super::Failed> {
 
 fn header(source: &str) -> Result<goofi_core::probe::Introspection, String> {
     let start = source.find("/*").ok_or("no header: a node file opens with `/* goofi { … } */`")?;
-    let end = source[start..].find("*/").map(|i| start + i).ok_or("the header block is not closed")?;
-    let inside = source[start + 2..end].trim_start();
+    let open = start + 2;
+    let end = source[open..].find("*/").map(|i| open + i).ok_or("the header block is not closed")?;
+    let inside = source[open..end].trim_start();
     let json = inside.strip_prefix("goofi").ok_or("the header block does not open with `goofi`")?;
     goofi_core::node::parse_introspection(json.trim()).map_err(|e| format!("header: {e}"))
 }

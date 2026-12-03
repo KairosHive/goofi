@@ -604,6 +604,9 @@ fn arming_survives_a_rewire_and_rides_the_document() {
     };
     assert!(g.state.hub.sender(&queue, goofi_transport::record_depth("signal")).send(goofi_core::record::Frame::Data(unwritable)), "the queue takes what the recorder cannot write");
     g.until("the refused frame to end the stream", |_| refused(&folder).then_some(()));
+    let status = g.call("record status", j!({}));
+    let said = status["streams"].as_array().into_iter().flatten().find(|s| s["uid"] == j!(&src)).map(|s| s["error"].clone());
+    assert!(said.as_ref().and_then(|e| e.as_str()).is_some_and(|e| e.contains("could not be written")), "the status says why: {status}");
     let late_before = frames(&g, &late_hex);
     g.until("a sweep after the end", |g| (frames(g, &late_hex) > late_before).then_some(()));
     assert_eq!(frames(&g, &src), 0, "a frame the dead lane refused is not a frame written");

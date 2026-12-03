@@ -123,10 +123,10 @@ fn rules(show: Option<&Value>) -> Vec<Value> {
 
 /// `param` shown by the section's rules as well as its own.
 fn shown_by(mut param: Value, shows: &[Value]) -> Value {
-    if !shows.is_empty() {
-        let mut all = rules(param.get("show"));
+    let mut all = rules(param.get("show"));
+    if let Some(param) = param.as_object_mut().filter(|_| !shows.is_empty()) {
         all.extend(shows.iter().cloned());
-        param["show"] = Value::Array(all);
+        param.insert("show".into(), Value::Array(all));
     }
     param
 }

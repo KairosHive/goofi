@@ -532,7 +532,14 @@ fn shaders_render_on_the_gpu() {
     std::fs::write(dir.join("Untinted.wgsl"), TINTED.replace("\"tint\", \"any_of\"", "\"tone\", \"any_of\"")).unwrap();
     std::fs::write(dir.join("Overlong.wgsl"), OVERLONG).unwrap();
     std::fs::write(dir.join("Widgeted.wgsl"), WIDGETED).unwrap();
+    // …and so are a header that opens `/*/`, and a section with a `show` whose member is no record.
+    std::fs::write(dir.join("Slashed.wgsl"), "/*/ goofi */\nfn shade(uv: vec2f) -> vec4f { return vec4f(1.0); }\n").unwrap();
+    std::fs::write(dir.join("Nameless.wgsl"), TINTED.replace("\"params\": [{\"name\": \"hue\"", "\"show\": {\"param\": \"tint\", \"any_of\": [\"true\"]}, \"params\": [\"hue\", {\"name\": \"hue\"")).unwrap();
     g.call("library refresh", j!({}));
+    for (file, why) in [("graphics:Slashed", "does not open with `goofi`"), ("graphics:Nameless", "has a name")] {
+        let row = g.row(file);
+        assert!(row["available"] == false && row["doc"].as_str().unwrap_or_default().contains(why), "{row}");
+    }
     let hue = &g.call("library get", j!({ "type": "graphics:Tinted" }))["params"]["look"]["colour_hue"];
     assert_eq!((&hue["section"], &hue["show"]), (&j!(1), &j!([{ "group": "look", "name": "tint", "any_of": ["true"] }])));
     assert_eq!(hue["role"], j!({ "as": "member", "section": "colour", "base": "hue", "slot": null }));

@@ -12,6 +12,9 @@ use goofi_transport::Receiver;
 use crate::stream::{Kind, Stream};
 use crate::{manifest, Armed, Recorder, Take};
 
+/// How the reason of a stream that a refused frame ended begins.
+const UNWRITTEN: &str = "the frame could not be written";
+
 /// What a worker says of its stream: the entry of the file it has open, how full its queue is,
 /// and why it could not open one.
 #[derive(Default)]
@@ -138,7 +141,7 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
     let kind = match Kind::of(&frame, rate, a.quality) {
         Ok(kind) => kind,
         Err(why) => {
-            close(rec, shared, open, &format!("the frame could not be written: {why}"));
+            close(rec, shared, open, &format!("{UNWRITTEN}: {why}"));
             *dead = Some(take.id);
             return;
         }
@@ -188,7 +191,7 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
             rec.note(&take);
         }
         Err(why) => {
-            close(rec, shared, open, &format!("the frame could not be written: {why}"));
+            close(rec, shared, open, &format!("{UNWRITTEN}: {why}"));
             *dead = Some(take.id);
         }
     }
@@ -202,11 +205,12 @@ fn close(rec: &Recorder, shared: &Shared, open: &mut Option<Open>, why: &str) {
     let error = open.stream.finish().err();
     let entry = open.stream.entry(Some(why.to_string()), error);
     // Filed and let go in one step: a status that no longer lists the stream is one whose entry
-    // the manifest already has.
+    // the manifest already has. A stream a refused frame ended stays listed, by its error.
     {
         let mut live = shared.live.lock();
         open.take.closed.lock().push(entry);
         live.entry = None;
+        live.error = why.starts_with(UNWRITTEN).then(|| why.to_string());
     }
     let _ = rec.publish(&open.take);
 }
