@@ -533,11 +533,7 @@ impl Instance {
         if record.state == "running" && self.stopping.load(Ordering::Relaxed) {
             record.state = "stopping".into();
         }
-        let dir = self.path.parent().expect("a record lives in the agents directory");
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let part = self.path.with_extension("json.part");
-        std::fs::write(&part, serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?)
-            .and_then(|()| std::fs::rename(&part, &self.path))
+        goofi_supervisor::session::write_whole(&self.path, serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?)
             .map_err(|e| format!("{}: {e}", self.path.display()))
     }
 

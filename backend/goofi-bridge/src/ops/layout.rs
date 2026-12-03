@@ -273,14 +273,11 @@ impl WriteOp for Remove {
 }
 
 impl WriteOp for TabEdit {
+    const LABEL: &str = "Rename tab to {name}";
     /// Relabel a TAB — refused for any other kind of id, because an `edit` op edits ONE kind.
     fn run(tx: &mut Txn, a: TabEditArgs) -> Result<Value, String> {
         let writes = tx.g.arrangement().rename_tab(&a.tab, &a.name)?;
         apply_writes(tx, &writes)
-    }
-
-    fn label(a: &TabEditArgs, _: &Value) -> String {
-        format!("Rename tab to {}", a.name)
     }
 }
 

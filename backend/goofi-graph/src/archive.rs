@@ -180,11 +180,8 @@ pub fn write_gfi(
 /// Write `manifest` as the `patch.yaml` of the unpacked layout at `dir`, whole or not at all: a
 /// part file renamed into place, so a crash mid-write leaves the previous one standing.
 pub fn write_manifest(dir: &Path, manifest: &str) -> Result<(), String> {
-    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", dir.join(MANIFEST).display());
-    let part = dir.join(format!("{MANIFEST}.part"));
-    fs::write(&part, manifest)
-        .and_then(|()| fs::rename(&part, dir.join(MANIFEST)))
-        .map_err(|e| at(&e))
+    let at = dir.join(MANIFEST);
+    goofi_supervisor::session::write_whole(&at, manifest).map_err(|e| format!("{}: {e}", at.display()))
 }
 
 /// Whether `dir` holds the unpacked layout: a manifest beside whatever workspace it carries.

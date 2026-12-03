@@ -79,6 +79,7 @@ impl ReadOp for PluginStateList {
 }
 
 impl WriteOp for PluginStateEdit {
+    const LABEL: &str = "Edit {plugin} state";
     fn run(tx: &mut Txn, a: PluginStateEditArgs) -> Result<Value, String> {
         if !crate::plugins::valid_id(&a.plugin) {
             return Err(format!("`{}` is not a plugin id", a.plugin));
@@ -89,10 +90,6 @@ impl WriteOp for PluginStateEdit {
         }
         tx.g.set_plugin_state(&a.plugin, state.clone());
         Ok(json!({ "plugin": a.plugin, "state": state }))
-    }
-
-    fn label(a: &PluginStateEditArgs, _: &Value) -> String {
-        format!("Edit {} state", a.plugin)
     }
 }
 

@@ -218,18 +218,6 @@ fn range_json(s: &goofi_core::ArrayStore) -> Value {
     }
 }
 
-/// A chosen name is refused when it collides or when an expression could not read it as an
-/// attribute, so a caller told nothing cannot get a node under a name it never asked for.
-fn check_name(g: &Graph, name: &str, except: Option<Uid>) -> Result<(), String> {
-    if g.name_taken(name, except) {
-        return Err(format!("the name `{name}` is taken"));
-    }
-    if !goofi_core::variables::is_valid_name(name) {
-        return Err(format!("`{name}` is not a legal name: {}", goofi_core::variables::NAME_RULE));
-    }
-    Ok(())
-}
-
 impl WriteOp for Add {
     fn run(tx: &mut Txn, a: AddArgs) -> Result<Value, String> {
         // A CHOSEN uid and name, so a caller reconstructing a known graph keeps its uid-keyed
@@ -237,7 +225,7 @@ impl WriteOp for Add {
         let restore = a.member_uid.and_then(|m| Uid::from_hex(&m.0));
         let name = a.name.filter(|n| !n.is_empty());
         if let Some(n) = &name {
-            check_name(&tx.g, n, None)?;
+            tx.g.check_name(n, None)?;
         }
         // Never silently rooted on a bad `inst_id`: the canvas draws only the entered scope, so a
         // rooted node would be invisible exactly where the user placed it.
@@ -299,10 +287,6 @@ fn param_entries_bag(list: &[Value]) -> Result<Value, String> {
 impl WriteOp for Edit {
     fn run(tx: &mut Txn, a: EditArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
-        // A chosen name is refused in the words `node add` uses, before any write.
-        if let Some(n) = &a.name {
-            check_name(&tx.g, n, Some(uid))?;
-        }
         // Viewer entries MERGE slot by slot into the whole blob the record holds. Only the PATCH
         // is checked: a stale slot already stored is inert.
         let viewers = match &a.viewer {
@@ -448,6 +432,7 @@ impl EffectOp for ParamRequest {
 }
 
 impl WriteOp for Remove {
+    const LABEL: &str = "Delete {=name}";
     fn run(tx: &mut Txn, a: RemoveArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
         // A uid naming nothing succeeds; the reply says which of the two happened.
@@ -455,23 +440,16 @@ impl WriteOp for Remove {
         let existed = tx.g.remove_entry(uid);
         Ok(json!({ "removed": existed, "name": name }))
     }
-
-    fn label(_: &RemoveArgs, o: &Value) -> String {
-        format!("Delete {}", o["name"].as_str().unwrap_or_default())
-    }
 }
 
 impl WriteOp for Baseline {
+    const LABEL: &str = "Clear non-default on {=name}";
     fn run(tx: &mut Txn, a: BaselineArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
         let baseline = tx.g.touched_baseline(uid);
         tx.g.set_node_baseline(uid, baseline)?;
         let cleared = tx.g.baseline(uid).and_then(|b| b.as_object()).map_or(0, serde_json::Map::len);
         Ok(json!({ "ok": true, "cleared": cleared, "name": named(&tx.g, uid) }))
-    }
-
-    fn label(_: &BaselineArgs, o: &Value) -> String {
-        format!("Clear non-default on {}", o["name"].as_str().unwrap_or_default())
     }
 }
 

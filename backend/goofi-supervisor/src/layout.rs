@@ -80,14 +80,11 @@ pub const DEFAULT_CONFIG: &str = "# goofi — the agents the app can launch, eac
     [[agents]]\nname = \"codex\"\ncommand = \"codex\"\nmodel = \"-m {}\"\neffort = \"-c model_reasoning_effort={}\"\n\n\
     [[agents]]\nname = \"opencode\"\ncommand = \"opencode\"\nmodel = \"-m {}\"\n";
 
-/// Seed the default config, absent-only — the serve path calls this once at start. The
-/// session-file idiom: whole or absent, so two first boots cannot tear it for a third reader.
+/// Seed the default config, absent-only — the serve path calls this once at start. Whole or
+/// absent, so two first boots cannot tear it for a third reader.
 pub fn seed_config() {
-    let at = config_file();
-    if !at.exists() {
-        let _ = std::fs::create_dir_all(home());
-        let tmp = home().join("config.toml.part");
-        let _ = std::fs::write(&tmp, DEFAULT_CONFIG).and_then(|()| std::fs::rename(&tmp, at));
+    if !config_file().exists() {
+        let _ = crate::session::write_whole(&config_file(), DEFAULT_CONFIG);
     }
 }
 

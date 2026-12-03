@@ -657,6 +657,11 @@ fn the_history_keeps_its_newest_steps_and_lets_the_oldest_go() {
     let undone = (0..past + 2).take_while(|_| g.call("undo", j!({}))["changed"] == true).count();
     assert_eq!(undone, past, "every held step is taken back, and the two births before them are gone");
     assert!(g.nodes().contains(&hex(osc)) && g.nodes().contains(&hex(buf)), "the steps let go stand");
+    // A step is named for what it takes back: by its args, or by the result where the op named it.
+    g.call("variable group add", j!({}));
+    assert_eq!(g.state.history_labels()["undo"], "Add variable group group0");
+    g.call("variable group rename", j!({ "from": "group0", "to": "w" }));
+    assert_eq!(g.state.history_labels()["undo"], "Rename variable group group0 → w");
 }
 
 /// One history for every client: an undo takes back the last write whoever made it, the stack
@@ -1055,6 +1060,9 @@ fn a_refusal_names_what_the_caller_could_try_instead() {
             assert!(why.contains("letters or digits"), "{why}");
         }
     }
+    // A node already wears one name it can be given: its own.
+    let own = g.doc()["nodes"][hex(osc)]["name"].clone();
+    assert_eq!(g.call("node edit", j!({ "node": hex(osc), "name": own }))["name"], own);
     // A word Python does not reserve is a name like any other.
     g.call("node edit", j!({ "node": hex(osc), "name": "variable" }));
     g.call("node edit", j!({ "node": hex(osc), "name": "ab2" }));

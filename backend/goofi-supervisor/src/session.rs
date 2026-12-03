@@ -84,6 +84,15 @@ pub fn tag() -> String {
     id().map(|id| format!("s{id}")).unwrap_or_else(|| format!("p{}", std::process::id()))
 }
 
+/// Write `bytes` at `path` whole or not at all, in a folder made for it: a part beside it, named
+/// by [`tag`] so no two processes share one, renamed in.
+pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}.part", tag()));
+    path.parent().map_or(Ok(()), fs::create_dir_all)?;
+    fs::write(&part, bytes).and_then(|()| fs::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(&part)))
+}
+
 /// Sweep the runtime: every part named by a dead session under the build and shipped trees, and
 /// every other version's tree whole. Cargo's own `target`, `crates` and `sdk` are not walked.
 pub fn sweep_runtime() {
@@ -190,11 +199,8 @@ impl Drop for Session {
 }
 
 fn write_record(id: &str, url: &str) -> io::Result<()> {
-    let dir = system_dir(id);
-    let part = dir.join("session.json.part");
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    fs::write(&part, serde_json::to_vec_pretty(&Record { id: id.into(), url: url.into(), exe })?)?;
-    fs::rename(&part, dir.join("session.json"))
+    write_whole(&system_dir(id).join("session.json"), serde_json::to_vec_pretty(&Record { id: id.into(), url: url.into(), exe })?)
 }
 
 /// The lock file of session `id`, beside its directory.

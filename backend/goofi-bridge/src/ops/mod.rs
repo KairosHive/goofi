@@ -46,11 +46,12 @@ pub trait ReadOp: Op {
 
 /// A write: it runs on the transaction and routes every mutation through the history.
 pub trait WriteOp: Op {
-    /// The history entry's label: what an undo button says it takes back.
+    /// The history entry's label, what an undo button says it takes back: a template that reads
+    /// `{key}` from the args and `{=key}` from the result. Empty where `label` composes it.
     const LABEL: &'static str = "";
     fn run(tx: &mut Txn, a: Self::Args) -> Result<Value, String>;
     fn label(_: &Self::Args, _: &Value) -> String {
-        Self::LABEL.into()
+        String::new()
     }
 }
 
@@ -266,7 +267,13 @@ fn erased_read<T: ReadOp>(tx: &mut Txn, v: &Value) -> Result<Value, String> {
 fn erased_write<T: WriteOp>(tx: &mut Txn, v: &Value) -> Result<Value, String> {
     let a = args_of::<T>(v)?;
     let out = T::run(tx, a.clone()).map_err(refusal::<T>)?;
-    tx.label(T::label(&a, &out));
+    let part = |(i, part): (usize, &'static str)| match (i % 2, part.strip_prefix('=')) {
+        (0, _) => part,
+        (_, Some(key)) => out[key].as_str().unwrap_or_default(),
+        (_, None) => v[part].as_str().unwrap_or_default(),
+    };
+    let label = if T::LABEL.is_empty() { T::label(&a, &out) } else { T::LABEL.split(['{', '}']).enumerate().map(part).collect() };
+    tx.label(label);
     Ok(out)
 }
 

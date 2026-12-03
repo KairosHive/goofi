@@ -155,10 +155,7 @@ fn introspect_memoised(path: &Path, python: &str, memo: &Path) -> Result<Introsp
     }
     let answer = introspect(path, python);
     if let Some(json) = answer.as_ref().ok().and_then(|intro| serde_json::to_string(intro).ok()) {
-        let tmp = memo.join(format!("{key}.{}.tmp", goofi_supervisor::session::tag()));
-        let _ = std::fs::create_dir_all(memo)
-            .and_then(|()| std::fs::write(&tmp, json))
-            .and_then(|()| std::fs::rename(&tmp, &entry));
+        let _ = goofi_supervisor::session::write_whole(&entry, json);
     }
     answer
 }

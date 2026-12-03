@@ -150,6 +150,7 @@ impl ReadOp for List {
 }
 
 impl WriteOp for EntryAdd {
+    const LABEL: &str = "Add variable {=name}";
     fn run(tx: &mut Txn, a: EntryAddArgs) -> Result<Value, String> {
         let name = match (&a.group, a.name) {
             (Some(_), Some(_)) => return Err("give either name or group".to_string()),
@@ -171,10 +172,6 @@ impl WriteOp for EntryAdd {
         };
         tx.g.apply_variable_change(&name, Some(value.clone()), a.control)?;
         Ok(json!({ "name": name, "value": value }))
-    }
-
-    fn label(_: &EntryAddArgs, o: &Value) -> String {
-        format!("Add variable {}", o["name"].as_str().unwrap_or_default())
     }
 }
 
@@ -212,13 +209,10 @@ impl WriteOp for EntryEdit {
 }
 
 impl WriteOp for EntryRemove {
+    const LABEL: &str = "Remove variable {name}";
     fn run(tx: &mut Txn, a: EntryRemoveArgs) -> Result<Value, String> {
         tx.g.variables().remove(&a.name)?;
         Ok(json!({ "removed": true }))
-    }
-
-    fn label(a: &EntryRemoveArgs, _: &Value) -> String {
-        format!("Remove variable {}", a.name)
     }
 }
 
@@ -229,52 +223,41 @@ fn lock_over(held: Lock, config: Option<bool>, value: Option<bool>) -> Lock {
 }
 
 impl WriteOp for EntryLock {
+    const LABEL: &str = "Lock variable {name}";
     fn run(tx: &mut Txn, a: EntryLockArgs) -> Result<Value, String> {
         let lock = lock_over(tx.g.variables().own_lock(&a.name), a.config, a.value);
         tx.g.variables().set_lock(&a.name, lock)?;
         Ok(json!({ "lock": lock }))
     }
-
-    fn label(a: &EntryLockArgs, _: &Value) -> String {
-        format!("Lock variable {}", a.name)
-    }
 }
 
 impl WriteOp for EntryRename {
+    const LABEL: &str = "Rename variable {name} → {to}";
     fn run(tx: &mut Txn, a: EntryRenameArgs) -> Result<Value, String> {
         tx.g.rename_variable(&a.name, &a.to)?;
         Ok(json!({ "name": a.to }))
     }
-
-    fn label(a: &EntryRenameArgs, _: &Value) -> String {
-        format!("Rename variable {} → {}", a.name, a.to)
-    }
 }
 
 impl WriteOp for GroupAdd {
+    const LABEL: &str = "Add variable group {=group}";
     fn run(tx: &mut Txn, a: GroupAddArgs) -> Result<Value, String> {
         let group = a.group.unwrap_or_else(|| goofi_core::fresh_name("group", 0, |n| tx.g.group_taken(n)));
         tx.g.add_variable_group(&group)?;
         Ok(json!({ "group": group }))
     }
-
-    fn label(_: &GroupAddArgs, o: &Value) -> String {
-        format!("Add variable group {}", o["group"].as_str().unwrap_or_default())
-    }
 }
 
 impl WriteOp for GroupRename {
+    const LABEL: &str = "Rename variable group {from} → {to}";
     fn run(tx: &mut Txn, a: GroupRenameArgs) -> Result<Value, String> {
         tx.g.rename_variable_group(&a.from, &a.to)?;
         Ok(json!({ "group": a.to }))
     }
-
-    fn label(a: &GroupRenameArgs, _: &Value) -> String {
-        format!("Rename variable group {} → {}", a.from, a.to)
-    }
 }
 
 impl WriteOp for GroupRemove {
+    const LABEL: &str = "Remove variable group {group}";
     fn run(tx: &mut Txn, a: GroupRemoveArgs) -> Result<Value, String> {
         let members: Vec<String> = tx.g.variables()
             .entries()
@@ -294,21 +277,14 @@ impl WriteOp for GroupRemove {
         }
         Ok(json!({ "removed": true }))
     }
-
-    fn label(a: &GroupRemoveArgs, _: &Value) -> String {
-        format!("Remove variable group {}", a.group)
-    }
 }
 
 impl WriteOp for GroupLock {
+    const LABEL: &str = "Lock variable group {group}";
     fn run(tx: &mut Txn, a: GroupLockArgs) -> Result<Value, String> {
         let lock = lock_over(tx.g.variables().group_lock(&a.group), a.config, a.value);
         tx.g.variables().set_group_lock(&a.group, Some(lock))?;
         Ok(json!({ "lock": lock }))
-    }
-
-    fn label(a: &GroupLockArgs, _: &Value) -> String {
-        format!("Lock variable group {}", a.group)
     }
 }
 
@@ -359,6 +335,7 @@ impl ReadOp for ControlList {
 }
 
 impl WriteOp for ControlAdd {
+    const LABEL: &str = "Add {kind} to {group}";
     fn run(tx: &mut Txn, a: ControlAddArgs) -> Result<Value, String> {
         use goofi_core::variables::{free_cell, is_valid_identifier};
         let group = a.group;
@@ -407,13 +384,10 @@ impl WriteOp for ControlAdd {
         tx.g.apply_variable_change(&name, Some(value), Some(Some(control)))?;
         Ok(json!({ "name": name, "control": record }))
     }
-
-    fn label(a: &ControlAddArgs, _: &Value) -> String {
-        format!("Add {} to {}", a.kind, a.group)
-    }
 }
 
 impl WriteOp for ControlEdit {
+    const LABEL: &str = "Edit {group}.{element}";
     fn run(tx: &mut Txn, a: ControlEditArgs) -> Result<Value, String> {
         let name = element_of(&tx.g, &a.group, &a.element)?;
         // The widget as held, read before any rename moves it.
@@ -459,21 +433,14 @@ impl WriteOp for ControlEdit {
         }
         Ok(json!({ "name": target }))
     }
-
-    fn label(a: &ControlEditArgs, _: &Value) -> String {
-        format!("Edit {}.{}", a.group, a.element)
-    }
 }
 
 impl WriteOp for ControlRemove {
+    const LABEL: &str = "Remove {group}.{element}";
     fn run(tx: &mut Txn, a: ControlRemoveArgs) -> Result<Value, String> {
         let name = element_of(&tx.g, &a.group, &a.element)?;
         tx.g.variables().remove(&name)?;
         Ok(json!({ "removed": true }))
-    }
-
-    fn label(a: &ControlRemoveArgs, _: &Value) -> String {
-        format!("Remove {}.{}", a.group, a.element)
     }
 }
 
@@ -491,6 +458,7 @@ fn sheet_of(g: &Graph, group: &str, element: &str) -> Result<(String, Data), Str
 }
 
 impl WriteOp for ControlPaint {
+    const LABEL: &str = "Paint {group}.{element}";
     fn run(tx: &mut Txn, a: ControlPaintArgs) -> Result<Value, String> {
         let (name, sheet) = sheet_of(&tx.g, &a.group, &a.element)?;
         let ops = crate::drawing::parse(&a.ops)?;
@@ -506,10 +474,6 @@ impl WriteOp for ControlPaint {
         tx.key(format!("variable {name}"));
         tx.g.apply_variable_change(&name, Some(value), None)?;
         Ok(json!({ "ops": ops.len(), "shape": [h, w, 4] }))
-    }
-
-    fn label(a: &ControlPaintArgs, _: &Value) -> String {
-        format!("Paint {}.{}", a.group, a.element)
     }
 }
 

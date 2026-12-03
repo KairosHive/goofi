@@ -1937,6 +1937,18 @@ impl Graph {
         self.named().any(|(u, n)| Some(u) != except && n == name)
     }
 
+    /// A chosen name is refused when a node other than `except` wears it, or when an expression
+    /// could not read it as an attribute.
+    pub fn check_name(&self, name: &str, except: Option<Uid>) -> Result<(), String> {
+        if self.name_taken(name, except) {
+            return Err(format!("the name `{name}` is taken"));
+        }
+        if !goofi_core::variables::is_valid_name(name) {
+            return Err(format!("`{name}` is not a legal name: {NAME_RULE}"));
+        }
+        Ok(())
+    }
+
     /// Display name of anything a uid can name — one map, so one lookup for all three kinds.
     pub fn name(&self, uid: Uid) -> Option<&str> {
         self.patch.nodes.get(&uid).map(|e| e.name.as_str())
@@ -2033,12 +2045,7 @@ impl Graph {
     /// Rename a node. Every `nd('old')` in the patch follows to `nd('new')`, and the referrer uids
     /// come back so the bridge can rebroadcast them. The rewrite happens only on success.
     pub fn rename_node(&mut self, uid: Uid, name: &str) -> Result<Vec<Uid>, String> {
-        if !goofi_core::variables::is_valid_name(name) {
-            return Err(format!("`{name}` is not a legal name: {NAME_RULE}"));
-        }
-        if self.name_taken(name, None) {
-            return Err(format!("display name `{name}` already in use"));
-        }
+        self.check_name(name, Some(uid))?;
         // A facade, a boundary port and a leaf all wear a name in the ONE namespace `nd()` reads.
         let e = self.entry_mut(uid).ok_or_else(|| format!("no such node {uid}"))?;
         let old_name = std::mem::replace(&mut e.name, name.to_string());

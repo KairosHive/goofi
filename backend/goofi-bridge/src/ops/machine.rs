@@ -291,19 +291,17 @@ fn parse_curve(v: Value) -> Result<Curve, String> {
 }
 
 impl WriteOp for Add {
+    const LABEL: &str = "Add machine {=name}";
     fn run(tx: &mut Txn, a: AddArgs) -> Result<Value, String> {
         let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("machine", 0, |n| tx.g.machines().values().any(|m| m.name == n)));
         let id = tx.g.mint_id("m");
         set(tx, &id, Machine { name: name.clone(), ..Machine::default() })?;
         Ok(json!({ "id": id, "name": name }))
     }
-
-    fn label(_: &AddArgs, o: &Value) -> String {
-        format!("Add machine {}", named(o))
-    }
 }
 
 impl WriteOp for Remove {
+    const LABEL: &str = "Remove machine {=name}";
     fn run(tx: &mut Txn, a: RemoveArgs) -> Result<Value, String> {
         let (id, m) = machine_of(&tx.g, &a.machine)?;
         tx.g.set_machine(&id, None)?;
@@ -315,10 +313,6 @@ impl WriteOp for Remove {
             }
         }
         Ok(json!({ "removed": true, "name": m.name }))
-    }
-
-    fn label(_: &RemoveArgs, o: &Value) -> String {
-        format!("Remove machine {}", named(o))
     }
 }
 
@@ -338,6 +332,7 @@ impl WriteOp for Edit {
 }
 
 impl WriteOp for AttributeAdd {
+    const LABEL: &str = "Add attribute {name}";
     fn run(tx: &mut Txn, a: AttributeAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let value = literal(a.value.0)?;
@@ -348,10 +343,6 @@ impl WriteOp for AttributeAdd {
         m.attributes.insert(attr.clone(), Attribute { name: a.name.clone(), default: value.clone(), kind, curve });
         set(tx, &id, m)?;
         Ok(json!({ "id": attr, "name": a.name, "value": value }))
-    }
-
-    fn label(a: &AttributeAddArgs, _: &Value) -> String {
-        format!("Add attribute {}", a.name)
     }
 }
 
@@ -397,6 +388,7 @@ impl WriteOp for AttributeEdit {
 }
 
 impl WriteOp for AttributeRemove {
+    const LABEL: &str = "Remove attribute {=name}";
     fn run(tx: &mut Txn, a: AttributeRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let aid = id_of("attribute", &m.attributes, &a.name)?;
@@ -408,13 +400,10 @@ impl WriteOp for AttributeRemove {
         set(tx, &id, m)?;
         Ok(json!({ "removed": true, "name": gone.name }))
     }
-
-    fn label(_: &AttributeRemoveArgs, o: &Value) -> String {
-        format!("Remove attribute {}", named(o))
-    }
 }
 
 impl WriteOp for StateAdd {
+    const LABEL: &str = "Add state {=name}";
     fn run(tx: &mut Txn, a: StateAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("state", 0, |n| m.states.values().any(|s| s.name == n)));
@@ -425,10 +414,6 @@ impl WriteOp for StateAdd {
         m.states.insert(state.clone(), State { name: name.clone(), pos, values, envelopes, ..State::default() });
         set(tx, &id, m)?;
         Ok(json!({ "id": state, "name": name }))
-    }
-
-    fn label(_: &StateAddArgs, o: &Value) -> String {
-        format!("Add state {}", named(o))
     }
 }
 
@@ -508,6 +493,7 @@ impl WriteOp for Arrange {
 }
 
 impl WriteOp for StateRemove {
+    const LABEL: &str = "Remove state {=name}";
     fn run(tx: &mut Txn, a: StateRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let sid = id_of("state", &m.states, &a.name)?;
@@ -520,10 +506,6 @@ impl WriteOp for StateRemove {
         set(tx, &id, m)?;
         Ok(json!({ "removed": true, "name": gone.name }))
     }
-
-    fn label(_: &StateRemoveArgs, o: &Value) -> String {
-        format!("Remove state {}", named(o))
-    }
 }
 
 /// The state a transition's end names: `*`, any state, where `any` allows it.
@@ -532,6 +514,7 @@ fn end_of(m: &Machine, given: &str, any: bool) -> Result<String, String> {
 }
 
 impl WriteOp for TransitionAdd {
+    const LABEL: &str = "Add transition {=id}";
     fn run(tx: &mut Txn, a: TransitionAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let transition = goofi_core::fresh_name("t", 1, |n| m.transitions.contains_key(n));
@@ -545,13 +528,10 @@ impl WriteOp for TransitionAdd {
         set(tx, &id, m)?;
         Ok(json!({ "id": transition }))
     }
-
-    fn label(_: &TransitionAddArgs, o: &Value) -> String {
-        format!("Add transition {}", o["id"].as_str().unwrap_or_default())
-    }
 }
 
 impl WriteOp for TransitionEdit {
+    const LABEL: &str = "Edit transition {id}";
     fn run(tx: &mut Txn, a: TransitionEditArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let from = a.from.map(|s| end_of(&m, &s, true)).transpose()?;
@@ -572,26 +552,20 @@ impl WriteOp for TransitionEdit {
         set(tx, &id, m)?;
         Ok(json!({ "id": a.id }))
     }
-
-    fn label(a: &TransitionEditArgs, _: &Value) -> String {
-        format!("Edit transition {}", a.id)
-    }
 }
 
 impl WriteOp for TransitionRemove {
+    const LABEL: &str = "Remove transition {id}";
     fn run(tx: &mut Txn, a: TransitionRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         m.transitions.shift_remove(&a.id).ok_or_else(|| format!("no transition `{}`", a.id))?;
         set(tx, &id, m)?;
         Ok(json!({ "removed": true }))
     }
-
-    fn label(a: &TransitionRemoveArgs, _: &Value) -> String {
-        format!("Remove transition {}", a.id)
-    }
 }
 
 impl WriteOp for PlayheadAdd {
+    const LABEL: &str = "Add playhead {=name}";
     fn run(tx: &mut Txn, a: PlayheadAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("playhead", 0, |n| tx.g.group_taken(n)));
@@ -600,10 +574,6 @@ impl WriteOp for PlayheadAdd {
         m.playheads.insert(playhead.clone(), Playhead { name: name.clone(), color: a.color.unwrap_or_default(), start });
         set(tx, &id, m)?;
         Ok(json!({ "id": playhead, "name": name }))
-    }
-
-    fn label(_: &PlayheadAddArgs, o: &Value) -> String {
-        format!("Add playhead {}", named(o))
     }
 }
 
@@ -634,16 +604,13 @@ impl WriteOp for PlayheadEdit {
 }
 
 impl WriteOp for PlayheadRemove {
+    const LABEL: &str = "Remove playhead {=name}";
     fn run(tx: &mut Txn, a: PlayheadRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let pid = id_of("playhead", &m.playheads, &a.name)?;
         let gone = m.playheads.shift_remove(&pid).expect("resolved");
         set(tx, &id, m)?;
         Ok(json!({ "removed": true, "name": gone.name }))
-    }
-
-    fn label(_: &PlayheadRemoveArgs, o: &Value) -> String {
-        format!("Remove playhead {}", named(o))
     }
 }
 
