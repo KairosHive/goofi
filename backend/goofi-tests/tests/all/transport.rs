@@ -483,7 +483,14 @@ fn a_session_owns_its_directory_workspace_and_cache_parts() {
     fs::create_dir_all(runtime.shipped().join("fedcba9876543210")).unwrap();
     fs::create_dir_all(runtime.root().join("0.0.1")).unwrap();
     fs::create_dir_all(runtime.cache()).unwrap();
+    // A live session of another version: its record names the tree it runs on.
+    let theirs = Session::hold().unwrap();
+    let record = system_dir(theirs.id()).join("session.json");
+    fs::write(&record, fs::read_to_string(&record).unwrap().replace(goofi_supervisor::layout::VERSION, "0.0.2")).unwrap();
+    fs::create_dir_all(runtime.root().join("0.0.2")).unwrap();
     sweep_runtime();
+    assert!(runtime.root().join("0.0.2").exists(), "a tree a live session runs on stays");
+    drop(theirs);
     assert!(out.join(format!(".node.so.s{}", live.id())).exists(), "a live session's part stays");
     assert!(!out.join(".node.so.sfedcba9876543210").exists() && !work.exists(), "a dead session's go");
     assert!(runtime.shipped().join("fedcba9876543210").exists(), "a content key stays");
@@ -491,6 +498,7 @@ fn a_session_owns_its_directory_workspace_and_cache_parts() {
     assert!(!runtime.root().join("0.0.1").exists(), "another version's tree goes");
     assert!(runtime.versioned().is_dir() && runtime.cache().is_dir(), "this version's and the shared cache stay");
     let _ = fs::remove_dir_all(runtime.shipped().join("fedcba9876543210"));
+    let _ = fs::remove_dir_all(runtime.root().join("0.0.2"));
     drop(live);
 
     drop(held);

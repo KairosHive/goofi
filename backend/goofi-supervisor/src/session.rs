@@ -24,6 +24,9 @@ pub struct Record {
     /// shell's PATH as `goofi`, so that shell reaches THIS server.
     #[serde(default)]
     pub exe: String,
+    /// The version whose runtime tree the session runs on: no other version's boot removes it.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// Where every session's ephemeral directory lives. A FIXED short path, not the user's temp dir:
@@ -94,13 +97,15 @@ pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 }
 
 /// Sweep the runtime: every part named by a dead session under the build and shipped trees, and
-/// every other version's tree whole. Cargo's own `target`, `crates` and `sdk` are not walked.
+/// every other version's tree no live session runs on. Cargo's own `target`, `crates` and `sdk`
+/// are not walked.
 pub fn sweep_runtime() {
     let runtime = layout::runtime();
     sweep_dead_parts(&runtime.build(), &["target", "crates", "sdk"], 5);
     sweep_dead_parts(&runtime.shipped(), &[], 5);
     let Ok(entries) = fs::read_dir(runtime.root()) else { return };
-    for entry in entries.flatten() {
+    let used: Vec<String> = sessions().into_iter().map(|s| s.version).collect();
+    for entry in entries.flatten().filter(|e| !used.iter().any(|v| e.file_name() == v.as_str())) {
         if entry.path().is_dir() && runtime.is_other_version(&entry.file_name()) {
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -200,7 +205,7 @@ impl Drop for Session {
 
 fn write_record(id: &str, url: &str) -> io::Result<()> {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    write_whole(&system_dir(id).join("session.json"), serde_json::to_vec_pretty(&Record { id: id.into(), url: url.into(), exe })?)
+    write_whole(&system_dir(id).join("session.json"), serde_json::to_vec_pretty(&Record { id: id.into(), url: url.into(), exe, version: layout::VERSION.into() })?)
 }
 
 /// The lock file of session `id`, beside its directory.

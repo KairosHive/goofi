@@ -163,7 +163,7 @@ impl Runtime {
         &self.root
     }
 
-    /// This version's tree, removed whole once another version runs.
+    /// This version's tree, removed whole once another version boots and no session runs on it.
     pub fn versioned(&self) -> PathBuf {
         self.root.join(VERSION)
     }

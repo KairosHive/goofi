@@ -53,8 +53,6 @@ broken variant first, five runs each way.
 
 ## Supervisor and tools
 
-- Boot removes every other version's runtime tree with no liveness check
-  (`goofi-supervisor/src/session.rs`); a dev build and a release share the root.
 - `goofi-init` sweeps `target/` by mtime without cargo's build lock.
 - The `cargo --version` probe has no timeout (`goofi-build/src/lib.rs`).
 
