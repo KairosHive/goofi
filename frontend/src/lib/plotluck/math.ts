@@ -137,7 +137,9 @@ export function gridLines(a: number, b: number, log: boolean, target = 4): { maj
 	const mag = 10 ** Math.floor(Math.log10(raw));
 	const unit = raw / mag;
 	const step = (unit < 1.5 ? 1 : unit < 3.5 ? 2 : unit < 7.5 ? 5 : 10) * mag;
-	for (let v = Math.ceil(a / step) * step; v <= b; v += step) add(major, v);
+	// Counted: where the window is narrower than a float's step at its offset, `v + step` is `v`.
+	const first = Math.ceil(a / step) * step;
+	for (let i = 0; first + i * step <= b; i++) add(major, first + i * step);
 	return { major, minor };
 }
 

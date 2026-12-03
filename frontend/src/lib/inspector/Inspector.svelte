@@ -66,14 +66,14 @@
 	// for reading: the socket is open only while this form is showing the node.
 	$effect(() => (node ? live.watch(node.uid) : undefined));
 
-	// Each RPC is fire-and-forget with a logged failure, so a rejection is never unhandled.
-	function send(what: string, call: (uid: string) => Promise<unknown>): void {
-		if (node) void call(node.uid).catch((e) => console.warn(`${what} failed`, e));
+	// Each RPC is fire-and-forget: a refusal is the app's notice, as every unhandled one is.
+	function send(call: (uid: string) => Promise<unknown>): void {
+		if (node) void call(node.uid);
 	}
 	const setValue = (group: string, name: string, value: unknown): void =>
-		send('update', (uid) => g.updateParam(uid, group, name, value));
+		send((uid) => g.updateParam(uid, group, name, value));
 	const setSource = (group: string, name: string, source: SourcePatch): void =>
-		send('set source', (uid) => g.setSource(uid, group, name, source));
+		send((uid) => g.setSource(uid, group, name, source));
 
 	// Custom nodes can be saved from the patch or from the library.
 	const savable = $derived.by(() => {
@@ -266,7 +266,7 @@
 	function dropSlot(): void {
 		const d = drag;
 		drag = null;
-		if (d && d.to !== d.from) send('move slot', (uid) => g.moveListSlot(uid, d.group, d.section, d.from, d.to));
+		if (d && d.to !== d.from) send((uid) => g.moveListSlot(uid, d.group, d.section, d.from, d.to));
 	}
 	/** Whether a slot of the list may go: its count is a hand-set value above its floor. */
 	function canCloseSlot(group: string, section: string): boolean {
@@ -317,7 +317,7 @@
 				<IdentityBar type={formatName(bareName(node.type))} {onClose}>
 					{#snippet title()}
 						<RenameField value={node.name} valid={isValidName} label="Node name" testid="node-name"
-							onRename={(name) => send('rename', (uid) => g.renameNode(uid, name))} />
+							onRename={(name) => send((uid) => g.renameNode(uid, name))} />
 					{/snippet}
 					{#snippet end()}
 						{#if savable}
@@ -338,7 +338,7 @@
 								label="Open plugin editor"
 								title="Open this plugin's own editor, in a window on the machine goofi runs on"
 								data-testid="inspector-editor"
-								onclick={() => send('editor', (uid) => getControl().call('node editor', { node: uid }))}
+								onclick={() => send((uid) => getControl().call('node editor', { node: uid }))}
 								><Icon name="app-window" /></IconButton
 							>
 						{/if}
@@ -376,7 +376,7 @@
 						<span class="pf-glyph"><Icon name="group" /></span>
 						<Badge tone="accent">{members} member{members === 1 ? '' : 's'}</Badge>
 					</div>
-					<Button variant="ghost" data-testid="subpatch-expand-inspector" onclick={() => send('expand', (uid) => g.expandInstance(uid))}
+					<Button variant="ghost" data-testid="subpatch-expand-inspector" onclick={() => send((uid) => g.expandInstance(uid))}
 						>Expand (dissolve into nodes)</Button
 					>
 				</section>
@@ -423,7 +423,7 @@
 							title="Take every param's default from what this node holds now. Mappings keep working."
 							data-testid="param-non-default-clear"
 							disabled={changed === 0}
-							onclick={() => send('clear non-default', (uid) => getControl().call('node baseline', { node: uid }))}
+							onclick={() => send((uid) => getControl().call('node baseline', { node: uid }))}
 							><Icon name="eraser" /></IconButton
 						>
 					</div>
@@ -488,7 +488,7 @@
 										min={descriptor.vmin}
 										max={descriptor.vmax}
 										disabled={!map.held}
-										onWrite={(stops) => send('write stops', (uid) => g.writeListSlots(uid, group, role.section, stops))}
+										onWrite={(stops) => send((uid) => g.writeListSlots(uid, group, role.section, stops))}
 										onPreview={(slot, base, value) => node && g.previewParam(node.uid, group, `${base}_${slot}`, value)}
 										data-testid={`param-field-${paramName}`}
 									/>
@@ -532,9 +532,9 @@
 										onSetSource={(source) => setSource(group, paramName, source)}
 										onCommitElement={(i, v) => setValue(group, `${paramName}[${i}]`, v)}
 										onSetElementSource={(i, source) => setSource(group, `${paramName}[${i}]`, source)}
-										onRefresh={() => send('refresh', (uid) => g.refreshParam(uid, group, paramName))}
-										onPulse={() => send('pulse', (uid) => g.pulse(uid, group, paramName))}
-										onReset={() => send('reset', (uid) => g.resetParam(uid, group, paramName, zero(descriptor, node?.baseline, group, paramName)))}
+										onRefresh={() => send((uid) => g.refreshParam(uid, group, paramName))}
+										onPulse={() => send((uid) => g.pulse(uid, group, paramName))}
+										onReset={() => send((uid) => g.resetParam(uid, group, paramName, zero(descriptor, node?.baseline, group, paramName)))}
 									/>
 								{/if}
 							</div>
@@ -575,7 +575,7 @@
 											variant="ghost"
 											size="sm"
 											disabled={!canCloseSlot(group, slot.section)}
-											onclick={() => send('remove slot', (uid) => g.removeListSlot(uid, group, slot.section, slot.index))}
+											onclick={() => send((uid) => g.removeListSlot(uid, group, slot.section, slot.index))}
 											data-testid="param-slot-remove"
 										>
 											<Icon name="x" />
@@ -600,7 +600,7 @@
 						<Button
 							variant="danger"
 							size="sm"
-							onclick={() => send('restart', (uid) => g.restartNode(uid))}
+							onclick={() => send((uid) => g.restartNode(uid))}
 							title="Restart this node (respawn with the same params + links)"
 							data-testid="inspector-restart"><Icon name="refresh-cw" /> Restart</Button
 						>
@@ -812,13 +812,6 @@
 	.pf-row-group {
 		color: var(--text-muted);
 		font-size: var(--fs-small);
-	}
-	/* The field restates app.css's 16px coarse floor, which its own size would outrank, so focusing
-	   it does not force-zoom iOS. */
-	@media (hover: none) and (pointer: coarse) {
-		.pf-search {
-			font-size: 16px;
-		}
 	}
 	.node-error {
 		padding: var(--space-6);

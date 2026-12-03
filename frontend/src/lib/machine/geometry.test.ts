@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MachineView } from '$lib/crdt/graphDoc';
-import { course, laneOf, LANE_GAP, type Box } from './geometry';
+import { course, laneOf, marked, LANE_GAP, type Box } from './geometry';
 
 /** How far `p` lies from the line through `a` and `b`. */
 function off(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }): number {
@@ -28,5 +28,12 @@ describe('laneOf', () => {
 				expect(off(dot, ...line(other)), `${id} at ${p}, beside ${other}`).toBeCloseTo(LANE_GAP, 6);
 			}
 		}
+	});
+});
+
+describe('marked', () => {
+	it('ends on a course whose length is no number a screen holds', () => {
+		const endless = { d: 'M 0 0', length: Infinity, at: () => ({ x: 0, y: 0, angle: 0 }) };
+		expect(marked(endless).length).toBeLessThan(1e6);
 	});
 });

@@ -322,7 +322,4 @@
 		.entry-name { grid-column: 2 / -1; }
 		.entry-value { grid-column: 2; }
 	}
-	@media (hover: none) and (pointer: coarse) {
-		.group-name-input { font-size: 16px; }
-	}
 </style>

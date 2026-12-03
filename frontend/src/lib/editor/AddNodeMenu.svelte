@@ -233,13 +233,6 @@
 		overflow-y: auto;
 		padding: var(--space-2) 0;
 	}
-	/* The scoped `input` rule out-specifies app.css's coarse 16px floor, so restate it here or iOS
-	   force-zooms on focus. 16px is an absolute threshold, never a type rung. */
-	@media (hover: none) and (pointer: coarse) {
-		input {
-			font-size: 16px;
-		}
-	}
 	.item {
 		background: transparent;
 		color: var(--text);

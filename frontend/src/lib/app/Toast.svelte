@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { notify } from '$lib/stores/notify.svelte';
+	import { errorText, notify } from '$lib/stores/notify.svelte';
 
 	// Above the derived: this is the store's first caller, and constructing its `$state` inside a
 	// tracking scope makes every later `raise()` silent.
@@ -12,6 +12,9 @@
 		return () => clearTimeout(t);
 	});
 </script>
+
+<!-- A rejection nobody handled is said here: an op's refusal is a notice, never silence. -->
+<svelte:window onunhandledrejection={(e) => (n.raise(errorText(e.reason)), e.preventDefault())} />
 
 {#if error}
 	<button class="toast" data-testid="toast" onclick={() => n.clear()} title="Dismiss">

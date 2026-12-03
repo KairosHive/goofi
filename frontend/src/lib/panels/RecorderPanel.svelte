@@ -211,7 +211,7 @@
 							<IconButton
 								variant="ghost"
 								label={`Disarm ${r.label}/${r.slot}`}
-								onclick={() => void g.disarmSlot(r.uid, r.slot).catch(() => {})}
+								onclick={() => void g.disarmSlot(r.uid, r.slot)}
 								><Icon name="x" /></IconButton
 							>
 						</div>

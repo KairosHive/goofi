@@ -109,7 +109,7 @@ function loop(b: Box): Course {
  * as subpaths of the one stroke — so the line and its marks are one object to hover and select. */
 export function marked(c: Course, step = 36, margin = 24, size = 5): string {
 	let d = c.d;
-	for (let along = step; along < c.length - margin; along += step) {
+	for (let along = step; along < Math.min(c.length - margin, step * 4096); along += step) {
 		const { x, y, angle } = c.at(along / c.length);
 		const a = (angle * Math.PI) / 180;
 		const arm = (sx: number, sy: number): string => `${x + sx * Math.cos(a) - sy * Math.sin(a)} ${y + sx * Math.sin(a) + sy * Math.cos(a)}`;

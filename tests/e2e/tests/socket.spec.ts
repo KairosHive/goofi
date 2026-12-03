@@ -109,6 +109,12 @@ test.describe('the control socket', () => {
 					.toBe(1);
 			});
 
+			await test.step('a refusal no caller handles is the app’s notice', async () => {
+				await page.evaluate((u) => void (window as any).goofi.commands.renameNode(u, 'not a name'), buf);
+				await expect(page.getByTestId('toast')).toContainText('name');
+				await page.getByTestId('toast').click();
+			});
+
 			await test.step('a param edit round-trips to the manager’s own document', async () => {
 				await updateParam(page, osc, 'lfo', 'amplitude', 0.42);
 				await expect

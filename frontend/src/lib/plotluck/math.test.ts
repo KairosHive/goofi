@@ -132,6 +132,9 @@ describe('gridLines', () => {
 		expect(gridLines(-1.05, 1.05, false).major.length).toBeGreaterThan(2);
 		expect(gridLines(3, 3, false).major).toEqual([]);
 	});
+	it('ends on a window narrower than a float\'s step at its offset', () => {
+		expect(gridLines(1e17, 1e17 + 16, false).major.length).toBeLessThan(12);
+	});
 	it('marks decades as major and mantissa steps as minor on a log window', () => {
 		const g = gridLines(-0.1, 3.1, true);
 		expect(g.major.length).toBe(4);

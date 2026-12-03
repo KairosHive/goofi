@@ -311,12 +311,7 @@
 		if (names.length === 0) return;
 		// Place the collapsed group node at the centroid of its members.
 		const [x, y] = centroid(names.map((n) => g.nodeById(n)?.pos).filter((p): p is [number, number] => !!p));
-		try {
-			const instId = await g.groupNodes(names, [Math.round(x), Math.round(y)]);
-			sel.selectNodes(panelId, [instId]);
-		} catch (e) {
-			console.warn('group failed', e);
-		}
+		sel.selectNodes(panelId, [await g.groupNodes(names, [Math.round(x), Math.round(y)])]);
 	}
 
 	/** The link a Flow connection or edge names; null while it lacks an end. */
@@ -1068,11 +1063,9 @@
 	/** The menu's paste. `navigator.clipboard.readText` needs a secure context, which plain http on
 	 * a LAN is not, so a refusal points to the keyboard's `paste` event. */
 	async function pasteClipboard(): Promise<void> {
-		try {
-			await pasteText(await navigator.clipboard.readText());
-		} catch {
-			notify().failure('Paste', 'this browser only pastes with the keyboard here — press Ctrl+V');
-		}
+		const text = await navigator.clipboard.readText().catch(() => null);
+		if (text === null) notify().failure('Paste', 'this browser only pastes with the keyboard here — press Ctrl+V');
+		else await pasteText(text);
 	}
 
 	async function pasteText(text: string): Promise<void> {
@@ -1111,11 +1104,7 @@
 			seed.side === 'source'
 				? { node_out: seed.node, slot_out: seed.slot, node_in: newName, slot_in: matchedSlot }
 				: { node_out: newName, slot_out: matchedSlot, node_in: seed.node, slot_in: seed.slot };
-		try {
-			await g.addLink(link, step);
-		} catch (e) {
-			console.warn('auto-link failed', e);
-		}
+		await g.addLink(link, step);
 	}
 
 	/** Give the placed node birth in `step`, selected. */
@@ -1141,12 +1130,8 @@
 			? `Add ${bareName(placement.typeInfo.type)} + connect`
 			: `Add ${bareName(placement.typeInfo.type)}`;
 		await history().transaction(label, async (step) => {
-			try {
-				const newName = await bearNode(placement.typeInfo.type, pos, step);
-				if (placement.seed && newName) await autoLink(placement.seed, placement.typeInfo, newName, step);
-			} catch (e) {
-				console.warn('node add failed', e);
-			}
+			const newName = await bearNode(placement.typeInfo.type, pos, step);
+			if (placement.seed && newName) await autoLink(placement.seed, placement.typeInfo, newName, step);
 		});
 	}
 

@@ -184,11 +184,11 @@
 	}
 
 	function setControl(gv: VariableView, patch: Partial<Control>): void {
-		void g.editControl(group, gv.element, patch).catch(() => {});
+		void g.editControl(group, gv.element, patch);
 	}
 
 	function commitValue(gv: VariableView, v: Value): Promise<void> {
-		return v === null ? Promise.resolve() : g.setVariableValue(gv.name, v).catch(() => {});
+		return v === null ? Promise.resolve() : g.setVariableValue(gv.name, v);
 	}
 
 	let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -240,7 +240,10 @@
 		const gv = elements.find((el) => el.name === name);
 		if (!gv || sameCell(to, from)) return;
 		pending = { name, to };
-		void g.editControl(group, gv.element, to).catch(() => (pending = null));
+		void g.editControl(group, gv.element, to).catch((e) => {
+			pending = null;
+			throw e;
+		});
 	}
 
 	// Listened to DIRECTLY, not delegated: a finger's touch is snapped to the nearest element that
@@ -286,7 +289,7 @@
 			accept: (s) => s.key !== gv.name,
 			onDrop: async ({ source, tag, at }) => {
 				const expression = await source.expression?.(tag, at);
-				if (expression) void g.editControl(group, gv.element, { expression }).catch(() => {});
+				if (expression) void g.editControl(group, gv.element, { expression });
 			}
 		};
 	}
@@ -309,23 +312,15 @@
 	// A tap bears the widget where the manager places it; a drop bears it where it was let go.
 	async function bear(kind: Kind, point: Point | null): Promise<void> {
 		const cell = point && board ? bornCell(kind, point, unitsOf(board)) : undefined;
-		try {
-			picked = await g.addControl(group, kind, cell);
-		} catch {
-			/* refused */
-		}
+		picked = await g.addControl(group, kind, cell);
 	}
 
 	async function rename(gv: VariableView, raw: string): Promise<void> {
 		renaming = null;
 		const element = raw.trim();
 		if (element === gv.element || !isValidIdentifier(element)) return;
-		try {
-			await g.editControl(group, gv.element, { name: element });
-			if (picked === gv.name) picked = `${group}.${element}`;
-		} catch {
-			/* refused */
-		}
+		await g.editControl(group, gv.element, { name: element });
+		if (picked === gv.name) picked = `${group}.${element}`;
 	}
 
 	/** The name is edited in place, and the settings its first click opened stand down for it. */
@@ -766,12 +761,6 @@
 		min-height: 0;
 		padding: 0 var(--space-2);
 		border-color: var(--accent);
-	}
-	/* Restates app.css's 16px coarse floor, which the size above would outrank, so iOS does not zoom. */
-	@media (hover: none) and (pointer: coarse) {
-		.rename {
-			font-size: 16px;
-		}
 	}
 	/* A --hit corner to grab, painted as a small tab so it does not hide the widget. */
 	.handle {

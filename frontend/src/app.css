@@ -575,7 +575,8 @@ html[data-drag] :disabled {
 	input,
 	select,
 	textarea {
-		font-size: 16px; /* below 16px iOS force-zooms on focus */
+		/* Below 16px iOS force-zooms on focus: a device threshold no component's own size outranks. */
+		font-size: 16px !important;
 	}
 	/* The blanket floor above is `min-height` only, and SvelteFlow's own stylesheet sizes its
 	   viewport controls 26×26. Scoped to this cluster rather than folded into the rule above,

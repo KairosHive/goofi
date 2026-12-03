@@ -102,16 +102,12 @@
 	.rename.bad {
 		color: var(--danger);
 	}
-	/* With no hover the editable cue rests visible; the field restates app.css's 16px coarse floor,
-	   which its own size would outrank, so focusing it does not force-zoom iOS. */
+	/* With no hover the editable cue rests visible. */
 	@media (hover: none) and (pointer: coarse) {
 		.name {
 			text-decoration: underline;
 			text-decoration-style: dotted;
 			text-underline-offset: 2px;
-		}
-		.rename {
-			font-size: 16px;
 		}
 	}
 </style>
