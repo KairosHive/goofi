@@ -1,31 +1,23 @@
 # Performance: remaining work
 
-From the audit of 2026-10-22 (commit `e1149d1` holds its measurements and probes, under
-`backend/goofi-tests/examples/`) and an external audit of the same tree. The rule every item
-serves: signal, audio and graphics processing have equal protection from editor work,
-persistence, recording and display work. Each fix lands with a fixture that fails on the broken
-variant and passes on the fix, five runs each way; a test asserts the state reached, never a
-rate or a latency.
+The rule every item serves: signal, audio and graphics processing have equal protection from
+editor work, persistence, recording and display work. Each fix lands with a fixture that fails on
+the broken variant and passes on the fix, five runs each way; a test asserts the state reached,
+never a rate or a latency. The probes are under `backend/goofi-tests/examples/`.
 
-A second audit on 2026-11-23 measured a scratch copy of the debug build (`cargo run`'s, workspace
-crates at opt-level 1, node libraries release) with per-thread `schedstat` deltas, gdb SIGTRAP
-stack samples and headless Chrome on the GPU (`--use-angle=vulkan`; without it SwiftShader takes
-13 cores). Its baseline, for the steps below to compare against:
+The baseline to compare a step against: the debug build (`cargo run`'s, workspace crates at
+opt-level 1, node libraries release), per-thread `schedstat` deltas, headless Chrome on the GPU
+(`--use-angle=vulkan`; without it SwiftShader takes 13 cores).
 
 | case | goofi CPU (one core = 100%) | browser, GPU |
 |---|---|---|
-| empty patch, headless | 0.54%, 124 wakeups/s (graphics clock 60, follower 30, status drain 22) | — |
+| empty patch, headless | 0.36 to 0.39%, 66 wakeups/s (follower 34, status drain 25, MIDI 5, machines 2) | — |
 | empty patch, editor open | 0.64% | Chrome 5.7% |
 | `psd-topomap`, editor open | 76% (the `Reduce` median alone 41%) | Chrome 35%, 665 KiB/s |
 | `cycles.gfi`, editor open | 406% (graphics halves 282%, reducers 104%) | GPU 48%, 42 W |
 | `cycles.gfi`, no browser | 34% | GPU 33%, 31 W |
 
-Audio was not measured (it plays through the speakers; use the null sink). A release build was
-not measured.
-
-On 2026-11-26, with the render clock parked while nothing is drawn, the empty headless patch
-measured 0.36 to 0.39% and 66 wakeups/s over three 10 s windows of the debug build (follower 34,
-status drain 25, MIDI 5, machines 2). The other rows were not measured again.
+Not measured: audio (it plays through the speakers; use the null sink) and a release build.
 
 ## Measure again
 
@@ -71,9 +63,11 @@ status drain 25, MIDI 5, machines 2). The other rows were not measured again.
   generation.
 - Open: whether the device stream should stop when the plan holds only sinks with no input.
 - Measure `contended`, `late` and the pool waits on a real device, with and without the
-  real-time grant. `contended` now counts only a device open, a retune and a full message ring.
-- The device open and a node's birth run through `ready::prepare` and land at a settle; verify
-  on a real device that the stream keeps playing through a device switch and a VST3 birth.
+  real-time grant. `contended` counts a device open, a close, a retune and a full message ring.
+- The device open and a node's birth run through `ready::prepare` and land at a settle. `follow`
+  closes the old clock before the new open starts, so the stream stops through a device switch
+  and the old device returns only on a refusal: decide whether it plays through, then verify
+  that and a VST3 birth on a real device.
 
 ## Graphics
 
@@ -117,17 +111,15 @@ are in `roadmap/reactivity.md` (B, D). The 2026-11-23 measure of the first: 99 w
   200 steps). Share the store as a persistent map.
 - On a dirty patch, autosave archives and writes the manifest every 500 ms while any computed
   variable moves: 39 writes in 20 s with one narrow `np.sin(t)` variable, and the same count of
-  `.npy` writes with a wide one (measured 2026-11-26, private headless instance). Its own file
-  writes are not the cause: the narrow case writes no `.npy`. Decide what a moving computed value
-  owes the autosave, then pace or skip it.
+  `.npy` writes with a wide one (measured, private headless instance). Decide what a moving
+  computed value owes the autosave, then pace or skip it.
 
 ## Frontend
 
 The owner's-display trace is `roadmap/frontend-performance.md`. From reading `frontend/src`:
 
-- plotluck draws only the rects that changed (2026-11-26). Measured on Chrome's software
-  renderer alone, where one changed plot of thirty on a 2560 by 1440 pane went from 3 to 5 frames
-  a second to 60: headless Chrome had no hardware GPU. Measure on a display.
+- plotluck's damage-rect drawing is measured on Chrome's software renderer alone (one changed
+  plot of thirty on a 2560 by 1440 pane: 60 frames a second). Measure on a display.
 - The worker's paint loop lets go after 30 flushes with nothing to do and re-arms two animation
   frames late, because the first one after an idle gap fires at once. Verify on a display that
   several streams slower than 2 Hz paint once a tick: the unit tests cannot see a vsync.

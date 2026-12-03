@@ -1,37 +1,27 @@
 # Reactivity: what each op and each clock still pays
 
-The patch is a value and the settle a diff of two snapshots (`roadmap` decisions below hold; what
-shipped is in AGENTS.md). What remains is where a settle, a clock or a half still recomputes whole.
+The patch is a value and the settle a diff of two snapshots. What remains is where a settle, a
+clock or a half still recomputes whole: the settle builds the view for every node, collects every
+typed memo, resolves every edge, offers every viewer want against every edge and compiles the
+audio and graphics plans whole.
 
-Measured (release, Linux, the node threads running beside the op thread), before the restructure
-and after it:
+The reference to compare a step against (release, Linux, the node threads running beside the op
+thread; the runs spread with their load, so read the p50):
 
-| what | before | after |
-|---|---|---|
-| param edit p50, 200 nodes | 53 ms | 3.3 to 4.2 ms |
-| param edit p50, 500 nodes | 309 ms | 16 to 20 ms |
-| node move p50, 500 nodes | 269 ms | 8 to 12 ms |
-| `settle`, 500 nodes | 42 to 85 ms | 1.3 to 21 ms |
-| `projection`, one record | (whole replica 67 to 190 ms) | 20 to 160 µs |
-| quiet patch, manager CPU, 200 nodes | 18 ms/s | 5 ms/s |
-| quiet patch, one expression per node | 46 ms/s | 9 ms/s |
+| what | now |
+|---|---|
+| param edit p50, 200 nodes | 3.3 to 4.2 ms |
+| param edit p50, 500 nodes | 16 to 20 ms |
+| node move p50, 500 nodes | 8 to 12 ms |
+| `settle`, 500 nodes | 1.3 to 21 ms |
+| `projection`, one record | 20 to 160 µs |
+| quiet patch, manager CPU, 200 nodes | 5 ms/s |
+| quiet patch, one expression per node | 9 ms/s |
 
-The settle is the rest of the op, and it is not flat yet: it builds the view for every node,
-collects every typed memo, resolves every edge, offers every viewer want against every edge and
-compiles the audio and graphics plans whole, on every settle. The runs above spread with the load
-of the node threads; the p50 columns are the reference.
-
-## Decisions
-
-The patch is a value whose snapshots share untouched parts, consumers compare pointers at commit,
-and undo is one history of snapshots for every client — the Zustand store, not Elm or Redux, since
-the ops are functions and stay so. Dependencies are neither declared nor tracked: they fall out of
-the tree, and the few that cross nodes are spelled once where the change set is read off the two
-snapshots (`Graph::diff`): a changed edge reaches both ends, a reborn node its neighbours, a name
-or variable that moved the bindings that spell it, a library scan every node. The variable store
-stays shared with the data plane: its values are frames, its configuration is versioned and
-snapshotted. What is runtime stays out of the snapshot: instances, health, generations, the
-compiled bindings, the watched outputs, the viewers' wants.
+What stays out of the snapshot, by decision: instances, health, generations, the compiled
+bindings, the watched outputs and the viewers' wants are runtime. Dependencies are not declared:
+the few that cross nodes are spelled once, where the change set is read off the two snapshots
+(`Graph::diff`).
 
 ## Where it still applies
 
