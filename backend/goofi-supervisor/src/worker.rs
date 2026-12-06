@@ -31,12 +31,34 @@ pub fn spawn<T: Send + 'static>(name: impl Into<String>, f: impl FnOnce() -> T +
     Ok(Worker { handle, done })
 }
 
-/// Marks the thread finished on every exit, a panic included.
+/// Marks the thread finished on every exit, a panic included, after its end hooks ran.
 struct Ending(Arc<Latch>);
 
 impl Drop for Ending {
     fn drop(&mut self) {
+        ending();
         self.0.open();
+    }
+}
+
+static AT_END: std::sync::RwLock<Vec<fn()>> = std::sync::RwLock::new(Vec::new());
+
+/// Run `hook` at the end of every goofi thread, on that thread, before it exits. A thread-local's
+/// destructor is too late for work that waits on another thread: Windows runs it under the loader
+/// lock, which every thread start and end takes.
+pub fn at_end(hook: fn()) {
+    let mut hooks = AT_END.write().unwrap_or_else(|e| e.into_inner());
+    if !hooks.contains(&hook) {
+        hooks.push(hook);
+    }
+}
+
+/// Run the end hooks on this thread. A worker runs them itself; a thread started another way (a
+/// scoped thread, a runtime's pool) calls this as its last act.
+pub fn ending() {
+    let hooks = AT_END.read().unwrap_or_else(|e| e.into_inner()).clone();
+    for hook in hooks {
+        hook();
     }
 }
 

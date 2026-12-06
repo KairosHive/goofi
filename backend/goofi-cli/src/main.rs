@@ -43,6 +43,7 @@ fn main() {
     let serve = move || {
         tokio::runtime::Builder::new_multi_thread()
             .thread_stack_size(goofi_supervisor::worker::STACK)
+            .on_thread_stop(goofi_supervisor::worker::ending)
             .enable_all()
             .build()
             .expect("the serve runtime")

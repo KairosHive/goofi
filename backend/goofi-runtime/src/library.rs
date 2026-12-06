@@ -60,7 +60,11 @@ impl Library {
         for chunk in python.chunks(width) {
             std::thread::scope(|s| {
                 for path in chunk {
-                    s.spawn(move || self.probe(path));
+                    s.spawn(move || {
+                        // The probe keeps what it learned; its answer is read again by `read`.
+                        let _ = self.probe(path);
+                        goofi_supervisor::worker::ending();
+                    });
                 }
             });
         }

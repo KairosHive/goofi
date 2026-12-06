@@ -48,26 +48,32 @@ mod pyinit {
 
     /// A thread's Python state, made at its first attach and kept until the thread ends. Without
     /// one held, every attach would make a state and tear it down again, heap purge included.
+    ///
+    /// It is given back by [`release`], a thread end hook, and never by a destructor: giving it
+    /// back finalizes what other threads freed for this one, and a finalizer may wait on a thread
+    /// (an LSL resolver joins its own). In a thread-local's destructor that wait holds the Windows
+    /// loader lock and stops every thread start and end in the process. A thread that ends without
+    /// the hook leaves its state to the interpreter.
     struct Held {
         gil: pyo3::ffi::PyGILState_STATE,
         tstate: *mut pyo3::ffi::PyThreadState,
     }
 
-    impl Drop for Held {
-        fn drop(&mut self) {
-            // SAFETY: the state was made by this thread and is detached; an interpreter that is
-            // gone or going owns nothing to give back.
-            unsafe {
-                if pyo3::ffi::Py_IsInitialized() != 0 && pyo3::ffi::Py_IsFinalizing() == 0 {
-                    pyo3::ffi::PyEval_RestoreThread(self.tstate);
-                    pyo3::ffi::PyGILState_Release(self.gil);
-                }
-            }
-        }
+    thread_local! {
+        static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
     }
 
-    thread_local! {
-        static HELD: std::cell::OnceCell<Held> = const { std::cell::OnceCell::new() };
+    /// Give this thread's Python state back, while the thread still runs.
+    fn release() {
+        let Some(held) = HELD.with(|h| h.borrow_mut().take()) else { return };
+        // SAFETY: the state was made by this thread and is detached; an interpreter that is gone
+        // or going owns nothing to give back.
+        unsafe {
+            if pyo3::ffi::Py_IsInitialized() != 0 && pyo3::ffi::Py_IsFinalizing() == 0 {
+                pyo3::ffi::PyEval_RestoreThread(held.tstate);
+                pyo3::ffi::PyGILState_Release(held.gil);
+            }
+        }
     }
 
     /// `Python::attach` preceded by the one-time inittab registration, on a thread that holds
@@ -78,16 +84,18 @@ mod pyinit {
     {
         ensure_goofi_module();
         HELD.with(|held| {
-            held.get_or_init(|| {
+            let mut held = held.borrow_mut();
+            if held.is_none() {
                 Python::initialize();
+                goofi_supervisor::worker::at_end(release);
                 // SAFETY: the interpreter is up; ensure makes this thread's state and save
                 // detaches it, so the thread holds a state without blocking the interpreter.
-                unsafe {
+                *held = Some(unsafe {
                     let gil = pyo3::ffi::PyGILState_Ensure();
                     let tstate = pyo3::ffi::PyEval_SaveThread();
                     Held { gil, tstate }
-                }
-            });
+                });
+            }
         });
         Python::attach(f)
     }
