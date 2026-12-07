@@ -545,7 +545,7 @@ fn reader_from_raw(raw: &str) -> io::Result<std::fs::File> {
 pub fn watch_parent() -> io::Result<()> {
     let Ok(raw) = std::env::var(LIVENESS_ENV) else { return Ok(()) };
     let reader = reader_from_raw(&raw)?;
-    std::thread::Builder::new().name("goofi-parent-watch".into()).spawn(move || {
+    crate::worker::spawn("goofi-parent-watch", move || {
         wait_for_parent_exit(reader);
         // Outliving the parent is not a failure, so exit clean.
         std::process::exit(0);

@@ -58,13 +58,9 @@ impl Library {
         let python: Vec<&PathBuf> = files.iter().filter(|p| p.extension().is_some_and(|e| e == "py")).collect();
         let width = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
         for chunk in python.chunks(width) {
-            std::thread::scope(|s| {
+            goofi_supervisor::worker::scope(|s| {
                 for path in chunk {
-                    s.spawn(move || {
-                        // The probe keeps what it learned; its answer is read again by `read`.
-                        let _ = self.probe(path);
-                        goofi_supervisor::worker::ending();
-                    });
+                    s.spawn(move || self.probe(path));
                 }
             });
         }

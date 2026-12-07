@@ -1,5 +1,5 @@
-//! The one way goofi starts a thread that outlives its caller: named, listed while it runs, and
-//! joinable within a deadline so a hung thread cannot hold a shutdown hostage.
+//! The one way goofi starts a thread. A worker outlives its caller: named, listed while it runs,
+//! and joinable within a deadline. A scope's threads and a runtime's pool start here too.
 
 use std::io;
 use std::sync::Arc;
@@ -11,9 +11,9 @@ use crate::scope::{self, Kind};
 
 /// The stack every goofi thread gets: a debug build's deep frames — serde through toml, a node's
 /// own recursion — overflow a platform default of 2 MiB for a spawned thread and 1 MiB for the
-/// Windows main thread. Every goofi thread — a worker here, a tokio runtime's — is built with
-/// this, so the platform default never decides.
-pub const STACK: usize = 8 * 1024 * 1024;
+/// Windows main thread. Every thread started here is built with this, so the platform default
+/// never decides.
+const STACK: usize = 8 * 1024 * 1024;
 
 /// Start `f` on a thread named `name`. The handle may be dropped: the thread runs on, listed
 /// until it ends.
@@ -22,6 +22,7 @@ pub fn spawn<T: Send + 'static>(name: impl Into<String>, f: impl FnOnce() -> T +
     let lease = scope::lease(Kind::Worker, name.clone());
     let done = Arc::new(Latch::default());
     let finished = done.clone();
+    #[expect(clippy::disallowed_methods, reason = "this is the one thread start")]
     let handle = std::thread::Builder::new().name(name).stack_size(STACK).spawn(move || {
         // Held by the thread itself: the entry is there exactly while the thread runs.
         let _lease = lease;
@@ -43,6 +44,56 @@ impl Drop for Ending {
 
 static AT_END: std::sync::RwLock<Vec<fn()>> = std::sync::RwLock::new(Vec::new());
 
+/// Runs the end hooks when a thread started here ends, a panic included.
+struct Hooks;
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        ending();
+    }
+}
+
+/// Threads that end before `scope` returns and may borrow from the caller.
+pub fn scope<'env, T>(f: impl for<'scope> FnOnce(&Scope<'scope, 'env>) -> T) -> T {
+    #[expect(clippy::disallowed_methods, reason = "this is the one scope of threads")]
+    std::thread::scope(|inner| f(&Scope(inner)))
+}
+
+/// What [`scope`] hands its closure.
+pub struct Scope<'scope, 'env: 'scope>(&'scope std::thread::Scope<'scope, 'env>);
+
+impl<'scope> Scope<'scope, '_> {
+    /// Start `f` on a thread of the scope. It panics where a thread cannot start, as std's does.
+    pub fn spawn<T: Send + 'scope>(&self, f: impl FnOnce() -> T + Send + 'scope) -> std::thread::ScopedJoinHandle<'scope, T> {
+        let run = move || {
+            let _hooks = Hooks;
+            f()
+        };
+        #[expect(clippy::disallowed_methods, reason = "this is the one scope of threads")]
+        std::thread::Builder::new().stack_size(STACK).spawn_scoped(self.0, run).expect("a scoped thread")
+    }
+}
+
+/// A tokio runtime with a pool of goofi threads, to configure further and build.
+#[cfg(feature = "runtime")]
+pub fn runtime() -> tokio::runtime::Builder {
+    #[expect(clippy::disallowed_methods, reason = "this is the one runtime start")]
+    pooled(tokio::runtime::Builder::new_multi_thread())
+}
+
+/// A tokio runtime that runs on the thread that blocks on it, to configure further and build.
+#[cfg(feature = "runtime")]
+pub fn runtime_here() -> tokio::runtime::Builder {
+    #[expect(clippy::disallowed_methods, reason = "this is the one runtime start")]
+    pooled(tokio::runtime::Builder::new_current_thread())
+}
+
+#[cfg(feature = "runtime")]
+fn pooled(mut builder: tokio::runtime::Builder) -> tokio::runtime::Builder {
+    builder.thread_stack_size(STACK).on_thread_stop(ending);
+    builder
+}
+
 /// Run `hook` at the end of every goofi thread, on that thread, before it exits. A thread-local's
 /// destructor is too late for work that waits on another thread: Windows runs it under the loader
 /// lock, which every thread start and end takes.
@@ -53,9 +104,8 @@ pub fn at_end(hook: fn()) {
     }
 }
 
-/// Run the end hooks on this thread. A worker runs them itself; a thread started another way (a
-/// scoped thread, a runtime's pool) calls this as its last act.
-pub fn ending() {
+/// Run the end hooks on this thread, as its last act.
+fn ending() {
     let hooks = AT_END.read().unwrap_or_else(|e| e.into_inner()).clone();
     for hook in hooks {
         hook();
