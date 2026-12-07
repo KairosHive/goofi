@@ -704,8 +704,11 @@ class Joins(goofi.SignalNode):
         let fresh = goofi_supervisor::worker::spawn("test-after-owner", || ()).expect("a fresh thread");
         assert!(fresh.done().wait_within(goofi_tests::WAIT), "a thread started after the owner ended must run and end");
         assert!(owner.join_within(goofi_tests::WAIT).is_some(), "the owner thread to exit");
-        let (_, out) = goofi_tests::run_once(&mut node, &[], &MultiFrames::new(), &none);
-        assert_eq!(f32s(&out.expect("the second run")), vec![1.0], "the `Joiner` was finalized, its thread joined");
+        // A collection on another thread may take the `Joiner` first and finalize it there, later.
+        goofi_tests::until("the `Joiner` finalized, its thread joined", || {
+            let (_, out) = goofi_tests::run_once(&mut node, &[], &MultiFrames::new(), &none);
+            (f32s(&out.expect("a later run")) == vec![1.0]).then_some(())
+        });
     }
 
     #[test]
