@@ -242,7 +242,9 @@ test('the plot surface draws a viewer inside its card, and only while the card s
 					for (let y = box.y + 6; y < box.y + box.height - 6; y += 4) {
 						await page.mouse.move(x, y);
 						await readout.first().waitFor({ state: 'attached', timeout: 1000 }).catch(() => {});
-						if ((await readout.count()) > 0) return readout.innerText();
+						// One read that does not wait: the readout can go between a count and a read.
+						const [text] = await readout.allInnerTexts();
+						if (text !== undefined) return text;
 					}
 					return '';
 				})
