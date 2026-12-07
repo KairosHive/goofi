@@ -353,7 +353,7 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
     }
     // A loadable row says nothing about availability: the index spends that key on greyed rows alone.
     let row = g.call("library list", j!({}))["types"].as_array().unwrap().iter()
-        .find(|t| t["type"] != "signal:NeedsScipy").expect("a loadable row").clone();
+        .find(|t| t["type"] == "signal:LFO").expect("the LFO is in the palette").clone();
     assert!(row.get("available").is_none(), "{row}");
 }
 
@@ -555,6 +555,7 @@ class Absent(goofi.SignalNode):
 
     #[test]
     fn one_source_run_on_both_tiers_produces_the_same_frame() {
+        goofi_tests::walled_home();
         let py = subproc_python();
         let mut params = ParamGroups::new();
         params.insert("gain".into(), IndexMap::from([("factor".to_string(), Param::int(3, 0, 100))]));
@@ -580,6 +581,7 @@ class Absent(goofi.SignalNode):
 
     #[test]
     fn both_tiers_pass_a_declared_input_with_no_frame_as_none() {
+        goofi_tests::walled_home();
         // The subprocess wire carries only the slots that HOLD a frame, so the child widens it back.
         let py = subproc_python();
         let p = ParamGroups::new();
@@ -603,6 +605,7 @@ class Absent(goofi.SignalNode):
 
     #[test]
     fn several_python_nodes_run_at_once_inside_the_live_graph() {
+        goofi_tests::walled_home();
         assert!(!PyNode::gil_enabled().unwrap(), "the interpreter must be free-threaded");
         // Each first run waits inside `process` until all four are there, on a barrier every
         // instance's module finds on `sys`: a serialized tier never lets the second one in.
@@ -638,6 +641,74 @@ class Meeting(goofi.SignalNode):
             g.until("all four inside `process` at once, and each to emit", |_| p.latest());
         }
         assert!(!PyNode::gil_enabled().unwrap(), "the GIL must stay disabled");
+    }
+
+    #[test]
+    fn an_object_freed_away_from_its_thread_finalizes_without_stalling_thread_starts() {
+        // The `Joiner` is made on a worker and let go here, so the free-threaded interpreter
+        // queues it to the worker, which finalizes it when its Python state is given back. The
+        // finalizer starts and joins a native thread, as an LSL resolver's does: given back in a
+        // thread-local's destructor, under the Windows loader lock, that join never returns and no
+        // thread in the process can start or end again.
+        const JOINS: &str = r#"
+import sys, threading
+import numpy as np
+import goofi
+JOINED = []
+def join_a_thread():
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.WinDLL("kernel32")
+        k.CreateThread.restype = ctypes.c_void_p
+        k.CreateThread.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        sleep = ctypes.cast(k.Sleep, ctypes.c_void_p)
+        handle = k.CreateThread(None, 0, sleep, None, 0, None)
+        k.WaitForSingleObject(handle, 0xFFFFFFFF)
+        k.CloseHandle(handle)
+    else:
+        t = threading.Thread(target=lambda: None)
+        t.start()
+        t.join()
+class Joiner:
+    def __del__(self):
+        join_a_thread()
+        JOINED.append(1)
+class Joins(goofi.SignalNode):
+    OUTPUTS = {"out": goofi.DataType.ARRAY}
+    def setup(self):
+        self.held = [Joiner()]
+    def process(self):
+        self.held.clear()
+        return {"out": np.array([len(JOINED)], dtype=np.float32)}
+"#;
+        goofi_tests::walled_home();
+        // The interpreter starts here: the thread that starts it keeps its first state for good.
+        assert!(!PyNode::gil_enabled().unwrap(), "the interpreter must be free-threaded");
+        let none = ParamGroups::new();
+        let (made, take) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let owner = goofi_supervisor::worker::spawn("test-python-owner", move || {
+            let mut node = PyNode::from_source(JOINS, vec![], vec!["out"]).expect("PyNode");
+            node.setup(&mut NodeCtx::default(), &Params::new(&ParamGroups::new())).expect("setup");
+            made.send(node).unwrap();
+            let _ = ended.recv();
+        })
+        .expect("the owner thread");
+        let mut node = take.recv_timeout(goofi_tests::WAIT).expect("the node, made on its owner");
+        // The first run lets the `Joiner` go on this thread.
+        goofi_tests::run_once(&mut node, &[], &MultiFrames::new(), &none).0.expect("the first run");
+        end.send(()).unwrap();
+        assert!(owner.done().wait_within(goofi_tests::WAIT), "the owner to end");
+        let fresh = goofi_supervisor::worker::spawn("test-after-owner", || ()).expect("a fresh thread");
+        assert!(fresh.done().wait_within(goofi_tests::WAIT), "a thread started after the owner ended must run and end");
+        assert!(owner.join_within(goofi_tests::WAIT).is_some(), "the owner thread to exit");
+        // A collection on another thread may take the `Joiner` first and finalize it there, later.
+        goofi_tests::until("the `Joiner` finalized, its thread joined", || {
+            let (_, out) = goofi_tests::run_once(&mut node, &[], &MultiFrames::new(), &none);
+            (f32s(&out.expect("a later run")) == vec![1.0]).then_some(())
+        });
     }
 
     #[test]

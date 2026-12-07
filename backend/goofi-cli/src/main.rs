@@ -41,8 +41,7 @@ fn main() {
         Err(_) => (None, None),
     };
     let serve = move || {
-        tokio::runtime::Builder::new_multi_thread()
-            .thread_stack_size(goofi_supervisor::worker::STACK)
+        goofi_supervisor::worker::runtime()
             .enable_all()
             .build()
             .expect("the serve runtime")
@@ -556,7 +555,7 @@ fn release_session() {
 fn watch_shutdown() -> tokio::sync::oneshot::Receiver<()> {
     let (stop, stopped) = tokio::sync::oneshot::channel();
     goofi_supervisor::worker::spawn("goofi-signals", move || {
-        tokio::runtime::Builder::new_current_thread()
+        goofi_supervisor::worker::runtime_here()
             .enable_all()
             .build()
             .expect("the signal runtime")

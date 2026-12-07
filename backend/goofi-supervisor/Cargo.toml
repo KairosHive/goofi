@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# `worker::runtime`: the tokio runtime of a process that serves.
+runtime = ["dep:tokio"]
+
 [dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 filedescriptor = "0.8.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

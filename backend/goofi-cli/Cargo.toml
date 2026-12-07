@@ -11,7 +11,7 @@ name = "goofi"
 path = "src/main.rs"
 
 [dependencies]
-goofi-supervisor = { path = "../goofi-supervisor" }
+goofi-supervisor = { path = "../goofi-supervisor", features = ["runtime"] }
 goofi-bridge = { path = "../goofi-bridge" }
 goofi-core = { path = "../goofi-core" }
 # Client argv re-quoted into the ONE line /exec parses — the same word rules bash used.
