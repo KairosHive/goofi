@@ -237,6 +237,12 @@ function Closure-States([string]$label, [string]$python) {
     $vendor = @(Vendor-Signed $tree)
     Say "$label tier: $($vendor.Count) files signed by a vendor that is not Microsoft"
     $vendor | ForEach-Object { Chain $_.FullName } | Group-Object | Sort-Object Name | ForEach-Object { Say "    x$($_.Count) $($_.Name)" }
+    # Each of those files by itself under the policy, before any signature changes.
+    if ($vendor.Count) {
+        $vendor | ForEach-Object { Say "    $($_.FullName.Substring($tree.Length + 1)): $(((Chain $_.FullName) -split ' <- ')[0])" }
+        $paths = @($vendor | ForEach-Object { $_.FullName })
+        Five "$label tier, each vendor-signed file mapped alone" { & $python "$here\fixtures\pysweep.py" --raw $paths }
+    }
     $t = Get-Date
     Five "closure, $label tier, vendor signatures as they are" { Sweep $python }
     Count-Events $t $name

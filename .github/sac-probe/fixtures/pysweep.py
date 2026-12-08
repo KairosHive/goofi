@@ -66,13 +66,18 @@ def group_of(path):
     return os.path.relpath(path, SITE).split(os.sep)[0]
 
 
+def mapped(path):
+    """One file mapped as an image, alone and not run: 0, or the Windows error."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.LoadLibraryExW.restype = ctypes.c_void_p
+    kernel.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+    return 0 if kernel.LoadLibraryExW(path, None, DONT_RESOLVE) else ctypes.get_last_error()
+
+
 def load(path):
     """One file through the Windows loader: 0, or the Windows error."""
     if path.lower().endswith(".exe"):
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.LoadLibraryExW.restype = ctypes.c_void_p
-        kernel.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
-        return 0 if kernel.LoadLibraryExW(path, None, DONT_RESOLVE) else ctypes.get_last_error()
+        return mapped(path)
     try:
         ctypes.WinDLL(path)
     except OSError as error:
@@ -163,6 +168,10 @@ def main(controls):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--load"]:
         load_group()
+    elif sys.argv[1:2] == ["--raw"]:
+        # Each named file by itself: what the policy says of that file, whatever it needs.
+        for path in sys.argv[2:]:
+            print(f"mapped alone, error {mapped(path)}: {os.path.basename(path)}")
     elif sys.argv[1:2] == ["--use"]:
         use_all()
     else:
