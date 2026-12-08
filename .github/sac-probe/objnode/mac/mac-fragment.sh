@@ -44,7 +44,11 @@ say "objnode: cargo build of host, sdk and runtime: exit=$?"
 tail -3 "$objdir/build.log"
 objrel="$objdir/t/release"
 objrt="$objrel/libprobe_rt.dylib"
-objsdk="$(ls "$objrel"/deps/libprobe_sdk-*.rlib | head -1)"
+# The SDK rlib wherever this cargo keeps it: a newer cargo has no `release/deps` directory.
+mkdir -p "$objdir/sdk"
+find "$objdir/t" -name 'libprobe_sdk-*.rlib' -exec cp {} "$objdir/sdk/" \;
+objsdk="$(ls "$objdir"/sdk/libprobe_sdk-*.rlib | head -1)"
+say "objnode: the SDK rlib: ${objsdk:-NOT FOUND under $objdir/t}"
 codesign --force --sign - "$objrt"
 say "objnode: runtime dylib: $(codesign -dv "$objrt" 2>&1 | grep -E '^(Signature|TeamIdentifier)' | tr '\n' ' ')"
 
@@ -60,13 +64,13 @@ objbuild() {
     env -i HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent RUSTC_BOOTSTRAP=1 \
         "$objsysroot/bin/rustc" --edition 2021 --crate-name "$name" --crate-type cdylib --emit=obj \
         -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C llvm-args=--emit-dwarf-unwind=always "$@" \
-        --extern "probe_sdk=$objsdk" -L "dependency=$objrel/deps" --out-dir "$dir" "$wrapper" || return
+        --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" --out-dir "$dir" "$wrapper" || return
     printf '%s object files, %s other files\n' "$(ls "$dir"/*.o | wc -l | tr -d ' ')" "$(ls "$dir" | grep -cv '\.o$')"
 }
 
 # The broken variant beside the objects: the same node as a dylib made on this machine.
 rustc --edition 2021 --crate-name probe --crate-type cdylib -C opt-level=3 -C "link-arg=$objrt" -C "link-arg=-Wl,-rpath,$objrel" \
-    --extern "probe_sdk=$objsdk" -L "dependency=$objrel/deps" -o "$objdir/probe-node.dylib" "$objsrc/node/probe_wrap.rs"
+    --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" -o "$objdir/probe-node.dylib" "$objsrc/node/probe_wrap.rs"
 say "objnode: the node as a dylib: exit=$?"
 
 five 'objnode: one rustc call, no linker: the probe node to objects' objbuild "$objsrc/node/probe_wrap.rs" probe "$objdir/probe"
