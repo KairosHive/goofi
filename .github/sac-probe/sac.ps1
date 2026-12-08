@@ -193,6 +193,32 @@ function Show-Events([datetime]$since, [string]$label) {
     return $rows
 }
 
+# The events of the files under one directory: how many, and for how many distinct files.
+function Count-Events([datetime]$since, [string]$under) {
+    $rows = @(Events $since | Where-Object { $_.File -like "*\$under\*" })
+    $files = @($rows | ForEach-Object { $_.File } | Sort-Object -Unique)
+    Say "---- CodeIntegrity events for files under ${under}: $($rows.Count), for $($files.Count) distinct files ----"
+    $rows | Group-Object Id | Sort-Object Name | ForEach-Object { Say "    event $($_.Name) x$($_.Count)" }
+    $files | Select-Object -First 6 | ForEach-Object { Say "    $_" }
+}
+
+# The sweep of one Python tree: every native file loaded, every bundle package used. The two
+# controls are files the policy must refuse.
+function Sweep([string]$python) {
+    & $python "$here\fixtures\pysweep.py" --control "$bin\victim_dll.dll" "$bin\victim-exe.exe"
+}
+
+function Sign-Unsigned($files, $cert) {
+    $count = 0
+    foreach ($f in $files) {
+        if ([string](Get-AuthenticodeSignature $f.FullName).Status -in 'NotSigned', 'HashMismatch') {
+            Set-AuthenticodeSignature -FilePath $f.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+            $count++
+        }
+    }
+    $count
+}
+
 function Sysroot { (& rustc --print sysroot | Out-String).Trim() }
 
 switch ($Stage) {
@@ -329,6 +355,56 @@ switch ($Stage) {
     Say "the venv launcher uv wrote: $((Get-AuthenticodeSignature "$out\uvvenv\Scripts\python.exe").Status)"
     Try-Run 'a wheel that carries a library built here' { & python "$here\fixtures\mkwheel.py" "$bin\victim_dll.dll" "$out\wheel" }
 
+    # The whole closure of the bundles' requirement files (the two git requirements apart, and
+    # with what the depth model needs), on each interpreter: as PyPI delivers it, and a copy with
+    # every unsigned native file signed. A requirement with no wheel for this machine says so.
+    $lines = { param($names) Get-ChildItem "$repo\node-bundles" -Recurse -Include $names | Get-Content | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ -and $_ -notmatch '@\s*git\+' } | Sort-Object -Unique }
+    $closure = {
+        param([string]$label, [string]$python, [string[]]$wanted)
+        $tree = Split-Path -Parent $python
+        foreach ($r in $wanted) {
+            Try-Run "closure, $label tier: $r" { & $uv pip install --quiet --only-binary ':all:' --python $python --system --break-system-packages $r }
+        }
+        robocopy $tree "$tree-signed" /E /NFL /NDL /NJH /NJS | Out-Null
+        $pe = Get-ChildItem "$tree-signed" -Recurse -Include *.exe, *.dll, *.pyd
+        Say "closure, $label tier: $($pe.Count) native files, $([math]::Round(($pe | Measure-Object Length -Sum).Sum / 1MB)) MB; as delivered: $(States $pe)"
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $count = Sign-Unsigned $pe $cert
+        Say "closure, $label tier: $count files signed in $([int]$watch.Elapsed.TotalSeconds) s; now: $(States $pe)"
+    }
+    robocopy $stock "$out\py-all" /E /NFL /NDL /NJH /NJS | Out-Null
+    & $closure 'GIL' "$out\py-all\python.exe" (@(& $lines @('requirements.txt', 'requirements-gil.txt')) + 'timm', 'torchvision')
+    Try-Run 'uv python install, free-threaded' { & $uv python install 3.14t }
+    $ft = (& $uv python find --managed-python 3.14t | Out-String).Trim()
+    Say "free-threaded python: $ft"
+    if ($ft -and (Test-Path $ft)) {
+        robocopy (Split-Path -Parent $ft) "$out\py-ft" /E /NFL /NDL /NJH /NJS | Out-Null
+        $ftExe = "$out\py-ft\$(Split-Path -Leaf $ft)"
+        & $closure 'free-threaded' $ftExe @(& $lines @('requirements.txt'))
+        Set-Content "$out\ft.txt" "$out\py-ft-signed\$(Split-Path -Leaf $ft)"
+    }
+
+    # One package as an index of goofi would hold it: the wheel of PyPI, its unsigned native
+    # files signed, packed again under a build tag; and a lock line with the hash of each form.
+    $tag = (& "$out\py-signed\python.exe" -c "import sysconfig; print(sysconfig.get_platform().replace('-', '_'))" | Out-String).Trim()
+    New-Item -ItemType Directory -Force "$out\idx-pypi", "$out\idx-u", "$out\idx" | Out-Null
+    Try-Run 'the wheel tool' { & python -m pip install --quiet --disable-pip-version-check wheel }
+    Try-Run "pip download pillow, cp312 $tag" { & python -m pip download --quiet --disable-pip-version-check --only-binary ':all:' --no-deps --python-version 3.12 --implementation cp --abi cp312 --platform $tag -d "$out\idx-pypi" pillow }
+    $src = Get-ChildItem "$out\idx-pypi" -Filter *.whl | Select-Object -First 1
+    if ($src) {
+        Try-Run 'wheel unpack' { & python -m wheel unpack $src.FullName -d "$out\idx-u" }
+        $dir = Get-ChildItem "$out\idx-u" -Directory | Select-Object -First 1
+        $inside = Get-ChildItem $dir.FullName -Recurse -Include *.pyd, *.dll
+        Say "the wheel of PyPI: $($src.Name); native files as delivered: $(States $inside)"
+        [void](Sign-Unsigned $inside $cert)
+        Try-Run 'wheel pack, under a build tag' { & python -m wheel pack $dir.FullName -d "$out\idx" --build-number 1goofi }
+        $made = Get-ChildItem "$out\idx" -Filter *.whl | Select-Object -First 1
+        $version = $src.Name.Split('-')[1]
+        Set-Content "$out\lock-pypi.txt" "pillow==$version --hash=sha256:$((Get-FileHash $src.FullName -Algorithm SHA256).Hash.ToLower())"
+        Set-Content "$out\lock-index.txt" "pillow==$version --hash=sha256:$((Get-FileHash $made.FullName -Algorithm SHA256).Hash.ToLower())"
+        Say "the wheel of the index: $($made.Name)"
+    }
+
     # A per-user installer of the common kind (Inno Setup), in two forms: only the outer file
     # signed after the build, and signed through the tool's own SignTool hook.
     if (-not (Iscc)) { Try-Run 'choco install innosetup' { & choco install innosetup -y --no-progress } }
@@ -411,6 +487,9 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     $stock = Get-Content "$out\stock.txt"
     Try-Run 'python as delivered: numpy, scipy, ctypes' { & "$stock\python.exe" "$here\fixtures\pycheck.py" }
     Try-Run 'python, signed copy: numpy, scipy, ctypes' { & "$out\py-signed\python.exe" "$here\fixtures\pycheck.py" }
+    Try-Run 'closure, GIL tier, signed copy' { Sweep "$out\py-all-signed\python.exe" }
+    $ft = Get-Content "$out\ft.txt" -ErrorAction SilentlyContinue
+    if ($ft) { Try-Run 'closure, free-threaded tier, signed copy' { Sweep $ft } }
     foreach ($node in Nodes) {
         $name = "$($node[0])_$([IO.Path]::GetFileNameWithoutExtension($node[1]))"
         Try-Run "one rustc call, $name" { Node-Build $node[0] $node[1] "$out\sdk\host" "$out\base-$name.wasm" }
@@ -419,6 +498,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
 }
 
 'audit' {
+    Try-Run 'a larger event log' { & wevtutil.exe sl Microsoft-Windows-CodeIntegrity/Operational /ms:268435456 }
     Deploy $true '1.0.0.0'
     $t0 = Get-Date
     Say '==== audit: what the policy WOULD block ===='
@@ -465,6 +545,14 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     $t5 = Get-Date
     Try-Run 'python, signed copy: numpy, scipy, ctypes' { & "$out\py-signed\python.exe" "$here\fixtures\pycheck.py" }
     [void](Show-Events $t5 'python, signed copy')
+
+    $t10 = Get-Date
+    Say '==== audit: the whole Python closure of the bundles, as delivered and signed ===='
+    Try-Run 'closure, GIL tier, as delivered' { Sweep "$out\py-all\python.exe" }
+    Count-Events $t10 'py-all'
+    $t11 = Get-Date
+    Try-Run 'closure, GIL tier, signed copy' { Sweep "$out\py-all-signed\python.exe" }
+    Count-Events $t11 'py-all-signed'
 
     $t8 = Get-Date
     Say '==== audit: a real node, proc-macro libraries as cargo made them ===='
@@ -545,6 +633,28 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Try-Run 'signed python: pip adds the same wheel (no change if uv did)' { & "$out\py-signed\python.exe" -m pip install --quiet --disable-pip-version-check --no-warn-script-location pillow }
         Five 'signed python: import of that wheel' { & "$out\py-signed\python.exe" -c "from PIL import Image; print(Image.new('RGB', (2, 2)).size)" }
         Five 'a venv uv made on the signed python: its launcher' { & "$out\uvvenv\Scripts\python.exe" -c "print('venv-ran')" }
+
+        Say '==== enforced: a signed wheel index, a wheel its publisher signed, a console script ===='
+        $vpy = "$out\uvvenv\Scripts\python.exe"
+        $pil = "from PIL import Image; print(Image.new('RGB', (2, 2)).size)"
+        Try-Run 'venv: uv installs the wheel of PyPI under its hash' { & $uv pip install --quiet --no-cache --python $vpy --no-index --find-links "$out\idx-pypi" --require-hashes -r "$out\lock-pypi.txt" }
+        Five 'venv: import of the wheel of PyPI' { & $vpy -c $pil }
+        Try-Run 'venv: uv removes it' { & $uv pip uninstall --quiet --python $vpy pillow }
+        Try-Run 'venv: the index wheel under the hash of PyPI' { & $uv pip install --quiet --no-cache --python $vpy --no-index --find-links "$out\idx" --require-hashes -r "$out\lock-pypi.txt" }
+        Try-Run 'venv: the index wheel under its own hash' { & $uv pip install --quiet --no-cache --python $vpy --no-index --find-links "$out\idx" --require-hashes -r "$out\lock-index.txt" }
+        Five 'venv: import of the index wheel' { & $vpy -c $pil }
+        Try-Run 'signed python: uv adds onnxruntime as its publisher signed it' { & $uv pip install --quiet --python "$out\py-signed\python.exe" --system --break-system-packages onnxruntime }
+        Say "onnxruntime native files as delivered: $(States (Get-ChildItem "$out\py-signed\Lib\site-packages\onnxruntime" -Recurse -Include *.pyd, *.dll))"
+        Five 'signed python: onnxruntime runs' { & "$out\py-signed\python.exe" -c "import onnxruntime; print(onnxruntime.get_available_providers())" }
+        Try-Run 'venv: uv adds a pure package with a console script' { & $uv pip install --quiet --python $vpy pyflakes }
+        Say "the console-script launcher uv wrote: $((Get-AuthenticodeSignature "$out\uvvenv\Scripts\pyflakes.exe").Status)"
+        Five 'venv: the console-script launcher' { & "$out\uvvenv\Scripts\pyflakes.exe" --version }
+        Five 'venv: the same tool as a module' { & $vpy -m pyflakes --version }
+
+        Say '==== enforced: the whole Python closure of the bundles, every unsigned file signed ===='
+        Five 'closure, GIL tier' { Sweep "$out\py-all-signed\python.exe" }
+        $ft = Get-Content "$out\ft.txt" -ErrorAction SilentlyContinue
+        if ($ft) { Five 'closure, free-threaded tier' { Sweep $ft } }
 
         Say '==== enforced: a per-user installer, five cycles each ===='
         Install 'outer' 5
