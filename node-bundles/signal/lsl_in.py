@@ -19,7 +19,7 @@ class LslIn(goofi.SignalNode):
     PARAMS = {
         "lsl": {
             "name": goofi.StringParam(
-                "", options=[""], refresh=True, doc="The stream's name; empty takes any stream of `type`."
+                "", options=[""], refresh=True, doc="The start of the stream's name, or all of it; empty takes any stream of `type`."
             ),
             "type": goofi.StringParam("EEG", doc="The stream's type; empty takes any type."),
         }
@@ -35,7 +35,7 @@ class LslIn(goofi.SignalNode):
         if (p.name, p.type) != self.wanted:
             self.wanted = (p.name, p.type)
             self.inlet = None
-            pred = " and ".join(f"{k}='{v}'" for k, v in (("name", p.name), ("type", p.type)) if v)
+            pred = " and ".join(c for c in (p.name and f"starts-with(name,'{p.name}')", p.type and f"type='{p.type}'") if c)
             self.resolver = pylsl.ContinuousResolver(pred=pred or None)
         if self.inlet is None:
             found = self.resolver.results()
