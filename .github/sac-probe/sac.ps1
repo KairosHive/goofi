@@ -168,6 +168,20 @@ function Events([datetime]$since) {
     return @($rows)
 }
 
+# The reputation events (3090 allowed, 3091 would be blocked, 3092 blocked): how many of each,
+# by what the two reputation sources answered.
+function Show-Reputation([datetime]$since) {
+    Start-Sleep -Seconds 3
+    $found = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3090, 3091, 3092; StartTime = $since } -ErrorAction SilentlyContinue
+    $rows = foreach ($e in $found) {
+        $data = @{}
+        foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $data[$d.Name] = $d.'#text' }
+        "$($e.Id) | graph on=$($data['SmartlockerEnabled']) passes=$($data['PassesSmartlocker']) | installer on=$($data['ManagedInstallerEnabled']) passes=$($data['PassesManagedInstaller'])"
+    }
+    Say "---- reputation events: $(@($rows).Count) ----"
+    $rows | Group-Object | Sort-Object Name | ForEach-Object { Say "$($_.Name) x$($_.Count)" }
+}
+
 function Show-Events([datetime]$since, [string]$label) {
     $rows = @(Events $since)
     Say "---- CodeIntegrity events ($label): $($rows.Count) ----"
@@ -310,6 +324,10 @@ switch ($Stage) {
     }
     Say "the signed copy: $(States $pe) (UnknownError is a signature whose root this machine does not trust; the policy names the signer)"
     $pe | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq 'NotSigned' } | Select-Object -First 10 | ForEach-Object { Say "    still unsigned: $($_.FullName)" }
+
+    Try-Run 'uv venv on the signed python' { & $uv venv --quiet --python "$out\py-signed\python.exe" "$out\uvvenv" }
+    Say "the venv launcher uv wrote: $((Get-AuthenticodeSignature "$out\uvvenv\Scripts\python.exe").Status)"
+    Try-Run 'a wheel that carries a library built here' { & python "$here\fixtures\mkwheel.py" "$bin\victim_dll.dll" "$out\wheel" }
 
     # A per-user installer of the common kind (Inno Setup), in two forms: only the outer file
     # signed after the build, and signed through the tool's own SignTool hook.
@@ -526,10 +544,45 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Try-Run 'signed python: uv adds a wheel with native code at run time' { & $uv pip install --quiet --python "$out\py-signed\python.exe" --system --break-system-packages pillow }
         Try-Run 'signed python: pip adds the same wheel (no change if uv did)' { & "$out\py-signed\python.exe" -m pip install --quiet --disable-pip-version-check --no-warn-script-location pillow }
         Five 'signed python: import of that wheel' { & "$out\py-signed\python.exe" -c "from PIL import Image; print(Image.new('RGB', (2, 2)).size)" }
+        Five 'a venv uv made on the signed python: its launcher' { & "$out\uvvenv\Scripts\python.exe" -c "print('venv-ran')" }
 
         Say '==== enforced: a per-user installer, five cycles each ===='
         Install 'outer' 5
         Install 'hook' 5
+
+        # The example policy asks Microsoft's cloud whether a file is known good (the
+        # Intelligent Security Graph); the stand-in did not, so far. With it on: which unsigned
+        # files does the cloud vouch for, and does a file that a vouched-for program writes
+        # inherit that? An answer here can change from day to day.
+        Say '==== enforced, cloud reputation on ===='
+        $t1 = Get-Date
+        $load = "import ctypes, os, freshpkg; print(ctypes.CDLL(os.path.join(os.path.dirname(freshpkg.__file__), 'victim_dll.dll')).victim_answer())"
+        Try-Run 'cloud off: uv installs the wheel that carries the library built here' { & $uv pip install --quiet --python "$out\py-signed\python.exe" --system --break-system-packages --no-index --find-links "$out\wheel" freshpkg }
+        Five 'cloud off: signed python loads that library' { & "$out\py-signed\python.exe" -c $load }
+        Try-Run 'uv removes it' { & $uv pip uninstall --quiet --python "$out\py-signed\python.exe" --system --break-system-packages freshpkg }
+        Set-Opt $xml 'Enabled:Intelligent Security Graph Authorization' $true
+        Set-Opt $xml 'Enabled:Invalidate EAs on Reboot' $true
+        Try-Run 'appidtel start' { & appidtel.exe start }
+        Deploy $false '1.0.0.2'
+        Try-Run 'services' { Get-Service appidsvc, applockerfltr -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)=$($_.Status)" } }
+        Five 'cloud on: unsigned host built here' { & "$bin\probe.exe" jit }
+        Five 'cloud on: signed host, dll built here' { & "$bin\probe-signed.exe" dll "$bin\victim_dll.dll" }
+        Five 'cloud on: the stock toolchain (rustup), rustc' { & rustc -vV }
+        Five 'cloud on: python as delivered: numpy, scipy, ctypes' { & "$stock\python.exe" "$here\fixtures\pycheck.py" }
+        Five 'cloud on: import numpy, venv of the runner python' { & "$out\venv\Scripts\python.exe" -c "import numpy; print(numpy.__version__)" }
+        Five 'cloud on: a venv uv made on the signed python: its launcher' { & "$out\uvvenv\Scripts\python.exe" -c "print('venv-ran')" }
+        Five 'cloud on: signed python, import of the wheel uv added before' { & "$out\py-signed\python.exe" -c "from PIL import Image; print(Image.new('RGB', (2, 2)).size)" }
+        Try-Run 'cloud on: uv installs the wheel that carries the library built here' { & $uv pip install --quiet --python "$out\py-signed\python.exe" --system --break-system-packages --no-index --find-links "$out\wheel" freshpkg }
+        Five 'cloud on: signed python loads that library (written by uv)' { & "$out\py-signed\python.exe" -c $load }
+        Try-Run 'cloud on: the signed python copies the library' { & "$out\py-signed\python.exe" -c "import shutil, sys; shutil.copyfile(sys.argv[1], sys.argv[2])" "$bin\victim_dll.dll" "$out\copied.dll" }
+        Five 'cloud on: signed host, dll (written by the signed python)' { & "$bin\probe-signed.exe" dll "$out\copied.dll" }
+        $marked = @("$stock\python.exe", "$out\py-signed\Lib\site-packages\freshpkg\victim_dll.dll", "$out\copied.dll") + @(Get-ChildItem "$out\venv\Lib\site-packages\numpy\_core\_multiarray_umath*.pyd" | ForEach-Object { $_.FullName })
+        foreach ($f in $marked) {
+            if (Test-Path $f) { Say "extended attributes of ${f}: $((& fsutil.exe file queryEA $f | Out-String).Trim() -replace '\s+', ' ')" }
+        }
+        Show-Reputation $t1
+        Set-Opt $xml 'Enabled:Intelligent Security Graph Authorization' $false
+        Set-Opt $xml 'Enabled:Invalidate EAs on Reboot' $false
 
         # The stand-in policy has script enforcement off, so that this script itself runs. A new
         # PowerShell reads the policy when it starts: this is the one place where it is on.
@@ -537,7 +590,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Set-Content "$out\hello.ps1" 'Write-Output "script-file-ran in $($ExecutionContext.SessionState.LanguageMode)"'
         Five 'script enforcement off: powershell language mode' { & powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode' }
         Set-Opt $xml 'Disabled:Script Enforcement' $false
-        Deploy $false '1.0.0.2'
+        Deploy $false '1.0.0.3'
         Five 'script enforcement on: powershell language mode' { & powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode' }
         Five 'script enforcement on: a piped script' { & powershell.exe -NoProfile -Command "iex 'Write-Output piped-script-ran'" }
         Five 'script enforcement on: a piped script that calls .NET' { & powershell.exe -NoProfile -Command "iex '[System.IO.Path]::GetTempPath().Length -gt 0'" }
@@ -545,7 +598,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Five 'script enforcement on: cmd runs a batch line' { & cmd.exe /c 'echo batch-ran' }
         Set-Opt $xml 'Disabled:Script Enforcement' $true
     } finally {
-        Deploy $true '1.0.0.3'
+        Deploy $true '1.0.0.4'
         Say 'remove the policy:'
         citool.exe --remove-policy (Policy-Guid) -json | Out-String | Write-Host
     }

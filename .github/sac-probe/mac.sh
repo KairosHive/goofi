@@ -125,7 +125,7 @@ say "SDK: $(ls "$sdk/wasm" | wc -l | tr -d ' ') wasm rlibs; proc-macro libraries
 mini="$out/mini"
 mkdir -p "$mini/bin" "$mini/lib/rustlib/$host/bin"
 cp "$sysroot/bin/rustc" "$mini/bin/"
-cp "$sysroot"/lib/*.dylib "$mini/lib/"
+cp "$sysroot"/lib/librustc_driver-*.dylib "$sysroot"/lib/libLLVM*.dylib "$mini/lib/"
 cp "$sysroot/lib/rustlib/$host/bin/rust-lld" "$mini/lib/rustlib/$host/bin/"
 cp -R "$sysroot/lib/rustlib/wasm32-wasip1" "$mini/lib/rustlib/"
 say "minimal toolchain: $(find "$mini" -type f | wc -l | tr -d ' ') files, $(du -sm "$mini" | cut -f1) MB"
