@@ -803,6 +803,82 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     [void](Show-Events $t0 'enforced')
 }
 
+'msaudit' {
+    # Microsoft's own audit policy of Smart App Control, without the reputation service: the rule
+    # set of the real feature, in audit mode. It answers what the stand-in cannot: which vendor
+    # signatures the real rules accept. A file with an event 3076 here would be blocked by Smart
+    # App Control for want of an accepted signature; a file with no event passes on its signature.
+    Try-Run 'a larger event log' { & wevtutil.exe sl Microsoft-Windows-CodeIntegrity/Operational /ms:268435456 }
+    $zip = "$out\sacaudit.zip"
+    $dir = "$out\sacaudit"
+    try {
+        Invoke-WebRequest 'https://aka.ms/sacauditpolicies' -OutFile $zip -UseBasicParsing
+        Expand-Archive $zip $dir -Force
+    } catch {
+        Say "msaudit: the policy archive was not fetched: $($_.Exception.Message)"
+        break
+    }
+    Get-ChildItem $dir -Recurse -File | ForEach-Object { Say "msaudit: archive holds $($_.FullName.Substring($dir.Length + 1)) ($($_.Length) bytes, sha256 $((Get-FileHash $_.FullName -Algorithm SHA256).Hash.Substring(0, 16)))" }
+    $policy = Get-ChildItem $dir -Recurse -Filter 'SmartAppControlAuditNoISG.bin' | Select-Object -First 1
+    if (-not $policy) { Say 'msaudit: the archive has no SmartAppControlAuditNoISG.bin'; break }
+    $before = @((citool.exe -lp -json | Out-String | ConvertFrom-Json).Policies | ForEach-Object { "$($_.PolicyID) $($_.IsEnforced)" })
+    Say 'msaudit: deploy:'
+    citool.exe --update-policy $policy.FullName -json | Out-String | Write-Host
+    Start-Sleep -Seconds 5
+    $after = @((citool.exe -lp -json | Out-String | ConvertFrom-Json).Policies)
+    $new = @($after | Where-Object { "$($_.PolicyID) $($_.IsEnforced)" -notin $before })
+    Say "msaudit: policies that changed with the deploy: $($new.Count)"
+    $new | Format-List FriendlyName, PolicyID, VersionString, IsEnforced, IsAuthorized, IsOnDisk, IsSignedPolicy, IsSystemPolicy, PolicyOptions | Out-String | Write-Host
+    try {
+        $t0 = Get-Date
+        Say '==== msaudit: controls ===='
+        Try-Run 'a Windows program (control: no event)' { & "$env:SystemRoot\System32\where.exe" where.exe }
+        Try-Run 'unsigned host (control: event 3076)' { & "$bin\probe.exe" jit }
+        Try-Run 'host signed by the test signer (its root is not in the Trusted Root Program: event 3076)' { & "$bin\probe-signed.exe" jit }
+        Try-Run 'signed host, dll (unsigned, built here)' { & "$bin\probe-signed.exe" dll "$bin\victim_dll.dll" }
+        $controlRows = Show-Events $t0 'controls'
+        if (-not @($controlRows | Where-Object { $_.File -like '*probe.exe' }).Count) {
+            Say 'msaudit: NO event for the unsigned host: the policy is not active on this machine, and the lines below say nothing'
+        }
+
+        $t1 = Get-Date
+        Say '==== msaudit: the stock toolchain of rustup and the Python of python.org ===='
+        Try-Run 'rustc' { & rustc -vV }
+        Try-Run 'cargo' { & cargo -V }
+        Try-Run 'python of the runner' { & python -c "import sys, ctypes, sqlite3, ssl; print(sys.version)" }
+        [void](Show-Events $t1 'stock toolchain, runner python')
+
+        $python = "$out\py-all\python.exe"
+        if (Test-Path $python) {
+            $t2 = Get-Date
+            Say '==== msaudit: each vendor-signed file of the closure, mapped alone ===='
+            $vendor = @(Vendor-Signed "$out\py-all")
+            Try-Run 'vendor-signed files mapped alone' { & $python "$here\fixtures\pysweep.py" --raw @($vendor | ForEach-Object { $_.FullName }) }
+            $rows = @(Events $t2)
+            foreach ($f in $vendor) {
+                $rel = $f.FullName.Substring("$out\py-all".Length + 1)
+                $hit = @($rows | Where-Object { $_.File -like "*\py-all\$rel" })
+                $verdict = if ($hit.Count) { "event $(($hit | ForEach-Object Id | Sort-Object -Unique) -join ',') ($($hit[0].Policy))" } else { 'no event' }
+                Say "    $rel :: $(((Chain $f.FullName) -split ' \[')[0]) :: $verdict"
+            }
+            $t3 = Get-Date
+            Say '==== msaudit: the whole closure as delivered ===='
+            Try-Run 'closure, GIL tier, as delivered' { Sweep $python }
+            Count-Events $t3 'py-all'
+        } else {
+            Say "msaudit: no $python (see the prepare stage)"
+        }
+    } finally {
+        foreach ($p in $new) {
+            Say "msaudit: remove $($p.PolicyID):"
+            citool.exe --remove-policy $p.PolicyID -json | Out-String | Write-Host
+        }
+        Start-Sleep -Seconds 3
+        $left = @((citool.exe -lp -json | Out-String | ConvertFrom-Json).Policies | Where-Object { $_.PolicyID -in @($new | ForEach-Object PolicyID) })
+        Say "msaudit: of the deployed policies, still listed: $($left.Count) $(($left | ForEach-Object { "$($_.FriendlyName) enforced=$($_.IsEnforced) ondisk=$($_.IsOnDisk)" }) -join '; ')"
+    }
+}
+
 'census' {
     # Which native files of goofi's Python tier carry a signature, as PyPI and uv deliver them.
     $venv = Join-Path $out 'census'

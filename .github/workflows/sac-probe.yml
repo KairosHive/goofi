@@ -40,6 +40,9 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage audit
       - name: Enforced
         run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage enforce
+      - name: Microsoft's Smart App Control audit policy
+        if: always()
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage msaudit
 
   # A macOS job of this workflow that waits beside the CI's macOS job of the same push got no
   # runner (runs 7 to 9). This job ends when the CI run of this commit has ended.
