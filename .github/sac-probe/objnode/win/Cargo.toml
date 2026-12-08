@@ -1,0 +1,12 @@
+# The object-loader probe for Windows: a standalone workspace, nothing of goofi builds with it.
+#   sdk   the node vocabulary of the probe, an rlib: what a node file compiles against
+#   rt    the runtime library, a Rust dylib: std and the sdk in one signed DLL
+#   host  the signed program: links a node object in memory with `objload` and calls it
+[workspace]
+resolver = "2"
+members = ["sdk", "rt", "host"]
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "unwind"

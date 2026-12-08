@@ -1,0 +1,13 @@
+#[forbid(unsafe_code)]
+#[path = "ProbeTls.rs"]
+mod node;
+probe_sdk::export!(node::ProbeTls);
+
+// The build tag of the runtime library this object was compiled for (see probe_rt): a link
+// against another build is refused by name, before any code of the object runs.
+extern "C" {
+    #[link_name = "probe_rt_tag_v1"]
+    static RT_TAG: u8;
+}
+#[used]
+static RT_TAG_REF: &u8 = unsafe { &RT_TAG };

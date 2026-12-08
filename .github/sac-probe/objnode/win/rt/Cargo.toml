@@ -1,0 +1,11 @@
+[package]
+name = "probe_rt"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+probe_sdk = { path = "../sdk" }

@@ -1,0 +1,11 @@
+[package]
+name = "objload"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Link one relocatable object, made by goofi's own rustc from a node file, into this process."
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[workspace]

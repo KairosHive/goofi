@@ -1,0 +1,195 @@
+# The object-loader probe: a node as NATIVE code that is never a file Windows loads.
+#
+# The idea: goofi's own signed rustc compiles a node file to relocatable objects (`--emit=obj`:
+# no linker runs, no PE file is made), and the signed host links those objects in memory
+# against ONE signed runtime DLL (std and the SDK as a Rust dylib). The policy sees two signed
+# PE files and a signed compiler; the node's code is data until the host makes it executable,
+# which run 4 of this probe measured as allowed (`rawmap`, `jit`).
+#
+# Where the files go in the repository (the host's Cargo.toml names `../../objload`):
+#     .github/sac-probe/objnode/objload/      the loader crate
+#     .github/sac-probe/objnode/win/          this fragment, the workspace sdk + rt + host, node/
+#
+# Use: dot-source this file in sac.ps1 after `Part` is defined, as `update-probe.ps1` is:
+#     . "$here\objnode\win\sac-fragment.ps1"
+# then call
+#     Part 'objnode: prepare'   { ObjNode-Prepare }      # at the end of stage 'prepare'
+#     Part 'objnode: no policy' { ObjNode-Run 'baseline' }   # at the end of stage 'baseline'
+#     Part 'objnode: enforced'  { ObjNode-Run 'enforced' }   # in stage 'enforce', inside the try
+# It uses `$here`, `$out`, `$tc`, `Say`, `Try-Run`, `Five`, `Test-Signer` of sac.ps1.
+#
+# How to read the output. Each `Five` line is `[label] x5 exit=0 :: <one line>`.
+#   EXPECTED under the enforced policy:
+#     [objnode: one rustc call ...]            x5 exit=0 :: N object files, 0 PE files
+#     [objnode: signed host links ...]         x5 exit=0 :: linked N object(s): ... :: version 7; a[...] -> [...];
+#                                              a[1.0] -> Err("panic: boom at call 2"); ... :: unloaded
+#     [objnode: BROKEN no unwind table]        x5 exit=(not 0): the first panic ends the process
+#     [objnode: BROKEN the node as a DLL]      x5 exit=1 :: FAILED: Windows did not load ...: os error 4551
+#     [objnode: BROKEN runtime DLL unsigned]   x5 exit=1 :: FAILED: the runtime library: LoadLibraryExW(...): os error 4551
+#     [objnode: BROKEN object of another build] x5 exit=1 :: FAILED: the link in memory: `probe_rt_tag_v0` is neither a symbol ...
+#     [objnode: REFUSAL own thread_local]      x5 exit=1 :: FAILED: the link in memory: the object has section `.tls$` ...
+#     [objnode: own thread_local, emulated TLS] x5 exit=0 :: linked N object(s): ... a[...] -> [1001.0]; ... b[1.0] -> [1008.0] :: unloaded
+#   If the proposed path fails, the line names the step:
+#     "REFUSED :: ..."                          Windows did not start rustc.exe or objhost.exe at all
+#     "FAILED: the runtime library: ... os error N"   the signed runtime DLL did not load (4551: the policy)
+#     "FAILED: the link in memory: `NAME` is neither a symbol ..."   a symbol the loader's list lacks:
+#                                              add NAME to `system_symbol` in objload/src/lib.rs after review
+#     "FAILED: the link in memory: VirtualProtect: os error N"       the policy refused executable memory
+#     "FAILED: the link in memory: RtlAddFunctionTable ..."          the unwind table was refused
+#     "in reach of the runtime Some(false)"     no free memory within 2 GiB of the runtime DLL was found
+#     exit=-1073741819 (0xC0000005) or another NTSTATUS: the linked code crashed; the lines before it
+#                                              in the `said` list show the last call that answered
+
+$objnodeSrc = "$here\objnode\win"
+$objnode = "$out\objnode"
+
+# ONE rustc call from the minimal signed toolchain: a node wrapper to relocatable objects, one
+# for each codegen unit, in `$dir`. No cargo, no linker, and a PATH that holds Windows alone.
+function ObjNode-Build([string]$wrapper, [string]$name, [string]$sdk, [string[]]$externs, [string]$dir, [string[]]$more = @()) {
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    Get-ChildItem $dir -File | Remove-Item -Force
+    $ext = foreach ($e in $externs) { '--extern'; "$e=$((Get-ChildItem $sdk -Filter "lib$e-*.rlib" | Select-Object -First 1).FullName)" }
+    $saved = $env:PATH
+    $env:PATH = "$env:SystemRoot\System32"
+    # `-Z` flags of the bundled compiler: goofi ships the compiler, so it may set this.
+    if ($more.Count) { $env:RUSTC_BOOTSTRAP = '1' }
+    try {
+        & "$objnode\mini\bin\rustc.exe" --edition 2021 --crate-name $name --crate-type cdylib --emit=obj `
+            -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C target-feature=+crt-static `
+            @more @ext -L "dependency=$sdk" --out-dir $dir $wrapper
+    } finally {
+        $env:PATH = $saved
+        Remove-Item Env:\RUSTC_BOOTSTRAP -ErrorAction SilentlyContinue
+    }
+    $made = Get-ChildItem $dir -File
+    "$(@($made | Where-Object Extension -eq '.o').Count) object files ($(($made | Measure-Object Length -Sum).Sum) bytes), $(@($made | Where-Object { $_.Extension -in '.dll', '.exe' }).Count) PE files"
+}
+
+# The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
+# (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
+function ObjNode-Prepare {
+    $triple = ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
+    if ($triple -notlike 'x86_64-*') {
+        Say "objnode: the loader has no backend for $triple yet; this part is skipped on this runner"
+        return
+    }
+    $cert = Test-Signer
+    New-Item -ItemType Directory -Force $objnode, "$objnode\bin", "$objnode\bin-unsigned", "$objnode\sdk" | Out-Null
+
+    # A static C runtime: a default Rust build imports VCRUNTIME140.dll, which Windows does not ship.
+    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    $env:CARGO_TARGET_DIR = "$objnode\t"
+    & cargo build --release --manifest-path "$objnodeSrc\Cargo.toml" 2>"$objnode\build.err" | Out-Null
+    Say "objnode: cargo build of host, sdk and runtime: exit=$LASTEXITCODE"
+    Get-Content "$objnode\build.err" -Tail 4 | ForEach-Object { Say "    $_" }
+    Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR
+    $rel = "$objnode\t\release"
+    Copy-Item "$rel\objhost.exe", "$rel\probe_rt.dll" "$objnode\bin" -Force
+    Copy-Item "$rel\probe_rt.dll" "$objnode\bin-unsigned" -Force
+    Copy-Item "$rel\deps\libprobe_sdk-*.rlib" "$objnode\sdk" -Force
+    foreach ($f in 'objhost.exe', 'probe_rt.dll') {
+        $r = Set-AuthenticodeSignature -FilePath "$objnode\bin\$f" -Certificate $cert -HashAlgorithm SHA256
+        Say "objnode: $f signed: $($r.Status), $((Get-Item "$objnode\bin\$f").Length) bytes"
+    }
+
+    # The compiler a release would ship for native node builds: two PE files and the std of the
+    # host target as .rlib files. No linker, no Windows SDK, no Visual Studio file.
+    $mini = "$objnode\mini"
+    New-Item -ItemType Directory -Force "$mini\bin", "$mini\lib\rustlib\$triple\lib" | Out-Null
+    Copy-Item "$tc\bin\rustc.exe", "$tc\bin\rustc_driver-*.dll" "$mini\bin" -Force
+    Copy-Item "$tc\lib\rustlib\$triple\lib\*.rlib" "$mini\lib\rustlib\$triple\lib" -Force
+    $files = Get-ChildItem $mini -Recurse -File
+    Say "objnode: minimal native toolchain: $($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB)) MB; PE files: $((Get-ChildItem $mini -Recurse -Include *.exe, *.dll | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')"
+
+    # The broken variant: the same node as a DLL, made here by rustc and the machine's linker.
+    Try-Run 'objnode: the node as a DLL (rustc and link.exe of this machine)' {
+        & "$tc\bin\rustc.exe" --edition 2021 --crate-name probe --crate-type cdylib -C opt-level=3 -C target-feature=+crt-static `
+            --extern "probe_sdk=$((Get-ChildItem "$objnode\sdk" -Filter 'libprobe_sdk-*.rlib' | Select-Object -First 1).FullName)" -L "dependency=$objnode\sdk" -o "$objnode\probe-node.dll" "$objnodeSrc\node\probe_wrap.rs"
+        "signature: $((Get-AuthenticodeSignature "$objnode\probe-node.dll").Status)"
+    }
+
+    # Optional: goofi's real SDK as the runtime DLL, and three real nodes. A failure here does not
+    # touch the probe above; the lines say which step failed.
+    Try-Run 'objnode: goofi runtime DLL (std, goofi-sdk, rustfft, realfft, libm as one dylib)' {
+        $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+        New-Item -ItemType Directory -Force "$objnode\goofi-rt\src", "$objnode\goofi-sdk" | Out-Null
+        Set-Content "$objnode\goofi-rt\Cargo.toml" @"
+[package]
+name = "goofi_rt"
+version = "0.0.0"
+edition = "2021"
+[lib]
+crate-type = ["dylib"]
+[dependencies]
+goofi-sdk = { path = "$repo/backend/goofi-sdk" }
+goofi-core = { path = "$repo/backend/goofi-core" }
+rustfft = "6.4.1"
+realfft = "3"
+libm = "0.2"
+[profile.release]
+opt-level = 3
+debug = false
+panic = "unwind"
+[workspace]
+"@
+        Copy-Item "$objnodeSrc\rt\src\emutls.rs" "$objnode\goofi-rt\src" -Force
+        (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
+        $env:RUSTFLAGS = '-C target-feature=+crt-static'
+        $env:CARGO_TARGET_DIR = "$objnode\tg"
+        & cargo build --release --manifest-path "$objnode\goofi-rt\Cargo.toml" 2>"$objnode\goofi-build.err" | Out-Null
+        $code = $LASTEXITCODE
+        Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR
+        Get-Content "$objnode\goofi-build.err" -Tail 4 | ForEach-Object { Say "    $_" }
+        if ($code -eq 0) {
+            Copy-Item "$objnode\tg\release\goofi_rt.dll" "$objnode\bin" -Force
+            Copy-Item "$objnode\tg\release\deps\*.rlib" "$objnode\goofi-sdk" -Force
+            # The proc-macro libraries rustc loads: PE files, so they are signed (run 4: unsigned ones fail).
+            Get-ChildItem "$objnode\tg\release\deps" -Filter *.dll | Where-Object Name -ne 'goofi_rt.dll' | Copy-Item -Destination "$objnode\goofi-sdk" -Force
+            Get-ChildItem "$objnode\goofi-sdk" -Filter *.dll | ForEach-Object { Set-AuthenticodeSignature -FilePath $_.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
+            Set-AuthenticodeSignature -FilePath "$objnode\bin\goofi_rt.dll" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+            $rlibs = Get-ChildItem "$objnode\goofi-sdk" -Filter *.rlib
+            "built: goofi_rt.dll $((Get-Item "$objnode\bin\goofi_rt.dll").Length) bytes; SDK: $($rlibs.Count) rlibs, $([math]::Round(($rlibs | Measure-Object Length -Sum).Sum / 1MB)) MB; proc-macro DLLs: $((Get-ChildItem "$objnode\goofi-sdk" -Filter *.dll | ForEach-Object Name) -join ', ')"
+        } else {
+            "cargo exit=$code (the real-node part is skipped; the probe node part does not need it)"
+        }
+    }
+}
+
+# The user's machine: build with the minimal toolchain, link in memory, call. Run once with no
+# policy (`baseline`) and once under the enforced policy (`enforced`).
+function ObjNode-Run([string]$when) {
+    $hostExe = "$objnode\bin\objhost.exe"
+    $rt = "$objnode\bin\probe_rt.dll"
+    if (-not (Test-Path $hostExe)) {
+        Say "objnode: no objhost.exe (see the prepare stage); this part is skipped"
+        return
+    }
+    Say "==== ${when}: a node as native objects, linked in memory by the signed host ===="
+    Five 'objnode: one rustc call, no linker: the probe node to objects' { ObjNode-Build "$objnodeSrc\node\probe_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probe" }
+    Five 'objnode: signed host links the objects in memory and calls the node' { & $hostExe obj $rt "$objnode\$when-probe" }
+    Five 'objnode: BROKEN no unwind table (a panic cannot be caught)' { & $hostExe obj-no-unwind $rt "$objnode\$when-probe" }
+    Five 'objnode: BROKEN the node as a DLL built on this machine' { & $hostExe dll "$objnode\probe-node.dll" probe_version }
+    Five 'objnode: BROKEN runtime DLL unsigned' { & $hostExe obj "$objnode\bin-unsigned\probe_rt.dll" "$objnode\$when-probe" }
+    Five 'objnode: one rustc call: an object for another build of the runtime' { ObjNode-Build "$objnodeSrc\node\probestale_wrap.rs" 'probestale' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probestale" }
+    Five 'objnode: BROKEN object of another build of the runtime (refused by its tag)' { & $hostExe obj $rt "$objnode\$when-probestale" }
+    Five 'objnode: one rustc call: a node with its own thread_local' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls" }
+    Five 'objnode: REFUSAL own thread_local (not linked on Windows yet)' { & $hostExe obj $rt "$objnode\$when-probetls" }
+    # The same node with the emulated TLS model: no `.tls$` section, one call into the runtime.
+    Five 'objnode: one rustc call: own thread_local, emulated TLS' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls-emu" @('-Z', 'tls-model=emulated') }
+    Five 'objnode: own thread_local, emulated TLS' { & $hostExe obj $rt "$objnode\$when-probetls-emu" }
+
+    if (Test-Path "$objnode\bin\goofi_rt.dll") {
+        Say "==== ${when}: real goofi nodes, the same way ===="
+        $repo = (Resolve-Path "$here\..\..").Path
+        foreach ($node in @(@('signal', 'Fft'), @('signal', 'Math'), @('audio', 'Reverb'), @('audio', 'Gain'))) {
+            $name = "$($node[0])_$($node[1])".ToLower()
+            $wrapper = "$objnode\wrap-$name.rs"
+            $path = "$repo\node-bundles\$($node[0])\$($node[1]).rs" -replace '\\', '/'
+            Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::$($node[0])::cdylib!(node, `"$($node[0])`", `"probe-sdk-hash`");"
+            Five "objnode: one rustc call, $name" { ObjNode-Build $wrapper $name "$objnode\goofi-sdk" @('goofi_sdk', 'goofi_core', 'rustfft', 'realfft', 'libm') "$objnode\$when-$name" }
+            Five "objnode: signed host links and calls $name" { & $hostExe goofi "$objnode\bin\goofi_rt.dll" "$objnode\$when-$name" }
+        }
+    } else {
+        Say 'objnode: no goofi_rt.dll (see the prepare stage); the real-node part is skipped'
+    }
+}

@@ -2,7 +2,7 @@
 [workspace]
 resolver = "2"
 members = ["probe", "victim-dll", "victim-exe"]
-exclude = ["update"]
+exclude = ["update", "objnode"]
 
 [profile.release]
 opt-level = 1

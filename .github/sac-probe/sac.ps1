@@ -287,6 +287,9 @@ function Sysroot { (& rustc --print sysroot | Out-String).Trim() }
 # The update prototype: Update-Prepare, Update-Enforce.
 . "$here\update\windows\update-probe.ps1"
 
+# A node as native objects linked in memory: ObjNode-Prepare, ObjNode-Run.
+. "$here\objnode\win\sac-fragment.ps1"
+
 # One part of a stage that must not end the stage when it fails.
 function Part([string]$label, [scriptblock]$body) {
     try { & $body } catch { Say "[$label] FAILED :: $($_.Exception.Message)" }
@@ -546,6 +549,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     Say '---- the stand-in policy: options, signers ----'
     Show-Options $xml
     Part 'update: prepare' { Update-Prepare }
+    Part 'objnode: prepare' { ObjNode-Prepare }
 }
 
 'baseline' {
@@ -568,6 +572,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Try-Run "unsigned host runs $name" { & "$bin\probe.exe" node "$out\base-$name.wasm" }
     }
     Part 'update: no policy' { Update-Enforce }
+    Part 'objnode: no policy' { ObjNode-Run 'baseline' }
 }
 
 'audit' {
@@ -741,6 +746,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Install 'outer' 5
         Install 'hook' 5
         Part 'update: enforced' { Update-Enforce }
+        Part 'objnode: enforced' { ObjNode-Run 'enforced' }
 
         # The example policy asks Microsoft's cloud whether a file is known good (the
         # Intelligent Security Graph); the stand-in did not, so far. With it on: which unsigned

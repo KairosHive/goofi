@@ -1,0 +1,674 @@
+//! COFF x86-64: the objects `rustc --emit=obj` makes for Windows, linked in memory.
+//!
+//! `Plan` is plain byte work (parse, lay out, relocate) and builds on every system, so the
+//! objects of the Windows targets can be linked against made-up addresses in a Linux test.
+//! `os` is the Windows part: memory near the runtime library, page protection, the unwind table.
+//!
+//! The image is one mapping of three zones: text (with the far-jump stubs), read-only data (with
+//! the unwind table and the `__imp_` pointer slots), writable data. Windows unwind data is
+//! relative to an image base, and the base of the mapping is that base.
+
+use crate::{up, Bytes, Stats, PAGE};
+use std::collections::HashMap;
+
+const MACHINE_AMD64: u16 = 0x8664;
+
+const SCN_CODE: u32 = 0x20;
+const SCN_BSS: u32 = 0x80;
+const SCN_LNK_INFO: u32 = 0x200;
+const SCN_LNK_REMOVE: u32 = 0x800;
+const SCN_NRELOC_OVFL: u32 = 0x0100_0000;
+const SCN_DISCARDABLE: u32 = 0x0200_0000;
+const SCN_EXECUTE: u32 = 0x2000_0000;
+const SCN_WRITE: u32 = 0x8000_0000;
+
+const CLASS_EXTERNAL: u8 = 2;
+const CLASS_WEAK: u8 = 105;
+
+const REL_ABSOLUTE: u16 = 0;
+const REL_ADDR64: u16 = 1;
+const REL_ADDR32: u16 = 2;
+const REL_ADDR32NB: u16 = 3;
+const REL_REL32: u16 = 4;
+const REL_REL32_5: u16 = 9;
+
+/// `jmp *2(%rip); ud2; .quad target`: a call or an unwind handler more than 2 GiB away.
+const STUB: usize = 16;
+/// One RUNTIME_FUNCTION: begin, end, unwind info, each relative to the image base.
+const PDATA: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Zone {
+    Skip,
+    Text,
+    Ro,
+    Pdata,
+    Rw,
+}
+
+struct Section<'a> {
+    name: &'a str,
+    zone: Zone,
+    data: Option<&'a [u8]>,
+    size: usize,
+    align: usize,
+    /// File offset of the relocation records, and how many.
+    relocs: (usize, usize),
+    /// Offset in the image.
+    at: usize,
+}
+
+struct Symbol<'a> {
+    name: &'a str,
+    value: u32,
+    /// 1-based section number; 0 undefined, -1 absolute, -2 debug.
+    section: i32,
+    class: u8,
+    function: bool,
+    /// A weak external's fallback: the index of the symbol to use when no definition exists.
+    fallback: Option<usize>,
+}
+
+struct Object<'a> {
+    bytes: Bytes<'a>,
+    sections: Vec<Section<'a>>,
+    /// By symbol table index; the auxiliary records of a symbol are `None`.
+    symbols: Vec<Option<Symbol<'a>>>,
+}
+
+fn short(raw: &[u8]) -> Result<&str, String> {
+    let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+    std::str::from_utf8(&raw[..end]).map_err(|e| e.to_string())
+}
+
+fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
+    let b = Bytes(bytes);
+    let (machine, count) = (b.u16(0)?, b.u16(2)? as usize);
+    if machine == 0 && count == 0xffff {
+        return Err("a big-object COFF file: build the node with fewer sections for each unit".into());
+    }
+    if machine != MACHINE_AMD64 {
+        return Err(format!("not a COFF object for x86-64 (machine {machine:#x})"));
+    }
+    if b.u16(16)? != 0 {
+        return Err("the file has an optional header: an image, not a relocatable object".into());
+    }
+    let (symtab, nsyms) = (b.u32(8)? as usize, b.u32(12)? as usize);
+    let strtab = symtab.checked_add(nsyms.checked_mul(18).ok_or("symbol count overflow")?).ok_or("symbol table overflow")?;
+
+    let mut sections = Vec::with_capacity(count);
+    for i in 0..count {
+        let h = 20 + i * 40;
+        let raw = b.at(h, 8)?;
+        let name = match raw.strip_prefix(b"/") {
+            Some(digits) => b.cstr(strtab + short(digits)?.parse::<usize>().map_err(|e| format!("section name: {e}"))?)?,
+            None => short(raw)?,
+        };
+        let (size, file, flags) = (b.u32(h + 16)? as usize, b.u32(h + 20)? as usize, b.u32(h + 36)?);
+        let (mut reloc_at, mut reloc_count) = (b.u32(h + 24)? as usize, b.u16(h + 32)? as usize);
+        if flags & SCN_NRELOC_OVFL != 0 && reloc_count == 0xffff {
+            // More than 65534 relocations: the first record holds the real count, itself included.
+            reloc_count = (b.u32(reloc_at)? as usize).checked_sub(1).ok_or("relocation count of zero")?;
+            reloc_at += 10;
+        }
+        b.at(reloc_at, reloc_count.checked_mul(10).ok_or("relocation count overflow")?)?;
+        let zone = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
+            Zone::Skip
+        } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
+            return Err(format!("the object has section `{name}`: code that runs at load is refused"));
+        } else if name.starts_with(".tls") {
+            return Err(format!("the object has section `{name}`: a `thread_local!` of the node's own is not supported on Windows yet"));
+        } else if name == ".pdata" || name.starts_with(".pdata$") {
+            Zone::Pdata
+        } else if flags & (SCN_CODE | SCN_EXECUTE) != 0 {
+            Zone::Text
+        } else if flags & SCN_WRITE != 0 {
+            Zone::Rw
+        } else {
+            Zone::Ro
+        };
+        let data = if flags & SCN_BSS != 0 || file == 0 { None } else { Some(b.at(file, size)?) };
+        let align = match (flags >> 20) & 0xf {
+            0 => 16,
+            n => 1usize << (n - 1),
+        };
+        if zone == Zone::Pdata && (size % PDATA != 0 || align > 4) {
+            return Err(format!("section `{name}`: {size} bytes with alignment {align} is not an unwind table"));
+        }
+        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0 });
+    }
+
+    let mut symbols = Vec::with_capacity(nsyms);
+    let mut i = 0;
+    while i < nsyms {
+        let raw = b.at(symtab + i * 18, 18)?;
+        let name = if raw[..4] == [0; 4] { b.cstr(strtab + u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize)? } else { short(&raw[..8])? };
+        let section = i16::from_le_bytes(raw[12..14].try_into().unwrap()) as i32;
+        if section > count as i32 {
+            return Err(format!("symbol `{name}` names section {section} of {count}"));
+        }
+        let (class, aux) = (raw[16], raw[17] as usize);
+        let fallback = if class == CLASS_WEAK && aux > 0 { Some(b.u32(symtab + (i + 1) * 18)? as usize) } else { None };
+        symbols.push(Some(Symbol {
+            name,
+            value: u32::from_le_bytes(raw[8..12].try_into().unwrap()),
+            section,
+            class,
+            function: u16::from_le_bytes(raw[14..16].try_into().unwrap()) == 0x20,
+            fallback,
+        }));
+        symbols.extend((0..aux).map(|_| None));
+        i += 1 + aux;
+    }
+    Ok(Object { bytes: b, sections, symbols })
+}
+
+/// The parsed objects with every section placed: what the image needs before memory exists.
+pub struct Plan<'a> {
+    objects: Vec<Object<'a>>,
+    /// Global definitions: name to (object, symbol index). The first definition wins, which is
+    /// right for the COMDAT copies rustc makes.
+    defs: HashMap<&'a str, (usize, usize)>,
+    /// Undefined names that are not `__imp_` names, in the order of their stubs.
+    outside: Vec<&'a str>,
+    /// `__imp_` names: each gets a pointer slot.
+    slots: Vec<&'a str>,
+    pub text: usize,
+    pub ro: usize,
+    pub rw: usize,
+    stub_base: usize,
+    slot_base: usize,
+    pdata: (usize, usize),
+}
+
+/// The image after relocation: where the entry symbols are and what to protect and register.
+pub struct Linked {
+    pub exports: HashMap<String, u64>,
+    /// Offset and entry count of the sorted unwind table.
+    pub pdata: (usize, usize),
+    pub stats: Stats,
+}
+
+enum Target {
+    Inside(u64),
+    Outside(usize, u64),
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
+        let mut objects = files.iter().map(|f| parse(f)).collect::<Result<Vec<_>, _>>()?;
+        let mut defs = HashMap::new();
+        for (o, object) in objects.iter().enumerate() {
+            for (s, symbol) in object.symbols.iter().enumerate() {
+                if let Some(symbol) = symbol {
+                    if symbol.class == CLASS_EXTERNAL && symbol.section > 0 {
+                        defs.entry(symbol.name).or_insert((o, s));
+                    }
+                }
+            }
+        }
+        let (mut outside, mut slots) = (Vec::new(), Vec::new());
+        for symbol in objects.iter().flat_map(|o| o.symbols.iter().flatten()) {
+            if symbol.section != 0 || !matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) || defs.contains_key(symbol.name) {
+                continue;
+            }
+            let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
+            if !list.contains(&symbol.name) {
+                list.push(symbol.name);
+            }
+        }
+
+        let place = |objects: &mut Vec<Object<'a>>, zone: Zone, cursor: &mut usize| {
+            for section in objects.iter_mut().flat_map(|o| o.sections.iter_mut()).filter(|s| s.zone == zone) {
+                section.at = up(*cursor, section.align);
+                *cursor = section.at + section.size;
+            }
+        };
+        let mut cursor = 0;
+        place(&mut objects, Zone::Text, &mut cursor);
+        let stub_base = up(cursor, 16);
+        let text = up(stub_base + outside.len() * STUB, PAGE);
+        cursor = text;
+        place(&mut objects, Zone::Ro, &mut cursor);
+        // The unwind sections go side by side: Windows takes one sorted table for the image.
+        let pdata_base = up(cursor, 4);
+        cursor = pdata_base;
+        place(&mut objects, Zone::Pdata, &mut cursor);
+        let pdata = (pdata_base, (cursor - pdata_base) / PDATA);
+        if cursor != pdata_base + pdata.1 * PDATA {
+            return Err("the unwind sections do not pack into one table".into());
+        }
+        let slot_base = up(cursor, 8);
+        let ro = up(slot_base + slots.len() * 8, PAGE) - text;
+        cursor = text + ro;
+        place(&mut objects, Zone::Rw, &mut cursor);
+        let rw = up(cursor, PAGE) - text - ro;
+        Ok(Plan { objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata })
+    }
+
+    /// Bytes of the whole image.
+    pub fn size(&self) -> usize {
+        self.text + self.ro + self.rw
+    }
+
+    /// The undefined names of the objects, for a log or a test.
+    pub fn undefined(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.outside.iter().chain(&self.slots).copied()
+    }
+
+    fn inside(&self, base: u64, object: usize, symbol: usize) -> Result<u64, String> {
+        let o = &self.objects[object];
+        let s = o.symbols.get(symbol).and_then(Option::as_ref).ok_or("a relocation names no symbol")?;
+        let section = &o.sections[s.section as usize - 1];
+        if section.zone == Zone::Skip {
+            return Err(format!("`{}` is in section `{}`, which is not loaded", s.name, section.name));
+        }
+        Ok(base + section.at as u64 + s.value as u64)
+    }
+
+    /// Write the image for address `base` into `image`, which is zeroed and `size()` bytes long.
+    /// `find` answers an outside name with its address and whether the runtime library has it.
+    pub fn write(&self, base: u64, image: &mut [u8], find: &mut dyn FnMut(&str) -> Option<(u64, bool)>) -> Result<Linked, String> {
+        if image.len() != self.size() {
+            return Err("the image buffer has the wrong length".into());
+        }
+        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, got_slots: self.slots.len(), unwind_entries: self.pdata.1, ..Stats::default() };
+        for section in self.objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone != Zone::Skip) {
+            stats.sections += 1;
+            if let Some(data) = section.data {
+                image[section.at..section.at + section.size].copy_from_slice(data);
+            }
+        }
+
+        let missing = |name: &str| format!("`{name}` is neither a symbol of the runtime library nor one of the C symbols a node may use");
+        let mut count = |found: (u64, bool)| {
+            if found.1 {
+                stats.from_runtime += 1;
+            } else {
+                stats.from_system += 1;
+            }
+            found.0
+        };
+        // A weak external with no definition anywhere takes its fallback, so absence is allowed.
+        let outside: Vec<Option<u64>> = self.outside.iter().map(|name| find(name).map(&mut count)).collect();
+        for (i, name) in self.slots.iter().enumerate() {
+            let bare = &name["__imp_".len()..];
+            let addr = match self.defs.get(bare) {
+                Some(&(o, s)) => self.inside(base, o, s)?,
+                None => count(find(bare).ok_or_else(|| missing(bare))?),
+            };
+            let at = self.slot_base + i * 8;
+            image[at..at + 8].copy_from_slice(&addr.to_le_bytes());
+        }
+
+        let mut stubs: Vec<Option<u64>> = vec![None; self.outside.len()];
+        let mut relocations = 0;
+        for object in &self.objects {
+            for section in object.sections.iter().filter(|s| s.zone != Zone::Skip) {
+                for r in 0..section.relocs.1 {
+                    let record = section.relocs.0 + r * 10;
+                    let (va, index, kind) = (object.bytes.u32(record)? as usize, object.bytes.u32(record + 4)? as usize, object.bytes.u16(record + 8)?);
+                    if kind == REL_ABSOLUTE {
+                        continue;
+                    }
+                    let width = if kind == REL_ADDR64 { 8 } else { 4 };
+                    if va.checked_add(width).is_none_or(|end| end > section.size) || section.data.is_none() {
+                        return Err(format!("a relocation of `{}` is outside the section", section.name));
+                    }
+                    let site = section.at + va;
+                    let place = base + site as u64;
+
+                    // The symbol, through a weak external's fallback when nothing defines it.
+                    let mut symbol = object.symbols.get(index).and_then(Option::as_ref).ok_or("a relocation names no symbol")?;
+                    let target = loop {
+                        if symbol.section > 0 {
+                            // A global takes the first definition among the objects; a local is its own.
+                            let addr = if symbol.class == CLASS_EXTERNAL {
+                                let (oo, ss) = self.defs[symbol.name];
+                                self.inside(base, oo, ss)?
+                            } else {
+                                let s = &object.sections[symbol.section as usize - 1];
+                                if s.zone == Zone::Skip {
+                                    return Err(format!("`{}` is in section `{}`, which is not loaded", symbol.name, s.name));
+                                }
+                                base + s.at as u64 + symbol.value as u64
+                            };
+                            break Target::Inside(addr);
+                        }
+                        if symbol.section < 0 {
+                            return Err(format!("a relocation against the absolute symbol `{}`", symbol.name));
+                        }
+                        if symbol.name == "__ImageBase" {
+                            break Target::Inside(base);
+                        }
+                        if let Some(&(oo, ss)) = self.defs.get(symbol.name) {
+                            break Target::Inside(self.inside(base, oo, ss)?);
+                        }
+                        if let Some(i) = self.slots.iter().position(|n| *n == symbol.name) {
+                            break Target::Inside(base + (self.slot_base + i * 8) as u64);
+                        }
+                        let i = self.outside.iter().position(|n| *n == symbol.name).ok_or("an undefined symbol that the plan does not list")?;
+                        match (outside[i], symbol.fallback) {
+                            (Some(addr), _) => break Target::Outside(i, addr),
+                            (None, Some(next)) => symbol = object.symbols.get(next).and_then(Option::as_ref).ok_or("a weak external names no fallback")?,
+                            (None, None) => return Err(missing(symbol.name)),
+                        }
+                    };
+                    let mut stub = |i: usize, addr: u64, image: &mut [u8]| {
+                        *stubs[i].get_or_insert_with(|| {
+                            let at = self.stub_base + i * STUB;
+                            image[at..at + 8].copy_from_slice(&[0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x0b]);
+                            image[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
+                            base + at as u64
+                        })
+                    };
+
+                    match kind {
+                        REL_ADDR64 => {
+                            let addend = u64::from_le_bytes(image[site..site + 8].try_into().unwrap());
+                            let value = match target {
+                                Target::Inside(a) | Target::Outside(_, a) => a,
+                            };
+                            image[site..site + 8].copy_from_slice(&value.wrapping_add(addend).to_le_bytes());
+                        }
+                        REL_ADDR32 | REL_ADDR32NB => {
+                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap()) as u64;
+                            let value = match target {
+                                Target::Inside(a) => a,
+                                // An unwind handler of the runtime: Windows wants it relative to
+                                // the image base, so it is reached through a stub in the image.
+                                Target::Outside(i, a) if kind == REL_ADDR32NB && (symbol.function || section.name.starts_with(".xdata")) => stub(i, a, image),
+                                Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
+                            };
+                            let value = value.wrapping_add(addend).wrapping_sub(if kind == REL_ADDR32NB { base } else { 0 });
+                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?;
+                            image[site..site + 4].copy_from_slice(&value.to_le_bytes());
+                        }
+                        REL_REL32..=REL_REL32_5 => {
+                            let addend = i32::from_le_bytes(image[site..site + 4].try_into().unwrap()) as i64;
+                            let next = place as i64 + 4 + (kind - REL_REL32) as i64;
+                            let reach = |a: u64| i32::try_from(a as i64 + addend - next);
+                            let value = match target {
+                                Target::Inside(a) => reach(a).map_err(|_| format!("`{}` is out of reach inside the image", symbol.name))?,
+                                Target::Outside(i, a) => match reach(a) {
+                                    Ok(v) => v,
+                                    // Only a call or a jump may go through a stub: data must be in reach.
+                                    Err(_) if addend == 0 && (symbol.function || (va > 0 && matches!(image[site - 1], 0xe8 | 0xe9))) => {
+                                        let s = stub(i, a, image);
+                                        reach(s).map_err(|_| "a stub out of reach")?
+                                    }
+                                    Err(_) => return Err(format!("`{}` of the runtime is more than 2 GiB from the image and is not a call target", symbol.name)),
+                                },
+                            };
+                            image[site..site + 4].copy_from_slice(&value.to_le_bytes());
+                        }
+                        other => return Err(format!("COFF relocation type {other:#x} in section `{}` is not supported", section.name)),
+                    }
+                    relocations += 1;
+                }
+            }
+        }
+
+        // Windows searches the table by address: sort the entries of all objects together.
+        let table = &mut image[self.pdata.0..self.pdata.0 + self.pdata.1 * PDATA];
+        let mut entries: Vec<[u8; PDATA]> = table.chunks_exact(PDATA).map(|c| c.try_into().unwrap()).collect();
+        entries.sort_by_key(|e| u32::from_le_bytes(e[..4].try_into().unwrap()));
+        for (slot, entry) in table.chunks_exact_mut(PDATA).zip(&entries) {
+            slot.copy_from_slice(entry);
+        }
+
+        let mut exports = HashMap::new();
+        for (name, &(o, s)) in &self.defs {
+            if let Ok(addr) = self.inside(base, o, s) {
+                exports.insert(name.to_string(), addr);
+            }
+        }
+        stats.relocations = relocations;
+        stats.stubs = stubs.iter().flatten().count();
+        stats.pinned = self.outside.iter().chain(&self.slots).find_map(|n| crate::outlives(n)).map(str::to_string);
+        Ok(Linked { exports, pdata: self.pdata, stats })
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod os {
+    use super::{Plan, PAGE};
+    use crate::{up, Stats};
+    use std::collections::HashMap;
+    use std::ffi::{c_void, CString};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::null_mut;
+
+    const MEM_COMMIT_RESERVE: u32 = 0x3000;
+    const MEM_DECOMMIT: u32 = 0x4000;
+    const MEM_RELEASE: u32 = 0x8000;
+    const MEM_FREE: u32 = 0x1_0000;
+    const PAGE_READONLY: u32 = 0x02;
+    const PAGE_READWRITE: u32 = 0x04;
+    const PAGE_EXECUTE_READ: u32 = 0x20;
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+
+    /// MEMORY_BASIC_INFORMATION for a 64-bit process.
+    #[repr(C)]
+    struct Region {
+        base: usize,
+        allocation_base: usize,
+        allocation_protect: u32,
+        partition: u16,
+        size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn GetLastError() -> u32;
+        fn VirtualAlloc(addr: *mut c_void, len: usize, kind: u32, protect: u32) -> *mut c_void;
+        fn VirtualProtect(addr: *mut c_void, len: usize, protect: u32, old: *mut u32) -> i32;
+        fn VirtualFree(addr: *mut c_void, len: usize, kind: u32) -> i32;
+        fn VirtualQuery(addr: *const c_void, info: *mut Region, len: usize) -> usize;
+        fn FlushInstructionCache(process: *mut c_void, addr: *const c_void, len: usize) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn RtlAddFunctionTable(table: *const c_void, count: u32, base: u64) -> u8;
+        fn RtlDeleteFunctionTable(table: *const c_void) -> u8;
+    }
+
+    /// The signed libraries a node object may take symbols from. They stay loaded.
+    pub struct Runtime {
+        /// Base and size of each library.
+        modules: Vec<(usize, usize)>,
+        /// `goofi_rt_c_symbol`: the runtime library's own table of the C symbols it lends.
+        lookup: Option<unsafe extern "C" fn(*const u8) -> *const c_void>,
+        /// Libraries of Windows itself, loaded from System32 alone: the C runtime for the math
+        /// functions, and the two that hold the system functions std's inline code calls.
+        system: Vec<usize>,
+    }
+
+    impl Runtime {
+        pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
+            let system = ["ucrtbase.dll", "kernel32.dll", "kernelbase.dll"].iter().map(|name| {
+                let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+                // SAFETY: a NUL-terminated name, searched in System32 alone.
+                unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
+            });
+            let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect() };
+            for path in paths {
+                let full = std::path::absolute(path.as_ref()).map_err(|e| e.to_string())?;
+                let wide: Vec<u16> = full.as_os_str().encode_wide().chain(Some(0)).collect();
+                // SAFETY: `wide` is a NUL-terminated path. The module handle of a library loaded
+                // as code is its base address, and the PE header at the base gives its size.
+                unsafe {
+                    let module = LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
+                    if module.is_null() {
+                        return Err(format!("LoadLibraryExW({}): os error {}", full.display(), GetLastError()));
+                    }
+                    let base = module as usize;
+                    let header = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
+                    let size = ((header + 0x50) as *const u32).read_unaligned() as usize;
+                    rt.modules.push((base, size));
+                    let lookup = GetProcAddress(module, b"goofi_rt_c_symbol\0".as_ptr());
+                    if !lookup.is_null() {
+                        rt.lookup = Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const u8) -> *const c_void>(lookup));
+                    }
+                }
+            }
+            Ok(rt)
+        }
+
+        /// An export of the runtime libraries, by its exact name.
+        pub fn symbol(&self, name: &str) -> Option<*const u8> {
+            let c = CString::new(name).ok()?;
+            // SAFETY: each base is a loaded module and `c` is NUL-terminated.
+            self.modules.iter().map(|(base, _)| unsafe { GetProcAddress(*base as *mut c_void, c.as_ptr().cast()) }).find(|a| !a.is_null()).map(|a| a as *const u8)
+        }
+
+        fn find(&self, name: &str) -> Option<(u64, bool)> {
+            if let Some(addr) = self.symbol(name) {
+                return Some((addr as u64, true));
+            }
+            if !crate::system_symbol(name, true) {
+                return None;
+            }
+            let c = CString::new(name).ok()?;
+            // SAFETY: the runtime library's lookup and GetProcAddress take a NUL-terminated name.
+            unsafe {
+                let mut addr = self.lookup.map_or(std::ptr::null(), |f| f(c.as_ptr().cast()));
+                for module in &self.system {
+                    if addr.is_null() {
+                        addr = GetProcAddress(*module as *mut c_void, c.as_ptr().cast());
+                    }
+                }
+                (!addr.is_null()).then_some((addr as u64, false))
+            }
+        }
+    }
+
+    /// Committed, zeroed, writable memory within 32-bit reach of every runtime library, so that
+    /// code can name the runtime's data by a relative address. Anywhere, when no such hole exists.
+    fn reserve(rt: &Runtime, len: usize) -> Result<usize, String> {
+        const REACH: usize = 0x7000_0000;
+        const GRAIN: usize = 0x1_0000;
+        let low = rt.modules.iter().map(|m| m.0).min();
+        let high = rt.modules.iter().map(|m| m.0 + m.1).max();
+        // SAFETY: VirtualQuery fills `region`; VirtualAlloc at a free address harms nothing.
+        unsafe {
+            if let (Some(low), Some(high)) = (low, high) {
+                let last = (low + REACH).saturating_sub(len);
+                let mut at = up(high.saturating_sub(REACH).max(GRAIN), GRAIN);
+                while at < last {
+                    let mut region: Region = std::mem::zeroed();
+                    if VirtualQuery(at as *const c_void, &mut region, std::mem::size_of::<Region>()) == 0 {
+                        break;
+                    }
+                    let end = region.base + region.size;
+                    if region.state == MEM_FREE && at + len <= end {
+                        let p = VirtualAlloc(at as *mut c_void, len, MEM_COMMIT_RESERVE, PAGE_READWRITE);
+                        if !p.is_null() {
+                            return Ok(p as usize);
+                        }
+                    }
+                    at = up(end.max(at + GRAIN), GRAIN);
+                }
+            }
+            let p = VirtualAlloc(null_mut(), len, MEM_COMMIT_RESERVE, PAGE_READWRITE);
+            if p.is_null() {
+                return Err(format!("VirtualAlloc of {len} bytes: os error {}", GetLastError()));
+            }
+            Ok(p as usize)
+        }
+    }
+
+    /// One node's code and data, linked and mapped. Dropping it takes the memory away.
+    pub struct Image {
+        base: usize,
+        len: usize,
+        /// Address of the registered unwind table, or 0.
+        table: usize,
+        exports: HashMap<String, u64>,
+        stats: Stats,
+    }
+
+    // SAFETY: the image is immutable after `load`; the pointers it gives are plain addresses.
+    unsafe impl Send for Image {}
+    unsafe impl Sync for Image {}
+
+    impl Image {
+        /// Link `objects` (every `.o` that one rustc call made) against `rt` and map the result.
+        pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
+            Image::load_with(objects, rt, true)
+        }
+
+        /// `load`, with the unwind table left out when `unwind` is false: the broken variant of
+        /// the panic test, in which Windows cannot walk the node's frames.
+        pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
+            let plan = Plan::new(objects)?;
+            let len = up(plan.size().max(PAGE), PAGE);
+            if len != plan.size() {
+                return Err("the objects hold no code or data".into());
+            }
+            let base = reserve(rt, len)?;
+            // SAFETY: `base` is `len` fresh bytes, committed, zeroed and writable, that only this
+            // function knows. The protections are set before any pointer into them leaves.
+            unsafe {
+                let image = std::slice::from_raw_parts_mut(base as *mut u8, len);
+                let linked = match plan.write(base as u64, image, &mut |name| rt.find(name)) {
+                    Ok(linked) => linked,
+                    Err(e) => {
+                        VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
+                        return Err(e);
+                    }
+                };
+                let mut old = 0u32;
+                let mut protect = |at: usize, size: usize, how: u32| size == 0 || VirtualProtect((base + at) as *mut c_void, size, how, &mut old) != 0;
+                if !protect(0, plan.text, PAGE_EXECUTE_READ) || !protect(plan.text, plan.ro, PAGE_READONLY) {
+                    let code = GetLastError();
+                    VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
+                    return Err(format!("VirtualProtect: os error {code}"));
+                }
+                FlushInstructionCache(GetCurrentProcess(), base as *const c_void, plan.text);
+                let mut table = 0;
+                if unwind && linked.pdata.1 > 0 {
+                    table = base + linked.pdata.0;
+                    if RtlAddFunctionTable(table as *const c_void, linked.pdata.1 as u32, base as u64) == 0 {
+                        VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
+                        return Err("RtlAddFunctionTable refused the unwind table".into());
+                    }
+                }
+                Ok(Image { base, len, table, exports: linked.exports, stats: linked.stats })
+            }
+        }
+
+        pub fn symbol(&self, name: &str) -> Option<*const u8> {
+            self.exports.get(name).map(|a| *a as *const u8)
+        }
+
+        pub fn stats(&self) -> &Stats {
+            &self.stats
+        }
+
+        pub fn range(&self) -> (usize, usize) {
+            (self.base, self.len)
+        }
+    }
+
+    impl Drop for Image {
+        fn drop(&mut self) {
+            if self.stats.pinned.is_some() {
+                return;
+            }
+            // SAFETY: the table and the range are what `load` made. The pages go away and the
+            // address range stays reserved: a stale pointer faults and nothing lands there.
+            unsafe {
+                if self.table != 0 {
+                    RtlDeleteFunctionTable(self.table as *const c_void);
+                }
+                VirtualFree(self.base as *mut c_void, self.len, MEM_DECOMMIT);
+            }
+        }
+    }
+}
