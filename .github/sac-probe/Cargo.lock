@@ -556,6 +556,7 @@ dependencies = [
 name = "probe"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "wasmtime",
  "windows-sys",
 ]

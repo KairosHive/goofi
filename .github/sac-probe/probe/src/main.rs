@@ -14,7 +14,8 @@ fn main() {
         "precompile" => precompile(arg),
         "cwasm" => cwasm(arg),
         "wasmfile" => wasmfile(arg),
-        "rawmap" => rawmap(),
+        "rawmap" => rawmap(false),
+        "rawmap-jit" => rawmap(true),
         other => Err(format!("unknown probe `{other}`")),
     };
     match answer {
@@ -42,10 +43,24 @@ fn dll(path: &str) -> Result<String, String> {
             Ok(format!("the DLL answered {}", f()))
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = Path::new(path);
-        Err("windows only".into())
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(Path::new(path).as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        // SAFETY: a NUL-terminated path; the export has this signature.
+        unsafe {
+            let module = libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            if module.is_null() {
+                let why = libc::dlerror();
+                return Err(if why.is_null() { "dlopen failed".into() } else { std::ffi::CStr::from_ptr(why).to_string_lossy().into_owned() });
+            }
+            let f = libc::dlsym(module, c"victim_answer".as_ptr());
+            if f.is_null() {
+                return Err("no export".into());
+            }
+            let f: extern "C" fn() -> u32 = std::mem::transmute(f);
+            Ok(format!("the library answered {}", f()))
+        }
     }
 }
 
@@ -97,20 +112,24 @@ fn wasmfile(path: &str) -> Result<String, String> {
     run(&engine, &module)
 }
 
-/// Write machine code into fresh memory, make it executable, call it: what any JIT does.
-fn rawmap() -> Result<String, String> {
+// mov eax, 1234 ; ret
+#[cfg(target_arch = "x86_64")]
+const CODE: &[u8] = &[0xB8, 0xD2, 0x04, 0x00, 0x00, 0xC3];
+// movz w0, #1234 ; ret
+#[cfg(target_arch = "aarch64")]
+const CODE: &[u8] = &[0x40, 0x9A, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
+
+/// Write machine code into fresh memory, make it executable, call it: what any JIT does. With
+/// `jit` the memory is asked for the way macOS wants a JIT to ask (`MAP_JIT`).
+fn rawmap(jit: bool) -> Result<String, String> {
     #[cfg(windows)]
     {
+        let _ = jit;
+        let code = CODE;
         use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
         use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualProtect, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
-        // mov eax, 1234 ; ret
-        #[cfg(target_arch = "x86_64")]
-        let code: [u8; 6] = [0xB8, 0xD2, 0x04, 0x00, 0x00, 0xC3];
-        // movz w0, #1234 ; ret
-        #[cfg(target_arch = "aarch64")]
-        let code: [u8; 8] = [0x40, 0x9A, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
         // SAFETY: the page is ours, and holds a whole function before it is called.
         unsafe {
             let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -127,10 +146,67 @@ fn rawmap() -> Result<String, String> {
             Ok(format!("the mapped code answered {}", f()))
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        Err("windows only".into())
+        const LEN: usize = 1 << 16;
+        let last = || std::io::Error::last_os_error().to_string();
+        // SAFETY: the mapping is ours, and holds a whole function before it is called.
+        unsafe {
+            let (protection, flags) = if jit {
+                (libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANON | map_jit())
+            } else {
+                (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON)
+            };
+            let page = libc::mmap(std::ptr::null_mut(), LEN, protection, flags, -1, 0);
+            if page == libc::MAP_FAILED {
+                return Err(format!("mmap: {}", last()));
+            }
+            jit_write(jit, true);
+            std::ptr::copy_nonoverlapping(CODE.as_ptr(), page as *mut u8, CODE.len());
+            jit_write(jit, false);
+            if !jit && libc::mprotect(page, LEN, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+                return Err(format!("mprotect: {}", last()));
+            }
+            flush(page, LEN);
+            let f: extern "C" fn() -> u32 = std::mem::transmute(page);
+            Ok(format!("the mapped code answered {}", f()))
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn map_jit() -> i32 {
+    libc::MAP_JIT
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn map_jit() -> i32 {
+    0
+}
+
+/// Apple silicon keeps a `MAP_JIT` page writable or executable per thread, never both.
+#[cfg(unix)]
+unsafe fn jit_write(jit: bool, writable: bool) {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if jit {
+        extern "C" {
+            fn pthread_jit_write_protect_np(enabled: i32);
+        }
+        pthread_jit_write_protect_np(if writable { 0 } else { 1 });
+    }
+    let _ = (jit, writable);
+}
+
+#[cfg(unix)]
+unsafe fn flush(page: *mut libc::c_void, len: usize) {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
+        }
+        sys_icache_invalidate(page, len);
+    }
+    let _ = (page, len);
 }
 
 #[cfg(windows)]

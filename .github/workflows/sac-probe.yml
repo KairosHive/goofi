@@ -1,8 +1,9 @@
 name: SAC probe
 
 # A study, not a gate: what an App Control policy made from the Smart App Control example blocks
-# and allows of the ways goofi could run a node built on the user's machine. Removed when the
-# study ends; its findings are in roadmap/distribution.md.
+# and allows of the ways goofi could run a node built on the user's machine, of its Python tier
+# and of a per-user installer; and what the hardened runtime of macOS allows per entitlement.
+# Removed when the study ends; its findings are in roadmap/distribution.md.
 on:
   push:
     branches: ['claude/affectionate-albattani-giwcir']
@@ -22,7 +23,7 @@ jobs:
       matrix:
         os: [windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Inventory
@@ -39,6 +40,21 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage audit
       - name: Enforced
         run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage enforce
+
+  hardened:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the probes
+        run: |
+          rustup target add wasm32-unknown-unknown wasm32-wasip1
+          cargo build --release --manifest-path .github/sac-probe/Cargo.toml
+      - name: The hardened runtime, per entitlement
+        run: bash .github/sac-probe/mac.sh
 
   census:
     runs-on: windows-2025

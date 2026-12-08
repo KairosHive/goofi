@@ -7,6 +7,9 @@ publish = false
 [dependencies]
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std", "wat"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
