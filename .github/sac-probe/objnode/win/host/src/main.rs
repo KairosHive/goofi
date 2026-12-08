@@ -1,28 +1,31 @@
 //! objhost: the signed program of the object-loader probe.
 //!
+//! The same program on Windows (COFF objects, a DLL runtime), macOS (Mach-O, a dylib) and Linux
+//! (ELF, a shared object): only the runtime library's file and the `dll` variant differ.
+//!
 //!   objhost obj <runtime.dll> <node.o | dir of .o>     link the object in memory, call the node
 //!   objhost obj-no-unwind <runtime.dll> <node.o | dir> the same without the unwind table: the
 //!                                                      broken variant, the first panic ends the process
 //!   objhost goofi <runtime.dll> <node.o | dir of .o>   the same for a node of goofi: its version,
 //!                                                      its description, one instance made and dropped
-//!   objhost dll <file.dll> <symbol>                    the broken variant: let Windows load a DLL
+//!   objhost dll <file.dll> <symbol>                    the broken variant: let the system load a library
 //!
 //! Every answer is one line without an address, so five runs of one command compare equal.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 fn main() {
-    eprintln!("objhost runs on Windows");
+    eprintln!("objhost runs on Windows, macOS and Linux");
     std::process::exit(2);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["obj", rt, node] => win::obj(rt, node, true),
-        ["obj-no-unwind", rt, node] => win::obj(rt, node, false),
-        ["goofi", rt, node] => win::goofi(rt, node),
-        ["dll", file, symbol] => win::dll(file, symbol),
+        ["obj", rt, node] => probe::obj(rt, node, true),
+        ["obj-no-unwind", rt, node] => probe::obj(rt, node, false),
+        ["goofi", rt, node] => probe::goofi(rt, node),
+        ["dll", file, symbol] => probe::dll(file, symbol),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {
@@ -34,10 +37,9 @@ fn main() {
     }
 }
 
-#[cfg(windows)]
-mod win {
+#[cfg(any(windows, unix))]
+mod probe {
     use std::ffi::{c_char, c_void, CStr, CString};
-    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
     type Give = unsafe extern "C" fn(reply: *mut c_void, status: i32, bytes: *const u8, len: usize);
@@ -80,7 +82,8 @@ mod win {
         let image = objload::Image::load_with(&slices, &rt, unwind).map_err(|e| format!("the link in memory: {e}"))?;
         let s = image.stats();
         let (base, len) = image.range();
-        let near = rt.symbol("goofi_rt_c_symbol").map(|a| (a as usize).abs_diff(base) < 0x7000_0000);
+        // Mach-O code reaches the runtime only through its offset table and stubs: no reach to ask.
+        let near = if cfg!(target_os = "macos") { None } else { rt.symbol("goofi_rt_c_symbol").map(|a| (a as usize).abs_diff(base) < 0x7000_0000) };
         let facts = format!(
             "linked {} object(s): text {} ro {} rw {} bytes, {} sections, {} relocations, {} symbols of the runtime, {} C symbols, {} pointer slots, {} stubs, {} unwind entries, in reach of the runtime {:?}, {} bytes mapped, pinned {:?}",
             files.len(), s.text, s.ro, s.rw, s.sections, s.relocations, s.from_runtime, s.from_system, s.got_slots, s.stubs, s.unwind_entries, near, len, s.pinned
@@ -150,6 +153,7 @@ mod win {
         }
     }
 
+    #[cfg(windows)]
     #[link(name = "kernel32")]
     extern "system" {
         fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
@@ -157,7 +161,27 @@ mod win {
         fn GetLastError() -> u32;
     }
 
+    #[cfg(unix)]
     pub fn dll(file: &str, symbol: &str) -> Result<String, String> {
+        let path = CString::new(std::path::absolute(file).map_err(|e| e.to_string())?.into_os_string().into_encoded_bytes()).map_err(|e| e.to_string())?;
+        let name = CString::new(symbol).map_err(|e| e.to_string())?;
+        // SAFETY: both strings are NUL-terminated; the symbol is `extern "C" fn() -> u32`.
+        unsafe {
+            let module = libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            if module.is_null() {
+                return Err(format!("the system did not load {file}: {}", CStr::from_ptr(libc::dlerror()).to_string_lossy()));
+            }
+            let f = libc::dlsym(module, name.as_ptr());
+            if f.is_null() {
+                return Err(format!("{file} is loaded and has no `{symbol}`"));
+            }
+            Ok(format!("the system loaded {file}; {symbol}() = {}", std::mem::transmute::<*mut c_void, extern "C" fn() -> u32>(f)()))
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn dll(file: &str, symbol: &str) -> Result<String, String> {
+        use std::os::windows::ffi::OsStrExt;
         let wide: Vec<u16> = std::path::absolute(file).map_err(|e| e.to_string())?.as_os_str().encode_wide().chain(Some(0)).collect();
         let name = CString::new(symbol).map_err(|e| e.to_string())?;
         // SAFETY: both strings are NUL-terminated; the symbol is `extern "C" fn() -> u32`.

@@ -1,0 +1,1020 @@
+//! Mach-O relocatable objects (macOS, ARM64 and x86-64): the objects `rustc --emit=obj` makes
+//! for Apple targets, linked in memory.
+//!
+//! `Plan` is plain byte work and builds on every system. `os` is the macOS part: code memory
+//! from `mmap(MAP_JIT)` (the one kind of memory the hardened runtime lets a signed process make
+//! executable, with the `com.apple.security.cs.allow-jit` entitlement), written while the thread
+//! has JIT write access (`pthread_jit_write_protect_np` on Apple silicon); data memory next to it;
+//! `__register_frame` for each FDE of `__eh_frame`.
+//!
+//! Unwinding uses `__eh_frame` only. `__compact_unwind` is the linker's input for the
+//! `__unwind_info` of an image, which this loader does not build. On ARM64, rustc must be asked
+//! for DWARF unwind info for every function (`-C llvm-args=--emit-dwarf-unwind=always`); the
+//! plan counts the functions that have compact unwind info and no FDE (`Stats::no_dwarf`).
+//!
+//! Text and data are two mappings (a `MAP_JIT` mapping cannot be placed with `MAP_FIXED`), so the
+//! plan takes two base addresses. They must be within reach of each other: 4 GiB on ARM64
+//! (`ADRP`), 2 GiB on x86-64.
+
+use std::collections::HashMap;
+
+use crate::{a64, up, Arch, Buf, Bytes, Stats, PAGE};
+
+const MH_MAGIC_64: u32 = 0xfeed_facf;
+const CPU_X86_64: u32 = 0x0100_0007;
+const CPU_ARM64: u32 = 0x0100_000c;
+const MH_OBJECT: u32 = 1;
+const LC_SEGMENT_64: u32 = 0x19;
+const LC_SYMTAB: u32 = 0x2;
+
+const S_ZEROFILL: u32 = 0x1;
+const S_MOD_INIT_FUNC_POINTERS: u32 = 0x9;
+const S_MOD_TERM_FUNC_POINTERS: u32 = 0xa;
+const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
+const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12;
+const S_THREAD_LOCAL_VARIABLES: u32 = 0x13;
+const S_THREAD_LOCAL_VARIABLE_POINTERS: u32 = 0x14;
+const S_THREAD_LOCAL_INIT_FUNCTION_POINTERS: u32 = 0x15;
+const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
+const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
+const S_ATTR_DEBUG: u32 = 0x0200_0000;
+
+const N_STAB: u8 = 0xe0;
+const N_TYPE: u8 = 0x0e;
+const N_UNDF: u8 = 0x0;
+const N_ABS: u8 = 0x2;
+const N_SECT: u8 = 0xe;
+const N_EXT: u8 = 0x01;
+const N_WEAK_REF: u16 = 0x40;
+
+mod arm {
+    pub const UNSIGNED: u8 = 0;
+    pub const SUBTRACTOR: u8 = 1;
+    pub const BRANCH26: u8 = 2;
+    pub const PAGE21: u8 = 3;
+    pub const PAGEOFF12: u8 = 4;
+    pub const GOT_LOAD_PAGE21: u8 = 5;
+    pub const GOT_LOAD_PAGEOFF12: u8 = 6;
+    pub const POINTER_TO_GOT: u8 = 7;
+    pub const TLVP_LOAD_PAGE21: u8 = 8;
+    pub const TLVP_LOAD_PAGEOFF12: u8 = 9;
+    pub const ADDEND: u8 = 10;
+}
+
+mod x64 {
+    pub const UNSIGNED: u8 = 0;
+    pub const SIGNED: u8 = 1;
+    pub const BRANCH: u8 = 2;
+    pub const GOT_LOAD: u8 = 3;
+    pub const GOT: u8 = 4;
+    pub const SUBTRACTOR: u8 = 5;
+    pub const SIGNED_1: u8 = 6;
+    pub const SIGNED_2: u8 = 7;
+    pub const SIGNED_4: u8 = 8;
+    pub const TLV: u8 = 9;
+}
+
+/// A control record for a runtime thread-local an emulated-TLS object names.
+const BRIDGE: usize = 32;
+/// A far call: on x86-64 `jmp *2(%rip); ud2; .quad target`, on ARM64 a veneer.
+const STUB: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Zone {
+    Skip,
+    Text,
+    Ro,
+    Rw,
+    Tls,
+}
+
+struct Section<'a> {
+    seg: &'a str,
+    name: &'a str,
+    /// Address in the object's own address space.
+    addr: u64,
+    size: usize,
+    data: Option<&'a [u8]>,
+    align: usize,
+    relocs: (usize, usize),
+    zone: Zone,
+    /// Offset in the image at layout.
+    at: usize,
+}
+
+struct Symbol<'a> {
+    name: &'a str,
+    kind: u8,
+    ext: bool,
+    /// 1-based section ordinal, or 0.
+    sect: usize,
+    desc: u16,
+    value: u64,
+}
+
+struct Reloc {
+    offset: usize,
+    index: usize,
+    pcrel: bool,
+    length: u8,
+    external: bool,
+    kind: u8,
+}
+
+struct Object<'a> {
+    sections: Vec<Section<'a>>,
+    symbols: Vec<Symbol<'a>>,
+}
+
+fn name16(raw: &[u8]) -> Result<&str, String> {
+    let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+    std::str::from_utf8(&raw[..end]).map_err(|e| e.to_string())
+}
+
+fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
+    let b = Bytes(bytes);
+    if b.u32(0)? != MH_MAGIC_64 {
+        return Err("not a 64-bit Mach-O file".into());
+    }
+    let arch = match b.u32(4)? {
+        CPU_X86_64 => Arch::X86_64,
+        CPU_ARM64 => Arch::Aarch64,
+        cpu => return Err(format!("a Mach-O object for cpu {cpu:#x}, not x86-64 or ARM64")),
+    };
+    if b.u32(12)? != MH_OBJECT {
+        return Err("not a relocatable object (a linked image is refused here)".into());
+    }
+    let ncmds = b.u32(16)? as usize;
+    let mut sections = Vec::new();
+    let mut symtab = None;
+    let mut at = 32;
+    for _ in 0..ncmds {
+        let (cmd, size) = (b.u32(at)?, b.u32(at + 4)? as usize);
+        if size < 8 {
+            return Err("a load command of size 0".into());
+        }
+        b.at(at, size)?;
+        match cmd {
+            LC_SEGMENT_64 => {
+                let n = b.u32(at + 64)? as usize;
+                for i in 0..n {
+                    let h = at + 72 + i * 80;
+                    let (name, seg) = (name16(b.at(h, 16)?)?, name16(b.at(h + 16, 16)?)?);
+                    let (addr, size) = (b.u64(h + 32)?, b.u64(h + 40)? as usize);
+                    let (offset, align_log) = (b.u32(h + 48)? as usize, b.u32(h + 52)?);
+                    let (reloff, nreloc, flags) = (b.u32(h + 56)? as usize, b.u32(h + 60)? as usize, b.u32(h + 64)?);
+                    if align_log > 12 {
+                        return Err(format!("section `{seg},{name}` asks for alignment 2^{align_log}"));
+                    }
+                    b.at(reloff, nreloc.checked_mul(8).ok_or("relocation count overflow")?)?;
+                    let kind = flags & 0xff;
+                    let zerofill = matches!(kind, S_ZEROFILL | S_THREAD_LOCAL_ZEROFILL);
+                    let zone = if flags & S_ATTR_DEBUG != 0 || seg == "__DWARF" || (seg == "__LD" && name == "__compact_unwind") {
+                        Zone::Skip
+                    } else if matches!(kind, S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS) {
+                        return Err(format!("the object has section `{seg},{name}`: code that runs at load or exit is refused"));
+                    } else if matches!(kind, S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL) {
+                        Zone::Tls
+                    } else if matches!(kind, S_THREAD_LOCAL_VARIABLES | S_THREAD_LOCAL_VARIABLE_POINTERS) {
+                        return Err(format!("the object has section `{seg},{name}`: a `thread_local!` of the node's own is not linked on macOS; compile the node with `-Z tls-model=emulated`"));
+                    } else if flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0 {
+                        Zone::Text
+                    } else if seg == "__TEXT" || (seg == "__DATA" && name == "__const") {
+                        Zone::Ro
+                    } else {
+                        Zone::Rw
+                    };
+                    let data = if zerofill || size == 0 { None } else { Some(b.at(offset, size)?) };
+                    sections.push(Section { seg, name, addr, size, data, align: 1 << align_log, relocs: (reloff, nreloc), zone, at: 0 });
+                }
+            }
+            LC_SYMTAB => symtab = Some((b.u32(at + 8)? as usize, b.u32(at + 12)? as usize, b.u32(at + 16)? as usize, b.u32(at + 20)? as usize)),
+            _ => {}
+        }
+        at += size;
+    }
+    // An empty codegen unit has no symbol table.
+    let (symoff, nsyms, stroff, strsize) = symtab.unwrap_or((0, 0, 0, 0));
+    b.at(stroff, strsize)?;
+    let mut symbols = Vec::with_capacity(nsyms);
+    for i in 0..nsyms {
+        let s = symoff + i * 16;
+        let (strx, kind, sect, desc, value) = (b.u32(s)? as usize, b.u8(s + 4)?, b.u8(s + 5)? as usize, b.u16(s + 6)?, b.u64(s + 8)?);
+        if strx >= strsize {
+            return Err(format!("symbol {i} has a name outside the string table"));
+        }
+        if kind & N_STAB == 0 && kind & N_TYPE == N_SECT {
+            let s = sect.checked_sub(1).and_then(|s| sections.get(s)).ok_or_else(|| format!("symbol {i} names section {sect} of {}", sections.len()))?;
+            if value < s.addr || value > s.addr + s.size as u64 {
+                return Err(format!("symbol {i} lies outside its section"));
+            }
+        }
+        symbols.push(Symbol { name: b.cstr(stroff + strx)?, kind: kind & N_TYPE, ext: kind & N_EXT != 0 && kind & N_STAB == 0, sect, desc, value });
+    }
+    Ok((Object { sections, symbols }, arch))
+}
+
+fn relocs(bytes: &[u8], s: &Section) -> Result<Vec<Reloc>, String> {
+    let b = Bytes(bytes);
+    let mut out = Vec::with_capacity(s.relocs.1);
+    for i in 0..s.relocs.1 {
+        let r = s.relocs.0 + i * 8;
+        let (address, info) = (b.u32(r)?, b.u32(r + 4)?);
+        if address & 0x8000_0000 != 0 {
+            return Err("a scattered relocation: not used on x86-64 or ARM64".into());
+        }
+        out.push(Reloc { offset: address as usize, index: (info & 0x00ff_ffff) as usize, pcrel: info >> 24 & 1 != 0, length: (info >> 25 & 3) as u8, external: info >> 27 & 1 != 0, kind: (info >> 28) as u8 });
+    }
+    Ok(out)
+}
+
+/// What a relocation names, once the objects are seen together.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Target {
+    /// Object, section index (0-based), offset in the section.
+    Here(usize, usize, u64),
+    /// An index into the names to resolve outside.
+    Outside(usize),
+}
+
+/// What the linker asks of the process it links into. The dry run answers with made-up values.
+pub trait Host {
+    /// The address of `name` (its C name: the leading underscore removed) outside the image, and
+    /// whether the runtime library defines it.
+    fn find(&mut self, name: &str) -> Option<(u64, bool)>;
+    /// The address of the runtime's thread-local descriptor for `name` (a variable of std).
+    fn tlv(&mut self, name: &str) -> Option<u64>;
+}
+
+/// Give `key` the next number of `map`, once.
+fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
+    let n = map.len();
+    map.entry(key).or_insert(n);
+}
+
+/// The parsed objects with every section placed: what the image needs before memory exists.
+pub struct Plan<'a> {
+    pub arch: Arch,
+    files: Vec<&'a [u8]>,
+    objects: Vec<Object<'a>>,
+    defs: HashMap<&'a str, (usize, usize)>,
+    outside: Vec<(&'a str, bool)>,
+    got: HashMap<(Target, bool), usize>,
+    far: HashMap<usize, usize>,
+    /// Each runtime thread-local an emulated-TLS object names (`__emutls_v.<std symbol>`), by
+    /// its outside index: a control record the image makes, bridged to the runtime's descriptor.
+    bridges: HashMap<usize, usize>,
+    bridges_at: usize,
+    pub text: usize,
+    pub ro: usize,
+    pub rw: usize,
+    stubs_at: usize,
+    got_at: usize,
+}
+
+/// The image after relocation.
+pub struct Linked {
+    pub exports: HashMap<String, u64>,
+    /// Offsets (from the data base) of the FDEs to register.
+    pub fdes: Vec<usize>,
+    pub stats: Stats,
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
+        let mut arch = None;
+        let mut objects = Vec::new();
+        for f in files {
+            let (o, a) = parse(f)?;
+            if arch.is_some_and(|x| x != a) {
+                return Err("the objects are for two processors".into());
+            }
+            arch = Some(a);
+            objects.push(o);
+        }
+        let arch = arch.ok_or("no object")?;
+        let mut defs = HashMap::new();
+        for (o, object) in objects.iter().enumerate() {
+            for (i, s) in object.symbols.iter().enumerate() {
+                if s.ext && s.kind == N_SECT {
+                    defs.entry(s.name).or_insert((o, i));
+                }
+            }
+        }
+        let mut plan = Plan { arch, files: files.to_vec(), objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0 };
+
+        // What the relocations need beside the sections: offset table slots, stubs.
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        for (o, file) in files.iter().enumerate() {
+            for s in 0..plan.objects[o].sections.len() {
+                let section = &plan.objects[o].sections[s];
+                if section.zone == Zone::Skip {
+                    continue;
+                }
+                for r in relocs(file, section)? {
+                    if !r.external || matches!((arch, r.kind), (Arch::Aarch64, arm::ADDEND)) {
+                        continue;
+                    }
+                    let sym = plan.objects[o].symbols.get(r.index).ok_or("a relocation names no symbol")?;
+                    let target = if sym.kind == N_SECT {
+                        Target::Here(o, sym.sect - 1, sym.value - plan.objects[o].sections[sym.sect - 1].addr)
+                    } else if let Some(&(o2, i2)) = plan.defs.get(sym.name) {
+                        let d = &plan.objects[o2].symbols[i2];
+                        Target::Here(o2, d.sect - 1, d.value - plan.objects[o2].sections[d.sect - 1].addr)
+                    } else if sym.kind == N_UNDF {
+                        let n = plan.outside.len();
+                        let at = *index.entry(sym.name).or_insert(n);
+                        if at == n {
+                            plan.outside.push((sym.name, sym.desc & N_WEAK_REF != 0));
+                        }
+                        Target::Outside(at)
+                    } else {
+                        continue;
+                    };
+                    match (arch, r.kind, target) {
+                        (Arch::Aarch64, arm::GOT_LOAD_PAGE21 | arm::GOT_LOAD_PAGEOFF12 | arm::POINTER_TO_GOT, _) | (Arch::X86_64, x64::GOT_LOAD | x64::GOT, _) => add(&mut plan.got, (target, false)),
+                        (Arch::Aarch64, arm::TLVP_LOAD_PAGE21 | arm::TLVP_LOAD_PAGEOFF12, _) | (Arch::X86_64, x64::TLV, _) => add(&mut plan.got, (target, true)),
+                        (Arch::Aarch64, arm::BRANCH26, Target::Outside(n)) | (Arch::X86_64, x64::BRANCH, Target::Outside(n)) => add(&mut plan.far, n),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        for (n, (name, _)) in plan.outside.iter().enumerate() {
+            if name.strip_prefix('_').is_some_and(|c| c.starts_with(crate::elf::EMUTLS)) {
+                add(&mut plan.bridges, n);
+            }
+        }
+
+        // Layout: text, read-only data, writable data, each from its own page.
+        let mut cursor = 0;
+        for zone in [Zone::Text, Zone::Ro, Zone::Rw] {
+            for s in plan.objects.iter_mut().flat_map(|o| o.sections.iter_mut()).filter(|s| s.zone == zone) {
+                s.at = up(cursor, s.align);
+                // A zero word after `__eh_frame`, as after any unwind section.
+                cursor = s.at + s.size + if s.name == "__eh_frame" { 8 } else { 0 };
+            }
+            match zone {
+                Zone::Text => {
+                    plan.stubs_at = up(cursor, 16);
+                    plan.text = up(plan.stubs_at + plan.far.len() * STUB, PAGE);
+                    cursor = plan.text;
+                }
+                Zone::Ro => {
+                    plan.got_at = up(cursor, 8);
+                    plan.bridges_at = plan.got_at + plan.got.len() * 8;
+                    plan.ro = up(plan.bridges_at + plan.bridges.len() * BRIDGE, PAGE) - plan.text;
+                    cursor = plan.text + plan.ro;
+                }
+                _ => plan.rw = up(cursor, PAGE) - plan.text - plan.ro,
+            }
+        }
+        if plan.objects.iter().flat_map(|o| &o.sections).any(|s| s.zone == Zone::Tls && s.size > 0) {
+            return Err("the object declares thread-local data of its own: compile the node with `-Z tls-model=emulated`".into());
+        }
+        Ok(plan)
+    }
+
+    /// Bytes of the whole image: text first, then data.
+    pub fn size(&self) -> usize {
+        (self.text + self.ro + self.rw).max(PAGE)
+    }
+
+    pub fn undefined(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.outside.iter().map(|o| o.0)
+    }
+
+    /// Write the image into `image` (`size()` bytes, zeroed): the text at `text_base`, the data
+    /// (everything from offset `self.text`) at `data_base`.
+    pub fn write(&self, text_base: u64, data_base: u64, image: &mut [u8], host: &mut dyn Host) -> Result<Linked, String> {
+        if image.len() != self.size() {
+            return Err("the image buffer has the wrong length".into());
+        }
+        let addr = |off: usize| if off < self.text { text_base + off as u64 } else { data_base + (off - self.text) as u64 };
+        let mut buf = Buf(image);
+        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, got_slots: self.got.len(), ..Stats::default() };
+        for s in self.objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone != Zone::Skip) {
+            stats.sections += 1;
+            if let Some(data) = s.data {
+                buf.put(s.at, data)?;
+            }
+        }
+
+        // The outside names.
+        let mut values: Vec<u64> = Vec::with_capacity(self.outside.len());
+        for (n, (name, weak)) in self.outside.iter().enumerate() {
+            let c = name.strip_prefix('_').unwrap_or(name);
+            if let Some(slot) = self.bridges.get(&n) {
+                // size 0, align 0 (the mark no compiled record has), slot 0, the descriptor.
+                let at = self.bridges_at + slot * BRIDGE;
+                let var = &c[crate::elf::EMUTLS.len()..];
+                buf.w64(at + 24, host.tlv(var).ok_or_else(|| format!("`{c}`: `{var}` is not a thread-local of the runtime library"))?)?;
+                stats.from_runtime += 1;
+                values.push(addr(at));
+                continue;
+            }
+            values.push(match host.find(c) {
+                Some((a, true)) => {
+                    stats.from_runtime += 1;
+                    a
+                }
+                Some((a, false)) if crate::system_symbol(c, crate::System::Macos) => {
+                    stats.from_system += 1;
+                    a
+                }
+                Some(_) => return Err(format!("`{c}` is neither a symbol of the runtime library nor one of the C symbols a node may use")),
+                None if *weak => 0,
+                None => return Err(format!("`{c}` is neither a symbol of the runtime library nor one of the C symbols a node may use")),
+            });
+        }
+        let value = |t: Target| -> u64 {
+            match t {
+                Target::Here(o, s, off) => addr(self.objects[o].sections[s].at) + off,
+                Target::Outside(n) => values[n],
+            }
+        };
+        let name_of = |t: Target| match t {
+            Target::Here(..) => "a symbol of the image".to_string(),
+            Target::Outside(n) => self.outside[n].0.to_string(),
+        };
+        for (&(target, tlv), &slot) in &self.got {
+            let v = if tlv {
+                let Target::Outside(n) = target else { return Err("a thread-local of the image's own".into()) };
+                let c = self.outside[n].0.strip_prefix('_').unwrap_or(self.outside[n].0);
+                host.tlv(c).ok_or_else(|| format!("`{c}` is not a thread-local of the runtime library"))?
+            } else {
+                value(target)
+            };
+            buf.w64(self.got_at + slot * 8, v)?;
+        }
+
+        let mut stubs: HashMap<usize, u64> = HashMap::new();
+        let mut explicit: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (o, object) in self.objects.iter().enumerate() {
+            for (si, section) in object.sections.iter().enumerate() {
+                if section.zone == Zone::Skip || section.zone == Zone::Tls {
+                    continue;
+                }
+                let list = relocs(self.files[o], section)?;
+                let (mut addend, mut minus): (i64, Option<u64>) = (0, None);
+                for r in &list {
+                    let width = 1usize << r.length;
+                    if r.offset.checked_add(width).is_none_or(|end| end > section.size) || section.data.is_none() {
+                        return Err(format!("a relocation of `{},{}` is outside the section", section.seg, section.name));
+                    }
+                    let site = section.at + r.offset;
+                    let place = addr(site);
+                    let old_place = section.addr + r.offset as u64;
+                    // The target: an extern symbol, or a section whose old address is in the field.
+                    let target = |content: i64, extra: i64| -> Result<Target, String> {
+                        if r.external {
+                            let sym = object.symbols.get(r.index).ok_or("a relocation names no symbol")?;
+                            return Ok(if sym.kind == N_SECT {
+                                Target::Here(o, sym.sect - 1, sym.value - object.sections[sym.sect - 1].addr)
+                            } else if let Some(&(o2, i2)) = self.defs.get(sym.name) {
+                                let d = &self.objects[o2].symbols[i2];
+                                Target::Here(o2, d.sect - 1, d.value - self.objects[o2].sections[d.sect - 1].addr)
+                            } else if sym.kind == N_ABS {
+                                return Err(format!("a relocation against the absolute symbol `{}`", sym.name));
+                            } else {
+                                Target::Outside(self.outside.iter().position(|n| n.0 == sym.name).ok_or("an outside name the plan does not list")?)
+                            });
+                        }
+                        let s = r.index.checked_sub(1).filter(|s| *s < object.sections.len()).ok_or("a relocation names no section")?;
+                        // The field holds the target's old address (absolute), or its distance from
+                        // the end of the field plus `extra` (pc-relative).
+                        let old = if r.pcrel { old_place as i64 + width as i64 + extra + content } else { content } as u64;
+                        let off = old.checked_sub(object.sections[s].addr).filter(|off| *off <= object.sections[s].size as u64).ok_or("a section relocation points outside its section")?;
+                        if object.sections[s].zone == Zone::Skip {
+                            return Err(format!("a relocation into `{}`, which is not loaded", object.sections[s].name));
+                        }
+                        Ok(Target::Here(o, s, off))
+                    };
+                    let content = match r.length {
+                        2 => buf.r32(site)? as i32 as i64,
+                        3 => buf.r64(site)? as i64,
+                        _ => return Err(format!("a relocation of length {}", r.length)),
+                    };
+                    let write = |buf: &mut Buf, v: i64| -> Result<(), String> {
+                        match r.length {
+                            2 => buf.w32(site, i32::try_from(v).or_else(|_| u32::try_from(v).map(|u| u as i32)).map_err(|_| "a 32-bit field out of range".to_string())? as u32),
+                            _ => buf.w64(site, v as u64),
+                        }
+                    };
+                    let mut stub = |t: Target, s: u64, buf: &mut Buf| -> Result<u64, String> {
+                        let Target::Outside(n) = t else { return Err("a branch inside the image out of reach".into()) };
+                        if let Some(at) = stubs.get(&n) {
+                            return Ok(*at);
+                        }
+                        let at = self.stubs_at + self.far[&n] * STUB;
+                        buf.put(at, if self.arch == Arch::Aarch64 { &a64::VENEER } else { &[0xff, 0x25, 2, 0, 0, 0, 0x0f, 0x0b] })?;
+                        buf.w64(at + 8, s)?;
+                        stubs.insert(n, addr(at));
+                        Ok(addr(at))
+                    };
+                    let slot = |t: Target, tlv: bool| addr(self.got_at + self.got[&(t, tlv)] * 8);
+                    let insn = |buf: &mut Buf, new: Option<u32>, what: &str, t: Target| -> Result<(), String> {
+                        let new = new.ok_or_else(|| format!("`{}` is out of reach of the instruction ({what})", name_of(t)))?;
+                        buf.w32(site, new)
+                    };
+                    explicit.entry((o, si)).or_default().push(r.offset);
+                    stats.relocations += 1;
+                    match (self.arch, r.kind) {
+                        (Arch::Aarch64, arm::ADDEND) => {
+                            addend = ((r.index as u32) << 8) as i32 as i64 >> 8;
+                            continue;
+                        }
+                        (Arch::Aarch64, arm::SUBTRACTOR) | (Arch::X86_64, x64::SUBTRACTOR) => {
+                            minus = Some(value(target(0, 0)?));
+                            continue;
+                        }
+                        (Arch::Aarch64, arm::UNSIGNED) | (Arch::X86_64, x64::UNSIGNED) => {
+                            // Alone, or after a SUBTRACTOR.
+                            let t = target(content, 0)?;
+                            let v = match t {
+                                Target::Here(..) if !r.external => value(t) as i64,
+                                _ => value(t) as i64 + content,
+                            };
+                            let v = match minus.take() {
+                                // A difference of two symbols: the field holds the addend.
+                                Some(m) if r.external => (value(t) as i64 + content).wrapping_sub(m as i64),
+                                Some(_) => return Err("a difference whose minuend is a section".into()),
+                                None => v,
+                            };
+                            write(&mut buf, v)?;
+                        }
+                        (Arch::Aarch64, arm::BRANCH26) => {
+                            let t = target(0, 0)?;
+                            let a = std::mem::take(&mut addend);
+                            let mut s = value(t) as i64;
+                            if a64::branch26(0, s + a - place as i64).is_none() {
+                                s = stub(t, s as u64, &mut buf)? as i64;
+                            }
+                            let old = buf.r32(site)?;
+                            insn(&mut buf, a64::branch26(old, s + a - place as i64), "branch", t)?;
+                        }
+                        (Arch::Aarch64, arm::PAGE21 | arm::PAGEOFF12) => {
+                            let t = target(0, 0)?;
+                            let s = (value(t) as i64 + std::mem::take(&mut addend)) as u64;
+                            let old = buf.r32(site)?;
+                            let new = if r.kind == arm::PAGE21 { a64::adrp(old, s, place) } else { a64::lo12(old, s) };
+                            insn(&mut buf, new, "page address", t)?;
+                        }
+                        (Arch::Aarch64, arm::GOT_LOAD_PAGE21 | arm::GOT_LOAD_PAGEOFF12 | arm::TLVP_LOAD_PAGE21 | arm::TLVP_LOAD_PAGEOFF12) => {
+                            let t = target(0, 0)?;
+                            let s = slot(t, matches!(r.kind, arm::TLVP_LOAD_PAGE21 | arm::TLVP_LOAD_PAGEOFF12));
+                            let old = buf.r32(site)?;
+                            let new = if matches!(r.kind, arm::GOT_LOAD_PAGE21 | arm::TLVP_LOAD_PAGE21) { a64::adrp(old, s, place) } else { a64::lo12(old, s) };
+                            insn(&mut buf, new, "offset table", t)?;
+                        }
+                        (Arch::Aarch64, arm::POINTER_TO_GOT) => {
+                            let t = target(0, 0)?;
+                            write(&mut buf, slot(t, false) as i64 - place as i64)?;
+                        }
+                        (Arch::X86_64, x64::SIGNED | x64::SIGNED_1 | x64::SIGNED_2 | x64::SIGNED_4 | x64::BRANCH) => {
+                            let extra = match r.kind {
+                                x64::SIGNED_1 => 1,
+                                x64::SIGNED_2 => 2,
+                                x64::SIGNED_4 => 4,
+                                _ => 0,
+                            };
+                            let t = target(content, extra)?;
+                            let end = place as i64 + 4 + extra;
+                            let v = match t {
+                                // A section target: the old field was relative; its offset is known.
+                                Target::Here(..) if !r.external => value(t) as i64 - end,
+                                _ => {
+                                    let mut s = value(t) as i64;
+                                    if r.kind == x64::BRANCH && i32::try_from(s + content + extra - end).is_err() {
+                                        s = stub(t, s as u64, &mut buf)? as i64;
+                                    }
+                                    s + content + extra - end
+                                }
+                            };
+                            write(&mut buf, v).map_err(|_| format!("`{}` is out of 32-bit reach", name_of(t)))?;
+                        }
+                        (Arch::X86_64, x64::GOT_LOAD | x64::GOT | x64::TLV) => {
+                            let t = target(0, 0)?;
+                            write(&mut buf, slot(t, r.kind == x64::TLV) as i64 + content - (place as i64 + 4))?;
+                        }
+                        (_, other) => return Err(format!("Mach-O relocation type {other} in `{},{}` is not supported", section.seg, section.name)),
+                    }
+                }
+            }
+        }
+        stats.stubs = stubs.len();
+
+        // `__eh_frame`: fix the pointers the assembler left as plain offsets (no relocation), and
+        // find the FDEs to register.
+        let mut fdes = Vec::new();
+        let mut covered: Vec<u64> = Vec::new();
+        for (o, object) in self.objects.iter().enumerate() {
+            for (si, s) in object.sections.iter().enumerate().filter(|(_, s)| s.name == "__eh_frame" && s.zone != Zone::Skip) {
+                let done = explicit.remove(&(o, si)).unwrap_or_default();
+                for (fde, func) in eh_frame(&mut buf, object, s, &done, &addr)? {
+                    fdes.push(fde - self.text);
+                    covered.push(func);
+                }
+            }
+        }
+        stats.unwind_entries = fdes.len();
+        stats.no_dwarf = self.compact_without_fde(&covered, &addr)?;
+
+        let mut exports = HashMap::new();
+        for (name, &(o, i)) in &self.defs {
+            let d = &self.objects[o].symbols[i];
+            let s = &self.objects[o].sections[d.sect - 1];
+            if s.zone != Zone::Skip && s.zone != Zone::Tls {
+                exports.insert(name.strip_prefix('_').unwrap_or(name).to_string(), addr(s.at) + d.value - s.addr);
+            }
+        }
+        stats.pinned = self.outside.iter().find_map(|n| crate::outlives(n.0.strip_prefix('_').unwrap_or(n.0))).map(str::to_string);
+        Ok(Linked { exports, fdes, stats })
+    }
+
+    /// Functions that `__compact_unwind` says need unwind info and that have no FDE: a panic
+    /// through one of them cannot be unwound by this loader's registration.
+    fn compact_without_fde(&self, covered: &[u64], addr: &dyn Fn(usize) -> u64) -> Result<usize, String> {
+        let mut missing = 0;
+        for (o, object) in self.objects.iter().enumerate() {
+            for s in object.sections.iter().filter(|s| s.seg == "__LD" && s.name == "__compact_unwind") {
+                let data = s.data.unwrap_or(&[]);
+                for r in relocs(self.files[o], s)?.iter().filter(|r| r.offset % 32 == 0) {
+                    let at = r.offset;
+                    let Some(entry) = data.get(at..at + 32) else { continue };
+                    let encoding = u32::from_le_bytes(entry[12..16].try_into().unwrap());
+                    let mode = encoding & 0x0f00_0000;
+                    let func = u64::from_le_bytes(entry[..8].try_into().unwrap());
+                    // A frameless leaf with no stack needs nothing (ARM64 mode 2 with size 0).
+                    if encoding == 0 || (self.arch == Arch::Aarch64 && mode == 0x0200_0000 && encoding & 0x00ff_f000 == 0) {
+                        continue;
+                    }
+                    let target = if r.external {
+                        let sym = &object.symbols[r.index];
+                        if sym.kind != N_SECT {
+                            continue;
+                        }
+                        (sym.sect - 1, sym.value + func)
+                    } else {
+                        (r.index - 1, func)
+                    };
+                    let sec = &object.sections[target.0];
+                    let new = addr(sec.at) + target.1 - sec.addr;
+                    if !covered.contains(&new) {
+                        missing += 1;
+                    }
+                }
+            }
+        }
+        Ok(missing)
+    }
+}
+
+/// Walk one `__eh_frame`: fix each FDE's function and LSDA pointers that have no explicit
+/// relocation (x86-64 leaves them as offsets in the object's own address space), and answer each
+/// FDE's offset in the image with its function's new address.
+fn eh_frame(buf: &mut Buf, object: &Object, s: &Section, done: &[usize], addr: &dyn Fn(usize) -> u64) -> Result<Vec<(usize, u64)>, String> {
+    let mut out = Vec::new();
+    let mut cies: HashMap<usize, (bool, bool, Option<bool>)> = HashMap::new();
+    let mut off = 0usize;
+    let read = |buf: &mut Buf, at: usize| buf.r32(at);
+    // Read a pc-relative pointer of `wide` (8) or 4 bytes.
+    let get = |buf: &mut Buf, field: usize, wide: bool| -> Result<i64, String> { Ok(if wide { buf.r64(field)? as i64 } else { buf.r32(field)? as i32 as i64 }) };
+    // Fix a pc-relative pointer at section offset `at`, unless a relocation did it; answer the
+    // address it points to.
+    let fix = |buf: &mut Buf, at: usize, wide: bool| -> Result<u64, String> {
+        let field = s.at + at;
+        if !done.contains(&at) {
+            let old = (s.addr + at as u64).wrapping_add(get(buf, field, wide)? as u64);
+            let t = object.sections.iter().find(|t| old >= t.addr && old < t.addr + t.size as u64 && t.zone != Zone::Skip).ok_or("an `__eh_frame` pointer into no loaded section")?;
+            let new = addr(t.at) + (old - t.addr);
+            let v = new as i64 - addr(field) as i64;
+            if wide {
+                buf.w64(field, v as u64)?;
+            } else {
+                buf.w32(field, i32::try_from(v).map_err(|_| "an `__eh_frame` pointer out of 32-bit reach")? as u32)?;
+            }
+        }
+        Ok(addr(field).wrapping_add(get(buf, field, wide)? as u64))
+    };
+    while off + 4 <= s.size {
+        let len = read(buf, s.at + off)? as usize;
+        if len == 0 {
+            break;
+        }
+        if len == 0xffff_ffff || off + 4 + len > s.size {
+            return Err("an `__eh_frame` record that does not fit".into());
+        }
+        let id = read(buf, s.at + off + 4)? as usize;
+        if id == 0 {
+            // A CIE: read the augmentation for 'z', 'L' and 'R'.
+            let rec = &buf.0[s.at + off..s.at + off + 4 + len];
+            let mut p = 9;
+            let aug_end = p + rec[p..].iter().position(|b| *b == 0).ok_or("a CIE without augmentation end")?;
+            let aug: Vec<u8> = rec[p..aug_end].to_vec();
+            p = aug_end + 1;
+            for _ in 0..2 {
+                while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
+                    p += 1;
+                }
+                p += 1;
+            }
+            // return address register (one byte in version 1, a ULEB in version 3)
+            if rec[8] == 1 {
+                p += 1;
+            } else {
+                while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
+                    p += 1;
+                }
+                p += 1;
+            }
+            let (mut lsda, mut fde_enc) = (None, None);
+            if aug.first() == Some(&b'z') {
+                while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
+                    p += 1;
+                }
+                p += 1;
+                for c in &aug[1..] {
+                    match c {
+                        b'P' => {
+                            let enc = *rec.get(p).ok_or("a cut CIE")?;
+                            p += 1 + if enc & 0x0f == 0x0b { 4 } else { 8 };
+                        }
+                        b'L' => {
+                            lsda = Some(*rec.get(p).ok_or("a cut CIE")?);
+                            p += 1;
+                        }
+                        b'R' => {
+                            fde_enc = Some(*rec.get(p).ok_or("a cut CIE")?);
+                            p += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // pc-relative, as 8 bytes (0x10: what LLVM writes for Darwin) or 4 (0x1b).
+            let wide = |e: u8| match e & 0x7f {
+                0x10 => Ok(true),
+                0x1b => Ok(false),
+                _ => Err(format!("an `__eh_frame` pointer encoding {e:#x}, not pc-relative")),
+            };
+            let fde_wide = wide(fde_enc.unwrap_or(0x10))?;
+            let lsda = lsda.map(wide).transpose()?;
+            cies.insert(off, (aug.first() == Some(&b'z'), fde_wide, lsda));
+        } else {
+            let cie = (off + 4).checked_sub(id).ok_or("an FDE with a bad CIE pointer")?;
+            let &(z, fde_wide, lsda) = cies.get(&cie).ok_or("an FDE before its CIE")?;
+            let func = fix(buf, off + 8, fde_wide)?;
+            if let (true, Some(lsda_wide)) = (z, lsda) {
+                // FDE: length, CIE pointer, pc begin, pc range, augmentation length, LSDA.
+                let width = if fde_wide { 8 } else { 4 };
+                let aug = off + 8 + 2 * width;
+                let at = aug + 1;
+                if *buf.0.get(s.at + aug).ok_or("a cut FDE")? as usize >= if lsda_wide { 8 } else { 4 } && get(buf, s.at + at, lsda_wide)? != 0 {
+                    fix(buf, at, lsda_wide)?;
+                }
+            }
+            out.push((s.at + off, func));
+        }
+        off += 4 + len;
+    }
+    Ok(out)
+}
+
+#[cfg(target_os = "macos")]
+pub mod os {
+    use super::{Host, Plan};
+    use crate::{Arch, Stats, PAGE};
+    use std::collections::HashMap;
+    use std::ffi::{c_void, CString};
+    use std::path::Path;
+
+    extern "C" {
+        // libunwind of macOS: register one FDE of code no image owns.
+        fn __register_frame(fde: *const u8);
+        fn __deregister_frame(fde: *const u8);
+        fn sys_icache_invalidate(start: *mut c_void, len: usize);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    extern "C" {
+        fn pthread_jit_write_protect_np(enabled: i32);
+    }
+
+    /// The libraries a node object is linked against: files goofi ships, signed with it.
+    pub struct Runtime {
+        libraries: Vec<(*mut c_void, usize)>,
+    }
+
+    unsafe impl Send for Runtime {}
+    unsafe impl Sync for Runtime {}
+
+    #[repr(C)]
+    struct DlInfo {
+        fname: *const libc::c_char,
+        fbase: *mut c_void,
+        sname: *const libc::c_char,
+        saddr: *mut c_void,
+    }
+
+    extern "C" {
+        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32;
+        fn getsectiondata(header: *const c_void, seg: *const libc::c_char, sect: *const libc::c_char, size: *mut usize) -> *mut u8;
+    }
+
+    fn image_base(addr: usize) -> usize {
+        let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+        // SAFETY: dladdr fills `info` for an address of a loaded image.
+        if unsafe { dladdr(addr as *const c_void, &mut info) } == 0 {
+            return 0;
+        }
+        info.fbase as usize
+    }
+
+    impl Runtime {
+        pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
+            let mut libraries = Vec::new();
+            for path in paths {
+                let path = path.as_ref();
+                let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+                // SAFETY: a plain dlopen of a signed library goofi ships.
+                let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                if handle.is_null() {
+                    let why = unsafe { std::ffi::CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
+                    return Err(format!("{}: {why}", path.display()));
+                }
+                let probe = unsafe { libc::dlsym(handle, c"goofi_rt_c_symbol".as_ptr()) } as usize;
+                if probe == 0 {
+                    return Err(format!("{}: not a node runtime (no `goofi_rt_c_symbol`)", path.display()));
+                }
+                libraries.push((handle, image_base(probe)));
+            }
+            Ok(Runtime { libraries })
+        }
+
+        pub fn symbol(&self, name: &str) -> Option<*const u8> {
+            self.find(name).filter(|f| f.1).map(|f| f.0 as *const u8)
+        }
+
+        fn find(&self, name: &str) -> Option<(usize, bool)> {
+            let c = CString::new(name).ok()?;
+            for (handle, base) in &self.libraries {
+                let addr = unsafe { libc::dlsym(*handle, c.as_ptr()) } as usize;
+                if addr != 0 {
+                    return Some((addr, image_base(addr) == *base));
+                }
+            }
+            for (handle, _) in &self.libraries {
+                let lend = unsafe { libc::dlsym(*handle, c"goofi_rt_c_symbol".as_ptr()) };
+                // SAFETY: the runtime's table of C symbols, which takes a NUL-terminated name.
+                let lend = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const libc::c_char) -> *const c_void>(lend) };
+                let addr = unsafe { lend(c.as_ptr()) } as usize;
+                if addr != 0 {
+                    return Some((addr, false));
+                }
+            }
+            let addr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c.as_ptr()) } as usize;
+            (addr != 0).then_some((addr, false))
+        }
+
+        /// The thread-local descriptor of `name` in a runtime library: what `dlsym` answers when it
+        /// is a descriptor of the library's `__thread_vars`, else the descriptor whose variable,
+        /// for this thread, is at the address `dlsym` answered.
+        fn tlv(&self, name: &str) -> Option<usize> {
+            let (addr, true) = self.find(name)? else { return None };
+            for (_, base) in &self.libraries {
+                let mut size = 0usize;
+                // SAFETY: `base` is the Mach-O header of a loaded library.
+                let vars = unsafe { getsectiondata(*base as *const c_void, c"__DATA".as_ptr(), c"__thread_vars".as_ptr(), &mut size) } as usize;
+                if vars == 0 {
+                    continue;
+                }
+                if addr >= vars && addr < vars + size {
+                    return Some(addr);
+                }
+                for d in (vars..vars + size).step_by(24) {
+                    // SAFETY: a descriptor of the library: its thunk answers the variable's address.
+                    let thunk = unsafe { *(d as *const unsafe extern "C" fn(usize) -> usize) };
+                    if unsafe { thunk(d) } == addr {
+                        return Some(d);
+                    }
+                }
+            }
+            None
+        }
+    }
+
+    struct Live<'a>(&'a Runtime);
+
+    impl Host for Live<'_> {
+        fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+            self.0.find(name).map(|(a, r)| (a as u64, r))
+        }
+        fn tlv(&mut self, name: &str) -> Option<u64> {
+            self.0.tlv(name).map(|a| a as u64)
+        }
+    }
+
+    /// One crate's objects, linked: code in `MAP_JIT` memory, data in a mapping beside it.
+    pub struct Image {
+        text: (usize, usize),
+        data: (usize, usize),
+        fdes: Vec<usize>,
+        exports: HashMap<String, u64>,
+        stats: Stats,
+    }
+
+    unsafe impl Send for Image {}
+    unsafe impl Sync for Image {}
+
+    /// Make the calling thread's view of `MAP_JIT` memory writable (`true`) or executable.
+    unsafe fn jit_writable(writable: bool) {
+        #[cfg(target_arch = "aarch64")]
+        pthread_jit_write_protect_np(if writable { 0 } else { 1 });
+        let _ = writable;
+    }
+
+    impl Image {
+        pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
+            Image::load_with(objects, rt, true)
+        }
+
+        pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
+            let plan = Plan::new(objects)?;
+            let here = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
+            if plan.arch != here {
+                return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
+            }
+            let text_len = plan.text.max(PAGE);
+            let data_len = (plan.size() - plan.text).max(PAGE);
+            // SAFETY: fresh private anonymous mappings that only this function knows.
+            unsafe {
+                let text = libc::mmap(std::ptr::null_mut(), text_len, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT, -1, 0);
+                if text == libc::MAP_FAILED {
+                    return Err(format!("mmap(MAP_JIT) of {text_len} bytes: {} (a hardened runtime needs the allow-jit entitlement)", std::io::Error::last_os_error()));
+                }
+                let text = text as usize;
+                let hint = text + text_len;
+                let data = libc::mmap(hint as *mut c_void, data_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0);
+                if data == libc::MAP_FAILED {
+                    libc::munmap(text as *mut c_void, text_len);
+                    return Err(format!("mmap of {data_len} bytes: {}", std::io::Error::last_os_error()));
+                }
+                let data = data as usize;
+                let mut image = Image { text: (text, text_len), data: (data, data_len), fdes: Vec::new(), exports: HashMap::new(), stats: Stats::default() };
+                let mut bytes = vec![0u8; plan.size()];
+                let linked = plan.write(text as u64, data as u64, &mut bytes, &mut Live(rt))?;
+                jit_writable(true);
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), text as *mut u8, plan.text);
+                jit_writable(false);
+                sys_icache_invalidate(text as *mut c_void, text_len);
+                std::ptr::copy_nonoverlapping(bytes[plan.text..].as_ptr(), data as *mut u8, plan.size() - plan.text);
+                if plan.ro > 0 && libc::mprotect(data as *mut c_void, plan.ro, libc::PROT_READ) != 0 {
+                    return Err(format!("mprotect: {}", std::io::Error::last_os_error()));
+                }
+                image.exports = linked.exports;
+                image.stats = linked.stats;
+                if unwind {
+                    for fde in linked.fdes {
+                        __register_frame((data + fde) as *const u8);
+                        image.fdes.push(data + fde);
+                    }
+                }
+                Ok(image)
+            }
+        }
+
+        pub fn symbol(&self, name: &str) -> Option<*const u8> {
+            self.exports.get(name).map(|a| *a as *const u8)
+        }
+
+        pub fn stats(&self) -> &Stats {
+            &self.stats
+        }
+
+        /// The code mapping: where it starts and how long it is.
+        pub fn range(&self) -> (usize, usize) {
+            self.text
+        }
+    }
+
+    impl Drop for Image {
+        fn drop(&mut self) {
+            if self.stats.pinned.is_some() {
+                return;
+            }
+            // SAFETY: the FDEs and mappings are what `load` made. The code range keeps no access,
+            // so a stale pointer into it faults; the data range is replaced by an inaccessible one.
+            unsafe {
+                for fde in &self.fdes {
+                    __deregister_frame(*fde as *const u8);
+                }
+                if libc::mprotect(self.text.0 as *mut c_void, self.text.1, libc::PROT_NONE) != 0 {
+                    libc::munmap(self.text.0 as *mut c_void, self.text.1);
+                }
+                libc::mmap(self.data.0 as *mut c_void, self.data.1, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED, -1, 0);
+            }
+        }
+    }
+}

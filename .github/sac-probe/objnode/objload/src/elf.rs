@@ -1,16 +1,17 @@
-//! ELF x86-64 relocatable objects (Linux): map the sections, resolve the symbols, apply the
-//! relocations, register the unwind tables. What rustc emits for a node file with
-//! `--emit=obj -C opt-level=3` needs five relocation types; this file applies those and the few
-//! beside them that LLVM can choose, and refuses every other one by number.
+//! ELF relocatable objects (Linux, x86-64 and AArch64): lay out the sections, resolve the
+//! symbols, apply the relocations, name the unwind tables.
 //!
-//! One image is one crate: the objects of its codegen units, linked together.
+//! `Plan` is plain byte work and builds on every system: a test links the objects of either
+//! processor against made-up addresses. `os` is the Linux part: memory near the runtime library,
+//! page protection, the instruction cache, `__register_frame`.
+//!
+//! One image is one crate: the objects of its codegen units, linked together, in one mapping of
+//! three zones: text (with far-call stubs or veneers), read-only data (with the offset table and
+//! the thread-local descriptors), writable data.
 
 use std::collections::HashMap;
-use std::ffi::{c_void, CString};
-use std::path::Path;
 
-use crate::tls::{self, Index, Template, EMULATED};
-use crate::{up, Bytes, Stats, PAGE};
+use crate::{a64, up, Arch, Buf, Bytes, Stats, PAGE};
 
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
@@ -36,108 +37,75 @@ const STT_SECTION: u8 = 3;
 const STT_FILE: u8 = 4;
 const STT_TLS: u8 = 6;
 
-const R_64: u32 = 1;
-const R_PC32: u32 = 2;
-const R_PLT32: u32 = 4;
-const R_GOTPCREL: u32 = 9;
-const R_32: u32 = 10;
-const R_32S: u32 = 11;
-const R_DTPOFF64: u32 = 17;
-const R_TLSGD: u32 = 19;
-const R_TLSLD: u32 = 20;
-const R_DTPOFF32: u32 = 21;
-const R_PC64: u32 = 24;
-const R_GOTPCRELX: u32 = 41;
-const R_REX_GOTPCRELX: u32 = 42;
+mod x64 {
+    pub const R_64: u32 = 1;
+    pub const R_PC32: u32 = 2;
+    pub const R_PLT32: u32 = 4;
+    pub const R_GOTPCREL: u32 = 9;
+    pub const R_32: u32 = 10;
+    pub const R_32S: u32 = 11;
+    pub const R_DTPOFF64: u32 = 17;
+    pub const R_TLSGD: u32 = 19;
+    pub const R_TLSLD: u32 = 20;
+    pub const R_DTPOFF32: u32 = 21;
+    pub const R_PC64: u32 = 24;
+    pub const R_GOTPCRELX: u32 = 41;
+    pub const R_REX_GOTPCRELX: u32 = 42;
+}
 
-/// One far-call stub: `jmp *2(%rip)`, `ud2`, and the address it jumps to.
+mod aa {
+    pub const NONE: u32 = 0;
+    pub const ABS64: u32 = 257;
+    pub const ABS32: u32 = 258;
+    pub const PREL64: u32 = 260;
+    pub const PREL32: u32 = 261;
+    pub const LD_PREL_LO19: u32 = 273;
+    pub const ADR_PREL_LO21: u32 = 274;
+    pub const ADR_PREL_PG_HI21: u32 = 275;
+    pub const ADD_ABS_LO12_NC: u32 = 277;
+    pub const LDST8_ABS_LO12_NC: u32 = 278;
+    pub const TSTBR14: u32 = 279;
+    pub const CONDBR19: u32 = 280;
+    pub const JUMP26: u32 = 282;
+    pub const CALL26: u32 = 283;
+    pub const LDST16_ABS_LO12_NC: u32 = 284;
+    pub const LDST32_ABS_LO12_NC: u32 = 285;
+    pub const LDST64_ABS_LO12_NC: u32 = 286;
+    pub const LDST128_ABS_LO12_NC: u32 = 299;
+    pub const ADR_GOT_PAGE: u32 = 311;
+    pub const LD64_GOT_LO12_NC: u32 = 312;
+    pub const TLSLD_ADD_DTPREL_HI12: u32 = 528;
+    pub const TLSLD_ADD_DTPREL_LO12_NC: u32 = 530;
+    pub const TLSDESC_ADR_PAGE21: u32 = 562;
+    pub const TLSDESC_LD64_LO12: u32 = 563;
+    pub const TLSDESC_ADD_LO12: u32 = 564;
+    pub const TLSDESC_CALL: u32 = 569;
+}
+
+/// One far-call stub of x86-64: `jmp *2(%rip)`, `ud2`, and the address it jumps to.
 const STUB: usize = 16;
+/// The symbol LLVM names for a local-dynamic access on AArch64: the base of the image's block.
+const TLS_MODULE_BASE: &str = "_TLS_MODULE_BASE_";
+/// The prefix of an emulated-TLS control record (`-Z tls-model=emulated`).
+pub const EMUTLS: &str = "__emutls_v.";
+/// A control record the image makes for a runtime thread-local an emulated-TLS object names:
+/// the record (size 0, align 0, slot, bridge) and the bridge (function, module, offset).
+const BRIDGE: usize = 56;
+/// The runtime function a bridge calls: glibc's `__tls_get_addr` on the bridge's pair.
+pub const BRIDGE_FN: &str = "goofi_rt_tls_bridge";
 
-extern "C" {
-    // libgcc's registry of unwind tables that no loaded library owns.
-    fn __register_frame(begin: *const u8);
-    fn __deregister_frame(begin: *const u8);
-}
-
-/// The libraries a node object is linked against: files goofi ships, opened by the system loader.
-pub struct Runtime {
-    /// Each library's handle and the range its image occupies.
-    libraries: Vec<(*mut c_void, usize, usize)>,
-}
-
-// The handles are process-wide and never closed.
-unsafe impl Send for Runtime {}
-unsafe impl Sync for Runtime {}
-
-impl Runtime {
-    pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
-        let mut libraries = Vec::new();
-        for path in paths {
-            let path = path.as_ref();
-            let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-            // SAFETY: a plain dlopen; the symbols are bound now and stay private to the handle.
-            let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-            if handle.is_null() {
-                let why = unsafe { std::ffi::CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
-                return Err(format!("{}: {why}", path.display()));
-            }
-            let (lo, hi) = extent(handle).ok_or_else(|| format!("{}: no program headers", path.display()))?;
-            libraries.push((handle, lo, hi));
-        }
-        Ok(Runtime { libraries })
-    }
-
-    /// The address of `name` in a runtime library, and whether that library itself defines it
-    /// (a handle also answers for the C library it depends on).
-    fn find(&self, name: &str) -> Option<(usize, bool)> {
-        let c = CString::new(name).ok()?;
-        for (handle, lo, hi) in &self.libraries {
-            let addr = unsafe { libc::dlsym(*handle, c.as_ptr()) } as usize;
-            if addr != 0 {
-                return Some((addr, addr >= *lo && addr < *hi));
-            }
-        }
-        let addr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c.as_ptr()) } as usize;
-        (addr != 0).then_some((addr, false))
-    }
-}
-
-/// The address range of a loaded library, from its link map and program headers.
-fn extent(handle: *mut c_void) -> Option<(usize, usize)> {
-    #[repr(C)]
-    struct LinkMap {
-        addr: usize,
-        name: *const libc::c_char,
-    }
-    let mut map: *const LinkMap = std::ptr::null();
-    // SAFETY: RTLD_DI_LINKMAP stores a `link_map *`.
-    if unsafe { libc::dlinfo(handle, libc::RTLD_DI_LINKMAP, &mut map as *mut _ as *mut c_void) } != 0 || map.is_null() {
-        return None;
-    }
-    struct Find {
-        base: usize,
-        range: Option<(usize, usize)>,
-    }
-    unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
-        let find = &mut *(data as *mut Find);
-        let info = &*info;
-        if info.dlpi_addr as usize != find.base {
-            return 0;
-        }
-        let (mut lo, mut hi) = (usize::MAX, 0);
-        for i in 0..info.dlpi_phnum as usize {
-            let ph = &*info.dlpi_phdr.add(i);
-            if ph.p_type == libc::PT_LOAD {
-                lo = lo.min(find.base + ph.p_vaddr as usize);
-                hi = hi.max(find.base + (ph.p_vaddr + ph.p_memsz) as usize);
-            }
-        }
-        find.range = Some((lo, hi));
-        1
-    }
-    let mut find = Find { base: unsafe { (*map).addr }, range: None };
-    unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
-    find.range
+/// What the linker asks of the process it links into. The dry run answers with made-up values.
+pub trait Host {
+    /// The address of `name` outside the image, and whether the runtime library defines it.
+    fn find(&mut self, name: &str) -> Option<(u64, bool)>;
+    /// Keep the image's thread-local template (its bytes, its alignment) for every thread; the
+    /// module word that its descriptors name.
+    fn tls_template(&mut self, bytes: Vec<u8>, align: usize) -> u64;
+    /// glibc's pair (module id, offset) for a thread-local variable of the runtime library.
+    fn tls_runtime(&mut self, name: &str) -> Option<(u64, u64)>;
+    /// The function the image's thread-local accesses call: `__tls_get_addr` (x86-64) or the
+    /// TLS descriptor resolver (AArch64).
+    fn tls_entry(&mut self) -> u64;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -160,8 +128,8 @@ struct Section<'a> {
     align: usize,
     zone: Zone,
     unwind: bool,
-    /// The offset in its zone at layout, then the address (for `Tls`: the offset in the block).
-    addr: usize,
+    /// The offset in the image at layout (for `Tls`: the offset in the thread-local block).
+    at: usize,
 }
 
 struct Symbol<'a> {
@@ -188,7 +156,7 @@ struct Object<'a> {
 }
 
 /// What a relocation's symbol is, once the objects are seen together.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Target {
     /// Defined by object `.0` as its symbol `.1`.
     Here(usize, usize),
@@ -196,7 +164,7 @@ enum Target {
     Outside(usize),
 }
 
-fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
+fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String> {
     let b = Bytes(bytes);
     if b.at(0, 4)? != b"\x7fELF" || b.u8(4)? != 2 || b.u8(5)? != 1 {
         return Err("not a 64-bit little-endian ELF file".into());
@@ -204,8 +172,13 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
     if b.u16(16)? != 1 {
         return Err("not a relocatable object (a linked library is refused here)".into());
     }
-    if b.u16(18)? != 62 {
-        return Err("not an x86-64 object".into());
+    let this = match b.u16(18)? {
+        62 => Arch::X86_64,
+        183 => Arch::Aarch64,
+        m => return Err(format!("an ELF object for machine {m}, not x86-64 or AArch64")),
+    };
+    if arch.is_some_and(|a| a != this) {
+        return Err("the objects are for two processors".into());
     }
     let shoff = b.u64(40)? as usize;
     let (shentsize, shnum, shstrndx) = (b.u16(58)? as usize, b.u16(60)? as usize, b.u16(62)? as usize);
@@ -227,8 +200,11 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
             align: (b.u64(h + 48)? as usize).max(1),
             zone: Zone::None,
             unwind: false,
-            addr: 0,
+            at: 0,
         };
+        if !s.align.is_power_of_two() || s.align > PAGE {
+            return Err(format!("section `{}` asks for alignment {}", s.name, s.align));
+        }
         links.push(b.u32(h + 40)? as usize);
         if flags & SHF_ALLOC != 0 {
             if matches!(kind, SHT_INIT_ARRAY | SHT_FINI_ARRAY | SHT_PREINIT_ARRAY) || [".ctors", ".dtors", ".init", ".fini"].iter().any(|p| s.name.starts_with(p)) {
@@ -255,6 +231,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
     }
     let symtab = sections.iter().position(|s| s.kind == SHT_SYMTAB).ok_or("the object has no symbol table")?;
     let strings = sections.get(links[symtab]).ok_or("a bad string table link")?.off;
+    b.at(sections[symtab].off, sections[symtab].size)?;
     let mut symbols: Vec<Symbol<'_>> = Vec::with_capacity(sections[symtab].size / 24);
     for i in 0..sections[symtab].size / 24 {
         let s = sections[symtab].off + i * 24;
@@ -269,11 +246,12 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
     for s in &sections {
         let loaded = sections.get(s.info).is_some_and(|t| t.zone != Zone::None);
         if s.kind == SHT_REL && loaded {
-            return Err(format!("`{}`: relocations without addends are not x86-64", s.name));
+            return Err(format!("`{}`: relocations without addends are not used on x86-64 or AArch64", s.name));
         }
         if s.kind != SHT_RELA || !loaded {
             continue;
         }
+        b.at(s.off, s.size)?;
         for i in 0..s.size / 24 {
             let r = s.off + i * 24;
             let info = b.u64(r + 8)?;
@@ -284,32 +262,62 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
             relas.push(Rela { target: s.info, offset: b.u64(r)? as usize, kind: info as u32, sym, addend: b.u64(r + 16)? as i64 });
         }
     }
-    Ok(Object { bytes: b, sections, symbols, relas })
+    Ok((Object { bytes: b, sections, symbols, relas }, this))
 }
 
-/// One crate's objects, linked and mapped. Dropping it unmaps it, unless it is pinned.
-pub struct Image {
-    base: usize,
-    len: usize,
-    eh_frames: Vec<usize>,
-    exports: HashMap<String, usize>,
-    stats: Stats,
+/// Give `key` the next number of `map`, once.
+fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
+    let n = map.len();
+    map.entry(key).or_insert(n);
 }
 
-// The mapping is plain memory; what runs in it is the caller's contract.
-unsafe impl Send for Image {}
-unsafe impl Sync for Image {}
+/// The parsed objects with every section placed: what the image needs before memory exists.
+pub struct Plan<'a> {
+    pub arch: Arch,
+    objects: Vec<Object<'a>>,
+    bound: Vec<HashMap<usize, Target>>,
+    globals: HashMap<&'a str, (usize, usize)>,
+    outside: Vec<(&'a str, bool)>,
+    got: HashMap<Target, usize>,
+    /// A thread-local's descriptor: x86-64 `tls_index` pair (16 bytes); AArch64 a TLS
+    /// descriptor and its pair (32 bytes).
+    pairs: HashMap<Target, usize>,
+    far: HashMap<usize, usize>,
+    local_dynamic: bool,
+    pub text: usize,
+    pub ro: usize,
+    pub rw: usize,
+    stubs_at: usize,
+    got_at: usize,
+    pairs_at: usize,
+    ld_at: usize,
+    /// Each runtime thread-local an emulated-TLS object names, by its outside index.
+    bridges: HashMap<usize, usize>,
+    bridges_at: usize,
+    tls_size: usize,
+    tls_align: usize,
+    loaded: usize,
+}
 
-impl Image {
-    /// Link `objects`, the x86-64 ELF relocatable objects of one crate, against `rt`.
-    pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
-        Image::load_with(objects, rt, true)
-    }
+/// The image after relocation: where the entry symbols are and what to register.
+pub struct Linked {
+    pub exports: HashMap<String, u64>,
+    /// Offset and size of each `.eh_frame` in the image, each followed by a zero word.
+    pub eh_frames: Vec<(usize, usize)>,
+    pub stats: Stats,
+}
 
-    /// [`Image::load`], with the unwind tables registered or (`unwind` false) left out: the
-    /// broken variant of the panic fixture, where a panic in the image cannot unwind.
-    pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
-        let mut objects: Vec<Object<'_>> = objects.iter().map(|bytes| parse(bytes)).collect::<Result<_, _>>()?;
+impl<'a> Plan<'a> {
+    pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
+        let mut arch = None;
+        let mut objects = Vec::with_capacity(files.len());
+        for f in files {
+            let (o, a) = parse(f, arch)?;
+            arch = Some(a);
+            objects.push(o);
+        }
+        let arch = arch.ok_or("no object")?;
+        let pair_len = if arch == Arch::X86_64 { 16 } else { 32 };
 
         // 1. Bind every relocation's symbol: its own object's definition, else another object's
         // global one, else a name to find outside. (A symbol two units both define, such as the
@@ -344,36 +352,33 @@ impl Image {
             }
         }
 
-        // 2. Count what the relocations need beside the sections: a slot of the offset table for
-        // each symbol reached through it, a pair for each thread-local, a stub for each call
-        // that may be out of reach.
-        let mut got: HashMap<Target, usize> = HashMap::new();
-        let mut pairs: HashMap<Target, usize> = HashMap::new();
-        let mut far: HashMap<usize, usize> = HashMap::new();
+        // 2. What the relocations need beside the sections: a slot of the offset table for each
+        // symbol reached through it, a descriptor for each thread-local, a stub or a veneer for
+        // each call that may be out of reach.
+        let (mut got, mut pairs, mut far) = (HashMap::new(), HashMap::new(), HashMap::new());
         let mut local_dynamic = false;
+        let mut bridges = HashMap::new();
+        for (n, (name, _)) in outside.iter().enumerate() {
+            if name.starts_with(EMUTLS) {
+                add(&mut bridges, n);
+            }
+        }
         for (o, object) in objects.iter().enumerate() {
             for r in &object.relas {
                 let target = bound[o][&r.sym];
-                match (r.kind, target) {
-                    (R_GOTPCREL | R_GOTPCRELX | R_REX_GOTPCRELX, _) => {
-                        let n = got.len();
-                        got.entry(target).or_insert(n);
-                    }
-                    (R_TLSGD, _) => {
-                        let n = pairs.len();
-                        pairs.entry(target).or_insert(n);
-                    }
-                    (R_TLSLD, _) => local_dynamic = true,
-                    (R_PC32 | R_PLT32, Target::Outside(name)) => {
-                        let n = far.len();
-                        far.entry(name).or_insert(n);
-                    }
+                match (arch, r.kind, target) {
+                    (Arch::X86_64, x64::R_GOTPCREL | x64::R_GOTPCRELX | x64::R_REX_GOTPCRELX, _) | (Arch::Aarch64, aa::ADR_GOT_PAGE | aa::LD64_GOT_LO12_NC, _) => add(&mut got, target),
+                    (Arch::X86_64, x64::R_TLSGD, _) => add(&mut pairs, target),
+                    (Arch::X86_64, x64::R_TLSLD, _) => local_dynamic = true,
+                    (Arch::Aarch64, aa::TLSDESC_ADR_PAGE21 | aa::TLSDESC_LD64_LO12 | aa::TLSDESC_ADD_LO12, Target::Outside(n)) if outside[n].0 == TLS_MODULE_BASE => local_dynamic = true,
+                    (Arch::Aarch64, aa::TLSDESC_ADR_PAGE21 | aa::TLSDESC_LD64_LO12 | aa::TLSDESC_ADD_LO12, _) => add(&mut pairs, target),
+                    (Arch::X86_64, x64::R_PC32 | x64::R_PLT32, Target::Outside(name)) | (Arch::Aarch64, aa::CALL26 | aa::JUMP26, Target::Outside(name)) => add(&mut far, name),
                     _ => {}
                 }
             }
         }
 
-        // 3. Layout: three zones in one mapping, so every section reaches every other in 32 bits.
+        // 3. Layout: three zones in one mapping, so every section reaches every other.
         let zone_index = |z: Zone| match z {
             Zone::Text => 0,
             Zone::Ro => 1,
@@ -386,14 +391,14 @@ impl Image {
                 Zone::None => continue,
                 Zone::Tls => {
                     tls_size = up(tls_size, s.align);
-                    s.addr = tls_size;
+                    s.at = tls_size;
                     tls_size += s.size;
                     tls_align = tls_align.max(s.align);
                 }
                 zone => {
                     let z = zone_index(zone);
                     size[z] = up(size[z], s.align);
-                    s.addr = size[z];
+                    s.at = size[z];
                     // libgcc reads `.eh_frame` up to a zero length word: leave one after it.
                     size[z] += s.size + if s.unwind { 8 } else { 0 };
                 }
@@ -404,56 +409,67 @@ impl Image {
         size[0] = stubs_at + far.len() * STUB;
         let got_at = up(size[1], 16);
         let pairs_at = got_at + got.len() * 8;
-        let ld_at = pairs_at + pairs.len() * 16;
-        size[1] = ld_at + if local_dynamic { 16 } else { 0 };
-        let lens = [up(size[0], PAGE), up(size[1], PAGE), up(size[2], PAGE)];
-        let len = lens.iter().sum::<usize>().max(PAGE);
-        if len >= 1 << 31 {
+        let ld_at = pairs_at + pairs.len() * pair_len;
+        let bridges_at = ld_at + if local_dynamic { pair_len } else { 0 };
+        size[1] = bridges_at + bridges.len() * BRIDGE;
+        let (text, ro, rw) = (up(size[0], PAGE), up(size[1], PAGE), up(size[2], PAGE));
+        for s in objects.iter_mut().flat_map(|o| o.sections.iter_mut()) {
+            s.at += match s.zone {
+                Zone::Ro => text,
+                Zone::Rw => text + ro,
+                _ => 0,
+            };
+        }
+        if text + ro + rw >= 1 << 31 {
             return Err("the image is larger than 2 GiB".into());
         }
-        // SAFETY: a fresh private mapping, writable until the relocations are in.
-        let base = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0) };
-        if base == libc::MAP_FAILED {
-            return Err(format!("mmap of {len} bytes failed: {}", std::io::Error::last_os_error()));
+        Ok(Plan { arch, objects, bound, globals, outside, got, pairs, far, local_dynamic, text, ro, rw, stubs_at, got_at: got_at + text, pairs_at: pairs_at + text, ld_at: ld_at + text, bridges, bridges_at: bridges_at + text, tls_size, tls_align, loaded })
+    }
+
+    /// Bytes of the whole image.
+    pub fn size(&self) -> usize {
+        (self.text + self.ro + self.rw).max(PAGE)
+    }
+
+    /// The names the objects take from outside, for a log or a test.
+    pub fn undefined(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.outside.iter().map(|o| o.0)
+    }
+
+    /// Write the image for address `base` into `image`, which is zeroed and `size()` bytes long.
+    pub fn write(&self, base: u64, image: &mut [u8], host: &mut dyn Host) -> Result<Linked, String> {
+        if image.len() != self.size() {
+            return Err("the image buffer has the wrong length".into());
         }
-        let base = base as usize;
-        // From here a failure drops `image`, which gives the mapping back.
-        let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default() };
-        let zone_base = [base, base + lens[0], base + lens[0] + lens[1]];
-        let (stubs_at, got_at, pairs_at, ld_at) = (stubs_at + zone_base[0], got_at + zone_base[1], pairs_at + zone_base[1], ld_at + zone_base[1]);
-        let mut template = vec![0u8; tls_size];
-        for object in objects.iter_mut() {
-            for s in object.sections.iter_mut() {
+        let objects = &self.objects;
+        let mut buf = Buf(image);
+        let mut template = vec![0u8; self.tls_size];
+        for object in objects {
+            for s in object.sections.iter().filter(|s| s.kind != SHT_NOBITS) {
                 match s.zone {
                     Zone::None => {}
-                    Zone::Tls if s.kind != SHT_NOBITS => template[s.addr..s.addr + s.size].copy_from_slice(object.bytes.at(s.off, s.size)?),
-                    Zone::Tls => {}
-                    zone => {
-                        s.addr += zone_base[zone_index(zone)];
-                        if s.kind != SHT_NOBITS {
-                            // SAFETY: the layout gave this section `size` bytes at `addr` in the mapping.
-                            unsafe { std::ptr::copy_nonoverlapping(object.bytes.at(s.off, s.size)?.as_ptr(), s.addr as *mut u8, s.size) };
-                        }
-                    }
+                    Zone::Tls => template[s.at..s.at + s.size].copy_from_slice(object.bytes.at(s.off, s.size)?),
+                    _ => buf.put(s.at, object.bytes.at(s.off, s.size)?)?,
                 }
             }
         }
-        let objects = objects;
 
-        // 4. Symbol values.
-        let mut stats = Stats { text: size[0], ro: size[1], rw: size[2], sections: loaded, relocations: objects.iter().map(|o| o.relas.len()).sum(), got_slots: got.len(), tls: tls_size, ..Stats::default() };
-        let mut resolved: HashMap<usize, usize> = HashMap::new();
-        let mut address = |target: Target, stats: &mut Stats| -> Result<usize, String> {
+        // Symbol values.
+        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, sections: self.loaded, relocations: objects.iter().map(|o| o.relas.len()).sum(), got_slots: self.got.len(), tls: self.tls_size, ..Stats::default() };
+        let mut resolved: HashMap<usize, u64> = HashMap::new();
+        let outside = &self.outside;
+        let mut address = |target: Target, stats: &mut Stats, host: &mut dyn Host| -> Result<u64, String> {
             match target {
                 Target::Here(o, i) => {
                     let sym = &objects[o].symbols[i];
                     if sym.shndx == SHN_ABS {
-                        return Ok(sym.value);
+                        return Ok(sym.value as u64);
                     }
                     let s = &objects[o].sections[sym.shndx as usize];
                     match s.zone {
                         Zone::None => Err(format!("`{}` lives in `{}`, which is not loaded", sym.name, s.name)),
-                        _ => Ok(s.addr + sym.value),
+                        Zone::Tls => Err(format!("`{}` is a thread-local, used as an address", sym.name)),
+                        _ => Ok(base + (s.at + sym.value) as u64),
                     }
                 }
                 Target::Outside(n) => {
@@ -461,15 +477,17 @@ impl Image {
                         return Ok(*addr);
                     }
                     let (name, weak) = outside[n];
-                    let addr = if name == "__tls_get_addr" {
-                        tls::get_addr as *const () as usize
+                    let addr = if let Some(slot) = self.bridges.get(&n) {
+                        base + (self.bridges_at + slot * BRIDGE) as u64
+                    } else if name == "__tls_get_addr" {
+                        host.tls_entry()
                     } else {
-                        match rt.find(name) {
+                        match host.find(name) {
                             Some((addr, true)) => {
                                 stats.from_runtime += 1;
                                 addr
                             }
-                            Some((addr, false)) if crate::system_symbol(name, false) => {
+                            Some((addr, false)) if crate::system_symbol(name, crate::System::Linux) => {
                                 stats.from_system += 1;
                                 addr
                             }
@@ -483,182 +501,533 @@ impl Image {
                 }
             }
         };
-        let thread_local = |target: Target| -> Option<usize> {
+        // The offset of a thread-local of this image in its block, or None.
+        let thread_local = |target: Target| -> Option<u64> {
             let Target::Here(o, i) = target else { return None };
             let sym = &objects[o].symbols[i];
-            objects[o].sections.get(sym.shndx as usize).filter(|s| s.zone == Zone::Tls).map(|s| s.addr + sym.value)
+            objects[o].sections.get(sym.shndx as usize).filter(|s| s.zone == Zone::Tls).map(|s| (s.at + sym.value) as u64)
         };
         let name_of = |target: Target| match target {
             Target::Here(o, i) => objects[o].symbols[i].name,
             Target::Outside(n) => outside[n].0,
         };
 
-        // 5. The offset table, the thread-local template and pairs, then the relocations.
-        let put64 = |at: usize, v: u64| unsafe { (at as *mut u64).write_unaligned(v) };
-        let put32 = |at: usize, v: u32| unsafe { (at as *mut u32).write_unaligned(v) };
-        for (target, slot) in &got {
+        // Every outside name first, in the order the objects name them: a missing one is the
+        // same error on every run, not the first one a hash map happens to visit. (A thread-local
+        // of the runtime has no address to find: its descriptor is made below.)
+        for (n, (name, _)) in outside.iter().enumerate() {
+            if *name != TLS_MODULE_BASE && !self.pairs.contains_key(&Target::Outside(n)) {
+                address(Target::Outside(n), &mut stats, host)?;
+            }
+        }
+
+        // The offset table, the thread-local template and descriptors.
+        for (target, slot) in &self.got {
             if thread_local(*target).is_some() {
                 return Err(format!("`{}`: initial-exec thread-local access is not supported", name_of(*target)));
             }
-            put64(got_at + slot * 8, address(*target, &mut stats)? as u64);
+            buf.w64(self.got_at + slot * 8, address(*target, &mut stats, host)?)?;
         }
         // The template must be whole before it is registered: apply what relocates it first.
         for (o, object) in objects.iter().enumerate() {
             for r in object.relas.iter().filter(|r| object.sections[r.target].zone == Zone::Tls) {
-                if r.kind != R_64 {
+                let abs = if self.arch == Arch::X86_64 { x64::R_64 } else { aa::ABS64 };
+                if r.kind != abs {
                     return Err(format!("relocation {} in a thread-local template", r.kind));
                 }
-                let at = object.sections[r.target].addr + r.offset;
-                let value = (address(bound[o][&r.sym], &mut stats)? as i64 + r.addend) as u64;
+                let at = object.sections[r.target].at + r.offset;
+                let value = (address(self.bound[o][&r.sym], &mut stats, host)? as i64 + r.addend) as u64;
                 template.get_mut(at..at + 8).ok_or("a relocation past its section")?.copy_from_slice(&value.to_le_bytes());
             }
         }
-        let own = (tls_size > 0).then(|| EMULATED | tls::register(Template { bytes: template, align: tls_align }));
-        for (target, slot) in &pairs {
-            let index = match (thread_local(*target), *target) {
-                (Some(offset), _) => Index { module: own.expect("a template"), offset },
+        let own = (self.tls_size > 0).then(|| host.tls_template(template, self.tls_align));
+        let entry = if self.pairs.is_empty() && !self.local_dynamic { 0 } else { host.tls_entry() };
+        let pair_len = if self.arch == Arch::X86_64 { 16 } else { 32 };
+        let descriptor = |buf: &mut Buf, at: usize, module: u64, offset: u64| -> Result<(), String> {
+            let pair = if self.arch == Arch::X86_64 {
+                at
+            } else {
+                // A TLS descriptor: the resolver, and its argument (the pair after it).
+                buf.w64(at, entry)?;
+                buf.w64(at + 8, base + at as u64 + 16)?;
+                at + 16
+            };
+            buf.w64(pair, module)?;
+            buf.w64(pair + 8, offset)
+        };
+        for (target, slot) in &self.pairs {
+            let (module, offset) = match (thread_local(*target), *target) {
+                (Some(offset), _) => (own.expect("a template"), offset),
                 // A thread-local of the runtime library (std's own): glibc's pair for it.
                 (None, Target::Outside(n)) => {
-                    let (addr, _) = rt.find(outside[n].0).ok_or_else(|| format!("undefined thread-local `{}`", outside[n].0))?;
-                    let (module, offset) = tls::locate(addr).ok_or_else(|| format!("`{}` is in no library's thread-local block", outside[n].0))?;
                     stats.from_runtime += 1;
-                    Index { module, offset }
+                    host.tls_runtime(outside[n].0).ok_or_else(|| format!("`{}` is in no library's thread-local block", outside[n].0))?
                 }
                 (None, _) => return Err(format!("`{}` is not a thread-local", name_of(*target))),
             };
-            // SAFETY: a pair in the read-only zone, still writable.
-            unsafe { ((pairs_at + slot * 16) as *mut Index).write_unaligned(index) };
+            descriptor(&mut buf, self.pairs_at + slot * pair_len, module, offset)?;
         }
-        if local_dynamic {
+        if self.local_dynamic {
             let module = own.ok_or("a local-dynamic access with no thread-local section")?;
-            unsafe { (ld_at as *mut Index).write_unaligned(Index { module, offset: 0 }) };
+            descriptor(&mut buf, self.ld_at, module, 0)?;
         }
-        let mut stubs_used: HashMap<usize, usize> = HashMap::new();
+        // An emulated-TLS object reaches std's thread-locals through control records; the
+        // runtime's std uses native TLS, so each record bridges to glibc's pair for the variable.
+        if !self.bridges.is_empty() {
+            let bridge = match host.find(BRIDGE_FN) {
+                Some((addr, true)) => addr,
+                _ => return Err(format!("the runtime library has no `{BRIDGE_FN}` for an emulated-TLS object")),
+            };
+            for (n, slot) in &self.bridges {
+                let name = outside[*n].0;
+                let var = &name[EMUTLS.len()..];
+                let (module, offset) = host.tls_runtime(var).ok_or_else(|| format!("`{name}`: `{var}` is in no library's thread-local block"))?;
+                stats.from_runtime += 1;
+                let at = self.bridges_at + slot * BRIDGE;
+                // size 0, align 0 (the mark no compiled record has), slot 0, then the bridge.
+                buf.w64(at + 24, base + at as u64 + 32)?;
+                buf.w64(at + 32, bridge)?;
+                buf.w64(at + 40, module)?;
+                buf.w64(at + 48, offset)?;
+            }
+        }
+
+        // The relocations.
+        let mut stubs_used: HashMap<usize, u64> = HashMap::new();
         for (o, object) in objects.iter().enumerate() {
             for r in &object.relas {
                 let section = &object.sections[r.target];
                 if section.zone == Zone::Tls {
                     continue;
                 }
-                let width = if matches!(r.kind, R_64 | R_PC64 | R_DTPOFF64) { 8 } else { 4 };
-                if r.offset + width > section.size {
+                if r.offset + 4 > section.size || section.kind == SHT_NOBITS {
                     return Err(format!("a relocation past the end of `{}`", section.name));
                 }
-                let target = bound[o][&r.sym];
-                let p = section.addr + r.offset;
+                let target = self.bound[o][&r.sym];
+                let site = section.at + r.offset;
+                let p = base + site as u64;
                 let (pc, a) = (p as i64, r.addend);
                 let fits = |v: i64, what: &str| i32::try_from(v).map(|v| v as u32).map_err(|_| format!("`{}` is out of 32-bit reach ({what})", name_of(target)));
-                match r.kind {
-                    R_64 => put64(p, (address(target, &mut stats)? as i64 + a) as u64),
-                    R_PC64 => put64(p, (address(target, &mut stats)? as i64 + a - pc) as u64),
-                    R_PC32 | R_PLT32 => {
-                        let mut s = address(target, &mut stats)? as i64;
+                let mut stub = |s: u64, buf: &mut Buf| -> Result<u64, String> {
+                    let Target::Outside(name) = target else { return Err(format!("`{}` is out of reach inside the image", name_of(target))) };
+                    let at = self.stubs_at + self.far[&name] * STUB;
+                    if stubs_used.insert(name, base + at as u64).is_none() {
+                        match self.arch {
+                            // jmp *2(%rip); ud2; the 64-bit target
+                            Arch::X86_64 => buf.put(at, &[0xff, 0x25, 2, 0, 0, 0, 0x0f, 0x0b])?,
+                            Arch::Aarch64 => buf.put(at, &a64::VENEER)?,
+                        }
+                        buf.w64(at + 8, s)?;
+                    }
+                    Ok(base + at as u64)
+                };
+                let tls_slot = |target: Target| -> Result<u64, String> {
+                    if let Target::Outside(n) = target {
+                        if outside[n].0 == TLS_MODULE_BASE {
+                            return Ok(base + self.ld_at as u64);
+                        }
+                    }
+                    Ok(base + (self.pairs_at + self.pairs[&target] * pair_len) as u64)
+                };
+                let insn = |buf: &mut Buf, f: &dyn Fn(u32) -> Option<u32>, what: &str| -> Result<(), String> {
+                    let old = buf.r32(site)?;
+                    let new = f(old).ok_or_else(|| format!("`{}` is out of reach of the instruction ({what})", name_of(target)))?;
+                    buf.w32(site, new)
+                };
+                match (self.arch, r.kind) {
+                    (Arch::X86_64, x64::R_64) | (Arch::Aarch64, aa::ABS64) => buf.w64(site, (address(target, &mut stats, host)? as i64 + a) as u64)?,
+                    (Arch::X86_64, x64::R_PC64) | (Arch::Aarch64, aa::PREL64) => buf.w64(site, (address(target, &mut stats, host)? as i64 + a - pc) as u64)?,
+                    (Arch::X86_64, x64::R_PC32 | x64::R_PLT32) => {
+                        let mut s = address(target, &mut stats, host)? as i64;
                         if i32::try_from(s + a - pc).is_err() {
                             // A call to a function more than 2 GiB away goes through a stub here.
-                            let Target::Outside(name) = target else { return Err(format!("`{}` is out of 32-bit reach", name_of(target))) };
-                            let stub = stubs_at + far[&name] * STUB;
-                            if stubs_used.insert(name, stub).is_none() {
-                                // jmp *2(%rip); ud2; the 64-bit target
-                                unsafe { std::ptr::copy_nonoverlapping([0xffu8, 0x25, 2, 0, 0, 0, 0x0f, 0x0b].as_ptr(), stub as *mut u8, 8) };
-                                put64(stub + 8, s as u64);
-                            }
-                            s = stub as i64;
+                            s = stub(s as u64, &mut buf)? as i64;
                         }
-                        put32(p, fits(s + a - pc, "pc-relative")?);
+                        buf.w32(site, fits(s + a - pc, "pc-relative")?)?;
                     }
-                    R_GOTPCREL | R_GOTPCRELX | R_REX_GOTPCRELX => put32(p, fits((got_at + got[&target] * 8) as i64 + a - pc, "offset table")?),
-                    R_TLSGD => put32(p, fits((pairs_at + pairs[&target] * 16) as i64 + a - pc, "thread-local pair")?),
-                    R_TLSLD => put32(p, fits(ld_at as i64 + a - pc, "thread-local pair")?),
-                    R_DTPOFF32 | R_DTPOFF64 => {
+                    (Arch::X86_64, x64::R_GOTPCREL | x64::R_GOTPCRELX | x64::R_REX_GOTPCRELX) => buf.w32(site, fits((base as usize + self.got_at + self.got[&target] * 8) as i64 + a - pc, "offset table")?)?,
+                    (Arch::X86_64, x64::R_TLSGD) => buf.w32(site, fits(tls_slot(target)? as i64 + a - pc, "thread-local pair")?)?,
+                    (Arch::X86_64, x64::R_TLSLD) => buf.w32(site, fits((base as usize + self.ld_at) as i64 + a - pc, "thread-local pair")?)?,
+                    (Arch::X86_64, x64::R_DTPOFF32 | x64::R_DTPOFF64) => {
                         let v = thread_local(target).ok_or_else(|| format!("`{}` is not a thread-local of this image", name_of(target)))? as i64 + a;
-                        if r.kind == R_DTPOFF64 { put64(p, v as u64) } else { put32(p, fits(v, "thread-local offset")?) }
+                        if r.kind == x64::R_DTPOFF64 {
+                            buf.w64(site, v as u64)?
+                        } else {
+                            buf.w32(site, fits(v, "thread-local offset")?)?
+                        }
                     }
-                    R_32 => {
-                        let v = address(target, &mut stats)? as i64 + a;
-                        put32(p, u32::try_from(v).map_err(|_| format!("`{}` does not fit 32 bits: compile the node as position-independent code", name_of(target)))?);
+                    (Arch::X86_64, x64::R_32) => {
+                        let v = address(target, &mut stats, host)? as i64 + a;
+                        buf.w32(site, u32::try_from(v).map_err(|_| format!("`{}` does not fit 32 bits: compile the node as position-independent code", name_of(target)))?)?;
                     }
-                    R_32S => put32(p, fits(address(target, &mut stats)? as i64 + a, "absolute: compile the node as position-independent code")?),
-                    other => return Err(format!("relocation type {other} in `{}` is not one this linker applies", section.name)),
+                    (Arch::X86_64, x64::R_32S) => buf.w32(site, fits(address(target, &mut stats, host)? as i64 + a, "absolute: compile the node as position-independent code")?)?,
+
+                    (Arch::Aarch64, aa::NONE | aa::TLSDESC_CALL) => {}
+                    (Arch::Aarch64, aa::ABS32) => {
+                        let v = address(target, &mut stats, host)? as i64 + a;
+                        buf.w32(site, u32::try_from(v).map_err(|_| format!("`{}` does not fit 32 bits", name_of(target)))?)?;
+                    }
+                    (Arch::Aarch64, aa::PREL32) => buf.w32(site, fits(address(target, &mut stats, host)? as i64 + a - pc, "pc-relative data: the runtime is too far")?)?,
+                    (Arch::Aarch64, aa::CALL26 | aa::JUMP26) => {
+                        let mut s = address(target, &mut stats, host)? as i64;
+                        if a64::branch26(0, s + a - pc).is_none() {
+                            // A call more than 128 MiB away goes through a veneer here.
+                            s = stub(s as u64, &mut buf)? as i64;
+                        }
+                        insn(&mut buf, &|i| a64::branch26(i, s + a - pc), "branch")?;
+                    }
+                    (Arch::Aarch64, aa::ADR_PREL_PG_HI21) => {
+                        let s = (address(target, &mut stats, host)? as i64 + a) as u64;
+                        insn(&mut buf, &|i| a64::adrp(i, s, p), "page address: the runtime is more than 4 GiB away")?;
+                    }
+                    (Arch::Aarch64, aa::ADR_PREL_LO21) => {
+                        let s = address(target, &mut stats, host)? as i64 + a;
+                        insn(&mut buf, &|i| a64::adr(i, s - pc), "adr")?;
+                    }
+                    (Arch::Aarch64, aa::ADD_ABS_LO12_NC | aa::LDST8_ABS_LO12_NC | aa::LDST16_ABS_LO12_NC | aa::LDST32_ABS_LO12_NC | aa::LDST64_ABS_LO12_NC | aa::LDST128_ABS_LO12_NC) => {
+                        let s = (address(target, &mut stats, host)? as i64 + a) as u64;
+                        insn(&mut buf, &|i| a64::lo12(i, s), "low 12 bits, misaligned")?;
+                    }
+                    (Arch::Aarch64, aa::CONDBR19 | aa::LD_PREL_LO19) => {
+                        let s = address(target, &mut stats, host)? as i64 + a;
+                        insn(&mut buf, &|i| a64::imm19(i, s - pc), "19-bit branch")?;
+                    }
+                    (Arch::Aarch64, aa::TSTBR14) => {
+                        let s = address(target, &mut stats, host)? as i64 + a;
+                        insn(&mut buf, &|i| a64::imm14(i, s - pc), "14-bit branch")?;
+                    }
+                    (Arch::Aarch64, aa::ADR_GOT_PAGE) => {
+                        let s = base + (self.got_at + self.got[&target] * 8) as u64;
+                        insn(&mut buf, &|i| a64::adrp(i, s, p), "offset table")?;
+                    }
+                    (Arch::Aarch64, aa::LD64_GOT_LO12_NC) => {
+                        let s = base + (self.got_at + self.got[&target] * 8) as u64;
+                        insn(&mut buf, &|i| a64::lo12(i, s), "offset table")?;
+                    }
+                    (Arch::Aarch64, aa::TLSDESC_ADR_PAGE21) => {
+                        let s = (tls_slot(target)? as i64 + a) as u64;
+                        insn(&mut buf, &|i| a64::adrp(i, s, p), "thread-local descriptor")?;
+                    }
+                    (Arch::Aarch64, aa::TLSDESC_LD64_LO12 | aa::TLSDESC_ADD_LO12) => {
+                        let s = (tls_slot(target)? as i64 + a) as u64;
+                        insn(&mut buf, &|i| a64::lo12(i, s), "thread-local descriptor")?;
+                    }
+                    (Arch::Aarch64, aa::TLSLD_ADD_DTPREL_HI12 | aa::TLSLD_ADD_DTPREL_LO12_NC) => {
+                        let v = (thread_local(target).ok_or_else(|| format!("`{}` is not a thread-local of this image", name_of(target)))? as i64 + a) as u64;
+                        if r.kind == aa::TLSLD_ADD_DTPREL_HI12 {
+                            insn(&mut buf, &|i| a64::hi12(i, v), "thread-local offset")?;
+                        } else {
+                            // The ADD form: no scale.
+                            insn(&mut buf, &|i| Some((i & 0xffc0_03ff) | (((v & 0xfff) as u32) << 10)), "thread-local offset")?;
+                        }
+                    }
+                    (_, other) => return Err(format!("relocation type {other} in `{}` is not one this linker applies", section.name)),
                 }
             }
         }
         stats.stubs = stubs_used.len();
 
-        // 6. What the host may look up: the defined global symbols.
-        for (name, (o, i)) in &globals {
+        // What the host may look up: the defined global symbols.
+        let mut exports = HashMap::new();
+        for (name, (o, i)) in &self.globals {
             if !matches!(objects[*o].symbols[*i].kind, STT_SECTION | STT_FILE | STT_TLS) {
-                if let Ok(addr) = address(Target::Here(*o, *i), &mut stats) {
-                    image.exports.insert(name.to_string(), addr);
+                if let Ok(addr) = address(Target::Here(*o, *i), &mut stats, host) {
+                    exports.insert(name.to_string(), addr);
                 }
             }
         }
-
-        // 7. Seal: code is never writable and executable at once.
-        // SAFETY: the two ranges are whole pages of the mapping.
-        unsafe {
-            if lens[0] > 0 && libc::mprotect(zone_base[0] as *mut c_void, lens[0], libc::PROT_READ | libc::PROT_EXEC) != 0 {
-                return Err(format!("the system refused executable memory: {}", std::io::Error::last_os_error()));
-            }
-            if lens[1] > 0 && libc::mprotect(zone_base[1] as *mut c_void, lens[1], libc::PROT_READ) != 0 {
-                return Err(format!("mprotect: {}", std::io::Error::last_os_error()));
-            }
-        }
-        for s in objects.iter().flat_map(|o| o.sections.iter()).filter(|s| s.unwind && unwind) {
-            stats.unwind_entries += entries(s.addr, s.size);
-            // SAFETY: a relocated `.eh_frame` with a zero terminator after it, alive until `drop`.
-            unsafe { __register_frame(s.addr as *const u8) };
-            image.eh_frames.push(s.addr);
-        }
+        let eh_frames: Vec<(usize, usize)> = objects.iter().flat_map(|o| o.sections.iter()).filter(|s| s.unwind).map(|s| (s.at, s.size)).collect();
+        stats.unwind_entries = eh_frames.iter().map(|(at, size)| entries(buf.0, *at, *size)).sum();
         // An image that can leave code running, or a pointer into itself, stays mapped.
-        stats.pinned = (tls_size > 0)
+        stats.pinned = (self.tls_size > 0)
             .then(|| "it declares a thread-local, whose destructor can run at any thread's exit".to_string())
             .or_else(|| resolved.keys().find_map(|n| crate::outlives(outside[*n].0)).map(str::to_string));
-        image.stats = stats;
-        Ok(image)
-    }
-
-    /// The address of a global symbol the image defines.
-    pub fn symbol(&self, name: &str) -> Option<*const u8> {
-        self.exports.get(name).map(|a| *a as *const u8)
-    }
-
-    pub fn stats(&self) -> &Stats {
-        &self.stats
-    }
-
-    /// The mapping: where it starts and how long it is.
-    pub fn range(&self) -> (usize, usize) {
-        (self.base, self.len)
+        Ok(Linked { exports, eh_frames, stats })
     }
 }
 
 /// The records of an `.eh_frame` section (CIEs and FDEs together): a count for the log.
-fn entries(addr: usize, size: usize) -> usize {
-    let (mut at, mut n) = (0, 0);
-    while at + 4 <= size {
-        let len = unsafe { ((addr + at) as *const u32).read_unaligned() } as usize;
+fn entries(image: &[u8], at: usize, size: usize) -> usize {
+    let (mut off, mut n) = (0, 0);
+    while off + 4 <= size {
+        let len = u32::from_le_bytes(image[at + off..at + off + 4].try_into().unwrap()) as usize;
         if len == 0 {
             break;
         }
-        at += 4 + len;
+        off += 4 + len;
         n += 1;
     }
     n
 }
 
-impl Drop for Image {
-    fn drop(&mut self) {
-        if self.stats.pinned.is_some() {
-            return;
-        }
-        // SAFETY: the frames were registered by `load`; the range is the mapping `load` made.
-        // The range stays reserved with no access, so a stale pointer into it faults and no later
-        // mapping can land there.
-        unsafe {
-            for frame in &self.eh_frames {
-                __deregister_frame(*frame as *const u8);
+#[cfg(target_os = "linux")]
+pub mod os {
+    use super::{Host, Plan};
+    use crate::tls;
+    use crate::{Arch, Stats, PAGE};
+    use std::collections::HashMap;
+    use std::ffi::{c_void, CString};
+    use std::path::Path;
+
+    extern "C" {
+        // libgcc's registry of unwind tables that no loaded library owns.
+        fn __register_frame(begin: *const u8);
+        fn __deregister_frame(begin: *const u8);
+    }
+
+    /// The libraries a node object is linked against: files goofi ships, opened by the system loader.
+    pub struct Runtime {
+        /// Each library's handle and the range its image occupies.
+        libraries: Vec<(*mut c_void, usize, usize)>,
+    }
+
+    // The handles are process-wide and never closed.
+    unsafe impl Send for Runtime {}
+    unsafe impl Sync for Runtime {}
+
+    impl Runtime {
+        pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
+            let mut libraries = Vec::new();
+            for path in paths {
+                let path = path.as_ref();
+                let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+                // SAFETY: a plain dlopen; the symbols are bound now and stay private to the handle.
+                let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                if handle.is_null() {
+                    let why = unsafe { std::ffi::CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
+                    return Err(format!("{}: {why}", path.display()));
+                }
+                let (lo, hi) = extent(handle).ok_or_else(|| format!("{}: no program headers", path.display()))?;
+                libraries.push((handle, lo, hi));
             }
-            libc::mmap(self.base as *mut c_void, self.len, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE, -1, 0);
+            Ok(Runtime { libraries })
+        }
+
+        /// An export of the runtime libraries, by its exact name.
+        pub fn symbol(&self, name: &str) -> Option<*const u8> {
+            self.find(name).filter(|f| f.1).map(|f| f.0 as *const u8)
+        }
+
+        /// The address of `name` in a runtime library, and whether that library itself defines it
+        /// (a handle also answers for the C library it depends on). The C symbols a library lends
+        /// (`goofi_rt_c_symbol`: the compiler builtins it links, which it does not export) come
+        /// next, then the process's own.
+        fn find(&self, name: &str) -> Option<(usize, bool)> {
+            let c = CString::new(name).ok()?;
+            for (handle, lo, hi) in &self.libraries {
+                let addr = unsafe { libc::dlsym(*handle, c.as_ptr()) } as usize;
+                if addr != 0 {
+                    return Some((addr, addr >= *lo && addr < *hi));
+                }
+            }
+            for (handle, ..) in &self.libraries {
+                let lend = unsafe { libc::dlsym(*handle, c"goofi_rt_c_symbol".as_ptr()) };
+                if !lend.is_null() {
+                    // SAFETY: the runtime's table of C symbols, which takes a NUL-terminated name.
+                    let lend = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const libc::c_char) -> *const c_void>(lend) };
+                    let addr = unsafe { lend(c.as_ptr()) } as usize;
+                    if addr != 0 {
+                        return Some((addr, false));
+                    }
+                }
+            }
+            let addr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c.as_ptr()) } as usize;
+            (addr != 0).then_some((addr, false))
+        }
+
+        fn low(&self) -> Option<usize> {
+            self.libraries.iter().map(|l| l.1).min()
+        }
+    }
+
+    /// The address range of a loaded library, from its link map and program headers.
+    fn extent(handle: *mut c_void) -> Option<(usize, usize)> {
+        #[repr(C)]
+        struct LinkMap {
+            addr: usize,
+            name: *const libc::c_char,
+        }
+        let mut map: *const LinkMap = std::ptr::null();
+        // SAFETY: RTLD_DI_LINKMAP stores a `link_map *`.
+        if unsafe { libc::dlinfo(handle, libc::RTLD_DI_LINKMAP, &mut map as *mut _ as *mut c_void) } != 0 || map.is_null() {
+            return None;
+        }
+        struct Find {
+            base: usize,
+            range: Option<(usize, usize)>,
+        }
+        unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
+            let find = &mut *(data as *mut Find);
+            let info = &*info;
+            if info.dlpi_addr as usize != find.base {
+                return 0;
+            }
+            let (mut lo, mut hi) = (usize::MAX, 0);
+            for i in 0..info.dlpi_phnum as usize {
+                let ph = &*info.dlpi_phdr.add(i);
+                if ph.p_type == libc::PT_LOAD {
+                    lo = lo.min(find.base + ph.p_vaddr as usize);
+                    hi = hi.max(find.base + (ph.p_vaddr + ph.p_memsz) as usize);
+                }
+            }
+            find.range = Some((lo, hi));
+            1
+        }
+        let mut find = Find { base: unsafe { (*map).addr }, range: None };
+        unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
+        find.range
+    }
+
+    struct Live<'a>(&'a Runtime);
+
+    impl Host for Live<'_> {
+        fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+            self.0.find(name).map(|(a, r)| (a as u64, r))
+        }
+        fn tls_template(&mut self, bytes: Vec<u8>, align: usize) -> u64 {
+            (tls::EMULATED | tls::register(tls::Template { bytes, align })) as u64
+        }
+        fn tls_runtime(&mut self, name: &str) -> Option<(u64, u64)> {
+            let (addr, _) = self.0.find(name)?;
+            tls::locate(addr).map(|(m, o)| (m as u64, o as u64))
+        }
+        fn tls_entry(&mut self) -> u64 {
+            tls::entry() as u64
+        }
+    }
+
+    /// One crate's objects, linked and mapped. Dropping it unmaps it, unless it is pinned.
+    pub struct Image {
+        base: usize,
+        len: usize,
+        eh_frames: Vec<usize>,
+        exports: HashMap<String, u64>,
+        stats: Stats,
+    }
+
+    // The mapping is plain memory; what runs in it is the caller's contract.
+    unsafe impl Send for Image {}
+    unsafe impl Sync for Image {}
+
+    /// A fresh writable mapping of `len` bytes, below the runtime library when the system has a
+    /// hole there, so that calls into the runtime are direct.
+    fn map(rt: &Runtime, len: usize) -> Result<usize, String> {
+        const STEP: usize = 64 << 20;
+        let anon = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        let hints = rt.low().into_iter().flat_map(|low| (1..8).filter_map(move |k| low.checked_sub(len + k * STEP)));
+        for hint in hints.chain(std::iter::once(0)) {
+            let hint = hint & !(PAGE - 1);
+            // SAFETY: a fresh private mapping; with a hint and no MAP_FIXED it never replaces one.
+            let at = unsafe { libc::mmap(hint as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE, anon, -1, 0) };
+            if at == libc::MAP_FAILED {
+                continue;
+            }
+            if hint == 0 || at as usize == hint {
+                return Ok(at as usize);
+            }
+            unsafe { libc::munmap(at, len) };
+        }
+        Err(format!("mmap of {len} bytes failed: {}", std::io::Error::last_os_error()))
+    }
+
+    /// The instruction cache of AArch64 does not see what the data side wrote: clean the data
+    /// cache to the point of unification and drop the stale instructions, line by line.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn sync_icache(start: usize, len: usize) {
+        let ctr: u64;
+        std::arch::asm!("mrs {}, ctr_el0", out(reg) ctr);
+        let dline = 4usize << ((ctr >> 16) & 0xf);
+        let iline = 4usize << (ctr & 0xf);
+        let mut at = start & !(dline - 1);
+        while at < start + len {
+            std::arch::asm!("dc cvau, {}", in(reg) at);
+            at += dline;
+        }
+        std::arch::asm!("dsb ish");
+        at = start & !(iline - 1);
+        while at < start + len {
+            std::arch::asm!("ic ivau, {}", in(reg) at);
+            at += iline;
+        }
+        std::arch::asm!("dsb ish", "isb");
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    unsafe fn sync_icache(_start: usize, _len: usize) {}
+
+    impl Image {
+        /// Link `objects`, the ELF relocatable objects of one crate, against `rt`.
+        pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
+            Image::load_with(objects, rt, true)
+        }
+
+        /// [`Image::load`], with the unwind tables registered or (`unwind` false) left out: the
+        /// broken variant of the panic fixture, where a panic in the image cannot unwind.
+        pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
+            let plan = Plan::new(objects)?;
+            let here = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
+            if plan.arch != here {
+                return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
+            }
+            let len = plan.size();
+            let base = map(rt, len)?;
+            // From here a failure drops `image`, which gives the mapping back.
+            let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default() };
+            // SAFETY: `base` is `len` fresh, zeroed, writable bytes that only this function knows.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
+            let linked = plan.write(base as u64, bytes, &mut Live(rt))?;
+            image.exports = linked.exports;
+            image.stats = linked.stats;
+            // Seal: code is never writable and executable at once.
+            // SAFETY: the two ranges are whole pages of the mapping.
+            unsafe {
+                if plan.text > 0 && libc::mprotect(base as *mut c_void, plan.text, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+                    return Err(format!("the system refused executable memory: {}", std::io::Error::last_os_error()));
+                }
+                if plan.ro > 0 && libc::mprotect((base + plan.text) as *mut c_void, plan.ro, libc::PROT_READ) != 0 {
+                    return Err(format!("mprotect: {}", std::io::Error::last_os_error()));
+                }
+                sync_icache(base, plan.text);
+            }
+            if unwind {
+                for (at, _) in linked.eh_frames {
+                    // SAFETY: a relocated `.eh_frame` with a zero terminator after it, alive until `drop`.
+                    unsafe { __register_frame((base + at) as *const u8) };
+                    image.eh_frames.push(base + at);
+                }
+            }
+            Ok(image)
+        }
+
+        /// The address of a global symbol the image defines.
+        pub fn symbol(&self, name: &str) -> Option<*const u8> {
+            self.exports.get(name).map(|a| *a as *const u8)
+        }
+
+        pub fn stats(&self) -> &Stats {
+            &self.stats
+        }
+
+        /// The mapping: where it starts and how long it is.
+        pub fn range(&self) -> (usize, usize) {
+            (self.base, self.len)
+        }
+    }
+
+    impl Drop for Image {
+        fn drop(&mut self) {
+            if self.stats.pinned.is_some() {
+                return;
+            }
+            // SAFETY: the frames were registered by `load`; the range is the mapping `load` made.
+            // The range stays reserved with no access, so a stale pointer into it faults and no
+            // later mapping can land there.
+            unsafe {
+                for frame in &self.eh_frames {
+                    __deregister_frame(*frame as *const u8);
+                }
+                libc::mmap(self.base as *mut c_void, self.len, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE, -1, 0);
+            }
         }
     }
 }

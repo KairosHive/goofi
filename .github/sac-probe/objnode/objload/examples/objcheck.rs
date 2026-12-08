@@ -1,0 +1,98 @@
+//! objcheck: link the objects of a directory against made-up addresses, for any target: what a
+//! machine without that target's system can check of the objects rustc makes for it. Every
+//! section, symbol and relocation is one the linker takes; the names wanted from outside.
+//! usage: objcheck <dir of .o> [near|far]
+//!   near: the runtime 64 MiB above the image (the placement the loader asks for)
+//!   far:  the runtime 6 GiB above the image (beyond the reach of every short form)
+use std::collections::BTreeSet;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let far = args.get(1).is_some_and(|a| a == "far");
+    let mut paths: Vec<_> = std::fs::read_dir(&args[0]).expect("the directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
+    paths.sort();
+    let files: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).expect("an object")).collect();
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let base = 0x7ff8_1000_0000u64;
+    let start = base + if far { 0x1_8000_0000 } else { 0x400_0000 };
+    let mut fake = Fake { next: start, c: BTreeSet::new(), unknown: BTreeSet::new(), system: objload::System::Linux };
+    let head = slices.first().map(|f| &f[..4]).unwrap_or(&[]);
+    let result = if head == b"\x7fELF" {
+        objload::elf::Plan::new(&slices).and_then(|plan| {
+            let mut image = vec![0u8; plan.size()];
+            plan.write(base, &mut image, &mut fake).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
+        })
+    } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
+        fake.system = objload::System::Macos;
+        objload::macho::Plan::new(&slices).and_then(|plan| {
+            let mut image = vec![0u8; plan.size()];
+            // The data mapping lies just above the code mapping.
+            let data = base + plan.text as u64 + 0x10_0000;
+            plan.write(base, data, &mut image, &mut fake).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
+        })
+    } else {
+        fake.system = objload::System::Windows;
+        objload::coff::Plan::new(&slices).and_then(|plan| {
+            let mut image = vec![0u8; plan.size()];
+            plan.write(base, &mut image, &mut |name| fake.lookup(name)).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
+        })
+    };
+    match result {
+        Ok((s, exports)) => println!(
+            "{}: {} objects LINK: text {} ro {} rw {}, {} sections, {} relocations, {} of the runtime, {} C, {} slots, {} stubs, {} unwind entries, {} without DWARF unwind, tls {}; entries: {:?}",
+            args[0], files.len(), s.text, s.ro, s.rw, s.sections, s.relocations, s.from_runtime, s.from_system, s.got_slots, s.stubs, s.unwind_entries, s.no_dwarf, s.tls,
+            exports.iter().filter(|k| k.starts_with("goofi_") || k.starts_with("probe_")).collect::<BTreeSet<_>>()
+        ),
+        Err(e) => println!("{}: REFUSED: {e}", args[0]),
+    }
+    println!("  C and system names: {}", fake.c.into_iter().collect::<Vec<_>>().join(" "));
+    println!("  names not on the list (only an error when a relocation uses one): {}", fake.unknown.into_iter().collect::<Vec<_>>().join(" "));
+}
+
+struct Fake {
+    next: u64,
+    c: BTreeSet<String>,
+    unknown: BTreeSet<String>,
+    system: objload::System,
+}
+
+impl Fake {
+    fn lookup(&mut self, name: &str) -> Option<(u64, bool)> {
+        self.next += 64;
+        // The runtime's own C exports: the emulated-TLS entry and its bridge.
+        if objload::rust_symbol(name) || name == objload::elf::BRIDGE_FN || name == "__emutls_get_address" {
+            Some((self.next, true))
+        } else if objload::system_symbol(name, self.system) {
+            self.c.insert(name.to_string());
+            Some((self.next, false))
+        } else {
+            self.unknown.insert(name.to_string());
+            None
+        }
+    }
+}
+
+impl objload::elf::Host for Fake {
+    fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+        self.lookup(name)
+    }
+    fn tls_template(&mut self, _bytes: Vec<u8>, _align: usize) -> u64 {
+        1 << 63
+    }
+    fn tls_runtime(&mut self, name: &str) -> Option<(u64, u64)> {
+        objload::rust_symbol(name).then_some((1, 64))
+    }
+    fn tls_entry(&mut self) -> u64 {
+        self.next += 64;
+        self.next
+    }
+}
+
+impl objload::macho::Host for Fake {
+    fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+        self.lookup(name)
+    }
+    fn tlv(&mut self, name: &str) -> Option<u64> {
+        self.lookup(name).map(|f| f.0)
+    }
+}

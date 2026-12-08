@@ -36,7 +36,9 @@
 #                                              add NAME to `system_symbol` in objload/src/lib.rs after review
 #     "FAILED: the link in memory: VirtualProtect: os error N"       the policy refused executable memory
 #     "FAILED: the link in memory: RtlAddFunctionTable ..."          the unwind table was refused
-#     "in reach of the runtime Some(false)"     no free memory within 2 GiB of the runtime DLL was found
+#     "in reach of the runtime Some(false)"     no free memory within 1.75 GiB of the runtime DLL was found
+#                                              (x64 reaches 2 GiB, ARM64 ADRP 4 GiB; calls go through stubs)
+#   On ARM64 the unwind table is 8-byte .pdata entries (packed or .xdata); `stubs` are veneers.
 #     exit=-1073741819 (0xC0000005) or another NTSTATUS: the linked code crashed; the lines before it
 #                                              in the `said` list show the last call that answered
 
@@ -69,8 +71,9 @@ function ObjNode-Build([string]$wrapper, [string]$name, [string]$sdk, [string[]]
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
 function ObjNode-Prepare {
     $triple = ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
-    if ($triple -notlike 'x86_64-*') {
-        Say "objnode: the loader has no backend for $triple yet; this part is skipped on this runner"
+    # The loader links COFF objects for x64 and for ARM64 (Windows on Arm): the same lines run on both.
+    if ($triple -notin 'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc') {
+        Say "objnode: the loader has no backend for $triple; this part is skipped on this runner"
         return
     }
     $cert = Test-Signer

@@ -6,3 +6,6 @@ publish = false
 
 [dependencies]
 objload = { path = "../../objload" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

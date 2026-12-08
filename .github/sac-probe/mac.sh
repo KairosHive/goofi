@@ -171,3 +171,6 @@ for pair in signal:signal/Fft.rs audio:audio/Reverb.rs audio:audio/Gain.rs; do
     five "one rustc call, $name" node_build "$engine" "$file" "$out/$name.wasm"
     five "hardened host runs $name" "$out/probe-hardened" node "$out/$name.wasm"
 done
+
+# A node as native objects linked in MAP_JIT memory, per entitlement set.
+source "$here/objnode/mac/mac-fragment.sh"

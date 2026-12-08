@@ -1,0 +1,109 @@
+# The object-loader probe on macOS: a node as NATIVE code that is never a file macOS loads.
+#
+# goofi's own rustc compiles a node file to relocatable Mach-O objects (`--emit=obj`: no linker
+# runs, no dylib is made), and the signed host links them in memory against ONE signed runtime
+# dylib (std and the SDK as a Rust dylib). The code goes into `MAP_JIT` memory: written with
+# `pthread_jit_write_protect_np(0)` on Apple silicon, then made executable for the thread again.
+# The unwind data is each FDE of `__eh_frame`, given to `__register_frame` one at a time.
+#
+# Where the files go in the repository:
+#     .github/sac-probe/objnode/objload/        the loader crate (ELF, COFF and Mach-O backends)
+#     .github/sac-probe/objnode/win/            the workspace: sdk, rt, host (`objhost`), node/
+#     .github/sac-probe/objnode/mac/            this fragment
+#
+# Use: at the end of mac.sh, after `five`, `say`, `entitlements`, `$here` and `$out` exist:
+#     source "$here/objnode/mac/mac-fragment.sh"
+#
+# How to read the output. Each line is `[label] xN :: <one answer> exit=N`; the answer has no
+# address in it, so five equal runs are one line with x5.
+#   EXPECTED on a Mac that applies the hardened runtime:
+#     [objnode linker: ...]        x5 :: linked N object(s): ... :: version 7; a[...] -> [...];
+#                                  a[1.0] -> Err("panic: boom at call 2"); ... :: unloaded exit=0
+#     [objnode hardened: ...]      x5 :: FAILED: the link in memory: mmap(MAP_JIT) ... exit=1
+#                                  (the BROKEN variant: no allow-jit entitlement)
+#     [objnode jit: ...]           x5 :: linked ... :: unloaded exit=0
+#     [objnode uem: ...]           x5 :: linked ... :: unloaded exit=0
+#     [objnode forced*: ...]       the same as the variant without `forced`
+#     ... the runtime library: ... different Team IDs   library validation refused the ad hoc
+#                                  runtime dylib; the `jit-dlv` variant tells this apart. A release
+#                                  signs host and runtime with one Developer ID, which passes.
+#   On a runner with System Integrity Protection off the hardened runtime is not applied, and
+#   every variant may answer like `linker`: then the `forced` lines are the ones to read.
+#   Other answers name the step:
+#     "FAILED: the link in memory: `NAME` is neither a symbol ..."   a C symbol not on the list of
+#                                  `objload::system_symbol` (System::Macos): review, then add it
+#     exit=134 after "a[1.0]"      a panic was not caught: the unwind registration did not work
+
+objsrc="$here/objnode/win"
+objdir="$out/objnode"
+mkdir -p "$objdir"
+
+say '==== objnode: a node as native objects, linked in MAP_JIT memory by the signed host ===='
+CARGO_TARGET_DIR="$objdir/t" cargo build --release --manifest-path "$objsrc/Cargo.toml" >"$objdir/build.log" 2>&1
+say "objnode: cargo build of host, sdk and runtime: exit=$?"
+tail -3 "$objdir/build.log"
+objrel="$objdir/t/release"
+objrt="$objrel/libprobe_rt.dylib"
+objsdk="$(ls "$objrel"/deps/libprobe_sdk-*.rlib | head -1)"
+codesign --force --sign - "$objrt"
+say "objnode: runtime dylib: $(codesign -dv "$objrt" 2>&1 | grep -E '^(Signature|TeamIdentifier)' | tr '\n' ' ')"
+
+# ONE rustc call with no developer tools in reach: a wrapper to objects, one per codegen unit.
+# `--emit-dwarf-unwind=always` gives most functions an FDE (Apple's default is compact unwind
+# alone, which `__register_frame` cannot take); the loader counts the functions still without.
+objsysroot="$(rustc --print sysroot)"
+objbuild() {
+    local wrapper="$1" name="$2" dir="$3"
+    shift 3
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    env -i HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent RUSTC_BOOTSTRAP=1 \
+        "$objsysroot/bin/rustc" --edition 2021 --crate-name "$name" --crate-type cdylib --emit=obj \
+        -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C llvm-args=--emit-dwarf-unwind=always "$@" \
+        --extern "probe_sdk=$objsdk" -L "dependency=$objrel/deps" --out-dir "$dir" "$wrapper" || return
+    printf '%s object files, %s other files\n' "$(ls "$dir"/*.o | wc -l | tr -d ' ')" "$(ls "$dir" | grep -cv '\.o$')"
+}
+
+# The broken variant beside the objects: the same node as a dylib made on this machine.
+rustc --edition 2021 --crate-name probe --crate-type cdylib -C opt-level=3 -C "link-arg=$objrt" -C "link-arg=-Wl,-rpath,$objrel" \
+    --extern "probe_sdk=$objsdk" -L "dependency=$objrel/deps" -o "$objdir/probe-node.dylib" "$objsrc/node/probe_wrap.rs"
+say "objnode: the node as a dylib: exit=$?"
+
+five 'objnode: one rustc call, no linker: the probe node to objects' objbuild "$objsrc/node/probe_wrap.rs" probe "$objdir/probe"
+five 'objnode: one rustc call: an object for another build of the runtime' objbuild "$objsrc/node/probestale_wrap.rs" probestale "$objdir/probestale"
+five 'objnode: one rustc call: a node with its own thread_local' objbuild "$objsrc/node/probetls_wrap.rs" probetls "$objdir/probetls"
+five 'objnode: one rustc call: own thread_local, emulated TLS' objbuild "$objsrc/node/probetls_wrap.rs" probetls "$objdir/probetls-emu" -Z tls-model=emulated
+
+# name, then the entitlements; `options` names the code-signing flags. `linker` keeps the
+# signature the linker made: no hardened runtime.
+objvariant() {
+    local name="$1"
+    shift
+    cp "$objrel/objhost" "$objdir/objhost-$name"
+    if [ "$name" != linker ]; then
+        entitlements "objnode-$name" "$@"
+        codesign --force --sign - --options "${options:-runtime}" --entitlements "$out/objnode-$name.plist" "$objdir/objhost-$name" ||
+            say "codesign refused the options ${options:-runtime}"
+    fi
+    say "---- objnode variant $name (${options:-runtime}): $* ----"
+    codesign -dv "$objdir/objhost-$name" 2>&1 | grep -E 'flags|Signature'
+}
+objvariant linker
+objvariant hardened
+objvariant jit allow-jit
+objvariant uem allow-unsigned-executable-memory
+objvariant jit-dlv allow-jit disable-library-validation
+options=runtime,enforcement,kill,hard objvariant forced
+options=runtime,enforcement,kill,hard objvariant forced-jit allow-jit
+options=runtime,enforcement,kill,hard objvariant forced-uem allow-unsigned-executable-memory
+
+for name in linker hardened jit uem jit-dlv forced forced-jit forced-uem; do
+    h="$objdir/objhost-$name"
+    five "objnode $name: links the objects in MAP_JIT memory and calls the node" "$h" obj "$objrt" "$objdir/probe"
+    five "objnode $name: BROKEN the node as a dylib built on this machine" "$h" dll "$objdir/probe-node.dylib" probe_version
+done
+h="$objdir/objhost-jit"
+five 'objnode jit: BROKEN no unwind registration (a panic cannot be caught)' "$h" obj-no-unwind "$objrt" "$objdir/probe"
+five 'objnode jit: BROKEN object of another build of the runtime (refused by its tag)' "$h" obj "$objrt" "$objdir/probestale"
+five 'objnode jit: REFUSAL own thread_local, native TLS (Mach-O: not linked)' "$h" obj "$objrt" "$objdir/probetls"
+five 'objnode jit: own thread_local, emulated TLS' "$h" obj "$objrt" "$objdir/probetls-emu"

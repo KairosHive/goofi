@@ -1,4 +1,4 @@
-//! COFF x86-64: the objects `rustc --emit=obj` makes for Windows, linked in memory.
+//! COFF, x86-64 and ARM64: the objects `rustc --emit=obj` makes for Windows, linked in memory.
 //!
 //! `Plan` is plain byte work (parse, lay out, relocate) and builds on every system, so the
 //! objects of the Windows targets can be linked against made-up addresses in a Linux test.
@@ -8,10 +8,11 @@
 //! the unwind table and the `__imp_` pointer slots), writable data. Windows unwind data is
 //! relative to an image base, and the base of the mapping is that base.
 
-use crate::{up, Bytes, Stats, PAGE};
+use crate::{a64, up, Arch, Bytes, Stats, PAGE};
 use std::collections::HashMap;
 
 const MACHINE_AMD64: u16 = 0x8664;
+const MACHINE_ARM64: u16 = 0xaa64;
 
 const SCN_CODE: u32 = 0x20;
 const SCN_BSS: u32 = 0x80;
@@ -32,10 +33,33 @@ const REL_ADDR32NB: u16 = 3;
 const REL_REL32: u16 = 4;
 const REL_REL32_5: u16 = 9;
 
-/// `jmp *2(%rip); ud2; .quad target`: a call or an unwind handler more than 2 GiB away.
+mod arm {
+    pub const ABSOLUTE: u16 = 0;
+    pub const ADDR32: u16 = 1;
+    pub const ADDR32NB: u16 = 2;
+    pub const BRANCH26: u16 = 3;
+    pub const PAGEBASE_REL21: u16 = 4;
+    pub const REL21: u16 = 5;
+    pub const PAGEOFFSET_12A: u16 = 6;
+    pub const PAGEOFFSET_12L: u16 = 7;
+    pub const ADDR64: u16 = 0xe;
+    pub const BRANCH19: u16 = 0xf;
+    pub const BRANCH14: u16 = 0x10;
+    pub const REL32: u16 = 0x11;
+}
+
+/// A call or an unwind handler out of reach goes through a stub in the image: on x86-64
+/// `jmp *2(%rip); ud2; .quad target`, on ARM64 `ldr x16, #8; br x16; .quad target`.
 const STUB: usize = 16;
-/// One RUNTIME_FUNCTION: begin, end, unwind info, each relative to the image base.
-const PDATA: usize = 12;
+
+/// One RUNTIME_FUNCTION, relative to the image base: x86-64 begin, end, unwind info (12
+/// bytes); ARM64 begin and unwind info or packed unwind data (8 bytes).
+fn pdata_len(arch: Arch) -> usize {
+    match arch {
+        Arch::X86_64 => 12,
+        Arch::Aarch64 => 8,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Zone {
@@ -70,6 +94,7 @@ struct Symbol<'a> {
 }
 
 struct Object<'a> {
+    arch: Arch,
     bytes: Bytes<'a>,
     sections: Vec<Section<'a>>,
     /// By symbol table index; the auxiliary records of a symbol are `None`.
@@ -87,9 +112,12 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
     if machine == 0 && count == 0xffff {
         return Err("a big-object COFF file: build the node with fewer sections for each unit".into());
     }
-    if machine != MACHINE_AMD64 {
-        return Err(format!("not a COFF object for x86-64 (machine {machine:#x})"));
-    }
+    let arch = match machine {
+        MACHINE_AMD64 => Arch::X86_64,
+        MACHINE_ARM64 => Arch::Aarch64,
+        _ => return Err(format!("not a COFF object for x86-64 or ARM64 (machine {machine:#x})")),
+    };
+    let pdata = pdata_len(arch);
     if b.u16(16)? != 0 {
         return Err("the file has an optional header: an image, not a relocatable object".into());
     }
@@ -132,7 +160,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
             0 => 16,
             n => 1usize << (n - 1),
         };
-        if zone == Zone::Pdata && (size % PDATA != 0 || align > 4) {
+        if zone == Zone::Pdata && (size % pdata != 0 || align > 4) {
             return Err(format!("section `{name}`: {size} bytes with alignment {align} is not an unwind table"));
         }
         sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0 });
@@ -160,11 +188,12 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         symbols.extend((0..aux).map(|_| None));
         i += 1 + aux;
     }
-    Ok(Object { bytes: b, sections, symbols })
+    Ok(Object { arch, bytes: b, sections, symbols })
 }
 
 /// The parsed objects with every section placed: what the image needs before memory exists.
 pub struct Plan<'a> {
+    pub arch: Arch,
     objects: Vec<Object<'a>>,
     /// Global definitions: name to (object, symbol index). The first definition wins, which is
     /// right for the COMDAT copies rustc makes.
@@ -197,6 +226,11 @@ enum Target {
 impl<'a> Plan<'a> {
     pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
         let mut objects = files.iter().map(|f| parse(f)).collect::<Result<Vec<_>, _>>()?;
+        let arch = objects.first().ok_or("no object")?.arch;
+        if objects.iter().any(|o| o.arch != arch) {
+            return Err("the objects are for two processors".into());
+        }
+        let pdata_len = pdata_len(arch);
         let mut defs = HashMap::new();
         for (o, object) in objects.iter().enumerate() {
             for (s, symbol) in object.symbols.iter().enumerate() {
@@ -234,8 +268,8 @@ impl<'a> Plan<'a> {
         let pdata_base = up(cursor, 4);
         cursor = pdata_base;
         place(&mut objects, Zone::Pdata, &mut cursor);
-        let pdata = (pdata_base, (cursor - pdata_base) / PDATA);
-        if cursor != pdata_base + pdata.1 * PDATA {
+        let pdata = (pdata_base, (cursor - pdata_base) / pdata_len);
+        if cursor != pdata_base + pdata.1 * pdata_len {
             return Err("the unwind sections do not pack into one table".into());
         }
         let slot_base = up(cursor, 8);
@@ -243,7 +277,7 @@ impl<'a> Plan<'a> {
         cursor = text + ro;
         place(&mut objects, Zone::Rw, &mut cursor);
         let rw = up(cursor, PAGE) - text - ro;
-        Ok(Plan { objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata })
+        Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata })
     }
 
     /// Bytes of the whole image.
@@ -311,7 +345,10 @@ impl<'a> Plan<'a> {
                     if kind == REL_ABSOLUTE {
                         continue;
                     }
-                    let width = if kind == REL_ADDR64 { 8 } else { 4 };
+                    if self.arch == Arch::Aarch64 && kind == arm::ADDR64 && (va.checked_add(8).is_none_or(|end| end > section.size) || section.data.is_none()) {
+                        return Err(format!("a relocation of `{}` is outside the section", section.name));
+                    }
+                    let width = if kind == REL_ADDR64 && self.arch == Arch::X86_64 { 8 } else { 4 };
                     if va.checked_add(width).is_none_or(|end| end > section.size) || section.data.is_none() {
                         return Err(format!("a relocation of `{}` is outside the section", section.name));
                     }
@@ -357,12 +394,79 @@ impl<'a> Plan<'a> {
                     let mut stub = |i: usize, addr: u64, image: &mut [u8]| {
                         *stubs[i].get_or_insert_with(|| {
                             let at = self.stub_base + i * STUB;
-                            image[at..at + 8].copy_from_slice(&[0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x0b]);
+                            image[at..at + 8].copy_from_slice(match self.arch {
+                                Arch::X86_64 => &[0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x0b],
+                                Arch::Aarch64 => &a64::VENEER,
+                            });
                             image[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
                             base + at as u64
                         })
                     };
 
+                    if self.arch == Arch::Aarch64 {
+                        let addr = match target {
+                            Target::Inside(a) | Target::Outside(_, a) => a,
+                        };
+                        let old = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
+                        let fail = |what: &str| format!("`{}` is out of reach of the instruction ({what}) in `{}`", symbol.name, section.name);
+                        let new = match kind {
+                            arm::ABSOLUTE => old,
+                            arm::ADDR64 => {
+                                if va + 8 > section.size {
+                                    return Err(format!("a relocation of `{}` is outside the section", section.name));
+                                }
+                                let addend = u64::from_le_bytes(image[site..site + 8].try_into().unwrap());
+                                image[site..site + 8].copy_from_slice(&addr.wrapping_add(addend).to_le_bytes());
+                                relocations += 1;
+                                continue;
+                            }
+                            arm::ADDR32 | arm::ADDR32NB => {
+                                let value = match target {
+                                    Target::Outside(i, a) if kind == arm::ADDR32NB && (symbol.function || section.name.starts_with(".xdata")) => stub(i, a, image),
+                                    Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
+                                    Target::Inside(a) => a,
+                                };
+                                let value = value.wrapping_add(old as u64).wrapping_sub(if kind == arm::ADDR32NB { base } else { 0 });
+                                u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?
+                            }
+                            arm::REL32 => {
+                                let v = (addr as i64).wrapping_add(old as i32 as i64).wrapping_sub(place as i64 + 4);
+                                i32::try_from(v).map_err(|_| fail("32-bit pc-relative data"))? as u32
+                            }
+                            arm::BRANCH26 => {
+                                // The addend is the instruction's own field, in words.
+                                let addend = (((old & 0x03ff_ffff) << 6) as i32 >> 4) as i64;
+                                let mut s = addr as i64;
+                                if a64::branch26(0, s + addend - place as i64).is_none() {
+                                    let Target::Outside(i, a) = target else { return Err(fail("branch inside the image")) };
+                                    s = stub(i, a, image) as i64;
+                                }
+                                a64::branch26(old, s + addend - place as i64).ok_or_else(|| fail("branch"))?
+                            }
+                            arm::BRANCH19 => a64::imm19(old & 0xff00_001f, addr as i64 - place as i64).ok_or_else(|| fail("19-bit branch"))?,
+                            arm::BRANCH14 => a64::imm14(old & 0xfff8_001f, addr as i64 - place as i64).ok_or_else(|| fail("14-bit branch"))?,
+                            arm::PAGEBASE_REL21 | arm::REL21 => {
+                                // The addend is the instruction's own 21-bit field, in bytes.
+                                let field = ((old >> 29) & 3) | ((old >> 3) & 0x1f_fffc);
+                                let addend = ((field << 11) as i32 >> 11) as i64;
+                                let s = (addr as i64 + addend) as u64;
+                                let cleared = old & 0x9f00_001f;
+                                if kind == arm::REL21 { a64::adr(cleared, s as i64 - place as i64) } else { a64::adrp(cleared, s, place) }.ok_or_else(|| fail("page address: the runtime is more than 4 GiB away"))?
+                            }
+                            arm::PAGEOFFSET_12A | arm::PAGEOFFSET_12L => {
+                                // The addend is the immediate already there (scaled for a load).
+                                let imm = ((old >> 10) & 0xfff) as u64;
+                                let is_ldst = kind == arm::PAGEOFFSET_12L;
+                                let scale = if is_ldst { (old >> 30) + if old & 0x0480_0000 == 0x0480_0000 { 4 } else { 0 } } else { 0 };
+                                let s = addr.wrapping_add(imm << scale);
+                                a64::lo12(old & 0xffc0_03ff, s).ok_or_else(|| fail("misaligned page offset"))?
+                            }
+                            other => return Err(format!("COFF ARM64 relocation type {other:#x} in section `{}` is not supported", section.name)),
+                        };
+                        image[site..site + 4].copy_from_slice(&new.to_le_bytes());
+                        relocations += 1;
+                        continue;
+                    }
                     match kind {
                         REL_ADDR64 => {
                             let addend = u64::from_le_bytes(image[site..site + 8].try_into().unwrap());
@@ -410,10 +514,11 @@ impl<'a> Plan<'a> {
         }
 
         // Windows searches the table by address: sort the entries of all objects together.
-        let table = &mut image[self.pdata.0..self.pdata.0 + self.pdata.1 * PDATA];
-        let mut entries: Vec<[u8; PDATA]> = table.chunks_exact(PDATA).map(|c| c.try_into().unwrap()).collect();
+        let len = pdata_len(self.arch);
+        let table = &mut image[self.pdata.0..self.pdata.0 + self.pdata.1 * len];
+        let mut entries: Vec<Vec<u8>> = table.chunks_exact(len).map(|c| c.to_vec()).collect();
         entries.sort_by_key(|e| u32::from_le_bytes(e[..4].try_into().unwrap()));
-        for (slot, entry) in table.chunks_exact_mut(PDATA).zip(&entries) {
+        for (slot, entry) in table.chunks_exact_mut(len).zip(&entries) {
             slot.copy_from_slice(entry);
         }
 
@@ -430,7 +535,7 @@ impl<'a> Plan<'a> {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(windows)]
 pub mod os {
     use super::{Plan, PAGE};
     use crate::{up, Stats};
@@ -511,7 +616,7 @@ pub mod os {
                     let header = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
                     let size = ((header + 0x50) as *const u32).read_unaligned() as usize;
                     rt.modules.push((base, size));
-                    let lookup = GetProcAddress(module, b"goofi_rt_c_symbol\0".as_ptr());
+                    let lookup = GetProcAddress(module, c"goofi_rt_c_symbol".as_ptr().cast());
                     if !lookup.is_null() {
                         rt.lookup = Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const u8) -> *const c_void>(lookup));
                     }
@@ -531,7 +636,7 @@ pub mod os {
             if let Some(addr) = self.symbol(name) {
                 return Some((addr as u64, true));
             }
-            if !crate::system_symbol(name, true) {
+            if !crate::system_symbol(name, crate::System::Windows) {
                 return None;
             }
             let c = CString::new(name).ok()?;
@@ -607,6 +712,10 @@ pub mod os {
         /// the panic test, in which Windows cannot walk the node's frames.
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
             let plan = Plan::new(objects)?;
+            let here = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
+            if plan.arch != here {
+                return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
+            }
             let len = up(plan.size().max(PAGE), PAGE);
             if len != plan.size() {
                 return Err("the objects hold no code or data".into());
