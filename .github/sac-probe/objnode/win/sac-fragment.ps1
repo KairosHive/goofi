@@ -29,6 +29,9 @@
 #     [objnode: BROKEN object of another build] x5 exit=1 :: FAILED: the link in memory: `probe_rt_tag_v0` is neither a symbol ...
 #     [objnode: REFUSAL own thread_local]      x5 exit=1 :: FAILED: the link in memory: the object has section `.tls$` ...
 #     [objnode: own thread_local, emulated TLS] x5 exit=0 :: linked N object(s): ... a[...] -> [1001.0]; ... b[1.0] -> [1008.0] :: unloaded
+#     [objnode: host built with Control Flow Guard ...] x5 exit=0 :: the same answer as the plain host
+#     [objnode: host under the mitigation UserShadowStack] x5 exit=0 :: the same answer
+#     [objnode: host under the mitigation DynamicCode] x5 exit=1 :: FAILED: the link in memory: VirtualProtect ...
 #   If the proposed path fails, the line names the step:
 #     "REFUSED :: ..."                          Windows did not start rustc.exe or objhost.exe at all
 #     "FAILED: the runtime library: ... os error N"   the signed runtime DLL did not load (4551: the policy)
@@ -99,6 +102,17 @@ function ObjNode-Prepare {
         Say "objnode: $f signed: $($r.Status), $((Get-Item "$objnode\bin\$f").Length) bytes"
     }
 
+    # The same host with Control Flow Guard: its indirect calls into the node's code are checked.
+    $env:RUSTFLAGS = '-C target-feature=+crt-static -C control-flow-guard'
+    $env:CARGO_TARGET_DIR = "$objnode\t-cfg"
+    & cargo build --release --manifest-path "$objnodeSrc\Cargo.toml" --bin objhost 2>"$objnode\cfg.err" | Out-Null
+    Say "objnode: cargo build of the host with Control Flow Guard: exit=$LASTEXITCODE"
+    Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR
+    if (Test-Path "$objnode\t-cfg\release\objhost.exe") {
+        Copy-Item "$objnode\t-cfg\release\objhost.exe" "$objnode\bin\objhost-cfg.exe" -Force
+        Set-AuthenticodeSignature -FilePath "$objnode\bin\objhost-cfg.exe" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+    }
+
     # The compiler a release would ship for native node builds: two PE files and the std of the
     # host target as .rlib files. No linker, no Windows SDK, no Visual Studio file.
     $mini = "$objnode\mini"
@@ -113,8 +127,9 @@ function ObjNode-Prepare {
 
     # The broken variant: the same node as a DLL, made here by rustc and the machine's linker.
     Try-Run 'objnode: the node as a DLL (rustc and link.exe of this machine)' {
-        & "$tc\bin\rustc.exe" --edition 2021 --crate-name probe --crate-type cdylib -C opt-level=3 -C target-feature=+crt-static `
-            --extern "probe_sdk=$((Get-ChildItem "$objnode\sdk" -Filter 'libprobe_sdk-*.rlib' | Select-Object -First 1).FullName)" -L "dependency=$objnode\sdk" -o "$objnode\probe-node.dll" "$objnodeSrc\node\probe_wrap.rs"
+        # `victim.rs` and not the probe wrapper: link.exe leaves no symbol of the runtime open.
+        & "$tc\bin\rustc.exe" --edition 2021 --crate-name victim --crate-type cdylib -C opt-level=3 -C target-feature=+crt-static `
+            -o "$objnode\probe-node.dll" "$objnodeSrc\node\victim.rs"
         "signature: $((Get-AuthenticodeSignature "$objnode\probe-node.dll").Status)"
     }
 
@@ -179,7 +194,7 @@ function ObjNode-Run([string]$when) {
     Five 'objnode: one rustc call, no linker: the probe node to objects' { ObjNode-Build "$objnodeSrc\node\probe_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probe" }
     Five 'objnode: signed host links the objects in memory and calls the node' { & $hostExe obj $rt "$objnode\$when-probe" }
     Five 'objnode: BROKEN no unwind table (a panic cannot be caught)' { & $hostExe obj-no-unwind $rt "$objnode\$when-probe" }
-    Five 'objnode: BROKEN the node as a DLL built on this machine' { & $hostExe dll "$objnode\probe-node.dll" probe_version }
+    Five 'objnode: BROKEN the node as a DLL built on this machine' { & $hostExe dll "$objnode\probe-node.dll" victim_answer }
     Five 'objnode: BROKEN runtime DLL unsigned' { & $hostExe obj "$objnode\bin-unsigned\probe_rt.dll" "$objnode\$when-probe" }
     Five 'objnode: one rustc call: an object for another build of the runtime' { ObjNode-Build "$objnodeSrc\node\probestale_wrap.rs" 'probestale' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probestale" }
     Five 'objnode: BROKEN object of another build of the runtime (refused by its tag)' { & $hostExe obj $rt "$objnode\$when-probestale" }
@@ -188,6 +203,24 @@ function ObjNode-Run([string]$when) {
     # The same node with the emulated TLS model: no `.tls$` section, one call into the runtime.
     Five 'objnode: one rustc call: own thread_local, emulated TLS' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls-emu" @('-Z', 'tls-model=emulated') }
     Five 'objnode: own thread_local, emulated TLS' { & $hostExe obj $rt "$objnode\$when-probetls-emu" }
+
+    # Process mitigations of Windows, one at a time. EXPECTED: Control Flow Guard and shadow stacks
+    # in compatibility mode answer as the plain host; the strict shadow stack may end the process
+    # (then the node's text range must be declared with SetProcessDynamicEnforcedCetCompatibleRanges);
+    # Arbitrary Code Guard must FAIL at VirtualProtect, and goofi never turns it on for itself.
+    if (Test-Path "$objnode\bin\objhost-cfg.exe") {
+        Five 'objnode: host built with Control Flow Guard links and calls the node' { & "$objnode\bin\objhost-cfg.exe" obj $rt "$objnode\$when-probe" }
+    }
+    foreach ($m in 'UserShadowStack', 'UserShadowStackStrictMode', 'DynamicCode') {
+        try {
+            Set-ProcessMitigation -Name objhost.exe -Enable $m -ErrorAction Stop
+            Five "objnode: host under the mitigation $m" { & $hostExe obj $rt "$objnode\$when-probe" }
+        } catch {
+            Say "objnode: the mitigation $m was not set: $($_.Exception.Message)"
+        } finally {
+            Set-ProcessMitigation -Name objhost.exe -Remove -ErrorAction SilentlyContinue
+        }
+    }
 
     if (Test-Path "$objnode\bin\goofi_rt.dll") {
         Say "==== ${when}: real goofi nodes, the same way ===="
