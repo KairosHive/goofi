@@ -18,9 +18,14 @@ class LslIn(goofi.SignalNode):
     PRODUCER = True
     PARAMS = {
         "lsl": {
-            "name": goofi.StringParam(
-                "", options=[""], refresh=True, doc="The stream's name; empty takes any stream of `type`."
+            "match": goofi.StringParam(
+                "exact", options=["exact", "pattern"], doc="`exact` takes one full name; `pattern` takes a name by its start and end."
             ),
+            "name": goofi.StringParam(
+                "", options=[""], refresh=True, show=("match", ["exact"]), doc="The stream's name; empty takes any stream of `type`."
+            ),
+            "prefix": goofi.StringParam("", show=("match", ["pattern"]), doc="The start of the stream's name; empty takes any start."),
+            "suffix": goofi.StringParam("", show=("match", ["pattern"]), doc="The end of the stream's name; empty takes any end."),
             "type": goofi.StringParam("EEG", doc="The stream's type; empty takes any type."),
         }
     }
@@ -32,10 +37,16 @@ class LslIn(goofi.SignalNode):
 
     def process(self):
         p = self.params.lsl
-        if (p.name, p.type) != self.wanted:
-            self.wanted = (p.name, p.type)
+        if p.match == "exact":
+            conds = [p.name and f"name='{p.name}'"]
+        else:
+            # XPath 1.0 has no ends-with: compare the name's last len(suffix) characters.
+            ends = f"substring(name,string-length(name)-{len(p.suffix) - 1})='{p.suffix}'"
+            conds = [p.prefix and f"starts-with(name,'{p.prefix}')", p.suffix and ends]
+        pred = " and ".join(c for c in (*conds, p.type and f"type='{p.type}'") if c)
+        if pred != self.wanted:
+            self.wanted = pred
             self.inlet = None
-            pred = " and ".join(f"{k}='{v}'" for k, v in (("name", p.name), ("type", p.type)) if v)
             self.resolver = pylsl.ContinuousResolver(pred=pred or None)
         if self.inlet is None:
             found = self.resolver.results()
