@@ -55,6 +55,13 @@ jobs:
           cargo build --release --manifest-path .github/sac-probe/Cargo.toml
       - name: The hardened runtime, per entitlement
         run: bash .github/sac-probe/mac.sh
+      - name: Keep the probe archive for a Mac with System Integrity Protection on
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: goofi-mac-probe
+          path: ${{ runner.temp }}/mac/goofi-mac-probe.tgz
+          if-no-files-found: warn
 
   census:
     runs-on: windows-2025

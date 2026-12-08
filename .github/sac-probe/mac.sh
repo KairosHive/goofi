@@ -91,6 +91,14 @@ for name in linker hardened jit uem dlv all forced forced-jit forced-uem forced-
     five "$name, dlopen of the library built here" "$probe" dll "$library"
 done
 
+# The same variants for a Mac that applies the hardened runtime: the workflow keeps this archive.
+owner="$out/goofi-mac-probe"
+mkdir -p "$owner"
+for name in linker hardened jit uem dlv all; do cp "$out/probe-$name" "$owner/"; done
+cp "$library" "$here/mac-owner.sh" "$owner/"
+tar -czf "$out/goofi-mac-probe.tgz" -C "$out" goofi-mac-probe
+say "the archive for a Mac with System Integrity Protection on: $(du -k "$out/goofi-mac-probe.tgz" | cut -f1) kB"
+
 say '==== the toolchain with no developer tools in reach ===='
 sysroot="$(rustc --print sysroot)"
 say "toolchain: $sysroot"
