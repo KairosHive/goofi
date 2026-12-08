@@ -68,6 +68,17 @@ impl Data {
         meta_to_dict(py, &self.inner.meta().drop_axis(dim, ndim))
     }
 
+    /// The frame as GOOF bytes: what another program reads it from.
+    fn encode<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = goofi_codec::encode(&self.inner).map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// `Data.decode(frame)` — the frame GOOF bytes hold.
+    #[staticmethod]
+    fn decode(frame: Vec<u8>) -> PyResult<Data> {
+        goofi_codec::decode_owned(frame).map(|inner| Data { inner }).map_err(pyo3::exceptions::PyValueError::new_err)
+    }
 }
 
 /// The frame a Python value is without numpy: a `Texture`, a `Data`, a `str`, or a `dict` of

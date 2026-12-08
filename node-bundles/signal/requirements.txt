@@ -3,3 +3,4 @@ pylsl
 python-osc
 python-rtmidi
 scipy
+websockets

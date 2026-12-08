@@ -494,6 +494,35 @@ class Wrapped(goofi.SignalNode):
     assert!(d.as_ref().is_ok_and(|d| d.as_array().is_ok_and(|a| a.shape() == [2, 3, 4])), "the texture's pixels, not {d:?}");
 }
 
+#[test]
+fn a_python_node_takes_a_frame_through_its_bytes_and_back() {
+    // `Data.encode` and `Data.decode` are the codec's own frame: what a node sends to another
+    // program, and reads from one, is the frame the wire carries.
+    let _py = require_python();
+    let g = Goofi::new();
+    install(&g, "echo.py", r#"
+import goofi
+import numpy as np
+class Echo(goofi.SignalNode):
+    OUTPUTS = {"out": goofi.DataType.TABLE}
+    PRODUCER = True
+    def process(self):
+        sent = goofi.Data({"x": goofi.Data(np.arange(6, dtype=np.float32).reshape(2, 3), {"sfreq": 250.0}), "s": "word"})
+        frame = sent.encode()
+        assert isinstance(frame, bytes) and frame[:4] == b"GOOF"
+        return goofi.Data.decode(frame)
+"#);
+    let node = g.add("Echo");
+    let probe = g.probe(node, "out");
+    free_run(&g, node, 50.0);
+    let d = g.until("the node's first frame or an error", |g| probe.latest().map(Ok).or_else(|| g.error(node).map(Err))).expect("the frame, not an error");
+    let table = d.as_table().expect("a table");
+    let x = table.get("x").expect("the array entry");
+    assert_eq!(x.as_array().expect("an array").shape(), [2, 3]);
+    assert_eq!(x.meta().sfreq(), Some(250.0), "the entry's meta crossed with it");
+    assert_eq!(table.get("s").and_then(|s| s.as_str().ok()), Some("word"));
+}
+
 #[cfg(feature = "embed")]
 mod inproc {
 
