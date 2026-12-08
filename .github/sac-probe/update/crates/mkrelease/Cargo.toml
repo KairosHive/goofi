@@ -1,0 +1,13 @@
+[package]
+name = "mkrelease"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# The signing side of minisign: used by the release pipeline and the tests only.
+minisign = "0.10"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+serde_json = "1"

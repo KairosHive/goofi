@@ -1,0 +1,15 @@
+# Prototype of the goofi installer and updater design, for the distribution study.
+# A proof, not the product: small, blocking, no async runtime.
+[workspace]
+resolver = "2"
+members = ["crates/update", "crates/launcher", "crates/app", "crates/mkrelease"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[profile.release]
+opt-level = 2
+debug = false
+strip = true

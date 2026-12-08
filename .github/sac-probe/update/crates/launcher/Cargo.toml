@@ -1,0 +1,18 @@
+[package]
+name = "goofi-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "goofi"
+path = "src/main.rs"
+
+[dependencies]
+goofi-update = { path = "../update" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+faults = ["goofi-update/faults"]

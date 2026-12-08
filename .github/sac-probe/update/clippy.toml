@@ -1,0 +1,2 @@
+# A standalone prototype outside goofi's workspace: it has no `goofi_supervisor`, so the thread
+# rule of the repository file does not apply. The product's update module is under that rule.

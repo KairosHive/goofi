@@ -1,0 +1,17 @@
+[package]
+name = "goofi-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "goofi-app"
+path = "src/main.rs"
+
+[dependencies]
+goofi-update = { path = "../update" }
+serde_json = "1"
+serde = "1"
+
+[features]
+faults = ["goofi-update/faults"]

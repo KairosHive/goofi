@@ -278,6 +278,14 @@ function Sign-Unsigned($files, $cert) {
 
 function Sysroot { (& rustc --print sysroot | Out-String).Trim() }
 
+# The update prototype: Update-Prepare, Update-Enforce.
+. "$here\update\windows\update-probe.ps1"
+
+# One part of a stage that must not end the stage when it fails.
+function Part([string]$label, [scriptblock]$body) {
+    try { & $body } catch { Say "[$label] FAILED :: $($_.Exception.Message)" }
+}
+
 switch ($Stage) {
 
 'inventory' {
@@ -531,6 +539,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     Add-SignerRule -FilePath $xml -CertificatePath "$out\test.cer" -User
     Say '---- the stand-in policy: options, signers ----'
     Show-Options $xml
+    Part 'update: prepare' { Update-Prepare }
 }
 
 'baseline' {
@@ -552,6 +561,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Try-Run "one rustc call, $name" { Node-Build $node[0] $node[1] "$out\sdk\host" "$out\base-$name.wasm" }
         Try-Run "unsigned host runs $name" { & "$bin\probe.exe" node "$out\base-$name.wasm" }
     }
+    Part 'update: no policy' { Update-Enforce }
 }
 
 'audit' {
@@ -724,6 +734,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Say '==== enforced: a per-user installer, five cycles each ===='
         Install 'outer' 5
         Install 'hook' 5
+        Part 'update: enforced' { Update-Enforce }
 
         # The example policy asks Microsoft's cloud whether a file is known good (the
         # Intelligent Security Graph); the stand-in did not, so far. With it on: which unsigned

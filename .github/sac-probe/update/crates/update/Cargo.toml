@@ -1,0 +1,23 @@
+[package]
+name = "goofi-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+semver = "1"
+# Verify-only minisign (Ed25519) signatures: no dependency, one job.
+minisign-verify = "0.3"
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+# Test hooks: switchable defects and kill points, read from the environment. A release build of
+# the product does not enable this feature.
+faults = []

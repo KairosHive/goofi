@@ -1,0 +1,225 @@
+//! `goofi-app`: the stand-in for a goofi version. It serves one page with its version and the
+//! update button's two calls, `/api/update/check` and `/api/update/apply`, and it leaves with the
+//! restart code so that the launcher starts the new version on the same port.
+//!
+//! One program file stands for every version in the tests: it reads its version from the
+//! `tree.json` beside it, and a `behaviour.json` beside it can make it a version that fails.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use goofi_update::layout::{Refusal, Session};
+use goofi_update::{update, Root, RESTART};
+use serde_json::{json, Value};
+
+struct App {
+    root: Root,
+    version: String,
+    /// The version tree this program runs from.
+    here: PathBuf,
+    /// Stands for an armed recording: a restart would cut it.
+    recording: AtomicBool,
+    session: Mutex<Option<Session>>,
+}
+
+fn refused(e: &Refusal) -> Value {
+    json!({ "ok": false, "refused": e.kind, "message": e.message })
+}
+
+fn answer<T: serde::Serialize>(result: Result<T, Refusal>) -> Value {
+    match result {
+        Ok(value) => {
+            let mut value = serde_json::to_value(value).unwrap_or(Value::Null);
+            if let Some(map) = value.as_object_mut() {
+                map.insert("ok".into(), Value::Bool(true));
+            }
+            value
+        }
+        Err(e) => refused(&e),
+    }
+}
+
+const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>goofi stand-in</title>
+<h1>goofi stand-in</h1><p>version <b id="version">@VERSION@</b></p>
+<button id="update">Check for updates</button> <span id="say"></span>
+<script>
+const say = t => document.getElementById('say').textContent = t;
+const post = p => fetch(p, { method: 'POST' }).then(r => r.json());
+document.getElementById('update').onclick = async () => {
+	const c = await post('/api/update/check');
+	if (!c.ok) return say(c.message);
+	if (c.state === 'up_to_date' && c.installed === c.running) return say('goofi ' + c.installed + ' is the newest version');
+	if (c.state === 'managed') return say('Update with: ' + c.command);
+	say('Installing ' + (c.version || c.installed) + ' ...');
+	const a = await post('/api/update/apply');
+	if (!a.ok) return say(a.message);
+	say('Restarting ...');
+	const wait = setInterval(async () => {
+		const v = await fetch('/api/version').then(r => r.json()).catch(() => null);
+		if (v && v.version !== '@VERSION@') { clearInterval(wait); location.reload(); }
+	}, 300);
+};
+fetch('/api/update/status').then(r => r.json()).then(s => { if (s.last_failure) say('Version ' + s.last_failure.version + ' did not start: ' + s.last_failure.reason); });
+</script>"#;
+
+/// Leave so that the launcher starts again: the answer is on the wire first, and the session's
+/// record is released.
+fn restart(app: &App, stream: &mut TcpStream) -> ! {
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    drop(app.session.lock().ok().and_then(|mut s| s.take()));
+    std::process::exit(RESTART);
+}
+
+fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &str) {
+    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
+}
+
+fn handle(app: &App, mut stream: TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut head = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 8192 {
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut words = head.split_whitespace();
+    let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let json_out = |stream: &mut TcpStream, value: &Value| respond(stream, "200 OK", "application/json", &value.to_string());
+    match (method, path) {
+        ("GET", "/") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", &PAGE.replace("@VERSION@", &app.version)),
+        ("GET", "/api/version") => json_out(&mut stream, &json!({ "version": app.version, "pid": std::process::id() })),
+        // Read from the version tree at request time, as goofi reads shipped nodes and Python
+        // files: a tree that is removed under a running session breaks this.
+        ("GET", "/asset") => match std::fs::read_to_string(app.here.join("asset.txt")) {
+            Ok(text) => respond(&mut stream, "200 OK", "text/plain", &text),
+            Err(e) => respond(&mut stream, "500 Internal Server Error", "text/plain", &format!("asset of {}: {e}", app.version)),
+        },
+        ("GET", "/api/update/status") => {
+            let mut status = serde_json::to_value(update::status(&app.root)).unwrap_or(Value::Null);
+            status["version"] = json!(app.version);
+            status["recording"] = json!(app.recording.load(Ordering::Relaxed));
+            json_out(&mut stream, &status)
+        }
+        ("POST", "/api/update/check") => {
+            let mut value = answer(update::check(&app.root));
+            value["running"] = json!(app.version);
+            json_out(&mut stream, &value)
+        }
+        // The background half of the button: fetch and stage, and keep running.
+        ("POST", "/api/update/download") => json_out(&mut stream, &answer(update::apply(&app.root))),
+        // The user's click: stage if that was not done, then restart into the new version.
+        ("POST", "/api/update/apply") | ("POST", "/api/update/rollback") => {
+            if app.recording.load(Ordering::Relaxed) && !query.contains("force=1") {
+                let e = Refusal::new("recording", "a recording is running; a restart would end it. Stop the recording, or confirm the restart");
+                return json_out(&mut stream, &refused(&e));
+            }
+            // A session that still runs an older version than the current one (another session
+            // installed it) only has to restart.
+            let behind = app.root.current().filter(|c| *c != app.version && app.root.pending().is_none());
+            let result = match (path.ends_with("rollback"), behind) {
+                (true, _) => update::rollback(&app.root),
+                (false, Some(version)) => Ok(update::Applied { version, from: app.version.clone() }),
+                (false, None) => update::apply(&app.root),
+            };
+            let done = result.is_ok();
+            let mut value = answer(result);
+            if done {
+                value["restarting"] = json!(true);
+            }
+            json_out(&mut stream, &value);
+            if done {
+                restart(app, &mut stream);
+            }
+        }
+        ("POST", "/api/recording/start") | ("POST", "/api/recording/stop") => {
+            app.recording.store(path.ends_with("start"), Ordering::Relaxed);
+            json_out(&mut stream, &json!({ "ok": true, "recording": path.ends_with("start") }))
+        }
+        _ => respond(&mut stream, "404 Not Found", "text/plain", "no such route"),
+    }
+}
+
+fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
+    if let Some(code) = behaviour["exit_at_start"].as_i64() {
+        eprintln!("goofi-app {}: this version ends at start with {code}", app.version);
+        return code as i32;
+    }
+    if behaviour["hang_at_start"].as_bool() == Some(true) {
+        loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+    }
+    // The version before this one may still hold the port for an instant.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let listener = loop {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => break listener,
+            Err(e) if Instant::now() > deadline => {
+                eprintln!("goofi-app {}: port {port}: {e}", app.version);
+                return 71;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    *app.session.lock().expect("the session slot") = app.root.hold_session(&app.version, port).ok();
+    // Ready means: the server is bound and answers. The launcher commits a trial on this file.
+    if let Some(ready) = std::env::var_os("GOOFI_READY_FILE") {
+        let _ = std::fs::write(ready, &app.version);
+    }
+    eprintln!("goofi-app {} serves http://127.0.0.1:{port}/ (pid {})", app.version, std::process::id());
+    let app = Arc::new(app);
+    for stream in listener.incoming().flatten() {
+        let app = app.clone();
+        std::thread::spawn(move || handle(&app, stream));
+    }
+    0
+}
+
+/// `goofi update <step>`: the same steps as the button, for a terminal and for tests.
+fn command(root: &Root, step: &str) -> i32 {
+    let value = match step {
+        "check" => answer(update::check(root)),
+        "apply" => answer(update::apply(root)),
+        "rollback" => answer(update::rollback(root)),
+        "status" => serde_json::to_value(update::status(root)).unwrap_or(Value::Null),
+        "verify" => {
+            let faults = update::faults(root);
+            json!({ "ok": faults.is_empty(), "faults": faults, "current": root.current() })
+        }
+        other => json!({ "ok": false, "refused": "usage", "message": format!("unknown step `{other}`: check, apply, rollback, status, verify") }),
+    };
+    println!("{value}");
+    i32::from(value["ok"] == json!(false))
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+    let read = |name: &str| std::fs::read(here.join(name)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+    let version = read("tree.json")["version"].as_str().unwrap_or("0.0.0").to_string();
+    let behaviour = read("behaviour.json");
+    let root = Root::discover().unwrap_or_else(|_| Root::at("."));
+    let code = match args.first().map(String::as_str) {
+        Some("--probe") if behaviour["probe_fail"].as_bool() == Some(true) => 9,
+        Some("--probe") | Some("--version") => {
+            println!("goofi-app {version}");
+            0
+        }
+        Some("update") => command(&root, args.get(1).map_or("status", String::as_str)),
+        _ => {
+            let port = args.iter().position(|a| a == "--port").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()).unwrap_or(8700);
+            let app = App { root, version, here, recording: AtomicBool::new(false), session: Mutex::new(None) };
+            serve(app, port, &behaviour)
+        }
+    };
+    std::process::exit(code);
+}

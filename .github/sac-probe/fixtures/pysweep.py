@@ -88,6 +88,12 @@ def load_group():
             os.add_dll_directory(path)
         else:
             print(f"{load(path)}\t{os.path.relpath(path, SITE)}", flush=True)
+    # A module loaded raw, with no interpreter behind it, can fault when the process unloads it:
+    # end without the unload.
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    kernel.TerminateProcess(kernel.GetCurrentProcess(), 0)
 
 
 def use_all():
