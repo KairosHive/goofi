@@ -1,0 +1,8 @@
+# A standalone workspace: nothing of goofi's builds with it.
+[workspace]
+resolver = "2"
+members = ["probe", "victim-dll", "victim-exe"]
+
+[profile.release]
+opt-level = 1
+debug = false

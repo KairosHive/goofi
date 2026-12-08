@@ -1,0 +1,49 @@
+name: SAC probe
+
+# A study, not a gate: what an App Control policy made from the Smart App Control example blocks
+# and allows of the ways goofi could run a node built on the user's machine. Removed when the
+# study ends; its findings are in roadmap/distribution.md.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/sac-probe/**', '.github/workflows/sac-probe.yml']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  policy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Inventory
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage inventory
+      - name: Build the probes
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --release --manifest-path .github/sac-probe/Cargo.toml
+      - name: Signers, signed copies, the policy
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage prepare
+      - name: Baseline, no policy
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage baseline
+      - name: Audit
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage audit
+      - name: Enforced
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage enforce
+
+  census:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Signature census of the Python tier and the toolchains
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage census
