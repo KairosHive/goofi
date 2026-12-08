@@ -86,7 +86,11 @@ function ObjNode-Prepare {
     $rel = "$objnode\t\release"
     Copy-Item "$rel\objhost.exe", "$rel\probe_rt.dll" "$objnode\bin" -Force
     Copy-Item "$rel\probe_rt.dll" "$objnode\bin-unsigned" -Force
-    Copy-Item "$rel\deps\libprobe_sdk-*.rlib" "$objnode\sdk" -Force
+    # Find the SDK rlib wherever cargo put it, not at a fixed deps path: on a Windows runner the
+    # fixed `$rel\deps` was absent although `$rel` held the binaries. A diagnostic names the layout.
+    $sdkRlib = Get-ChildItem "$objnode\t" -Recurse -Filter 'libprobe_sdk-*.rlib' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($sdkRlib) { Copy-Item $sdkRlib.FullName "$objnode\sdk" -Force }
+    else { Say "objnode: no libprobe_sdk rlib under $objnode\t (release\: $((Get-ChildItem $rel -Name -ErrorAction SilentlyContinue) -join ', '))" }
     foreach ($f in 'objhost.exe', 'probe_rt.dll') {
         $r = Set-AuthenticodeSignature -FilePath "$objnode\bin\$f" -Certificate $cert -HashAlgorithm SHA256
         Say "objnode: $f signed: $($r.Status), $((Get-Item "$objnode\bin\$f").Length) bytes"
@@ -97,7 +101,10 @@ function ObjNode-Prepare {
     $mini = "$objnode\mini"
     New-Item -ItemType Directory -Force "$mini\bin", "$mini\lib\rustlib\$triple\lib" | Out-Null
     Copy-Item "$tc\bin\rustc.exe", "$tc\bin\rustc_driver-*.dll" "$mini\bin" -Force
-    Copy-Item "$tc\lib\rustlib\$triple\lib\*.rlib" "$mini\lib\rustlib\$triple\lib" -Force
+    # `--emit=obj` needs each sysroot crate's FULL metadata. The sysroot .rlib is a stub; the .rmeta
+    # beside it carries the metadata, so both must ship. With only .rlib a node build fails with
+    # "only metadata stub found for `rlib` dependency `std`" (measured on Linux, run 11 on Windows).
+    Copy-Item "$tc\lib\rustlib\$triple\lib\*.rlib", "$tc\lib\rustlib\$triple\lib\*.rmeta" "$mini\lib\rustlib\$triple\lib" -Force
     $files = Get-ChildItem $mini -Recurse -File
     Say "objnode: minimal native toolchain: $($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB)) MB; PE files: $((Get-ChildItem $mini -Recurse -Include *.exe, *.dll | ForEach-Object { "$($_.Name) $([math]::Round($_.Length / 1MB)) MB" }) -join ', ')"
 
@@ -141,10 +148,11 @@ panic = "unwind"
         Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR
         Get-Content "$objnode\goofi-build.err" -Tail 4 | ForEach-Object { Say "    $_" }
         if ($code -eq 0) {
-            Copy-Item "$objnode\tg\release\goofi_rt.dll" "$objnode\bin" -Force
-            Copy-Item "$objnode\tg\release\deps\*.rlib" "$objnode\goofi-sdk" -Force
+            $rtDll = Get-ChildItem "$objnode\tg" -Recurse -Filter 'goofi_rt.dll' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            Copy-Item $rtDll.FullName "$objnode\bin" -Force
+            Get-ChildItem "$objnode\tg" -Recurse -Filter *.rlib -File | Copy-Item -Destination "$objnode\goofi-sdk" -Force
             # The proc-macro libraries rustc loads: PE files, so they are signed (run 4: unsigned ones fail).
-            Get-ChildItem "$objnode\tg\release\deps" -Filter *.dll | Where-Object Name -ne 'goofi_rt.dll' | Copy-Item -Destination "$objnode\goofi-sdk" -Force
+            Get-ChildItem "$objnode\tg" -Recurse -Filter *.dll -File | Where-Object Name -ne 'goofi_rt.dll' | Copy-Item -Destination "$objnode\goofi-sdk" -Force
             Get-ChildItem "$objnode\goofi-sdk" -Filter *.dll | ForEach-Object { Set-AuthenticodeSignature -FilePath $_.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
             Set-AuthenticodeSignature -FilePath "$objnode\bin\goofi_rt.dll" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
             $rlibs = Get-ChildItem "$objnode\goofi-sdk" -Filter *.rlib
