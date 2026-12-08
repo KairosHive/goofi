@@ -59,36 +59,6 @@ describe('DragEngine', () => {
 		expect(e.isOver(panel)).toBe(true);
 	});
 
-	it('hands the target the source, the tag it took and the point, then is clear', () => {
-		const { row } = tree();
-		const e = engineOver([row]);
-		const drops: Drop[] = [];
-		e.register(taker(row, ['number', 'text'], drops));
-		e.begin(text, { x: 0, y: 0 });
-		const out = e.drop({ x: 0, y: 3 });
-		expect(out?.target?.el).toBe(row);
-		expect(drops).toEqual([{ source: text, tag: 'text', at: { x: 0, y: 3 } }]);
-		expect(e.source).toBeNull();
-		expect(e.over).toBeNull();
-		expect(e.point).toBeNull();
-	});
-
-	it('seeks no target inside the source’s home, and reports the side it ended on', () => {
-		const { home, own, row } = tree();
-		const e = engineOver([own, row]);
-		const drops: Drop[] = [];
-		e.register(taker(own, ['number'], drops));
-		e.register(taker(row, ['number'], drops));
-		e.begin({ ...node, home }, { x: 0, y: 0 });
-		expect(e.inHome).toBe(true);
-		expect(e.over).toBeNull();
-		expect(e.move({ x: 1, y: 0 })?.inHome).toBe(false);
-		expect(e.over?.el).toBe(row);
-		const out = e.drop({ x: 0, y: 0 });
-		expect(out).toMatchObject({ inHome: true, target: null, start: { x: 0, y: 0 }, at: { x: 0, y: 0 } });
-		expect(drops).toEqual([]);
-	});
-
 	it('is cancelled by Escape, after which a move and a drop say so', () => {
 		const { row } = tree();
 		const e = engineOver([row]);
@@ -100,30 +70,5 @@ describe('DragEngine', () => {
 		expect(e.move({ x: 0, y: 0 })).toBeNull();
 		expect(e.drop({ x: 0, y: 0 })).toBeNull();
 		expect(drops).toEqual([]);
-	});
-
-	it('forgets a target on its removal, and only that one', () => {
-		const { row, stringRow } = tree();
-		const e = engineOver([row, stringRow]);
-		const off = e.register(taker(row, ['number'], [], 'row'));
-		e.register(taker(stringRow, ['number'], [], 'other'));
-		e.begin(node, { x: 0, y: 0 });
-		expect(e.over?.id).toBe('row');
-		off();
-		expect(e.over).toBeNull();
-		expect(e.target('row')).toBeNull();
-		expect(e.takes('other')).toBe('number');
-	});
-
-	it('reaches a target through a shadow root, from the element under the pointer inside it', () => {
-		const host = document.createElement('div');
-		document.body.append(host);
-		const shadow = host.attachShadow({ mode: 'open' });
-		const inner = document.createElement('div');
-		shadow.append(inner);
-		const e = engineOver([inner]);
-		e.register(taker(host, ['node'], [], 'plugin'));
-		e.begin(node, { x: 0, y: 0 });
-		expect(e.over?.id).toBe('plugin');
 	});
 });

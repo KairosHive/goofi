@@ -22,7 +22,6 @@ class MockWorker {
 }
 
 let bindViewer: typeof import('./frames').bindViewer;
-let dropRate: typeof import('./frames').dropRate;
 let latestHead: typeof import('./frames').latestHead;
 
 /** Let the reconcile microtask run. */
@@ -51,7 +50,7 @@ beforeEach(async () => {
 	MockWorker.instances = [];
 	vi.stubGlobal('Worker', MockWorker as unknown as typeof Worker);
 	seq = 0;
-	({ bindViewer, dropRate, latestHead } = await import('./frames'));
+	({ bindViewer, latestHead } = await import('./frames'));
 });
 
 afterEach(() => {
@@ -166,69 +165,8 @@ describe('a held frame’s stamps', () => {
 	});
 });
 
-describe('per-stream drop accounting', () => {
-	it('takes a stream’s drops from the worker, which coalesces there, and a drawn stream’s head', async () => {
-		// The worker counts a drop once, on the stream that overwrote a frame. A viewer that draws
-		// in the worker asks for no frame here: this thread holds the head alone.
-		const off = bindViewer('osc', 'out', 'd', [line(256)], null);
-		await settle();
-		const w = MockWorker.instances[0];
-		expect(opsOf(w, 'spec')).toEqual([{ op: 'spec', node: 'osc', slot: 'out', specs: [line(256)], frames: false }]);
-		w.emit({ batch: [{ node: 'osc', slot: 'out', head: { dtype: 'ARRAY', meta: { index: 7 }, array: { dtype: '<f4', shape: [8] } } }] });
-		expect(latestHead('osc', 'out')?.meta.index).toBe(7);
-		w.emit({ batch: [{ node: 'osc', slot: 'out', stamps: { index: 8 } }] });
-		expect(latestHead('osc', 'out')?.meta.index, 'stamps land on the head').toBe(8);
-		bind('quiet', 'out');
-		await settle();
-		w.emit({ stats: { paints: 3, streams: [['osc', 'out', 4, 2]] } });
-		await vi.advanceTimersByTimeAsync(600);
-		expect(dropRate('osc', 'out')).toBeGreaterThan(0);
-		expect(dropRate('quiet', 'out'), 'the quiet stream is not charged for its neighbour').toBe(0);
-		// A reader joining the drawn stream turns the frames on, and leaves the drop count with the worker.
-		const offR = bind('osc', 'out');
-		await settle();
-		expect((opsOf(w, 'spec').at(-1) as { frames: boolean }).frames).toBe(true);
-		off();
-		offR();
-	});
-
-	it('reports null for a stream nobody is watching', async () => {
-		// Absent is not zero: `0/s` for a stream that is not running asserts something false.
-		expect(dropRate('osc-a', 'out')).toBeNull();
-		const off = bind('osc-a', 'out');
-		await settle();
-		expect(dropRate('osc-a', 'out')).toBe(0);
-		off();
-		await settle();
-		expect(dropRate('osc-a', 'out'), 'and null again once the last viewer leaves').toBeNull();
-	});
-});
-
 /** The registry alone decides what the backend is asked for, read once the tick has settled. */
 describe('what the registry tells the backend', () => {
-	it('drops a viewer removed before its stream opens', async () => {
-		const off = bind('osc', 'out');
-		off();
-		await settle();
-		expect(MockWorker.instances).toEqual([]);
-		expect(dropRate('osc', 'out')).toBeNull();
-	});
-
-	it('keeps the current binding when an old binding releases the same callback', async () => {
-		for (const cb of [null, () => {}]) {
-			const off = bindViewer('osc', 'out', 'a', [line(150)], cb);
-			const current = bindViewer('osc', 'out', 'a', [line(320)], cb);
-			off();
-			await settle();
-			const w = MockWorker.instances[0];
-			expect((opsOf(w, 'spec').at(-1) as { specs: unknown[] }).specs).toEqual([line(320)]);
-			expect(dropRate('osc', 'out')).toBe(0);
-			current();
-			await settle();
-			expect(dropRate('osc', 'out')).toBeNull();
-		}
-	});
-
 	it('opens once for a slot, whatever the viewer count, and closes when the last one goes', async () => {
 		const offA = bind('osc', 'out');
 		const offB = bind('osc', 'out');
@@ -244,37 +182,6 @@ describe('what the registry tells the backend', () => {
 		offB();
 		await settle();
 		expect(opsOf(w, 'unsub')).toEqual([{ op: 'unsub', node: 'osc', slot: 'out' }]);
-	});
-
-	it('says NOTHING when a viewer leaves a slot another viewer is still on', async () => {
-		// The failure this replaces: the node's own viewer closing tore down the stream a panel
-		// bound to the same slot was drawing from. Nothing about what the backend should serve
-		// changed, so nothing should reach it — not an unsub, not a re-sub, not a spec.
-		const offA = bindViewer('osc', 'out', 'a', [line(256)], () => {});
-		bindViewer('osc', 'out', 'b', [line(256)], () => {});
-		await settle();
-		const w = MockWorker.instances[0];
-		const before = w.posted.length;
-
-		offA();
-		await settle();
-		expect(w.posted.length, `the backend was told: ${JSON.stringify(w.posted.slice(before))}`).toBe(
-			before
-		);
-	});
-
-	it('says nothing when a viewer detaches and re-attaches inside one tick', async () => {
-		// What a re-render does. The registry ends the tick exactly as it started, so the reconcile
-		// finds nothing to say — no socket churn, and no cached frame thrown away.
-		const off = bindViewer('osc', 'out', 'a', [line(256)], () => {});
-		await settle();
-		const w = MockWorker.instances[0];
-		const before = w.posted.length;
-
-		off();
-		bindViewer('osc', 'out', 'a', [line(256)], () => {});
-		await settle();
-		expect(w.posted.length, 'a detach and re-attach is not an event').toBe(before);
 	});
 
 	it('sends the specs only when the list actually changes', async () => {

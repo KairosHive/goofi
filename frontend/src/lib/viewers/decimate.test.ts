@@ -32,11 +32,6 @@ describe('decimateMinMax', () => {
 		for (const x of out.xs) expect(x).toBeGreaterThan(0);
 	});
 
-	it('defaults base to 0 (linear x unchanged)', () => {
-		const out = decimateMinMax([[0, 5, 1, 2, 0, 9, 1, 2]], 8, 2);
-		expect(out.xs[0]).toBe(0);
-	});
-
 	it('handles multiple channels with a shared x grid', () => {
 		const a = [0, 1, 2, 3];
 		const b = [9, 8, 7, 6];

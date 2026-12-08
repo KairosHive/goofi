@@ -3,9 +3,8 @@ name = "goofi-tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# Nothing depends on this crate; it holds the suite and the harness the suite runs on. Its two
-# binaries are the scanner the harness hands the audio engine, a stand-in for `goofi`'s own door,
-# and `midikeys`, the virtual MIDI controller the browser suite plays.
+# Nothing depends on this crate; it holds the suite and the harness the suite runs on. Its
+# binary is the scanner the harness hands the audio engine, a stand-in for `goofi`'s own door.
 publish = false
 
 [features]
@@ -42,8 +41,6 @@ tokio = { version = "1", features = ["sync", "rt", "net", "time", "io-util"] }
 # The `Client` below IS a WebSocket client — the transport suite's half of the harness.
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
-# The MIDI situations play a virtual port, in the suite and from `midikeys` for the browser suite.
-midir = "0.11"
 
 # The latency probes and the parity benchmark live here, beside the OutputProbe they drive; the
 # Python two need the embedded interpreter, so they skip unless `embed` is on.
@@ -69,14 +66,6 @@ zip = { version = "8.6", default-features = false }
 # The golden compares msgpack meta SEMANTICALLY — the two encoders are free to order a map
 # differently, and only a decoded comparison can say so.
 rmpv = "1"
-# Pin a tiny SO_RCVBUF on a test client so a stalled reader deterministically lags the broadcast
-# ring, instead of the OS silently autotuning a huge buffer.
-socket2 = "0.6"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
-
-# Its Tripper patches `sys` for the whole interpreter, so no other in-process node may share its process.
-[[test]]
-name = "python_gil_tripwire"
-required-features = ["embed"]

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Track } from '$lib/api/generated';
 import type { Curve, Key } from '$lib/api/generated';
 import { curveAt } from '$lib/ui/curve';
-import { barPlace, barPoint, beatSeconds, clipOf, contentEnd, gridPath, hiding, keyboard, lanePath, parseClip, pasted, shapeOf, takePath, ticks, turned, zoomed, type Part } from './model';
+import { barPlace, barPoint, beatSeconds, clipOf, contentEnd, gridPath, keyboard, lanePath, parseClip, pasted, shapeOf, takePath, ticks, turned, zoomed, type Part } from './model';
 
 const notes: Track = { name: 'keys', input: '', kind: 'note', notes: [{ at: 2, length: 2, pitch: 90, velocity: 1 }] };
 const curve: Track = { name: 'fade', input: '', kind: 'curve', range: [0, 2], rate: 30, keys: [{ at: 1, value: 0, curve: 'linear' }, { at: 3, value: 2, curve: 'step' }] };
@@ -57,15 +57,6 @@ describe('the timeline model', () => {
 		expect(gridPath(0, 1, 0.25)).toBe('M0 0V100M250 0V100M500 0V100M750 0V100M1000 0V100');
 		expect(gridPath(0.1, 0.6, 0.25, true)).toBe('M0 300H100M0 800H100');
 		expect(gridPath(0, 1000, 0.25).split('M').length - 1).toBe(126);
-	});
-
-	it('names the tracks each menu entry hides', () => {
-		const shown = ['k-1', 'k-2', 'k-3'];
-		expect(hiding(shown, 'k-2', 'this')).toEqual(['k-2']);
-		expect(hiding(shown, 'k-2', 'above')).toEqual(['k-1']);
-		expect(hiding(shown, 'k-2', 'below')).toEqual(['k-3']);
-		expect(hiding(shown, 'k-2', 'others')).toEqual(['k-1', 'k-3']);
-		expect(hiding(shown, 'k-1', 'above')).toEqual([]);
 	});
 
 	it('folds a view past an end of the axis into the end of its bar', () => {

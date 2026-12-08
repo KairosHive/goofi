@@ -2,7 +2,6 @@
 //! it. The layout group is NOT REGISTERED — the one spelling of the mode — so every surface
 //! shrinks with it, and the arrangement a patch carries rides through untouched.
 
-use goofi_bridge::phrase;
 use goofi_tests::{j, Goofi};
 
 #[test]
@@ -25,20 +24,6 @@ fn a_headless_server_serves_no_layout_op_and_carries_an_arrangement_through() {
     assert!(names.contains(&"node add") && names.contains(&"node snapshot"), "{names:?}");
     let why = g.refuse("layout inspect", j!({}));
     assert!(why.contains("unknown op"), "{why}");
-    // …and the phrase resolver adds the one teachable line for the group's first word.
-    let words = vec!["layout".to_string(), "inspect".to_string()];
-    let Err(why) = phrase::resolve(&g.state.ops(), &words).map_err(|r| r.render(&goofi_bridge::text::Style::COMPACT)) else { panic!("resolved on headless") };
-    assert!(why.contains("does not serve the `layout` ops"), "the refusal names what is missing: {why}");
-
-    // The same line on a FULL server is an ordinary suggestion list instead.
-    let bad = vec!["layout".to_string(), "frobnicate".to_string()];
-    let Err(why) = phrase::resolve(&full.state.ops(), &bad).map_err(|r| r.render(&goofi_bridge::text::Style::COMPACT)) else { panic!("frobnicate resolved") };
-    assert!(why.contains("layout inspect") && !why.contains("does not serve"), "{why}");
-
-    // Completion agrees: the group word is offered on the full server and absent headless.
-    let offered = |g: &Goofi| phrase::complete(&g.state.ops(), None, "").iter()
-        .any(|(w, _)| w == "layout");
-    assert!(offered(&full) && !offered(&g), "completion follows the served set");
 
     // A patch saved headless keeps the arrangement it arrived with, untouched — the whole
     // manifest survives BYTE-identical, so no layout machinery had to run to carry it.

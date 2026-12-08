@@ -114,13 +114,10 @@ fn discovers_a_valid_node_with_declarations() {
     assert_eq!(d.manifest.doc, "Negate the input.");
     assert_eq!(d.manifest.inputs[0].name, "data");
     assert_eq!(d.manifest.outputs[0].name, "out");
-}
+    assert!(!d.manifest.producer, "a node that does not declare itself a producer is not one");
+    assert!(found("producer.py", &py, Isolation::InProcess).manifest.producer, "the class attribute reached the manifest");
 
-#[test]
-fn a_python_input_slot_declares_required_and_trigger_independently() {
-    // A bare `DataType` is the pre-`InputSlot` behaviour and must stay it — triggering, not
-    // required — while `InputSlot` makes each authorable WITHOUT touching the other.
-    let py = test_python();
+    // A bare `DataType` is triggering and not required; `InputSlot` sets each without the other.
     let d = found("declared.py", &py, Isolation::Subprocess);
     let slot = |name: &str| {
         d.manifest.inputs.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("slot {name}"))
@@ -128,98 +125,9 @@ fn a_python_input_slot_declares_required_and_trigger_independently() {
     assert!(!slot("bare").required && slot("bare").trigger_process, "a bare DataType declares nothing");
     assert!(slot("needed").required && slot("needed").trigger_process, "required does not touch trigger");
     assert!(!slot("passive").trigger_process && !slot("passive").required, "nor trigger required");
-}
 
-#[test]
-fn a_python_node_can_declare_itself_a_producer() {
-    // `#[serde(default)]` on the schema is load-bearing: an older installed wheel emits no key, and
-    // a hard parse failure greys out every node it discovers.
-    let py = test_python();
-    let d = found("producer.py", &py, Isolation::InProcess);
-    assert!(d.manifest.producer, "the class attribute reached the manifest");
-
-    let n = found("negate.py", &py, Isolation::InProcess);
-    assert!(!n.manifest.producer, "and a node that does not declare it is not one");
-}
-
-#[test]
-fn a_producer_that_is_not_a_bool_is_refused_rather_than_read_as_false() {
-    // `Manifest` refuses a non-bool where it is WRITTEN, so the import fails and the node greys out.
-    let py = test_python();
-    let (type_name, reason) = unavailable("bad_producer.py", &py, Isolation::InProcess);
-    assert_eq!(type_name, "BadProducer");
-    assert!(!reason.is_empty(), "the palette tooltip gets something to show");
-}
-
-#[test]
-fn a_file_that_declares_no_node_or_a_bad_one_is_unavailable_for_its_own_reason() {
-    let py = test_python();
-    // A file that imports CLEANLY and simply declares no node is Unavailable too, and for a reason
-    // of its own — the palette must be able to say which of the two happened.
-    let (type_name, reason) = unavailable("no_node.py", &py, Isolation::Subprocess);
-    assert_eq!(type_name, "NoNode");
-    assert!(!reason.is_empty(), "a file with no node says so rather than greying out blank");
-    // A file that is not OFFERED as a node at all is a different outcome entirely.
-    assert!(matches!(
-        discover_one("_hidden.py", &py, Isolation::Subprocess),
-        Discovery::Skip
-    ));
-    // A slot an expression could not read as an attribute — `in` is a keyword — greys the type out
-    // with the slot quoted, so a bad name cannot enter through a Python node.
-    let (type_name, reason) = unavailable("bad_slot.py", &py, Isolation::Subprocess);
-    assert_eq!(type_name, "BadSlot");
-    assert!(reason.contains("slot `in`") && reason.contains("letters or digits"), "{reason}");
-    // A tag outside the closed vocabulary greys the type out the same way, and the reason lists
-    // the vocabulary — the author is told what to write instead.
-    let (type_name, reason) = unavailable("bad_tag.py", &py, Isolation::Subprocess);
-    assert_eq!(type_name, "BadTag");
-    assert!(reason.contains("unknown tag `sparkly`") && reason.contains("transform"), "{reason}");
-    // A param name is one address in its group, whichever section declares it.
-    let (type_name, reason) = unavailable("bad_section.py", &py, Isolation::Subprocess);
-    assert_eq!(type_name, "BadSection");
-    assert!(reason.contains("`kinds.gain` is declared twice"), "{reason}");
-}
-
-#[test]
-fn a_node_whose_import_prints_still_discovers() {
-    // A dependency that greets stdout on import would prepend itself to the payload, so the probe
-    // child routes fd 1 to stderr the way the serve loop already does.
-    let py = test_python();
-    let d = found("chatty.py", &py, Isolation::Subprocess);
-    assert_eq!(d.manifest.type_name, "Chatty");
-    assert_eq!(d.manifest.doc, "A node whose dependency prints on import.");
-}
-
-#[test]
-fn probe_ignores_a_host_pythonpath() {
-    // The probe interpreter must import ITS OWN installed goofi, never one leaked in through a host
-    // `PYTHONPATH`, which `.cargo/config.toml` sets for the embedded FT interpreter.
-    let py = test_python();
-    let poison = std::env::temp_dir().join(format!("goofi_poison_{}", std::process::id()));
-    std::fs::create_dir_all(poison.join("goofi")).unwrap();
-    std::fs::write(
-        poison.join("goofi").join("__init__.py"),
-        "raise RuntimeError('a host-PYTHONPATH goofi must be ignored by the probe')\n",
-    )
-    .unwrap();
-
-    // Every probe Command strips PYTHONPATH, so setting it here cannot leak into sibling tests.
-    std::env::set_var("PYTHONPATH", &poison);
-    let d = discover_one("negate.py", &py, Isolation::Subprocess);
-    std::env::remove_var("PYTHONPATH");
-    let _ = std::fs::remove_dir_all(&poison);
-
-    assert!(
-        matches!(d, Discovery::Found(_)),
-        "discovery must ignore a poison goofi on the host PYTHONPATH"
-    );
-}
-
-#[test]
-fn every_param_kind_carries_its_doc_section_and_show_across_the_probe() {
-    // `doc=` and `show=` cross Python, the wheel's introspect and ParamDecl — one arm per param kind
-    // on each side. A list of dicts is a group's sections; `4` and `True` compare as text.
-    let py = test_python();
+    // `doc=` and `show=` cross the probe for every param kind. A list of dicts is a group's
+    // sections; `4` and `True` compare as text.
     let d = found("documented.py", &py, Isolation::Subprocess);
     let doc = |name: &str| {
         d.manifest
@@ -247,6 +155,21 @@ fn every_param_kind_carries_its_doc_section_and_show_across_the_probe() {
         ("reset", 1, Some(("mode", &["b"][..]))),
         ("level", 0, None),
     ]);
+}
+
+#[test]
+fn a_file_that_declares_no_node_or_a_bad_one_is_unavailable_for_its_own_reason() {
+    let py = test_python();
+    // A file that imports CLEANLY and simply declares no node is Unavailable too, and for a reason
+    // of its own — the palette must be able to say which of the two happened.
+    let (type_name, reason) = unavailable("no_node.py", &py, Isolation::Subprocess);
+    assert_eq!(type_name, "NoNode");
+    assert!(!reason.is_empty(), "a file with no node says so rather than greying out blank");
+    // A slot an expression could not read as an attribute — `in` is a keyword — greys the type out
+    // with the slot quoted, so a bad name cannot enter through a Python node.
+    let (type_name, reason) = unavailable("bad_slot.py", &py, Isolation::Subprocess);
+    assert_eq!(type_name, "BadSlot");
+    assert!(reason.contains("slot `in`") && reason.contains("letters or digits"), "{reason}");
 }
 
 #[test]

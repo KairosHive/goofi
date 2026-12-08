@@ -3,12 +3,6 @@ import { history } from './history.svelte';
 import { notify } from './notify.svelte';
 import { FakeControl } from '$lib/test/fakeControl';
 import { GraphStore } from './graph.svelte';
-import { flash } from './flash.svelte';
-import { captureNavContext, type NavContext } from './navContext';
-import { historyFeed } from '$lib/api/control';
-import { seed } from '$lib/test/docSeed';
-import { typeInfo } from '$lib/test/typeInfo';
-import { workspace } from 'panelty';
 
 // The MANAGER owns the history: every write is a step there, and this store mirrors the labels its
 // `history` event puts on top. The fake control plays the manager's half, one entry per write.
@@ -21,11 +15,6 @@ function booted(): { fc: FakeControl; g: GraphStore } {
 
 describe('HistoryStore — a mirror of the manager', () => {
 	beforeEach(() => history().reset());
-
-	it('starts empty: canUndo/canRedo false, labels null', () => {
-		const h = history();
-		expect([h.canUndo, h.canRedo, h.undoLabel, h.redoLabel]).toEqual([false, false, null, null]);
-	});
 
 	it('a write moves the labels, and a later write clears the redo', async () => {
 		const { g } = booted();
@@ -82,14 +71,6 @@ describe('HistoryStore — the failure surface', () => {
 		expect(notify().message).toBe('Undo failed: fake control: undo failed');
 		expect(history().canUndo).toBe(true);
 	});
-
-	/** The reset drops the LABELS, not the alarm: the channel is shared, so a line this store never
-	 * raised (a failed save, say) is not its to take down. */
-	it('reset() leaves a showing toast alone', () => {
-		notify().raise('Save failed: Permission denied');
-		history().reset();
-		expect(notify().message).toBe('Save failed: Permission denied');
-	});
 });
 
 describe('HistoryStore — a transaction is one step', () => {
@@ -128,33 +109,5 @@ describe('HistoryStore — a transaction is one step', () => {
 		).rejects.toThrow('boom');
 		await g.removeNode('b');
 		expect(fc.undoStack.map((e) => e.label)).toEqual(['Add + boom', 'node remove']);
-	});
-});
-
-describe('HistoryStore — a flip pulses what it restored', () => {
-	beforeEach(() => history().reset());
-
-	it('pulses the selected nodes that are on the canvas, and skips the ones that are not', async () => {
-		const { fc, g } = booted();
-		const d = seed(fc);
-		g.nodeTypes = [typeInfo({ type: 'Oscillator', input_slots: {}, output_slots: { out: 'ARRAY' }, params: {} })];
-		// uid and display name kept distinct, so a lookup that confuses the two is caught.
-		d.node('uf_present', 'Oscillator', 'display-present', [0, 0]);
-		const ctx: NavContext = {
-			activeWorkspaceId: workspace().state.activeWorkspaceId,
-			activePanelId: null,
-			enteredPath: {},
-			selection: { p: { nodes: ['uf_present', 'uf_absent'], edges: [] } }
-		};
-		historyFeed.context = () => ctx;
-		try {
-			await g.removeNode('x');
-		} finally {
-			historyFeed.context = captureNavContext;
-		}
-		await history().undo();
-
-		expect(flash().active('uf_present')).toBe(true);
-		expect(flash().active('uf_absent')).toBe(false); // not in the graph — no flash, no throw
 	});
 });

@@ -44,22 +44,17 @@ pub fn register_dyn(g: &mut Graph, manifest: &'static NodeManifest, factory: goo
 /// Every fixture into `g`.
 pub fn register(g: &mut Graph) {
     add(g, manifest("_TestEcho", "passes its input straight through", IN_ARRAY, OUT_ARRAY, NO_PARAMS, false), || Box::new(Echo));
-    add(g, manifest("_TestPair", "echoes `a`, or `b` when only that is wired", IN_PAIR, OUT_ARRAY, NO_PARAMS, false), || Box::new(Pair));
     add(g, manifest("_TestSink", "consumes a wire and carries one param", IN_ARRAY, &[], SINK_PARAMS, false), || Box::new(Sink));
     add(g, manifest("_TestScalar", "emits its `control/value` as a one-element frame", &[], OUT_ARRAY, SINK_PARAMS, true), || Box::new(Scalar));
     add(g, manifest("_TestFail", "process always errors", &[], OUT_ARRAY, NO_PARAMS, true), || Box::new(Failing));
     add(g, manifest("_TestPanic", "process panics", &[], OUT_ARRAY, NO_PARAMS, true), || Box::new(Panicking));
     add(g, manifest("_TestSetupFail", "setup always errors, so process never runs", &[], OUT_ARRAY, NO_PARAMS, true), || Box::new(SetupFail));
     add(g, manifest("_TestCounter", "emits its own run count", IN_ARRAY, OUT_ARRAY, NO_PARAMS, true), || Box::new(Counter::default()));
-    add(g, manifest("_TestSenders", "names the senders on its multi slot, in wire order", IN_MULTI, OUT_STRING, NO_PARAMS, false), || Box::new(Senders));
     add(g, manifest("_TestResettable", "counts up, and starts over on a pulse", &[], OUT_ARRAY, RESETTABLE_PARAMS, true), || Box::new(Counter::default()));
-    add(g, manifest("_TestCommonFirst", "declares its common page first, with its own max_frequency", &[], OUT_ARRAY, COMMON_FIRST_PARAMS, true), || Box::new(Counter::default()));
-    add(g, manifest("_TestParamWrites", "emits how many param writes were delivered", IN_ARRAY, OUT_ARRAY, SINK_PARAMS, false), || Box::new(ParamWrites::default()));
     add(g, manifest("_TestRequired", "refuses to run without its input", IN_REQUIRED, OUT_ARRAY, NO_PARAMS, false), || Box::new(RequiredCounter::default()));
     add(g, manifest("_TestPicker", "a refreshable device list", &[], &[], PICKER_PARAMS, false), || Box::new(Picker));
     add(g, manifest("_TestMute", "a refreshable list with no hook behind it", &[], &[], PICKER_PARAMS, false), || Box::new(Sink));
     add(g, manifest("_TestConst", "constant float32 array source (value+length) — hidden test/bench scaffolding.", &[], OUT_ARRAY, CONST_PARAMS, true), || Box::new(TestConst));
-    add(g, manifest("_TestRamp", "a [C, T] ramp frame at `sfreq`: channel c rises from c to c + 1", &[], OUT_ARRAY, RAMP_PARAMS, true), || Box::new(Ramp));
     add(g, manifest("_TestTake", "an array, a text and a table that change every run, for a recording to take", &[], OUT_TAKE, NO_PARAMS, true), || Box::new(Take::default()));
     add(g, manifest("_TestImage", "a 4x4 gradient image, gray and bipolar on request", &[], OUT_ARRAY, IMAGE_PARAMS, true), || Box::new(Image));
 }
@@ -72,11 +67,7 @@ pub const fn slot(name: &'static str, kind: SlotType) -> SlotDecl {
 
 static IN_ARRAY: &[SlotDecl] = &[slot("input", SlotType::Array)];
 static IN_REQUIRED: &[SlotDecl] = &[SlotDecl { required: true, ..slot("input", SlotType::Array) }];
-static IN_MULTI: &[SlotDecl] = &[SlotDecl { multi: true, ..slot("input", SlotType::Array) }];
-/// Two optional inputs, so a test can wire the second alone.
-static IN_PAIR: &[SlotDecl] = &[slot("a", SlotType::Array), slot("b", SlotType::Array)];
 pub static OUT_ARRAY: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
-static OUT_STRING: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::String }];
 static NO_PARAMS: &[ParamDecl] = &[];
 static OUT_TAKE: &[OutputDecl] = &[
     OutputDecl { name: "array", kind: SlotType::Array },
@@ -178,16 +169,6 @@ struct Echo;
 impl Node for Echo {
     fn process(&mut self, i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
         if let Some(d) = i.get("input") {
-            o.set("out", d.clone());
-        }
-        Ok(())
-    }
-}
-
-struct Pair;
-impl Node for Pair {
-    fn process(&mut self, i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
-        if let Some(d) = i.get("a").or_else(|| i.get("b")) {
             o.set("out", d.clone());
         }
         Ok(())
@@ -346,39 +327,7 @@ impl Node for Counter {
     }
 }
 
-/// Emits the `node.slot` names on its multi slot, joined by commas, in wire order.
-struct Senders;
-impl Node for Senders {
-    fn process(&mut self, i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
-        let names: Vec<&str> = i.get_multi("input").iter().map(|(source, _)| source.as_str()).collect();
-        o.set("out", Data::string(names.join(","), Meta::new()));
-        Ok(())
-    }
-}
-
-static COMMON_FIRST_PARAMS: &[ParamDecl] = &[
-    ParamDecl::new("common", "max_frequency", ParamSpec::Num { default: &[5.0], min: 1.0, max: 100.0, int: false, options: &[], face: Face::Plain }),
-    ParamDecl::new("own", "level", ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain }),
-];
-
 static RESETTABLE_PARAMS: &[ParamDecl] = &[ParamDecl { doc: Some("Start the count over."), ..ParamDecl::new("count", "reset", ParamSpec::Pulse) }];
-
-/// Emits how many param writes the engine DELIVERED — the settle dedup's own meter. Not a
-/// producer, so no seeded binding can move the count between a test's reads.
-#[derive(Default)]
-struct ParamWrites {
-    writes: u64,
-}
-impl Node for ParamWrites {
-    fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
-        o.set("out", Data::number(self.writes as f64));
-        Ok(())
-    }
-    fn on_param_changed(&mut self, _k: &ParamKey, _v: &goofi_core::Param) -> NodeResult {
-        self.writes += 1;
-        Ok(())
-    }
-}
 
 /// The same, but its input is REQUIRED.
 #[derive(Default)]
@@ -464,44 +413,6 @@ static CONST_PARAMS: &[ParamDecl] = &[
         ..ParamDecl::new("constant", "length", ParamSpec::Num { default: &[1.0], min: 1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl { doc: Some("Emit NaN in place of the value."), ..ParamDecl::new("constant", "nan", ParamSpec::Bool { default: false }) },
-];
-
-/// `_TestRamp` — one `[C, T]` frame per run, channel `c` rising from `c` to `c + 1` over
-/// `length` samples at `sfreq`: ordered samples with a rate, which is what a crossing resamples.
-/// `named` labels the channels with 10-20 electrodes, which is what a topomap places.
-struct Ramp;
-
-const ELECTRODES: &[&str] = &["Cz", "C3", "C4", "Fz", "Pz", "F3", "F4", "P3", "P4", "O1", "O2", "Fp1", "Fp2", "T7", "T8"];
-
-impl Node for Ramp {
-    fn process(&mut self, _inp: &Inputs<'_>, out: &mut Outputs<'_>, _ctx: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-        let sfreq = p.f64("ramp", "sfreq").unwrap_or(256.0);
-        let length = p.i64("ramp", "length").unwrap_or(512).max(1) as usize;
-        let channels = p.i64("ramp", "channels").unwrap_or(1).max(1) as usize;
-        let scale = p.f64("ramp", "scale").unwrap_or(1.0) as f32;
-        let buf: Vec<u8> = (0..channels)
-            .flat_map(|c| (0..length).flat_map(move |i| ((c as f32 + i as f32 / length as f32) * scale).to_le_bytes()))
-            .collect();
-        let mut meta = Meta::new().with_sfreq(Some(sfreq));
-        if p.bool("ramp", "named").unwrap_or(false) {
-            use goofi_core::{Axes, Axis, Coord};
-            let names: Vec<Coord> = (0..channels)
-                .map(|c| Coord::Str(ELECTRODES.get(c).map_or_else(|| format!("ch{c}"), |n| (*n).to_string()).into()))
-                .collect();
-            meta.set_channels(Axes::new().with(0, Axis::coords(names)));
-        }
-        let data = Data::array_f32(vec![channels, length], buf, meta)?;
-        out.set("out", data);
-        Ok(())
-    }
-}
-
-static RAMP_PARAMS: &[ParamDecl] = &[
-    ParamDecl::new("ramp", "named", ParamSpec::Bool { default: false }),
-    ParamDecl::new("ramp", "sfreq", ParamSpec::Num { default: &[256.0], min: 1.0, max: 100_000.0, int: false, options: &[], face: Face::Plain }),
-    ParamDecl::new("ramp", "length", ParamSpec::Num { default: &[512.0], min: 1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain }),
-    ParamDecl::new("ramp", "channels", ParamSpec::Num { default: &[1.0], min: 1.0, max: 64.0, int: true, options: &[], face: Face::Plain }),
-    ParamDecl::new("ramp", "scale", ParamSpec::Num { default: &[1.0], min: 1e-12, max: 1e12, int: false, options: &[], face: Face::Plain }),
 ];
 
 /// Copy the folder plugin used by backend and browser sessions into a test home.

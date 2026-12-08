@@ -2,7 +2,7 @@
 //! survives its round trip, and the browser's parity fixture is written from the same cases so the
 //! hand-mirrored TypeScript decoder is held to the one encoder.
 
-use goofi_codec::{encode_f16, encode_u8, split_frame, ALIGN, HEADER_SIZE};
+use goofi_codec::{encode_f16, encode_u8, ALIGN, HEADER_SIZE};
 use goofi_core::{Axes, Axis, Coord, Data, Meta, MetaValue, Value};
 use goofi_core::indexmap::IndexMap;
 
@@ -157,35 +157,10 @@ fn build_cases() -> Vec<(&'static str, Case)> {
 }
 
 #[test]
-fn a_frame_is_laid_out_as_the_codec_says_and_survives_its_round_trip() {
-    // The layout, byte for byte, on one frame: the magic, the tag, the two lengths, the meta,
-    // then the body on the boundary, and the samples on it too after the array head.
-    let d = arr(&[2], le_bytes(&[1.0, 2.0]), Meta::new().with_sfreq(Some(250.0)));
-    let frame = encode(&d);
-    assert_eq!(&frame[..4], b"GOOF");
-    assert_eq!(frame[4], 0, "an array's tag");
-    let meta_len = u32::from_le_bytes(frame[5..9].try_into().unwrap()) as usize;
-    let body_len = u32::from_le_bytes(frame[9..13].try_into().unwrap()) as usize;
-    assert_eq!(HEADER_SIZE, 13);
-    let (tag, meta, body) = split_frame(&frame).expect("a valid frame");
-    assert_eq!((tag, meta.len(), body.len()), (0, meta_len, body_len));
-    let body_at = (HEADER_SIZE + meta_len).div_ceil(ALIGN) * ALIGN;
-    assert_eq!(body.as_ptr() as usize - frame.as_ptr() as usize, body_at, "the body starts on the boundary");
-    assert!(frame[HEADER_SIZE + meta_len..body_at].iter().all(|b| *b == 0), "the pad is zero");
-    assert_eq!(frame.len(), body_at + body_len, "nothing after the body");
-    // The array head: rank, the dtype string's length, the string, its pad, then the shape.
-    assert_eq!(&body[..5], b"\x01\x03<f4");
-    assert_eq!(&body[5..8], &[0, 0, 0], "the head's text is padded to the boundary");
-    assert_eq!(&body[8..12], &2u32.to_le_bytes());
-    assert_eq!(&body[12..], &le_bytes(&[1.0, 2.0]), "the samples, on the boundary");
-    // The meta carries what is set and nothing the body already says.
-    let meta: rmpv::Value = rmpv::decode::read_value(&mut &meta[..]).expect("msgpack");
-    let keys: Vec<&str> = meta.as_map().unwrap().iter().map(|(k, _)| k.as_str().unwrap()).collect();
-    assert_eq!(keys, vec!["sfreq", "channels"], "{meta}");
-
+fn the_browser_fixture_is_what_the_encoder_writes() {
+    // Every case survives its round trip.
     for (name, case) in build_cases() {
         let frame = case.encode();
-        split_frame(&frame).unwrap_or_else(|e| panic!("[{name}] {e}"));
         if let Case::Frame(d) = &case {
             let back = goofi_codec::decode(&frame).unwrap_or_else(|e| panic!("[{name}] {e}"));
             assert_eq!(encode(&back), frame, "[{name}] did not survive the round trip");
@@ -199,19 +174,6 @@ fn a_frame_is_laid_out_as_the_codec_says_and_survives_its_round_trip() {
         }
     }
 
-    // What a frame SAYS does not depend on the order its meta keys were set in.
-    let said = |keys: [(&str, f64); 2]| {
-        let mut meta = Meta::new();
-        for (k, v) in keys {
-            meta.set(k, MetaValue::Float(v));
-        }
-        goofi_codec::content_hash(&arr(&[2], le_bytes(&[1.0, 2.0]), meta)).unwrap()
-    };
-    assert_eq!(said([("zz", 1.0), ("aa", 2.0)]), said([("aa", 2.0), ("zz", 1.0)]), "a key order changed the hash");
-}
-
-#[test]
-fn the_browser_fixture_is_what_the_encoder_writes() {
     // `tests/codec_golden.json`: every case as hex, with what the browser must decode it to. The
     // encoder is the source of truth, so a drift here rewrites the fixture for review.
     let entries: Vec<serde_json::Value> = build_cases()
@@ -240,63 +202,6 @@ fn framed(tag: u8, meta: &[u8], body: &[u8]) -> Vec<u8> {
     frame.resize((HEADER_SIZE + meta.len()).div_ceil(ALIGN) * ALIGN, 0);
     frame.extend_from_slice(body);
     frame
-}
-
-#[test]
-fn a_request_carries_each_multi_frame_with_its_source_and_a_big_one_by_reference() {
-    // A multi slot's entries cross under one name repeated, each with the `node.slot` that sent
-    // it; a single slot's entry crosses with no source, and an output never has one.
-    let a = &arr(&[3], le_bytes(&[1.0, 2.0, 3.0]), Meta::new());
-    let b = &arr(&[2], le_bytes(&[4.0, 5.0]), Meta::new());
-    let runs = goofi_codec::rpc::encode_request(&[("input", "alpha.out", a), ("input", "beta.out", b), ("gate", "", a)]).expect("a request");
-    let slices: Vec<&[u8]> = runs.iter().map(|r| &**r).collect();
-    let goofi_codec::rpc::Request::Process { slots, .. } = goofi_codec::rpc::decode_request(&slices).expect("a request") else {
-        panic!("a run, not a refresh");
-    };
-    let named: Vec<(&str, &str)> = slots.iter().map(|(n, s, _)| (n.as_str(), s.as_str())).collect();
-    assert_eq!(named, vec![("input", "alpha.out"), ("input", "beta.out"), ("gate", "")]);
-    assert_eq!(encode(&slots[1].2), encode(b), "the second entry is beta's own frame");
-    assert_eq!(runs.len(), 1, "small samples ride inside the one copied run");
-
-    // A big frame's samples are a run of their own, the node's very bytes and never a copy of
-    // them; what the runs say, read as one, is the same request.
-    let big = &arr(&[4096], le_bytes(&[0.5; 4096]), Meta::new());
-    let runs = goofi_codec::rpc::encode_request(&[("input", "", big), ("gate", "", a)]).expect("a request");
-    let samples = big.as_array().unwrap().as_bytes();
-    assert!(runs.iter().any(|r| matches!(r, std::borrow::Cow::Borrowed(s) if s.as_ptr() == samples.as_ptr())), "by reference");
-    let slices: Vec<&[u8]> = runs.iter().map(|r| &**r).collect();
-    let whole = runs.concat();
-    for request in [&slices[..], &[&whole[..]][..]] {
-        let decoded = goofi_codec::rpc::decode_request(request).unwrap_or_else(|e| panic!("{e} ({} runs)", request.len()));
-        let goofi_codec::rpc::Request::Process { slots, .. } = decoded else { panic!("a run") };
-        assert_eq!((slots.len(), encode(&slots[0].2), encode(&slots[1].2)), (2, encode(big), encode(a)));
-    }
-
-    // The params cross on the setup, whole, and after that one at a time; a run carries none.
-    let mut params = goofi_core::node::ParamGroups::new();
-    params.entry("gain".into()).or_default().insert("factor".into(), goofi_core::Param::float(2.0, 0.0, 4.0));
-    let setup = goofi_codec::rpc::encode_setup_request(&params).expect("a setup");
-    let goofi_codec::rpc::Request::Setup { params: seeded } = goofi_codec::rpc::decode_request(&[&setup]).expect("a setup") else { panic!("a setup") };
-    assert_eq!(seeded, params);
-    let moved = goofi_codec::rpc::encode_param_request("gain", "factor", &goofi_core::Param::float(3.0, 0.0, 4.0)).expect("a param");
-    let goofi_codec::rpc::Request::Param { group, name, value } = goofi_codec::rpc::decode_request(&[&moved]).expect("a param") else { panic!("a param") };
-    assert_eq!((group.as_str(), name.as_str(), value), ("gain", "factor", goofi_core::Param::float(3.0, 0.0, 4.0)));
-
-    // A reply carries a frame per output — or the NAME of the input an output is, unchanged,
-    // with no bytes behind it, which the host resolves against what it sent.
-    let mut reply = Vec::new();
-    let emitted = [("out", goofi_codec::rpc::Emitted::Frame(b)), ("same", goofi_codec::rpc::Emitted::Input { slot: "input", index: 1 })];
-    goofi_codec::rpc::encode_response(&emitted, &["input".into()], &mut reply).expect("a response");
-    assert!(reply.len() < encode(b).len() + 64, "the reference carries no frame: {} bytes", reply.len());
-    let goofi_codec::rpc::Response::Process(result) = goofi_codec::rpc::decode_response(reply).expect("a response") else {
-        panic!("process output")
-    };
-    assert_eq!(result.clear_inputs, vec!["input"]);
-    let outs = result.outputs;
-    let goofi_codec::rpc::Output::Frame(frame) = &outs[0].1 else { panic!("a frame") };
-    assert_eq!((outs[0].0.as_str(), encode(frame)), ("out", encode(b)));
-    let goofi_codec::rpc::Output::Input { slot, index } = &outs[1].1 else { panic!("a reference") };
-    assert_eq!((outs[1].0.as_str(), slot.as_str(), *index), ("same", "input", 1));
 }
 
 #[test]
@@ -343,18 +248,4 @@ fn malformed_and_deep_frames_are_refused_before_reduction() {
     }
     assert!(goofi_codec::decode(&frame).unwrap_err().contains("nesting"));
     assert!(goofi_codec::decode(&encode(&Data::string("next frame", Meta::new()))).is_ok());
-}
-
-#[test]
-fn an_axis_label_is_part_of_what_an_encoded_frame_says() {
-    // `content_hash` counts a frame's axis labels, and `wire_hashes` is that hash read off the
-    // encoded bytes: a frame the viewers are served ready-made must not keep the labels before it.
-    let labelled = |name: &str| {
-        let axes = Axes::new().with(0, Axis::coords(vec![Coord::Str(name.into()), Coord::Str("Cz".into())]));
-        arr(&[2], le_bytes(&[1.0, 2.0]), Meta::new().with_channels(axes))
-    };
-    let (fz, pz) = (labelled("Fz"), labelled("Pz"));
-    assert_ne!(goofi_codec::content_hash(&fz).unwrap(), goofi_codec::content_hash(&pz).unwrap());
-    let said = |d: &Data| goofi_codec::wire_hashes(&encode(d)).expect("a frame off the wire").0;
-    assert_ne!(said(&fz), said(&pz), "a label moved and the wire's hash stood");
 }

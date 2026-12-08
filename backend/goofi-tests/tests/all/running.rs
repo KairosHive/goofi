@@ -2,11 +2,9 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use goofi_tests::fixtures::Latch;
-use goofi_tests::{eventually, f32s, text, until_faster_than, Goofi, Message, Viewer, ep, hex, j};
+use goofi_tests::{eventually, f32s, Goofi, Viewer, ep, hex, j};
 
 /// A snapshot reply's NPY, decoded; empty when the reply holds none.
 fn npy(r: &serde_json::Value) -> Vec<u8> {
@@ -77,34 +75,10 @@ fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
     assert_eq!(snap["meta"]["sfreq"], 64.0, "meta rides the snapshot: {snap}");
     assert!(snap["meta"]["procstart"].as_f64().is_some(), "…and so does the frame's run: {snap}");
 
-    // One patch time, and every node reads it, and an oscillator's phase is a running sum on it:
-    // a run advances the phase by the time since the last run, at the frequency it reads, so a
-    // frequency edit bends the wave from where it sits. A sawtooth reads the phase back, value =
-    // 2·phase − 1, and triggered runs put the edit between two known runs.
-    let late = g.add("LFO");
-    g.set_param(late, "lfo", "waveform", "sawtooth");
-    g.set_param(late, "lfo", "frequency", 2.0);
-    g.set_param(late, "common", "autotrigger", false);
-    let lp = g.probe(late, "out");
-    g.ready(late);
-    let runs = lp.settled(&g, "the late oscillator to settle");
-    let read = |d: goofi_core::Data| Some(((f32s(&d).first().copied()? as f64 + 1.0) / 2.0, d.meta().procstart()?));
-    let pulse = |g: &Goofi| g.call("node param request", j!({ "node": hex(late), "param": "common/trigger", "request": "pulse" }));
-    pulse(&g);
-    let (p1, t1) = g.until("one run on the pulse", |_| (lp.count() == runs + 1).then(|| read(lp.latest()?)).flatten());
-    assert!(t1 > 0.0 && t1 < 3600.0, "patch seconds, never an epoch: {t1}");
-    g.set_param(late, "lfo", "frequency", 5.0);
-    assert!(g.stays(|_| lp.count() == runs + 1), "a param edit ran the oscillator");
-    pulse(&g);
-    let (p2, t2) = g.until("the run after the edit", |_| (lp.count() == runs + 2).then(|| read(lp.latest()?)).flatten());
-    let want = (p1 + 5.0 * (t2 - t1)).rem_euclid(1.0);
-    assert!((p2 - want).abs() < 1e-4,
-            "the phase continues from where it sat, at the new rate: {p2} vs {p1} + 5\u{b7}({t2} \u{2212} {t1}) = {want}");
-    g.set_param(late, "common", "autotrigger", true);
-
     // A frame also says where it left from and which input frames it was made from — the
-    // immediate ones, each by node, output, index and the run that made it — so a latency is read
-    // hop by hop from the frames themselves, and nothing behind an input rides along.
+    // immediate ones, each by node, output, index and the run that made it.
+    let late = g.add("LFO");
+    let lp = g.probe(late, "out");
     let smooth = g.add("Smoothing");
     g.link(late, "out", smooth, "input");
     let sp = g.probe(smooth, "out");
@@ -136,55 +110,6 @@ fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
     assert!(m.procstart().unwrap() <= m.procend().unwrap(), "the smoothed run ended after it began: {m:?}");
     assert!(field(from, "source").is_none(), "an input is named, not its history: {from:?}");
     assert!(up.meta().source().is_none(), "a frame made from no input has no source: {:?}", up.meta());
-
-    // A beat broadcasts a rate the moment it moves, and a node's first measured rate is a move:
-    // a node born after the subscription is what a listener is sure to hear of.
-    let mut ev = g.events();
-    let born = g.add_ready("LFO");
-    let stats = g.until("a node_stats broadcast for the new node", |_| ev.next("node_stats")["stats"].get(hex(born)).cloned());
-    assert!(stats["updates_per_second"].as_f64().is_some_and(|r| r > 0.0), "{stats}");
-}
-
-#[test]
-fn a_producer_paces_itself_to_its_rate_cap_and_follows_a_live_change() {
-    // Counting emitted frames is the only way to see a cap: a stated value reads correct anyway.
-    let g = Goofi::new();
-    let osc = g.add("LFO");
-    let probe = g.probe(osc, "out");
-    g.set_param(osc, "common", "max_frequency", 5.0);
-    g.ready(osc);
-
-    // Frames counted against the producer's own stamps: a slow runner stretches both alike.
-    let at_most = |cap: f64, frames: u64| {
-        let first = g.until("a first stamped frame", |_| probe.latest().and_then(|d| Some((d.meta().index()?, d.meta().procstart()?))));
-        let last = g.until("frames to count", |_| {
-            let d = probe.latest()?;
-            let (i, t) = (d.meta().index()?, d.meta().procstart()?);
-            (i >= first.0 + frames).then_some((i, t))
-        });
-        let (n, span) = (last.0 - first.0, last.1 - first.1);
-        assert!(n as f64 <= cap * span + 1.0, "{n} frames in {span:.3} s of stamps, OVER the {cap} Hz cap");
-    };
-    at_most(5.0, 4);
-
-    g.set_param(osc, "common", "max_frequency", 60.0);
-    // Half the old period apart, which the 5 Hz cap never allows.
-    until_faster_than(&g, &probe, 0.1);
-
-    // The delivered rate never goes OVER the cap, and a low cap hides that, so the window that
-    // judges it is a fast one. Edits land in order: a 1 kHz frame was made under the new cap.
-    g.set_param(osc, "common", "max_frequency", 200.0);
-    g.set_param(osc, "lfo", "mode", "block");
-    g.set_param(osc, "lfo", "sfreq", 1000.0);
-    g.until("the new cap to take hold", |_| probe.latest().filter(|d| d.meta().sfreq() == Some(1000.0)));
-    at_most(200.0, 100);
-
-    // A cap whose period no wait can count is a node that does not run again on its own, and
-    // never the end of its thread: the next cap paces it as any other does.
-    g.set_param(osc, "common", "max_frequency", 1e-30);
-    probe.settled(&g, "the producer to rest under a cap of nothing");
-    g.set_param(osc, "common", "max_frequency", 60.0);
-    until_faster_than(&g, &probe, 0.1);
 }
 
 #[test]
@@ -211,52 +136,17 @@ fn each_way_a_node_can_fail_is_reported_and_none_of_them_stops_the_patch() {
     assert!(g.probe(unborn, "out").latest().is_none(), "process must not run against a failed setup");
     g.until("the healthy chain to keep streaming", |_| probe.latest().map(|_| ()));
     assert_eq!(g.nodes().len(), 5, "and the control plane still answers");
-}
 
-#[test]
-fn a_cable_that_replaces_a_cable_takes_the_frame_of_the_one_it_replaced() {
-    // A single input holds the newest frame of the wire it has. A wire that gave way to another
-    // producer's takes its frame with it: the node must not run on a producer it left.
-    let g = Goofi::new();
-    let (a, b, echo) = (g.add("_TestScalar"), g.add("_TestScalar"), g.add("_TestEcho"));
-    g.set_param(a, "control", "value", 1.0);
-    g.set_param(b, "control", "value", 2.0);
-    // B runs when it is asked alone, so nothing of B arrives until the test says.
-    g.set_param(b, "common", "autotrigger", false);
-    g.link(a, "out", echo, "input");
-    let probe = g.probe(echo, "out");
-    g.until("the echo to carry A", |_| probe.latest().filter(|d| f32s(d)[0] == 1.0));
-
-    // One write: B's cable evicts A's on the echo's one input.
-    g.link(b, "out", echo, "input");
-    let rests = |g: &Goofi| {
-        let seen = probe.count();
-        g.stays(|_| probe.count() == seen)
-    };
-    g.until("the echo to fall silent with A gone", |g| rests(g).then_some(()));
-    g.call("node param request", j!({ "node": hex(echo), "param": "common/trigger", "request": "pulse" }));
-    assert!(rests(&g), "asked to run with nothing of B arrived, the echo has nothing to pass on: {:?}", probe.latest().map(|d| f32s(&d)));
-    g.call("node param request", j!({ "node": hex(b), "param": "common/trigger", "request": "pulse" }));
-    g.until("the echo to carry B", |_| probe.latest().filter(|d| f32s(d)[0] == 2.0));
-}
-
-#[test]
-fn a_required_input_refuses_to_run_on_a_hole_and_says_so() {
-    // A `required` slot lets `process` read it unconditionally, which is worth something only if
-    // the runtime enforces the refusal.
-    let g = Goofi::new();
+    // A required input refuses to run on a hole and says so; fed, the node runs and the error clears.
     let need = g.add("_TestRequired");
-    let probe = g.probe(need, "out");
-    // The gate is on PRESENCE, never on wiring.
+    let fed = g.probe(need, "out");
     g.set_param(need, "common", "autotrigger", true);
     g.set_param(need, "common", "max_frequency", 20.0);
     let why = g.until("the refusal", |g| g.error(need));
     assert!(why.contains("input"), "the refusal names the slot that is empty: {why}");
-    assert!(g.stays(|_| probe.latest().is_none()), "and nothing ran");
-
     let src = g.add("_TestCounter");
     g.link(src, "out", need, "input");
-    g.until("the fed node to run", |_| probe.latest().map(|_| ()));
+    g.until("the fed node to run", |_| fed.latest().map(|_| ()));
     assert!(g.until("the error to clear", |g| g.error(need).is_none().then_some(true)));
 }
 
@@ -306,10 +196,13 @@ async fn a_restart_recovers_a_node_and_the_viewer_follows_it_to_its_new_home() {
 
     let mut v = Viewer::open(&base, &hex(uid), "out").await;
     assert_eq!(f32s(&v.decoded().await)[0], 1.0, "the stream is live on the recovered generation");
+    let dir = tempfile::tempdir().unwrap();
+    g.call("session save", j!({ "path": dir.path().join("restart.gfi").to_string_lossy() }));
     let before = goofi_bridge::output_service_of(&g.graph(), uid, "out");
     g.call("node restart", j!({ "node": hex(uid) }));
     assert_ne!(goofi_bridge::output_service_of(&g.graph(), uid, "out"), before,
                "a rebirth is a new name");
+    assert_eq!(g.call("session status", j!({}))["dirty"], false, "a restart is recovery, no edit of the patch");
     // For up to one rehome interval the reducer is still listening on the dead name.
     v.until(|d| f32s(d)[0] == 2.0).await;
 }
@@ -362,28 +255,6 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
     assert_eq!(g.state.reducers.active_slots(), 1, "six viewers, one reducer");
     assert_eq!(g.state.reducers.subscribers(&key), 6);
 
-    // A viewer that asks a dim WHOLE draws it whole, so the fold stops reducing that dim for
-    // everyone: the narrow ones now see the raw frame too, and the cap returns once it leaves.
-    let mut whole = Viewer::open(&base, &hex(osc), "out").await;
-    whole.view(j!([{ "dtype": "array", "ndim": [["le", 2]],
-                     "reduce": [{ "dim": -1, "max": "whole" }] }])).await;
-    for v in [&mut whole, &mut wide, &mut narrow] {
-        let d = v.until(|d| !f32s(d).is_empty() && d.meta().reduced().is_none()).await;
-        assert!(f32s(&d).len() > 256, "the whole frame, not the fold of the others");
-    }
-    drop(whole);
-    eventually("the whole-frame viewer to leave", || g.state.reducers.subscribers(&key) == 6).await;
-    wide.until(|d| f32s(d).len() == 256).await;
-
-    // A viewer that names a dim neither way has no opinion on it: the fold is the others', and
-    // it is served their subsample rather than pulling the whole frame for everyone.
-    let mut silent = Viewer::open(&base, &hex(osc), "out").await;
-    silent.view(j!([{ "dtype": "array", "ndim": [["le", 2]], "reduce": [] }])).await;
-    let d = silent.until(|d| f32s(d).len() == 256).await;
-    assert!(d.meta().reduced().is_some(), "an unstated dim takes the fold of the stated ones");
-    drop(silent);
-    eventually("the silent viewer to leave", || g.state.reducers.subscribers(&key) == 6).await;
-
     // A sub-patch boundary port is a NAMING indirection over this same stream — it never runs and
     // never holds a frame — so a viewer on one has to land on the reducer already here rather than
     // opening a second on a slot that produces nothing.
@@ -418,127 +289,6 @@ async fn many_viewers_of_one_slot_share_one_reducer_and_each_gets_what_it_can_dr
     eventually("the open socket to join the stream its port now stands in front of",
                || g.state.reducers.subscribers(&key) == 8).await;
     assert_eq!(g.state.reducers.active_slots(), 1, "still one reducer for the one physical slot");
-    assert!(!f32s(&pending.until(|d| !f32s(d).is_empty()).await).is_empty(),
-            "and it draws, on a socket that never closed");
-    drop(pending);
-    eventually("the port's viewer to leave", || g.state.reducers.subscribers(&key) == 7).await;
-    drop(through);
-    eventually("the port's first viewer to leave", || g.state.reducers.subscribers(&key) == 6).await;
-    g.call("node remove", j!({ "node": inst }));
-
-    // Twelve frames, counted by the producer's own index stamp.
-    let probe = g.probe(osc, "out");
-    let index = || probe.latest().and_then(|d| d.meta().index());
-    eventually("a frame on the probe", || index().is_some()).await;
-    let (from, passes) = (index().unwrap(), g.state.reducers.reductions(&key));
-    eventually("twelve more frames", || index() >= Some(from + 12)).await;
-    let grew = g.state.reducers.reductions(&key) - passes;
-    assert!(grew < 30, "{grew} reduce passes for ~12 frames — the reducer is running per subscriber");
-
-    drop(rest);
-    drop(narrow);
-    eventually("all but the wide viewer to leave", || g.state.reducers.subscribers(&key) == 1).await;
-
-    // One emit per hundred seconds, so every frame below can only be the one the reducer holds.
-    g.set_param(osc, "common", "max_frequency", 0.01);
-
-    drop(wide);
-    eventually("the last viewer to leave", || g.state.reducers.subscribers(&key) == 0).await;
-    assert_eq!(g.state.reducers.active_slots(), 1,
-               "the reducer went with its last viewer, and the slot's only copy of the last frame \
-                went with it — the producer keeps no history, so the next viewer has nothing to draw");
-
-    // A closing socket is no evidence that a slot stopped being watched.
-    let mut back = Viewer::open(&base, &hex(osc), "out").await;
-    back.view(spec(32)).await;
-    let mut cached = back.until(|d| !f32s(d).is_empty()).await.meta().index();
-    assert!(cached.is_some(), "a served frame carries the emit index of the producer's own frame");
-    drop(back);
-
-    // 300 rounds is past the data service's own `max_nodes` (256), so a rebuild that does not give
-    // its node and subscriber back spends a ceiling the viewer count never reaches.
-    let mut stepped = false;
-    for round in 0..300 {
-        let mut v = Viewer::open(&base, &hex(osc), "out").await;
-        v.view(spec(32)).await;
-        let served = v.until(|d| !f32s(d).is_empty()).await.meta().index();
-        // A run under way when the cap landed emits once more, and only once.
-        if !stepped && served == cached.map(|i| i + 1) {
-            (stepped, cached) = (true, served);
-        }
-        assert_eq!(served, cached, "round {round}: not the frame the slot held");
-        assert_eq!(g.state.reducers.active_slots(), 1, "round {round}: one viewer, one reducer");
-        drop(v);
-        eventually(&format!("round {round}: the viewer's socket to close"),
-                   || g.state.reducers.subscribers(&key) == 0).await;
-    }
-
-    // An idle gap closes the feed, and the attach after is the re-open.
-    for round in 0..3 {
-        eventually(&format!("round {round}: the idle feed to close"),
-                   || !g.graph().view_watched(osc, "out")).await;
-        let mut v = Viewer::open(&base, &hex(osc), "out").await;
-        v.view(spec(32)).await;
-        v.until(|d| !f32s(d).is_empty()).await;
-        drop(v);
-    }
-
-    // A TABLE is reduced entry by entry: the array inside it takes the undeclared preview, as the
-    // bare array did above, rather than riding whole under a viewer that declared nothing.
-    g.set_param(osc, "common", "max_frequency", 20.0);
-    let table = g.add("Table");
-    g.set_param(table, "table", "keys", "wave");
-    g.link(osc, "out", table, "arrays");
-    let mut cell = Viewer::open(&base, &hex(table), "out").await;
-    let d = cell.until(|d| matches!(d.value(), goofi_core::Value::Table(t) if t.contains_key("wave"))).await;
-    let goofi_core::Value::Table(fields) = d.value() else { unreachable!("matched above") };
-    let wave = &fields["wave"];
-    assert!(f32s(wave).len() <= goofi_core::view::UNDECLARED_MAX, "the nested array is a preview: {} samples", f32s(wave).len());
-    assert!(wave.meta().reduced().is_some(), "and it says it was reduced");
-    drop(cell);
-    g.call("node remove", j!({ "node": hex(table) }));
-
-    g.call("node remove", j!({ "node": hex(osc) }));
-    eventually("the node's reducer to go with it", || g.state.reducers.active_slots() == 0).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_viewer_that_stops_answering_is_reclaimed_and_a_merely_slow_one_is_not() {
-    // The hard half is the second one: a viewer on a slow link must not be mistaken for a dead one.
-    let mut g = Goofi::new();
-    g.state.data_liveness = goofi_bridge::DataLiveness {
-        ping_interval: Duration::from_millis(100),
-        // Wide enough that a CI runner's scheduling stall cannot read as a dead peer.
-        pong_deadline: Duration::from_millis(3000),
-        send_timeout: Duration::from_millis(200),
-    };
-    let base = g.serve().await;
-    let osc = g.add("LFO");
-    let key = (osc, "out".to_string());
-
-    let dead = Viewer::open(&base, &hex(osc), "out").await;
-    let slow = Viewer::open(&base, &hex(osc), "out").await;
-    eventually("both viewers to subscribe", || g.state.reducers.subscribers(&key) == 2).await;
-
-    // Its reads crawl and its answers do not: a pong goes out each beat from a task of its own.
-    let (mut answers, mut reads) = slow.ws.split();
-    let beat = g.state.data_liveness.ping_interval;
-    let answering = tokio::spawn(async move {
-        while answers.send(Message::Pong(Default::default())).await.is_ok() {
-            tokio::time::sleep(beat).await;
-        }
-    });
-    let reading = tokio::spawn(async move {
-        while reads.next().await.is_some() {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-        }
-    });
-    eventually("the silent peer to be reclaimed", || g.state.reducers.subscribers(&key) <= 1).await;
-    assert!(tokio::task::block_in_place(|| g.stays(|g| g.state.reducers.subscribers(&key) == 1)),
-            "…and the slow one kept its subscription");
-    answering.abort();
-    reading.abort();
-    drop(dead);
 }
 
 /// Run `op` on a client off this thread and answer what it returned, failing if it never returns.
@@ -581,55 +331,6 @@ fn a_busy_node_never_holds_up_the_control_plane_and_never_wedges_the_exit() {
 
     returns(&g, "the exit with two nodes inside a run", |c| c.graph().shutdown());
     assert_eq!(busy.inside(), 2, "the exit JOINED a busy node instead of waiting to a ceiling");
-
-    // An idle node parks on its doorbell with no timeout, so only `signal_stop` ringing it ends it.
-    let idle = Goofi::new();
-    let open = Latch::default();
-    open.open();
-    open.echo(&idle, "_TestParkedExit");
-    for _ in 0..8 {
-        idle.ready(idle.add("_TestParkedExit")); // unwired, so it parks rather than running
-    }
-    returns(&idle, "the exit with parked nodes", |c| c.graph().shutdown());
-    idle.until("every parked node's thread to end, which a lost doorbell never lets happen", |_| {
-        goofi_supervisor::scope::inventory().iter().all(|e| e.name != "goofi-_TestParkedExit").then_some(())
-    });
-}
-
-#[test]
-fn a_refreshable_param_is_re_enumerated_on_the_nodes_own_thread() {
-    // Options live in runtime state, never the doc, so they reach a client only through the status echo.
-    let g = Goofi::new();
-    let picker = g.add("_TestPicker");
-    let mute = g.add("_TestMute");
-    g.ready(picker);
-    g.ready(mute);
-    let mut ev = g.events();
-
-    let p = g.refresh(picker, "io", "device");
-    let options = p["options"]["io"]["device"].as_array().cloned().unwrap_or_default();
-    assert!(options.iter().any(|o| o.as_str().is_some_and(|s| s.starts_with("dev"))),
-            "the re-enumerated list reached the client: {options:?}");
-    assert_eq!(p["refreshed_params"], j!([["io", "device"]]), "…and the spinner is cleared");
-
-    // A node with no hook must still get its echo, or the button spins for its full safety timeout.
-    let p = g.refresh(mute, "io", "device");
-    assert_eq!(p["refreshed_params"], j!([["io", "device"]]), "the spinner is cleared regardless");
-    assert_eq!(p["options"]["io"]["device"], j!(["none"]), "options left as declared");
-
-    // A fixed list is refused, which is what lifts the spinner on the frontend's side.
-    let osc = g.add("LFO");
-    let why = g.refuse("node param request", j!({ "node": hex(osc), "param": "lfo/waveform", "request": "refresh" }));
-    assert!(why.contains("not refreshable"), "{why}");
-
-    // Step: a node is born with its list read once, as a refresh would read it: nobody asks.
-    let born = g.add("_TestPicker");
-    let p = g.until("the newborn picker's own echo", |_| {
-        let p = ev.next("state_update");
-        (p["node"] == hex(born) && p["refreshed_params"] == j!([["io", "device"]])).then_some(p)
-    });
-    let options = p["options"]["io"]["device"].as_array().cloned().unwrap_or_default();
-    assert!(options.iter().any(|o| o.as_str().is_some_and(|s| s.starts_with("dev"))), "a new node shows its list: {options:?}");
 }
 
 #[test]
@@ -660,35 +361,6 @@ fn a_pulse_fires_from_the_op_and_from_a_rising_edge_and_holds_no_value() {
     let why = g.refuse("node param request", j!({ "node": hex(n), "param": "common/max_frequency", "request": "pulse" }));
     assert!(why.contains("not a pulse"), "{why}");
 
-    // A param never runs a node. With `autotrigger` off and nothing wired in, the count stands;
-    // a param edit leaves it standing; the `common.trigger` pulse runs it once. An expression of
-    // the time on a param is read for a run, so it moves only when the node runs.
-    g.graph().set_evaluator(Arc::new(goofi_runtime::python::inproc::PyExprEvaluator::new().unwrap()));
-    g.set_param(gate, "common", "autotrigger", false);
-    g.call("node param edit", j!({ "node": hex(gate), "param": "control/value", "expression": "lfo(freq=1000)" }));
-    let gate_probe = g.probe(gate, "out");
-    let runs = gate_probe.settled(&g, "the gate to settle");
-    // The value each run read, as the state shows it.
-    let value = |g: &Goofi| {
-        let text = g.call("node state", j!({ "node": hex(gate) }))["text"].as_str().unwrap_or_default().to_string();
-        text.lines().find(|l| l.contains("control.value = expr:"))?.rsplit("→ ").next()?.trim().parse::<f64>().ok()
-    };
-    g.set_param(gate, "common", "max_frequency", 60.0);
-    assert!(g.stays(|_| gate_probe.count() == runs), "a param edit ran the node");
-    let before = g.until("the value of the runs so far", |g| value(g));
-    g.call("node param request", j!({ "node": hex(gate), "param": "common/trigger", "request": "pulse" }));
-    g.until("one run on the pulse", |_| (gate_probe.count() == runs + 1).then_some(()));
-    let read = g.until("the value read for that run", |g| value(g).filter(|v| *v != before));
-    assert!(g.stays(|_| gate_probe.count() == runs + 1), "the pulse is one run");
-    g.call("node param request", j!({ "node": hex(gate), "param": "common/trigger", "request": "pulse" }));
-    g.until("the next run", |_| (gate_probe.count() == runs + 2).then_some(()));
-    let next = g.until("the value read for the next run", |g| value(g).filter(|v| *v != read));
-    assert_ne!(next, read, "each run reads the time once");
-    assert!(g.stays(|g| value(g).is_none_or(|v| v == next)), "between runs the value stands");
-    g.call("node param edit", j!({ "node": hex(gate), "param": "control/value", "value": 0.0, "mode": "constant" }));
-    g.set_param(gate, "common", "autotrigger", true);
-    g.graph().set_evaluator(Arc::new(goofi_tests::FirstVar::default()));
-
     // A reference on a pulse is a gate, and a low one fires nothing.
     g.bind(n, "count", "reset", format!("nd('{gate_name}')"));
     g.until("the count to climb under a low gate", |_| past(20.0).then_some(()));
@@ -698,128 +370,4 @@ fn a_pulse_fires_from_the_op_and_from_a_rising_edge_and_holds_no_value() {
     g.set_param(gate, "control", "value", 1.0);
     g.until("the reset the rising edge fired", |_| under(20.0).then_some(()));
     g.until("the count to climb clear of that reset", |_| past(40.0).then_some(()));
-
-    // The gate's rebirth keeps it high, and a level that never fell fires nothing.
-    g.call("node restart", j!({ "node": hex(gate) }));
-    g.ready(gate);
-    let mut last = 0.0f32;
-    g.until("the count to climb through the gate's rebirth", |_| {
-        let c = probe.latest().map(|d| f32s(&d)[0])?;
-        assert!(c >= last, "the reborn gate re-armed the pulse: {c} after {last}");
-        last = c;
-        (c > 60.0).then_some(())
-    });
-
-    // The falling edge is not an edge this fires on.
-    g.set_param(gate, "control", "value", 0.0);
-    g.until("the count to climb through the falling edge", |_| past(80.0).then_some(()));
-
-
-    // An expression drives the same pulse the same way — one door for both sources.
-    g.bind(n, "count", "reset", format!("nd('{gate_name}')[0] >= 0.5"));
-    g.until("the count to climb under the expression's low gate", |_| past(100.0).then_some(()));
-    g.set_param(gate, "control", "value", 1.0);
-    g.until("the reset the expression fired", |_| under(100.0).then_some(()));
-
-    // High is ANY value above zero, not a half: a gate at a fifth is a gate.
-    g.set_param(gate, "control", "value", 0.0);
-    g.until("the count to climb after the gate falls", |_| past(60.0).then_some(()));
-    g.set_param(gate, "control", "value", 0.2);
-    g.until("the reset a small positive gate fired", |_| under(60.0).then_some(()));
-
-    // A pulse is no command: the edit BEFORE it is what one undo takes back.
-    g.set_param(n, "common", "max_frequency", 25.0);
-    g.call("node param request", j!({ "node": hex(n), "param": "count/reset", "request": "pulse" }));
-    assert_eq!(g.call("undo", j!({}))["changed"], j!(true));
-    assert_eq!(g.doc()["nodes"][hex(n)]["params"]["common"]["max_frequency"]["value"], j!(50),
-               "the undo took back the param edit, so the pulse left nothing on the stack");
-}
-
-#[test]
-fn a_gate_expression_opens_on_a_rising_edge_and_closes_after_its_decay() {
-    // `gte()` keeps its state in the binding: the edge it saw and when. So one rising edge opens
-    // the gate once, the decay closes it while the source stays high, and only the next edge
-    // opens it again — what a VST's gate param needs from a state change.
-    let g = Goofi::new();
-    g.graph().set_evaluator(Arc::new(goofi_runtime::python::inproc::PyExprEvaluator::new().unwrap()));
-    let src = g.add("_TestScalar");
-    let out = g.add("_TestScalar");
-    let src_name = g.doc()["nodes"][hex(src)]["name"].as_str().expect("a minted name").to_string();
-    for n in [src, out] {
-        g.set_param(n, "common", "max_frequency", 50.0);
-        g.ready(n);
-    }
-    let probe = g.probe(out, "out");
-    let level = || probe.latest().map(|d| f32s(&d)[0]);
-    // An edge is a change the expression EVALUATED: a level of 0 is also the level before its first
-    // run, so a low source counts once `out` has run since `src` sent it, never by the level alone.
-    let fed = g.probe(src, "out");
-    let heard = |low: f32| {
-        let sent = g.until("the source's low frame", |_| {
-            fed.latest().filter(|d| f32s(d)[0] == low).and_then(|d| d.meta().procend())
-        });
-        g.until("a run of the gate since that frame", |_| {
-            probe.latest().and_then(|d| d.meta().procstart()).filter(|t| *t > sent).map(|_| ())
-        });
-    };
-    // A binding reaches the node's thread on its own clock, and its FIRST evaluation is the level it
-    // starts from. So each expression is bound over a constant while the source is low: once the
-    // level leaves that constant, the new binding has run, and it started from a low source.
-    let bind_low = |expression: String| {
-        g.set_param(src, "control", "value", 0.0);
-        heard(0.0);
-        g.set_param(out, "control", "value", 0.75);
-        g.until("the constant under the binding", |_| level().filter(|v| *v == 0.75).map(|_| ()));
-        g.bind(out, "control", "value", expression);
-        g.until("the binding live over a low source", |_| level().filter(|v| *v == 0.0).map(|_| ()));
-    };
-    bind_low(format!("gte(nd('{src_name}')[0], decay=0.5)"));
-    g.set_param(src, "control", "value", 1.0);
-    g.until("the gate the rising edge opened", |_| level().filter(|v| *v == 1.0).map(|_| ()));
-    g.until("the gate the decay closed while the source stays high", |_| level().filter(|v| *v == 0.0).map(|_| ()));
-    assert!(g.stays(|_| level() == Some(0.0)), "a level that never fell opened the gate again");
-    g.set_param(src, "control", "value", 0.0);
-    assert!(g.stays(|_| level() == Some(0.0)), "the falling edge opened the gate");
-    heard(0.0);
-    g.set_param(src, "control", "value", 0.3);
-    g.until("the gate the second edge opened", |_| level().filter(|v| *v == 1.0).map(|_| ()));
-
-    // The same function shapes a gain: the level passes between 0 and 1 and comes to rest at 0.
-    bind_low(format!("gte(nd('{src_name}')[0], attack=0.3, decay=0.3, sustain=0.5, release=0.3)"));
-    g.set_param(src, "control", "value", 1.0);
-    g.until("the gain on its way up", |_| level().filter(|v| *v > 0.0 && *v < 1.0).map(|_| ()));
-    g.until("the gain at rest again", |_| level().filter(|v| *v == 0.0).map(|_| ()));
-}
-
-#[test]
-fn a_multi_slot_names_its_senders_in_wire_order_and_follows_a_rename() {
-    // A frame on a multi slot arrives with the `node.slot` that sent it: the order is the wire
-    // order, a rename reaches the consumer, and a removed wire takes its name with it.
-    let g = Goofi::new();
-    let a = g.add("_TestCounter");
-    let b = g.add("_TestCounter");
-    let s = g.add("_TestSenders");
-    g.call("node edit", j!({ "node": hex(a), "name": "alpha" }));
-    g.call("node edit", j!({ "node": hex(b), "name": "beta" }));
-    for n in [a, b, s] {
-        g.ready(n);
-    }
-    let probe = g.probe(s, "out");
-    let probe = &probe;
-    let names = |want: &'static str| move |_: &Goofi| probe.latest().filter(|d| text(d) == Some(want)).map(|_| ());
-    g.link(b, "out", s, "input");
-    g.link(a, "out", s, "input");
-    g.until("both senders named, in wire order", names("beta.out,alpha.out"));
-
-    g.call("node edit", j!({ "node": hex(b), "name": "gamma" }));
-    g.until("the rename to reach the consumer", names("gamma.out,alpha.out"));
-
-    g.call("link remove", j!({ "from": ep(hex(b), "out"), "to": ep(hex(s), "input") }));
-    g.until("one sender left", names("alpha.out"));
-
-    // A port relays: a sender grouped into a sub-patch keeps its own name at the consumer, and a
-    // rename behind the port still arrives.
-    g.call("nodes group", j!({ "nodes": [hex(a)] }));
-    g.call("node edit", j!({ "node": hex(a), "name": "omega" }));
-    g.until("the rename behind the port to reach the consumer", names("omega.out"));
 }

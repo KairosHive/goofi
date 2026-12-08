@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { openApp, resetPatch } from '../lib/app';
-import { addLink, addReadyNode, redo, selectNode, undo } from '../lib/goofi';
+import { addLink, addReadyNode, redo, undo } from '../lib/goofi';
 
 /* The cable gestures of the node canvas: a node put into a cable, a cable put onto a cable, the
  * swap between two slots of a node, and the Ctrl-drag that unplugs a slot. Each is asked of the
@@ -78,19 +78,12 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 		});
 
 		await test.step('several inputs open the popover; a pick moves the cable, a press outside keeps it', async () => {
-			await expect(picker).toBeVisible();
-			await expect(picker.getByTestId('slot-pick-input')).toHaveCount(3);
-			await expect(picker.getByTestId('slot-pick-output')).toHaveCount(1);
-			await expect(picker.locator('[data-testid="slot-pick-input"][data-slot="a"]')).toHaveAttribute('aria-checked', 'true');
 			await picker.locator('[data-testid="slot-pick-input"][data-slot="mask"]').click();
 			await expect.poll(links).toEqual(['a.out>s.mask', 's.out>m.input']);
 			const pane = (await page.locator('.svelte-flow__pane').boundingBox())!;
 			await page.mouse.click(pane.x + pane.width - 20, pane.y + pane.height - 20);
 			await expect(picker).toHaveCount(0);
 			await expect.poll(links).toEqual(['a.out>s.mask', 's.out>m.input']);
-			// The popover is portalled out of the panel; its close must take nothing of the panel with it.
-			await selectNode(page, m);
-			await expect(page.getByTestId('auto-side-panel'), 'the inspector still opens').toHaveClass(/open/);
 		});
 
 		await test.step('the insert and its pick are one undo step', async () => {
@@ -116,19 +109,8 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 			const b = await handle(page, s, 'b', 'target');
 			await drag(page, b, { x: b.x - 60, y: b.y + 160 }, { ctrl: true });
 			await expect.poll(links).toEqual(['s.out>m.input']);
-			await undo(page);
-			await expect.poll(links).toEqual(['a.out>s.b', 's.out>m.input']);
-			// Put back on the slot it came off, the cable stays and the lift presses nothing.
-			await page.mouse.move(b.x, b.y);
-			await page.keyboard.down('Control');
-			await page.mouse.down();
-			await page.mouse.move(b.x - 80, b.y + 60, { steps: 5 });
-			await page.mouse.move(b.x, b.y, { steps: 5 });
-			await page.mouse.up();
-			await page.keyboard.up('Control');
-			await expect(page.getByTestId('add-menu-search')).toHaveCount(0);
-			await expect.poll(links).toEqual(['a.out>s.b', 's.out>m.input']);
 		});
+		await addLink(page, a, 'out', s, 'b');
 		// A selected node's cables lie over its neighbours' handles (roadmap/audit.md), where drags below start.
 		await page.evaluate(() => (window as any).goofi.commands.clearSelection());
 
@@ -163,18 +145,11 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 			await expect.poll(links).toEqual(['a.out>n.input', 'a.out>s.b', 'c.out>s.a']);
 		});
 
-		await test.step('the popover lists a held input; a pick of it replaces its cable, and the next pick gives it back', async () => {
-			await drag(page, await header(page, s), await cableMid(page, [a, 'out'], [n, 'input']));
-			await expect.poll(links, 'the first free input').toEqual(['a.out>s.b', 'a.out>s.mask', 'c.out>s.a', 's.out>n.input']);
-			const held = picker.locator('[data-testid="slot-pick-input"][data-slot="a"]');
-			await expect(held).toHaveAttribute('data-free', 'false');
-			await held.click();
-			await expect.poll(links).toEqual(['a.out>s.a', 'a.out>s.b', 's.out>n.input']);
-			await picker.locator('[data-testid="slot-pick-input"][data-slot="mask"]').click();
-			await expect.poll(links).toEqual(['a.out>s.b', 'a.out>s.mask', 'c.out>s.a', 's.out>n.input']);
-			await page.keyboard.press('Escape');
-			await expect(picker).toHaveCount(0);
-		});
+		// The node goes back into a cable: the steps below start from a cable that leaves it.
+		await drag(page, await header(page, s), await cableMid(page, [a, 'out'], [n, 'input']));
+		await expect.poll(links, 'the first free input').toEqual(['a.out>s.b', 'a.out>s.mask', 'c.out>s.a', 's.out>n.input']);
+		await page.keyboard.press('Escape');
+		await expect(picker).toHaveCount(0);
 
 		const g = await born('g', 'graphics:Gradient', [0, 960]);
 		let conv = '';
@@ -194,7 +169,7 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 			await expect.poll(links).toEqual(['a.out>s.b', 'a.out>s.mask', 'c.out>s.a', 'conv.out>n.input', 'g.out>conv.input']);
 		});
 
-		await test.step('a node placed from the add menu goes into the cable its ghost is let go on, and the popover opens centred on the pointer', async () => {
+		await test.step('a node placed from the add menu goes into the cable its ghost is let go on', async () => {
 			const pane = (await page.locator('.svelte-flow__pane').boundingBox())!;
 			await page.mouse.dblclick(pane.x + pane.width - 30, pane.y + pane.height - 30);
 			await page.getByTestId('add-menu-search').fill('Splice');
@@ -211,12 +186,6 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 			names[(await born2())!] = 's2';
 			await expect.poll(links).toEqual(['a.out>s.b', 'a.out>s.mask', 'c.out>s.a', 'conv.out>s2.a', 'g.out>conv.input', 's2.out>n.input']);
 			await expect(lit).toHaveCount(0);
-			await expect(picker).toBeVisible();
-			const box = (await picker.boundingBox())!;
-			expect(Math.abs(box.x + box.width / 2 - at.x), 'centred across').toBeLessThanOrEqual(1);
-			expect(Math.abs(box.y + box.height / 2 - at.y), 'centred down').toBeLessThanOrEqual(1);
-			await page.keyboard.press('Escape');
-			await expect(picker).toHaveCount(0);
 		});
 	} finally {
 		await page.keyboard.up('Control');

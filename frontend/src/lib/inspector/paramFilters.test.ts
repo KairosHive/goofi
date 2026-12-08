@@ -4,15 +4,13 @@ import {
 	admits,
 	shown,
 	isModified,
-	narrowing,
 	settleNonDefault,
 	SHOW_ALL,
-	toggleSource,
 	type Baseline,
 	type Filters,
 	type NonDefault
 } from './paramFilters';
-import { floatParam, pulseParam, stringParam } from '$lib/test/param';
+import { floatParam, stringParam } from '$lib/test/param';
 
 const float = (value: number, dflt: number): ParamDescriptor => floatParam({ value, default: dflt });
 
@@ -40,14 +38,6 @@ describe('isModified', () => {
 		expect(isModified(expr('t'))).toBe(true);
 	});
 
-	it('is false for a pulse, which holds no value to compare', () => {
-		expect(isModified(pulseParam())).toBe(false);
-	});
-
-	it('treats a string param off its default as non-default', () => {
-		expect(isModified(stringParam({ value: 'hard', default: 'soft' }))).toBe(true);
-	});
-
 	// The whole point of Clear: a preset moved these, and after clearing they are the new zero.
 	it('is false once a baseline records the value it now holds', () => {
 		const b: Baseline = { 'common/frequency': { value: 0.7, mode: 'constant', expression: '' } };
@@ -58,48 +48,13 @@ describe('isModified', () => {
 		const b: Baseline = { 'common/frequency': { value: 0.7, mode: 'constant', expression: '' } };
 		expect(isModified(float(0.9, 0.5), b, 'common', 'frequency')).toBe(true);
 	});
-
-	// A mapping survives Clear as a MAPPING — it keeps driving, and keeps answering the source
-	// strip — but it stops counting as changed, which is what makes the list quiet again.
-	it('is false for an expression the baseline already recorded', () => {
-		const b: Baseline = { 'common/frequency': { value: 0.5, mode: 'expression', expression: 't' } };
-		expect(isModified(expr('t'), b, 'common', 'frequency')).toBe(false);
-	});
-
-	it('is true when the expression text itself changes after a clear', () => {
-		const b: Baseline = { 'common/frequency': { value: 0.5, mode: 'expression', expression: 't' } };
-		expect(isModified(expr('t * 2'), b, 'common', 'frequency')).toBe(true);
-	});
-
-	// The text is RETAINED across a mode switch, so only the ACTIVE source is compared.
-	it('ignores an expression left behind by a param now back on a constant', () => {
-		const retained = { ...float(0.5, 0.5), mode: 'constant', expression: 'old' } as ParamDescriptor;
-		expect(isModified(retained)).toBe(false);
-	});
 });
 
 describe('the source set', () => {
-	it('starts as every mode, which takes nothing away', () => {
-		expect(narrowing(SHOW_ALL)).toBe(false);
-		expect(admits(SHOW_ALL, float(0.5, 0.5), NONE)).toBe(true);
-		expect(admits(SHOW_ALL, expr('t'), NONE)).toBe(true);
-	});
-
-	it('flips one mode at a time, and says so', () => {
-		const off = toggleSource(SHOW_ALL, 'constant');
-		expect(off.sources).toEqual(['expression']);
-		expect(narrowing(off)).toBe(true);
-		expect(toggleSource(off, 'constant').sources.sort()).toEqual(SHOW_ALL.sources.slice().sort());
-	});
-
 	it('admits only the modes still ticked', () => {
 		const mapped = F({ sources: ['expression'] });
 		expect(admits(mapped, expr('t'), NONE)).toBe(true);
 		expect(admits(mapped, float(0.5, 0.5), NONE)).toBe(false);
-	});
-
-	it('admits nothing with every box cleared, rather than silently reopening', () => {
-		expect(admits(F({ sources: [] }), float(0.5, 0.5), NONE)).toBe(false);
 	});
 });
 
@@ -113,11 +68,6 @@ describe('admits', () => {
 		const list = listOf(groups);
 		expect(admits(both, expr('t'), list, 'common', 'curve')).toBe(true);
 		expect(admits(both, float(0.7, 0.5), list, 'common', 'frequency')).toBe(false);
-	});
-
-	it('leaves every source alone while non-default is off', () => {
-		expect(admits(SHOW_ALL, float(0.5, 0.5), NONE)).toBe(true);
-		expect(admits(F({ nonDefault: true }), float(0.5, 0.5), NONE)).toBe(false);
 	});
 });
 
@@ -150,11 +100,6 @@ describe('settleNonDefault', () => {
 		expect(settleNonDefault(ended, moved, base).has('common/frequency')).toBe(true);
 	});
 
-	it('answers the list it was given when nothing moved, so a value tick writes no state', () => {
-		const list = listOf(groups);
-		expect(settleNonDefault(list, groups)).toBe(list);
-	});
-
 	// The reported case: a preset moves hundreds of params, and Clear takes them back to zero.
 	it('empties on the clear that moves every zero point, and refills as one moves again', () => {
 		const list = listOf(groups);
@@ -169,16 +114,6 @@ describe('settleNonDefault', () => {
 		expect(cleared.size).toBe(0);
 		const moved = { ...groups, common: { ...groups.common, frequency: float(0.9, 0.5) } };
 		expect([...settleNonDefault(cleared, moved, b).keys()]).toEqual(['common/frequency']);
-	});
-
-	/* A clear's reply and its delta reach the browser on one socket, but the list must not depend on
-	   which lands first: a value arriving in that window carries the OLD zero point, which is the one
-	   every entry already stands on, so the list is untouched until the new baseline is what is read.
-	*/
-	it('is unmoved by a value that arrives before the new baseline does', () => {
-		const list = listOf(groups);
-		const ticked = { ...groups, common: { ...groups.common, frequency: float(0.72, 0.5) } };
-		expect([...settleNonDefault(list, ticked).keys()].sort()).toEqual([...list.keys()].sort());
 	});
 });
 

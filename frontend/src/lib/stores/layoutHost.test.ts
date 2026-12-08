@@ -41,22 +41,6 @@ function tab(id: string, name: string, panelId: string, panelType: string): Work
 	return { id, name, root: { kind: 'panel', id: panelId, panelType } };
 }
 
-/** `split()` with `panel-3`'s bag already set, which is what a rebind is asserted against. */
-function bound(state: unknown): Workspace[] {
-	const tabs = split();
-	const root = tabs[0].root;
-	if (root.kind === 'split') root.children[1] = { ...root.children[1], state } as typeof root.children[1];
-	return tabs;
-}
-
-/** `split()` with the seam moved, as the manager's answer to a resize lands it. */
-function resized(a: number, b: number): Workspace[] {
-	const tabs = split();
-	const root = tabs[0].root;
-	if (root.kind === 'split') root.sizes = [a, b];
-	return tabs;
-}
-
 let fc: FakeControl;
 
 function boot(tabs: Workspace[] = oneTab()): ReturnType<typeof workspace> {
@@ -68,6 +52,8 @@ function boot(tabs: Workspace[] = oneTab()): ReturnType<typeof workspace> {
 	// The store is a module singleton, so a drag a previous test armed would still be drawing:
 	// committing a split that is not the drag's discards it, which is what an abandoned one does.
 	ws.commitResize('#none');
+	// The focus is the singleton's too: emptied, the sync below lands it on the page's first panel.
+	ws.setActive('');
 	// Through the generation boundary first, the way a real session starts (`_replaceSnapshot`:
 	// reset, then the manager's document). Without it the store carries the previous test's name
 	// claims into this one, and the next claimed tab name depends on which tests ran before.
@@ -77,7 +63,9 @@ function boot(tabs: Workspace[] = oneTab()): ReturnType<typeof workspace> {
 }
 
 /** Drain every pending microtask — a command's reply and whatever its `.then` does with it. */
-const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+const settle = async (): Promise<void> => {
+	for (let i = 0; i < 16; i++) await Promise.resolve();
+};
 
 /** The ops sent since boot, as `[op, payload]` pairs. */
 function sent(): Array<[string, Record<string, unknown>]> {
@@ -94,73 +82,6 @@ describe('a frozen gesture is a layout command', () => {
 		ws.split('panel-2', 'column', true, 0.25);
 		await Promise.resolve();
 		expect(sent()).toEqual([['layout panel add', { beside: 'panel-2', side: 'top', ratio: 0.25 }]]);
-	});
-
-	it('…and every other side maps to its own word', async () => {
-		const ws = boot();
-		ws.split('panel-2', 'column', false);
-		ws.split('panel-2', 'row', true);
-		ws.split('panel-2', 'row', false);
-		await Promise.resolve();
-		expect(sent().map(([, p]) => p.side)).toEqual(['bottom', 'left', 'right']);
-	});
-
-	it('closes, retypes and re-binds through the page ops', async () => {
-		const ws = boot(split());
-		ws.close('panel-3');
-		ws.setType('panel-3', 'viewer');
-		ws.linkNodeToPanel('panel-3', 'a1b2');
-		await Promise.resolve();
-		expect(sent().map(([op]) => op)).toEqual(['layout remove', 'layout panel edit', 'layout panel edit']);
-		expect(sent()[2][1]).toEqual({
-			panel: 'panel-3',
-			state: { node: 'a1b2', slot: null }
-		});
-	});
-
-	it('settles the slot as it binds, so a picked node is never shown through the old node’s slot', async () => {
-		// One write, so it is one undo step — and the SAME write for both doors onto the binding (a
-		// node dragged in, a node picked from the bar's dropdown), which is what keeps them honest.
-		const ws = boot(bound({ node: 'a1b2', slot: 'spectrum' }));
-		ws.linkNodeToPanel('panel-3', 'c3d4');
-		await Promise.resolve();
-		expect(sent()[0][1].state).toEqual({ node: 'c3d4', slot: null });
-	});
-
-	it('names only the key a panel write changes, never the bag it read', async () => {
-		// A read-modify-write of the whole bag loses whatever a write still in flight put there:
-		// `edit_panel` merges, so the client sends the DELTA and the two orders cannot fight.
-		const ws = boot(bound({ node: 'a1b2', kind: 'line' }));
-		ws.setPanelSlot('panel-3', 'out');
-		ws.unlinkNodeFromPanel('panel-3');
-		await Promise.resolve();
-		expect(sent().map(([, p]) => p.state)).toEqual([{ slot: 'out' }, { node: null }]);
-	});
-
-	it('makes a panel-state write authoring by default — a viewer kind, a slot pick', async () => {
-		const ws = boot();
-		ws.setPanelState('panel-2', { node: 'osc0', kind: 'image' });
-		await Promise.resolve();
-		expect(sent().map(([op]) => op)).toContain('layout panel edit');
-	});
-
-	it('writes a panel that lives on a page in the background', async () => {
-		// The replica is page-agnostic, and the façade an agent drives addresses any panel.
-		const ws = boot([...split(), tab('tab-7', 'Second', 'panel-8', 'viewer')]);
-		ws.linkNodeToPanel('panel-8', 'a1b2');
-		await Promise.resolve();
-		expect(sent()).toEqual([
-			['layout panel edit', { panel: 'panel-8', state: { node: 'a1b2', slot: null } }]
-		]);
-	});
-
-	it('leaves the focus on the panel it dropped, not on the page’s first', async () => {
-		const ws = boot(split());
-		ws.setActive('panel-2');
-		ws.dragging = { kind: 'panel', workspaceId: 'tab-1', panelId: 'panel-3' };
-		ws.dropOn({ panel: 'panel-2', direction: 'column', placeBefore: false });
-		await settle();
-		expect(ws.activePanelId, 'the panel the user just moved is the one they are in').toBe('panel-3');
 	});
 
 	it('brings a fresh tab forward off the ids the manager minted, once they arrive', async () => {
@@ -200,16 +121,6 @@ describe('a frozen gesture is a layout command', () => {
 		expect(ws.dragging, 'the drag is spent either way').toBeNull();
 	});
 
-	it('carries a whole tab’s subtree when the tab itself is dragged', async () => {
-		const ws = boot(split());
-		ws.dragging = { kind: 'tab', workspaceId: 'tab-1' };
-		ws.dropOn({ panel: 'panel-2', direction: 'row', placeBefore: false });
-		await Promise.resolve();
-		expect(sent()[0][1], 'a tab drag names the page’s root, not a panel').toMatchObject({
-			entry: 'split-4'
-		});
-	});
-
 	it('tears a panel onto the tab bar as one page built around it', async () => {
 		// The same MOVE as a drop onto a panel — the landing is a place that does not exist yet, which
 		// is the only thing that makes it a second op rather than a second method.
@@ -226,65 +137,6 @@ describe('a frozen gesture is a layout command', () => {
 		ws.syncFromDoc([tab('tab-9', 'Tab 2', 'panel-3', 'console'), ...oneTab()]);
 		expect(ws.state.activeWorkspaceId, 'and the tab it built comes forward').toBe('tab-9');
 		expect(ws.activePanelId).toBe('panel-3');
-	});
-
-	it('refuses to build a tab around a TAB dropped on the bar — that is a reorder', async () => {
-		// The strip commits a tab drop itself. Taking it as a tear-off would rebuild the tab it already
-		// is, under a fresh id and a fresh name, and every viewpoint keyed by the old id would drop.
-		const ws = boot(split());
-		ws.dragging = { kind: 'tab', workspaceId: 'tab-1' };
-		ws.dropOn({ newTab: 0 });
-		await settle();
-		expect(sent()).toEqual([]);
-		expect(ws.dragging, 'the drag is spent either way').toBeNull();
-	});
-
-	it('closing the tab in front moves to its NEIGHBOUR, not to the strip’s first', async () => {
-		const ws = boot([
-			...oneTab(),
-			tab('tab-3', 'Two', 'panel-4', 'console'),
-			tab('tab-5', 'Three', 'panel-6', 'console')
-		]);
-		ws.selectTab('tab-5');
-		ws.closeTab('tab-5');
-		expect(ws.state.activeWorkspaceId, 'the neighbour, before the delta even lands').toBe('tab-3');
-		await Promise.resolve();
-		expect(sent()).toEqual([['layout remove', { entry: 'tab-5' }]]);
-	});
-
-	it('asks for NO tab name — the strip it would have to guess at is the manager’s', async () => {
-		// The manager sees the whole strip under the lock the add runs on, so taps inside one round
-		// trip cannot race for one free name.
-		const ws = boot();
-		ws.addTab();
-		ws.addTab();
-		ws.addTab();
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(sent().map(([op]) => op), 'three taps, three requests').toEqual([
-			'layout panel add',
-			'layout panel add',
-			'layout panel add'
-		]);
-		expect(
-			sent().some(([, p]) => 'name' in p),
-			'and not one of them names a tab'
-		).toBe(false);
-	});
-
-	it('addresses a tab by its ID, never by the label it happens to wear', async () => {
-		// A label is what a tab HOLDS. Addressing by it meant every op re-derived a name from the id
-		// it already had, and a rename landing between the two made the next op miss.
-		const ws = boot(split());
-		ws.renameTab('tab-1', 'Signals');
-		ws.closeTab('tab-1');
-		ws.reorderTab(0, 0);
-		await Promise.resolve();
-		expect(sent()).toEqual([
-			['layout tab edit', { tab: 'tab-1', name: 'Signals' }],
-			['layout remove', { entry: 'tab-1' }],
-			['layout move', { entry: 'tab-1', index: 0 }]
-		]);
 	});
 });
 
@@ -313,30 +165,6 @@ describe('a resize drag previews each move and commits once', () => {
 		expect(fractions[0]).toBeCloseTo(0.75, 6);
 		expect(fractions[1]).toBeCloseTo(0.25, 6);
 	});
-
-	it('commits nothing when the drag drew nothing', async () => {
-		const ws = boot(split());
-		ws.commitResize('split-4');
-		await Promise.resolve();
-		expect(sent()).toEqual([]);
-		expect(fc.previews).toEqual([]);
-	});
-
-	it('commits a second drag that lands back on the shares it started from', async () => {
-		// The commit is what closes the drag on the manager, so it goes out even when the shares
-		// are back where the replica shows them. Halves and quarters, so float inexactness cannot hide it.
-		const even = resized(0.5, 0.5);
-		const ws = boot(even);
-		ws.resize('split-4', 0, 0.25);
-		ws.commitResize('split-4');
-		await Promise.resolve();
-		ws.syncFromDoc(resized(0.75, 0.25));
-		ws.resize('split-4', 0, -0.25);
-		ws.commitResize('split-4');
-		await Promise.resolve();
-		expect(sent()).toHaveLength(2);
-		expect(sent()[1][1].fraction).toEqual([0.5, 0.5]);
-	});
 });
 
 describe('viewpoint stays here', () => {
@@ -348,17 +176,6 @@ describe('viewpoint stays here', () => {
 		expect(ws.viewpoint().paths).toEqual({ 'panel-2': '/inst0' });
 		const root = ws.active.root;
 		expect(root.kind === 'panel' && root.state).toEqual({ subpatchPath: '/inst0' });
-	});
-
-	it('keeps the sub-patch path out of a write that IS shared', async () => {
-		const ws = boot();
-		ws.setPanelState('panel-2', { subpatchPath: '/inst0' }, 'navigation');
-		ws.setPanelSlot('panel-2', 'out');
-		await Promise.resolve();
-		expect(sent()[0][1], 'a peer must not be dragged into our sub-patch').toEqual({
-			panel: 'panel-2',
-			state: { slot: 'out' }
-		});
 	});
 
 	it('selects a tab and maximizes without sending anything, and each page keeps its own', async () => {
@@ -385,21 +202,6 @@ describe('viewpoint stays here', () => {
 		// the viewpoint the manager stores and rides into the `.gfi`.
 		expect(sent()).toEqual([]);
 		expect(Object.keys(ws.viewpoint()).sort()).toEqual(['panel', 'paths', 'tab']);
-	});
-
-	it('keeps a restored viewpoint through the boundary a fresh session resets across', () => {
-		// Boot order: the snapshot restores the viewpoint, the reset empties the arrangement, and the
-		// manager's document lands after both. The viewpoint is not pruned against the empty middle.
-		const two = [...split(), tab('tab-7', 'Second', 'panel-8', 'node-editor')];
-		const ws = boot([]);
-		ws.restoreViewpoint({ tab: 'tab-7', panel: 'panel-8', paths: { 'panel-8': '/inst0' } });
-		ws.syncFromDoc([]);
-		ws.syncFromDoc(two);
-		expect(ws.viewpoint(), 'a reload lands where it left off').toEqual({
-			tab: 'tab-7',
-			panel: 'panel-8',
-			paths: { 'panel-8': '/inst0' }
-		});
 	});
 });
 

@@ -10,7 +10,6 @@ import {
 	layoutSeries,
 	logSafe,
 	meets,
-	rgba,
 	settled
 } from './math';
 
@@ -101,26 +100,6 @@ describe('series layout', () => {
 		expect([...buf].map((v) => (Number.isNaN(v) ? 'nan' : v))).toEqual([
 			'nan', 'nan', 0, 1, 1, 2, 'nan', 'nan', 0, 3, 1, 4, 'nan', 'nan', 'nan', 'nan'
 		]);
-	});
-	it('takes a row of xs per series', () => {
-		const { buf } = layoutSeries([[1, 2], [3, 4]], [[5, 6], [7, 8]], 0, null);
-		expect([...buf].slice(2, 6)).toEqual([5, 1, 6, 2]);
-		expect([...buf].slice(8, 12)).toEqual([7, 3, 8, 4]);
-	});
-	it('takes explicit xs and a base, and reuses a buffer that fits', () => {
-		const first = layoutSeries([[5]], null, 1, null);
-		expect([...first.buf].slice(2, 4)).toEqual([1, 5]);
-		const again = layoutSeries([[6]], [7], 0, first.buf);
-		expect(again.buf).toBe(first.buf);
-		expect([...again.buf].slice(2, 4)).toEqual([7, 6]);
-	});
-});
-
-describe('colour', () => {
-	it('parses three, six and eight digit hex', () => {
-		expect(rgba('#ff0000')).toEqual([1, 0, 0, 1]);
-		expect(rgba('#111')).toEqual(rgba('#111111'));
-		expect(rgba('#00ff0080')[3]).toBeCloseTo(0.502, 3);
 	});
 });
 

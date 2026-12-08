@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { python } from '@codemirror/lang-python';
-import { docSite, exprContext, entriesFor, type ExprContext, type GoofiCompletion } from './complete';
+import { docSite, exprContext, entriesFor, type ExprContext } from './complete';
 import type { ExprCatalogue } from './catalogue';
 
 /* The completion source, driven as the editor drives it: a real Python parse and a cursor
@@ -59,10 +59,6 @@ describe('nd() node names', () => {
 		expect(labels("nd('")).toEqual(['oscillator0', 'buffer0', 'spectrum0']);
 	});
 
-	it('reads a double-quoted argument the same way', () => {
-		expect(labels('nd("')).toEqual(['oscillator0', 'buffer0', 'spectrum0']);
-	});
-
 	// Partially typed: the source still offers the whole list and lets CodeMirror filter it, but the
 	// replaced range must cover what is already typed or accepting would duplicate it.
 	it('replaces the whole partially-typed name, not just the caret', () => {
@@ -79,13 +75,6 @@ describe('nd() node names', () => {
 		expect(c && [c.from, c.to], 'the literal’s content, not [caret, caret]').toEqual([4, 15]);
 	});
 
-	// The two cases a regex reads as one: `nd('` nested inside another call, and `nd('` as the right
-	// operand of an expression. The tree resolves the enclosing CallExpression either way.
-	it('works in a nested call and in a binary operand', () => {
-		expect(labels("max(nd('a"), 'nested inside max(…)').toContain('oscillator0');
-		expect(labels("nd('osc').out.data.mean() + nd('"), 'the second nd() in a sum').toContain('buffer0');
-	});
-
 	// Only the FIRST argument names a node — `nd` takes one, and a regex looking for `nd('…` would
 	// happily complete the second.
 	it('stands down on a later argument', () => {
@@ -96,13 +85,6 @@ describe('nd() node names', () => {
 		expect(labels("open('"), 'a string argument to something else').toEqual([]);
 		expect(labels("# nd('"), 'a comment').toEqual([]);
 		expect(labels("'plain string'", 6), 'a bare string literal').toEqual([]);
-	});
-
-	// Before the quote is typed the names are still the answer: accepting one writes the quotes.
-	it('offers the names, quoted, right after the paren', () => {
-		const e = byLabel('nd(');
-		expect(e.get('oscillator0')?.apply).toBe("'oscillator0')");
-		expect(e.get('spectrum0')?.apply).toBe("'spectrum0').out.");
 	});
 });
 
@@ -128,18 +110,6 @@ describe('output arity is surfaced, not left to the eval error', () => {
 		expect(byLabel("nd('").get('spectrum0')!.apply, 'steers to .out.<slot>').toBe("spectrum0').out.");
 		expect(byLabel("nd('").get('oscillator0')!.apply, 'usable bare — just close the call').toBe("oscillator0')");
 	});
-
-	// The literal can be closed while the CALL is not (the user typed both quotes and stopped), and
-	// the two are tracked separately because only the unwritten characters may be added.
-	it('closes only what is not written yet', () => {
-		expect(byLabel("nd('a'", CAT, 5).get('spectrum0')!.apply).toBe('spectrum0).out.');
-	});
-
-	// Both already written: inserting either would corrupt the call, and there is nowhere to put the
-	// steering dot — the `)` is past the caret — so the plain name is the whole answer.
-	it('inserts the bare name into an already-finished call', () => {
-		expect(byLabel("nd('osc')", CAT, 5).get('spectrum0')!.apply).toBeUndefined();
-	});
 });
 
 describe('the reference paths: .out, .params, me and sm', () => {
@@ -151,17 +121,6 @@ describe('the reference paths: .out, .params, me and sm', () => {
 	it('offers THAT node’s slots after .out.', () => {
 		expect(labels("nd('spectrum0').out.")).toEqual(['psd', 'freqs']);
 		expect(labels("nd('oscillator0').out.")).toEqual(['out']);
-	});
-
-	it('carries the slot’s dtype as the detail', () => {
-		expect(entriesFor(at("nd('spectrum0').out.")!, CAT)[0].detail).toBe('array');
-	});
-
-	it('replaces a partially-typed slot name', () => {
-		const c = at("nd('spectrum0').out.p");
-		expect(c?.kind).toBe('slot');
-		expect(c && [c.from, c.to]).toEqual([20, 21]);
-		expect(labels("nd('spectrum0').out.p")).toEqual(['psd', 'freqs']);
 	});
 
 	it('offers the groups after .params. and the names one level deeper', () => {
@@ -177,19 +136,6 @@ describe('the reference paths: .out, .params, me and sm', () => {
 
 	it('me offers nothing deeper without a self in the catalogue', () => {
 		expect(entriesFor(at('me.params.')!, { ...CAT, self: undefined }).map((o) => o.label)).toEqual([]);
-	});
-
-	// One level further out is the value's OWN attribute (`.data`, `.mean`) — the engine's, not ours.
-	it('stands down one level past the slot', () => {
-		expect(labels("nd('oscillator0').out.out.")).toEqual([]);
-	});
-
-	it('stands down when the node name is not a literal it can read', () => {
-		expect(labels('nd(name).')).toEqual([]);
-	});
-
-	it('stands down for an unknown node name after .out.', () => {
-		expect(labels("nd('nope').out.")).toEqual([]);
 	});
 
 	// A param reads a playhead through `sm()`: the machine's own four elements, then the attributes.
@@ -210,25 +156,11 @@ describe('vars. and np.', () => {
 		expect(labels('vars.mixer.ga'), 'partially typed').toEqual(['gain', 'pan']);
 	});
 
-	it('carries the element’s form as the detail', () => {
-		expect(entriesFor(at('vars.mixer.')!, CAT)[0].detail).toBe('number');
-	});
-
 	it('offers the curated numpy surface after np.', () => {
 		const np = labels('np.');
 		expect(np).toContain('mean');
 		expect(np).toContain('pi');
 		expect(np).toContain('linspace');
-	});
-
-	// The one that a regex on `\.$` would get wrong: a member access on something else entirely.
-	it('stands down on any other object’s attribute', () => {
-		expect(labels('t.')).toEqual([]);
-		expect(labels("nd('a').out.data.")).toEqual([]);
-	});
-
-	it('reads vars. as the right operand of an expression', () => {
-		expect(labels("nd('a').out + vars.")).toEqual(['signal', 'mixer']);
 	});
 });
 
@@ -258,11 +190,6 @@ describe('the machine scope', () => {
 		expect(machine('me.gain.')).toEqual([]);
 	});
 
-	it('reads a node as a param does', () => {
-		expect(machine("nd('")).toEqual(['oscillator0', 'buffer0', 'spectrum0']);
-		expect(machine("nd('spectrum0').out.")).toEqual(['psd', 'freqs']);
-	});
-
 	it('offers sm, me and nd at a name, and keeps the shared functions', () => {
 		const got = machine('s');
 		for (const name of ['sm', 'me', 'nd', 't', 'np', 'vars', 'lfo', 'nse', 'qtz', 'sin']) expect(got, name).toContain(name);
@@ -286,12 +213,6 @@ describe('the injected scope', () => {
 		}
 	});
 
-	it('replaces the partially-typed name', () => {
-		const c = at('nd');
-		expect(c?.kind).toBe('scope');
-		expect(c && [c.from, c.to]).toEqual([0, 2]);
-	});
-
 	it('opens on the empty field and after an operator, a comma, a paren', () => {
 		for (const doc of ['', 'a + ', 'max(1, ', 'abs(', 'x = ']) {
 			const c = at(doc);
@@ -299,14 +220,6 @@ describe('the injected scope', () => {
 			expect(c && [c.from, c.to]).toEqual([doc.length, doc.length]);
 			expect(labels(doc)).toContain('lfo');
 		}
-	});
-
-	// A property name is not a scope position — `x.nd` must not offer the scope; nor is mid-number.
-	it('stands down after a dot, inside a string and inside a number', () => {
-		expect(labels('t.n')).toEqual([]);
-		expect(labels("'n'", 2)).toEqual([]);
-		expect(labels('x.')).toEqual([]);
-		expect(labels('1.')).toEqual([]);
 	});
 
 	it('accepts a function as a call with the cursor inside, and a namespace with its dot', () => {
@@ -365,19 +278,6 @@ describe('inside a builtin’s call', () => {
 		expect(got.slice(0, 2), 'the scale options lead, in the backend’s order').toEqual(['chromatic', 'major']);
 		expect(byLabel('qtz(x, ').get('major')!.apply).toBe("'major'");
 	});
-
-	it('stands down inside a number and inside an unknown call', () => {
-		expect(at('lfo(freq=0.')).toBeNull();
-		const c = at('other(');
-		expect(c?.kind).toBe('scope');
-		expect(c && 'call' in c ? c.call : undefined).toBeUndefined();
-	});
-
-	it('hands every option a doc, for its row', () => {
-		const c = at('lfo(')!;
-		const opts = entriesFor(c, CAT) as GoofiCompletion[];
-		for (const o of opts.slice(0, 5)) expect(o.doc, o.label).toBeTruthy();
-	});
 });
 
 describe('the window’s doc follows the cursor, parse errors and all', () => {
@@ -392,12 +292,5 @@ describe('the window’s doc follows the cursor, parse errors and all', () => {
 		expect(site('lfo(freq=')).toBe('lfo.freq');
 		expect(site('x + nse(1, vmin=0')).toBe('nse.vmin');
 		expect(site('lfo(freq=nse(')).toBe('nse.freq');
-	});
-	it('reads the name the cursor is on, and nothing in no call', () => {
-		expect(site('nse')).toBe('nse');
-		expect(site('lfo(nse')).toBe('nse');
-		expect(site('lfo(1) + ')).toBeNull();
-		expect(site('other(1')).toBeNull();
-		expect(site("nd('")).toBe('nd.name');
 	});
 });

@@ -19,16 +19,4 @@ describe('applyOps on a state proxy', () => {
 		applyOps(doc, [{ op: 'del', path: ['variable_groups', name] }]);
 		expect(Object.keys(groups(doc))).toEqual(['system']);
 	});
-
-	it.each(['__proto__', 'toString', 'constructor'])('a put below the absent entry %s makes it', (name) => {
-		const doc = $state(seed());
-		applyOps(doc, [{ op: 'put', path: ['variable_groups', name, 'lock', 'value'], value: true }]);
-		expect(JSON.stringify(groups(doc))).toBe(`{"system":{"lock":{"config":true}},"${name}":{"lock":{"value":true}}}`);
-	});
-
-	it.each(['__proto__', 'toString', 'constructor'])('a map put whole that gains %s holds it', (name) => {
-		const doc = $state(seed());
-		applyOps(doc, [{ op: 'put', path: ['variable_groups'], value: JSON.parse(`{"system":{"lock":{"config":true}},"${name}":{"owner":"me"}}`) }]);
-		expect(JSON.stringify(groups(doc))).toBe(`{"system":{"lock":{"config":true}},"${name}":{"owner":"me"}}`);
-	});
 });

@@ -31,7 +31,7 @@ what a dead session's exchanges left, by the session's prefix and the lock that 
 ## Layout
 - `playwright.config.ts` — the per-worker port arithmetic, the worker count, and the four
   projects, which are the GEOMETRIES the specs are asked in: `desktop` (every spec except
-  `touch`), `phone` (`touch`, `integrity`, `machine` and `timeline`, Pixel 7 portrait), and
+  `touch`), `phone` (`touch`, `integrity`, `params`, `machine` and `timeline`, Pixel 7 portrait), and
   `phone-landscape` + `tablet`, which re-ask `integrity` alone. The narrow scope is the point:
   `integrity` is the responsive test, and re-asking it is what makes it one.
 - `globalSetup.ts` — the backend fleet: spawn, readiness, per-worker logs, the cache warm,
@@ -48,8 +48,8 @@ what a dead session's exchanges left, by the session's prefix and the lock that 
   away, or a tap target under `--hit`. Never a design value — the net catches things falling apart, not things changing.
 - `tests/*.spec.ts` — the situations: `socket` (the seam), `integrity` (structural), `touch`
   (gestures), `agent` (the harness), and one per panel or flow the browser owns: `cables`, `console`,
-  `inspector`, `listen`, `machine`, `metadata`, `midi-learn`, `recorder`, `recover`,
-  `save-options`, `timeline`, `variables-layout`, `viewer`. The op vocabulary itself is proved in
+  `listen`, `machine`, `metadata`, `params`, `recorder`, `recover`, `save-options`, `timeline`,
+  `variables-layout`, `viewer`. The op vocabulary itself is proved in
   `goofi-tests`.
 - `plugin-tests/*.spec.ts` + `playwright.plugins.config.ts` — the plugin panels (`session`,
   `cables`, `latency`), run by `npm run e2e:plugins` against the `plugin_host` example of

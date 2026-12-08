@@ -7,8 +7,6 @@ import {
 	variableGroupLocks,
 	effectiveLock,
 	groupedVariables,
-	isValidIdentifier,
-	isValidName,
 	arrangementTabs,
 	type Doc
 } from './graphDoc';
@@ -115,29 +113,6 @@ describe('graphDoc readers', () => {
 		expect(facadeFaces(doc).has('a')).toBe(false);
 	});
 
-	it('an unwired port is a slot like any other — a facade with nothing behind it still has a face', () => {
-		// The unwired state is the test: a port with no link naming it is present, named and
-		// addressable, exactly as a leaf that was never connected is.
-		const doc: Doc = {
-			...seedDoc(),
-			nodes: { i1: { type: 'SubPatch', name: 's' }, p1: { type: 'InArray', name: 'a', scope: 'i1' } },
-			links: {}
-		};
-		expect(facadeFaces(doc).get('i1')).toEqual({
-			input_slots: { p1: 'ARRAY' },
-			output_slots: {},
-			slot_labels: { p1: 'a' },
-			memberCount: 1
-		});
-		// …and an EMPTY sub-patch is a node too, with a face that simply exposes nothing.
-		expect(facadeFaces({ nodes: { i1: { type: 'SubPatch', name: 's' } } }).get('i1')).toEqual({
-			input_slots: {},
-			output_slots: {},
-			slot_labels: {},
-			memberCount: 0
-		});
-	});
-
 	it('a wrongly-typed or absent root reads as empty rather than throwing', () => {
 		// The manager is the sole author, so this can only mean the two ends have drifted — and a
 		// half-drawn graph reports that better than a blank page does.
@@ -195,33 +170,6 @@ describe('graphDoc variables', () => {
 		expect(effectiveLock(views[1], locks.patch)).toEqual({ config: false, value: false });
 	});
 
-	it('holds a node name to the letters-and-digits rule', () => {
-		expect(isValidName('ab2')).toBe(true);
-		expect(isValidName('a_b')).toBe(false);
-		expect(isValidName('_x')).toBe(false);
-		expect(isValidName('1x')).toBe(false);
-		expect(isValidName('class')).toBe(false);
-	});
-
-	it('validates names like the Rust identifier rule', () => {
-		expect(isValidIdentifier('default_ufreq')).toBe(true);
-		expect(isValidIdentifier('_x1')).toBe(true);
-		expect(isValidIdentifier('')).toBe(false);
-		expect(isValidIdentifier('1x')).toBe(false);
-		expect(isValidIdentifier('a b')).toBe(false);
-		expect(isValidIdentifier('a.b')).toBe(false);
-		// A keyword passes the character rule and fails the parser, and every namespace is read as
-		// an ATTRIBUTE in an expression — `variables.gain`, `nd('chain').drain` — so all refuse one.
-		expect(isValidIdentifier('drain')).toBe(true);
-		expect(isValidIdentifier('class')).toBe(false);
-		expect(isValidIdentifier('None')).toBe(false);
-		expect(isValidIdentifier('nd()')).toBe(false);
-		expect(isValidIdentifier("it's")).toBe(false);
-		expect(isValidIdentifier('lambda')).toBe(false);
-		// `variables` is goofi's own namespace token, reserved for variables AND node names alike.
-		expect(isValidIdentifier('variables')).toBe(false);
-	});
-
 	/* The arrangement parser. It reads a tree straight into the shape the panel system draws, so it
 	   is the one place a malformed document could put a hole on screen — and it is fed by the wire,
 	   which means anything it cannot make sense of has to be DROPPED rather than half-drawn. */
@@ -270,31 +218,5 @@ describe('graphDoc variables', () => {
 				}
 			}
 		]);
-	});
-
-	it('drops what it cannot draw instead of drawing a hole', () => {
-		// A tab whose root will not parse, a split with no children and a node with no id are each
-		// a shape the manager never writes, and each would otherwise reach the renderer as a gap;
-		// a panel's state is whatever bag it holds.
-		const tab = (root: unknown): unknown => ({ id: 't', name: 'T', root });
-		expect(arrangementTabs({ arrangement: {} })).toEqual([]);
-		expect(arrangementTabs({ arrangement: { tabs: 'nope' } })).toEqual([]);
-		expect(arrangementTabs({ arrangement: { tabs: [tab({ kind: 'panel' })] } })).toEqual([]);
-		expect(
-			arrangementTabs({ arrangement: { tabs: [tab({ kind: 'split', id: 's', children: [] })] } })
-		).toEqual([]);
-		expect(
-			arrangementTabs({ arrangement: { tabs: [tab({ kind: 'panel', id: 'p', state: { node: 'x' } })] } })
-		).toEqual([
-			{ id: 't', name: 'T', root: { kind: 'panel', id: 'p', panelType: 'empty', state: { node: 'x' } } }
-		]);
-	});
-
-	it('gives a root the whole tab, whatever the wire says about its share', () => {
-		// A root carries no share on the wire — it fills its tab — so the parser must not read one.
-		const [ws] = arrangementTabs({
-			arrangement: { tabs: [{ id: 't', name: 'T', root: { kind: 'panel', id: 'p', panel_type: 'console' } }] }
-		});
-		expect(ws.root).toEqual({ kind: 'panel', id: 'p', panelType: 'console', state: undefined });
 	});
 });

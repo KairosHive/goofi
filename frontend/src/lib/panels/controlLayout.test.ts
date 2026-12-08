@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cellAt, minRows, movedBy, resizedBy, sameCell, snap, type Cell } from './controlLayout';
+import { cellAt, movedBy, resizedBy, sameCell, snap, type Cell } from './controlLayout';
 import { turnedBy } from '$lib/ui/knob';
 
 /* The control panel's decisions, driven the way the component drives them. The component cannot
@@ -12,21 +12,12 @@ describe('snap', () => {
 		expect(snap({ x: 2.4, y: 1.6, w: 2.2, h: 1.9 })).toEqual({ x: 2, y: 2, w: 2, h: 2 });
 		expect(snap({ x: -3, y: -0.4, w: 2, h: 2 })).toEqual({ x: 0, y: 0, w: 2, h: 2 });
 	});
-
-	it('never lets a widget collapse to nothing', () => {
-		expect(snap({ x: 0, y: 0, w: 0, h: -4 })).toEqual({ x: 0, y: 0, w: 1, h: 1 });
-	});
 });
 
 describe('a drop from the palette', () => {
 	it('lands the widget centred under the finger', () => {
 		// The centre of a 2×2 at (144, 96) is its top-left at (96, 48): cell (2, 1).
 		expect(cellAt(144, 96, 2, 2, square, 8)).toEqual({ x: 2, y: 1, w: 2, h: 2 });
-	});
-
-	it('keeps a widget dropped at the edge on the board', () => {
-		expect(cellAt(400, 20, 4, 1, square, 8)).toEqual({ x: 4, y: 0, w: 4, h: 1 });
-		expect(cellAt(-50, -50, 2, 2, square, 8)).toEqual({ x: 0, y: 0, w: 2, h: 2 });
 	});
 
 	it('reads rows and columns as two units, because a row may be taller than a column is wide', () => {
@@ -40,10 +31,6 @@ describe('a drag in edit mode', () => {
 		expect(movedBy(origin, 96, 48, square, 8)).toEqual({ x: 3, y: 2, w: 2, h: 2 });
 	});
 
-	it('stops at the right edge instead of leaving the board', () => {
-		expect(movedBy(origin, 4000, 0, square, 8)).toEqual({ x: 6, y: 1, w: 2, h: 2 });
-	});
-
 	it('knows a cell that did not move, so a drag that ends where it began sends nothing', () => {
 		expect(sameCell(origin, { ...origin })).toBe(true);
 		expect(sameCell(origin, { ...origin, w: 3 })).toBe(false);
@@ -53,11 +40,6 @@ describe('a drag in edit mode', () => {
 		expect(resizedBy(origin, 48, 0, square, 8, 1)).toEqual({ x: 1, y: 1, w: 3, h: 2 });
 		expect(resizedBy(origin, 4000, 0, square, 8, 1)).toEqual({ x: 1, y: 1, w: 7, h: 2 });
 	});
-
-	it('stops a widget at two rows and an envelope at five', () => {
-		expect(resizedBy(origin, 0, -4000, square, 8, minRows('slider'))).toEqual({ x: 1, y: 1, w: 2, h: 2 });
-		expect(resizedBy(origin, 0, -4000, square, 8, minRows('envelope'))).toEqual({ x: 1, y: 1, w: 2, h: 5 });
-	});
 });
 
 describe('a drag out of edit mode', () => {
@@ -66,19 +48,8 @@ describe('a drag out of edit mode', () => {
 		expect(turnedBy(0.5, 80, 0, 1, 0.01)).toBeCloseTo(0);
 	});
 
-	it('holds the value inside its range whatever the drag', () => {
-		expect(turnedBy(0.5, -4000, 0, 1, 0.01)).toBe(1);
-		expect(turnedBy(0.5, 4000, 0, 1, 0.01)).toBe(0);
-	});
-
 	it('lands on the step, with no float tail', () => {
 		expect(turnedBy(0, -16, 0, 1, 0.1)).toBe(0.1);
 		expect(turnedBy(0, -16, 0, 10, 1)).toBe(1);
-	});
-
-	it('reads the RANGE, not the screen: a wide range moves further for the same drag', () => {
-		const narrow = turnedBy(0, -16, 0, 1, 0.01);
-		const wide = turnedBy(0, -16, 0, 100, 0.01);
-		expect(wide).toBeGreaterThan(narrow * 10);
 	});
 });

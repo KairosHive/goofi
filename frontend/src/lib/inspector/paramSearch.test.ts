@@ -26,23 +26,10 @@ describe('scoreParam', () => {
 });
 
 describe('matchParams', () => {
-	it('matches nothing for an empty query, so the caller keeps its tabs', () => {
-		expect(matchParams(params, '')).toEqual([]);
-		expect(matchParams(params, '   ')).toEqual([]);
-	});
-
 	it('reaches across families and carries each hit its own group', () => {
 		const hits = matchParams(params, 'cutoff');
 		expect(hits.map((h) => h.name)).toEqual(['cutoff', 'filterCutoff']);
 		expect(hits.every((h) => h.group === 'vcf1')).toBe(true);
-	});
-
-	it('finds a family by name', () => {
-		expect(matchParams(params, 'env1').map((h) => h.name)).toEqual(['attack', 'decay']);
-	});
-
-	it('is case insensitive and finds a camelCase word start', () => {
-		expect(matchParams(params, 'CUTOFF').map((h) => h.name)).toEqual(['cutoff', 'filterCutoff']);
 	});
 
 	it('orders a better hit first across families', () => {

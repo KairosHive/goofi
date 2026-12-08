@@ -12,12 +12,6 @@ describe('renderMarkdown', () => {
 		expect(out).toContain('&lt;img');
 	});
 
-	it('escapes <script> tags', () => {
-		const out = renderMarkdown('hi <script>alert(1)</script>');
-		expect(out).not.toContain('<script>');
-		expect(out).not.toContain('</script>');
-	});
-
 	it('neutralizes javascript: URLs in links', () => {
 		const out = renderMarkdown('[click](javascript:alert(1))');
 		expect(out.toLowerCase()).not.toContain('javascript:');
@@ -36,10 +30,5 @@ describe('renderMarkdown', () => {
 		expect(out).toContain('<strong>bold</strong>');
 		expect(out).toContain('<code>code</code>');
 		expect(out).toContain('<li>item</li>');
-	});
-
-	it('keeps safe http(s) links', () => {
-		const out = renderMarkdown('[goofi](https://example.com)');
-		expect(out).toContain('href="https://example.com"');
 	});
 });

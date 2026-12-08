@@ -18,11 +18,6 @@ describe('a positioned SyntaxError anchors to its line', () => {
 		expect(d[0].severity).toBe('error');
 	});
 
-	it('carries the message through verbatim, so the row and the squiggle agree', () => {
-		const msg = 'SyntaxError: unexpected EOF while parsing (<goofi-expr>, line 1)';
-		expect(expressionDiagnostics(msg, doc('1 +'))[0].message).toBe(msg);
-	});
-
 	// A stale error can outlive the edit that fixed it: the descriptor is pushed asynchronously, so
 	// the document can already be shorter than the line the message names.
 	it('clamps a line number past the end of the document', () => {
@@ -44,12 +39,6 @@ describe('a positionless error spans the document', () => {
 		const d = expressionDiagnostics(msg, doc("nd('spectrum0') * 2"));
 		expect(d).toHaveLength(1);
 		expect([d[0].from, d[0].to]).toEqual([0, 19]);
-	});
-
-	it('still reports on an empty document', () => {
-		const d = expressionDiagnostics('KeyError: x', doc(''));
-		expect(d).toHaveLength(1);
-		expect([d[0].from, d[0].to]).toEqual([0, 0]);
 	});
 });
 

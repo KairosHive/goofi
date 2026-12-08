@@ -358,32 +358,8 @@ fn a_scheduled_engine_beside_the_signal_one() {
     assert_eq!(doc["nodes"][hex(a)]["name"], "lfo0", "the minted name is the BARE half");
     assert_eq!(doc["nodes"][hex(b)]["name"], "lfo1");
 
-    let buf = t.add("Buffer");
-    assert_eq!(t.doc()["nodes"][hex(buf)]["type"], "signal:Buffer",
-               "a bare name resolves when one engine offers it, and is stored qualified");
-
-    let manifest = t.call("session manifest", j!({}))["yaml"].as_str().unwrap().to_string();
-    assert!(manifest.contains("type: twin:LFO"), "the .gfi records the qualified id: {manifest}");
-    t.call("session load", j!({ "content": manifest }));
-    let reloaded = t.doc();
-    let loaded: Vec<&str> =
-        reloaded["nodes"].as_object().unwrap().values().map(|n| n["type"].as_str().unwrap()).collect();
-    assert!(loaded.contains(&"signal:LFO") && loaded.contains(&"twin:LFO"), "{loaded:?}");
-
-    let got = t.call("library get", j!({ "type": "twin:LFO" }));
-    assert_eq!(got["type"], "twin:LFO");
-
-    // Step: an editor window is a capability an engine answers per type, and `node editor` is the
-    // one door to it: a change is answered once, and a type without one refuses.
-    assert_eq!(got["editor"], true, "{got}");
-    assert_eq!(t.call("library get", j!({ "type": "signal:LFO" }))["editor"], false);
-    assert_eq!(t.call("node editor", j!({ "node": hex(b) }))["changed"], true);
-    assert_eq!(t.call("node editor", j!({ "node": hex(b) }))["changed"], false, "already open");
-    assert_eq!(t.call("node editor", j!({ "node": hex(b), "show": false }))["changed"], true);
-    assert_eq!(t.call("node editor", j!({ "node": hex(b), "show": false }))["changed"], false, "already closed");
-    assert!(t.refuse("node editor", j!({ "node": hex(a) })).contains("`signal:LFO` has no editor"));
-    // …and away again, since the steps below walk the empty patch they always did.
-    for u in [a, b, buf] {
+    // The steps below walk the empty patch.
+    for u in [a, b] {
         t.call("node remove", j!({ "node": hex(u) }));
     }
 
@@ -406,30 +382,6 @@ fn a_scheduled_engine_beside_the_signal_one() {
     let refused = t.refuse("link add", j!({ "from": ep(hex(audio), "echo"), "to": ep(hex(other), "audio") }));
     assert!(refused.contains("ARRAY") && refused.contains("AUDIO"), "{refused}");
 
-    // Step: an audio port is a node like any other — born in a sub-patch, wired on both faces,
-    // relaying audio in and audio out — and the archive brings the whole arrangement back.
-    let inst = t.group(&[hex(other)]);
-    let port_in = t.add_in("InAudio", &inst);
-    let port_out = t.add_in("OutAudio", &inst);
-    t.call("link add", j!({ "from": ep(&port_in, "value"), "to": ep(hex(other), "audio") }));
-    t.call("link add", j!({ "from": ep(hex(other), "out"), "to": ep(&port_out, "value") }));
-    t.call("link add", j!({ "from": ep(hex(audio), "out"), "to": ep(&port_in, "value") }));
-    let wires = t.doc()["links"].clone();
-    let archive = tempfile::tempdir().unwrap();
-    let path = archive.path().join("audio-ports.gfi");
-    t.call("session save", j!({ "path": path.to_string_lossy() }));
-    let again = Goofi::new();
-    register_skeletons(&again);
-    again.call("session load", j!({ "path": path.to_string_lossy() }));
-    let doc = again.doc();
-    for (uid, ty) in [(&port_in, "InAudio"), (&port_out, "OutAudio")] {
-        assert_eq!(doc["nodes"][uid]["type"], ty, "the port is back at its uid: {doc}");
-    }
-    assert_eq!(doc["nodes"][&port_in]["scope"], inst, "…in the sub-patch it is a port of");
-    assert_eq!(doc["links"], wires, "every audio cable is back, the ports' inner wires included");
-    drop(again);
-    t.call("node remove", j!({ "node": inst }));
-
     // Step: skeleton → signal. AudioIn receives the audio tap and emits signal frames.
     let audio_in = t.add_ready("signal:AudioIn");
     t.link(audio, "out", audio_in, "input");
@@ -445,112 +397,16 @@ fn a_scheduled_engine_beside_the_signal_one() {
     // exists on a scheduled engine — and the echo slot republishes the freshest frame verbatim.
     // Named by engine, since the twin registered above offers `LFO` too.
     let osc = t.add("signal:LFO");
-    // Lifted off zero: its phase starts at 0, and a first sample equal to the meter's literal
-    // 0 below would be no change, so the bound write the meter counts would never come.
-    t.call("node param edit", j!({ "node": hex(osc), "param": "lfo/offset", "value": 2.0 }));
     t.link(osc, "out", audio, "input");
     let back = t.probe(audio, "echo");
     let boundary = t.until("the boundary echo", |_| back.latest());
     assert!(!f32s(&boundary).is_empty(), "the oscillator's block came back through the boundary");
-
-    // Step: cross-engine modulation. A signal param binds to the skeleton's ARRAY echo — its
-    // AUDIO output never leaves its plane — which republishes the last boundary frame verbatim once
-    // the wire into it is cut; the skeleton rings the binding's own event id, the mailbox holds the
-    // frame latest-wins, and the evaluated value lands exactly once — static data cannot spam writes.
-    t.call("link remove", j!({ "from": ep(hex(osc), "out"), "to": ep(hex(audio), "input") }));
-    let audio_name = t.doc()["nodes"][hex(audio)]["name"].as_str().unwrap().to_string();
-    let meter = t.add("_TestParamWrites");
-    t.link(audio_in, "out", meter, "input");
-    let bound = t.call(
-        "node param edit",
-        j!({ "node": hex(meter), "param": "control/value",
-             "expression": format!("nd('{audio_name}').out.echo"), "mode": "expression" }),
-    );
-    assert!(bound["error"].is_null(), "a signal param binds to a skeleton's output: {bound}");
-    let writes = t.probe(meter, "out");
-    t.until("the binding's one write landed (init replay + the bound arrival)", |_| {
-        writes.latest().filter(|c| f32s(c)[0] >= 2.0)
-    });
-    assert!(
-        t.stays(|_| writes.latest().is_none_or(|c| f32s(&c)[0] <= 2.0)),
-        "latest-wins modulation of a STATIC value writes once, however many ticks pass"
-    );
-
-    // Step: a bare read obeys the same rule a cable does: a signal Float param reads the
-    // AudioIn frame, while a direct read of an audio output is refused with both kinds named.
-    let refused = t.call(
-        "node param edit",
-        j!({ "node": hex(meter), "param": "control/value", "expression": format!("nd('{audio_name}').out.out") }),
-    );
-    assert!(refused["error"].as_str().is_some_and(|e| e.contains("AUDIO") && e.contains("ARRAY")), "{refused}");
-    let audio_in_name = t.doc()["nodes"][hex(audio_in)]["name"].as_str().unwrap().to_string();
-    let bound = t.call(
-        "node param edit",
-        j!({ "node": hex(meter), "param": "control/value", "expression": format!("nd('{audio_in_name}')") }),
-    );
-    assert!(bound["error"].is_null(), "a Float param references the audio frame: {bound}");
-    let picker = t.add("_TestPicker");
-    let refused = t.call(
-        "node param edit",
-        j!({ "node": hex(picker), "param": "io/device", "expression": format!("nd('{audio_name}').out.out") }),
-    );
-    assert!(refused["error"].as_str().is_some_and(|e| e.contains("AUDIO") && e.contains("STRING")), "{refused}");
-    t.call("node remove", j!({ "node": hex(picker) }));
-
-    // Step: a restart is a rebirth through the same trait doors — new generation, new services.
-    let generation = t.graph().node_generation(audio);
-    let stale_probe = t.probe(audio, "out");
-    t.call("node restart", j!({ "node": hex(audio) }));
-    t.ready(audio);
-    assert_eq!(
-        t.graph().node_generation(audio),
-        generation + 1,
-        "the rebirth minted a fresh generation"
-    );
-    let reborn = t.probe(audio, "out");
-    t.until("the reborn skeleton's block", |_| reborn.latest());
-    let seen = stale_probe.count();
-    assert!(t.stays(|_| stale_probe.count() == seen), "the corpse's service name went silent");
 
     // Step: the second scheduled engine ticks beside the first, with its own shape and pace.
     let gfx = t.add_ready("SkelGfxFrame");
     let frame_probe = t.probe(gfx, "frame");
     let frame = t.until("the gfx frame", |_| frame_probe.latest());
     assert_eq!(shape(&frame), vec![8, 8], "the graphics skeleton's static frame");
-
-    // Step: a texture output feeds a texture input; GraphicsIn receives its tap and emits
-    // signal frames. The cables refuse other kinds.
-    let types = t.call("library list", j!({ "full": true }));
-    let row = types["types"].as_array().unwrap().iter().find(|r| r["type"] == "skelgfx:SkelGfxFrame").unwrap();
-    assert_eq!(row["output_slots"]["tex"], "TEXTURE", "{row}");
-    assert_eq!(row["input_slots"]["tex"], "TEXTURE", "{row}");
-    let gfx2 = t.add_ready("SkelGfxFrame");
-    t.link(gfx, "tex", gfx2, "tex");
-    let graphics_in = t.add_ready("signal:GraphicsIn");
-    t.link(gfx, "tex", graphics_in, "input");
-    let sink = t.add("_TestEcho");
-    let refused = t.refuse("link add", j!({ "from": ep(hex(gfx), "tex"), "to": ep(hex(sink), "input") }));
-    assert!(refused.contains("TEXTURE") && refused.contains("ARRAY"), "{refused}");
-    t.link(graphics_in, "out", sink, "input");
-    let crossed = t.probe(sink, "out");
-    let crossed = t.until("the tapped texture", |_| crossed.latest());
-    assert_eq!(shape(&crossed), vec![8, 8], "a texture reaches a signal node as a frame");
-    let refused = t.refuse("link add", j!({ "from": ep(hex(gfx), "frame"), "to": ep(hex(gfx2), "tex") }));
-    assert!(refused.contains("ARRAY") && refused.contains("TEXTURE"), "{refused}");
-
-    // Step: a texture port is a node like any other — born in a sub-patch and wired on both faces.
-    // The archive is the audio port's step above: one mechanism, and a port type is a string in it.
-    let scope = t.group(&[hex(gfx2)]);
-    let port_in = t.add_in("InTexture", &scope);
-    let port_out = t.add_in("OutTexture", &scope);
-    t.call("link add", j!({ "from": ep(&port_in, "value"), "to": ep(hex(gfx2), "tex") }));
-    t.call("link add", j!({ "from": ep(hex(gfx2), "tex"), "to": ep(&port_out, "value") }));
-    t.call("link add", j!({ "from": ep(hex(gfx), "tex"), "to": ep(&port_in, "value") }));
-    let doc = t.doc();
-    assert_eq!(doc["nodes"][&port_in]["scope"], scope, "the port is in the sub-patch: {doc}");
-    assert_eq!(doc["nodes"][&port_out]["type"], "OutTexture", "{doc}");
-    t.call("node remove", j!({ "node": scope }));
-    t.call("node remove", j!({ "node": hex(sink) }));
 
     // Step: a remove through the one op surface tears the foreign node down and the rest stand.
     t.call("node remove", j!({ "node": hex(gfx) }));

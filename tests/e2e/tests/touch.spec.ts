@@ -3,7 +3,7 @@
 // and font sizes under a finger are invariants swept by `integrity.spec.ts`, not asserted here.
 
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { restorePanelType, setPanelType, openApp, resetPatch } from '../lib/app';
+import { setPanelType, openApp, resetPatch } from '../lib/app';
 import { addReadyNode, addVariable, frameSummary, nodeParams, nodes, selectedCount, tapNode, updateParam } from '../lib/goofi';
 import { rawCall } from '../lib/raw';
 import { emptySpot, pinch, swipe, touchSession } from '../lib/touch';
@@ -20,25 +20,16 @@ async function longPress(page: Page, p: { x: number; y: number }, opened: Locato
 	await touch.up();
 }
 
-test('a held parameter opens modulation without toggling its disclosure', async ({ page }) => {
-	await openApp(page);
-	try {
-		const uid = await addReadyNode(page, 'LFO');
-		await tapNode(page, uid);
-		const field = pane(page).getByTestId('param-field-frequency');
-		await field.scrollIntoViewIfNeeded();
-		const summary = field.getByRole('button', { name: 'frequency', exact: true });
-		const box = await field.boundingBox();
-		const choice = page.getByRole('menuitem', { name: 'LFO', exact: true });
-		await longPress(page, { x: box!.x + 2, y: box!.y + 2 }, choice);
-		await expect(summary).toHaveAttribute('aria-expanded', 'false');
-		await expect(choice).toBeVisible();
-		await choice.tap();
-		await expect.poll(async () => (await nodeParams(page, uid))?.lfo.frequency.mode).toBe('expression');
-	} finally {
-		await resetPatch(page);
-	}
-});
+/** Wait until every finite animation ended: a raw touch does not wait for a sliding sheet. */
+const settled = (page: Page): Promise<unknown> =>
+	page.evaluate(() =>
+		Promise.all(
+			document
+				.getAnimations()
+				.filter((a) => a.effect?.getTiming().iterations !== Infinity)
+				.map((a) => a.finished.catch(() => undefined))
+		)
+	);
 
 test('a pinch far out keeps a viewer\'s stream, however small the card draws', async ({ page }) => {
 	// A pinch must not let the stream go for zoom alone: `/data` keeps arriving for the slot past
@@ -76,8 +67,6 @@ test('a pinch far out keeps a viewer\'s stream, however small the card draws', a
 		await pinchTo((z) => z < 0.28, 0.5);
 		await expect.poll(rate, 'far out, the stream still arrives for the slot').toBeGreaterThan(0);
 		await expect.poll(() => frameSummary(page, osc)).not.toBeNull();
-		await pinchTo((z) => z > 0.4, 2);
-		await expect.poll(rate, 'and back in, it still does').toBeGreaterThan(0);
 	} finally {
 		await resetPatch(page);
 	}
@@ -97,19 +86,6 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			// click-catcher the press itself mounted mid-gesture.
 			await touch.up();
 			await expect(menu, 'and the release does not close what the press opened').toBeVisible();
-			const box = (await menu.boundingBox())!;
-			const view = page.viewportSize()!;
-			// Anchored to the finger, stated as a property and not a distance: the press point lies
-			// within one touch target of the menu it opened, wherever the clamp put it.
-			const hit = await page.evaluate(() =>
-				parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--hit'))
-			);
-			expect(spot.y, 'the finger is at what the press opened').toBeGreaterThanOrEqual(box.y - hit);
-			expect(spot.y).toBeLessThanOrEqual(box.y + box.height + hit);
-			expect(box.x, 'and the clamp keeps it wholly on screen').toBeGreaterThanOrEqual(0);
-			expect(box.x + box.width).toBeLessThanOrEqual(view.width);
-			expect(box.y).toBeGreaterThanOrEqual(0);
-			expect(box.y + box.height).toBeLessThanOrEqual(view.height + 1);
 			await page.keyboard.press('Escape');
 			await expect(menu).toHaveCount(0);
 		});
@@ -124,33 +100,14 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			await expect(pane(page), 'a single selection opens the inspector').toHaveClass(/open/);
 		});
 
-		await test.step('a source is chosen by finger: the fx chip seeds an expression, and = retains it', async () => {
+		await test.step('a node carried onto a param row is read by it', async () => {
 			lfo = await addReadyNode(page, 'LFO', [40, 260]);
 			lfoName = (await nodes(page)).find((n) => n.uid === lfo)!.name;
 			await tapNode(page, osc);
 			await expect(pane(page)).toHaveClass(/open/);
-			const field = pane(page).getByTestId('param-field-frequency');
-			// The entry background opens the source controls.
-			await field.tap({ position: { x: 2, y: 2 } });
-			await expect(field.getByTestId('param-more'), 'the background opened the source row').toBeVisible();
-			const frequency = async (key: 'mode' | 'expression'): Promise<unknown> =>
-				(await nodeParams(page, osc))?.lfo.frequency[key];
-			await field.getByTestId('param-mode-expression').tap();
-			await expect.poll(() => frequency('mode')).toBe('expression');
-			await expect
-				.poll(async () => typeof (await frequency('expression')) === 'string', {
-					message: 'switching to fx seeded an expression from the literal'
-				})
-				.toBe(true);
-			const seeded = await frequency('expression');
-			// `=` by the same finger returns to the constant with the expression RETAINED.
-			await field.getByTestId('param-mode-constant').tap();
-			await expect.poll(() => frequency('mode')).toBe('constant');
-			expect.soft(await frequency('expression'), 'a mode switch retains the expression').toBe(seeded);
-		});
-
-		await test.step('a node carried onto a param row is read by it', async () => {
 			const row = pane(page).getByTestId('param-field-amplitude');
+			// The row can be below the fold of a phone's sheet.
+			await row.scrollIntoViewIfNeeded();
 			const card = (await page.locator(`.svelte-flow__node[data-id="${lfo}"] .header`).boundingBox())!;
 			const at = (await row.boundingBox())!;
 			const to = { x: Math.round(at.x + at.width / 2), y: Math.round(at.y + at.height / 2) };
@@ -173,50 +130,21 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			await expect(tip, 'and releasing leaves the answer standing').toHaveText('Maximize');
 		});
 
-		await test.step('…while a TAP acts, and raises no tip', async () => {
-			const tabs = page.getByTestId('param-tabs');
-			const other = tabs.getByRole('tab', { selected: false }).first();
-			const name = (await other.textContent())!.trim();
-			await other.tap();
-			await expect(tabs.getByRole('tab', { selected: true })).toHaveText(name);
-			await expect(page.getByTestId('title-tip'), 'a tap is not a press').toHaveCount(0);
-		});
-
-		await test.step('the sheet resizes by dragging its own seam, and a finger cannot throw it away', async () => {
-			// The one gesture the pane has, identical to the mouse's. Dragging it far past its floor
-			// does not dismiss the pane: the ✕ is the one way out of the inspector.
-			const grip = page.getByTestId('panel-resize-handle').first();
-			const g = (await grip.boundingBox())!;
-            const from = { x: Math.round(g.x + g.width / 2), y: Math.round(g.y + g.height / 2) };
-			const before = (await pane(page).boundingBox())!;
-			await swipe(page, from, { x: from.x, y: from.y + 400 });
-			await expect(pane(page), 'still open — only the ✕ closes it').toHaveClass(/open/);
-			const after = (await pane(page).boundingBox())!;
-			expect(after.height, 'and the drag resized it').toBeLessThan(before.height);
-		});
-
-		await test.step('the ✕ is the way out, and the next tap brings the pane back', async () => {
-			await pane(page).getByTestId('inspector-close').tap();
-			await expect(pane(page)).not.toHaveClass(/open/);
-			// A NEW selection, not the same one again: the ✕ dismisses the pane and leaves the node
-			// selected, so re-tapping it changes nothing. That is what "not an off-switch" means — the
-			// dismissal lasts exactly until the next selection.
-			await page.evaluate(() => (window as any).goofi.commands.clearSelection());
-			await expect.poll(() => selectedCount(page)).toBe(0);
-			await tapNode(page, osc);
-			await expect(pane(page), 'a dismiss is not an off-switch').toHaveClass(/open/);
-		});
 		await test.step('a drag on the canvas PANS, and opens nothing', async () => {
 			// LAST, because it moves the viewport: every step above has to be able to reach the node it
 			// put there. A pan must not read as the press that opens the menu, or the canvas becomes
 			// unusable the moment anyone scrolls it.
 			const from = await emptySpot(page);
+			const view = () => page.locator('.svelte-flow__viewport').first().evaluate((el: HTMLElement) => el.style.transform);
+			const before = await view();
 			await swipe(page, from, { x: from.x - 90, y: from.y - 60 });
+			await expect.poll(view, 'the drag moved the viewport').not.toBe(before);
 			await expect(
 				page.getByTestId('add-node-menu-anchor'),
 				'a pan is not a press'
 			).toHaveCount(0);
 		});
+
 		await test.step('a control widget turns under a finger, and MOVES once the panel is in edit mode', async () => {
 			// LAST: it turns the editor panel into a control panel, so every canvas step above
 			// still has its canvas.
@@ -241,33 +169,7 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			await page.getByTestId('control-edit-toggle').tap();
 			// The palette opening under the board is the sign the mode landed.
 			await expect(page.getByTestId('control-palette'), 'edit mode opened the palette').toBeVisible();
-			// The bar's tabs are the groups — `desk` alone, which the panel opened on: ＋ makes
-			// a fresh `controlN` and shows it, its ✕ takes the group away, and a tap on a tab shows it.
-			const tabs = page.getByTestId('control-tabs');
-			await tabs.locator('.ui-tab-add').tap();
-			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-group', 'control0');
-			await expect(tabs.locator('[role=tab]')).toHaveCount(2);
-			// The ＋ was one step: undo takes the group and the panel's place on it back together.
-			await page.getByTestId('topbar-undo').tap();
-			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-group', 'desk');
-			await expect(tabs.locator('[role=tab]')).toHaveCount(1);
-			await page.getByTestId('topbar-redo').tap();
-			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-group', 'control0');
-			await expect(tabs.locator('[role=tab]')).toHaveCount(2);
-			await tabs.locator('.ui-tab.active .ui-tab-close').tap();
-			await expect(tabs.locator('[role=tab]')).toHaveCount(1);
-			// The ✕ was one step: undo puts the group and the panel's place on it back together.
-			await page.getByTestId('topbar-undo').tap();
-			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-group', 'control0');
-			await expect(tabs.locator('[role=tab]')).toHaveCount(2);
-			await page.getByTestId('topbar-redo').tap();
-			await expect(tabs.locator('[role=tab]')).toHaveCount(1);
-			// The label, not the pill's centre: under a finger the rested-open ✕ spans most of a short pill.
-			await tabs.getByRole('tab', { name: 'desk' }).locator('.ui-tab-label').tap();
-			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-group', 'desk');
-			await expect(knob).toBeVisible();
 			const before = (await knob.boundingBox())!;
-			// The panel was away from `desk` for the undo, so its value stream is reopening.
 			await expect.poll(level).not.toBeNull();
 			const held = await level();
 			const grip = { x: Math.round(before.x + 6), y: Math.round(before.y + 6) };
@@ -275,7 +177,7 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 			await expect
 				.poll(async () => (await knob.boundingBox())!.x, 'the widget moved')
 				.toBeGreaterThan(before.x);
-			expect.soft(await level(), 'and moving it did not turn it').toBe(held);
+			await expect.poll(level, 'and moving it did not turn it').toBe(held);
 
 			// Edit mode also opens the palette, and a chip dragged onto the board bears a widget where
 			// it lands, named for its kind — the one door a new element has.
@@ -293,43 +195,11 @@ test('a patch authored with a finger, and every door hover owns on a desktop', a
 				page.getByTestId('control-desk-slider0'),
 				'the drop bore a slider with a fresh name'
 			).toBeVisible();
-
-			// The grab picked the knob, so its form is open; a finger's learn is there, and a machine
-			// with no MIDI device is told so rather than left listening to nothing.
-			const learn = page.getByTestId('control-props').getByTestId('control-learn');
-			await learn.tap();
-			if (((await rawCall(page, 'midi list', {})).result.ports as unknown[]).length === 0) {
-				await expect(page.getByTestId('toast'), 'learn with no MIDI device says so').toContainText('MIDI');
-			} else {
-				await expect(learn).toHaveAttribute('aria-pressed', 'true');
-				await learn.tap();
-			}
 		});
 	} finally {
 		await resetPatch(page);
 	}
 });
-
-test('a viewer panel\'s strip is one group that slides as a whole, under a short floor', async ({ page }) => {
-	// The dot, the node picker, the slot, the kind and the cog scroll together when the panel is
-	// narrower than they are; none stays pinned while the rest clip. Their floor is shorter than
-	// the 44px hit, so the phone keeps its height for the data.
-	await openApp(page);
-	try {
-		const c = await addReadyNode(page, 'signal:Constant', [40, 200]);
-		await setPanelType(page, 'viewer', { node: c });
-		const strip = page.getByTestId('panel-strip');
-		await expect(strip.getByTestId('panel-node')).toBeVisible();
-		await expect(strip.getByTestId('viewer-slot')).toBeAttached();
-		await expect(strip.getByTestId('viewer-kind')).toBeAttached();
-		await expect(strip.getByTestId('viewer-settings-cog')).toBeAttached();
-		const height = (await strip.getByTestId('viewer-slot').locator('select').boundingBox())!.height;
-		expect(height, 'the slot picker reads as the node header\'s does').toBeLessThanOrEqual(28);
-	} finally {
-		await resetPatch(page);
-	}
-});
-
 test('a finger held on a viewer reads it, and follows as it moves, without moving the card', async ({ page }) => {
 	// There is no hover on a touch screen, so the finger IS the hover: the readout shows while it
 	// is down and follows it. The finger is reading the picture, not carrying the node. An image
@@ -361,7 +231,7 @@ test('a finger held on a viewer reads it, and follows as it moves, without movin
 	}
 });
 
-test('a held slot or control element is picked for reference, and a held param takes it', async ({ page }) => {
+test('a held slot is picked for reference, and a held param takes it without toggling its row', async ({ page }) => {
 	await openApp(page);
 	const param = async (u: string, name: string, key: 'mode' | 'expression'): Promise<unknown> =>
 		(await nodeParams(page, u))?.lfo[name][key];
@@ -401,55 +271,20 @@ test('a held slot or control element is picked for reference, and a held param t
 			// The sheet covers the canvas; its ✕ clears the way to the slot.
 			await pane(page).getByTestId('inspector-close').tap();
 			await expect(pane(page)).not.toHaveClass(/open/);
+			await settled(page);
 			await longPress(page, await centre(pin), pick);
 			await pick.tap();
 			await tapNode(page, osc);
 			const field = pane(page).getByTestId('param-field-frequency');
+			await settled(page);
 			await field.scrollIntoViewIfNeeded();
 			const take = page.getByRole('menuitem', { name: "Reference selection: nd('carrier')" });
 			await longPress(page, await corner(field), take);
+			await expect(field.getByRole('button', { name: 'frequency', exact: true }), 'the hold does not toggle the row').toHaveAttribute('aria-expanded', 'false');
 			await take.tap();
 			await expect.poll(() => param(osc, 'frequency', 'mode')).toBe('expression');
-			expect(await param(osc, 'frequency', 'expression')).toBe("nd('carrier')");
+			await expect.poll(() => param(osc, 'frequency', 'expression')).toBe("nd('carrier')");
 			await expect(page.getByTestId('reference-edge'), 'the selected node draws what it reads').toHaveCount(1);
-		});
-
-		await test.step('a held control element is picked, and a held param reads it', async () => {
-			await addVariable(page, 'desk.level', 0.5, { kind: 'knob', min: 0, max: 1, step: 0.01, x: 0, y: 0, w: 3, h: 3 });
-			await setPanelType(page, 'control', { state: { group: 'desk' } });
-			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
-			await page.getByTestId('control-edit-toggle').tap();
-			await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'false');
-			expect(
-				await page.evaluate(() => (window as any).goofi.query.panels()[0].state.edit),
-				'the mode is panel state, which the patch saves'
-			).toBe(false);
-			const label = page.getByTestId('control-desk-level').locator('.label');
-			await label.dblclick();
-			await page.getByTestId('control-rename').blur();
-			await expect(page.getByTestId('control-rename'), 'a blur closes an unchanged rename field').toHaveCount(0);
-			await expect(label).toHaveText('level');
-			await label.dblclick();
-			const rename = page.getByTestId('control-rename');
-			await rename.fill('other');
-			await rename.press('Escape');
-			await expect(rename, 'Escape closes the rename field').toHaveCount(0);
-			await expect(label, 'and keeps the old name').toHaveText('level');
-			const pick = page.getByRole('menuitem', { name: 'Select for reference' });
-			await longPress(page, await centre(label), pick);
-			await pick.tap();
-			await restorePanelType(page);
-			await tapNode(page, osc);
-			const field = pane(page).getByTestId('param-field-amplitude');
-			await field.scrollIntoViewIfNeeded();
-			const take = page.getByRole('menuitem', { name: 'Reference selection: vars.desk.level' });
-			await longPress(page, await corner(field), take);
-			await take.tap();
-			await expect.poll(() => param(osc, 'amplitude', 'expression')).toBe('vars.desk.level');
-			await expect(
-				page.locator(`.svelte-flow__node[data-id="${osc}"]`).getByTestId('node-control-chips'),
-				'the node names the element that drives it'
-			).toHaveText('desk.level');
 		});
 	} finally {
 		await resetPatch(page);

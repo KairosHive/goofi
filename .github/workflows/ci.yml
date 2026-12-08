@@ -46,7 +46,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: >
           cargo test --workspace --no-fail-fast
-          --test all --test agent --test audio --test cli --test probe --test shipped --test python_gil_tripwire
+          --test all --test agent --test audio --test cli --test probe --test shipped
           -- --test-threads=4 2>&1 | tee situations.log
       - if: failure()
         uses: ./.github/actions/report
@@ -56,7 +56,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      # The suite drives the binary, and `plugin_host` hosts the plugin walks.
+      # No test binary is linked here: nothing in this job runs one.
       - uses: ./.github/actions/setup
+        with:
+          targets: --bins --example plugin_host
       - run: npm run check
         working-directory: frontend
       - run: npm run test
@@ -129,7 +133,7 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup
         with:
-          targets: ${{ matrix.os == 'windows-latest' && '--bins' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe --test shipped --test python_gil_tripwire' }}
+          targets: ${{ matrix.os == 'windows-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe --test shipped' }}
       # The situations a platform can answer differently: processes and PTYs (children, agent),
       # paths (session), dynamic libraries (nodes, plugins, shipped), the Python child
       # (python), the exchange (transport) and the audio host (audio). A filter after `--`

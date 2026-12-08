@@ -640,11 +640,6 @@ pub fn drive(g: &Goofi, frames: usize) -> (Vec<f32>, u16) {
     goofi_bridge::audio_engine(&mut graph).drive(frames)
 }
 
-/// Put the external audio clock's next block at now in patch time, where a device's clock would be.
-pub fn align(g: &Goofi) {
-    goofi_bridge::audio_engine(&mut g.graph()).align();
-}
-
 /// Wait until every audio control half has taken what the patch last asked of it: one whole
 /// control tick each, acknowledged, so a param edit is in the next block `drive` renders.
 pub fn applied(g: &Goofi) {
@@ -893,16 +888,6 @@ impl Viewer {
         self.ws.send(Message::Text(msg.to_string().into())).await.unwrap();
     }
 
-    /// Every binary message, data or stamps, that arrives within `window`.
-    pub async fn count_for(&mut self, window: Duration) -> usize {
-        let deadline = Instant::now() + window;
-        let mut n = 0;
-        while let Ok(Some(Ok(m))) = timed(deadline.saturating_duration_since(Instant::now()), self.ws.next()).await {
-            n += matches!(m, Message::Binary(_)) as usize;
-        }
-        n
-    }
-
     /// The next GOOF frame with data in it, raw; the stamps frames between are passed over. One
     /// deadline for the whole wait: the bridge's keepalive pings would otherwise keep a socket that
     /// serves nothing waiting for ever.
@@ -912,17 +897,6 @@ impl Viewer {
             let b = self.binary(deadline).await;
             if !is_stamps(&b) {
                 return b;
-            }
-        }
-    }
-
-    /// The next stamps frame's meta — how a held frame's `procstart`, `index` and `ufreq` keep moving.
-    pub async fn stamps(&mut self) -> goofi_core::Meta {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let b = self.binary(deadline).await;
-            if is_stamps(&b) {
-                return goofi_codec::frame_meta(&b).expect("a stamps frame's meta");
             }
         }
     }
@@ -944,21 +918,6 @@ impl Viewer {
         goofi_codec::decode(&raw).expect("a decodable GOOF frame")
     }
 
-    /// Raw frames until one whose array body `want` accepts by its dtype and shape. A viewer's
-    /// constraints reach the reducer inband, so the frames before it applies them are read past.
-    pub async fn raw_until(&mut self, want: impl Fn(&str, &[usize]) -> bool) -> Vec<u8> {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let frame = self.frame().await;
-            let (_, _, body) = goofi_codec::split_frame(&frame).expect("a GOOF frame");
-            let (dtype, shape, _) = goofi_codec::array_head(body).expect("an array body");
-            if want(std::str::from_utf8(dtype).expect("a dtype is text"), &shape) {
-                return frame;
-            }
-            assert!(Instant::now() < deadline, "no frame matched before the deadline");
-        }
-    }
-
     /// Read frames until one satisfies `want`.
     pub async fn until(&mut self, mut want: impl FnMut(&goofi_core::Data) -> bool) -> goofi_core::Data {
         let deadline = Instant::now() + WAIT;
@@ -968,22 +927,6 @@ impl Viewer {
                 return d;
             }
             assert!(Instant::now() < deadline, "no frame matched before the deadline");
-        }
-    }
-
-    /// Whether NO frame with data arrives within `window` — what a suppressed re-emit looks like
-    /// from here; the stamps frames of a held value do not count.
-    pub async fn silent_for(&mut self, window: Duration) -> bool {
-        let deadline = Instant::now() + window;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match timed(left, self.ws.next()).await {
-                Ok(Some(Ok(Message::Binary(b)))) if is_stamps(&b) => continue,
-                Ok(Some(Ok(Message::Binary(_)))) => return false,
-                Ok(Some(Ok(_))) => continue,
-                Ok(other) => panic!("the data socket stopped: {other:?}"),
-                Err(_) => return true,
-            }
         }
     }
 
@@ -1027,19 +970,6 @@ pub async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}; {}", said());
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-}
-
-/// Wait until two successive emits on `probe` are stamped under `secs` apart: proof that a rate
-/// cap slower than `1 / secs` no longer holds, on a machine of any speed.
-pub fn until_faster_than(g: &Goofi, probe: &OutputProbe, secs: f64) {
-    let mut last: Option<(u64, f64)> = None;
-    g.until(&format!("two successive emits under {secs} s apart"), |_| {
-        let d = probe.latest()?;
-        let now = (d.meta().index()?, d.meta().procstart()?);
-        let near = last.is_some_and(|(i, t)| now.0 == i + 1 && now.1 - t < secs);
-        last = Some(now);
-        near.then_some(())
-    });
 }
 
 /// The `host:port` inside a `ws://` base, for the HTTP half of the same server.
@@ -1108,24 +1038,6 @@ pub fn text(d: &goofi_core::Data) -> Option<&str> {
         goofi_core::Value::Str(s) => Some(s),
         _ => None,
     }
-}
-
-/// The names on one axis of a frame, as text; empty when the axis carries none.
-pub fn labels(d: &goofi_core::Data, dim: &str) -> Vec<String> {
-    d.meta()
-        .channels()
-        .dims()
-        .find(|(k, _)| k == dim)
-        .map(|(_, coords)| {
-            coords
-                .iter()
-                .map(|c| match c {
-                    goofi_core::Coord::Str(s) => s.to_string(),
-                    goofi_core::Coord::Num(n) => n.to_string(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// An ARRAY frame's shape.
@@ -1218,24 +1130,11 @@ pub fn install_all(g: &Goofi, engine: &str, files: &[(&str, &str)]) -> Vec<Strin
     names
 }
 
-/// What a `broken` [`FirstVar`] refuses with.
-pub const BLEW_UP: &str = "the expression blew up";
-
 /// The one-variable evaluator a modulation step needs: its first variable's frame, whole, which
-/// the reader coerces as it does any frame — no interpreter, so a scenario runs in the default
-/// suite. A text with no number in it is an error, as a Python arithmetic over it would be. It
-/// counts its compiles, so a test can tell a refreshed binding from a rebuilt one, and
-/// holds while `latch` is raised, so a test can see a stalled evaluation hold the value before it.
-/// While `broken` it refuses with [`BLEW_UP`]. A handle is live from its compile to its release,
-/// as the Python evaluator's is.
+/// the reader coerces as it does any frame. No interpreter, so a scenario runs in the default suite.
 #[derive(Default)]
 pub struct FirstVar {
-    pub compiles: std::sync::atomic::AtomicUsize,
-    /// Evaluations begun, and evaluations answered: one more begun than answered is one stalled.
-    pub entered: std::sync::atomic::AtomicUsize,
-    pub evals: std::sync::atomic::AtomicUsize,
-    pub latch: std::sync::atomic::AtomicBool,
-    pub broken: std::sync::atomic::AtomicBool,
+    compiles: std::sync::atomic::AtomicUsize,
     live: std::sync::Mutex<std::collections::HashSet<goofi_core::node::BindingId>>,
 }
 
@@ -1246,16 +1145,8 @@ impl goofi_core::node::ExprEvaluator for FirstVar {
         Ok(goofi_core::node::Compiled { id, code: std::sync::Arc::from(&b""[..]) })
     }
     fn eval(&self, id: goofi_core::node::BindingId, ctx: &goofi_core::node::EvalCtx<'_>) -> Result<goofi_core::Data, goofi_core::node::ExprError> {
-        self.entered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        while self.latch.load(std::sync::atomic::Ordering::Relaxed) {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        self.evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if !self.live.lock().unwrap().contains(&id) {
             return Err(goofi_core::node::ExprError("expression not compiled".into()));
-        }
-        if self.broken.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(goofi_core::node::ExprError(BLEW_UP.into()));
         }
         let (_, local) = ctx.locals.first().ok_or_else(|| goofi_core::node::ExprError("no local arrived".into()))?;
         let frame = goofi_core::node::mailbox::pick(local, None).map_err(goofi_core::node::ExprError)?;

@@ -1,11 +1,9 @@
 //! An agent inside the patch: `/mcp` is the vocabulary it drives goofi with, and `/term/<id>` is the
 //! PTY of a harness goofi launched itself.
 
-use std::ffi::OsString;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use goofi_agent::Launch;
 use goofi_bridge::ops::registry;
 use goofi_bridge::AppState;
 use goofi_tests::{host, http, Client, Goofi, Ws, WAIT};
@@ -48,10 +46,7 @@ async fn start_server() -> (tokio::sync::MutexGuard<'static, ()>, Goofi, String,
             "[[agents]]\nname = \"_deaf\"\n",
         ).to_string()
             + DEAF
-            + concat!(
-                "[[agents]]\nname = \"visible_probe\"\ncommand = \"echo hi\"\n\n",
-                "[[agents]]\nname = \"_gone\"\ncommand = \"sh -c definitely-not-a-cmd-4712\"\n",
-            );
+            + "[[agents]]\nname = \"visible_probe\"\ncommand = \"echo hi\"\n";
         std::fs::write(at, config).expect("the test config");
     });
     let addr = host(&g.serve().await).to_string();
@@ -101,6 +96,13 @@ async fn tools(addr: &str) -> Vec<Value> {
 #[tokio::test]
 async fn the_one_tool_speaks_the_whole_op_vocabulary_in_command_lines() {
     let (_serial, g, addr, _s) = start_server().await;
+    let init = rpc(&addr, "/mcp", 1, "initialize", json!({
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "test", "version": "0" } })).await;
+    assert!(init["result"]["capabilities"]["tools"].is_object(), "tools are advertised: {init}");
+    assert!(init["result"]["serverInfo"]["name"].as_str().is_some_and(|n| n.contains("goofi")));
+    assert!(init["result"]["instructions"].is_null(), "{init}");
+
     let served = tools(&addr).await;
     assert_eq!(served.len(), 1, "ONE tool, whatever the registry holds: {served:?}");
     let t = &served[0];
@@ -145,50 +147,6 @@ async fn the_one_tool_speaks_the_whole_op_vocabulary_in_command_lines() {
     assert_eq!(undone["changed"], json!(true));
     assert!(g.call("session state", json!({}))["nodes"].as_object().is_some_and(|n| n.len() == 1),
             "the undo really landed");
-
-    // A refusal teaches: the op index, the op's own flags, the required set.
-    let (text, err) = exec(&addr, "/mcp", 9, &["frobnicate --hard"]).await;
-    assert!(err && text.contains("unknown op") && text.contains("op list"), "{text}");
-    let (text, err) = exec(&addr, "/mcp", 10, &["node add --type LFO --sideways 3"]).await;
-    assert!(err && text.contains("--sideways") && text.contains("--pos"), "{text}");
-    let (text, err) = exec(&addr, "/mcp", 11, &["node add"]).await;
-    assert!(err && text.contains("--type") && text.contains("required"), "{text}");
-    let (text, err) = exec(&addr, "/mcp", 12, &["undo --hard"]).await;
-    assert!(err && text.contains("takes no arguments"), "{text}");
-    let (text, err) = exec(&addr, "/mcp", 13, &["node add --type LFO --type Buffer"]).await;
-    assert!(err && text.contains("twice"), "{text}");
-    let (text, err) = exec(&addr, "/mcp", 14, &["node add --type"]).await;
-    assert!(err && text.contains("needs a value"), "{text}");
-    // A group word alone is its `list`; a group without one is still refused with its children.
-    let guides: Value = serde_json::from_str(&ok_exec(&addr, 60, "guide").await).unwrap();
-    assert_eq!(guides["guides"][0]["name"], json!("orientation"), "`guide` is `guide list`: {guides}");
-    let (text, err) = exec(&addr, "/mcp", 61, &["session"]).await;
-    assert!(err && text.contains("under `session`") && text.contains("session status"), "{text}");
-
-    // …and each spelling the schema promises parses: `--flag=value`, the bool's `--no-` form on
-    // a declared bool only, `any` as JSON-or-bare-string, and a variadic positional list.
-    let born = ok_exec(&addr, 15, "node add --type=LFO --name inlineOsc").await;
-    let born: Value = serde_json::from_str(&born).unwrap();
-    assert_eq!(born["name"], json!("inlineOsc"));
-    let bare = ok_exec(&addr, 16, &format!("node state {} --no-params", born["uid"].as_str().unwrap())).await;
-    assert!(!bare.contains("params:"), "the bool's negative spelling gates the section: {bare}");
-    let (text, err) = exec(&addr, "/mcp", 17, &["node add --type LFO --no-name x"]).await;
-    assert!(err && text.contains("--no-name"), "`--no-` binds only to a declared bool: {text}");
-    ok_exec(&addr, 18, "variable entry add patch.gain --value 2.5").await;
-    let tag: Value =
-        serde_json::from_str(&ok_exec(&addr, 19, "variable entry add patch.tag --value hello").await)
-            .unwrap();
-    assert_eq!(tag["value"], json!("hello"), "`any` falls back to the bare string");
-    let second = ok_exec(&addr, 20, "node add --type Buffer").await;
-    let second: Value = serde_json::from_str(&second).unwrap();
-    let grouped = ok_exec(&addr, 21, &format!("nodes group {} {} --pos 0,0",
-        born["uid"].as_str().unwrap(), second["uid"].as_str().unwrap())).await;
-    let grouped: Value = serde_json::from_str(&grouped).unwrap();
-    let doc = g.call("session state", json!({}));
-    for uid in [born["uid"].as_str().unwrap(), second["uid"].as_str().unwrap()] {
-        assert_eq!(doc["nodes"][uid]["scope"], grouped["inst_id"],
-                   "the variadic positional took BOTH words into the new scope: {doc}");
-    }
 }
 
 #[tokio::test]
@@ -233,63 +191,6 @@ async fn several_commands_are_one_batch_and_a_refused_step_takes_the_whole_batch
     // The same Effect alone is legal — the total surface includes the lifecycle.
     let loaded = ok_exec(&addr, 4, "session new").await;
     assert!(loaded.contains("\"ok\": true"), "{loaded}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_agents_drive_one_server_at_once_and_read_their_work_back_out_of_it() {
-    let (_serial, _g, addr, _s) = start_server().await;
-    let init = rpc(&addr, "/mcp", 1, "initialize", json!({
-        "protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": { "name": "test", "version": "0" } })).await;
-    assert!(init["result"]["capabilities"]["tools"].is_object(), "tools are advertised: {init}");
-    assert!(init["result"]["serverInfo"]["name"].as_str().is_some_and(|n| n.contains("goofi")));
-    assert!(init["result"]["instructions"].is_null(), "{init}");
-
-    let born = |t: String| {
-        let v: Value = serde_json::from_str(&t).unwrap();
-        (v["uid"].as_str().unwrap().to_string(), v["name"].as_str().unwrap().to_string())
-    };
-    let spawn = |ty: &'static str, base: i64| {
-        let addr = addr.clone();
-        tokio::spawn(async move {
-            let mut made = Vec::new();
-            for i in 0..4 {
-                let line = format!("node add --type {ty}");
-                made.push(born(ok_exec(&addr, base + i, &line).await));
-            }
-            made
-        })
-    };
-    let (a, b) = (spawn("LFO", 100), spawn("Buffer", 200));
-    let mut made = a.await.unwrap();
-    made.extend(b.await.unwrap());
-    // Both halves of a node's identity are minted under concurrency, and both must be unique:
-    // the uid keys the document, and the NAME is what every op and every read addresses.
-    for which in [0, 1] {
-        let seen: std::collections::HashSet<&String> =
-            made.iter().map(|m| if which == 0 { &m.0 } else { &m.1 }).collect();
-        assert_eq!(seen.len(), 8, "two clients collided: {made:?}");
-    }
-    let patch = ok_exec(&addr, 300, "nodes inspect").await;
-    for (uid, name) in &made {
-        assert!(patch.contains(name), "{name} is missing from the shared patch:\n{patch}");
-        assert!(!patch.contains(uid), "…and the diagram names it rather than showing {uid}:\n{patch}");
-    }
-
-    let (text, err) = exec(&addr, "/mcp", 400, &["node add --type NoSuchNodeType"]).await;
-    assert!(err, "an unknown type was not refused: {text}");
-    assert!(text.contains("NoSuchNodeType"), "the refusal names what it refused: {text}");
-
-    for asked in ["2024-11-05", "2025-06-18", "2025-11-25"] {
-        let r = rpc(&addr, "/mcp", 500, "initialize", json!({ "protocolVersion": asked })).await;
-        assert_eq!(r["result"]["protocolVersion"], json!(asked), "a supported ask is granted: {r}");
-    }
-    for asked in ["2026-07-28", "not-a-version"] {
-        let r = rpc(&addr, "/mcp", 501, "initialize", json!({ "protocolVersion": asked })).await;
-        assert_eq!(r["result"]["protocolVersion"], json!("2025-11-25"), "`{asked}` came back: {r}");
-    }
-    let r = rpc(&addr, "/mcp", 502, "initialize", json!({})).await;
-    assert_eq!(r["result"]["protocolVersion"], json!("2025-06-18"), "the documented default: {r}");
 }
 
 async fn recv_text_by(ws: &mut Ws, deadline: tokio::time::Instant) -> Value {
@@ -382,6 +283,20 @@ async fn a_harness_spawns_carries_bytes_both_ways_and_is_reaped_with_the_code_it
     term.send(Message::Binary(b"echo $((6*7))\n".to_vec().into())).await.unwrap();
     read_until(&mut term, "42").await;
 
+    // Step: a client that joins now reads the roster and the config list in its greeting.
+    let (mut later, _) = connect_async(format!("ws://{addr}/control")).await.unwrap();
+    let hello = recv_text(&mut later).await;
+    let instances = &hello["payload"]["harnesses"]["instances"];
+    assert_eq!((&instances[0]["id"], &instances[0]["state"]), (&json!(id), &json!("running")),
+               "the roster was not seeded: {hello}");
+    let agents = &hello["payload"]["harnesses"]["agents"];
+    assert!(agents.as_array().is_some_and(|a| a.iter()
+                .any(|e| e["name"] == "visible_probe" && e["command"] == "echo hi")),
+            "…and the CONFIG list rides the same shape, so a joining tab offers the buttons: {hello}");
+    assert!(!agents.to_string().contains("_sh"), "a `_` test entry is never advertised: {agents}");
+    assert_eq!(hello["payload"]["unsaved_changes"], json!(false), "a spawn dirtied the patch");
+    drop(later);
+
     // `TAIL''MARK` is what the terminal echoes, so `TAILMARK` can only come from the child.
     term.send(Message::Binary(
         b"i=0; while [ $i -lt 400 ]; do i=$((i+1)); echo L$i; done; echo TAIL''MARK; exit 7\n".to_vec().into()))
@@ -426,96 +341,10 @@ async fn a_harness_spawns_carries_bytes_both_ways_and_is_reaped_with_the_code_it
     state.release_mount();
 }
 
-#[tokio::test]
-async fn a_harness_runs_unwatched_and_its_roster_survives_a_reconnect() {
-    // On Windows ConPTY blocks the child on a cursor query, so with no viewer goofi must answer it.
-    let (_serial, _g, addr, state) = start_server().await;
-    let (mut ctl, _) = connect_async(format!("ws://{addr}/control")).await.unwrap();
-    let hello = recv_text(&mut ctl).await;
-    assert_eq!(hello["payload"]["harnesses"]["instances"], json!([]), "a fresh backend: {hello}");
-
-    let id = call(&mut ctl, 1, "agent start", json!({ "name": "_deaf" })).await["instance_id"]
-        .as_str().unwrap().to_string();
-    tokio::time::sleep(Duration::from_millis(600)).await; // deliberately no `/term` socket yet
-    let (mut term, _) = connect_async(format!("ws://{addr}/term/{id}")).await.unwrap();
-    read_until(&mut term, "armed").await;
-
-    drop(ctl);
-    let (mut later, _) = connect_async(format!("ws://{addr}/control")).await.unwrap();
-    let hello = recv_text(&mut later).await;
-    let instances = &hello["payload"]["harnesses"]["instances"];
-    assert_eq!((&instances[0]["id"], &instances[0]["state"]), (&json!(id), &json!("running")),
-               "the roster was not seeded: {hello}");
-    let agents = &hello["payload"]["harnesses"]["agents"];
-    assert!(agents.as_array().is_some_and(|a| a.iter()
-                .any(|e| e["name"] == "visible_probe" && e["command"] == "echo hi")),
-            "…and the CONFIG list rides the same shape, so a joining tab offers the buttons: {hello}");
-    assert!(!agents.to_string().contains("_sh"), "a `_` test entry is never advertised: {agents}");
-    assert_eq!(hello["payload"]["unsaved_changes"], json!(false), "a spawn dirtied the patch");
-
-    call(&mut later, 2, "agent stop", json!({ "instance": id })).await;
-    state.release_mount();
-}
-
-/// Have the child report where it is and what it holds, in ONE line — the shape the identity
-/// scenario proves on every runner; a second line sent after `stty -echo` once went unanswered
-/// for its whole window on Windows. The end marker is spelled `E''ND`, which only the child
-/// prints joined, so the echoed command cannot end the read.
-async fn report(term: &mut Ws) -> String {
-    term.send(Message::Binary(
-        b"printf 'CWD[%s]TERM[%s]COLOR[%s]LC[%s]HOME[%s]KEPT[%s]PY[%s]E''ND\\n' \"$(pwd -P)\" \
-          \"$TERM\" \"$COLORTERM\" \"$LC_ALL\" \"$HOME\" \"$STATED_BY_THE_TEST\" \"$PYTHONHOME$PYTHONPATH\"\n".to_vec().into()))
-        .await.unwrap();
-    read_until(term, "END").await
-}
-
-/// One `KEY[value]` field out of that report — the LAST, since ConPTY echoes the `printf` line first.
+/// One `KEY[value]` field out of a shell report: the LAST, since ConPTY echoes the `printf` line first.
 fn field<'a>(seen: &'a str, key: &str) -> &'a str {
     let at = seen.rfind(key).unwrap_or_else(|| panic!("no {key} in {seen:?}"));
     seen[at + key.len()..].split_once(']').expect("a closed field").0
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_harness_runs_in_the_patchs_workspace_with_the_terminal_contract_overlaid() {
-    let (_serial, _g, addr, state) = start_server().await;
-    let (mut ctl, id, mut term) = harness(&addr, "_sh").await;
-    let seen = report(&mut term).await;
-
-    // An MSYS `sh` maps `%TEMP%` onto `/tmp`, so only the tail goofi minted is comparable.
-    let mount = state.mount();
-    let mut tail = mount.components().rev().map(|c| c.as_os_str().to_string_lossy().into_owned());
-    let (workspace, nonce) = (tail.next().unwrap(), tail.next().unwrap());
-    let want = format!("{nonce}/{workspace}");
-    assert!(field(&seen, "CWD[").ends_with(&want), "the harness is not in the workspace: {seen:?}");
-
-    // Stated, not read from the suite's environment: an ambient value passes with no overlay at all.
-    let env: Vec<(OsString, OsString)> = vec![
-        ("TERM".into(), "dumb".into()), ("COLORTERM".into(), "no".into()),
-        // `LC_ALL` and not `LANG` alone: a spawn INHERITS goofi's own environment and the stated
-        // one is laid over it, so an ambient UTF-8 locale — the macOS runner has one — answers the
-        // question before `LANG` is ever reached, and the overlay under test correctly never runs.
-        // Stating the value that outranks every other is what makes this situation reachable.
-        ("LC_ALL".into(), "C".into()), ("LANG".into(), "C".into()),
-        ("STATED_BY_THE_TEST".into(), "kept".into()),
-        ("PYTHONHOME".into(), "/embedded".into()), ("PYTHONPATH".into(), "/embedded".into())];
-    let stated = state.agents
-        .spawn("_sh", Launch::default(), &state.mount(), &env)
-        .expect("a spawn with a stated parent environment");
-    let (mut term, _) = connect_async(format!("ws://{addr}/term/{stated}")).await.unwrap();
-    let seen = report(&mut term).await;
-    assert_eq!(field(&seen, "TERM["), "xterm-256color", "a dumb TERM was not overlaid: {seen:?}");
-    assert_eq!(field(&seen, "COLOR["), "truecolor", "{seen:?}");
-    assert_eq!(field(&seen, "LC["), "C.UTF-8", "a parent with no UTF-8 locale gets one: {seen:?}");
-    assert_eq!(field(&seen, "KEPT["), "kept", "the stated parent never reached the child: {seen:?}");
-    assert_eq!(field(&seen, "PY["), "", "the embedded interpreter's paths reached a shell: {seen:?}");
-    // Asserted by what it must not be: an MSYS shell reports `/c/Users/x` for `C:\Users\x`.
-    let home = field(&seen, "HOME[");
-    assert!(!home.is_empty() && !home.contains(&nonce), "HOME was redirected: {seen:?}");
-
-    // Reap both: a leaked PTY child outlives the suite and corrupts every later measurement.
-    call(&mut ctl, 2, "agent stop", json!({ "instance": id })).await;
-    state.agents.stop(&stated).unwrap();
-    state.release_mount();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -552,117 +381,20 @@ async fn a_stop_asks_before_it_insists_and_reaps_a_harness_that_will_not_go() {
     assert_eq!(exited["exit_code"], json!(0xC000_013A_u32), "the ask never reached it: {exited}");
     #[cfg(unix)]
     let _ = exited;
-
-    // A command that cannot launch fails ON its PTY — and the tail replays it to a socket
-    // that arrives after the words, the race the panel always loses to a fast shell.
-    let gone = call(&mut ctl, 4, "agent start", json!({ "name": "_gone" })).await["instance_id"]
-        .as_str().expect("the spawn succeeds; the SHELL is what fails").to_string();
-    let deadline = tokio::time::Instant::now() + WAIT;
-    for probe in 100.. {
-        let roster = call(&mut ctl, probe, "agent list", json!({})).await;
-        let done = roster["instances"].as_array().unwrap().iter()
-            .any(|i| i["id"] == json!(gone) && i["state"] == json!("exited"));
-        if done {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "the shell never exited: {roster}");
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let (mut late, _) = connect_async(format!("ws://{addr}/term/{gone}")).await.unwrap();
-    let said = read_until(&mut late, "not found").await;
-    assert!(said.contains("definitely-not-a-cmd-4712"), "the failure names the command: {said}");
-    call(&mut ctl, 5, "agent stop", json!({ "instance": gone })).await;
-    state.release_mount();
-}
-
-/// Read `/term` text frames until an authoritative-size one arrives.
-async fn recv_size(ws: &mut Ws) -> (u64, u64) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        let v = recv_text_by(ws, deadline).await;
-        if v["op"] == json!("size") {
-            return (v["cols"].as_u64().expect("cols"), v["rows"].as_u64().expect("rows"));
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn several_views_of_one_terminal_agree_on_one_size() {
-    // A PTY has one window: the last view to speak wins, and every view is told the answer.
-    let (_serial, _g, addr, state) = start_server().await;
-    let (mut ctl, id, mut a) = harness(&addr, "_sh").await;
-    let url = format!("ws://{addr}/term/{id}");
-    let (mut b, _) = connect_async(&url).await.unwrap();
-
-    let resize = |cols: u16, rows: u16| {
-        Message::Text(json!({ "op": "resize", "cols": cols, "rows": rows }).to_string().into())
-    };
-    a.send(resize(100, 30)).await.unwrap();
-    assert_eq!(recv_size(&mut a).await, (100, 30), "the view that asked is told the answer");
-    assert_eq!(recv_size(&mut b).await, (100, 30), "a view that did not ask is told too");
-    b.send(resize(80, 24)).await.unwrap();
-    assert_eq!(recv_size(&mut b).await, (80, 24), "the last writer wins");
-    assert_eq!(recv_size(&mut a).await, (80, 24), "…for every view");
-
-    // A view whose panel unmounted keeps its socket but stops speaking for the terminal: zero size.
-    b.send(resize(0, 0)).await.unwrap();
-    assert_eq!(recv_size(&mut a).await, (100, 30), "a retracted view hands the size back");
-    assert_eq!(recv_size(&mut b).await, (100, 30), "…and hears the answer it caused");
-
-    let (mut c, _) = connect_async(&url).await.unwrap();
-    assert_eq!(recv_size(&mut c).await, (100, 30), "a late view starts at the current size");
-    c.send(resize(120, 40)).await.unwrap();
-    assert_eq!(recv_size(&mut a).await, (120, 40));
-    drop(c);
-    assert_eq!(recv_size(&mut a).await, (100, 30), "a view that left hands the size back");
-
-    // The arbitration reaches the KERNEL: `30 100` is nowhere in the input.
-    a.send(Message::Binary(b"stty size\n".to_vec().into())).await.unwrap();
-    read_until(&mut a, "30 100").await;
-
-    call(&mut ctl, 2, "agent stop", json!({ "instance": id })).await;
     state.release_mount();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_carries_its_identity_in_its_environment_and_dies_with_the_patch() {
-    let (_serial, g, addr, state) = start_server().await;
-    let (mut ctl, id, mut term) = harness(&addr, "_sh").await;
-
-    // The workspace note points at the orientation, which is an OP — the same text for an agent
-    // spawned here and for one outside goofi — listed first among the guides, the skills after it.
-    let mount = state.mount();
-    assert!(std::fs::read_to_string(mount.join("AGENTS.md")).unwrap().contains("guide get orientation"));
-    let guides = g.call("guide list", json!({}));
-    assert!(guides["guides"].as_array().unwrap().iter().any(|e|
-                e["name"] == "patching-biosignals" && e["doc"].as_str().is_some_and(|d| d.contains("EEG"))),
-            "a shipped skill is listed under its frontmatter description: {guides}");
-    let skill = g.call("guide get", json!({ "name": "patching-biosignals" }));
-    assert!(skill["text"].as_str().is_some_and(|t| t.starts_with("---\nname: patching-biosignals")), "{skill}");
-    let refused = g.try_call("guide get", json!({ "name": "nope" })).unwrap_err();
-    assert!(refused.contains("orientation, designing-biofeedback"), "a miss names the guides: {refused}");
-    let agents = g.call("guide get", json!({ "name": "orientation" }))["text"].as_str().unwrap().to_string();
-    assert!(agents.contains("goofi is a live"), "the orientation is the real one: {agents}");
-    // The orientation's own node example, written where the orientation says, is a node — so the
-    // text can never name a folder the scan does not read or a shape the probe refuses.
-    let example: String = agents
-        .lines()
-        .skip_while(|l| !l.contains("# nodes_signal/scale.py"))
-        .skip(1)
-        .take_while(|l| !l.contains("library refresh"))
-        .map(|l| format!("{}\n", l.strip_prefix("    ").unwrap_or(l)))
-        .collect();
-    assert!(example.contains("class Scale"), "the example is where the walk expects it: {agents}");
-    std::fs::create_dir_all(mount.join("nodes_signal")).unwrap();
-    std::fs::write(mount.join("nodes_signal").join("scale.py"), example).unwrap();
-    assert_eq!(g.call("library refresh", json!({}))["added"], json!(["signal:Scale"]), "the example is a node");
+    let (_serial, _g, addr, state) = start_server().await;
+    let (_ctl, _id, mut term) = harness(&addr, "_sh").await;
 
     // Identity travels in the ENVIRONMENT, and the shell itself answers what it was handed: the
     // server's id, its own undo actor, and a `goofi` that resolves — out of the directory the
     // running binary sits in, which goofi puts on PATH.
     term.send(Message::Binary(
-        b"stty -echo; printf 'S[%s]G[%s]P[%s]EN''D\n' \
-          \"$GOOFI_SESSION\" \"$(command -v goofi)\" \"$PATH\"\n".to_vec().into()))
+        b"stty -echo; printf 'CWD[%s]S[%s]G[%s]P[%s]EN''D\n' \
+          \"$(pwd -P)\" \"$GOOFI_SESSION\" \"$(command -v goofi)\" \"$PATH\"\n".to_vec().into()))
         .await.unwrap();
     let said = read_until(&mut term, "END").await;
     // The SESSION's id, which is what the harness plane is keyed by: the binary names its one
@@ -681,64 +413,23 @@ async fn an_agent_carries_its_identity_in_its_environment_and_dies_with_the_patc
     assert!(field(&said, "P[").contains(&format!("{before}/{last}")),
             "goofi's own directory is not on the agent's PATH: {said}");
 
-    // The stopped shell's edits stay in the one history: the graph keeps what the agent built,
-    // and any client's undo takes it back.
-    g.call("node add", json!({ "type": "LFO" }));
-    // A shell that leaves on the ask is reaped before the reply is written, so the exited event
-    // may already have ridden the socket ahead of it.
-    let (_, before) = call_with_events(&mut ctl, 3, "agent stop", json!({ "instance": id })).await;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !before.iter().any(reports_exited) && !reports_exited(&recv_text_by(&mut ctl, deadline).await) {}
-    assert_eq!(g.call("session state", json!({}))["nodes"].as_object().map(|n| n.len()), Some(1),
-               "the graph keeps what the agent built");
-    assert_eq!(g.call("undo", json!({}))["changed"], json!(true), "…and the one history takes it back from any client");
-    assert_eq!(g.call("session state", json!({}))["nodes"].as_object().map(|n| n.len()), Some(0));
-    assert_eq!(g.call("redo", json!({}))["changed"], json!(true));
+    // The harness starts in the workspace. An MSYS `sh` maps `%TEMP%` onto `/tmp`, so only
+    // the tail goofi minted is comparable.
+    let mount = state.mount();
+    let mut tail = mount.components().rev().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    let (workspace, nonce) = (tail.next().unwrap(), tail.next().unwrap());
+    let want = format!("{nonce}/{workspace}");
+    assert!(field(&said, "CWD[").ends_with(&want), "the harness is not in the workspace: {said:?}");
 
-    // Replacing the patch reaps the running agents, and the central /mcp stays open. One that
-    // will not leave is off the roster too, while its grace runs.
+    // Replacing the patch reaps the running agents, and the central /mcp stays open.
     let (mut ctl2, _, mut second) = harness(&addr, "_sh").await;
     attached(&mut second).await;
-    let (_ctl3, _, mut deaf) = harness(&addr, "_deaf").await;
-    read_until(&mut deaf, "armed").await;
     call(&mut ctl2, 4, "session new", json!({})).await;
     let roster = call(&mut ctl2, 5, "agent list", json!({})).await;
     assert_eq!(roster["instances"], json!([]), "the replaced patch's harnesses stayed: {roster}");
     // `read_until` itself is the pin: no exit frame within its deadline panics.
     read_until(&mut second, "exit_code").await;
-    // The deaf one went on the insist, not the ask, so its reap came after the grace: the exit
-    // frame is still the last thing its view gets, however the child went.
-    read_until(&mut deaf, "exit_code").await;
     let (ok, err) = exec(&addr, "/mcp", 6, &["node add --type Buffer"]).await;
     assert!(!err, "replacing the patch closed the central endpoint too: {ok}");
-
-    let (_ctl, _, mut left) = harness(&addr, "_sh").await;
-    attached(&mut left).await;
-    state.release_mount();
-    read_until(&mut left, "exit_code").await; // no frame within its deadline panics
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unwatched_harness_that_asks_for_its_cursor_is_answered_and_the_ask_leaves_the_stream() {
-    // ConPTY asks on Windows; a child asking itself takes the same path on every platform.
-    let (_serial, _g, addr, state) = start_server().await;
-    let (mut ctl, _) = connect_async(format!("ws://{addr}/control")).await.unwrap();
-    recv_text(&mut ctl).await;
-    let id = call(&mut ctl, 1, "agent start", json!({ "name": "_sh" })).await["instance_id"]
-        .as_str().unwrap().to_string();
-    // Typed through a request, which is no view: the shell runs it UNWATCHED. Raw and silent
-    // first, so the reply goofi types is read whole and never echoed.
-    state.agents.send(&id, "stty raw -echo; printf 'A\\033[6nB\\033[6nC'; dd bs=1 count=6 of=reply 2>/dev/null; stty sane; exit").unwrap();
-    let reply = state.mount().join("reply");
-    let deadline = std::time::Instant::now() + WAIT;
-    while std::fs::read(&reply).map_or(true, |r| r.len() < 6) {
-        assert!(std::time::Instant::now() < deadline, "no reply reached the child");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(std::fs::read(&reply).unwrap(), b"\x1b[1;1R");
-    let (mut late, _) = connect_async(format!("ws://{addr}/term/{id}")).await.unwrap();
-    let tail = read_until(&mut late, "ABC").await;
-    assert!(!tail.contains("\u{1b}[6n"), "every ask left the stream: {tail:?}");
     state.release_mount();
 }

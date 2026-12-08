@@ -9,7 +9,7 @@ inputs:
       link a test harness per workspace crate, twenty-odd binaries nothing runs.
     default: >-
       --lib --bins --example plugin_host
-      --test all --test agent --test audio --test cli --test probe --test shipped --test python_gil_tripwire
+      --test all --test agent --test audio --test cli --test probe --test shipped
 runs:
   using: composite
   steps:
@@ -80,7 +80,10 @@ runs:
     # saves once. The nodes' own cargo target dir stays out: it is most of the bytes, and only a
     # run whose key moved builds a node. The pattern names the entries of `build`, not `build`:
     # a directory that is matched goes to tar whole, and an exclusion below it does nothing.
-    - uses: actions/cache@v4
+    # Restored here and saved below, after the boot: a cache saved at the job's end is lost with
+    # every failed gate, and the next run then pays the build again.
+    - id: runtime
+      uses: actions/cache/restore@v4
       with:
         path: |
           target/goofi-runtime/*/build/*
@@ -90,7 +93,8 @@ runs:
           goofi-runtime-${{ runner.os }}-
 
     # The goofi wheels, which goofi-init builds in release with LTO and reuses by content key.
-    - uses: actions/cache@v4
+    - id: wheels
+      uses: actions/cache/restore@v4
       with:
         path: target/wheels
         key: goofi-wheels-${{ runner.os }}-${{ hashFiles('backend/goofi-pymod/**', 'backend/goofi-supervisor/**', 'backend/goofi-core/**', 'backend/goofi-codec/**', 'backend/goofi-transport/**', 'Cargo.lock') }}
@@ -100,6 +104,14 @@ runs:
     - name: Provision (cargo run -p goofi-init)
       shell: bash
       run: cargo run -p goofi-init
+
+    # Main alone saves: a branch reads main's caches, and its own would crowd them out of the
+    # repository's 10 GB.
+    - if: steps.wheels.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: target/wheels
+        key: ${{ steps.wheels.outputs.cache-primary-key }}
 
     # THE build of the job. Cargo's own warnings are not clippy's: both gates read this log.
     - name: Build (cargo build --workspace ${{ inputs.targets }})
@@ -115,6 +127,14 @@ runs:
       run: target/debug/goofi --headless
       env:
         GOOFI_BOOT_ONLY: "1"
+
+    - if: steps.runtime.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          target/goofi-runtime/*/build/*
+          !target/goofi-runtime/*/build/target
+        key: ${{ steps.runtime.outputs.cache-primary-key }}
 
     # Nothing the build script wrote, and nothing the boot wrote, may dirty the build: the gates
     # after this would each pay the rebuild. A crate rebuilt here names what it watched.

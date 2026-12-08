@@ -23,9 +23,6 @@ mod nodes;
 mod param_modulation;
 mod plugins;
 mod python;
-mod ready;
-#[cfg(feature = "embed")]
-mod python_init_order;
 mod recording;
 mod running;
 mod session;

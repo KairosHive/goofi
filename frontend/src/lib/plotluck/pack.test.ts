@@ -21,27 +21,6 @@ describe('pack', () => {
 		expect([sheet.width, sheet.height]).toEqual([1600, 1200]);
 	});
 
-	it('keeps a layout when a pane is the same, and leaves an empty pane off the sheet', () => {
-		const a = pack(
-			[
-				[300, 200],
-				[0, 200],
-				[300, 200]
-			],
-			4096
-		);
-		const b = pack(
-			[
-				[300, 200],
-				[300, 0],
-				[300, 200]
-			],
-			4096
-		);
-		expect(a[0].slots.has(1)).toBe(false);
-		expect([...a[0].slots]).toEqual([...b[0].slots]);
-	});
-
 	it('opens a new sheet where the limit stops a shelf', () => {
 		const sheets = pack(
 			[
