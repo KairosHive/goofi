@@ -11,8 +11,6 @@ site connects only when `origins` names it.
 
 import json
 import threading
-from ipaddress import ip_address
-from urllib.parse import urlsplit
 
 import numpy as np
 from websockets.exceptions import ConnectionClosed
@@ -63,7 +61,7 @@ class WebsocketIn(goofi.SignalNode):
 
     def admit(self, connection, request):
         """Refuse the page of a site `origins` does not name."""
-        if not allowed(request.headers.get("Origin"), self.origins):
+        if not goofi.net.allowed(request.headers.get("Origin"), self.origins):
             return connection.respond(403, "this node's `origins` param does not name the page's site\n")
         return None
 
@@ -86,18 +84,6 @@ class WebsocketIn(goofi.SignalNode):
             self.server.shutdown()
             self.server = None
             self.bound = None
-
-
-def allowed(origin, named):
-    """Whether a page of `origin` may connect: none (not a browser), this machine, or a named site."""
-    names = [n.strip().rstrip("/") for n in named.split(",") if n.strip()]
-    if origin is None or "*" in names or origin in names:
-        return True
-    host = urlsplit(origin).hostname or ""
-    try:
-        return host == "localhost" or ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def as_frame(value):

@@ -523,6 +523,31 @@ class Echo(goofi.SignalNode):
     assert_eq!(table.get("s").and_then(|s| s.as_str().ok()), Some("word"));
 }
 
+#[test]
+fn a_python_node_asks_the_one_origin_rule_which_pages_may_reach_its_port() {
+    // `goofi.net.allowed` is the rule every node that serves a port shares: no origin and this
+    // machine's pages pass, another site's page only where the node's `origins` names it.
+    let _py = require_python();
+    let g = Goofi::new();
+    install(&g, "door.py", r#"
+import goofi
+class Door(goofi.SignalNode):
+    OUTPUTS = {"out": goofi.DataType.STRING}
+    PRODUCER = True
+    def process(self):
+        ask = goofi.net.allowed
+        cases = [(None, ""), ("http://localhost:5173", ""), ("http://127.0.0.1:8000", ""), ("http://[::1]:8000", ""),
+                 ("https://a.example", ""), ("null", ""), ("https://a.example", "https://b.example, https://a.example/"),
+                 ("https://a.example", "*"), ("http://localhost.evil.example", "")]
+        return "".join("y" if ask(origin, named) else "n" for origin, named in cases)
+"#);
+    let node = g.add("Door");
+    let probe = g.probe(node, "out");
+    free_run(&g, node, 50.0);
+    let d = g.until("the node's first frame or an error", |g| probe.latest().map(Ok).or_else(|| g.error(node).map(Err))).expect("the answers, not an error");
+    assert_eq!(d.as_str().ok(), Some("yyyynnyyn"));
+}
+
 #[cfg(feature = "embed")]
 mod inproc {
 

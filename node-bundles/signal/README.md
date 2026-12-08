@@ -52,3 +52,40 @@ stay above the recorded frame rate. `playback.loop` starts over at the end.
 Without a sidecar, an array takes its frame shape and `sfreq` from the folder's `manifest.json`,
 else one sample per `fallback.channels` at `fallback.sfreq`. A text plays a line per
 `fallback.sfreq` second. A CSV row carries its own instant.
+
+## WebsocketOut, WebsocketIn
+
+Frames to and from another program, whole. Each node is a WebSocket server on its own port
+(`websocket.port`, 8765 out and 8766 in): a page opens `ws://host:port` and reads or sends one
+message per frame. `WebsocketOut` sends every new frame of `array`, `string` and `table`;
+`WebsocketIn` gives the latest frame of each kind on the output of that name.
+
+- A binary message is a GOOF frame, the bytes `goofi_codec` writes and `goofi.Data.encode()` gives.
+- A text message is JSON: `{"kind": "ARRAY", "shape": [2, 5], "data": [[...], [...]], "meta": {...}}`,
+  `{"kind": "STRING", "text": "...", "meta": {...}}`, or `{"kind": "TABLE", "table": {key: frame}}`.
+  `meta` holds `sfreq` and `channels` (`{"dim0": [labels]}`); a NaN sample is `null`.
+- `WebsocketOut` sends the form `websocket.format` names. `WebsocketIn` reads both, and a bare
+  JSON value too: a string is a string, an object a table, a number or a list an array.
+
+A client that reads too slowly loses the oldest frames it was not sent. JSON is several times the
+size of GOOF for an array; use it for small frames.
+
+## WebrtcOut, WebrtcIn
+
+Video and sound to and from a browser. Each node hosts its own signaling on its own port
+(`webrtc.port`, 8767 out and 8768 in): a page POSTs its SDP offer to `http://host:port/` with
+`Content-Type: application/sdp` and reads the answer, the exchange of WHEP and WHIP. `WebrtcOut`
+sends `video` (a texture) and `audio` (`[T]` or `[channels, T]` in -1..1 with `sfreq`, the first
+two channels); `WebrtcIn` gives a page's camera, screen or canvas on `video` and its sound on
+`audio`. The video is H.264 or VP8, whichever the page's offer lists first, and the sound is Opus.
+
+The media goes straight between the page and the node over UDP. That needs no server on one
+machine or one network; for a page behind another router, name a STUN server in `webrtc.stun`.
+
+## Which pages may connect
+
+These four nodes share one rule. A program that is not a browser, and a page served from this
+machine, always connect. A page of any other site connects only when the node's `origins` param
+names that site (`https://example.org`), or holds `*`. To take another machine, set `host` to
+`0.0.0.0`. The nodes speak `ws` and `http`: a page served over `https` from another machine
+needs a proxy in front of the port that speaks `wss` and `https`.
