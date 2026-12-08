@@ -13,6 +13,8 @@ fn main() {
         "jit" => jit(),
         "precompile" => precompile(arg),
         "cwasm" => cwasm(arg),
+        "cwasm-read" => cwasm_read(arg),
+        "jit-raw" => jit_raw(),
         "wasmfile" => wasmfile(arg),
         "node" => node(arg),
         "rawmap" => rawmap(false),
@@ -104,6 +106,132 @@ fn cwasm(path: &str) -> Result<String, String> {
     // SAFETY: the file is the one `precompile` wrote with this same build.
     let module = unsafe { wasmtime::Module::deserialize_file(&engine, path) }.map_err(|e| format!("{e:#}"))?;
     run(&engine, &module)
+}
+
+/// Load native code from a cache file that was read into memory first: no file is mapped.
+fn cwasm_read(path: &str) -> Result<String, String> {
+    let engine = wasmtime::Engine::default();
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    // SAFETY: the file is the one `precompile` wrote with this same build.
+    let module = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.map_err(|e| format!("{e:#}"))?;
+    run(&engine, &module)
+}
+
+/// The host owns the code memory: where the system has a kind of memory for a JIT (`MAP_JIT`),
+/// that kind. The runtime compiles to bytes, the host copies them in, and the runtime runs them
+/// in place.
+struct HostCode;
+
+impl wasmtime::CustomCodeMemory for HostCode {
+    fn required_alignment(&self) -> usize {
+        page_size()
+    }
+
+    fn publish_executable(&self, ptr: *const u8, len: usize) -> wasmtime::Result<()> {
+        host_code::executable(ptr, len).map_err(wasmtime::Error::msg)
+    }
+
+    fn unpublish_executable(&self, _: *const u8, _: usize) -> wasmtime::Result<()> {
+        Ok(())
+    }
+}
+
+fn jit_raw() -> Result<String, String> {
+    let mut config = wasmtime::Config::new();
+    config.with_custom_code_memory(Some(std::sync::Arc::new(HostCode)));
+    let engine = wasmtime::Engine::new(&config).map_err(|e| format!("{e:#}"))?;
+    let bytes = engine.precompile_module(WAT.as_bytes()).map_err(|e| format!("{e:#}"))?;
+    let memory = host_code::filled(&bytes)?;
+    // SAFETY: the bytes are what this engine compiled, and the mapping is never released.
+    let module = unsafe { wasmtime::Module::deserialize_raw(&engine, memory) }.map_err(|e| format!("{e:#}"))?;
+    run(&engine, &module)
+}
+
+#[cfg(unix)]
+fn page_size() -> usize {
+    // SAFETY: a query with no argument to get wrong.
+    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
+}
+
+#[cfg(windows)]
+fn page_size() -> usize {
+    4096
+}
+
+#[cfg(unix)]
+mod host_code {
+    use super::{flush, jit_write, map_jit};
+    use std::ptr::NonNull;
+
+    const JIT: bool = cfg!(target_os = "macos");
+
+    /// A fresh mapping that holds `bytes`: writable and not yet executable, except where the
+    /// system gives a JIT its own kind of memory, which is executable from the start.
+    pub fn filled(bytes: &[u8]) -> Result<NonNull<[u8]>, String> {
+        let len = bytes.len().next_multiple_of(super::page_size());
+        // SAFETY: the mapping is ours and `bytes` fits in it.
+        unsafe {
+            let (protection, flags) = if JIT {
+                (libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANON | map_jit())
+            } else {
+                (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON)
+            };
+            let at = libc::mmap(std::ptr::null_mut(), len, protection, flags, -1, 0);
+            if at == libc::MAP_FAILED {
+                return Err(format!("mmap: {}", std::io::Error::last_os_error()));
+            }
+            jit_write(JIT, true);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
+            jit_write(JIT, false);
+            flush(at, len);
+            Ok(NonNull::slice_from_raw_parts(NonNull::new_unchecked(at as *mut u8), bytes.len()))
+        }
+    }
+
+    pub fn executable(ptr: *const u8, len: usize) -> Result<(), String> {
+        // SAFETY: the runtime names a page-aligned part of the mapping `filled` made.
+        unsafe {
+            if !JIT && libc::mprotect(ptr as *mut libc::c_void, len, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+                return Err(format!("mprotect: {}", std::io::Error::last_os_error()));
+            }
+            flush(ptr as *mut libc::c_void, len);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod host_code {
+    use super::os_error;
+    use std::ptr::NonNull;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualProtect, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    pub fn filled(bytes: &[u8]) -> Result<NonNull<[u8]>, String> {
+        // SAFETY: the pages are ours and `bytes` fits in them.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), bytes.len(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if at.is_null() {
+                return Err(os_error(GetLastError()));
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
+            Ok(NonNull::slice_from_raw_parts(NonNull::new_unchecked(at as *mut u8), bytes.len()))
+        }
+    }
+
+    pub fn executable(ptr: *const u8, len: usize) -> Result<(), String> {
+        // SAFETY: the runtime names a page-aligned part of the pages `filled` made.
+        unsafe {
+            let mut old = 0;
+            if VirtualProtect(ptr as *const _, len, PAGE_EXECUTE_READ, &mut old) == 0 {
+                return Err(os_error(GetLastError()));
+            }
+            FlushInstructionCache(GetCurrentProcess(), ptr as *const _, len);
+        }
+        Ok(())
+    }
 }
 
 /// Compile a WebAssembly file some compiler wrote, in memory, and run it: a node's whole path.

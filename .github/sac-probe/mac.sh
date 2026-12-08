@@ -86,6 +86,8 @@ for name in linker hardened jit uem dlv all forced forced-jit forced-uem forced-
     five "$name, memory asked for as MAP_JIT" "$probe" rawmap-jit
     five "$name, wasmtime compiles and runs" "$probe" jit
     five "$name, wasmtime loads a cache file" "$probe" cwasm "$out/a.cwasm"
+    five "$name, wasmtime loads a cache file read into memory" "$probe" cwasm-read "$out/a.cwasm"
+    five "$name, wasmtime runs code in memory the host mapped as MAP_JIT" "$probe" jit-raw
     five "$name, dlopen of the library built here" "$probe" dll "$library"
 done
 

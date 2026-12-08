@@ -199,7 +199,64 @@ function Count-Events([datetime]$since, [string]$under) {
     $files = @($rows | ForEach-Object { $_.File } | Sort-Object -Unique)
     Say "---- CodeIntegrity events for files under ${under}: $($rows.Count), for $($files.Count) distinct files ----"
     $rows | Group-Object Id | Sort-Object Name | ForEach-Object { Say "    event $($_.Name) x$($_.Count)" }
-    $files | Select-Object -First 6 | ForEach-Object { Say "    $_" }
+    $files | Select-Object -First 40 | ForEach-Object { Say "    $($_ -replace ('^.*\\' + [regex]::Escape($under) + '\\'), '')" }
+}
+
+# Who signed a file: the signer, the certificate that issued it, the root of the chain, the
+# algorithm of the signer's key.
+function Chain([string]$file) {
+    $s = Get-AuthenticodeSignature $file
+    if (-not $s.SignerCertificate) { return [string]$s.Status }
+    $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+    $chain.ChainPolicy.RevocationMode = 'NoCheck'
+    [void]$chain.Build($s.SignerCertificate)
+    $names = @($chain.ChainElements | ForEach-Object { ($_.Certificate.Subject -split ',')[0] })
+    "$($s.Status): $($names -join ' <- ') [$($s.SignerCertificate.PublicKey.Oid.FriendlyName), $($s.SignerCertificate.SignatureAlgorithm.FriendlyName)]"
+}
+
+# The files of a tree that someone other than Microsoft signed (goofi's own signature apart).
+function Vendor-Signed([string]$tree) {
+    Get-ChildItem $tree -Recurse -Include *.exe, *.dll, *.pyd | Where-Object {
+        $s = Get-AuthenticodeSignature $_.FullName
+        $s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -notmatch 'Microsoft'
+    }
+}
+
+function Signtool {
+    Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+}
+
+function Test-Signer { Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq 'CN=goofi-test-signer' } | Select-Object -First 1 }
+
+# One closure tree under the enforced policy, in three states of the files that a vendor signed:
+# as the vendor signed them, with goofi's signature added beside the vendor's, and with goofi's
+# signature in place of the vendor's.
+function Closure-States([string]$label, [string]$python) {
+    $tree = Split-Path -Parent $python
+    $name = Split-Path -Leaf $tree
+    $vendor = @(Vendor-Signed $tree)
+    Say "$label tier: $($vendor.Count) files signed by a vendor that is not Microsoft"
+    $vendor | ForEach-Object { Chain $_.FullName } | Group-Object | Sort-Object Name | ForEach-Object { Say "    x$($_.Count) $($_.Name)" }
+    $t = Get-Date
+    Five "closure, $label tier, vendor signatures as they are" { Sweep $python }
+    Count-Events $t $name
+    $signtool = Signtool
+    $signer = Test-Signer
+    Say "signtool: $signtool"
+    $added = 0
+    foreach ($f in $vendor) {
+        $text = (& $signtool sign /as /fd SHA256 /sha1 $signer.Thumbprint $f.FullName 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0) { $added++ } else { Say "    signtool /as on $($f.Name): exit=$LASTEXITCODE :: $text" }
+    }
+    Say "$label tier: goofi's signature added beside the vendor's on $added of $($vendor.Count) files; first signature now: $(States $vendor)"
+    $t = Get-Date
+    Five "closure, $label tier, goofi's signature added beside the vendor's" { Sweep $python }
+    Count-Events $t $name
+    foreach ($f in $vendor) { Set-AuthenticodeSignature -FilePath $f.FullName -Certificate $signer -HashAlgorithm SHA256 | Out-Null }
+    Say "$label tier: goofi's signature in place of the vendor's; now: $(States $vendor)"
+    $t = Get-Date
+    Five "closure, $label tier, goofi's signature in place of the vendor's" { Sweep $python }
+    Count-Events $t $name
 }
 
 # The sweep of one Python tree: every native file loaded, every bundle package used. The two
@@ -652,9 +709,17 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Five 'venv: the same tool as a module' { & $vpy -m pyflakes --version }
 
         Say '==== enforced: the whole Python closure of the bundles, every unsigned file signed ===='
-        Five 'closure, GIL tier' { Sweep "$out\py-all-signed\python.exe" }
+        # Programs that a publisher signed through a public certificate authority: does this
+        # stand-in accept such a chain, as Smart App Control is documented to?
+        foreach ($tool in 'node', 'git', 'python') {
+            $file = (Get-Command $tool).Source
+            Say "$tool at ${file}: $(Chain $file)"
+            Five "a program its publisher signed: $tool" { & $file --version }
+        }
+        Say "uv: $(Chain $uv)"
+        Closure-States 'GIL' "$out\py-all-signed\python.exe"
         $ft = Get-Content "$out\ft.txt" -ErrorAction SilentlyContinue
-        if ($ft) { Five 'closure, free-threaded tier' { Sweep $ft } }
+        if ($ft) { Closure-States 'free-threaded' $ft }
 
         Say '==== enforced: a per-user installer, five cycles each ===='
         Install 'outer' 5
