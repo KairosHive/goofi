@@ -45,16 +45,16 @@ entitlements() {
     } >"$file"
 }
 
-# name, then the entitlements of the variant
+# name, then the entitlements of the variant; `options` names the code-signing flags
 variant() {
     local name="$1"
     shift
     cp "$release/probe" "$out/probe-$name"
     if [ "$name" != linker ]; then
         entitlements "$name" "$@"
-        codesign --force --sign - --options runtime --entitlements "$out/$name.plist" "$out/probe-$name"
+        codesign --force --sign - --options "${options:-runtime}" --entitlements "$out/$name.plist" "$out/probe-$name" || say "codesign refused the options ${options:-runtime}"
     fi
-    say "---- variant $name: $* ----"
+    say "---- variant $name (${options:-runtime}): $* ----"
     codesign -dv "$out/probe-$name" 2>&1 | grep -E 'flags|Signature|TeamIdentifier'
 }
 
@@ -65,6 +65,13 @@ variant jit allow-jit
 variant uem allow-unsigned-executable-memory
 variant dlv disable-library-validation
 variant all allow-jit allow-unsigned-executable-memory disable-library-validation
+# This runner has System Integrity Protection off, and then the hardened runtime is not applied.
+# The same rules asked for by name in the signature: does the kernel apply them here?
+options=runtime,enforcement,kill,hard variant forced
+options=runtime,enforcement,kill,hard variant forced-jit allow-jit
+options=runtime,enforcement,kill,hard variant forced-uem allow-unsigned-executable-memory
+options=runtime,library variant forced-library
+options=runtime,library variant forced-library-dlv disable-library-validation
 
 library="$release/libvictim_dll.dylib"
 say "---- the library built on this machine ----"
@@ -72,7 +79,7 @@ codesign -dv "$library" 2>&1 | grep -E 'flags|Signature|TeamIdentifier'
 
 "$out/probe-linker" precompile "$out/a.cwasm"
 
-for name in linker hardened jit uem dlv all; do
+for name in linker hardened jit uem dlv all forced forced-jit forced-uem forced-library forced-library-dlv; do
     say "==== $name ===="
     probe="$out/probe-$name"
     five "$name, memory made writable then executable" "$probe" rawmap
