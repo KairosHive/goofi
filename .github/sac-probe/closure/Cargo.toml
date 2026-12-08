@@ -1,0 +1,21 @@
+# What a node file compiles against, built once as `.rlib` files: the stand-in for the SDK a
+# release would ship beside the compiler. Its own workspace: nothing of goofi's builds with it.
+[package]
+name = "closure"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+goofi-sdk = { path = "../../../backend/goofi-sdk" }
+goofi-core = { path = "../../../backend/goofi-core" }
+rustfft = "6.4.1"
+realfft = "3"
+libm = "0.2"
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16

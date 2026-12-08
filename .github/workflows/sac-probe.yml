@@ -30,7 +30,7 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage inventory
       - name: Build the probes
         run: |
-          rustup target add wasm32-unknown-unknown
+          rustup target add wasm32-unknown-unknown wasm32-wasip1
           cargo build --release --manifest-path .github/sac-probe/Cargo.toml
       - name: Signers, signed copies, the policy
         run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage prepare

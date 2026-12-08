@@ -48,36 +48,70 @@ function Iscc {
     @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 
-# Run one installer without a window, then its uninstaller. A hung one is stopped by its pid.
-function Step([string]$label, [string]$file, [string[]]$arguments) {
+# One program without a window, to its end: how it ended. A hung one is stopped by its pid.
+function Step([string]$file, [string[]]$arguments) {
     try {
         $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
         $null = $p.Handle
         if (-not $p.WaitForExit(180000)) {
             Stop-Process -Id $p.Id -Force
-            Say "[$label] did not end in 180 s; stopped"
-            return
+            return 'no end in 180 s, stopped'
         }
-        Say "[$label] exit=$($p.ExitCode)"
+        return "exit=$($p.ExitCode)"
     } catch {
-        Say "[$label] REFUSED :: $($_.Exception.Message)"
+        return "REFUSED ($($_.Exception.Message))"
     }
 }
 
-function Install([string]$form) {
+# One installer, through `$times` cycles of install, run and uninstall: each distinct course,
+# with how many cycles took it.
+function Install([string]$form, [int]$times = 1) {
     $setup = "$out\setup-$form.exe"
     if (-not (Test-Path $setup)) { Say "[installer $form] was not built"; return }
     $dir = "$out\inst-$form"
-    Step "installer $form" $setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=$dir", "/LOG=$out\inst-$form.log")
-    Say "[installer $form] installed file present: $(Test-Path "$dir\probe-signed.exe"); uninstaller present: $(Test-Path "$dir\unins000.exe")"
-    if (Test-Path "$dir\probe-signed.exe") { Try-Run "installed program, $form" { & "$dir\probe-signed.exe" jit } }
-    if (Test-Path "$dir\unins000.exe") {
-        Say "[uninstaller $form] signature: $((Get-AuthenticodeSignature "$dir\unins000.exe").Status)"
-        Step "uninstaller $form" "$dir\unins000.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
-        Start-Sleep -Seconds 3
-        Say "[uninstaller $form] installed file still present: $(Test-Path "$dir\probe-signed.exe")"
+    $courses = foreach ($i in 1..$times) {
+        $course = 'setup ' + (Step $setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=$dir", "/LOG=$out\inst-$form.log"))
+        $course += "; program present=$(Test-Path "$dir\probe-signed.exe"), uninstaller present=$(Test-Path "$dir\unins000.exe")"
+        if (Test-Path "$dir\probe-signed.exe") {
+            $text = try { (& "$dir\probe-signed.exe" jit 2>&1 | Out-String).Trim() } catch { "REFUSED ($($_.Exception.Message))" }
+            $course += "; program says: $text"
+        }
+        if (Test-Path "$dir\unins000.exe") {
+            $course += "; uninstaller signature=$((Get-AuthenticodeSignature "$dir\unins000.exe").Status), " + (Step "$dir\unins000.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'))
+            Start-Sleep -Seconds 3
+            $course += ", program still present=$(Test-Path "$dir\probe-signed.exe")"
+        }
+        $course
     }
+    $courses | Group-Object | ForEach-Object { Say "[installer $form] x$($_.Count) $($_.Name)" }
     Get-Content "$out\inst-$form.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'error|denied|blocked|4551|fail' | Select-Object -First 12 | ForEach-Object { Say "    log: $($_.Line)" }
+}
+
+# A node file of goofi to WebAssembly: ONE rustc call from the minimal signed toolchain, against
+# the SDK's .rlib files, with the proc-macro libraries of `$macros`. No cargo, and a PATH that
+# holds Windows alone.
+function Node-Build([string]$engine, [string]$file, [string]$macros, [string]$wasm) {
+    $stem = [IO.Path]::GetFileNameWithoutExtension($file)
+    New-Item -ItemType Directory -Force "$out\wrap" | Out-Null
+    $wrapper = "$out\wrap\${engine}_$stem.rs"
+    $path = $file -replace '\\', '/'
+    Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::${engine}::cdylib!(node, `"$engine`", `"probe-sdk-hash`");"
+    $ext = { param($name) (Get-ChildItem "$out\sdk\wasm" -Filter "lib$name-*.rlib" | Select-Object -First 1).FullName }
+    $saved = $env:PATH
+    $env:PATH = "$env:SystemRoot\System32"
+    try {
+        & "$out\mini\bin\rustc.exe" --edition 2021 --crate-name ("${engine}_$stem".ToLower()) --crate-type cdylib --target wasm32-wasip1 -C opt-level=3 -C debuginfo=0 -C strip=debuginfo `
+            --extern "goofi_sdk=$(& $ext goofi_sdk)" --extern "goofi_core=$(& $ext goofi_core)" --extern "rustfft=$(& $ext rustfft)" --extern "realfft=$(& $ext realfft)" --extern "libm=$(& $ext libm)" `
+            -L "dependency=$out\sdk\wasm" -L "dependency=$macros" -o $wasm $wrapper
+    } finally {
+        $env:PATH = $saved
+    }
+}
+
+# The three nodes the stages build: an FFT (the largest crate), a reverb, a gain.
+function Nodes {
+    $repo = (Resolve-Path "$here\..\..").Path
+    @(@('signal', "$repo\node-bundles\signal\Fft.rs"), @('audio', "$repo\node-bundles\audio\Reverb.rs"), @('audio', "$repo\node-bundles\audio\Gain.rs"))
 }
 
 function Set-Opt([string]$path, [string]$name, [bool]$present) {
@@ -205,6 +239,56 @@ switch ($Stage) {
     Say 'toolchain copy signed with the test signer'
     $pe | ForEach-Object { $_.FullName.Substring($tc.Length + 1) } | Sort-Object | Write-Host
 
+    # The SDK a release would ship: the node vocabulary and the allowed crates as .rlib files for
+    # the wasm target, and the proc-macro libraries those name. cargo builds them here, before a
+    # policy is live: this machine stands in for the release machine.
+    $sdk = "$out\sdk"
+    New-Item -ItemType Directory -Force "$sdk\wasm", "$sdk\host", "$sdk\host-signed" | Out-Null
+    $repo = (Resolve-Path "$here\..\..").Path
+    Try-Run 'the wasm patch of the SDK' { & git -C $repo apply -p1 "$here\sdk-wasm.patch" }
+    $env:CARGO_TARGET_DIR = "$out\t-sdk"
+    $lines = & cargo build --release --target wasm32-wasip1 --manifest-path "$here\closure\Cargo.toml" --message-format=json 2>"$out\sdk-build.err"
+    Say "cargo build of the SDK closure: exit=$LASTEXITCODE"
+    Get-Content "$out\sdk-build.err" -Tail 3 | ForEach-Object { Say "    $_" }
+    Remove-Item Env:\CARGO_TARGET_DIR
+    foreach ($line in $lines) {
+        if ($line -notlike '{"reason":"compiler-artifact"*') { continue }
+        $a = $line | ConvertFrom-Json
+        foreach ($f in $a.filenames) {
+            if ($f -like '*.rlib' -and $f -like '*wasm32-wasip1*') {
+                Copy-Item $f "$sdk\wasm" -Force
+            } elseif (($a.target.kind -contains 'proc-macro') -and $f -like '*.dll') {
+                Copy-Item $f "$sdk\host" -Force
+                Copy-Item $f "$sdk\host-signed" -Force
+            }
+        }
+    }
+    Get-ChildItem "$sdk\host-signed" -Filter *.dll | ForEach-Object { Set-AuthenticodeSignature -FilePath $_.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
+    Say "SDK: $(@(Get-ChildItem "$sdk\wasm" -Filter *.rlib).Count) wasm rlibs; proc-macro libraries: $((Get-ChildItem "$sdk\host" -Filter *.dll | ForEach-Object { $_.Name }) -join ', ')"
+
+    # The compiler a release would ship for node builds: three PE files and the wasm std.
+    $triple = ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
+    $mini = "$out\mini"
+    New-Item -ItemType Directory -Force "$mini\bin", "$mini\lib\rustlib\$triple\bin" | Out-Null
+    Copy-Item "$tc\bin\rustc.exe" "$mini\bin\" -Force
+    Copy-Item "$tc\bin\rustc_driver-*.dll" "$mini\bin\" -Force
+    Copy-Item "$tc\lib\rustlib\$triple\bin\rust-lld.exe" "$mini\lib\rustlib\$triple\bin\" -Force
+    robocopy "$tc\lib\rustlib\wasm32-wasip1" "$mini\lib\rustlib\wasm32-wasip1" /E /NFL /NDL /NJH /NJS | Out-Null
+    $files = Get-ChildItem $mini -Recurse -File
+    Say "minimal toolchain: $($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB)) MB; PE files: $((Get-ChildItem $mini -Recurse -Include *.exe, *.dll | ForEach-Object { $_.Name }) -join ', ')"
+
+    # What those files need from the machine. A C runtime that Windows does not ship would be a
+    # prerequisite on the user's machine.
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $dumpbin = if (Test-Path $vswhere) { & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\dumpbin.exe' | Select-Object -First 1 }
+    Say "dumpbin: $dumpbin"
+    if ($dumpbin) {
+        foreach ($f in @(Get-ChildItem $mini -Recurse -Include *.exe, *.dll) + @(Get-Item "$bin\probe-signed.exe") + @(Get-ChildItem "$sdk\host" -Filter *.dll)) {
+            $needs = & $dumpbin /nologo /dependents $f.FullName | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            Say "    $($f.Name) needs: $($needs -join ', ')"
+        }
+    }
+
     # goofi's Python tier as it would ship: a standalone interpreter and packages with native
     # code. One tree as uv and PyPI deliver it, and one copy with every unsigned file signed.
     Try-Run 'uv' { & python -m pip install --quiet uv }
@@ -271,6 +355,8 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     $made = $false
     if (Test-Path $sac) {
         Copy-Item $sac $xml -Force
+        Say '---- the SAC example policy of this image: options as shipped ----'
+        Select-String -Path $sac -Pattern '<Option>' | ForEach-Object { Say $_.Line.Trim() }
         try {
             Set-Opt $xml 'Enabled:Conditional Windows Lockdown Policy' $false
             ConvertFrom-CIPolicy -XmlFilePath $xml -BinaryFilePath "$out\trial.cip" | Out-Null
@@ -307,6 +393,11 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     $stock = Get-Content "$out\stock.txt"
     Try-Run 'python as delivered: numpy, scipy, ctypes' { & "$stock\python.exe" "$here\fixtures\pycheck.py" }
     Try-Run 'python, signed copy: numpy, scipy, ctypes' { & "$out\py-signed\python.exe" "$here\fixtures\pycheck.py" }
+    foreach ($node in Nodes) {
+        $name = "$($node[0])_$([IO.Path]::GetFileNameWithoutExtension($node[1]))"
+        Try-Run "one rustc call, $name" { Node-Build $node[0] $node[1] "$out\sdk\host" "$out\base-$name.wasm" }
+        Try-Run "unsigned host runs $name" { & "$bin\probe.exe" node "$out\base-$name.wasm" }
+    }
 }
 
 'audit' {
@@ -356,6 +447,17 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     $t5 = Get-Date
     Try-Run 'python, signed copy: numpy, scipy, ctypes' { & "$out\py-signed\python.exe" "$here\fixtures\pycheck.py" }
     [void](Show-Events $t5 'python, signed copy')
+
+    $t8 = Get-Date
+    Say '==== audit: a real node, proc-macro libraries as cargo made them ===='
+    $node = (Nodes)[0]
+    Try-Run 'one rustc call, signal_Fft' { Node-Build $node[0] $node[1] "$out\sdk\host" "$out\audit-a.wasm" }
+    [void](Show-Events $t8 'node build, proc-macro libraries unsigned')
+    $t9 = Get-Date
+    Say '==== audit: a real node, proc-macro libraries signed ===='
+    Try-Run 'one rustc call, signal_Fft' { Node-Build $node[0] $node[1] "$out\sdk\host-signed" "$out\audit-b.wasm" }
+    Try-Run 'signed host runs signal_Fft' { & "$bin\probe-signed.exe" node "$out\audit-b.wasm" }
+    [void](Show-Events $t9 'node build, proc-macro libraries signed')
 
     $t6 = Get-Date
     Say '==== audit: a per-user installer, outer file signed ===='
@@ -407,6 +509,14 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Five 'signed rustc to wasm' { & "$tc\bin\rustc.exe" --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=2 -o "$out\node-enforced.wasm" "$here\fixtures\node.rs" }
         Five 'signed host, wasmfile' { & "$bin\probe-signed.exe" wasmfile "$out\node-enforced.wasm" }
 
+        Say '==== enforced: a real goofi node, one rustc call from the minimal signed toolchain ===='
+        foreach ($node in Nodes) {
+            $name = "$($node[0])_$([IO.Path]::GetFileNameWithoutExtension($node[1]))"
+            Five "$name, proc-macro libraries as cargo made them" { Node-Build $node[0] $node[1] "$out\sdk\host" "$out\enf-a-$name.wasm" }
+            Five "$name, proc-macro libraries signed" { Node-Build $node[0] $node[1] "$out\sdk\host-signed" "$out\enf-b-$name.wasm" }
+            Five "signed host runs $name" { & "$bin\probe-signed.exe" node "$out\enf-b-$name.wasm" }
+        }
+
         Say '==== enforced: the Python tier ===='
         $stock = Get-Content "$out\stock.txt"
         $uv = Get-Content "$out\uv.txt"
@@ -417,15 +527,25 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Try-Run 'signed python: pip adds the same wheel (no change if uv did)' { & "$out\py-signed\python.exe" -m pip install --quiet --disable-pip-version-check --no-warn-script-location pillow }
         Five 'signed python: import of that wheel' { & "$out\py-signed\python.exe" -c "from PIL import Image; print(Image.new('RGB', (2, 2)).size)" }
 
-        Say '==== enforced: PowerShell, for an install script ===='
-        Five 'powershell language mode' { & powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode' }
-        Five 'powershell runs a piped script' { & powershell.exe -NoProfile -Command "iex 'Write-Output piped-script-ran'" }
+        Say '==== enforced: a per-user installer, five cycles each ===='
+        Install 'outer' 5
+        Install 'hook' 5
 
-        Say '==== enforced: a per-user installer ===='
-        Install 'outer'
-        Install 'hook'
+        # The stand-in policy has script enforcement off, so that this script itself runs. A new
+        # PowerShell reads the policy when it starts: this is the one place where it is on.
+        Say '==== enforced, script enforcement on: PowerShell, for an install script ===='
+        Set-Content "$out\hello.ps1" 'Write-Output "script-file-ran in $($ExecutionContext.SessionState.LanguageMode)"'
+        Five 'script enforcement off: powershell language mode' { & powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode' }
+        Set-Opt $xml 'Disabled:Script Enforcement' $false
+        Deploy $false '1.0.0.2'
+        Five 'script enforcement on: powershell language mode' { & powershell.exe -NoProfile -Command '$ExecutionContext.SessionState.LanguageMode' }
+        Five 'script enforcement on: a piped script' { & powershell.exe -NoProfile -Command "iex 'Write-Output piped-script-ran'" }
+        Five 'script enforcement on: a piped script that calls .NET' { & powershell.exe -NoProfile -Command "iex '[System.IO.Path]::GetTempPath().Length -gt 0'" }
+        Five 'script enforcement on: an unsigned script file' { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$out\hello.ps1" }
+        Five 'script enforcement on: cmd runs a batch line' { & cmd.exe /c 'echo batch-ran' }
+        Set-Opt $xml 'Disabled:Script Enforcement' $true
     } finally {
-        Deploy $true '1.0.0.2'
+        Deploy $true '1.0.0.3'
         Say 'remove the policy:'
         citool.exe --remove-policy (Policy-Guid) -json | Out-String | Write-Host
     }

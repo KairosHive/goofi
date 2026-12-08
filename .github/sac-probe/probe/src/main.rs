@@ -14,6 +14,7 @@ fn main() {
         "precompile" => precompile(arg),
         "cwasm" => cwasm(arg),
         "wasmfile" => wasmfile(arg),
+        "node" => node(arg),
         "rawmap" => rawmap(false),
         "rawmap-jit" => rawmap(true),
         other => Err(format!("unknown probe `{other}`")),
@@ -110,6 +111,91 @@ fn wasmfile(path: &str) -> Result<String, String> {
     let engine = wasmtime::Engine::default();
     let module = wasmtime::Module::from_file(&engine, path).map_err(|e| format!("{e:#}"))?;
     run(&engine, &module)
+}
+
+/// The guest's memory, for an import that writes into it.
+fn memory(caller: &mut wasmtime::Caller<'_, ()>) -> wasmtime::Result<wasmtime::Memory> {
+    caller.get_export("memory").and_then(|e| e.into_memory()).ok_or_else(|| wasmtime::Error::msg("the module exports no memory"))
+}
+
+/// A NUL-terminated text the guest holds at `at`.
+fn text(store: &wasmtime::Store<()>, memory: &wasmtime::Memory, at: i32) -> Result<String, String> {
+    let bytes = memory.data(store).get(at as usize..).ok_or("a pointer outside the guest's memory")?;
+    let end = bytes.iter().position(|b| *b == 0).ok_or("a text with no end")?;
+    Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+}
+
+/// A goofi node as `rustc --target wasm32-wasip1` made it from a node file and the SDK: compile it
+/// in memory, give it the few system calls its `std` names, and ask it who it is.
+fn node(path: &str) -> Result<String, String> {
+    use wasmtime::{Caller, Engine, Linker, Module, Store};
+    const WASI: &str = "wasi_snapshot_preview1";
+    let engine = Engine::default();
+    let module = Module::from_file(&engine, path).map_err(|e| format!("{e:#}"))?;
+    let mut linker = Linker::new(&engine);
+    let wrap = |e: wasmtime::Error| format!("{e:#}");
+    // No environment: both counts are zero.
+    linker
+        .func_wrap(WASI, "environ_sizes_get", |mut caller: Caller<'_, ()>, count: i32, size: i32| -> wasmtime::Result<i32> {
+            let memory = memory(&mut caller)?;
+            memory.write(&mut caller, count as usize, &0u32.to_le_bytes())?;
+            memory.write(&mut caller, size as usize, &0u32.to_le_bytes())?;
+            Ok(0)
+        })
+        .map_err(wrap)?;
+    linker.func_wrap(WASI, "environ_get", |_: i32, _: i32| -> i32 { 0 }).map_err(wrap)?;
+    // The seed of a hash map: fixed bytes here.
+    linker
+        .func_wrap(WASI, "random_get", |mut caller: Caller<'_, ()>, at: i32, len: i32| -> wasmtime::Result<i32> {
+            let memory = memory(&mut caller)?;
+            memory.write(&mut caller, at as usize, &vec![7u8; len as usize])?;
+            Ok(0)
+        })
+        .map_err(wrap)?;
+    linker.func_wrap(WASI, "clock_time_get", |mut caller: Caller<'_, ()>, _: i32, _: i64, at: i32| -> wasmtime::Result<i32> {
+        let memory = memory(&mut caller)?;
+        memory.write(&mut caller, at as usize, &1u64.to_le_bytes())?;
+        Ok(0)
+    })
+    .map_err(wrap)?;
+    // What the node prints (a panic text) goes to this process's stderr.
+    linker
+        .func_wrap(WASI, "fd_write", |mut caller: Caller<'_, ()>, _fd: i32, iovs: i32, count: i32, written: i32| -> wasmtime::Result<i32> {
+            let memory = memory(&mut caller)?;
+            let mut total = 0u32;
+            for i in 0..count as usize {
+                let mut pair = [0u8; 8];
+                memory.read(&caller, iovs as usize + i * 8, &mut pair)?;
+                let at = u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]) as usize;
+                let len = u32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]) as usize;
+                let mut text = vec![0u8; len];
+                memory.read(&caller, at, &mut text)?;
+                eprint!("{}", String::from_utf8_lossy(&text));
+                total += len as u32;
+            }
+            memory.write(&mut caller, written as usize, &total.to_le_bytes())?;
+            Ok(0)
+        })
+        .map_err(wrap)?;
+    linker.func_wrap(WASI, "proc_exit", |code: i32| -> wasmtime::Result<()> { Err(wasmtime::Error::msg(format!("the node asked to exit with {code}"))) }).map_err(wrap)?;
+    let mut store = Store::new(&engine, ());
+    // Any other import is one this probe does not call into: it traps if the node does.
+    linker.define_unknown_imports_as_traps(&module).map_err(wrap)?;
+    let imports: Vec<String> = module.imports().map(|i| format!("{}.{}", i.module(), i.name())).collect();
+    let instance = linker.instantiate(&mut store, &module).map_err(wrap)?;
+    if let Ok(start) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
+        start.call(&mut store, ()).map_err(wrap)?;
+    }
+    let memory = instance.get_memory(&mut store, "memory").ok_or("the module exports no memory")?;
+    let mut ask = |name: &str| -> Result<String, String> {
+        let f = instance.get_typed_func::<(), i32>(&mut store, name).map_err(wrap)?;
+        let at = f.call(&mut store, ()).map_err(wrap)?;
+        text(&store, &memory, at)
+    };
+    let version = ask("goofi_version")?;
+    let manifest = ask("goofi_describe")?;
+    let head: String = manifest.chars().take(120).collect();
+    Ok(format!("version {version}; manifest of {} bytes: {head}; {} imports: {}", manifest.len(), imports.len(), imports.join(" ")))
 }
 
 // mov eax, 1234 ; ret

@@ -1,0 +1,121 @@
+diff -ru rel0/backend/goofi-supervisor/Cargo.toml rel/backend/goofi-supervisor/Cargo.toml
+--- rel0/backend/goofi-supervisor/Cargo.toml	2026-12-08 18:56:02.074678611 +0000
++++ rel/backend/goofi-supervisor/Cargo.toml	2026-12-08 18:58:53.965805078 +0000
+@@ -10,12 +10,17 @@
+ 
+ [dependencies]
+ tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
+-filedescriptor = "0.8.3"
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+-getrandom = "0.4"
+ # The config file's format.
+ toml = "0.8"
++
++# No OS random source on a wasm module with no system interface.
++[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
++getrandom = "0.4"
++
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++filedescriptor = "0.8.3"
+ # The child's process group and the liveness pipe's fd flag (unix); the log redirect (windows).
+ libc = "0.2"
+ 
+diff -ru rel0/backend/goofi-supervisor/src/lib.rs rel/backend/goofi-supervisor/src/lib.rs
+--- rel0/backend/goofi-supervisor/src/lib.rs	2026-12-08 18:56:02.074744518 +0000
++++ rel/backend/goofi-supervisor/src/lib.rs	2026-12-08 18:57:48.817036767 +0000
+@@ -1,6 +1,7 @@
+ //! What a goofi process holds and lets go of: its session, its children, its threads, its
+ //! resource index, its log and the progress a binary shows beside it. Below the vocabulary.
+ 
++#[cfg(not(target_family = "wasm"))]
+ pub mod child;
+ pub mod layout;
+ pub mod log;
+diff -ru rel0/backend/goofi-supervisor/src/log.rs rel/backend/goofi-supervisor/src/log.rs
+--- rel0/backend/goofi-supervisor/src/log.rs	2026-12-08 18:56:02.074755646 +0000
++++ rel/backend/goofi-supervisor/src/log.rs	2026-12-08 18:58:53.966918314 +0000
+@@ -1,7 +1,9 @@
+ //! Process logs, grouped by source, level, stream and exact text.
+ 
+ use std::collections::{BTreeMap, HashMap};
+-use std::io::{Read, Write};
++use std::io::Read;
++#[cfg(not(target_family = "wasm"))]
++use std::io::Write;
+ use std::sync::{Mutex, OnceLock};
+ use serde::Serialize;
+ 
+@@ -186,6 +188,7 @@
+     if !pending.is_empty() { emit(&pending); }
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
+ /// Capture native writes too. The saved terminal keeps startup prompts and the launch URL visible.
+ pub fn capture_stdio() -> Result<(), String> {
+     use filedescriptor::{FileDescriptor, Pipe, StdioDescriptor};
+@@ -213,8 +216,10 @@
+     }).clone()
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
+ static TERMINAL: OnceLock<Mutex<filedescriptor::FileDescriptor>> = OnceLock::new();
+ 
++#[cfg(not(target_family = "wasm"))]
+ /// Write text to the saved terminal, or to stdout before the capture.
+ pub fn terminal_write(text: &str) -> std::io::Result<()> {
+     match TERMINAL.get() {
+@@ -223,7 +228,7 @@
+     }
+ }
+ 
+-#[cfg(not(windows))]
++#[cfg(all(not(windows), not(target_family = "wasm")))]
+ fn write_text(out: &mut filedescriptor::FileDescriptor, text: &str) -> std::io::Result<()> {
+     out.write_all(text.as_bytes())
+ }
+@@ -251,6 +256,7 @@
+     Ok(())
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
+ /// Whether the terminal is one, and how wide (80 when it reports no size): `None` when output
+ /// goes to a file or a pipe.
+ pub fn terminal_width() -> Option<u16> {
+@@ -281,6 +287,7 @@
+     }
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
+ /// Whether the terminal reads ANSI escapes. A classic Windows console reads them only once
+ /// asked, so it is asked here; false when output goes to a file or a pipe.
+ pub fn enable_ansi() -> bool {
+@@ -305,6 +312,7 @@
+     }
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
+ pub fn terminal_line(text: &str) -> std::io::Result<()> {
+     terminal_write(&format!("{text}\n"))
+ }
+diff -ru rel0/backend/goofi-supervisor/src/session.rs rel/backend/goofi-supervisor/src/session.rs
+--- rel0/backend/goofi-supervisor/src/session.rs	2026-12-08 18:56:02.074824499 +0000
++++ rel/backend/goofi-supervisor/src/session.rs	2026-12-08 18:58:53.966492075 +0000
+@@ -57,9 +57,14 @@
+ 
+ /// `bytes` random bytes, hex: the one random source every id and nonce is minted from.
+ pub fn nonce_hex(bytes: usize) -> Result<String, String> {
+-    let mut nonce = vec![0u8; bytes];
+-    getrandom::fill(&mut nonce).map_err(|e| format!("the OS random source: {e}"))?;
+-    Ok(nonce.iter().map(|b| format!("{b:02x}")).collect())
++    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
++    return Err(format!("no OS random source for {bytes} bytes"));
++    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
++    {
++        let mut nonce = vec![0u8; bytes];
++        getrandom::fill(&mut nonce).map_err(|e| format!("the OS random source: {e}"))?;
++        Ok(nonce.iter().map(|b| format!("{b:02x}")).collect())
++    }
+ }
+ 
+ /// A 64-bit random session id. Short on purpose: it is a path segment under the socket cap above.
