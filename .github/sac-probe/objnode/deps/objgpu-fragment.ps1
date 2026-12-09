@@ -154,3 +154,36 @@ function ObjGpu-Run([string]$when, [string]$hostExe, [string]$rt) {
     }
 }
 # ---- r7/G end ----
+# ---- r8/M begin: what one load of the GPU node costs, and a second load in one process ----
+# objhost loadtime prints `LOADTIME <ms> :: <phase> <ms>, ...`: read, directives, parse, symbols,
+# mark (the reach mark), classify (the gate), place, map, relocate, protect, entry. libtime is
+# today's form: LoadLibraryExW and GetProcAddress of the DLL. loadtwice loads twice in one process
+# through the memo (objload::cache::Memo). Windows has no change time that its owner cannot set,
+# so the memo has no key there and the second load is a first load again. Test 4 without
+# OBJGPU_LIB answers at once (an error of the node), so the call costs nothing.
+# EXPECTED (INFERENCE: not run on Windows), each line x5, with no policy and enforced:
+#   [objgpu r8/M: first load, the phases (objects)] exit=0 :: LOADTIME N ms :: libraries N, read N,
+#       directives N, parse N, symbols N, mark N, place N, classify N, map N, relocate N,
+#       protect N, entry N :: asks `files,environment,stdio,system`, N objects :: call [4.0] ->
+#       Err("panic: OBJGPU_LIB: environment variable not found")
+#   [objgpu r8/M: today's form, open and entry (libtime)] no policy: exit=0 :: LOADTIME N ms ::
+#       open N, entry N :: call [4.0] -> Err("panic: OBJGPU_LIB: ..."); enforced: exit=1 ::
+#       FAILED: Windows did not load ...gpu-control.dll
+#   [objgpu r8/M: two loads in one process (loadtwice)] exit=0 :: two LOADTIME lines with all the
+#       phases, each `memo not kept (no key: ...)`, and the same reply
+#   [objgpu r8/M: BROKEN two loads, the second with a grant without environment] exit=0 :: the
+#       first LOADTIME line, then REFUSED: the node asks for environment (...) :: memo missed
+# Time: Linux x86-64 loads this bundle in 75 to 125 ms; the part takes well under a minute.
+function ObjGpu-LoadTime([string]$when, [string]$hostExe, [string]$rt) {
+    $dir = "$objnode\$when-gpu"
+    if (-not (Test-Path "$objnode\gpu\gpu-control.dll") -or -not (Test-Path $dir)) {
+        Say "objgpu r8/M: no GPU node was built; this part is skipped"
+        return
+    }
+    Remove-Item Env:\OBJGPU_LIB -ErrorAction SilentlyContinue
+    Five 'objgpu r8/M: first load, the phases (objects)' { & $hostExe loadtime $objgpuDlls $objgpuGrant $rt $dir 4 }
+    Five 'objgpu r8/M: today''s form, open and entry (libtime)' { & $hostExe libtime "$objnode\gpu\gpu-control.dll" 4 }
+    Five 'objgpu r8/M: two loads in one process (loadtwice)' { & $hostExe loadtwice $objgpuDlls $objgpuGrant $rt $dir 4 '-' '-' }
+    Five 'objgpu r8/M: BROKEN two loads, the second with a grant without environment' { & $hostExe loadtwice $objgpuDlls $objgpuGrant $rt $dir 4 '-' 'grant=files,network,processes,threads,time,stdio,system' }
+}
+# ---- r8/M end ----

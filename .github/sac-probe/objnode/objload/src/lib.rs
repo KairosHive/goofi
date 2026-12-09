@@ -14,11 +14,13 @@
 //! - `macho`: macOS, x86-64 and ARM64
 
 pub mod archive;
+pub mod cache;
 pub mod caps;
 pub mod coff;
 mod directives;
 pub mod elf;
 pub mod macho;
+pub mod profile;
 pub mod reach;
 pub mod system;
 pub mod trace;
@@ -98,6 +100,51 @@ pub struct Stats {
 
 pub(crate) const PAGE: usize = 4096;
 
+/// r8/M: a hash map keyed by the loader's own data (section and symbol numbers, symbol names of
+/// the objects being linked), with the multiply-rotate hash of rustc's own tables in place of
+/// SipHash: the load spent about a tenth of its time hashing. A crafted object can make its own
+/// load slow with colliding names; it can make it slow with size as well, and gains nothing else.
+pub(crate) type Map<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Fx(u64);
+
+impl std::hash::Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.add(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(last) ^ rest.len() as u64);
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.add(n as u64);
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.add(n as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Fx {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
 pub(crate) fn up(n: usize, align: usize) -> usize {
     let a = align.max(1);
     n.div_ceil(a) * a
@@ -126,8 +173,8 @@ impl<'a> Bytes<'a> {
     }
     pub fn cstr(&self, off: usize) -> Result<&'a str, String> {
         let tail = self.0.get(off..).ok_or("string offset past the end")?;
-        let end = tail.iter().position(|b| *b == 0).ok_or("unterminated string")?;
-        std::str::from_utf8(&tail[..end]).map_err(|e| e.to_string())
+        // r8/M: the word-at-a-time search of `CStr` (a byte loop here was a tenth of a load).
+        std::ffi::CStr::from_bytes_until_nul(tail).map_err(|_| "unterminated string")?.to_str().map_err(|e| e.to_string())
     }
 }
 

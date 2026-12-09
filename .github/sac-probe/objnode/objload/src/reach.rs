@@ -90,18 +90,29 @@ impl Graph {
 
     /// Every section a root reaches.
     pub fn mark(&self) -> Vec<bool> {
-        let mut kept = vec![false; self.edges.len()];
+        self.mark_with(|_, _| {})
+    }
+
+    /// r8/M: every section a root reaches, where `more(s, out)` adds to `out` the sections that
+    /// `s` keeps beside its edges, once, when `s` is first kept: the targets of its relocations,
+    /// which a backend reads only for a kept section.
+    pub fn mark_with(&self, mut more: impl FnMut(usize, &mut Vec<usize>)) -> Vec<bool> {
+        let n = self.edges.len();
+        let mut kept = vec![false; n];
         let mut work: Vec<usize> = Vec::new();
         for &(r, _) in &self.roots {
-            if !kept[r] {
+            if r < n && !kept[r] {
                 kept[r] = true;
                 work.push(r);
             }
         }
+        let mut found: Vec<usize> = Vec::new();
         while let Some(s) = work.pop() {
-            for &(t, _) in &self.edges[s] {
-                let t = t as usize;
-                if !kept[t] {
+            found.clear();
+            found.extend(self.edges[s].iter().map(|e| e.0 as usize));
+            more(s, &mut found);
+            for &t in &found {
+                if t < n && !kept[t] {
                     kept[t] = true;
                     work.push(t);
                 }

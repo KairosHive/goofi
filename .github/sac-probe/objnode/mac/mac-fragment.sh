@@ -551,6 +551,47 @@ unset OBJGPU_LIB
 fi
 rm -rf "$objgpudir/t"
 # ---- r7/G end ----
+# ---- r8/M begin: what one load of the GPU node costs, and a second load in one process ----
+# objhost loadtime prints `LOADTIME <ms> :: <phase> <ms>, ...` (read, directives, parse, symbols,
+# mark, classify, place, map, relocate, protect, entry); libtime is today's form (dlopen and
+# dlsym, in the linker host: the hardened hosts refuse a dylib of the user). loadtwice loads twice
+# in one process through the memo (objload::cache::Memo): its key holds each file's change time,
+# which no program of the user can set. Test 4 without OBJGPU_LIB answers at once.
+# EXPECTED (INFERENCE: not run on macOS), each x5:
+#   [objgpu r8/M jit: first load, the phases] x5 :: LOADTIME N ms :: libraries N, read N,
+#       directives N, parse N, symbols N, mark N, place N, classify N, map N, relocate N, protect N,
+#       entry N :: asks `files,environment,...,system`, N objects :: call [4.0] ->
+#       Err("panic: OBJGPU_LIB: environment variable not found") exit=0
+#   [objgpu r8/M linker: today's form, open and entry (libtime)] x5 :: LOADTIME N ms :: open N,
+#       entry N :: call [4.0] -> Err("panic: OBJGPU_LIB: ...") exit=0
+#   [objgpu r8/M jit: two loads in one process] x5 :: the first LOADTIME line with all the phases
+#       and `memo kept`, the second `LOADTIME N ms (cpu N ms) :: libraries N, key N, entry N ::
+#       memo used`
+#       (Linux x86-64: 0.4 to 0.8 ms), one reply twice exit=0
+#   [objgpu r8/M jit: BROKEN one byte of the node edited, size and modification time kept] x5 ::
+#       the first line `memo kept` with OBJGPU_LIB, the second with all the phases, `memo kept`,
+#       and Err("panic: OBJGPU_LIX: ...") exit=0
+#   [objgpu r8/M jit: BROKEN a memo hit with a grant without environment] x5 :: the first line,
+#       then REFUSED: the node asks for environment (...) ... :: memo used exit=0
+# Time: about 6 s of waiting (SETTLE) for each edited run; the part stays under a minute.
+if [ -d "$objgpudir/node" ] && [ -f "$objgpudir/gpu-control.dylib" ]; then
+    unset OBJGPU_LIB
+    objlt="$objdir/objhost-jit"
+    five 'objgpu r8/M jit: first load, the phases' "$objlt" loadtime "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/node" 4
+    five 'objgpu r8/M linker: today'"'"'s form, open and entry (libtime)' "$objdir/objhost-linker" libtime "$objgpudir/gpu-control.dylib" 4
+    five 'objgpu r8/M jit: two loads in one process' "$objlt" loadtwice "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/node" 4 - -
+    objltnode=$(grep -l OBJGPU_LIB "$objgpudir"/node/*.o | head -1)
+    objltedit() {
+        rm -rf "$objgpudir/edit" && mkdir -p "$objgpudir/edit"
+        for f in "$objgpudir"/node/*; do ln -s "$f" "$objgpudir/edit/"; done
+        rm "$objgpudir/edit/$(basename "$objltnode")" && cp -p "$objltnode" "$objgpudir/edit/" && sleep 2.2
+        "$objlt" loadtwice "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/edit" 4 - "$objgpudir/edit/$(basename "$objltnode"):OBJGPU_LIB:OBJGPU_LIX"
+    }
+    five 'objgpu r8/M jit: BROKEN one byte of the node edited, size and modification time kept' objltedit
+    five 'objgpu r8/M jit: BROKEN a memo hit with a grant without environment' "$objlt" loadtwice "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/node" 4 - grant=files,network,processes,threads,time,stdio,system
+    rm -rf "$objgpudir/edit"
+fi
+# ---- r8/M end ----
 # ---- r7/H begin: the loader keeps only what the node reaches ----
 # The loader links each atom (a symbol's piece of a section, `MH_SUBSECTIONS_VIA_SYMBOLS`) that
 # the node's entries reach, as `ld -dead_strip` does for today's dylib, and no other: an atom that

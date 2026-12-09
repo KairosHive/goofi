@@ -801,7 +801,7 @@ pub fn inspect(objects: &[&[u8]]) -> Result<Report, String> {
 
 /// The build tag the runtime library declares (`goofi_rt_build_tag`), when it declares one.
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
+pub fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
     let f = rt.symbol("goofi_rt_build_tag")?;
     // SAFETY: the runtime's `goofi_rt_build_tag` is `extern "C" fn() -> *const c_char` and answers
     // a static NUL-terminated name.
@@ -809,12 +809,35 @@ fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
     Some(name.to_string_lossy().into_owned())
 }
 
+/// The object format of this system's loader, and the system whose C names it binds.
+#[cfg(target_os = "linux")]
+use crate::elf::Plan as Native;
+#[cfg(windows)]
+use crate::coff::Plan as Native;
+#[cfg(target_os = "macos")]
+use crate::macho::Plan as Native;
+#[cfg(target_os = "linux")]
+const HERE: System = System::Linux;
+#[cfg(windows)]
+const HERE: System = System::Windows;
+#[cfg(target_os = "macos")]
+const HERE: System = System::Macos;
+
 /// Everything decided before memory is mapped: the linker directives, the build tag, and what
 /// the objects ask for against `grant`. The answer is what the node asks for.
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Report, String> {
-    crate::directives::check(objects)?;
-    let report = inspect(objects)?;
+    planned(objects, rt, grant).map(|(_, report)| report)
+}
+
+/// r8/M: [`check`] on the plan that the link then uses, so a load parses its objects once. The
+/// names classified are those the plan binds: what the image can reach is what the gate read.
+/// A refusal's chains (`because`) parse `objects` again: the plan has dropped the sections and
+/// relocations no entry reaches and rewritten the unwind tables, which the explanation reads.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+fn check_plan(objects: &[&[u8]], plan: &Native, rt: &crate::Runtime, grant: Caps) -> Result<Report, String> {
+    let report = Report::of(plan.asked(), HERE);
+    crate::profile::lap("classify");
     match (runtime_tag(rt), &report.tag) {
         (Some(want), Some(have)) if want == *have => {}
         (Some(want), Some(have)) => return Err(format!("the object was compiled for the runtime build `{have}`; this runtime is `{want}`")),
@@ -827,6 +850,17 @@ pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Repo
         Some(refusal) => Err(format!("{refusal}{}", because(objects, &report, grant))),
         None => Ok(report),
     }
+}
+
+/// The plan of `objects` and what they ask for, checked against `grant`: the directives first,
+/// then one parse.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+fn planned<'a>(objects: &[&'a [u8]], rt: &crate::Runtime, grant: Caps) -> Result<(Native<'a>, Report), String> {
+    crate::directives::check(objects)?;
+    crate::profile::lap("directives");
+    let plan = Native::new(objects)?;
+    let report = check_plan(objects, &plan, rt, grant)?;
+    Ok((plan, report))
 }
 
 /// Link a node's objects into this process when `grant` holds every class they ask for. A
@@ -844,8 +878,8 @@ pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bo
     if grant.has(Class::System) {
         return Err("the system grant comes with the libraries a bundle names: `load_granted`".into());
     }
-    let report = check(objects, rt, grant)?;
-    Ok((crate::Image::load_with(objects, rt, unwind)?, report))
+    let (plan, report) = planned(objects, rt, grant)?;
+    Ok((crate::Image::load_plan(plan, rt, unwind, false, None)?, report))
 }
 
 /// [`load`] for a bundle whose grant holds `system`: its `system` names are bound from `libraries`
@@ -853,8 +887,8 @@ pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bo
 /// place. Every other rule of `load` holds unchanged.
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn load_granted(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, libraries: &crate::Libraries) -> Result<(crate::Image, Report), String> {
-    let report = check(objects, rt, grant)?;
-    Ok((crate::Image::load_granted(objects, rt, libraries)?, report))
+    let (plan, report) = planned(objects, rt, grant)?;
+    Ok((crate::Image::load_plan(plan, rt, true, false, Some(libraries))?, report))
 }
 
 #[cfg(test)]

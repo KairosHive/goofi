@@ -588,6 +588,11 @@ impl<'a> Plan<'a> {
         self.outside.iter().chain(&self.slots).copied()
     }
 
+    /// The names the capability gate reads: on COFF every outside name.
+    pub fn asked(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.undefined()
+    }
+
     fn inside(&self, base: u64, object: usize, symbol: usize) -> Result<u64, String> {
         let o = &self.objects[object];
         let s = o.symbols.get(symbol).and_then(Option::as_ref).ok_or("a relocation names no symbol")?;
@@ -1236,7 +1241,12 @@ pub mod os {
         }
 
         fn load_placed(objects: &[&[u8]], rt: &Runtime, unwind: bool, far: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
-            let mut plan = Plan::new(objects)?;
+            Image::load_plan(Plan::new(objects)?, rt, unwind, far, libs)
+        }
+
+        /// r8/M: map and link a plan that the capability gate has read (`caps::load`): one
+        /// parse for the check and the link.
+        pub(crate) fn load_plan(mut plan: Plan, rt: &Runtime, unwind: bool, far: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
             let here = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
             if plan.arch != here {
                 return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));

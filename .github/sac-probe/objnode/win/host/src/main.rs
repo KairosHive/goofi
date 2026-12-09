@@ -89,7 +89,7 @@ fn main() {
         ["bench-child", ref rest @ ..] => bench::child(rest),
         ["wrap", ..] => wrap::run(&args[1..]),
         ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
-        ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {
@@ -149,6 +149,12 @@ mod probe {
     /// archive reader: no tool runs), and every file a `.list` there names, one path a line
     /// (r6/B: the rlibs of a crate the wrapper built, read after cargo wrote them).
     pub(crate) fn read(path: &str) -> Result<Vec<Vec<u8>>, String> {
+        read_files(&inputs(path)?)
+    }
+
+    /// r8/M: the files of a node, in the order the loader reads them: each `.o` and `.rlib` of
+    /// the directory, sorted, a `.list` replaced by the files it names.
+    pub(crate) fn inputs(path: &str) -> Result<Vec<std::path::PathBuf>, String> {
         let path = Path::new(path);
         let mut files: Vec<std::path::PathBuf> = if path.is_dir() {
             std::fs::read_dir(path).map_err(|e| e.to_string())?.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o" || x == "rlib" || x == "list")).collect()
@@ -168,15 +174,18 @@ mod probe {
                 named.push(f);
             }
         }
-        let files = named;
+        Ok(named)
+    }
+
+    /// The objects of `files`: each `.o` file, and the `.o` members of each `.rlib`.
+    pub(crate) fn read_files(files: &[std::path::PathBuf]) -> Result<Vec<Vec<u8>>, String> {
         let mut out = Vec::new();
-        for f in &files {
-            let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        for f in files {
             if f.extension().is_some_and(|x| x == "rlib") {
-                let members = objload::archive::objects(&bytes).map_err(|e| format!("{}: {e}", f.display()))?;
-                out.extend(members.into_iter().map(|(_, data)| data.to_vec()));
+                // r8/M: the objects of the archive alone, not its metadata.
+                out.extend(objload::archive::read_objects(f).map_err(|e| format!("{}: {e}", f.display()))?);
             } else {
-                out.push(bytes);
+                out.push(std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?);
             }
         }
         Ok(out)

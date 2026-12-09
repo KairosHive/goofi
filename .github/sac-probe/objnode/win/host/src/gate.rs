@@ -54,6 +54,10 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         // r8/J
         ["binds", libs, names] => binds(libs, names),
         ["names", rt, ref rest @ ..] => names(rt, rest),
+        // r8/M
+        ["loadtime", libs, grant, rt, node, input] => loadtime(libs, grant, rt, node, input),
+        ["libtime", file, input] => libtime(file, input),
+        ["loadtwice", libs, grant, rt, node, input, rt2, change] => loadtwice(libs, grant, rt, node, input, rt2, change),
         _ => Err("usage: objhost tag <rt> | grant <classes> <rt> <node> | trace <rt> <node> [unnamed] | rss <rt> <node> <n> | memfd <rt> <node>".into()),
     }
 }
@@ -322,6 +326,220 @@ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<Str
         }
     }
 }
+
+// ---- r8/M begin: where the time of one load goes ----
+/// The phases of one load as one line: `LOADTIME <total> ms :: <phase> <ms>, ...`, then the reply
+/// of one call with `input` (outside the time). The total runs from the first read of a node file
+/// to the entry's address; the runtime library is opened before (goofi opens it once at boot).
+fn loadtime(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<String, String> {
+    let grant = Caps::parse_grant(grant)?;
+    let input = inputs(input)?;
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    objload::profile::start();
+    let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
+    objload::profile::lap("libraries");
+    let files = crate::probe::read(node)?;
+    objload::profile::lap("read");
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let loaded = match &granted {
+        Some(libraries) => objload::load_granted(&slices, &rt, grant, libraries),
+        None => objload::load(&slices, &rt, grant),
+    };
+    let (image, report) = match loaded {
+        Ok(loaded) => loaded,
+        Err(why) => return Ok(format!("REFUSED: {why}")),
+    };
+    let entry = image.symbol("probe_node").ok_or("the object does not define `probe_node`")?;
+    objload::profile::lap("entry");
+    let laps = objload::profile::take();
+    let total: f64 = laps.iter().map(|(_, d)| d.as_secs_f64() * 1e3).sum();
+    let split: Vec<String> = laps.iter().map(|(p, d)| format!("{p} {:.3}", d.as_secs_f64() * 1e3)).collect();
+    Ok(format!("LOADTIME {total:.3} ms :: {} :: asks `{}`, {} objects :: call {input:?} -> {}", split.join(", "), report.caps(), files.len(), call_entry(entry, &input)?))
+}
+
+/// Two loads of `node` in this process through one [`objload::cache::Memo`], each as one
+/// `LOADTIME` line that ends with `memo used`, `memo kept` (a load the memo then holds) or
+/// `memo not kept (why)`. Between the two: with `rt2` other than `-`, the second load is against
+/// that runtime (opened beside the first); with `change` other than `-` (`<file>:<from>:<to>`,
+/// two texts of one length), every `from` in the file becomes `to`, its modification time is set
+/// back to what it was, and the second load waits [`objload::cache::SETTLE`] first, so that the
+/// key differs by the change time alone. This is the fixture of the claim that a changed byte
+/// misses. With `change` as `grant=<classes>`, the second load has that grant: a memo hit is
+/// checked against it.
+fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &str, change: &str) -> Result<String, String> {
+    let mut grant = Caps::parse_grant(grant)?;
+    let input = inputs(input)?;
+    let first = runtime(rt)?;
+    rt_call(&first, "probe_rt_quiet");
+    let second = if rt2 == "-" { None } else { Some(runtime(rt2)?) };
+    let mut memo = objload::cache::Memo::default();
+    let mut lines = Vec::new();
+    for round in 0..2 {
+        if let (1, Some(second)) = (round, change.strip_prefix("grant=")) {
+            grant = Caps::parse_grant(second)?;
+        } else if round == 1 && change != "-" {
+            let (file, from, to) = change.split_once(':').and_then(|(f, rest)| Some((f, rest.split_once(':')?))).map(|(f, (a, b))| (f, a, b)).ok_or("change is <file>:<from>:<to>")?;
+            edit_keep_mtime(file, from.as_bytes(), to.as_bytes())?;
+            std::thread::sleep(objload::cache::SETTLE + std::time::Duration::from_millis(100));
+        }
+        let rt = if round == 1 { second.as_ref().unwrap_or(&first) } else { &first };
+        let cpu = thread_cpu();
+        objload::profile::start();
+        let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
+        objload::profile::lap("libraries");
+        let paths = crate::probe::inputs(node)?;
+        let key = objload::cache::Memo::key(&paths, rt, libs, std::time::SystemTime::now())?;
+        objload::profile::lap("key");
+        let (linked, said) = match key.as_deref().and_then(|k| memo.get(k, grant)) {
+            Some(Ok(linked)) => (linked, "memo used".to_string()),
+            Some(Err(why)) => {
+                lines.push(format!("REFUSED: {why} :: memo used"));
+                continue;
+            }
+            None => {
+                let files = crate::probe::read_files(&paths)?;
+                objload::profile::lap("read");
+                let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+                let loaded = match &granted {
+                    Some(libraries) => objload::load_granted(&slices, rt, grant, libraries),
+                    None => objload::load(&slices, rt, grant),
+                };
+                let (image, report) = match loaded {
+                    Ok(loaded) => loaded,
+                    Err(why) => {
+                        lines.push(format!("REFUSED: {why} :: memo missed"));
+                        continue;
+                    }
+                };
+                let linked = objload::cache::Linked { image, report };
+                match key {
+                    Some(key) => (memo.put(key, linked), "memo kept".to_string()),
+                    None => (std::rc::Rc::new(linked), "memo not kept (no key: a file changed in the last seconds, or the system has no change time)".to_string()),
+                }
+            }
+        };
+        let entry = linked.image.symbol("probe_node").ok_or("the object does not define `probe_node`")?;
+        objload::profile::lap("entry");
+        let laps = objload::profile::take();
+        let cpu = cpu.zip(thread_cpu()).map_or(String::new(), |(a, b)| format!(" (cpu {:.3} ms)", b - a));
+        let total: f64 = laps.iter().map(|(_, d)| d.as_secs_f64() * 1e3).sum();
+        let split: Vec<String> = laps.iter().map(|(p, d)| format!("{p} {:.3}", d.as_secs_f64() * 1e3)).collect();
+        lines.push(format!("LOADTIME {total:.3} ms{cpu} :: {} :: {said} :: asks `{}` :: call {input:?} -> {}", split.join(", "), linked.report.caps(), call_entry(entry, &input)?));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The processor time of this thread in milliseconds, where the system answers it: beside a
+/// wall time, it shows a run that waited for a processor.
+#[cfg(unix)]
+fn thread_cpu() -> Option<f64> {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `t` is a valid timespec for the call to fill.
+    (unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0).then(|| t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6)
+}
+
+#[cfg(not(unix))]
+fn thread_cpu() -> Option<f64> {
+    None
+}
+
+/// The fixture's edit: every `from` in `file` becomes `to` (one length), and the modification
+/// time is set back, as a deliberate edit would leave it.
+fn edit_keep_mtime(file: &str, from: &[u8], to: &[u8]) -> Result<(), String> {
+    if from.len() != to.len() || from.is_empty() {
+        return Err("the change keeps the length".into());
+    }
+    let modified = std::fs::metadata(file).and_then(|m| m.modified()).map_err(|e| format!("{file}: {e}"))?;
+    let mut bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    let mut count = 0;
+    let mut i = 0;
+    while i + from.len() <= bytes.len() {
+        if &bytes[i..i + from.len()] == from {
+            bytes[i..i + from.len()].copy_from_slice(to);
+            count += 1;
+            i += from.len();
+        } else {
+            i += 1;
+        }
+    }
+    if count == 0 {
+        return Err(format!("{file} does not hold the text to change"));
+    }
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(file).map_err(|e| format!("{file}: {e}"))?;
+    f.write_all(&bytes).map_err(|e| format!("{file}: {e}"))?;
+    f.set_modified(modified).map_err(|e| format!("{file}: {e}"))
+}
+
+/// The control of `loadtime`: today's form, the library opened by the system loader and its entry
+/// looked up: `LOADTIME <total> ms :: open <ms>, entry <ms>`, then one call.
+#[cfg(unix)]
+fn libtime(file: &str, input: &str) -> Result<String, String> {
+    let input = inputs(input)?;
+    let path = std::ffi::CString::new(std::path::absolute(file).map_err(|e| e.to_string())?.into_os_string().into_encoded_bytes()).map_err(|e| e.to_string())?;
+    objload::profile::start();
+    // SAFETY: a NUL-terminated path; the library is today's form of a probe node.
+    let module = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    if module.is_null() {
+        return Err(format!("the system did not load {file}"));
+    }
+    objload::profile::lap("open");
+    // SAFETY: a lookup in the handle just opened.
+    let table = unsafe { libc::dlsym(module, c"probe_node".as_ptr()) };
+    if table.is_null() {
+        return Err(format!("{file} has no `probe_node`"));
+    }
+    objload::profile::lap("entry");
+    let laps = objload::profile::take();
+    let total: f64 = laps.iter().map(|(_, d)| d.as_secs_f64() * 1e3).sum();
+    let split: Vec<String> = laps.iter().map(|(p, d)| format!("{p} {:.3}", d.as_secs_f64() * 1e3)).collect();
+    // SAFETY: the probe's quiet switch takes nothing, when the library has it.
+    unsafe {
+        let quiet = libc::dlsym(module, c"probe_quiet".as_ptr());
+        if !quiet.is_null() {
+            std::mem::transmute::<*mut c_void, extern "C" fn()>(quiet)();
+        }
+    }
+    Ok(format!("LOADTIME {total:.3} ms :: {} :: call {input:?} -> {}", split.join(", "), call_entry(table as *const u8, &input)?))
+}
+
+#[cfg(windows)]
+fn libtime(file: &str, input: &str) -> Result<String, String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+    let input = inputs(input)?;
+    let wide: Vec<u16> = std::path::absolute(file).map_err(|e| e.to_string())?.as_os_str().encode_wide().chain(Some(0)).collect();
+    objload::profile::start();
+    // SAFETY: a NUL-terminated path; the library is today's form of a probe node.
+    let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if module.is_null() {
+        return Err(format!("Windows did not load {file}"));
+    }
+    objload::profile::lap("open");
+    // SAFETY: a lookup in the module just loaded.
+    let table = unsafe { GetProcAddress(module, c"probe_node".as_ptr().cast()) };
+    if table.is_null() {
+        return Err(format!("{file} has no `probe_node`"));
+    }
+    objload::profile::lap("entry");
+    let laps = objload::profile::take();
+    let total: f64 = laps.iter().map(|(_, d)| d.as_secs_f64() * 1e3).sum();
+    let split: Vec<String> = laps.iter().map(|(p, d)| format!("{p} {:.3}", d.as_secs_f64() * 1e3)).collect();
+    // SAFETY: the probe's quiet switch takes nothing, when the library has it.
+    unsafe {
+        let quiet = GetProcAddress(module, c"probe_quiet".as_ptr().cast());
+        if !quiet.is_null() {
+            std::mem::transmute::<*mut c_void, extern "C" fn()>(quiet)();
+        }
+    }
+    Ok(format!("LOADTIME {total:.3} ms :: {} :: call {input:?} -> {}", split.join(", "), call_entry(table as *const u8, &input)?))
+}
+// ---- r8/M end ----
 
 #[cfg(unix)]
 fn cdylib(file: &str, input: &str) -> Result<String, String> {

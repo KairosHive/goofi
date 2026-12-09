@@ -51,8 +51,11 @@ fn elf(b: Bytes) -> Result<Option<String>, String> {
     let names = b.u64(shoff.checked_add(shstrndx.checked_mul(64).ok_or("section index overflow")?).ok_or("section table overflow")? + 24)? as usize;
     for i in 0..shnum {
         let h = shoff + i * 64;
-        let (name, kind) = (b.cstr(names + b.u32(h)? as usize)?, b.u32(h + 4)?);
-        if matches!(kind, SHT_LLVM_LINKER_OPTIONS | SHT_LLVM_DEPENDENT_LIBRARIES) || name == ".deplibs" || name == ".linker-options" {
+        // r8/M: the name's bytes are compared in place; a text is made only for the refusal.
+        let (at, kind) = (names + b.u32(h)? as usize, b.u32(h + 4)?);
+        let raw = b.0.get(at..).ok_or("string offset past the end")?;
+        if matches!(kind, SHT_LLVM_LINKER_OPTIONS | SHT_LLVM_DEPENDENT_LIBRARIES) || raw.starts_with(b".deplibs\0") || raw.starts_with(b".linker-options\0") {
+            let name = b.cstr(at)?;
             let (off, size) = (b.u64(h + 24)? as usize, b.u64(h + 32)? as usize);
             return Ok(Some(format!("`{}` in section `{name}`", shown(b.at(off, size)?))));
         }

@@ -396,6 +396,10 @@ pub mod os {
         /// re-export), each by the address of its Mach-O header.
         #[cfg(target_os = "macos")]
         allowed: Vec<(usize, super::dylib::Allowed)>,
+        /// r8/M: the real path of each library, read once at `open` (a lookup read them again for
+        /// every name it bound).
+        #[cfg(not(target_os = "macos"))]
+        real: Vec<std::path::PathBuf>,
     }
 
     impl Drop for Libraries {
@@ -436,12 +440,16 @@ pub mod os {
             #[cfg(target_os = "macos")]
             let allowed = macos::allowed(&libs)?;
             let keys: Vec<String> = libs.iter().map(|(full, _)| super::checked::key(full)).collect();
+            #[cfg(not(target_os = "macos"))]
+            let real = libs.iter().filter_map(|(full, _)| std::fs::canonicalize(full).ok()).collect();
             super::grant(&keys);
             Ok(Libraries {
                 libs,
                 keys,
                 #[cfg(target_os = "macos")]
                 allowed,
+                #[cfg(not(target_os = "macos"))]
+                real,
             })
         }
 
@@ -550,7 +558,7 @@ pub mod os {
                 return true;
             }
             let Ok(real) = std::fs::canonicalize(&p.file) else { return false };
-            super::linux::of_system(&p.file) && self.libs.iter().any(|(path, _)| std::fs::canonicalize(path).is_ok_and(|q| q == real))
+            super::linux::of_system(&p.file) && self.real.contains(&real)
         }
     }
 

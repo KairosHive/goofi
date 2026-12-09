@@ -933,6 +933,11 @@ impl<'a> Plan<'a> {
         self.outside.iter().map(|o| o.0)
     }
 
+    /// The names the capability gate reads: on Mach-O every outside name.
+    pub fn asked(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.undefined()
+    }
+
     /// Write the image into `image` (`size()` bytes, zeroed): the text at `text_base`, the data
     /// (everything from offset `self.text`) at `data_base`.
     pub fn write(&self, text_base: u64, data_base: u64, image: &mut [u8], host: &mut dyn Host) -> Result<Linked, String> {
@@ -1731,7 +1736,12 @@ pub mod os {
         }
 
         fn load_full(objects: &[&[u8]], rt: &Runtime, unwind: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
-            let mut plan = Plan::new(objects)?;
+            Image::load_plan(Plan::new(objects)?, rt, unwind, false, libs)
+        }
+
+        /// r8/M: map and link a plan that the capability gate has read (`caps::load`): one
+        /// parse for the check and the link. (`_memfd`: an option of the ELF backend alone.)
+        pub(crate) fn load_plan(mut plan: Plan, rt: &Runtime, unwind: bool, _memfd: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
             let here = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
             if plan.arch != here {
                 return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));

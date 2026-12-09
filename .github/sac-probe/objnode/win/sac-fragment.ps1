@@ -167,6 +167,9 @@ try {
     Say "objgpu: the fragment was not loaded: $($_ | Out-String)"
     function ObjGpu-Prepare { }
     function ObjGpu-Run { }
+    # ---- r8/M begin ----
+    function ObjGpu-LoadTime { }
+    # ---- r8/M end ----
 }
 # ---- r7/G end ----
 
@@ -488,6 +491,9 @@ function ObjNode-Run([string]$when) {
     # ---- r7/G begin ----
     try { ObjGpu-Run $when $hostExe $rt } catch { Say "objgpu: the run part FAILED :: $($_ | Out-String)" }
     # ---- r7/G end ----
+    # ---- r8/M begin ----
+    try { ObjGpu-LoadTime $when $hostExe $rt } catch { Say "objgpu r8/M: the load-time part FAILED :: $($_ | Out-String)" }
+    # ---- r8/M end ----
     # ---- r7/H begin ----
     try { ObjReach-Run $when $hostExe $rt } catch { Say "objreach: the run part FAILED :: $($_ | Out-String)" }
     # ---- r7/H end ----

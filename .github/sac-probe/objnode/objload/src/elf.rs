@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use crate::{a64, up, Arch, Buf, Bytes, Stats, PAGE};
+use crate::{a64, up, Arch, Buf, Bytes, Map, Stats, PAGE};
 
 /// The grain of the image's three zones: each starts on a page of the largest size its system
 /// may run with, so a protection set on one zone never covers the next. Linux on AArch64 runs
@@ -190,8 +190,36 @@ struct Object<'a> {
     bytes: Bytes<'a>,
     sections: Vec<Section<'a>>,
     symbols: Vec<Symbol<'a>>,
+    /// The relocations of the kept sections, once `collect` has run (before: none).
     relas: Vec<Rela>,
+    /// r8/M: for each section, the relocation section that applies to it, if it is loaded and
+    /// has one. The entries are read when the section is kept (`collect`), not before: the
+    /// loader reads no relocation of a section that no entry reaches.
+    rela_of: Vec<Option<usize>>,
+    /// The object names the runtime build tag (an undefined symbol with a tag's name).
+    names_tag: bool,
 }
+
+/// The relocations of section `rela` (an `SHT_RELA` section of `object`), appended to `out`.
+fn read_relas(object: &Object, rela: usize, out: &mut Vec<Rela>) -> Result<(), String> {
+    let (b, s) = (object.bytes, &object.sections[rela]);
+    let table = b.at(s.off, s.size)?;
+    out.reserve(table.len() / 24);
+    for r in table.chunks_exact(24) {
+        let word = |at: usize| u64::from_le_bytes(r[at..at + 8].try_into().unwrap());
+        let info = word(8);
+        let sym = (info >> 32) as usize;
+        if sym >= object.symbols.len() {
+            return Err("a relocation names no symbol".into());
+        }
+        out.push(Rela { target: s.info, offset: word(0) as usize, kind: info as u32, sym, addend: word(16) as i64 });
+    }
+    Ok(())
+}
+
+/// r8/M: the call sites of rewritten thread-local sequences, by object and image offset (a list
+/// searched for each relocation was linear in the number of rewrites).
+type Sites = std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<crate::Fx>>;
 
 /// What a relocation's symbol is, once the objects are seen together.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -285,8 +313,8 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
         }
         symbols.push(Symbol { name: b.cstr(strings + b.u32(s)? as usize)?, bind: info >> 4, kind: info & 0xf, shndx, value: b.u64(s + 8)? as usize, size: b.u64(s + 16)? as usize, other: b.u8(s + 5)? });
     }
-    let mut relas = Vec::new();
-    for s in &sections {
+    let mut rela_of = vec![None; sections.len()];
+    for (i, s) in sections.iter().enumerate() {
         let loaded = sections.get(s.info).is_some_and(|t| t.zone != Zone::None);
         if s.kind == SHT_REL && loaded {
             return Err(format!("`{}`: relocations without addends are not used on x86-64 or AArch64", s.name));
@@ -295,21 +323,16 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
             continue;
         }
         b.at(s.off, s.size)?;
-        for i in 0..s.size / 24 {
-            let r = s.off + i * 24;
-            let info = b.u64(r + 8)?;
-            let sym = (info >> 32) as usize;
-            if sym >= symbols.len() {
-                return Err("a relocation names no symbol".into());
-            }
-            relas.push(Rela { target: s.info, offset: b.u64(r)? as usize, kind: info as u32, sym, addend: b.u64(r + 16)? as i64 });
+        if rela_of[s.info].replace(i).is_some() {
+            return Err(format!("section {} has two relocation sections", s.info));
         }
     }
-    Ok((Object { bytes: b, sections, symbols, relas }, this))
+    let names_tag = symbols.iter().any(|s| s.shndx == SHN_UNDEF && crate::reach::loader_reads(s.name));
+    Ok((Object { bytes: b, sections, symbols, relas: Vec::new(), rela_of, names_tag }, this))
 }
 
 /// Give `key` the next number of `map`, once.
-fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
+fn add<K: std::hash::Hash + Eq>(map: &mut Map<K, usize>, key: K) {
     let n = map.len();
     map.entry(key).or_insert(n);
 }
@@ -344,9 +367,21 @@ fn records(bytes: &[u8]) -> Option<Vec<Record>> {
     out.iter().all(|r| r.cie.is_none_or(|c| out.iter().any(|q| q.start == c && q.cie.is_none()))).then_some(out)
 }
 
-/// r7/H: keep the sections the entries reach (`reach`), leave the others out (`Zone::None`), drop
-/// their relocations, and take the entries of dropped functions out of each `.eh_frame`. The
-/// count of loadable sections left out.
+/// The symbol of the first relocation at `offset` in `relocs` (offset, symbol), which is sorted by
+/// offset and otherwise in the object's order.
+fn first_at(relocs: &[(usize, usize)], offset: usize) -> Option<usize> {
+    relocs.get(relocs.partition_point(|q| q.0 < offset)).filter(|q| q.0 == offset).map(|q| q.1)
+}
+
+/// The record of `records` (in order of their starts) that holds `offset`.
+fn record_at(records: &[Record], offset: usize) -> Option<&Record> {
+    let i = records.partition_point(|q| q.start <= offset).checked_sub(1)?;
+    records.get(i).filter(|q| offset < q.start + q.len)
+}
+
+/// r7/H: keep the sections the entries reach (`reach`), leave the others out (`Zone::None`), keep
+/// the relocations of kept sections alone, and take the entries of dropped functions out of each
+/// `.eh_frame`. The count of loadable sections left out, and the kept sections.
 ///
 /// ELF rules beside "a relocation keeps its target":
 /// - Roots: a section that defines a global of default or protected visibility that is an entry
@@ -361,15 +396,45 @@ fn records(bytes: &[u8]) -> Option<Vec<Record>> {
 ///   functions, and CIEs no kept FDE uses, are taken out.
 /// - Thread-local data (`.tdata`, `.tbss`) is kept by the relocations of its accesses
 ///   (`R_X86_64_TLSGD`, `DTPOFF`, `TLSDESC`), as any section.
-fn collect(objects: &mut [Object], globals: &HashMap<&str, (usize, usize)>) -> Result<usize, String> {
-    let (graph, first, frames) = graph(objects, globals, false)?;
+///
+/// r8/M: the mark reads the relocations of a section when it keeps it, so the relocations of a
+/// dropped section are never read.
+fn collect(objects: &mut [Object], globals: &Map<&str, (usize, usize)>) -> Result<usize, String> {
+    let (graph, first, frames, plain) = graph(objects, globals, false)?;
     let home = |o: usize, sym: usize| home(objects, &first, globals, o, sym);
-    let kept = graph.mark();
+    let owner = |g: usize| -> (usize, usize) {
+        let o = first.partition_point(|f| *f <= g) - 1;
+        (o, g - first[o])
+    };
+    // The relocations of each kept plain section, read once, by object and section.
+    let mut read: Vec<Map<usize, Vec<Rela>>> = (0..objects.len()).map(|_| Map::default()).collect();
+    let mut read_err = None;
+    let kept = graph.mark_with(|g, out| {
+        let (o, i) = owner(g);
+        let object = &objects[o];
+        let (Some(rela), true) = (object.rela_of[i], plain[g]) else { return };
+        let mut relas = Vec::new();
+        if let Err(e) = read_relas(object, rela, &mut relas) {
+            read_err.get_or_insert(e);
+            return;
+        }
+        out.extend(relas.iter().filter_map(|r| home(o, r.sym)));
+        read[o].insert(i, relas);
+    });
+    if let Some(e) = read_err {
+        return Err(e);
+    }
 
     // Each `.eh_frame`: the FDEs of kept functions, and the CIEs they use, in their order.
     // The function of each FDE, read before the objects change.
-    let homes: Vec<Vec<Option<usize>>> = frames.iter().map(|(o, i, records)| records.iter().map(|rec| objects[*o].relas.iter().find(|q| q.target == *i && q.offset == rec.start + 8).and_then(|q| home(*o, q.sym))).collect()).collect();
-    for ((o, i, records), homes) in frames.into_iter().zip(homes) {
+    let homes: Vec<Vec<Option<usize>>> = frames
+        .iter()
+        .map(|(o, _, records, relas)| {
+            let relocs = by_offset(relas);
+            records.iter().map(|rec| first_at(&relocs, rec.start + 8).and_then(|sym| home(*o, sym))).collect()
+        })
+        .collect();
+    for ((o, i, records, mut relas), homes) in frames.into_iter().zip(homes) {
         let object = &mut objects[o];
         let live: Vec<bool> = records.iter().zip(&homes).map(|(r, h)| r.cie.is_some() && h.is_some_and(|h| kept[h])).collect();
         let used_cie = |c: usize| records.iter().zip(&live).any(|(r, l)| *l && r.cie == Some(c));
@@ -386,22 +451,18 @@ fn collect(objects: &mut [Object], globals: &HashMap<&str, (usize, usize)>) -> R
             }
             moved.push((r.start, r.len, at));
         }
-        object.relas.retain_mut(|q| {
-            if q.target != i {
-                return true;
+        relas.retain_mut(|q| match record_at_moved(&moved, q.offset) {
+            Some(m) => {
+                q.offset = q.offset - m.0 + m.2;
+                true
             }
-            match moved.iter().find(|m| q.offset >= m.0 && q.offset < m.0 + m.1) {
-                Some(m) => {
-                    q.offset = q.offset - m.0 + m.2;
-                    true
-                }
-                None => false,
-            }
+            None => false,
         });
         let s = &mut object.sections[i];
         if moved.iter().any(|m| records.iter().any(|r| r.start == m.0 && r.cie.is_some())) {
             s.size = new.len();
             s.owned = Some(new);
+            read[o].insert(i, relas);
         } else {
             s.zone = Zone::None;
         }
@@ -415,15 +476,31 @@ fn collect(objects: &mut [Object], globals: &HashMap<&str, (usize, usize)>) -> R
                 dropped += 1;
             }
         }
-        let sections = &object.sections;
-        object.relas.retain(|r| sections[r.target].zone != Zone::None);
+        // The relocations of the loaded sections, in the order of their relocation sections.
+        let mut done: Vec<(usize, Vec<Rela>)> = read[o].drain().filter(|(i, _)| object.sections[*i].zone != Zone::None).map(|(i, relas)| (object.rela_of[i].unwrap_or(usize::MAX), relas)).collect();
+        done.sort_unstable_by_key(|d| d.0);
+        object.relas = done.into_iter().flat_map(|d| d.1).collect();
     }
     Ok(dropped)
 }
 
+/// The kept record of an `.eh_frame` (start, length, new start) that holds `offset`; `moved` is
+/// in order of the old starts.
+fn record_at_moved(moved: &[(usize, usize, usize)], offset: usize) -> Option<(usize, usize, usize)> {
+    let i = moved.partition_point(|m| m.0 <= offset).checked_sub(1)?;
+    moved.get(i).copied().filter(|m| offset < m.0 + m.1)
+}
+
+/// (offset, symbol) of each relocation, sorted by offset and otherwise in the object's order.
+fn by_offset(relas: &[Rela]) -> Vec<(usize, usize)> {
+    let mut relocs: Vec<(usize, usize)> = relas.iter().map(|q| (q.offset, q.sym)).collect();
+    relocs.sort_by_key(|q| q.0);
+    relocs
+}
+
 /// The section that defines what symbol `sym` of object `o` names, if the image holds it.
 /// `first`: the graph number of each object's section 0.
-fn home(objects: &[Object], first: &[usize], globals: &HashMap<&str, (usize, usize)>, o: usize, sym: usize) -> Option<usize> {
+fn home(objects: &[Object], first: &[usize], globals: &Map<&str, (usize, usize)>, o: usize, sym: usize) -> Option<usize> {
     let s = &objects[o].symbols[sym];
     let (o, shndx) = if s.shndx != SHN_UNDEF {
         (o, s.shndx)
@@ -434,13 +511,16 @@ fn home(objects: &[Object], first: &[usize], globals: &HashMap<&str, (usize, usi
     (shndx != SHN_ABS && shndx != SHN_UNDEF).then(|| first[o] + shndx as usize)
 }
 
-/// The FDE records of each parsed `.eh_frame`: (object, section, records).
-type Frames = Vec<(usize, usize, Vec<Record>)>;
+/// The FDE records of each parsed `.eh_frame`: (object, section, records, its relocations).
+type Frames = Vec<(usize, usize, Vec<Record>, Vec<Rela>)>;
 
 /// The reach graph of `objects` (see `collect`), the graph number of each object's section 0,
-/// and the parsed `.eh_frame` records. `explain`: also record which section names each outside
-/// name (r8/L, `why`).
-fn graph(objects: &[Object], globals: &HashMap<&str, (usize, usize)>, explain: bool) -> Result<(crate::reach::Graph, Vec<usize>, Frames), String> {
+/// the parsed `.eh_frame` records, and for each section whether its relocations are plain edges
+/// (not an `.eh_frame` this loader splits). `explain`: also record which section names each
+/// outside name (r8/L, `why`), and read every relocation as an edge now. r8/M: without
+/// `explain`, the edges of plain relocations are left to the mark (`collect`), which reads them
+/// only for a kept section.
+fn graph(objects: &[Object], globals: &Map<&str, (usize, usize)>, explain: bool) -> Result<(crate::reach::Graph, Vec<usize>, Frames, Vec<bool>), String> {
     use crate::reach::Via;
     let mut first = Vec::with_capacity(objects.len());
     let mut n = 0;
@@ -456,14 +536,21 @@ fn graph(objects: &[Object], globals: &HashMap<&str, (usize, usize)>, explain: b
     };
     let mut graph = if explain { crate::reach::Graph::explaining(n) } else { crate::reach::Graph::new(n) };
     let mut frames: Frames = Vec::new();
+    let mut plain = vec![true; n];
     for (o, object) in objects.iter().enumerate() {
         let base = first[o];
-        let mut parsed: HashMap<usize, Vec<Record>> = HashMap::new();
+        // Each `.eh_frame` this loader splits: its records and relocations.
+        let mut parsed: Map<usize, (Vec<Record>, Vec<Rela>)> = Map::default();
         for (i, s) in object.sections.iter().enumerate() {
             if s.unwind && s.zone != Zone::None {
                 match object.bytes.at(s.off, s.size).ok().and_then(records) {
                     Some(r) => {
-                        parsed.insert(i, r);
+                        let mut relas = Vec::new();
+                        if let Some(rela) = object.rela_of[i] {
+                            read_relas(object, rela, &mut relas)?;
+                        }
+                        plain[base + i] = false;
+                        parsed.insert(i, (r, relas));
                     }
                     None => graph.root(base + i),
                 }
@@ -490,55 +577,75 @@ fn graph(objects: &[Object], globals: &HashMap<&str, (usize, usize)>, explain: b
                 graph.entry(base + s.shndx as usize);
             }
         }
-        for r in &object.relas {
-            let target = home(o, r.sym);
-            if target.is_none() && crate::reach::loader_reads(object.symbols[r.sym].name) {
-                graph.root(base + r.target);
+        // The plain relocations: read now to explain, or for the roots of an object that names
+        // the build tag (a section that names it is a root).
+        if explain || object.names_tag {
+            let mut relas = Vec::new();
+            for (i, rela) in object.rela_of.iter().enumerate() {
+                if let (Some(rela), true) = (rela, plain[base + i]) {
+                    read_relas(object, *rela, &mut relas)?;
+                }
             }
-            let Some(records) = parsed.get(&r.target) else {
+            for r in &relas {
+                let target = home(o, r.sym);
+                if target.is_none() && crate::reach::loader_reads(object.symbols[r.sym].name) {
+                    graph.root(base + r.target);
+                }
+                if !explain {
+                    continue;
+                }
                 match target {
                     Some(t) => graph.edge(base + r.target, t),
                     None => {
-                        if let Some(name) = explain.then(|| outside(o, r.sym)).flatten() {
+                        if let Some(name) = outside(o, r.sym) {
                             graph.ask(base + r.target, name);
-                        }
-                    }
-                }
-                continue;
-            };
-            let Some(rec) = records.iter().find(|q| r.offset >= q.start && r.offset < q.start + q.len) else { continue };
-            // An FDE's function: the relocation at `pc_begin`.
-            let fde_of = |rec: &Record| object.relas.iter().find(|q| q.target == r.target && q.offset == rec.start + 8).and_then(|q| home(o, q.sym));
-            let name = explain.then(|| outside(o, r.sym)).flatten();
-            let keep = |graph: &mut crate::reach::Graph, f: usize| match (target, name) {
-                (Some(t), _) => graph.link(f, t, Via::Unwind),
-                (None, Some(name)) => graph.ask(f, name),
-                (None, None) => {}
-            };
-            match rec.cie {
-                Some(_) if r.offset == rec.start + 8 => {}
-                Some(_) => {
-                    if let Some(f) = fde_of(rec) {
-                        keep(&mut graph, f);
-                    }
-                }
-                // A CIE's relocation (the personality): kept by every function whose FDE uses it.
-                None => {
-                    for fde in records.iter().filter(|q| q.cie == Some(rec.start)) {
-                        if let Some(f) = fde_of(fde) {
-                            keep(&mut graph, f);
                         }
                     }
                 }
             }
         }
-        frames.extend(parsed.into_iter().map(|(i, r)| (o, i, r)));
+        // An FDE keeps nothing by itself; its function keeps what the FDE and its CIE name.
+        for (&i, (records, relas)) in &parsed {
+            let relocs = by_offset(relas);
+            // An FDE's function: the relocation at `pc_begin`.
+            let fde_of = |rec: &Record| first_at(&relocs, rec.start + 8).and_then(|sym| home(o, sym));
+            for r in relas {
+                let target = home(o, r.sym);
+                if target.is_none() && crate::reach::loader_reads(object.symbols[r.sym].name) {
+                    graph.root(base + i);
+                }
+                let Some(rec) = record_at(records, r.offset) else { continue };
+                let name = explain.then(|| outside(o, r.sym)).flatten();
+                let keep = |graph: &mut crate::reach::Graph, f: usize| match (target, name) {
+                    (Some(t), _) => graph.link(f, t, Via::Unwind),
+                    (None, Some(name)) => graph.ask(f, name),
+                    (None, None) => {}
+                };
+                match rec.cie {
+                    Some(_) if r.offset == rec.start + 8 => {}
+                    Some(_) => {
+                        if let Some(f) = fde_of(rec) {
+                            keep(&mut graph, f);
+                        }
+                    }
+                    // A CIE's relocation (the personality): kept by every function whose FDE uses it.
+                    None => {
+                        for fde in records.iter().filter(|q| q.cie == Some(rec.start)) {
+                            if let Some(f) = fde_of(fde) {
+                                keep(&mut graph, f);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        frames.extend(parsed.into_iter().map(|(i, (r, relas))| (o, i, r, relas)));
     }
-    Ok((graph, first, frames))
+    Ok((graph, first, frames, plain))
 }
 
 /// The parsed objects, their processor, and every global definition: name to (object, symbol).
-type Parsed<'a> = (Vec<Object<'a>>, Arch, HashMap<&'a str, (usize, usize)>);
+type Parsed<'a> = (Vec<Object<'a>>, Arch, Map<&'a str, (usize, usize)>);
 
 fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
     let mut arch = None;
@@ -548,12 +655,13 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
         arch = Some(a);
         objects.push(o);
     }
+    crate::profile::lap("parse");
     let arch = arch.ok_or("no object")?;
 
     // 1. Bind every relocation's symbol: its own object's definition, else another object's
     // global one, else a name to find outside. (A symbol two units both define, such as the
     // personality reference LLVM adds to each, is the same thing twice; each keeps its own.)
-    let mut globals: HashMap<&str, (usize, usize)> = HashMap::new();
+    let mut globals: Map<&str, (usize, usize)> = Map::default();
     for (o, object) in objects.iter().enumerate() {
         for (i, s) in object.symbols.iter().enumerate() {
             if s.bind != STB_LOCAL && s.shndx != SHN_UNDEF && !s.name.is_empty() {
@@ -574,6 +682,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
             }
         }
     }
+    crate::profile::lap("symbols");
     Ok((objects, arch, globals))
 }
 
@@ -581,7 +690,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
 /// path builds and drops, with the name of each section and the outside names it asks.
 pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
     let (objects, _, globals) = parse_all(files)?;
-    let (graph, _, _) = graph(&objects, &globals, true)?;
+    let (graph, ..) = graph(&objects, &globals, true)?;
     let mut labels = Vec::new();
     for (o, object) in objects.iter().enumerate() {
         // The named symbols of each section, in one pass.
@@ -607,14 +716,15 @@ pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
 pub struct Plan<'a> {
     pub arch: Arch,
     objects: Vec<Object<'a>>,
-    bound: Vec<HashMap<usize, Target>>,
-    globals: HashMap<&'a str, (usize, usize)>,
+    /// The target of each symbol a relocation names, by object and symbol index.
+    bound: Vec<Vec<Option<Target>>>,
+    globals: Map<&'a str, (usize, usize)>,
     outside: Vec<(&'a str, bool)>,
-    got: HashMap<Target, usize>,
+    got: Map<Target, usize>,
     /// A thread-local's descriptor: x86-64 `tls_index` pair (16 bytes); AArch64 a TLS
     /// descriptor and its pair (32 bytes).
-    pairs: HashMap<Target, usize>,
-    far: HashMap<usize, usize>,
+    pairs: Map<Target, usize>,
+    far: Map<usize, usize>,
     local_dynamic: bool,
     pub text: usize,
     pub ro: usize,
@@ -624,7 +734,7 @@ pub struct Plan<'a> {
     pairs_at: usize,
     ld_at: usize,
     /// Each runtime thread-local an emulated-TLS object names, by its outside index.
-    bridges: HashMap<usize, usize>,
+    bridges: Map<usize, usize>,
     bridges_at: usize,
     tls_size: usize,
     tls_align: usize,
@@ -650,9 +760,10 @@ impl<'a> Plan<'a> {
         let pair_len = if arch == Arch::X86_64 { 16 } else { 32 };
         // r7/H: only what the entries reach is loaded (`reach`).
         let dropped = collect(&mut objects, &globals)?;
+        crate::profile::lap("mark");
         let mut outside: Vec<(&str, bool)> = Vec::new();
-        let mut outside_index: HashMap<&str, usize> = HashMap::new();
-        let mut bound: Vec<HashMap<usize, Target>> = vec![HashMap::new(); objects.len()];
+        let mut outside_index: Map<&str, usize> = Map::default();
+        let mut bound: Vec<Vec<Option<Target>>> = objects.iter().map(|o| vec![None; o.symbols.len()]).collect();
         for (o, object) in objects.iter().enumerate() {
             for r in &object.relas {
                 let s = &object.symbols[r.sym];
@@ -670,16 +781,16 @@ impl<'a> Plan<'a> {
                     outside[at].1 &= s.bind == STB_WEAK;
                     Target::Outside(at)
                 };
-                bound[o].insert(r.sym, target);
+                bound[o][r.sym] = Some(target);
             }
         }
 
         // 2. What the relocations need beside the sections: a slot of the offset table for each
         // symbol reached through it, a descriptor for each thread-local, a stub or a veneer for
         // each call that may be out of reach.
-        let (mut got, mut pairs, mut far) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let (mut got, mut pairs, mut far) = (Map::default(), Map::default(), Map::default());
         let mut local_dynamic = false;
-        let mut bridges = HashMap::new();
+        let mut bridges = Map::default();
         for (n, (name, _)) in outside.iter().enumerate() {
             if name.starts_with(EMUTLS) {
                 add(&mut bridges, n);
@@ -687,7 +798,7 @@ impl<'a> Plan<'a> {
         }
         for (o, object) in objects.iter().enumerate() {
             for r in &object.relas {
-                let target = bound[o][&r.sym];
+                let target = bound[o][r.sym].expect("a bound symbol");
                 match (arch, r.kind, target) {
                     (Arch::X86_64, x64::R_GOTPCREL | x64::R_GOTPCRELX | x64::R_REX_GOTPCRELX, _) | (Arch::Aarch64, aa::ADR_GOT_PAGE | aa::LD64_GOT_LO12_NC, _) => add(&mut got, target),
                     (Arch::X86_64, x64::R_TLSGD, _) => add(&mut pairs, target),
@@ -746,6 +857,7 @@ impl<'a> Plan<'a> {
         if text + ro + rw >= 1 << 31 {
             return Err("the image is larger than 2 GiB".into());
         }
+        crate::profile::lap("place");
         Ok(Plan { arch, objects, bound, globals, outside, got, pairs, far, local_dynamic, text, ro, rw, stubs_at, got_at: got_at + text, pairs_at: pairs_at + text, ld_at: ld_at + text, bridges, bridges_at: bridges_at + text, tls_size, tls_align, loaded, dropped })
     }
 
@@ -789,7 +901,7 @@ impl<'a> Plan<'a> {
 
         // Symbol values.
         let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, sections: self.loaded, dropped: self.dropped, relocations: objects.iter().map(|o| o.relas.len()).sum(), got_slots: self.got.len(), tls: self.tls_size, ..Stats::default() };
-        let mut resolved: HashMap<usize, u64> = HashMap::new();
+        let mut resolved: Map<usize, u64> = Map::default();
         let outside = &self.outside;
         let mut address = |target: Target, stats: &mut Stats, host: &mut dyn Host| -> Result<u64, String> {
             match target {
@@ -879,7 +991,7 @@ impl<'a> Plan<'a> {
                     return Err(format!("relocation {} in a thread-local template", r.kind));
                 }
                 let at = object.sections[r.target].at + r.offset;
-                let value = (address(self.bound[o][&r.sym], &mut stats, host)? as i64 + r.addend) as u64;
+                let value = (address(self.bind(o, r.sym), &mut stats, host)? as i64 + r.addend) as u64;
                 template.get_mut(at..at + 8).ok_or("a relocation past its section")?.copy_from_slice(&value.to_le_bytes());
             }
         }
@@ -944,9 +1056,9 @@ impl<'a> Plan<'a> {
         }
 
         // The relocations.
-        let mut stubs_used: HashMap<usize, u64> = HashMap::new();
+        let mut stubs_used: Map<usize, u64> = Map::default();
         // The call sites of rewritten thread-local sequences: no relocation applies there.
-        let mut rewritten: Vec<(usize, usize)> = Vec::new();
+        let mut rewritten: Sites = Sites::default();
         for (o, object) in objects.iter().enumerate() {
             for r in &object.relas {
                 let section = &object.sections[r.target];
@@ -956,7 +1068,7 @@ impl<'a> Plan<'a> {
                 if r.offset + 4 > section.size || section.kind == SHT_NOBITS {
                     return Err(format!("a relocation past the end of `{}`", section.name));
                 }
-                let target = self.bound[o][&r.sym];
+                let target = self.bind(o, r.sym);
                 let site = section.at + r.offset;
                 let p = base + site as u64;
                 let (pc, a) = (p as i64, r.addend);
@@ -1082,10 +1194,11 @@ impl<'a> Plan<'a> {
         }
         stats.stubs = stubs_used.len();
 
-        // What the host may look up: the defined global symbols.
+        // What the host may look up: the defined global symbols that are entries (r8/M: what a
+        // cdylib exports, `reach::entry`; a copy of every mangled name cost a tenth of the link).
         let mut exports = HashMap::new();
         for (name, (o, i)) in &self.globals {
-            if !matches!(objects[*o].symbols[*i].kind, STT_SECTION | STT_FILE | STT_TLS) {
+            if !matches!(objects[*o].symbols[*i].kind, STT_SECTION | STT_FILE | STT_TLS) && crate::reach::entry(name) {
                 if let Ok(addr) = address(Target::Here(*o, *i), &mut stats, host) {
                     exports.insert(name.to_string(), addr);
                 }
@@ -1108,6 +1221,11 @@ impl<'a> Plan<'a> {
 }
 
 impl Plan<'_> {
+    /// What symbol `sym` of object `o`, which a relocation names, is.
+    fn bind(&self, o: usize, sym: usize) -> Target {
+        self.bound[o][sym].expect("every symbol a relocation names is bound")
+    }
+
     /// Is the relocation at `offset` of object `o`'s section `section` a call of
     /// `__tls_get_addr`, of kind `kind`.
     fn tls_call(&self, o: usize, section: usize, offset: usize, kinds: &[u32]) -> bool {
@@ -1116,7 +1234,7 @@ impl Plan<'_> {
             q.target == section
                 && q.offset == offset
                 && kinds.contains(&q.kind)
-                && match self.bound[o][&q.sym] {
+                && match self.bind(o, q.sym) {
                     Target::Outside(n) => self.outside[n].0 == "__tls_get_addr",
                     Target::Here(..) => false,
                 }
@@ -1129,7 +1247,7 @@ impl Plan<'_> {
     /// block's offset from the thread pointer, `var` the variable's offset in the block (None
     /// for local-dynamic). False when the bytes are not the standard sequence: it keeps its call.
     #[allow(clippy::too_many_arguments)]
-    fn x64_le(&self, o: usize, r: &Rela, buf: &mut Buf, site: usize, var: Option<u64>, fixed: i64, rewritten: &mut Vec<(usize, usize)>) -> Result<bool, String> {
+    fn x64_le(&self, o: usize, r: &Rela, buf: &mut Buf, site: usize, var: Option<u64>, fixed: i64, rewritten: &mut Sites) -> Result<bool, String> {
         let section = r.target;
         let at = self.objects[o].sections[section].at;
         let calls = [x64::R_PLT32, x64::R_PC32];
@@ -1142,7 +1260,7 @@ impl Plan<'_> {
             // data16 data16 data16 mov %fs:0, %rax: the block's offsets are added by the
             // DTPOFF32 fields after it, which hold offsets from the thread pointer.
             buf.put(start, &[0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0])?;
-            rewritten.push((o, at + r.offset + 5));
+            rewritten.insert((o, at + r.offset + 5));
             return Ok(true);
         }
         let Some(var) = var else { return Ok(false) };
@@ -1155,7 +1273,7 @@ impl Plan<'_> {
         // mov %fs:0, %rax; lea off(%rax), %rax
         buf.put(start, &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80])?;
         buf.put(start + 12, &off.to_le_bytes())?;
-        rewritten.push((o, at + r.offset + 8));
+        rewritten.insert((o, at + r.offset + 8));
         Ok(true)
     }
 
@@ -1165,7 +1283,7 @@ impl Plan<'_> {
     /// block's base: 0, since the DTPREL offsets after it hold the whole offset). False when the
     /// instructions are not that sequence: it keeps its descriptor.
     #[allow(clippy::too_many_arguments)]
-    fn a64_le(&self, o: usize, r: &Rela, buf: &mut Buf, site: usize, var: Option<i64>, fixed: i64, rewritten: &mut Vec<(usize, usize)>) -> Result<bool, String> {
+    fn a64_le(&self, o: usize, r: &Rela, buf: &mut Buf, site: usize, var: Option<i64>, fixed: i64, rewritten: &mut Sites) -> Result<bool, String> {
         let section = r.target;
         let at = self.objects[o].sections[section].at;
         let ins: Vec<u32> = (0..4).map(|i| buf.r32(site + 4 * i)).collect::<Result<_, _>>()?;
@@ -1190,7 +1308,7 @@ impl Plan<'_> {
         buf.w32(site + 8, NOP)?;
         buf.w32(site + 12, NOP)?;
         for d in [4, 8, 12] {
-            rewritten.push((o, at + r.offset + d));
+            rewritten.insert((o, at + r.offset + d));
         }
         Ok(true)
     }
@@ -1506,7 +1624,12 @@ pub mod os {
         }
 
         fn load_full(objects: &[&[u8]], rt: &Runtime, unwind: bool, memfd: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
-            let plan = Plan::new(objects)?;
+            Image::load_plan(Plan::new(objects)?, rt, unwind, memfd, libs)
+        }
+
+        /// r8/M: map and link a plan that the capability gate has read (`caps::load`): one
+        /// parse for the check and the link.
+        pub(crate) fn load_plan(plan: Plan, rt: &Runtime, unwind: bool, memfd: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
             let here = here();
             if plan.arch != here {
                 return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
@@ -1518,12 +1641,14 @@ pub mod os {
             }
             let len = plan.size();
             let base = map(rt, len)?;
+            crate::profile::lap("map");
             // From here a failure drops `image`, which gives the mapping back.
             let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default(), counted: None, tls: None };
             // SAFETY: `base` is `len` fresh, zeroed, writable bytes that only this function knows.
             let bytes = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
             let mut live = Live(rt, None, libs);
             let linked = plan.write(base as u64, bytes, &mut live)?;
+            crate::profile::lap("relocate");
             image.tls = live.1;
             image.exports = linked.exports;
             image.stats = linked.stats;
@@ -1552,6 +1677,7 @@ pub mod os {
             if image.counted.is_some() {
                 image.stats.pinned = None;
             }
+            crate::profile::lap("protect");
             Ok(image)
         }
 
