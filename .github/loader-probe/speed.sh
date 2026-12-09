@@ -120,20 +120,19 @@ if [ "$part" = reload ]; then
     # r14/A: 1500 edits of a node with the loader `new`, then with the loader `old` (300 of the
     # GPU bundle: an image of `old` stays mapped), each row in a process of its own.
     n="${SPEED_RELOADS:-1500}"
+    # Both arms use the runtime library of `new`: the nodes are compiled for its build (a
+    # runtime of another build refuses them), and its thread-local arena is the one of `old`.
     for arm in reload reloadold; do
         word=RELOAD
-        lib="$rt"
         gpus="$n"
         if [ $arm = reloadold ]; then
             word=RELOADOLD
-            lib="${oldrt:-$rt}"
             gpus=300
         fi
-        speed_runs "$w" $word "$lib" "$arm,thread-local,$d/tls,all,0,$n,1"
-        # The node `hold` counts into the runtime library of round 14 (`probe_sdk_tally`).
+        speed_runs "$w" $word "$rt" "$arm,thread-local,$d/tls,all,0,$n,1"
         speed_runs "$w" $word "$rt" "$arm,hold,$d/hold,all,0;1,$n,1"
         speed_runs "$w" $word "$rt" "$arm,hold-emu,$d/hold-emu,all,0;1,$n,1"
-        speed_runs "$w" $word "$lib" "$arm,tokio,$d/reach-tokio,all@$libs,1,$n,1"
-        speed_runs "$w" $word "$lib" "$arm,gpu,$d/gpu-node,$grant@$libs,-,$gpus,1"
+        speed_runs "$w" $word "$rt" "$arm,tokio,$d/reach-tokio,all@$libs,1,$n,1"
+        speed_runs "$w" $word "$rt" "$arm,gpu,$d/gpu-node,$grant@$libs,-,$gpus,1"
     done
 fi

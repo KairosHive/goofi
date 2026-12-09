@@ -155,7 +155,7 @@ if [ "$part" = parity ]; then
 fi
 if [ "$part" != parity ] && [ $have_new = 1 ]; then
     case "$part-$(uname -s)" in
-        first-MINGW* | first-MSYS* | first-CYGWIN* | reload-MINGW* | reload-MSYS* | reload-CYGWIN*)
+        first-MINGW* | first-MSYS* | first-CYGWIN*)
             # The runtime library of `old`: on Windows the thread-local arena is in it.
             CARGO_TARGET_DIR="$w/old-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/old/win/Cargo.toml" >"$w/old-rt.log" 2>&1
             echo "build: the runtime library of old: cargo exit=$?"
