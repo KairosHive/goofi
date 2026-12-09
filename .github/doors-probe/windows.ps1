@@ -230,7 +230,13 @@ if ($part -eq 'user') {
         $c += "; button: check=$($chk.state) apply=$($ap.ok)"
         Stop-Std
         As-Start "`"$dir\goofi.exe`" --port $gp" $script:way | Out-Null
+        $ln = $script:n
         $c += ", serves $(Serves '2.0.0'), previous=$((Get-Content "$dir\previous" -ErrorAction SilentlyContinue | Out-String).Trim()) trees=$((Get-ChildItem "$dir\versions" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',') shown=$(Shown)"
+        if (-not (Test-Path "$dir\versions\2.0.0")) {
+            Say "      cycle $i, 2.0.0 not kept: update-error.json: $((Get-Content "$dir\update-error.json" -ErrorAction SilentlyContinue | Out-String) -replace '\s+', ' ')"
+            Get-Content "$dir\log\update.log" -ErrorAction SilentlyContinue | Select-Object -Last 8 | ForEach-Object { Say "      update.log: $_" }
+            Say "      the launcher said: $(Clean ((Get-Content "$w\run\$ln.out" -ErrorAction SilentlyContinue | Out-String)))"
+        }
         $owner = (Get-Process -Name goofi-app -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir) } | Select-Object -First 1).UserName
         $c += " runs as $owner"
         Stop-Std
