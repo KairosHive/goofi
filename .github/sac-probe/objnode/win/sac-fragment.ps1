@@ -168,6 +168,17 @@ try {
 }
 # ---- r7/G end ----
 
+# ---- r7/F begin ----
+# Dependencies with C code (r7/F): `ObjC-Prepare` and `ObjC-Run`, loaded the same way.
+try {
+    . "$here\objnode\deps\objc-fragment.ps1"
+} catch {
+    Say "objc: the fragment was not loaded: $($_ | Out-String)"
+    function ObjC-Prepare { }
+    function ObjC-Run { }
+}
+# ---- r7/F end ----
+
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
 function ObjNode-Prepare {
@@ -309,6 +320,9 @@ panic = "unwind"
     # ---- r7/H begin ----
     try { ObjReach-Prepare } catch { Say "objreach: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r7/H end ----
+    # ---- r7/F begin ----
+    try { ObjC-Prepare } catch { Say "objc: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r7/F end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -460,6 +474,9 @@ function ObjNode-Run([string]$when) {
     # ---- r7/H begin ----
     try { ObjReach-Run $when $hostExe $rt } catch { Say "objreach: the run part FAILED :: $($_ | Out-String)" }
     # ---- r7/H end ----
+    # ---- r7/F begin ----
+    try { ObjC-Run $when $hostExe $rt } catch { Say "objc: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r7/F end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====

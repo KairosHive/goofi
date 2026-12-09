@@ -26,6 +26,7 @@ pub(crate) fn page(arch: Arch) -> usize {
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
 const SHT_RELA: u32 = 4;
+const SHT_NOTE: u32 = 7;
 const SHT_NOBITS: u32 = 8;
 const SHT_REL: u32 = 9;
 const SHT_INIT_ARRAY: u32 = 14;
@@ -246,7 +247,9 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
             return Err(format!("section `{}` asks for alignment {}", s.name, s.align));
         }
         links.push(b.u32(h + 40)? as usize);
-        if flags & SHF_ALLOC != 0 {
+        // A note (gcc's `.note.gnu.property`: the CET marks of the object) is a word to a linker
+        // that writes a program header; nothing reads it at run time, so it is not loaded.
+        if flags & SHF_ALLOC != 0 && kind != SHT_NOTE {
             if matches!(kind, SHT_INIT_ARRAY | SHT_FINI_ARRAY | SHT_PREINIT_ARRAY) || [".ctors", ".dtors", ".init", ".fini"].iter().any(|p| s.name.starts_with(p)) {
                 return Err(format!("the object has a static constructor section `{}`", s.name));
             }
@@ -598,6 +601,8 @@ impl<'a> Plan<'a> {
                     if at == n {
                         outside.push((s.name, s.bind == STB_WEAK));
                     }
+                    // A name is weak only when every reference to it is weak.
+                    outside[at].1 &= s.bind == STB_WEAK;
                     Target::Outside(at)
                 };
                 bound[o].insert(r.sym, target);
@@ -689,6 +694,12 @@ impl<'a> Plan<'a> {
         self.outside.iter().map(|o| o.0)
     }
 
+    /// The names the objects take from outside, without the weak references that bind to null
+    /// (`caps::null_weak`): what the capability gate reads.
+    pub fn asked(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.outside.iter().filter(|o| !(o.1 && crate::caps::null_weak(o.0, crate::System::Linux))).map(|o| o.0)
+    }
+
     /// Write the image for address `base` into `image`, which is zeroed and `size()` bytes long.
     pub fn write(&self, base: u64, image: &mut [u8], host: &mut dyn Host) -> Result<Linked, String> {
         if image.len() != self.size() {
@@ -736,6 +747,9 @@ impl<'a> Plan<'a> {
                     let (name, weak) = outside[n];
                     let addr = if let Some(slot) = self.bridges.get(&n) {
                         base + (self.bridges_at + slot * BRIDGE) as u64
+                    } else if weak && crate::caps::null_weak(name, crate::System::Linux) {
+                        // An optional hook of the C code that no list names: null, never looked up.
+                        0
                     } else if name == "__tls_get_addr" {
                         host.tls_entry()
                     } else if let Some(found) = host.granted(name) {

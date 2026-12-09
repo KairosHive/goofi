@@ -311,10 +311,39 @@ pub mod os {
                     return None;
                 }
                 let file = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy();
-                return of_system(&file).then_some(addr as u64);
+                return (self.granted_file(&file) || vdso(info.dli_fbase)).then_some(addr as u64);
             }
             None
         }
+    }
+
+    impl Libraries {
+        /// Is `file` (where `dladdr` found a symbol) one of the grant's libraries. A lookup in a
+        /// handle also searches the libraries it depends on (`libm.so.6` answers for libc's
+        /// `socket`), so on Linux the file must be a library the grant names itself. On macOS a
+        /// framework re-exports its sublibraries (`libSystem` those of `/usr/lib/system`): the
+        /// file must be a library of the system volume.
+        fn granted_file(&self, file: &str) -> bool {
+            if cfg!(target_os = "macos") {
+                return of_system(file);
+            }
+            let Ok(real) = std::fs::canonicalize(file) else { return false };
+            of_system(file) && self.libs.iter().any(|(path, _)| std::fs::canonicalize(path).is_ok_and(|p| p == real))
+        }
+    }
+
+    /// Is `base` the image the kernel maps into every process (Linux: the vDSO; glibc's `time`
+    /// and `gettimeofday` resolve into it). It is no file of the machine.
+    #[cfg(target_os = "linux")]
+    fn vdso(base: *mut c_void) -> bool {
+        // SAFETY: getauxval reads the auxiliary vector of this process.
+        let vdso = unsafe { libc::getauxval(libc::AT_SYSINFO_EHDR) } as usize;
+        vdso != 0 && base as usize == vdso
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn vdso(_base: *mut c_void) -> bool {
+        false
     }
 
     #[cfg(target_os = "macos")]

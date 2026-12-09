@@ -1,0 +1,32 @@
+# A probe bundle as a node author writes it today: a cdylib package whose dependencies compile C
+# with the `cc` crate in their build scripts (zstd, libsoxr, libusb). Built by plain cargo with the
+# machine's C compiler and linker, it is today's form (the control). Built by cargo with the signed
+# host as RUSTC_WRAPPER and goofi's C front as CC, nothing links: the build scripts run in memory,
+# the C code becomes objects inside the -sys rlibs, and the node becomes objects (`objhost sys`).
+[package]
+name = "probe-cbundle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+probe_sdk = { path = "../../win/sdk" }
+csys = { path = "csys" }
+
+[features]
+default = []
+# libusb: a device library (sockets, threads, ioctl, mmap): the node then needs the system grant.
+usb = ["csys/usb"]
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16
+panic = "unwind"
+incremental = false
+
+[workspace]

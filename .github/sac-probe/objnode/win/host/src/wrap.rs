@@ -6,7 +6,7 @@
 //!   no code emitted: a build script's check)
 //!   a library crate (`lib`, `rlib`)              passed through: rustc writes the rlib itself;
 //!                                                its `--extern` rlibs are kept beside it
-//!   a build script (`build_script_build`, bin)   objects, and at the path cargo runs a launcher:
+//!   a build script (`build_script_<stem>`, bin)  objects, and at the path cargo runs a launcher:
 //!                                                this program, which finds its objects by its own
 //!                                                directory (`goofi-script`) and runs `main` in memory
 //!   a proc macro                                 the prebuilt, signed library of the lock goofi owns
@@ -150,7 +150,7 @@ impl Call {
         let types: Vec<&str> = self.types.iter().map(String::as_str).collect();
         if self.probe || self.name.is_empty() {
             Action::Pass
-        } else if self.name == "build_script_build" && types == ["bin"] {
+        } else if self.name.starts_with("build_script_") && types == ["bin"] {
             Action::Script
         } else if types == ["proc-macro"] {
             Action::ProcMacro
@@ -299,7 +299,9 @@ fn tag_object(rustc: &str, call: &Call, dir: &Path) -> Result<(), String> {
     let tag = crate::gate::run(&["tag", &rt])?;
     let src = dir.join("tag.rs");
     fs::write(&src, format!("extern \"C\" {{\n    #[link_name = \"{tag}\"]\n    static RT_TAG: u8;\n}}\n#[used]\nstatic RT_TAG_REF: &u8 = unsafe {{ &RT_TAG }};\n")).map_err(|e| e.to_string())?;
-    let mut args: Vec<OsString> = ["--edition", "2021", "--crate-name", "goofi_tag", "--crate-type", "lib", "--emit=obj", "-C", "opt-level=3", "-C", "panic=unwind"].map(OsString::from).to_vec();
+    // A `cdylib` unit, as a node's own: for a `lib` unit an MSVC target writes `/INCLUDE:` of the
+    // `#[used]` static into `.drectve`, a linker directive the gate refuses.
+    let mut args: Vec<OsString> = ["--edition", "2021", "--crate-name", "goofi_tag", "--crate-type", "cdylib", "--emit=obj", "-C", "opt-level=3", "-C", "panic=unwind"].map(OsString::from).to_vec();
     args.extend(call.target().into_iter().map(OsString::from));
     args.extend([OsString::from("-o"), dir.join("zz-tag.o").into_os_string(), src.into_os_string()]);
     let status = Command::new(rustc).args(&args).status().map_err(|e| e.to_string())?;

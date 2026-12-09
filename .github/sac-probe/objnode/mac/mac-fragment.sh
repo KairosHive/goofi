@@ -618,6 +618,74 @@ done
 five 'objreach jit: BROKEN nix_raise, grant without system' "$h" sys /usr/lib/libSystem.B.dylib none "$objrt" "$objreachdir/node-nix_raise" 1
 fi
 # ---- r7/H end ----
+# ---- r7/F begin: dependencies with C code: the host as the C front (goofi-cc) and a bundled zig ----
+# A bundle whose dependencies compile C (zstd-sys, soxr-sys: objnode/deps/cbundle) on a Mac with no
+# developer tools in reach. CC is `goofi-cc`, a hard link of objhost-jit: by that name the host is
+# the C front (objnode/win/host/src/cfront.rs): it refuses a step that links and starts zig
+# 0.17.1 (`zig cc`, clang with its own macOS headers; downloaded at a pinned SHA-256) only to
+# compile. AR is `zig ar`. rustc puts the C objects into the -sys rlibs; the node links in MAP_JIT
+# memory under the real gate. The C names the node asks are on the base list: no system grant.
+# EXPECTED (Linux x86-64 gives the same call answers, MEASURED; the Mac lines are INFERENCE; a
+# cross build of this bundle for aarch64-apple-darwin on Linux links dry with objcheck, MEASURED):
+#   objc: the wheel: N bytes, SHA-256 09953b6a... (arm64) or 4e0b4b9c... (x86_64), pinned the same
+#   [objc: wrapped cargo, zstd-sys and soxr-sys with goofi-cc] cargo exit=0; goofi-cc calls: 64 zig;
+#       launchers: hard link 3; ... exit=0
+#   [objc jit: grant environment,time,stdio, test 0] x5 :: LOADED asks `environment,time,stdio` ...
+#       :: call [0.0] -> [10600.0, 262144.0, 52942.0, 1.0, 59008.0, 27056.0] exit=0
+#   [objc jit: grant environment,time,stdio, test 1] x5 :: ... call [1.0] -> [4410.0, 0.0010142028,
+#       -0.007123451, -0.070996314, 62980.0, 43667.0] exit=0   (soxr floats: the same is INFERENCE)
+#   [objc jit: grant environment,time,stdio, test 3] x5 :: ... Err("panic: zstd: decompress failed") exit=0
+#   [objc jit: BROKEN grant time,stdio] x5 :: REFUSED: the node asks for environment (getenv) ... exit=0
+#   [objc jit: BROKEN the node without zstd-sys's archive] x5 :: REFUSED: ... (ZSTD_...) ... exit=0
+#   [objc: BROKEN goofi-cc asked to link] x5 :: goofi cc: refused: a step that links ... exit=1
+objc="$objdir/objc"
+case "$(uname -m)" in
+    arm64) objcwhl=https://files.pythonhosted.org/packages/ea/e1/4a9a97324fcf2d292c14a2e0121ea0df86c01d0c307ea24fa35aebaccd15/ziglang-0.17.1-py3-none-macosx_13_0_arm64.whl
+        objcsha=09953b6af7f64168b915180a42774f520f92d86ef6331b28e33915c7e1f0bb23 ;;
+    *) objcwhl=https://files.pythonhosted.org/packages/17/f6/f4dfc8cf0e510980fda251a8edf99823b9446f5d7a2a6a24801e55e09c28/ziglang-0.17.1-py3-none-macosx_13_0_x86_64.whl
+        objcsha=4e0b4b9c02b8d0d220e9948010f860b62ff11d96abb39762eca5fa2ef3f7bc97 ;;
+esac
+mkdir -p "$objc"
+curl -fsSL -o "$objc/zig.whl" "$objcwhl"
+objcgot="$(shasum -a 256 "$objc/zig.whl" 2>/dev/null | cut -d' ' -f1)"
+say "objc: the wheel: $(wc -c <"$objc/zig.whl" 2>/dev/null | tr -d ' ') bytes, SHA-256 ${objcgot:-none}, pinned $objcsha"
+if [ "$objcgot" = "$objcsha" ] && unzip -q -o "$objc/zig.whl" -d "$objc/zigtree"; then
+    objczig="$objc/zigtree/ziglang/zig"
+    chmod +x "$objczig"
+    ln -f "$objbhost" "$objc/goofi-cc"
+    ln -f "$objbhost" "$objc/goofi-c++"
+    CARGO_HOME="$objb/home" cargo fetch --locked --manifest-path "$objbsrc/cbundle/Cargo.toml" >"$objc/fetch.log" 2>&1
+    say "objc: cargo fetch --locked, cbundle (the registry download): exit=$?"
+    # objccargo <target>: one wrapped cargo build of the C bundle, no developer tools in reach.
+    objccargo() {
+        local target="$1" code
+        rm -rf "$target" "$target-node" "$target-zc" "$target.cc.log"
+        env -i HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent \
+            CARGO_HOME="$objb/home" CARGO_TARGET_DIR="$target" RUSTC_WRAPPER="$objbhost" \
+            OBJHOST_WRAP_PM="$objb/pm" OBJHOST_WRAP_RT="$objrt" OBJHOST_WRAP_SDK="$objsdk" OBJHOST_WRAP_NODE="$target-node" \
+            OBJHOST_WRAP_LOG="$target.wrap.log" CC="$objc/goofi-cc" CXX="$objc/goofi-c++" AR="$objczig ar" \
+            OBJHOST_CC_ZIG="$objczig" OBJHOST_CC_LOG="$target.cc.log" ZIG_GLOBAL_CACHE_DIR="$target-zc" ZIG_LOCAL_CACHE_DIR="$target-zc" \
+            "$objsysroot/bin/cargo" build --release --offline --locked --manifest-path "$objbsrc/cbundle/Cargo.toml" >"$target.log" 2>&1
+        code=$?
+        printf 'cargo exit=%s; goofi-cc calls: %s; launchers: %s' "$code" "$(cut -d' ' -f1 "$target.cc.log" 2>/dev/null | sort | uniq -c | tr -s ' ' | tr '\n' ',')" \
+            "$(grep -o 'launcher .*' "$target.wrap.log" 2>/dev/null | sed 's/launcher //' | sort | uniq -c | tr -s ' ' | tr '\n' ',')"
+        grep -m1 -E 'refused|error' "$target.log" | sed 's/^/; first error: /'
+        return "$code"
+    }
+    say "[objc: wrapped cargo, zstd-sys and soxr-sys with goofi-cc] $(objccargo "$objc/cb") exit=$?"
+    for objct in 0 1 3; do
+        five "objc jit: grant environment,time,stdio, test $objct" "$objbhost" sys - environment,time,stdio "$objrt" "$objc/cb-node" "$objct"
+    done
+    five 'objc jit: BROKEN grant time,stdio' "$objbhost" sys - time,stdio "$objrt" "$objc/cb-node" 0
+    mkdir -p "$objc/cb-node-nozstd"
+    cp "$objc"/cb-node/*.o "$objc/cb-node-nozstd/"
+    grep -v zstd_sys "$objc/cb-node/deps.list" >"$objc/cb-node-nozstd/deps.list"
+    five "objc jit: BROKEN the node without zstd-sys's archive" "$objbhost" sys - environment,time,stdio "$objrt" "$objc/cb-node-nozstd" 0
+    five 'objc: BROKEN goofi-cc asked to link' env OBJHOST_CC_ZIG="$objczig" "$objc/goofi-cc" -o "$objc/linked" "$objbsrc/ckernel/ckernel.c"
+else
+    say 'objc: no zig (the download failed or its SHA-256 differs); this part is skipped'
+fi
+# ---- r7/F end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

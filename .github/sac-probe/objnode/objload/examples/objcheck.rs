@@ -27,7 +27,7 @@ fn main() {
         "old" => 0x7000_0000,
         _ => 0x400_0000,
     };
-    let granted = args.iter().any(|a| a == "system");
+    let granted = args.iter().any(|a| a == "system" || a == "granted");
     let mut fake = Fake { next: start, c: BTreeSet::new(), unknown: BTreeSet::new(), system: objload::System::Linux, granted };
     let head = slices.first().map(|f| &f[..4]).unwrap_or(&[]);
     let result = if head == b"\x7fELF" {

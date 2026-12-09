@@ -1,0 +1,18 @@
+# The Rust side of the bundle: safe functions over three `-sys` crates with C code. A node file is
+# safe Rust, so it reaches C only through a crate like this one.
+[package]
+name = "csys"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+zstd-sys = { version = "2.0", default-features = false, features = ["legacy", "zdict_builder"] }
+soxr-sys = "0.1"
+libusb1-sys = { version = "0.7", features = ["vendored"], optional = true }
+
+[features]
+usb = ["dep:libusb1-sys"]

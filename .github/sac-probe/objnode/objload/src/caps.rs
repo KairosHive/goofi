@@ -272,9 +272,18 @@ pub fn classify(name: &str, system: System) -> Caps {
 }
 
 /// Is `name` (decoration removed) a C name that the system grant binds from the libraries the
-/// bundle names, not from the runtime library.
+/// bundle names, not from the runtime library: a `system` name, or the C form of `exit` or
+/// `global`. No node grant holds those two; a program's grant holds them with `system` (a build
+/// script's `_exit` after a failed `exec`), and the C library is where they are.
 pub fn system_import(name: &str, system: System) -> bool {
-    !crate::rust_symbol(name) && classify(name, system) == Caps::of(Class::System)
+    !crate::rust_symbol(name) && [Class::System, Class::Exit, Class::Global].map(Caps::of).contains(&classify(name, system))
+}
+
+/// Is a weak reference to `name` (an ELF object's optional hook, such as zstd's `ZSTD_trace_*`)
+/// one the loader binds to null: a C name that is on no list. Such a reference reaches nothing,
+/// with or without the system grant, so the gate does not ask for it.
+pub fn null_weak(name: &str, system: System) -> bool {
+    !crate::rust_symbol(name) && tag_of(name).is_none() && classify(undecorate(name, system), system) == Caps::of(Class::System)
 }
 
 /// The functions that load a library, which the system grant binds to goofi's checked versions
@@ -470,16 +479,20 @@ pub fn c_symbol(name: &str, system: System) -> Option<Caps> {
         System::Windows => WINDOWS,
         System::Macos => MACOS,
     };
-    table.iter().find(|(n, _)| *n == name).map(|(_, classes)| classes.iter().fold(Caps::NONE, |a, c| a.with(*c)))
+    table.iter().chain(C_CLASSED).find(|(n, _)| *n == name).map(|(_, classes)| classes.iter().fold(Caps::NONE, |a, c| a.with(*c)))
 }
 
-use Class::{Files as F, Network as N, Processes as P};
+use Class::{Environment as E, Files as F, Network as N, Processes as P, Stdio as S, Time as T};
 
 /// Linux (glibc): the C functions std's inline and generic code calls by name when a node uses
 /// a capability. Each was seen in a control node's object (`nodes/caps/uses_*.rs`).
 const LINUX: &[(&str, &[Class])] = &[
     // `OwnedFd::drop`, inlined into the node: the end of a file, a socket or a pipe.
     ("close", &[F, N, P]),
+    // The standard streams of glibc, as data: the `FILE` of each.
+    ("stdin", &[S]),
+    ("stdout", &[S]),
+    ("stderr", &[S]),
 ];
 
 /// Windows: the system functions std's inline code calls by name for a capability.
@@ -489,6 +502,12 @@ const WINDOWS: &[(&str, &[Class])] = &[
     // r7/H: the wait of `std::thread::sleep`, which a crate calls by name (parking_lot_core's
     // spin back-off).
     ("Sleep", &[Class::Time]),
+    // The C runtime of Windows (ucrtbase): the standard streams (`stderr` is a call), the one
+    // export behind every `fprintf` of its headers, and its wall clock.
+    ("__acrt_iob_func", &[S]),
+    ("__stdio_common_vfprintf", &[S, F]),
+    ("_time64", &[T]),
+    ("_time32", &[T]),
 ];
 
 /// macOS: the C functions std's inline code calls by name for a capability.
@@ -497,9 +516,43 @@ const MACOS: &[(&str, &[Class])] = &[
     // `close$NOCANCEL`.
     ("close", &[F, N, P]),
     ("close$NOCANCEL", &[F, N, P]),
-    // r7/H: the wall clock behind a timed wait (parking_lot_core's `pthread_cond_timedwait`
-    // deadline).
-    ("gettimeofday", &[Class::Time]),
+    // The standard streams of the libc of macOS, as data: the `FILE` of each.
+    ("__stdinp", &[S]),
+    ("__stdoutp", &[S]),
+    ("__stderrp", &[S]),
+];
+
+/// The C library functions of every system that read a capability: the wall clock and the
+/// processor clock, the environment, the standard streams. A `FILE` write reaches what its
+/// stream is: a standard stream (the stream's own name above is `stdio`) or a file (`fopen` is a
+/// `system` name), so it is permitted by either class.
+const C_CLASSED: &[(&str, &[Class])] = &[
+    ("time", &[T]),
+    ("clock", &[T]),
+    ("gettimeofday", &[T]),
+    ("getenv", &[E]),
+    ("secure_getenv", &[E]),
+    ("fprintf", &[S, F]),
+    ("vfprintf", &[S, F]),
+    ("fputc", &[S, F]),
+    ("putc", &[S, F]),
+    ("fputs", &[S, F]),
+    ("fwrite", &[S, F]),
+    ("fflush", &[S, F]),
+    ("printf", &[S]),
+    ("vprintf", &[S]),
+    ("puts", &[S]),
+    ("putchar", &[S]),
+    // The fortified forms (glibc, `_FORTIFY_SOURCE`, gcc's default on many distributions).
+    ("__fprintf_chk", &[S, F]),
+    ("__vfprintf_chk", &[S, F]),
+    ("__printf_chk", &[S]),
+    // A failed `assert`: the message on the standard error, then `abort` (as a panic or a stack
+    // overflow ends the process, which any node can cause already).
+    ("__assert_fail", &[S]),
+    ("__assert_rtn", &[S]),
+    ("_assert", &[S]),
+    ("_wassert", &[S]),
 ];
 
 /// The C names any code may need: the loader's base list.
@@ -543,12 +596,28 @@ fn pure_c(name: &str, system: System) -> bool {
         "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutex_destroy", "pthread_mutexattr_init", "pthread_mutexattr_settype",
         "pthread_mutexattr_destroy", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_destroy",
     ];
+    // The C library functions that compute on memory the caller gives and reach nothing else:
+    // what the C code of a computation library (zstd, libsoxr) calls. The heap is the one the
+    // runtime's own allocator uses; `qsort` calls back into the image; the conversions read the
+    // process's locale, which no node may set (`setlocale` is a `system` name).
+    const C_PURE: &[&str] = &[
+        "malloc", "calloc", "realloc", "free", "aligned_alloc", "posix_memalign", "qsort", "qsort_r", "bsearch", "div", "ldiv", "lldiv", "abs", "labs", "llabs", "strtol", "strtoul",
+        "strtoll", "strtoull", "strtod", "strtof", "atoi", "atol", "atof", "strcmp", "strncmp", "strchr", "strrchr", "strstr", "strnlen", "memchr", "snprintf", "vsnprintf",
+        "__stack_chk_fail", "__stack_chk_guard",
+    ];
+    // Their spellings in each C library: errno, glibc's C23 conversions and fortified copies,
+    // the character tables; the C runtime of Windows (ucrtbase) prints into memory through one
+    // export.
+    const LINUX_C_PURE: &[&str] =
+        &["__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
+    const MACOS_C_PURE: &[&str] = &["__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
+    const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf"];
     let listed = match system {
-        System::Windows => WINDOWS_PURE.contains(&name),
-        System::Macos => MACOS_PURE.contains(&name),
-        System::Linux => false,
+        System::Windows => WINDOWS_PURE.contains(&name) || WINDOWS_C_PURE.contains(&name),
+        System::Macos => MACOS_PURE.contains(&name) || MACOS_C_PURE.contains(&name),
+        System::Linux => LINUX_C_PURE.contains(&name),
     };
-    listed || EXACT.contains(&name) || MATH.contains(&name) || name.strip_suffix('f').is_some_and(|base| MATH.contains(&base)) || crate::outline_atomic(name)
+    listed || C_PURE.contains(&name) || EXACT.contains(&name) || MATH.contains(&name) || name.strip_suffix('f').is_some_and(|base| MATH.contains(&base)) || crate::outline_atomic(name)
 }
 
 /// The undefined names of one node's objects, as the loader of their format will bind them, and
@@ -557,7 +626,7 @@ pub fn imports(objects: &[&[u8]]) -> Result<(System, Vec<String>), String> {
     let head = objects.first().map(|f| f.get(..4).unwrap_or(&[])).ok_or("no object")?;
     let owned = |names: &mut dyn Iterator<Item = &str>| names.map(str::to_string).collect::<Vec<_>>();
     if head == b"\x7fELF" {
-        Ok((System::Linux, owned(&mut crate::elf::Plan::new(objects)?.undefined())))
+        Ok((System::Linux, owned(&mut crate::elf::Plan::new(objects)?.asked())))
     } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
         Ok((System::Macos, owned(&mut crate::macho::Plan::new(objects)?.undefined())))
     } else {
@@ -676,6 +745,7 @@ mod tests {
         assert_eq!(classify(undecorate("cfsetspeed@GLIBC_2.2.5", System::Linux), System::Linux), Caps::of(Class::System));
         assert_eq!(classify(undecorate("__imp_SetupDiGetClassDevsW", System::Windows), System::Windows), Caps::of(Class::System));
         assert!(system_import("snd_seq_open", System::Linux));
+        assert!(system_import("_exit", System::Linux));
         // The base list stays what it was: no grant needed, not bound from the grant's libraries.
         assert!(!system_import("memcpy", System::Linux));
         assert_eq!(classify("closesocket", System::Windows), Caps::of(Class::Network));
@@ -708,6 +778,41 @@ mod tests {
         assert_eq!(classify("mprotect", System::Linux), Caps::of(Class::Forbidden));
         assert_eq!(classify("frobnicate", System::Macos), Caps::of(Class::System));
         assert_eq!(classify("_RNvCs1234_7unknown5thing", System::Linux), Caps::of(Class::Unknown));
+    }
+
+    #[test]
+    fn c_library() {
+        // The C code of a computation library: the heap, sorting and conversions reach nothing.
+        for name in ["malloc", "free", "calloc", "realloc", "qsort_r", "div", "strtol"] {
+            assert_eq!(classify(name, System::Linux), Caps::NONE, "{name}");
+        }
+        assert_eq!(classify("qsort", System::Windows), Caps::NONE);
+        // The clocks, the environment and the standard streams have their classes on every system.
+        assert_eq!(classify("time", System::Linux), Caps::of(Class::Time));
+        assert_eq!(classify("_time64", System::Windows), Caps::of(Class::Time));
+        assert_eq!(classify("getenv", System::Macos), Caps::of(Class::Environment));
+        assert_eq!(classify("stderr", System::Linux), Caps::of(Class::Stdio));
+        assert_eq!(classify("__stderrp", System::Macos), Caps::of(Class::Stdio));
+        assert_eq!(classify("__acrt_iob_func", System::Windows), Caps::of(Class::Stdio));
+        assert_eq!(classify("fwrite", System::Linux), Caps::of(Class::Stdio).with(Class::Files));
+        // What reaches a capability the tables do not class stays `system`: files, sockets,
+        // threads, devices, the locale.
+        for name in ["fopen", "socket", "pthread_create", "ioctl", "mmap", "setlocale"] {
+            assert_eq!(classify(name, System::Linux), Caps::of(Class::System), "{name}");
+        }
+        let r = Report::of(["malloc", "time", "getenv", "stderr", "fprintf"], System::Linux);
+        assert!(r.refusal(Caps::of(Class::Time).with(Class::Environment).with(Class::Stdio)).is_none());
+        assert!(r.refusal(Caps::of(Class::Time).with(Class::Stdio)).unwrap().contains("environment (getenv)"));
+    }
+
+    #[test]
+    fn weak_hooks() {
+        // An optional hook no list names binds to null; a known name keeps its class.
+        assert!(null_weak("ZSTD_trace_compress_begin", System::Linux));
+        assert!(!null_weak("malloc", System::Linux));
+        assert!(!null_weak("mprotect", System::Linux));
+        assert!(!null_weak("_RNvCs1234_7unknown5thing", System::Linux));
+        assert!(!null_weak("probe_rt_tag_x", System::Linux));
     }
 
     #[test]

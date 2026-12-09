@@ -175,17 +175,24 @@ fn memfd(_rt: &str, _node: &str) -> Result<String, String> {
 /// sets `OUT_DIR`, `TARGET`, `CARGO_*` and `RUSTC` before it starts this signed program. No
 /// executable file is made: rustc wrote objects, and this program is the one Windows judges.
 pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<String, String> {
-    // `program`: what a process of its own may do to itself: every grantable class, and the
-    // hooks, the environment and the exit of THIS process, which serves this one program and
-    // ends with it. `forbidden` and `unknown` are refused as for a node.
-    let grant = match grant {
-        "program" => Caps::grantable().with(Class::Hooks).with(Class::Global).with(Class::Exit),
-        other => Caps::parse_grant(other)?,
-    };
     let rt = runtime(rt)?;
     let files = read(objects)?;
     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
-    let (image, _) = objload::load(&slices, &rt, grant).map_err(|e| format!("REFUSED: {e}"))?;
+    let (image, _) = match grant {
+        // `program`: what a process of its own may do to itself, as a build script does today: every
+        // grantable class; the hooks, the environment and the exit of THIS process, which serves this
+        // one program and ends with it; and `system` with the C library of the operating system (the
+        // `cc` crate starts the C compiler and shares its jobserver over pipes). The program never
+        // runs in goofi's process or in a node's image. `forbidden` and `unknown` are refused as for a
+        // node, and the checked loaders stay: it opens no library made on the machine.
+        "program" => {
+            let grant = Caps::grantable().with(Class::Hooks).with(Class::Global).with(Class::Exit).with(Class::System);
+            let libs = program_libraries(objects).map_err(|e| format!("REFUSED: {e}"))?;
+            objload::load_granted(&slices, &rt, grant, &libs)
+        }
+        other => objload::load(&slices, &rt, Caps::parse_grant(other)?),
+    }
+    .map_err(|e| format!("REFUSED: {e}"))?;
     let main = image.symbol("main").ok_or("the objects define no `main`: not a program")?;
     let argv: Vec<std::ffi::CString> = std::iter::once(objects).chain(args.iter().copied()).map(|a| std::ffi::CString::new(a).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
     let mut ptrs: Vec<*const std::ffi::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
@@ -196,6 +203,42 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
     let _ = std::io::stdout().flush();
     std::process::exit(code);
 }
+
+/// The libraries of the system a program (a build script) may call: the C library of the system,
+/// and on Windows the DLLs of the import records of its archives and the Win32 API's base DLLs.
+/// Each is opened by the rule of the system grant (`objload::system`).
+fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
+    #[cfg(target_os = "linux")]
+    let names: Vec<String> = vec!["libc.so.6".into(), "libm.so.6".into()];
+    #[cfg(target_os = "macos")]
+    let names: Vec<String> = vec!["/usr/lib/libSystem.B.dylib".into()];
+    #[cfg(windows)]
+    let records = import_records(objects)?;
+    #[cfg(windows)]
+    let names: Vec<String> = {
+        let mut names: Vec<String> = PROGRAM_DLLS.iter().map(|d| d.to_string()).collect();
+        for r in &records {
+            let dll = r.dll.to_ascii_lowercase();
+            if !names.contains(&dll) {
+                names.push(dll);
+            }
+        }
+        names
+    };
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    return objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"));
+    #[cfg(not(windows))]
+    {
+        let _ = objects;
+        objload::Libraries::open(&names).map_err(|e| format!("the program's libraries: {e}"))
+    }
+}
+
+/// The Win32 DLLs a Rust program binds by name without an import record (`#[link(name = ...)]`
+/// with an import library of the Windows SDK, as `jobserver` and `find-msvc-tools` do).
+#[cfg(windows)]
+const PROGRAM_DLLS: &[&str] = &["kernel32.dll", "kernelbase.dll", "ntdll.dll", "advapi32.dll", "ole32.dll", "oleaut32.dll", "ws2_32.dll", "bcryptprimitives.dll", "userenv.dll", "shell32.dll", "ucrtbase.dll"];
 // ---- r5/Z end ----
 
 // ---- r6/C begin: the system grant, and its control ----
@@ -210,18 +253,26 @@ fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
     let path = std::path::Path::new(node);
     let mut out = Vec::new();
     if path.is_dir() {
+        let mut files = Vec::new();
         for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
             let p = entry.map_err(|e| e.to_string())?.path();
-            if p.extension().is_some_and(|x| x == "rlib" || x == "lib") {
-                let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                out.extend(objload::archive::imports(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
+            if p.extension().is_some_and(|x| x == "list") {
+                // `deps.list` of the wrapper: the rlibs of a program's or a node's closure.
+                let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                files.extend(text.lines().filter(|l| !l.is_empty()).map(std::path::PathBuf::from));
+            } else {
+                files.push(p);
             }
+        }
+        for p in files.iter().filter(|p| p.extension().is_some_and(|x| x == "rlib" || x == "lib")) {
+            let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            out.extend(objload::archive::imports(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
         }
     }
     Ok(out)
 }
 
-fn libraries(list: &str, _node: &str) -> Result<objload::Libraries, String> {
+pub(crate) fn libraries(list: &str, _node: &str) -> Result<objload::Libraries, String> {
     let names: Vec<&str> = if list == "-" { Vec::new() } else { list.split(',').collect() };
     #[cfg(windows)]
     let libs = objload::Libraries::open(&names, &import_records(_node)?);

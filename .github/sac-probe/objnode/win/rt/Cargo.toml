@@ -13,3 +13,6 @@ probe_sdk = { path = "../sdk" }
 [features]
 # Count the threads each image starts (std's spawn hook, unstable: build with RUSTC_BOOTSTRAP=1).
 counted-threads = []
+# The stdio functions C objects of the MinGW ABI name on Windows (`fprintf`): C-variadic
+# functions, unstable: build with RUSTC_BOOTSTRAP=1.
+c-glue = []

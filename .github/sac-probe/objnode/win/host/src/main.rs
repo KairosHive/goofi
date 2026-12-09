@@ -18,7 +18,11 @@
 //!                                                      link in memory, call its `main`, exit with its code
 //!   objhost hop <bell> <mode> <confine> [options]      r5/Y: the round trip to a confined child (hop.rs)
 //!   objhost reach <confine> <runtime.dll> <node dir>   r5/Y: the confinement control (confine.rs)
+//!   objhost cbench <libs> <classes> <rt> <dir> <lib> <input> <rounds>  a node with C code in its
+//!                                                      dependencies: objects against today's library (cdeps.rs)
 //!   objhost [wrap] <rustc> <args...>                   cargo's RUSTC_WRAPPER: no linker runs (see wrap.rs)
+//!   goofi-cc|goofi-c++ <compiler arguments>           this program by that file name (a hard link): cargo's
+//!                                                      CC and CXX, compile only, no link step (cfront.rs)
 //!   <a launcher of this program> [args]                a build script: its directory's `goofi-script`
 //!                                                      names the runtime and the objects (see wrap.rs)
 //!
@@ -39,6 +43,15 @@ mod bench;
 #[cfg(any(windows, unix))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(driver) = cfront::called_as() {
+        match cfront::run(driver, &args) {
+            Ok(code) => std::process::exit(code),
+            Err(text) => {
+                eprintln!("{text}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some((rt, objects)) = wrap::launcher() {
         let rest: Vec<&str> = args.iter().map(String::as_str).collect();
         let answer = gate::script("program", &rt, &objects, &rest);
@@ -73,6 +86,7 @@ fn main() {
         #[cfg(feature = "bench")]
         ["bench-child", ref rest @ ..] => bench::child(rest),
         ["wrap", ..] => wrap::run(&args[1..]),
+        ["cbench", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
@@ -89,6 +103,12 @@ fn main() {
 
 #[cfg(any(windows, unix))]
 mod gate;
+
+#[cfg(any(windows, unix))]
+mod cdeps;
+
+#[cfg(any(windows, unix))]
+mod cfront;
 
 #[cfg(any(windows, unix))]
 mod confine;

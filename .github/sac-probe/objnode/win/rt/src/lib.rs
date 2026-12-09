@@ -4,6 +4,7 @@
 //! itself links, so a panic is thrown and its frames are handled by one C runtime.
 
 #![cfg_attr(feature = "counted-threads", feature(thread_spawn_hook))]
+#![cfg_attr(all(feature = "c-glue", target_env = "msvc"), feature(c_variadic))]
 
 pub extern crate probe_sdk;
 
@@ -73,6 +74,22 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
         b"__chkstk" => c::__chkstk as *const c_void,
         #[cfg(target_env = "msvc")]
         b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
+        // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
+        // LLVM emits the same call for `___chkstk_ms` as for MSVC's `__chkstk` (RAX the size, the
+        // caller moves RSP; measured: one code for both triples), and `__chkstk` changes only R10,
+        // R11 and the flags, which hold nothing at a prologue's probe.
+        #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
+        b"___chkstk_ms" => c::__chkstk as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"fprintf" => glue::fprintf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"vfprintf" => glue::vfprintf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"printf" => glue::printf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"snprintf" => glue::snprintf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"vsnprintf" => glue::vsnprintf as *const c_void,
         #[cfg(all(windows, target_env = "gnu"))]
         b"_Unwind_Resume" => c::_Unwind_Resume as *const c_void,
         #[cfg(all(windows, target_env = "gnu"))]
@@ -81,6 +98,46 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
         name => atomics::lend(name),
         #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
         _ => std::ptr::null(),
+    }
+}
+
+/// The stdio functions that the C runtime of Windows (ucrtbase) does not export: its headers make
+/// each an inline call of one `__stdio_common_*` export, and MinGW-w64 puts that call in its
+/// static library (`mingw/stdio/ucrt_fprintf.c` and its kin), which C objects of the MinGW ABI
+/// name. The same bodies, with MinGW-w64's options (`ucrt___local_stdio_printf_options.c`).
+#[cfg(all(target_env = "msvc", feature = "c-glue"))]
+mod glue {
+    use std::ffi::{c_char, c_int, c_void, VaList};
+
+    extern "C" {
+        fn __acrt_iob_func(index: u32) -> *mut c_void;
+        fn __stdio_common_vfprintf(options: u64, file: *mut c_void, format: *const c_char, locale: *mut c_void, args: VaList) -> c_int;
+        fn __stdio_common_vsprintf(options: u64, buf: *mut c_char, len: usize, format: *const c_char, locale: *mut c_void, args: VaList) -> c_int;
+    }
+
+    /// `_CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS | _CRT_INTERNAL_PRINTF_STANDARD_ROUNDING`.
+    const OPTIONS: u64 = 0x4 | 0x20;
+    /// `_CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR`: C99 `snprintf`.
+    const SNPRINTF: u64 = 0x2;
+
+    pub unsafe extern "C" fn vfprintf(file: *mut c_void, format: *const c_char, args: VaList) -> c_int {
+        __stdio_common_vfprintf(OPTIONS, file, format, std::ptr::null_mut(), args)
+    }
+
+    pub unsafe extern "C" fn fprintf(file: *mut c_void, format: *const c_char, args: ...) -> c_int {
+        vfprintf(file, format, args)
+    }
+
+    pub unsafe extern "C" fn printf(format: *const c_char, args: ...) -> c_int {
+        vfprintf(__acrt_iob_func(1), format, args)
+    }
+
+    pub unsafe extern "C" fn vsnprintf(buf: *mut c_char, len: usize, format: *const c_char, args: VaList) -> c_int {
+        __stdio_common_vsprintf(OPTIONS | SNPRINTF, buf, len, format, std::ptr::null_mut(), args)
+    }
+
+    pub unsafe extern "C" fn snprintf(buf: *mut c_char, len: usize, format: *const c_char, args: ...) -> c_int {
+        vsnprintf(buf, len, format, args)
     }
 }
 
