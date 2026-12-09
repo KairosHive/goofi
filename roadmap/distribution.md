@@ -130,11 +130,11 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
 3. **A node asks for what it uses.** The loader reads the names that the reached code imports
    and sorts them into classes: files, network, processes, threads, environment, time, stdio,
    and `system` (see "Device access"). A node whose patch does not hold a class is refused
-   before its code runs. 79 of the 85 shipped nodes ask for nothing. Measured on Linux, Windows x64, Windows on Arm and macOS: each control
-   node is refused by name without its class and runs with it; a hook, a global change and an
-   exit are refused under every grant. A name that the table does not know is a refusal: two
-   such gaps showed as refused nodes (the lock of std on macOS, a socket close on Windows) and
-   are closed.
+   before its code runs. 79 of the 85 shipped nodes ask for nothing. Measured on Linux, Windows
+   x64, Windows on Arm and macOS: each control node is refused by name without its class and
+   runs with it; a hook, a global change and an exit are refused under every grant. A name that
+   the table does not know is a refusal: two such gaps showed as refused nodes (the lock of std
+   on macOS, a socket close on Windows) and are closed.
 4. **Code from another person does not run until the user says so.** See the trust gate.
 
 This is a declaration and consent check, not a sandbox. It does not limit what a granted class
@@ -414,7 +414,8 @@ Owner decisions. A recommendation is given where the study has one.
   bundles and offer `goofi_sdk::device` only.
 - **A bundled C compiler.** Ship zig as a signed component (about 100 MB for each OS as the
   project packs it; 52 MB in an agent's reduced archive), or state that a dependency with C
-  needs a C compiler on the machine, as today. Ship no perl, cmake, NASM or make (recommended): those crates have alternatives.
+  needs a C compiler on the machine, as today. Ship no perl, cmake, NASM or make (recommended):
+  those crates have alternatives.
 - **Which C compiler where one is installed.** The machine's own, as today (two code
   generators, the speed of today), or zig on every machine (one code generator; soxr lost
   14 % against gcc in an agent's noisy runs).
@@ -468,9 +469,10 @@ Owner decisions. A recommendation is given where the study has one.
   MSVC objects, every speed row of the C and GPU nodes, link times.
 - A run of the contained child as a normal Linux user (every run was as root).
 - A real 16 KiB or 64 KiB AArch64 Linux kernel (qemu does not enforce the page size).
-- Agent reports that the lead did not run again: the device API prototype, the trust gate prototype beyond its test suite, the speed table of
-  the contained child, the share of sample crates that build with no linker (46 of 60), encoder
-  numbers, package manager rules, licence statements.
+- Agent reports that the lead did not run again: the device API prototype, the trust gate
+  prototype beyond its test suite, the speed table of the contained child, the share of sample
+  crates that build with no linker (46 of 60), encoder numbers, package manager rules, licence
+  statements.
 - A test failure of the repository at `58533f6`:
   `running::a_cable_that_replaces_a_cable_takes_the_frame_of_the_one_it_replaced`. The cause
   was not examined.
