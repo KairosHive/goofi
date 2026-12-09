@@ -1,0 +1,123 @@
+#!/bin/sh
+# goofi for Linux, for one user: no root, no package, no change to a shell profile.
+#
+#   curl -fsSL @BASE@/install.sh | sh                     install, or renew the launcher
+#   curl -fsSL @BASE@/install.sh | sh -s -- --uninstall   remove goofi, keep ~/.goofi
+#
+# It downloads the launcher archive, checks it against the SHA-256 that this script carries,
+# puts the launcher in ~/.local/lib/goofi, links ~/.local/bin/goofi, and lets the launcher fetch
+# goofi itself through the signed release manifest. Updates come from the button in goofi.
+#
+# The release job writes the values below. The whole script is one function that runs only
+# after the last line arrived: a cut download runs nothing.
+
+set -eu
+
+GOOFI_BASE='@BASE@'
+GOOFI_MANIFEST='@MANIFEST@'
+GOOFI_SHA256_X86_64='@SHA_X86_64@'
+GOOFI_SHA256_AARCH64='@SHA_AARCH64@'
+
+say() { printf 'goofi: %s\n' "$*"; }
+fail() {
+	printf 'goofi: %s\n' "$*" >&2
+	exit 1
+}
+
+fetch() {
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --retry 2 -o "$2" "$1"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$2" "$1"
+	else
+		fail "this script needs curl or wget to download goofi"
+	fi
+}
+
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | cut -d ' ' -f 1
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | cut -d ' ' -f 1
+	else
+		fail "this script needs sha256sum or shasum to check the download"
+	fi
+}
+
+platform() {
+	[ "$(uname -s)" = Linux ] || fail "this script installs goofi on Linux; on $(uname -s) use the installer of the release page"
+	case "$(uname -m)" in
+	x86_64 | amd64) arch=x86_64 want=$GOOFI_SHA256_X86_64 ;;
+	aarch64 | arm64) arch=aarch64 want=$GOOFI_SHA256_AARCH64 ;;
+	*) fail "goofi has no build for the processor $(uname -m)" ;;
+	esac
+	[ -n "$want" ] || fail "this release has no build for $arch"
+	# goofi links the GNU C library: the GPU and audio libraries of the system are glibc libraries.
+	if [ -e "/lib/ld-musl-$(uname -m).so.1" ] || { command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; }; then
+		fail "goofi needs the GNU C library (glibc); this system uses musl. Nothing was installed"
+	fi
+}
+
+install_goofi() {
+	platform
+	root=$HOME/.local/lib/goofi
+	bin=$HOME/.local/bin
+	if [ -e "$bin/goofi" ] && [ "$(readlink "$bin/goofi" 2>/dev/null || true)" != "$root/goofi" ]; then
+		fail "$bin/goofi exists and is not goofi's link; move it away and run this script again"
+	fi
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	archive="goofi-launcher-linux-$arch.tar.gz"
+	say "downloading $archive"
+	fetch "$GOOFI_BASE/$archive" "$tmp/launcher.tar.gz"
+	have=$(sha256 "$tmp/launcher.tar.gz")
+	[ "$have" = "$want" ] || fail "the download is not the published launcher (SHA-256 $have, expected $want). Nothing was installed"
+	mkdir "$tmp/x"
+	tar -xzf "$tmp/launcher.tar.gz" -C "$tmp/x"
+	[ -f "$tmp/x/goofi" ] || fail "the launcher archive holds no goofi program. Nothing was installed"
+	mkdir -p "$root" "$bin"
+	# The launcher is renamed in whole: a goofi that runs keeps its open file.
+	cp "$tmp/x/goofi" "$root/goofi.new"
+	chmod 755 "$root/goofi.new"
+	mv -f "$root/goofi.new" "$root/goofi"
+	if [ ! -f "$root/install.json" ]; then
+		printf '{"manager": "self", "channel": "stable", "manifest_url": "%s"}\n' "$GOOFI_MANIFEST" >"$root/install.json.new"
+		mv -f "$root/install.json.new" "$root/install.json"
+	fi
+	ln -sfn "$root/goofi" "$bin/goofi"
+	if [ -f "$root/current" ]; then
+		say "goofi $(cat "$root/current") is installed; the launcher is renewed"
+	else
+		"$root/goofi" --install
+	fi
+	case ":$PATH:" in
+	*":$bin:"*) say "start it with: goofi" ;;
+	*) say "$bin is not on your PATH. Start goofi with $bin/goofi, or add $bin to PATH" ;;
+	esac
+}
+
+uninstall_goofi() {
+	root=$HOME/.local/lib/goofi
+	bin=$HOME/.local/bin
+	if [ -x "$root/goofi" ]; then
+		"$root/goofi" --uninstall
+	fi
+	if [ "$(readlink "$bin/goofi" 2>/dev/null || true)" = "$root/goofi" ]; then
+		rm -f "$bin/goofi"
+	fi
+	rm -f "$root/install.json" "$root/goofi"
+	if [ -d "$root" ]; then
+		rmdir "$root" || fail "$root still holds files that goofi did not write; they were kept"
+	fi
+	say "goofi is removed. Your patches, nodes and recordings in $HOME/.goofi are kept"
+}
+
+main() {
+	case "${1:-}" in
+	'') install_goofi ;;
+	--uninstall) uninstall_goofi ;;
+	*) fail "unknown option $1 (use no option to install, or --uninstall)" ;;
+	esac
+}
+
+main "$@"

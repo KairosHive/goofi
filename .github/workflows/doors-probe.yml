@@ -1,0 +1,76 @@
+name: Doors probe
+
+# A study, not a gate: the install doors of the distribution study (winget and the per-user
+# Inno Setup installer, a Homebrew cask and a disk image, install.sh), each run with the update
+# prototype of .github/sac-probe/update: install, start, update, uninstall, five cycles, with
+# broken variants. Removed when the study ends; its findings are in roadmap/distribution.md.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/doors-probe/**', '.github/workflows/doors-probe.yml']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_TARGET_DIR: ${{ github.workspace }}/../doors-target
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the update prototype
+        run: |
+          $m = '.github/sac-probe/update/Cargo.toml'
+          cargo build -q --release --manifest-path $m -p mkrelease
+          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen .github/sac-probe/update/keys release
+          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen .github/sac-probe/update/keys other
+          cargo build -q --release --manifest-path $m -p goofi-launcher -p goofi-app
+      - name: winget and the per-user installer
+        run: pwsh -NoProfile -File .github/doors-probe/windows.ps1
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the update prototype
+        run: |
+          m=.github/sac-probe/update/Cargo.toml
+          cargo build -q --release --manifest-path $m -p mkrelease
+          "$CARGO_TARGET_DIR/release/mkrelease" keygen .github/sac-probe/update/keys release
+          "$CARGO_TARGET_DIR/release/mkrelease" keygen .github/sac-probe/update/keys other
+          cargo build -q --release --manifest-path $m -p goofi-launcher -p goofi-app
+      - name: Homebrew cask and disk image
+        run: bash .github/doors-probe/mac.sh
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the update prototype
+        run: |
+          m=.github/sac-probe/update/Cargo.toml
+          cargo build -q --release --manifest-path $m -p mkrelease
+          "$CARGO_TARGET_DIR/release/mkrelease" keygen .github/sac-probe/update/keys release
+          "$CARGO_TARGET_DIR/release/mkrelease" keygen .github/sac-probe/update/keys other
+          cargo build -q --release --manifest-path $m -p goofi-launcher -p goofi-app
+      - name: install.sh as a user with no sudo right, and in containers
+        run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true "RUNNER_TEMP=$RUNNER_TEMP" "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" DOORS_WORK="$RUNNER_TEMP/doors" DOORS_RUNAS=sudo DOORS_BUILT=1 DOORS_CONTAINERS=1 bash .github/doors-probe/linux.sh
