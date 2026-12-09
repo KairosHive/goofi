@@ -12,9 +12,14 @@ How the study measured. "Measured" means five runs of five that the study lead r
   with one test signer in place of goofi's certificate, no cloud reputation. Microsoft's own
   policy: `SmartAppControlAuditNoISG.bin` (signed by Microsoft) in audit mode, read through
   CodeIntegrity event 3076 ("would be blocked").
+- Smart App Control itself was on once, on the Windows 11 arm64 runner. It blocked a program
+  built on the machine (event 3077) and every file with the test signer, the host included. It
+  accepts a publisher only through a certificate of Microsoft's trusted root program, and the
+  study has none. So the node path under the real control is not shown yet.
 - macOS: a hosted Apple silicon runner with System Integrity Protection off, code-signing flags
-  forced by hand. This is a floor, not a proof.
-- Linux: x86-64 on the study machine; AArch64 under qemu.
+  forced by hand. This is a floor, not a proof. Its speed rows are noisy (a control row of 5 %
+  reads 1.02 to 1.05), so it proves no speed bound.
+- Linux: x86-64 on the study machine; AArch64 under qemu. The machine is shared and noisy.
 
 ## Constraints
 
@@ -38,9 +43,10 @@ How the study measured. "Measured" means five runs of five that the study lead r
   that does not change a component does not download it.
 - The node toolchain is the minimal set for one `rustc` call: `rustc`, its driver library, the
   standard library with its `.rmeta` files, the precompiled SDK rlibs with the crates a node may
-  use, and the proc-macro libraries of the SDK. No cargo, no linker, no network and no build
-  script run on the user's machine. On Windows goofi signs these files: the toolchain of the
-  Rust project has no signature and gets event 3076 under Microsoft's policy (measured).
+  use, and the proc-macro libraries of the SDK. A node file needs no cargo, no linker and no
+  network. A bundle with dependencies adds a signed `cargo`; see "Bundles with dependencies".
+  On Windows goofi signs these files: the toolchain of the Rust project has no signature and
+  gets event 3076 under Microsoft's policy (measured).
 - goofi's own binaries link the C runtime statically (`VCRUNTIME140.dll` is not a part of
   Windows).
 
@@ -68,13 +74,37 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
 - **macOS.** The program needs the `com.apple.security.cs.allow-jit` entitlement and maps the
   code with `MAP_JIT` (measured: without the entitlement the map fails). The layout grain is
   16 KiB on Apple silicon (measured: a 4 KiB layout ends the first node that writes a static).
+  A function that has compact unwind only gets a frame entry that the loader makes (measured:
+  a panic through such frames is caught; without the entries the process aborts).
+- **Windows on Arm.** The image is placed within 128 MiB of the runtime library, so a call
+  into the runtime is direct (measured: 1 to 3 stubs for each node; a far placement needs 12 to
+  20 and costs nothing that the bench can see).
+- **Panics and Windows shadow stacks.** The `catch` of the SDK entry is code of the signed
+  runtime library, so it needs no registration. A `catch` in node code (the node's own
+  `catch_unwind`, a thread start) is registered by a second goofi process before the node runs:
+  Windows refuses the registration that a process makes for itself (error 5). Measured on x64
+  in a process with shadow stacks (the mitigation, strict mode, a host marked `/CETCOMPAT`):
+  both forms catch the panic; without them the process ends with 0xC0000409. A Rust program
+  has no shadow stacks unless it takes the mark.
 - **Linux on AArch64.** The layout grain is 64 KiB, so 4, 16 and 64 KiB kernels work.
-- **Speed.** Linux x86-64, five runs of nine rounds, the same request bytes to today's library
-  and to the linked objects, replies bit-equal. Time of the objects over the library: Math 0.92,
-  Math clamp 0.99, Filter 1.00, Fft 1.00, Psd 0.99, Reverb 0.94, Gain 0.98, BandFilter 0.56, the
-  call alone 0.93 (signal) and 0.97 (audio). The control (objects at opt-level 1) gives 1.46.
-- **A node's own `thread_local!`** is the one row that loses today: 1.58 times the library for
-  each access on ELF, and 3.5 times with emulated TLS, which COFF and Mach-O need. See Remaining.
+- **Speed.** The same request bytes go to today's library and to the linked objects; the
+  replies are bit-equal. Time of the objects over the library, medians of nine rounds, two
+  runs each. A control row (objects made 5 % longer) reads 1.05 on both Windows runners.
+  - Windows on Arm (steady): Gain 1.03 to 1.04, the audio call alone 1.03, Reverb 1.02,
+    BandFilter 1.00, 256 SDK calls 1.02, the signal call alone 0.98 to 0.99.
+  - Windows x64 (other machines in each run): Gain 1.01 to 1.04, Reverb 1.01 to 1.04, the
+    audio call alone 1.00 to 1.02, BandFilter 1.00.
+  - Linux x86-64: medians 0.56 to 1.02 with a spread up to 80 %. macOS: no steady row.
+  - The objects are not always faster. Every row above is inside 5 %.
+- **One row fails the 5 % bound on Windows: a node that only copies memory.** 16 KiB for each
+  call: 1.06 to 1.07 on x64, 1.06 to 1.20 on Arm. Today's library with the static C runtime
+  loses the same, so the object form is not the cause. Today's library calls `memcpy` of
+  `vcruntime140.dll`; the objects call the copy of the static C runtime that the runtime
+  library lends. See Remaining.
+- **A node's own `thread_local!`** uses the native model on the three formats (measured: two
+  instances, a new thread and destructors). Cost of an access over today's library: 1.00 on
+  Windows on Arm (steady), 1.01 to 1.03 on macOS (noisy), under 1.00 on ELF. The emulated model
+  costs 1.8 to 2.8 and is not used.
 - **The shipped nodes** take the same path: their objects are built by the release and lie in
   the signed version tree. One path for every Rust node.
 - **Reload.** An image can be unmapped, so a new build replaces the old one in process. An
@@ -92,8 +122,11 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
 3. **A node asks for what it uses.** The loader reads the names an object imports and sorts
    them into classes: files, network, processes, threads, environment, time, stdio. A node
    whose patch does not hold a class is refused before its code runs. 79 of the 85 shipped
-   nodes ask for nothing. The classes are the same on the six targets (agent report; the lead
-   repeated the controls on Linux x86-64).
+   nodes ask for nothing. Measured on Linux, Windows x64, Windows on Arm and macOS: each control
+   node is refused by name without its class and runs with it; a hook, a global change and an
+   exit are refused under every grant. A name that the table does not know is a refusal: two
+   such gaps showed as refused nodes (the lock of std on macOS, a socket close on Windows) and
+   are closed.
 4. **Code from another person does not run until the user says so.** See the trust gate.
 
 This is a declaration and consent check, not a sandbox. It does not limit what a granted class
@@ -106,6 +139,13 @@ speed was not reached by any form the study measured:
   Emd 1.03 to 1.07, Psd 1.10 to 1.17, micro kernels up to 4.7.
 - wasm2c with clang, SIMD and a segment register: Filter 1.06, Emd 1.07, and it needs a C
   compiler.
+- The node's objects linked in memory inside a child process that the OS confines (Linux:
+  Landlock and a seccomp allowlist; Windows: an AppContainer; macOS: a sandbox profile). The
+  confinement holds on Linux (measured: the child is refused a file, a socket and a process
+  start; a panic is caught inside). The code runs at native speed, but each call pays a process
+  hop (agent report, Linux, noisy): frame rows 1.08 to 1.22, the signal call alone 2.5 to 3.0,
+  a light audio node 5.8 to 8.0, and a wake of a parked child can take more than one audio
+  block. It can serve as an option for a patch of another person, not as the node path.
 
 ### The trust gate
 
@@ -124,12 +164,34 @@ speed was not reached by any form the study measured:
   with script enforcement it refuses every unsigned `.rs` and `.gfi` file, the user's own
   included; under Microsoft's SAC policy it allows all of them.
 
+### Bundles with dependencies
+
+`library.md` says that a Rust bundle is a Cargo package and may use crates outside the SDK.
+The direction below keeps that. It is measured on Linux only; see Remaining.
+
+- The bundled, signed `cargo` drives the build, with goofi as its `RUSTC_WRAPPER`. No linker
+  runs. A library crate becomes an rlib (rustc writes the archive itself). The loader reads the
+  objects out of the rlibs and links them in memory with the node's objects.
+- A build script becomes objects. The program that cargo starts for it is a hard link to the
+  signed goofi program, which links the objects in memory and calls their `main`.
+- A proc macro comes only from a prebuilt, signed set that a lock of goofi pins. A bundle that
+  needs another macro is refused by name.
+- A crate that the runtime library holds resolves to the runtime's version and features.
+- The same symbol in two objects is a refusal on ELF and Mach-O; COFF follows its COMDAT rule.
+- Measured on Linux, five runs: a bundle with a pure crate, two crates with build scripts and
+  serde with derive builds offline with no linker start, and the node answers; plain cargo
+  starts the linker nine times; a macro outside the set is refused.
+- Git for `library install`: gitoxide over HTTPS in the goofi program, no `git` program
+  (measured: clone, shallow clone and fetch). SSH remotes need an `ssh` program.
+
 ### Device access
 
 - `goofi_sdk::device`, implemented in the host, the same for every node form: a node declares
   device params, the user picks a device, the node opens a slot and reads stamped frames from a
   bounded ring. Kinds: Bluetooth LE, serial, MIDI, HID, UDP, TCP, WebSocket, GPU passes.
 - A device class is a capability class: the patch holds it or the node is refused.
+- This does not cover a bundle that brings device code of its own (a crate that calls the OS):
+  the gate refuses it today. See Remaining.
 
 ### Python tier
 
@@ -222,8 +284,8 @@ speed was not reached by any form the study measured:
   the publisher's signature.
 - **An update built by the bundled compiler.** A program built on the machine is a file that
   SAC blocks (measured) and has no Developer ID on macOS.
-- **cargo on the user's machine.** Build scripts and proc-macro DLLs made there are blocked
-  (measured).
+- **cargo with a linker on the user's machine.** Build-script programs and proc-macro DLLs
+  made there are blocked (measured).
 - **A signature made on the user's machine.** A certificate that only that machine trusts does
   not pass (measured).
 - **A node as a DLL.** Blocked with error 4551 (measured).
@@ -239,22 +301,31 @@ speed was not reached by any form the study measured:
 ## Remaining
 
 Loader and nodes:
-- Thread-local access at native cost on the three formats. Direction: one arena in the runtime
-  library's own TLS block, so that an access is one load and no call.
-- Windows shadow stacks. Measured on x64: in a process with user shadow stacks (the program
-  marked `/CETCOMPAT`, or the mitigation set by an administrator), a `catch` whose continuation
-  is in loader memory ends the process with 0xC0000409. The registration call
-  (`SetProcessDynamicEHContinuationTargets`) is refused for the own process (error 5). A Rust
-  program has no shadow stacks by default, so goofi does not meet this unless it takes the mark.
-  To measure: the registration by a second process; the `catch` of the SDK entry inside the
-  signed runtime DLL.
-- macOS ARM64: 4 of 85 nodes have one function with compact unwind only. Register compact
-  unwind for the image or make the missing entries.
-- Node names in backtraces and the counted unmap for COFF and Mach-O (done for ELF).
+- The memory functions on Windows. Bind `memcpy`, `memmove`, `memset` and `memcmp` of node
+  objects to `vcruntime140.dll`, as today's library does, and ship that DLL (signed by
+  Microsoft, free to redistribute) beside the program. The probe rows for it are written and
+  not read yet. The line "goofi's own binaries link the C runtime statically" changes with it.
+- A thread-local of a dependency crate does not link on Windows (measured on Arm, both TLS
+  models). The node's own thread-local works.
+- Bundles with dependencies on Windows under the policy and on macOS: the launcher as a link to
+  the signed program, a signed proc-macro DLL loaded by the signed rustc, the whole build
+  offline. The probe lines are written and not read yet.
+- Dependencies that call the OS (libc, windows-sys), and so every crate with device code of its
+  own: serial, Bluetooth, MIDI, HID, sockets. The gate refuses them. Direction under study: a
+  grant for the OS's own libraries, given for each bundle by the user and never by a patch.
+- C code in a dependency: no C compiler and no system headers are on a regular machine. Under
+  study: a bundled compiler that makes objects only, or a stated loss.
+- The contained child on Windows and macOS (probe lines written, not read yet); a run as a
+  normal Linux user; the device plane and a chain of nodes in one child.
+- Node names in backtraces and the counted unmap for COFF and Mach-O (done for ELF). A node
+  that is linked in memory has no file: a debugger and a profiler need a symbol map that goofi
+  writes.
 - Move the loader, the capability classes, the build step and the tag into `goofi_build`; make
   the per-format loads private; move the shipped nodes to the same path; drop the `cargo` build
   of nodes and `Tool::Cargo` from the run-time path.
-- Speed rows on a real Windows PC and a real Mac. A hosted runner cannot prove a 5 % bound.
+- Speed rows on a real Windows PC and a real Mac. The hosted Windows runners resolve 5 %; the
+  hosted Mac does not.
+- One run of the real-SAC stage of the probe with a public code-signing certificate.
 - The trust gate: state, tag, ops, the restricted mode in each engine, the browser confirmation.
 - `goofi_sdk::device` and the host side of each kind.
 
@@ -280,7 +351,17 @@ Owner decisions. A recommendation is given where the study has one.
 
 - **The reading of "wraps nodes safely".** The design above is consent and declaration, not
   containment. If hostile patches must be contained, the cost is 3 % to 17 % of speed on the
-  best measured form, or a process boundary for each node.
+  best measured form, or a process boundary with the hop cost above.
+- **A contained tier.** Offer "run contained" for the Rust signal nodes of a patch of another
+  person (a confined child, slower), or keep "stopped until trusted" only.
+- **Bundles with dependencies.** Accept a signed cargo in the toolchain (about 10 MB for each
+  OS, compressed). Which proc macros are in the prebuilt set. Build scripts run in memory, or
+  are refused.
+- **Git.** gitoxide in the program (no SSH without an `ssh` program, no sparse checkout), or a
+  signed MinGit. A Python requirement from git outside goofi's index needs a `git` program:
+  refuse it or require Git.
+- **A public code-signing certificate before the build starts.** It is the only way to show
+  the node path under the real Smart App Control.
 - **Crash isolation.** A node that the user edits runs in process, or in the hosted child as
   today. In process is faster to reload; a child survives a stack overflow. Recommended: in
   process for audio as today, the child for a signal or graphics node until its first clean run.
@@ -301,16 +382,19 @@ Owner decisions. A recommendation is given where the study has one.
 
 ## Not verified
 
-- Smart App Control itself, enforced, with its cloud, on a real PC. Microsoft's rule set was read
-  in audit mode with no cloud reputation; the enforced runs used the stand-in.
+- The node path under Smart App Control itself. The control was on once on a hosted runner and
+  blocked the test signer, as it must. Microsoft's rule set was read in audit mode with no
+  cloud reputation; the enforced runs used the stand-in.
 - A public code-signing certificate. Every run used a test signer.
 - A Mac with System Integrity Protection on; notarization; x86-64 macOS.
-- Speed on Windows and macOS, and on any ARM64 machine.
+- Speed on a real PC and on macOS. The Windows rows come from hosted runners.
+- Dependencies, the contained child and the system grant on Windows and macOS.
+- A run of the contained child as a normal Linux user (every run was as root).
 - A real 16 KiB or 64 KiB AArch64 Linux kernel (qemu does not enforce the page size).
 - Agent reports that the lead did not run again: the update prototype and its kill-point tests,
-  the device API prototype, the capability classes on the Windows and macOS targets (a static
-  scan on Linux), the trust gate prototype beyond its test suite, encoder numbers, package
-  manager rules, licence statements.
+  the device API prototype, the trust gate prototype beyond its test suite, the speed table of
+  the contained child, the share of sample crates that build with no linker (46 of 60), encoder
+  numbers, package manager rules, licence statements.
 - A test failure of the repository at `58533f6`:
   `running::a_cable_that_replaces_a_cable_takes_the_frame_of_the_one_it_replaced`. The cause
   was not examined.
