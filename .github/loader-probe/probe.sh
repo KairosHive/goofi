@@ -56,6 +56,16 @@ run_parity() {
     tail -5 "$w/$name.err" | sed "s/^/$label stderr: /"
 }
 
+# The unit tests of the loader, five times: `UNIT <copy> run <n>: <the result line>`.
+run_units() {
+    local name="$1" n
+    for n in 1 2 3 4 5; do
+        (cd "$w/$name/objload" && CARGO_TARGET_DIR="$w/$name-u" cargo test --release 2>&1) >"$w/$name-unit.log"
+        echo "UNIT $name run $n: exit=$? $(grep -E '^test result' "$w/$name-unit.log" | head -1)"
+        grep -E '^test .* FAILED|panicked at' "$w/$name-unit.log" | head -6 | sed 's/^/    /'
+    done
+}
+
 prepare old tooling.patch
 have_new=0
 if [ -s "$here/loader.patch" ]; then
@@ -73,6 +83,8 @@ if [ "$part" = parity ]; then
         same=$(comm -12 <(sort "$w/old.parity") <(sort "$w/new.parity") | wc -l | tr -d ' ')
         differ=$(diff "$w/old.parity" "$w/new.parity" | grep -c '^[<>]')
         echo "PARITY-SAME $same lines equal, $differ differ"
+        run_units old
+        run_units new
     fi
 fi
 if [ "$part" = speed ] && [ -x "$here/speed.sh" ]; then

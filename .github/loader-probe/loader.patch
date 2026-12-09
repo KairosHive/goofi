@@ -1,8 +1,208 @@
+diff --git a/objload/examples/objcheck.rs b/objload/examples/objcheck.rs
+index 93e859a..833d27b 100644
+--- a/objload/examples/objcheck.rs
++++ b/objload/examples/objcheck.rs
+@@ -51,7 +51,7 @@ fn main() {
+             // A made-up place in the runtime's thread-local arena: what `os::Image::load` sets.
+             plan.set_tls(7, 0x40);
+             let mut image = vec![0u8; plan.size()];
+-            plan.write(base, &mut image, &mut |name| fake.lookup(name)).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
++            plan.write(base, &mut image, &mut objload::link::finds(|name| fake.lookup(name))).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
+         })
+     };
+     match result {
+@@ -97,7 +97,7 @@ impl Fake {
+     }
+ }
+ 
+-impl objload::elf::Host for Fake {
++impl objload::link::Host for Fake {
+     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+         self.lookup(name)
+     }
+@@ -114,18 +114,9 @@ impl objload::elf::Host for Fake {
+     fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
+         (self.granted && objload::caps::system_import(name, self.system)).then(|| Ok(self.lookup(name).map_or(0, |f| f.0)))
+     }
+-}
+-
+-impl objload::macho::Host for Fake {
+-    fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+-        self.lookup(name)
+-    }
+     fn selector(&mut self, _name: &str) -> Option<u64> {
+         self.granted.then_some(0x1000)
+     }
+-    fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
+-        (self.granted && objload::caps::system_import(name, self.system)).then(|| Ok(self.lookup(name).map_or(0, |f| f.0)))
+-    }
+     fn tlv(&mut self, name: &str) -> Option<u64> {
+         self.lookup(name).map(|f| f.0)
+     }
+diff --git a/objload/src/cache.rs b/objload/src/cache.rs
+index 9443ba9..15e9c16 100644
+--- a/objload/src/cache.rs
++++ b/objload/src/cache.rs
+@@ -16,11 +16,12 @@
+ /// The rules a memo's image answers to: a change of what the loader keeps must change this text.
+ pub const RULES: &str = concat!("objload ", env!("CARGO_PKG_VERSION"), " reach r7/H, lazy relocations r8/M");
+ 
+-/// One line for each input file: what the key holds of it.
+-#[cfg(unix)]
+-fn identity_of(path: &std::path::Path, m: &std::fs::Metadata) -> String {
+-    use std::os::unix::fs::MetadataExt;
+-    format!("{}\t{}\t{}.{:09}\tdev {} ino {} ctime {}.{:09}", path.display(), m.len(), m.mtime(), m.mtime_nsec(), m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
++/// What a system knows of one input file: the line of it in the key (its size, its times and
++/// the stamp of its last change that no program of the user can set), and the newest of its
++/// times.
++pub(crate) struct Identity {
++    pub line: String,
++    pub newest: std::time::SystemTime,
+ }
+ 
+ /// How long a file must be unchanged before an image of it is kept in a [`Memo`]. A file system
+@@ -29,36 +30,29 @@ fn identity_of(path: &std::path::Path, m: &std::fs::Metadata) -> String {
+ /// change is this far in the past cannot share a tick with a write that comes after the read.
+ pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+ 
+-/// The key of a [`Memo`]: the loader's rules, the runtime build `tag`, and for each file its path,
+-/// size, modification time, device, inode and change time; when every file's change time and modification time lie
+-/// [`SETTLE`] or more before `now` (taken before the files are read), else `None`: such a load is
+-/// not kept. Only Unix change time binds the key to the bytes: no program of the user can set it
+-/// (it follows every write, rename and change of mode), and a write changes it or the inode. On
+-/// Windows every time of a file can be set by its owner, so there is no key and no memo.
++/// The key of a [`Memo`]: the loader's rules, the runtime build `tag`, and for each file its
++/// path and what the system knows of it (`os::identity`); when every file's times lie [`SETTLE`]
++/// or more before `now` (taken before the files are read), else `None`: such a load is not kept.
++///
++/// The key binds the image to the bytes read by a stamp that no program of the user can set and
++/// that every change of the file moves: the change time of a Unix file system, the update
++/// sequence number of a Windows volume with a change journal. A file on a Windows volume
++/// without a journal has no such stamp (its owner can set each of its times): no key, no memo.
+ pub fn settled_key(files: &[std::path::PathBuf], tag: &str, now: std::time::SystemTime) -> Result<Option<String>, String> {
+-    #[cfg(unix)]
+-    {
+-        use std::os::unix::fs::MetadataExt;
+-        let Some(limit) = now.checked_sub(SETTLE).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) else {
++    let Some(limit) = now.checked_sub(SETTLE) else {
++        return Ok(None);
++    };
++    let mut key = format!("{RULES}\nruntime {tag}\n");
++    for f in files {
++        let Some(identity) = crate::os::identity(f)? else {
+             return Ok(None);
+         };
+-        let limit = (limit.as_secs() as i64, limit.subsec_nanos() as i64);
+-        let mut key = format!("{RULES}\nruntime {tag}\n");
+-        for f in files {
+-            let m = std::fs::metadata(f).map_err(|e| format!("{}: {e}", f.display()))?;
+-            if (m.ctime(), m.ctime_nsec()) > limit || (m.mtime(), m.mtime_nsec()) > limit {
+-                return Ok(None);
+-            }
+-            key.push_str(&identity_of(f, &m));
+-            key.push('\n');
++        if identity.newest > limit {
++            return Ok(None);
+         }
+-        Ok(Some(key))
+-    }
+-    #[cfg(not(unix))]
+-    {
+-        let _ = (files, tag, now);
+-        Ok(None)
++        key.push_str(&format!("{}\t{}\n", f.display(), identity.line));
+     }
++    Ok(Some(key))
+ }
+ 
+ /// r8/M: the images this process linked, for a second load of the same files in it.
+@@ -73,20 +67,17 @@ pub fn settled_key(files: &[std::path::PathBuf], tag: &str, now: std::time::Syst
+ /// The check at every load: the report's classes against this load's grant. The report is the
+ /// gate's answer from the bytes this process read, so it is trusted data; the runtime build and
+ /// the libraries the grant names are in the key.
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ #[derive(Default)]
+ pub struct Memo {
+     linked: std::collections::HashMap<String, std::rc::Rc<Linked>>,
+ }
+ 
+ /// One image a [`Memo`] holds and what the gate read of it.
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ pub struct Linked {
+     pub image: crate::Image,
+     pub report: crate::caps::Report,
+ }
+ 
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ impl Memo {
+     /// The key of a load of `files` into this process against `rt` under `grant`, with the system
+     /// grant's `libraries` (their names, as the grant lists them): [`settled_key`], the address of
+@@ -123,22 +114,34 @@ impl Memo {
+     }
+ }
+ 
+-#[cfg(all(test, unix))]
++#[cfg(test)]
+ mod tests {
+     /// r8/M: a file that changed in the last [`super::SETTLE`] gives no key; the same file, read
+-    /// as if later, gives one that holds its change time.
++    /// as if later, gives one that holds the system's stamp of its last change (where the
++    /// volume has one), and a write moves that stamp.
+     #[test]
+     fn a_fresh_file_has_no_key() {
+-        use std::os::unix::fs::MetadataExt;
+         let path = std::env::temp_dir().join(format!("objload-r8m-settle-{}", std::process::id()));
+         std::fs::write(&path, b"node").unwrap();
+         let files = [path.clone()];
+         let now = std::time::SystemTime::now();
+         assert_eq!(super::settled_key(&files, "tag", now).unwrap(), None);
+-        let key = super::settled_key(&files, "tag", now + super::SETTLE * 2).unwrap().unwrap();
+-        let m = std::fs::metadata(&path).unwrap();
+-        std::fs::remove_file(&path).unwrap();
+-        assert!(key.contains(&format!("ctime {}.{:09}", m.ctime(), m.ctime_nsec())), "{key}");
++        let later = now + super::SETTLE * 2;
++        let Some(key) = super::settled_key(&files, "tag", later).unwrap() else {
++            // A Windows volume without a change journal: no stamp, no key at any time.
++            assert_eq!(crate::os::HERE, crate::System::Windows, "a Unix file has a change time");
++            std::fs::remove_file(&path).unwrap();
++            return;
++        };
++        let stamp = crate::os::identity(&path).unwrap().unwrap().line;
++        assert!(key.contains(&stamp), "{key}");
+         assert!(key.contains("runtime tag"), "{key}");
++        assert!(stamp.contains("ctime ") || stamp.contains("usn "), "{stamp}");
++        // The same length and, on a coarse clock, the same times: the stamp alone tells.
++        std::thread::sleep(std::time::Duration::from_millis(30));
++        std::fs::write(&path, b"edit").unwrap();
++        let after = super::settled_key(&files, "tag", later + super::SETTLE * 2).unwrap();
++        std::fs::remove_file(&path).unwrap();
++        assert_ne!(after, Some(key));
+     }
+ }
 diff --git a/objload/src/caps.rs b/objload/src/caps.rs
-index af95670..b266fa4 100644
+index af95670..66e27fd 100644
 --- a/objload/src/caps.rs
 +++ b/objload/src/caps.rs
-@@ -835,18 +835,8 @@ pub fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
+@@ -716,7 +716,9 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
+         (&[Windows], ALL, &["getentropy"], "a name of the C libraries of macOS and Linux: the objects of this system do not name it"),
+         (&[Linux, Macos], ALL, &["_errno", "ProcessPrng", "_assert", "_wassert"], "a name of the C runtime of Windows: the objects of this system do not name it"),
+         (&[Linux, Windows, Macos], ALL, &["__rust_probestack"], "rustc probes the stack inline (rustc 1.97 and 1.100.1 name it for none of six targets)"),
+-        (&[Linux, Macos], ALL, &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of this system exports it"),
++        (&[Linux], ALL, &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of this system exports it"),
++        // r11/U: libSystem of x86-64 macOS exports it (run 48301319331, job 148294059746).
++        (&[Macos], &[Aarch64], &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of this system exports it"),
+         (&[Linux], &[X86_64], &["__stack_chk_guard"], "the canary of x86-64 Linux is in the thread block (`%fs:0x28`): zig 0.17.1 names `__stack_chk_fail` alone"),
+         // Windows: names of the GNU ABI, the C library of glibc and C23.
+         (
+@@ -825,7 +827,6 @@ pub fn inspect(objects: &[&[u8]]) -> Result<Report, String> {
+ }
+ 
+ /// The build tag the runtime library declares (`goofi_rt_build_tag`), when it declares one.
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ pub fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
+     let f = rt.symbol("goofi_rt_build_tag")?;
+     // SAFETY: the runtime's `goofi_rt_build_tag` is `extern "C" fn() -> *const c_char` and answers
+@@ -835,22 +836,10 @@ pub fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
  }
  
  /// The object format of this system's loader, and the system whose C names it binds.
@@ -18,12 +218,44 @@ index af95670..b266fa4 100644
 -const HERE: System = System::Windows;
 -#[cfg(target_os = "macos")]
 -const HERE: System = System::Macos;
-+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 +use crate::os::{Plan as Native, HERE};
  
  /// Everything decided before memory is mapped: the linker directives, the build tag, and what
  /// the objects ask for against `grant`. The answer is what the node asks for.
-@@ -904,7 +894,7 @@ pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bo
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Report, String> {
+     planned(objects, rt, grant).map(|(_, report)| report)
+ }
+@@ -859,7 +848,6 @@ pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Repo
+ /// names classified are those the plan binds: what the image can reach is what the gate read.
+ /// A refusal's chains (`because`) parse `objects` again: the plan has dropped the sections and
+ /// relocations no entry reaches and rewritten the unwind tables, which the explanation reads.
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ fn check_plan(objects: &[&[u8]], plan: &Native, rt: &crate::Runtime, grant: Caps) -> Result<Report, String> {
+     let report = Report::of(plan.asked(), HERE);
+     crate::profile::lap("classify");
+@@ -879,7 +867,6 @@ fn check_plan(objects: &[&[u8]], plan: &Native, rt: &crate::Runtime, grant: Caps
+ 
+ /// The plan of `objects` and what they ask for, checked against `grant`: the directives first,
+ /// then one parse.
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ fn planned<'a>(objects: &[&'a [u8]], rt: &crate::Runtime, grant: Caps) -> Result<(Native<'a>, Report), String> {
+     crate::directives::check(objects)?;
+     crate::profile::lap("directives");
+@@ -891,29 +878,26 @@ fn planned<'a>(objects: &[&'a [u8]], rt: &crate::Runtime, grant: Caps) -> Result
+ /// Link a node's objects into this process when `grant` holds every class they ask for. A
+ /// refusal comes before any memory is mapped. This is the call the host makes; the backends'
+ /// `Image::load` does no capability check.
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ pub fn load(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<(crate::Image, Report), String> {
+     load_with(objects, rt, grant, true)
+ }
+ 
+ /// [`load`], with the unwind tables left out when `unwind` is false (the broken variant of the
+ /// panic fixture).
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bool) -> Result<(crate::Image, Report), String> {
+     if grant.has(Class::System) {
          return Err("the system grant comes with the libraries a bundle names: `load_granted`".into());
      }
      let (plan, report) = planned(objects, rt, grant)?;
@@ -32,8 +264,9 @@ index af95670..b266fa4 100644
  }
  
  /// [`load`] for a bundle whose grant holds `system`: its `system` names are bound from `libraries`
-@@ -913,7 +903,7 @@ pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bo
- #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ /// (the operating system's own, which the bundle names and the user granted) and from no other
+ /// place. Every other rule of `load` holds unchanged.
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
  pub fn load_granted(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, libraries: &crate::Libraries) -> Result<(crate::Image, Report), String> {
      let (plan, report) = planned(objects, rt, grant)?;
 -    Ok((crate::Image::load_plan(plan, rt, true, false, Some(libraries))?, report))
@@ -42,10 +275,35 @@ index af95670..b266fa4 100644
  
  #[cfg(test)]
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index cacc9f9..183d726 100644
+index cacc9f9..96e24bd 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
-@@ -476,16 +476,7 @@ const IMAGE_BASE: &str = "__ImageBase";
+@@ -180,7 +180,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
+             ehcont.extend(b.at(file, size)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize));
+             Zone::Skip
+         } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
+-            return Err(format!("the object has section `{name}`: code that runs at load is refused"));
++            return Err(format!("the object has section `{name}`: code that runs at load or exit is refused"));
+         } else if name == ".tls" || name.starts_with(".tls$") {
+             Zone::Tls
+         } else if name == ".pdata" || name.starts_with(".pdata$") {
+@@ -381,6 +381,7 @@ type Parsed<'a> = (Vec<Object<'a>>, Arch, HashMap<&'a str, (usize, usize)>);
+ 
+ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
+     let objects = files.iter().map(|f| parse(f)).collect::<Result<Vec<_>, _>>()?;
++    crate::profile::lap("parse");
+     let arch = objects.first().ok_or("no object")?.arch;
+     if objects.iter().any(|o| o.arch != arch) {
+         return Err("the objects are for two processors".into());
+@@ -408,6 +409,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
+             }
+         }
+     }
++    crate::profile::lap("symbols");
+     Ok((objects, arch, defs))
+ }
+ 
+@@ -476,16 +478,7 @@ const IMAGE_BASE: &str = "__ImageBase";
  /// per-thread block (a heap block), and so the runtime's arena.
  pub const TLS_ALIGN: usize = 16;
  
@@ -63,7 +321,23 @@ index cacc9f9..183d726 100644
  
  enum Target {
      Inside(u64),
-@@ -585,6 +576,11 @@ impl<'a> Plan<'a> {
+@@ -498,6 +491,7 @@ impl<'a> Plan<'a> {
+         let pdata_len = pdata_len(arch);
+         // r7/H: only what the entries reach is loaded (`reach`).
+         let dropped = collect(&mut objects, &defs)?;
++        crate::profile::lap("mark");
+         let (mut outside, mut slots) = (Vec::new(), Vec::new());
+         let mut names_index = false;
+         for object in &objects {
+@@ -566,6 +560,7 @@ impl<'a> Plan<'a> {
+         cursor = text + ro;
+         place(&mut objects, Zone::Rw, &mut cursor);
+         let rw = up(cursor, PAGE) - text - ro;
++        crate::profile::lap("place");
+         Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata, tls, tls_index_at, tls_place: None, dropped })
+     }
+ 
+@@ -585,6 +580,11 @@ impl<'a> Plan<'a> {
      }
  
      /// Bytes of the whole image.
@@ -75,16 +349,90 @@ index cacc9f9..183d726 100644
      pub fn size(&self) -> usize {
          self.text + self.ro + self.rw
      }
-@@ -935,7 +931,7 @@ impl<'a> Plan<'a> {
+@@ -614,7 +614,7 @@ impl<'a> Plan<'a> {
+ 
+     /// Write the image for address `base` into `image`, which is zeroed and `size()` bytes long.
+     /// `find` answers an outside name with its address and whether the runtime library has it.
+-    pub fn write(&self, base: u64, image: &mut [u8], find: &mut dyn FnMut(&str) -> Option<(u64, bool)>) -> Result<Linked, String> {
++    pub fn write(&self, base: u64, image: &mut [u8], host: &mut dyn crate::link::Host) -> Result<Linked, String> {
+         if image.len() != self.size() {
+             return Err("the image buffer has the wrong length".into());
+         }
+@@ -652,22 +652,18 @@ impl<'a> Plan<'a> {
+             }
+         }
+ 
+-        let missing = |name: &str| format!("`{name}` is neither a symbol of the runtime library nor one of the C symbols a node may use");
+-        let mut count = |found: (u64, bool)| {
+-            if found.1 {
+-                stats.from_runtime += 1;
+-            } else {
+-                stats.from_system += 1;
+-            }
+-            found.0
+-        };
+-        // A weak external with no definition anywhere takes its fallback, so absence is allowed.
+-        let outside: Vec<Option<u64>> = self.outside.iter().map(|name| find(name).map(&mut count)).collect();
++        // A weak external with no definition anywhere takes its fallback, so absence is allowed:
++        // what refuses a name is kept until a relocation needs it.
++        let system = crate::System::Windows;
++        let mut outside: Vec<Result<Option<u64>, String>> = Vec::with_capacity(self.outside.len());
++        for name in &self.outside {
++            outside.push(crate::link::outside(name, false, system, host, &mut stats));
++        }
+         for (i, name) in self.slots.iter().enumerate() {
+             let bare = &name["__imp_".len()..];
+             let addr = match self.defs.get(bare) {
+                 Some(&(o, s)) => self.inside(base, o, s)?,
+-                None => count(find(bare).ok_or_else(|| missing(bare))?),
++                None => crate::link::outside(bare, false, system, host, &mut stats)?.ok_or_else(|| crate::link::missing(bare))?,
+             };
+             let at = self.slot_base + i * 8;
+             image[at..at + 8].copy_from_slice(&addr.to_le_bytes());
+@@ -775,10 +771,11 @@ impl<'a> Plan<'a> {
+                             break Target::Inside(base + (self.slot_base + i * 8) as u64);
+                         }
+                         let i = self.outside.iter().position(|n| *n == symbol.name).ok_or("an undefined symbol that the plan does not list")?;
+-                        match (outside[i], symbol.fallback) {
+-                            (Some(addr), _) => break Target::Outside(i, addr),
+-                            (None, Some(next)) => symbol = object.symbols.get(next).and_then(Option::as_ref).ok_or("a weak external names no fallback")?,
+-                            (None, None) => return Err(missing(symbol.name)),
++                        match (&outside[i], symbol.fallback) {
++                            (Ok(Some(addr)), _) => break Target::Outside(i, *addr),
++                            (_, Some(next)) => symbol = object.symbols.get(next).and_then(Option::as_ref).ok_or("a weak external names no fallback")?,
++                            (Ok(None), None) => return Err(crate::link::missing(symbol.name)),
++                            (Err(why), None) => return Err(why.clone()),
+                         }
+                     };
+                     let mut stub = |i: usize, addr: u64, image: &mut [u8]| {
+@@ -917,7 +914,8 @@ impl<'a> Plan<'a> {
+         let mut exports = HashMap::new();
+         for (name, &(o, s)) in &self.defs {
+             let in_tls = self.objects[o].symbols[s].as_ref().is_some_and(|sym| self.objects[o].sections[sym.section as usize - 1].zone == Zone::Tls);
+-            if in_tls {
++            // What the host may look up: the entries (r8/M, as every format).
++            if in_tls || !crate::reach::entry(name) {
+                 continue;
+             }
+             if let Ok(addr) = self.inside(base, o, s) {
+@@ -935,7 +933,15 @@ impl<'a> Plan<'a> {
          stats.relocations = relocations;
          stats.stubs = stubs.iter().flatten().count();
          stats.pinned = self.outside.iter().chain(&self.slots).filter_map(|n| crate::outlives(n)).min().map(str::to_string);
 -        Ok(Linked { exports, pdata: self.pdata, ehcont, stats })
-+        Ok(Linked { exports, tables: Tables { pdata: self.pdata, ehcont, ..Tables::default() }, functions: Vec::new(), stats })
++        // COFF gives a function no size: `trace` takes the next function's start.
++        let functions = self
++            .objects
++            .iter()
++            .flat_map(|o| o.symbols.iter().flatten().map(move |s| (o, s)))
++            .filter(|(o, s)| s.function && s.section > 0 && o.sections.get(s.section as usize - 1).is_some_and(|t| t.zone == Zone::Text))
++            .map(|(o, s)| (base + o.sections[s.section as usize - 1].at as u64 + s.value as u64, 0, s.name.to_string()))
++            .collect();
++        Ok(Linked { exports, tables: Tables { pdata: self.pdata, ehcont, ..Tables::default() }, functions, stats })
      }
  }
  
-@@ -999,410 +995,6 @@ pub fn reserve_within(
+@@ -999,410 +1005,6 @@ pub fn reserve_within(
      None
  }
  
@@ -495,11 +843,126 @@ index cacc9f9..183d726 100644
  #[cfg(test)]
  mod tests {
      use super::*;
+@@ -1458,7 +1060,17 @@ mod tests {
+             let imports: Vec<crate::archive::Import> = [midi, wsa].iter().map(|r| crate::archive::short_import(&hex(r)).unwrap().unwrap()).collect();
+             // A made-up base address for each DLL; the export lies at its base plus the name's length.
+             let dll_base = |dll: &str| if dll == "winmm.dll" { 0x7ff0_0000_0000u64 } else { 0x7ff1_0000_0000 };
+-            let mut find = |name: &str| imports.iter().find(|i| i.symbol == name).map(|i| (dll_base(&i.dll) + name.len() as u64, false));
++            // The names are of the system class: the grant's libraries answer for them.
++            struct Granted<F>(F);
++            impl<F: FnMut(&str) -> Option<u64>> crate::link::Host for Granted<F> {
++                fn find(&mut self, _name: &str) -> Option<(u64, bool)> {
++                    None
++                }
++                fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
++                    Some((self.0)(name).ok_or_else(|| format!("`{name}` is in none of the libraries")))
++                }
++            }
++            let mut find = Granted(|name: &str| imports.iter().find(|i| i.symbol == name).map(|i| dll_base(&i.dll) + name.len() as u64));
+             let mut image = vec![0u8; plan.size()];
+             plan.write(0x1_4000_0000, &mut image, &mut find).unwrap();
+             for (i, name) in plan.slots.iter().enumerate() {
+@@ -1469,7 +1081,7 @@ mod tests {
+                 assert_eq!(value, want, "{arch} {name}");
+             }
+             // With no record and no DLL for a name, the link fails by name.
+-            let why = plan.write(0x1_4000_0000, &mut vec![0u8; plan.size()], &mut |_| None).map(|_| ()).unwrap_err();
++            let why = plan.write(0x1_4000_0000, &mut vec![0u8; plan.size()], &mut crate::link::finds(|_| None)).map(|_| ()).unwrap_err();
+             assert!(why.contains("WSAGetLastError") || why.contains("midiInGetNumDevs"), "{why}");
+         }
+     }
+@@ -1524,7 +1136,7 @@ mod tests {
+         let object = call_object();
+         let plan = Plan::new(&[&object]).expect("the plan");
+         let mut image = vec![0u8; plan.size()];
+-        let linked = plan.write(base, &mut image, &mut |name| (name == "rt_fn").then_some((target, true))).expect("the link");
++        let linked = plan.write(base, &mut image, &mut crate::link::finds(|name| (name == "rt_fn").then_some((target, true)))).expect("the link");
+         let entry = linked.exports["entry"];
+         let insn = u32::from_le_bytes(image[(entry - base) as usize..][..4].try_into().unwrap());
+         let words = (((insn & 0x03ff_ffff) << 6) as i32 >> 6) as i64;
+@@ -1561,7 +1173,7 @@ mod tests {
+             let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, code, &relocs)], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
+             let plan = Plan::new(&[&object]).expect("the plan");
+             let mut image = vec![0u8; plan.size()];
+-            plan.write(base, &mut image, &mut |name| (name == "free").then_some((far, false))).map(|l| (l.stats.stubs, image))
++            plan.write(base, &mut image, &mut crate::link::finds(|name| (name == "free").then_some((far, false)))).map(|l| (l.stats.stubs, image))
+         };
+         // jne free; call free; jmp free
+         let code = [0x0f, 0x85, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0];
+@@ -1587,7 +1199,7 @@ mod tests {
+         let plan = Plan::new(&[&object]).expect("the plan");
+         assert_eq!(plan.undefined().collect::<Vec<_>>(), Vec::<&str>::new());
+         let mut image = vec![0u8; plan.size()];
+-        plan.write(base, &mut image, &mut |_| None).expect("the image");
++        plan.write(base, &mut image, &mut crate::link::finds(|_| None)).expect("the image");
+         assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
+     }
+ 
+@@ -1606,7 +1218,7 @@ mod tests {
+         );
+         let plan = Plan::new(&[&object]).expect("the plan");
+         let mut image = vec![0u8; plan.size()];
+-        plan.write(base, &mut image, &mut |_| None).expect("the image");
++        plan.write(base, &mut image, &mut crate::link::finds(|_| None)).expect("the image");
+         let field = u32::from_le_bytes(image[4..8].try_into().unwrap());
+         let table_at = image.windows(32).position(|w| w == table).expect("the table is loaded") as u32;
+         assert_eq!(field, table_at.wrapping_sub(8));
+@@ -1736,7 +1348,7 @@ mod tests {
+         plan.set_tls(7, 0x40);
+         let undefined = plan.undefined().map(str::to_string).collect();
+         let mut image = vec![0u8; plan.size()];
+-        (undefined, plan.write(0x7ff8_1000_0000, &mut image, &mut |_| None).map(|l| l.stats))
++        (undefined, plan.write(0x7ff8_1000_0000, &mut image, &mut crate::link::finds(|_| None)).map(|l| l.stats))
+     }
+ 
+     /// Run 25: a dependency's `thread_local!` in an rlib. Native model: rustc's import cell of
 diff --git a/objload/src/elf.rs b/objload/src/elf.rs
-index 0e05b3d..b5ad9ff 100644
+index 0e05b3d..9b860c3 100644
 --- a/objload/src/elf.rs
 +++ b/objload/src/elf.rs
-@@ -743,16 +743,7 @@ pub struct Plan<'a> {
+@@ -109,31 +109,7 @@ const BRIDGE: usize = 56;
+ /// The runtime function a bridge calls: glibc's `__tls_get_addr` on the bridge's pair.
+ pub const BRIDGE_FN: &str = "goofi_rt_tls_bridge";
+ 
+-/// What the linker asks of the process it links into. The dry run answers with made-up values.
+-pub trait Host {
+-    /// The address of `name` outside the image, and whether the runtime library defines it.
+-    fn find(&mut self, name: &str) -> Option<(u64, bool)>;
+-    /// Keep the image's thread-local template (its bytes, its alignment) for every thread; the
+-    /// module word that its descriptors name.
+-    fn tls_template(&mut self, bytes: Vec<u8>, align: usize) -> u64;
+-    /// glibc's pair (module id, offset) for a thread-local variable of the runtime library.
+-    fn tls_runtime(&mut self, name: &str) -> Option<(u64, u64)>;
+-    /// The function the image's thread-local accesses call: `__tls_get_addr` (x86-64) or the
+-    /// TLS descriptor resolver (AArch64).
+-    fn tls_entry(&mut self) -> u64;
+-    /// A place for the image's whole template at one offset from the thread pointer in every
+-    /// thread, with the template published; the offset. None: the template goes to
+-    /// `tls_template`, and every access keeps its call.
+-    fn tls_static(&mut self, _template: &[u8], _align: usize) -> Option<i64> {
+-        None
+-    }
+-    /// A name of the system class (`caps::system_import`) when the image has the system grant:
+-    /// its address in the libraries of the grant, or why it has none. None: not such a name, or
+-    /// no grant; the name then takes the runtime's path.
+-    fn granted(&mut self, _name: &str) -> Option<Result<u64, String>> {
+-        None
+-    }
+-}
++pub use crate::link::Host;
+ 
+ /// The module word of a pair whose offset is from the thread pointer (see `tls::STATIC`).
+ pub const TLS_STATIC: u64 = 1 << 62;
+@@ -279,7 +255,7 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
+         // that writes a program header; nothing reads it at run time, so it is not loaded.
+         if flags & SHF_ALLOC != 0 && kind != SHT_NOTE {
+             if matches!(kind, SHT_INIT_ARRAY | SHT_FINI_ARRAY | SHT_PREINIT_ARRAY) || [".ctors", ".dtors", ".init", ".fini"].iter().any(|p| s.name.starts_with(p)) {
+-                return Err(format!("the object has a static constructor section `{}`", s.name));
++                return Err(format!("the object has section `{}`: code that runs at load or exit is refused", s.name));
+             }
+             if kind != SHT_PROGBITS && kind != SHT_NOBITS && kind != SHT_X86_64_UNWIND {
+                 return Err(format!("section `{}` has a type this linker does not load ({kind:#x})", s.name));
+@@ -743,16 +719,7 @@ pub struct Plan<'a> {
      dropped: usize,
  }
  
@@ -517,7 +980,7 @@ index 0e05b3d..b5ad9ff 100644
  
  impl<'a> Plan<'a> {
      pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
-@@ -862,6 +853,11 @@ impl<'a> Plan<'a> {
+@@ -862,6 +829,11 @@ impl<'a> Plan<'a> {
      }
  
      /// Bytes of the whole image.
@@ -529,7 +992,37 @@ index 0e05b3d..b5ad9ff 100644
      pub fn size(&self) -> usize {
          (self.text + self.ro + self.rw).max(page(self.arch))
      }
-@@ -1216,7 +1212,7 @@ impl<'a> Plan<'a> {
+@@ -929,26 +901,11 @@ impl<'a> Plan<'a> {
+                         0
+                     } else if name == "__tls_get_addr" {
+                         host.tls_entry()
+-                    } else if let Some(found) = host.granted(name) {
+-                        stats.from_system += 1;
+-                        match found {
+-                            Ok(addr) => addr,
+-                            Err(_) if weak => 0,
+-                            Err(why) => return Err(why),
+-                        }
+                     } else {
+-                        match host.find(name) {
+-                            Some((addr, true)) => {
+-                                stats.from_runtime += 1;
+-                                addr
+-                            }
+-                            Some((addr, false)) if crate::system_symbol(name, crate::System::Linux) => {
+-                                stats.from_system += 1;
+-                                addr
+-                            }
+-                            Some(_) => return Err(format!("`{name}` is neither a symbol of the runtime library nor one of the C symbols a node may use")),
++                        match crate::link::outside(name, weak, crate::System::Linux, host, stats)? {
++                            Some(addr) => addr,
+                             None if weak => 0,
+-                            None => return Err(format!("undefined symbol `{name}`")),
++                            None => return Err(crate::link::missing(name)),
+                         }
+                     };
+                     resolved.insert(n, addr);
+@@ -1216,7 +1173,7 @@ impl<'a> Plan<'a> {
              .filter(|(o, s)| s.kind == STT_FUNC && o.sections.get(s.shndx as usize).is_some_and(|t| t.zone == Zone::Text))
              .map(|(o, s)| (base + (o.sections[s.shndx as usize].at + s.value) as u64, s.size as u64, s.name.to_string()))
              .collect();
@@ -538,7 +1031,7 @@ index 0e05b3d..b5ad9ff 100644
      }
  }
  
-@@ -1328,424 +1324,6 @@ fn entries(image: &[u8], at: usize, size: usize) -> usize {
+@@ -1328,424 +1285,6 @@ fn entries(image: &[u8], at: usize, size: usize) -> usize {
      n
  }
  
@@ -1209,43 +1702,192 @@ index 0000000..9c8b9e9
 +    }
 +}
 diff --git a/objload/src/lib.rs b/objload/src/lib.rs
-index 027e166..5181f64 100644
+index 027e166..64afaaf 100644
 --- a/objload/src/lib.rs
 +++ b/objload/src/lib.rs
-@@ -22,6 +22,7 @@ pub mod caps;
+@@ -22,28 +22,21 @@ pub mod caps;
  pub mod coff;
  mod directives;
  pub mod elf;
 +pub mod image;
++pub mod link;
  pub mod macho;
  pub mod profile;
  pub mod reach;
-@@ -31,14 +32,13 @@ pub mod trace;
- #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
- mod tls;
+ pub mod system;
+ pub mod trace;
+ 
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+-mod tls;
++mod os;
  
 -#[cfg(target_os = "linux")]
 -pub use elf::os::{Image, Runtime};
--
--#[cfg(windows)]
--pub use coff::os::{Image, Runtime};
-+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-+mod os;
- 
--#[cfg(target_os = "macos")]
--pub use macho::os::{Image, Runtime};
-+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 +pub use image::{Image, Options};
-+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 +pub use os::Runtime;
  
- #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+-#[cfg(windows)]
+-pub use coff::os::{Image, Runtime};
+-
+-#[cfg(target_os = "macos")]
+-pub use macho::os::{Image, Runtime};
+-
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
  pub use caps::{load, load_granted, load_with};
+ 
+-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+ pub use system::os::Libraries;
+ 
+ /// The processor an object is for.
+diff --git a/objload/src/link.rs b/objload/src/link.rs
+new file mode 100644
+index 0000000..ae504b6
+--- /dev/null
++++ b/objload/src/link.rs
+@@ -0,0 +1,95 @@
++//! What every format's link shares: what it asks of the process it links into ([`Host`]) and
++//! where an outside name comes from ([`outside`]).
++
++use crate::{Stats, System};
++
++/// What the linker asks of the process it links into. The dry run of a test answers with
++/// made-up values.
++pub trait Host {
++    /// The address of `name` (its C name) outside the image, and whether the runtime library
++    /// defines it.
++    fn find(&mut self, name: &str) -> Option<(u64, bool)>;
++    /// A name of the system class (`caps::system_import`) when the image has the system grant:
++    /// its address in the libraries of the grant, or why it has none. None: not such a name, or
++    /// no grant; the name then takes the runtime's path.
++    fn granted(&mut self, _name: &str) -> Option<Result<u64, String>> {
++        None
++    }
++    /// ELF: keep the image's thread-local template (its bytes, its alignment) for every thread;
++    /// the module word that its descriptors name.
++    fn tls_template(&mut self, _bytes: Vec<u8>, _align: usize) -> u64 {
++        0
++    }
++    /// ELF: glibc's pair (module id, offset) for a thread-local variable of the runtime library.
++    fn tls_runtime(&mut self, _name: &str) -> Option<(u64, u64)> {
++        None
++    }
++    /// ELF: the function the image's thread-local accesses call: `__tls_get_addr` (x86-64) or
++    /// the TLS descriptor resolver (AArch64).
++    fn tls_entry(&mut self) -> u64 {
++        0
++    }
++    /// ELF: a place for the image's whole template at one offset from the thread pointer in
++    /// every thread, with the template published; the offset. None: the template goes to
++    /// `tls_template`, and every access keeps its call.
++    fn tls_static(&mut self, _template: &[u8], _align: usize) -> Option<i64> {
++        None
++    }
++    /// Mach-O: the address of the runtime's thread-local descriptor for `name` (a variable of
++    /// std).
++    fn tlv(&mut self, _name: &str) -> Option<u64> {
++        None
++    }
++    /// Mach-O: the Objective-C selector for `name` (`sel_registerName` of the grant's libobjc),
++    /// for a slot of `__objc_selrefs`. None: the image has no library that registers selectors.
++    fn selector(&mut self, _name: &str) -> Option<u64> {
++        None
++    }
++}
++
++/// A host that finds names with `find`, with no grant and no thread-locals.
++pub struct Finds<F>(F);
++
++/// [`Finds`] of a closure.
++pub fn finds<F: FnMut(&str) -> Option<(u64, bool)>>(find: F) -> Finds<F> {
++    Finds(find)
++}
++
++impl<F: FnMut(&str) -> Option<(u64, bool)>> Host for Finds<F> {
++    fn find(&mut self, name: &str) -> Option<(u64, bool)> {
++        (self.0)(name)
++    }
++}
++
++/// Why a name that nothing answers for is refused.
++pub(crate) fn missing(name: &str) -> String {
++    format!("`{name}` is neither a symbol of the runtime library nor one of the C symbols a node may use")
++}
++
++/// The address of the outside name `name` (its C name on `system`), the same on every system:
++/// from the grant's libraries when the grant holds it, else from the runtime library, else a C
++/// symbol of the loader's list from the process. `Ok(None)`: nothing has it, which a weak
++/// reference allows. `Err`: the name has an address that a node may not use, or the grant's
++/// libraries refuse it (a weak reference allows that as well).
++pub(crate) fn outside(name: &str, weak: bool, system: System, host: &mut dyn Host, stats: &mut Stats) -> Result<Option<u64>, String> {
++    if let Some(found) = host.granted(name) {
++        stats.from_system += 1;
++        return match found {
++            Ok(addr) => Ok(Some(addr)),
++            Err(_) if weak => Ok(None),
++            Err(why) => Err(why),
++        };
++    }
++    match host.find(name) {
++        Some((addr, true)) => {
++            stats.from_runtime += 1;
++            Ok(Some(addr))
++        }
++        Some((addr, false)) if crate::system_symbol(name, system) => {
++            stats.from_system += 1;
++            Ok(Some(addr))
++        }
++        Some(_) => Err(missing(name)),
++        None => Ok(None),
++    }
++}
 diff --git a/objload/src/macho.rs b/objload/src/macho.rs
-index e02633a..f57d497 100644
+index e02633a..3c06e71 100644
 --- a/objload/src/macho.rs
 +++ b/objload/src/macho.rs
-@@ -802,16 +802,7 @@ pub struct Template {
+@@ -677,25 +677,7 @@ enum Target {
+     Outside(usize),
+ }
+ 
+-/// What the linker asks of the process it links into. The dry run answers with made-up values.
+-pub trait Host {
+-    /// The address of `name` (its C name: the leading underscore removed) outside the image, and
+-    /// whether the runtime library defines it.
+-    fn find(&mut self, name: &str) -> Option<(u64, bool)>;
+-    /// The address of the runtime's thread-local descriptor for `name` (a variable of std).
+-    fn tlv(&mut self, name: &str) -> Option<u64>;
+-    /// A name of the system class (`caps::system_import`) when the image has the system grant:
+-    /// its address in the libraries of the grant, or why it has none. None: not such a name, or
+-    /// no grant; the name then takes the runtime's path.
+-    fn granted(&mut self, _name: &str) -> Option<Result<u64, String>> {
+-        None
+-    }
+-    /// The Objective-C selector for `name` (`sel_registerName` of the grant's libobjc), for a
+-    /// slot of `__objc_selrefs`. None: the image has no library that registers selectors.
+-    fn selector(&mut self, _name: &str) -> Option<u64> {
+-        None
+-    }
+-}
++pub use crate::link::Host;
+ 
+ /// Give `key` the next number of `map`, once.
+ fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
+@@ -718,6 +700,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
+         arch = Some(a);
+         objects.push(o);
+     }
++    crate::profile::lap("parse");
+     let arch = arch.ok_or("no object")?;
+     let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
+     for (o, object) in objects.iter().enumerate() {
+@@ -738,6 +721,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
+             }
+         }
+     }
++    crate::profile::lap("symbols");
+     Ok((objects, arch, defs))
+ }
+ 
+@@ -802,21 +786,13 @@ pub struct Template {
      pub align: usize,
  }
  
@@ -1263,7 +1905,21 @@ index e02633a..f57d497 100644
  
  impl<'a> Plan<'a> {
      pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
-@@ -925,6 +916,11 @@ impl<'a> Plan<'a> {
+         let (mut objects, arch, defs) = parse_all(files)?;
+         let dropped = collect(&mut objects, &defs, arch)?;
++        crate::profile::lap("mark");
+         let mut plan = Plan { arch, objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0, tls: Template::default(), tls_place: None, dropped };
+ 
+         // What the relocations need beside the sections: offset table slots, stubs.
+@@ -905,6 +881,7 @@ impl<'a> Plan<'a> {
+                 _ => plan.rw = up(cursor, page) - plan.text - plan.ro,
+             }
+         }
++        crate::profile::lap("place");
+         Ok(plan)
+     }
+ 
+@@ -925,6 +902,11 @@ impl<'a> Plan<'a> {
      }
  
      /// Bytes of the whole image: text first, then data.
@@ -1275,16 +1931,64 @@ index e02633a..f57d497 100644
      pub fn size(&self) -> usize {
          (self.text + self.ro + self.rw).max(page(self.arch))
      }
-@@ -1269,7 +1265,7 @@ impl<'a> Plan<'a> {
+@@ -975,27 +957,10 @@ impl<'a> Plan<'a> {
+                 values.push(addr(at));
+                 continue;
+             }
+-            if let Some(found) = host.granted(c) {
+-                stats.from_system += 1;
+-                values.push(match found {
+-                    Ok(a) => a,
+-                    Err(_) if *weak => 0,
+-                    Err(why) => return Err(why),
+-                });
+-                continue;
+-            }
+-            values.push(match host.find(c) {
+-                Some((a, true)) => {
+-                    stats.from_runtime += 1;
+-                    a
+-                }
+-                Some((a, false)) if crate::system_symbol(c, crate::System::Macos) => {
+-                    stats.from_system += 1;
+-                    a
+-                }
+-                Some(_) => return Err(format!("`{c}` is neither a symbol of the runtime library nor one of the C symbols a node may use")),
++            values.push(match crate::link::outside(c, *weak, crate::System::Macos, host, &mut stats)? {
++                Some(a) => a,
+                 None if *weak => 0,
+-                None => return Err(format!("`{c}` is neither a symbol of the runtime library nor one of the C symbols a node may use")),
++                None => return Err(crate::link::missing(c)),
+             });
+         }
+         let value = |t: Target| -> u64 {
+@@ -1264,12 +1229,22 @@ impl<'a> Plan<'a> {
+         for (name, &(o, i)) in &self.defs {
+             let d = &self.objects[o].symbols[i];
+             let s = &self.objects[o].sections[d.sect - 1];
+-            if s.zone != Zone::Skip && s.zone != Zone::Tls {
+-                exports.insert(name.strip_prefix('_').unwrap_or(name).to_string(), addr(s.at) + d.value - s.addr);
++            // What the host may look up: the entries (r8/M, as every format).
++            let c = name.strip_prefix('_').unwrap_or(name);
++            if s.zone != Zone::Skip && s.zone != Zone::Tls && crate::reach::entry(c) {
++                exports.insert(c.to_string(), addr(s.at) + d.value - s.addr);
              }
          }
          stats.pinned = self.outside.iter().filter_map(|n| crate::outlives(n.0.strip_prefix('_').unwrap_or(n.0))).min().map(str::to_string);
 -        Ok(Linked { exports, fdes, synthetic, stats })
-+        Ok(Linked { exports, tables: Tables { fdes, synthetic, ..Tables::default() }, functions: Vec::new(), stats })
++        // Mach-O gives a function no size: `trace` takes the next function's start.
++        let functions = self
++            .objects
++            .iter()
++            .flat_map(|o| o.symbols.iter().map(move |s| (o, s)))
++            .filter(|(o, s)| s.kind == N_SECT && !s.stab && !s.name.starts_with('L') && !s.name.starts_with("ltmp") && o.sections[s.sect - 1].zone == Zone::Text)
++            .map(|(o, s)| (addr(o.sections[s.sect - 1].at) + s.value - o.sections[s.sect - 1].addr, 0, s.name.strip_prefix('_').unwrap_or(s.name).to_string()))
++            .collect();
++        Ok(Linked { exports, tables: Tables { fdes, synthetic, ..Tables::default() }, functions, stats })
      }
  
      /// The functions that `__compact_unwind` says need unwind info and that have no FDE: an FDE
-@@ -1545,302 +1541,6 @@ fn eh_frame(buf: &mut Buf, object: &Object, s: &Section, done: &[usize], addr: &
+@@ -1545,302 +1520,6 @@ fn eh_frame(buf: &mut Buf, object: &Object, s: &Section, done: &[usize], addr: &
      Ok(out)
  }
  
@@ -1587,21 +2291,25 @@ index e02633a..f57d497 100644
  #[cfg(test)]
  mod tests {
      use super::{Host, Plan};
-diff --git a/objload/src/os/linux.rs b/objload/src/os/linux.rs
+diff --git a/objload/src/os/linux/mod.rs b/objload/src/os/linux/mod.rs
 new file mode 100644
-index 0000000..9d12e34
+index 0000000..9be72ec
 --- /dev/null
-+++ b/objload/src/os/linux.rs
-@@ -0,0 +1,368 @@
++++ b/objload/src/os/linux/mod.rs
+@@ -0,0 +1,372 @@
 +//! Linux: ELF objects, `mmap` near the runtime library, libgcc's frame registry, the static
 +//! thread-local arena or the emulated form. See `crate::os` for what each item is.
 +
 +use crate::elf::Host;
 +use crate::image::{Linked, Tables};
-+use crate::tls;
 +use crate::Arch;
 +use std::ffi::{c_void, CString};
 +use std::path::Path;
++
++mod tls;
++#[path = "../unix.rs"]
++mod unix;
++pub(crate) use unix::identity;
 +
 +/// The object format rustc emits for this system.
 +pub(crate) type Plan<'a> = crate::elf::Plan<'a>;
@@ -1961,12 +2669,435 @@ index 0000000..9d12e34
 +        &[]
 +    }
 +}
-diff --git a/objload/src/os/macos.rs b/objload/src/os/macos.rs
+diff --git a/objload/src/os/linux/tls.rs b/objload/src/os/linux/tls.rs
 new file mode 100644
-index 0000000..1fac713
+index 0000000..2fa6c2d
 --- /dev/null
-+++ b/objload/src/os/macos.rs
-@@ -0,0 +1,326 @@
++++ b/objload/src/os/linux/tls.rs
+@@ -0,0 +1,417 @@
++//! Thread-local storage for an ELF object that declares its own (`.tdata`, `.tbss`): [`arena`],
++//! a place at a fixed offset from the thread pointer, reached by the local-exec sequence the
++//! linker writes in place of the call. Where no place is free: one allocation for each (thread,
++//! object), made at the first access and filled from the object's template, reached through the
++//! call the object makes for any thread-local: on x86-64 `__tls_get_addr`, which the linker points
++//! at [`get_addr`]; on AArch64 a TLS descriptor, whose resolver is [`entry`].
++
++use std::alloc::Layout;
++use std::cell::Cell;
++use std::ffi::c_void;
++use std::sync::{Arc, Mutex, OnceLock};
++
++/// The initial image of one object's thread-local block.
++pub(crate) struct Template {
++    pub bytes: Vec<u8>,
++    pub align: usize,
++}
++
++/// Marks a `module` word as one of ours; glibc's own module ids are small counts.
++pub(crate) const EMULATED: usize = 1 << 63;
++/// Marks a `module` word whose offset is from the thread pointer: a place of [`arena`].
++pub(crate) const STATIC: usize = 1 << 62;
++
++/// The argument of `__tls_get_addr`: glibc's `tls_index`.
++#[repr(C)]
++pub(crate) struct Index {
++    pub module: usize,
++    pub offset: usize,
++}
++
++/// Every template ever registered, by key. A key is never reused: a thread that still holds a
++/// block of an unloaded object holds it under a key no new object gets.
++static TEMPLATES: Mutex<Vec<Arc<Template>>> = Mutex::new(Vec::new());
++
++pub(crate) fn register(template: Template) -> usize {
++    let mut all = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
++    all.push(Arc::new(template));
++    all.len() - 1
++}
++
++struct Blocks(Vec<(*mut u8, Layout)>);
++
++thread_local! {
++    /// This thread's blocks. A plain pointer with no destructor: the blocks are freed by the
++    /// pthread key below, which glibc runs AFTER every Rust thread-local destructor, so a node's
++    /// destructor still finds its value.
++    static BLOCKS: Cell<*mut Blocks> = const { Cell::new(std::ptr::null_mut()) };
++}
++
++unsafe extern "C" fn free_blocks(p: *mut c_void) {
++    let blocks = Box::from_raw(p as *mut Blocks);
++    for (ptr, layout) in &blocks.0 {
++        if !ptr.is_null() {
++            std::alloc::dealloc(*ptr, *layout);
++        }
++    }
++}
++
++fn cleanup_key() -> libc::pthread_key_t {
++    static KEY: OnceLock<libc::pthread_key_t> = OnceLock::new();
++    *KEY.get_or_init(|| {
++        let mut key = 0;
++        // SAFETY: a plain key with a destructor that takes back the box `block` stored.
++        unsafe { libc::pthread_key_create(&mut key, Some(free_blocks)) };
++        key
++    })
++}
++
++#[cold]
++unsafe fn make(blocks: &mut Blocks, key: usize) -> *mut u8 {
++    let template = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner())[key].clone();
++    let layout = Layout::from_size_align(template.bytes.len().max(1), template.align.max(16)).expect("a thread-local layout");
++    let ptr = std::alloc::alloc(layout);
++    assert!(!ptr.is_null(), "out of memory for a node's thread-local block");
++    std::ptr::copy_nonoverlapping(template.bytes.as_ptr(), ptr, template.bytes.len());
++    if blocks.0.len() <= key {
++        blocks.0.resize(key + 1, (std::ptr::null_mut(), layout));
++    }
++    blocks.0[key] = (ptr, layout);
++    ptr
++}
++
++unsafe fn block(key: usize) -> *mut u8 {
++    let mut blocks = BLOCKS.get();
++    if blocks.is_null() {
++        blocks = Box::into_raw(Box::new(Blocks(Vec::new())));
++        BLOCKS.set(blocks);
++        libc::pthread_setspecific(cleanup_key(), blocks as *const c_void);
++    }
++    let blocks = &mut *blocks;
++    match blocks.0.get(key) {
++        Some((ptr, _)) if !ptr.is_null() => *ptr,
++        _ => make(blocks, key),
++    }
++}
++
++type GetAddr = unsafe extern "C" fn(*const Index) -> *mut u8;
++
++fn real() -> GetAddr {
++    static REAL: OnceLock<usize> = OnceLock::new();
++    let addr = *REAL.get_or_init(|| unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"__tls_get_addr".as_ptr()) as usize });
++    assert!(addr != 0, "the C library exports no __tls_get_addr");
++    // SAFETY: the address of glibc's `__tls_get_addr`, which has this signature.
++    unsafe { std::mem::transmute::<usize, GetAddr>(addr) }
++}
++
++/// What a node object's `__tls_get_addr` resolves to: glibc's own for a thread-local of a real
++/// library (the runtime's std), the emulated block for one the object declares.
++///
++/// # Safety
++/// `ti` is a pair the linker wrote.
++pub(crate) unsafe extern "C" fn get_addr(ti: *const Index) -> *mut u8 {
++    let index = &*ti;
++    if index.module & STATIC != 0 {
++        return (arena::tp() as isize).wrapping_add(index.offset as isize) as *mut u8;
++    }
++    if index.module & EMULATED == 0 {
++        return real()(ti);
++    }
++    block(index.module & !EMULATED).add(index.offset)
++}
++
++/// The function a thread-local access of a node object calls.
++pub(crate) fn entry() -> usize {
++    #[cfg(target_arch = "x86_64")]
++    return get_addr as *const () as usize;
++    #[cfg(target_arch = "aarch64")]
++    {
++        extern "C" {
++            fn objload_tlsdesc();
++        }
++        objload_tlsdesc as *const () as usize
++    }
++}
++
++/// The TLS descriptor's answer: the variable's offset from the thread pointer.
++#[cfg(target_arch = "aarch64")]
++#[no_mangle]
++unsafe extern "C" fn objload_tlsdesc_offset(ti: *const Index) -> isize {
++    let tp: usize;
++    std::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
++    (get_addr(ti) as usize).wrapping_sub(tp) as isize
++}
++
++// The resolver of a TLS descriptor (AArch64 ELF ABI): x0 holds the descriptor, whose second
++// word is our pair; the answer is the offset from the thread pointer in x0. Every other register
++// and the flags are preserved, as the caller assumes. The descriptor's Rust function may clobber
++// the caller-saved registers and the high halves of v8 to v15, so all of them are saved here.
++#[cfg(target_arch = "aarch64")]
++std::arch::global_asm!(
++    ".globl objload_tlsdesc",
++    ".p2align 2",
++    "objload_tlsdesc:",
++    "sub sp, sp, #688",
++    "stp x1, x2, [sp, #0]",
++    "stp x3, x4, [sp, #16]",
++    "stp x5, x6, [sp, #32]",
++    "stp x7, x8, [sp, #48]",
++    "stp x9, x10, [sp, #64]",
++    "stp x11, x12, [sp, #80]",
++    "stp x13, x14, [sp, #96]",
++    "stp x15, x16, [sp, #112]",
++    "stp x17, x18, [sp, #128]",
++    "stp x29, x30, [sp, #144]",
++    "mrs x1, nzcv",
++    "str x1, [sp, #160]",
++    "stp q0, q1, [sp, #176]",
++    "stp q2, q3, [sp, #208]",
++    "stp q4, q5, [sp, #240]",
++    "stp q6, q7, [sp, #272]",
++    "stp q8, q9, [sp, #304]",
++    "stp q10, q11, [sp, #336]",
++    "stp q12, q13, [sp, #368]",
++    "stp q14, q15, [sp, #400]",
++    "stp q16, q17, [sp, #432]",
++    "stp q18, q19, [sp, #464]",
++    "stp q20, q21, [sp, #496]",
++    "stp q22, q23, [sp, #528]",
++    "stp q24, q25, [sp, #560]",
++    "stp q26, q27, [sp, #592]",
++    "stp q28, q29, [sp, #624]",
++    "stp q30, q31, [sp, #656]",
++    "add x29, sp, #144",
++    "ldr x0, [x0, #8]",
++    "bl objload_tlsdesc_offset",
++    "ldp q30, q31, [sp, #656]",
++    "ldp q28, q29, [sp, #624]",
++    "ldp q26, q27, [sp, #592]",
++    "ldp q24, q25, [sp, #560]",
++    "ldp q22, q23, [sp, #528]",
++    "ldp q20, q21, [sp, #496]",
++    "ldp q18, q19, [sp, #464]",
++    "ldp q16, q17, [sp, #432]",
++    "ldp q14, q15, [sp, #400]",
++    "ldp q12, q13, [sp, #368]",
++    "ldp q10, q11, [sp, #336]",
++    "ldp q8, q9, [sp, #304]",
++    "ldp q6, q7, [sp, #272]",
++    "ldp q4, q5, [sp, #240]",
++    "ldp q2, q3, [sp, #208]",
++    "ldp q0, q1, [sp, #176]",
++    "ldr x1, [sp, #160]",
++    "msr nzcv, x1",
++    "ldp x29, x30, [sp, #144]",
++    "ldp x17, x18, [sp, #128]",
++    "ldp x15, x16, [sp, #112]",
++    "ldp x13, x14, [sp, #96]",
++    "ldp x11, x12, [sp, #80]",
++    "ldp x9, x10, [sp, #64]",
++    "ldp x7, x8, [sp, #48]",
++    "ldp x5, x6, [sp, #32]",
++    "ldp x3, x4, [sp, #16]",
++    "ldp x1, x2, [sp, #0]",
++    "add sp, sp, #688",
++    "ret",
++);
++
++/// Where a thread-local of a real library lives, as glibc's pair: the module id and the offset
++/// in that module's block. `addr` is the variable's address in the calling thread.
++pub(crate) fn locate(addr: usize) -> Option<(usize, usize)> {
++    struct Find {
++        addr: usize,
++        found: Option<(usize, usize)>,
++    }
++    unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
++        let find = &mut *(data as *mut Find);
++        let info = &*info;
++        let block = info.dlpi_tls_data as usize;
++        if block == 0 {
++            return 0;
++        }
++        for i in 0..info.dlpi_phnum as usize {
++            let ph = &*info.dlpi_phdr.add(i);
++            if ph.p_type == libc::PT_TLS && find.addr >= block && find.addr < block + ph.p_memsz as usize {
++                find.found = Some((info.dlpi_tls_modid, find.addr - block));
++                return 1;
++            }
++        }
++        0
++    }
++    let mut find = Find { addr, found: None };
++    // SAFETY: `visit` reads what glibc hands it for the call.
++    unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
++    find.found
++}
++
++/// Linux, the static form: a place in an arena that is part of the host executable's own
++/// thread-local block, so it lies at one fixed offset from the thread pointer in every thread.
++/// The linker then rewrites the node's call sequence to the local-exec form, as `ld` does when
++/// it links an executable: `mov %fs:0, %rax` on x86-64, `movz`/`movk x0` on AArch64, and the
++/// variables' offsets become offsets from the thread pointer. No call is left.
++///
++/// The initial values reach every thread so:
++/// - A thread made after the load: glibc copies the executable's TLS init image into each new
++///   thread's block (`_dl_allocate_tls_init`), and the place's template is written INTO that
++///   image. Nothing runs at thread start.
++/// - The loading thread: filled at publish.
++/// - A thread that existed before the load: [`Place::enter`], one comparison of the place's
++///   generation word, before node code runs on it.
++///
++/// A place is never released: an ELF image with its own thread-locals stays mapped (a
++/// destructor can run at any thread's exit). A template that does not fit, an alignment above
++/// [`ALIGN`], or an executable whose arena is not where this module expects: no place, and the
++/// image keeps the emulated blocks above.
++pub(crate) mod arena {
++    use std::cell::UnsafeCell;
++    use std::ffi::c_void;
++    use std::sync::{Mutex, OnceLock};
++
++    /// Bytes of the arena in each thread.
++    pub const SIZE: usize = 16 * 1024;
++    /// The largest alignment a place gets.
++    pub const ALIGN: usize = 64;
++    /// The generation word before each place: the place's number with this mark. The arena's
++    /// first image is `FILL` bytes, so a thread that never saw the place reads no generation.
++    const MARK: u64 = 0x6f62_6a6c_0000_0000;
++    const FILL: u8 = 0x5a;
++
++    #[repr(C, align(64))]
++    struct Block(UnsafeCell<[u8; SIZE]>);
++
++    thread_local! {
++        // Not zero, so that it is in `.tdata`: an init image glibc copies, which can be written.
++        static ARENA: Block = const { Block(UnsafeCell::new([FILL; SIZE])) };
++    }
++
++    fn here() -> *mut u8 {
++        ARENA.with(|b| b.0.get() as *mut u8)
++    }
++
++    pub(crate) fn tp() -> usize {
++        let tp: usize;
++        // SAFETY: reads the thread pointer register.
++        #[cfg(target_arch = "x86_64")]
++        unsafe {
++            std::arch::asm!("mov {}, fs:0", out(reg) tp, options(nostack, readonly, preserves_flags))
++        };
++        #[cfg(target_arch = "aarch64")]
++        unsafe {
++            std::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags))
++        };
++        tp
++    }
++
++    struct Arena {
++        /// The arena's offset from the thread pointer, the same in every thread.
++        offset: isize,
++        /// The arena's bytes in the executable's TLS init image.
++        image: usize,
++        /// The first free byte.
++        next: Mutex<(usize, u64)>,
++    }
++
++    fn arena() -> Option<&'static Arena> {
++        static ARENA_INFO: OnceLock<Option<Arena>> = OnceLock::new();
++        ARENA_INFO.get_or_init(open).as_ref()
++    }
++
++    /// Find the arena's init image and check that its offset is fixed; None leaves the
++    /// emulated form.
++    fn open() -> Option<Arena> {
++        let at = here() as usize;
++        let offset = at.wrapping_sub(tp()) as isize;
++        // A second thread must find it at the same offset: the executable's static block.
++        let other = std::thread::spawn(|| (here() as usize).wrapping_sub(tp()) as isize).join().ok()?;
++        if other != offset {
++            return None;
++        }
++        struct Find {
++            at: usize,
++            image: Option<usize>,
++        }
++        unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
++            let find = &mut *(data as *mut Find);
++            let info = &*info;
++            let block = info.dlpi_tls_data as usize;
++            for i in 0..info.dlpi_phnum as usize {
++                let ph = &*info.dlpi_phdr.add(i);
++                // The arena must lie in the part of the block the init image holds.
++                if block != 0 && ph.p_type == libc::PT_TLS && find.at >= block && find.at + SIZE <= block + ph.p_filesz as usize {
++                    find.image = Some(info.dlpi_addr as usize + ph.p_vaddr as usize + (find.at - block));
++                    return 1;
++                }
++            }
++            0
++        }
++        let mut find = Find { at, image: None };
++        // SAFETY: `visit` reads what glibc hands it for the call.
++        unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
++        let image = find.image?;
++        // The init image is in a read-only (RELRO) page of the executable: make it writable.
++        let page = 4096.max(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize);
++        let lo = image & !(page - 1);
++        let hi = (image + SIZE).next_multiple_of(page);
++        // SAFETY: pages of this process's executable that hold its TLS init image.
++        if unsafe { libc::mprotect(lo as *mut c_void, hi - lo, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
++            return None;
++        }
++        Some(Arena { offset, image, next: Mutex::new((0, 0)) })
++    }
++
++    /// One image's thread-local block in the arena.
++    pub(crate) struct Place {
++        at: usize,
++        size: usize,
++        generation: u64,
++    }
++
++    /// A place of `template.len()` bytes for an image, with `template` published: in the init
++    /// image (every later thread) and in the calling thread. The answer's offset from the thread
++    /// pointer is the same in every thread.
++    pub(crate) fn place(template: &[u8], align: usize) -> Option<(Place, isize)> {
++        let arena = arena()?;
++        if align > ALIGN || template.is_empty() {
++            return None;
++        }
++        let mut next = arena.next.lock().unwrap_or_else(|e| e.into_inner());
++        let at = (next.0 + 8).next_multiple_of(align.max(8));
++        if at + template.len() > SIZE {
++            return None;
++        }
++        next.0 = at + template.len();
++        next.1 += 1;
++        let place = Place { at, size: template.len(), generation: MARK | next.1 };
++        drop(next);
++        // SAFETY: the bytes of a place no other image has, in the init image made writable.
++        unsafe {
++            let image = arena.image as *mut u8;
++            // Generation 0 first, the data, then the generation: a thread whose block glibc copies
++            // in between finds no generation and is filled by `enter`.
++            (image.add(at - 8) as *mut u64).write_unaligned(0);
++            std::ptr::copy_nonoverlapping(template.as_ptr(), image.add(at), template.len());
++            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
++            (image.add(at - 8) as *mut u64).write_unaligned(place.generation);
++        }
++        place.enter();
++        Some((place, arena.offset + at as isize))
++    }
++
++    impl Place {
++        /// Make this place ready on the calling thread: a copy of the template unless its
++        /// generation word is there.
++        pub(crate) fn enter(&self) {
++            let Some(arena) = arena() else { return };
++            let block = here();
++            // SAFETY: this thread's arena, and the init image's bytes of the same place.
++            unsafe {
++                let word = block.add(self.at - 8) as *mut u64;
++                if word.read_unaligned() == self.generation {
++                    return;
++                }
++                std::ptr::copy_nonoverlapping((arena.image as *const u8).add(self.at), block.add(self.at), self.size);
++                word.write_unaligned(self.generation);
++            }
++        }
++    }
++}
+diff --git a/objload/src/os/macos/mod.rs b/objload/src/os/macos/mod.rs
+new file mode 100644
+index 0000000..48c6939
+--- /dev/null
++++ b/objload/src/os/macos/mod.rs
+@@ -0,0 +1,332 @@
 +//! macOS: Mach-O objects, code in `MAP_JIT` memory and data in a mapping beside it, the FDE
 +//! registry of libunwind, a thread-specific key for the image's thread-locals. See `crate::os`
 +//! for what each item is.
@@ -1974,7 +3105,13 @@ index 0000000..1fac713
 +use crate::image::{Linked, Tables};
 +use crate::macho::{page, Host};
 +use std::ffi::{c_void, CString};
++
 +use std::path::Path;
++
++mod tls;
++#[path = "../unix.rs"]
++mod unix;
++pub(crate) use unix::identity;
 +
 +/// The object format rustc emits for this system.
 +pub(crate) type Plan<'a> = crate::macho::Plan<'a>;
@@ -2215,7 +3352,7 @@ index 0000000..1fac713
 +}
 +
 +/// The image's thread-local key. It goes back when the image is dropped, unless it is kept.
-+pub(crate) struct Place(crate::tls::mac::Key);
++pub(crate) struct Place(tls::Key);
 +
 +impl Place {
 +    /// A thread's block is made at its first access: nothing to do.
@@ -2240,7 +3377,7 @@ index 0000000..1fac713
 +    let mut place = None;
 +    if plan.has_tlv() {
 +        let t = plan.tls();
-+        let key = crate::tls::mac::Key::new(space.data.0 + t.at - plan.text, t.data, t.size, t.align)?;
++        let key = tls::Key::new(space.data.0 + t.at - plan.text, t.data, t.size, t.align)?;
 +        plan.set_tls(key.thunk() as u64, key.key() as u64);
 +        place = Some(Place(key));
 +    }
@@ -2293,12 +3430,338 @@ index 0000000..1fac713
 +        &[]
 +    }
 +}
+diff --git a/objload/src/os/macos/tls.rs b/objload/src/os/macos/tls.rs
+new file mode 100644
+index 0000000..a42ffa2
+--- /dev/null
++++ b/objload/src/os/macos/tls.rs
+@@ -0,0 +1,320 @@
++//! macOS. A node's `thread_local!` compiles to a call through a descriptor of `__thread_vars`:
++//! `desc->thunk(desc)` answers the variable's address for the calling thread (`TLVP`
++//! relocations; on x86-64 `callq *(%rdi)`, on ARM64 `blr`). dyld fills the descriptors of an
++//! image it maps: the thunk `tlv_get_addr`, a pthread key of the image, the variable's offset
++//! in the image's per-thread block, which `tlv_get_addr` makes at a thread's first access from
++//! the image's template and frees through the key's destructor at the thread's exit.
++//!
++//! The loader does the same for an image it maps ([`Key`]): a pthread key of the image's own,
++//! and [`thunk`], which has the instructions of dyld's fast path (read the key's slot of the
++//! thread's TSD, add the offset) and, on a null slot, makes the block from the image's template.
++//! So a node's thread-local costs what a library's costs, a thread that existed before the load
++//! gets its block at its first access, and a block is freed when its thread ends. The TSD read
++//! is checked against `pthread_getspecific` when a key is made; if they ever differ, the
++//! descriptors get the thunk that always asks `pthread_getspecific`.
++//!
++//! Order at thread exit: a node's thread-local destructor runs in std's list, which dyld's
++//! terminator key runs (`_tlv_atexit`); that key is made when libSystem starts, so libpthread,
++//! which cleans the keys in ascending order, runs it before the key of any image, dyld's or
++//! this loader's, frees a block.
++
++use std::ffi::c_void;
++use std::sync::Mutex;
++
++/// One image's thread-local blocks.
++struct Entry {
++    key: libc::pthread_key_t,
++    template: usize,
++    data: usize,
++    size: usize,
++    align: usize,
++    /// Every block made and not freed: (the address the thunk answers from, the allocation).
++    blocks: Vec<(usize, usize)>,
++}
++
++static ENTRIES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
++
++fn entries() -> std::sync::MutexGuard<'static, Vec<Entry>> {
++    ENTRIES.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// A descriptor as the loader writes it: thunk, key, offset (each 8 bytes).
++#[repr(C)]
++struct Desc {
++    thunk: usize,
++    key: usize,
++    offset: usize,
++}
++
++extern "C" {
++    fn objload_tlv_thunk();
++    fn objload_tlv_slow_entry();
++    fn objload_tsd_read(key: usize) -> usize;
++}
++
++/// The thunk's slow path: this thread has no block of the image yet (or the fast path is
++/// not used). Make it from the template, then answer the variable's address.
++#[no_mangle]
++unsafe extern "C" fn objload_tlv_slow(desc: *const Desc) -> *mut u8 {
++    let desc = &*desc;
++    let key = desc.key as libc::pthread_key_t;
++    let mut block = libc::pthread_getspecific(key) as usize;
++    if block == 0 {
++        let mut all = entries();
++        let Some(e) = all.iter_mut().find(|e| e.key == key) else {
++            // The image is gone: no node code can run here.
++            std::process::abort();
++        };
++        let align = e.align.max(16);
++        let mut base: *mut c_void = std::ptr::null_mut();
++        if libc::posix_memalign(&mut base, align, e.size.max(1)) != 0 {
++            std::process::abort();
++        }
++        std::ptr::copy_nonoverlapping(e.template as *const u8, base as *mut u8, e.data);
++        std::ptr::write_bytes((base as *mut u8).add(e.data), 0, e.size - e.data);
++        block = base as usize;
++        e.blocks.push((block, block));
++        drop(all);
++        libc::pthread_setspecific(key, block as *const c_void);
++    }
++    (block + desc.offset) as *mut u8
++}
++
++/// The key's destructor: the thread ends, its block goes.
++unsafe extern "C" fn destroy(block: *mut c_void) {
++    let mut all = entries();
++    for e in all.iter_mut() {
++        if let Some(i) = e.blocks.iter().position(|b| b.0 == block as usize) {
++            let (_, base) = e.blocks.swap_remove(i);
++            libc::free(base as *mut c_void);
++            return;
++        }
++    }
++}
++
++/// The pthread key of one image, and its thunk.
++pub(crate) struct Key {
++    key: libc::pthread_key_t,
++    thunk: usize,
++    kept: bool,
++}
++
++impl Key {
++    /// A key for an image whose template is `data` initial bytes at `template` followed by
++    /// zeroes up to `size`, with alignment `align`.
++    pub fn new(template: usize, data: usize, size: usize, align: usize) -> Result<Key, String> {
++        let mut key = 0;
++        // SAFETY: a key with this module's destructor; the checks write and clear its own slot.
++        unsafe {
++            if libc::pthread_key_create(&mut key, Some(destroy)) != 0 {
++                return Err(format!("pthread_key_create: {}", std::io::Error::last_os_error()));
++            }
++            // The fast path reads the TSD slot the way dyld's thunk does: check it once.
++            let probe = &key as *const _ as usize;
++            libc::pthread_setspecific(key, probe as *const c_void);
++            let fast = objload_tsd_read(key as usize) == probe && libc::pthread_getspecific(key) as usize == probe;
++            libc::pthread_setspecific(key, std::ptr::null());
++            let thunk = if fast { objload_tlv_thunk as *const () as usize } else { objload_tlv_slow_entry as *const () as usize };
++            entries().push(Entry { key, template, data, size, align, blocks: Vec::new() });
++            Ok(Key { key, thunk, kept: false })
++        }
++    }
++
++    pub fn thunk(&self) -> usize {
++        self.thunk
++    }
++
++    pub fn key(&self) -> usize {
++        self.key as usize
++    }
++
++    /// Never delete the key: a thread may still run a destructor of the image.
++    pub fn keep(&mut self) {
++        self.kept = true;
++    }
++}
++
++impl Drop for Key {
++    fn drop(&mut self) {
++        if self.kept {
++            return;
++        }
++        // SAFETY: libpthread's key delete clears the key's slot in every thread
++        // (`pthread_key_delete` in libpthread's `pthread_tsd.c`), so no thread finds a block
++        // after this; the blocks are freed here, as no code of the image runs any more.
++        unsafe {
++            libc::pthread_key_delete(self.key);
++            let mut all = entries();
++            if let Some(i) = all.iter().position(|e| e.key == self.key) {
++                for (_, base) in all.swap_remove(i).blocks {
++                    libc::free(base as *mut c_void);
++                }
++            }
++        }
++    }
++}
++
++// ARM64: the TLV calling convention (LLVM `CSR_Darwin_AArch64_TLS`) lets the thunk change
++// x0, x16, x17 and lr alone; the slow path saves every other register a call may change.
++#[cfg(target_arch = "aarch64")]
++std::arch::global_asm!(
++    ".globl _objload_tlv_thunk",
++    ".p2align 2",
++    "_objload_tlv_thunk:",
++    "ldr x16, [x0, #8]",
++    "mrs x17, tpidrro_el0",
++    "and x17, x17, #-8",
++    "ldr x17, [x17, x16, lsl #3]",
++    "cbz x17, Lobjload_tlv_slow",
++    "ldr x16, [x0, #16]",
++    "add x0, x17, x16",
++    "ret",
++    ".globl _objload_tsd_read",
++    ".p2align 2",
++    "_objload_tsd_read:",
++    "mrs x17, tpidrro_el0",
++    "and x17, x17, #-8",
++    "ldr x0, [x17, x0, lsl #3]",
++    "ret",
++    ".globl _objload_tlv_slow_entry",
++    ".p2align 2",
++    "_objload_tlv_slow_entry:",
++    "Lobjload_tlv_slow:",
++    "stp x29, x30, [sp, #-16]!",
++    "mov x29, sp",
++    "sub sp, sp, #640",
++    "stp x1, x2, [sp, #0]",
++    "stp x3, x4, [sp, #16]",
++    "stp x5, x6, [sp, #32]",
++    "stp x7, x8, [sp, #48]",
++    "stp x9, x10, [sp, #64]",
++    "stp x11, x12, [sp, #80]",
++    "stp x13, x14, [sp, #96]",
++    "str x15, [sp, #112]",
++    "stp q0, q1, [sp, #128]",
++    "stp q2, q3, [sp, #160]",
++    "stp q4, q5, [sp, #192]",
++    "stp q6, q7, [sp, #224]",
++    "stp q8, q9, [sp, #256]",
++    "stp q10, q11, [sp, #288]",
++    "stp q12, q13, [sp, #320]",
++    "stp q14, q15, [sp, #352]",
++    "stp q16, q17, [sp, #384]",
++    "stp q18, q19, [sp, #416]",
++    "stp q20, q21, [sp, #448]",
++    "stp q22, q23, [sp, #480]",
++    "stp q24, q25, [sp, #512]",
++    "stp q26, q27, [sp, #544]",
++    "stp q28, q29, [sp, #576]",
++    "stp q30, q31, [sp, #608]",
++    "bl _objload_tlv_slow",
++    "ldp q30, q31, [sp, #608]",
++    "ldp q28, q29, [sp, #576]",
++    "ldp q26, q27, [sp, #544]",
++    "ldp q24, q25, [sp, #512]",
++    "ldp q22, q23, [sp, #480]",
++    "ldp q20, q21, [sp, #448]",
++    "ldp q18, q19, [sp, #416]",
++    "ldp q16, q17, [sp, #384]",
++    "ldp q14, q15, [sp, #352]",
++    "ldp q12, q13, [sp, #320]",
++    "ldp q10, q11, [sp, #288]",
++    "ldp q8, q9, [sp, #256]",
++    "ldp q6, q7, [sp, #224]",
++    "ldp q4, q5, [sp, #192]",
++    "ldp q2, q3, [sp, #160]",
++    "ldp q0, q1, [sp, #128]",
++    "ldr x15, [sp, #112]",
++    "ldp x13, x14, [sp, #96]",
++    "ldp x11, x12, [sp, #80]",
++    "ldp x9, x10, [sp, #64]",
++    "ldp x7, x8, [sp, #48]",
++    "ldp x5, x6, [sp, #32]",
++    "ldp x3, x4, [sp, #16]",
++    "ldp x1, x2, [sp, #0]",
++    "mov sp, x29",
++    "ldp x29, x30, [sp], #16",
++    "ret",
++);
++
++// x86-64: the TLV calling convention (LLVM `CSR_64_TLS_Darwin`) lets the thunk change rax,
++// rdi and the flags; the slow path saves the other argument registers and every xmm
++// register, as dyld's own slow path does.
++#[cfg(target_arch = "x86_64")]
++std::arch::global_asm!(
++    ".globl _objload_tlv_thunk",
++    ".p2align 4",
++    "_objload_tlv_thunk:",
++    "movq 8(%rdi), %rax",
++    "movq %gs:(,%rax,8), %rax",
++    "testq %rax, %rax",
++    "je Lobjload_tlv_slow",
++    "addq 16(%rdi), %rax",
++    "retq",
++    ".globl _objload_tsd_read",
++    ".p2align 4",
++    "_objload_tsd_read:",
++    "movq %gs:(,%rdi,8), %rax",
++    "retq",
++    ".globl _objload_tlv_slow_entry",
++    ".p2align 4",
++    "_objload_tlv_slow_entry:",
++    "Lobjload_tlv_slow:",
++    "pushq %rbp",
++    "movq %rsp, %rbp",
++    "subq $320, %rsp",
++    "andq $-16, %rsp",
++    "movq %rdi, 0(%rsp)",
++    "movq %rsi, 8(%rsp)",
++    "movq %rdx, 16(%rsp)",
++    "movq %rcx, 24(%rsp)",
++    "movq %r8, 32(%rsp)",
++    "movq %r9, 40(%rsp)",
++    "movq %r10, 48(%rsp)",
++    "movq %r11, 56(%rsp)",
++    "movdqu %xmm0, 64(%rsp)",
++    "movdqu %xmm1, 80(%rsp)",
++    "movdqu %xmm2, 96(%rsp)",
++    "movdqu %xmm3, 112(%rsp)",
++    "movdqu %xmm4, 128(%rsp)",
++    "movdqu %xmm5, 144(%rsp)",
++    "movdqu %xmm6, 160(%rsp)",
++    "movdqu %xmm7, 176(%rsp)",
++    "movdqu %xmm8, 192(%rsp)",
++    "movdqu %xmm9, 208(%rsp)",
++    "movdqu %xmm10, 224(%rsp)",
++    "movdqu %xmm11, 240(%rsp)",
++    "movdqu %xmm12, 256(%rsp)",
++    "movdqu %xmm13, 272(%rsp)",
++    "movdqu %xmm14, 288(%rsp)",
++    "movdqu %xmm15, 304(%rsp)",
++    "callq _objload_tlv_slow",
++    "movdqu 304(%rsp), %xmm15",
++    "movdqu 288(%rsp), %xmm14",
++    "movdqu 272(%rsp), %xmm13",
++    "movdqu 256(%rsp), %xmm12",
++    "movdqu 240(%rsp), %xmm11",
++    "movdqu 224(%rsp), %xmm10",
++    "movdqu 208(%rsp), %xmm9",
++    "movdqu 192(%rsp), %xmm8",
++    "movdqu 176(%rsp), %xmm7",
++    "movdqu 160(%rsp), %xmm6",
++    "movdqu 144(%rsp), %xmm5",
++    "movdqu 128(%rsp), %xmm4",
++    "movdqu 112(%rsp), %xmm3",
++    "movdqu 96(%rsp), %xmm2",
++    "movdqu 80(%rsp), %xmm1",
++    "movdqu 64(%rsp), %xmm0",
++    "movq 56(%rsp), %r11",
++    "movq 48(%rsp), %r10",
++    "movq 40(%rsp), %r9",
++    "movq 32(%rsp), %r8",
++    "movq 24(%rsp), %rcx",
++    "movq 16(%rsp), %rdx",
++    "movq 8(%rsp), %rsi",
++    "movq 0(%rsp), %rdi",
++    "movq %rbp, %rsp",
++    "popq %rbp",
++    "retq",
++    options(att_syntax)
++);
 diff --git a/objload/src/os/mod.rs b/objload/src/os/mod.rs
 new file mode 100644
-index 0000000..c8a26af
+index 0000000..c5f2a7d
 --- /dev/null
 +++ b/objload/src/os/mod.rs
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +//! The operating system's part of the loader. One module for each system gives the same items;
 +//! `crate::image` is written once on them. Nothing outside this directory names a system in a
 +//! `cfg`.
@@ -2350,23 +3813,48 @@ index 0000000..c8a26af
 +mod macos;
 +#[cfg(target_os = "macos")]
 +pub use macos::*;
-diff --git a/objload/src/os/windows.rs b/objload/src/os/windows.rs
++
++#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
++compile_error!("objload links the objects of Linux, Windows and macOS");
+diff --git a/objload/src/os/unix.rs b/objload/src/os/unix.rs
 new file mode 100644
-index 0000000..525fee9
+index 0000000..67e121e
 --- /dev/null
-+++ b/objload/src/os/windows.rs
-@@ -0,0 +1,384 @@
++++ b/objload/src/os/unix.rs
+@@ -0,0 +1,15 @@
++//! What Linux and macOS share: the file identity of the memo.
++
++/// What the key of the memo holds of `path`: its size, modification time, device, inode and
++/// change time. No program of the user can set the change time (it follows every write, rename
++/// and change of mode), and a write changes it or the inode.
++pub(crate) fn identity(path: &std::path::Path) -> Result<Option<crate::cache::Identity>, String> {
++    use std::os::unix::fs::MetadataExt;
++    use std::time::{Duration, UNIX_EPOCH};
++    let m = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
++    let at = |secs: i64, nanos: i64| UNIX_EPOCH + Duration::new(secs.max(0) as u64, nanos as u32);
++    Ok(Some(crate::cache::Identity {
++        line: format!("{}\t{}.{:09}\tdev {} ino {} ctime {}.{:09}", m.len(), m.mtime(), m.mtime_nsec(), m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
++        newest: at(m.ctime(), m.ctime_nsec()).max(at(m.mtime(), m.mtime_nsec())),
++    }))
++}
+diff --git a/objload/src/os/windows/mod.rs b/objload/src/os/windows/mod.rs
+new file mode 100644
+index 0000000..2d6778d
+--- /dev/null
++++ b/objload/src/os/windows/mod.rs
+@@ -0,0 +1,476 @@
 +//! Windows: COFF objects, `VirtualAlloc` in a hole near the runtime library, the function
 +//! table of `RtlAddFunctionTable`, a place in the runtime library's thread-local arena. See
 +//! `crate::os` for what each item is.
 +
-+use crate::PAGE;
 +use crate::image::{Linked, Tables};
-+use crate::up;
++use crate::{up, PAGE};
 +use std::ffi::{c_void, CString};
 +use std::os::windows::ffi::OsStrExt;
 +use std::path::Path;
 +use std::ptr::null_mut;
++
++mod tls;
 +
 +const MEM_COMMIT_RESERVE: u32 = 0x3000;
 +const MEM_DECOMMIT: u32 = 0x4000;
@@ -2404,6 +3892,83 @@ index 0000000..525fee9
 +    fn GetCurrentProcess() -> *mut c_void;
 +    fn RtlAddFunctionTable(table: *const c_void, count: u32, base: u64) -> u8;
 +    fn RtlDeleteFunctionTable(table: *const c_void) -> u8;
++    fn GetFileInformationByHandleEx(file: *mut c_void, class: u32, info: *mut c_void, size: u32) -> i32;
++    fn GetFileInformationByHandle(file: *mut c_void, info: *mut ByHandle) -> i32;
++    fn DeviceIoControl(device: *mut c_void, code: u32, input: *mut c_void, in_len: u32, output: *mut c_void, out_len: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
++}
++
++/// FILE_BASIC_INFO: the four times of a file, in 100 ns since 1601.
++#[repr(C)]
++#[derive(Default)]
++struct BasicInfo {
++    creation: i64,
++    access: i64,
++    write: i64,
++    change: i64,
++    attributes: u32,
++}
++
++/// BY_HANDLE_FILE_INFORMATION.
++#[repr(C)]
++#[derive(Default)]
++struct ByHandle {
++    attributes: u32,
++    creation: [u32; 2],
++    access: [u32; 2],
++    write: [u32; 2],
++    volume: u32,
++    size_high: u32,
++    size_low: u32,
++    links: u32,
++    index_high: u32,
++    index_low: u32,
++}
++
++/// What the key of the memo holds of `path`: its size, write time and change time, its volume
++/// and file number, and the update sequence number of its last change. A program of the user
++/// can set every time of a file (`SetFileInformationByHandle`); none can set the sequence
++/// number, which the file system takes from the volume's change journal at the first change a
++/// handle makes of each kind and at the handle's close. A volume without a journal (FAT, exFAT,
++/// a journal that was deleted) has no such stamp: `None`, and the load is not kept.
++///
++/// What the stamp does not see: a second write through a handle that wrote before the loader
++/// read the file, until that handle closes. A load in that time gives the image linked from
++/// the bytes read before, which the gate judged; a load after the close is a miss.
++pub(crate) fn identity(path: &std::path::Path) -> Result<Option<crate::cache::Identity>, String> {
++    use std::os::windows::io::AsRawHandle;
++    const FILE_BASIC_INFO: u32 = 0;
++    const FSCTL_READ_FILE_USN_DATA: u32 = 0x0009_00eb;
++    /// 100 ns from 1601 to 1970.
++    const EPOCH: i64 = 116_444_736_000_000_000;
++    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
++    let handle = file.as_raw_handle();
++    let (mut basic, mut by_handle) = (BasicInfo::default(), ByHandle::default());
++    // A USN record: its length, its version, the file numbers, then the sequence number.
++    let mut record = [0u64; 128];
++    let mut returned = 0u32;
++    // SAFETY: `handle` is an open file; each call fills a buffer of the size it is given.
++    let usn = unsafe {
++        if GetFileInformationByHandleEx(handle, FILE_BASIC_INFO, &mut basic as *mut BasicInfo as *mut c_void, std::mem::size_of::<BasicInfo>() as u32) == 0 || GetFileInformationByHandle(handle, &mut by_handle) == 0 {
++            return Err(format!("{}: os error {}", path.display(), GetLastError()));
++        }
++        let ok = DeviceIoControl(handle, FSCTL_READ_FILE_USN_DATA, null_mut(), 0, record.as_mut_ptr() as *mut c_void, std::mem::size_of_val(&record) as u32, &mut returned, null_mut()) != 0;
++        let major = (record[0] >> 32) as u16;
++        match (ok, major) {
++            (true, 2) if returned >= 32 => record[3] as i64,
++            (true, 3) if returned >= 48 => record[5] as i64,
++            _ => 0,
++        }
++    };
++    if usn == 0 {
++        return Ok(None);
++    }
++    let size = (by_handle.size_high as u64) << 32 | by_handle.size_low as u64;
++    let index = (by_handle.index_high as u64) << 32 | by_handle.index_low as u64;
++    let at = |t: i64| std::time::UNIX_EPOCH + std::time::Duration::from_nanos((t - EPOCH).max(0) as u64 * 100);
++    Ok(Some(crate::cache::Identity {
++        line: format!("{size}\twrite {}\tvolume {:08x} file {index:x} change {} usn {usn}", basic.write, by_handle.volume, basic.change),
++        newest: at(basic.write).max(at(basic.change)),
++    }))
 +}
 +
 +/// The object format rustc emits for this system.
@@ -2421,7 +3986,7 @@ index 0000000..525fee9
 +    /// for `closesocket`).
 +    system: Vec<usize>,
 +    /// The runtime library's thread-local arena, when it has one.
-+    arena: Option<crate::tls::win::Arena>,
++    arena: Option<tls::Arena>,
 +    /// `vcruntime140.dll`, when the memory functions come from it (`open_memory`).
 +    memory: usize,
 +}
@@ -2458,7 +4023,7 @@ index 0000000..525fee9
 +                    rt.lookup = Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const u8) -> *const c_void>(lookup));
 +                }
 +                if rt.arena.is_none() {
-+                    rt.arena = crate::tls::win::Arena::open(base, &|name| GetProcAddress(module, name.as_ptr().cast()) as usize)?;
++                    rt.arena = tls::Arena::open(base, &|name| GetProcAddress(module, name.as_ptr().cast()) as usize)?;
 +                }
 +            }
 +        }
@@ -2643,7 +4208,7 @@ index 0000000..525fee9
 +
 +/// The image's place in the runtime library's thread-local arena. It goes back when the image
 +/// is dropped, unless it is kept.
-+pub(crate) struct Place(crate::tls::win::Place);
++pub(crate) struct Place(tls::Place);
 +
 +impl Place {
 +    pub(crate) fn enter(&self) {
@@ -2664,6 +4229,28 @@ index 0000000..525fee9
 +    }
 +}
 +
++struct Live<'a>(&'a Runtime, Option<&'a crate::Libraries>);
++
++impl crate::link::Host for Live<'_> {
++    fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
++        let libs = self.1?;
++        let system = crate::System::Windows;
++        // A system name of a granted image comes from the grant's DLLs and nowhere else.
++        if crate::caps::system_import(name, system) {
++            return Some(libs.find(name).ok_or_else(|| libs.refusal(name)));
++        }
++        // r8/K: under the system grant a bounded name binds the system's own function from the
++        // grant's DLLs, as before; with none of them it keeps the checked version.
++        if crate::bounded::is_bounded(name, system) {
++            return libs.find(name).map(Ok);
++        }
++        None
++    }
++    fn find(&mut self, name: &str) -> Option<(u64, bool)> {
++        self.0.find(name)
++    }
++}
++
 +/// Relocate `plan` into `space` against `rt` (and `libs`, the grant's libraries).
 +pub(crate) fn link(plan: &mut Plan, space: &mut Space, rt: &Runtime, libs: Option<&crate::Libraries>) -> Result<(Linked, Option<Place>), String> {
 +    // The node's own thread-locals: a place in the runtime's arena, before the link.
@@ -2678,15 +4265,7 @@ index 0000000..525fee9
 +    // SAFETY: the reservation is `len` fresh bytes, committed, zeroed and writable, that only
 +    // the load knows.
 +    let image = unsafe { std::slice::from_raw_parts_mut(space.base as *mut u8, space.len) };
-+    // A system name of a granted image comes from the grant's DLLs and nowhere else.
-+    let mut find = |name: &str| match libs {
-+        Some(libs) if crate::caps::system_import(name, crate::System::Windows) => libs.find(name).map(|a| (a, false)),
-+        // r8/K: under the system grant a bounded name binds the system's own function from the
-+        // grant's DLLs, as before; with none of them the checked version.
-+        Some(libs) if crate::bounded::is_bounded(name, crate::System::Windows) => libs.find(name).map(|a| (a, false)).or_else(|| rt.find(name)),
-+        _ => rt.find(name),
-+    };
-+    let linked = plan.write(space.base as u64, image, &mut find)?;
++    let linked = plan.write(space.base as u64, image, &mut Live(rt, libs))?;
 +    Ok((linked, place))
 +}
 +
@@ -2740,3 +4319,1119 @@ index 0000000..525fee9
 +        &self.ehcont.0
 +    }
 +}
+diff --git a/objload/src/os/windows/tls.rs b/objload/src/os/windows/tls.rs
+new file mode 100644
+index 0000000..287cee3
+--- /dev/null
++++ b/objload/src/os/windows/tls.rs
+@@ -0,0 +1,157 @@
++//! Windows. A node's `thread_local!` compiles to an inline sequence: read the module's
++//! `_tls_index`, read the thread's array of per-module blocks from the TEB (`gs:[0x58]` on x64,
++//! `[x18, #0x58]` on ARM64), index it, add the variable's `SECREL` offset. No function of the
++//! system is called, so nothing can redirect it to memory a loader keeps. What CAN be chosen is
++//! the index and the offset: the runtime library has a block of its own, made by Windows for
++//! every thread, and reserves an arena in it (`goofi_rt_tls_arena`). The image's `_tls_index`
++//! holds the runtime's index and each `SECREL` names a place in the arena, so the node's own
++//! instructions read the runtime's block, at the cost of a library's thread-local.
++//!
++//! The initial values: Windows copies the runtime's template, not the node's, into each new
++//! block. The runtime keeps a list of the images' places and templates; its TLS callback copies
++//! them into the block of each thread made later (before the thread's start routine runs), the
++//! loader copies them for the loading thread, and [`Place::enter`] for a thread that existed
++//! before the load. A generation word in front of each place tells a ready place from a stale
++//! one, so a place can be given to another image when its image is gone.
++
++use std::ffi::CStr;
++
++type ArenaFn = unsafe extern "C" fn() -> *mut u8;
++type SizeFn = unsafe extern "C" fn() -> usize;
++type ReserveFn = unsafe extern "C" fn(size: usize, align: usize, gen: *mut u64) -> isize;
++type PublishFn = unsafe extern "C" fn(at: usize, template: *const u8, size: usize, gen: u64);
++type ReleaseFn = unsafe extern "C" fn(at: usize);
++
++/// The runtime library's arena: its functions, and where the arena lies in the block.
++#[derive(Clone, Copy)]
++pub(crate) struct Arena {
++    /// The runtime library's TLS index: what Windows wrote to its `_tls_index`.
++    pub index: u32,
++    /// The arena's offset in the runtime's per-thread block.
++    offset: usize,
++    size: usize,
++    reserve: ReserveFn,
++    publish: PublishFn,
++    enter: PublishFn,
++    release: ReleaseFn,
++}
++
++/// The calling thread's array of per-module TLS blocks (`TEB.ThreadLocalStoragePointer`).
++unsafe fn blocks() -> *const *mut u8 {
++    let array: *const *mut u8;
++    #[cfg(target_arch = "x86_64")]
++    std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
++    #[cfg(target_arch = "aarch64")]
++    std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
++    array
++}
++
++impl Arena {
++    /// The arena of the runtime library at `base`, when it exports one. `export` answers an
++    /// export of that library by name (0: none).
++    ///
++    /// # Safety
++    /// `base` is the base of a loaded PE image of this process.
++    pub unsafe fn open(base: usize, export: &dyn Fn(&CStr) -> usize) -> Result<Option<Arena>, String> {
++        let f = |name: &CStr| -> Result<usize, String> {
++            match export(name) {
++                0 => Err(format!("the runtime library has `goofi_rt_tls_arena` and lacks `{}`", name.to_string_lossy())),
++                a => Ok(a),
++            }
++        };
++        let arena = export(c"goofi_rt_tls_arena");
++        if arena == 0 {
++            return Ok(None);
++        }
++        // IMAGE_TLS_DIRECTORY64 of the library: data directory 9 of a PE32+ optional header.
++        let header = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
++        let optional = header + 24;
++        if (optional as *const u16).read_unaligned() != 0x20b {
++            return Err("the runtime library is not a PE32+ image".into());
++        }
++        let (rva, len) = (((optional + 112 + 9 * 8) as *const u32).read_unaligned() as usize, ((optional + 116 + 9 * 8) as *const u32).read_unaligned() as usize);
++        if rva == 0 || len < 40 {
++            return Err("the runtime library exports an arena and has no TLS directory".into());
++        }
++        let dir = (base + rva) as *const u64;
++        let (start, end, index_at) = (dir.read_unaligned() as usize, dir.add(1).read_unaligned() as usize, dir.add(2).read_unaligned() as usize);
++        let zero_fill = (dir.add(4) as *const u32).read_unaligned() as usize;
++        let index = (index_at as *const u32).read_volatile();
++        // The arena's place in this thread's block; the same in every thread's block.
++        let block = *blocks().add(index as usize) as usize;
++        let here = std::mem::transmute::<usize, ArenaFn>(arena)() as usize;
++        let size = std::mem::transmute::<usize, SizeFn>(f(c"goofi_rt_tls_arena_size")?)();
++        let offset = here.wrapping_sub(block);
++        if block == 0 || here < block || offset + size > end - start + zero_fill {
++            return Err(format!("the runtime library's arena ({size} bytes at {offset:#x}) is not inside its thread-local block ({} bytes)", end - start + zero_fill));
++        }
++        Ok(Some(Arena {
++            index,
++            offset,
++            size,
++            reserve: std::mem::transmute::<usize, ReserveFn>(f(c"goofi_rt_tls_reserve")?),
++            publish: std::mem::transmute::<usize, PublishFn>(f(c"goofi_rt_tls_publish")?),
++            enter: std::mem::transmute::<usize, PublishFn>(f(c"goofi_rt_tls_enter")?),
++            release: std::mem::transmute::<usize, ReleaseFn>(f(c"goofi_rt_tls_release")?),
++        }))
++    }
++
++    /// A place for `size` bytes of thread-local data with alignment `align`.
++    pub fn reserve(&self, size: usize, align: usize) -> Result<Place, String> {
++        let mut gen = 0;
++        // SAFETY: the runtime's allocator of arena places.
++        let at = unsafe { (self.reserve)(size, align, &mut gen) };
++        if at < 0 {
++            return Err(format!("the runtime library's thread-local arena ({} bytes) has no room for the node's {size} bytes; compile the node with `-Z tls-model=emulated`", self.size));
++        }
++        Ok(Place { arena: *self, at: at as usize, size, gen, template: 0, kept: false })
++    }
++}
++
++/// One image's place in the arena. Dropping it gives the place back.
++pub(crate) struct Place {
++    arena: Arena,
++    at: usize,
++    size: usize,
++    gen: u64,
++    template: usize,
++    kept: bool,
++}
++
++impl Place {
++    /// The offset of the place in the runtime's per-thread block: the `SECREL` base.
++    pub fn block_offset(&self) -> u64 {
++        (self.arena.offset + self.at) as u64
++    }
++
++    /// The template is in the image at `template`: from now on every new thread gets it,
++    /// and the calling thread has it now.
++    pub fn publish(&mut self, template: usize) {
++        self.template = template;
++        // SAFETY: `template` is `size` bytes of the mapped image, which outlives the place.
++        unsafe { (self.arena.publish)(self.at, template as *const u8, self.size, self.gen) };
++    }
++
++    pub fn enter(&self) {
++        // SAFETY: as `publish`.
++        unsafe { (self.arena.enter)(self.at, self.template as *const u8, self.size, self.gen) };
++    }
++
++    /// Never give the place back: a thread may still run a destructor that uses it.
++    pub fn keep(&mut self) {
++        self.kept = true;
++    }
++}
++
++impl Drop for Place {
++    fn drop(&mut self) {
++        if !self.kept {
++            // SAFETY: the place `reserve` gave, of an image no code runs in any more.
++            unsafe { (self.arena.release)(self.at) };
++        }
++    }
++}
++
++// A plain address: the place is used by the image that owns it.
++unsafe impl Send for Place {}
++unsafe impl Sync for Place {}
+diff --git a/objload/src/tls.rs b/objload/src/tls.rs
+deleted file mode 100644
+index 0a00e26..0000000
+--- a/objload/src/tls.rs
++++ /dev/null
+@@ -1,927 +0,0 @@
+-//! Thread-local storage for an object that declares its own. The operating system gives a
+-//! thread-local block only to a library its loader mapped, so each system's form is kept here,
+-//! at the instruction cost of a library's thread-local:
+-//! - Linux (`.tdata`, `.tbss`): [`arena`], a place at a fixed offset from the thread pointer,
+-//!   reached by the local-exec sequence the linker writes in place of the call. Where no place
+-//!   is free: one allocation for each (thread, object), made at the first access and filled
+-//!   from the object's template, reached through the call the object makes for any
+-//!   thread-local: on x86-64 `__tls_get_addr`, which the linker points at [`get_addr`]; on
+-//!   AArch64 a TLS descriptor, whose resolver is [`entry`].
+-//! - Windows (`.tls$`): [`win`], a place in the runtime library's own block.
+-//! - macOS (`__thread_vars`): [`mac`], descriptors whose thunk is the loader's.
+-
+-#[cfg(target_os = "linux")]
+-use std::alloc::Layout;
+-#[cfg(target_os = "linux")]
+-use std::cell::Cell;
+-#[cfg(target_os = "linux")]
+-use std::ffi::c_void;
+-#[cfg(target_os = "linux")]
+-use std::sync::{Arc, Mutex, OnceLock};
+-
+-#[cfg(target_os = "linux")]
+-/// The initial image of one object's thread-local block.
+-pub(crate) struct Template {
+-    pub bytes: Vec<u8>,
+-    pub align: usize,
+-}
+-
+-#[cfg(target_os = "linux")]
+-/// Marks a `module` word as one of ours; glibc's own module ids are small counts.
+-pub(crate) const EMULATED: usize = 1 << 63;
+-#[cfg(target_os = "linux")]
+-/// Marks a `module` word whose offset is from the thread pointer: a place of [`arena`].
+-pub(crate) const STATIC: usize = 1 << 62;
+-
+-#[cfg(target_os = "linux")]
+-/// The argument of `__tls_get_addr`: glibc's `tls_index`.
+-#[repr(C)]
+-pub(crate) struct Index {
+-    pub module: usize,
+-    pub offset: usize,
+-}
+-
+-#[cfg(target_os = "linux")]
+-/// Every template ever registered, by key. A key is never reused: a thread that still holds a
+-/// block of an unloaded object holds it under a key no new object gets.
+-static TEMPLATES: Mutex<Vec<Arc<Template>>> = Mutex::new(Vec::new());
+-
+-#[cfg(target_os = "linux")]
+-pub(crate) fn register(template: Template) -> usize {
+-    let mut all = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
+-    all.push(Arc::new(template));
+-    all.len() - 1
+-}
+-
+-#[cfg(target_os = "linux")]
+-struct Blocks(Vec<(*mut u8, Layout)>);
+-
+-#[cfg(target_os = "linux")]
+-thread_local! {
+-    /// This thread's blocks. A plain pointer with no destructor: the blocks are freed by the
+-    /// pthread key below, which glibc runs AFTER every Rust thread-local destructor, so a node's
+-    /// destructor still finds its value.
+-    static BLOCKS: Cell<*mut Blocks> = const { Cell::new(std::ptr::null_mut()) };
+-}
+-
+-#[cfg(target_os = "linux")]
+-unsafe extern "C" fn free_blocks(p: *mut c_void) {
+-    let blocks = Box::from_raw(p as *mut Blocks);
+-    for (ptr, layout) in &blocks.0 {
+-        if !ptr.is_null() {
+-            std::alloc::dealloc(*ptr, *layout);
+-        }
+-    }
+-}
+-
+-#[cfg(target_os = "linux")]
+-fn cleanup_key() -> libc::pthread_key_t {
+-    static KEY: OnceLock<libc::pthread_key_t> = OnceLock::new();
+-    *KEY.get_or_init(|| {
+-        let mut key = 0;
+-        // SAFETY: a plain key with a destructor that takes back the box `block` stored.
+-        unsafe { libc::pthread_key_create(&mut key, Some(free_blocks)) };
+-        key
+-    })
+-}
+-
+-#[cfg(target_os = "linux")]
+-#[cold]
+-unsafe fn make(blocks: &mut Blocks, key: usize) -> *mut u8 {
+-    let template = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner())[key].clone();
+-    let layout = Layout::from_size_align(template.bytes.len().max(1), template.align.max(16)).expect("a thread-local layout");
+-    let ptr = std::alloc::alloc(layout);
+-    assert!(!ptr.is_null(), "out of memory for a node's thread-local block");
+-    std::ptr::copy_nonoverlapping(template.bytes.as_ptr(), ptr, template.bytes.len());
+-    if blocks.0.len() <= key {
+-        blocks.0.resize(key + 1, (std::ptr::null_mut(), layout));
+-    }
+-    blocks.0[key] = (ptr, layout);
+-    ptr
+-}
+-
+-#[cfg(target_os = "linux")]
+-unsafe fn block(key: usize) -> *mut u8 {
+-    let mut blocks = BLOCKS.get();
+-    if blocks.is_null() {
+-        blocks = Box::into_raw(Box::new(Blocks(Vec::new())));
+-        BLOCKS.set(blocks);
+-        libc::pthread_setspecific(cleanup_key(), blocks as *const c_void);
+-    }
+-    let blocks = &mut *blocks;
+-    match blocks.0.get(key) {
+-        Some((ptr, _)) if !ptr.is_null() => *ptr,
+-        _ => make(blocks, key),
+-    }
+-}
+-
+-#[cfg(target_os = "linux")]
+-type GetAddr = unsafe extern "C" fn(*const Index) -> *mut u8;
+-
+-#[cfg(target_os = "linux")]
+-fn real() -> GetAddr {
+-    static REAL: OnceLock<usize> = OnceLock::new();
+-    let addr = *REAL.get_or_init(|| unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"__tls_get_addr".as_ptr()) as usize });
+-    assert!(addr != 0, "the C library exports no __tls_get_addr");
+-    // SAFETY: the address of glibc's `__tls_get_addr`, which has this signature.
+-    unsafe { std::mem::transmute::<usize, GetAddr>(addr) }
+-}
+-
+-#[cfg(target_os = "linux")]
+-/// What a node object's `__tls_get_addr` resolves to: glibc's own for a thread-local of a real
+-/// library (the runtime's std), the emulated block for one the object declares.
+-///
+-/// # Safety
+-/// `ti` is a pair the linker wrote.
+-pub(crate) unsafe extern "C" fn get_addr(ti: *const Index) -> *mut u8 {
+-    let index = &*ti;
+-    if index.module & STATIC != 0 {
+-        return (arena::tp() as isize).wrapping_add(index.offset as isize) as *mut u8;
+-    }
+-    if index.module & EMULATED == 0 {
+-        return real()(ti);
+-    }
+-    block(index.module & !EMULATED).add(index.offset)
+-}
+-
+-#[cfg(target_os = "linux")]
+-/// The function a thread-local access of a node object calls.
+-pub(crate) fn entry() -> usize {
+-    #[cfg(target_arch = "x86_64")]
+-    return get_addr as *const () as usize;
+-    #[cfg(target_arch = "aarch64")]
+-    {
+-        extern "C" {
+-            fn objload_tlsdesc();
+-        }
+-        objload_tlsdesc as *const () as usize
+-    }
+-}
+-
+-/// The TLS descriptor's answer: the variable's offset from the thread pointer.
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+-#[no_mangle]
+-unsafe extern "C" fn objload_tlsdesc_offset(ti: *const Index) -> isize {
+-    let tp: usize;
+-    std::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
+-    (get_addr(ti) as usize).wrapping_sub(tp) as isize
+-}
+-
+-// The resolver of a TLS descriptor (AArch64 ELF ABI): x0 holds the descriptor, whose second
+-// word is our pair; the answer is the offset from the thread pointer in x0. Every other register
+-// and the flags are preserved, as the caller assumes. The descriptor's Rust function may clobber
+-// the caller-saved registers and the high halves of v8 to v15, so all of them are saved here.
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+-std::arch::global_asm!(
+-    ".globl objload_tlsdesc",
+-    ".p2align 2",
+-    "objload_tlsdesc:",
+-    "sub sp, sp, #688",
+-    "stp x1, x2, [sp, #0]",
+-    "stp x3, x4, [sp, #16]",
+-    "stp x5, x6, [sp, #32]",
+-    "stp x7, x8, [sp, #48]",
+-    "stp x9, x10, [sp, #64]",
+-    "stp x11, x12, [sp, #80]",
+-    "stp x13, x14, [sp, #96]",
+-    "stp x15, x16, [sp, #112]",
+-    "stp x17, x18, [sp, #128]",
+-    "stp x29, x30, [sp, #144]",
+-    "mrs x1, nzcv",
+-    "str x1, [sp, #160]",
+-    "stp q0, q1, [sp, #176]",
+-    "stp q2, q3, [sp, #208]",
+-    "stp q4, q5, [sp, #240]",
+-    "stp q6, q7, [sp, #272]",
+-    "stp q8, q9, [sp, #304]",
+-    "stp q10, q11, [sp, #336]",
+-    "stp q12, q13, [sp, #368]",
+-    "stp q14, q15, [sp, #400]",
+-    "stp q16, q17, [sp, #432]",
+-    "stp q18, q19, [sp, #464]",
+-    "stp q20, q21, [sp, #496]",
+-    "stp q22, q23, [sp, #528]",
+-    "stp q24, q25, [sp, #560]",
+-    "stp q26, q27, [sp, #592]",
+-    "stp q28, q29, [sp, #624]",
+-    "stp q30, q31, [sp, #656]",
+-    "add x29, sp, #144",
+-    "ldr x0, [x0, #8]",
+-    "bl objload_tlsdesc_offset",
+-    "ldp q30, q31, [sp, #656]",
+-    "ldp q28, q29, [sp, #624]",
+-    "ldp q26, q27, [sp, #592]",
+-    "ldp q24, q25, [sp, #560]",
+-    "ldp q22, q23, [sp, #528]",
+-    "ldp q20, q21, [sp, #496]",
+-    "ldp q18, q19, [sp, #464]",
+-    "ldp q16, q17, [sp, #432]",
+-    "ldp q14, q15, [sp, #400]",
+-    "ldp q12, q13, [sp, #368]",
+-    "ldp q10, q11, [sp, #336]",
+-    "ldp q8, q9, [sp, #304]",
+-    "ldp q6, q7, [sp, #272]",
+-    "ldp q4, q5, [sp, #240]",
+-    "ldp q2, q3, [sp, #208]",
+-    "ldp q0, q1, [sp, #176]",
+-    "ldr x1, [sp, #160]",
+-    "msr nzcv, x1",
+-    "ldp x29, x30, [sp, #144]",
+-    "ldp x17, x18, [sp, #128]",
+-    "ldp x15, x16, [sp, #112]",
+-    "ldp x13, x14, [sp, #96]",
+-    "ldp x11, x12, [sp, #80]",
+-    "ldp x9, x10, [sp, #64]",
+-    "ldp x7, x8, [sp, #48]",
+-    "ldp x5, x6, [sp, #32]",
+-    "ldp x3, x4, [sp, #16]",
+-    "ldp x1, x2, [sp, #0]",
+-    "add sp, sp, #688",
+-    "ret",
+-);
+-
+-#[cfg(target_os = "linux")]
+-/// Where a thread-local of a real library lives, as glibc's pair: the module id and the offset
+-/// in that module's block. `addr` is the variable's address in the calling thread.
+-pub(crate) fn locate(addr: usize) -> Option<(usize, usize)> {
+-    struct Find {
+-        addr: usize,
+-        found: Option<(usize, usize)>,
+-    }
+-    unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
+-        let find = &mut *(data as *mut Find);
+-        let info = &*info;
+-        let block = info.dlpi_tls_data as usize;
+-        if block == 0 {
+-            return 0;
+-        }
+-        for i in 0..info.dlpi_phnum as usize {
+-            let ph = &*info.dlpi_phdr.add(i);
+-            if ph.p_type == libc::PT_TLS && find.addr >= block && find.addr < block + ph.p_memsz as usize {
+-                find.found = Some((info.dlpi_tls_modid, find.addr - block));
+-                return 1;
+-            }
+-        }
+-        0
+-    }
+-    let mut find = Find { addr, found: None };
+-    // SAFETY: `visit` reads what glibc hands it for the call.
+-    unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
+-    find.found
+-}
+-
+-/// Linux, the static form: a place in an arena that is part of the host executable's own
+-/// thread-local block, so it lies at one fixed offset from the thread pointer in every thread.
+-/// The linker then rewrites the node's call sequence to the local-exec form, as `ld` does when
+-/// it links an executable: `mov %fs:0, %rax` on x86-64, `movz`/`movk x0` on AArch64, and the
+-/// variables' offsets become offsets from the thread pointer. No call is left.
+-///
+-/// The initial values reach every thread so:
+-/// - A thread made after the load: glibc copies the executable's TLS init image into each new
+-///   thread's block (`_dl_allocate_tls_init`), and the place's template is written INTO that
+-///   image. Nothing runs at thread start.
+-/// - The loading thread: filled at publish.
+-/// - A thread that existed before the load: [`Place::enter`], one comparison of the place's
+-///   generation word, before node code runs on it.
+-///
+-/// A place is never released: an ELF image with its own thread-locals stays mapped (a
+-/// destructor can run at any thread's exit). A template that does not fit, an alignment above
+-/// [`ALIGN`], or an executable whose arena is not where this module expects: no place, and the
+-/// image keeps the emulated blocks above.
+-#[cfg(target_os = "linux")]
+-pub(crate) mod arena {
+-    use std::cell::UnsafeCell;
+-    use std::ffi::c_void;
+-    use std::sync::{Mutex, OnceLock};
+-
+-    /// Bytes of the arena in each thread.
+-    pub const SIZE: usize = 16 * 1024;
+-    /// The largest alignment a place gets.
+-    pub const ALIGN: usize = 64;
+-    /// The generation word before each place: the place's number with this mark. The arena's
+-    /// first image is `FILL` bytes, so a thread that never saw the place reads no generation.
+-    const MARK: u64 = 0x6f62_6a6c_0000_0000;
+-    const FILL: u8 = 0x5a;
+-
+-    #[repr(C, align(64))]
+-    struct Block(UnsafeCell<[u8; SIZE]>);
+-
+-    thread_local! {
+-        // Not zero, so that it is in `.tdata`: an init image glibc copies, which can be written.
+-        static ARENA: Block = const { Block(UnsafeCell::new([FILL; SIZE])) };
+-    }
+-
+-    fn here() -> *mut u8 {
+-        ARENA.with(|b| b.0.get() as *mut u8)
+-    }
+-
+-    pub(crate) fn tp() -> usize {
+-        let tp: usize;
+-        // SAFETY: reads the thread pointer register.
+-        #[cfg(target_arch = "x86_64")]
+-        unsafe {
+-            std::arch::asm!("mov {}, fs:0", out(reg) tp, options(nostack, readonly, preserves_flags))
+-        };
+-        #[cfg(target_arch = "aarch64")]
+-        unsafe {
+-            std::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags))
+-        };
+-        tp
+-    }
+-
+-    struct Arena {
+-        /// The arena's offset from the thread pointer, the same in every thread.
+-        offset: isize,
+-        /// The arena's bytes in the executable's TLS init image.
+-        image: usize,
+-        /// The first free byte.
+-        next: Mutex<(usize, u64)>,
+-    }
+-
+-    fn arena() -> Option<&'static Arena> {
+-        static ARENA_INFO: OnceLock<Option<Arena>> = OnceLock::new();
+-        ARENA_INFO.get_or_init(open).as_ref()
+-    }
+-
+-    /// Find the arena's init image and check that its offset is fixed; None leaves the
+-    /// emulated form.
+-    fn open() -> Option<Arena> {
+-        let at = here() as usize;
+-        let offset = at.wrapping_sub(tp()) as isize;
+-        // A second thread must find it at the same offset: the executable's static block.
+-        let other = std::thread::spawn(|| (here() as usize).wrapping_sub(tp()) as isize).join().ok()?;
+-        if other != offset {
+-            return None;
+-        }
+-        struct Find {
+-            at: usize,
+-            image: Option<usize>,
+-        }
+-        unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
+-            let find = &mut *(data as *mut Find);
+-            let info = &*info;
+-            let block = info.dlpi_tls_data as usize;
+-            for i in 0..info.dlpi_phnum as usize {
+-                let ph = &*info.dlpi_phdr.add(i);
+-                // The arena must lie in the part of the block the init image holds.
+-                if block != 0 && ph.p_type == libc::PT_TLS && find.at >= block && find.at + SIZE <= block + ph.p_filesz as usize {
+-                    find.image = Some(info.dlpi_addr as usize + ph.p_vaddr as usize + (find.at - block));
+-                    return 1;
+-                }
+-            }
+-            0
+-        }
+-        let mut find = Find { at, image: None };
+-        // SAFETY: `visit` reads what glibc hands it for the call.
+-        unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
+-        let image = find.image?;
+-        // The init image is in a read-only (RELRO) page of the executable: make it writable.
+-        let page = 4096.max(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize);
+-        let lo = image & !(page - 1);
+-        let hi = (image + SIZE).next_multiple_of(page);
+-        // SAFETY: pages of this process's executable that hold its TLS init image.
+-        if unsafe { libc::mprotect(lo as *mut c_void, hi - lo, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
+-            return None;
+-        }
+-        Some(Arena { offset, image, next: Mutex::new((0, 0)) })
+-    }
+-
+-    /// One image's thread-local block in the arena.
+-    pub(crate) struct Place {
+-        at: usize,
+-        size: usize,
+-        generation: u64,
+-    }
+-
+-    /// A place of `template.len()` bytes for an image, with `template` published: in the init
+-    /// image (every later thread) and in the calling thread. The answer's offset from the thread
+-    /// pointer is the same in every thread.
+-    pub(crate) fn place(template: &[u8], align: usize) -> Option<(Place, isize)> {
+-        let arena = arena()?;
+-        if align > ALIGN || template.is_empty() {
+-            return None;
+-        }
+-        let mut next = arena.next.lock().unwrap_or_else(|e| e.into_inner());
+-        let at = (next.0 + 8).next_multiple_of(align.max(8));
+-        if at + template.len() > SIZE {
+-            return None;
+-        }
+-        next.0 = at + template.len();
+-        next.1 += 1;
+-        let place = Place { at, size: template.len(), generation: MARK | next.1 };
+-        drop(next);
+-        // SAFETY: the bytes of a place no other image has, in the init image made writable.
+-        unsafe {
+-            let image = arena.image as *mut u8;
+-            // Generation 0 first, the data, then the generation: a thread whose block glibc copies
+-            // in between finds no generation and is filled by `enter`.
+-            (image.add(at - 8) as *mut u64).write_unaligned(0);
+-            std::ptr::copy_nonoverlapping(template.as_ptr(), image.add(at), template.len());
+-            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+-            (image.add(at - 8) as *mut u64).write_unaligned(place.generation);
+-        }
+-        place.enter();
+-        Some((place, arena.offset + at as isize))
+-    }
+-
+-    impl Place {
+-        /// Make this place ready on the calling thread: a copy of the template unless its
+-        /// generation word is there.
+-        pub(crate) fn enter(&self) {
+-            let Some(arena) = arena() else { return };
+-            let block = here();
+-            // SAFETY: this thread's arena, and the init image's bytes of the same place.
+-            unsafe {
+-                let word = block.add(self.at - 8) as *mut u64;
+-                if word.read_unaligned() == self.generation {
+-                    return;
+-                }
+-                std::ptr::copy_nonoverlapping((arena.image as *const u8).add(self.at), block.add(self.at), self.size);
+-                word.write_unaligned(self.generation);
+-            }
+-        }
+-    }
+-}
+-
+-/// Windows. A node's `thread_local!` compiles to an inline sequence: read the module's
+-/// `_tls_index`, read the thread's array of per-module blocks from the TEB (`gs:[0x58]` on x64,
+-/// `[x18, #0x58]` on ARM64), index it, add the variable's `SECREL` offset. No function of the
+-/// system is called, so nothing can redirect it to memory a loader keeps. What CAN be chosen is
+-/// the index and the offset: the runtime library has a block of its own, made by Windows for
+-/// every thread, and reserves an arena in it (`goofi_rt_tls_arena`). The image's `_tls_index`
+-/// holds the runtime's index and each `SECREL` names a place in the arena, so the node's own
+-/// instructions read the runtime's block, at the cost of a library's thread-local.
+-///
+-/// The initial values: Windows copies the runtime's template, not the node's, into each new
+-/// block. The runtime keeps a list of the images' places and templates; its TLS callback copies
+-/// them into the block of each thread made later (before the thread's start routine runs), the
+-/// loader copies them for the loading thread, and [`Place::enter`] for a thread that existed
+-/// before the load. A generation word in front of each place tells a ready place from a stale
+-/// one, so a place can be given to another image when its image is gone.
+-#[cfg(windows)]
+-pub(crate) mod win {
+-    use std::ffi::CStr;
+-
+-    type ArenaFn = unsafe extern "C" fn() -> *mut u8;
+-    type SizeFn = unsafe extern "C" fn() -> usize;
+-    type ReserveFn = unsafe extern "C" fn(size: usize, align: usize, gen: *mut u64) -> isize;
+-    type PublishFn = unsafe extern "C" fn(at: usize, template: *const u8, size: usize, gen: u64);
+-    type ReleaseFn = unsafe extern "C" fn(at: usize);
+-
+-    /// The runtime library's arena: its functions, and where the arena lies in the block.
+-    #[derive(Clone, Copy)]
+-    pub(crate) struct Arena {
+-        /// The runtime library's TLS index: what Windows wrote to its `_tls_index`.
+-        pub index: u32,
+-        /// The arena's offset in the runtime's per-thread block.
+-        offset: usize,
+-        size: usize,
+-        reserve: ReserveFn,
+-        publish: PublishFn,
+-        enter: PublishFn,
+-        release: ReleaseFn,
+-    }
+-
+-    /// The calling thread's array of per-module TLS blocks (`TEB.ThreadLocalStoragePointer`).
+-    unsafe fn blocks() -> *const *mut u8 {
+-        let array: *const *mut u8;
+-        #[cfg(target_arch = "x86_64")]
+-        std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
+-        #[cfg(target_arch = "aarch64")]
+-        std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
+-        array
+-    }
+-
+-    impl Arena {
+-        /// The arena of the runtime library at `base`, when it exports one. `export` answers an
+-        /// export of that library by name (0: none).
+-        ///
+-        /// # Safety
+-        /// `base` is the base of a loaded PE image of this process.
+-        pub unsafe fn open(base: usize, export: &dyn Fn(&CStr) -> usize) -> Result<Option<Arena>, String> {
+-            let f = |name: &CStr| -> Result<usize, String> {
+-                match export(name) {
+-                    0 => Err(format!("the runtime library has `goofi_rt_tls_arena` and lacks `{}`", name.to_string_lossy())),
+-                    a => Ok(a),
+-                }
+-            };
+-            let arena = export(c"goofi_rt_tls_arena");
+-            if arena == 0 {
+-                return Ok(None);
+-            }
+-            // IMAGE_TLS_DIRECTORY64 of the library: data directory 9 of a PE32+ optional header.
+-            let header = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
+-            let optional = header + 24;
+-            if (optional as *const u16).read_unaligned() != 0x20b {
+-                return Err("the runtime library is not a PE32+ image".into());
+-            }
+-            let (rva, len) = (((optional + 112 + 9 * 8) as *const u32).read_unaligned() as usize, ((optional + 116 + 9 * 8) as *const u32).read_unaligned() as usize);
+-            if rva == 0 || len < 40 {
+-                return Err("the runtime library exports an arena and has no TLS directory".into());
+-            }
+-            let dir = (base + rva) as *const u64;
+-            let (start, end, index_at) = (dir.read_unaligned() as usize, dir.add(1).read_unaligned() as usize, dir.add(2).read_unaligned() as usize);
+-            let zero_fill = (dir.add(4) as *const u32).read_unaligned() as usize;
+-            let index = (index_at as *const u32).read_volatile();
+-            // The arena's place in this thread's block; the same in every thread's block.
+-            let block = *blocks().add(index as usize) as usize;
+-            let here = std::mem::transmute::<usize, ArenaFn>(arena)() as usize;
+-            let size = std::mem::transmute::<usize, SizeFn>(f(c"goofi_rt_tls_arena_size")?)();
+-            let offset = here.wrapping_sub(block);
+-            if block == 0 || here < block || offset + size > end - start + zero_fill {
+-                return Err(format!("the runtime library's arena ({size} bytes at {offset:#x}) is not inside its thread-local block ({} bytes)", end - start + zero_fill));
+-            }
+-            Ok(Some(Arena {
+-                index,
+-                offset,
+-                size,
+-                reserve: std::mem::transmute::<usize, ReserveFn>(f(c"goofi_rt_tls_reserve")?),
+-                publish: std::mem::transmute::<usize, PublishFn>(f(c"goofi_rt_tls_publish")?),
+-                enter: std::mem::transmute::<usize, PublishFn>(f(c"goofi_rt_tls_enter")?),
+-                release: std::mem::transmute::<usize, ReleaseFn>(f(c"goofi_rt_tls_release")?),
+-            }))
+-        }
+-
+-        /// A place for `size` bytes of thread-local data with alignment `align`.
+-        pub fn reserve(&self, size: usize, align: usize) -> Result<Place, String> {
+-            let mut gen = 0;
+-            // SAFETY: the runtime's allocator of arena places.
+-            let at = unsafe { (self.reserve)(size, align, &mut gen) };
+-            if at < 0 {
+-                return Err(format!("the runtime library's thread-local arena ({} bytes) has no room for the node's {size} bytes; compile the node with `-Z tls-model=emulated`", self.size));
+-            }
+-            Ok(Place { arena: *self, at: at as usize, size, gen, template: 0, kept: false })
+-        }
+-    }
+-
+-    /// One image's place in the arena. Dropping it gives the place back.
+-    pub(crate) struct Place {
+-        arena: Arena,
+-        at: usize,
+-        size: usize,
+-        gen: u64,
+-        template: usize,
+-        kept: bool,
+-    }
+-
+-    impl Place {
+-        /// The offset of the place in the runtime's per-thread block: the `SECREL` base.
+-        pub fn block_offset(&self) -> u64 {
+-            (self.arena.offset + self.at) as u64
+-        }
+-
+-        /// The template is in the image at `template`: from now on every new thread gets it,
+-        /// and the calling thread has it now.
+-        pub fn publish(&mut self, template: usize) {
+-            self.template = template;
+-            // SAFETY: `template` is `size` bytes of the mapped image, which outlives the place.
+-            unsafe { (self.arena.publish)(self.at, template as *const u8, self.size, self.gen) };
+-        }
+-
+-        pub fn enter(&self) {
+-            // SAFETY: as `publish`.
+-            unsafe { (self.arena.enter)(self.at, self.template as *const u8, self.size, self.gen) };
+-        }
+-
+-        /// Never give the place back: a thread may still run a destructor that uses it.
+-        pub fn keep(&mut self) {
+-            self.kept = true;
+-        }
+-    }
+-
+-    impl Drop for Place {
+-        fn drop(&mut self) {
+-            if !self.kept {
+-                // SAFETY: the place `reserve` gave, of an image no code runs in any more.
+-                unsafe { (self.arena.release)(self.at) };
+-            }
+-        }
+-    }
+-
+-    // A plain address: the place is used by the image that owns it.
+-    unsafe impl Send for Place {}
+-    unsafe impl Sync for Place {}
+-}
+-
+-/// macOS. A node's `thread_local!` compiles to a call through a descriptor of `__thread_vars`:
+-/// `desc->thunk(desc)` answers the variable's address for the calling thread (`TLVP`
+-/// relocations; on x86-64 `callq *(%rdi)`, on ARM64 `blr`). dyld fills the descriptors of an
+-/// image it maps: the thunk `tlv_get_addr`, a pthread key of the image, the variable's offset
+-/// in the image's per-thread block, which `tlv_get_addr` makes at a thread's first access from
+-/// the image's template and frees through the key's destructor at the thread's exit.
+-///
+-/// The loader does the same for an image it maps ([`Key`]): a pthread key of the image's own,
+-/// and [`thunk`], which has the instructions of dyld's fast path (read the key's slot of the
+-/// thread's TSD, add the offset) and, on a null slot, makes the block from the image's template.
+-/// So a node's thread-local costs what a library's costs, a thread that existed before the load
+-/// gets its block at its first access, and a block is freed when its thread ends. The TSD read
+-/// is checked against `pthread_getspecific` when a key is made; if they ever differ, the
+-/// descriptors get the thunk that always asks `pthread_getspecific`.
+-///
+-/// Order at thread exit: a node's thread-local destructor runs in std's list, which dyld's
+-/// terminator key runs (`_tlv_atexit`); that key is made when libSystem starts, so libpthread,
+-/// which cleans the keys in ascending order, runs it before the key of any image, dyld's or
+-/// this loader's, frees a block.
+-#[cfg(target_os = "macos")]
+-pub(crate) mod mac {
+-    use std::ffi::c_void;
+-    use std::sync::Mutex;
+-
+-    /// One image's thread-local blocks.
+-    struct Entry {
+-        key: libc::pthread_key_t,
+-        template: usize,
+-        data: usize,
+-        size: usize,
+-        align: usize,
+-        /// Every block made and not freed: (the address the thunk answers from, the allocation).
+-        blocks: Vec<(usize, usize)>,
+-    }
+-
+-    static ENTRIES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+-
+-    fn entries() -> std::sync::MutexGuard<'static, Vec<Entry>> {
+-        ENTRIES.lock().unwrap_or_else(|e| e.into_inner())
+-    }
+-
+-    /// A descriptor as the loader writes it: thunk, key, offset (each 8 bytes).
+-    #[repr(C)]
+-    struct Desc {
+-        thunk: usize,
+-        key: usize,
+-        offset: usize,
+-    }
+-
+-    extern "C" {
+-        fn objload_tlv_thunk();
+-        fn objload_tlv_slow_entry();
+-        fn objload_tsd_read(key: usize) -> usize;
+-    }
+-
+-    /// The thunk's slow path: this thread has no block of the image yet (or the fast path is
+-    /// not used). Make it from the template, then answer the variable's address.
+-    #[no_mangle]
+-    unsafe extern "C" fn objload_tlv_slow(desc: *const Desc) -> *mut u8 {
+-        let desc = &*desc;
+-        let key = desc.key as libc::pthread_key_t;
+-        let mut block = libc::pthread_getspecific(key) as usize;
+-        if block == 0 {
+-            let mut all = entries();
+-            let Some(e) = all.iter_mut().find(|e| e.key == key) else {
+-                // The image is gone: no node code can run here.
+-                std::process::abort();
+-            };
+-            let align = e.align.max(16);
+-            let mut base: *mut c_void = std::ptr::null_mut();
+-            if libc::posix_memalign(&mut base, align, e.size.max(1)) != 0 {
+-                std::process::abort();
+-            }
+-            std::ptr::copy_nonoverlapping(e.template as *const u8, base as *mut u8, e.data);
+-            std::ptr::write_bytes((base as *mut u8).add(e.data), 0, e.size - e.data);
+-            block = base as usize;
+-            e.blocks.push((block, block));
+-            drop(all);
+-            libc::pthread_setspecific(key, block as *const c_void);
+-        }
+-        (block + desc.offset) as *mut u8
+-    }
+-
+-    /// The key's destructor: the thread ends, its block goes.
+-    unsafe extern "C" fn destroy(block: *mut c_void) {
+-        let mut all = entries();
+-        for e in all.iter_mut() {
+-            if let Some(i) = e.blocks.iter().position(|b| b.0 == block as usize) {
+-                let (_, base) = e.blocks.swap_remove(i);
+-                libc::free(base as *mut c_void);
+-                return;
+-            }
+-        }
+-    }
+-
+-    /// The pthread key of one image, and its thunk.
+-    pub(crate) struct Key {
+-        key: libc::pthread_key_t,
+-        thunk: usize,
+-        kept: bool,
+-    }
+-
+-    impl Key {
+-        /// A key for an image whose template is `data` initial bytes at `template` followed by
+-        /// zeroes up to `size`, with alignment `align`.
+-        pub fn new(template: usize, data: usize, size: usize, align: usize) -> Result<Key, String> {
+-            let mut key = 0;
+-            // SAFETY: a key with this module's destructor; the checks write and clear its own slot.
+-            unsafe {
+-                if libc::pthread_key_create(&mut key, Some(destroy)) != 0 {
+-                    return Err(format!("pthread_key_create: {}", std::io::Error::last_os_error()));
+-                }
+-                // The fast path reads the TSD slot the way dyld's thunk does: check it once.
+-                let probe = &key as *const _ as usize;
+-                libc::pthread_setspecific(key, probe as *const c_void);
+-                let fast = objload_tsd_read(key as usize) == probe && libc::pthread_getspecific(key) as usize == probe;
+-                libc::pthread_setspecific(key, std::ptr::null());
+-                let thunk = if fast { objload_tlv_thunk as *const () as usize } else { objload_tlv_slow_entry as *const () as usize };
+-                entries().push(Entry { key, template, data, size, align, blocks: Vec::new() });
+-                Ok(Key { key, thunk, kept: false })
+-            }
+-        }
+-
+-        pub fn thunk(&self) -> usize {
+-            self.thunk
+-        }
+-
+-        pub fn key(&self) -> usize {
+-            self.key as usize
+-        }
+-
+-        /// Never delete the key: a thread may still run a destructor of the image.
+-        pub fn keep(&mut self) {
+-            self.kept = true;
+-        }
+-    }
+-
+-    impl Drop for Key {
+-        fn drop(&mut self) {
+-            if self.kept {
+-                return;
+-            }
+-            // SAFETY: libpthread's key delete clears the key's slot in every thread
+-            // (`pthread_key_delete` in libpthread's `pthread_tsd.c`), so no thread finds a block
+-            // after this; the blocks are freed here, as no code of the image runs any more.
+-            unsafe {
+-                libc::pthread_key_delete(self.key);
+-                let mut all = entries();
+-                if let Some(i) = all.iter().position(|e| e.key == self.key) {
+-                    for (_, base) in all.swap_remove(i).blocks {
+-                        libc::free(base as *mut c_void);
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+-    // ARM64: the TLV calling convention (LLVM `CSR_Darwin_AArch64_TLS`) lets the thunk change
+-    // x0, x16, x17 and lr alone; the slow path saves every other register a call may change.
+-    #[cfg(target_arch = "aarch64")]
+-    std::arch::global_asm!(
+-        ".globl _objload_tlv_thunk",
+-        ".p2align 2",
+-        "_objload_tlv_thunk:",
+-        "ldr x16, [x0, #8]",
+-        "mrs x17, tpidrro_el0",
+-        "and x17, x17, #-8",
+-        "ldr x17, [x17, x16, lsl #3]",
+-        "cbz x17, Lobjload_tlv_slow",
+-        "ldr x16, [x0, #16]",
+-        "add x0, x17, x16",
+-        "ret",
+-        ".globl _objload_tsd_read",
+-        ".p2align 2",
+-        "_objload_tsd_read:",
+-        "mrs x17, tpidrro_el0",
+-        "and x17, x17, #-8",
+-        "ldr x0, [x17, x0, lsl #3]",
+-        "ret",
+-        ".globl _objload_tlv_slow_entry",
+-        ".p2align 2",
+-        "_objload_tlv_slow_entry:",
+-        "Lobjload_tlv_slow:",
+-        "stp x29, x30, [sp, #-16]!",
+-        "mov x29, sp",
+-        "sub sp, sp, #640",
+-        "stp x1, x2, [sp, #0]",
+-        "stp x3, x4, [sp, #16]",
+-        "stp x5, x6, [sp, #32]",
+-        "stp x7, x8, [sp, #48]",
+-        "stp x9, x10, [sp, #64]",
+-        "stp x11, x12, [sp, #80]",
+-        "stp x13, x14, [sp, #96]",
+-        "str x15, [sp, #112]",
+-        "stp q0, q1, [sp, #128]",
+-        "stp q2, q3, [sp, #160]",
+-        "stp q4, q5, [sp, #192]",
+-        "stp q6, q7, [sp, #224]",
+-        "stp q8, q9, [sp, #256]",
+-        "stp q10, q11, [sp, #288]",
+-        "stp q12, q13, [sp, #320]",
+-        "stp q14, q15, [sp, #352]",
+-        "stp q16, q17, [sp, #384]",
+-        "stp q18, q19, [sp, #416]",
+-        "stp q20, q21, [sp, #448]",
+-        "stp q22, q23, [sp, #480]",
+-        "stp q24, q25, [sp, #512]",
+-        "stp q26, q27, [sp, #544]",
+-        "stp q28, q29, [sp, #576]",
+-        "stp q30, q31, [sp, #608]",
+-        "bl _objload_tlv_slow",
+-        "ldp q30, q31, [sp, #608]",
+-        "ldp q28, q29, [sp, #576]",
+-        "ldp q26, q27, [sp, #544]",
+-        "ldp q24, q25, [sp, #512]",
+-        "ldp q22, q23, [sp, #480]",
+-        "ldp q20, q21, [sp, #448]",
+-        "ldp q18, q19, [sp, #416]",
+-        "ldp q16, q17, [sp, #384]",
+-        "ldp q14, q15, [sp, #352]",
+-        "ldp q12, q13, [sp, #320]",
+-        "ldp q10, q11, [sp, #288]",
+-        "ldp q8, q9, [sp, #256]",
+-        "ldp q6, q7, [sp, #224]",
+-        "ldp q4, q5, [sp, #192]",
+-        "ldp q2, q3, [sp, #160]",
+-        "ldp q0, q1, [sp, #128]",
+-        "ldr x15, [sp, #112]",
+-        "ldp x13, x14, [sp, #96]",
+-        "ldp x11, x12, [sp, #80]",
+-        "ldp x9, x10, [sp, #64]",
+-        "ldp x7, x8, [sp, #48]",
+-        "ldp x5, x6, [sp, #32]",
+-        "ldp x3, x4, [sp, #16]",
+-        "ldp x1, x2, [sp, #0]",
+-        "mov sp, x29",
+-        "ldp x29, x30, [sp], #16",
+-        "ret",
+-    );
+-
+-    // x86-64: the TLV calling convention (LLVM `CSR_64_TLS_Darwin`) lets the thunk change rax,
+-    // rdi and the flags; the slow path saves the other argument registers and every xmm
+-    // register, as dyld's own slow path does.
+-    #[cfg(target_arch = "x86_64")]
+-    std::arch::global_asm!(
+-        ".globl _objload_tlv_thunk",
+-        ".p2align 4",
+-        "_objload_tlv_thunk:",
+-        "movq 8(%rdi), %rax",
+-        "movq %gs:(,%rax,8), %rax",
+-        "testq %rax, %rax",
+-        "je Lobjload_tlv_slow",
+-        "addq 16(%rdi), %rax",
+-        "retq",
+-        ".globl _objload_tsd_read",
+-        ".p2align 4",
+-        "_objload_tsd_read:",
+-        "movq %gs:(,%rdi,8), %rax",
+-        "retq",
+-        ".globl _objload_tlv_slow_entry",
+-        ".p2align 4",
+-        "_objload_tlv_slow_entry:",
+-        "Lobjload_tlv_slow:",
+-        "pushq %rbp",
+-        "movq %rsp, %rbp",
+-        "subq $320, %rsp",
+-        "andq $-16, %rsp",
+-        "movq %rdi, 0(%rsp)",
+-        "movq %rsi, 8(%rsp)",
+-        "movq %rdx, 16(%rsp)",
+-        "movq %rcx, 24(%rsp)",
+-        "movq %r8, 32(%rsp)",
+-        "movq %r9, 40(%rsp)",
+-        "movq %r10, 48(%rsp)",
+-        "movq %r11, 56(%rsp)",
+-        "movdqu %xmm0, 64(%rsp)",
+-        "movdqu %xmm1, 80(%rsp)",
+-        "movdqu %xmm2, 96(%rsp)",
+-        "movdqu %xmm3, 112(%rsp)",
+-        "movdqu %xmm4, 128(%rsp)",
+-        "movdqu %xmm5, 144(%rsp)",
+-        "movdqu %xmm6, 160(%rsp)",
+-        "movdqu %xmm7, 176(%rsp)",
+-        "movdqu %xmm8, 192(%rsp)",
+-        "movdqu %xmm9, 208(%rsp)",
+-        "movdqu %xmm10, 224(%rsp)",
+-        "movdqu %xmm11, 240(%rsp)",
+-        "movdqu %xmm12, 256(%rsp)",
+-        "movdqu %xmm13, 272(%rsp)",
+-        "movdqu %xmm14, 288(%rsp)",
+-        "movdqu %xmm15, 304(%rsp)",
+-        "callq _objload_tlv_slow",
+-        "movdqu 304(%rsp), %xmm15",
+-        "movdqu 288(%rsp), %xmm14",
+-        "movdqu 272(%rsp), %xmm13",
+-        "movdqu 256(%rsp), %xmm12",
+-        "movdqu 240(%rsp), %xmm11",
+-        "movdqu 224(%rsp), %xmm10",
+-        "movdqu 208(%rsp), %xmm9",
+-        "movdqu 192(%rsp), %xmm8",
+-        "movdqu 176(%rsp), %xmm7",
+-        "movdqu 160(%rsp), %xmm6",
+-        "movdqu 144(%rsp), %xmm5",
+-        "movdqu 128(%rsp), %xmm4",
+-        "movdqu 112(%rsp), %xmm3",
+-        "movdqu 96(%rsp), %xmm2",
+-        "movdqu 80(%rsp), %xmm1",
+-        "movdqu 64(%rsp), %xmm0",
+-        "movq 56(%rsp), %r11",
+-        "movq 48(%rsp), %r10",
+-        "movq 40(%rsp), %r9",
+-        "movq 32(%rsp), %r8",
+-        "movq 24(%rsp), %rcx",
+-        "movq 16(%rsp), %rdx",
+-        "movq 8(%rsp), %rsi",
+-        "movq 0(%rsp), %rdi",
+-        "movq %rbp, %rsp",
+-        "popq %rbp",
+-        "retq",
+-        options(att_syntax)
+-    );
+-}
+diff --git a/objload/src/trace.rs b/objload/src/trace.rs
+index 7bd35c9..ff8d1e6 100644
+--- a/objload/src/trace.rs
++++ b/objload/src/trace.rs
+@@ -21,8 +21,15 @@ struct Entry {
+ static IMAGES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+ 
+ /// Name the functions of the image at `base` (`len` bytes) until [`unregister`].
++/// A function of size 0 (a format that records none) ends where the next one starts.
+ pub fn register(base: usize, len: usize, mut functions: Vec<Function>) {
+     functions.sort_by_key(|f| f.0);
++    for i in 0..functions.len() {
++        if functions[i].1 == 0 {
++            let end = functions.get(i + 1).map_or((base + len) as u64, |next| next.0);
++            functions[i].1 = end.saturating_sub(functions[i].0);
++        }
++    }
+     IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(Entry { base, len, functions });
+ }
+ 
