@@ -61,6 +61,7 @@ receipt() { printf '{"manager": "self", "channel": "stable", "manifest_url": "%s
 for c in stub shim exec; do
 	out=$(clang -O2 -Wall -Werror -o "$work/bin/$c" "$here/mac-$c.c" 2>&1) || { say "clang mac-$c.c: $out"; exit 1; }
 done
+out=$(clang -O2 -Wall -Werror -DEXEC_OPEN -o "$work/bin/stub-exec-open" "$here/mac-stub.c" 2>&1) || { say "clang -DEXEC_OPEN mac-stub.c: $out"; exit 1; }
 say "built: the stub (Mach-O, $(stat -f %z "$work/bin/stub") bytes), the shim, the exec helper with clang $(clang --version | head -1 | sed 's/.*version //')"
 
 plist() { # version executable
@@ -68,7 +69,7 @@ plist() { # version executable
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>goofi</string>
+<key>CFBundleExecutable</key><string>${2:-goofi}</string>
 <key>CFBundleIdentifier</key><string>org.goofi.standin</string>
 <key>CFBundleName</key><string>goofi</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -85,7 +86,7 @@ make_app() { # layout version
 	c=$out/Goofi.app/Contents
 	rm -rf "$out"
 	mkdir -p "$c/MacOS" "$c/Resources"
-	plist "$2" >"$c/Info.plist"
+	case $1 in new) plist "$2" goofi-open ;; *) plist "$2" ;; esac >"$c/Info.plist"
 	case $1 in
 	old | shim)
 		r=$c/Resources/goofi
@@ -106,6 +107,9 @@ make_app() { # layout version
 		r=$c/Resources/seed
 		mkdir -p "$r/tree"
 		cp "$work/bin/stub" "$c/MacOS/goofi"
+		# The main executable: the icon's entry, which runs the stub as `goofi open` and ends.
+		cp "$target/release/goofi-open" "$c/MacOS/goofi-open"
+		codesign --force --options runtime -s - "$c/MacOS/goofi" >/dev/null 2>&1
 		mkdir -p "$c/Helpers"
 		cp "$target/release/goofi" "$c/Helpers/goofi-launcher"
 		tar -xzf "$work/rel/v$2/goofi-$2-$platform.tar.gz" -C "$r/tree"
@@ -377,6 +381,113 @@ if [ "$part" = app ]; then
 	must 'gu can write the bundle: no; gu starts it: serves 1\.0\.0; button: apply=True; again: serves 2\.0\.0 previous=1\.0\.0 trees=1\.0\.0,2\.0\.0,; seal=valid bundle-unchanged=yes owner of the root: gu; rollback=True serves 1\.0\.0 previous=2\.0\.0; uninstall as gu exit=0 root=absent$'
 	sudo rm -rf /Applications/Goofi.app
 	sudo sysadminctl -deleteUser gu >/dev/null 2>&1
+
+	say "==== 4. the icon (round 14): the page, a second click, Quit, the update and one version back ===="
+	# The chain from the click to the page: the Dock or the Finder asks LaunchServices to open the
+	# bundle; it runs the main executable, Contents/MacOS/goofi-open; that runs the stub as
+	# `goofi open` in a new session and ends; the stub places the seed and execs the launcher; the
+	# version serves and runs `open URL`; Safari reads the page. `open -a` is the same request to
+	# LaunchServices. BROKEN: the round 13 form, the stub as the main executable that becomes the
+	# launcher of `goofi open` in the app's own process (built with -DEXEC_OPEN).
+	say "the declaration in the SDK: $(grep -h -A3 'CFUserNotificationDisplayAlert(' "$(xcrun --show-sdk-path)/System/Library/Frameworks/CoreFoundation.framework/Headers/CFUserNotification.h" | tr -s ' \n' ' ')"
+	# A copy of the new layout with another main executable and Info.plist keys, signed again.
+	variant() { # name form(entry|exec) [plist key]
+		local out=$work/app-$1-1.0.0 c
+		rm -rf "$out"
+		mkdir -p "$out"
+		ditto "$work/app-new-1.0.0/Goofi.app" "$out/Goofi.app"
+		c=$out/Goofi.app/Contents
+		[ "$2" = exec ] && cp "$work/bin/stub-exec-open" "$c/MacOS/goofi-open"
+		[ -n "${3:-}" ] && plutil -insert "$3" -bool true "$c/Info.plist"
+		codesign --force --options runtime -s - "$out/Goofi.app" >/dev/null 2>&1
+		say "app $1: main executable $(plutil -extract CFBundleExecutable raw "$c/Info.plist") ($2), ${3:-no key}; verify --deep --strict exit=$(codesign --verify --deep --strict "$out/Goofi.app" >/dev/null 2>&1; echo $?)"
+	}
+	variant exec exec
+	for k in LSUIElement LSBackgroundOnly; do variant "entry-$k" entry "$k"; variant "exec-$k" exec "$k"; done
+	reads() { api GET /api/seen 8700 | python3 -c 'import json,sys
+try: print(len(json.load(sys.stdin)["seen"]))
+except Exception: print(0)'; }
+	read_times() { local n=0 i; for i in $(seq 1 "${2:-120}"); do n=$(reads); [ "$n" -ge "$1" ] && break; sleep 0.25; done; echo "$n"; }
+	ours() { ps -axo pid=,command= | awk -v a="$inst" -v r="$uroot" '(index($0, a) > 0 || index($0, r) > 0) && $0 !~ /awk/ { print $1 }' | tr '\n' ' '; }
+	gone() { local i; for i in $(seq 1 240); do if [ -z "$(ours)" ] && ! curl -s -m 2 http://127.0.0.1:8700/ >/dev/null; then echo gone; return; fi; sleep 0.25; done; echo "left: $(ours)"; }
+	# What LaunchServices holds for the bundle: ten looks, half a second apart.
+	ls_watch() {
+		local i asn seen=""
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			asn=$(lsappinfo find bundleid=org.goofi.standin 2>/dev/null | head -1)
+			if [ -n "$asn" ]; then seen="$seen $(lsappinfo info -only ApplicationType "$asn" 2>/dev/null | sed -n 's/.*"ApplicationType"="\([^"]*\)".*/\1/p' | head -1)"; else seen="$seen -"; fi
+			sleep 0.5
+		done
+		printf '%s\n' "$seen" | tr ' ' '\n' | grep . | sort | uniq -c | awk '{ printf "%s%s x%s", (NR > 1 ? ", " : ""), $2, $1 }'
+	}
+	icon_run() {
+		local c
+		stop_paths "$inst" "$uroot"
+		rm -rf "$inst" "$uroot"
+		ditto "$work/app-new-1.0.0/Goofi.app" "$inst"
+		publish v1.0.0
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="open exit=$? serves $(serves 1.0.0 8700 "$uroot" 80) console=$(api GET /api/version 8700 | field console) page read $(read_times 1)"
+		c="$c; LaunchServices after: $(ls_watch)"
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="$c; second open exit=$? page read $(read_times 2)"
+		publish v2.0.0
+		c="$c; button: check=$(api POST /api/update/check 8700 | field state) apply=$(api POST /api/update/apply 8700 | field ok), serves $(serves 2.0.0 8700 "$uroot" 120)"
+		c="$c; rollback=$(api POST /api/update/rollback 8700 | field ok), serves $(serves 1.0.0 8700 "$uroot" 120)"
+		c="$c; Quit from the page: $(api POST /api/quit 8700 | field ok), $(gone)"
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="$c; open exit=$? serves $(serves 1.0.0 8700 "$uroot" 80) page read $(read_times 1)"
+		c="$c; goofi quit: $(tmo 60 "$inst/Contents/MacOS/goofi" quit | field ok), $(gone)"
+		stop_paths "$inst" "$uroot"
+		GOOFI_INSTALL_ROOT="$uroot" "$inst/Contents/Helpers/goofi-launcher" --uninstall >"$work/log/uninstall.out" 2>&1
+		c="$c; uninstall exit=$? seal=$(seal "$inst")"
+		rm -rf "$inst"
+		echo "$c"
+	}
+	five 'the icon: open, a second open, the button update and back, Quit from the page, goofi quit' icon_run
+	must 'open exit=0 serves 1\.0\.0 console=none page read 1; LaunchServices after: - x10; second open exit=0 page read 2; button: check=available apply=True, serves 2\.0\.0; rollback=True, serves 1\.0\.0; Quit from the page: True, gone; open exit=0 serves 1\.0\.0 page read 1; goofi quit: True, gone; uninstall exit=0 seal=valid$'
+	broken_icon() {
+		local c
+		stop_paths "$inst" "$uroot"
+		rm -rf "$inst" "$uroot"
+		ditto "$work/app-exec-1.0.0/Goofi.app" "$inst"
+		publish v1.0.0
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="open exit=$? serves $(serves 1.0.0 8700 "$uroot" 80) page read $(read_times 1)"
+		c="$c; LaunchServices after: $(ls_watch)"
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="$c; second open exit=$? page read $(read_times 2)"
+		c="$c; Quit from the page: $(api POST /api/quit 8700 | field ok), $(gone)"
+		stop_paths "$inst" "$uroot"
+		GOOFI_INSTALL_ROOT="$uroot" "$inst/Contents/Helpers/goofi-launcher" --uninstall >/dev/null 2>&1
+		rm -rf "$inst"
+		echo "BROKEN exec form: $c"
+	}
+	five 'BROKEN: the stub as the main executable becomes the launcher of goofi open' broken_icon
+	must 'second open exit=0 page read 1;'
+	# Observations, once each: what LaunchServices shows from the open on, a second open, and
+	# what a quit Apple event (the Quit of the Dock menu) does.
+	observe() { # app name
+		local c
+		stop_paths "$inst" "$uroot"
+		rm -rf "$inst" "$uroot"
+		ditto "$work/app-$1-1.0.0/Goofi.app" "$inst"
+		publish v1.0.0
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="open exit=$?; LaunchServices from the open: $(ls_watch)"
+		c="$c; serves $(serves 1.0.0 8700 "$uroot" 80) page read $(read_times 1)"
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="$c; second open exit=$? page read $(read_times 2 60)"
+		c="$c; quit Apple event: $(tmo 15 osascript -e 'if application id "org.goofi.standin" is running then' -e 'tell application id "org.goofi.standin" to quit' -e 'return "sent"' -e 'else' -e 'return "not running"' -e 'end if' 2>&1 | one_line 120) exit=$?"
+		sleep 3
+		c="$c; then serves $(api GET /api/version 8700 | field version)"
+		c="$c; Quit from the page: $(api POST /api/quit 8700 | field ok), $(gone)"
+		stop_paths "$inst" "$uroot"
+		GOOFI_INSTALL_ROOT="$uroot" "$inst/Contents/Helpers/goofi-launcher" --uninstall >/dev/null 2>&1
+		rm -rf "$inst"
+		say "    [observe $1] $c"
+	}
+	for a in new exec entry-LSUIElement exec-LSUIElement entry-LSBackgroundOnly exec-LSBackgroundOnly; do observe "$a"; done
 
 	if [ "${MAC_SECTIONS:-all}" = all ]; then
 	say "==== 4. hardened runtime: a program outside the bundle, and a library ===="

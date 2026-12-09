@@ -6,6 +6,10 @@
 #   DOORS_PART=winget  the cause of the winget result on Windows on Arm: the windows that wait
 #                      while ShellExecute does not return, and the zone of winget's download with
 #                      two winget versions on one system.
+#   DOORS_PART=icon    round 14: the Start menu entry as the account of the runner, five cycles
+#                      (the page, a second start, the update and one version back, Quit, the
+#                      commands in a terminal, the uninstall); a shortcut to goofi.exe open is
+#                      the BROKEN control.
 #
 #   pwsh -File windows.ps1      (CARGO_TARGET_DIR holds the built prototype; RUNNER_TEMP is set;
 #                               UPDATE_SRC names the source that was built, else ..\sac-probe\update)
@@ -19,7 +23,7 @@ $here = $PSScriptRoot
 $proto = (Resolve-Path $(if ($env:UPDATE_SRC) { $env:UPDATE_SRC } else { "$here\..\sac-probe\update" })).Path
 if (-not $env:RUNNER_TEMP) { Write-Host 'refused: RUNNER_TEMP is not set; this script runs on a CI runner only'; exit 2 }
 $part = $env:DOORS_PART
-if ($part -notin 'user', 'winget') { Write-Host 'DOORS_PART is user or winget'; exit 2 }
+if ($part -notin 'user', 'winget', 'icon') { Write-Host 'DOORS_PART is user, winget or icon'; exit 2 }
 $w = Join-Path $env:RUNNER_TEMP 'doors'
 $target = $env:CARGO_TARGET_DIR
 $port = 28800
@@ -71,6 +75,7 @@ function Setup([string]$version, [string]$iss) {
     $stage = "$w\stage-$version"
     New-Item -ItemType Directory -Force "$stage\versions\$version" | Out-Null
     Copy-Item "$target\release\goofi.exe" "$stage\goofi.exe" -Force
+    Copy-Item "$target\release\goofi-open.exe" "$stage\goofi-open.exe" -Force
     & tar.exe -xzf "$w\rel\v$version\goofi-$version-$platform.tar.gz" -C "$stage\versions\$version"
     Set-Content "$stage\install.json" $receipt
     & $iscc /Q "/DVersion=$version" "/DStage=$stage" "/DOut=$w\www\setup" $iss
@@ -89,6 +94,58 @@ function Api([string]$method, [string]$path, [int]$p) {
     $text = (& curl.exe -s -m 30 -X $method "http://127.0.0.1:$p$path" 2>$null | Out-String).Trim()
     try { $text | ConvertFrom-Json } catch { $null }
 }
+
+# The windows of this desktop session.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Wins {
+    delegate bool Proc(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Proc f, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Proc f, IntPtr p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    static string Text(IntPtr h) { var s = new StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
+    static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
+    // The top-level windows of the given processes, with the texts of their child windows.
+    public static List<string> Of(uint[] pids) {
+        var all = new List<string>();
+        var want = new HashSet<uint>(pids);
+        EnumWindows((h, p) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (want.Contains(pid)) {
+                var kids = new List<string>();
+                EnumChildWindows(h, (c, q) => { var t = Text(c); if (t.Length > 0) kids.Add(Cls(c) + ":" + t); return true; }, IntPtr.Zero);
+                all.Add(pid + " visible=" + IsWindowVisible(h) + " class=" + Cls(h) + " title=\"" + Text(h) + "\" children=[" + string.Join(" | ", kids) + "]");
+            }
+            return true;
+        }, IntPtr.Zero);
+        return all;
+    }
+    // Every visible top-level window with a title: what a user of this session would see.
+    public static List<string> Visible() {
+        var all = new List<string>();
+        EnumWindows((h, p) => {
+            if (IsWindowVisible(h)) { var t = Text(h); if (t.Length > 0) { uint pid; GetWindowThreadProcessId(h, out pid); all.Add(pid + " class=" + Cls(h) + " title=\"" + t + "\""); } }
+            return true;
+        }, IntPtr.Zero);
+        return all;
+    }
+    // Every visible top-level window, titled or not: its handle, process, class and title.
+    public static List<string> All() {
+        var all = new List<string>();
+        EnumWindows((h, p) => {
+            if (IsWindowVisible(h)) { uint pid; GetWindowThreadProcessId(h, out pid); all.Add(h.ToInt64() + "|" + pid + "|" + Cls(h) + "|" + Text(h)); }
+            return true;
+        }, IntPtr.Zero);
+        return all;
+    }
+}
+'@
 
 if ($part -eq 'user') {
     # ---- what can change outside the user's profile ----
@@ -332,47 +389,6 @@ if ($part -eq 'user') {
 
 if ($part -eq 'winget') {
     $appDir = Join-Path $env:LOCALAPPDATA 'Programs\goofi'
-    Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-public static class Wins {
-    delegate bool Proc(IntPtr h, IntPtr p);
-    [DllImport("user32.dll")] static extern bool EnumWindows(Proc f, IntPtr p);
-    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Proc f, IntPtr p);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-    static string Text(IntPtr h) { var s = new StringBuilder(512); GetWindowText(h, s, 512); return s.ToString(); }
-    static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
-    // The top-level windows of the given processes, with the texts of their child windows.
-    public static List<string> Of(uint[] pids) {
-        var all = new List<string>();
-        var want = new HashSet<uint>(pids);
-        EnumWindows((h, p) => {
-            uint pid; GetWindowThreadProcessId(h, out pid);
-            if (want.Contains(pid)) {
-                var kids = new List<string>();
-                EnumChildWindows(h, (c, q) => { var t = Text(c); if (t.Length > 0) kids.Add(Cls(c) + ":" + t); return true; }, IntPtr.Zero);
-                all.Add(pid + " visible=" + IsWindowVisible(h) + " class=" + Cls(h) + " title=\"" + Text(h) + "\" children=[" + string.Join(" | ", kids) + "]");
-            }
-            return true;
-        }, IntPtr.Zero);
-        return all;
-    }
-    // Every visible top-level window with a title: what a user of this session would see.
-    public static List<string> Visible() {
-        var all = new List<string>();
-        EnumWindows((h, p) => {
-            if (IsWindowVisible(h)) { var t = Text(h); if (t.Length > 0) { uint pid; GetWindowThreadProcessId(h, out pid); all.Add(pid + " class=" + Cls(h) + " title=\"" + t + "\""); } }
-            return true;
-        }, IntPtr.Zero);
-        return all;
-    }
-}
-'@
     function Tree-Pids([int]$root) {
         $procs = Get-CimInstance Win32_Process
         $set = @($root)
@@ -497,6 +513,119 @@ public static class Wins {
         else { Say "[winget 1.11.510 on $arch] not measured: the repair left $($c.version)" }
     }
     Remove-Item $zm -Recurse -ErrorAction SilentlyContinue
+}
+
+# Round 14: the Start menu entry, as the account of the runner in its desktop session. The chain
+# from the click to the page: Explorer runs the shortcut through ShellExecuteEx; the shortcut
+# names goofi-open.exe, a program of the GUI subsystem, so the system gives it no console; it
+# starts the launcher goofi.exe (a console program) with CREATE_NO_WINDOW, so the launcher has a
+# console with no window, and the version inherits it; the version opens the page through
+# ShellExecuteW, and Edge reads it. Start-Process of the .lnk is the same ShellExecuteEx call.
+if ($part -eq 'icon') {
+    $appDir = Join-Path $env:LOCALAPPDATA 'Programs\goofi'
+    $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\goofi.lnk'
+    $ip = 8700
+    $t0 = Get-Date
+    $shell = New-Object -ComObject WScript.Shell
+    # The Subsystem field of the optional header of a PE file: 2 is GUI, 3 is console.
+    function Subsystem([string]$f) {
+        if (-not (Test-Path $f)) { return 'absent' }
+        $b = [IO.File]::ReadAllBytes($f)
+        $s = [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 24 + 68)
+        switch ($s) { 2 { 'GUI' } 3 { 'console' } default { "$s" } }
+    }
+    function Ours { @(Get-CimInstance Win32_Process -Filter "Name='goofi.exe' OR Name='goofi-app.exe' OR Name='goofi-open.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($appDir) }) }
+    function Sweep { Ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
+    function Current { (Get-Content "$appDir\current" -ErrorAction SilentlyContinue | Out-String).Trim() }
+    function Reads { $v = Api 'GET' '/api/seen' $ip; if ($v) { @($v.seen).Count } else { 0 } }
+    # The visible windows that were not there before, of any process but the browser; polled
+    # while a step runs, so a window that shows for an instant is counted too.
+    $script:before = @{}
+    $script:fresh = @{}
+    function Mark { $script:before = @{}; foreach ($x in [Wins]::All()) { $script:before[($x -split '\|')[0]] = 1 }; $script:fresh = @{} }
+    function Look {
+        foreach ($x in [Wins]::All()) {
+            $f = $x -split '\|', 4
+            if ($script:before.ContainsKey($f[0]) -or $script:fresh.ContainsKey($f[0])) { continue }
+            $name = (Get-Process -Id ([int]$f[1]) -ErrorAction SilentlyContinue).ProcessName
+            if ($name -eq 'msedge') { continue }
+            $script:fresh[$f[0]] = "$name/$($f[2])"
+        }
+    }
+    function Fresh { $all = @($script:fresh.Values | Sort-Object -Unique); if ($all.Count) { $all -join ',' } else { 'none' } }
+    function Poll([scriptblock]$done, [int]$seconds = 60) {
+        $deadline = (Get-Date).AddSeconds($seconds)
+        while ((Get-Date) -lt $deadline) { Look; if (& $done) { Look; return $true }; Start-Sleep -Milliseconds 100 }
+        $false
+    }
+    function Serves([string]$version) {
+        $ok = Poll { $v = Api 'GET' '/api/version' $ip; $v -and $v.version -eq $version -and (Current) -eq $version -and -not (Test-Path "$appDir\next.json") }
+        if ($ok) { $version } else { "$((Api 'GET' '/api/version' $ip).version)(current=$(Current))" }
+    }
+    function Read-Times([int]$n) { [void](Poll { (Reads) -ge $n } 30); Reads }
+    function Gone { if (Poll { -not (Ours) -and -not (Api 'GET' '/api/version' $ip) } 60) { 'gone' } else { "left: $((Ours | ForEach-Object Name) -join ',')" } }
+    function Terminal([string]$words) { $o = (& "$appDir\goofi.exe" $words.Split(' ') 2>&1 | Out-String); "exit=$LASTEXITCODE $(Clean $o)" }
+
+    Say '==== the Start menu entry (5 cycles) ===='
+    Five 'Start menu entry' {
+        param($i)
+        Sweep
+        Publish 'v1.0.0'
+        $p = Start-Process "$w\run\goofi-1.0.0-setup.exe" -ArgumentList '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+        $sc = $shell.CreateShortcut($lnk)
+        $c = "setup exit=$($p.ExitCode); goofi.exe=$(Subsystem "$appDir\goofi.exe") goofi-open.exe=$(Subsystem "$appDir\goofi-open.exe") unins000.exe=$(Subsystem "$appDir\unins000.exe"); the shortcut runs $(Split-Path $sc.TargetPath -Leaf) '$($sc.Arguments)'"
+        Mark
+        Start-Process $lnk
+        $c += "; click: serves $(Serves '1.0.0') console=$((Api 'GET' '/api/version' $ip).console) page read $(Read-Times 1)"
+        Start-Process $lnk
+        $n = Read-Times 2
+        [void](Poll { @(Ours | Where-Object Name -ne 'goofi-app.exe').Count -eq 1 } 20)
+        $c += "; second click: page read $n, processes $((Ours | ForEach-Object Name | Sort-Object) -join ',')"
+        Publish 'v2.0.0'
+        $c += "; button: check=$((Api 'POST' '/api/update/check' $ip).state) apply=$((Api 'POST' '/api/update/apply' $ip).ok), serves $(Serves '2.0.0') console=$((Api 'GET' '/api/version' $ip).console)"
+        $c += "; rollback=$((Api 'POST' '/api/update/rollback' $ip).ok), serves $(Serves '1.0.0') console=$((Api 'GET' '/api/version' $ip).console)"
+        $c += "; Quit from the page: $((Api 'POST' '/api/quit' $ip).ok), $(Gone)"
+        Start-Process $lnk
+        $c += "; click: serves $(Serves '1.0.0') page read $(Read-Times 1)"
+        $c += "; new windows other than the browser: $(Fresh)"
+        $help = Terminal 'help'
+        $c += "; goofi help: $(if ($help -match '^exit=0 .*goofi quit') { 'exit=0, names goofi quit' } else { $help })"
+        $st = Terminal 'update status'
+        $c += "; goofi update status: $(if ($st -match '^exit=0 .*"ok":true') { 'exit=0, ok' } else { $st })"
+        $q = Terminal 'quit'
+        $c += "; goofi quit: $(if ($q -match '^exit=0 .*"ok":true') { 'exit=0 ok' } else { $q }), $(Gone)"
+        $u = Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+        [void](Poll { -not (Test-Path $appDir) } 30)
+        $c += "; uninstall exit=$($u.ExitCode) folder=$(Test-Path $appDir) shortcut=$(Test-Path $lnk)"
+        Sweep
+        $c
+    }
+    Must "^setup exit=0; goofi\.exe=console goofi-open\.exe=GUI unins000\.exe=GUI; the shortcut runs goofi-open\.exe ''; click: serves 1\.0\.0 console=hidden page read 1; second click: page read 2, processes (goofi-app\.exe,goofi\.exe|goofi\.exe,goofi-app\.exe); button: check=available apply=True, serves 2\.0\.0 console=hidden; rollback=True, serves 1\.0\.0 console=hidden; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; new windows other than the browser: none; goofi help: exit=0, names goofi quit; goofi update status: exit=0, ok; goofi quit: exit=0 ok, gone; uninstall exit=0 folder=False shortcut=False$"
+    # BROKEN: a shortcut to the console program itself, `goofi.exe open`.
+    Five 'BROKEN shortcut to goofi.exe open' {
+        param($i)
+        Sweep
+        Publish 'v1.0.0'
+        $p = Start-Process "$w\run\goofi-1.0.0-setup.exe" -ArgumentList '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+        $bad = "$w\goofi-console.lnk"
+        $sc = $shell.CreateShortcut($bad)
+        $sc.TargetPath = "$appDir\goofi.exe"
+        $sc.Arguments = 'open'
+        $sc.WorkingDirectory = $appDir
+        $sc.Save()
+        Mark
+        Start-Process $bad
+        $c = "setup exit=$($p.ExitCode); click: serves $(Serves '1.0.0') console=$((Api 'GET' '/api/version' $ip).console) page read $(Read-Times 1)"
+        $c += "; new windows other than the browser: $(Fresh)"
+        $c += "; Quit: $((Api 'POST' '/api/quit' $ip).ok), $(Gone)"
+        $u = Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+        $c += "; uninstall exit=$($u.ExitCode)"
+        Sweep
+        $c
+    }
+    Must '^setup exit=0; click: serves 1\.0\.0 console=\S+ page read 1; new windows other than the browser: \S*(ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS)'
+    # The browser windows that the clicks opened, by pid.
+    Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CreationDate -ge $t0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue

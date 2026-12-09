@@ -1,0 +1,1521 @@
+diff --git a/.github/sac-probe/update/crates/app/src/main.rs b/.github/sac-probe/update/crates/app/src/main.rs
+index 5563b4d..b3e1979 100644
+--- a/.github/sac-probe/update/crates/app/src/main.rs
++++ b/.github/sac-probe/update/crates/app/src/main.rs
+@@ -7,7 +7,12 @@
+ //!
+ //! `goofi-app open` is the start from an icon: when a goofi of this install serves on the port,
+ //! it opens that page and ends with success; else it serves and opens its own page; and a
+-//! refusal is a notice in the browser.
++//! refusal is a notice in the browser. When the browser does not open, the user reads the URL
++//! in the native way of the system.
++//!
++//! Quit is one op: the page's button (`/api/quit`) and `goofi quit` end every goofi of this
++//! install that serves, and the launcher with it. While a recording runs it is refused unless
++//! the user confirms (`force=1`, `goofi quit --force`).
+ //!
+ //! One program file stands for every version in the tests: it reads its version from the
+ //! `tree.json` beside it, and a `behaviour.json` beside it can make it a version that fails.
+@@ -55,7 +60,7 @@ fn answer<T: serde::Serialize>(result: Result<T, Refusal>) -> Value {
+ 
+ const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>goofi stand-in</title>
+ <h1>goofi stand-in</h1><p>version <b id="version">@VERSION@</b></p>
+-<button id="update">Check for updates</button> <span id="say"></span>
++<button id="update">Check for updates</button> <button id="quit">Quit goofi</button> <span id="say"></span>
+ <p id="question" hidden><span id="asks"></span>. <button id="retry">Try again</button> <button id="discard">Discard the update</button></p>
+ <script>
+ const say = t => document.getElementById('say').textContent = t;
+@@ -78,6 +83,11 @@ document.getElementById('discard').onclick = async () => {
+ 	document.getElementById('question').hidden = a.ok;
+ 	say(a.ok ? 'The update was discarded' : a.message);
+ };
++document.getElementById('quit').onclick = async () => {
++	let a = await post('/api/quit');
++	if (!a.ok && a.refused === 'recording' && confirm(a.message + '. Quit now?')) a = await post('/api/quit?force=1');
++	say(a.ok ? 'goofi ended. You can close this page.' : a.message);
++};
+ document.getElementById('update').onclick = async () => {
+ 	const c = await post('/api/update/check');
+ 	if (!c.ok) return say(c.message);
+@@ -138,7 +148,7 @@ fn handle(app: &App, mut stream: TcpStream) {
+             respond(&mut stream, "200 OK", "text/html; charset=utf-8", &PAGE.replace("@VERSION@", &app.version))
+         }
+         ("GET", "/api/seen") => json_out(&mut stream, &json!({ "seen": *app.seen.lock().expect("the list of readers") })),
+-        ("GET", "/api/version") => json_out(&mut stream, &json!({ "version": app.version, "pid": std::process::id() })),
++        ("GET", "/api/version") => json_out(&mut stream, &json!({ "version": app.version, "pid": std::process::id(), "console": os::console() })),
+         // Read from the version tree at request time, as goofi reads shipped nodes and Python
+         // files: a tree that is removed under a running session breaks this.
+         ("GET", "/asset") => match std::fs::read_to_string(app.here.join("asset.txt")) {
+@@ -158,10 +168,16 @@ fn handle(app: &App, mut stream: TcpStream) {
+             status["recording"] = json!(app.recording.load(Ordering::Relaxed));
+             json_out(&mut stream, &status)
+         }
+-        // The stop from the page: the user closes goofi.
++        // Quit: the user ends goofi. It is a stop request: the launcher ends with the version
++        // and judges nothing. The defect `quit-records`: a recording is cut with no question.
+         ("POST", "/api/quit") => {
++            if app.recording.load(Ordering::Relaxed) && !query.contains("force=1") && !fault::broken("quit-records") {
++                let e = Refusal::new("recording", "a recording is running; Quit would end it. Stop the recording, or confirm Quit");
++                return json_out(&mut stream, &refused(&e));
++            }
+             json_out(&mut stream, &json!({ "ok": true }));
+-            leave(app, &mut stream, 0);
++            // The defect `quit-restarts`: the version asks its launcher for a new start.
++            leave(app, &mut stream, if fault::broken("quit-restarts") { RESTART } else { 0 });
+         }
+         ("POST", "/api/update/cancel") => json_out(&mut stream, &answer(update::cancel(&app.root))),
+         ("POST", "/api/update/check") => {
+@@ -204,18 +220,20 @@ fn handle(app: &App, mut stream: TcpStream) {
+     }
+ }
+ 
++/// One request to the goofi on `port` of this machine, and its answer.
++fn ask(port: u16, method: &str, path: &str, wait: Duration) -> Option<Value> {
++    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
++    stream.set_read_timeout(Some(wait)).ok()?;
++    write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
++    let mut text = String::new();
++    let _ = stream.read_to_string(&mut text);
++    serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()
++}
++
+ /// Who holds `port`, for the user: a goofi answers with its version.
+ fn holder(port: u16) -> String {
+-    let ask = || -> Option<String> {
+-        let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+-        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+-        write!(stream, "GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
+-        let mut text = String::new();
+-        let _ = stream.read_to_string(&mut text);
+-        let body: Value = serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()?;
+-        Some(body["version"].as_str()?.to_string())
+-    };
+-    match ask() {
++    let version = ask(port, "GET", "/api/version", Duration::from_secs(2)).and_then(|body| Some(body["version"].as_str()?.to_string()));
++    match version {
+         Some(version) => format!("goofi {version} already runs there: open http://127.0.0.1:{port}/, or close that goofi first"),
+         None => format!("another program uses it: close that program, or start goofi with another port (`goofi --port {}`)", port.wrapping_add(1)),
+     }
+@@ -279,11 +297,15 @@ fn serve(app: App, port: u16, behaviour: &Value, opens: bool) -> i32 {
+     }
+     fault::trace("serves");
+     eprintln!("goofi-app {} serves http://127.0.0.1:{port}/ (pid {})", app.version, std::process::id());
+-    // The page of a version that the launcher started again is open already.
++    // The page of a version that the launcher started again is open already. The server does
++    // not wait for the browser.
+     if opens && std::env::var_os(page::SHOWN_ENV).is_none() {
+-        if let Err(e) = page::open(&page::url(port)) {
+-            eprintln!("goofi {}: the browser did not open ({e}); the page is {}", app.version, page::url(port));
+-        }
++        let (url, version) = (page::url(port), app.version.clone());
++        std::thread::spawn(move || {
++            if let Err(e) = page::show(&url) {
++                eprintln!("goofi {version}: the browser did not open ({e}); the page is {url}");
++            }
++        });
+     }
+     let app = Arc::new(app);
+     for stream in listener.incoming().flatten() {
+@@ -293,6 +315,46 @@ fn serve(app: App, port: u16, behaviour: &Value, opens: bool) -> i32 {
+     0
+ }
+ 
++/// How long `goofi quit` waits for the goofi that it ended to let its port and records go.
++const QUIT_WAIT: Duration = Duration::from_secs(30);
++
++/// `goofi quit`: the op of the page's Quit, for a terminal. Every goofi of this install that
++/// serves ends; this answers when their records and ports are free, or why not.
++fn quit(root: &Root, force: bool) -> Value {
++    let sessions = match root.sessions() {
++        Ok(sessions) => sessions,
++        Err(e) => return json!({ "ok": false, "refused": "record", "message": e.message() }),
++    };
++    let path = if force { "/api/quit?force=1" } else { "/api/quit" };
++    for session in &sessions {
++        match ask(session.port, "POST", path, Duration::from_secs(10)) {
++            Some(answer) if answer["ok"] == json!(true) => {}
++            Some(answer) => return answer,
++            None => return json!({ "ok": false, "refused": "silent", "message": format!("goofi {} on port {} did not answer", session.version, session.port) }),
++        }
++    }
++    let deadline = Instant::now() + QUIT_WAIT;
++    let ended = |root: &Root| {
++        let held = root.sessions().unwrap_or_default();
++        sessions.iter().all(|s| !held.iter().any(|h| h.pid == s.pid) && TcpListener::bind(("127.0.0.1", s.port)).is_ok())
++    };
++    while !ended(root) {
++        if Instant::now() > deadline {
++            return json!({ "ok": false, "refused": "silent", "message": format!("goofi did not end in {} s", QUIT_WAIT.as_secs()) });
++        }
++        std::thread::sleep(Duration::from_millis(20));
++    }
++    json!({ "ok": true, "ended": sessions.iter().map(|s| s.version.clone()).collect::<Vec<_>>() })
++}
++
++/// What `goofi help` says.
++const USAGE: &str = "goofi, the stand-in of the update prototype
++  goofi [--port P]        serve, and say the URL of the page
++  goofi open [--port P]   serve if no goofi serves, and open the page in the browser
++  goofi quit [--force]    end the goofi that serves (--force: also while it records)
++  goofi update STEP       check, apply, rollback, retry, cancel, status, verify
++  goofi help              this text";
++
+ /// `goofi update <step>`: the same steps as the button, for a terminal and for tests.
+ fn command(root: &Root, step: &str) -> i32 {
+     let value = match step {
+@@ -342,6 +404,19 @@ fn main() {
+             0
+         }
+         Some("update") => command(&root, args.get(1).map_or("status", String::as_str)),
++        Some("help") => {
++            println!("{USAGE}");
++            0
++        }
++        Some("quit") => {
++            // The defect `no-quit`: goofi has no such command.
++            let value = match fault::broken("no-quit") {
++                true => json!({ "ok": false, "refused": "usage", "message": "unknown command `quit`" }),
++                false => quit(&root, args.iter().any(|a| a == "--force")),
++            };
++            println!("{value}");
++            i32::from(value["ok"] != json!(true))
++        }
+         word => {
+             let port = args.iter().position(|a| a == "--port").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()).unwrap_or(8700);
+             let app = App { root, version, here, recording: AtomicBool::new(false), session: Mutex::new(None), seen: Mutex::new(Vec::new()) };
+diff --git a/.github/sac-probe/update/crates/launcher/Cargo.toml b/.github/sac-probe/update/crates/launcher/Cargo.toml
+index f74949f..592ff18 100644
+--- a/.github/sac-probe/update/crates/launcher/Cargo.toml
++++ b/.github/sac-probe/update/crates/launcher/Cargo.toml
+@@ -8,6 +8,12 @@ license.workspace = true
+ name = "goofi"
+ path = "src/main.rs"
+ 
++# The entry that an icon starts: the Start menu shortcut on Windows, the main program of the
++# macOS bundle. It starts `goofi open` with no console window and no terminal, and ends.
++[[bin]]
++name = "goofi-open"
++path = "src/open.rs"
++
+ [dependencies]
+ goofi-update = { path = "../update" }
+ 
+diff --git a/.github/sac-probe/update/crates/launcher/src/open.rs b/.github/sac-probe/update/crates/launcher/src/open.rs
+new file mode 100644
+index 0000000..7f39151
+--- /dev/null
++++ b/.github/sac-probe/update/crates/launcher/src/open.rs
+@@ -0,0 +1,39 @@
++//! `goofi-open`: the entry that an icon starts. It starts the launcher beside it as
++//! `goofi open`, with its own arguments after `open`, with no terminal and no console window
++//! (`os::detach`), and ends: the launcher serves, opens the page and says why it did not.
++//!
++//! The launcher is a program of the console subsystem on Windows, so that a terminal waits for
++//! it and shows what it writes. A start of such a program from an icon gets a console window
++//! from the system. This entry is of the GUI subsystem: the system gives it no console, and it
++//! gives the launcher a console with no window, which the version shares. On the other systems
++//! the attribute below does nothing, and the entry is the same program.
++#![windows_subsystem = "windows"]
++
++use std::process::Command;
++
++use goofi_update::layout::exe;
++use goofi_update::{fault, os, page};
++
++fn main() {
++    let args: Vec<_> = std::env::args_os().skip(1).collect();
++    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
++    let launcher = here.join(exe("goofi"));
++    // The defect `one-program`: the entry is the program of a terminal too, as one program of
++    // the GUI subsystem that takes the console of its parent and runs the launcher in it.
++    if fault::broken("one-program") {
++        os::attach_parent();
++        let code = Command::new(&launcher).args(&args).status().map_or(70, os::exit_code);
++        std::process::exit(code);
++    }
++    let mut command = Command::new(&launcher);
++    command.arg(page::OPEN).args(&args);
++    // The defect `entry-console`: the launcher gets what the system gives a program of a
++    // parent with no console.
++    if !fault::broken("entry-console") {
++        os::detach(&mut command);
++    }
++    if let Err(e) = command.spawn() {
++        page::tell(&format!("goofi did not start: the system refused to run {} ({e}). Install goofi again to repair it; your files in ~/.goofi stay.", launcher.display()));
++        std::process::exit(70);
++    }
++}
+diff --git a/.github/sac-probe/update/crates/matrix/src/lib.rs b/.github/sac-probe/update/crates/matrix/src/lib.rs
+index 63ddd59..db16930 100644
+--- a/.github/sac-probe/update/crates/matrix/src/lib.rs
++++ b/.github/sac-probe/update/crates/matrix/src/lib.rs
+@@ -15,7 +15,10 @@
+ //!
+ //! A case that starts goofi as an icon does (`From::Icon`) gives the launcher no terminal and
+ //! no output stream. What its user sees is what the program that stands for the default browser
+-//! was asked to open, and what that program read there.
++//! was asked to open, and what that program read there; what goofi told the user in the native
++//! way of the system when the browser did not open; and on Windows every window that appeared.
++//! The icon entry itself (`goofi-open`) has a case of its own, and a case types the commands
++//! of goofi in the shell of the system, on a terminal, as a user does.
+ 
+ pub mod os;
+ 
+@@ -53,6 +56,14 @@ const SLOW_MS: &str = "GOOFI_UPDATE_SLOW_MS";
+ /// was asked to open.
+ const OPEN_WITH: &str = "GOOFI_OPEN_WITH";
+ const OPEN_LOG: &str = "GOOFI_OPEN_LOG";
++/// With this, the program that stands for the browser ends with a failure and reads nothing.
++const OPEN_FAILS: &str = "GOOFI_OPEN_FAILS";
++/// The file in which goofi writes what it told the user in the native way, and after how many
++/// seconds such a message closes by itself where the system can do that (macOS).
++const TELL_LOG: &str = "GOOFI_TELL_LOG";
++const TELL_SECONDS: &str = "GOOFI_TELL_SECONDS";
++/// How long a case waits for goofi to tell the user that the browser did not open.
++const TOLD: Duration = Duration::from_secs(15);
+ /// How long the cleanup after a commit may take, once the wanted version serves and nothing
+ /// waits, before a case says that the root is wrong.
+ const CLEANUP: Duration = Duration::from_secs(10);
+@@ -112,18 +123,21 @@ const V1: &str = "1.0.0";
+ const V2: &str = "2.0.0";
+ const V3: &str = "3.0.0";
+ 
+-/// The three programs of one build.
++/// The programs of one build.
+ #[derive(Clone)]
+ pub struct Bins {
+     pub launcher: PathBuf,
+     pub app: PathBuf,
+     pub mkrelease: PathBuf,
++    /// The icon entry. A build before round 14 has none; no case for that build needs it.
++    pub entry: Option<PathBuf>,
+ }
+ 
+ impl Bins {
+     /// The programs in a cargo output directory.
+     pub fn in_dir(dir: &Path) -> Result<Bins, String> {
+-        let bins = Bins { launcher: dir.join(exe("goofi")), app: dir.join(exe(PROGRAM)), mkrelease: dir.join(exe("mkrelease")) };
++        let entry = Some(dir.join(exe("goofi-open"))).filter(|entry| entry.is_file());
++        let bins = Bins { launcher: dir.join(exe("goofi")), app: dir.join(exe(PROGRAM)), mkrelease: dir.join(exe("mkrelease")), entry };
+         if let Some(missing) = [&bins.launcher, &bins.app, &bins.mkrelease].into_iter().find(|p| !p.is_file()) {
+             return Err(format!("{} is missing; build the launcher, the app and mkrelease with the `faults` feature", missing.display()));
+         }
+@@ -228,6 +242,9 @@ enum From {
+     /// As an icon starts it, with the opener of the system in place of the program that stands
+     /// for the browser, and with its output in the log: for an observation, never for a case.
+     Desktop,
++    /// The program that the icon of this system starts, as the system starts it: the entry
++    /// `goofi-open` on Windows and macOS, `goofi open` on Linux (its desktop entry). No output.
++    Entry,
+ }
+ 
+ /// One case: its install root, its port, and the processes it started.
+@@ -274,18 +291,25 @@ impl<'a> Run<'a> {
+     /// `command` with the install root and the release of this case, and with no fault of the
+     /// environment of this program.
+     fn dressed(&self, mut command: Command, release: &str) -> Command {
+-        command.env(ROOT_ENV, self.root.dir()).env(URL_ENV, self.world.url(release));
+-        for name in [KILL, FAIL, BREAK, HOLD, HOLD_FILE, TRACE, PORT_WAIT_MS, TRIAL_SECONDS, SLOW, SLOW_MS, OPEN_WITH, "GOOFI_UPDATE_READY_OWNER", "GOOFI_PAGE_SHOWN"] {
++        for name in [KILL, FAIL, BREAK, HOLD, HOLD_FILE, TRACE, PORT_WAIT_MS, TRIAL_SECONDS, SLOW, SLOW_MS, OPEN_WITH, OPEN_FAILS, TELL_LOG, TELL_SECONDS, "GOOFI_UPDATE_READY_OWNER", "GOOFI_PAGE_SHOWN"] {
+             command.env_remove(name);
+         }
++        command.envs(self.environment(release));
++        command
++    }
++
++    /// The environment of every process of this case: the install root, the release, the
++    /// program that stands for the browser, the log of what goofi told the user, the defect.
++    fn environment(&self, release: &str) -> Vec<(String, String)> {
++        let text = |path: &Path| path.to_string_lossy().into_owned();
++        let mut all = vec![(ROOT_ENV.to_string(), text(self.root.dir())), (URL_ENV.to_string(), self.world.url(release))];
+         // No case asks the browser of the machine: this program stands for it.
+         if let Some(helper) = os::helper() {
+-            command.env(OPEN_WITH, helper).env(OPEN_LOG, self.dir.join("opened"));
+-        }
+-        if let Some(breaks) = self.breaks {
+-            command.env(BREAK, breaks);
++            all.extend([(OPEN_WITH.to_string(), text(helper)), (OPEN_LOG.to_string(), text(&self.dir.join("opened")))]);
+         }
+-        command
++        all.extend([(TELL_LOG.to_string(), text(&self.dir.join("told"))), (TELL_SECONDS.to_string(), "3".to_string())]);
++        all.extend(self.breaks.map(|breaks| (BREAK.to_string(), breaks.to_string())));
++        all
+     }
+ 
+     /// The first install: 1.0.0 is current.
+@@ -352,11 +376,20 @@ impl<'a> Run<'a> {
+                 command.env_remove(OPEN_WITH).env_remove(OPEN_LOG);
+                 command
+             }
++            From::Entry => match (&self.world.bins.entry, os::icon_is_the_entry()) {
++                (Some(entry), true) => self.dressed(Command::new(entry), release),
++                (None, true) => return Err("this build has no icon entry".into()),
++                (_, false) => {
++                    let mut command = self.dressed(os::detached(launcher), release);
++                    command.arg(goofi_update::page::OPEN);
++                    command
++                }
++            },
+             From::Here => self.command(launcher, release),
+         };
+         command.args(words).envs(faults.iter().copied());
+         match from {
+-            From::Icon => command.stdout(Stdio::null()).stderr(Stdio::null()),
++            From::Icon | From::Entry => command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()),
+             _ => command.stdout(log.try_clone().map_err(|e| format!("the log: {e}"))?).stderr(log),
+         };
+         self.launchers.push(command.spawn().map_err(|e| format!("start the launcher: {e}"))?);
+@@ -423,6 +456,76 @@ impl<'a> Run<'a> {
+         self.http(method, path).and_then(|body| serde_json::from_str(&body).ok()).unwrap_or(Value::Null)
+     }
+ 
++    /// What goofi told the user in the native way, in order: each text, and what the system
++    /// answered.
++    fn told(&self) -> Vec<(String, String)> {
++        let text = fs::read_to_string(self.dir.join("told")).unwrap_or_default();
++        let entry = |line: &str| {
++            let entry: Value = serde_json::from_str(line).ok()?;
++            Some((entry["text"].as_str()?.to_string(), entry["answer"].as_str()?.to_string()))
++        };
++        text.lines().filter_map(entry).collect()
++    }
++
++    /// goofi tells the user once, in the native way, a text with every part of `says`. Where the
++    /// test can see the message (Windows: a message box), it must be there with the text, and it
++    /// takes a close. Answers what was seen.
++    fn told_once(&mut self, says: &[&str]) -> Result<String, String> {
++        let begun = Instant::now();
++        let mut seen = None;
++        while self.told().is_empty() && begun.elapsed() < TOLD {
++            seen = seen.or_else(|| os::close_message("goofi"));
++            std::thread::sleep(Duration::from_millis(50));
++        }
++        let told = self.told();
++        let Some((text, answer)) = told.first().cloned() else {
++            return Err(format!("goofi told the user nothing in {} s; {}", TOLD.as_secs(), self.evidence()));
++        };
++        if told.len() != 1 || !says.iter().all(|part| text.contains(part)) {
++            return Err(format!("goofi must tell once, with {says:?}; it told {told:?}"));
++        }
++        match (os::sees_messages(), seen) {
++            (true, Some(shown)) if says.iter().all(|part| shown.contains(part)) => Ok(format!("a message box showed it and took a close ({answer})")),
++            (true, shown) => Err(format!("no message box with {says:?} was seen: {shown:?}; goofi said `{answer}`")),
++            (false, _) => Ok(format!("the system answered `{answer}`; this test cannot see the message here")),
++        }
++    }
++
++    /// The version that serves shows its text in no console window, and no window appeared on
++    /// the screen since `before` (where the system lists them). `when`: the start, for the error.
++    fn no_console(&mut self, before: &BTreeSet<String>, when: &str) -> Result<(), String> {
++        let console = self.json("GET", "/api/version")["console"].clone();
++        let new: Vec<String> = os::windows().into_iter().filter(|window| !before.contains(window)).collect();
++        match console != "window" && new.is_empty() {
++            true => Ok(()),
++            false => Err(format!("{when}: the version has a console `{console}`, and these windows appeared: {new:?}; {}", self.evidence())),
++        }
++    }
++
++    /// No process of this install runs any more, and its port, its session records and its
++    /// update lock are free.
++    fn gone(&mut self) -> Result<(), String> {
++        self.wait("no process of the install runs, and its port and records are free", |run| {
++            running_from(run.root.dir()).is_empty() && run.port_is_free() && run.root.sessions().is_ok_and(|s| s.is_empty()) && run.root.try_lock().is_ok()
++        })
++    }
++
++    /// The pid of the version that serves now.
++    fn pid(&self) -> Option<u64> {
++        self.json("GET", "/api/version")["pid"].as_u64()
++    }
++
++    /// The user quits from the page, or `goofi quit` did (`asked`): the launcher `launcher`
++    /// ends with 0 and no goofi serves again, and nothing of the install is left. `pid`: the
++    /// version that served.
++    fn quits(&mut self, launcher: usize, pid: Option<u64>) -> Result<(), String> {
++        self.wait("the launcher ends, or goofi serves again", |run| run.ended(launcher) || run.pid().is_some_and(|now| Some(now) != pid))?;
++        if !self.ended(launcher) || self.code(launcher) != Some(0) {
++            return Err(format!("goofi did not end with Quit: the launcher ended {}, with {:?}; {}", self.ended(launcher), self.code(launcher), self.evidence()));
++        }
++        self.gone()
++    }
++
+     /// The version that answers on the port now.
+     fn serves(&mut self) -> Option<String> {
+         let version = self.json("GET", "/api/version")["version"].as_str()?.to_string();
+@@ -1402,6 +1505,179 @@ fn icon_refused(run: &mut Run, what: Refused) -> Result<String, String> {
+     run.settled(V1, V1, V2)
+ }
+ 
++/// The icon entry of this system starts goofi: the page opens, and no console window shows,
++/// at the first start, after the update by the button (the launcher starts the new version)
++/// and after one version back. Quit from the page ends it.
++fn icon_entry(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    let before: BTreeSet<String> = os::windows().into_iter().collect();
++    let port = run.port.to_string();
++    let entry = run.launch("v2", &["--port", &port], &[], From::Entry)?;
++    run.wait_serves(V1)?;
++    let page = run.page();
++    run.shown(1, Some(&page), &["goofi stand-in", V1])?;
++    if os::icon_is_the_entry() {
++        run.exited(entry)?;
++        if run.code(entry) != Some(0) {
++            return Err(format!("the icon entry must end with 0; it ended with {:?}", run.code(entry)));
++        }
++    }
++    run.no_console(&before, "the first start")?;
++    let answer = run.json("POST", "/api/update/apply");
++    if answer["ok"] != Value::Bool(true) {
++        return Err(format!("the button did not update: {answer}; {}", run.evidence()));
++    }
++    run.wait_serves(V2)?;
++    run.wait("version 2.0.0 is current", |run| run.current().as_deref() == Some(V2))?;
++    run.no_console(&before, "after the update")?;
++    let answer = run.json("POST", "/api/update/rollback");
++    if answer["ok"] != Value::Bool(true) {
++        return Err(format!("one version back did not start: {answer}; {}", run.evidence()));
++    }
++    run.wait_serves(V1)?;
++    run.wait("version 1.0.0 is current", |run| run.current().as_deref() == Some(V1))?;
++    run.no_console(&before, "after one version back")?;
++    let _ = run.http("POST", "/api/quit");
++    run.gone()?;
++    run.settled(V1, V2, V1)
++}
++
++/// Quit from the page of a goofi that an icon started: the version and its launcher end, and
++/// the port, the session records and the update lock are free. The next icon start serves and
++/// opens the page again.
++fn quit_from_the_page(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    let launcher = run.serve_icon("v2", &[])?;
++    run.wait_serves(V1)?;
++    let pid = run.pid();
++    let answer = run.json("POST", "/api/quit");
++    if answer["ok"] != Value::Bool(true) {
++        return Err(format!("Quit was refused: {answer}"));
++    }
++    run.quits(launcher, pid)?;
++    run.serve_icon("v2", &[])?;
++    run.wait_serves(V1)?;
++    let page = run.page();
++    run.shown(2, Some(&page), &["goofi stand-in", V1])?;
++    run.settled(V1, V1, V2)
++}
++
++/// `goofi quit` on the command line ends the goofi that an icon started, as Quit on the page
++/// does, and answers when it ended.
++fn quit_from_the_command_line(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    let launcher = run.serve_icon("v2", &[])?;
++    run.wait_serves(V1)?;
++    let pid = run.pid();
++    let (code, said) = run.command_line("v2", &["quit"])?;
++    if code != 0 || !said.contains(r#""ok":true"#) {
++        return Err(format!("`goofi quit` ended with {code} and said `{said}`; {}", run.evidence()));
++    }
++    // It answers after goofi ended: nothing waits for the case.
++    if run.serves().is_some() || !run.port_is_free() {
++        return Err(format!("`goofi quit` answered while goofi still serves; {}", run.evidence()));
++    }
++    run.quits(launcher, pid)?;
++    run.serve_icon("v2", &[])?;
++    run.wait_serves(V1)?;
++    run.settled(V1, V1, V2)
++}
++
++/// Quit while a recording runs: the page and `goofi quit` are refused, goofi serves on; the
++/// user confirms (`force=1`, `goofi quit --force`) and goofi ends.
++fn quit_while_recording(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    let launcher = run.serve_icon("v2", &[])?;
++    run.wait_serves(V1)?;
++    let pid = run.pid();
++    let _ = run.http("POST", "/api/recording/start");
++    let page = run.json("POST", "/api/quit");
++    let (code, said) = run.command_line("v2", &["quit"])?;
++    if page["refused"] != "recording" || code != 1 || !said.contains(r#""refused":"recording""#) || run.serves().as_deref() != Some(V1) {
++        return Err(format!("Quit while recording must be refused and goofi must serve on: the page answered {page}, `goofi quit` ended with {code} and said `{said}`; {}", run.evidence()));
++    }
++    let (code, said) = run.command_line("v2", &["quit", "--force"])?;
++    if code != 0 {
++        return Err(format!("`goofi quit --force` ended with {code} and said `{said}`; {}", run.evidence()));
++    }
++    run.quits(launcher, pid)?;
++    run.settled(V1, V1, V2)
++}
++
++/// An icon start whose browser does not open: the program that opens the page ends with a
++/// failure. goofi serves, and tells the user in the native way that the browser did not open,
++/// with the URL of its page.
++fn browser_fails(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.serve_icon("v2", &[(OPEN_FAILS, "1")])?;
++    run.wait_serves(V1)?;
++    let page = run.page();
++    let seen = run.told_once(&["the browser did not open", &page])?;
++    if run.serves().as_deref() != Some(V1) {
++        return Err(format!("goofi does not serve after it told the user; {}", run.evidence()));
++    }
++    let state = run.settled(V1, V1, V2)?;
++    Ok(format!("{seen}; {state}"))
++}
++
++/// An icon start that is refused (another program holds the port) and whose browser does not
++/// open for the notice: goofi tells the user the reason in the native way, then ends.
++fn refusal_untold(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    let held = TcpListener::bind(("127.0.0.1", run.port)).map_err(|e| format!("hold the port: {e}"))?;
++    let launcher = run.serve_icon("v2", &[(OPEN_FAILS, "1"), (PORT_WAIT_MS, "300")])?;
++    let seen = run.told_once(&["is not free", "another program uses it"])?;
++    run.exited(launcher)?;
++    drop(held);
++    if run.code(launcher) != Some(REFUSED) {
++        return Err(format!("the refused start must end with {REFUSED}; it ended with {:?}; {}", run.code(launcher), run.evidence()));
++    }
++    let state = run.settled(V1, V1, V2)?;
++    Ok(format!("{seen}; {state}"))
++}
++
++/// The commands of goofi, typed in the shell of the system on a terminal: `goofi` says the URL
++/// and serves, and the prompt comes back only after the interrupt key ended it; `goofi help` and
++/// `goofi update status` write their text there, and the prompt comes back after it. The
++/// defect `entry-typed` types the icon entry; `one-program` makes that entry the one program of
++/// both, a GUI program that takes the console of its parent.
++fn terminal(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    let program = match run.breaks {
++        Some("entry-typed" | "one-program") => run.world.bins.entry.clone().ok_or("this build has no icon entry")?,
++        _ => run.world.bins.launcher.clone(),
++    };
++    let mut shell = os::Shell::start(&run.environment("v2"))?;
++    run.wait("the shell shows its prompt", |_| shell.screen().contains(os::PROMPT))?;
++    let typed = format!("{} --port {}", os::quoted(&program), run.port);
++    shell.line(&typed)?;
++    run.wait("goofi serves, or the prompt comes back", |run| run.serves().is_some() || after(&shell.screen(), &typed).contains(os::PROMPT))?;
++    let screen = after(&shell.screen(), &typed);
++    let says = format!("serves {}", run.page());
++    if screen.contains(os::PROMPT) || !screen.contains(&says) {
++        return Err(format!("`goofi`: the terminal must show `{says}` and no prompt while goofi serves; it shows `{screen}`"));
++    }
++    shell.interrupt()?;
++    run.wait("the prompt comes back after the interrupt key", |run| after(&shell.screen(), &typed).contains(os::PROMPT) && run.port_is_free())?;
++    run.gone()?;
++    for (words, says) in [("help", "goofi quit [--force]"), ("update status", r#""ok":true"#)] {
++        let typed = format!("{} {words}", os::quoted(&program));
++        shell.line(&typed)?;
++        run.wait(&format!("the prompt comes back after `goofi {words}`"), |_| after(&shell.screen(), &typed).contains(os::PROMPT))?;
++        let screen = after(&shell.screen(), &typed);
++        if !screen.split(os::PROMPT).next().is_some_and(|before| before.contains(says)) {
++            return Err(format!("`goofi {words}`: the terminal must show `{says}` before the prompt comes back; it shows `{screen}`"));
++        }
++    }
++    drop(shell);
++    run.settled(V1, V1, V2)
++}
++
++/// What the terminal shows after the last time that `typed` was echoed there.
++fn after(screen: &str, typed: &str) -> String {
++    screen.rfind(typed).map_or(String::new(), |at| screen[at + typed.len()..].to_string())
++}
++
+ /// The uninstaller runs while a version waits for its trial: every record of the install goes,
+ /// the pending one and the tree of the version that waited too. Nothing of the install is left.
+ fn uninstall_while_waiting(run: &mut Run) -> Result<String, String> {
+@@ -1663,7 +1939,13 @@ pub fn cases() -> Vec<Case> {
+             let needs = name.starts_with("the close of the terminal").then_some(Stop::Close);
+             // Where a stop request interrupts the one thread of the launcher, the launcher
+             // cannot see the end of its version before its handler ran.
+-            let tells = (breaks == Some("stop-fails") && !os::handler_is_a_thread()).then_some("the handler of a stop request interrupts the thread of the launcher that reads the end of the version, so the launcher always knows of the request");
++            let tells = match breaks {
++                Some("stop-fails") if !os::handler_is_a_thread() => Some("the handler of a stop request interrupts the thread of the launcher that reads the end of the version, so the launcher always knows of the request"),
++                // A program of a Unix system has a terminal only by its session, and a shell
++                // waits for every program: one program serves the terminal and the icon.
++                Some("entry-console" | "one-program") if !os::console_windows() => Some("a program of this system gets no console window from the system, and its shell waits for every program"),
++                _ => None,
++            };
+             all.push(Case { group, name: name.to_string(), breaks, base: if breaks.is_none() { base } else { Base::No }, needs, tells, body: Box::new(body) });
+         }
+     };
+@@ -1735,6 +2017,14 @@ pub fn cases() -> Vec<Case> {
+     add("icon", "another program holds the port at a start from an icon", Base::No, &["silent-refusal"], |run| icon_refused(run, Refused::Port));
+     add("icon", "current is damaged at a start from an icon", Base::No, &["silent-refusal"], |run| icon_refused(run, Refused::Record));
+     add("icon", "no version can start at a start from an icon", Base::No, &[], |run| icon_refused(run, Refused::Trees));
++    add("icon", "the icon entry: the page opens and no console window shows, at the first start, after the update and after one version back", Base::No, &["entry-console"], icon_entry);
++    add("icon", "the browser does not open at a start from an icon: goofi tells the URL in the native way", Base::No, &["untold"], browser_fails);
++    add("icon", "a refused start from an icon whose browser does not open: goofi tells why in the native way", Base::No, &["untold"], refusal_untold);
++    add("terminal", "`goofi`, `goofi help` and `goofi update status` in the shell of the system: the text, then the prompt", Base::No, &["entry-typed", "one-program"], terminal);
++    // Quit: one op from the page and from the command line.
++    add("quit", "Quit from the page: nothing of goofi is left, and the next icon start serves", Base::No, &["quit-restarts"], quit_from_the_page);
++    add("quit", "`goofi quit` ends the goofi that an icon started", Base::No, &["no-quit"], quit_from_the_command_line);
++    add("quit", "Quit while a recording runs is refused until the user confirms", Base::No, &["quit-records"], quit_while_recording);
+     // The installer and the uninstaller beside an update.
+     add("install", "the uninstaller while a version waits for its trial", Base::No, &["uninstall-short"], uninstall_while_waiting);
+     add("install", "the uninstaller and the installer while a version is on trial", Base::No, &["nolock"], installers_during_a_trial);
+@@ -1893,6 +2183,9 @@ pub fn opener(world: &World) -> Vec<String> {
+ /// The program that stands for the default browser (`--opened <url>`): read the page at `url`
+ /// and write the URL and what was read as one line of the file that `GOOFI_OPEN_LOG` names.
+ pub fn opened(url: &str) -> u8 {
++    if std::env::var_os(OPEN_FAILS).is_some() {
++        return 1;
++    }
+     let read = || -> Option<String> {
+         let (address, path) = url.strip_prefix("http://")?.split_once('/')?;
+         let mut stream = TcpStream::connect(address).ok()?;
+diff --git a/.github/sac-probe/update/crates/matrix/src/os/mod.rs b/.github/sac-probe/update/crates/matrix/src/os/mod.rs
+index 556f11a..c80bd2f 100644
+--- a/.github/sac-probe/update/crates/matrix/src/os/mod.rs
++++ b/.github/sac-probe/update/crates/matrix/src/os/mod.rs
+@@ -76,10 +76,109 @@ pub fn terminal(program: &Path, takes: Stop) -> Command {
+     system::terminal(program, takes)
+ }
+ 
+-/// A command that starts `program` as an icon does: in a session of its own with no terminal
+-/// on Unix, with no console on Windows. The caller gives it no output stream.
++/// A command that starts `program` as the icon entry starts the launcher
++/// (`goofi_update::os::detach`): in a session of its own with no terminal on Unix, with a
++/// console that has no window on Windows. The caller gives it no output stream.
+ pub fn detached(program: &Path) -> Command {
+-    system::detached(program)
++    let mut command = Command::new(program);
++    goofi_update::os::detach(&mut command);
++    command
++}
++
++/// Whether the icon of this system starts the entry `goofi-open` (Windows: the Start menu
++/// shortcut; macOS: the main program of the bundle), or `goofi open` itself (the desktop entry
++/// of Linux).
++pub fn icon_is_the_entry() -> bool {
++    system::icon_is_the_entry()
++}
++
++/// Whether the system gives a program a console window of its own (the console subsystem of
++/// Windows). On Unix a program has a terminal only by its session.
++pub fn console_windows() -> bool {
++    system::console_windows()
++}
++
++/// Every visible top-level window on the screen of this session, one line each, where the
++/// system lists them (Windows); none elsewhere.
++pub fn windows() -> Vec<String> {
++    system::windows()
++}
++
++/// Whether this test can see a native message of goofi ([`close_message`]).
++pub fn sees_messages() -> bool {
++    system::sees_messages()
++}
++
++/// Close the native message box titled `title`, if one shows, and answer its texts.
++pub fn close_message(title: &str) -> Option<String> {
++    system::close_message(title)
++}
++
++/// `path` as a word of the shell of this system.
++pub fn quoted(path: &Path) -> String {
++    system::quoted(path)
++}
++
++/// The prompt of the shell that [`Shell`] starts.
++pub const PROMPT: &str = "GOOFI>";
++
++/// The interactive shell of this system on a terminal of its own (`sh -i` on a pseudo-terminal
++/// on Unix, `cmd.exe` on a pseudoconsole on Windows), with its prompt [`PROMPT`] and the
++/// environment `env` added. What the terminal shows is kept, as text.
++pub struct Shell(system::Shell);
++
++impl Shell {
++    pub fn start(env: &[(String, String)]) -> Result<Shell, String> {
++        system::Shell::start(env).map(Shell)
++    }
++
++    /// Type `text` and the key that ends a line.
++    pub fn line(&mut self, text: &str) -> Result<(), String> {
++        self.0.write(&format!("{text}{}", system::ENTER))
++    }
++
++    /// Type the interrupt key.
++    pub fn interrupt(&mut self) -> Result<(), String> {
++        self.0.write("\x03")
++    }
++
++    /// What the terminal showed until now, with no control sequences.
++    pub fn screen(&self) -> String {
++        plain(&self.0.shown())
++    }
++}
++
++/// `bytes` with the control sequences of a terminal and the carriage returns removed.
++fn plain(bytes: &[u8]) -> String {
++    let text = String::from_utf8_lossy(bytes);
++    let mut out = String::new();
++    let mut chars = text.chars().peekable();
++    while let Some(c) = chars.next() {
++        match c {
++            '\u{1b}' => match chars.next() {
++                // A control sequence ends with a byte from `@` to `~`.
++                Some('[') => {
++                    for c in chars.by_ref() {
++                        if ('@'..='~').contains(&c) {
++                            break;
++                        }
++                    }
++                }
++                // An operating system command ends with BEL or with ESC `\`.
++                Some(']') => {
++                    while let Some(c) = chars.next() {
++                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
++                            break;
++                        }
++                    }
++                }
++                _ => {}
++            },
++            '\r' => {}
++            c => out.push(c),
++        }
++    }
++    out
+ }
+ 
+ /// Whether the handler of a stop request runs in a thread of its own, so that the main thread
+diff --git a/.github/sac-probe/update/crates/matrix/src/os/unix.rs b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
+index ff4c1e2..c7e4fb3 100644
+--- a/.github/sac-probe/update/crates/matrix/src/os/unix.rs
++++ b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
+@@ -25,19 +25,115 @@ pub fn unrunnable(path: &Path) -> std::io::Result<()> {
+     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+ }
+ 
+-/// `setsid` in the child: a session with no controlling terminal, as a desktop gives a program
+-/// that it starts from an icon.
+-pub fn detached(program: &Path) -> Command {
+-    let mut command = Command::new(program);
+-    command.stdin(Stdio::null());
+-    // After the fork and before the exec, `setsid` is the one call: it is async-signal-safe.
+-    unsafe {
+-        command.pre_exec(|| match libc::setsid() {
+-            -1 => Err(std::io::Error::last_os_error()),
+-            _ => Ok(()),
++/// The bundle of macOS names the entry as its main program; the desktop entry of Linux names
++/// `goofi open`.
++pub fn icon_is_the_entry() -> bool {
++    cfg!(target_os = "macos")
++}
++
++pub fn console_windows() -> bool {
++    false
++}
++
++/// No list of windows that this test can read without a dependency.
++pub fn windows() -> Vec<String> {
++    Vec::new()
++}
++
++pub fn sees_messages() -> bool {
++    false
++}
++
++pub fn close_message(_title: &str) -> Option<String> {
++    None
++}
++
++pub fn quoted(path: &Path) -> String {
++    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
++}
++
++pub const ENTER: &str = "\n";
++
++/// `sh -i` with a pseudo-terminal as its controlling terminal.
++pub struct Shell {
++    master: std::fs::File,
++    child: Child,
++    shown: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
++}
++
++impl Shell {
++    pub fn start(env: &[(String, String)]) -> Result<Shell, String> {
++        use std::ffi::{CStr, CString};
++        use std::os::fd::FromRawFd;
++        let failed = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
++        let master = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
++        if master < 0 {
++            return Err(failed("posix_openpt"));
++        }
++        let master = unsafe { std::fs::File::from_raw_fd(master) };
++        use std::os::fd::AsRawFd;
++        let fd = master.as_raw_fd();
++        if unsafe { libc::grantpt(fd) } != 0 || unsafe { libc::unlockpt(fd) } != 0 {
++            return Err(failed("grantpt"));
++        }
++        let name = unsafe { libc::ptsname(fd) };
++        if name.is_null() {
++            return Err(failed("ptsname"));
++        }
++        let name: CString = unsafe { CStr::from_ptr(name) }.to_owned();
++        let mut command = Command::new("/bin/sh");
++        command.arg("-i").envs(env.iter().map(|(k, v)| (k, v))).env("PS1", format!("{} ", super::PROMPT)).env("TERM", "dumb").env_remove("ENV");
++        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
++        // After the fork: a new session, whose controlling terminal is the pseudo-terminal, on
++        // the three standard streams. Each call is async-signal-safe.
++        unsafe {
++            command.pre_exec(move || {
++                if libc::setsid() < 0 {
++                    return Err(std::io::Error::last_os_error());
++                }
++                let terminal = libc::open(name.as_ptr(), libc::O_RDWR);
++                if terminal < 0 || libc::ioctl(terminal, libc::TIOCSCTTY as _, 0) < 0 {
++                    return Err(std::io::Error::last_os_error());
++                }
++                for stream in 0..3 {
++                    libc::dup2(terminal, stream);
++                }
++                if terminal > 2 {
++                    libc::close(terminal);
++                }
++                Ok(())
++            });
++        }
++        let child = command.spawn().map_err(|e| format!("start sh: {e}"))?;
++        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
++        let mut reader = master.try_clone().map_err(|e| format!("the pseudo-terminal: {e}"))?;
++        let kept = shown.clone();
++        std::thread::spawn(move || {
++            use std::io::Read;
++            let mut buffer = [0u8; 4096];
++            // The end of the shell ends the reads with an error.
++            while let Ok(read @ 1..) = reader.read(&mut buffer) {
++                kept.lock().expect("the screen").extend_from_slice(&buffer[..read]);
++            }
+         });
++        Ok(Shell { master, child, shown })
++    }
++
++    pub fn write(&mut self, text: &str) -> Result<(), String> {
++        use std::io::Write;
++        self.master.write_all(text.as_bytes()).map_err(|e| format!("type on the pseudo-terminal: {e}"))
++    }
++
++    pub fn shown(&self) -> Vec<u8> {
++        self.shown.lock().expect("the screen").clone()
++    }
++}
++
++impl Drop for Shell {
++    fn drop(&mut self) {
++        let _ = self.child.kill();
++        let _ = self.child.wait();
+     }
+-    command
+ }
+ 
+ /// A signal handler runs on the thread that it interrupts: the launcher has one thread.
+diff --git a/.github/sac-probe/update/crates/matrix/src/os/windows.rs b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
+index bfce094..45bfd53 100644
+--- a/.github/sac-probe/update/crates/matrix/src/os/windows.rs
++++ b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
+@@ -84,11 +84,13 @@ unsafe extern "system" {
+     fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+     fn ReadFile(file: Handle, buffer: *mut u8, size: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
++    fn WriteFile(file: Handle, buffer: *const u8, size: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
++    fn TerminateProcess(process: Handle, code: u32) -> i32;
+     fn GetStdHandle(which: u32) -> Handle;
+     fn CloseHandle(handle: Handle) -> i32;
+ }
+ 
+-const DETACHED_PROCESS: u32 = 0x8;
++const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
+ const CREATE_NEW_CONSOLE: u32 = 0x10;
+ const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+ const STARTF_USESTDHANDLES: u32 = 0x100;
+@@ -135,12 +137,165 @@ pub fn unrunnable(path: &Path) -> std::io::Result<()> {
+     std::fs::write(path, [0u8; 64])
+ }
+ 
+-/// `DETACHED_PROCESS`: the process has no console, as a program that the shell starts from an
+-/// icon with no console window.
+-pub fn detached(program: &Path) -> Command {
+-    let mut command = Command::new(program);
+-    command.creation_flags(DETACHED_PROCESS).stdin(Stdio::null());
+-    command
++/// The Start menu shortcut names the entry `goofi-open.exe`.
++pub fn icon_is_the_entry() -> bool {
++    true
++}
++
++pub fn console_windows() -> bool {
++    true
++}
++
++#[link(name = "user32")]
++unsafe extern "system" {
++    fn EnumWindows(callback: unsafe extern "system" fn(Handle, isize) -> i32, data: isize) -> i32;
++    fn EnumChildWindows(parent: Handle, callback: unsafe extern "system" fn(Handle, isize) -> i32, data: isize) -> i32;
++    fn GetWindowTextW(window: Handle, text: *mut u16, size: i32) -> i32;
++    fn GetClassNameW(window: Handle, text: *mut u16, size: i32) -> i32;
++    fn GetWindowThreadProcessId(window: Handle, pid: *mut u32) -> u32;
++    fn IsWindowVisible(window: Handle) -> i32;
++    fn PostMessageW(window: Handle, message: u32, w: usize, l: isize) -> i32;
++}
++
++const WM_CLOSE: u32 = 0x10;
++
++unsafe extern "system" fn collect(window: Handle, data: isize) -> i32 {
++    (*(data as *mut Vec<usize>)).push(window as usize);
++    1
++}
++
++fn text_of(window: Handle, read: unsafe extern "system" fn(Handle, *mut u16, i32) -> i32) -> String {
++    let mut buffer = [0u16; 512];
++    let n = unsafe { read(window, buffer.as_mut_ptr(), buffer.len() as i32) };
++    String::from_utf16_lossy(&buffer[..n.max(0) as usize])
++}
++
++/// The visible top-level windows, by handle.
++fn visible() -> Vec<Handle> {
++    let mut all: Vec<usize> = Vec::new();
++    unsafe { EnumWindows(collect, &mut all as *mut Vec<usize> as isize) };
++    all.into_iter().map(|w| w as Handle).filter(|w| unsafe { IsWindowVisible(*w) } != 0).collect()
++}
++
++/// `EnumWindows`: each visible top-level window, with the process that owns it, its class and
++/// its title.
++pub fn windows() -> Vec<String> {
++    visible()
++        .into_iter()
++        .map(|window| {
++            let mut pid = 0u32;
++            unsafe { GetWindowThreadProcessId(window, &mut pid) };
++            format!("{:#x} pid {pid} class {} title `{}`", window as usize, text_of(window, GetClassNameW), text_of(window, GetWindowTextW))
++        })
++        .collect()
++}
++
++pub fn sees_messages() -> bool {
++    true
++}
++
++/// A message box is a window of the class `#32770` with the caption as its title; its text is
++/// a child window. `WM_CLOSE` closes a box with one button, as the Esc key does.
++pub fn close_message(title: &str) -> Option<String> {
++    let window = visible().into_iter().find(|w| text_of(*w, GetClassNameW) == "#32770" && text_of(*w, GetWindowTextW) == title)?;
++    let mut children: Vec<usize> = Vec::new();
++    unsafe { EnumChildWindows(window, collect, &mut children as *mut Vec<usize> as isize) };
++    let texts: Vec<String> = children.into_iter().map(|c| text_of(c as Handle, GetWindowTextW)).filter(|t| !t.is_empty()).collect();
++    let closed = unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0;
++    Some(format!("{} (closed: {closed})", texts.join(" | ")))
++}
++
++pub fn quoted(path: &Path) -> String {
++    format!("\"{}\"", path.display())
++}
++
++pub const ENTER: &str = "\r";
++
++/// `cmd.exe` on a pseudoconsole of this process.
++pub struct Shell {
++    console: usize,
++    process: usize,
++    input: usize,
++    shown: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
++}
++
++impl Shell {
++    pub fn start(env: &[(String, String)]) -> Result<Shell, String> {
++        let failed = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
++        // The environment block: this process's, with `env` over it, sorted by name.
++        let mut all: std::collections::BTreeMap<String, (String, String)> = std::env::vars().map(|(k, v)| (k.to_uppercase(), (k, v))).collect();
++        all.extend(env.iter().map(|(k, v)| (k.to_uppercase(), (k.clone(), v.clone()))));
++        let mut block: Vec<u16> = all.values().flat_map(|(k, v)| format!("{k}={v}\0").encode_utf16().collect::<Vec<u16>>()).collect();
++        block.push(0);
++        let mut line: Vec<u16> = format!("cmd.exe /D /Q /K prompt {}$S", super::PROMPT.replace('>', "$G")).encode_utf16().chain([0]).collect();
++        unsafe {
++            let (mut input, mut input_end, mut output_end, mut output): (Handle, Handle, Handle, Handle) = (null_mut(), null_mut(), null_mut(), null_mut());
++            if CreatePipe(&mut input, &mut input_end, null(), 0) == 0 || CreatePipe(&mut output_end, &mut output, null(), 0) == 0 {
++                return Err(failed("CreatePipe"));
++            }
++            let mut console: Handle = null_mut();
++            // Wide enough that no line of a test is broken.
++            let result = CreatePseudoConsole(Coord { x: 1000, y: 50 }, input, output, 0, &mut console);
++            if result != 0 {
++                return Err(format!("CreatePseudoConsole: {result:#x}"));
++            }
++            CloseHandle(input);
++            CloseHandle(output);
++            let mut size = 0usize;
++            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
++            let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
++            if InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), 1, 0, &mut size) == 0 {
++                return Err(failed("InitializeProcThreadAttributeList"));
++            }
++            if UpdateProcThreadAttribute(list.as_mut_ptr().cast(), 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console, size_of::<Handle>(), null_mut(), null_mut()) == 0 {
++                return Err(failed("UpdateProcThreadAttribute"));
++            }
++            let mut startup: StartupInfoEx = zeroed();
++            startup.startup.size = size_of::<StartupInfoEx>() as u32;
++            startup.attributes = list.as_mut_ptr().cast();
++            let mut started: ProcessInformation = zeroed();
++            if CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block.as_ptr().cast(), null(), &startup.startup, &mut started) == 0 {
++                return Err(failed("CreateProcessW cmd.exe"));
++            }
++            CloseHandle(started.thread);
++            let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
++            let (kept, from) = (shown.clone(), output_end as usize);
++            std::thread::spawn(move || {
++                let (mut buffer, mut read) = ([0u8; 4096], 0u32);
++                while ReadFile(from as Handle, buffer.as_mut_ptr(), buffer.len() as u32, &mut read, null_mut()) != 0 && read > 0 {
++                    kept.lock().expect("the screen").extend_from_slice(&buffer[..read as usize]);
++                }
++            });
++            Ok(Shell { console: console as usize, process: started.process as usize, input: input_end as usize, shown })
++        }
++    }
++
++    pub fn write(&mut self, text: &str) -> Result<(), String> {
++        let mut written = 0u32;
++        match unsafe { WriteFile(self.input as Handle, text.as_ptr(), text.len() as u32, &mut written, null_mut()) } {
++            0 => Err(format!("type on the pseudoconsole: {}", std::io::Error::last_os_error())),
++            _ => Ok(()),
++        }
++    }
++
++    pub fn shown(&self) -> Vec<u8> {
++        self.shown.lock().expect("the screen").clone()
++    }
++}
++
++/// The close of the pseudoconsole ends the shell and every program on it, as the close of a
++/// tab of a terminal does.
++impl Drop for Shell {
++    fn drop(&mut self) {
++        unsafe {
++            CloseHandle(self.input as Handle);
++            ClosePseudoConsole(self.console as Handle);
++            if WaitForSingleObject(self.process as Handle, 10_000) != 0 {
++                TerminateProcess(self.process as Handle, 1);
++            }
++            CloseHandle(self.process as Handle);
++        }
++    }
+ }
+ 
+ /// The system calls a console handler in a new thread of the process.
+diff --git a/.github/sac-probe/update/crates/update/src/fault.rs b/.github/sac-probe/update/crates/update/src/fault.rs
+index f66ea3d..0cfe909 100644
+--- a/.github/sac-probe/update/crates/update/src/fault.rs
++++ b/.github/sac-probe/update/crates/update/src/fault.rs
+@@ -157,10 +157,38 @@ pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
+ pub fn opened(url: &str) -> Option<std::io::Result<()>> {
+     let with = std::env::var_os("GOOFI_OPEN_WITH")?;
+     let started = std::process::Command::new(with).arg("--opened").arg(url).stdin(std::process::Stdio::null()).spawn();
+-    Some(started.map(|mut browser| drop(std::thread::spawn(move || browser.wait()))))
++    Some(started.and_then(crate::os::opener_answer))
+ }
+ 
+ #[cfg(not(feature = "faults"))]
+ pub fn opened(_url: &str) -> Option<std::io::Result<()>> {
+     None
+ }
++
++/// One line to the file that `GOOFI_TELL_LOG` names: the text that goofi told the user in the
++/// native way, and what the system answered. A test reads it on every system, also where it
++/// cannot see the message itself.
++#[cfg(feature = "faults")]
++pub fn told(text: &str, answer: &str) {
++    use std::io::Write;
++    let Some(log) = std::env::var_os("GOOFI_TELL_LOG") else { return };
++    let line = serde_json::json!({ "text": text, "answer": answer }).to_string();
++    if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(log) {
++        let _ = file.write_all(format!("{line}\n").as_bytes());
++    }
++}
++
++#[cfg(not(feature = "faults"))]
++pub fn told(_text: &str, _answer: &str) {}
++
++/// After how many seconds a native message closes by itself where the system can do that
++/// (`GOOFI_TELL_SECONDS`, a test); 0 waits for the user.
++#[cfg(feature = "faults")]
++pub fn tell_seconds() -> f64 {
++    std::env::var("GOOFI_TELL_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0)
++}
++
++#[cfg(not(feature = "faults"))]
++pub fn tell_seconds() -> f64 {
++    0.0
++}
+diff --git a/.github/sac-probe/update/crates/update/src/os/mod.rs b/.github/sac-probe/update/crates/update/src/os/mod.rs
+index 6a827e9..524fbd0 100644
+--- a/.github/sac-probe/update/crates/update/src/os/mod.rs
++++ b/.github/sac-probe/update/crates/update/src/os/mod.rs
+@@ -16,6 +16,9 @@
+ //! | [`shown_version`] | Windows lists the installed programs from the registry; the other systems read no record that goofi writes. |
+ //! | [`running_mark`] | The Windows installer asks a named mutex whether goofi runs; the other doors ask the launcher. |
+ //! | [`open`] | The default browser opens through the program `xdg-open` on the Linux desktops, the program `open` on macOS, and the call `ShellExecuteW` on Windows. |
++//! | [`detach`] | A program that an icon starts has no terminal and no console window. A Windows program of the console subsystem gets a console window from the system when its parent has no console, unless the parent asks for none (`CREATE_NO_WINDOW`). A Unix program has a terminal only by its session: a new session (`setsid`) has none. |
++//! | [`console`] | What this process has to show text in: on Windows a console, with or without a window; on Unix a controlling terminal. |
++//! | [`tell`] | A message to a user who has no terminal and no page: a message box of `user32` on Windows, an alert of CoreFoundation (`CFUserNotificationDisplayAlert`) on macOS, and on Linux, which has no such call on every desktop, a notification of the freedesktop specification through the program `gdbus`. |
+ //! | [`stop`] | A stop request is a signal on Unix and a console control event on Windows. |
+ //! | [`exit_code`] | A Unix process that a signal ended has no exit code. |
+ //! | [`die`] | (test hook) The end that a kill from outside makes: `SIGKILL` on Unix, `TerminateProcess` on Windows. |
+@@ -29,7 +32,13 @@ mod system;
+ 
+ use std::io;
+ use std::path::{Path, PathBuf};
+-use std::process::ExitStatus;
++use std::process::{Child, Command, ExitStatus};
++use std::time::{Duration, Instant};
++
++/// How long a start waits for a program that opens a URL to end. One that ends in this time
++/// with a failure did not open the page. One that runs longer runs the browser itself
++/// (`xdg-open` on a desktop with no rule for the URL): that is the browser, and the page opens.
++pub const OPENER_WAIT: Duration = Duration::from_secs(5);
+ 
+ /// Give `from` the name `to`, in place of what has that name. With `durable`, the new name is on
+ /// the disk when this returns: a power loss after it leaves `to` with the content of `from`.
+@@ -98,6 +107,48 @@ pub fn open(url: &str) -> io::Result<()> {
+     system::open(url)
+ }
+ 
++/// What the program `opener`, which was asked to open a URL, answers, by the rule of
++/// [`OPENER_WAIT`]. A program that still runs then is left to run.
++pub fn opener_answer(mut opener: Child) -> io::Result<()> {
++    let deadline = Instant::now() + OPENER_WAIT;
++    loop {
++        match opener.try_wait()? {
++            Some(status) if status.success() => return Ok(()),
++            Some(status) => return Err(io::Error::other(format!("the program that opens the page ended with {status}"))),
++            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
++            None => {
++                std::thread::spawn(move || opener.wait());
++                return Ok(());
++            }
++        }
++    }
++}
++
++/// Make `command` start its program as an icon does: with no terminal and no console window,
++/// and with no standard input.
++pub fn detach(command: &mut Command) {
++    system::detach(command)
++}
++
++/// What this process has to show text in: `window` (a console window, or a terminal),
++/// `hidden` (a console with no window that a user sees), or `none`.
++pub fn console() -> &'static str {
++    system::console()
++}
++
++/// Show `text` to the user in the native way of this system, and wait until the user closed
++/// it where the system lets a program know that. `seconds` above zero closes it after that
++/// time (a test); zero waits for the user. Answers what the system said, for the log.
++pub fn tell(text: &str, seconds: f64) -> String {
++    system::tell(text, seconds)
++}
++
++/// Take the console of the parent process, as a program of the Windows GUI subsystem must do
++/// to write to the terminal that started it. Only the defect `one-program` calls it.
++pub fn attach_parent() {
++    system::attach_parent()
++}
++
+ /// The exit code that stands for `status`.
+ pub fn exit_code(status: ExitStatus) -> i32 {
+     system::exit_code(status)
+diff --git a/.github/sac-probe/update/crates/update/src/os/unix.rs b/.github/sac-probe/update/crates/update/src/os/unix.rs
+index aa37f24..da73591 100644
+--- a/.github/sac-probe/update/crates/update/src/os/unix.rs
++++ b/.github/sac-probe/update/crates/update/src/os/unix.rs
+@@ -73,16 +73,81 @@ pub fn shown_version(_key: &str, _version: &str) -> Option<String> {
+ 
+ pub fn running_mark() {}
+ 
+-/// The program that opens a URL with the application of the user's choice. Its end is not
+-/// waited for: on a desktop with no rule for the URL, `xdg-open` runs the browser itself.
++/// The program that opens a URL with the application of the user's choice. On a desktop with
++/// no rule for the URL, `xdg-open` runs the browser itself, and its end is the browser's end:
++/// [`super::opener_answer`] waits for it only so long.
+ const OPENER: &str = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+ 
+ pub fn open(url: &str) -> io::Result<()> {
+-    let mut opener = Command::new(OPENER).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+-    std::thread::spawn(move || opener.wait());
+-    Ok(())
++    let opener = Command::new(OPENER).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
++    super::opener_answer(opener)
++}
++
++/// A new session has no controlling terminal. After the fork and before the exec, `setsid` is
++/// the one call: it is async-signal-safe.
++pub fn detach(command: &mut Command) {
++    use std::os::unix::process::CommandExt;
++    command.stdin(Stdio::null());
++    unsafe {
++        command.pre_exec(|| match libc::setsid() {
++            -1 => Err(io::Error::last_os_error()),
++            _ => Ok(()),
++        });
++    }
++}
++
++/// The controlling terminal of the process, if it has one, opens as `/dev/tty`.
++pub fn console() -> &'static str {
++    match File::open("/dev/tty") {
++        Ok(_) => "window",
++        Err(_) => "none",
++    }
++}
++
++/// `CFUserNotificationDisplayAlert`: an alert that the system shows for a process with no
++/// window of its own, and that answers when the user closed it or the time ended.
++#[cfg(target_os = "macos")]
++pub fn tell(text: &str, seconds: f64) -> String {
++    use std::ffi::c_void;
++    #[link(name = "CoreFoundation", kind = "framework")]
++    unsafe extern "C" {
++        fn CFStringCreateWithBytes(allocator: *const c_void, bytes: *const u8, length: isize, encoding: u32, external: u8) -> *const c_void;
++        fn CFRelease(object: *const c_void);
++        #[allow(clippy::too_many_arguments)]
++        fn CFUserNotificationDisplayAlert(timeout: f64, flags: usize, icon: *const c_void, sound: *const c_void, localization: *const c_void, header: *const c_void, message: *const c_void, default_button: *const c_void, alternate_button: *const c_void, other_button: *const c_void, response: *mut usize) -> i32;
++    }
++    const UTF8: u32 = 0x0800_0100;
++    const STOP_ALERT: usize = 0;
++    let string = |text: &str| unsafe { CFStringCreateWithBytes(std::ptr::null(), text.as_ptr(), text.len() as isize, UTF8, 0) };
++    let (header, message) = (string("goofi"), string(text));
++    if header.is_null() || message.is_null() {
++        return "CFStringCreateWithBytes refused the text".into();
++    }
++    let mut response = 0usize;
++    let null = std::ptr::null();
++    let answer = unsafe { CFUserNotificationDisplayAlert(seconds, STOP_ALERT, null, null, null, header, message, null, null, null, &mut response) };
++    unsafe {
++        CFRelease(header);
++        CFRelease(message);
++    }
++    format!("CFUserNotificationDisplayAlert answered {answer}, response {response}")
+ }
+ 
++/// A notification of the freedesktop specification, through the session bus. It stays until
++/// the user closes it (`expire_timeout` 0); the call does not wait for that.
++#[cfg(not(target_os = "macos"))]
++pub fn tell(text: &str, _seconds: f64) -> String {
++    let quoted = |text: &str| format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"));
++    let method = ["call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify"];
++    let words = [quoted("goofi"), "uint32 0".into(), quoted("dialog-error"), quoted("goofi"), quoted(text), "@as []".into(), "@a{sv} {}".into(), "int32 0".into()];
++    match Command::new("gdbus").args(method).args(&words).stdin(Stdio::null()).output() {
++        Ok(done) => format!("gdbus Notify: {}: {}", done.status, String::from_utf8_lossy(if done.status.success() { &done.stdout } else { &done.stderr }).trim()),
++        Err(e) => format!("gdbus Notify: {e}"),
++    }
++}
++
++pub fn attach_parent() {}
++
+ pub fn exit_code(status: ExitStatus) -> i32 {
+     match status.signal() {
+         Some(signal) => 128 + signal,
+diff --git a/.github/sac-probe/update/crates/update/src/os/windows.rs b/.github/sac-probe/update/crates/update/src/os/windows.rs
+index a42c888..3d18f1f 100644
+--- a/.github/sac-probe/update/crates/update/src/os/windows.rs
++++ b/.github/sac-probe/update/crates/update/src/os/windows.rs
+@@ -13,18 +13,31 @@ unsafe extern "system" {
+     fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+     fn CreateMutexW(attributes: *const core::ffi::c_void, owner: i32, name: *const u16) -> *mut core::ffi::c_void;
+     fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
++    fn GetConsoleWindow() -> *mut core::ffi::c_void;
++    fn GetConsoleCP() -> u32;
++    fn AttachConsole(process: u32) -> i32;
+     #[cfg(feature = "faults")]
+     fn GetCurrentProcess() -> *mut core::ffi::c_void;
+     #[cfg(feature = "faults")]
+     fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
+ }
+ 
++#[link(name = "user32")]
++unsafe extern "system" {
++    fn MessageBoxW(window: *mut core::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
++    fn IsWindowVisible(window: *mut core::ffi::c_void) -> i32;
++}
++
+ #[link(name = "shell32")]
+ unsafe extern "system" {
+     fn ShellExecuteW(window: *mut core::ffi::c_void, verb: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
+ }
+ 
+ const SW_SHOWNORMAL: i32 = 1;
++const CREATE_NO_WINDOW: u32 = 0x0800_0000;
++const MB_ICONERROR: u32 = 0x10;
++const MB_SETFOREGROUND: u32 = 0x1_0000;
++const MB_TOPMOST: u32 = 0x4_0000;
+ const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+ const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+ /// Access denied, sharing violation, lock violation: what a program that holds the file gives.
+@@ -124,6 +137,42 @@ pub fn open(url: &str) -> io::Result<()> {
+     }
+ }
+ 
++/// `CREATE_NO_WINDOW`: the program gets a console that has no window. Its children of the
++/// console subsystem share that console, so none of them gets a window either.
++pub fn detach(command: &mut Command) {
++    use std::os::windows::process::CommandExt;
++    command.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
++}
++
++/// `GetConsoleCP` answers 0 for a process with no console; `GetConsoleWindow` names the window
++/// of the console, if it has one.
++pub fn console() -> &'static str {
++    unsafe {
++        if GetConsoleCP() == 0 {
++            return "none";
++        }
++        let window = GetConsoleWindow();
++        match !window.is_null() && IsWindowVisible(window) != 0 {
++            true => "window",
++            false => "hidden",
++        }
++    }
++}
++
++/// A message box of `user32`: it answers when the user closed it. Windows has no documented
++/// time limit for it: a test closes it.
++pub fn tell(text: &str, _seconds: f64) -> String {
++    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
++    let (text, caption) = (wide(text), wide("goofi"));
++    let answer = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST) };
++    format!("MessageBoxW answered {answer}")
++}
++
++/// `AttachConsole(ATTACH_PARENT_PROCESS)`.
++pub fn attach_parent() {
++    unsafe { AttachConsole(u32::MAX) };
++}
++
+ pub fn exit_code(status: ExitStatus) -> i32 {
+     status.code().unwrap_or(1)
+ }
+diff --git a/.github/sac-probe/update/crates/update/src/page.rs b/.github/sac-probe/update/crates/update/src/page.rs
+index f434d9f..319ee65 100644
+--- a/.github/sac-probe/update/crates/update/src/page.rs
++++ b/.github/sac-probe/update/crates/update/src/page.rs
+@@ -1,8 +1,11 @@
+ //! What a user sees who started goofi from an icon and has no terminal: the default browser.
+-//! It shows the page of the goofi that serves, and it is the one place where such a user reads
+-//! why goofi did not start. A start from an icon needs the browser for the page, so a notice
+-//! there relies on nothing that the good start does not rely on, and it is one path on every
+-//! system: no dialog call of one system, and no file that a confined browser cannot read.
++//! It shows the page of the goofi that serves, and it is the place where such a user reads why
++//! goofi did not start. A start from an icon needs the browser for the page, so a notice there
++//! relies on nothing that the good start does not rely on, and it is one path on every system.
++//!
++//! When the browser does not open (the system has no program for the URL, or the program ended
++//! with a failure), the user reads the text in the native way of the system ([`tell`]), and the
++//! text names the URL of the page.
+ 
+ use std::io::{Read, Write};
+ use std::net::TcpListener;
+@@ -37,6 +40,29 @@ pub fn open(url: &str) -> std::io::Result<()> {
+     }
+ }
+ 
++/// Open the page `url` of the goofi that serves. When the browser does not open, tell the user
++/// the URL in the native way of the system, and answer why.
++pub fn show(url: &str) -> std::io::Result<()> {
++    let opened = open(url);
++    if let Err(e) = &opened {
++        let text = format!("goofi runs, but the browser did not open ({e}). Open {url} in your browser.");
++        eprintln!("goofi: {text}");
++        // The defect `untold`: the reason goes to the standard error alone.
++        if !fault::broken("untold") {
++            tell(&text);
++        }
++    }
++    opened
++}
++
++/// Say `text` to the user in the native way of this system ([`os::tell`]), and wait until the
++/// user closed it where the system says so. The caller says the same text on the standard error.
++pub fn tell(text: &str) {
++    let answer = os::tell(text, fault::tell_seconds());
++    fault::told(text, &answer);
++    eprintln!("goofi: the message to the user: {answer}");
++}
++
+ fn escaped(text: &str) -> String {
+     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+ }
+@@ -53,6 +79,9 @@ pub fn notice(text: &str) -> bool {
+     let Ok(address) = listener.local_addr() else { return false };
+     if let Err(e) = open(&url(address.port())) {
+         eprintln!("goofi: the browser did not open for this text: {e}");
++        if !fault::broken("untold") {
++            tell(text);
++        }
+         return false;
+     }
+     let body = format!("<!doctype html><meta charset=\"utf-8\"><title>goofi did not start</title>\n<h1>goofi did not start</h1><p id=\"why\">{}</p>\n", escaped(text));
+diff --git a/.github/sac-probe/update/windows/goofi.iss b/.github/sac-probe/update/windows/goofi.iss
+index eda618d..c14a218 100644
+--- a/.github/sac-probe/update/windows/goofi.iss
++++ b/.github/sac-probe/update/windows/goofi.iss
+@@ -3,7 +3,9 @@
+ ;   ISCC /Q /DVersion=1.0.0 /DStage=<dir> /DOut=<dir> /DSigned "/Stsign=<sign command> $f" goofi.iss
+ ;
+ ; <Stage> holds exactly what is installed:
+-;   goofi.exe                      the launcher (PE, signed before ISCC runs)
++;   goofi.exe                      the launcher (PE, signed before ISCC runs), for a terminal
++;   goofi-open.exe                 the icon entry (PE of the GUI subsystem, signed before ISCC
++;                                  runs): it starts `goofi open` with no console window
+ ;   install.json                   the receipt: who updates this install, from where
+ ;   versions\<Version>\...         one version tree, as its release archive unpacks
+ ;   components\<name>-<v>\...      optional, the components that version names
+@@ -40,10 +42,16 @@ SignTool=tsign
+ 
+ [Files]
+ Source: "{#Stage}\goofi.exe"; DestDir: "{app}"; Flags: ignoreversion
++Source: "{#Stage}\goofi-open.exe"; DestDir: "{app}"; Flags: ignoreversion
+ Source: "{#Stage}\install.json"; DestDir: "{app}"; Flags: ignoreversion
+ Source: "{#Stage}\versions\{#Version}\*"; DestDir: "{app}\versions\{#Version}"; Flags: ignoreversion recursesubdirs createallsubdirs
+ Source: "{#Stage}\components\*"; DestDir: "{app}\components"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+ 
++[Icons]
++; The Start menu entry of this user. It starts the icon entry, which starts `goofi open` with no
++; console window: goofi serves if it does not, and the default browser shows its page.
++Name: "{userprograms}\goofi"; Filename: "{app}\goofi-open.exe"; WorkingDir: "{app}"; Comment: "Start goofi and open it in the browser"
++
+ [Run]
+ ; The pointers belong to the update module, not to the installer. First install: this version
+ ; is current. Over an older goofi: it is tried at the next start and rolled back if it does
+diff --git a/.github/sac-probe/update/windows/update-probe.ps1 b/.github/sac-probe/update/windows/update-probe.ps1
+index f37db9f..2020285 100644
+--- a/.github/sac-probe/update/windows/update-probe.ps1
++++ b/.github/sac-probe/update/windows/update-probe.ps1
+@@ -12,6 +12,7 @@
+ #   goofi-<v>-setup.exe            signed by Inno through SignTool (and its copy in %TEMP%)
+ #   <app>\unins000.exe             signed by Inno through SignTool
+ #   <app>\goofi.exe                the launcher, signed before ISCC runs
++#   <app>\goofi-open.exe           the icon entry (the Start menu shortcut), signed before ISCC runs
+ #   <app>\versions\<v>\goofi-app.exe   the program of a version, signed before it is packed;
+ #                                  an update writes it to <app>\staging\goofi-<v>.<pid>.tmp\
+ #                                  first, then renames that folder to <app>\versions\<v>
+@@ -57,10 +58,11 @@ function Update-Prepare {
+     $platform = (& $mk platform | Out-String).Trim()
+ 
+     Copy-Item "$u\target\release\goofi.exe" "$u\goofi.exe" -Force
++    Copy-Item "$u\target\release\goofi-open.exe" "$u\goofi-open.exe" -Force
+     Copy-Item "$u\target\release\goofi-app.exe" "$u\app-signed.exe" -Force
+     Copy-Item "$u\target\release\goofi-app.exe" "$u\app-unsigned.exe" -Force
+-    foreach ($f in "$u\goofi.exe", "$u\app-signed.exe") { Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
+-    Say "update: launcher $((Get-AuthenticodeSignature "$u\goofi.exe").Status), program $((Get-AuthenticodeSignature "$u\app-signed.exe").Status), program for the unsigned release $((Get-AuthenticodeSignature "$u\app-unsigned.exe").Status)"
++    foreach ($f in "$u\goofi.exe", "$u\goofi-open.exe", "$u\app-signed.exe") { Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
++    Say "update: launcher $((Get-AuthenticodeSignature "$u\goofi.exe").Status), icon entry $((Get-AuthenticodeSignature "$u\goofi-open.exe").Status), program $((Get-AuthenticodeSignature "$u\app-signed.exe").Status), program for the unsigned release $((Get-AuthenticodeSignature "$u\app-unsigned.exe").Status)"
+ 
+     $key = "$src\keys\release.key"
+     Upd-Release 'v1' '1.0.0' (Upd-Tree 'v1' '1.0.0' "$u\app-signed.exe" '') $key
+@@ -83,6 +85,7 @@ function Update-Prepare {
+     $stage = "$u\stage"
+     New-Item -ItemType Directory -Force "$stage\versions\1.0.0" | Out-Null
+     Copy-Item "$u\goofi.exe" "$stage\goofi.exe" -Force
++    Copy-Item "$u\goofi-open.exe" "$stage\goofi-open.exe" -Force
+     Try-Run 'update: unpack the tree of 1.0.0' { & tar.exe -xzf "$u\rel\v1\goofi-1.0.0-$platform.tar.gz" -C "$stage\versions\1.0.0" }
+     $url = 'file:///' + ("$u\dist\manifest.json" -replace '\\', '/')
+     Set-Content "$stage\install.json" "{`"manager`": `"self`", `"channel`": `"stable`", `"manifest_url`": `"$url`", `"arp_key`": `"goofi_is1`"}"

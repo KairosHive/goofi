@@ -8,6 +8,8 @@
  *      one rename) and let the launcher adopt it (`--adopt V`): with no current version it is
  *      current; over an older one it is tried at this start; over a newer one nothing changes.
  *   2. Exec the bundle's launcher with the same arguments.
+ * The icon runs Contents/MacOS/goofi-open, the main executable of the bundle: it runs this stub
+ * as `goofi open` in a new session and ends, so a second click starts the app again.
  * So a bundle that a package manager replaces never takes away a newer tree, and the button's
  * update never writes into the bundle.
  */
@@ -109,8 +111,19 @@ int main(int argc, char **argv) {
 		int code = run(adopt);
 		if (code != 0) fprintf(stderr, "goofi: adopt %s: exit %d\n", version, code);
 	}
+#ifdef EXEC_OPEN
+	/* BROKEN control of round 14: the stub is the main executable of the bundle and becomes the
+	 * launcher of `goofi open` in the app's own process. */
+	char *opened[argc + 2];
+	opened[0] = launcher;
+	opened[1] = "open";
+	for (int i = 1; i < argc; i++) opened[i + 1] = argv[i];
+	opened[argc + 1] = NULL;
+	execv(launcher, opened);
+#else
 	argv[0] = launcher;
 	execv(launcher, argv);
+#endif
 	fprintf(stderr, "goofi: cannot start the launcher: %s\n", strerror(errno));
 	(void)argc;
 	return 70;

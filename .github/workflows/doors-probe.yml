@@ -9,6 +9,13 @@ name: Doors probe
 # page asks), a start from an icon (the page, a second start, a refusal in the browser), the
 # points that round 12 did not verify, and what a durable apply of 20000 files costs.
 #
+# Round 14: what a user who never opens a terminal needs. The icon entry on each system (the
+# Start menu entry runs goofi-open.exe, a GUI program, with no console window; the .desktop file
+# of install.sh; Contents/MacOS/goofi-open as the main executable of the app), one Quit op from
+# the page and from the command line, and a native message when the browser does not open.
+# .github/doors-probe/update-r14.patch is the round 14 change against the tree; copy.sh applies
+# it to update-copy, after the rounds that the tree does not hold.
+#
 # The tree holds the round 12 change (merged at 752c9fa); .github/doors-probe/update-r12.patch
 # is its record. .github/doors-probe/update-r13.patch is the round 13 change against that tree.
 # copy.sh makes three copies beside the checkout: update-copy (the tree with update-r13.patch,
@@ -166,9 +173,13 @@ jobs:
   door-linux:
     name: door (install.sh, ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+      - name: The desktop of the test (an X server, a notification server, the entry checker, xdg-utils)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb dunst desktop-file-utils xdg-utils libglib2.0-bin dbus
       - name: Copy and build the update prototype
         run: |
           bash .github/doors-probe/copy.sh
@@ -251,3 +262,27 @@ jobs:
           DOORS_PART: user
           DOORS_EXPECT: whole
         run: pwsh -NoProfile -File .github/doors-probe/windows.ps1
+
+  door-windows-icon:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    name: door (the Start menu entry, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Copy and build the update prototype
+        run: |
+          bash .github/doors-probe/copy.sh
+          bash .github/doors-probe/build.sh product
+      - name: The Start menu entry as the account of the runner, in its desktop session
+        shell: pwsh
+        env:
+          DOORS_PART: icon
+          DOORS_EXPECT: whole
+        run: pwsh -NoProfile -File .github/doors-probe/windows.ps1
+      - name: No process of the prototype is left on the runner
+        if: always()
+        run: bash .github/doors-probe/left.sh

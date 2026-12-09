@@ -5,8 +5,10 @@
 #   curl -fsSL @BASE@/install.sh | sh -s -- --uninstall   remove goofi, keep ~/.goofi
 #
 # It downloads the launcher archive, checks it against the SHA-256 that this script carries,
-# puts the launcher in ~/.local/lib/goofi, links ~/.local/bin/goofi, and lets the launcher fetch
-# goofi itself through the signed release manifest. Updates come from the button in goofi.
+# puts the launcher in ~/.local/lib/goofi, links ~/.local/bin/goofi, writes the entry of the
+# desktop's application list (~/.local/share/applications/goofi.desktop: `goofi open`, with no
+# terminal), and lets the launcher fetch goofi itself through the signed release manifest.
+# Updates come from the button in goofi.
 #
 # The release job writes the values below. The whole script is one function that runs only
 # after the last line arrived: a cut download runs nothing.
@@ -58,6 +60,30 @@ platform() {
 	fi
 }
 
+# The desktop entry file, in the user's own data folder (the XDG Base Directory specification).
+apps_dir() { printf '%s/applications' "${XDG_DATA_HOME:-$HOME/.local/share}"; }
+
+# The entry of the application list: an icon that starts `goofi open` with no terminal. In Exec
+# the path is in double quotes, where the Desktop Entry specification escapes \ " ` $ with a
+# backslash; then each backslash of the value is escaped once more, and % is written %%.
+desktop_entry() {
+	apps=$(apps_dir)
+	mkdir -p "$apps"
+	path=$(printf '%s' "$root/goofi" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')
+	{
+		printf '[Desktop Entry]\n'
+		printf 'Type=Application\n'
+		printf 'Name=goofi\n'
+		printf 'Comment=Real-time node-based platform for biosignals, audio and graphics\n'
+		printf 'Exec="%s" open\n' "$path"
+		printf 'Icon=%s\n' "$root/goofi.svg"
+		printf 'Terminal=false\n'
+		printf 'StartupNotify=false\n'
+		printf 'Categories=AudioVideo;Audio;\n'
+	} >"$apps/goofi.desktop.new"
+	mv -f "$apps/goofi.desktop.new" "$apps/goofi.desktop"
+}
+
 install_goofi() {
 	platform
 	root=$HOME/.local/lib/goofi
@@ -80,11 +106,16 @@ install_goofi() {
 	cp "$tmp/x/goofi" "$root/goofi.new"
 	chmod 755 "$root/goofi.new"
 	mv -f "$root/goofi.new" "$root/goofi"
+	if [ -f "$tmp/x/goofi.svg" ]; then
+		cp "$tmp/x/goofi.svg" "$root/goofi.svg.new"
+		mv -f "$root/goofi.svg.new" "$root/goofi.svg"
+	fi
 	if [ ! -f "$root/install.json" ]; then
 		printf '{"manager": "self", "channel": "stable", "manifest_url": "%s"}\n' "$GOOFI_MANIFEST" >"$root/install.json.new"
 		mv -f "$root/install.json.new" "$root/install.json"
 	fi
 	ln -sfn "$root/goofi" "$bin/goofi"
+	desktop_entry
 	if [ -f "$root/current" ]; then
 		say "goofi $(cat "$root/current") is installed; the launcher is renewed"
 	else
@@ -105,7 +136,8 @@ uninstall_goofi() {
 	if [ "$(readlink "$bin/goofi" 2>/dev/null || true)" = "$root/goofi" ]; then
 		rm -f "$bin/goofi"
 	fi
-	rm -f "$root/install.json" "$root/goofi"
+	rm -f "$(apps_dir)/goofi.desktop"
+	rm -f "$root/install.json" "$root/goofi" "$root/goofi.svg"
 	if [ -d "$root" ]; then
 		rmdir "$root" || fail "$root still holds files that goofi did not write; they were kept"
 	fi

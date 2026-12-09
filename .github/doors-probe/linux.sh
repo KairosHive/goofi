@@ -65,9 +65,13 @@ publish() { rm -f "$work/www/dist/"*; cp "$work/rel/$1/"* "$work/www/dist/"; }
 cp "$work/rel/v2/"* "$work/www/dist2/"
 
 # The launcher archive, its hash in the script; the BROKEN archive: one byte changed.
+# The archive also holds the icon of the desktop entry.
 mkdir -p "$work/la"
 cp "$target/release/goofi" "$work/la/goofi"
-tar -czf "$work/www/goofi-launcher-linux-x86_64.tar.gz" -C "$work/la" goofi
+cat >"$work/la/goofi.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#3b5"/></svg>
+SVG
+tar -czf "$work/www/goofi-launcher-linux-x86_64.tar.gz" -C "$work/la" goofi goofi.svg
 sha=$(sha256sum "$work/www/goofi-launcher-linux-x86_64.tar.gz" | cut -d ' ' -f 1)
 script() { # base, out
 	sed -e "s|@BASE@|$1|g" -e "s|@MANIFEST@|$base/dist/manifest.json|g" -e "s|@SHA_X86_64@|$sha|g" -e "s|@SHA_AARCH64@||g" "$here/install.sh.in" >"$2"
@@ -119,6 +123,7 @@ withbin=$uhome/.local/bin:$plain
 profiles=".profile .bashrc .bash_profile .bash_login .zshrc .zprofile .config/fish/config.fish .pam_environment .xprofile"
 hashes() { (cd "$uhome" && for f in $profiles; do if [ -f "$f" ]; then printf '%s=%s ' "$f" "$(sha256sum "$f" | cut -c1-12)"; else printf '%s=absent ' "$f"; fi; done); }
 
+entry=$uhome/.local/share/applications/goofi.desktop
 api() { curl -s -m 30 -X "$1" "http://127.0.0.1:$gport$2"; }
 field() { python3 -c 'import json,sys
 try: v=json.load(sys.stdin)
@@ -174,7 +179,7 @@ cycle() {
 	hint=no
 	printf '%s' "$out" | grep -q 'is not on your PATH' && hint=yes
 	c="$c hint=$hint current=$(cat "$uhome/.local/lib/goofi/current" 2>/dev/null) link=$(readlink "$uhome/.local/bin/goofi" | sed "s|$uhome|~|")"
-	c="$c launcher=$(as "$withbin" 'goofi --launcher-version' 2>&1)"
+	c="$c launcher=$(as "$withbin" 'goofi --launcher-version' 2>&1) entry=$([ -f "$entry" ] && echo present || echo absent)"
 	out=$(as "$withbin" "curl -fsSL $base/install.sh | sh" 2>&1)
 	i=$?
 	hint=no
@@ -191,7 +196,7 @@ cycle() {
 	stop
 	as "$plain" 'mkdir -p ~/.goofi && echo mine > ~/.goofi/patch.gfi'
 	out=$(as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" 2>&1)
-	c="$c; uninstall exit=$? root=$([ -e "$uhome/.local/lib/goofi" ] && echo present || echo absent) link=$([ -L "$uhome/.local/bin/goofi" ] && echo present || echo absent) ~/.goofi=$(cat "$uhome/.goofi/patch.gfi" 2>/dev/null)"
+	c="$c; uninstall exit=$? root=$([ -e "$uhome/.local/lib/goofi" ] && echo present || echo absent) link=$([ -L "$uhome/.local/bin/goofi" ] && echo present || echo absent) entry=$([ -e "$entry" ] && echo present || echo absent) ~/.goofi=$(cat "$uhome/.goofi/patch.gfi" 2>/dev/null)"
 	as "$plain" 'rm -rf ~/.goofi'
 	[ "$before" = "$(hashes)" ] && c="$c; profiles unchanged" || c="$c; PROFILES CHANGED"
 	c="$c; other files written in the home: $(cd "$uhome" && find . -newer "$work/mark" -type f ! -path './.local/lib/goofi/*' ! -path './.goofi/*' | sort | tr '\n' ' ')"
@@ -201,7 +206,7 @@ cycle() {
 say "==== the door: install, start, update, uninstall (5 cycles) ===="
 say "profiles before: $(hashes)"
 five 'curl -fsSL .../install.sh | sh, as the user' cycle
-must 'install exit=0 .*current=1\.0\.0 .*; serves 1\.0\.0; check=up_to_date; button: check=available apply=True, serves 2\.0\.0, previous=1\.0\.0; cli check=up_to_date; rollback=True, serves 1\.0\.0, previous=2\.0\.0; uninstall exit=0 root=absent link=absent ~/\.goofi=mine; profiles unchanged; other files written in the home: $'
+must 'install exit=0 .*current=1\.0\.0 .* entry=present; again .*; serves 1\.0\.0; check=up_to_date; button: check=available apply=True, serves 2\.0\.0, previous=1\.0\.0; cli check=up_to_date; rollback=True, serves 1\.0\.0, previous=2\.0\.0; uninstall exit=0 root=absent link=absent entry=absent ~/\.goofi=mine; profiles unchanged; other files written in the home: $'
 say "profiles after: $(hashes)"
 
 bad_archive() {
@@ -318,7 +323,136 @@ if [ "${DOORS_CONTAINERS:-}" = 1 ]; then
 		alpine*) grep -Eq 'x5 install exit=1 ' "$work/log/container.out" || { say "    NOT AS IT MUST BE: [$image] five refused installs"; bad=1; } ;;
 		*) [ "$(wc -l <"$work/log/container.out")" = 1 ] && grep -Eq 'x5 install exit=0; serves 1\.0\.0; apply "ok":true, serves 2\.0\.0; rollback "ok":true, serves 1\.0\.0 previous=2\.0\.0; uninstall exit=0 root=absent link=absent$' "$work/log/container.out" || { say "    NOT AS IT MUST BE: [$image] five whole courses"; bad=1; } ;;
 		esac
+		case $image in
+		alpine*) ;;
+		*)
+			# What xdg-open needs here: the image has it or not, and the package that holds it.
+			say "    [$image] xdg-open in the image: $(docker exec "$name" sh -c 'command -v xdg-open || echo absent'); the package: $(docker exec "$name" sh -c 'if command -v apt-cache >/dev/null; then apt-cache policy xdg-utils 2>/dev/null | sed -n 3p; elif command -v dnf >/dev/null; then dnf -q info xdg-utils 2>/dev/null | grep -E "^(Name|Version|Repository)" | tr -s " " | tr "\n" " "; elif command -v pacman >/dev/null; then pacman -Si xdg-utils 2>/dev/null | grep -E "^(Repository|Version)" | tr -s " " | tr "\n" " "; elif command -v zypper >/dev/null; then zypper -q info xdg-utils 2>/dev/null | grep -E "^(Repository|Version)" | tr -s " " | tr "\n" " "; fi' 2>&1 | head -c 200)"
+			for i in 1 2 3 4 5; do
+				docker exec -u "$uid" -e HOME=/home/gu -e PATH=/usr/local/bin:/usr/bin:/bin "$name" sh /probe/container-open.sh "$base" "$((gport + 20))" "$dl"
+			done | sort | uniq -c | sed "s|^ *|    [$image] goofi open: x|" | tee "$work/log/container-open.out"
+			[ "$(wc -l <"$work/log/container-open.out")" = 1 ] && grep -Eq 'x5 install exit=0, xdg-open: absent; serves 1\.0\.0; says: goofi runs, but the browser did not open \(.*\)\. Open http://127\.0\.0\.1:[0-9]+/ in your browser\.; quit: "ok":true, the launcher ended with 0; uninstall exit=0$' "$work/log/container-open.out" || { say "    NOT AS IT MUST BE: [$image] five starts of goofi open that say the URL"; bad=1; }
+			;;
+		esac
 		docker rm -f "$name" >/dev/null
 	done
+fi
+# Round 14: the icon of the application list. The chain from the click to the page: the desktop
+# reads ~/.local/share/applications/goofi.desktop, runs its Exec (`goofi open`) with no terminal;
+# the launcher serves on port 8700 and runs `xdg-open URL`; xdg-open runs the handler of
+# x-scheme-handler/http. Here an X server (Xvfb), a session bus and a notification server
+# (dunst) stand for the desktop, `gio launch` is the launcher of the desktop that reads the
+# file, and a registered handler that reads the page with curl stands for the browser.
+if [ "$runas" = sudo ]; then
+	say "==== the icon of the application list (Xvfb, a session bus, dunst, a registered browser) ===="
+	for t in desktop-file-validate Xvfb dbus-daemon gio gdbus dunst dunstctl xdg-open xdg-mime; do say "$t: $(command -v "$t" || echo absent) $(dpkg -S "$(command -v "$t" 2>/dev/null || echo none)" 2>/dev/null | cut -d: -f1 | head -1)"; done
+	gport=8700
+	Xvfb :77 -ac -nolisten tcp >"$work/log/xvfb.log" 2>&1 &
+	xvfb=$!
+	for _ in $(seq 1 100); do [ -e /tmp/.X11-unix/X77 ] && break; sleep 0.1; done
+	bus=$(sudo -u gu -H env -i HOME="$uhome" PATH=/usr/bin:/bin dbus-daemon --session --fork --print-address=1 --print-pid=1)
+	bus_address=$(printf '%s\n' "$bus" | sed -n 1p)
+	bus_pid=$(printf '%s\n' "$bus" | sed -n 2p)
+	trap 'kill "$http" "$xvfb" 2>/dev/null; sudo kill "$bus_pid" 2>/dev/null; [ -n "${dunst_pid:-}" ] && sudo kill "$dunst_pid" 2>/dev/null' EXIT
+	# As the user, in the desktop session.
+	asd() { sudo -u gu -H env -i HOME="$uhome" PATH="$1" LANG=C.UTF-8 DISPLAY=:77 DBUS_SESSION_BUS_ADDRESS="$bus_address" XDG_CURRENT_DESKTOP= sh -c "$2"; }
+	asd /usr/bin:/bin 'dunst >"$HOME/dunst.log" 2>&1 & echo $! >"$HOME/dunst.pid"'
+	sleep 1
+	dunst_pid=$(cat "$uhome/dunst.pid")
+	say "X server :77 pid $xvfb; session bus $bus_address pid $bus_pid; dunst pid $dunst_pid, the server says: $(asd /usr/bin:/bin 'gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.GetServerInformation' 2>&1)"
+	# The browser: the handler of http, as an application of the user.
+	sudo -u gu mkdir -p "$uhome/probe" "$uhome/.local/share/applications"
+	sudo -u gu tee "$uhome/probe/browser" >/dev/null <<'BROWSER'
+#!/bin/sh
+curl -s -m 10 -A probe-browser "$1" >/dev/null
+echo "$1" >>"$HOME/probe/browser.log"
+BROWSER
+	sudo chmod 755 "$uhome/probe/browser"
+	printf '[Desktop Entry]\nType=Application\nName=Probe browser\nExec=%s %%u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\nNoDisplay=true\n' "$uhome/probe/browser" | sudo -u gu tee "$uhome/.local/share/applications/probe-browser.desktop" >/dev/null
+	asd /usr/bin:/bin 'xdg-mime default probe-browser.desktop x-scheme-handler/http x-scheme-handler/https'
+	say "the handler of http: $(asd /usr/bin:/bin 'xdg-mime query default x-scheme-handler/http')"
+	# A PATH with no xdg-open: the tools the tell needs, and no more.
+	sudo -u gu mkdir -p "$uhome/probe/no-opener"
+	sudo -u gu ln -sf "$(command -v gdbus)" "$uhome/probe/no-opener/gdbus"
+	reads() { api GET /api/seen | python3 -c 'import json,sys
+try: print(sum(1 for a in json.load(sys.stdin)["seen"] if a.startswith("probe-browser")))
+except Exception: print(0)'; }
+	# Wait until the browser read the page $1 times. Answers the count it saw.
+	read_times() { local n=0; for _ in $(seq 1 120); do n=$(reads); [ "$n" -ge "$1" ] && break; sleep 0.25; done; echo "$n"; }
+	ours() { pgrep -u gu -x "$1" | tr '\n' ' '; }
+	# Wait until no process of goofi of the user runs and the port is free.
+	gone() {
+		for _ in $(seq 1 240); do
+			if [ -z "$(ours goofi)$(ours goofi-app)" ] && ! curl -s -m 2 "$base8700" >/dev/null; then echo gone; return; fi
+			sleep 0.25
+		done
+		echo "left: goofi=$(ours goofi) goofi-app=$(ours goofi-app)"
+	}
+	base8700=http://127.0.0.1:8700/
+	click() { asd "${1:-/usr/bin:/bin}" "setsid /usr/bin/gio launch '$entry' </dev/null >>\"\$HOME/probe/gio.log\" 2>&1"; }
+	# Before each course, and after it whatever it did: no goofi of the user is left.
+	sweep() { for p in $(ours goofi) $(ours goofi-app); do sudo kill -KILL "$p" 2>/dev/null; done; }
+	icon() {
+		local c n out
+		sweep
+		publish v1
+		as "$plain" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+		c="install exit=$?"
+		out=$(desktop-file-validate "$entry" 2>&1)
+		n=$?
+		c="$c validate: ${out:+$(printf '%s' "$out" | tr '\n' ' ') }exit=$n $(grep -c '^Exec=".*/\.local/lib/goofi/goofi" open$' "$entry") Exec line, $(grep -c '^Terminal=false$' "$entry") Terminal=false, icon=$([ -f "$(sed -n 's/^Icon=//p' "$entry")" ] && echo file || echo missing)"
+		click
+		c="$c; click: serves $(serves 1.0.0) console=$(api GET /api/version | field console) page read $(read_times 1)"
+		click
+		n=$(read_times 2)
+		for _ in $(seq 1 40); do [ "$(ours goofi | wc -w)" = 1 ] && break; sleep 0.25; done
+		c="$c; second click: page read $n, launchers $(ours goofi | wc -w)"
+		publish v2
+		c="$c; button: check=$(api POST /api/update/check | field state) apply=$(api POST /api/update/apply | field ok), serves $(serves 2.0.0)"
+		c="$c; rollback=$(api POST /api/update/rollback | field ok), serves $(serves 1.0.0)"
+		c="$c; Quit from the page: $(api POST /api/quit | field ok), $(gone)"
+		click
+		c="$c; click: serves $(serves 1.0.0) page read $(read_times 1)"
+		out=$(as "$withbin" 'goofi quit')
+		c="$c; goofi quit: $(printf '%s' "$out" | field ok), $(gone)"
+		asd /usr/bin:/bin 'dunstctl history-clear'
+		click "$uhome/probe/no-opener"
+		c="$c; click with no xdg-open: serves $(serves 1.0.0)"
+		for _ in $(seq 1 60); do asd /usr/bin:/bin 'dunstctl history' | grep -q 'Open http://127.0.0.1:8700/' && break; sleep 0.25; done
+		c="$c, the notice names the URL $(asd /usr/bin:/bin 'dunstctl history' | grep -c 'Open http://127.0.0.1:8700/ in your browser') time"
+		c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
+		as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
+		c="$c; uninstall exit=$? entry=$([ -e "$entry" ] && echo present || echo absent) icon=$([ -e "$uhome/.local/lib/goofi/goofi.svg" ] && echo present || echo absent)"
+		sweep
+		echo "$c"
+	}
+	five 'the icon of the application list: validate, click, a second click, update and back, Quit, goofi quit, no browser' icon
+	must 'install exit=0 validate: exit=0 1 Exec line, 1 Terminal=false, icon=file; click: serves 1\.0\.0 console=none page read 1; second click: page read 2, launchers 1; button: check=available apply=True, serves 2\.0\.0; rollback=True, serves 1\.0\.0; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; goofi quit: True, gone; click with no xdg-open: serves 1\.0\.0, the notice names the URL 1 time; Quit: True, gone; uninstall exit=0 entry=absent icon=absent$'
+	# BROKEN: an entry that names a terminal value the specification does not know and a quote
+	# that is not closed; an entry whose Exec has no `open` serves, but no page opens.
+	bad_entry() {
+		printf '[Desktop Entry]\nType=Application\nName=goofi\nExec="%s open\nTerminal=maybe\n' "$uhome/.local/lib/goofi/goofi" >"$work/bad.desktop"
+		desktop-file-validate "$work/bad.desktop" >/dev/null 2>&1
+		echo "BROKEN entry file: validate exit=$?"
+	}
+	five 'BROKEN: an entry file with an open quote and Terminal=maybe' bad_entry
+	must 'validate exit=1$'
+	no_open() {
+		local c
+		sweep
+		publish v1
+		as "$plain" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+		sudo -u gu sed -i 's/" open$/"/' "$entry"
+		click
+		c="BROKEN Exec with no open: serves $(serves 1.0.0)"
+		c="$c page read $(read_times 1)"
+		c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
+		as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
+		sweep
+		echo "$c"
+	}
+	five 'BROKEN: the entry runs `goofi` with no `open`' no_open
+	must 'serves 1\.0\.0 page read 0; Quit: True, gone$'
+	sudo rm -rf "$uhome/probe" "$uhome/dunst.pid" "$uhome/dunst.log"
 fi
 exit "$bad"
