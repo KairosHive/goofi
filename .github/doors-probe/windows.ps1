@@ -21,6 +21,7 @@ $appDir = Join-Path $env:LOCALAPPDATA 'Programs\goofi'
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
 
 function Say([string]$text) { Write-Host $text }
+function Step([string]$text) { Write-Host "$((Get-Date).ToString('HH:mm:ss')) $text" }
 function Clean([string]$text) { ($text -replace '[^\x20-\x7E\r\n]', '' -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^[-\\|/ ]+$' -and $_ -notmatch '^[0-9.]+ [KM]B / ' }) -join ' / ' }
 function Hex($code) { if ($code -is [string]) { return $code }; '0x{0:X8}' -f ([int64]$code -band 0xFFFFFFFFL) }
 
@@ -42,7 +43,6 @@ Say "winget on PATH: $(if ($wg) { $wg.Source } else { 'no' }); App Installer pac
 if (-not $wg) {
     Say 'winget is absent: install it with the Microsoft.WinGet.Client module (Repair-WinGetPackageManager)'
     $t0 = Get-Date
-    Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
     Install-Module -Name Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery -AllowClobber 2>&1 | Out-Null
     Import-Module Microsoft.WinGet.Client
     Repair-WinGetPackageManager -Latest -Force 2>&1 | ForEach-Object { Say "    $_" }
@@ -109,11 +109,15 @@ function Basic([string]$line, [int]$seconds = 300) {
 }
 
 Say '==== a process with no administrator right ===='
-$r = Basic 'whoami /groups /fo csv /nh & whoami /priv /fo csv /nh' 60
-$adm = ($r.out -split "`r?`n" | Where-Object { $_ -match 'BUILTIN\\Administrators' }) -join ''
+$r = Basic 'whoami /groups /fo csv /nh' 60
+$adm = ($r.out -split "`r?`n" | Where-Object { $_ -match 'S-1-5-32-544' }) -join ''
 $il = ($r.out -split "`r?`n" | Where-Object { $_ -match 'Mandatory Label' }) -join ''
-$priv = @($r.out -split "`r?`n" | Where-Object { $_ -match '^"Se' }).Count
+$rp = Basic 'whoami /priv /fo csv /nh' 60
+$priv = @($rp.out -split "`r?`n" | Where-Object { $_ -match '^"Se' } | ForEach-Object { ($_ -split '","')[0].Trim('"') }) -join ' '
 Say "basic user: exit=$($r.code); Administrators: $adm; integrity: $il; privileges: $priv"
+$ra = (& whoami.exe /groups /fo csv /nh | Where-Object { $_ -match 'S-1-5-32-544|Mandatory Label' }) -join ' '
+$rq = @(& whoami.exe /priv /fo csv /nh).Count
+Say "this process, for comparison: $ra; privileges: $rq"
 $script:basic = ($r.code -eq 0) -and ($adm -match 'deny only')
 $r2 = Basic "mkdir `"$env:ProgramFiles\goofi-probe-admin-test`"" 60
 Say "basic user makes a folder in Program Files: exit=$($r2.code) $((Clean $r2.out))"
@@ -128,8 +132,12 @@ function WG([string[]]$a, [int]$seconds = 300) {
         $quoted = ($a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
         return Basic "`"$winget`" $quoted --disable-interactivity" $seconds
     }
-    $o = (& $winget @a --disable-interactivity 2>&1 | Out-String)
-    @{ code = $LASTEXITCODE; out = $o }
+    $script:bn++
+    $n = $script:bn
+    $p = Start-Process -FilePath $winget -ArgumentList (@($a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) + '--disable-interactivity') -PassThru -WindowStyle Hidden -RedirectStandardOutput "$w\basic\$n.out" -RedirectStandardError "$w\basic\$n.err"
+    $null = $p.Handle
+    if (-not $p.WaitForExit($seconds * 1000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; return @{ code = "no end in $seconds s"; out = (Get-Content "$w\basic\$n.out" -Raw) } }
+    @{ code = $p.ExitCode; out = (Get-Content "$w\basic\$n.out" -Raw) }
 }
 
 Say '==== releases, installers, manifests ===='
@@ -167,13 +175,14 @@ $admIss = "$w\goofi-admin.iss"
 (Get-Content "$proto\windows\goofi.iss" -Raw) -replace 'PrivilegesRequired=lowest', 'PrivilegesRequired=admin' -replace '\{localappdata\}\\Programs\\goofi', '{autopf}\goofi-admin' -replace 'AppId=goofi', 'AppId=goofi-admin' -replace 'OutputBaseFilename=goofi-', 'OutputBaseFilename=goofi-admin-' | Set-Content $admIss
 Setup '1.0.0' $admIss
 
-function Manifest([string]$dir, [string]$version, [string]$sha, [string]$installerType = 'inno') {
+function Manifest([string]$dir, [string]$version, [string]$sha, [string]$installerType = 'inno', [string]$schema = '1.10.0') {
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $mv = 'ManifestVersion: 1.10.0'
-    Set-Content "$dir\$id.yaml" "PackageIdentifier: $id`nPackageVersion: $version`nDefaultLocale: en-US`nManifestType: version`n$mv"
-    Set-Content "$dir\$id.locale.en-US.yaml" "PackageIdentifier: $id`nPackageVersion: $version`nPackageLocale: en-US`nPublisher: goofi`nPackageName: goofi`nLicense: AGPL-3.0-only`nShortDescription: Real-time node-based platform for biosignals, audio and graphics.`nManifestType: defaultLocale`n$mv"
+    $mv = "ManifestVersion: $schema"
+    $h = { param($t) "# yaml-language-server: `$schema=https://aka.ms/winget-manifest.$t.$schema.schema.json`n" }
+    Set-Content "$dir\$id.yaml" "$(& $h 'version')PackageIdentifier: $id`nPackageVersion: $version`nDefaultLocale: en-US`nManifestType: version`n$mv"
+    Set-Content "$dir\$id.locale.en-US.yaml" "$(& $h 'defaultLocale')PackageIdentifier: $id`nPackageVersion: $version`nPackageLocale: en-US`nPublisher: goofi`nPackageName: goofi`nLicense: AGPL-3.0-only`nShortDescription: Real-time node-based platform for biosignals, audio and graphics.`nManifestType: defaultLocale`n$mv"
     Set-Content "$dir\$id.installer.yaml" @"
-PackageIdentifier: $id
+$(& $h 'installer')PackageIdentifier: $id
 PackageVersion: $version
 InstallerType: $installerType
 Scope: user
@@ -195,6 +204,7 @@ foreach ($v in '1.0.0', '2.0.0', '3.0.0') { Manifest "$w\m\$v" $v (Get-FileHash 
 # BROKEN: the hash of another file; an installer type that does not exist.
 Manifest "$w\m\badhash" '1.0.0' (Get-FileHash "$w\www\setup\goofi-2.0.0-setup.exe" -Algorithm SHA256).Hash
 Manifest "$w\m\badtype" '1.0.0' (Get-FileHash "$w\www\setup\goofi-1.0.0-setup.exe" -Algorithm SHA256).Hash 'innosetup'
+Manifest "$w\m\schema-1.28.0" '1.0.0' (Get-FileHash "$w\www\setup\goofi-1.0.0-setup.exe" -Algorithm SHA256).Hash 'inno' '1.28.0'
 
 $http = Start-Process python -ArgumentList '-m', 'http.server', '--bind', '127.0.0.1', '--directory', "$w\www", "$port" -PassThru -WindowStyle Hidden -RedirectStandardError "$w\log\http.err" -RedirectStandardOutput "$w\log\http.out"
 foreach ($i in 1..40) { try { Invoke-WebRequest "$base/dist/" -UseBasicParsing -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep -Milliseconds 250 } }
@@ -202,7 +212,7 @@ foreach ($i in 1..40) { try { Invoke-WebRequest "$base/dist/" -UseBasicParsing -
 if (-not $winget) { Stop-Process -Id $http.Id -Force; exit 0 }
 
 Say '==== winget validate ===='
-foreach ($v in '1.0.0', 'badtype') { $o = (& $winget validate --manifest "$w\m\$v" --disable-interactivity 2>&1 | Out-String); Say "validate $v : exit=$(Hex $LASTEXITCODE) $((Clean $o))" }
+foreach ($v in '1.0.0', 'schema-1.28.0', 'badtype') { $o = (& $winget validate --manifest "$w\m\$v" --disable-interactivity 2>&1 | Out-String); Say "validate $v : exit=$(Hex $LASTEXITCODE) $((Clean $o))" }
 
 Say '==== the test-only setting ===='
 $o = (& $winget install --manifest "$w\m\1.0.0" --disable-interactivity --accept-package-agreements 2>&1 | Out-String)
@@ -257,58 +267,68 @@ function Row {
 }
 function Last([string]$text) { $t = Clean $text; if ($t.Length -gt 160) { '...' + $t.Substring($t.Length - 160) } else { $t } }
 
-function Cycle([bool]$show) {
+function Cycle([int]$i) {
+    $show = $i -eq 1
+    Step "cycle $i`: winget install"
     Publish 'v1.0.0'
     $r = WG @('install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--log', "$w\log\winget-install.log")
     $c = "install exit=$(Hex $r.code)"
     if ($show) { Say "    winget install said: $(Last $r.out)" }
     $c += " current=$(Current) shown=$(Shown) folder=$(Test-Path "$appDir\goofi.exe") HKLM-key=$(Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\goofi_is1')"
+    Step "cycle $i`: list"
     $c += "; list: $(Row)"
+    Step "cycle $i`: start, update"
     Start-Goofi
     $c += "; serves $(Serves '1.0.0' 30)"
     Publish 'v2.0.0'
     $chk = Api 'POST' '/api/update/check'
     $ap = Api 'POST' '/api/update/apply'
     $c += "; button: check=$($chk.state) apply=$($ap.ok), serves $(Serves '2.0.0'), shown=$(Shown)"
+    Stop-Goofi
+    Step "cycle $i`: list, upgrade"
     $c += "; list: $(Row)"
     $r = WG @('upgrade', '--accept-source-agreements') 240
     $c += "; upgrade lists goofi=$([bool]($r.out -match 'goofi'))"
-    $r = WG @('upgrade', '--manifest', "$w\m\1.0.0", '--silent', '--accept-package-agreements') 120
+    if ($show) { Say "    winget upgrade said: $(Last $r.out)" }
+    $r = WG @('upgrade', '--manifest', "$w\m\1.0.0", '--silent', '--accept-package-agreements') 200
     $c += "; upgrade to OLDER 1.0.0: exit=$(Hex $r.code) current=$(Current) shown=$(Shown)"
     if ($show) { Say "    winget upgrade --manifest 1.0.0 said: $(Last $r.out)" }
-    $r = WG @('upgrade', '--manifest', "$w\m\2.0.0", '--silent', '--accept-package-agreements') 120
-    $c += "; upgrade to SAME 2.0.0: exit=$(Hex $r.code)"
+    $r = WG @('upgrade', '--manifest', "$w\m\2.0.0", '--silent', '--accept-package-agreements') 200
+    $c += "; upgrade to SAME 2.0.0: exit=$(Hex $r.code) current=$(Current)"
     if ($show) { Say "    winget upgrade --manifest 2.0.0 said: $(Last $r.out)" }
-    Stop-Goofi
     # BROKEN: an updater that does not write DisplayVersion. winget then sees 1.0.0 and offers
-    # the 2.0.0 that already runs.
+    # the 2.0.0 that is already current.
+    Step "cycle $i`: BROKEN DisplayVersion"
     & reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\goofi_is1' /v DisplayVersion /t REG_SZ /d 1.0.0 /f | Out-Null
     $c += "; BROKEN shown=1.0.0: list: $(Row)"
-    $r = WG @('upgrade', '--manifest', "$w\m\2.0.0", '--silent', '--accept-package-agreements')
+    $r = WG @('upgrade', '--manifest', "$w\m\2.0.0", '--silent', '--accept-package-agreements') 200
     $c += ", upgrade to 2.0.0: exit=$(Hex $r.code) current=$(Current) shown=$(Shown)"
     if ($show) { Say "    BROKEN: winget upgrade --manifest 2.0.0 said: $(Last $r.out)" }
-    # winget upgrades to a newer version when the user asks: the installer of 3.0.0 runs, and
-    # the launcher tries 3.0.0 at the next start.
-    $r = WG @('upgrade', '--manifest', "$w\m\3.0.0", '--silent', '--accept-package-agreements')
-    $c += "; upgrade to NEWER 3.0.0: exit=$(Hex $r.code) shown=$(Shown)"
+    # The user asks winget for a newer version: the installer of 3.0.0 runs, the launcher tries
+    # 3.0.0 at the next start.
+    Step "cycle $i`: upgrade to 3.0.0"
+    $r = WG @('upgrade', '--manifest', "$w\m\3.0.0", '--silent', '--accept-package-agreements') 200
+    $c += "; upgrade to NEWER 3.0.0: exit=$(Hex $r.code)"
     Start-Goofi
-    $c += ", serves $(Serves '3.0.0')"
+    $c += ", serves $(Serves '3.0.0'), shown=$(Shown)"
     Stop-Goofi
-    $r = WG @('uninstall', '--manifest', "$w\m\3.0.0", '--silent', '--accept-source-agreements')
+    Step "cycle $i`: uninstall"
+    $r = WG @('uninstall', '--manifest', "$w\m\3.0.0", '--silent', '--accept-source-agreements') 200
     $c += "; uninstall exit=$(Hex $r.code)"
     if ($show) { Say "    winget uninstall said: $(Last $r.out)" }
-    foreach ($i in 1..60) { if (-not (Test-Path $appDir)) { break }; Start-Sleep -Milliseconds 500 }
+    foreach ($k in 1..60) { if (-not (Test-Path $appDir)) { break }; Start-Sleep -Milliseconds 500 }
     $left = @(Get-ChildItem $appDir -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($appDir.Length + 1) })
     $c += " folder=$(Test-Path $appDir) files-left=$($left.Count)$(if ($left.Count) { ' (' + ($left -join ' ') + ')' }) key=$(Test-Path $arpKey) list: $(Row)"
+    if (Test-Path "$appDir\unins000.exe") { Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null }
     $c
 }
 
 Say '==== the door: winget install, start, update, upgrade, uninstall (5 cycles) ===='
-$courses = foreach ($i in 1..5) { Cycle ($i -eq 1) }
+$courses = foreach ($i in 1..5) { Cycle $i }
 $courses | Group-Object | ForEach-Object { Say "[winget cycle] x$($_.Count) $($_.Name)" }
 
 function Bad-Hash {
-    $r = WG @('install', '--manifest', "$w\m\badhash", '--scope', 'user', '--silent', '--accept-package-agreements')
+    $r = WG @('install', '--manifest', "$w\m\badhash", '--scope', 'user', '--silent', '--accept-package-agreements') 200
     "BROKEN hash: exit=$(Hex $r.code) folder=$(Test-Path $appDir) says: $(Last $r.out)"
 }
 @(foreach ($i in 1..5) { Bad-Hash }) | Group-Object | ForEach-Object { Say "[winget wrong hash] x$($_.Count) $($_.Name)" }
