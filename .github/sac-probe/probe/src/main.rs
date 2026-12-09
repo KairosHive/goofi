@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+mod wldp;
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let what = args.get(1).map(String::as_str).unwrap_or("");
@@ -17,6 +19,7 @@ fn main() {
         "jit-raw" => jit_raw(),
         "wasmfile" => wasmfile(arg),
         "node" => node(arg),
+        "wldp" => wldp::run(&args[2..]),
         "rawmap" => rawmap(false),
         "rawmap-jit" => rawmap(true),
         other => Err(format!("unknown probe `{other}`")),

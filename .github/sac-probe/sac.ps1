@@ -290,6 +290,9 @@ function Sysroot { (& rustc --print sysroot | Out-String).Trim() }
 # A node as native objects linked in memory: ObjNode-Prepare, ObjNode-Run.
 . "$here\objnode\win\sac-fragment.ps1"
 
+# The trust gate's question to Windows about a file of node source: Wldp-Fixtures, Wldp.
+. "$here\gate\sac-gate-fragment.ps1"
+
 # One part of a stage that must not end the stage when it fails.
 function Part([string]$label, [scriptblock]$body) {
     try { & $body } catch { Say "[$label] FAILED :: $($_.Exception.Message)" }
@@ -550,6 +553,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     Show-Options $xml
     Part 'update: prepare' { Update-Prepare }
     Part 'objnode: prepare' { ObjNode-Prepare }
+    Part 'gate: fixtures' { Wldp-Fixtures }
 }
 
 'baseline' {
@@ -573,6 +577,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     }
     Part 'update: no policy' { Update-Enforce }
     Part 'objnode: no policy' { ObjNode-Run 'baseline' }
+    Part 'gate: no policy' { Wldp 'no policy' }
 }
 
 'audit' {
@@ -747,6 +752,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Install 'hook' 5
         Part 'update: enforced' { Update-Enforce }
         Part 'objnode: enforced' { ObjNode-Run 'enforced' }
+        Part 'gate: enforced' { Wldp 'enforced, script enforcement off' }
 
         # The example policy asks Microsoft's cloud whether a file is known good (the
         # Intelligent Security Graph); the stand-in did not, so far. With it on: which unsigned
@@ -794,6 +800,7 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         Five 'script enforcement on: a piped script that calls .NET' { & powershell.exe -NoProfile -Command "iex '[System.IO.Path]::GetTempPath().Length -gt 0'" }
         Five 'script enforcement on: an unsigned script file' { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$out\hello.ps1" }
         Five 'script enforcement on: cmd runs a batch line' { & cmd.exe /c 'echo batch-ran' }
+        Part 'gate: enforced, script enforcement on' { Wldp 'enforced, script enforcement on' }
         Set-Opt $xml 'Disabled:Script Enforcement' $true
     } finally {
         Deploy $true '1.0.0.4'
@@ -840,6 +847,17 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
         if (-not @($controlRows | Where-Object { $_.File -like '*probe.exe' }).Count) {
             Say 'msaudit: NO event for the unsigned host: the policy is not active on this machine, and the lines below say nothing'
         }
+
+        # The node loader under Microsoft's rules. EXPECTED: events name the two PE files of the
+        # test signer (objhost.exe, probe_rt.dll), and no event names an object file: the node's
+        # code is never a file that Windows judges.
+        Part 'objnode: msaudit' {
+            $tn = Get-Date
+            Say '==== msaudit: a node as native objects, linked in memory ===='
+            Five 'msaudit: the host links the objects in memory and calls the node' { & "$out\objnode\bin\objhost.exe" obj "$out\objnode\bin\probe_rt.dll" "$out\objnode\baseline-probe" }
+            Show-Events $tn 'objnode' | Out-Null
+        }
+        Part 'gate: msaudit' { Wldp 'msaudit' }
 
         $t1 = Get-Date
         Say '==== msaudit: the stock toolchain of rustup and the Python of python.org ===='
