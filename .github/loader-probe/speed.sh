@@ -1,4 +1,4 @@
-# r11/U: the second part of probe.sh (sourced by it): the speed of today's loader and of the
+# r11/U, r12/V: the second part of probe.sh (sourced by it): the speed of today's loader and of the
 # proposed one, in one process. See speed/src/main.rs for the rows and the arms.
 #
 # Both loaders are built into one program: the `objload` of the copy `old` under the package name

@@ -1,4 +1,4 @@
-//! r11/U: the speed of two loaders in one process, against one runtime library.
+//! r11/U, r12/V: the speed of two loaders in one process, against one runtime library.
 //!
 //! `speed <runtime library> <row>...` where a row is
 //!   `load,<label>,<node directory>,<grant>,<libraries or ->,<rounds>`
@@ -134,12 +134,7 @@ macro_rules! loader {
     };
 }
 
-// Today's `Libraries::open` takes the import records of the archives on Windows alone; the
-// proposed one takes them on every system.
-#[cfg(windows)]
 loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records));
-#[cfg(not(windows))]
-loader!(Old, objload_old, "old", |names, _records| objload_old::Libraries::open(names));
 loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records));
 
 fn median(mut v: Vec<f64>) -> f64 {

@@ -1,9 +1,10 @@
 name: Loader probe
 
-# A study, not a gate (r11/U): the node cases of the object loader, the same list and the same
-# lines on every system, for today's three parallel loaders and for the one loader that replaces
-# them. It builds .github/sac-probe/objnode with the patches of .github/loader-probe applied to
-# copies. Removed when the study ends; its findings are in roadmap/distribution.md.
+# A study, not a gate (r11/U, r12/V): the node cases of the object loader, the same list and the
+# same lines on every system, for today's loader and for the proposed one (three readers of one
+# model, one plan). It builds .github/sac-probe/objnode as it is and with the patch of
+# .github/loader-probe applied to a copy. Removed when the study ends; its findings are in
+# roadmap/distribution.md.
 on:
   push:
     branches: ['claude/affectionate-albattani-giwcir']

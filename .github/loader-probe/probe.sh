@@ -1,12 +1,11 @@
 #!/bin/bash
-# r11/U: the loader probe. A study, not a gate: the node cases of the object loader, the same
-# list and the same lines on Linux, Windows and macOS, for today's loader and for the one loader
-# that replaces its three parallel ones.
+# r11/U, r12/V: the loader probe. A study, not a gate: the node cases of the object loader, the
+# same list and the same lines on Linux, Windows and macOS, for today's loader (three format
+# files, each a whole pipeline) and for the proposed one (three readers of one model, one plan).
 #
-# The script copies .github/sac-probe/objnode twice. `old` gets tooling.patch alone: the test
-# driver `parity` (objnode/win/parity), `objhost reload` and the node of the reload case. `new`
-# gets tooling.patch and loader.patch (the proposed loader), when that file exists. Each copy is
-# built with one cargo call and its `parity` runs every case five times.
+# The script copies .github/sac-probe/objnode twice. `old` is the copy as it is. `new` gets
+# loader.patch (the proposed loader), when that file exists. Each copy is built with one cargo
+# call and its `parity` (objnode/win/parity) runs every case five times.
 #
 # How to read the output:
 #   OLD PARITY <case> | x5 | exit=<code> | <answer>     a case of today's loader
@@ -80,15 +79,13 @@ esac
 if [ "$part" = speed ]; then
     # The speed part builds the copy `new` alone; it takes the loader's sources of `old`.
     cp -R "$root/.github/sac-probe/objnode" "$w/old"
-    (cd "$w/old" && git apply --whitespace=nowarn "$here/tooling.patch")
-    echo "patch: old: git apply tooling.patch exit=$?"
 else
-    prepare old tooling.patch
+    prepare old
 fi
 have_new=0
 if [ -s "$here/loader.patch" ]; then
     have_new=1
-    prepare new tooling.patch loader.patch
+    prepare new loader.patch
 fi
 
 if [ "$part" = parity ]; then
