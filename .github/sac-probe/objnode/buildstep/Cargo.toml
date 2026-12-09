@@ -1,0 +1,8 @@
+[package]
+name = "buildstep"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Compile one node file to objects with one rustc call, and refuse a node that read outside its directory and the SDK, or read the environment, while it compiled."
+
+[workspace]

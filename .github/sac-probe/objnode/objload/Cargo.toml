@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 description = "Link one relocatable object, made by goofi's own rustc from a node file, into this process."
 
+[dependencies]
+# The names of std's symbols as a person reads them, for the capability classes.
+rustc-demangle = "0.1"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

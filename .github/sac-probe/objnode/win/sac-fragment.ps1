@@ -26,7 +26,14 @@
 #     [objnode: BROKEN no unwind table]        x5 exit=(not 0): the first panic ends the process
 #     [objnode: BROKEN the node as a DLL]      x5 exit=1 :: FAILED: Windows did not load ...: os error 4551
 #     [objnode: BROKEN runtime DLL unsigned]   x5 exit=1 :: FAILED: the runtime library: LoadLibraryExW(...): os error 4551
-#     [objnode: BROKEN object of another build] x5 exit=1 :: FAILED: the link in memory: `probe_rt_tag_v0` is neither a symbol ...
+#     [objnode: BROKEN object of another build] x5 exit=1 :: FAILED: the link in memory: the object was compiled for the
+#                                              runtime build `probe_rt_tag_v0`; this runtime is `probe_rt_tag_<32 hex>`
+#     [objnode: grant none, the control that uses C]  x5 exit=0 :: REFUSED: the node asks for C (...) and the grant holds `none`
+#     [objnode: grant C, the control that uses C]     x5 exit=0 :: LOADED asks `C` grant `C`: call [0] -> [N]
+#                                              (files: the entries of the directory; network 1.0; processes 3.0;
+#                                              environment 1.0; threads 5050.0; time 1.0; stdio 1.0 after "uses stdio")
+#     [objnode: grant all, the control that uses hooks|global|exit] x5 exit=0 :: REFUSED: the node asks for C,
+#                                              which no grant holds (...)
 #     [objnode: REFUSAL own thread_local]      x5 exit=1 :: FAILED: the link in memory: the object has section `.tls$` ...
 #     [objnode: own thread_local, emulated TLS] x5 exit=0 :: linked N object(s): ... a[...] -> [1001.0]; ... b[1.0] -> [1008.0] :: unloaded
 #     [objnode: host built with Control Flow Guard ...] x5 exit=0 :: the same answer as the plain host
@@ -38,13 +45,20 @@
 #     [... BROKEN objects without the catch continuation table] x5 exit=-1073740791: Windows ends a
 #                                              process that continues after a `catch` at an address
 #                                              in memory no image owns (run 14 measured this)
-#     [... objects with the catch continuation table] x5 exit=0 :: the same answer as the plain host
-#     [objnode: mitigation DynamicCode: ...]   x5 exit=1 :: FAILED: the link in memory: VirtualProtect ...
+#     [... objects with the catch continuation table] x5 exit=-1073740791 (run 17): the registration
+#                                              a process makes for itself is refused (os error 5)
+#     [... the shadow stack policy of the process] x5 exit=0 :: shadow stack policy 0xN [the names of its bits]
+#     [... objects with the table, registered by a second process] the question of this run. The first
+#                                              line is printed before the node runs: the policy, the
+#                                              answer to this process and to the second process. If
+#                                              the node's answer follows, the remedy works
+#     [objnode: mitigation BlockDynamicCode: ...] x5 exit=1 :: FAILED: the link in memory: VirtualProtect ...
 #   If the proposed path fails, the line names the step:
 #     "REFUSED :: ..."                          Windows did not start rustc.exe or objhost.exe at all
 #     "FAILED: the runtime library: ... os error N"   the signed runtime DLL did not load (4551: the policy)
-#     "FAILED: the link in memory: `NAME` is neither a symbol ..."   a symbol the loader's list lacks:
-#                                              add NAME to `system_symbol` in objload/src/lib.rs after review
+#     "FAILED: the link in memory: the node asks for unknown, which no grant holds (NAME) ..."   an import
+#                                              that no class of objload/src/caps.rs names:
+#                                              review NAME, then add it to its class there
 #     "FAILED: the link in memory: VirtualProtect: os error N"       the policy refused executable memory
 #     "FAILED: the link in memory: RtlAddFunctionTable ..."          the unwind table was refused
 #     "in reach of the runtime Some(false)"     no free memory within 1.75 GiB of the runtime DLL was found
@@ -61,6 +75,16 @@ $objnode = "$out\objnode"
 function ObjNode-Build([string]$wrapper, [string]$name, [string]$sdk, [string[]]$externs, [string]$dir, [string[]]$more = @()) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     Get-ChildItem $dir -File | Remove-Item -Force
+    # The build tag: a wrapper names `probe_rt_tag_BUILD`, and the build step writes there the tag
+    # of the runtime the node is for (`objhost tag`): goofi_rt.dll for goofi's SDK, else probe_rt.dll.
+    if (Select-String -Path $wrapper -SimpleMatch 'probe_rt_tag_BUILD' -Quiet) {
+        $rtFor = if ($sdk -like '*goofi-sdk') { "$objnode\bin\goofi_rt.dll" } else { "$objnode\bin\probe_rt.dll" }
+        $tag = & "$objnode\bin\objhost.exe" tag $rtFor
+        $nodeDir = (Split-Path $wrapper) -replace '\\', '/'
+        $text = (Get-Content -Raw $wrapper).Replace('probe_rt_tag_BUILD', $tag) -replace '#\[path = "(?![A-Za-z]:|/)', "#[path = `"$nodeDir/"
+        $wrapper = "$dir.wrap.rs"
+        Set-Content -NoNewline $wrapper $text
+    }
     $ext = foreach ($e in $externs) { '--extern'; "$e=$((Get-ChildItem $sdk -Filter "lib$e-*.rlib" | Select-Object -First 1).FullName)" }
     $saved = $env:PATH
     $env:PATH = "$env:SystemRoot\System32"
@@ -173,6 +197,8 @@ goofi-core = { path = "$repo/backend/goofi-core" }
 rustfft = "6.4.1"
 realfft = "3"
 libm = "0.2"
+[features]
+counted-threads = []
 [profile.release]
 opt-level = 3
 debug = false
@@ -180,6 +206,8 @@ panic = "unwind"
 [workspace]
 "@
         Copy-Item "$objnodeSrc\rt\src\emutls.rs" "$objnode\goofi-rt\src" -Force
+        Copy-Item "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
+        Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
         (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
         $env:RUSTFLAGS = '-C target-feature=+crt-static'
         $env:CARGO_TARGET_DIR = "$objnode\tg"
@@ -237,10 +265,20 @@ function ObjNode-Run([string]$when) {
     Five 'objnode: one rustc call: the probe node with the catch continuation table' { ObjNode-Build "$objnodeSrc\node\probe_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probe-ehcont" @('-Z', 'ehcont-guard') }
     Five 'objnode: objects with the catch continuation table (-Z ehcont-guard)' { & $hostExe obj $rt "$objnode\$when-probe-ehcont" }
 
+    # The capability gate (objload::caps): one control node for each class. Without its grant the
+    # node is refused before any memory is mapped; with it the node runs. No grant holds `hooks`,
+    # `global` or `exit`: those three are refused under `all` too.
+    $own = [ordered]@{ files = 'files'; network = 'network'; processes = 'processes'; environment = 'environment'; threads = 'threads,environment,stdio'; time = 'time'; stdio = 'stdio'; hooks = 'all'; global = 'all'; exit = 'all' }
+    foreach ($class in $own.Keys) {
+        Five "objnode: one rustc call: the control that uses $class" { ObjNode-Build "$objnodeSrc\node\uses_wrap.rs" 'uses' "$objnode\sdk" @('probe_sdk') "$objnode\$when-uses-$class" @('--cfg', "uses_$class") }
+        Five "objnode: grant none, the control that uses $class" { & $hostExe grant none $rt "$objnode\$when-uses-$class" }
+        Five "objnode: grant $($own[$class]), the control that uses $class" { & $hostExe grant $own[$class] $rt "$objnode\$when-uses-$class" }
+    }
+
     # Process mitigations of Windows. EXPECTED: Control Flow Guard answers as the plain host. With
     # shadow stacks a `catch` in the node needs its continuation address registered: the objects
-    # without the table are the broken variant. Arbitrary Code Guard (DynamicCode) must FAIL at
-    # VirtualProtect, and goofi never turns it on for itself.
+    # without the table are the broken variant. Arbitrary Code Guard (BlockDynamicCode) must FAIL
+    # at VirtualProtect, and goofi never turns it on for itself.
     if (Test-Path "$objnode\bin\objhost-cfg.exe") {
         Five 'objnode: host built with Control Flow Guard links and calls the node' { & "$objnode\bin\objhost-cfg.exe" obj $rt "$objnode\$when-probe" }
     }
@@ -250,7 +288,12 @@ function ObjNode-Run([string]$when) {
         Five "objnode: ${tag}: a node that catches no panic" { & $exe obj $rt "$objnode\$when-probestatic" }
         Five "objnode: ${tag}: BROKEN objects without the catch continuation table" { & $exe obj $rt "$objnode\$when-probe" }
         Five "objnode: ${tag}: objects with the catch continuation table" { & $exe obj $rt "$objnode\$when-probe-ehcont" }
+        # Run 17: Windows refuses the registration a process makes for itself (os error 5). The
+        # same objects, with the addresses registered by a second process before the node runs.
+        Five "objnode: ${tag}: the shadow stack policy of the process" { & $exe shadow }
+        Five "objnode: ${tag}: objects with the table, registered by a second process" { & $exe obj-helper $rt "$objnode\$when-probe-ehcont" }
     }
+    & $cases $hostExe 'no mitigation'
     if (Test-Path "$objnode\bin\objhost-cet.exe") {
         & $cases "$objnode\bin\objhost-cet.exe" 'host marked /CETCOMPAT'
     }
@@ -258,9 +301,11 @@ function ObjNode-Run([string]$when) {
     # Set-ProcessMitigation failed ("Invalid input parameters") and left the mitigation set.
     $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\objhost.exe'
     Remove-Item $ifeo -Recurse -Force -ErrorAction SilentlyContinue
-    foreach ($m in 'UserShadowStack', 'UserShadowStackStrictMode', 'DynamicCode') {
+    # Strict mode is an addition to UserShadowStack: alone it sets nothing (run 17).
+    foreach ($names in @('UserShadowStack'), @('UserShadowStack', 'UserShadowStackStrictMode'), @('BlockDynamicCode')) {
+        $m = $names -join '+'
         try {
-            Set-ProcessMitigation -Name objhost.exe -Enable $m -ErrorAction Stop
+            Set-ProcessMitigation -Name objhost.exe -Enable $names -ErrorAction Stop
             $set = (Get-ItemProperty $ifeo -ErrorAction SilentlyContinue).MitigationOptions
             Say "objnode: mitigation $m set for objhost.exe: MitigationOptions=$(if ($null -ne $set) { (@($set) | ForEach-Object { '{0:x2}' -f $_ }) -join '' } else { 'NOT FOUND in the registry' })"
             & $cases $hostExe "mitigation $m"
@@ -279,7 +324,7 @@ function ObjNode-Run([string]$when) {
             $name = "$($node[0])_$($node[1])".ToLower()
             $wrapper = "$objnode\wrap-$name.rs"
             $path = "$repo\node-bundles\$($node[0])\$($node[1]).rs" -replace '\\', '/'
-            Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::$($node[0])::cdylib!(node, `"$($node[0])`", `"probe-sdk-hash`");"
+            Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::$($node[0])::cdylib!(node, `"$($node[0])`", `"probe-sdk-hash`");`nextern `"C`" {`n    #[link_name = `"probe_rt_tag_BUILD`"]`n    static RT_TAG: u8;`n}`n#[used]`nstatic RT_TAG_REF: &u8 = unsafe { &RT_TAG };"
             Five "objnode: one rustc call, $name" { ObjNode-Build $wrapper $name "$objnode\goofi-sdk" @('goofi_sdk', 'goofi_core', 'rustfft', 'realfft', 'libm') "$objnode\$when-$name" }
             Five "objnode: signed host links and calls $name" { & $hostExe goofi "$objnode\bin\goofi_rt.dll" "$objnode\$when-$name" }
         }

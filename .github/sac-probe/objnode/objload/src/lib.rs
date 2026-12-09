@@ -13,9 +13,12 @@
 //! - `coff`: Windows, x86-64 and ARM64
 //! - `macho`: macOS, x86-64 and ARM64
 
+pub mod caps;
 pub mod coff;
+mod directives;
 pub mod elf;
 pub mod macho;
+pub mod trace;
 
 #[cfg(target_os = "linux")]
 mod tls;
@@ -28,6 +31,9 @@ pub use coff::os::{Image, Runtime};
 
 #[cfg(target_os = "macos")]
 pub use macho::os::{Image, Runtime};
+
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub use caps::{load, load_with};
 
 /// The processor an object is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -196,45 +202,12 @@ pub(crate) mod a64 {
 }
 
 /// The symbols a node object may take from outside the runtime library: the C functions that
-/// rustc and LLVM emit calls to (memory, math, unwinding, thread-local access, atomics). Anything
-/// else is a refusal: an object that names `system` or `dlopen` did not come from a safe node
-/// file. `name` is the C name (a Mach-O object's leading underscore removed).
+/// rustc and LLVM emit calls to (memory, math, unwinding, thread-local access, atomics), and the
+/// few that std's inline code calls for a capability. Anything else is a refusal: an object that
+/// names `system` or `dlopen` did not come from a safe node file. `name` is the C name (a Mach-O
+/// object's leading underscore removed). The list and the class of each name: [`caps::c_symbol`].
 pub fn system_symbol(name: &str, system: System) -> bool {
-    const EXACT: &[&str] = &[
-        "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen",
-        "_Unwind_Resume", "__tls_get_addr", "__emutls_get_address",
-        // compiler-rt builtins that LLVM calls by name
-        "__powisf2", "__powidf2", "__divti3", "__modti3", "__udivti3", "__umodti3", "__muloti4",
-        "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf", "__fixsfti", "__fixdfti", "__fixunssfti", "__fixunsdfti",
-    ];
-    // The C math library: every function LLVM lowers a float intrinsic to, with its `f` form.
-    const MATH: &[&str] = &[
-        "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "copysign", "cos", "cosh", "erf", "erfc", "exp", "exp10",
-        "exp2", "expm1", "fabs", "fdim", "floor", "fma", "fmax", "fmin", "fmod", "frexp", "hypot", "ldexp", "lgamma", "lgamma_r", "log",
-        "log10", "log1p", "log2", "modf", "nearbyint", "pow", "remainder", "rint", "round", "roundeven", "scalbn", "sin", "sincos", "sinh",
-        "sqrt", "tan", "tanh", "tgamma", "trunc",
-    ];
-    // Windows: stack probe, C++ frame handler, the type_info vtable of a catch, and the system
-    // functions that std's inline and generic code calls by name (the heap behind `Box` and
-    // `Vec`, the wait behind `Mutex`, a handle's close, the key of the GNU target's
-    // `thread_local!`). Safe Rust cannot name them; they arrive only through std.
-    const WINDOWS: &[&str] = &[
-        "__chkstk", "___chkstk_ms", "__CxxFrameHandler3", "__CxxFrameHandler4", "??_7type_info@@6B@", "_fltused",
-        "__C_specific_handler", "__gxx_personality_seh0", "_GCC_specific_handler",
-        "HeapAlloc", "HeapFree", "HeapReAlloc", "GetProcessHeap", "GetLastError", "SetLastError", "CloseHandle",
-        "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll", "TlsGetValue", "TlsSetValue",
-        // The names the C runtime of Windows gives to `hypot`.
-        "_hypot", "_hypotf",
-    ];
-    // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
-    // pattern fill LLVM emits for a repeated 16-byte store.
-    const MACOS: &[&str] = &["__chkstk_darwin", "__sincos_stret", "__sincosf_stret", "bzero", "__bzero", "memset_pattern16", "__exp10", "__exp10f"];
-    let listed = match system {
-        System::Windows => WINDOWS.contains(&name),
-        System::Macos => MACOS.contains(&name),
-        System::Linux => false,
-    };
-    listed || EXACT.contains(&name) || MATH.contains(&name) || name.strip_suffix('f').is_some_and(|base| MATH.contains(&base)) || outline_atomic(name)
+    caps::c_symbol(name, system).is_some()
 }
 
 /// The out-of-line atomics of AArch64 (`__aarch64_ldadd8_relax` and its kin): a compiler

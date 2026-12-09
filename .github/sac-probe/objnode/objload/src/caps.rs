@@ -1,0 +1,589 @@
+//! What a node object asks of the system, read before any of its code is mapped.
+//!
+//! An object reaches the world only through the names it leaves undefined: every call into std,
+//! the SDK and the C library is a name the loader binds. This module sorts those names into
+//! capability classes, the same way for ELF, COFF and Mach-O: the format's own decoration is
+//! removed first (`__imp_` on COFF, the leading underscore of Mach-O), then a Rust name is sorted
+//! by its module paths and a C name by the table of its system.
+//!
+//! The rule is an allowlist. A name is pure only when the table knows that it reaches nothing; a
+//! module or a C name the table does not know is class `unknown`, which no grant holds.
+//!
+//! This is a declaration the user can read and a grant the loader holds a node to. It is not a
+//! sandbox: code that breaks memory safety (a compiler soundness defect, an object that did not
+//! come from a safe node file) can reach anything in the process without naming it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::System;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Class {
+    /// Open, read, write, list or test files and directories.
+    Files,
+    /// Sockets and name resolution.
+    Network,
+    /// Start or wait for another program.
+    Processes,
+    /// Start a thread.
+    Threads,
+    /// Read environment variables, the arguments, the working directory.
+    Environment,
+    /// Read the wall clock, or sleep.
+    Time,
+    /// The process's standard input, output and error.
+    Stdio,
+    /// Replace a process-wide hook of the one std all nodes share (the panic hook, the
+    /// allocation error hook). Never granted: the runtime owns the one hook.
+    Hooks,
+    /// Change process-wide state that every node and the host read: set or remove an
+    /// environment variable, change the working directory. Never granted.
+    Global,
+    /// End the whole process by name (`std::process::exit`). Never granted.
+    Exit,
+    /// What no node file may name: dynamic library loading, executable memory, raw handles of
+    /// the system, signals. Never granted.
+    Forbidden,
+    /// A name the table does not know. Never granted.
+    Unknown,
+}
+
+pub const ALL: [Class; 12] = [
+    Class::Files,
+    Class::Network,
+    Class::Processes,
+    Class::Threads,
+    Class::Environment,
+    Class::Time,
+    Class::Stdio,
+    Class::Hooks,
+    Class::Global,
+    Class::Exit,
+    Class::Forbidden,
+    Class::Unknown,
+];
+
+impl Class {
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Files => "files",
+            Class::Network => "network",
+            Class::Processes => "processes",
+            Class::Threads => "threads",
+            Class::Environment => "environment",
+            Class::Time => "time",
+            Class::Stdio => "stdio",
+            Class::Hooks => "hooks",
+            Class::Global => "global",
+            Class::Exit => "exit",
+            Class::Forbidden => "forbidden",
+            Class::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Class> {
+        ALL.into_iter().find(|c| c.name() == text)
+    }
+
+    /// A patch grant may hold this class.
+    pub fn grantable(self) -> bool {
+        self < Class::Hooks
+    }
+
+    fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}
+
+/// A set of classes: what a grant holds, or the classes any one of which permits a name.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct Caps(u16);
+
+impl Caps {
+    pub const NONE: Caps = Caps(0);
+
+    pub fn of(class: Class) -> Caps {
+        Caps(class.bit())
+    }
+    /// Every class a grant may hold.
+    pub fn grantable() -> Caps {
+        ALL.into_iter().filter(|c| c.grantable()).fold(Caps::NONE, Caps::with)
+    }
+    pub fn with(self, class: Class) -> Caps {
+        Caps(self.0 | class.bit())
+    }
+    pub fn has(self, class: Class) -> bool {
+        self.0 & class.bit() != 0
+    }
+    pub fn meets(self, other: Caps) -> bool {
+        self.0 & other.0 != 0
+    }
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    pub fn union(self, other: Caps) -> Caps {
+        Caps(self.0 | other.0)
+    }
+    pub fn iter(self) -> impl Iterator<Item = Class> {
+        ALL.into_iter().filter(move |c| self.has(*c))
+    }
+    fn first(self) -> Option<Class> {
+        self.iter().next()
+    }
+
+    /// A grant as the user writes it: `none`, `all` (every grantable class) or a list such as
+    /// `files,network`. A class no grant may hold is an error, not a silent no.
+    pub fn parse_grant(text: &str) -> Result<Caps, String> {
+        match text.trim() {
+            "none" | "" => Ok(Caps::NONE),
+            "all" => Ok(Caps::grantable()),
+            list => list.split(',').try_fold(Caps::NONE, |caps, part| match Class::parse(part.trim()) {
+                Some(c) if c.grantable() => Ok(caps.with(c)),
+                Some(c) => Err(format!("`{}` is never granted to a node", c.name())),
+                None => Err(format!("`{part}` is not a capability class")),
+            }),
+        }
+    }
+}
+
+impl fmt::Display for Caps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_empty() {
+            return f.write_str("none");
+        }
+        let names: Vec<&str> = self.iter().map(Class::name).collect();
+        f.write_str(&names.join(","))
+    }
+}
+
+impl fmt::Debug for Caps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+/// What the objects of one node ask for: each set of permitting classes with the names that need
+/// it. A set of one class is a plain need; a larger set is permitted by any one of them (the C
+/// `close` of a file, a socket or a pipe).
+#[derive(Clone, Default, Debug)]
+pub struct Report {
+    pub needs: BTreeMap<u16, (Caps, Vec<String>)>,
+    /// Names that reach nothing.
+    pub pure: usize,
+    /// The runtime build tag the objects name, when they name exactly one.
+    pub tag: Option<String>,
+}
+
+impl Report {
+    /// Classify the names that one node's objects take from outside them.
+    pub fn of<'a>(imports: impl IntoIterator<Item = &'a str>, system: System) -> Report {
+        let mut report = Report::default();
+        let mut tags = Vec::new();
+        for import in imports {
+            let name = undecorate(import, system);
+            if let Some(tag) = tag_of(name) {
+                tags.push(tag.to_string());
+                continue;
+            }
+            let needs = classify(name, system);
+            if needs.is_empty() {
+                report.pure += 1;
+            } else {
+                report.needs.entry(needs.0).or_insert((needs, Vec::new())).1.push(readable(name));
+            }
+        }
+        match tags.len() {
+            0 => {}
+            1 => report.tag = tags.pop(),
+            _ => report.needs.entry(Caps::of(Class::Unknown).0).or_insert((Caps::of(Class::Unknown), Vec::new())).1.push(format!("two build tags: {}", tags.join(", "))),
+        }
+        report
+    }
+
+    /// The classes the node asks for: each plain need, and for a set the first class when no
+    /// plain need already permits it.
+    pub fn caps(&self) -> Caps {
+        let plain = self.needs.values().filter(|(c, _)| c.iter().count() == 1).fold(Caps::NONE, |a, (c, _)| a.union(*c));
+        self.needs.values().fold(plain, |a, (c, _)| if a.meets(*c) { a } else { a.with(c.first().expect("a need")) })
+    }
+
+    /// Why `grant` does not let this node load, with up to three names for each missing need.
+    pub fn refusal(&self, grant: Caps) -> Option<String> {
+        let missing: Vec<String> = self
+            .needs
+            .values()
+            .filter(|(c, _)| !grant.meets(*c))
+            .map(|(c, names)| {
+                let shown: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
+                let more = if names.len() > 3 { format!(", and {} more", names.len() - 3) } else { String::new() };
+                let what = if c.iter().count() == 1 { c.to_string() } else { format!("one of {c}") };
+                let never = if c.iter().all(|k| !k.grantable()) { ", which no grant holds" } else { "" };
+                format!("{what}{never} ({}{more})", shown.join(", "))
+            })
+            .collect();
+        (!missing.is_empty()).then(|| format!("the node asks for {} and the grant holds `{grant}`", missing.join("; ")))
+    }
+}
+
+/// The name as its object spells it, without the format's decoration: COFF names an import of a
+/// library's symbol `__imp_<name>`; Mach-O puts an underscore before every C-level name.
+pub fn undecorate(name: &str, system: System) -> &str {
+    match system {
+        System::Windows => name.strip_prefix("__imp_").unwrap_or(name),
+        System::Macos => name.strip_prefix('_').unwrap_or(name),
+        System::Linux => name,
+    }
+}
+
+/// The build tag a name carries: `goofi_rt_tag_<hex>` or `probe_rt_tag_<label>`.
+pub fn tag_of(name: &str) -> Option<&str> {
+    ["goofi_rt_tag_", "probe_rt_tag_"].iter().any(|p| name.starts_with(p)).then_some(name)
+}
+
+/// A symbol name as a person reads it.
+pub fn readable(name: &str) -> String {
+    match rustc_demangle::try_demangle(name) {
+        Ok(d) => format!("{d:#}"),
+        Err(_) => name.to_string(),
+    }
+}
+
+/// The classes any one of which permits `name` (decoration removed); empty when it reaches
+/// nothing.
+pub fn classify(name: &str, system: System) -> Caps {
+    // An emulated-TLS object names the control record of a thread-local of the runtime.
+    if let Some(var) = name.strip_prefix(crate::elf::EMUTLS) {
+        return classify(var, system);
+    }
+    match rustc_demangle::try_demangle(name) {
+        Ok(d) if name.starts_with("_R") || name.starts_with("_ZN") => rust_name(&format!("{d:#}")),
+        _ => c_name(name, system).unwrap_or(Caps::of(Class::Unknown)),
+    }
+}
+
+/// A demangled Rust name: the worst class of every path in it (the function's own, and those of
+/// the types in its generic arguments).
+fn rust_name(text: &str) -> Caps {
+    // `Path` has methods that ask the file system, under a module that is otherwise text work.
+    const PATH_FS: &[&str] = &["exists", "try_exists", "metadata", "symlink_metadata", "canonicalize", "read_link", "read_dir", "is_file", "is_dir", "is_symlink"];
+    if let Some(method) = text.strip_prefix("<std::path::Path>::") {
+        if PATH_FS.contains(&method) {
+            return Caps::of(Class::Files);
+        }
+    }
+    let paths = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')).filter(|t| !t.starts_with(':') && t.contains("::"));
+    let mut worst: Option<Class> = None;
+    for path in paths {
+        if let Some(class) = path_class(path) {
+            worst = Some(worst.map_or(class, |w| w.max(class)));
+        }
+    }
+    worst.map_or(Caps::NONE, Caps::of)
+}
+
+/// The class of one path, by the longest module prefix the table knows.
+fn path_class(path: &str) -> Option<Class> {
+    let (krate, rest) = path.split_once("::").unwrap_or((path, ""));
+    let under = |prefixes: &[&str]| prefixes.iter().any(|p| rest == *p || rest.starts_with(&format!("{p}::")));
+    match krate {
+        // Language and data crates with no system call: the allocator shims, text, numbers, FFT,
+        // run-time CPU feature detection (an instruction on x86-64; a cached read of the
+        // processor's feature registers or auxiliary vector elsewhere: no capability).
+        "core" | "alloc" | "__rustc" | "std_detect" | "hashbrown" | "rustfft" | "realfft" | "libm" | "num_complex" | "num_traits" | "num_integer" | "strength_reduce" | "transpose"
+        | "primal_check" | "serde" | "serde_core" | "serde_json" | "indexmap" | "equivalent" | "itoa" | "zmij" | "ryu" | "memchr" | "half" | "zerocopy" | "rmp" | "rmpv" | "rmp_serde"
+        | "toml" | "toml_edit" | "toml_datetime" | "toml_write" | "toml_parser" | "serde_spanned" | "winnow" | "xxhash_rust" | "thiserror" | "goofi_codec" | "goofi_sdk" | "probe_sdk" => None,
+        "goofi_core" => {
+            if under(&["replay", "path", "record"]) || rest.starts_with("node::describe") {
+                Some(Class::Files)
+            } else if under(&["variables"]) {
+                Some(Class::Environment)
+            } else {
+                None
+            }
+        }
+        "goofi_supervisor" => {
+            if under(&["timing"]) {
+                Some(Class::Time)
+            } else if under(&["sync", "ready"]) {
+                None
+            } else if under(&["child", "process"]) {
+                Some(Class::Processes)
+            } else if under(&["worker"]) {
+                Some(Class::Threads)
+            } else if under(&["layout", "session", "scope", "log"]) {
+                Some(Class::Files)
+            } else {
+                Some(Class::Unknown)
+            }
+        }
+        "std" => std_class(rest),
+        _ => Some(Class::Unknown),
+    }
+}
+
+/// std, by module. std's own layout (1.97) puts each system's code under `sys::<area>::<os>`,
+/// so one prefix covers every target.
+fn std_class(rest: &str) -> Option<Class> {
+    let under = |prefixes: &[&str]| prefixes.iter().any(|p| rest == *p || rest.starts_with(&format!("{p}::")));
+    if under(&["panicking::set_hook", "panicking::take_hook", "panicking::update_hook", "alloc::set_alloc_error_hook", "alloc::take_alloc_error_hook"]) {
+        Some(Class::Hooks)
+    } else if under(&["env::set_var", "env::remove_var", "env::_set_var", "env::_remove_var", "env::set_current_dir"]) || os_fn(rest, "sys::env", &["setenv", "unsetenv"]) || os_fn(rest, "sys::paths", &["chdir"]) {
+        Some(Class::Global)
+    } else if under(&["process::exit", "sys::exit", "sys::pal::unix::os::exit", "sys::pal::windows::os::exit"]) {
+        Some(Class::Exit)
+    } else if under(&["fs", "os::unix::fs", "os::linux::fs", "os::macos::fs", "os::windows::fs", "sys::fs"]) {
+        Some(Class::Files)
+    } else if under(&["net", "os::unix::net", "os::linux::net", "os::windows::net", "sys::net", "sys::pal::windows::winsock"]) {
+        Some(Class::Network)
+    } else if under(&["process::abort"]) {
+        // `abort` ends the process as a stack overflow or a failed unwind does: what any node
+        // can cause already. std's own thread code calls it when a thread cannot start.
+        None
+    } else if under(&["process", "os::unix::process", "os::linux::process", "os::windows::process", "sys::process"]) {
+        Some(Class::Processes)
+    } else if under(&["env", "sys::env", "sys::args", "sys::paths"]) {
+        Some(Class::Environment)
+    } else if under(&["time::SystemTime", "sys::time", "thread::functions::sleep", "thread::functions::sleep_until", "thread::sleep", "thread::sleep_until", "thread::sleep_ms"]) {
+        Some(Class::Time)
+    } else if under(&["time"]) {
+        // `Instant` and `Duration`: the monotonic clock every node may read through `now`.
+        None
+    } else if under(&[
+        "thread::current",
+        "thread::id",
+        "thread::local",
+        "thread::functions::yield_now",
+        "thread::functions::park",
+        "thread::functions::park_timeout",
+        "thread::functions::panicking",
+        "thread::thread",
+        "thread::main_thread",
+        "thread::Thread",
+        "thread::ThreadId",
+        "thread::LocalKey",
+        "thread::AccessError",
+    ]) {
+        // The calling thread's own handle, id, park and thread-locals start nothing.
+        None
+    } else if under(&["thread", "sys::thread"]) {
+        Some(Class::Threads)
+    } else if under(&["io::stdio", "sys::stdio"]) {
+        Some(Class::Stdio)
+    } else if under(&["os", "sys::fd", "sys::pal::unix::fd", "sys::pal::windows::handle", "sys::pipe", "sys::anonymous_pipe", "io::pipe", "sys::pal::unix::weak", "sys::pal::windows::c"]) {
+        Some(Class::Forbidden)
+    } else if under(&[
+        "alloc", "any", "array", "ascii", "backtrace", "borrow", "boxed", "cell", "char", "clone", "cmp", "collections", "convert", "default", "error", "f32", "f64", "ffi", "fmt", "hash",
+        "hint", "io", "iter", "marker", "mem", "num", "ops", "option", "panic", "panicking", "path", "pin", "prelude", "ptr", "rc", "result", "rt", "slice", "str", "string", "sync", "task",
+        "vec", "sys::sync", "sys::thread_local", "sys::random", "sys::alloc", "sys::pal::unix::futex", "sys::futex", "sys::os_str", "sys::path", "sys::io", "sys::cmath", "sys::exit_guard",
+        "sys::personality", "sys::backtrace", "sys::pal::windows::compat", "sys_common", "backtrace_rs",
+    ]) {
+        None
+    } else {
+        Some(Class::Unknown)
+    }
+}
+
+/// `rest` is `<area>::<os>::<function>` for one of `functions` (std's per-system modules).
+fn os_fn(rest: &str, area: &str, functions: &[&str]) -> bool {
+    rest.strip_prefix(area).and_then(|r| r.strip_prefix("::")).and_then(|r| r.split_once("::")).is_some_and(|(_, f)| functions.contains(&f))
+}
+
+/// A C name: one the loader binds from its fixed list ([`c_symbol`]), or a known name it never
+/// binds. `None`: a name this table does not know.
+fn c_name(name: &str, system: System) -> Option<Caps> {
+    if let Some(needs) = c_symbol(name, system) {
+        return Some(needs);
+    }
+    // Names that no node may name on any system: they would load code, make memory executable
+    // or reach raw system state. They are on no list the loader binds.
+    const NEVER: &[&str] = &[
+        "dlopen", "dlsym", "dlmopen", "dlclose", "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "GetProcAddress", "GetModuleHandleW", "mmap", "mprotect",
+        "VirtualAlloc", "VirtualProtect", "NtAllocateVirtualMemory", "system", "popen", "ptrace", "syscall", "signal", "sigaction", "raise", "RegOpenKeyExW", "RegSetValueExW",
+        "RegQueryValueExW", "CreateRemoteThread", "WriteProcessMemory",
+    ];
+    NEVER.contains(&name).then_some(Caps::of(Class::Forbidden))
+}
+
+/// The C names a node object may take from outside the runtime library, with the classes that
+/// permit each. Empty classes: the names rustc and LLVM emit calls to for any code (memory, math,
+/// unwinding, thread-local access, atomics), which reach no capability. `None`: not on the list.
+/// A name with classes is bound only for an image whose grant holds one of them.
+pub fn c_symbol(name: &str, system: System) -> Option<Caps> {
+    if pure_c(name, system) {
+        return Some(Caps::NONE);
+    }
+    let table: &[(&str, &[Class])] = match system {
+        System::Linux => LINUX,
+        System::Windows => WINDOWS,
+        System::Macos => MACOS,
+    };
+    table.iter().find(|(n, _)| *n == name).map(|(_, classes)| classes.iter().fold(Caps::NONE, |a, c| a.with(*c)))
+}
+
+use Class::{Files as F, Network as N, Processes as P};
+
+/// Linux (glibc): the C functions std's inline and generic code calls by name when a node uses
+/// a capability. Each was seen in a control node's object (`nodes/caps/uses_*.rs`).
+const LINUX: &[(&str, &[Class])] = &[
+    // `OwnedFd::drop`, inlined into the node: the end of a file, a socket or a pipe.
+    ("close", &[F, N, P]),
+];
+
+/// Windows: the system functions std's inline code calls by name for a capability.
+const WINDOWS: &[(&str, &[Class])] = &[
+    // `Socket::drop`, inlined into the node: the end of a socket of Winsock.
+    ("closesocket", &[N]),
+];
+
+/// macOS: the C functions std's inline code calls by name for a capability.
+const MACOS: &[(&str, &[Class])] = &[
+    // `OwnedFd::drop`, as on Linux; on x86-64 the libc of macOS names the same call
+    // `close$NOCANCEL`.
+    ("close", &[F, N, P]),
+    ("close$NOCANCEL", &[F, N, P]),
+];
+
+/// The C names any code may need: the loader's base list.
+fn pure_c(name: &str, system: System) -> bool {
+    const EXACT: &[&str] = &[
+        "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "_Unwind_Resume", "__tls_get_addr", "__emutls_get_address", "rust_eh_personality", "__rust_probestack",
+        // compiler-rt builtins that LLVM calls by name
+        "__powisf2", "__powidf2", "__divti3", "__modti3", "__udivti3", "__umodti3", "__muloti4", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf", "__fixsfti", "__fixdfti",
+        "__fixunssfti", "__fixunsdfti",
+    ];
+    // The C math library: every function LLVM lowers a float intrinsic to, with its `f` form.
+    const MATH: &[&str] = &[
+        "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "copysign", "cos", "cosh", "erf", "erfc", "exp", "exp10", "exp2", "expm1", "fabs", "fdim", "floor", "fma",
+        "fmax", "fmin", "fmod", "frexp", "hypot", "ldexp", "lgamma", "lgamma_r", "log", "log10", "log1p", "log2", "modf", "nearbyint", "pow", "remainder", "rint", "round", "roundeven",
+        "scalbn", "sin", "sincos", "sinh", "sqrt", "tan", "tanh", "tgamma", "trunc",
+    ];
+    // Windows: stack probe, C++ frame handler, the type_info vtable of a catch, and the system
+    // functions that std's inline and generic code calls for any code (the heap behind `Box` and
+    // `Vec`, the wait behind `Mutex`, a handle's close, the key of the GNU target's
+    // `thread_local!`). Safe Rust cannot name them; they arrive only through std.
+    const WINDOWS_PURE: &[&str] = &[
+        "__chkstk", "___chkstk_ms", "__CxxFrameHandler3", "__CxxFrameHandler4", "??_7type_info@@6B@", "_fltused", "__C_specific_handler", "__gxx_personality_seh0", "_GCC_specific_handler",
+        "HeapAlloc", "HeapFree", "HeapReAlloc", "GetProcessHeap", "GetLastError", "SetLastError", "CloseHandle", "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll", "TlsGetValue",
+        "TlsSetValue",
+        // The names the C runtime of Windows gives to `hypot`.
+        "_hypot", "_hypotf",
+    ];
+    // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
+    // pattern fill LLVM emits for a repeated 16-byte store.
+    const MACOS_PURE: &[&str] = &["__chkstk_darwin", "__sincos_stret", "__sincosf_stret", "bzero", "__bzero", "memset_pattern16", "__exp10", "__exp10f"];
+    let listed = match system {
+        System::Windows => WINDOWS_PURE.contains(&name),
+        System::Macos => MACOS_PURE.contains(&name),
+        System::Linux => false,
+    };
+    listed || EXACT.contains(&name) || MATH.contains(&name) || name.strip_suffix('f').is_some_and(|base| MATH.contains(&base)) || crate::outline_atomic(name)
+}
+
+/// The undefined names of one node's objects, as the loader of their format will bind them, and
+/// the system whose C names they use. No memory is mapped.
+pub fn imports(objects: &[&[u8]]) -> Result<(System, Vec<String>), String> {
+    let head = objects.first().map(|f| f.get(..4).unwrap_or(&[])).ok_or("no object")?;
+    let owned = |names: &mut dyn Iterator<Item = &str>| names.map(str::to_string).collect::<Vec<_>>();
+    if head == b"\x7fELF" {
+        Ok((System::Linux, owned(&mut crate::elf::Plan::new(objects)?.undefined())))
+    } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
+        Ok((System::Macos, owned(&mut crate::macho::Plan::new(objects)?.undefined())))
+    } else {
+        Ok((System::Windows, owned(&mut crate::coff::Plan::new(objects)?.undefined())))
+    }
+}
+
+/// The linker-directive rule of every format (see `directives`): refuse an object that asks a
+/// linker for a library or an option.
+pub fn directives(objects: &[&[u8]]) -> Result<(), String> {
+    crate::directives::check(objects)
+}
+
+/// What the objects of one node ask for, read before any memory is mapped: what a patch browser
+/// shows before the user opens a patch, and what [`crate::load`] holds the node to.
+pub fn inspect(objects: &[&[u8]]) -> Result<Report, String> {
+    let (system, names) = imports(objects)?;
+    Ok(Report::of(names.iter().map(String::as_str), system))
+}
+
+/// The build tag the runtime library declares (`goofi_rt_build_tag`), when it declares one.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
+    let f = rt.symbol("goofi_rt_build_tag")?;
+    // SAFETY: the runtime's `goofi_rt_build_tag` is `extern "C" fn() -> *const c_char` and answers
+    // a static NUL-terminated name.
+    let name = unsafe { std::ffi::CStr::from_ptr(std::mem::transmute::<*const u8, extern "C" fn() -> *const std::ffi::c_char>(f)()) };
+    Some(name.to_string_lossy().into_owned())
+}
+
+/// Everything decided before memory is mapped: the linker directives, the build tag, and what
+/// the objects ask for against `grant`. The answer is what the node asks for.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Report, String> {
+    crate::directives::check(objects)?;
+    let report = inspect(objects)?;
+    match (runtime_tag(rt), &report.tag) {
+        (Some(want), Some(have)) if want == *have => {}
+        (Some(want), Some(have)) => return Err(format!("the object was compiled for the runtime build `{have}`; this runtime is `{want}`")),
+        (Some(want), None) => return Err(format!("the object names no runtime build; this runtime is `{want}`")),
+        (None, Some(have)) if rt.symbol(have).is_none() => return Err(format!("the object was compiled for the runtime build `{have}`, which this runtime does not export")),
+        _ => {}
+    }
+    match report.refusal(grant) {
+        Some(why) => Err(why),
+        None => Ok(report),
+    }
+}
+
+/// Link a node's objects into this process when `grant` holds every class they ask for. A
+/// refusal comes before any memory is mapped. This is the call the host makes; the backends'
+/// `Image::load` does no capability check.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub fn load(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<(crate::Image, Report), String> {
+    load_with(objects, rt, grant, true)
+}
+
+/// [`load`], with the unwind tables left out when `unwind` is false (the broken variant of the
+/// panic fixture).
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bool) -> Result<(crate::Image, Report), String> {
+    let report = check(objects, rt, grant)?;
+    Ok((crate::Image::load_with(objects, rt, unwind)?, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grants() {
+        assert_eq!(Caps::parse_grant("files,network").unwrap(), Caps::of(Class::Files).with(Class::Network));
+        assert!(Caps::parse_grant("hooks").is_err());
+        assert!(Caps::parse_grant("unknown").is_err());
+        assert!(!Caps::grantable().has(Class::Exit));
+    }
+
+    #[test]
+    fn decoration() {
+        assert_eq!(undecorate("__imp_CloseHandle", System::Windows), "CloseHandle");
+        assert_eq!(undecorate("_close", System::Macos), "close");
+        assert_eq!(undecorate("_close", System::Linux), "_close");
+    }
+
+    #[test]
+    fn c_names() {
+        assert_eq!(classify("memcpy", System::Linux), Caps::NONE);
+        assert_eq!(classify("close", System::Linux), Caps::of(Class::Files).with(Class::Network).with(Class::Processes));
+        assert_eq!(classify("dlopen", System::Linux), Caps::of(Class::Forbidden));
+        assert_eq!(classify("frobnicate", System::Macos), Caps::of(Class::Unknown));
+    }
+
+    #[test]
+    fn any_of() {
+        let r = Report::of(["close"], System::Linux);
+        assert_eq!(r.caps(), Caps::of(Class::Files));
+        assert!(r.refusal(Caps::of(Class::Network)).is_none());
+        assert!(r.refusal(Caps::of(Class::Time)).is_some());
+    }
+}

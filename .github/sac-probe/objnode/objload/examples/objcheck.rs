@@ -47,6 +47,12 @@ fn main() {
     }
     println!("  C and system names: {}", fake.c.into_iter().collect::<Vec<_>>().join(" "));
     println!("  names not on the list (only an error when a relocation uses one): {}", fake.unknown.into_iter().collect::<Vec<_>>().join(" "));
+    // What the loader decides before it maps memory: the linker directives and the classes.
+    let decided = objload::caps::directives(&slices).and_then(|_| objload::caps::inspect(&slices));
+    match decided {
+        Ok(report) => println!("  capabilities: asks `{}`; under grant none: {}", report.caps(), report.refusal(objload::caps::Caps::default()).unwrap_or_else(|| "loads".into())),
+        Err(why) => println!("  capabilities: REFUSED before mapping: {why}"),
+    }
 }
 
 struct Fake {

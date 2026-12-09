@@ -30,8 +30,18 @@
 #   On a runner with System Integrity Protection off the hardened runtime is not applied, and
 #   every variant may answer like `linker`: then the `forced` lines are the ones to read.
 #   Other answers name the step:
-#     "FAILED: the link in memory: `NAME` is neither a symbol ..."   a C symbol not on the list of
-#                                  `objload::system_symbol` (System::Macos): review, then add it
+#     [objnode jit: BROKEN object of another build ...] x5 :: FAILED: the link in memory: the object
+#                                  was compiled for the runtime build `probe_rt_tag_v0`; this runtime
+#                                  is `probe_rt_tag_<32 hex>` exit=1
+#     [objnode jit: grant none, the control that uses C] x5 :: REFUSED: the node asks for C (...) and
+#                                  the grant holds `none` exit=0
+#     [objnode jit: grant C, the control that uses C] x5 :: LOADED asks `C` grant `C`: call [0] -> [N]
+#                                  exit=0 (files: the entries of the directory; network 1.0; processes
+#                                  3.0; environment 1.0; threads 5050.0; time 1.0; stdio 1.0)
+#     [objnode jit: grant all, the control that uses hooks|global|exit] x5 :: REFUSED: the node asks
+#                                  for C, which no grant holds (...) exit=0
+#     "FAILED: the link in memory: the node asks for unknown, which no grant holds (NAME) ..."  an
+#                                  import no class of objload/src/caps.rs names: review, then add it
 #     exit=134 after "a[1.0]"      a panic was not caught: the unwind registration did not work
 
 objsrc="$here/objnode/win"
@@ -56,11 +66,20 @@ say "objnode: runtime dylib: $(codesign -dv "$objrt" 2>&1 | grep -E '^(Signature
 # `--emit-dwarf-unwind=always` gives most functions an FDE (Apple's default is compact unwind
 # alone, which `__register_frame` cannot take); the loader counts the functions still without.
 objsysroot="$(rustc --print sysroot)"
+# The build tag: a wrapper names `probe_rt_tag_BUILD`, and the build step writes there the tag of
+# the runtime (`objhost tag`) and makes the wrapper's relative `#[path]` absolute.
+objtag="$("$objrel/objhost" tag "$objrt")"
+say "objnode: the runtime's build tag: $objtag"
+objtagged() { sed -e "s/probe_rt_tag_BUILD/$objtag/" -e "s|#\[path = \"\([^/]\)|#[path = \"$objsrc/node/\1|" "$1" > "$2"; }
 objbuild() {
     local wrapper="$1" name="$2" dir="$3"
     shift 3
     rm -rf "$dir"
     mkdir -p "$dir"
+    if grep -q probe_rt_tag_BUILD "$wrapper"; then
+        objtagged "$wrapper" "$dir.wrap.rs"
+        wrapper="$dir.wrap.rs"
+    fi
     env -i HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent RUSTC_BOOTSTRAP=1 \
         "$objsysroot/bin/rustc" --edition 2021 --crate-name "$name" --crate-type cdylib --emit=obj \
         -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C llvm-args=--emit-dwarf-unwind=always "$@" \
@@ -69,8 +88,9 @@ objbuild() {
 }
 
 # The broken variant beside the objects: the same node as a dylib made on this machine.
+objtagged "$objsrc/node/probe_wrap.rs" "$objdir/probe-dylib.wrap.rs"
 rustc --edition 2021 --crate-name probe --crate-type cdylib -C opt-level=3 -C "link-arg=$objrt" -C "link-arg=-Wl,-rpath,$objrel" \
-    --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" -o "$objdir/probe-node.dylib" "$objsrc/node/probe_wrap.rs"
+    --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" -o "$objdir/probe-node.dylib" "$objdir/probe-dylib.wrap.rs"
 say "objnode: the node as a dylib: exit=$?"
 
 five 'objnode: one rustc call, no linker: the probe node to objects' objbuild "$objsrc/node/probe_wrap.rs" probe "$objdir/probe"
@@ -112,6 +132,15 @@ five 'objnode jit: BROKEN no unwind registration (a panic cannot be caught)' "$h
 five 'objnode jit: BROKEN object of another build of the runtime (refused by its tag)' "$h" obj "$objrt" "$objdir/probestale"
 five 'objnode jit: REFUSAL own thread_local, native TLS (Mach-O: not linked)' "$h" obj "$objrt" "$objdir/probetls"
 five 'objnode jit: own thread_local, emulated TLS' "$h" obj "$objrt" "$objdir/probetls-emu"
+# The capability gate (objload::caps): one control node for each class. Without its grant the
+# node is refused before any memory is mapped; with it the node runs. No grant holds `hooks`,
+# `global` or `exit`: those three are refused under `all` too.
+for objuse in files:files network:network processes:processes environment:environment threads:threads,environment,stdio time:time stdio:stdio hooks:all global:all exit:all; do
+    objclass="${objuse%%:*}"
+    five "objnode: one rustc call: the control that uses $objclass" objbuild "$objsrc/node/uses_wrap.rs" uses "$objdir/uses-$objclass" --cfg "uses_$objclass"
+    five "objnode jit: grant none, the control that uses $objclass" "$h" grant none "$objrt" "$objdir/uses-$objclass"
+    five "objnode jit: grant ${objuse#*:}, the control that uses $objclass" "$h" grant "${objuse#*:}" "$objrt" "$objdir/uses-$objclass"
+done
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

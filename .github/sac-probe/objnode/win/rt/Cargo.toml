@@ -9,3 +9,7 @@ crate-type = ["dylib"]
 
 [dependencies]
 probe_sdk = { path = "../sdk" }
+
+[features]
+# Count the threads each image starts (std's spawn hook, unstable: build with RUSTC_BOOTSTRAP=1).
+counted-threads = []

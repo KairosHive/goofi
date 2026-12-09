@@ -13,6 +13,16 @@ use std::collections::HashMap;
 
 use crate::{a64, up, Arch, Buf, Bytes, Stats, PAGE};
 
+/// The grain of the image's three zones: each starts on a page of the largest size its system
+/// may run with, so a protection set on one zone never covers the next. Linux on AArch64 runs
+/// with 4, 16 or 64 KiB pages (the linkers' maximum page size there is 64 KiB); x86-64 with 4 KiB.
+pub(crate) fn page(arch: Arch) -> usize {
+    match arch {
+        Arch::Aarch64 => 0x1_0000,
+        Arch::X86_64 => PAGE,
+    }
+}
+
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
 const SHT_RELA: u32 = 4;
@@ -33,6 +43,7 @@ const SHN_ABS: u16 = 0xfff1;
 
 const STB_LOCAL: u8 = 0;
 const STB_WEAK: u8 = 2;
+const STT_FUNC: u8 = 2;
 const STT_SECTION: u8 = 3;
 const STT_FILE: u8 = 4;
 const STT_TLS: u8 = 6;
@@ -138,6 +149,7 @@ struct Symbol<'a> {
     kind: u8,
     shndx: u16,
     value: usize,
+    size: usize,
 }
 
 struct Rela {
@@ -240,7 +252,7 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
         if (shndx >= 0xff00 && shndx != SHN_ABS) || (shndx < 0xff00 && shndx as usize >= shnum) {
             return Err(format!("symbol {i} lives in a section this linker does not know ({shndx:#x})"));
         }
-        symbols.push(Symbol { name: b.cstr(strings + b.u32(s)? as usize)?, bind: info >> 4, kind: info & 0xf, shndx, value: b.u64(s + 8)? as usize });
+        symbols.push(Symbol { name: b.cstr(strings + b.u32(s)? as usize)?, bind: info >> 4, kind: info & 0xf, shndx, value: b.u64(s + 8)? as usize, size: b.u64(s + 16)? as usize });
     }
     let mut relas = Vec::new();
     for s in &sections {
@@ -304,6 +316,9 @@ pub struct Linked {
     pub exports: HashMap<String, u64>,
     /// Offset and size of each `.eh_frame` in the image, each followed by a zero word.
     pub eh_frames: Vec<(usize, usize)>,
+    /// Every function of the objects, local ones too: its address, size and name, for the
+    /// names of node frames in a backtrace (`trace`).
+    pub functions: Vec<crate::trace::Function>,
     pub stats: Stats,
 }
 
@@ -412,7 +427,8 @@ impl<'a> Plan<'a> {
         let ld_at = pairs_at + pairs.len() * pair_len;
         let bridges_at = ld_at + if local_dynamic { pair_len } else { 0 };
         size[1] = bridges_at + bridges.len() * BRIDGE;
-        let (text, ro, rw) = (up(size[0], PAGE), up(size[1], PAGE), up(size[2], PAGE));
+        let grain = page(arch);
+        let (text, ro, rw) = (up(size[0], grain), up(size[1], grain), up(size[2], grain));
         for s in objects.iter_mut().flat_map(|o| o.sections.iter_mut()) {
             s.at += match s.zone {
                 Zone::Ro => text,
@@ -428,7 +444,7 @@ impl<'a> Plan<'a> {
 
     /// Bytes of the whole image.
     pub fn size(&self) -> usize {
-        (self.text + self.ro + self.rw).max(PAGE)
+        (self.text + self.ro + self.rw).max(page(self.arch))
     }
 
     /// The names the objects take from outside, for a log or a test.
@@ -742,7 +758,13 @@ impl<'a> Plan<'a> {
         stats.pinned = (self.tls_size > 0)
             .then(|| "it declares a thread-local, whose destructor can run at any thread's exit".to_string())
             .or_else(|| resolved.keys().find_map(|n| crate::outlives(outside[*n].0)).map(str::to_string));
-        Ok(Linked { exports, eh_frames, stats })
+        let functions = objects
+            .iter()
+            .flat_map(|o| o.symbols.iter().map(move |s| (o, s)))
+            .filter(|(o, s)| s.kind == STT_FUNC && o.sections.get(s.shndx as usize).is_some_and(|t| t.zone == Zone::Text))
+            .map(|(o, s)| (base + (o.sections[s.shndx as usize].at + s.value) as u64, s.size as u64, s.name.to_string()))
+            .collect();
+        Ok(Linked { exports, eh_frames, functions, stats })
     }
 }
 
@@ -764,7 +786,7 @@ fn entries(image: &[u8], at: usize, size: usize) -> usize {
 pub mod os {
     use super::{Host, Plan};
     use crate::tls;
-    use crate::{Arch, Stats, PAGE};
+    use crate::{Arch, Stats};
     use std::collections::HashMap;
     use std::ffi::{c_void, CString};
     use std::path::Path;
@@ -878,6 +900,48 @@ pub mod os {
         find.range
     }
 
+    /// Write the `len` bytes of text at `base` to a sealed memfd and map it read+execute there.
+    unsafe fn map_text_memfd(base: usize, len: usize) -> Result<(), String> {
+        let fd = libc::memfd_create(c"goofi-node-text".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING);
+        if fd < 0 {
+            return Err(format!("memfd_create: {}", std::io::Error::last_os_error()));
+        }
+        let mut off = 0usize;
+        while off < len {
+            let n = libc::pwrite(fd, (base + off) as *const c_void, len - off, off as libc::off_t);
+            if n <= 0 {
+                let why = std::io::Error::last_os_error();
+                libc::close(fd);
+                return Err(format!("write to memfd: {why}"));
+            }
+            off += n as usize;
+        }
+        // The file can no longer change, so the executable view is the code that was written.
+        libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL);
+        let at = libc::mmap(base as *mut c_void, len, libc::PROT_READ | libc::PROT_EXEC, libc::MAP_SHARED | libc::MAP_FIXED, fd, 0);
+        libc::close(fd);
+        if at == libc::MAP_FAILED {
+            return Err(format!("the system refused a memfd-backed executable mapping: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    /// An image whose one reason to stay mapped is a thread it may start, counted by the runtime
+    /// (`goofi_rt_image_add`) when the runtime counts threads: then it is unmapped once its
+    /// threads have ended, instead of never.
+    fn counted(plan: &Plan, rt: &Runtime, base: usize, len: usize) -> Option<(u64, extern "C" fn(u64) -> usize, extern "C" fn(u64))> {
+        let mut reasons = plan.undefined().filter_map(crate::outlives);
+        if plan.tls_size > 0 || !reasons.all(|r| r.starts_with("it can start a thread")) {
+            return None;
+        }
+        let (add, live, remove) = (rt.symbol("goofi_rt_image_add")?, rt.symbol("goofi_rt_image_live")?, rt.symbol("goofi_rt_image_remove")?);
+        // SAFETY: the runtime's three functions of `hook::threads`, with these C signatures.
+        unsafe {
+            let add = std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> u64>(add);
+            Some((add(base, len), std::mem::transmute::<*const u8, extern "C" fn(u64) -> usize>(live), std::mem::transmute::<*const u8, extern "C" fn(u64)>(remove)))
+        }
+    }
+
     struct Live<'a>(&'a Runtime);
 
     impl Host for Live<'_> {
@@ -903,6 +967,9 @@ pub mod os {
         eh_frames: Vec<usize>,
         exports: HashMap<String, u64>,
         stats: Stats,
+        /// The runtime's count of the threads this image started (feature `counted-threads` of
+        /// the runtime): its id, and the runtime's `goofi_rt_image_live` and `_remove`.
+        counted: Option<(u64, extern "C" fn(u64) -> usize, extern "C" fn(u64))>,
     }
 
     // The mapping is plain memory; what runs in it is the caller's contract.
@@ -916,7 +983,7 @@ pub mod os {
         let anon = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         let hints = rt.low().into_iter().flat_map(|low| (1..8).filter_map(move |k| low.checked_sub(len + k * STEP)));
         for hint in hints.chain(std::iter::once(0)) {
-            let hint = hint & !(PAGE - 1);
+            let hint = hint & !(super::page(here()) - 1);
             // SAFETY: a fresh private mapping; with a hint and no MAP_FIXED it never replaces one.
             let at = unsafe { libc::mmap(hint as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE, anon, -1, 0) };
             if at == libc::MAP_FAILED {
@@ -955,6 +1022,14 @@ pub mod os {
     #[cfg(not(target_arch = "aarch64"))]
     unsafe fn sync_icache(_start: usize, _len: usize) {}
 
+    fn here() -> Arch {
+        if cfg!(target_arch = "aarch64") {
+            Arch::Aarch64
+        } else {
+            Arch::X86_64
+        }
+    }
+
     impl Image {
         /// Link `objects`, the ELF relocatable objects of one crate, against `rt`.
         pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
@@ -964,15 +1039,32 @@ pub mod os {
         /// [`Image::load`], with the unwind tables registered or (`unwind` false) left out: the
         /// broken variant of the panic fixture, where a panic in the image cannot unwind.
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
+            Image::load_full(objects, rt, unwind, false)
+        }
+
+        /// [`Image::load`], with the text backed by a memfd: the relocated code is written to the
+        /// file, then the file is mapped read+execute over the text. No anonymous page is ever
+        /// made executable (what SELinux `deny_execmem` refuses), and no writable view of the
+        /// code stays mapped. The address is the same, so no relocation differs.
+        pub fn load_memfd(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
+            Image::load_full(objects, rt, true, true)
+        }
+
+        fn load_full(objects: &[&[u8]], rt: &Runtime, unwind: bool, memfd: bool) -> Result<Image, String> {
             let plan = Plan::new(objects)?;
-            let here = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
+            let here = here();
             if plan.arch != here {
                 return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
+            }
+            // SAFETY: sysconf reads a constant of the system.
+            let kernel = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+            if kernel > super::page(here) {
+                return Err(format!("this system's pages are {kernel} bytes, larger than the image's grain of {}", super::page(here)));
             }
             let len = plan.size();
             let base = map(rt, len)?;
             // From here a failure drops `image`, which gives the mapping back.
-            let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default() };
+            let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default(), counted: None };
             // SAFETY: `base` is `len` fresh, zeroed, writable bytes that only this function knows.
             let bytes = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
             let linked = plan.write(base as u64, bytes, &mut Live(rt))?;
@@ -981,7 +1073,9 @@ pub mod os {
             // Seal: code is never writable and executable at once.
             // SAFETY: the two ranges are whole pages of the mapping.
             unsafe {
-                if plan.text > 0 && libc::mprotect(base as *mut c_void, plan.text, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+                if plan.text > 0 && memfd {
+                    map_text_memfd(base, plan.text)?;
+                } else if plan.text > 0 && libc::mprotect(base as *mut c_void, plan.text, libc::PROT_READ | libc::PROT_EXEC) != 0 {
                     return Err(format!("the system refused executable memory: {}", std::io::Error::last_os_error()));
                 }
                 if plan.ro > 0 && libc::mprotect((base + plan.text) as *mut c_void, plan.ro, libc::PROT_READ) != 0 {
@@ -995,6 +1089,11 @@ pub mod os {
                     unsafe { __register_frame((base + at) as *const u8) };
                     image.eh_frames.push(base + at);
                 }
+            }
+            crate::trace::register(base, len, linked.functions);
+            image.counted = image.stats.pinned.as_ref().and_then(|_| counted(&plan, rt, base, len));
+            if image.counted.is_some() {
+                image.stats.pinned = None;
             }
             Ok(image)
         }
@@ -1019,6 +1118,14 @@ pub mod os {
             if self.stats.pinned.is_some() {
                 return;
             }
+            if let Some((id, live, remove)) = self.counted {
+                // A thread the image started still runs: the image stays, as a pinned one does.
+                if live(id) > 0 {
+                    return;
+                }
+                remove(id);
+            }
+            crate::trace::unregister(self.base);
             // SAFETY: the frames were registered by `load`; the range is the mapping `load` made.
             // The range stays reserved with no access, so a stale pointer into it faults and no
             // later mapping can land there.
@@ -1028,6 +1135,21 @@ pub mod os {
                 }
                 libc::mmap(self.base as *mut c_void, self.len, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE, -1, 0);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Each zone of an AArch64 image starts on a 64 KiB boundary (any page size of Linux there),
+    /// an x86-64 image's on 4 KiB. The objects: a node file with read-only data (`#[used]`).
+    #[test]
+    fn zones_on_the_largest_page() {
+        for (file, grain) in [("used-elf-a64.o", 0x1_0000), ("used-elf.o", 0x1000)] {
+            let bytes = crate::directives::fixture(file);
+            let plan = super::Plan::new(&[&bytes]).unwrap();
+            assert!(plan.text > 0 && plan.ro > 0, "{file}: text {} ro {}", plan.text, plan.ro);
+            assert!(plan.text.is_multiple_of(grain) && plan.ro.is_multiple_of(grain) && plan.rw.is_multiple_of(grain), "{file}: text {} ro {} rw {}", plan.text, plan.ro, plan.rw);
         }
     }
 }

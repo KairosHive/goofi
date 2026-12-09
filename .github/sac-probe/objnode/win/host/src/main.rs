@@ -10,6 +10,10 @@
 //!                                                      its description, one instance made and dropped
 //!   objhost dll <file.dll> <symbol>                    the broken variant: let the system load a library
 //!   objhost catch                                      the control: this program catches its own panic
+//!   objhost shadow                                     Windows: the shadow stack policy of this process
+//!   objhost obj-helper <runtime.dll> <node.o | dir>    Windows: as `obj`, and a second process registers the
+//!                                                      `catch` continuation addresses for this one first
+//!   objhost ehreg <pid> <hex address>...               Windows: that second process
 //!
 //! Every answer is one line without an address, so five runs of one command compare equal.
 
@@ -38,6 +42,13 @@ fn main() {
         ["goofi", rt, node] => probe::goofi(rt, node),
         ["dll", file, symbol] => probe::dll(file, symbol),
         ["catch"] => probe::catch(),
+        #[cfg(windows)]
+        ["shadow"] => probe::shadow(),
+        #[cfg(windows)]
+        ["obj-helper", rt, node] => probe::obj_helper(rt, node),
+        #[cfg(windows)]
+        ["ehreg", pid, ref targets @ ..] => probe::ehreg(pid, targets),
+        ["tag" | "grant" | "trace" | "rss" | "memfd", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {
@@ -50,6 +61,9 @@ fn main() {
 }
 
 #[cfg(any(windows, unix))]
+mod gate;
+
+#[cfg(any(windows, unix))]
 mod probe {
     use std::ffi::{c_char, c_void, CStr, CString};
     use std::path::Path;
@@ -58,13 +72,13 @@ mod probe {
 
     /// `probe_sdk::VTable`, by its C layout: the host shares no Rust type with the node.
     #[repr(C)]
-    struct VTable {
-        create: unsafe extern "C" fn() -> *mut c_void,
-        destroy: unsafe extern "C" fn(*mut c_void),
-        call: unsafe extern "C" fn(node: *mut c_void, input: *const f32, len: usize, reply: *mut c_void, give: Give),
+    pub(crate) struct VTable {
+        pub(crate) create: unsafe extern "C" fn() -> *mut c_void,
+        pub(crate) destroy: unsafe extern "C" fn(*mut c_void),
+        pub(crate) call: unsafe extern "C" fn(node: *mut c_void, input: *const f32, len: usize, reply: *mut c_void, give: Give),
     }
 
-    unsafe extern "C" fn give(reply: *mut c_void, status: i32, bytes: *const u8, len: usize) {
+    pub(crate) unsafe extern "C" fn give(reply: *mut c_void, status: i32, bytes: *const u8, len: usize) {
         let bytes = std::slice::from_raw_parts(bytes, len);
         *reply.cast::<String>() = match status {
             0 => format!("{:?}", bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>()),
@@ -73,7 +87,7 @@ mod probe {
     }
 
     /// One object file, or every `.o` file of a directory (one for each codegen unit).
-    fn read(path: &str) -> Result<Vec<Vec<u8>>, String> {
+    pub(crate) fn read(path: &str) -> Result<Vec<Vec<u8>>, String> {
         let path = Path::new(path);
         let mut files = if path.is_dir() {
             std::fs::read_dir(path).map_err(|e| e.to_string())?.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o")).collect()
@@ -91,7 +105,7 @@ mod probe {
         let rt = objload::Runtime::open(&[rt]).map_err(|e| format!("the runtime library: {e}"))?;
         let files = read(node)?;
         let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
-        let image = objload::Image::load_with(&slices, &rt, unwind).map_err(|e| format!("the link in memory: {e}"))?;
+        let (image, _) = objload::load_with(&slices, &rt, objload::caps::Caps::grantable(), unwind).map_err(|e| format!("the link in memory: {e}"))?;
         let s = image.stats();
         let (base, len) = image.range();
         // Mach-O code reaches the runtime only through its offset table and stubs: no reach to ask.
@@ -125,6 +139,11 @@ mod probe {
 
     pub fn obj(rt: &str, node: &str, unwind: bool) -> Result<String, String> {
         let (rt, image, facts) = link(rt, node, unwind)?;
+        calls(&rt, image, facts)
+    }
+
+    /// The calls of the probe node: its version, eight calls of two instances, the unload.
+    fn calls(rt: &objload::Runtime, image: objload::Image, facts: String) -> Result<String, String> {
         // SAFETY: the symbols are the entries `probe_sdk::export!` defines, with these C types.
         unsafe {
             if let Some(quiet) = rt.symbol("probe_rt_quiet") {
@@ -186,6 +205,92 @@ mod probe {
         fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
         fn GetLastError() -> u32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessMitigationPolicy(process: *mut c_void, policy: i32, buffer: *mut c_void, len: usize) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    /// PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY of this process, by the names of its bits.
+    #[cfg(windows)]
+    fn shadow_policy() -> String {
+        const USER_SHADOW_STACK: i32 = 15;
+        const BITS: [&str; 10] = [
+            "EnableUserShadowStack", "AuditUserShadowStack", "SetContextIpValidation", "AuditSetContextIpValidation", "EnableUserShadowStackStrictMode",
+            "BlockNonCetBinaries", "BlockNonCetBinariesNonEhcont", "AuditBlockNonCetBinaries", "CetDynamicApisOutOfProcOnly", "SetContextIpValidationRelaxedMode",
+        ];
+        let mut flags = 0u32;
+        // SAFETY: the policy's buffer is one DWORD.
+        if unsafe { GetProcessMitigationPolicy(GetCurrentProcess(), USER_SHADOW_STACK, (&mut flags as *mut u32).cast(), 4) } == 0 {
+            return format!("not answered (os error {})", unsafe { GetLastError() });
+        }
+        let names: Vec<&str> = BITS.iter().enumerate().filter(|(bit, _)| flags & (1 << bit) != 0).map(|(_, name)| *name).collect();
+        format!("{flags:#x} [{}]", names.join(", "))
+    }
+
+    #[cfg(windows)]
+    pub fn shadow() -> Result<String, String> {
+        Ok(format!("shadow stack policy {}", shadow_policy()))
+    }
+
+    /// As `obj`, with one step before the node runs: a second process of this program registers
+    /// the `catch` continuation addresses for this process. Run 17: Windows refuses the
+    /// registration a process makes for itself (os error 5). The first line is printed before any
+    /// node code runs, so it stays when the process ends at the first caught panic.
+    #[cfg(windows)]
+    pub fn obj_helper(rt: &str, node: &str) -> Result<String, String> {
+        use std::io::Write;
+        let (rt, image, facts) = link(rt, node, true)?;
+        let (count, own) = image.eh_targets();
+        let own = match own {
+            None => "taken".to_string(),
+            Some(code) => format!("os error {code}"),
+        };
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut helper = std::process::Command::new(exe);
+        helper.arg("ehreg").arg(std::process::id().to_string()).args(image.eh_addresses().iter().map(|a| format!("{a:x}")));
+        let helper = match helper.output() {
+            Ok(out) => format!("{} (exit {:?})", String::from_utf8_lossy(&out.stdout).trim(), out.status.code()),
+            Err(e) => format!("not started: {e}"),
+        };
+        println!("shadow stack policy {}; {count} catch continuation(s); registration by this process: {own}; by a second process: {helper}", shadow_policy());
+        let _ = std::io::stdout().flush();
+        calls(&rt, image, facts)
+    }
+
+    /// The second process of `obj-helper`: register the addresses for the process `pid`.
+    #[cfg(windows)]
+    pub fn ehreg(pid: &str, targets: &[&str]) -> Result<String, String> {
+        #[repr(C)]
+        struct EhTarget {
+            address: usize,
+            flags: usize,
+        }
+        const PROCESS_SET_INFORMATION: u32 = 0x0200;
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0800;
+        let pid: u32 = pid.parse().map_err(|_| format!("`{pid}` is not a process id"))?;
+        let mut targets = targets.iter().map(|t| usize::from_str_radix(t, 16).map(|address| EhTarget { address, flags: 1 }).map_err(|_| format!("`{t}` is not a hex address"))).collect::<Result<Vec<_>, _>>()?;
+        // SAFETY: the names are NUL-terminated; the function, when present, has this signature
+        // and reads `count` records; the handle is closed once.
+        unsafe {
+            let name: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+            let set = GetProcAddress(LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32), c"SetProcessDynamicEHContinuationTargets".as_ptr().cast());
+            if set.is_null() {
+                return Err("this Windows has no SetProcessDynamicEHContinuationTargets".into());
+            }
+            let set = std::mem::transmute::<*mut c_void, unsafe extern "system" fn(*mut c_void, u16, *mut EhTarget) -> i32>(set);
+            let process = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return Err(format!("OpenProcess: os error {}", GetLastError()));
+            }
+            let answer = match set(process, targets.len() as u16, targets.as_mut_ptr()) {
+                0 => Err(format!("os error {}", GetLastError())),
+                _ => Ok(format!("taken ({})", targets.len())),
+            };
+            CloseHandle(process);
+            answer
+        }
     }
 
     #[cfg(unix)]

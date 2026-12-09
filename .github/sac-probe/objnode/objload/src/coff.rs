@@ -831,6 +831,11 @@ pub mod os {
         pub fn eh_targets(&self) -> (usize, Option<u32>) {
             (self.ehcont.0.len(), self.ehcont.1)
         }
+
+        /// The `catch` continuation addresses themselves, for a registration by another process.
+        pub fn eh_addresses(&self) -> &[u64] {
+            &self.ehcont.0
+        }
     }
 
     impl Drop for Image {

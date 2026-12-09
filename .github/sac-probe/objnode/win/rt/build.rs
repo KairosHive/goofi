@@ -1,0 +1,67 @@
+//! The build tag of this runtime library: one exported symbol whose NAME is a hash of what an
+//! object compiled against this build depends on. A node wrapper names it, so an object of
+//! another build is refused by name before any of its code runs (`objload::caps::check`).
+//!
+//! The hash covers: the compiler (`rustc -vV`: version, commit, LLVM), the target, the flags that
+//! change the code's ABI (the encoded RUSTFLAGS, the target features, the panic strategy, the
+//! profile), and the SDK closure: every file of each path dependency this manifest names (the
+//! SDK's sources) and the lock file (each registry crate's version and checksum). Rust symbol
+//! names alone do not change when a struct of the SDK changes its layout.
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == "target" || name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// The directories of the path dependencies the manifest names (`path = "..."`).
+fn path_dependencies(here: &Path) -> Vec<PathBuf> {
+    let manifest = std::fs::read_to_string(here.join("Cargo.toml")).unwrap_or_default();
+    manifest.split("path").skip(1).filter_map(|rest| rest.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?.split('"').next()).map(|p| here.join(p)).collect()
+}
+
+fn main() {
+    let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let sdk = path_dependencies(&here);
+    let lock = [here.join("Cargo.lock"), here.join("../Cargo.lock")].into_iter().find(|p| p.exists()).unwrap_or_default();
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let version = std::process::Command::new(&rustc).arg("-vV").output().map(|o| o.stdout).unwrap_or_default();
+    // Two hashers with different seeds give 128 bits. `DefaultHasher` is stable within one
+    // build of std, which is all a tag needs: the wrapper takes the tag from this library.
+    let mut h = [DefaultHasher::new(), DefaultHasher::new()];
+    1u8.hash(&mut h[1]);
+    let mut feed = |bytes: &[u8]| h.iter_mut().for_each(|h| bytes.hash(h));
+    feed(&version);
+    for var in ["TARGET", "CARGO_ENCODED_RUSTFLAGS", "CARGO_CFG_TARGET_FEATURE", "CARGO_CFG_PANIC", "PROFILE", "OPT_LEVEL"] {
+        feed(var.as_bytes());
+        feed(std::env::var(var).unwrap_or_default().as_bytes());
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let mut sources = Vec::new();
+    for dir in &sdk {
+        files(dir, &mut sources);
+        println!("cargo:rerun-if-changed={}", dir.display());
+    }
+    sources.push(lock.clone());
+    sources.sort();
+    for path in &sources {
+        feed(path.strip_prefix(&here).unwrap_or(path).to_string_lossy().as_bytes());
+        feed(&std::fs::read(path).unwrap_or_default());
+    }
+    println!("cargo:rerun-if-changed={}", lock.display());
+    let tag = format!("probe_rt_tag_{:016x}{:016x}", h[0].finish(), h[1].finish());
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("tag.rs");
+    std::fs::write(out, format!("/// This build's tag.\npub const TAG: &std::ffi::CStr = c\"{tag}\";\n\n/// The symbol a node wrapper names.\n#[export_name = \"{tag}\"]\npub static RT_TAG: u8 = 1;\n")).unwrap();
+}

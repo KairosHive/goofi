@@ -3,6 +3,8 @@
 //! and the few C symbols rustc emits calls to from `goofi_rt_c_symbol`: the copies this library
 //! itself links, so a panic is thrown and its frames are handled by one C runtime.
 
+#![cfg_attr(feature = "counted-threads", feature(thread_spawn_hook))]
+
 pub extern crate probe_sdk;
 
 pub mod emutls;
@@ -77,17 +79,24 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
     }
 }
 
-/// The build tag: a symbol whose NAME is this build of the runtime library. The wrapper that
-/// goofi writes around a node file names it, so an object that was compiled against another
-/// build does not link: Rust symbol names alone do not change when the SDK's code changes.
-#[export_name = "probe_rt_tag_v1"]
-pub static RT_TAG: u8 = 1;
-
-/// A panic in a node is an answer of the call, not a line on the console.
-#[no_mangle]
-pub extern "C" fn probe_rt_quiet() {
-    std::panic::set_hook(Box::new(|_| {}));
+/// The build tag: a symbol whose NAME is this build of the runtime library (see `build.rs`).
+/// The wrapper that goofi writes around a node file names it, so an object that was compiled
+/// against another build is refused by name: Rust symbol names alone do not change when the
+/// SDK's code changes.
+pub mod tag {
+    include!(concat!(env!("OUT_DIR"), "/tag.rs"));
 }
+
+/// The name of this build's tag symbol, for the build step that writes a node wrapper and for
+/// the loader that checks an object's tag.
+#[no_mangle]
+pub extern "C" fn goofi_rt_build_tag() -> *const c_char {
+    tag::TAG.as_ptr()
+}
+
+/// The one panic hook of the std all nodes share, its backtrace names, and the threads each
+/// image started.
+pub mod hook;
 
 /// Linux on AArch64: the out-of-line atomics rustc calls (`__aarch64_cas8_acq` and the rest),
 /// which this library links from the compiler builtins and does not export.
