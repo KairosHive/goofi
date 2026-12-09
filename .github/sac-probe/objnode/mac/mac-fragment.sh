@@ -281,13 +281,15 @@ done
 env CARGO_HOME="$objb/home" CARGO_TARGET_DIR="$objb/t-record" RUSTC_WRAPPER="$objbhost" OBJHOST_WRAP_RECORD=1 \
     OBJHOST_WRAP_PM="$objb/pm" OBJHOST_WRAP_RT="$objrt" OBJHOST_WRAP_SDK="$objsdk" OBJHOST_WRAP_NODE="$objb/t-record-node" \
     cargo build --release --offline --locked --manifest-path "$objbsrc/buildbundle/Cargo.toml" >"$objb/record.log" 2>&1
-say "objbuild: the prebuilt proc macros, compiled through the wrapper: exit=$? :: $(tr '\n' ';' <"$objb/pm/proc-macros.lock" 2>/dev/null)"
+objbcode=$?
+say "objbuild: the prebuilt proc macros, compiled through the wrapper: exit=$objbcode :: $(cat "$objb/pm/proc-macros.lock" 2>/dev/null | tr '\n' ';')"
+[ "$objbcode" -eq 0 ] || { say "objbuild: the end of the log of that build:"; tail -25 "$objb/record.log"; }
 for f in "$objb"/pm/*.dylib; do codesign --force --sign - "$f"; done
 # objbmacho <dir>: the Mach-O programs and libraries under dir, by what they are.
 objbmacho() {
     local link=0 copy=0 pm=0 other=0 f
     while IFS= read -r f; do
-        case "$(od -An -tx1 -N4 "$f" | tr -d ' ')$(od -An -tx1 -j12 -N1 "$f" | tr -d ' ')" in
+        case "$(od -An -tx1 -N4 "$f" 2>/dev/null | tr -d ' ')$(od -An -tx1 -j12 -N1 "$f" 2>/dev/null | tr -d ' ')" in
             cffaedfe02 | cffaedfe06 | cffaedfe08) ;;
             *) continue ;;
         esac
@@ -317,19 +319,21 @@ objbcargo() {
     return "$code"
 }
 five 'objbuild: wrapped cargo, the bundle' objbcargo buildbundle "$objb/wrap" wrap
+grep -q 'Finished' "$objb/wrap.log" || { say "objbuild: the end of the log of the last wrapped build:"; tail -25 "$objb/wrap.log"; tail -15 "$objb/wrap.wrap.log" 2>/dev/null; }
 five 'objbuild jit: the node of the bundle' "$objbhost" obj "$objrt" "$objb/wrap-node"
 five 'objbuild: BROKEN plain cargo, no developer tools in reach' objbcargo buildbundle "$objb/bare" bare
 five 'objbuild: plain cargo with the developer tools (the control)' objbcargo buildbundle "$objb/plain" plain
+grep -q 'Finished' "$objb/plain.log" || { say "objbuild: the end of the log of the last plain build:"; tail -25 "$objb/plain.log"; }
 # objblaunch <form>: the bundle with one build script, and what cargo ran: its signature, its
 # quarantine attribute, the script's output, the node.
 objblaunch() {
     local t="$objb/launch-$1" f
     objbcargo scriptbundle "$t" wrap "$1"
-    f="$(ls "$t"/release/build/crossbeam-utils-*/build-script-build | head -1)"
+    f="$(find "$t/release/build" \( -name 'build-script-build' -o -name 'build_script_build-*' \) ! -name '*.d' 2>/dev/null | sort | head -1)"
     printf '; codesign of what cargo runs: %s' "$(codesign --verify --strict "$f" 2>&1 | tr '\n' ' ')$(codesign -dv "$f" 2>&1 | grep -E '^(CodeDirectory|Signature)' | sed 's/hashes=.*//' | tr '\n' ' ')"
     printf '; quarantine: %s' "$(xattr -p com.apple.quarantine "$f" 2>/dev/null || echo none)"
     printf '; spctl: %s' "$(spctl --assess --type execute "$f" 2>&1 | tr '\n' ' ')"
-    printf '; script output: %s' "$(cat "$t"/release/build/crossbeam-utils-*/output 2>/dev/null | tr '\n' ' ')"
+    printf '; script output: %s' "$(find "$t/release/build" -name output -type f 2>/dev/null | head -1 | xargs cat 2>/dev/null | tr '\n' ' ')"
     printf '; node: %s\n' "$("$objbhost" obj "$objrt" "$t-node" 2>&1 | sed 's/^linked \([0-9]*\) object.*pinned[^:]*::/linked \1 objects ::/')"
 }
 for form in link copy symlink; do

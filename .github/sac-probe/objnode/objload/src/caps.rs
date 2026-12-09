@@ -516,7 +516,13 @@ fn pure_c(name: &str, system: System) -> bool {
     ];
     // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
     // pattern fill LLVM emits for a repeated 16-byte store.
-    const MACOS_PURE: &[&str] = &["__chkstk_darwin", "__sincos_stret", "__sincosf_stret", "bzero", "__bzero", "memset_pattern16", "__exp10", "__exp10f"];
+    // The pthread mutex and condition variable are `std::sync` on macOS (no futex): std's
+    // inline code calls them by name from the object of a crate that waits on a `Condvar`.
+    const MACOS_PURE: &[&str] = &[
+        "__chkstk_darwin", "__sincos_stret", "__sincosf_stret", "bzero", "__bzero", "memset_pattern16", "__exp10", "__exp10f",
+        "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutex_destroy", "pthread_mutexattr_init", "pthread_mutexattr_settype",
+        "pthread_mutexattr_destroy", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_destroy",
+    ];
     let listed = match system {
         System::Windows => WINDOWS_PURE.contains(&name),
         System::Macos => MACOS_PURE.contains(&name),
@@ -670,6 +676,10 @@ mod tests {
         // `std::sync::Mutex` where std has no futex: the pthread lock of macOS.
         assert_eq!(classify("_RNvMNtNtNtNtNtCsfiKLhsWjRsE_3std3sys3pal4unix4sync5mutexNtB2_5Mutex4lock", System::Macos), Caps::NONE);
         assert_eq!(rust_name("<std::sys::pal::unix::sync::mutex::Mutex as core::ops::drop::Drop>::drop"), Caps::NONE);
+        // std's inline `Condvar::wait` and its drop, in the object of a crate that uses them.
+        assert_eq!(classify("pthread_cond_wait", System::Macos), Caps::NONE);
+        assert_eq!(classify("pthread_cond_destroy", System::Macos), Caps::NONE);
+        assert_eq!(classify("pthread_create", System::Macos), Caps::of(Class::System));
         assert_eq!(rust_name("<std::sys::pal::unix::stack_overflow::Handler as core::ops::drop::Drop>::drop"), Caps::of(Class::Threads));
         assert_eq!(rust_name("<std::process::Child as std::sys::IntoInner<std::sys::process::unix::unix::Process>>::into_inner"), Caps::of(Class::Processes));
         assert_eq!(rust_name("<std::sys::pal::windows::time::WaitableTimer as core::ops::drop::Drop>::drop"), Caps::of(Class::Time));
