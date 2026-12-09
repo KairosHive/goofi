@@ -32,7 +32,7 @@ mkdir -p "$work/www/dist" "$work/rel" "$work/log" "$work/bin"
 
 say "==== inventory ===="
 say "system: $(sw_vers -productName) $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m); user $(id -un), admin: $(dseditgroup -o checkmember -m "$(id -un)" admin 2>&1 | cut -d ' ' -f 1-4)"
-say "Gatekeeper: $(spctl --status 2>&1); SIP: $(csrutil status 2>&1 | head -1)"
+say "Gatekeeper: $(spctl --status 2>&1); SIP: $(csrutil status 2>&1 | head -1); boot-args: $(nvram boot-args 2>&1 | cut -f 2-)"
 
 mk=$target/release/mkrelease
 platform=$("$mk" platform)
@@ -94,12 +94,13 @@ make_app() { # layout version
 		r=$c/Resources/seed
 		mkdir -p "$r/tree"
 		cp "$work/bin/stub" "$c/MacOS/goofi"
-		cp "$target/release/goofi" "$c/Resources/goofi-launcher"
+		mkdir -p "$c/Helpers"
+		cp "$target/release/goofi" "$c/Helpers/goofi-launcher"
 		tar -xzf "$work/rel/v$2/goofi-$2-$platform.tar.gz" -C "$r/tree"
 		receipt >"$r/install.json"
 		echo "$2" >"$r/VERSION"
 		# The fixed programs carry the hardened runtime, as a notarized app must.
-		codesign --force --options runtime -s - "$c/Resources/goofi-launcher" >/dev/null 2>&1
+		codesign --force --options runtime -s - "$c/Helpers/goofi-launcher" >/dev/null 2>&1
 		;;
 	esac
 	if [ "$1" = new ]; then codesign --force --options runtime -s - "$out/Goofi.app" >/dev/null 2>&1; else codesign --force -s - "$out/Goofi.app" >/dev/null 2>&1; fi
@@ -199,6 +200,40 @@ if [ "$part" = app ]; then
 	five 'new layout (stub, root outside the bundle), open -a' open_run new
 	said new0
 	five 'new layout, open -a --args --port 28741' open_run new --args --port 28741
+
+	say "==== 1b. the cause: a refused open of a quarantined app, then open without the attribute ===="
+	qmark() { xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$1"; }
+	q_run() { # mode: never | before | after
+		local c code since
+		stop_paths "$inst" "$uroot"
+		rm -rf "$inst" "$uroot"
+		ditto "$work/app-new-1.0.0/Goofi.app" "$inst"
+		c="mode $1"
+		if [ "$1" != never ]; then qmark "$inst"; fi
+		if [ "$1" = after ]; then
+			since=$(date '+%Y-%m-%d %H:%M:%S')
+			tmo 20 open -a "$inst" >"$work/log/q1.out" 2>&1
+			code=$?
+			c="$c; quarantined: open exit=$code serves $(serves 1.0.0 8700 "$uroot" 20) said: $(one_line 120 <"$work/log/q1.out")"
+			[ -e "$work/log/q-gk.log" ] || tmo 60 log show --style compact --start "$since" --predicate 'process == "syspolicyd" OR subsystem == "com.apple.launchservices"' 2>/dev/null | grep -iE 'goofi|deny|reject|assess|evaluat|gatekeeper|malware|notari' | tail -8 >"$work/log/q-gk.log"
+			stop_paths "$inst" "$uroot"
+		fi
+		if [ "$1" != never ]; then xattr -dr com.apple.quarantine "$inst"; fi
+		c="$c; attribute now: $(xattr -p com.apple.quarantine "$inst" >/dev/null 2>&1 && echo set || echo absent)"
+		since=$(date '+%Y-%m-%d %H:%M:%S')
+		tmo 20 open -a "$inst" >"$work/log/q2.out" 2>&1
+		code=$?
+		c="$c; open exit=$code serves $(serves 1.0.0 8700 "$uroot" 40) said: $(one_line 120 <"$work/log/q2.out")"
+		if [ "$code" != 0 ] && [ ! -e "$work/log/q-after.log" ]; then
+			tmo 60 log show --style compact --start "$since" --predicate 'process == "syspolicyd" OR subsystem == "com.apple.launchservices" OR process == "amfid"' 2>/dev/null | grep -iE 'goofi|deny|reject|assess|evaluat|gatekeeper|malware|notari|fail' | tail -10 >"$work/log/q-after.log"
+		fi
+		stop_paths "$inst" "$uroot"
+		echo "$c"
+	}
+	five 'new layout, never quarantined' q_run never
+	five 'new layout, quarantine set and removed before any open' q_run before
+	five 'BROKEN: new layout, quarantined open refused, then the attribute removed' q_run after
+	for l in q-gk q-after; do [ -e "$work/log/$l.log" ] && sed "s|$HOME|~|g" "$work/log/$l.log" | cut -c1-300 | sed "s/^/    log ($l): /"; done
 
 	say "==== 2. the button update with the new layout, the user who installed (admin) ===="
 	# open starts version 1; the button applies 2.0.0; the next open starts 2.0.0.
@@ -354,7 +389,7 @@ EOF
 	cask 1.0.0 new
 	say "---- the cask (new layout) ----"
 	sed 's/^/    | /' "$tap/Casks/goofi.rb"
-	say "brew trust --cask doors/probe/goofi: exit=$(brew trust --cask doors/probe/goofi >/dev/null 2>&1; echo $?); brew style: exit=$(brew style --cask doors/probe/goofi >"$work/log/style.log" 2>&1; echo $?) $(grep -m1 'offense' "$work/log/style.log")"
+	say "brew trust --cask doors/probe/goofi: exit=$(brew trust --cask doors/probe/goofi >/dev/null 2>&1; echo $?); brew style: exit=$(brew style --cask doors/probe/goofi >"$work/log/style.log" 2>&1; echo $?) $(grep -m1 -E ' [CW]: ' "$work/log/style.log" | sed "s|$tap|TAP|")"
 	p=28744
 	ident() { stat -f '%i' "$app/Contents/MacOS/goofi" 2>/dev/null; }
 	# TEST ONLY: brew sets the quarantine attribute and Gatekeeper rejects an app with no

@@ -102,7 +102,8 @@ if ($part -eq 'user') {
 
     Say '==== a local standard account ===='
     $user = 'goofistd'
-    $pw = 'Gp-' + [guid]::NewGuid().ToString('N').Substring(0, 16) + '!a7'
+    # 14 characters: a longer one makes `net user` ask a question that no one answers here.
+    $pw = 'Gp' + [guid]::NewGuid().ToString('N').Substring(0, 9) + '!a7'
     $o = (& net.exe user $user $pw /add 2>&1 | Out-String)
     Say "net user $user /add: exit=$LASTEXITCODE $(Clean $o)"
     $groups = (& net.exe user $user 2>&1 | Select-String 'Local Group Memberships' | Out-String).Trim() -replace '\s+', ' '
@@ -146,19 +147,19 @@ if ($part -eq 'user') {
         @{ code = [int64]((Get-Content "$w\run\$($s.n).code" | Out-String).Trim()); out = (Get-Content "$w\run\$($s.n).out" -Raw) }
     }
     $script:way = ''
-    foreach ($way in 'task', 'credential') {
-        $r = As 'whoami /groups /fo csv /nh' 90 $way
-        $who = As 'whoami' 60 $way
-        Say "way '$way': whoami exit=$($who.code) $(Clean $who.out)"
+    foreach ($try in 'task', 'credential') {
+        $r = As 'whoami /groups /fo csv /nh' 90 $try
+        $who = As 'whoami' 60 $try
+        Say "way '$try': whoami exit=$($who.code) $(Clean $who.out)"
         if ($r.code -eq 0 -and $who.out -match $user) {
             $il = ($r.out -split "`r?`n" | Where-Object { $_ -match 'Mandatory Label' }) -join ''
             $adm = ($r.out -split "`r?`n" | Where-Object { $_ -match 'S-1-5-32-544' }) -join ''
             $usr = ($r.out -split "`r?`n" | Where-Object { $_ -match 'S-1-5-32-545' }) -join ''
-            $p = As 'whoami /priv /fo csv /nh' 60 $way
+            $p = As 'whoami /priv /fo csv /nh' 60 $try
             $priv = @($p.out -split "`r?`n" | Where-Object { $_ -match '^"Se' } | ForEach-Object { ($_ -split '","')[0].Trim('"') }) -join ' '
             Say "    groups: Users: $usr; Administrators: $(if ($adm) { $adm } else { 'absent' }); integrity: $il"
             Say "    privileges: $priv"
-            if ($il -match 'Medium') { $script:way = $way; break }
+            if ($il -match 'Medium') { $script:way = $try; break }
         } else {
             Say "    refused: $(Last $r.out 300)"
         }
@@ -351,6 +352,7 @@ public static class Wins {
     function WG-Run([string]$wg, [int]$i) {
         Remove-Goofi
         Remove-Item "$env:TEMP\WinGet\$id.1.0.0" -Recurse -Force -ErrorAction SilentlyContinue
+        $t0 = Get-Date
         $p = Start-Process -FilePath $wg -ArgumentList 'install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$w\log\wg-$i.out"
         $null = $p.Handle
         $deadline = (Get-Date).AddSeconds(40)
@@ -361,13 +363,22 @@ public static class Wins {
             Start-Sleep -Milliseconds 100
         }
         $c = "winget install: "
-        if ($p.HasExited) { $c += "exit=$(Hex $p.ExitCode)" }
+        if ($p.HasExited) { $c += "exit=$(Hex $p.ExitCode)"; if ($i -eq 1 -and $p.ExitCode -ne 0) { Say "      winget said: $(Last (Get-Content "$w\log\wg-$i.out" -Raw) 300)" } }
         else {
             $pids = @(Tree-Pids $p.Id)
             $names = @($pids | ForEach-Object { (Get-Process -Id $_ -ErrorAction SilentlyContinue).ProcessName }) -join ','
             $wins = @([Wins]::Of([uint32[]]$pids))
             $c += "no end in 40 s; processes: $names; titles: $((@($wins | ForEach-Object { if ($_ -match 'title="([^"]*)"') { $Matches[1] } }) | Sort-Object -Unique) -join ',')"
-            if ($i -eq 1) { $wins | ForEach-Object { Say "      window: $_" } }
+            if ($i -eq 1) {
+                $wins | ForEach-Object { Say "      window: $_" }
+                Say "      winget said: $(Last (Get-Content "$w\log\wg-$i.out" -Raw) 300)"
+                # Windows of any process that started with this install (a prompt can belong to another process).
+                $new = @(Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $t0 } | ForEach-Object { [uint32]$_.ProcessId })
+                [Wins]::Of([uint32[]]$new) | Where-Object { $_ -match 'visible=True' } | ForEach-Object { Say "      new window: $_ ($((Get-Process -Id ([int]($_ -split ' ')[0]) -ErrorAction SilentlyContinue).ProcessName))" }
+                Say "      visible windows with a title: $((([Wins]::Visible()) | Select-Object -First 12) -join ' ; ')"
+            }
+            $vis = @([Wins]::Visible() | Where-Object { $_ -notmatch 'hosted-compute-agent|Program Manager|wsl.exe|System Properties|Microsoft account|pwsh.exe' })
+            $c += "; other visible windows: $((@($vis | ForEach-Object { if ($_ -match 'title="([^"]*)"') { $Matches[1] } }) | Sort-Object -Unique) -join ',')"
             foreach ($q in ($pids | Sort-Object -Descending)) { Stop-Process -Id $q -Force -ErrorAction SilentlyContinue }
         }
         $c += "; zone of the download, last seen: $zone; installed=$(Test-Path "$appDir\goofi.exe")"

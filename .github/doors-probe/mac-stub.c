@@ -2,7 +2,7 @@
  *
  * The bundle is never written. The install root is the user's own folder,
  * ~/Library/Application Support/goofi (GOOFI_INSTALL_ROOT for the launcher). The bundle carries
- * the launcher (Contents/Resources/goofi-launcher) and one version tree with its receipt
+ * the launcher (Contents/Helpers/goofi-launcher, where Apple places a helper tool) and one version tree with its receipt
  * (Contents/Resources/seed: VERSION, install.json, tree/). At each start:
  *   1. If the root has no tree of the shipped version, copy it there (into a staging name, then
  *      one rename) and let the launcher adopt it (`--adopt V`): with no current version it is
@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
 	*strrchr(real, '/') = 0; /* Contents/MacOS */
 	*strrchr(real, '/') = 0; /* Contents */
 	snprintf(res, sizeof res, "%s/Resources", real);
-	snprintf(launcher, sizeof launcher, "%s/goofi-launcher", res);
+	snprintf(launcher, sizeof launcher, "%s/Helpers/goofi-launcher", real);
 	snprintf(seed, sizeof seed, "%s/seed", res);
 
 	const char *home = getenv("HOME");
