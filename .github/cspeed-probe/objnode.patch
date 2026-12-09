@@ -186,7 +186,7 @@ index af95670..795847b 100644
              &[Windows],
              ALL,
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index 4e0505e..729c91f 100644
+index 4e0505e..cacc9f9 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
 @@ -470,6 +470,7 @@ pub struct Plan<'a> {
@@ -243,7 +243,7 @@ index 4e0505e..729c91f 100644
                              };
 -                            let value = value.wrapping_add(addend).wrapping_sub(if kind == REL_ADDR32NB { base } else { 0 });
 -                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?;
-+                            let value = addr32(value, addend as u32, (kind == REL_ADDR32NB).then_some(base), symbol.name)?;
++                            let value = addr32(value, addend, (kind == REL_ADDR32NB).then_some(base), symbol.name)?;
                              image[site..site + 4].copy_from_slice(&value.to_le_bytes());
                          }
                          REL_REL32..=REL_REL32_5 => {
