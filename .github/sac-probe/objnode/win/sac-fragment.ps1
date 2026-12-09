@@ -88,7 +88,7 @@ function ObjNode-Build([string]$wrapper, [string]$name, [string]$sdk, [string[]]
         $nodeDir = (Split-Path $wrapper) -replace '\\', '/'
         $text = (Get-Content -Raw $wrapper).Replace('probe_rt_tag_BUILD', $tag) -replace '#\[path = "(?![A-Za-z]:|/)', "#[path = `"$nodeDir/"
         $wrapper = "$dir.wrap.rs"
-        Set-Content -NoNewline $wrapper $text
+        Set-Content $wrapper $text
     }
     $ext = foreach ($e in $externs) { '--extern'; "$e=$((Get-ChildItem $sdk -Filter "lib$e-*.rlib" | Select-Object -First 1).FullName)" }
     $saved = $env:PATH
