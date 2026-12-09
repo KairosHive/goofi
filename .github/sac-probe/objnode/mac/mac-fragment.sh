@@ -322,10 +322,14 @@ five 'objbuild: wrapped cargo, the bundle' objbcargo buildbundle "$objb/wrap" wr
 grep -q 'Finished' "$objb/wrap.log" || { say "objbuild: the end of the log of the last wrapped build:"; tail -25 "$objb/wrap.log"; tail -15 "$objb/wrap.wrap.log" 2>/dev/null; }
 five 'objbuild jit: the node of the bundle' "$objbhost" obj "$objrt" "$objb/wrap-node"
 five 'objbuild: BROKEN plain cargo, no developer tools in reach' objbcargo buildbundle "$objb/bare" bare
-# The control's rustc is rustup's proxy. Runs 33, 37 and 39 lost the first of five control runs
-# ("component download failed for rust-src: could not rename"). HYPOTHESIS: the first proxy calls
-# install a component at the same time. One serial call first; the control must then show x5.
-say "objbuild: the control's rustc, one serial call: $(env -i HOME="$HOME" PATH="$PATH" rustc -V 2>&1 | tail -1)"
+# The control's rustc is rustup's proxy. proc-macro2 and quote ship a `rust-toolchain.toml` that
+# names the component rust-src, and cargo starts rustc in the package directory: the proxy
+# installs the component there, and two proxies at once collide. Runs 33, 37, 39, 40 and 41 lost
+# one of five control runs to it ("component download failed for rust-src: could not rename",
+# "failed to install component: 'rust-src', detected conflict"); a serial `rustc -V` outside a
+# package (run 41) did not help. The control installs the component once first; it must then
+# show x5. goofi's own rustc is no proxy and reads no such file.
+say "objbuild: the control's toolchain, rust-src installed once: $(env -i HOME="$HOME" PATH="$PATH" rustup component add rust-src 2>&1 | tail -1)"
 five 'objbuild: plain cargo with the developer tools (the control)' objbcargo buildbundle "$objb/plain" plain
 grep -q 'Finished' "$objb/plain.log" || { say "objbuild: the end of the log of the last plain build:"; tail -25 "$objb/plain.log"; }
 # objblaunch <form>: the bundle with one build script, and what cargo ran: its signature, its

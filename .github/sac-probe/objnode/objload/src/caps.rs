@@ -691,7 +691,7 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static 
         (&[Windows], ALL, &["getentropy"], "a name of the C libraries of macOS and Linux: the objects of this system do not name it"),
         (&[Linux, Macos], ALL, &["_errno", "ProcessPrng", "_assert", "_wassert"], "a name of the C runtime of Windows: the objects of this system do not name it"),
         (&[Linux, Windows, Macos], ALL, &["__rust_probestack"], "rustc probes the stack inline (rustc 1.97 and 1.100.1 name it for none of six targets)"),
-        (&[Linux], ALL, &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of Linux exports it"),
+        (&[Linux, Macos], ALL, &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of this system exports it"),
         (&[Linux], &[X86_64], &["__stack_chk_guard"], "the canary of x86-64 Linux is in the thread block (`%fs:0x28`): zig 0.17.1 names `__stack_chk_fail` alone"),
         // Windows: names of the GNU ABI, the C library of glibc and C23.
         (

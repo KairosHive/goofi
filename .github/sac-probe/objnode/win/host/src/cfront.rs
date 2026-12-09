@@ -82,8 +82,13 @@ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
     };
     // zig makes `__DATE__` and `__TIME__` an error (reproducible builds); gcc and clang warn at
     // most, and a C library that prints its build date compiles with them (libmimalloc-sys).
-    let mut out = vec!["-Wno-error=date-time".to_string()];
+    // zig compiles a file with `-O0` or no `-O` in its Debug mode: with the undefined-behaviour
+    // sanitizer and the stack protector, which gcc, clang and cl do not add. No library of the
+    // node path has the sanitizer's handlers (`__ubsan_handle_*`), and none of Windows has the
+    // canary (`__stack_chk_*`). Both flags are first: a flag of the build script wins.
+    let mut out = vec!["-Wno-error=date-time".to_string(), "-fno-sanitize=undefined".to_string()];
     let mut target = false;
+    let mut for_windows = false;
     for a in rest {
         let Some(triple) = a.strip_prefix("--target=") else {
             // A cl.exe flag that build scripts add for MSVC targets, in clang's spelling.
@@ -91,6 +96,7 @@ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
             continue;
         };
         target = true;
+        for_windows = triple.contains("windows");
         match triple {
             "x86_64-unknown-linux-gnu" => out.extend(["-target", "x86_64-linux-gnu"].map(String::from)),
             "aarch64-unknown-linux-gnu" => out.extend(["-target", "aarch64-linux-gnu"].map(String::from)),
@@ -104,7 +110,11 @@ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
     if !target {
         let host = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
         let os = if cfg!(windows) { "windows-gnu" } else if cfg!(target_os = "macos") { "macos" } else { "linux-gnu" };
-        out.splice(1..1, ["-target".to_string(), format!("{host}-{os}")]);
+        out.splice(2..2, ["-target".to_string(), format!("{host}-{os}")]);
+        for_windows = cfg!(windows);
+    }
+    if for_windows {
+        out.insert(2, "-fno-stack-protector".to_string());
     }
     Ok(out)
 }
