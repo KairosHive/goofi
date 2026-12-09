@@ -149,8 +149,8 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
    the table does not know is a refusal: two such gaps showed as refused nodes (the lock of std
    on macOS, a socket close on Windows) and are closed.
    A refusal says why the node asks for the class: the shortest chain of functions from an
-   entry of the node to the name (measured on Linux, macOS and Windows on Arm; a loader without
-   the chain is the control). A chain shows that the name is reached, not that it is called.
+   entry of the node to the name (measured on Linux, macOS and Windows x64 and Arm; a loader
+   without the chain is the control). A chain shows that the name is reached, not that it is called.
    The classes of a node belong to one compiler: rustc 1.100.1 puts a part of std's
    thread-local start, with a print to stderr, into the object of parking_lot, and the node
    asks `stdio`; rustc 1.97 does not (measured by a build under each). A stored answer is
@@ -222,13 +222,29 @@ The design keeps that.
   plain unit it holds a linker directive (`/INCLUDE:`), which the loader refuses (measured: the
   build script of `quote` failed with it on Windows).
 - A plain crate needs no grant. With the reach rule a node that uses one function of a crate
-  asks for what that function reaches. Measured on Linux against today's library, the same
-  answers: `rand` loads (it was refused as unknown before the rule); parking_lot and dashmap
-  ask `system` for one name (`syscall`, the futex of parking_lot_core). Measured on Windows:
-  parking_lot asks `system` for `GetModuleHandleA` and `GetProcAddress`; on macOS it asks no
-  `system`. Agent report for 21
-  crates on six targets (dry links outside Linux x86-64): 14 ask nothing on Linux; regex, ndarray,
-  nalgebra and half ask nothing where they asked a class or were refused before.
+  asks for what that function reaches. A survey of 86 crates that a node author is likely to
+  name (audio, numbers, random, formats, async, collections, locks, network, time, logging,
+  text, compression), one typical call each, measured on Linux x86-64 against today's library:
+  86 of 86 answer the same; 66 ask no class, 18 ask classes of the normal grant, and 2 ask
+  `system` (mio and socket2, for `epoll_create1` and `socket`). rustc 1.97 made these builds.
+- **Bounded names.** A few C names reach everything by their signature, and plain crates call
+  them for one harmless purpose: parking_lot_core parks a thread with `syscall` (the futex) on
+  Linux and looks up `WaitOnAddress` with `GetModuleHandleA` and `GetProcAddress` on Windows;
+  getrandom calls `syscall` and `dlsym`; num_cpus calls `sched_getaffinity`. The loader binds
+  each of these names to a checked function of goofi. It answers one fixed list (a private
+  futex wait or wake, the thread id, random bytes; glibc's `getrandom` by lookup; the
+  processors of the calling process; the three wait exports of the synchronization API set)
+  and refuses any other call as the system refuses an unsupported one, with a reason that
+  goofi reports. Each permitted call is one the base list already allows by another name, so
+  the class of a bounded name is none. With the `system` grant the system's own function
+  binds. Only a name whose argument decides what it reaches is bounded: `open`, `read` and
+  `poll` have a class in the table and the node asks for it at load. Measured on Linux:
+  parking_lot, dashmap, atomic_wait, getrandom, uuid, num_cpus, env_logger and faer asked
+  `system` before and do not now; a call outside the list is refused with its reason; with the
+  check removed the same call succeeds. Not read yet on Windows. On macOS parking_lot asked no
+  `system` before.
+- The memo of a link holds whether the grant has `system`: the grant decides which function
+  a bounded name binds (a fixture showed the wrong image without it).
 - A thread-local of a dependency links on the three formats (measured on Windows x64 and Arm
   under the enforced policy, and on macOS).
 - **C code in a dependency.** The signed goofi program is the C front by its file name
@@ -415,27 +431,36 @@ The design keeps that.
 Loader and nodes:
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
-- Runs that are written and not read yet: a check that every C name the gate allows has an
-  address or a stated reason, on Windows (it passes on Linux; on macOS one name was missing
-  and is now stated); the comparison of a C node's values with a library of MSVC on Windows;
-  the readable refusal on Windows x64; the C kernel node on Windows x64 (its fixture named the
-  tag of another runtime build); the load time and the shared image on Windows and macOS.
-- parking_lot on Linux and Windows asks `system` for a wait primitive (`syscall`;
-  `GetModuleHandleA` and `GetProcAddress`), and getrandom on Linux for its fallback. A checked
-  form of these in the runtime (futex, thread id and random bytes only; a lookup of the wait
-  functions only) would let such crates load with no grant. In work.
+- Runs that are written and not read yet: the bounded names and seven crate cases on Windows
+  and macOS; the check that every C name the gate allows has an address or a stated reason, on
+  Windows x64 (it passes on Linux and macOS; on Windows on Arm it found one stale row, now
+  corrected); the C kernel node on Windows x64 (its fixture named the tag of another runtime
+  build); the load time on Windows.
+- Crates that still ask `system`: socket2 and mio (sockets and the poll of the system), a
+  serial port crate on macOS and Windows (a device crate; the device grant is its place),
+  console colours on Windows (env_logger), libc++'s atomic wait and `sysctl` on macOS (faer,
+  atomic-wait). A `network` class of C names with descriptor checks is a design of its own.
+  The lists outside Linux are an agent's dry links.
+- The checked `syscall` holds the call numbers of x86-64 and AArch64 Linux; AArch64 Linux was
+  not run. Its speed on a lock that waits is inside the noise of the test machine (ratios of
+  medians 0.99 to 1.02 where a control with 5 % more work reads 1.03 and 1.11); to measure on
+  real hardware.
 - One runtime library. The study built a second runtime with the C glue for MinGW objects
   (`fprintf`, the stack probe); zstd and soxr nodes answer against it on both Windows runners.
   An object carries the tag of one runtime, so goofi ships one runtime, with the glue. The glue
   needs an unstable feature of the compiler (C variadics) or glue objects built at release.
 - The list of granted libraries for each node and not for the process.
 - Load time: read and parse the files of a bundle in parallel (not done; the first load of
-  the wgpu bundle is still about 0.1 s on Linux). The shared image needs an owner in goofi (the
-  build's `Ready`) and a `Send` form. A refusal costs 25 to 45 ms more than a load, for the
-  chain (Linux, noisy).
-- C code on Windows: the front always uses zig, also where MSVC is installed, and the speed of
-  zig's code against MSVC's is not measured. Against gcc on Linux (agent report, noisy): soxr
-  1.14, zstd 1.01 to 1.03; gcc objects against the gcc library 1.00.
+  the wgpu bundle is still about 0.1 s on Linux, and 126 to 155 ms on the hosted Mac, where
+  today's library opens in 3 to 8 ms and a second use of the image takes 1 to 3 ms). The shared
+  image needs an owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45
+  ms more than a load, for the chain (Linux, noisy).
+- C code on Windows: the front always uses zig, also where MSVC is installed. Measured on
+  Windows on Arm against the MSVC library: zstd equal in every bit, speed ratio 1.02 (two
+  passes, spread 2 to 6 %); soxr equal within rounding (largest difference 5.4e-7 of the peak;
+  681 of 4410 values with the same bits), speed ratio 0.82. Not read on x64. Against gcc on
+  Linux (agent report, noisy): soxr 1.14, zstd 1.01 to 1.03; gcc objects against the gcc
+  library 1.00.
 - The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
   a chain of nodes in one child. An installer for one user must give goofi's container an entry
   in the access list of the program folder (agent inference).
@@ -524,13 +549,14 @@ Owner decisions. A recommendation is given where the study has one.
 - A public code-signing certificate. Every run used a test signer.
 - A Mac with System Integrity Protection on; notarization; x86-64 macOS.
 - Speed on a real PC and on macOS. The Windows rows come from hosted runners.
-- On Windows: that a C node's floats equal those of a library from MSVC.
+- On Windows x64: a C node's floats against a library from MSVC. On Arm they agree within
+  rounding, not in every bit: a C dependency built by zig is not bit-equal to one built by MSVC.
 - A discrete GPU, and a real GPU on Windows and Linux. The wgpu node ran on a CPU device there
   (Vulkan, DX12) and on the integrated GPU of a hosted Mac.
 - Bluetooth with an adapter on Windows: the runners have none.
-- Agent reports on the round of 2026-12-09 that the lead did not run again: the table of 21
-  crates outside Linux x86-64, the survey of 30 `-sys` crates, the ABI comparison of MinGW and
-  MSVC objects, every speed row of the C and GPU nodes, link times.
+- Agent reports on the round of 2026-12-09 that the lead did not run again: the class sets of
+  the 86 crates outside Linux x86-64 and with rustc 1.100.1, the survey of 30 `-sys` crates, the
+  ABI comparison of MinGW and MSVC objects, every speed row of the C and GPU nodes, link times.
 - A run of the contained child as a normal Linux user (every run was as root).
 - A real 16 KiB or 64 KiB AArch64 Linux kernel (qemu does not enforce the page size).
 - Agent reports that the lead did not run again: the device API prototype, the trust gate
