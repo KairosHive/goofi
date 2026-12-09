@@ -272,6 +272,10 @@ impl Drop for Image {
         if let Some((id, live, remove)) = self.counted {
             // A thread the image started still runs: the image stays, as a pinned one does.
             if live(id) > 0 {
+                // Its thread-local place stays as well: that thread can read it.
+                if let Some(place) = &mut self.tls {
+                    place.keep();
+                }
                 self.unwind.leak();
                 return;
             }

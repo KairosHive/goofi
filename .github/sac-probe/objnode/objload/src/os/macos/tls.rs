@@ -103,8 +103,10 @@ impl Key {
         let mut key = 0;
         // SAFETY: a key with this module's destructor; the checks write and clear its own slot.
         unsafe {
-            if libc::pthread_key_create(&mut key, Some(destroy)) != 0 {
-                return Err(format!("pthread_key_create: {}", std::io::Error::last_os_error()));
+            // The call answers its error; it does not set `errno`.
+            let code = libc::pthread_key_create(&mut key, Some(destroy));
+            if code != 0 {
+                return Err(format!("no key for the node's thread-locals: pthread_key_create: {}", std::io::Error::from_raw_os_error(code)));
             }
             // The fast path reads the TSD slot the way dyld's thunk does: check it once.
             let probe = &key as *const _ as usize;

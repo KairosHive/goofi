@@ -182,19 +182,52 @@ pub(crate) const NAMELESS: u8 = 0x80;
 /// No symbol index.
 pub(crate) const NO: u32 = u32::MAX;
 
+/// One symbol, in 48 bytes: an object of a bundle holds hundreds, and each load writes them all.
 pub(crate) struct Symbol<'a> {
     /// As the object spells it.
     pub name: &'a str,
-    pub def: Def,
-    pub flags: u8,
-    /// Bytes of the function or datum, where the format says.
-    pub size: u64,
+    /// `Def::At`: the offset in the section.
+    at: u64,
+    /// `Def::At`: the section. Else one of the three marks.
+    section: u32,
+    /// Bytes of the function or datum, where the format says: `u32::MAX` for more, which no
+    /// image holds.
+    pub size: u32,
     /// An undefined symbol's fallback (COFF weak external): the symbol to use when nothing
     /// defines the name, or `NO`.
     pub alt: u32,
+    /// What the plan found the name of a global or undefined symbol to be among all objects,
+    /// so that it asks once (`plan::definer`). `(0, _)`: not asked. `(o + 1, i)`: symbol `i`
+    /// of object `o` defines it. `(NO, n)`: no object defines it, and `n` is 0, or the place
+    /// of its bound in the plan's list plus one.
+    pub note: std::cell::Cell<(u32, u32)>,
+    pub flags: u8,
 }
 
-impl Symbol<'_> {
+const NONE: u32 = u32::MAX;
+const UNDEFINED: u32 = u32::MAX - 1;
+const ABSOLUTE: u32 = u32::MAX - 2;
+
+impl<'a> Symbol<'a> {
+    pub fn new(name: &'a str, def: Def, flags: u8, size: u64, alt: u32) -> Symbol<'a> {
+        let (section, at) = match def {
+            Def::None => (NONE, 0),
+            Def::Undefined => (UNDEFINED, 0),
+            Def::Absolute => (ABSOLUTE, 0),
+            Def::At(section, at) => (section, at),
+        };
+        Symbol { name, at, section, size: u32::try_from(size).unwrap_or(u32::MAX), alt, note: Default::default(), flags }
+    }
+
+    pub fn def(&self) -> Def {
+        match self.section {
+            NONE => Def::None,
+            UNDEFINED => Def::Undefined,
+            ABSOLUTE => Def::Absolute,
+            section => Def::At(section, self.at),
+        }
+    }
+
     pub fn is(&self, flag: u8) -> bool {
         self.flags & flag != 0
     }

@@ -258,10 +258,11 @@ pub(crate) fn locate(addr: usize) -> Option<(usize, usize)> {
 /// - A thread that existed before the load: [`Place::enter`], one comparison of the place's
 ///   generation word, before node code runs on it.
 ///
-/// A place is never given to a second image: a thread that saw the first one holds its bytes
-/// there, and the place holds no pointer into the image, so the image can be unmapped (a
-/// thread-local with a destructor pins it by the name that registers the destructor, as on
-/// every system). A template that does not fit, an alignment above
+/// A place holds no pointer into the image, so the image can be unmapped (a thread-local with
+/// a destructor pins it by the name that registers the destructor, as on every system). The
+/// place of an image that is dropped and not pinned goes back, and a later image takes it by
+/// the one rule of [`crate::places`]: a thread that saw the first image holds its bytes there
+/// under a generation no other image has. A template that does not fit, an alignment above
 /// [`ALIGN`], or an executable whose arena is not where this module expects: no place, and the
 /// image keeps the emulated blocks above.
 pub(crate) mod arena {
@@ -309,8 +310,7 @@ pub(crate) mod arena {
         offset: isize,
         /// The arena's bytes in the executable's TLS init image.
         image: usize,
-        /// The first free byte.
-        next: Mutex<(usize, u64)>,
+        places: Mutex<crate::places::Places>,
     }
 
     fn arena() -> Option<&'static Arena> {
@@ -358,7 +358,7 @@ pub(crate) mod arena {
         if unsafe { libc::mprotect(lo as *mut c_void, hi - lo, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
             return None;
         }
-        Some(Arena { offset, image, next: Mutex::new((0, 0)) })
+        Some(Arena { offset, image, places: Mutex::new(crate::places::Places::new()) })
     }
 
     /// One image's thread-local block in the arena.
@@ -366,6 +366,7 @@ pub(crate) mod arena {
         at: usize,
         size: usize,
         generation: u64,
+        kept: bool,
     }
 
     /// A place of `template.len()` bytes for an image, with `template` published: in the init
@@ -376,16 +377,9 @@ pub(crate) mod arena {
         if align > ALIGN || template.is_empty() {
             return None;
         }
-        let mut next = arena.next.lock().unwrap_or_else(|e| e.into_inner());
-        let at = (next.0 + 8).next_multiple_of(align.max(8));
-        if at + template.len() > SIZE {
-            return None;
-        }
-        next.0 = at + template.len();
-        next.1 += 1;
-        let place = Place { at, size: template.len(), generation: MARK | next.1 };
-        drop(next);
-        // SAFETY: the bytes of a place no other image has, in the init image made writable.
+        let (at, generation) = arena.places.lock().unwrap_or_else(|e| e.into_inner()).take(template.len(), align.max(8), 8, SIZE)?;
+        let place = Place { at, size: template.len(), generation: MARK | generation, kept: false };
+        // SAFETY: the bytes of a place no other live image has, in the init image made writable.
         unsafe {
             let image = arena.image as *mut u8;
             // Generation 0 first, the data, then the generation: a thread whose block glibc copies
@@ -413,6 +407,19 @@ pub(crate) mod arena {
                 }
                 std::ptr::copy_nonoverlapping((arena.image as *const u8).add(self.at), block.add(self.at), self.size);
                 word.write_unaligned(self.generation);
+            }
+        }
+
+        /// Never give the place back: a thread may still run a destructor that uses it.
+        pub(crate) fn keep(&mut self) {
+            self.kept = true;
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            if let (false, Some(arena)) = (self.kept, arena()) {
+                arena.places.lock().unwrap_or_else(|e| e.into_inner()).give(self.at);
             }
         }
     }

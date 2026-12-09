@@ -145,12 +145,20 @@ impl Libraries {
     pub fn open(names: &[&str], imports: &[Import]) -> Result<Libraries, String> {
         let mut dlls = Vec::new();
         for name in names {
-            dlls.push((dll_name(name)?.to_ascii_lowercase(), load(name)? as usize));
+            dlls.push(crate::system::open_once(name, || Ok((dll_name(name)?.to_ascii_lowercase(), load(name)? as usize)))?);
         }
         crate::system::grant(&dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
+        // A symbol with a record keeps its entry, so that it binds by its records alone; the
+        // records of a DLL the grant does not name bind nothing and are not kept.
         let mut map: HashMap<String, Vec<(String, Export)>> = HashMap::new();
         for i in imports {
-            map.entry(i.symbol.clone()).or_default().push((i.dll.to_ascii_lowercase(), i.export.clone()));
+            let records = match map.get_mut(&i.symbol) {
+                Some(records) => records,
+                None => map.entry(i.symbol.clone()).or_default(),
+            };
+            if let Some((dll, _)) = dlls.iter().find(|(d, _)| d.eq_ignore_ascii_case(&i.dll)) {
+                records.push((dll.clone(), i.export.clone()));
+            }
         }
         Ok(Libraries { dlls, imports: map })
     }

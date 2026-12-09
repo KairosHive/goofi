@@ -1,6 +1,8 @@
 //! parity: the node cases of the object loader, the same list on Linux, Windows and macOS.
 //!
 //!   parity <objnode tree> <work dir> [only <text>]
+//!   parity <objnode tree> <work dir> bundles
+//!   parity <objnode tree> <work dir> built [only <text>]
 //!
 //! The program stands beside `objhost` and the runtime library (one cargo build makes the
 //! three). It builds every node of the list with the `rustc` and `cargo` of PATH, runs each case
@@ -17,6 +19,13 @@
 //!
 //! What differs between the systems here is build input alone: the file names of the runtime
 //! library and of a library of the system, and the compiler flags that the target needs.
+//!
+//! The two other forms part the work in two, for the stages of `.github/sac-probe`. `bundles`
+//! is the release machine's part: `cargo` builds the crate bundle of the list (cargo runs the
+//! build scripts and loads the proc macros that the machine's linker made) and the program
+//! ends. `built` is the user's machine: the same cases and the same lines, with that bundle as
+//! it stands; the program starts `rustc` once for each node and `objhost` for each case, and
+//! nothing else.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,15 +35,17 @@ const RUNS: usize = 5;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (tree, work, only) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [tree, work] => (tree, work, None),
-        [tree, work, "only", text] => (tree, work, Some(text.to_string())),
+    let (tree, work, part, only) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [tree, work] => (tree, work, "", None),
+        [tree, work, "only", text] => (tree, work, "", Some(text.to_string())),
+        [tree, work, part @ ("bundles" | "built")] => (tree, work, part, None),
+        [tree, work, part @ "built", "only", text] => (tree, work, part, Some(text.to_string())),
         _ => {
-            eprintln!("usage: parity <objnode tree> <work dir> [only <text>]");
+            eprintln!("usage: parity <objnode tree> <work dir> [bundles | built] [only <text>]");
             std::process::exit(2);
         }
     };
-    let mut p = match Parity::new(Path::new(tree), Path::new(work), only) {
+    let mut p = match Parity::new(Path::new(tree), Path::new(work), only, part == "built") {
         Ok(p) => p,
         Err(e) => {
             println!("BUILD setup | {e}");
@@ -42,6 +53,11 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if part == "bundles" {
+        let made = p.reach_bundle();
+        let made = p.built("reach bundle", made.map(|e| format!("{} direct crates", e.len())));
+        std::process::exit(if made { 0 } else { 1 });
+    }
     p.all();
     if p.only.as_deref() == Some("loadtime.gpu") {
         p.gpu();
@@ -69,6 +85,8 @@ enum Kind {
     Reason,
     /// `objhost trace`: the reply, and whether the backtrace names the node's function.
     Trace,
+    /// `objhost binds`: for each name whether it binds; the file it binds from is a path.
+    Binds,
 }
 
 struct Parity {
@@ -80,6 +98,8 @@ struct Parity {
     triple: String,
     tag: String,
     only: Option<String>,
+    /// The crate bundles stand in the work directory: no `cargo` runs.
+    bundles_built: bool,
     cases: usize,
     steady: usize,
     build_errors: usize,
@@ -110,6 +130,18 @@ fn gpu_libraries() -> &'static str {
         "/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,/System/Library/Frameworks/Metal.framework/Metal,/System/Library/Frameworks/Foundation.framework/Foundation,/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation,/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics,/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
     } else {
         "libc.so.6"
+    }
+}
+
+/// Two libraries of the system, a name of the first, and a name that the second has and the
+/// first has not.
+fn bind_names() -> (&'static str, &'static str, &'static str, &'static str) {
+    if cfg!(windows) {
+        ("kernel32.dll", "ws2_32.dll", "CreateFileW", "socket")
+    } else if cfg!(target_os = "macos") {
+        ("/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", "malloc", "CFRelease")
+    } else {
+        ("libc.so.6", "libm.so.6", "malloc", "cos")
     }
 }
 
@@ -198,7 +230,7 @@ fn mask_tag(text: &str) -> String {
 }
 
 impl Parity {
-    fn new(tree: &Path, work: &Path, only: Option<String>) -> Result<Parity, String> {
+    fn new(tree: &Path, work: &Path, only: Option<String>, bundles_built: bool) -> Result<Parity, String> {
         let tree = std::path::absolute(tree).map_err(|e| e.to_string())?;
         let work = std::path::absolute(work).map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -233,7 +265,7 @@ impl Parity {
             std::fs::write(cwd.join(f), f).map_err(|e| e.to_string())?;
         }
         println!("PARITY-TARGET {triple} | {} | {}", version.lines().next().unwrap_or("?"), std::env::consts::OS);
-        Ok(Parity { rt: text(&rt), tree, work, objhost, sdk, triple, tag, only, cases: 0, steady: 0, build_errors: 0 })
+        Ok(Parity { rt: text(&rt), tree, work, objhost, sdk, triple, tag, only, bundles_built, cases: 0, steady: 0, build_errors: 0 })
     }
 
     fn dir(&self, name: &str) -> String {
@@ -377,6 +409,10 @@ impl Parity {
             // The resident size is a reading of the host tool on Linux alone.
             Kind::Rss => (clean(out.split(", resident").next().unwrap_or(out)), None),
             Kind::Reason => (clean(err.lines().find(|l| l.starts_with("goofi:")).unwrap_or("(no line of the loader on the standard error)")), None),
+            Kind::Binds => {
+                let verdict = |part: &str| format!("`{}` {}", part.split('`').nth(1).unwrap_or("?"), if part.starts_with("REFUSED") { "REFUSED" } else if part.contains(" binds ") { "binds" } else { part });
+                (clean(&out.split(" :: ").map(verdict).collect::<Vec<_>>().join(" :: ")), None)
+            }
             Kind::Trace => {
                 let named = err.lines().any(|l| l.contains("<probe::node::Probe as probe_sdk::Node>::process+"));
                 (format!("{} | the backtrace names `<probe::node::Probe as probe_sdk::Node>::process`: {named}", clean(out)), None)
@@ -390,10 +426,21 @@ impl Parity {
     fn bundle(&self, name: &str, manifest: &Path, calls: &[&[&str]], direct: &[&str]) -> Result<Vec<String>, String> {
         let dir = self.work.join(name);
         let (rlibs, pm) = (dir.join("rlibs"), dir.join("pm"));
+        // The direct crates of a bundle that stands: `<crate>=<file name of its rlib>` each.
+        let list = dir.join("externs.txt");
+        if self.bundles_built {
+            let said = std::fs::read_to_string(&list).map_err(|e| format!("{}: {e} (`parity <tree> <work> bundles` makes the bundle)", list.display()))?;
+            let externs: Vec<String> = said.lines().filter_map(|l| l.split_once('=')).map(|(krate, leaf)| format!("{krate}={}", text(&rlibs.join(leaf)))).collect();
+            if externs.len() != direct.len() {
+                return Err(format!("{} names {} of {} direct crates", list.display(), externs.len(), direct.len()));
+            }
+            return Ok(externs);
+        }
         for d in [&rlibs, &pm] {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let mut externs = Vec::new();
+        let mut leaves = Vec::new();
         for packages in calls {
             let mut cmd = Command::new("cargo");
             cmd.args(["build", "--release", "--target", &self.triple, "--message-format=json", "--manifest-path"]).arg(manifest);
@@ -423,6 +470,7 @@ impl Parity {
                         std::fs::copy(file, rlibs.join(leaf)).map_err(|e| e.to_string())?;
                         if direct.contains(&krate) {
                             externs.push(format!("{krate}={}", text(&rlibs.join(leaf))));
+                            leaves.push(format!("{krate}={}\n", leaf.to_string_lossy()));
                         }
                     }
                 }
@@ -431,7 +479,14 @@ impl Parity {
         if externs.len() != direct.len() {
             return Err(format!("{} of {} direct crates have an rlib: {externs:?}", externs.len(), direct.len()));
         }
+        std::fs::write(&list, leaves.concat()).map_err(|e| format!("{}: {e}", list.display()))?;
         Ok(externs)
+    }
+
+    /// The crate bundle of the list: `deps/reach`, the `--extern` of each of its direct crates.
+    fn reach_bundle(&self) -> Result<Vec<String>, String> {
+        // Two calls: cargo matches no registry package in a call that also names a path package.
+        self.bundle("reach", &self.tree.join("deps/reach/Cargo.toml"), &[&["parking_lot", "dashmap", "rand", "tokio"], &["reachdep"]], &["parking_lot", "dashmap", "rand", "tokio", "reachdep"])
     }
 
     /// Copy every rlib of the bundle `name` beside the objects of the node `node`.
@@ -499,6 +554,14 @@ impl Parity {
         self.case("reload.same-12", Kind::Rss, &["rss", rt, &self.dir("edit-a"), "12"]);
         self.case("reload.thread-12", Kind::Rss, &["rss", rt, &self.dir("probe"), "12"]);
         self.case("names", Kind::Names, &["names", rt]);
+        // r13/W: a grant binds from the libraries it names alone, also when another grant of
+        // the process opened more (the process keeps each library it opened in one table).
+        let (one, other, name, name_other) = bind_names();
+        let both = format!("{one},{other}");
+        let names = format!("{name},{name_other}");
+        self.case("binds.named a name of each library the grant names", Kind::Binds, &["binds", &both, &names]);
+        self.case("binds.not-named BROKEN a name of a library the grant does not name", Kind::Binds, &["binds", one, name_other]);
+        self.case("binds.after BROKEN the same name after another grant of the process opened its library", Kind::Binds, &["binds-after", &both, one, &names]);
 
         // ---- A dependency as an rlib; the node's own catch_unwind (Local.rs) ----
         let zdep = self.zdep();
@@ -547,10 +610,7 @@ impl Parity {
         }
 
         // ---- The crates: a node that uses one function of one crate ----
-        let manifest = self.tree.join("deps/reach/Cargo.toml");
-        let direct = ["parking_lot", "dashmap", "rand", "tokio", "reachdep"];
-        // Two calls: cargo matches no registry package in a call that also names a path package.
-        let externs = self.bundle("reach", &manifest, &[&["parking_lot", "dashmap", "rand", "tokio"], &["reachdep"]], &direct);
+        let externs = self.reach_bundle();
         let mut more: Vec<String> = Vec::new();
         if let Ok(externs) = &externs {
             for e in externs {
@@ -581,6 +641,11 @@ impl Parity {
                     }
                     self.case("crate.bounded.2.grant-system", Kind::Sys, &["sys", libs, "system", rt, &node, "2"]);
                     continue;
+                }
+                if case == "tokio" {
+                    // r13/W: a bundle is read on more than one thread; its image and its refusal
+                    // do not depend on the threads.
+                    self.case("twice.crate the image and the refusal of one bundle, read on one thread and on four", Kind::Plain, &["twice", &node]);
                 }
                 let all = self.case(&format!("crate.{case}.grant-all"), Kind::Sys, &["sys", libs, "all", rt, &node, "1"]);
                 self.case(&format!("crate.{case}.grant-none"), Kind::Sys, &["sys", libs, "none", rt, &node, "1"]);

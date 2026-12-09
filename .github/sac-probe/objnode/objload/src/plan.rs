@@ -55,8 +55,16 @@ enum Bound {
     Absolute,
 }
 
-/// A name no object defines.
-#[derive(Clone, Copy)]
+impl Bound {
+    /// What a name is whose definition is `def` of object `o`.
+    fn of(o: usize, def: Def) -> Bound {
+        match def {
+            Def::At(section, at) => Bound::Here(o as u32, section, at),
+            _ => Bound::Absolute,
+        }
+    }
+}
+
 struct Outside<'a> {
     /// As the objects spell it.
     name: &'a str,
@@ -106,7 +114,9 @@ pub struct Plan<'a> {
     /// linker keeps of a definition that may repeat.
     globals: Map<&'a str, (u32, u32)>,
     /// What each symbol a kept relocation names is, by object and symbol.
-    bound: Vec<Vec<Bound>>,
+    /// What each name that no object defines is, in the order the relocations bind them
+    /// (`Symbol::note` holds the place).
+    bound: Vec<Bound>,
     outside: Vec<Outside<'a>>,
     /// The pointer slots: of a symbol's address, or (`true`) of its thread-local descriptor's.
     got: Map<(Bound, bool), usize>,
@@ -138,19 +148,37 @@ pub struct Plan<'a> {
     dropped: usize,
 }
 
+/// The definition the plan noted for the name of `s`: its object and what it is.
+fn noted(objects: &[Object], s: &Symbol) -> Option<(usize, Def)> {
+    let (o2, i2) = s.note.get();
+    (o2 != 0 && o2 != NO).then(|| (o2 as usize - 1, objects[o2 as usize - 1].symbols[i2 as usize].def()))
+}
+
+/// The first definition among the objects of the name of `s`, a global or undefined symbol: its
+/// object and what it is. The name is looked up once; the symbol keeps the answer.
+fn definer(objects: &[Object], globals: &Map<&str, (u32, u32)>, s: &Symbol) -> Option<(usize, Def)> {
+    if s.note.get().0 == 0 {
+        s.note.set(globals.get(s.name).map_or((NO, 0), |&(o2, i2)| (o2 + 1, i2)));
+    }
+    noted(objects, s)
+}
+
 /// The section that defines what symbol `sym` of object `o` names, if the image holds it: its
 /// own for a local, the first definition for a global, the name in an import cell, and for a
 /// name nothing defines its fallback.
 fn home(objects: &[Object], first: &[usize], globals: &Map<&str, (u32, u32)>, o: usize, mut sym: usize) -> Option<usize> {
     for _ in 0..8 {
         let s = objects[o].symbols.get(sym)?;
+        if let Some((o2, Def::At(section, _))) = noted(objects, s) {
+            return Some(first[o2] + section as usize);
+        }
         let format = objects[o].format;
-        let named = |name: &str| globals.get(name).map(|&(o2, i2)| (o2 as usize, objects[o2 as usize].symbols[i2 as usize].def));
-        let (o2, def) = match s.def {
-            Def::At(..) if !s.is(GLOBAL) => (o, s.def),
+        let named = |name: &str| globals.get(name).map(|&(o2, i2)| (o2 as usize, objects[o2 as usize].symbols[i2 as usize].def()));
+        let (o2, def) = match s.def() {
+            Def::At(..) if !s.is(GLOBAL) => (o, s.def()),
             Def::None => return None,
             Def::Absolute if !s.is(GLOBAL) => return None,
-            _ => match named(s.name).or_else(|| format.cell(s.name).and_then(named)) {
+            _ => match definer(objects, globals, s).or_else(|| format.cell(s.name).and_then(named)) {
                 Some(found) => found,
                 None if s.alt != NO => {
                     sym = s.alt as usize;
@@ -216,13 +244,13 @@ fn graph(objects: &[Object], first: &[usize], globals: &Map<&str, (u32, u32)>, t
         let outside = |target: Target| -> Option<&str> {
             let Target::Symbol(i) = target else { return None };
             let s = &object.symbols[i as usize];
-            (s.def == Def::Undefined && !s.name.is_empty()).then(|| crate::caps::undecorate(s.name, format.system()))
+            (s.def() == Def::Undefined && !s.name.is_empty()).then(|| crate::caps::undecorate(s.name, format.system()))
         };
         for &(leader, member) in &object.groups {
             reach.graph.link(base + leader as usize, base + member as usize, Via::Group);
         }
         for (i, s) in object.symbols.iter().enumerate() {
-            let Def::At(section, _) = s.def else { continue };
+            let Def::At(section, _) = s.def() else { continue };
             if s.is(GLOBAL) && !s.is(HIDDEN) && crate::reach::entry(format.c_name(s.name)) && globals.get(s.name) == Some(&(o as u32, i as u32)) {
                 reach.graph.entry(base + section as usize);
             } else if s.is(KEEP) {
@@ -231,7 +259,7 @@ fn graph(objects: &[Object], first: &[usize], globals: &Map<&str, (u32, u32)>, t
         }
         for name in &object.includes {
             if let Some(&(o2, i2)) = globals.get(name.as_str()) {
-                if let Def::At(section, _) = objects[o2 as usize].symbols[i2 as usize].def {
+                if let Def::At(section, _) = objects[o2 as usize].symbols[i2 as usize].def() {
                     reach.graph.root(first[o2 as usize] + section as usize);
                 }
             }
@@ -379,11 +407,19 @@ fn no_constructor(object: Object) -> Result<Object, String> {
     }
 }
 
+/// The threads that read the objects `files`: 2 MiB of objects pay for a thread.
+pub fn readers(files: &[&[u8]]) -> usize {
+    crate::many::threads(files.len(), files.iter().map(|f| f.len()).sum(), 2 << 20)
+}
+
 /// Read the objects and bind the global names. The one duplicate rule: a name defined twice
 /// is refused, as a linker refuses it (two crates that claim one symbol, or one crate given
 /// twice), unless one of the two definitions may repeat; then the first is the one kept.
-fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
-    let objects = files.iter().map(|f| model::read(f).and_then(no_constructor)).collect::<Result<Vec<_>, _>>()?;
+fn parse_all<'a>(files: &[&'a [u8]], threads: usize) -> Result<Parsed<'a>, String> {
+    // Each object alone, so on more than one thread when the objects are many. Of two objects
+    // that fail, the first in the order of the files is told.
+    let read = crate::many::each(files.len(), threads, |i| model::read(files[i]).and_then(no_constructor));
+    let objects = read.into_iter().collect::<Result<Vec<_>, _>>()?;
     crate::profile::lap("parse");
     let head = objects.first().ok_or("no object")?;
     if objects.iter().any(|o| o.arch != head.arch || o.format != head.format) {
@@ -397,17 +433,15 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
         first.push(n);
         n += object.sections.len();
         for (i, s) in object.symbols.iter().enumerate() {
-            match s.def {
+            match s.def() {
                 Def::Undefined => tagged[o] |= crate::reach::loader_reads(format.c_name(s.name)),
-                Def::At(..) | Def::Absolute if s.is(GLOBAL) => match globals.get(s.name) {
-                    Some(&(o2, i2)) if !s.is(REPEAT) && !objects[o2 as usize].symbols[i2 as usize].is(REPEAT) => {
+                Def::At(..) | Def::Absolute if s.is(GLOBAL) => {
+                    let (o2, i2) = *globals.entry(s.name).or_insert((o as u32, i as u32));
+                    if (o2, i2) != (o as u32, i as u32) && !s.is(REPEAT) && !objects[o2 as usize].symbols[i2 as usize].is(REPEAT) {
                         return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(s.name)));
                     }
-                    Some(_) => {}
-                    None => {
-                        globals.insert(s.name, (o as u32, i as u32));
-                    }
-                },
+                    s.note.set((o2 + 1, i2));
+                }
                 _ => {}
             }
         }
@@ -419,14 +453,14 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
 /// The reach graph of a node's objects, read for a person (`reach::Why`): what the load path
 /// builds and drops, with the name of each section and the outside names it asks.
 pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
-    let (objects, first, globals, tagged) = parse_all(files)?;
+    let (objects, first, globals, tagged) = parse_all(files, readers(files))?;
     let reach = graph(&objects, &first, &globals, &tagged, true)?;
     let mut labels = Vec::new();
     for (o, object) in objects.iter().enumerate() {
         // The named symbols of each section, in one pass.
         let mut by: Vec<Vec<(&Symbol, u64)>> = vec![Vec::new(); object.sections.len()];
         for y in object.symbols.iter().filter(|y| !y.is(NAMELESS)) {
-            if let (Def::At(section, at), true) = (y.def, !y.name.is_empty()) {
+            if let (Def::At(section, at), true) = (y.def(), !y.name.is_empty()) {
                 by[section as usize].push((y, at));
             }
         }
@@ -443,9 +477,14 @@ pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
 
 impl<'a> Plan<'a> {
     pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
-        let (objects, first, globals, tagged) = parse_all(files)?;
+        Plan::read_on(files, readers(files))
+    }
+
+    /// The plan, with the objects read on `threads` threads: the plan is the same for any
+    /// number of them.
+    pub fn read_on(files: &[&'a [u8]], threads: usize) -> Result<Plan<'a>, String> {
+        let (objects, first, globals, tagged) = parse_all(files, threads)?;
         let (format, arch) = (objects[0].format, objects[0].arch);
-        let bound = objects.iter().map(|o| vec![Bound::Unset; o.symbols.len()]).collect();
         let mut plan = Plan {
             format,
             arch,
@@ -455,7 +494,7 @@ impl<'a> Plan<'a> {
             relocs: Vec::new(),
             spans: Vec::new(),
             globals,
-            bound,
+            bound: Vec::new(),
             outside: Vec::new(),
             got: Map::default(),
             pairs: Map::default(),
@@ -582,17 +621,21 @@ impl<'a> Plan<'a> {
     /// among the objects for a global, else a name the image answers itself, a pointer cell,
     /// or a name to find outside. A fallback is bound with its symbol.
     fn bind_symbol(&mut self, index: &mut Map<&'a str, u32>, o: usize, sym: usize) -> Result<Bound, String> {
-        if self.bound[o][sym] != Bound::Unset {
-            return Ok(self.bound[o][sym]);
-        }
         let s = &self.objects[o].symbols[sym];
-        let (name, alt, weak, def, global) = (s.name, s.alt, s.is(WEAK), s.def, s.is(GLOBAL));
-        let defined = |plan: &Plan, name: &str| {
-            plan.globals.get(name).map(|&(o2, i2)| match plan.objects[o2 as usize].symbols[i2 as usize].def {
-                Def::At(section, at) => Bound::Here(o2, section, at),
-                _ => Bound::Absolute,
-            })
-        };
+        match s.note.get() {
+            (0, _) => match s.def() {
+                Def::None => return Err("a relocation names no symbol".into()),
+                Def::At(..) | Def::Absolute if !s.is(GLOBAL) => return Ok(Bound::of(o, s.def())),
+                _ => {}
+            },
+            (NO, n @ 1..) => return Ok(self.bound[n as usize - 1]),
+            _ => {}
+        }
+        let defined = |plan: &Plan, name: &str| plan.globals.get(name).map(|&(o2, i2)| Bound::of(o2 as usize, plan.objects[o2 as usize].symbols[i2 as usize].def()));
+        if let Some((o2, def)) = definer(&self.objects, &self.globals, s) {
+            return Ok(Bound::of(o2, def));
+        }
+        let (name, alt, weak) = (s.name, s.alt, s.is(WEAK));
         let mut outside = |plan: &mut Plan<'a>, name: &'a str| {
             let n = *index.entry(name).or_insert(plan.outside.len() as u32);
             if n as usize == plan.outside.len() {
@@ -605,23 +648,19 @@ impl<'a> Plan<'a> {
             plan.outside[n as usize].weak &= weak;
             Bound::Outside(n)
         };
-        let bound = match def {
-            Def::None => return Err("a relocation names no symbol".into()),
-            Def::At(section, at) if !global => Bound::Here(o as u32, section, at),
-            Def::Absolute if !global => Bound::Absolute,
-            _ => match (defined(self, name), self.format.own(name), self.format.cell(name)) {
-                (Some(bound), ..) => bound,
-                (None, Some(own), _) => Bound::Own(own),
-                // A cell of a name the image defines holds its address; of another, what the
-                // name is outside.
-                (None, None, Some(inner)) => {
-                    let to = defined(self, inner).unwrap_or_else(|| outside(self, name));
-                    Bound::Cell(add(&mut self.got, (to, false)) as u32)
-                }
-                (None, None, None) => outside(self, name),
-            },
+        let bound = match (self.format.own(name), self.format.cell(name)) {
+            (Some(own), _) => Bound::Own(own),
+            // A cell of a name the image defines holds its address; of another, what the
+            // name is outside.
+            (None, Some(inner)) => {
+                let to = defined(self, inner).unwrap_or_else(|| outside(self, name));
+                Bound::Cell(add(&mut self.got, (to, false)) as u32)
+            }
+            (None, None) => outside(self, name),
         };
-        self.bound[o][sym] = bound;
+        self.bound.push(bound);
+        let place = u32::try_from(self.bound.len()).map_err(|_| "the objects name more than 4 billion outside symbols")?;
+        self.objects[o].symbols[sym].note.set((NO, place));
         if alt != NO && matches!(bound, Bound::Outside(_)) {
             self.bind_symbol(index, o, alt as usize)?;
         }
@@ -667,7 +706,7 @@ impl<'a> Plan<'a> {
                         if alt == NO {
                             break;
                         }
-                        (bound, target) = (self.bound[o][alt as usize], Target::Symbol(alt));
+                        (bound, target) = (self.bound(o, Target::Symbol(alt)), Target::Symbol(alt));
                     }
                 }
             }
@@ -795,11 +834,23 @@ impl<'a> Plan<'a> {
         self.kept.iter().map(|&(o, i)| (o as usize, &self.objects[o as usize].sections[i as usize]))
     }
 
-    /// What `bound[o][sym]` holds: every symbol a kept relocation names is bound.
+    /// What a relocation's target is: every symbol a kept relocation names is bound.
     fn bound(&self, o: usize, target: Target) -> Bound {
         match target {
             Target::Section(s) => Bound::Here(o as u32, s, 0),
-            Target::Symbol(i) => self.bound[o][i as usize],
+            Target::Symbol(i) => {
+                let s = &self.objects[o].symbols[i as usize];
+                // A global definition has its note from the first; a local has none.
+                match s.note.get() {
+                    (0, _) => match s.def() {
+                        Def::At(..) | Def::Absolute if !s.is(GLOBAL) => Bound::of(o, s.def()),
+                        _ => Bound::Unset,
+                    },
+                    (NO, 0) => Bound::Unset,
+                    (NO, n) => self.bound[n as usize - 1],
+                    (o2, i2) => Bound::of(o2 as usize - 1, self.objects[o2 as usize - 1].symbols[i2 as usize].def()),
+                }
+            }
         }
     }
 
@@ -894,12 +945,12 @@ impl<'a> Link<'_, 'a, '_> {
         found
     }
 
-    /// The address of what symbol or section `target` of object `o` names. A name nothing has
-    /// takes its fallback; a weak one without is null.
-    fn value(&mut self, o: usize, mut target: Target) -> Result<Value, String> {
+    /// The address of what symbol or section `target` of object `o` names, which is `bound`. A
+    /// name nothing has takes its fallback; a weak one without is null.
+    fn value(&mut self, o: usize, mut target: Target, mut bound: Bound) -> Result<Value, String> {
         let plan = self.plan;
         for _ in 0..8 {
-            return Ok(match plan.bound(o, target) {
+            return Ok(match bound {
                 Bound::Here(o2, s2, at) => {
                     let s = &plan.objects[o2 as usize].sections[s2 as usize];
                     match s.kind {
@@ -924,6 +975,7 @@ impl<'a> Link<'_, 'a, '_> {
                         Ok(Some(addr)) => Value::Outside(n, addr),
                         _ if alt != NO => {
                             target = Target::Symbol(alt);
+                            bound = plan.bound(o, target);
                             continue;
                         }
                         Ok(None) if plan.outside[n as usize].weak => Value::Inside(0),
@@ -1146,13 +1198,13 @@ impl<'a> Link<'_, 'a, '_> {
             _ => None,
         };
         match r.fix {
-            Fix::Minus => self.minus = Some(self.value(o, r.target)?.addr()),
+            Fix::Minus => self.minus = Some(self.value(o, r.target, bound)?.addr()),
             Fix::Abs64 => {
-                let v = (self.value(o, r.target)?.addr() as i64).wrapping_add(a);
+                let v = (self.value(o, r.target, bound)?.addr() as i64).wrapping_add(a);
                 self.buf.w64(site, (v as u64).wrapping_sub(self.minus.take().unwrap_or(0)))?;
             }
             Fix::Abs32 => {
-                let s = self.value(o, r.target)?.addr();
+                let s = self.value(o, r.target, bound)?.addr();
                 let v = match self.minus.take() {
                     // A difference of two addresses: with or without a sign.
                     Some(m) => {
@@ -1165,11 +1217,11 @@ impl<'a> Link<'_, 'a, '_> {
                 self.buf.w32(site, v)?;
             }
             Fix::Abs32S => {
-                let v = self.value(o, r.target)?.addr() as i64 + a;
+                let v = self.value(o, r.target, bound)?.addr() as i64 + a;
                 self.buf.w32(site, fits!(v, "absolute: compile the node as position-independent code"))?;
             }
             Fix::Image32 => {
-                let s = match self.value(o, r.target)? {
+                let s = match self.value(o, r.target, bound)? {
                     Value::Inside(s) => s,
                     // The system wants it relative to the image base: a far jump in the image.
                     value @ Value::Outside(..) if r.far => self.far(o, r.target, value)?,
@@ -1180,11 +1232,11 @@ impl<'a> Link<'_, 'a, '_> {
                 self.buf.w32(site, at.wrapping_add(a as u32))?;
             }
             Fix::Rel64 => {
-                let v = (self.value(o, r.target)?.addr() as i64).wrapping_add(a).wrapping_sub(pc);
+                let v = (self.value(o, r.target, bound)?.addr() as i64).wrapping_add(a).wrapping_sub(pc);
                 self.buf.w64(site, v as u64)?;
             }
             Fix::Rel32 => {
-                let value = self.value(o, r.target)?;
+                let value = self.value(o, r.target, bound)?;
                 let v = value.addr() as i64 + a - pc;
                 if let (Value::Outside(..), Err(_)) = (value, i32::try_from(v)) {
                     return Err(format!("`{}` of the runtime is more than 2 GiB from the image and is not a call target", name(self)));
@@ -1192,7 +1244,7 @@ impl<'a> Link<'_, 'a, '_> {
                 self.buf.w32(site, fits!(v, "pc-relative"))?;
             }
             Fix::Call32 => {
-                let value = self.value(o, r.target)?;
+                let value = self.value(o, r.target, bound)?;
                 let mut s = value.addr() as i64;
                 if i32::try_from(s + a - pc).is_err() {
                     // A call to a function more than 2 GiB away goes through a far jump.
@@ -1205,7 +1257,7 @@ impl<'a> Link<'_, 'a, '_> {
                 self.buf.w32(site, fits!(v, "offset table"))?;
             }
             Fix::Call26 => {
-                let value = self.value(o, r.target)?;
+                let value = self.value(o, r.target, bound)?;
                 let mut s = value.addr() as i64;
                 if a64::branch26(0, s + a - pc).is_none() {
                     // A call more than 128 MiB away goes through a veneer.
@@ -1214,23 +1266,23 @@ impl<'a> Link<'_, 'a, '_> {
                 insn!(|i| a64::branch26(i, s + a - pc), "branch");
             }
             Fix::Page21 => {
-                let s = (self.value(o, r.target)?.addr() as i64 + a) as u64;
+                let s = (self.value(o, r.target, bound)?.addr() as i64 + a) as u64;
                 insn!(|i| a64::adrp(i, s, p), "page address: the runtime is more than 4 GiB away");
             }
             Fix::Adr21 => {
-                let s = self.value(o, r.target)?.addr() as i64 + a;
+                let s = self.value(o, r.target, bound)?.addr() as i64 + a;
                 insn!(|i| a64::adr(i, s - pc), "adr");
             }
             Fix::Lo12 => {
-                let s = (self.value(o, r.target)?.addr() as i64 + a) as u64;
+                let s = (self.value(o, r.target, bound)?.addr() as i64 + a) as u64;
                 insn!(|i| a64::lo12(i, s), "low 12 bits, misaligned");
             }
             Fix::Br19 => {
-                let s = self.value(o, r.target)?.addr() as i64 + a;
+                let s = self.value(o, r.target, bound)?.addr() as i64 + a;
                 insn!(|i| a64::imm19(i, s - pc), "19-bit branch");
             }
             Fix::Br14 => {
-                let s = self.value(o, r.target)?.addr() as i64 + a;
+                let s = self.value(o, r.target, bound)?.addr() as i64 + a;
                 insn!(|i| a64::imm14(i, s - pc), "14-bit branch");
             }
             Fix::GotPage | Fix::TlvPage => {
@@ -1435,7 +1487,7 @@ impl<'a> Link<'_, 'a, '_> {
                 // The entry of a dropped function, or of one outside the image: nothing.
                 let start = match r.target {
                     Target::Section(t) => Some((t, 0)),
-                    Target::Symbol(i) => match object.symbols.get(i as usize).map(|s| s.def) {
+                    Target::Symbol(i) => match object.symbols.get(i as usize).map(|s| s.def()) {
                         Some(Def::At(t, at)) => Some((t, at)),
                         _ => None,
                     },
@@ -1489,7 +1541,7 @@ impl<'a> Link<'_, 'a, '_> {
         // What the host may look up: the defined global symbols that are entries (what a
         // cdylib exports, `reach::entry`).
         let mut exports = HashMap::new();
-        let here = |link: &Self, o: usize, s: &Symbol| match s.def {
+        let here = |link: &Self, o: usize, s: &Symbol| match s.def() {
             Def::At(section, at) => Some((&plan.objects[o].sections[section as usize], at)).filter(|(t, _)| !matches!(t.kind, Kind::Skip | Kind::Tls)).map(|(t, at)| (t.kind, link.addr(t.at) + at)),
             _ => None,
         };
@@ -1516,7 +1568,7 @@ impl<'a> Link<'_, 'a, '_> {
             .enumerate()
             .flat_map(|(o, object)| object.symbols.iter().map(move |s| (o, s)))
             .filter(|(_, s)| s.is(FUNC))
-            .filter_map(|(o, s)| here(&self, o, s).filter(|h| h.0 == Kind::Text).map(|h| (h.1, s.size, plan.format.c_name(s.name))))
+            .filter_map(|(o, s)| here(&self, o, s).filter(|h| h.0 == Kind::Text).map(|h| (h.1, s.size as u64, plan.format.c_name(s.name))))
             .collect();
         Ok(Linked { exports, tables, functions, stats: self.stats })
     }
@@ -1530,7 +1582,7 @@ mod tests {
 
     /// The section of the symbol of object 0 whose name ends with `name`.
     fn home(plan: &Plan, name: &str) -> usize {
-        plan.objects[0].symbols.iter().find_map(|s| if let (true, Def::At(t, _)) = (s.name.ends_with(name), s.def) { Some(t as usize) } else { None }).unwrap()
+        plan.objects[0].symbols.iter().find_map(|s| if let (true, Def::At(t, _)) = (s.name.ends_with(name), s.def()) { Some(t as usize) } else { None }).unwrap()
     }
 
     fn kept(plan: &Plan, section: usize) -> bool {

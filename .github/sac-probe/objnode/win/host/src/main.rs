@@ -89,7 +89,7 @@ fn main() {
         ["bench-child", ref rest @ ..] => bench::child(rest),
         ["wrap", ..] => wrap::run(&args[1..]),
         ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
-        ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "binds-after" | "twice" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {
@@ -179,16 +179,8 @@ mod probe {
 
     /// The objects of `files`: each `.o` file, and the `.o` members of each `.rlib`.
     pub(crate) fn read_files(files: &[std::path::PathBuf]) -> Result<Vec<Vec<u8>>, String> {
-        let mut out = Vec::new();
-        for f in files {
-            if f.extension().is_some_and(|x| x == "rlib") {
-                // r8/M: the objects of the archive alone, not its metadata.
-                out.extend(objload::archive::read_objects(f).map_err(|e| format!("{}: {e}", f.display()))?);
-            } else {
-                out.push(std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?);
-            }
-        }
-        Ok(out)
+        // r8/M: the objects of an archive alone, not its metadata.
+        Ok(objload::archive::read_files(files, true, false)?.objects)
     }
 
     fn link(rt: &str, node: &str, unwind: bool) -> Result<(objload::Runtime, objload::Image, String), String> {

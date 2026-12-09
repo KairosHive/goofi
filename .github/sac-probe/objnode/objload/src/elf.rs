@@ -200,7 +200,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         if matches!(kind, STT_SECTION | STT_FILE) || name.is_empty() {
             flags |= NAMELESS;
         }
-        symbols.push(Symbol { name, def, flags, size: b.u64(s + 16)?, alt: NO });
+        symbols.push(Symbol::new(name, def, flags, b.u64(s + 16)?, NO));
     }
     Ok(Object { format: crate::model::Format::Elf, arch, bytes, sections, symbols, groups, runs: runs_at, includes: Vec::new(), conts: Vec::new(), compact: None, atoms: Vec::new(), order: Vec::new() })
 }

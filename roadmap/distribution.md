@@ -95,7 +95,7 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   items for each system: the runtime library and a name in it, memory (map, seal, retire), the
   thread-local place, the unwind tables, the granted libraries, the checked versions of the
   bounded names, the stamp of a file for the memo. No other loader code has a `cfg` of a
-  system. The three readers are 230, 234 and 381 lines (1283, 1004 and 1522 before).
+  system. The three readers are 230, 235 and 381 lines (1283, 1004 and 1522 before).
   Measured on Linux, Windows and macOS, x86-64 and ARM64 each: the 78 cases of one driver
   answer five of five before and after (81 after, with three new cases); the lines that changed
   are those where the systems differed without a reason of the system. The load of the wgpu
@@ -108,6 +108,15 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   (measured on the six runners: a thread that used a dropped image reads the next image's own
   values; an image with a thread-local destructor stays. Without the rule the second case ends
   with a segmentation fault, 5 of 5, shown on Linux only).
+- **One thread-local place rule.** Linux and Windows give a place again by one rule: every
+  image takes a new generation, a place goes back only when its image is dropped and none of
+  its code can run, and it is given again whole at its own offset, never split. macOS deletes
+  the image's key. Measured on the six runners: a node with a plain thread-local loads 1500 of
+  1500 times with each image dropped before the next (1024 on Linux before the rule). Without
+  the generation a thread reads the other image's value (5 of 5, shown on Linux only).
+- **A grant binds from its own libraries.** A library of a grant is opened once for the
+  process, and a grant still binds a name only from the libraries it names (measured on the
+  six runners: the same name is refused after another grant of the process opened its library).
 - **A refusal has one source.** The memo gives an image only to a grant that holds its classes;
   otherwise the full load makes the refusal, so the text and its `why` chain are the same with
   and without a memo. The names in a refusal are sorted.
@@ -164,6 +173,15 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   opens in 0.3 ms. A build's image is loaded once and shared by every instance of the node, as
   a library is today: the owner of the build keeps it. Measured: a second use in one process
   costs 0.4 ms. The load runs through `ready::prepare`, so no tick waits for it.
+  One walk of an archive gives its objects and its import records, and the files of a bundle
+  from 2 MiB are read and parsed on more than one thread (at most 8); the image bytes and the
+  refusal do not depend on the order of the threads (a case of the driver). A name is looked
+  up once among all objects. Measured, the first load of the wgpu bundle in a process, before
+  and after, 5 runs: 38 to 40 ms and 28 to 30 ms on Linux x64, 47 to 48 and 34 to 36 on Linux
+  Arm, 128 to 134 and 67 to 70 on Windows x64, 108 to 114 and 50 to 54 on Windows Arm, 121 to
+  141 and 100 to 115 on the Intel Mac, 61 to 74 and 45 to 61 on the Arm Mac. A later load of
+  it reads 0.70 to 0.80 of the load before on Linux and Windows, 0.76 to 0.84 on the Macs.
+  Steady calls stay inside 1 % of the control on Linux and Windows.
 
 ### Nodes: what "wrapped safely" means here
 
@@ -537,20 +555,33 @@ The design keeps that.
 ## Remaining
 
 Loader and nodes:
-- **One case list under the policy.** One driver runs the same 81 cases on every OS on plain
-  runners. The policy stages of the probe still run three script sets; they take the driver.
-  The script sets pass on the one pipeline under both Windows stages and the hardened runtime
-  on macOS: the same lines as before it, but for the order of the names in a refusal.
-  When the loader moves into `goofi_build`, the situations of `goofi-tests` take its cases.
-- **Load time on Windows x64, one kind of machine.** The one-pipeline loader touches more fresh
-  memory in a load than the form before (about 2000 more page faults for the wgpu bundle). In
-  five of six jobs the load still read 0.90 to 0.99 of the form before; in one job, on another
-  kind of machine, 1.00 to 1.04 (1.00 to 1.07 with the phase clock on). One part is fixed (one
-  allocation for the relocation list). Next: read the row on a machine of that kind; make the
-  table of bound symbols one zeroed index with a list, and the relocation record smaller.
-- A thread-local place on Linux is not reused after its image is dropped: each reload of a node
-  with a thread-local takes a new part of a 16 KiB arena, and a full arena means the emulated
-  blocks. Reuse needs a rule for threads that saw the old image.
+- **One case list under the policy.** One driver runs the same 85 cases on every OS on plain
+  runners. The policy stages run the driver beside the three script sets, signed as the other
+  programs of the stage (`win/parity-fragment.ps1`, `mac/parity-fragment.sh`): read its lines
+  under both Windows stages and the hardened runtime, then remove the script cases that the
+  driver makes redundant. The script cases with no driver form stay: the node as a DLL, the
+  unsigned runtime, the shadow stack and Control Flow Guard cases, the confined child, the
+  wrapped cargo, the device and GPU bundles, the bench. The driver does not run in the audit
+  stages. When the loader moves into `goofi_build`, the situations of `goofi-tests` take its
+  cases.
+- **A node that stays mapped has a limit of loads in one process.** An image with a
+  thread-local destructor or a thread start is pinned and keeps its thread-local place or key.
+  Measured, 5 of 5: a node with such a destructor loads 256 times on Linux (then each access
+  is a call: 13 against 16 ns for a call on x86-64, 18 against 68 ns on Arm64), 204 times on
+  Windows and 508 times on macOS, where the next load is refused; a node that uses tokio 170,
+  146 and 508 times. Each pinned image also keeps its memory. Next: the pin becomes a hold
+  that ends. The runtime library owns the list of the registered destructors of each image and
+  thread, and counts the threads an image started; a thread runs a dropped image's destructors
+  for its own values before it takes a place again; an image is unmapped when no thread and no
+  destructor of it is left. A full place must not be a refusal on one system and a slower
+  form on another.
+- **Load time on Windows x64.** On a machine of the kind that read 1.00 to 1.07 before (one
+  job; the kind is inferred from its `directives` reading of 1.1 ms), the wgpu load now reads
+  0.70 to 0.77 of the three-loader form, 5 of 5, and 0.80 to 0.91 on one thread. The agent
+  reports no run above its control on 62 machines of the label. The one pipeline still takes
+  about 1100 more page faults for a load than the three-loader form (agent report). Decided:
+  the relocation record stays 24 bytes. A record of 16 bytes is about 2 % faster on Windows
+  x64 and slower on both Arm runners (agent report), and one record serves every system.
 - The capability class tables are one table for each system. One table with a system column
   only moves text; decide when the tables move into `goofi_build`.
 - The study's host keeps `cfg` lines in its tools (bench, C dependencies, measurement helpers).
@@ -575,15 +606,13 @@ Loader and nodes:
   (`fprintf`, the stack probe); zstd and soxr nodes answer against it on both Windows runners.
   An object carries the tag of one runtime, so goofi ships one runtime, with the glue. The glue
   needs an unstable feature of the compiler (C variadics) or glue objects built at release.
-- The list of granted libraries for each node and not for the process.
-- Load time: read and parse the files of a bundle in parallel (not done; the first load of
-  the wgpu bundle is still about 0.1 s on Linux, 126 to 155 ms on the hosted Mac and 113 to
-  171 ms on the Windows runners, where today's library opens in 3 to 8 ms). A second use of
-  the image takes 1 to 3 ms on macOS; Windows keeps the memo on a volume with a change journal. On
-  Windows 44 to 64 ms of each load open the granted libraries and read their export tables:
-  one table for the process removes that from every later load. The shared image needs an
-  owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45 ms more
-  than a load, for the chain (Linux, noisy).
+- Load time. The first load of the wgpu bundle is 28 to 115 ms by system, where today's
+  library opens in 3 to 8 ms. Remaining: the host takes the objects and the import records
+  from one call (4 ms on Windows for the wgpu bundle); the 2 MiB grain for threads is measured
+  at two bundle sizes only, and not on a machine with one processor; a second use of the
+  image takes 1 to 3 ms on macOS, and Windows keeps the memo on a volume with a change
+  journal. The shared image needs an owner in goofi (the build's `Ready`) and a `Send` form.
+  A refusal costs 25 to 45 ms more than a load, for the chain (Linux, noisy).
 - **zstd on Windows x64 is slower from zig than from MSVC, by a condition in zstd's source.**
   Measured against today's MSVC library on the hosted runners, all forms in one process, 5 of
   5 runs, several x64 CPU kinds: zstd from zig objects 1.07 to 1.21; from `cl.exe` objects

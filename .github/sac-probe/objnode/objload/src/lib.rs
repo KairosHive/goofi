@@ -25,6 +25,7 @@ mod frames;
 pub mod image;
 pub mod link;
 mod macho;
+mod many;
 mod model;
 pub mod plan;
 pub mod profile;
@@ -33,6 +34,8 @@ pub mod system;
 pub mod trace;
 
 mod os;
+#[cfg(any(target_os = "linux", test))]
+mod places;
 
 pub use image::{Image, Options};
 pub use os::Runtime;

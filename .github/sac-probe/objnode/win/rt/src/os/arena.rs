@@ -17,7 +17,9 @@
 //! A node's thread-local destructor is registered with this library's std and runs in std's own
 //! TLS callback at the thread's exit, while the block still exists. An image that registers one
 //! is never unloaded, so its place is never given back; a place is given back (`release`) only
-//! by an image with no destructor, and a later image's generation tells its stale data apart.
+//! by an image with no destructor, and given again by the one rule of `places` (a file of the
+//! loader, a module of this library too): a later image's generation tells stale data apart,
+//! and no generation word lies where an image had data.
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -54,12 +56,12 @@ struct Place {
 }
 
 struct Places {
-    /// Every place given out and not given back, by address.
+    /// Every place given out and not given back.
     taken: Vec<Place>,
-    next_gen: u64,
+    all: super::places::Places,
 }
 
-static PLACES: Mutex<Places> = Mutex::new(Places { taken: Vec::new(), next_gen: 1 });
+static PLACES: Mutex<Places> = Mutex::new(Places { taken: Vec::new(), all: super::places::Places::new() });
 
 fn places() -> std::sync::MutexGuard<'static, Places> {
     PLACES.lock().unwrap_or_else(|e| e.into_inner())
@@ -96,23 +98,10 @@ pub unsafe extern "C" fn goofi_rt_tls_reserve(size: usize, align: usize, gen: *m
         return -1;
     }
     let mut p = places();
-    // First fit between the places taken, in address order.
-    p.taken.sort_by_key(|t| t.at);
-    let mut start = HEAD;
-    for t in &p.taken {
-        if start + size <= t.at - HEAD {
-            break;
-        }
-        start = (t.at + t.size).next_multiple_of(16) + HEAD;
-    }
-    if start + size > ARENA {
-        return -1;
-    }
-    let g = p.next_gen;
-    p.next_gen += 1;
-    p.taken.push(Place { at: start, size, gen: g, template: 0 });
+    let Some((at, g)) = p.all.take(size, 16, HEAD, ARENA) else { return -1 };
+    p.taken.push(Place { at, size, gen: g, template: 0 });
     *gen = g;
-    start as isize
+    at as isize
 }
 
 /// The image's template is at `template`: every thread made from now on starts with it, and
@@ -146,7 +135,9 @@ pub unsafe extern "C" fn goofi_rt_tls_enter(at: usize, template: *const u8, size
 /// The image of the place at `at` is gone and registered no destructor: the place is free.
 #[no_mangle]
 pub extern "C" fn goofi_rt_tls_release(at: usize) {
-    places().taken.retain(|t| t.at != at);
+    let mut p = places();
+    p.taken.retain(|t| t.at != at);
+    p.all.give(at);
 }
 
 /// The TLS callback of this library for a new thread: fill every published place.

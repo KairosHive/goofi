@@ -245,7 +245,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         } else {
             Def::None
         };
-        symbols.push(Symbol { name, def, flags, size: 0, alt: NO });
+        symbols.push(Symbol::new(name, def, flags, 0, NO));
     }
     let (compact, runs) = (compact.map(|c| atoms[c]), runs.map(|r| atoms[r]));
     Ok(Object { format: crate::model::Format::Macho, arch, bytes, sections, symbols, groups: Vec::new(), runs, includes: Vec::new(), conts: Vec::new(), compact, atoms, order })
@@ -331,7 +331,7 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
                 // A difference from a place in the field's own section is a distance from the
                 // field: it holds wherever the field goes (a call frame record that moves).
                 let near = match out.last() {
-                    Some(Reloc { target: Target::Symbol(a), .. }) if minus => match object.symbols[*a as usize].def {
+                    Some(Reloc { target: Target::Symbol(a), .. }) if minus => match object.symbols[*a as usize].def() {
                         Def::At(t, off) if t as usize == section => Some(off as i64),
                         _ => None,
                     },

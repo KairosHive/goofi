@@ -214,15 +214,22 @@ impl Host for Live<'_> {
 
 
 /// A fresh writable mapping of `len` bytes, below the runtime library when the system has a
-/// hole there, so that calls into the runtime are direct.
+/// hole there, so that calls into the runtime are direct. The hints go from near to far, the
+/// near ones in small steps: an ARM64 call reaches 128 MiB, and the room below the library is
+/// not all free (the allocator of each thread of the process reserves 64 MiB there).
 fn map_near(rt: &Runtime, len: usize) -> Result<usize, String> {
-    const STEP: usize = 64 << 20;
+    const NEAR: usize = 4 << 20;
+    const FAR: usize = 64 << 20;
     let anon = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
-    let hints = rt.low().into_iter().flat_map(|low| (1..8).filter_map(move |k| low.checked_sub(len + k * STEP)));
+    let below = (1..32).map(|k| k * NEAR).chain((2..8).map(|k| k * FAR));
+    let hints = rt.low().into_iter().flat_map(|low| below.clone().filter_map(move |far| low.checked_sub(len + far)));
     for hint in hints.chain(std::iter::once(0)) {
         let hint = hint & !(Format::Elf.grain(here()) - 1);
+        // A hint that is taken fails at once where the system knows `MAP_FIXED_NOREPLACE`;
+        // an older system gives another place, which is given back below.
+        let exact = if hint == 0 { 0 } else { libc::MAP_FIXED_NOREPLACE };
         // SAFETY: a fresh private mapping; with a hint and no MAP_FIXED it never replaces one.
-        let at = unsafe { libc::mmap(hint as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE, anon, -1, 0) };
+        let at = unsafe { libc::mmap(hint as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE, anon | exact, -1, 0) };
         if at == libc::MAP_FAILED {
             continue;
         }
@@ -335,8 +342,10 @@ impl Place {
     /// The template is in the arena already: nothing to do.
     pub(crate) fn publish(&mut self, _space: &Space, _plan: &Plan) {}
 
-    /// No image gets the arena place of another one, pinned or dropped: nothing to do.
-    pub(crate) fn keep(&mut self) {}
+    /// Never give the place back: a thread may still run a destructor that uses it.
+    pub(crate) fn keep(&mut self) {
+        self.0.keep();
+    }
 }
 
 /// Relocate `plan` into `space` against `rt` (and `libs`, the grant's libraries).

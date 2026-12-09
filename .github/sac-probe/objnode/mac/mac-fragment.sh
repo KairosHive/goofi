@@ -974,3 +974,7 @@ benchstart=$(date +%s)
 for name in jit linker; do bench_run "$objdir/bench" "$objdir/bench/objhost-bench-$name"; done
 say "objnode bench: the rows took $(($(date +%s) - benchstart)) s"
 # ==== END node speed bench (round 4, agent R) ====
+
+# ---- r13/W begin: the parity driver, the case list of the loader probe, beside the cases above ----
+source "$here/objnode/mac/parity-fragment.sh"
+# ---- r13/W end ----

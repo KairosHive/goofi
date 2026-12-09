@@ -205,6 +205,18 @@ try {
 }
 # ---- r8/J end ----
 
+# ---- r13/W begin ----
+# The parity driver, the case list of the loader probe, beside the script sets (r13/W):
+# `ObjParity-Prepare` and `ObjParity-Run`, loaded the same way.
+try {
+    . "$here\objnode\win\parity-fragment.ps1"
+} catch {
+    Say "objparity: the fragment was not loaded: $($_ | Out-String)"
+    function ObjParity-Prepare { }
+    function ObjParity-Run { }
+}
+# ---- r13/W end ----
+
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
 function ObjNode-Prepare {
@@ -356,6 +368,9 @@ panic = "unwind"
     # ---- r8/J begin ----
     try { ObjBind-Prepare } catch { Say "objbind: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r8/J end ----
+    # ---- r13/W begin ----
+    try { ObjParity-Prepare } catch { Say "objparity: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r13/W end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -519,6 +534,9 @@ function ObjNode-Run([string]$when) {
     # ---- r8/J begin ----
     try { ObjBind-Run $when $hostExe $rt } catch { Say "objbind: the run part FAILED :: $($_ | Out-String)" }
     # ---- r8/J end ----
+    # ---- r13/W begin ----
+    try { ObjParity-Run $when } catch { Say "objparity: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r13/W end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====

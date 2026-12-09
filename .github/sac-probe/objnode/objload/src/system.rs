@@ -227,6 +227,24 @@ pub(crate) fn granted_names() -> String {
 }
 // ---- r7/G end ----
 
+/// The libraries this process opened for a grant, by the name a grant gives each: the name the
+/// system knows it by (a full path, a DLL's file name) and its handle. A library is opened and
+/// checked once; a later grant that names it takes the handle from here. A grant still binds
+/// from the libraries it names alone: the table answers for one name, never for a list.
+static OPENED: std::sync::Mutex<Vec<(String, (String, usize))>> = std::sync::Mutex::new(Vec::new());
+
+/// The library a grant names `name`: from the table, or opened and checked by `open` and kept
+/// when that succeeds.
+pub(crate) fn open_once(name: &str, open: impl FnOnce() -> Result<(String, usize), String>) -> Result<(String, usize), String> {
+    let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, library)) = opened.iter().find(|(n, _)| n == name) {
+        return Ok(library.clone());
+    }
+    let library = open()?;
+    opened.push((name.to_string(), library.clone()));
+    Ok(library)
+}
+
 /// Is `name` written as the system grant takes a library on `system`: Linux a bare file name
 /// (`libudev.so.1`), searched in [`linux_dirs`]; Windows a bare DLL name (`setupapi.dll`), loaded
 /// from `System32`; macOS a full path under [`MACOS_PREFIXES`]. No form names a directory of the

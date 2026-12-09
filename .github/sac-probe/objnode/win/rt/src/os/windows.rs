@@ -6,6 +6,8 @@ use std::ffi::c_void;
 #[cfg(target_env = "msvc")]
 #[path = "arena.rs"]
 pub mod arena;
+#[path = "../../../../objload/src/places.rs"]
+mod places;
 
 mod c {
     // MSVC: the C++ frame handler that rustc names in the unwind data of every function with a

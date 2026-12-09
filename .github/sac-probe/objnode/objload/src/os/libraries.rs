@@ -99,16 +99,19 @@ impl Libraries {
     pub fn open(names: &[&str], _imports: &[crate::archive::Import]) -> Result<Libraries, String> {
         let mut libs = Vec::new();
         for name in names {
-            let full = grants::resolve(name)?;
-            let c = CString::new(full.clone()).map_err(|e| e.to_string())?;
-            // SAFETY: a plain dlopen of a library of the system; its symbols stay private.
-            let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-            if handle.is_null() {
-                // SAFETY: dlerror answers the reason of the failed dlopen above.
-                let why = unsafe { CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
-                return Err(format!("`{name}`: {why}"));
-            }
-            libs.push((full, handle));
+            let (full, handle) = crate::system::open_once(name, || {
+                let full = grants::resolve(name)?;
+                let c = CString::new(full.clone()).map_err(|e| e.to_string())?;
+                // SAFETY: a plain dlopen of a library of the system; its symbols stay private.
+                let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+                if handle.is_null() {
+                    // SAFETY: dlerror answers the reason of the failed dlopen above.
+                    let why = unsafe { CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
+                    return Err(format!("`{name}`: {why}"));
+                }
+                Ok((full, handle as usize))
+            })?;
+            libs.push((full, handle as *mut c_void));
         }
         let scope = Scope::of(&libs)?;
         let keys: Vec<String> = libs.iter().map(|(full, _)| grants::key(full)).collect();

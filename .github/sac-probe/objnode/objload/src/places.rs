@@ -1,0 +1,189 @@
+//! The places of an arena of thread-local room, and the one rule to give a place again. This
+//! file is a module of the loader (Linux: the arena in the host's own thread-local block,
+//! `os::linux::tls::arena`) and of the runtime library (Windows: the arena in the library's
+//! block, `probe_rt::os::arena`).
+//!
+//! Each thread has its own copy of the arena. A place is a generation word and then the room of
+//! one image's thread-locals. A thread's copy of a place is ready for an image when its word is
+//! the image's generation; else the thread fills it from the image's template first.
+//!
+//! The rule:
+//! - Every image takes a new generation, and none is used twice.
+//! - A place goes back when its image is dropped and no code of the image can run any more: an
+//!   image that registered a thread-local destructor is pinned, and keeps its place.
+//! - A place is given again whole, at its own offset, to an image whose template fits its room.
+//!   Free places side by side join into one, and the last one grows into the room no image
+//!   used yet; a place is never split and never starts later. So the offset of a generation
+//!   word is never an offset where an image had data, and what a thread still holds of an
+//!   image that is gone never reads as a generation.
+
+struct Slot {
+    /// Where the room starts in the arena; the generation word is in front of it.
+    at: usize,
+    room: usize,
+    free: bool,
+}
+
+/// The places of one arena, in the order of their offsets.
+pub(crate) struct Places {
+    slots: Vec<Slot>,
+    generations: u64,
+}
+
+impl Places {
+    pub(crate) const fn new() -> Places {
+        Places { slots: Vec::new(), generations: 0 }
+    }
+
+    /// A place for `size` bytes aligned to `align`, a power of two, in an arena of `arena`
+    /// bytes whose places each have `head` bytes in front: its offset and its generation, which
+    /// counts from 1. None: no place has the room.
+    pub(crate) fn take(&mut self, size: usize, align: usize, head: usize, arena: usize) -> Option<(usize, u64)> {
+        let fits = |s: &Slot| s.free && s.at.is_multiple_of(align);
+        // A free place of about the size, the smallest; else room at the end; else the smallest
+        // free place; else free places side by side, joined.
+        let best = |slots: &[Slot], most: usize| slots.iter().enumerate().filter(|(_, s)| fits(s) && s.room >= size && s.room <= most).min_by_key(|(_, s)| s.room).map(|(i, _)| i);
+        let end = self.slots.last().map_or(0, |s| s.at + s.room);
+        let i = if let Some(i) = best(&self.slots, 2 * size + 64) {
+            i
+        } else if let Some(i) = self.last_free(align).filter(|&i| self.slots[i].at + size <= arena) {
+            self.join(i, self.slots.len());
+            self.slots[i].room = self.slots[i].room.max(size);
+            i
+        } else if (end + head).next_multiple_of(align) + size <= arena {
+            self.slots.push(Slot { at: (end + head).next_multiple_of(align), room: size, free: true });
+            self.slots.len() - 1
+        } else if let Some(i) = best(&self.slots, usize::MAX) {
+            i
+        } else {
+            let (i, to) = (0..self.slots.len()).filter(|&i| fits(&self.slots[i])).find_map(|i| {
+                let run = self.slots[i..].iter().take_while(|s| s.free).count();
+                (i + 1..=i + run).find(|&to| self.slots[to - 1].at + self.slots[to - 1].room - self.slots[i].at >= size).map(|to| (i, to))
+            })?;
+            self.join(i, to);
+            i
+        };
+        self.slots[i].free = false;
+        self.generations += 1;
+        Some((self.slots[i].at, self.generations))
+    }
+
+    /// The first place of the free places at the end, when it has the alignment.
+    fn last_free(&self, align: usize) -> Option<usize> {
+        let run = self.slots.iter().rev().take_while(|s| s.free).count();
+        Some(self.slots.len() - run).filter(|&i| run > 0 && self.slots[i].at.is_multiple_of(align))
+    }
+
+    /// Make places `i` up to `to` one place, at the offset of the first.
+    fn join(&mut self, i: usize, to: usize) {
+        self.slots[i].room = self.slots[to - 1].at + self.slots[to - 1].room - self.slots[i].at;
+        self.slots.drain(i + 1..to);
+    }
+
+    /// The image of the place at `at` is gone, and no code of it can run.
+    pub(crate) fn give(&mut self, at: usize) {
+        if let Some(s) = self.slots.iter_mut().find(|s| s.at == at) {
+            s.free = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Places;
+
+    const ARENA: usize = 16 * 1024;
+
+    /// The first fit between the places taken, which splits free room: what the runtime
+    /// library of Windows did before the rule. `taken` holds (offset, size).
+    fn first_fit(taken: &mut Vec<(usize, usize)>, size: usize, head: usize) -> Option<usize> {
+        taken.sort();
+        let mut start = head;
+        for t in taken.iter() {
+            if start + size <= t.0 - head {
+                break;
+            }
+            start = (t.0 + t.1).next_multiple_of(16) + head;
+        }
+        (start + size <= ARENA).then(|| {
+            taken.push((start, size));
+            start
+        })
+    }
+
+    /// Images come and go in an order that `seed` chooses. Answers the first place given whose
+    /// generation word lies where an image had data, as text; None when no place does. Checks
+    /// on the way that no two live places share a byte and that every generation is new.
+    fn run(seed: u64, head: usize, rule: bool) -> Option<String> {
+        let (mut places, mut taken) = (Places::new(), Vec::<(usize, usize)>::new());
+        let mut live: Vec<(usize, usize)> = Vec::new();
+        let mut was_data = vec![false; ARENA];
+        let (mut state, mut last) = (seed, 0);
+        let mut next = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        for step in 0..4000 {
+            if !live.is_empty() && next() % 5 < 2 {
+                let (at, _) = live.swap_remove(next() % live.len());
+                places.give(at);
+                taken.retain(|t| t.0 != at);
+                continue;
+            }
+            let size = [8, 16, 24, 40, 64, 100, 200, 520][next() % 8];
+            let align = if head == 16 { 16 } else { [8, 16, 64][next() % 3] };
+            let at = if rule {
+                let Some((at, generation)) = places.take(size, align, head, ARENA) else { continue };
+                assert!(generation > last, "seed {seed}, step {step}: generation {generation} after {last}");
+                last = generation;
+                at
+            } else {
+                let Some(at) = first_fit(&mut taken, size, head) else { continue };
+                at
+            };
+            assert!(at >= head && at.is_multiple_of(align) && at + size <= ARENA, "seed {seed}, step {step}: place {at}+{size}");
+            for &(other, len) in &live {
+                assert!(at + size <= other - head || other + len <= at - head, "seed {seed}, step {step}: place {at}+{size} shares bytes with {other}+{len}");
+            }
+            if was_data[at - 8..at].contains(&true) {
+                return Some(format!("seed {seed}, step {step}: the generation word of the place at {at} lies where an image had data"));
+            }
+            was_data[at..at + size].fill(true);
+            live.push((at, size));
+        }
+        None
+    }
+
+    /// The rule: no generation word where an image had data, for both arenas (8 bytes in front
+    /// of a place on Linux, 16 on Windows). The broken variant, a first fit that splits free
+    /// room, puts one there.
+    #[test]
+    fn a_generation_word_is_never_where_data_was() {
+        for seed in 1..=5 {
+            for head in [8, 16] {
+                assert_eq!(run(seed, head, true), None);
+                assert!(run(seed, 16, false).is_some(), "seed {seed}: the first fit gave no such place");
+            }
+        }
+    }
+
+    /// A place comes back: an image that is loaded and dropped again and again always finds
+    /// one, also when it grows, and beside places that stay.
+    #[test]
+    fn a_place_is_given_again() {
+        let mut places = Places::new();
+        let stays = places.take(64, 8, 8, ARENA).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for round in 0..100_000 {
+            let (at, generation) = places.take(40 + round / 500, 8, 8, ARENA).expect("a place");
+            assert!(at != stays.0 && seen.insert(generation));
+            places.give(at);
+        }
+        // Places that stay fill the arena: the limit is their sum.
+        let mut count = 0;
+        while places.take(8, 8, 8, ARENA).is_some() {
+            count += 1;
+        }
+        assert!(count > 900, "{count}");
+    }
+}

@@ -153,7 +153,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             flags |= FUNC;
         }
         // An MSVC funclet (`?catch$3@?0?<function>@4HA`, `?dtor$`) is a part of its function.
-        if ["?catch$", "?dtor$", "?filt$", "?fin$"].iter().any(|p| name.starts_with(p)) {
+        if name.starts_with('?') && ["?catch$", "?dtor$", "?filt$", "?fin$"].iter().any(|p| name.starts_with(p)) {
             flags |= PART;
         }
         let def = match section {
@@ -162,8 +162,8 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             n if n > 0 => Def::At(n as u32 - 1, value),
             _ => Def::None,
         };
-        symbols.push(Symbol { name, def, flags, size: 0, alt });
-        symbols.extend((0..aux).map(|_| Symbol { name: "", def: Def::None, flags: NAMELESS, size: 0, alt: NO }));
+        symbols.push(Symbol::new(name, def, flags, 0, alt));
+        symbols.extend((0..aux).map(|_| Symbol::new("", Def::None, NAMELESS, 0, NO)));
         i += 1 + aux;
     }
     Ok(Object { format: crate::model::Format::Coff, arch, bytes, sections, symbols, groups, runs, includes, conts, compact: None, atoms: Vec::new(), order: Vec::new() })
@@ -179,9 +179,12 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
     let b = Bytes(object.bytes);
     let data = s.data.as_deref().unwrap_or(&[]);
     out.reserve(s.rel.1);
-    for r in 0..s.rel.1 {
-        let record = s.rel.0 + r * 10;
-        let (at, index, kind) = (b.u32(record)?, b.u32(record + 4)?, b.u16(record + 8)?);
+    // An unwind handler of the runtime is named relative to the image base: a far jump in
+    // the image serves.
+    let xdata = s.name.starts_with(".xdata");
+    for record in b.at(s.rel.0, s.rel.1 * 10)?.chunks_exact(10) {
+        let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+        let (at, index, kind) = (word(0), word(4), u16::from_le_bytes([record[8], record[9]]));
         // IMAGE_REL_*_ABSOLUTE writes nothing.
         if kind == 0 {
             continue;
@@ -189,9 +192,7 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
         let symbol = object.symbols.get(index as usize).ok_or("a relocation names no symbol")?;
         let field = |width: usize| data.get(at as usize..at as usize + width).ok_or_else(|| format!("a relocation of `{}` is outside the section", s.name));
         let word = || field(4).map(|f| u32::from_le_bytes(f.try_into().unwrap()));
-        // An unwind handler of the runtime is named relative to the image base: a far jump in
-        // the image serves.
-        let handler = symbol.is(FUNC) || s.name.starts_with(".xdata");
+        let handler = xdata || symbol.is(FUNC);
         let imm12 = |w: u32| ((w >> 10) & 0xfff) as i64;
         let (fix, addend, far) = match (object.arch, kind) {
             (Arch::X86_64, 1) => (Fix::Abs64, i64::from_le_bytes(field(8)?.try_into().unwrap()), false),

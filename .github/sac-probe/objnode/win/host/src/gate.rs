@@ -63,6 +63,9 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["cdylib", file, input] => cdylib(file, input),
         // r8/J
         ["binds", libs, names] => binds(libs, names),
+        // r13/W
+        ["binds-after", first, libs, names] => binds_after(first, libs, names),
+        ["twice", node] => twice(node),
         ["names", rt, ref rest @ ..] => names(rt, rest),
         // r8/M
         ["loadtime", libs, grant, rt, node, input] => loadtime(libs, grant, rt, node, input),
@@ -332,10 +335,9 @@ fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
                 files.push(p);
             }
         }
-        for p in files.iter().filter(|p| p.extension().is_some_and(|x| x == "rlib" || x == "lib")) {
-            let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            out.extend(objload::archive::imports(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
-        }
+        // r13/W: the records alone, not the objects and not the metadata.
+        files.retain(|p| p.extension().is_some_and(|x| x == "rlib" || x == "lib"));
+        out = objload::archive::read_files(&files, false, true)?.imports;
     }
     Ok(out)
 }
@@ -641,6 +643,80 @@ fn binds(list: &str, names: &str) -> Result<String, String> {
         Err(why) => return Ok(why),
     };
     Ok(names.split(',').map(|n| libs.explain(n.trim())).collect::<Vec<_>>().join(" :: "))
+}
+
+/// r13/W: `binds`, after another grant of this process opened the libraries of `first` and
+/// while that grant lives. The process keeps each library it opened in one table; a grant
+/// still binds from the libraries it names alone.
+fn binds_after(first: &str, list: &str, names: &str) -> Result<String, String> {
+    let _other = match libraries(first, "-") {
+        Ok(libs) => libs,
+        Err(why) => return Ok(why),
+    };
+    binds(list, names)
+}
+
+/// r13/W: the objects of `node` linked against made-up addresses, read on one thread and twice
+/// on four, and the three images compared byte for byte; then the same objects with two of
+/// them cut short, and the three refusals compared. A large bundle is read on more than one
+/// thread: what a load writes and what it says must not depend on which thread read which
+/// object.
+fn twice(node: &str) -> Result<String, String> {
+    struct Made(u64);
+    impl objload::link::Host for Made {
+        fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+            self.0 += 64;
+            Some((self.0, objload::rust_symbol(name) || name == objload::plan::BRIDGE_FN))
+        }
+        fn tls_entry(&mut self) -> Option<u64> {
+            self.0 += 64;
+            Some(self.0)
+        }
+        /// A made-up block and a made-up handle, of the kind the system of this host has.
+        fn tls_block(&mut self, _template: &[u8], _at: u64, _align: usize) -> Result<objload::link::Block, String> {
+            use objload::link::Block;
+            Ok(match objload::HERE {
+                objload::System::Linux => Block::Module(1 << 63),
+                objload::System::Windows => Block::Index(7, 0x40),
+                objload::System::Macos => Block::Key(0x7ffa_0000_0000, 7),
+            })
+        }
+        fn thread_local(&mut self, name: &str) -> Option<objload::link::Var> {
+            use objload::link::Var;
+            match objload::HERE {
+                objload::System::Macos => self.find(name).map(|f| Var::Descriptor(f.0)),
+                _ => objload::rust_symbol(name).then_some(Var::Pair(1, 64)),
+            }
+        }
+        fn selector(&mut self, _name: &str) -> Option<u64> {
+            Some(0x1000)
+        }
+    }
+    let link = |slices: &[&[u8]], threads: usize| -> Result<Vec<u8>, String> {
+        let plan = objload::plan::Plan::read_on(slices, threads)?;
+        let base = 0x7ff8_1000_0000u64;
+        let mut image = vec![0u8; plan.size()];
+        // macOS: the data mapping lies just above the code mapping.
+        let data = base + plan.text as u64 + if cfg!(target_os = "macos") { 0x10_0000 } else { 0 };
+        plan.write(base, data, &mut image, &mut Made(base + 0x400_0000))?;
+        Ok(image)
+    };
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let (one, four, again) = (link(&slices, 1)?, link(&slices, 4)?, link(&slices, 4)?);
+    // Two objects cut short at two lengths: the refusal is that of the first in the order.
+    let (early, late) = (slices.len() / 3, 2 * slices.len() / 3);
+    let mut cut = slices.clone();
+    (cut[early], cut[late]) = (&slices[early][..slices[early].len() / 2], &slices[late][..slices[late].len() / 3]);
+    let refusals = [link(&cut, 1).err(), link(&cut, 4).err(), link(&cut, 4).err()];
+    let mut first = slices.clone();
+    first[early] = cut[early];
+    Ok(format!(
+        "one link on one thread and two on four: the same image bytes: {}; two cut objects, read so: the same refusal: {}, and it is that of the first cut object: {}",
+        !one.is_empty() && one == four && one == again,
+        refusals[0].is_some() && refusals[0] == refusals[1] && refusals[0] == refusals[2],
+        refusals[0].is_some() && refusals[0] == link(&first, 1).err()
+    ))
 }
 
 /// The file of the loaded image that holds `addr`.
