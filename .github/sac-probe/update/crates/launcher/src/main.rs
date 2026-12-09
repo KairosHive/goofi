@@ -5,17 +5,22 @@
 //! ready. The launcher goes back, and says why, only when it saw the version fail by itself, or
 //! stay silent, without that report. A stop request, an end with success and a start that the
 //! system refused are no verdict about the version: it stays on trial. A launcher that dies in
-//! a trial decides nothing: the next start reads the records again. `goofi update cancel` is
-//! the way out of a version that never comes up and that no launcher lives to judge. A launcher
-//! that got a stop request starts nothing.
+//! a trial decides nothing. It wrote that the trial began before it started the version, so the
+//! next start knows that a trial ended with no record of its end: that start does not try the
+//! version again and does not remove it. It starts the version before, whose page asks the user
+//! (`update retry`, `update cancel`). A launcher that got a stop request starts nothing.
+//!
+//! `goofi open` is the start from an icon: it serves like a start with no word, the version
+//! opens its page in the default browser, and a refusal is a notice there, because such a user
+//! reads no standard error.
 
 use std::ffi::OsString;
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use goofi_update::layout::{exe, Lock, ROOT_ENV};
-use goofi_update::update::{abandon, adopt, install, judge, plan, settle, uninstall, Judgement, Settled, Start, PROGRAM};
-use goofi_update::{fault, os, Root, LAUNCHER, RESTART};
+use goofi_update::update::{abandon, adopt, begin, install, judge, plan, postpone, settle, uninstall, Judgement, Settled, Start, PROGRAM};
+use goofi_update::{fault, os, page, Root, LAUNCHER, REFUSED, RESTART};
 
 /// How long a trial waits for the ready file, in seconds: this variable, else 60.
 const TRIAL_ENV: &str = "GOOFI_TRIAL_SECONDS";
@@ -27,10 +32,36 @@ enum Outcome {
     Exit(i32),
 }
 
-fn spawn(root: &Root, version: &str, args: &[OsString]) -> std::io::Result<Child> {
-    let child = Command::new(root.version(version).join(exe(PROGRAM))).args(args).env(ROOT_ENV, root.dir()).spawn()?;
-    os::stop::child(child.id());
-    Ok(child)
+/// One run of the launcher: what it starts, and how it speaks to its user.
+struct Run<'a> {
+    root: &'a Root,
+    args: &'a [OsString],
+    /// The start is from an icon: a refusal is a notice in the browser too.
+    icon: bool,
+    /// A version served in this run and asked for a new start: its page is open.
+    shown: bool,
+}
+
+impl Run<'_> {
+    fn spawn(&self, version: &str) -> std::io::Result<Child> {
+        let mut command = Command::new(self.root.version(version).join(exe(PROGRAM)));
+        command.args(self.args).env(ROOT_ENV, self.root.dir());
+        if self.shown {
+            command.env(page::SHOWN_ENV, "1");
+        }
+        let child = command.spawn()?;
+        os::stop::child(child.id());
+        Ok(child)
+    }
+
+    /// Why goofi does not start, for the user: on the standard error, and for a start from an
+    /// icon in the browser.
+    fn refuse(&self, text: &str) {
+        eprintln!("goofi: {text}");
+        if self.icon && !page::notice(text) {
+            eprintln!("goofi: no browser read this text");
+        }
+    }
 }
 
 fn finish(mut child: Child) -> Outcome {
@@ -46,7 +77,7 @@ fn finish(mut child: Child) -> Outcome {
 
 /// One version on trial, and what this launcher may do about it.
 struct Trial<'a> {
-    root: &'a Root,
+    run: &'a Run<'a>,
     version: &'a str,
     from: &'a str,
     lock: Lock,
@@ -56,8 +87,8 @@ impl Trial<'_> {
     /// The launcher saw the version fail: go back, unless the records say that it reported
     /// ready. `code` is the exit code of the version, or of a launcher that cannot start it.
     fn back(self, reason: &str, code: i32) -> Outcome {
-        let Trial { root, version, from, lock } = self;
-        match abandon(root, version, reason, &lock) {
+        let Trial { run, version, from, lock } = self;
+        match abandon(run.root, version, reason, &lock) {
             Ok(true) => {
                 eprintln!("goofi: version {version} did not start: {reason}. goofi went back to version {from}.");
                 Outcome::Again(code)
@@ -67,21 +98,22 @@ impl Trial<'_> {
             // It reported ready before it ended: it is the current version, and this is its end.
             Ok(false) => Outcome::Exit(code),
             Err(e) => {
-                eprintln!("goofi: version {version} did not start: {reason}. goofi did not go back: {}", e.message);
+                run.refuse(&format!("version {version} did not start: {reason}. goofi did not go back: {}", e.message));
                 Outcome::Exit(70)
             }
         }
     }
 
     /// The version ended and this launcher does not judge it. The records decide: a version that
-    /// reported ready is current, any other stays on trial for the next start.
+    /// reported ready is current, any other stays on trial, and the next start tries it with no
+    /// question, because this launcher writes the end that it saw.
     fn leave(self, why: &str, code: i32) -> Outcome {
-        let Trial { root, version, from, lock } = self;
-        match settle(root, &lock) {
+        let Trial { run, version, from, lock } = self;
+        match postpone(run.root, &lock) {
             Ok(Settled::Untried(_)) => eprintln!("goofi: version {version} is still on trial: {why}. The next start of goofi tries it again. `goofi update cancel` goes back to version {from}."),
             Ok(Settled::Unwritten { error, .. }) => eprintln!("goofi: version {version} ran, but goofi could not write that it is the current version: {error}. goofi tries again at its next start."),
-            Ok(Settled::Clean) => {}
-            Err(e) => eprintln!("goofi: {e}"),
+            Ok(_) => {}
+            Err(e) => eprintln!("goofi: {}", e.message),
         }
         Outcome::Exit(code)
     }
@@ -96,20 +128,40 @@ impl Trial<'_> {
     }
 }
 
-/// Start `version` on trial and watch it. The version itself writes the ready mark; this
-/// launcher makes it current as soon as the mark is there. If the version fails first, or stays
-/// silent past the deadline, it is abandoned and the launcher starts `from` again, unless the
-/// records say that it reported ready.
-fn trial(root: &Root, version: &str, from: &str, lock: Lock, args: &[OsString]) -> Outcome {
-    let trial = Trial { root, version, from, lock };
-    eprintln!("goofi: version {version} starts for the first time. If goofi does not come up, `goofi update cancel` goes back to version {from}.");
+/// Start `version` on trial and watch it. The record that the trial began is on the disk before
+/// the version starts. The version itself writes the ready mark; this launcher makes it current
+/// as soon as the mark is there. If the version fails first, or stays silent past the deadline,
+/// it is abandoned and the launcher starts `from` again, unless the records say that it
+/// reported ready.
+fn trial(run: &Run, version: &str, from: &str, lock: Lock) -> Outcome {
+    let root = run.root;
+    let trial = Trial { run, version, from, lock };
+    // The defect `begun-late`: the record is written after the version started.
+    let late = fault::broken("begun-late");
+    if !late {
+        if let Err(e) = begin(root, version, from, &trial.lock) {
+            run.refuse(&format!("version {version} was not started: {}. It stays on trial", e.message));
+            return Outcome::Exit(REFUSED);
+        }
+    }
     fault::kill_point("trial-begun");
-    let mut child = match spawn(root, version, args) {
-        // The system ran this file when the version was applied (`probe`): this is the version.
-        Err(e) => return trial.back(&format!("the system refused to run it ({e})"), 70),
+    fault::hold_point("trial-begun");
+    let mut child = match run.spawn(version) {
+        // The defect `spawn-is-verdict`: the rule before round 13.
+        Err(e) if fault::broken("spawn-is-verdict") => return trial.back(&format!("the system refused to run it ({e})"), 70),
+        // No process of the version ran, so nothing was seen of the version: no verdict. The
+        // record of the begin stays: this run goes on with the version before, and its page
+        // asks the user.
+        Err(e) => {
+            eprintln!("goofi: the system refused to run version {version} ({e}). goofi does not try it again by itself.");
+            return Outcome::Again(70);
+        }
         Ok(child) => child,
     };
     fault::kill_point("trial-spawned");
+    if late {
+        let _ = begin(root, version, from, &trial.lock);
+    }
     let seconds = std::env::var(TRIAL_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(60);
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
@@ -117,7 +169,7 @@ fn trial(root: &Root, version: &str, from: &str, lock: Lock, args: &[OsString]) 
             fault::kill_point("ready-seen");
             match settle(root, &trial.lock) {
                 Ok(Settled::Unwritten { error, .. }) => eprintln!("goofi: version {version} runs, but goofi could not write that it is the current version: {error}. goofi tries again at its next start."),
-                Err(e) => eprintln!("goofi: version {version} runs. {e}"),
+                Err(e) => eprintln!("goofi: version {version} runs. {}", e.message),
                 Ok(_) => {}
             }
             drop(trial);
@@ -205,27 +257,38 @@ fn main() {
     os::running_mark();
     fault::own_ready();
     // The rule of goofi's own `main`: no argument, or a flag first, serves; a bare word is a
-    // command for a running server. Only a serve start tries a pending version.
-    let serve = args.first().is_none_or(|a| a.to_string_lossy().starts_with('-'));
+    // command for a running server, but for `open`, which serves and shows the page. Only a
+    // serve start tries a pending version.
+    let icon = args.first().is_some_and(|a| a == page::OPEN);
+    let serve = icon || args.first().is_none_or(|a| a.to_string_lossy().starts_with('-'));
+    let mut run = Run { root: &root, args: &args, icon, shown: false };
     os::stop::watch();
     loop {
         let outcome = match plan(&root, serve) {
-            Ok(Start::Plain { version }) => match spawn(&root, &version, &args) {
-                Ok(child) => finish(child),
-                Err(e) => {
-                    eprintln!("goofi: cannot start version {version}: {e}");
-                    Outcome::Exit(70)
+            Ok(Start::Plain { version, unfinished }) => {
+                if let Some(pending) = unfinished {
+                    eprintln!("goofi: {}: `goofi update retry`, or `goofi update cancel`.", pending.question());
                 }
-            },
-            Ok(Start::Trial { version, from, lock }) => trial(&root, &version, &from, lock, &args),
+                match run.spawn(&version) {
+                    Ok(child) => finish(child),
+                    Err(e) => {
+                        run.refuse(&format!("the system refused to run version {version} ({e}). Install goofi again to repair it; your files in ~/.goofi stay"));
+                        Outcome::Exit(70)
+                    }
+                }
+            }
+            Ok(Start::Trial { version, from, lock }) => trial(&run, &version, &from, lock),
             Err(e) => {
-                eprintln!("goofi: {}", e.message);
+                run.refuse(&e.message);
                 Outcome::Exit(70)
             }
         };
         match outcome {
             Outcome::Exit(code) => std::process::exit(code),
             Outcome::Again(code) => {
+                // A version that asks for a new start served its page, and the page waits for
+                // the next version.
+                run.shown |= code == RESTART;
                 fault::hold_point("start-again");
                 // The request came while no version ran, so no version took it: a start now
                 // would be a goofi that runs after the user ended it.

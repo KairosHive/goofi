@@ -3,9 +3,10 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{Command, ExitStatus, Stdio};
 
 pub fn rename(from: &Path, to: &Path, durable: bool) -> io::Result<()> {
     fs::rename(from, to)?;
@@ -23,6 +24,25 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 
 pub fn sync_file(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
+}
+
+/// `fsync` alone. On Linux this is the whole flush. On macOS the system then gave the file to
+/// the drive, and the `F_FULLFSYNC` of any file empties the cache of the drive.
+pub fn write_out(path: &Path) -> io::Result<()> {
+    let file = File::open(path)?;
+    loop {
+        match unsafe { libc::fsync(file.as_raw_fd()) } {
+            0 => return Ok(()),
+            _ => match io::Error::last_os_error() {
+                e if e.kind() == io::ErrorKind::Interrupted => continue,
+                e => return Err(e),
+            },
+        }
+    }
+}
+
+pub fn write_out_dir(dir: &Path) -> io::Result<()> {
+    write_out(dir)
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -52,6 +72,16 @@ pub fn shown_version(_key: &str, _version: &str) -> Option<String> {
 }
 
 pub fn running_mark() {}
+
+/// The program that opens a URL with the application of the user's choice. Its end is not
+/// waited for: on a desktop with no rule for the URL, `xdg-open` runs the browser itself.
+const OPENER: &str = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+
+pub fn open(url: &str) -> io::Result<()> {
+    let mut opener = Command::new(OPENER).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    std::thread::spawn(move || opener.wait());
+    Ok(())
+}
 
 pub fn exit_code(status: ExitStatus) -> i32 {
     match status.signal() {

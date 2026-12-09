@@ -102,6 +102,19 @@ pub struct Pending {
     pub version: String,
     /// The version that was current when this one was staged: the way back.
     pub from: String,
+    /// A launcher began the trial of this version, and no launcher wrote how that trial ended.
+    /// While the launcher of the trial lives it holds the update lock. With this set, no ready
+    /// mark and the lock free, one thing is known: the trial ended and nothing lived to say how.
+    /// goofi does not try such a version again by itself and does not remove it: the user says
+    /// which (`update retry`, `update cancel`).
+    pub begun: bool,
+}
+
+impl Pending {
+    /// The question for the user when the trial ended with no record of its end.
+    pub fn question(&self) -> String {
+        format!("The update to version {} did not finish its first start. goofi runs version {}. Try the update again, or discard it", self.version, self.from)
+    }
 }
 
 /// Who installed goofi and owns its files. Written once by the installer.

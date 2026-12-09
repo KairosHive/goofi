@@ -1,22 +1,31 @@
 //! From a checked archive to a tree in its place: unpack beside the root's live directories,
-//! check every file, flush, then rename the whole directory in.
+//! put every file on the disk, check every file, then rename the whole directory in.
 
 use std::fs::{self, File};
-use std::io::BufReader;
-use std::path::Path;
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use crate::layout::{place, sync_dir, Refusal, Root};
 use crate::manifest::{verify_tree, Artifact, Kind};
 use crate::{fault, os};
 
+/// The threads that give the files of a tree to the drive. On Linux the flushes of files that
+/// are flushed at the same time share the writes of the file system's journal: with 20000 files
+/// eight threads took a third of the time of one. On macOS and Windows the number of threads
+/// changed nothing that the measurement shows.
+const FLUSHERS: usize = 8;
+
 /// Unpack a `.tar.gz` into `dest`. Only files and directories are taken, and none that would
-/// land outside `dest`. Every file is flushed to the disk.
+/// land outside `dest`. When this answers, every file and every directory is on the disk.
 pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Refusal> {
     let bad = |why: String| Refusal::new("tree", format!("{}: {why}", archive.display()));
     fs::create_dir_all(dest).map_err(Refusal::io(format!("create {}", dest.display())))?;
     let file = File::open(archive).map_err(Refusal::io("open the download"))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(BufReader::new(file)));
-    let mut files = 0;
+    let mut files = Vec::new();
+    fault::trace("unpack-begin");
     for entry in tar.entries().map_err(|e| bad(e.to_string()))? {
         let mut entry = entry.map_err(|e| bad(e.to_string()))?;
         let kind = entry.header().entry_type();
@@ -29,36 +38,99 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Refusal> {
             return Err(bad(format!("{} would land outside the tree", path.display())));
         }
         if kind.is_file() {
-            sync_file(&dest.join(&path)).map_err(Refusal::io(format!("flush {}", path.display())))?;
-            files += 1;
-            if files == 2 {
+            let file = dest.join(&path);
+            if fault::broken("flush-each") && !fault::broken("no-sync") {
+                // The form of round 12: the whole flush of each file, after its write.
+                os::sync_file(&file).map_err(Refusal::io(format!("flush {}", path.display())))?;
+                fault::trace(&format!("flush-file {}", name(&file)));
+            }
+            files.push(file);
+            if files.len() == 2 {
                 fault::kill_point("unpack-mid");
             }
             fault::slow_point("unpack");
         }
     }
-    sync_tree(dest).map_err(Refusal::io(format!("flush {}", dest.display())))
-}
-
-/// Flush one file to the disk.
-fn sync_file(path: &Path) -> std::io::Result<()> {
-    if fault::broken("no-sync") {
-        return Ok(());
-    }
-    os::sync_file(path)?;
-    fault::trace(&format!("flush-file {}", path.file_name().unwrap_or_default().to_string_lossy()));
+    fault::trace("unpacked");
+    persist(dest, files).map_err(Refusal::io(format!("flush {}", dest.display())))?;
+    fault::trace("flushed");
     Ok(())
 }
 
-/// Flush the entries of every directory under `dir`.
-fn sync_tree(dir: &Path) -> std::io::Result<()> {
+fn name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// Every directory under `dir`, and `dir`.
+fn directories(dir: &Path, all: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            sync_tree(&path)?;
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            directories(&entry.path(), all)?;
         }
     }
-    sync_dir(dir)
+    all.push(dir.to_path_buf());
+    Ok(())
+}
+
+/// Put the tree at `dest` on the disk: `files`, which are all its files, and every directory.
+/// Each is given to the drive ([`os::write_out`]) by one of [`FLUSHERS`] threads; then one whole
+/// flush ([`os::sync_file`]) empties the cache of the drive. When this answers, a power loss
+/// leaves the tree as it is now.
+fn persist(dest: &Path, files: Vec<PathBuf>) -> io::Result<()> {
+    if fault::broken("no-sync") {
+        return Ok(());
+    }
+    if fault::broken("flush-each") {
+        let mut all = Vec::new();
+        directories(dest, &mut all)?;
+        return all.iter().try_for_each(|dir| sync_dir(dir));
+    }
+    let last = files.last().cloned();
+    let count = files.len();
+    let mut all = files;
+    directories(dest, &mut all)?;
+    // The measurements of the report: the whole flush for each file, and other numbers of threads.
+    let whole = fault::broken("flush-full");
+    let threads = [1, 32].into_iter().find(|n| fault::broken(&format!("pool-{n}"))).unwrap_or(FLUSHERS);
+    let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(all.len()) {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = all.get(n) else { break };
+                let done = match (n < count, whole) {
+                    (true, false) => os::write_out(path),
+                    (true, true) => os::sync_file(path),
+                    (false, false) => os::write_out_dir(path),
+                    (false, true) => os::sync_dir(path),
+                };
+                match done {
+                    Ok(()) if n < count => fault::trace(&format!("{} {}", if whole { "flush-file" } else { "write-out" }, name(path))),
+                    Ok(()) => {}
+                    Err(e) => {
+                        // The other threads stop at their next file.
+                        next.store(all.len(), Ordering::Relaxed);
+                        *failed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(e);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    if let Some(e) = failed.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+        return Err(e);
+    }
+    if fault::broken("no-barrier") {
+        // The defect: the drive holds the tree in its cache when the tree gets its name.
+        return Ok(());
+    }
+    match last {
+        Some(file) => os::sync_file(&file)?,
+        None => os::sync_dir(dest)?,
+    }
+    fault::trace("flush-tree");
+    Ok(())
 }
 
 /// Put `artifact` in its place from `archive`, which was already checked against the manifest.

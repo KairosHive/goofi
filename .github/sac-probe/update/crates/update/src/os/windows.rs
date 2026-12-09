@@ -19,6 +19,12 @@ unsafe extern "system" {
     fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
 }
 
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(window: *mut core::ffi::c_void, verb: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
+}
+
+const SW_SHOWNORMAL: i32 = 1;
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
 const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 /// Access denied, sharing violation, lock violation: what a program that holds the file gives.
@@ -62,6 +68,17 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
     File::options().read(true).write(true).open(path)?.sync_all()
 }
 
+/// `FlushFileBuffers`: the whole flush. Windows has a call that writes a file to the drive and
+/// leaves the cache of the drive alone (`NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC`); with
+/// 20000 files it made no apply faster on the two Windows systems that were measured.
+pub fn write_out(path: &Path) -> io::Result<()> {
+    sync_file(path)
+}
+
+pub fn write_out_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// A sharing violation ends when the other program closes the file: ten tries, one second.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     patient(10, &HELD[1..], || fs::read(path))
@@ -96,6 +113,17 @@ pub fn running_mark() {
     unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
 }
 
+/// `ShellExecuteW` with the verb `open`: the shell starts the program that the user chose for
+/// the URL. An answer above 32 says that it did.
+pub fn open(url: &str) -> io::Result<()> {
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, url) = (wide("open"), wide(url));
+    match unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } {
+        done if done > 32 => Ok(()),
+        done => Err(io::Error::other(format!("ShellExecuteW answered {done}"))),
+    }
+}
+
 pub fn exit_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
@@ -123,6 +151,8 @@ pub mod stop {
     /// close of the console, a logoff or a shutdown the system ends the process when this
     /// returns, or some seconds later: it waits here, so that the main thread can end first.
     unsafe extern "system" fn take(event: u32) -> i32 {
+        // The handler runs in a thread of its own: a test makes it late.
+        crate::fault::slow_point("stop-taken");
         ASKED.store(true, Ordering::SeqCst);
         if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
             loop {

@@ -1,7 +1,7 @@
 //! `update-matrix`: run the kill-point matrix against one build.
 //!
 //! ```text
-//! update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--part K/N] [--old-protocol | --base | --cost]
+//! update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--part K/N] [--old-protocol | --base | --cost [--forms A,B] | --opener]
 //! ```
 //!
 //! `DIR` holds `goofi`, `goofi-app` and `mkrelease`, built with the `faults` feature; `FILE` is
@@ -9,17 +9,24 @@
 //! from the K-th. `--old-protocol` names a build from before the ready mark: only the case that
 //! needs no new kill point runs, and it must fail. `--base` names a build of the protocol before
 //! round 12: the cases that need no hook of round 12 run, and each must fail where it shows a
-//! defect of that build. `--cost` measures what the flushes of an update cost.
+//! defect of that build. `--cost` measures what a durable apply of a large tree costs, in each
+//! form of `update_matrix::FORMS`, or in those that `--forms` names. `--opener` says what the
+//! opener of this system does with the page: an observation, with no case.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use update_matrix::{cases, cost, os, outside_case, run, Base, Bins, Must, World};
+use update_matrix::{cases, cost, opener, os, outside_case, run, Base, Bins, Must, World};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|mode| mode == "--console-host") {
         std::process::exit(os::console_host(&args[1..]));
+    }
+    if let [mode, url] = args.as_slice() {
+        if mode == "--opened" {
+            return ExitCode::from(update_matrix::opened(url));
+        }
     }
     if let [mode, pid, event] = args.as_slice() {
         if mode == "--console-event" {
@@ -36,7 +43,7 @@ fn main() -> ExitCode {
     let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     let has = |name: &str| args.iter().any(|a| a == name);
     let (Some(bins), Some(key)) = (flag("--bins"), flag("--key")) else {
-        eprintln!("update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--part K/N] [--old-protocol | --base | --cost]");
+        eprintln!("update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--part K/N] [--old-protocol | --base | --cost [--forms A,B] | --opener]");
         return ExitCode::from(2);
     };
     let runs = flag("--runs").and_then(|n| n.parse().ok()).unwrap_or(5);
@@ -57,8 +64,12 @@ fn main() -> ExitCode {
     };
     println!("[matrix] {}-{}, {runs} runs of each case, the build in {bins}{note}", std::env::consts::OS, std::env::consts::ARCH);
     let (mut bad, mut count, mut skipped) = (0, 0, 0);
-    if costs {
-        match cost(&world, runs) {
+    if has("--opener") {
+        opener(&world).iter().for_each(|line| println!("{line}"));
+        count += 1;
+    } else if costs {
+        let forms: Vec<String> = flag("--forms").map(|forms| forms.split(',').map(str::to_string).collect()).unwrap_or_default();
+        match cost(&world, runs, &forms) {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
             Err(e) => {
                 println!("[cost] failed: {e}");

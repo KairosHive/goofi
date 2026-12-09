@@ -18,6 +18,33 @@ pub fn terminal(program: &Path, _takes: Stop) -> Command {
     command
 }
 
+/// No right to execute: `EACCES` at the start. A file that is not a program is no refusal on
+/// every Unix: macOS runs it with `sh`, which ends with 126.
+pub fn unrunnable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+}
+
+/// `setsid` in the child: a session with no controlling terminal, as a desktop gives a program
+/// that it starts from an icon.
+pub fn detached(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null());
+    // After the fork and before the exec, `setsid` is the one call: it is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    command
+}
+
+/// A signal handler runs on the thread that it interrupts: the launcher has one thread.
+pub fn handler_is_a_thread() -> bool {
+    false
+}
+
 /// The terminal gives its signals to every process of the foreground group: so does this.
 pub fn ask(launcher: &Child, stop: Stop) -> Result<(), String> {
     let signal = match stop {

@@ -88,6 +88,7 @@ unsafe extern "system" {
     fn CloseHandle(handle: Handle) -> i32;
 }
 
+const DETACHED_PROCESS: u32 = 0x8;
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 const STARTF_USESTDHANDLES: u32 = 0x100;
@@ -127,6 +128,24 @@ pub fn terminal(program: &Path, takes: Stop) -> Command {
             command
         }
     }
+}
+
+/// A file that is not a program: `ERROR_BAD_EXE_FORMAT` at the start.
+pub fn unrunnable(path: &Path) -> std::io::Result<()> {
+    std::fs::write(path, [0u8; 64])
+}
+
+/// `DETACHED_PROCESS`: the process has no console, as a program that the shell starts from an
+/// icon with no console window.
+pub fn detached(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(DETACHED_PROCESS).stdin(Stdio::null());
+    command
+}
+
+/// The system calls a console handler in a new thread of the process.
+pub fn handler_is_a_thread() -> bool {
+    true
 }
 
 /// A key goes to the processes of one console, from a process on that console: this program

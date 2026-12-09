@@ -449,9 +449,19 @@ The design keeps that.
 - `apply` downloads a manifest and its detached minisign signature, checks the signature before
   it parses the manifest, refuses an older version, checks each archive and each unpacked file,
   and starts the new program once with `--probe`. The running version is not touched.
-- The launcher tries the new version at the next serve start. The version writes a ready mark
-  in the install root when its server is bound, before its first answer. From that write the
-  version is kept: every holder of the update lock first makes a marked version current.
+- The launcher tries the new version at the next serve start. It writes that the trial began,
+  durably, in the pending record before it starts the version, and every end that it sees
+  writes the end. The version writes a ready mark in the install root when its server is
+  bound, before its first answer. From that write the version is kept: every holder of the
+  update lock first makes a marked version current, and a version that outlived its launcher
+  makes itself current when it reports ready.
+- A trial that began and has no ready mark, no reason and no holder of the lock ended with no
+  record of its end (the machine or the launcher went down). goofi does not try that version
+  again by itself and does not remove it: it starts the version before, and the page asks "try
+  again" or "discard" (`update retry`, `update cancel`, the same ops from the command line).
+  A background download or apply of that version does not arm it again; a newer version, a
+  rollback and the installer of that version do. No count of starts decides: a count cannot
+  tell a bad version from a machine that went down.
 - Only one thing is a verdict about a version on trial: the launcher saw the process that it
   started end with a failure, or stay silent for 60 s, with no ready mark, no stop request and
   no refusal. It writes its reason first and reads the mark after; the version writes the mark
@@ -465,27 +475,43 @@ The design keeps that.
   cannot be written) ends with exit code 69 and a text that says why. It is not a verdict. A
   version that cannot write its mark does not serve.
 - `update cancel` removes a version that waits for its trial, from the command line when no
-  version serves and from the page. No count of starts decides: a count cannot tell a bad
-  version from a machine that went down.
+  version serves and from the page. A spawn that the system refuses is no verdict: the version
+  before starts in the same run and the page asks.
+- `goofi open` is the start from an icon: it serves if no goofi of this install serves on the
+  port, and opens the page in the default browser. A second start opens the page of the goofi
+  that serves and ends with 0. A refusal (the port is held, a record is damaged) is also one
+  page in the default browser, served once from the loopback: the browser is the one place
+  that a start from an icon needs on every system. Measured with the real opener on the hosted
+  runners: Edge on Windows x64 and Arm and Safari on macOS read the page and the notice; the
+  Linux runner has no desktop.
 - A record read answers absent, refused or damaged. Refused decides nothing. A damaged
   `current` stops goofi and the installer repairs it; a damaged record of the update stops the
   trial and `update cancel` removes it.
 - A commit that cannot be written is shown on the page with its reason. The version serves, and
   each start tries the write again.
-- Each file of a new tree is flushed, and each pointer and tree name is renamed durably, before
-  the step that depends on it: `fsync` of file and directory on Linux, `F_FULLFSYNC` on macOS,
-  a flush and a write-through rename on Windows. Removals are not flushed.
+- A new tree is written first; then eight threads give each file and directory to the drive;
+  then one whole flush; then the durable rename, before the step that depends on it (`fsync` on
+  Linux; `fsync` and one `F_FULLFSYNC` on macOS; `FlushFileBuffers` and a write-through rename
+  on Windows). Removals are not flushed. Measured, 20000 files and 385 MB, the range of five:
+  8 to 10 s on Linux, 12 to 13 s on macOS, 35 to 42 s on Windows x64, 70 to 72 s on Windows on
+  Arm. A flush of each file after its write took 13 to 18 s, 39 to 43 s, 187 to 325 s and 139
+  to 156 s. With no flush: 5 s, 15 to 24 s, 20 to 30 s, 33 to 38 s. The macOS form relies on
+  Apple's statement that `F_FULLFSYNC` persists what was given to the same device by `fsync`
+  before (agent's source, not tested by a power loss).
 - One code path on every OS. What a system forces to differ is one module (`os`) with one
   implementation for each system: durable rename, flush, a read that another program holds,
-  free space, the program path, the stop request, the exit code of a signal.
+  free space, the program path, the stop request, the exit code of a signal, the opener of
+  the browser.
 - Measured with the prototype on Linux, macOS, Windows x64 and Windows on Arm. The protocol
   before (a ready file for one launcher, a count of trial starts) lost the update when a
   version outlived its launcher and goofi started again: 8 of 80 cycles on Windows x64, 5 of 5
-  in a fixture on each system. This protocol: 48 cases hold 5 of 5 (a kill or a refused write
-  at each point of apply, staging, trial, commit and cleanup; the stop requests; the refusals;
-  cancel; unreadable records; the flush order), and 32 defects put in on purpose fail 5 of 5.
-  The doors (install, first run, update by the button, rollback, uninstall) hold 5 of 5 with
-  it, on Windows from a standard account.
+  in a fixture on each system. This protocol: 65 cases hold 5 of 5 (a kill or a refused write
+  at each point of apply, staging, trial, commit and cleanup; the trial with no record of its
+  end; the stop requests; the refusals; cancel and retry; the icon start; uninstall and a
+  second install while a version waits or is on trial; unreadable records; the flush order),
+  and 51 defects put in on purpose fail 5 of 5 (52 on Windows). The doors (install, first run,
+  update by the button, rollback, uninstall; a version that waits, a refused second start and
+  a cancel) hold 5 of 5 with it, on Windows from a standard account.
 - A pointer is written beside itself and renamed in. A tree gets its name by one rename after
   its files are checked. One lock serves download, staging, trial and cleanup.
 - The launcher is replaced by rename after a SHA-256 check from the signed manifest.
@@ -661,20 +687,17 @@ Release and install:
 - Index wheels for the git requirements; a closure test with no git.
 - The refusal message for VST3, ASIO and Python imports; a fixture under the stand-in.
 - The `goofi-devices` rule and packages; a VM test with a seat session.
-- `goofi open`, the GUI-subsystem entry on Windows, the `.desktop` file, the Quit op.
-- **The update, a user with no terminal (in work).** A version that takes the launcher down
-  before it is ready is tried at each start, and the way out (`update cancel`) is named on the
-  standard error only. Rule to show: a trial that ended with no record of how it ended is not
-  tried again by itself; goofi starts the version before and the page offers "try again" and
-  "discard". A start from an icon must show a refusal (port held, record refused) in a place
-  that such a user sees; a second start of a goofi that serves opens its page.
-- **A durable apply is slow on Windows.** 2000 files: 12.8 to 15.8 s with the flushes, 2.1 to
-  2.4 s without (Linux 1.0 to 2.0 s against 0.2 s; macOS 1.9 to 2.7 s against 0.5 to 0.6 s).
-  A release holds about ten times as many files. To do: the cost with a real tree, a cheaper
-  form with the same guarantee, and a low I/O priority while goofi serves audio.
-- The update, not verified: a power loss (the flush order is proved by a trace only);
-  uninstall or a second install while a version waits; a spawn that the system refuses at a
-  trial; on Windows, a version that takes Ctrl-C itself before the launcher's handler ran.
+- **The icon start, not seen by a person.** The GUI-subsystem entry on Windows (a launcher
+  with no console must not give its version a console window), the `.desktop` file, the Quit
+  op, a dialog when the opener of the browser fails (the text is then on the standard error
+  only), a look on a Linux desktop. In goofi the notice page waits through
+  `goofi_supervisor::timing`.
+- **A durable apply on Windows on Arm** costs about twice an apply with no flush (Windows x64:
+  about 1.5 times). Low I/O priority for the apply is not used: thread background mode made
+  it 7 to 10 times slower on Windows (agent report, an earlier code state). The effect of an
+  apply on a running recording is not measured. If wanted: the apply as a child process.
+- The update, not verified: a power loss (the flush order is proved by a trace only); a first
+  start that did not finish, through a door (the matrix covers it with fault hooks).
 - `open` of the first prototype app failed on the hosted Mac also without the quarantine
   mark. Not reproduced on fresh copies (5 of 5 open). Seen once in 5: an open right after a
   refused open of the quarantined copy fails ("waiting for gatekeeper approval"). The cause

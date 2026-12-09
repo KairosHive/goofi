@@ -8,7 +8,7 @@
 //! install.json            the receipt: who owns updates, the channel, the manifest URL
 //! current                 one line: the version that last reported ready
 //! previous                one line: the version before it, kept for the way back
-//! next.json               the version to try at the next serve start, and the one to go back to
+//! next.json               the version to try at the next serve start, the one to go back to, and whether a trial began
 //! ready                   one line: the version on trial that serves, written by that version
 //! update-error.json       why a version was abandoned or cancelled, or why a commit could not be written
 //! versions/<v>/           one immutable tree for each goofi version, with its `tree.json`
@@ -40,13 +40,21 @@
 //! a stop request does not judge. A version that ended with success before it was ready, and a
 //! version that the environment did not let start ([`REFUSED`]), stay on trial. So a version can
 //! stay on trial for any number of starts, and no count ends that: `update::cancel` does, by the
-//! user's word (`goofi update cancel`). What the systems force to differ is in [`os`].
+//! user's word (`goofi update cancel`).
+//!
+//! A trial that ended with no record of its end is not tried again and not removed by goofi:
+//! the launcher wrote that the trial began before it started the version, and a start that
+//! finds that record with no mark and no reason starts the version before. Its page asks the
+//! user, and `update retry` and `update cancel` are the two answers. A user with no terminal
+//! reads a refusal in the default browser ([`page`]). What the systems force to differ is in
+//! [`os`].
 
 pub mod fault;
 pub mod fetch;
 pub mod layout;
 pub mod manifest;
 pub mod os;
+pub mod page;
 pub mod stage;
 pub mod update;
 

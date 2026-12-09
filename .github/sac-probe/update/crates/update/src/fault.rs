@@ -57,11 +57,12 @@ pub fn count_start(_root: &crate::Root) -> u32 {
     0
 }
 
-/// Die here, with no cleanup, when `GOOFI_UPDATE_KILL_AT` names this point. This stands for a
-/// crash or a kill from outside. It does not stand for a power loss: the page cache survives.
+/// Die here, with no cleanup, when `GOOFI_UPDATE_KILL_AT` names this point (`a,b` names two: a
+/// version and its launcher each die at their own). This stands for a crash or a kill from
+/// outside. It does not stand for a power loss: the page cache survives.
 #[cfg(feature = "faults")]
 pub fn kill_point(name: &str) {
-    if std::env::var("GOOFI_UPDATE_KILL_AT").is_ok_and(|v| v == name) {
+    if std::env::var("GOOFI_UPDATE_KILL_AT").is_ok_and(|v| v.split(',').any(|point| point == name)) {
         eprintln!("fault: killed at {name}");
         crate::os::die();
     }
@@ -125,9 +126,12 @@ pub fn slow_point(_name: &str) {}
 #[cfg(feature = "faults")]
 pub fn trace(event: &str) {
     use std::io::Write;
-    let Some(file) = std::env::var_os("GOOFI_UPDATE_TRACE") else { return };
+    // One open file for the process: a trace of every file of a large tree must not cost an
+    // open for each line.
+    static FILE: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::fs::File::options().append(true).create(true).open(std::env::var_os("GOOFI_UPDATE_TRACE")?).ok());
     let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
-    if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(file) {
+    if let Some(mut file) = file.as_ref() {
         let _ = file.write_all(format!("{micros} {} {event}\n", std::process::id()).as_bytes());
     }
 }
@@ -145,4 +149,18 @@ pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
 #[cfg(not(feature = "faults"))]
 pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
     wait
+}
+
+/// The program that stands for the default browser in a test: `GOOFI_OPEN_WITH` names it, and it
+/// is started with `--opened <url>`. Answers whether it started; `None` when no test names one.
+#[cfg(feature = "faults")]
+pub fn opened(url: &str) -> Option<std::io::Result<()>> {
+    let with = std::env::var_os("GOOFI_OPEN_WITH")?;
+    let started = std::process::Command::new(with).arg("--opened").arg(url).stdin(std::process::Stdio::null()).spawn();
+    Some(started.map(|mut browser| drop(std::thread::spawn(move || browser.wait()))))
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn opened(_url: &str) -> Option<std::io::Result<()>> {
+    None
 }

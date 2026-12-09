@@ -1,7 +1,8 @@
-//! The update steps: `check`, `download`, `apply`, `rollback`, `cancel` and `ready` for the
-//! running version, and `plan`, `settle`, `judge`, `abandon` for the launcher. `apply` never
-//! touches the running version: it adds a tree and writes `next.json`. The switch happens at a
-//! serve start, as a trial: the new version becomes `current` only after it reported ready.
+//! The update steps: `check`, `download`, `apply`, `rollback`, `retry`, `cancel` and `ready`
+//! for the running version, and `plan`, `begin`, `settle`, `judge`, `abandon`, `postpone` for
+//! the launcher. `apply` never touches the running version: it adds a tree and writes
+//! `next.json`. The switch happens at a serve start, as a trial: the new version becomes
+//! `current` only after it reported ready.
 //!
 //! The report is a record, not a message to one process: the version writes the `ready` mark,
 //! and `settle` makes a marked version current. Every holder of the lock settles first, so a
@@ -9,6 +10,13 @@
 //!
 //! A step decides from records that it read. A record that cannot be read is not an absent
 //! record: the step stops and changes nothing ([`Unreadable`]).
+//!
+//! A trial has a record of its begin (`Pending::begun`), written before the version starts.
+//! Every end that a launcher lives to see takes it away: the ready mark (the commit), a verdict
+//! (the removal), an end that is no verdict (`postpone`). A start that finds it with no mark
+//! and no reason knows that nothing lived to say how the trial ended. It starts the version
+//! before, and the user says `retry` or `cancel`: goofi neither tries again nor removes by
+//! itself, so no start can loop and no version is lost without the user's word.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -61,13 +69,34 @@ pub struct Status {
     pub installed: Option<String>,
     pub previous: Option<String>,
     pub pending: Option<Pending>,
+    /// The version whose trial ended with no record of its end: the page asks the user.
+    pub unfinished: Option<String>,
+    /// The sentence of that question.
+    pub question: Option<String>,
     pub last_failure: Option<Failure>,
     pub manager: String,
     pub sessions: Vec<SessionRecord>,
 }
 
 pub fn status(root: &Root) -> Result<Status, Refusal> {
-    Ok(Status { installed: root.current()?, previous: root.previous()?, pending: root.pending()?, last_failure: root.failure()?, manager: root.receipt()?.manager, sessions: root.sessions()? })
+    let unfinished = unfinished(root)?;
+    let question = unfinished.as_ref().map(Pending::question);
+    Ok(Status { installed: root.current()?, previous: root.previous()?, pending: root.pending()?, unfinished: unfinished.map(|p| p.version), question, last_failure: root.failure()?, manager: root.receipt()?.manager, sessions: root.sessions()? })
+}
+
+/// The version whose trial ended with no record of its end, as the records say now. The
+/// launcher of a trial holds the update lock while it lives: with the lock held, a trial runs
+/// and nothing ended. The lock is asked only when the records name a trial that began.
+fn unfinished(root: &Root) -> Result<Option<Pending>, Unreadable> {
+    let Some(pending) = root.pending()?.filter(|p| p.begun) else { return Ok(None) };
+    if root.ready()?.as_deref() == Some(pending.version.as_str()) {
+        return Ok(None);
+    }
+    Ok(root.try_lock().is_ok().then_some(pending))
+}
+
+fn unfinished_refusal(pending: &Pending) -> Refusal {
+    Refusal::new("unfinished", format!("{} (`update retry`, `update cancel`)", pending.question()))
 }
 
 fn installed(root: &Root) -> Result<String, Refusal> {
@@ -111,6 +140,9 @@ pub fn check(root: &Root) -> Result<Check, Refusal> {
     }
     if let Some(failure) = root.failure()?.filter(|f| f.version == version && f.kind == FailureKind::Abandoned) {
         return Err(Refusal::new("failed_before", format!("version {version} did not start on this machine ({}); goofi stays on {installed} until a newer version is published", failure.reason)));
+    }
+    if let Some(pending) = unfinished(root)?.filter(|p| p.version == version) {
+        return Err(unfinished_refusal(&pending));
     }
     let staged = root.pending()?.is_some_and(|p| p.version == version);
     let download_bytes = offer.manifest.artifacts.iter().filter(|a| !a.home(root).is_dir()).map(|a| a.size).sum();
@@ -234,8 +266,18 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
     if version == from {
         return Err(Refusal::new("up_to_date", format!("goofi {from} is the newest version")));
     }
-    if root.pending()?.is_some_and(|p| p.version == version) && verify_tree(&root.version(&version), "goofi", &version).is_ok() {
-        return Ok(Applied { version, from });
+    if let Some(pending) = root.pending()?.filter(|p| p.version == version) {
+        // A background download must not be the word of the user that tries the version again.
+        if pending.begun && !fault::broken("apply-rearms") {
+            return Err(unfinished_refusal(&pending));
+        }
+        if pending.begun {
+            // The defect `apply-rearms`: `apply` names the version again.
+            name_next(root, &version, &from)?;
+        }
+        if verify_tree(&root.version(&version), "goofi", &version).is_ok() {
+            return Ok(Applied { version, from });
+        }
     }
     fault::trace("apply-begin");
     if fault::broken("early-pending") {
@@ -314,7 +356,9 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
         return Err(Refusal::new("running", format!("goofi runs (process {}); close it first. Nothing was removed", running.join(", "))));
     }
     // The pointers go first: from here on the folder is no install, whatever is left of it.
-    for file in ["current", "previous", "next.json", "ready", "update-error.json", "install.json"] {
+    // The defect `uninstall-short`: the list is the one from before the records of the trial.
+    let short = fault::broken("uninstall-short");
+    for file in ["current", "previous", "next.json", "ready", "update-error.json", "install.json"].into_iter().filter(|file| !short || !["next.json", "ready"].contains(file)) {
         match fs::remove_file(root.dir().join(file)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Refusal::io(format!("remove {file}"))(e)),
             _ => {}
@@ -373,9 +417,11 @@ pub fn cancel(root: &Root) -> Result<Cancelled, Refusal> {
         root.log(&format!("cancel: removed the damaged records {removed:?}"));
     }
     match settle(root, &lock)? {
-        Settled::Clean if removed.is_empty() => Err(Refusal::new("nothing_waits", "no update waits for its first start; nothing was changed")),
+        Settled::Clean if removed.is_empty() => Err(nothing_waits()),
         Settled::Clean => Ok(Cancelled { version: None, removed }),
-        Settled::Unwritten { pending, error } => Err(Refusal::io(format!("goofi cannot write that version {} is the current version", pending.version))(error)),
+        // A removal that a death cut short is ended: the version is gone, as the user asks.
+        Settled::GivenUp(pending) => Ok(Cancelled { version: Some(pending.version), removed }),
+        Settled::Unwritten { pending, error } => Err(unwritten(&pending, error)),
         Settled::Untried(pending) => match give_up(root, &pending.version, FailureKind::Cancelled, "the user cancelled it before it was ready", &lock)? {
             true => Ok(Cancelled { version: Some(pending.version), removed }),
             false => Err(Refusal::new("ready", format!("version {} reported ready in this instant: it is the current version", pending.version))),
@@ -383,10 +429,71 @@ pub fn cancel(root: &Root) -> Result<Cancelled, Refusal> {
     }
 }
 
+fn nothing_waits() -> Refusal {
+    Refusal::new("nothing_waits", "no update waits for its first start; nothing was changed")
+}
+
+fn unwritten(pending: &Pending, error: std::io::Error) -> Refusal {
+    Refusal::io(format!("goofi cannot write that version {} is the current version", pending.version))(error)
+}
+
+/// The word of the user for a version whose trial ended with no record of its end: the next
+/// serve start tries it again. Answers the version that waits. A version that waits with no
+/// trial begun is tried at the next start already: this changes nothing then.
+pub fn retry(root: &Root) -> Result<Applied, Refusal> {
+    // The defect `no-retry`: goofi has no such step.
+    if fault::broken("no-retry") {
+        return Err(Refusal::new("usage", "unknown step `retry`"));
+    }
+    let lock = root.try_lock()?;
+    match rearm(root, &lock)? {
+        Settled::Untried(pending) => Ok(Applied { version: pending.version, from: pending.from }),
+        Settled::Unwritten { pending, error } => Err(unwritten(&pending, error)),
+        Settled::Clean | Settled::GivenUp(_) => Err(nothing_waits()),
+    }
+}
+
+/// Settle, and take the record of the begin from a version that still waits: the next serve
+/// start tries it.
+fn rearm(root: &Root, lock: &Lock) -> Result<Settled, Refusal> {
+    match settle(root, lock)? {
+        Settled::Untried(pending) if pending.begun => {
+            let pending = Pending { begun: false, ..pending };
+            root.set_pending(&pending).map_err(Refusal::io(format!("goofi cannot write to its install folder {}", root.dir().display())))?;
+            Ok(Settled::Untried(pending))
+        }
+        other => Ok(other),
+    }
+}
+
+/// The launcher is about to start `version` on trial: write that the trial began, on the disk,
+/// before the version starts. A refusal says that the trial must not start: a trial with no
+/// record of its begin could be tried at every start.
+pub fn begin(root: &Root, version: &str, from: &str, _lock: &Lock) -> Result<(), Refusal> {
+    let pending = Pending { version: version.to_string(), from: from.to_string(), begun: true };
+    match root.set_pending(&pending) {
+        // The defect: a record of the begin that cannot be written is taken for written.
+        Err(_) if fault::broken("begun-unchecked") => Ok(()),
+        done => done.map_err(Refusal::io(format!("goofi cannot write to its install folder {}", root.dir().display()))),
+    }
+}
+
+/// The launcher saw the trial end with no verdict: a stop request, an end with success, a start
+/// that the environment refused. The version stays on trial, and the next start tries it with
+/// no question: the record of the begin goes. Answers what the records say after that.
+pub fn postpone(root: &Root, lock: &Lock) -> Result<Settled, Refusal> {
+    // The defect `end-unrecorded`: the launcher does not write the end that it saw.
+    if fault::broken("end-unrecorded") {
+        return settle(root, lock);
+    }
+    rearm(root, lock)
+}
+
 /// What the launcher starts.
 pub enum Start {
-    /// The version that last reported ready.
-    Plain { version: String },
+    /// The version that last reported ready. `unfinished`: a version waits whose trial ended with
+    /// no record of its end; it is not tried, and the page of this version asks the user.
+    Plain { version: String, unfinished: Option<Pending> },
     /// A version on trial: it becomes current when it reports ready. If the launcher sees it
     /// fail before that, `from` starts again. The lock is held for the whole trial, so one
     /// launcher tries at a time.
@@ -403,7 +510,7 @@ fn newest_tree(root: &Root) -> Option<String> {
 /// Settle, and refuse when a version that reported ready cannot be made current.
 fn settled(root: &Root, lock: &Lock) -> Result<(), Refusal> {
     match settle(root, lock)? {
-        Settled::Unwritten { pending, error } => Err(Refusal::io(format!("goofi cannot write that version {} is the current version", pending.version))(error)),
+        Settled::Unwritten { pending, error } => Err(unwritten(&pending, error)),
         _ => Ok(()),
     }
 }
@@ -415,11 +522,12 @@ fn locked(root: &Root) -> Result<Lock, Refusal> {
     Ok(lock)
 }
 
-/// Name the version to try at the next serve start. A ready mark is the answer of one trial:
-/// it goes before the next trial is named.
+/// Name the version to try at the next serve start. A ready mark and a reason are the answers
+/// of one trial: they go before the next trial is named, so that `settle` never reads the
+/// answer of an earlier trial for this one.
 fn name_next(root: &Root, version: &str, from: &str) -> Result<(), Refusal> {
-    let pending = Pending { version: version.to_string(), from: from.to_string() };
-    root.clear_ready().and_then(|()| root.set_pending(&pending)).map_err(Refusal::io("name the version to start next"))
+    let pending = Pending { version: version.to_string(), from: from.to_string(), begun: false };
+    root.clear_ready().and_then(|()| root.clear_failure()).and_then(|()| root.set_pending(&pending)).map_err(Refusal::io("name the version to start next"))
 }
 
 /// The version `version` serves: it calls this when its server is bound, before its first
@@ -433,6 +541,9 @@ fn name_next(root: &Root, version: &str, from: &str) -> Result<(), Refusal> {
 /// A process of the version that reads the records after all of that (it outlived its launcher
 /// and was slow) finds no pending record: it reads the reason too, unless it is the current
 /// version.
+///
+/// The launcher of the trial holds the lock and makes the marked version current. A version
+/// whose launcher died finds the lock free and does that itself: no later start is needed.
 pub fn ready(root: &Root, version: &str) -> Result<(), Refusal> {
     fault::hold_point("ready-bound");
     if root.pending()?.is_some_and(|p| p.version == version) {
@@ -442,6 +553,9 @@ pub fn ready(root: &Root, version: &str) -> Result<(), Refusal> {
             done => done.map_err(Refusal::io(format!("goofi cannot write to its install folder {}", root.dir().display())))?,
         }
         fault::kill_point("ready-written");
+        if let (Ok(lock), false) = (root.try_lock(), fault::broken("no-self-settle")) {
+            let _ = settle(root, &lock);
+        }
     } else if root.current()?.as_deref() == Some(version) || fault::broken("serve-forgotten") {
         return Ok(());
     }
@@ -458,6 +572,9 @@ pub enum Settled {
     Clean,
     /// A version waits for its trial: it did not report ready.
     Untried(Pending),
+    /// A version was on trial, and a launcher or the user gave it up and wrote why: it is
+    /// removed now.
+    GivenUp(Pending),
     /// A version reported ready and the pointers could not be written. The reason is in the
     /// failure record; the version is the one to start, and the next holder of the lock tries
     /// the write again.
@@ -467,8 +584,10 @@ pub enum Settled {
 /// Bring the pointers to what the records say. Every holder of the lock calls this before it
 /// decides anything. A version on trial that reported ready becomes current here, whoever
 /// started it and whichever process died since; a commit that a death cut short is ended. A
-/// record that cannot be read ends this with no change.
-pub fn settle(root: &Root, lock: &Lock) -> Result<Settled, Unreadable> {
+/// version with no mark whose reason is written (`give_up`) is removed here: this is the one
+/// place that does it, so a removal that a death cut short is ended too. A record that cannot
+/// be read, or a removal that the system refuses, ends this with a refusal.
+pub fn settle(root: &Root, lock: &Lock) -> Result<Settled, Refusal> {
     let Some(pending) = root.pending()? else {
         // A mark with no version on trial answers nothing.
         let _ = root.clear_ready();
@@ -478,6 +597,13 @@ pub fn settle(root: &Root, lock: &Lock) -> Result<Settled, Unreadable> {
     let switched = root.current()?.as_deref() == Some(version);
     let ready = root.ready()?.as_deref() == Some(version) && root.version(version).join(exe(PROGRAM)).is_file();
     if !switched && !ready {
+        // The reason is the verdict of a launcher that saw the version fail, or the word of
+        // the user. `name_next` removes the reason of an earlier trial, so this one is of this
+        // trial.
+        if let Some(failure) = root.failure()?.filter(|f| f.kind != FailureKind::Commit && f.version == *version) {
+            forget(root, version, &failure.reason).map_err(Refusal::io(format!("goofi cannot write to its install folder {}", root.dir().display())))?;
+            return Ok(Settled::GivenUp(pending));
+        }
         return Ok(Settled::Untried(pending));
     }
     Ok(match commit(root, &pending, switched, lock) {
@@ -494,11 +620,17 @@ pub fn settle(root: &Root, lock: &Lock) -> Result<Settled, Unreadable> {
 /// that ends at once says nothing about whether a version comes up. A short command reads
 /// `current` alone, so `goofi update cancel` starts when a record of the update is damaged.
 pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
+    let mut unfinished = None;
     if serve {
         if let Ok(lock) = root.try_lock() {
+            // The defect `mark-second`: the record that the trial began is read before the mark.
+            if let Some(pending) = root.pending()?.filter(|p| p.begun && fault::broken("mark-second")) {
+                let version = installed(root)?;
+                return Ok(Start::Plain { version, unfinished: Some(pending) });
+            }
             match settle(root, &lock)? {
-                Settled::Clean => {}
-                Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version }),
+                Settled::Clean | Settled::GivenUp(_) => {}
+                Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version, unfinished: None }),
                 Settled::Untried(pending) => {
                     if fault::broken("norollback") {
                         // The defect: switch at once, with no trial and no way back.
@@ -509,12 +641,12 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
                     } else if fault::count_start(root) >= 2 {
                         // The defect `count-starts`: a start is taken for a failure of the version.
                         drop_trial(root, &pending.version, "it did not come up in 2 starts").map_err(Refusal::io("forget the version"))?;
+                    } else if pending.begun && !fault::broken("try-unfinished") {
+                        // A trial of this version began and nothing lived to say how it ended.
+                        // It is not tried again and not removed: the version before starts,
+                        // and the user decides.
+                        unfinished = Some(pending);
                     } else {
-                        // A launcher that died while it went back left its reason. This start
-                        // tries the version again: the version must not read that reason.
-                        if root.failure()?.is_some_and(|f| f.kind != FailureKind::Commit && f.version == pending.version) {
-                            root.clear_failure().map_err(Refusal::io("remove the reason of the trial before"))?;
-                        }
                         return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
                     }
                 }
@@ -522,7 +654,9 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
             sweep(root, &lock)?;
         }
     }
-    let usable = |v: &String| root.version(v).join(exe(PROGRAM)).is_file();
+    // The version that is not tried is not the one to fall back to.
+    let held = unfinished.as_ref().map(|p| p.version.clone());
+    let usable = |v: &String| Some(v) != held.as_ref() && root.version(v).join(exe(PROGRAM)).is_file();
     let version = match root.current()?.filter(usable) {
         Some(version) => Some(version),
         None => match root.previous()?.filter(usable) {
@@ -530,7 +664,7 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
             None => newest_tree(root).filter(usable),
         },
     };
-    version.map(|version| Start::Plain { version }).ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
+    version.map(|version| Start::Plain { version, unfinished }).ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
 }
 
 /// Make the version on trial the current one. Each step is one whole write that is on the disk
@@ -538,7 +672,7 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
 /// in here, or a power loss, leaves records from which `settle` ends the work. `switched`:
 /// `current` names the version already.
 fn commit(root: &Root, pending: &Pending, switched: bool, lock: &Lock) -> std::io::Result<()> {
-    let Pending { version, from } = pending;
+    let Pending { version, from, .. } = pending;
     fault::trace("commit-begin");
     if fault::broken("pending-first") {
         // The defect: the pending record is removed before `current` is written.
@@ -622,25 +756,27 @@ pub fn abandon(root: &Root, version: &str, reason: &str, lock: &Lock) -> Result<
 /// at any instant (one that outlived its launcher). So the reason is written first and the
 /// records are read once more after: see `ready`.
 fn give_up(root: &Root, version: &str, kind: FailureKind, reason: &str, lock: &Lock) -> Result<bool, Refusal> {
-    let on_trial = |settled: Settled| matches!(settled, Settled::Untried(pending) if pending.version == version);
-    if !on_trial(settle(root, lock)?) {
+    if !matches!(settle(root, lock)?, Settled::Untried(pending) if pending.version == version) {
         return Ok(false);
     }
     let unwritten = Refusal::io(format!("goofi cannot write to its install folder {}", root.dir().display()));
-    if !fault::broken("reason-last") {
-        root.set_failure(version, kind, reason).map_err(&unwritten)?;
-    }
-    fault::kill_point("abandon-decided");
-    fault::hold_point("abandon-decided");
-    if !fault::broken("one-read") && !on_trial(settle(root, lock)?) {
-        return Ok(false);
-    }
-    forget(root, version, reason).map_err(&unwritten)?;
     if fault::broken("reason-last") {
         // The defect: the reason is written after the version is removed.
+        forget(root, version, reason).map_err(&unwritten)?;
         root.set_failure(version, kind, reason).map_err(&unwritten)?;
+        return Ok(true);
     }
-    Ok(true)
+    root.set_failure(version, kind, reason).map_err(&unwritten)?;
+    fault::kill_point("abandon-decided");
+    fault::hold_point("abandon-decided");
+    if fault::broken("one-read") {
+        // The defect: the mark is not read again after the reason is written.
+        forget(root, version, reason).map_err(&unwritten)?;
+        return Ok(true);
+    }
+    // The records are read once more, now with the reason in them: a mark makes the version
+    // current, and no mark removes it.
+    Ok(matches!(settle(root, lock)?, Settled::GivenUp(pending) if pending.version == version))
 }
 
 /// Forget a version on trial that cannot start: keep the reason for the user, then remove the

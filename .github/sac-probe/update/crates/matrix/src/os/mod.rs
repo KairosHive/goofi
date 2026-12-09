@@ -52,6 +52,12 @@ pub fn prepare(helper: &Path) {
     system::prepare()
 }
 
+/// Change the program file at `path` so that the system refuses to start it, with an error of
+/// the start and no process.
+pub fn unrunnable(path: &Path) -> std::io::Result<()> {
+    system::unrunnable(path)
+}
+
 /// The `update-matrix` program that `prepare` named.
 pub fn helper() -> Option<&'static Path> {
     HELPER.get().map(PathBuf::as_path)
@@ -68,6 +74,18 @@ pub fn kill(pid: u32) {
 /// and not this program.
 pub fn terminal(program: &Path, takes: Stop) -> Command {
     system::terminal(program, takes)
+}
+
+/// A command that starts `program` as an icon does: in a session of its own with no terminal
+/// on Unix, with no console on Windows. The caller gives it no output stream.
+pub fn detached(program: &Path) -> Command {
+    system::detached(program)
+}
+
+/// Whether the handler of a stop request runs in a thread of its own, so that the main thread
+/// of a launcher can see its version end before the handler ran.
+pub fn handler_is_a_thread() -> bool {
+    system::handler_is_a_thread()
 }
 
 /// Whether this machine can give `stop` to a terminal session at all: the test of the means of
