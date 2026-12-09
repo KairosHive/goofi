@@ -72,8 +72,14 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   through relocations, groups and unwind entries, as a linker does for today's library. A
   section that is not marked gets no memory, and its names are not imports. Measured on Linux:
   every node of the study answers the same; the probe node goes from 185 to 138 sections; a
-  loader that keeps every section fails the six tests of the rule. Windows and macOS: tests on
-  real objects pass; the runs are in "Remaining".
+  loader that keeps every section fails the six tests of the rule. Measured on Windows x64,
+  Windows on Arm (also under the enforced stand-in) and macOS: a node with no crate and nodes
+  that use rand, tokio and parking_lot load with the classes of the reached code and answer as
+  today's library.
+- **Compiler helpers on Windows.** The runtime library lends the helper functions that it links
+  from the compiler's builtins and does not export (128-bit division, conversions between
+  128-bit integers and floats). No system DLL has them (measured: a wgpu node and a device
+  node were refused by such a name, and load with the lend).
 - **One public call.** `load(objects, runtime, grant)` is the only entry. The per-format loads
   become private when the loader moves into `goofi_build`.
 - **What Windows judges.** The signed program and the signed runtime DLL, and nothing else.
@@ -135,6 +141,12 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
    runs with it; a hook, a global change and an exit are refused under every grant. A name that
    the table does not know is a refusal: two such gaps showed as refused nodes (the lock of std
    on macOS, a socket close on Windows) and are closed.
+   A refusal says why the node asks for the class: the shortest chain of functions from an
+   entry of the node to the name (measured on Linux; a loader without the chain is the control).
+   The classes of a node belong to one compiler: rustc 1.100.1 puts a part of std's
+   thread-local start, with a print to stderr, into the object of parking_lot, and the node
+   asks `stdio`; rustc 1.97 does not (measured by a build under each). A stored answer is
+   keyed by the build tag.
 4. **Code from another person does not run until the user says so.** See the trust gate.
 
 This is a declaration and consent check, not a sandbox. It does not limit what a granted class
@@ -150,7 +162,12 @@ speed was not reached by any form the study measured:
 - The node's objects linked in memory inside a child process that the OS confines (Linux:
   Landlock and a seccomp allowlist; Windows: an AppContainer; macOS: a sandbox profile). The
   confinement holds on Linux (measured: the child is refused a file, a socket and a process
-  start; a panic is caught inside). The code runs at native speed, but each call pays a process
+  start; a panic is caught inside) and on Windows x64 and Arm, also under the enforced stand-in
+  (measured: an AppContainer child in a job is refused the three, catches a panic and starts a
+  thread). On Windows the child must start detached with standard handles: a console start
+  under a child-process policy ends with 0xC0000142 (measured both ways). A child that
+  prohibits dynamic code cannot hold a linked node (measured: the link fails with error 1655).
+  The code runs at native speed, but each call pays a process
   hop (agent report, Linux, noisy): frame rows 1.08 to 1.22, the signal call alone 2.5 to 3.0,
   a light audio node 5.8 to 8.0, and a wake of a parked child can take more than one audio
   block. It can serve as an option for a patch of another person, not as the node path.
@@ -191,10 +208,17 @@ The design keeps that.
 - The same symbol in two objects is a refusal on ELF and Mach-O; COFF follows its COMDAT rule.
 - goofi reads artifact paths from cargo's own messages. A cargo from 1.100 keeps a directory
   for each package, and a fixed `release/deps` path finds nothing (seen on the runners).
+- Where a hard link is not possible (another volume) the launcher is a copy of the signed
+  program; the copy carries the same signature (measured on Windows under the policy).
+- The object that carries the build tag for a dependency is compiled as a `cdylib` unit. As a
+  plain unit it holds a linker directive (`/INCLUDE:`), which the loader refuses (measured: the
+  build script of `quote` failed with it on Windows).
 - A plain crate needs no grant. With the reach rule a node that uses one function of a crate
   asks for what that function reaches. Measured on Linux against today's library, the same
   answers: `rand` loads (it was refused as unknown before the rule); parking_lot and dashmap
-  ask `system` for one name (`syscall`, the futex of parking_lot_core). Agent report for 21
+  ask `system` for one name (`syscall`, the futex of parking_lot_core). Measured on Windows:
+  parking_lot asks `system` for `GetModuleHandleA` and `GetProcAddress`; on macOS it asks no
+  `system`. Agent report for 21
   crates on six targets (dry links outside Linux x86-64): 14 ask nothing on Linux; regex, ndarray,
   nalgebra and half ask nothing where they asked a class or were refused before.
 - A thread-local of a dependency links on the three formats (measured on Windows x64 and Arm
@@ -204,7 +228,14 @@ The design keeps that.
   puts the C objects into the rlib. The compiler is the machine's own where one is installed,
   as today, else a bundled `zig cc`. Measured on Linux: zstd-sys and soxr-sys build with no
   system tool started, the node answers the same as the gcc library, and it asks
-  `environment,time` and no `system`; libusb1-sys asks `system` and answers the same. On
+  `environment,time` and no `system`; libusb1-sys asks `system` and answers the same.
+  Measured on macOS, Windows x64 and Windows on Arm (also under the enforced stand-in): the
+  two crates build through `goofi-cc` with the signed zig (63 compiler calls, no linker, no
+  build-script program), the node asks `environment,time` (on Windows also `stdio`), and the
+  zstd answer is the same on every system; on Windows an unsigned zig is blocked (error 4551). The floats of soxr differ
+  between systems from the third digit. On Linux the objects of zig and the gcc library agree
+  in every bit at the default flags, and differ by rounding (3e-7 of the peak) when both
+  contract to FMA (measured). On
   Windows the objects use the MinGW ABI of zig (its only difference there is `long double` on
   x64: agent report). zig has no Apple framework headers and no headers of a system dev
   package, so a crate whose C includes them does not build (hidapi and vendored libusb on
@@ -216,7 +247,9 @@ The design keeps that.
   starts the linker nine times; a macro outside the set is refused. macOS: the same bundle
   builds with no developer tools in reach (7 build-script launchers by hard link, 1 prebuilt
   macro, no other program made), the node links 85 objects and answers; plain cargo fails with
-  no linker. Windows: see "Remaining".
+  no linker. Windows x64 and Arm under the enforced stand-in: the same (7 launchers, the signed
+  macro loaded by the signed rustc, no linker, 87 and 85 objects, the node answers); an
+  unsigned macro and plain cargo with `link.exe` fail there.
 - Git for `library install`: gitoxide over HTTPS in the goofi program, no `git` program
   (measured: clone, shallow clone and fetch). SSH remotes need an `ssh` program.
 
@@ -234,13 +267,23 @@ The design keeps that.
   from System32; macOS: a full path on the system volume). A library that the code opens at
   run time must be on the list too. A granted library answers only its own names. Some names
   are never bound (memory protection, process memory, tracing).
+- Windows: a name binds through the import record of its DLL, else by a lookup in each granted
+  DLL. A name can have two records with different DLLs; the loader keeps both (measured: with
+  the last alone the device node was refused on `CoIncrementMTAUsage`). An export that forwards is followed inside System32.
 - This grant is consent, not containment: the code calls the OS as today's library does. The
   list of libraries is one for the process while a grant lives, not one for each node.
 - Measured against today's library, the same answers, five runs. Linux: serial, sockets, MIDI,
   Bluetooth, nix, `dlopen`; a wgpu node (compute and a triangle, Vulkan on a CPU device).
-  macOS: serial (IOKit), sockets, MIDI (CoreMIDI), Bluetooth (CoreBluetooth), nix, `dlopen`.
+  macOS: serial (IOKit), sockets, MIDI (CoreMIDI), Bluetooth (CoreBluetooth), nix, `dlopen`;
+  the wgpu node on Metal (the runner's integrated GPU). Windows x64 and Arm, also under the
+  enforced stand-in, where today's library is blocked with error 4551: serial (setupapi),
+  sockets, MIDI (winmm), a DLL that the dependency opens, WinRT Bluetooth (the runner has no
+  adapter: the same error as the library); the wgpu node on DX12 (a CPU adapter).
   Each broken control is refused by name: no grant, a library outside the system, a list
-  without the library, a user copy of a library. Windows and the GPU on macOS: "Remaining".
+  without the library, a user copy of a library. One control failed on macOS: a grant without
+  the Metal framework still bound Metal, because every file of the system volume was accepted.
+  The rule is now: a name binds from a library that the grant names, or from one that this
+  library re-exports (its run is in "Remaining").
 - A user-installed Vulkan loader or layer outside the system directories is refused; today's
   library opens it. A driver that a system library opens follows the system's own rules.
 - A second GPU device in a node does not share textures with the engine's device.
@@ -355,28 +398,29 @@ The design keeps that.
 Loader and nodes:
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
-- Bundles with dependencies on Windows under the policy: the first run failed in the build
-  script of `quote` (cause not read yet); the launcher as a link to the signed program and a
-  signed proc-macro DLL loaded by the signed rustc are not shown there.
-- The system grant, the GPU node, the reach rule and C code on Windows; the last three on macOS.
-  The probe lines are written; the runs are not read yet.
+- Runs that are written and not read yet: the grant rule of macOS (granted or re-exported);
+  a check that every C name the gate allows has an address or a stated reason on each system;
+  the comparison of a C node's values with the library of the system compiler on macOS and
+  Windows; the readable refusal on Windows and macOS; the C kernel node on Windows x64 (its
+  fixture named the tag of another runtime build).
 - parking_lot on Linux and Windows asks `system` for a wait primitive (`syscall`;
   `GetModuleHandleA` and `GetProcAddress`), and getrandom on Linux for its fallback. A checked
   form of these in the runtime (futex, thread id and random bytes only; a lookup of the wait
-  functions only) would let such crates load with no grant.
+  functions only) would let such crates load with no grant. In work.
+- One runtime library. The study built a second runtime with the C glue for MinGW objects
+  (`fprintf`, the stack probe); zstd and soxr nodes answer against it on both Windows runners.
+  An object carries the tag of one runtime, so goofi ships one runtime, with the glue. The glue
+  needs an unstable feature of the compiler (C variadics) or glue objects built at release.
 - The list of granted libraries for each node and not for the process.
 - The gate's work at load for a large bundle (agent report: about 120 ms of 170 to 196 ms for
   a wgpu node before the reach rule, against 7 ms for today's library): store the answer by
-  the hash of the objects.
+  the hash of the objects. In work. A refusal costs 25 to 45 ms more than a load, for the chain (Linux, noisy).
 - C code on Windows: the front always uses zig, also where MSVC is installed, and the speed of
   zig's code against MSVC's is not measured. Against gcc on Linux (agent report, noisy): soxr
-  1.14, zstd 1.01 to 1.03; gcc objects against the gcc library 1.00. The C glue of the runtime
-  for MinGW objects (`fprintf`, the stack probe) has not run.
-- The contained child on Windows: every confined level ended at start with 0xC0000142 (measured
-  on both runners). A fix is written (a child with no console and standard handles); its run
-  is not read yet. A run as a normal Linux user; the device plane and a chain of nodes in one
-  child. An installer for one user must give goofi's container an entry in the access list of
-  the program folder (agent inference).
+  1.14, zstd 1.01 to 1.03; gcc objects against the gcc library 1.00.
+- The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
+  a chain of nodes in one child. An installer for one user must give goofi's container an entry
+  in the access list of the program folder (agent inference).
 - Node names in backtraces and the counted unmap for COFF and Mach-O (done for ELF). A node
   that is linked in memory has no file: a debugger and a profiler need a symbol map that goofi
   writes.
@@ -461,9 +505,11 @@ Owner decisions. A recommendation is given where the study has one.
 - A public code-signing certificate. Every run used a test signer.
 - A Mac with System Integrity Protection on; notarization; x86-64 macOS.
 - Speed on a real PC and on macOS. The Windows rows come from hosted runners.
-- On Windows: bundles with build scripts and macros, the system grant, the GPU node, the reach
-  rule, C code, the contained child. On macOS: the GPU node, the reach rule, C code.
-- A real GPU. The wgpu node ran on a CPU Vulkan device on Linux.
+- On macOS and Windows: that a C node's floats equal those of a library from the system
+  compiler; the grant rule of macOS after its change.
+- A discrete GPU, and a real GPU on Windows and Linux. The wgpu node ran on a CPU device there
+  (Vulkan, DX12) and on the integrated GPU of a hosted Mac.
+- Bluetooth with an adapter on Windows: the runners have none.
 - Agent reports on the round of 2026-12-09 that the lead did not run again: the table of 21
   crates outside Linux x86-64, the survey of 30 `-sys` crates, the ABI comparison of MinGW and
   MSVC objects, every speed row of the C and GPU nodes, link times.
