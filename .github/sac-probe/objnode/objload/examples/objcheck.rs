@@ -6,9 +6,7 @@
 //!   old:  the runtime 1.75 GiB above the image (the Windows placement before round 5: beyond
 //!         the reach of an ARM64 `BL`, within that of `ADRP` and of an x86-64 `rel32`)
 //!   far:  the runtime 6 GiB above the image (beyond the reach of every short form)
-//!   system: (r7/G) every other C name is bound as the system grant binds it, at a made-up
-//!         address, so the dry link reaches every section and relocation of a bundle that
-//!         calls the system's libraries
+//!   system: (r7/H) a name of the system class gets a made-up address, as under the system grant
 use std::collections::BTreeSet;
 
 fn main() {
@@ -29,8 +27,8 @@ fn main() {
         "old" => 0x7000_0000,
         _ => 0x400_0000,
     };
-    let granted = args.get(2).is_some_and(|a| a == "system");
-    let mut fake = Fake { next: start, c: BTreeSet::new(), unknown: BTreeSet::new(), system: objload::System::Linux, granted, bound: BTreeSet::new() };
+    let granted = args.iter().any(|a| a == "system");
+    let mut fake = Fake { next: start, c: BTreeSet::new(), unknown: BTreeSet::new(), system: objload::System::Linux, granted };
     let head = slices.first().map(|f| &f[..4]).unwrap_or(&[]);
     let result = if head == b"\x7fELF" {
         objload::elf::Plan::new(&slices).and_then(|plan| {
@@ -58,17 +56,14 @@ fn main() {
     };
     match result {
         Ok((s, exports)) => println!(
-            "{}: {} objects LINK: text {} ro {} rw {}, {} sections, {} relocations, {} of the runtime, {} C, {} slots, {} stubs, {} unwind entries, {} without DWARF unwind, tls {}; entries: {:?}",
-            args[0], files.len(), s.text, s.ro, s.rw, s.sections, s.relocations, s.from_runtime, s.from_system, s.got_slots, s.stubs, s.unwind_entries, s.no_dwarf, s.tls,
+            "{}: {} objects LINK: text {} ro {} rw {}, {} sections, {} dropped, {} relocations, {} of the runtime, {} C, {} slots, {} stubs, {} unwind entries, {} without DWARF unwind, tls {}; entries: {:?}",
+            args[0], files.len(), s.text, s.ro, s.rw, s.sections, s.dropped, s.relocations, s.from_runtime, s.from_system, s.got_slots, s.stubs, s.unwind_entries, s.no_dwarf, s.tls,
             exports.iter().filter(|k| k.starts_with("goofi_") || k.starts_with("probe_")).collect::<BTreeSet<_>>()
         ),
         Err(e) => println!("{}: REFUSED: {e}", args[0]),
     }
     println!("  C and system names: {}", fake.c.into_iter().collect::<Vec<_>>().join(" "));
     println!("  names not on the list (only an error when a relocation uses one): {}", fake.unknown.into_iter().collect::<Vec<_>>().join(" "));
-    if granted {
-        println!("  bound as the system grant binds them ({}): {}", fake.bound.len(), fake.bound.iter().cloned().collect::<Vec<_>>().join(" "));
-    }
     // What the loader decides before it maps memory: the linker directives and the classes.
     let decided = objload::caps::directives(&slices).and_then(|_| objload::caps::inspect(&slices));
     match decided {
@@ -82,8 +77,8 @@ struct Fake {
     c: BTreeSet<String>,
     unknown: BTreeSet<String>,
     system: objload::System,
+    /// r7/H: answer the names of the system class, as the grant's libraries would.
     granted: bool,
-    bound: BTreeSet<String>,
 }
 
 impl Fake {
@@ -92,11 +87,8 @@ impl Fake {
         // The runtime's own C exports: the emulated-TLS entry and its bridge.
         if objload::rust_symbol(name) || name == objload::elf::BRIDGE_FN || name == "__emutls_get_address" {
             Some((self.next, true))
-        } else if objload::system_symbol(name, self.system) {
+        } else if objload::system_symbol(name, self.system) || (self.granted && objload::caps::system_import(name, self.system)) {
             self.c.insert(name.to_string());
-            Some((self.next, false))
-        } else if self.granted {
-            self.bound.insert(name.to_string());
             Some((self.next, false))
         } else {
             self.unknown.insert(name.to_string());
@@ -105,25 +97,9 @@ impl Fake {
     }
 }
 
-impl Fake {
-    /// r7/G: a `system` name under the grant: a made-up address in the grant's libraries.
-    fn grant(&mut self, name: &str) -> Option<Result<u64, String>> {
-        // The Mach-O plan passes the name with its leading underscore removed, as the loader does.
-        let bare = if self.system == objload::System::Macos { name } else { objload::caps::undecorate(name, self.system) };
-        (self.granted && objload::caps::system_import(bare, self.system)).then(|| {
-            self.bound.insert(bare.to_string());
-            self.next += 64;
-            Ok(self.next)
-        })
-    }
-}
-
 impl objload::elf::Host for Fake {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.lookup(name)
-    }
-    fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
-        self.grant(name)
     }
     fn tls_template(&mut self, _bytes: Vec<u8>, _align: usize) -> u64 {
         1 << 63
@@ -135,23 +111,22 @@ impl objload::elf::Host for Fake {
         self.next += 64;
         self.next
     }
+    fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
+        (self.granted && objload::caps::system_import(name, self.system)).then(|| Ok(self.lookup(name).map_or(0, |f| f.0)))
+    }
 }
 
 impl objload::macho::Host for Fake {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.lookup(name)
     }
-    fn tlv(&mut self, name: &str) -> Option<u64> {
-        self.lookup(name).map(|f| f.0)
+    fn selector(&mut self, _name: &str) -> Option<u64> {
+        self.granted.then_some(0x1000)
     }
     fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
-        self.grant(name)
+        (self.granted && objload::caps::system_import(name, self.system)).then(|| Ok(self.lookup(name).map_or(0, |f| f.0)))
     }
-    fn selector(&mut self, name: &str) -> Option<u64> {
-        self.granted.then(|| {
-            self.bound.insert(format!("selector {name}"));
-            self.next += 64;
-            self.next
-        })
+    fn tlv(&mut self, name: &str) -> Option<u64> {
+        self.lookup(name).map(|f| f.0)
     }
 }

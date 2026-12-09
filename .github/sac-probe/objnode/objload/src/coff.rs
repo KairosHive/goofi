@@ -92,6 +92,9 @@ struct Section<'a> {
     at: usize,
     /// A COMDAT section: a linker keeps one of its copies, so a name it defines may be defined again.
     comdat: bool,
+    /// r7/H: an associative COMDAT section (`.pdata`, `.xdata` of one function): the section it
+    /// lives and dies with (0-based).
+    leader: Option<usize>,
 }
 
 struct Symbol<'a> {
@@ -113,6 +116,8 @@ struct Object<'a> {
     symbols: Vec<Option<Symbol<'a>>>,
     /// Symbol table indices of `.gehcont$y`: where execution may continue after a `catch`.
     ehcont: Vec<usize>,
+    /// r7/H: the names `.drectve` asks a linker to keep (`/INCLUDE:`).
+    includes: Vec<String>,
 }
 
 fn short(raw: &[u8]) -> Result<&str, String> {
@@ -140,6 +145,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
 
     let mut sections = Vec::with_capacity(count);
     let mut ehcont = Vec::new();
+    let mut includes = Vec::new();
     for i in 0..count {
         let h = 20 + i * 40;
         let raw = b.at(h, 8)?;
@@ -155,6 +161,18 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
             reloc_at += 10;
         }
         b.at(reloc_at, reloc_count.checked_mul(10).ok_or("relocation count overflow")?)?;
+        if name == ".drectve" && file != 0 {
+            // r7/H: `/INCLUDE:name` keeps `name`, as a root (`collect`). The directive rule
+            // (`directives`) refuses an object that carries any `.drectve`; this reads it all
+            // the same, so a dry run that skips that rule keeps what a linker keeps.
+            let text = String::from_utf8_lossy(b.at(file, size)?);
+            for word in text.split_whitespace() {
+                let lower = word.to_ascii_lowercase();
+                if lower.starts_with("/include:") || lower.starts_with("-include:") {
+                    includes.push(word[9..].trim_matches('"').to_string());
+                }
+            }
+        }
         let zone = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
             Zone::Skip
         } else if name == ".gehcont$y" {
@@ -182,7 +200,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         if zone == Zone::Pdata && (size % pdata != 0 || align > 4) {
             return Err(format!("section `{name}`: {size} bytes with alignment {align} is not an unwind table"));
         }
-        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0, comdat: flags & SCN_LNK_COMDAT != 0 });
+        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0, comdat: flags & SCN_LNK_COMDAT != 0, leader: None });
     }
 
     let mut symbols = Vec::with_capacity(nsyms);
@@ -196,6 +214,16 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         }
         let (class, aux) = (raw[16], raw[17] as usize);
         let fallback = if class == CLASS_WEAK && aux > 0 { Some(b.u32(symtab + (i + 1) * 18)? as usize) } else { None };
+        // r7/H: a section's own symbol and its definition record: an associative COMDAT section
+        // (selection 5) names the section it follows.
+        if class == CLASS_STATIC && aux > 0 && section > 0 {
+            let def = symtab + (i + 1) * 18;
+            let leader = b.u16(def + 12)? as usize;
+            let s = &mut sections[section as usize - 1];
+            if s.comdat && s.name == name && b.u8(def + 14)? == 5 && leader > 0 && leader <= count {
+                s.leader = Some(leader - 1);
+            }
+        }
         symbols.push(Some(Symbol {
             name,
             value: u32::from_le_bytes(raw[8..12].try_into().unwrap()),
@@ -207,7 +235,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         symbols.extend((0..aux).map(|_| None));
         i += 1 + aux;
     }
-    Ok(Object { arch, bytes: b, sections, symbols, ehcont })
+    Ok(Object { arch, bytes: b, sections, symbols, ehcont, includes })
 }
 
 /// The symbol index of each relocation record of each section of `object`: (section, symbol).
@@ -215,14 +243,13 @@ fn relocated<'o>(object: &'o Object) -> impl Iterator<Item = Result<(usize, usiz
     object.sections.iter().enumerate().flat_map(move |(s, section)| (0..section.relocs.1).map(move |r| Ok((s, object.bytes.u32(section.relocs.0 + r * 10 + 4)? as usize))))
 }
 
-/// The symbols that relocations of loaded sections name (`live`, with the fallback of a weak
-/// external they name), and those that relocations of sections not loaded name (`dead`).
-fn uses(object: &Object) -> Result<(HashSet<usize>, HashSet<usize>), String> {
-    let (mut live, mut dead) = (HashSet::new(), HashSet::new());
+/// The symbols that relocations of loaded sections name, with the fallback of a weak external
+/// they name.
+fn uses(object: &Object) -> Result<HashSet<usize>, String> {
+    let mut live = HashSet::new();
     for pair in relocated(object) {
         let (s, i) = pair?;
         if object.sections[s].zone == Zone::Skip {
-            dead.insert(i);
             continue;
         }
         live.insert(i);
@@ -230,64 +257,112 @@ fn uses(object: &Object) -> Result<(HashSet<usize>, HashSet<usize>), String> {
             live.insert(next);
         }
     }
-    Ok((live, dead))
+    Ok(live)
 }
 
-/// r6/E: rustc writes into each object of an rlib for Windows an import cell for every global
-/// `X` it defines: `__imp_X`, eight bytes that hold `&X`, in a section of its own, so that a
-/// crate that takes `X` as a DLL import links against the rlib. In one image no code reads a
-/// cell that no relocation names. The cell of a thread-local `X` holds the address of the
-/// template, which no access may use; under the emulated model it names `X`, which that model
-/// never defines (the data is `__emutls_v.X`). Such a cell is not loaded. A cell that a loaded
-/// relocation names stays, and the relocation rules apply to it unchanged.
-fn drop_unused_cells(objects: &mut [Object]) -> Result<(), String> {
-    // A cell: a loaded data section whose symbols, but for its own section symbol, are all
-    // external `__imp_` definitions.
-    let cells: Vec<Vec<bool>> = objects
-        .iter()
-        .map(|o| {
-            o.sections
-                .iter()
-                .enumerate()
-                .map(|(s, section)| {
-                    let mut own = o.symbols.iter().flatten().filter(|x| x.section == s as i32 + 1 && !(x.class == CLASS_STATIC && x.name == section.name && x.value == 0)).peekable();
-                    matches!(section.zone, Zone::Ro | Zone::Rw) && own.peek().is_some() && own.all(|x| x.class == CLASS_EXTERNAL && x.name.starts_with("__imp_"))
-                })
-                .collect()
-        })
-        .collect();
-    // What the other loaded sections name: external names anywhere, a section by its local symbol.
-    let (mut names, mut local) = (HashSet::new(), HashSet::new());
+/// r7/H: keep the sections the entries reach (`reach`) and give the others `Zone::Skip`: no
+/// layout, no copy, no relocation, no symbol, no import. The count of loadable sections left out.
+///
+/// COFF rules beside "a relocation keeps its target":
+/// - Roots: a section that defines an external entry (`reach::entry`); the definition of a name
+///   `.drectve` names with `/INCLUDE:` (`#[used]` of an external symbol); a section that names
+///   the runtime build tag. A local `#[used]` static has no mark in a COFF object (LLVM writes
+///   `/INCLUDE:` for external symbols only), so `link /OPT:REF` drops it too; the tag rule keeps
+///   the one the loader reads. Static constructor sections (`.CRT$X*`) would be roots; `parse`
+///   refuses them, in any object, as before.
+/// - A global name binds the first definition among the objects (the COMDAT copy a linker keeps),
+///   as `write` does; a weak external without one binds its fallback. An `__imp_X` slot of a name
+///   the image defines holds `&X`, so it keeps `X`.
+/// - An associative COMDAT section (`.pdata`, `.xdata`) follows its leader and keeps nothing by
+///   itself; a kept one keeps what it names (the handler, the LSDA in `.xdata`). A COMDAT group
+///   of one leader and its associates lives or dies as one.
+/// - `.gehcont$y` keeps nothing: a `catch` continuation of a dropped function is dropped.
+/// - r6/E's rule is a case of this one: rustc's import cell `__imp_X` defines no entry, so it is
+///   kept only when a kept relocation names it, and the name it holds is then no import.
+/// - `link` keeps every section that is not COMDAT; this loader does not, since nothing reaches
+///   a section's bytes without a relocation. rustc puts every function and datum in a COMDAT, so
+///   the sets agree (measured: no loadable non-COMDAT section with bytes in the device bundle).
+fn collect<'a>(objects: &mut [Object<'a>], defs: &HashMap<&'a str, (usize, usize)>) -> Result<usize, String> {
+    let mut first = Vec::with_capacity(objects.len());
+    let mut n = 0;
+    for o in objects.iter() {
+        first.push(n);
+        n += o.sections.len();
+    }
+    let section_of = |o: usize, i: usize| -> Option<usize> {
+        let s = objects[o].symbols.get(i)?.as_ref()?;
+        (s.section > 0).then(|| first[o] + s.section as usize - 1)
+    };
+    // The section that defines what symbol `i` of object `o` names, as `write` binds it.
+    let home = |o: usize, i: usize| -> Option<usize> {
+        let s = objects[o].symbols.get(i)?.as_ref()?;
+        if s.section > 0 && s.class != CLASS_EXTERNAL {
+            return section_of(o, i);
+        }
+        if s.section < 0 {
+            return None;
+        }
+        if let Some(&(o2, i2)) = defs.get(s.name) {
+            return section_of(o2, i2);
+        }
+        if let Some(&(o2, i2)) = s.name.strip_prefix("__imp_").and_then(|bare| defs.get(bare)) {
+            return section_of(o2, i2);
+        }
+        let f = s.fallback?;
+        let fb = objects[o].symbols.get(f)?.as_ref()?;
+        if fb.section > 0 && fb.class != CLASS_EXTERNAL {
+            return section_of(o, f);
+        }
+        defs.get(fb.name).and_then(|&(o2, i2)| section_of(o2, i2))
+    };
+    let mut graph = crate::reach::Graph::new(n);
     for (o, object) in objects.iter().enumerate() {
+        for (s, section) in object.sections.iter().enumerate() {
+            if let Some(l) = section.leader {
+                graph.edge(first[o] + l, first[o] + s);
+            }
+        }
+        for symbol in object.symbols.iter().flatten() {
+            if symbol.class == CLASS_EXTERNAL && symbol.section > 0 && crate::reach::entry(symbol.name) {
+                if let Some(&(o2, i2)) = defs.get(symbol.name) {
+                    graph.root(section_of(o2, i2).ok_or("an entry with no section")?);
+                }
+            }
+        }
+        for name in &object.includes {
+            if let Some(s) = defs.get(name.as_str()).and_then(|&(o2, i2)| section_of(o2, i2)) {
+                graph.root(s);
+            }
+        }
         for pair in relocated(object) {
             let (s, i) = pair?;
-            if object.sections[s].zone == Zone::Skip || cells[o][s] {
+            if object.sections[s].zone == Zone::Skip {
                 continue;
             }
-            // The symbol, and the fallback of a weak external.
-            let symbol = object.symbols.get(i).and_then(Option::as_ref);
-            for symbol in symbol.into_iter().chain(symbol.and_then(|x| x.fallback).and_then(|f| object.symbols.get(f)).and_then(Option::as_ref)) {
-                if matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) {
-                    names.insert(symbol.name);
-                } else if symbol.section > 0 {
-                    local.insert((o, symbol.section as usize - 1));
+            match home(o, i) {
+                Some(t) => graph.edge(first[o] + s, t),
+                None => {
+                    if object.symbols.get(i).and_then(Option::as_ref).is_some_and(|x| crate::reach::loader_reads(x.name)) {
+                        graph.root(first[o] + s);
+                    }
                 }
             }
         }
     }
-    let mut dead = Vec::new();
-    for (o, object) in objects.iter().enumerate() {
-        for (s, _) in object.sections.iter().enumerate().filter(|(s, _)| cells[o][*s]) {
-            let named = object.symbols.iter().flatten().any(|x| x.section == s as i32 + 1 && names.contains(x.name));
-            if !named && !local.contains(&(o, s)) {
-                dead.push((o, s));
+    let kept = graph.mark();
+    let mut dropped = 0;
+    for (o, object) in objects.iter_mut().enumerate() {
+        for (s, section) in object.sections.iter_mut().enumerate() {
+            if section.zone != Zone::Skip && !kept[first[o] + s] {
+                section.zone = Zone::Skip;
+                dropped += 1;
             }
         }
+        // A `catch` continuation lives in its function: it goes with it.
+        let (sections, symbols) = (&object.sections, &object.symbols);
+        object.ehcont.retain(|&i| symbols.get(i).and_then(Option::as_ref).is_some_and(|x| x.section > 0 && sections[x.section as usize - 1].zone != Zone::Skip));
     }
-    for (o, s) in dead {
-        objects[o].sections[s].zone = Zone::Skip;
-    }
-    Ok(())
+    Ok(dropped)
 }
 
 /// The parsed objects with every section placed: what the image needs before memory exists.
@@ -314,6 +389,8 @@ pub struct Plan<'a> {
     /// Set by `set_tls`: the TLS index of the runtime library, and the offset of this image's
     /// thread-local data in that library's per-thread block.
     tls_place: Option<(u32, u64)>,
+    /// r7/H: loadable sections that no entry reaches, left out.
+    dropped: usize,
 }
 
 /// The name rustc's thread-local access reads for the module's TLS index.
@@ -370,20 +447,23 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        drop_unused_cells(&mut objects)?;
+        // r7/H: only what the entries reach is loaded (`reach`).
+        let dropped = collect(&mut objects, &defs)?;
         let (mut outside, mut slots) = (Vec::new(), Vec::new());
+        let mut names_index = false;
         for object in &objects {
-            let (live, dead) = uses(object)?;
+            let live = uses(object)?;
             for (i, symbol) in object.symbols.iter().enumerate() {
                 let Some(symbol) = symbol else { continue };
                 if symbol.section != 0 || !matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) || defs.contains_key(symbol.name) {
                     continue;
                 }
-                // r6/E: only sections that are not loaded name it, so nothing binds it.
-                if dead.contains(&i) && !live.contains(&i) {
+                // r7/H: an outside name is an import only when a loaded section names it.
+                if !live.contains(&i) {
                     continue;
                 }
                 if symbol.name == TLS_INDEX {
+                    names_index = true;
                     continue;
                 }
                 let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
@@ -423,7 +503,6 @@ impl<'a> Plan<'a> {
         cursor = tls_base;
         place(&mut objects, Zone::Tls, &mut cursor);
         let tls = (tls_base, cursor - tls_base, tls_align);
-        let names_index = objects.iter().flat_map(|o| o.symbols.iter().flatten()).any(|s| s.section == 0 && s.name == TLS_INDEX);
         let tls_index_at = names_index.then(|| up(cursor, 4));
         if let Some(at) = tls_index_at {
             cursor = at + 4;
@@ -433,7 +512,7 @@ impl<'a> Plan<'a> {
         cursor = text + ro;
         place(&mut objects, Zone::Rw, &mut cursor);
         let rw = up(cursor, PAGE) - text - ro;
-        Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata, tls, tls_index_at, tls_place: None })
+        Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata, tls, tls_index_at, tls_place: None, dropped })
     }
 
     /// The thread-local data the objects declare: (offset of the template in the image, size,
@@ -480,7 +559,7 @@ impl<'a> Plan<'a> {
         if image.len() != self.size() {
             return Err("the image buffer has the wrong length".into());
         }
-        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, got_slots: self.slots.len(), unwind_entries: self.pdata.1, tls: self.tls.1, ..Stats::default() };
+        let mut stats = Stats { dropped: self.dropped, text: self.text, ro: self.ro, rw: self.rw, got_slots: self.slots.len(), unwind_entries: self.pdata.1, tls: self.tls.1, ..Stats::default() };
         let tls_place = match (self.tls.1 > 0 || self.tls_index_at.is_some(), self.tls_place) {
             (false, _) => None,
             (true, Some(place)) => Some(place),
@@ -911,7 +990,9 @@ pub mod os {
 
     impl Runtime {
         pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
-            let system = ["ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ws2_32.dll"].iter().map(|name| {
+            // r7/H: bcryptprimitives.dll holds `ProcessPrng`, a base-list name (`getrandom`, and
+            // std's own random keys); std's runtime library has it loaded already.
+            let system = ["ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ws2_32.dll", "bcryptprimitives.dll"].iter().map(|name| {
                 let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
                 // SAFETY: a NUL-terminated name, searched in System32 alone.
                 unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
@@ -1229,6 +1310,37 @@ pub mod os {
 mod tests {
     use super::*;
 
+    /// r7/H: rustc 1.97, `--crate-type lib --emit=obj -C opt-level=2 -C codegen-units=1` of: a
+    /// `#[no_mangle] extern "C" fn probe_entry` that calls a helper and `kept_import`; a
+    /// `pub fn unreached` (a Rust name, so no entry) that calls `dropped_import`; and a
+    /// `#[used] static KEEP` that nothing names.
+    /// On COFF, `#[used]` of a global is `/INCLUDE:` in `.drectve`.
+    #[test]
+    fn keeps_what_the_entry_reaches() {
+        for arch in ["x86_64", "aarch64"] {
+            let mut bytes = crate::directives::fixture(&format!("reach-{arch}-pc-windows-msvc.o"));
+            let plan = Plan::new(&[&bytes]).unwrap();
+            let names: Vec<&str> = plan.undefined().collect();
+            assert_eq!(names, ["kept_import"], "{arch}: an import of a dropped section is no import");
+            let o = &plan.objects[0];
+            let home = |name: &str| o.symbols.iter().flatten().find(|s| s.name.ends_with(name)).unwrap().section as usize - 1;
+            let kept = |s: usize| o.sections[s].zone != Zone::Skip;
+            assert!(kept(home("probe_entry")) && kept(home("6helper")) && kept(home("4KEEP")) && !kept(home("9unreached")), "{arch}");
+            // The `.pdata` and `.xdata` of a function are associative to it: they follow it, and
+            // did not keep it.
+            let unwind = |leader: usize| (0..o.sections.len()).filter(move |s| o.sections[*s].leader == Some(leader));
+            assert!(unwind(home("9unreached")).count() > 0 && unwind(home("9unreached")).all(|s| !kept(s)), "{arch}");
+            assert!(unwind(home("probe_entry")).all(kept), "{arch}");
+            // Without its `/INCLUDE:` (the name in it changed), nothing keeps `KEEP`.
+            let at = bytes.windows(9).position(|w| w == b"/INCLUDE:").unwrap();
+            bytes[at + 9] = b'X';
+            let plan = Plan::new(&[&bytes]).unwrap();
+            let o = &plan.objects[0];
+            let s = o.symbols.iter().flatten().find(|s| s.name.ends_with("4KEEP")).unwrap().section as usize - 1;
+            assert_eq!(o.sections[s].zone, Zone::Skip, "{arch}");
+        }
+    }
+
     /// rustc 1.97, `windows-sys` 0.61 (`raw-dylib`), for x86-64 and ARM64: one function that calls
     /// `midiInGetNumDevs` and `WSAGetLastError`, and the import records of the windows-sys rlib
     /// that declare them. Each `__imp_` slot gets the export of the DLL its record names.
@@ -1430,15 +1542,25 @@ mod tests {
         let control = format!("__emutls_v.{X}");
         // The access (a section-relative offset of `X`, or a pc-relative address of the control
         // variable), the cell's `&X`, and the control's read of the cell.
-        let (access, cell, user) = ([(0, if native { 0 } else { 2 }, if native { secrel } else { rel32 })], [(0, 0, addr64)], [(0, 1, addr64)]);
-        let mut sections = vec![Sec(".text", TEXT, &[0; 4], &access)];
-        let symbols: Vec<(&str, i16, u8)> = if native {
+        // r7/H: with `used`, the entry's code also names the reader (index 3 or 4, `reader`), so
+        // the reader is reached and kept; an unreached reader is dropped like any section.
+        let reader = if native { 3 } else { 4 };
+        let mut access = vec![(0, if native { 0 } else { 2 }, if native { secrel } else { rel32 })];
+        if used {
+            access.push((4, reader, rel32));
+        }
+        let (cell, user) = ([(0, 0, addr64)], [(0, 1, addr64)]);
+        let mut sections = vec![Sec(".text", TEXT, &[0; 8], &access)];
+        let mut symbols: Vec<(&str, i16, u8)> = if native {
             sections.push(Sec(".tls$", DATA, &[0; 4], &[]));
             vec![(X, 2, CLASS_EXTERNAL), (&imp, 3, CLASS_EXTERNAL), ("entry", 1, CLASS_EXTERNAL)]
         } else {
             sections.push(Sec(".data", DATA, &[0; 32], &[]));
             vec![(X, 0, CLASS_EXTERNAL), (&imp, 3, CLASS_EXTERNAL), (&control, 2, CLASS_EXTERNAL), ("entry", 1, CLASS_EXTERNAL)]
         };
+        if used {
+            symbols.push(("reader", 4, CLASS_STATIC));
+        }
         sections.push(Sec(".data", CELL, &[0; 8], &cell));
         if used {
             sections.push(Sec(".rdata", 0x40 | 0x4000_0000 | 0x40_0000, &[0; 8], &user));

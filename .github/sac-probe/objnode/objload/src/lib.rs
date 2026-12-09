@@ -19,6 +19,7 @@ pub mod coff;
 mod directives;
 pub mod elf;
 pub mod macho;
+mod reach;
 pub mod system;
 pub mod trace;
 
@@ -73,6 +74,9 @@ pub struct Stats {
     pub ro: usize,
     pub rw: usize,
     pub sections: usize,
+    /// r7/H: loadable sections that no entry of the image reaches, left out (no memory, no
+    /// symbol, no import).
+    pub dropped: usize,
     pub relocations: usize,
     /// Symbols taken from the runtime library, and from the C symbol list.
     pub from_runtime: usize,

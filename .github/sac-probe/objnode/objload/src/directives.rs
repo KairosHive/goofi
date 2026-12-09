@@ -8,9 +8,11 @@
 //!   against the runtime library and the C list alone, so such a request can only be refused or
 //!   ignored; it is refused, because no object of a safe node file carries one (the 85 shipped
 //!   nodes and a node with `#[link(name = "m")]` carry none on any of the six targets).
-//! - Ignored: `#[used]`, which keeps a static the compiler would drop. Its marks (ELF
-//!   `SHF_GNU_RETAIN`, Mach-O `N_NO_DEAD_STRIP`) ask a linker not to strip a section; this loader
-//!   strips nothing, so the static is plain data of the image.
+//! - Kept: `#[used]`, which keeps a static the compiler would drop. Its marks (ELF
+//!   `SHF_GNU_RETAIN`, Mach-O `N_NO_DEAD_STRIP`, COFF `/INCLUDE:` for a global) ask a linker not
+//!   to strip a section; the loader strips the sections no entry reaches (r7/H, `crate::reach`)
+//!   and keeps a marked one as a root. A local `#[used]` static on COFF has no mark: it is kept
+//!   only when a kept section names it.
 //!
 //! The backends' own parsers skip these sections silently (they are not loaded); this module is
 //! the rule that names them.

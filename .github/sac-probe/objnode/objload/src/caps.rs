@@ -383,6 +383,9 @@ fn std_class(rest: &str) -> Option<Class> {
         "thread::functions::park",
         "thread::functions::park_timeout",
         "thread::functions::panicking",
+        // r7/H: the number of processors this process may use (a count; it starts nothing).
+        "thread::functions::available_parallelism",
+        "thread::available_parallelism",
         "thread::thread",
         "thread::main_thread",
         "thread::Thread",
@@ -397,6 +400,10 @@ fn std_class(rest: &str) -> Option<Class> {
         Some(Class::Threads)
     } else if under(&["io::stdio", "sys::stdio"]) {
         Some(Class::Stdio)
+    } else if under(&["os::windows::ffi", "os::unix::ffi", "os::wasi::ffi"]) {
+        // r7/H: `OsStrExt`/`OsStringExt` (`encode_wide`, `from_wide`, `as_bytes`, `from_vec`): a
+        // conversion of a string's bytes. It reaches nothing.
+        None
     } else if under(&["os", "sys::fd", "sys::pal::unix::fd", "sys::pal::windows::handle", "sys::pipe", "sys::anonymous_pipe", "io::pipe", "sys::pal::unix::weak", "sys::pal::windows::c"]) {
         // The raw handles of the system: what a device crate passes to the C functions it calls.
         Some(Class::System)
@@ -479,6 +486,9 @@ const LINUX: &[(&str, &[Class])] = &[
 const WINDOWS: &[(&str, &[Class])] = &[
     // `Socket::drop`, inlined into the node: the end of a socket of Winsock.
     ("closesocket", &[N]),
+    // r7/H: the wait of `std::thread::sleep`, which a crate calls by name (parking_lot_core's
+    // spin back-off).
+    ("Sleep", &[Class::Time]),
 ];
 
 /// macOS: the C functions std's inline code calls by name for a capability.
@@ -487,6 +497,9 @@ const MACOS: &[(&str, &[Class])] = &[
     // `close$NOCANCEL`.
     ("close", &[F, N, P]),
     ("close$NOCANCEL", &[F, N, P]),
+    // r7/H: the wall clock behind a timed wait (parking_lot_core's `pthread_cond_timedwait`
+    // deadline).
+    ("gettimeofday", &[Class::Time]),
 ];
 
 /// The C names any code may need: the loader's base list.
@@ -496,6 +509,13 @@ fn pure_c(name: &str, system: System) -> bool {
         // compiler-rt builtins that LLVM calls by name
         "__powisf2", "__powidf2", "__divti3", "__modti3", "__udivti3", "__umodti3", "__muloti4", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf", "__fixsfti", "__fixdfti",
         "__fixunssfti", "__fixunsdfti",
+        // r7/H: the address of the calling thread's `errno` (glibc, macOS, the C runtime of
+        // Windows): what a crate reads after any C call. It reaches nothing.
+        "__errno_location", "__error", "_errno",
+        // r7/H: random bytes of the system (macOS `getentropy`, `CCRandomGenerateBytes`; Windows
+        // `ProcessPrng`): what `getrandom` calls for `rand` and `ahash`. They read and reach
+        // nothing of the user's.
+        "getentropy", "CCRandomGenerateBytes", "ProcessPrng",
     ];
     // The C math library: every function LLVM lowers a float intrinsic to, with its `f` form.
     const MATH: &[&str] = &[
@@ -628,6 +648,25 @@ mod tests {
         // `system` is granted only by name, never by `all`.
         assert!(!Caps::parse_grant("all").unwrap().has(Class::System));
         assert!(Caps::parse_grant("network,system").unwrap().has(Class::System));
+    }
+
+    /// r7/H: the C names harmless crates ask once only reached code counts (the table of the
+    /// round 7 report): `errno`, the random bytes of the system, the wall clock of a timed wait,
+    /// a sleep. `syscall`, a dynamic lookup and the raw files `getrandom` falls back to stay in
+    /// their classes.
+    #[test]
+    fn names_harmless_crates_ask() {
+        for (name, system) in [("__errno_location", System::Linux), ("__error", System::Macos), ("_errno", System::Windows), ("getentropy", System::Macos), ("CCRandomGenerateBytes", System::Macos), ("ProcessPrng", System::Windows)] {
+            assert_eq!(classify(name, system), Caps::NONE, "{name}");
+            assert!(!system_import(name, system), "{name}");
+        }
+        assert_eq!(classify("gettimeofday", System::Macos), Caps::of(Class::Time));
+        assert_eq!(classify("Sleep", System::Windows), Caps::of(Class::Time));
+        assert_eq!(rust_name("std::os::windows::ffi::<impl std::ffi::os_str::OsString as std::os::windows::ffi::OsStringExt>::from_wide"), Caps::NONE);
+        assert_eq!(rust_name("std::thread::functions::available_parallelism"), Caps::NONE);
+        assert_eq!(classify("syscall", System::Linux), Caps::of(Class::System));
+        assert_eq!(classify("GetProcAddress", System::Windows), Caps::of(Class::System));
+        assert_eq!(classify("dlsym", System::Linux), Caps::of(Class::System));
     }
 
     #[test]

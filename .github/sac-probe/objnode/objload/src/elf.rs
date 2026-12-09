@@ -31,12 +31,15 @@ const SHT_REL: u32 = 9;
 const SHT_INIT_ARRAY: u32 = 14;
 const SHT_FINI_ARRAY: u32 = 15;
 const SHT_PREINIT_ARRAY: u32 = 16;
+const SHT_GROUP: u32 = 17;
 const SHT_X86_64_UNWIND: u32 = 0x7000_0001;
 
 const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
 const SHF_EXECINSTR: u64 = 4;
+const SHF_LINK_ORDER: u64 = 0x80;
 const SHF_TLS: u64 = 0x400;
+const SHF_GNU_RETAIN: u64 = 0x20_0000;
 
 const SHN_UNDEF: u16 = 0;
 const SHN_ABS: u16 = 0xfff1;
@@ -156,6 +159,11 @@ struct Section<'a> {
     unwind: bool,
     /// The offset in the image at layout (for `Tls`: the offset in the thread-local block).
     at: usize,
+    flags: u64,
+    link: usize,
+    /// r7/H: the bytes the image takes when they are not the object's own: an `.eh_frame` with
+    /// the entries of dropped functions taken out.
+    owned: Option<Vec<u8>>,
 }
 
 struct Symbol<'a> {
@@ -165,6 +173,8 @@ struct Symbol<'a> {
     shndx: u16,
     value: usize,
     size: usize,
+    /// `st_other`: the visibility in its low two bits.
+    other: u8,
 }
 
 struct Rela {
@@ -228,6 +238,9 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
             zone: Zone::None,
             unwind: false,
             at: 0,
+            flags,
+            link: b.u32(h + 40)? as usize,
+            owned: None,
         };
         if !s.align.is_power_of_two() || s.align > PAGE {
             return Err(format!("section `{}` asks for alignment {}", s.name, s.align));
@@ -267,7 +280,7 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
         if (shndx >= 0xff00 && shndx != SHN_ABS) || (shndx < 0xff00 && shndx as usize >= shnum) {
             return Err(format!("symbol {i} lives in a section this linker does not know ({shndx:#x})"));
         }
-        symbols.push(Symbol { name: b.cstr(strings + b.u32(s)? as usize)?, bind: info >> 4, kind: info & 0xf, shndx, value: b.u64(s + 8)? as usize, size: b.u64(s + 16)? as usize });
+        symbols.push(Symbol { name: b.cstr(strings + b.u32(s)? as usize)?, bind: info >> 4, kind: info & 0xf, shndx, value: b.u64(s + 8)? as usize, size: b.u64(s + 16)? as usize, other: b.u8(s + 5)? });
     }
     let mut relas = Vec::new();
     for s in &sections {
@@ -298,6 +311,198 @@ fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
     map.entry(key).or_insert(n);
 }
 
+/// One record of an `.eh_frame`: where it starts, its whole length (with the length word), and
+/// for an FDE the offset of its CIE.
+struct Record {
+    start: usize,
+    len: usize,
+    cie: Option<usize>,
+}
+
+/// The records of one `.eh_frame`, or None when it is not the plain form this loader reads
+/// (a 64-bit length, a record past the end): such a section is then kept whole, as a root.
+fn records(bytes: &[u8]) -> Option<Vec<Record>> {
+    let b = Bytes(bytes);
+    let (mut off, mut out) = (0, Vec::new());
+    while off + 4 <= bytes.len() {
+        let len = b.u32(off).ok()? as usize;
+        if len == 0 {
+            break;
+        }
+        if len == 0xffff_ffff || off + 4 + len > bytes.len() || len < 4 {
+            return None;
+        }
+        let id = b.u32(off + 4).ok()? as usize;
+        let cie = if id == 0 { None } else { Some((off + 4).checked_sub(id)?) };
+        out.push(Record { start: off, len: 4 + len, cie });
+        off += 4 + len;
+    }
+    // Every FDE names a CIE of this section.
+    out.iter().all(|r| r.cie.is_none_or(|c| out.iter().any(|q| q.start == c && q.cie.is_none()))).then_some(out)
+}
+
+/// r7/H: keep the sections the entries reach (`reach`), leave the others out (`Zone::None`), drop
+/// their relocations, and take the entries of dropped functions out of each `.eh_frame`. The
+/// count of loadable sections left out.
+///
+/// ELF rules beside "a relocation keeps its target":
+/// - Roots: a section that defines a global of default or protected visibility that is an entry
+///   (`reach::entry`); an `SHF_GNU_RETAIN` section (`#[used]`, `llvm.used`); a section that names
+///   the runtime build tag. Static constructor sections (`.init_array`, `.ctors`, ...) would be
+///   roots, as for a linker; `parse` refuses them, in any object, as before.
+/// - A section group (`SHT_GROUP`, COMDAT) lives or dies as one. An `SHF_LINK_ORDER` section
+///   follows the section it names.
+/// - `.eh_frame` is no root and keeps nothing by itself. An FDE follows its function (the
+///   relocation at its `pc_begin`); a kept FDE keeps what its other relocations name (the LSDA in
+///   `.gcc_except_table`) and what its CIE names (the personality reference). The FDEs of dropped
+///   functions, and CIEs no kept FDE uses, are taken out.
+/// - Thread-local data (`.tdata`, `.tbss`) is kept by the relocations of its accesses
+///   (`R_X86_64_TLSGD`, `DTPOFF`, `TLSDESC`), as any section.
+fn collect(objects: &mut [Object], globals: &HashMap<&str, (usize, usize)>) -> Result<usize, String> {
+    let mut first = Vec::with_capacity(objects.len());
+    let mut n = 0;
+    for o in objects.iter() {
+        first.push(n);
+        n += o.sections.len();
+    }
+    // The section that defines what a relocation's symbol names, if the image holds it.
+    let home = |o: usize, sym: usize| -> Option<usize> {
+        let s = &objects[o].symbols[sym];
+        let (o, shndx) = if s.shndx != SHN_UNDEF {
+            (o, s.shndx)
+        } else {
+            let &(o2, i2) = globals.get(s.name)?;
+            (o2, objects[o2].symbols[i2].shndx)
+        };
+        (shndx != SHN_ABS && shndx != SHN_UNDEF).then(|| first[o] + shndx as usize)
+    };
+    let mut graph = crate::reach::Graph::new(n);
+    let mut frames: Vec<(usize, usize, Vec<Record>)> = Vec::new();
+    for (o, object) in objects.iter().enumerate() {
+        let base = first[o];
+        let mut parsed: HashMap<usize, Vec<Record>> = HashMap::new();
+        for (i, s) in object.sections.iter().enumerate() {
+            if s.unwind && s.zone != Zone::None {
+                match object.bytes.at(s.off, s.size).ok().and_then(records) {
+                    Some(r) => {
+                        parsed.insert(i, r);
+                    }
+                    None => graph.root(base + i),
+                }
+            }
+            if s.zone != Zone::None && s.flags & SHF_GNU_RETAIN != 0 {
+                graph.root(base + i);
+            }
+            if s.flags & SHF_LINK_ORDER != 0 && s.link < object.sections.len() {
+                graph.edge(base + s.link, base + i);
+            }
+            if s.kind == SHT_GROUP {
+                let words = object.bytes.at(s.off, s.size)?;
+                let members: Vec<usize> = words.chunks_exact(4).skip(1).map(|w| u32::from_le_bytes(w.try_into().unwrap()) as usize).filter(|m| *m < object.sections.len()).collect();
+                for a in &members {
+                    for b in &members {
+                        graph.edge(base + a, base + b);
+                    }
+                }
+            }
+        }
+        for s in &object.symbols {
+            let visible = s.other & 3 == 0 || s.other & 3 == 3;
+            if s.bind != STB_LOCAL && s.shndx != SHN_UNDEF && s.shndx != SHN_ABS && visible && crate::reach::entry(s.name) {
+                graph.root(base + s.shndx as usize);
+            }
+        }
+        for r in &object.relas {
+            let target = home(o, r.sym);
+            if target.is_none() && crate::reach::loader_reads(object.symbols[r.sym].name) {
+                graph.root(base + r.target);
+            }
+            let Some(records) = parsed.get(&r.target) else {
+                if let Some(t) = target {
+                    graph.edge(base + r.target, t);
+                }
+                continue;
+            };
+            let Some(t) = target else { continue };
+            let Some(rec) = records.iter().find(|q| r.offset >= q.start && r.offset < q.start + q.len) else { continue };
+            // An FDE's function: the relocation at `pc_begin`.
+            let fde_of = |rec: &Record| object.relas.iter().find(|q| q.target == r.target && q.offset == rec.start + 8).and_then(|q| home(o, q.sym));
+            match rec.cie {
+                Some(_) if r.offset == rec.start + 8 => {}
+                Some(_) => {
+                    if let Some(f) = fde_of(rec) {
+                        graph.edge(f, t);
+                    }
+                }
+                // A CIE's relocation (the personality): kept by every function whose FDE uses it.
+                None => {
+                    for fde in records.iter().filter(|q| q.cie == Some(rec.start)) {
+                        if let Some(f) = fde_of(fde) {
+                            graph.edge(f, t);
+                        }
+                    }
+                }
+            }
+        }
+        frames.extend(parsed.into_iter().map(|(i, r)| (o, i, r)));
+    }
+    let kept = graph.mark();
+
+    // Each `.eh_frame`: the FDEs of kept functions, and the CIEs they use, in their order.
+    // The function of each FDE, read before the objects change.
+    let homes: Vec<Vec<Option<usize>>> = frames.iter().map(|(o, i, records)| records.iter().map(|rec| objects[*o].relas.iter().find(|q| q.target == *i && q.offset == rec.start + 8).and_then(|q| home(*o, q.sym))).collect()).collect();
+    for ((o, i, records), homes) in frames.into_iter().zip(homes) {
+        let object = &mut objects[o];
+        let live: Vec<bool> = records.iter().zip(&homes).map(|(r, h)| r.cie.is_some() && h.is_some_and(|h| kept[h])).collect();
+        let used_cie = |c: usize| records.iter().zip(&live).any(|(r, l)| *l && r.cie == Some(c));
+        let keep: Vec<bool> = records.iter().zip(&live).map(|(r, l)| *l || (r.cie.is_none() && used_cie(r.start))).collect();
+        let old = object.bytes.at(object.sections[i].off, object.sections[i].size)?;
+        let mut new = Vec::with_capacity(old.len());
+        let mut moved: Vec<(usize, usize, usize)> = Vec::new();
+        for (r, _) in records.iter().zip(&keep).filter(|(_, k)| **k) {
+            let at = new.len();
+            new.extend_from_slice(&old[r.start..r.start + r.len]);
+            if let Some(c) = r.cie {
+                let cie_at = moved.iter().find(|m| m.0 == c).map(|m| m.2).ok_or("an FDE before its CIE")?;
+                new[at + 4..at + 8].copy_from_slice(&((at + 4 - cie_at) as u32).to_le_bytes());
+            }
+            moved.push((r.start, r.len, at));
+        }
+        object.relas.retain_mut(|q| {
+            if q.target != i {
+                return true;
+            }
+            match moved.iter().find(|m| q.offset >= m.0 && q.offset < m.0 + m.1) {
+                Some(m) => {
+                    q.offset = q.offset - m.0 + m.2;
+                    true
+                }
+                None => false,
+            }
+        });
+        let s = &mut object.sections[i];
+        if moved.iter().any(|m| records.iter().any(|r| r.start == m.0 && r.cie.is_some())) {
+            s.size = new.len();
+            s.owned = Some(new);
+        } else {
+            s.zone = Zone::None;
+        }
+    }
+
+    let mut dropped = 0;
+    for (o, object) in objects.iter_mut().enumerate() {
+        for (i, s) in object.sections.iter_mut().enumerate() {
+            if s.zone != Zone::None && !s.unwind && !kept[first[o] + i] {
+                s.zone = Zone::None;
+                dropped += 1;
+            }
+        }
+        let sections = &object.sections;
+        object.relas.retain(|r| sections[r.target].zone != Zone::None);
+    }
+    Ok(dropped)
+}
+
 /// The parsed objects with every section placed: what the image needs before memory exists.
 pub struct Plan<'a> {
     pub arch: Arch,
@@ -324,6 +529,8 @@ pub struct Plan<'a> {
     tls_size: usize,
     tls_align: usize,
     loaded: usize,
+    /// r7/H: loadable sections that no entry reaches, left out.
+    dropped: usize,
 }
 
 /// The image after relocation: where the entry symbols are and what to register.
@@ -373,6 +580,8 @@ impl<'a> Plan<'a> {
                 }
             }
         }
+        // r7/H: only what the entries reach is loaded (`reach`).
+        let dropped = collect(&mut objects, &globals)?;
         let mut outside: Vec<(&str, bool)> = Vec::new();
         let mut outside_index: HashMap<&str, usize> = HashMap::new();
         let mut bound: Vec<HashMap<usize, Target>> = vec![HashMap::new(); objects.len()];
@@ -467,7 +676,7 @@ impl<'a> Plan<'a> {
         if text + ro + rw >= 1 << 31 {
             return Err("the image is larger than 2 GiB".into());
         }
-        Ok(Plan { arch, objects, bound, globals, outside, got, pairs, far, local_dynamic, text, ro, rw, stubs_at, got_at: got_at + text, pairs_at: pairs_at + text, ld_at: ld_at + text, bridges, bridges_at: bridges_at + text, tls_size, tls_align, loaded })
+        Ok(Plan { arch, objects, bound, globals, outside, got, pairs, far, local_dynamic, text, ro, rw, stubs_at, got_at: got_at + text, pairs_at: pairs_at + text, ld_at: ld_at + text, bridges, bridges_at: bridges_at + text, tls_size, tls_align, loaded, dropped })
     }
 
     /// Bytes of the whole image.
@@ -490,16 +699,20 @@ impl<'a> Plan<'a> {
         let mut template = vec![0u8; self.tls_size];
         for object in objects {
             for s in object.sections.iter().filter(|s| s.kind != SHT_NOBITS) {
+                let bytes = match &s.owned {
+                    Some(owned) => owned.as_slice(),
+                    None => object.bytes.at(s.off, s.size)?,
+                };
                 match s.zone {
                     Zone::None => {}
-                    Zone::Tls => template[s.at..s.at + s.size].copy_from_slice(object.bytes.at(s.off, s.size)?),
-                    _ => buf.put(s.at, object.bytes.at(s.off, s.size)?)?,
+                    Zone::Tls => template[s.at..s.at + s.size].copy_from_slice(bytes),
+                    _ => buf.put(s.at, bytes)?,
                 }
             }
         }
 
         // Symbol values.
-        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, sections: self.loaded, relocations: objects.iter().map(|o| o.relas.len()).sum(), got_slots: self.got.len(), tls: self.tls_size, ..Stats::default() };
+        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, sections: self.loaded, dropped: self.dropped, relocations: objects.iter().map(|o| o.relas.len()).sum(), got_slots: self.got.len(), tls: self.tls_size, ..Stats::default() };
         let mut resolved: HashMap<usize, u64> = HashMap::new();
         let outside = &self.outside;
         let mut address = |target: Target, stats: &mut Stats, host: &mut dyn Host| -> Result<u64, String> {
@@ -799,7 +1012,7 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let eh_frames: Vec<(usize, usize)> = objects.iter().flat_map(|o| o.sections.iter()).filter(|s| s.unwind).map(|s| (s.at, s.size)).collect();
+        let eh_frames: Vec<(usize, usize)> = objects.iter().flat_map(|o| o.sections.iter()).filter(|s| s.unwind && s.zone != Zone::None).map(|s| (s.at, s.size)).collect();
         stats.unwind_entries = eh_frames.iter().map(|(at, size)| entries(buf.0, *at, *size)).sum();
         // An image that can leave code running, or a pointer into itself, stays mapped.
         stats.pinned = (self.tls_size > 0)
@@ -1311,6 +1524,39 @@ pub mod os {
 
 #[cfg(test)]
 mod tests {
+    /// r7/H: rustc 1.97, `--crate-type lib --emit=obj -C opt-level=2 -C codegen-units=1` of: a
+    /// `#[no_mangle] extern "C" fn probe_entry` that calls a helper and `kept_import`; a
+    /// `pub fn unreached` (a Rust name, so no entry) that calls `dropped_import`; and a
+    /// `#[used] static KEEP` that nothing names.
+    #[test]
+    fn keeps_what_the_entry_reaches() {
+        use super::{records, Plan, Zone};
+        for file in ["reach-x86_64-unknown-linux-gnu.o", "reach-aarch64-unknown-linux-gnu.o"] {
+            let mut bytes = crate::directives::fixture(file);
+            let plan = Plan::new(&[&bytes]).unwrap();
+            let names: Vec<&str> = plan.undefined().collect();
+            assert_eq!(names, ["kept_import"], "{file}: an import of a dropped section is no import");
+            let o = &plan.objects[0];
+            let home = |name: &str| o.symbols.iter().find(|s| s.name.ends_with(name)).unwrap().shndx as usize;
+            let kept = |name: &str| o.sections[home(name)].zone != Zone::None;
+            assert!(kept("probe_entry") && kept("6helper") && kept("4KEEP") && !kept("9unreached"), "{file}");
+            // The object has three FDEs (the three functions). The FDE of `unreached` is taken out
+            // of `.eh_frame`; it did not keep its function.
+            let eh = o.sections.iter().find(|s| s.unwind).unwrap();
+            let fdes = records(eh.owned.as_deref().unwrap()).unwrap().iter().filter(|r| r.cie.is_some()).count();
+            assert_eq!(fdes, 2, "{file}");
+            // Without `SHF_GNU_RETAIN`, nothing keeps `KEEP`.
+            let at = u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()) as usize + home("4KEEP") * u16::from_le_bytes(bytes[0x3a..0x3c].try_into().unwrap()) as usize + 8;
+            let flags = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+            assert!(flags & super::SHF_GNU_RETAIN != 0);
+            bytes[at..at + 8].copy_from_slice(&(flags & !super::SHF_GNU_RETAIN).to_le_bytes());
+            let plan = Plan::new(&[&bytes]).unwrap();
+            let o = &plan.objects[0];
+            let s = o.symbols.iter().find(|s| s.name.ends_with("4KEEP")).unwrap();
+            assert_eq!(o.sections[s.shndx as usize].zone, Zone::None, "{file}");
+        }
+    }
+
     /// Each zone of an AArch64 image starts on a 64 KiB boundary (any page size of Linux there),
     /// an x86-64 image's on 4 KiB. The objects: a node file with read-only data (`#[used]`).
     #[test]

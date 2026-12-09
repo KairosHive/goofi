@@ -148,6 +148,15 @@ try {
     function ObjSys-Prepare { }
     function ObjSys-Run { }
 }
+# ---- r7/H begin: the loader keeps only what the node reaches: `ObjReach-Prepare`, `ObjReach-Run` ----
+try {
+    . "$here\objnode\deps\objreach-fragment.ps1"
+} catch {
+    Say "objreach: the fragment was not loaded: $($_ | Out-String)"
+    function ObjReach-Prepare { }
+    function ObjReach-Run { }
+}
+# ---- r7/H end ----
 
 # ---- r7/G begin: a node that brings its own GPU device (wgpu, DX12), under the system grant ----
 try {
@@ -297,6 +306,9 @@ panic = "unwind"
     # ---- r7/G begin ----
     try { ObjGpu-Prepare } catch { Say "objgpu: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r7/G end ----
+    # ---- r7/H begin ----
+    try { ObjReach-Prepare } catch { Say "objreach: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r7/H end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -445,6 +457,9 @@ function ObjNode-Run([string]$when) {
     # ---- r7/G begin ----
     try { ObjGpu-Run $when $hostExe $rt } catch { Say "objgpu: the run part FAILED :: $($_ | Out-String)" }
     # ---- r7/G end ----
+    # ---- r7/H begin ----
+    try { ObjReach-Run $when $hostExe $rt } catch { Say "objreach: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r7/H end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====

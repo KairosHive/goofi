@@ -545,6 +545,79 @@ unset OBJGPU_LIB
 fi
 rm -rf "$objgpudir/t"
 # ---- r7/G end ----
+# ---- r7/H begin: the loader keeps only what the node reaches ----
+# The loader links each atom (a symbol's piece of a section, `MH_SUBSECTIONS_VIA_SYMBOLS`) that
+# the node's entries reach, as `ld -dead_strip` does for today's dylib, and no other: an atom that
+# no kept atom names gets no memory, and the capability gate classifies only the names that kept
+# atoms ask for. An FDE follows its function; a `#[used]` static (`N_NO_DEAD_STRIP`) is kept. The
+# bundle is objnode/deps/reach: one node and plain crates, each case a `--cfg reach_<case>`.
+# EXPECTED, each x5:
+#   [objreach: cargo build of the reach bundle (4 crates)] :: exit=0
+#   [objreach: one rustc call, case C] x5 :: N object files, 0 other files exit=0
+#   [objreach jit: objects + rlibs, case C, grant: the asked classes] x5 :: LOADED asks `A` grant
+#       `A`, ... :: call [1.0] -> R exit=0, with (A, R): none (none, [2.0]); parking_lot (time,
+#       [2.0]); rand (stdio, [2.0]); tokio (threads,environment,stdio, [2.0]); nix_raise (system,
+#       [2.0]). With f8f978c (the pthread names in the base list) beside this round; without it
+#       parking_lot and tokio also ask system (pthread_mutex_*, pthread_cond_*).
+#   [objreach linker: today's form, the dylib, case C] x5 :: LIBRARY :: call [1.0] -> R exit=0
+#       (R equal to the objects line)
+#   [objreach jit: BROKEN nix_raise, grant without system] x5 :: REFUSED: the node asks for system
+#       (raise) and the grant holds `none` exit=0
+# Before r7/H every case asked `threads,environment,time,stdio,system` (the sections of all the
+# rlibs); a line that asks more than its A names a kept atom to review (`capscan --imports`).
+objreachdir="$objdir/reach"
+objreachsrc="$here/objnode/deps/reach"
+objreachtriple="$(rustc -vV | sed -n 's/^host: //p')"
+rm -rf "$objreachdir/rlibs" "$objreachdir/cargo.json" "$objreachdir/build.err"
+mkdir -p "$objreachdir/rlibs" "$objreachdir/pm"
+objreachstart=$(date +%s)
+CARGO_TARGET_DIR="$objreachdir/t" RUSTFLAGS="-C llvm-args=--emit-dwarf-unwind=always" cargo build --release --target "$objreachtriple" \
+    --manifest-path "$objreachsrc/Cargo.toml" -p parking_lot -p rand -p tokio -p nix --message-format=json >"$objreachdir/cargo.json" 2>"$objreachdir/build.err" || objreachfail=$?
+say "objreach: cargo build of the reach bundle (4 crates): exit=${objreachfail:-0} in $(($(date +%s) - objreachstart)) s"
+tail -3 "$objreachdir/build.err"
+python3 - "$objreachdir" "$objreachtriple" <<'PY'
+import json, shutil, sys
+d, triple = sys.argv[1], sys.argv[2]
+direct = {"parking_lot": None, "rand": None, "tokio": None, "nix@0.30": None}
+ext = []
+for line in open(f"{d}/cargo.json"):
+    if not line.startswith("{"):
+        continue
+    m = json.loads(line)
+    if m.get("reason") != "compiler-artifact":
+        continue
+    for f in m["filenames"]:
+        if "proc-macro" in m["target"]["kind"] and f.endswith(".dylib"):
+            shutil.copy(f, f"{d}/pm/")
+        if "lib" in m["target"]["kind"] and f.endswith(".rlib") and f"/{triple}/" in f:
+            shutil.copy(f, f"{d}/rlibs/")
+            for k in direct:
+                name, _, ver = k.partition("@")
+                if m["target"]["name"] == name and (not ver or f"@{ver}" in m["package_id"]):
+                    ext += ["--extern", f"{name}={d}/rlibs/{f.rsplit('/', 1)[1]}"]
+open(f"{d}/externs.txt", "w").write("\n".join(ext) + "\n")
+PY
+objreachext=()
+while read -r objline; do [ -n "$objline" ] && objreachext+=("$objline"); done <"$objreachdir/externs.txt"
+if [ "${#objreachext[@]}" -eq 0 ]; then
+    say "objreach: no rlib of the reach bundle was found; the reach lines are skipped. $(cargo -V); the start of cargo's output:"
+    head -12 "$objreachdir/build.err"
+else
+objreachgrant() { case "$1" in none) echo none ;; parking_lot) echo time ;; rand) echo stdio ;; tokio) echo threads,environment,stdio ;; nix_raise) echo system ;; esac; }
+for objreachcase in none parking_lot rand tokio nix_raise; do
+    rustc --edition 2021 --crate-name reach_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind --cfg "reach_$objreachcase" \
+        --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" "${objreachext[@]}" -L "dependency=$objreachdir/rlibs" \
+        -L "dependency=$objreachdir/pm" -o "$objreachdir/reach-$objreachcase.dylib" "$objreachsrc/reach_cdylib.rs"
+    say "objreach: the control, case $objreachcase as a dylib: exit=$?"
+    five "objreach: one rustc call, case $objreachcase" objbuild "$objreachsrc/reach_wrap.rs" reach "$objreachdir/node-$objreachcase" \
+        --cfg "reach_$objreachcase" "${objreachext[@]}" -L "dependency=$objreachdir/rlibs" -L "dependency=$objreachdir/pm"
+    cp "$objreachdir"/rlibs/*.rlib "$objreachdir/node-$objreachcase/"
+    five "objreach jit: objects + rlibs, case $objreachcase, grant: the asked classes" "$h" sys /usr/lib/libSystem.B.dylib "$(objreachgrant "$objreachcase")" "$objrt" "$objreachdir/node-$objreachcase" 1
+    five "objreach linker: today's form, the dylib, case $objreachcase" "$objdir/objhost-linker" cdylib "$objreachdir/reach-$objreachcase.dylib" 1
+done
+five 'objreach jit: BROKEN nix_raise, grant without system' "$h" sys /usr/lib/libSystem.B.dylib none "$objrt" "$objreachdir/node-nix_raise" 1
+fi
+# ---- r7/H end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

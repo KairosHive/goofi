@@ -38,10 +38,15 @@ const MH_MAGIC_64: u32 = 0xfeed_facf;
 const CPU_X86_64: u32 = 0x0100_0007;
 const CPU_ARM64: u32 = 0x0100_000c;
 const MH_OBJECT: u32 = 1;
+const MH_SUBSECTIONS_VIA_SYMBOLS: u32 = 0x2000;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_SYMTAB: u32 = 0x2;
 
 const S_ZEROFILL: u32 = 0x1;
+const S_CSTRING_LITERALS: u32 = 0x2;
+const S_4BYTE_LITERALS: u32 = 0x3;
+const S_8BYTE_LITERALS: u32 = 0x4;
+const S_16BYTE_LITERALS: u32 = 0xe;
 const S_MOD_INIT_FUNC_POINTERS: u32 = 0x9;
 const S_MOD_TERM_FUNC_POINTERS: u32 = 0xa;
 const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
@@ -52,6 +57,7 @@ const S_THREAD_LOCAL_INIT_FUNCTION_POINTERS: u32 = 0x15;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
+const S_ATTR_NO_DEAD_STRIP: u32 = 0x1000_0000;
 
 const N_STAB: u8 = 0xe0;
 const N_TYPE: u8 = 0x0e;
@@ -59,6 +65,9 @@ const N_UNDF: u8 = 0x0;
 const N_ABS: u8 = 0x2;
 const N_SECT: u8 = 0xe;
 const N_EXT: u8 = 0x01;
+const N_PEXT: u8 = 0x10;
+const N_NO_DEAD_STRIP: u16 = 0x20;
+const N_ALT_ENTRY: u16 = 0x200;
 const N_WEAK_REF: u16 = 0x40;
 const N_WEAK_DEF: u16 = 0x80;
 
@@ -115,7 +124,12 @@ struct Section<'a> {
     size: usize,
     data: Option<&'a [u8]>,
     align: usize,
-    relocs: (usize, usize),
+    /// r7/H: the section's flags, its relocations (offsets from this section's start), and the
+    /// FDEs of `__eh_frame` whose function is dropped (offset, length): inert bytes, neither
+    /// fixed nor registered.
+    flags: u32,
+    rel: Vec<Reloc>,
+    dead: Vec<(usize, usize)>,
     zone: Zone,
     /// Offset in the image at layout.
     at: usize,
@@ -127,12 +141,16 @@ struct Symbol<'a> {
     name: &'a str,
     kind: u8,
     ext: bool,
+    /// r7/H: a private external (hidden visibility: no entry), a debugger entry.
+    pext: bool,
+    stab: bool,
     /// 1-based section ordinal, or 0.
     sect: usize,
     desc: u16,
     value: u64,
 }
 
+#[derive(Clone, Copy)]
 struct Reloc {
     offset: usize,
     index: usize,
@@ -145,6 +163,31 @@ struct Reloc {
 struct Object<'a> {
     sections: Vec<Section<'a>>,
     symbols: Vec<Symbol<'a>>,
+    /// r7/H: the sections (pieces, see `split`) each section of the load commands became.
+    ords: Vec<Vec<usize>>,
+}
+
+impl Object<'_> {
+    /// The piece of load-command section `ord` that holds the object address `old`. An address
+    /// at a piece's end is its own when no piece starts there.
+    fn locate(&self, ord: usize, old: u64) -> Option<usize> {
+        let mut found = None;
+        for &p in self.ords.get(ord)? {
+            let s = &self.sections[p];
+            if old >= s.addr && old <= s.addr + s.size as u64 {
+                found = Some(p);
+                if old < s.addr + s.size as u64 {
+                    break;
+                }
+            }
+        }
+        found
+    }
+
+    /// The loaded piece of any section that holds the object address `old`.
+    fn holder(&self, old: u64) -> Option<usize> {
+        self.sections.iter().position(|t| old >= t.addr && old < t.addr + t.size as u64 && t.zone != Zone::Skip)
+    }
 }
 
 fn name16(raw: &[u8]) -> Result<&str, String> {
@@ -216,7 +259,10 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
                         Zone::Rw
                     };
                     let data = if zerofill || size == 0 { None } else { Some(b.at(offset, size)?) };
-                    sections.push(Section { seg, name, addr, size, data, align: 1 << align_log, relocs: (reloff, nreloc), zone, at: 0, tls: 0 });
+                    // The relocations of a section that is not loaded are not read (debug
+                    // sections), except the compact unwind entries.
+                    let rel = if zone == Zone::Skip && name != "__compact_unwind" { Vec::new() } else { relocs(bytes, reloff, nreloc)? };
+                    sections.push(Section { seg, name, addr, size, data, align: 1 << align_log, flags, rel, dead: Vec::new(), zone, at: 0, tls: 0 });
                 }
             }
             LC_SYMTAB => symtab = Some((b.u32(at + 8)? as usize, b.u32(at + 12)? as usize, b.u32(at + 16)? as usize, b.u32(at + 20)? as usize)),
@@ -240,16 +286,67 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
                 return Err(format!("symbol {i} lies outside its section"));
             }
         }
-        symbols.push(Symbol { name: b.cstr(stroff + strx)?, kind: kind & N_TYPE, ext: kind & N_EXT != 0 && kind & N_STAB == 0, sect, desc, value });
+        let stab = kind & N_STAB != 0;
+        symbols.push(Symbol { name: b.cstr(stroff + strx)?, kind: kind & N_TYPE, ext: kind & N_EXT != 0 && !stab, pext: kind & N_PEXT != 0, stab, sect, desc, value });
     }
-    Ok((Object { sections, symbols }, arch))
+    let mut object = Object { ords: (0..sections.len()).map(|i| vec![i]).collect(), sections, symbols };
+    if b.u32(24)? & MH_SUBSECTIONS_VIA_SYMBOLS != 0 {
+        split(&mut object);
+    }
+    Ok((object, arch))
 }
 
-fn relocs(bytes: &[u8], s: &Section) -> Result<Vec<Reloc>, String> {
+/// r7/H: an object with `MH_SUBSECTIONS_VIA_SYMBOLS` (LLVM sets it) promises that each section
+/// is a run of atoms, one from each symbol to the next, and that no code falls through an atom's
+/// end or refers into another atom without a relocation. Each atom becomes a section of its own
+/// (a piece): the unit `collect` keeps or drops, as `ld -dead_strip` does. Not split: literal
+/// sections (C strings, 4-, 8- and 16-byte literals; whole), `__eh_frame` (its FDEs follow their
+/// functions, see `collect`), thread-local data and descriptors, sections that are not loaded.
+/// A temporary label (`L...`) and an alternate entry (`N_ALT_ENTRY`) start no atom.
+fn split(object: &mut Object) {
+    let old = std::mem::take(&mut object.sections);
+    let mut cuts: Vec<Vec<usize>> = vec![vec![0]; old.len()];
+    for s in object.symbols.iter().filter(|s| s.kind == N_SECT && !s.stab && s.desc & N_ALT_ENTRY == 0 && !s.name.starts_with('L')) {
+        let at = (s.value - old[s.sect - 1].addr) as usize;
+        if at < old[s.sect - 1].size {
+            cuts[s.sect - 1].push(at);
+        }
+    }
+    object.ords.clear();
+    for (k, s) in old.into_iter().enumerate() {
+        let whole = !matches!(s.zone, Zone::Text | Zone::Ro | Zone::Rw) || s.name == "__eh_frame" || matches!(s.flags & 0xff, S_CSTRING_LITERALS | S_4BYTE_LITERALS | S_8BYTE_LITERALS | S_16BYTE_LITERALS);
+        let mut at = std::mem::take(&mut cuts[k]);
+        if whole {
+            at.truncate(1);
+        }
+        at.sort_unstable();
+        at.dedup();
+        let mut rel: Vec<Vec<Reloc>> = vec![Vec::new(); at.len()];
+        for r in &s.rel {
+            let p = at.partition_point(|a| *a <= r.offset) - 1;
+            rel[p].push(Reloc { offset: r.offset - at[p], ..*r });
+        }
+        let first = object.sections.len();
+        for (j, (&start, rel)) in at.iter().zip(rel).enumerate() {
+            let end = at.get(j + 1).copied().unwrap_or(s.size);
+            // The atom keeps the alignment its offset had in the section.
+            let align = if start == 0 { s.align } else { s.align.min(1 << start.trailing_zeros()) };
+            object.sections.push(Section { addr: s.addr + start as u64, size: end - start, data: s.data.map(|d| &d[start..end]), align, rel, dead: Vec::new(), ..s });
+        }
+        object.ords.push((first..object.sections.len()).collect());
+    }
+    for s in object.symbols.iter_mut().filter(|s| s.kind == N_SECT && !s.stab) {
+        let pieces = &object.ords[s.sect - 1];
+        let p = pieces.iter().rev().find(|p| object.sections[**p].addr <= s.value).copied().unwrap_or(pieces[0]);
+        s.sect = p + 1;
+    }
+}
+
+fn relocs(bytes: &[u8], reloff: usize, n: usize) -> Result<Vec<Reloc>, String> {
     let b = Bytes(bytes);
-    let mut out = Vec::with_capacity(s.relocs.1);
-    for i in 0..s.relocs.1 {
-        let r = s.relocs.0 + i * 8;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let r = reloff + i * 8;
         let (address, info) = (b.u32(r)?, b.u32(r + 4)?);
         if address & 0x8000_0000 != 0 {
             return Err("a scattered relocation: not used on x86-64 or ARM64".into());
@@ -257,6 +354,302 @@ fn relocs(bytes: &[u8], s: &Section) -> Result<Vec<Reloc>, String> {
         out.push(Reloc { offset: address as usize, index: (info & 0x00ff_ffff) as usize, pcrel: info >> 24 & 1 != 0, length: (info >> 25 & 3) as u8, external: info >> 27 & 1 != 0, kind: (info >> 28) as u8 });
     }
     Ok(out)
+}
+
+/// Where a relocation of a section points, for `collect`.
+enum Aim {
+    /// A section (piece) of the image, numbered across the objects.
+    Here(usize),
+    /// A name no object defines (its C name).
+    Outside(String),
+    /// Somewhere in a load-command section whose pieces cannot be told apart from the field.
+    Any(usize),
+    None,
+}
+
+/// The object address a section-relative relocation's field holds: absolute (`UNSIGNED`), or on
+/// x86-64 pc-relative from the field's end plus the bytes after it.
+fn field_address(arch: Arch, s: &Section, r: &Reloc) -> Option<u64> {
+    let data = s.data?;
+    let width = 1usize << r.length;
+    let raw = data.get(r.offset..r.offset + width)?;
+    let content = match width {
+        4 => i32::from_le_bytes(raw.try_into().ok()?) as i64,
+        8 => i64::from_le_bytes(raw.try_into().ok()?),
+        _ => return None,
+    };
+    match (arch, r.pcrel, r.kind) {
+        (_, false, 0) => Some(if width == 4 { content as u32 as u64 } else { content as u64 }),
+        (Arch::X86_64, true, x64::SIGNED | x64::BRANCH | x64::SIGNED_1 | x64::SIGNED_2 | x64::SIGNED_4) => {
+            let extra = match r.kind {
+                x64::SIGNED_1 => 1,
+                x64::SIGNED_2 => 2,
+                x64::SIGNED_4 => 4,
+                _ => 0,
+            };
+            Some((s.addr as i64 + r.offset as i64 + 4 + extra + content) as u64)
+        }
+        _ => None,
+    }
+}
+
+fn aim(objects: &[Object], base: &[usize], defs: &HashMap<&str, (usize, usize)>, arch: Arch, o: usize, s: &Section, r: &Reloc) -> Aim {
+    let object = &objects[o];
+    if arch == Arch::Aarch64 && r.kind == arm::ADDEND {
+        return Aim::None;
+    }
+    if !r.external {
+        let Some(k) = r.index.checked_sub(1).filter(|k| *k < object.ords.len()) else { return Aim::None };
+        return match field_address(arch, s, r).and_then(|old| object.locate(k, old)) {
+            Some(p) => Aim::Here(base[o] + p),
+            None => Aim::Any(k),
+        };
+    }
+    let Some(sym) = object.symbols.get(r.index) else { return Aim::None };
+    if sym.kind == N_SECT {
+        Aim::Here(base[o] + sym.sect - 1)
+    } else if let Some(&(o2, i2)) = defs.get(sym.name) {
+        Aim::Here(base[o2] + objects[o2].symbols[i2].sect - 1)
+    } else if sym.kind == N_UNDF {
+        Aim::Outside(sym.name.strip_prefix('_').unwrap_or(sym.name).to_string())
+    } else {
+        Aim::None
+    }
+}
+
+/// r7/H: keep the pieces the node reaches, as `ld -dead_strip` does (see `crate::reach`); give
+/// the others no memory (`Zone::Skip`) and answer their count.
+///
+/// Mach-O rules:
+/// - Roots: an external symbol that is not private (`N_PEXT`) and is an entry; a symbol with
+///   `N_NO_DEAD_STRIP` (`#[used]`); a section with `S_ATTR_NO_DEAD_STRIP`; a piece that names
+///   the runtime build tag.
+/// - Edges: each relocation of a piece to the piece that defines its target (a name defined in
+///   another object: its first definition, as the plan resolves it). A section-relative
+///   relocation points at the piece that holds the address its field holds; when the field does
+///   not tell (an ARM64 instruction), at every piece of that section.
+/// - `__eh_frame`: an FDE follows its function and does not keep it. Its function is the target
+///   of the relocation at its function pointer, or, with no relocation (x86-64), the address the
+///   pointer holds. A kept function keeps what its FDE names (the LSDA) and what the FDE's CIE
+///   names (the personality). The section is kept when one FDE is; the FDEs of dropped functions
+///   stay as bytes that nothing registers, and their relocations are taken out. A
+///   `__eh_frame` that does not parse keeps everything it names.
+/// - `__compact_unwind` (not loaded): an entry follows its function; a kept function keeps the
+///   entry's personality and LSDA.
+/// - Static constructors (`__mod_init_func`, `__thread_init`) and Objective-C class, category
+///   and protocol lists are refused at parse, as before. `__objc_selrefs` is split at its
+///   symbols: a slot is registered only when kept code names it. Thread-local descriptors and
+///   their data are whole sections, kept when code names a descriptor.
+///
+/// The references with no relocation: inside one atom (a function's own branches and literal
+/// pools: one piece), the x86-64 `__eh_frame` pointers (handled above), and a
+/// `__compact_unwind` entry (handled above). Nothing else may cross an atom's end
+/// (`MH_SUBSECTIONS_VIA_SYMBOLS`); an object without that flag is one piece per section.
+fn collect(objects: &mut [Object], defs: &HashMap<&str, (usize, usize)>, arch: Arch) -> Result<usize, String> {
+    let mut base = Vec::with_capacity(objects.len());
+    let mut n = 0;
+    for o in objects.iter() {
+        base.push(n);
+        n += o.sections.len();
+    }
+    let mut graph = crate::reach::Graph::new(n);
+    // Per `__eh_frame` piece (object, piece): each FDE's offset and length, and the piece of its
+    // function (None: a pointer this collector cannot place; the FDE stays).
+    let mut frames: Vec<(usize, usize, Vec<Follows>)> = Vec::new();
+    let mut rooted_frames: Vec<usize> = Vec::new();
+    {
+        let objects: &[Object] = objects;
+        for (o, object) in objects.iter().enumerate() {
+            for (i, s) in object.symbols.iter().enumerate() {
+                if s.kind != N_SECT || s.stab {
+                    continue;
+                }
+                let c = s.name.strip_prefix('_').unwrap_or(s.name);
+                let entry = s.ext && !s.pext && crate::reach::entry(c) && defs.get(s.name) == Some(&(o, i));
+                if entry || s.desc & N_NO_DEAD_STRIP != 0 {
+                    graph.root(base[o] + s.sect - 1);
+                }
+            }
+            for (si, s) in object.sections.iter().enumerate() {
+                let node = base[o] + si;
+                let edge_to = |graph: &mut crate::reach::Graph, from: usize, a: Aim| match a {
+                    Aim::Here(t) => graph.edge(from, t),
+                    Aim::Any(k) => {
+                        for p in &object.ords[k] {
+                            graph.edge(from, base[o] + p);
+                        }
+                    }
+                    Aim::Outside(name) if crate::reach::loader_reads(&name) => graph.root(from),
+                    _ => {}
+                };
+                if s.seg == "__LD" && s.name == "__compact_unwind" {
+                    for r in s.rel.iter().filter(|r| r.offset % 32 == 0) {
+                        let Some(func) = s.data.and_then(|d| d.get(r.offset..r.offset + 8)).map(|f| u64::from_le_bytes(f.try_into().unwrap())) else { continue };
+                        let f = if r.external {
+                            match aim(objects, &base, defs, arch, o, s, r) {
+                                Aim::Here(t) => Some(t),
+                                _ => None,
+                            }
+                        } else {
+                            r.index.checked_sub(1).and_then(|k| object.locate(k, func)).map(|p| base[o] + p)
+                        };
+                        let Some(f) = f else { continue };
+                        for q in s.rel.iter().filter(|q| q.offset == r.offset + 16 || q.offset == r.offset + 24) {
+                            edge_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, q));
+                        }
+                    }
+                    continue;
+                }
+                if s.zone == Zone::Skip {
+                    continue;
+                }
+                if s.flags & S_ATTR_NO_DEAD_STRIP != 0 {
+                    graph.root(node);
+                }
+                if s.name == "__eh_frame" {
+                    match fdes(s) {
+                        Ok(Records { fdes: list, cies }) => {
+                            let mut out = Vec::new();
+                            for Fde { off, len, cie: cie_at, func: ptr, lsda } in list {
+                                let at = |q: usize| s.rel.iter().filter(move |r| r.offset == q);
+                                // The function: the UNSIGNED relocation at the pointer (after a
+                                // SUBTRACTOR), or the address the pointer holds.
+                                let f = match at(off + 8).find(|r| r.kind == 0) {
+                                    Some(r) => match aim(objects, &base, defs, arch, o, s, r) {
+                                        Aim::Here(t) => Some(t),
+                                        _ => None,
+                                    },
+                                    None => ptr.and_then(|old| object.holder(old)).map(|p| base[o] + p),
+                                };
+                                let Some(f) = f else {
+                                    // A pointer this collector cannot place: the FDE keeps what
+                                    // it names, and stays.
+                                    for r in s.rel.iter().filter(|r| r.offset >= off && r.offset < off + len) {
+                                        edge_to(&mut graph, node, aim(objects, &base, defs, arch, o, s, r));
+                                    }
+                                    rooted_frames.push(node);
+                                    out.push(Follows { off, len, func: None });
+                                    continue;
+                                };
+                                for r in s.rel.iter().filter(|r| r.offset > off + 8 && r.offset < off + len) {
+                                    edge_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, r));
+                                }
+                                if let Some((q, old)) = lsda {
+                                    if at(q).next().is_none() {
+                                        if let Some(p) = object.holder(old) {
+                                            graph.edge(f, base[o] + p);
+                                        }
+                                    }
+                                }
+                                if let Some(&(c, clen)) = cies.iter().find(|c| c.0 == cie_at) {
+                                    for r in s.rel.iter().filter(|r| r.offset >= c && r.offset < c + clen) {
+                                        edge_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, r));
+                                    }
+                                }
+                                out.push(Follows { off, len, func: Some(f) });
+                            }
+                            frames.push((o, si, out));
+                        }
+                        Err(_) => {
+                            for r in &s.rel {
+                                edge_to(&mut graph, node, aim(objects, &base, defs, arch, o, s, r));
+                            }
+                            rooted_frames.push(node);
+                        }
+                    }
+                    continue;
+                }
+                for r in &s.rel {
+                    edge_to(&mut graph, node, aim(objects, &base, defs, arch, o, s, r));
+                }
+            }
+        }
+    }
+    for &f in &rooted_frames {
+        graph.root(f);
+    }
+    let mut kept = graph.mark();
+    for (o, si, list) in frames {
+        let s = &mut objects[o].sections[si];
+        let dead: Vec<(usize, usize)> = list.iter().filter(|f| f.func.is_some_and(|p| !kept[p])).map(|f| (f.off, f.len)).collect();
+        if list.iter().any(|f| f.func.is_none_or(|p| kept[p])) {
+            kept[base[o] + si] = true;
+        }
+        s.rel.retain(|r| !dead.iter().any(|d| r.offset >= d.0 && r.offset < d.0 + d.1));
+        s.dead = dead;
+    }
+    let mut dropped = 0;
+    for (o, object) in objects.iter_mut().enumerate() {
+        for (si, s) in object.sections.iter_mut().enumerate() {
+            if s.zone != Zone::Skip && !kept[base[o] + si] {
+                s.zone = Zone::Skip;
+                dropped += 1;
+            }
+        }
+    }
+    Ok(dropped)
+}
+
+/// An FDE of `__eh_frame` as `collect` reads it: its offset, its length with the length field,
+/// its CIE's offset, the object address its function pointer holds, and the offset and address
+/// of its LSDA pointer when it has one.
+struct Fde {
+    off: usize,
+    len: usize,
+    cie: usize,
+    func: Option<u64>,
+    lsda: Option<(usize, u64)>,
+}
+
+/// An FDE and the piece of the function it follows.
+struct Follows {
+    off: usize,
+    len: usize,
+    func: Option<usize>,
+}
+
+/// The records of one `__eh_frame`: each FDE, and each CIE (offset, length).
+struct Records {
+    fdes: Vec<Fde>,
+    cies: Vec<(usize, usize)>,
+}
+
+fn fdes(s: &Section) -> Result<Records, String> {
+    let data = s.data.unwrap_or(&[]);
+    let (mut out, mut cies) = (Vec::new(), Vec::new());
+    let mut info: HashMap<usize, (bool, bool, Option<bool>)> = HashMap::new();
+    let read = |at: usize, wide: bool| -> Option<i64> { Some(if wide { i64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?) } else { i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as i64 }) };
+    let mut off = 0;
+    while off + 4 <= data.len() {
+        let len = read(off, false).ok_or("a cut record")? as u32 as usize;
+        if len == 0 {
+            break;
+        }
+        if len == 0xffff_ffff || off + 4 + len > data.len() {
+            return Err("an `__eh_frame` record that does not fit".into());
+        }
+        let id = read(off + 4, false).ok_or("a cut record")? as u32 as usize;
+        if id == 0 {
+            info.insert(off, cie(&data[off..off + 4 + len])?);
+            cies.push((off, 4 + len));
+        } else {
+            let c = (off + 4).checked_sub(id).ok_or("an FDE with a bad CIE pointer")?;
+            let &(z, wide, lsda) = info.get(&c).ok_or("an FDE before its CIE")?;
+            let place = |q: usize, wide: bool| read(q, wide).map(|v| (s.addr + q as u64).wrapping_add(v as u64));
+            let ptr = place(off + 8, wide);
+            let mut l = None;
+            if let (true, Some(lw)) = (z, lsda) {
+                let width = if wide { 8 } else { 4 };
+                let aug = off + 8 + 2 * width;
+                if *data.get(aug).ok_or("a cut FDE")? as usize >= if lw { 8 } else { 4 } && read(aug + 1, lw).is_some_and(|v| v != 0) {
+                    l = place(aug + 1, lw).map(|a| (aug + 1, a));
+                }
+            }
+            out.push(Fde { off, len: 4 + len, cie: c, func: ptr, lsda: l });
+        }
+        off += 4 + len;
+    }
+    Ok(Records { fdes: out, cies })
 }
 
 /// What a relocation names, once the objects are seen together.
@@ -297,7 +690,6 @@ fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
 /// The parsed objects with every section placed: what the image needs before memory exists.
 pub struct Plan<'a> {
     pub arch: Arch,
-    files: Vec<&'a [u8]>,
     objects: Vec<Object<'a>>,
     defs: HashMap<&'a str, (usize, usize)>,
     outside: Vec<(&'a str, bool)>,
@@ -315,6 +707,8 @@ pub struct Plan<'a> {
     tls: Template,
     /// Set by `set_tls`: the thunk and key every descriptor of the image gets.
     tls_place: Option<(u64, u64)>,
+    /// r7/H: the pieces `collect` dropped.
+    dropped: usize,
 }
 
 /// The template of a node's thread-local block: where its initial bytes are in the image,
@@ -370,17 +764,18 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let mut plan = Plan { arch, files: files.to_vec(), objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0, tls: Template::default(), tls_place: None };
+        let dropped = collect(&mut objects, &defs, arch)?;
+        let mut plan = Plan { arch, objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0, tls: Template::default(), tls_place: None, dropped };
 
         // What the relocations need beside the sections: offset table slots, stubs.
         let mut index: HashMap<&str, usize> = HashMap::new();
-        for (o, file) in files.iter().enumerate() {
+        for o in 0..plan.objects.len() {
             for s in 0..plan.objects[o].sections.len() {
                 let section = &plan.objects[o].sections[s];
                 if section.zone == Zone::Skip || section.zone == Zone::Tlv {
                     continue;
                 }
-                for r in relocs(file, section)? {
+                for r in section.rel.clone() {
                     if !r.external || matches!((arch, r.kind), (Arch::Aarch64, arm::ADDEND)) {
                         continue;
                     }
@@ -499,12 +894,16 @@ impl<'a> Plan<'a> {
             (true, None) => return Err("the node has thread-local data of its own and no thunk was set (`Plan::set_tls`)".into()),
             (_, place) => place,
         };
-        for s in self.objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone != Zone::Skip) {
-            stats.sections += 1;
-            if let Some(data) = s.data {
-                buf.put(s.at, data)?;
+        for (o, object) in self.objects.iter().enumerate() {
+            for s in object.sections.iter().filter(|s| s.zone != Zone::Skip) {
+                if let Some(data) = s.data {
+                    buf.put(s.at, data)?;
+                }
             }
+            // A section counts once, however many of its atoms are kept.
+            stats.sections += object.ords.iter().filter(|p| p.iter().any(|p| self.objects[o].sections[*p].zone != Zone::Skip)).count();
         }
+        stats.dropped = self.dropped;
 
         // The outside names.
         let mut values: Vec<u64> = Vec::with_capacity(self.outside.len());
@@ -574,7 +973,7 @@ impl<'a> Plan<'a> {
                 if section.zone == Zone::Skip || (section.zone == Zone::Tls && section.data.is_none()) {
                     continue;
                 }
-                let list = relocs(self.files[o], section)?;
+                let list = &section.rel;
                 if section.zone == Zone::Tlv {
                     // Each descriptor: the loader's thunk, the image's key, and the variable's
                     // offset in the block (the relocation at +16 names its initial value).
@@ -584,7 +983,7 @@ impl<'a> Plan<'a> {
                         buf.w64(section.at + d + 8, key)?;
                         buf.w64(section.at + d + 16, u64::MAX)?;
                     }
-                    for r in &list {
+                    for r in list {
                         if r.offset % 24 == 0 {
                             continue;
                         }
@@ -609,7 +1008,7 @@ impl<'a> Plan<'a> {
                     continue;
                 }
                 let (mut addend, mut minus): (i64, Option<u64>) = (0, None);
-                for r in &list {
+                for r in list {
                     let width = 1usize << r.length;
                     if r.offset.checked_add(width).is_none_or(|end| end > section.size) || section.data.is_none() {
                         return Err(format!("a relocation of `{},{}` is outside the section", section.seg, section.name));
@@ -632,11 +1031,12 @@ impl<'a> Plan<'a> {
                                 Target::Outside(self.outside.iter().position(|n| n.0 == sym.name).ok_or("an outside name the plan does not list")?)
                             });
                         }
-                        let s = r.index.checked_sub(1).filter(|s| *s < object.sections.len()).ok_or("a relocation names no section")?;
+                        let s = r.index.checked_sub(1).filter(|s| *s < object.ords.len()).ok_or("a relocation names no section")?;
                         // The field holds the target's old address (absolute), or its distance from
                         // the end of the field plus `extra` (pc-relative).
                         let old = if r.pcrel { old_place as i64 + width as i64 + extra + content } else { content } as u64;
-                        let off = old.checked_sub(object.sections[s].addr).filter(|off| *off <= object.sections[s].size as u64).ok_or("a section relocation points outside its section")?;
+                        let s = object.locate(s, old).ok_or("a section relocation points outside its section")?;
+                        let off = old - object.sections[s].addr;
                         if object.sections[s].zone == Zone::Skip {
                             return Err(format!("a relocation into `{}`, which is not loaded", object.sections[s].name));
                         }
@@ -647,6 +1047,10 @@ impl<'a> Plan<'a> {
                     let target = |content: i64, extra: i64| -> Result<Target, String> {
                         let t = target0(content, extra)?;
                         if let Target::Here(o2, s2, _) = t {
+                            // r7/H: `collect` keeps every target of a kept piece.
+                            if self.objects[o2].sections[s2].zone == Zone::Skip {
+                                return Err(format!("a relocation in `{},{}` names a piece that is not loaded", section.seg, section.name));
+                            }
                             if self.objects[o2].sections[s2].zone == Zone::Tls {
                                 return Err(format!("a relocation in `{},{}` names thread-local data directly", section.seg, section.name));
                             }
@@ -817,10 +1221,10 @@ impl<'a> Plan<'a> {
     fn compact_fdes(&self, covered: &[u64], addr: &dyn Fn(usize) -> u64) -> Result<(Synthetic, usize), String> {
         let mut out = (Vec::new(), Vec::new());
         let mut missing = 0;
-        for (o, object) in self.objects.iter().enumerate() {
+        for object in &self.objects {
             for s in object.sections.iter().filter(|s| s.seg == "__LD" && s.name == "__compact_unwind") {
                 let data = s.data.unwrap_or(&[]);
-                let list = relocs(self.files[o], s)?;
+                let list = &s.rel;
                 for r in list.iter().filter(|r| r.offset % 32 == 0) {
                     let at = r.offset;
                     let Some(entry) = data.get(at..at + 32) else { continue };
@@ -839,9 +1243,17 @@ impl<'a> Plan<'a> {
                         }
                         (sym.sect - 1, sym.value + func)
                     } else {
-                        (r.index - 1, func)
+                        let Some(p) = r.index.checked_sub(1).and_then(|k| object.locate(k, func)) else {
+                            missing += 1;
+                            continue;
+                        };
+                        (p, func)
                     };
                     let sec = &object.sections[target.0];
+                    // r7/H: the entry of a dropped function.
+                    if sec.zone == Zone::Skip {
+                        continue;
+                    }
                     let new = addr(sec.at) + target.1 - sec.addr;
                     if covered.contains(&new) {
                         continue;
@@ -959,6 +1371,63 @@ fn uleb(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
+/// A CIE of `__eh_frame` (the record from its length field): whether its augmentation has 'z',
+/// whether its FDEs' function pointers are 8 bytes wide, and the width of their LSDA pointers.
+fn cie(rec: &[u8]) -> Result<(bool, bool, Option<bool>), String> {
+    let mut p = 9;
+    let aug_end = p + rec.get(p..).ok_or("a cut CIE")?.iter().position(|b| *b == 0).ok_or("a CIE without augmentation end")?;
+    let aug: Vec<u8> = rec[p..aug_end].to_vec();
+    p = aug_end + 1;
+    for _ in 0..2 {
+        while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
+            p += 1;
+        }
+        p += 1;
+    }
+    // return address register (one byte in version 1, a ULEB in version 3)
+    if *rec.get(8).ok_or("a cut CIE")? == 1 {
+        p += 1;
+    } else {
+        while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
+            p += 1;
+        }
+        p += 1;
+    }
+    let (mut lsda, mut fde_enc) = (None, None);
+    if aug.first() == Some(&b'z') {
+        while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
+            p += 1;
+        }
+        p += 1;
+        for c in &aug[1..] {
+            match c {
+                b'P' => {
+                    let enc = *rec.get(p).ok_or("a cut CIE")?;
+                    p += 1 + if enc & 0x0f == 0x0b { 4 } else { 8 };
+                }
+                b'L' => {
+                    lsda = Some(*rec.get(p).ok_or("a cut CIE")?);
+                    p += 1;
+                }
+                b'R' => {
+                    fde_enc = Some(*rec.get(p).ok_or("a cut CIE")?);
+                    p += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    // pc-relative, as 8 bytes (0x10: what LLVM writes for Darwin) or 4 (0x1b).
+    let wide = |e: u8| match e & 0x7f {
+        0x10 => Ok(true),
+        0x1b => Ok(false),
+        _ => Err(format!("an `__eh_frame` pointer encoding {e:#x}, not pc-relative")),
+    };
+    let fde_wide = wide(fde_enc.unwrap_or(0x10))?;
+    let lsda = lsda.map(wide).transpose()?;
+    Ok((aug.first() == Some(&b'z'), fde_wide, lsda))
+}
+
 /// Walk one `__eh_frame`: fix each FDE's function and LSDA pointers that have no explicit
 /// relocation (x86-64 leaves them as offsets in the object's own address space), and answer each
 /// FDE's offset in the image with its function's new address.
@@ -996,60 +1465,9 @@ fn eh_frame(buf: &mut Buf, object: &Object, s: &Section, done: &[usize], addr: &
         }
         let id = read(buf, s.at + off + 4)? as usize;
         if id == 0 {
-            // A CIE: read the augmentation for 'z', 'L' and 'R'.
-            let rec = &buf.0[s.at + off..s.at + off + 4 + len];
-            let mut p = 9;
-            let aug_end = p + rec[p..].iter().position(|b| *b == 0).ok_or("a CIE without augmentation end")?;
-            let aug: Vec<u8> = rec[p..aug_end].to_vec();
-            p = aug_end + 1;
-            for _ in 0..2 {
-                while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
-                    p += 1;
-                }
-                p += 1;
-            }
-            // return address register (one byte in version 1, a ULEB in version 3)
-            if rec[8] == 1 {
-                p += 1;
-            } else {
-                while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
-                    p += 1;
-                }
-                p += 1;
-            }
-            let (mut lsda, mut fde_enc) = (None, None);
-            if aug.first() == Some(&b'z') {
-                while rec.get(p).ok_or("a cut CIE")? & 0x80 != 0 {
-                    p += 1;
-                }
-                p += 1;
-                for c in &aug[1..] {
-                    match c {
-                        b'P' => {
-                            let enc = *rec.get(p).ok_or("a cut CIE")?;
-                            p += 1 + if enc & 0x0f == 0x0b { 4 } else { 8 };
-                        }
-                        b'L' => {
-                            lsda = Some(*rec.get(p).ok_or("a cut CIE")?);
-                            p += 1;
-                        }
-                        b'R' => {
-                            fde_enc = Some(*rec.get(p).ok_or("a cut CIE")?);
-                            p += 1;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            // pc-relative, as 8 bytes (0x10: what LLVM writes for Darwin) or 4 (0x1b).
-            let wide = |e: u8| match e & 0x7f {
-                0x10 => Ok(true),
-                0x1b => Ok(false),
-                _ => Err(format!("an `__eh_frame` pointer encoding {e:#x}, not pc-relative")),
-            };
-            let fde_wide = wide(fde_enc.unwrap_or(0x10))?;
-            let lsda = lsda.map(wide).transpose()?;
-            cies.insert(off, (aug.first() == Some(&b'z'), fde_wide, lsda));
+            cies.insert(off, cie(&buf.0[s.at + off..s.at + off + 4 + len])?);
+        } else if s.dead.iter().any(|d| d.0 == off) {
+            // r7/H: the FDE of a dropped function.
         } else {
             let cie = (off + 4).checked_sub(id).ok_or("an FDE with a bad CIE pointer")?;
             let &(z, fde_wide, lsda) = cies.get(&cie).ok_or("an FDE before its CIE")?;
@@ -1359,6 +1777,48 @@ mod tests {
     use super::{Host, Plan};
     use crate::directives::fixture;
 
+    /// r7/H: rustc 1.97, `--crate-type lib --emit=obj -C opt-level=2 -C codegen-units=1` of: a
+    /// `#[no_mangle] extern "C" fn probe_entry` that calls a helper and `kept_import`; a
+    /// `pub fn unreached` (a Rust name, so no entry) that calls `dropped_import`; and a
+    /// `#[used] static KEEP` that nothing names.
+    /// On Mach-O, `#[used]` is `N_NO_DEAD_STRIP`, and the unit is the atom.
+    #[test]
+    fn keeps_what_the_entry_reaches() {
+        for arch in ["x86_64", "aarch64"] {
+            let mut bytes = fixture(&format!("reach-{arch}-apple-darwin.o"));
+            let plan = Plan::new(&[&bytes]).unwrap();
+            let names: Vec<&str> = plan.undefined().collect();
+            assert_eq!(names, ["_kept_import"], "{arch}: an import of a dropped atom is no import");
+            let o = &plan.objects[0];
+            let home = |name: &str| o.symbols.iter().find(|s| s.name.ends_with(name) && s.kind == super::N_SECT).unwrap().sect - 1;
+            let kept = |name: &str| o.sections[home(name)].zone != super::Zone::Skip;
+            // `unreached` lies between `helper` and `probe_entry` in one `__text`.
+            assert!(kept("_probe_entry") && kept("6helper") && kept("4KEEP") && !kept("9unreached"), "{arch}");
+            let linked = plan.write(0x1_0000_0000, 0x1_0000_0000 + plan.text as u64, &mut vec![0u8; plan.size()], &mut Fake(Vec::new(), false)).unwrap();
+            assert!(linked.exports.contains_key("probe_entry") && !linked.exports.keys().any(|k| k.ends_with("9unreached")), "{arch}");
+            // Without `N_NO_DEAD_STRIP`, nothing keeps `KEEP`.
+            let symtab = {
+                let (mut at, mut found) = (32, None);
+                for _ in 0..u32::from_le_bytes(bytes[16..20].try_into().unwrap()) {
+                    let cmd = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                    if cmd == 2 {
+                        found = Some(u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize);
+                    }
+                    at += u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+                }
+                found.unwrap()
+            };
+            let index = plan.objects[0].symbols.iter().position(|s| s.name.ends_with("4KEEP")).unwrap();
+            let desc = symtab + index * 16 + 6;
+            assert!(bytes[desc] & 0x20 != 0);
+            bytes[desc] &= !0x20;
+            let plan = Plan::new(&[&bytes]).unwrap();
+            let o = &plan.objects[0];
+            let s = o.symbols.iter().find(|s| s.name.ends_with("4KEEP")).unwrap();
+            assert_eq!(o.sections[s.sect - 1].zone, super::Zone::Skip, "{arch}");
+        }
+    }
+
     /// Every Rust and base-list name in "the runtime", every system name in "the grant's
     /// libraries", and a made-up selector for each name `sel_registerName` would register.
     struct Fake(Vec<String>, bool);
@@ -1387,7 +1847,21 @@ mod tests {
     /// and `__objc_imageinfo`.
     #[test]
     fn objc_static_references() {
+        // r7/H: the two functions have Rust names, so no entry reaches them and they are dropped.
+        // The selector and class slots are `#[used]` (`N_NO_DEAD_STRIP`): kept, as by
+        // `ld -dead_strip`, with the selector names they point at.
         let object = fixture("objc-static-macho.o");
+        let plan = Plan::new(&[&object]).unwrap();
+        let mut host = Fake(Vec::new(), true);
+        let linked = plan.write(0x1_0000_0000, 0x1_0000_0000 + plan.text as u64, &mut vec![0u8; plan.size()], &mut host).unwrap();
+        assert_eq!(linked.stats.selectors, 2);
+        assert!(linked.stats.dropped > 0 && !host.0.iter().any(|n| n == "objc_msgSend"), "{:?}", host.0);
+        assert!(!linked.exports.contains_key("_RNvCs33PhmKkeuaL_2oc5state"));
+        // `state` renamed to an unmangled name (same length): an entry, which reaches the rest.
+        let mut object = object.clone();
+        let name = b"__RNvCs33PhmKkeuaL_2oc5state\0";
+        let at = object.windows(name.len()).position(|w| w == name).unwrap();
+        object[at + 1] = b'p';
         let plan = Plan::new(&[&object]).unwrap();
         let (text, data) = (0x1_0000_0000u64, 0x1_0000_0000u64 + plan.text as u64);
         let mut image = vec![0u8; plan.size()];
