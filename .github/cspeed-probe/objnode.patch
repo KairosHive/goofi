@@ -1,0 +1,461 @@
+diff --git a/bench/Cargo.lock b/bench/Cargo.lock
+index 6db21fc..1277d9e 100644
+--- a/bench/Cargo.lock
++++ b/bench/Cargo.lock
+@@ -43,6 +43,12 @@ dependencies = [
+  "winapi",
+ ]
+ 
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
++
+ [[package]]
+ name = "getrandom"
+ version = "0.4.4"
+@@ -161,6 +167,7 @@ dependencies = [
+ name = "objhost-bench"
+ version = "0.0.0"
+ dependencies = [
++ "find-msvc-tools",
+  "goofi-codec",
+  "goofi-core",
+  "goofi-sdk",
+diff --git a/bench/Cargo.toml b/bench/Cargo.toml
+index 90caef5..ae01c13 100644
+--- a/bench/Cargo.toml
++++ b/bench/Cargo.toml
+@@ -25,6 +25,9 @@ goofi-codec = { path = "../../../../backend/goofi-codec" }
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++[target.'cfg(windows)'.dependencies]
++find-msvc-tools = "0.1"
++
+ [profile.release]
+ opt-level = 3
+ debug = false
+diff --git a/deps/cbundle/CNode.rs b/deps/cbundle/CNode.rs
+index 9019dc7..e7eab44 100644
+--- a/deps/cbundle/CNode.rs
++++ b/deps/cbundle/CNode.rs
+@@ -6,6 +6,8 @@
+ //!   3: a panic in the bundle's Rust code after a C call (garbage given to zstd)
+ //!   4, n: n zstd compressions of 1 MiB at level 3 (the speed row); 5, n: n resamples of 1 s
+ //!   6: (r8/J) the whole libsoxr output of test 1, for `objhost ccompare`
++//!   7, n: (r9/Q) n times the 1 MiB input of test 4 alone (the Rust part of the speed row);
++//!   8, n: n zstd compressions as test 4 with one context and one output buffer (no allocation)
+ use probe_sdk::Node;
+ 
+ #[derive(Default)]
+@@ -64,6 +66,22 @@ impl Node for CNode {
+                 vec![n as f32]
+             }
+             6 => csys::soxr_resample(&sine(4800), 48000.0, 44100.0),
++            7 => {
++                let mut n = 0;
++                for _ in 0..rounds {
++                    n = corpus(std::hint::black_box(1024 * 1024)).len();
++                }
++                vec![n as f32]
++            }
++            8 => {
++                let src = corpus(1024 * 1024);
++                let mut zstd = csys::Zstd::new(src.len());
++                let mut n = 0;
++                for _ in 0..rounds {
++                    n = zstd.compress(std::hint::black_box(&src), 3);
++                }
++                vec![n as f32]
++            }
+             _ => {
+                 let src = sine(48000);
+                 let mut n = 0;
+diff --git a/deps/cbundle/csys/lib.rs b/deps/cbundle/csys/lib.rs
+index 0df71e0..a534a0d 100644
+--- a/deps/cbundle/csys/lib.rs
++++ b/deps/cbundle/csys/lib.rs
+@@ -22,6 +22,40 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
+     }
+ }
+ 
++/// r9/Q: one zstd compression context and one output buffer, kept for many compressions.
++pub struct Zstd {
++    ctx: *mut zstd_sys::ZSTD_CCtx,
++    dst: Vec<u8>,
++    len: usize,
++}
++
++impl Zstd {
++    /// A context, and an output buffer for inputs of up to `len` bytes.
++    pub fn new(len: usize) -> Zstd {
++        // SAFETY: answers a new context or null; `compressBound` is a pure function.
++        let (ctx, bound) = unsafe { (zstd_sys::ZSTD_createCCtx(), zstd_sys::ZSTD_compressBound(len)) };
++        assert!(!ctx.is_null(), "zstd: no context");
++        Zstd { ctx, dst: vec![0u8; bound], len }
++    }
++
++    /// `src` (at most the length given to `new`) compressed at `level`: the frame's length.
++    pub fn compress(&mut self, src: &[u8], level: i32) -> usize {
++        assert!(src.len() <= self.len, "zstd: input longer than the length given to `new`");
++        // SAFETY: `dst` has `dst.len()` bytes and the context is live.
++        let n = unsafe { zstd_sys::ZSTD_compressCCtx(self.ctx, self.dst.as_mut_ptr().cast::<c_void>(), self.dst.len(), src.as_ptr().cast::<c_void>(), src.len(), level) };
++        // SAFETY: a pure function of the code.
++        assert!(unsafe { zstd_sys::ZSTD_isError(n) } == 0, "zstd: compress failed");
++        n
++    }
++}
++
++impl Drop for Zstd {
++    fn drop(&mut self) {
++        // SAFETY: the context `new` made, freed once.
++        unsafe { zstd_sys::ZSTD_freeCCtx(self.ctx) };
++    }
++}
++
+ /// One zstd frame decompressed into at most `cap` bytes.
+ pub fn zstd_decompress(src: &[u8], cap: usize) -> Vec<u8> {
+     // SAFETY: as above.
+diff --git a/objload/src/caps.rs b/objload/src/caps.rs
+index af95670..033e85e 100644
+--- a/objload/src/caps.rs
++++ b/objload/src/caps.rs
+@@ -601,6 +601,13 @@ const WINDOWS_PURE: &[&str] = &[
+     "_hypot", "_hypotf",
+     // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
+     "GetSystemInfo",
++    // r9/Q: the stack cookie of MSVC objects (`cl.exe` and `clang-cl` compile with `/GS` by
++    // default): the cookie a prologue reads, the check an epilogue calls, and the unwind handler
++    // that checks the cookie of a frame an exception passes. They read and write the caller's
++    // own frame; a wrong cookie ends the process (`__fastfail`), as a stack overflow can. The
++    // runtime library lends its own (the static C runtime it links), so one cookie serves the
++    // process's nodes.
++    "__security_cookie", "__security_check_cookie", "__GSHandlerCheck",
+ ];
+ // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
+ // pattern fill LLVM emits for a repeated 16-byte store.
+diff --git a/win/Cargo.lock b/win/Cargo.lock
+index 17b2bab..8e56021 100644
+--- a/win/Cargo.lock
++++ b/win/Cargo.lock
+@@ -2,6 +2,12 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
++
+ [[package]]
+ name = "libc"
+ version = "0.2.191"
+@@ -12,6 +18,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+ name = "objhost"
+ version = "0.0.0"
+ dependencies = [
++ "find-msvc-tools",
+  "libc",
+  "objload",
+ ]
+diff --git a/win/host/Cargo.toml b/win/host/Cargo.toml
+index dc5a79e..33e6c74 100644
+--- a/win/host/Cargo.toml
++++ b/win/host/Cargo.toml
+@@ -10,6 +10,10 @@ objload = { path = "../../objload" }
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++# r9/Q: the C front finds the machine's `cl.exe` as cargo's `cc` crate does (its own crate).
++[target.'cfg(windows)'.dependencies]
++find-msvc-tools = "0.1"
++
+ # `feature = "bench"` is set only by the workspace `../../bench`, which builds this source with
+ # goofi's SDK beside it; this package declares the name so its own build knows it.
+ [lints.rust]
+diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
+index 68b0d8a..cb8ad2a 100644
+--- a/win/host/src/cdeps.rs
++++ b/win/host/src/cdeps.rs
+@@ -10,6 +10,12 @@
+ //!       (r8/J) one call of each form, and how their numbers compare: BITS (every value has the
+ //!       same bits), ROUNDING (the largest difference is at most <bound> times the largest
+ //!       magnitude, default 1e-5), or DIFFERENT. See `compare` for what equality can mean.
++//!   objhost xbench <libraries> <classes> <runtime> <input> <rounds> <form>...
++//!       (r9/Q) one call of each form per round, the order rotated each round; each form's median
++//!       and its ratio to the first form. A form is `label=obj:<dir>` (objects linked in memory),
++//!       `label=objm:<dir>` (the same with the memory functions of `vcruntime140.dll`) or
++//!       `label=lib:<file>` (a library the system loads), with `@<input>` after it for an input of
++//!       its own (a control with more work). Forms with one input must answer the same.
+ 
+ use crate::probe::{give, read, VTable};
+ use objload::caps::{Caps, Class};
+@@ -20,7 +26,8 @@ pub fn run(args: &[&str]) -> Result<String, String> {
+         ["cbench", libs, grant, rt, node, lib, input, rounds] => cbench(libs, grant, rt, node, lib, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?),
+         ["ccompare", libs, grant, rt, node, lib, input] => ccompare(libs, grant, rt, node, lib, input, "1e-5"),
+         ["ccompare", libs, grant, rt, node, lib, input, bound] => ccompare(libs, grant, rt, node, lib, input, bound),
+-        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound]".into()),
++        ["xbench", libs, grant, rt, input, rounds, ref forms @ ..] => xbench(libs, grant, rt, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?, forms),
++        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound] | objhost xbench <libraries> <classes> <rt> <input> <rounds> <form>...".into()),
+     }
+ }
+ 
+@@ -173,6 +180,101 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
+     Ok(format!("{facts} :: {rounds} rounds of {input_text}, {what} :: {} :: {} :: obj/lib median {:.3}{noisy} :: answer {}", line(0), line(1), median(&times[0]) / median(&times[1]), answers[0]))
+ }
+ 
++// ---- r9/Q begin: many forms of one node in one process ----
++/// One call of each form per round, the order rotated each round: each form's median, minimum,
++/// maximum and spread, and the ratio of its median (and of its minimum) to the first form's.
++fn xbench(libs: &str, grant: &str, rt_path: &str, input_text: &str, rounds: usize, specs: &[&str]) -> Result<String, String> {
++    if rounds < 1 || specs.is_empty() {
++        return Err("at least one round and one form".into());
++    }
++    let rt = objload::Runtime::open(&[rt_path]).map_err(|e| format!("the runtime library: {e}"))?;
++    if let Some(quiet) = rt.symbol("probe_rt_quiet") {
++        // SAFETY: the runtime's `probe_rt_quiet` takes and answers nothing.
++        unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(quiet)() };
++    }
++    let mut memory_rt = None;
++    let mut images = Vec::new();
++    let mut forms: Vec<(String, *const VTable, Vec<f32>, String)> = Vec::new();
++    for spec in specs {
++        let (label, rest) = spec.split_once('=').ok_or_else(|| format!("`{spec}`: not label=kind:path"))?;
++        let (rest, own) = match rest.rsplit_once('@') {
++            Some((r, i)) => (r, input(i)?),
++            None => (rest, input(input_text)?),
++        };
++        let (kind, path) = rest.split_once(':').ok_or_else(|| format!("`{spec}`: not label=kind:path"))?;
++        let (table, facts) = match kind {
++            "obj" | "objm" => {
++                let rt = if kind == "obj" {
++                    &rt
++                } else {
++                    if memory_rt.is_none() {
++                        memory_rt = Some(open_memory(rt_path)?);
++                    }
++                    memory_rt.as_ref().unwrap()
++                };
++                let (image, _) = link(rt, libs, grant, path)?;
++                let s = image.stats();
++                let facts = format!("{} relocations, {} stubs, {} runtime and {} C symbols", s.relocations, s.stubs, s.from_runtime, s.from_system);
++                let table = vtable(&image)?;
++                images.push(image);
++                (table, facts)
++            }
++            "lib" => (system_library(path)?, "a library the system loads".to_string()),
++            other => return Err(format!("`{spec}`: kind `{other}` is not obj, objm or lib")),
++        };
++        forms.push((label.to_string(), table, own, facts));
++    }
++    let n = forms.len();
++    let mut times = vec![Vec::new(); n];
++    let mut answers = vec![String::new(); n];
++    for round in 0..rounds {
++        for j in 0..n {
++            let k = (round + j) % n;
++            let start = clock();
++            // SAFETY: the tables of the images and the libraries above.
++            let reply = unsafe { calls(forms[k].1, std::slice::from_ref(&forms[k].2))? };
++            times[k].push(clock() - start);
++            answers[k] = reply.join("");
++        }
++    }
++    for k in 1..n {
++        if forms[k].2 == forms[0].2 && answers[k] != answers[0] {
++            return Err(format!("the forms answer differently: {} {} against {} {}", forms[0].0, answers[0], forms[k].0, answers[k]));
++        }
++    }
++    let min = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
++    let max = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
++    let what = if cfg!(unix) { "thread processor time" } else { "wall time" };
++    let mut out = format!("{rounds} rounds of {input_text}, order rotating, {what}");
++    for k in 0..n {
++        let spread = (max(&times[k]) - min(&times[k])) / median(&times[k]) * 100.0;
++        out += &format!(
++            " :: {} ({}{}): median {:.3} ms min {:.3} max {:.3} spread {:.1}% ratio {:.3} (of minimums {:.3})",
++            forms[k].0,
++            forms[k].3,
++            if forms[k].2 == forms[0].2 { String::new() } else { format!(", input {:?}", forms[k].2) },
++            median(&times[k]),
++            min(&times[k]),
++            max(&times[k]),
++            spread,
++            median(&times[k]) / median(&times[0]),
++            min(&times[k]) / min(&times[0]),
++        );
++    }
++    Ok(format!("{out} :: answer {}", answers[0]))
++}
++
++#[cfg(windows)]
++fn open_memory(rt: &str) -> Result<objload::Runtime, String> {
++    objload::Runtime::open_memory(&[rt]).map_err(|e| format!("the runtime library: {e}"))
++}
++
++#[cfg(not(windows))]
++fn open_memory(_rt: &str) -> Result<objload::Runtime, String> {
++    Err("`objm`: the memory functions of `vcruntime140.dll` are a Windows form".into())
++}
++// ---- r9/Q end ----
++
+ // ---- r8/J begin: the C objects against the C library form, by what equality can mean ----
+ /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
+ fn numbers(reply: &str) -> Result<Vec<f32>, String> {
+diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
+index 10ef12b..a5404bb 100644
+--- a/win/host/src/cfront.rs
++++ b/win/host/src/cfront.rs
+@@ -12,7 +12,18 @@
+ //!           tools `/usr/bin/cc` is a stub that asks the user to install them.
+ //!   zig     the bundled zig (`zig cc`: clang with its own headers), always
+ //!   system  the machine's `cc`; an error when PATH has none
++//!   msvc    (r9/Q, Windows) the machine's `cl.exe` for a `*-pc-windows-msvc` target, found as cargo's
++//!           `cc` crate finds it (`find-msvc-tools`: the developer prompt, else the newest Visual
++//!           Studio), with its `INCLUDE`; an error when the machine has none
++//!   clang-cl (r9/Q, Windows) `OBJHOST_CC_CLANGCL`, the probe's second MSVC-like compiler
+ //! `OBJHOST_CC_ZIG`: the zig program. `OBJHOST_CC_LOG`: a file that gets one line per call.
++//! `OBJHOST_CC_ZIGFLAGS` (r9/Q, the probe): more flags for zig, before those of the build script.
++//!
++//! An MSVC-like compiler gets `/Zl` first: an object of `cl.exe` names its C runtime libraries in
++//! `.drectve` (`/DEFAULTLIB:LIBCMT`) for a linker, and the loader refuses any linker directive.
++//! The C runtime names of the object bind from the runtime library and the system's C runtime,
++//! as those of zig's objects do. `-?` passes to it: the `cc` crate tells an MSVC-like compiler
++//! by it.
+ //!
+ //! zig reads `--target` as its own target query and refuses the LLVM triple that the `cc` crate
+ //! gives, so the front maps each Rust target to zig's triple. On Windows zig ships the MinGW-w64
+@@ -35,11 +46,15 @@ pub fn called_as() -> Option<&'static str> {
+ 
+ /// Run one compile step. The answer is the compiler's exit code.
+ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+-    let compiles = rest.iter().any(|a| matches!(a.as_str(), "-c" | "-E" | "-S" | "--version" | "-v" | "-dumpversion" | "-dumpmachine" | "-###"));
++    let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
++    let msvc_like = matches!(mode.as_str(), "msvc" | "clang-cl");
++    let compiles = rest.iter().any(|a| matches!(a.as_str(), "-c" | "-E" | "-S" | "--version" | "-v" | "-dumpversion" | "-dumpmachine" | "-###") || (msvc_like && a == "-?"));
+     if !compiles {
+         return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
+     }
+-    let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
++    if msvc_like {
++        return msvc(&mode, rest);
++    }
+     let system = match mode.as_str() {
+         "zig" => None,
+         "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
+@@ -66,6 +81,44 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+     Ok(status.code().unwrap_or(1))
+ }
+ 
++/// Compile with an MSVC-like compiler: `cl.exe` of the machine, or the probe's `clang-cl`.
++fn msvc(mode: &str, rest: &[String]) -> Result<i32, String> {
++    let mut command = if mode == "clang-cl" {
++        let program = env("OBJHOST_CC_CLANGCL").ok_or("goofi cc: OBJHOST_CC_MODE=clang-cl and OBJHOST_CC_CLANGCL names no program")?;
++        log(&format!("clang-cl {program}"));
++        Command::new(program)
++    } else {
++        let target = env("TARGET").unwrap_or_else(|| host_msvc().to_string());
++        let (program, vars) = cl(&target).ok_or_else(|| format!("goofi cc: OBJHOST_CC_MODE=msvc and this machine has no cl.exe for {target}"))?;
++        log(&format!("msvc {}", program.display()));
++        let mut command = Command::new(program);
++        command.envs(vars);
++        command
++    };
++    let status = command.arg("/Zl").args(rest).status().map_err(|e| format!("goofi cc: {e}"))?;
++    Ok(status.code().unwrap_or(1))
++}
++
++fn host_msvc() -> &'static str {
++    if cfg!(target_arch = "aarch64") {
++        "aarch64-pc-windows-msvc"
++    } else {
++        "x86_64-pc-windows-msvc"
++    }
++}
++
++/// `cl.exe` for `target` and the environment it needs (`INCLUDE`, `LIB`, `PATH`).
++#[cfg(windows)]
++fn cl(target: &str) -> Option<(PathBuf, Vec<(std::ffi::OsString, std::ffi::OsString)>)> {
++    let tool = find_msvc_tools::find_tool(target, "cl.exe")?;
++    Some((tool.path().to_path_buf(), tool.env().into_iter().cloned().collect()))
++}
++
++#[cfg(not(windows))]
++fn cl(_target: &str) -> Option<(PathBuf, Vec<(std::ffi::OsString, std::ffi::OsString)>)> {
++    None
++}
++
+ /// The arguments for zig: the `cc` crate's `--target` as zig's triple, always one target. With
+ /// none, zig looks for a system `cc` to find the native C library.
+ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
+@@ -87,6 +140,7 @@ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
+     // node path has the sanitizer's handlers (`__ubsan_handle_*`), and none of Windows has the
+     // canary (`__stack_chk_*`). Both flags are first: a flag of the build script wins.
+     let mut out = vec!["-Wno-error=date-time".to_string(), "-fno-sanitize=undefined".to_string()];
++    let extra: Vec<String> = env("OBJHOST_CC_ZIGFLAGS").map(|f| f.split_whitespace().map(String::from).collect()).unwrap_or_default();
+     let mut target = false;
+     let mut for_windows = false;
+     for a in rest {
+@@ -116,6 +170,7 @@ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
+     if for_windows {
+         out.insert(2, "-fno-stack-protector".to_string());
+     }
++    out.splice(2..2, extra);
+     Ok(out)
+ }
+ 
+diff --git a/win/host/src/main.rs b/win/host/src/main.rs
+index 3542e5c..a5b471f 100644
+--- a/win/host/src/main.rs
++++ b/win/host/src/main.rs
+@@ -22,6 +22,8 @@
+ //!                                                      dependencies: objects against today's library (cdeps.rs)
+ //!   objhost ccompare <libs> <classes> <rt> <dir> <lib> <input> [bound]  r8/J: how the two forms' numbers
+ //!                                                      compare: BITS, ROUNDING or DIFFERENT (cdeps.rs)
++//!   objhost xbench <libs> <classes> <rt> <input> <rounds> <form>...  r9/Q: many forms of one node,
++//!                                                      their medians and ratios to the first (cdeps.rs)
+ //!   objhost [wrap] <rustc> <args...>                   cargo's RUSTC_WRAPPER: no linker runs (see wrap.rs)
+ //!   goofi-cc|goofi-c++ <compiler arguments>           this program by that file name (a hard link): cargo's
+ //!                                                      CC and CXX, compile only, no link step (cfront.rs)
+@@ -88,7 +90,7 @@ fn main() {
+         #[cfg(feature = "bench")]
+         ["bench-child", ref rest @ ..] => bench::child(rest),
+         ["wrap", ..] => wrap::run(&args[1..]),
+-        ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
++        ["cbench" | "ccompare" | "xbench", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
+     };
+diff --git a/win/rt/src/lib.rs b/win/rt/src/lib.rs
+index 3ed42fd..4eca182 100644
+--- a/win/rt/src/lib.rs
++++ b/win/rt/src/lib.rs
+@@ -34,6 +34,10 @@ mod c {
+         pub fn __chkstk();
+         #[link_name = "\x01??_7type_info@@6B@"]
+         pub static TYPE_INFO_VTABLE: *const u8;
++        // r9/Q: the stack cookie of MSVC C objects (`/GS`), from the static C runtime.
++        pub static __security_cookie: usize;
++        pub fn __security_check_cookie();
++        pub fn __GSHandlerCheck();
+     }
+     // MinGW: the unwinder of libgcc and its stack probe.
+     #[cfg(all(windows, target_env = "gnu"))]
+@@ -74,6 +78,14 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
+         b"__chkstk" => c::__chkstk as *const c_void,
+         #[cfg(target_env = "msvc")]
+         b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
++        // r9/Q: C objects of `cl.exe` (goofi's C front where MSVC is installed): the cookie this
++        // library's C runtime set at its load, and the check and handler that read it.
++        #[cfg(target_env = "msvc")]
++        b"__security_cookie" => std::ptr::addr_of!(c::__security_cookie).cast(),
++        #[cfg(target_env = "msvc")]
++        b"__security_check_cookie" => c::__security_check_cookie as *const c_void,
++        #[cfg(target_env = "msvc")]
++        b"__GSHandlerCheck" => c::__GSHandlerCheck as *const c_void,
+         // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
+         // LLVM emits the same call for `___chkstk_ms` as for MSVC's `__chkstk` (RAX the size, the
+         // caller moves RSP; measured: one code for both triples), and `__chkstk` changes only R10,
