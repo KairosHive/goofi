@@ -310,11 +310,15 @@ function Zone-Run([string]$zone) {
     Copy-Item "$w\www\setup\goofi-1.0.0-setup.exe" $f -Force
     if ($zone -ne 'none') { Set-Content -Path $f -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=$zone`r`nHostUrl=$base/setup/goofi-1.0.0-setup.exe" }
     $at = Get-Date
-    $p = Start-Process -FilePath $f -ArgumentList '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
-    $null = $p.Handle
-    $ended = $p.WaitForExit(45000)
-    $c = "ZoneId=$zone`: $(if ($ended) { "exit=$($p.ExitCode)" } else { 'no end in 45 s' }) folder=$(Test-Path "$appDir\goofi.exe")"
-    if (-not $ended) { Kill-Since $at; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    # Start-Process (ShellExecuteEx, as winget does) in a child shell, so that a call that does not
+    # return is bounded: the run of zone 3 in run 48265937187 did not return in 29 minutes.
+    $cmd = "`$p = Start-Process -FilePath '$f' -ArgumentList '/SP-','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru; `$p.WaitForExit(); exit `$p.ExitCode"
+    $sh = Start-Process -FilePath pwsh -ArgumentList '-NoProfile', '-Command', $cmd -PassThru -WindowStyle Hidden
+    $null = $sh.Handle
+    $ended = $sh.WaitForExit(40000)
+    $setup = @(Since $at | Where-Object { $_.Name -like 'goofi-1.0.0-setup*' -or $_.Name -like '*.tmp' }).Count
+    $c = "ZoneId=$zone`: $(if ($ended) { "exit=$($sh.ExitCode)" } else { "ShellExecute did not return in 40 s, setup processes=$setup" }) folder=$(Test-Path "$appDir\goofi.exe")"
+    if (-not $ended) { Kill-Since $at; Stop-Process -Id $sh.Id -Force -ErrorAction SilentlyContinue }
     if (Test-Path "$appDir\unins000.exe") { Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null; foreach ($k in 1..40) { if (-not (Test-Path $appDir)) { break }; Start-Sleep -Milliseconds 500 } }
     $c
 }
