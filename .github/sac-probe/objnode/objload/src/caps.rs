@@ -716,7 +716,9 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static 
         (&[Windows], ALL, &["getentropy"], "a name of the C libraries of macOS and Linux: the objects of this system do not name it"),
         (&[Linux, Macos], ALL, &["_errno", "ProcessPrng", "_assert", "_wassert"], "a name of the C runtime of Windows: the objects of this system do not name it"),
         (&[Linux, Windows, Macos], ALL, &["__rust_probestack"], "rustc probes the stack inline (rustc 1.97 and 1.100.1 name it for none of six targets)"),
-        (&[Linux, Macos], ALL, &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of this system exports it"),
+        (&[Linux], ALL, &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of this system exports it"),
+        // r11/U: libSystem of x86-64 macOS exports it (run 48301319331, job 148294059746).
+        (&[Macos], &[Aarch64], &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of this system exports it"),
         (&[Linux], &[X86_64], &["__stack_chk_guard"], "the canary of x86-64 Linux is in the thread block (`%fs:0x28`): zig 0.17.1 names `__stack_chk_fail` alone"),
         // Windows: names of the GNU ABI, the C library of glibc and C23.
         (
@@ -825,7 +827,6 @@ pub fn inspect(objects: &[&[u8]]) -> Result<Report, String> {
 }
 
 /// The build tag the runtime library declares (`goofi_rt_build_tag`), when it declares one.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
     let f = rt.symbol("goofi_rt_build_tag")?;
     // SAFETY: the runtime's `goofi_rt_build_tag` is `extern "C" fn() -> *const c_char` and answers
@@ -835,22 +836,10 @@ pub fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
 }
 
 /// The object format of this system's loader, and the system whose C names it binds.
-#[cfg(target_os = "linux")]
-use crate::elf::Plan as Native;
-#[cfg(windows)]
-use crate::coff::Plan as Native;
-#[cfg(target_os = "macos")]
-use crate::macho::Plan as Native;
-#[cfg(target_os = "linux")]
-const HERE: System = System::Linux;
-#[cfg(windows)]
-const HERE: System = System::Windows;
-#[cfg(target_os = "macos")]
-const HERE: System = System::Macos;
+use crate::os::{Plan as Native, HERE};
 
 /// Everything decided before memory is mapped: the linker directives, the build tag, and what
 /// the objects ask for against `grant`. The answer is what the node asks for.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Report, String> {
     planned(objects, rt, grant).map(|(_, report)| report)
 }
@@ -859,7 +848,6 @@ pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Repo
 /// names classified are those the plan binds: what the image can reach is what the gate read.
 /// A refusal's chains (`because`) parse `objects` again: the plan has dropped the sections and
 /// relocations no entry reaches and rewritten the unwind tables, which the explanation reads.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn check_plan(objects: &[&[u8]], plan: &Native, rt: &crate::Runtime, grant: Caps) -> Result<Report, String> {
     let report = Report::of(plan.asked(), HERE);
     crate::profile::lap("classify");
@@ -879,7 +867,6 @@ fn check_plan(objects: &[&[u8]], plan: &Native, rt: &crate::Runtime, grant: Caps
 
 /// The plan of `objects` and what they ask for, checked against `grant`: the directives first,
 /// then one parse.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn planned<'a>(objects: &[&'a [u8]], rt: &crate::Runtime, grant: Caps) -> Result<(Native<'a>, Report), String> {
     crate::directives::check(objects)?;
     crate::profile::lap("directives");
@@ -891,29 +878,26 @@ fn planned<'a>(objects: &[&'a [u8]], rt: &crate::Runtime, grant: Caps) -> Result
 /// Link a node's objects into this process when `grant` holds every class they ask for. A
 /// refusal comes before any memory is mapped. This is the call the host makes; the backends'
 /// `Image::load` does no capability check.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn load(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<(crate::Image, Report), String> {
     load_with(objects, rt, grant, true)
 }
 
 /// [`load`], with the unwind tables left out when `unwind` is false (the broken variant of the
 /// panic fixture).
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bool) -> Result<(crate::Image, Report), String> {
     if grant.has(Class::System) {
         return Err("the system grant comes with the libraries a bundle names: `load_granted`".into());
     }
     let (plan, report) = planned(objects, rt, grant)?;
-    Ok((crate::Image::load_plan(plan, rt, unwind, false, None)?, report))
+    Ok((crate::Image::load_plan(plan, rt, crate::Options { unwind, ..Default::default() })?, report))
 }
 
 /// [`load`] for a bundle whose grant holds `system`: its `system` names are bound from `libraries`
 /// (the operating system's own, which the bundle names and the user granted) and from no other
 /// place. Every other rule of `load` holds unchanged.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn load_granted(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, libraries: &crate::Libraries) -> Result<(crate::Image, Report), String> {
     let (plan, report) = planned(objects, rt, grant)?;
-    Ok((crate::Image::load_plan(plan, rt, true, false, Some(libraries))?, report))
+    Ok((crate::Image::load_plan(plan, rt, crate::Options { libraries: Some(libraries), ..Default::default() })?, report))
 }
 
 #[cfg(test)]

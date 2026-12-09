@@ -1,0 +1,6 @@
+[package]
+name = "parity"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "The node cases of the object loader, the same list and the same lines on every system."

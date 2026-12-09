@@ -25,6 +25,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "parity"
+version = "0.0.0"
+
+[[package]]
 name = "probe_rt"
 version = "0.0.0"
 dependencies = [

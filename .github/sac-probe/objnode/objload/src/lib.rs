@@ -22,29 +22,22 @@ pub mod caps;
 pub mod coff;
 mod directives;
 pub mod elf;
+pub mod image;
+pub mod link;
 pub mod macho;
 pub mod profile;
 pub mod reach;
 pub mod system;
 pub mod trace;
 
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-mod tls;
+mod os;
 
-#[cfg(target_os = "linux")]
-pub use elf::os::{Image, Runtime};
+pub use image::{Image, Options};
+pub use os::Runtime;
 
-#[cfg(windows)]
-pub use coff::os::{Image, Runtime};
-
-#[cfg(target_os = "macos")]
-pub use macho::os::{Image, Runtime};
-
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub use caps::{load, load_granted, load_with};
 
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-pub use system::os::Libraries;
+pub use os::Libraries;
 
 /// The processor an object is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -206,6 +199,16 @@ impl Buf<'_> {
     pub fn put(&mut self, at: usize, bytes: &[u8]) -> Result<(), String> {
         self.0.get_mut(at..at + bytes.len()).ok_or("a copy past the image")?.copy_from_slice(bytes);
         Ok(())
+    }
+}
+
+/// A far call's code of `arch`: eight bytes of code that jump to the address in the eight bytes
+/// after them. One form for each processor, on every format: the x86-64 stub
+/// (`jmp *2(%rip); ud2`) and the AArch64 veneer.
+pub(crate) fn far_jump(arch: Arch) -> &'static [u8; 8] {
+    match arch {
+        Arch::X86_64 => &[0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x0b],
+        Arch::Aarch64 => &a64::VENEER,
     }
 }
 

@@ -2,9 +2,10 @@
 #   sdk   the node vocabulary of the probe, an rlib: what a node file compiles against
 #   rt    the runtime library, a Rust dylib: std and the sdk in one signed DLL
 #   host  the signed program: links a node object in memory with `objload` and calls it
+#   parity  the test driver: the same node cases and the same lines on every system
 [workspace]
 resolver = "2"
-members = ["sdk", "rt", "host"]
+members = ["sdk", "rt", "host", "parity"]
 
 [profile.release]
 opt-level = 3

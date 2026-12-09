@@ -158,8 +158,11 @@ function ObjGpu-Run([string]$when, [string]$hostExe, [string]$rt) {
 # objhost loadtime prints `LOADTIME <ms> :: <phase> <ms>, ...`: read, directives, parse, symbols,
 # mark (the reach mark), classify (the gate), place, map, relocate, protect, entry. libtime is
 # today's form: LoadLibraryExW and GetProcAddress of the DLL. loadtwice loads twice in one process
-# through the memo (objload::cache::Memo). Windows has no change time that its owner cannot set,
-# so the memo has no key there and the second load is a first load again. Test 4 without
+# through the memo (objload::cache::Memo). r11/U: the owner of a Windows file can set each of its
+# times, so the memo's key holds the file's update sequence number, which the file system takes
+# from the volume's change journal. On a volume with no active journal (`fsutil usn queryjournal`
+# answers error 1179; the work volume D: of a hosted runner is one) a file has no such stamp: the
+# memo has no key there and the second load is a first load again. Test 4 without
 # OBJGPU_LIB answers at once (an error of the node), so the call costs nothing.
 # EXPECTED (INFERENCE: not run on Windows), each line x5, with no policy and enforced:
 #   [objgpu r8/M: first load, the phases (objects)] exit=0 :: LOADTIME N ms :: libraries N, read N,
@@ -169,10 +172,14 @@ function ObjGpu-Run([string]$when, [string]$hostExe, [string]$rt) {
 #   [objgpu r8/M: today's form, open and entry (libtime)] no policy: exit=0 :: LOADTIME N ms ::
 #       open N, entry N :: call [4.0] -> Err("panic: OBJGPU_LIB: ..."); enforced: exit=1 ::
 #       FAILED: Windows did not load ...gpu-control.dll
-#   [objgpu r8/M: two loads in one process (loadtwice)] exit=0 :: two LOADTIME lines with all the
-#       phases, each `memo not kept (no key: ...)`, and the same reply
+#   [objgpu r8/M: two loads in one process (loadtwice)] exit=0 :: on a volume with a change
+#       journal the first LOADTIME line with all the phases and `memo kept`, the second
+#       `LOADTIME N ms :: libraries N, key N, entry N :: memo used`, and the same reply; on a
+#       volume without one two LOADTIME lines with all the phases, each
+#       `memo not kept (no key: ...)`
 #   [objgpu r8/M: BROKEN two loads, the second with a grant without environment] exit=0 :: the
-#       first LOADTIME line, then REFUSED: the node asks for environment (...) :: memo missed
+#       first LOADTIME line, then REFUSED: the node asks for environment (...) :: memo used
+#       (without a journal: memo missed)
 # Time: Linux x86-64 loads this bundle in 75 to 125 ms; the part takes well under a minute.
 function ObjGpu-LoadTime([string]$when, [string]$hostExe, [string]$rt) {
     $dir = "$objnode\$when-gpu"

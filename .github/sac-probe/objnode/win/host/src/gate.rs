@@ -10,6 +10,10 @@
 //!                                               broken variant, with no symbolizer
 //!   objhost rss <runtime> <node> <n>            n edits: link, start a thread, join it, drop; the
 //!                                               resident size after edit 10 and after edit n
+//!   objhost reload <runtime> <node> <node 2>    r11/U: an edit: link <node>, call it, drop it; the
+//!                                               same for <node 2> (the next build of the node
+//!                                               file) and for <node> again; after each drop the
+//!                                               count of images still mapped
 //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
 //!   objhost sys <libraries> <classes> <runtime> <node> [input]
 //!                                               r6/C: link a node that brings its own device code
@@ -45,6 +49,7 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["trace", rt, node] => trace(rt, node, true),
         ["trace", rt, node, "unnamed"] => trace(rt, node, false),
         ["script", grant, rt, objects, ref args @ ..] => script(grant, rt, objects, args),
+        ["reload", rt, first, second] => reload(rt, first, second),
         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
         ["memfd", rt, node] => memfd(rt, node),
         ["sys", libs, grant, rt, node] => sys(libs, grant, rt, node, "0"),
@@ -165,6 +170,24 @@ fn rss(rt: &str, node: &str, n: usize) -> Result<String, String> {
     Ok(format!("{n} edits, pinned {pinned:?}: images still mapped {}, resident after edit 10 {early}, after edit {n} {}", objload::trace::images(), resident()))
 }
 
+/// r11/U: one build replaces another in this process: each image is linked, called twice with
+/// input [1] and dropped before the next is linked.
+fn reload(rt: &str, first: &str, second: &str) -> Result<String, String> {
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let mut said = Vec::new();
+    for (label, node) in [("first", first), ("second", second), ("first again", first)] {
+        let files = read(node)?;
+        let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+        let (image, _) = objload::load(&slices, &rt, Caps::grantable())?;
+        let pinned = image.stats().pinned.clone();
+        let replies = [call_once(&image, &[1.0])?, call_once(&image, &[1.0])?];
+        drop(image);
+        said.push(format!("{label}: call [1] -> {} and {}, pinned {pinned:?}, dropped, images still mapped {}", replies[0], replies[1], objload::trace::images()));
+    }
+    Ok(said.join("; "))
+}
+
 #[cfg(target_os = "linux")]
 fn memfd(rt: &str, node: &str) -> Result<String, String> {
     let rt = runtime(rt)?;
@@ -250,7 +273,7 @@ fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
     #[cfg(not(windows))]
     {
         let _ = objects;
-        objload::Libraries::open(&names).map_err(|e| format!("the program's libraries: {e}"))
+        objload::Libraries::open(&names, &[]).map_err(|e| format!("the program's libraries: {e}"))
     }
 }
 
@@ -296,7 +319,7 @@ pub(crate) fn libraries(list: &str, _node: &str) -> Result<objload::Libraries, S
     #[cfg(windows)]
     let libs = objload::Libraries::open(&names, &import_records(_node)?);
     #[cfg(not(windows))]
-    let libs = objload::Libraries::open(&names);
+    let libs = objload::Libraries::open(&names, &[]);
     libs.map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
 }
 

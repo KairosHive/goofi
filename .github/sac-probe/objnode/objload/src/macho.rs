@@ -677,25 +677,7 @@ enum Target {
     Outside(usize),
 }
 
-/// What the linker asks of the process it links into. The dry run answers with made-up values.
-pub trait Host {
-    /// The address of `name` (its C name: the leading underscore removed) outside the image, and
-    /// whether the runtime library defines it.
-    fn find(&mut self, name: &str) -> Option<(u64, bool)>;
-    /// The address of the runtime's thread-local descriptor for `name` (a variable of std).
-    fn tlv(&mut self, name: &str) -> Option<u64>;
-    /// A name of the system class (`caps::system_import`) when the image has the system grant:
-    /// its address in the libraries of the grant, or why it has none. None: not such a name, or
-    /// no grant; the name then takes the runtime's path.
-    fn granted(&mut self, _name: &str) -> Option<Result<u64, String>> {
-        None
-    }
-    /// The Objective-C selector for `name` (`sel_registerName` of the grant's libobjc), for a
-    /// slot of `__objc_selrefs`. None: the image has no library that registers selectors.
-    fn selector(&mut self, _name: &str) -> Option<u64> {
-        None
-    }
-}
+pub use crate::link::Host;
 
 /// Give `key` the next number of `map`, once.
 fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
@@ -718,6 +700,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
         arch = Some(a);
         objects.push(o);
     }
+    crate::profile::lap("parse");
     let arch = arch.ok_or("no object")?;
     let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
     for (o, object) in objects.iter().enumerate() {
@@ -738,6 +721,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
             }
         }
     }
+    crate::profile::lap("symbols");
     Ok((objects, arch, defs))
 }
 
@@ -802,21 +786,13 @@ pub struct Template {
     pub align: usize,
 }
 
-/// The image after relocation.
-pub struct Linked {
-    pub exports: HashMap<String, u64>,
-    /// Offsets (from the data base) of the FDEs to register.
-    pub fdes: Vec<usize>,
-    /// FDEs written from compact unwind encodings, with absolute addresses (a CIE first), and
-    /// the offset of each FDE in it. They live outside the image; their owner registers them.
-    pub synthetic: Synthetic,
-    pub stats: Stats,
-}
+use crate::image::{Linked, Tables};
 
 impl<'a> Plan<'a> {
     pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
         let (mut objects, arch, defs) = parse_all(files)?;
         let dropped = collect(&mut objects, &defs, arch)?;
+        crate::profile::lap("mark");
         let mut plan = Plan { arch, objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0, tls: Template::default(), tls_place: None, dropped };
 
         // What the relocations need beside the sections: offset table slots, stubs.
@@ -905,6 +881,7 @@ impl<'a> Plan<'a> {
                 _ => plan.rw = up(cursor, page) - plan.text - plan.ro,
             }
         }
+        crate::profile::lap("place");
         Ok(plan)
     }
 
@@ -925,6 +902,11 @@ impl<'a> Plan<'a> {
     }
 
     /// Bytes of the whole image: text first, then data.
+    /// Bytes of thread-local storage the objects declare for each thread.
+    pub fn tls_size(&self) -> usize {
+        self.tls.size
+    }
+
     pub fn size(&self) -> usize {
         (self.text + self.ro + self.rw).max(page(self.arch))
     }
@@ -975,27 +957,10 @@ impl<'a> Plan<'a> {
                 values.push(addr(at));
                 continue;
             }
-            if let Some(found) = host.granted(c) {
-                stats.from_system += 1;
-                values.push(match found {
-                    Ok(a) => a,
-                    Err(_) if *weak => 0,
-                    Err(why) => return Err(why),
-                });
-                continue;
-            }
-            values.push(match host.find(c) {
-                Some((a, true)) => {
-                    stats.from_runtime += 1;
-                    a
-                }
-                Some((a, false)) if crate::system_symbol(c, crate::System::Macos) => {
-                    stats.from_system += 1;
-                    a
-                }
-                Some(_) => return Err(format!("`{c}` is neither a symbol of the runtime library nor one of the C symbols a node may use")),
+            values.push(match crate::link::outside(c, *weak, crate::System::Macos, host, &mut stats)? {
+                Some(a) => a,
                 None if *weak => 0,
-                None => return Err(format!("`{c}` is neither a symbol of the runtime library nor one of the C symbols a node may use")),
+                None => return Err(crate::link::missing(c)),
             });
         }
         let value = |t: Target| -> u64 {
@@ -1131,7 +1096,7 @@ impl<'a> Plan<'a> {
                             return Ok(*at);
                         }
                         let at = self.stubs_at + self.far[&n] * STUB;
-                        buf.put(at, if self.arch == Arch::Aarch64 { &a64::VENEER } else { &[0xff, 0x25, 2, 0, 0, 0, 0x0f, 0x0b] })?;
+                        buf.put(at, crate::far_jump(self.arch))?;
                         buf.w64(at + 8, s)?;
                         stubs.insert(n, addr(at));
                         Ok(addr(at))
@@ -1264,12 +1229,22 @@ impl<'a> Plan<'a> {
         for (name, &(o, i)) in &self.defs {
             let d = &self.objects[o].symbols[i];
             let s = &self.objects[o].sections[d.sect - 1];
-            if s.zone != Zone::Skip && s.zone != Zone::Tls {
-                exports.insert(name.strip_prefix('_').unwrap_or(name).to_string(), addr(s.at) + d.value - s.addr);
+            // What the host may look up: the entries (r8/M, as every format).
+            let c = name.strip_prefix('_').unwrap_or(name);
+            if s.zone != Zone::Skip && s.zone != Zone::Tls && crate::reach::entry(c) {
+                exports.insert(c.to_string(), addr(s.at) + d.value - s.addr);
             }
         }
         stats.pinned = self.outside.iter().filter_map(|n| crate::outlives(n.0.strip_prefix('_').unwrap_or(n.0))).min().map(str::to_string);
-        Ok(Linked { exports, fdes, synthetic, stats })
+        // Mach-O gives a function no size: `trace` takes the next function's start.
+        let functions = self
+            .objects
+            .iter()
+            .flat_map(|o| o.symbols.iter().map(move |s| (o, s)))
+            .filter(|(o, s)| s.kind == N_SECT && !s.stab && !s.name.starts_with('L') && !s.name.starts_with("ltmp") && o.sections[s.sect - 1].zone == Zone::Text)
+            .map(|(o, s)| (addr(o.sections[s.sect - 1].at) + s.value - o.sections[s.sect - 1].addr, 0, s.name.strip_prefix('_').unwrap_or(s.name)))
+            .collect();
+        Ok(Linked { exports, tables: Tables { fdes, synthetic, ..Tables::default() }, functions, stats })
     }
 
     /// The functions that `__compact_unwind` says need unwind info and that have no FDE: an FDE
@@ -1543,302 +1518,6 @@ fn eh_frame(buf: &mut Buf, object: &Object, s: &Section, done: &[usize], addr: &
         off += 4 + len;
     }
     Ok(out)
-}
-
-#[cfg(target_os = "macos")]
-pub mod os {
-    use super::{Host, Plan};
-    use super::page;
-    use crate::{Arch, Stats};
-    use std::collections::HashMap;
-    use std::ffi::{c_void, CString};
-    use std::path::Path;
-
-    extern "C" {
-        // libunwind of macOS: register one FDE of code no image owns.
-        fn __register_frame(fde: *const u8);
-        fn __deregister_frame(fde: *const u8);
-        fn sys_icache_invalidate(start: *mut c_void, len: usize);
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    extern "C" {
-        fn pthread_jit_write_protect_np(enabled: i32);
-    }
-
-    /// The libraries a node object is linked against: files goofi ships, signed with it.
-    pub struct Runtime {
-        libraries: Vec<(*mut c_void, usize)>,
-    }
-
-    unsafe impl Send for Runtime {}
-    unsafe impl Sync for Runtime {}
-
-    #[repr(C)]
-    struct DlInfo {
-        fname: *const libc::c_char,
-        fbase: *mut c_void,
-        sname: *const libc::c_char,
-        saddr: *mut c_void,
-    }
-
-    extern "C" {
-        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32;
-        fn getsectiondata(header: *const c_void, seg: *const libc::c_char, sect: *const libc::c_char, size: *mut usize) -> *mut u8;
-    }
-
-    fn image_base(addr: usize) -> usize {
-        let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
-        // SAFETY: dladdr fills `info` for an address of a loaded image.
-        if unsafe { dladdr(addr as *const c_void, &mut info) } == 0 {
-            return 0;
-        }
-        info.fbase as usize
-    }
-
-    impl Runtime {
-        pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
-            let mut libraries = Vec::new();
-            for path in paths {
-                let path = path.as_ref();
-                let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-                // SAFETY: a plain dlopen of a signed library goofi ships.
-                let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-                if handle.is_null() {
-                    let why = unsafe { std::ffi::CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
-                    return Err(format!("{}: {why}", path.display()));
-                }
-                let probe = unsafe { libc::dlsym(handle, c"goofi_rt_c_symbol".as_ptr()) } as usize;
-                if probe == 0 {
-                    return Err(format!("{}: not a node runtime (no `goofi_rt_c_symbol`)", path.display()));
-                }
-                libraries.push((handle, image_base(probe)));
-            }
-            Ok(Runtime { libraries })
-        }
-
-        pub fn symbol(&self, name: &str) -> Option<*const u8> {
-            self.find(name).filter(|f| f.1).map(|f| f.0 as *const u8)
-        }
-
-        /// r8/J: the address a C name of the loader's list binds to without the system grant:
-        /// the runtime library's export, the C symbol it lends, or the process's own (`dlsym`).
-        /// What `objhost names` checks.
-        pub fn c_address(&self, name: &str) -> Option<usize> {
-            self.find(name).map(|f| f.0)
-        }
-
-        fn find(&self, name: &str) -> Option<(usize, bool)> {
-            let c = CString::new(name).ok()?;
-            for (handle, base) in &self.libraries {
-                let addr = unsafe { libc::dlsym(*handle, c.as_ptr()) } as usize;
-                if addr != 0 {
-                    return Some((addr, image_base(addr) == *base));
-                }
-            }
-            for (handle, _) in &self.libraries {
-                let lend = unsafe { libc::dlsym(*handle, c"goofi_rt_c_symbol".as_ptr()) };
-                // SAFETY: the runtime's table of C symbols, which takes a NUL-terminated name.
-                let lend = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const libc::c_char) -> *const c_void>(lend) };
-                let addr = unsafe { lend(c.as_ptr()) } as usize;
-                if addr != 0 {
-                    return Some((addr, false));
-                }
-            }
-            let addr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c.as_ptr()) } as usize;
-            (addr != 0).then_some((addr, false))
-        }
-
-        /// The thread-local descriptor of `name` in a runtime library: what `dlsym` answers when it
-        /// is a descriptor of the library's `__thread_vars`, else the descriptor whose variable,
-        /// for this thread, is at the address `dlsym` answered.
-        fn tlv(&self, name: &str) -> Option<usize> {
-            let (addr, true) = self.find(name)? else { return None };
-            for (_, base) in &self.libraries {
-                let mut size = 0usize;
-                // SAFETY: `base` is the Mach-O header of a loaded library.
-                let vars = unsafe { getsectiondata(*base as *const c_void, c"__DATA".as_ptr(), c"__thread_vars".as_ptr(), &mut size) } as usize;
-                if vars == 0 {
-                    continue;
-                }
-                if addr >= vars && addr < vars + size {
-                    return Some(addr);
-                }
-                for d in (vars..vars + size).step_by(24) {
-                    // SAFETY: a descriptor of the library: its thunk answers the variable's address.
-                    let thunk = unsafe { *(d as *const unsafe extern "C" fn(usize) -> usize) };
-                    if unsafe { thunk(d) } == addr {
-                        return Some(d);
-                    }
-                }
-            }
-            None
-        }
-    }
-
-    struct Live<'a>(&'a Runtime, Option<&'a crate::Libraries>);
-
-    impl Host for Live<'_> {
-        fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
-            let libs = self.1?;
-            crate::caps::system_import(name, crate::System::Macos).then(|| libs.find(name).ok_or_else(|| libs.refusal(name)))
-        }
-        fn selector(&mut self, name: &str) -> Option<u64> {
-            let register = self.1?.find("sel_registerName")?;
-            let c = std::ffi::CString::new(name).ok()?;
-            // SAFETY: libobjc's `sel_registerName` takes a NUL-terminated name and answers the
-            // process's one selector for it.
-            Some(unsafe { std::mem::transmute::<u64, extern "C" fn(*const libc::c_char) -> *const c_void>(register)(c.as_ptr()) } as u64)
-        }
-        fn find(&mut self, name: &str) -> Option<(u64, bool)> {
-            self.0.find(name).map(|(a, r)| (a as u64, r))
-        }
-        fn tlv(&mut self, name: &str) -> Option<u64> {
-            self.0.tlv(name).map(|a| a as u64)
-        }
-    }
-
-    /// One crate's objects, linked: code in `MAP_JIT` memory, data in a mapping beside it.
-    pub struct Image {
-        text: (usize, usize),
-        data: (usize, usize),
-        fdes: Vec<usize>,
-        /// The FDEs written from compact encodings (registered from this buffer).
-        synthetic: Vec<u8>,
-        exports: HashMap<String, u64>,
-        stats: Stats,
-        /// The image's thread-local key, when it declares thread-locals of its own.
-        tls: Option<crate::tls::mac::Key>,
-    }
-
-    unsafe impl Send for Image {}
-    unsafe impl Sync for Image {}
-
-    /// Make the calling thread's view of `MAP_JIT` memory writable (`true`) or executable.
-    unsafe fn jit_writable(writable: bool) {
-        #[cfg(target_arch = "aarch64")]
-        pthread_jit_write_protect_np(if writable { 0 } else { 1 });
-        let _ = writable;
-    }
-
-    impl Image {
-        pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
-            Image::load_with(objects, rt, true)
-        }
-
-        pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
-            Image::load_full(objects, rt, unwind, None)
-        }
-
-        /// `load` with the system grant: the system names come from `libs`.
-        pub fn load_granted(objects: &[&[u8]], rt: &Runtime, libs: &crate::Libraries) -> Result<Image, String> {
-            Image::load_full(objects, rt, true, Some(libs))
-        }
-
-        fn load_full(objects: &[&[u8]], rt: &Runtime, unwind: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
-            Image::load_plan(Plan::new(objects)?, rt, unwind, false, libs)
-        }
-
-        /// r8/M: map and link a plan that the capability gate has read (`caps::load`): one
-        /// parse for the check and the link. (`_memfd`: an option of the ELF backend alone.)
-        pub(crate) fn load_plan(mut plan: Plan, rt: &Runtime, unwind: bool, _memfd: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
-            let here = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
-            if plan.arch != here {
-                return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
-            }
-            let text_len = plan.text.max(page(plan.arch));
-            let data_len = (plan.size() - plan.text).max(page(plan.arch));
-            // SAFETY: fresh private anonymous mappings that only this function knows.
-            unsafe {
-                let text = libc::mmap(std::ptr::null_mut(), text_len, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT, -1, 0);
-                if text == libc::MAP_FAILED {
-                    return Err(format!("mmap(MAP_JIT) of {text_len} bytes: {} (a hardened runtime needs the allow-jit entitlement)", std::io::Error::last_os_error()));
-                }
-                let text = text as usize;
-                let hint = text + text_len;
-                let data = libc::mmap(hint as *mut c_void, data_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0);
-                if data == libc::MAP_FAILED {
-                    libc::munmap(text as *mut c_void, text_len);
-                    return Err(format!("mmap of {data_len} bytes: {}", std::io::Error::last_os_error()));
-                }
-                let data = data as usize;
-                let mut image = Image { text: (text, text_len), data: (data, data_len), fdes: Vec::new(), synthetic: Vec::new(), exports: HashMap::new(), stats: Stats::default(), tls: None };
-                // The node's own thread-locals: a key for the image, and the loader's thunk in
-                // every descriptor. The template is in the data mapping once it is copied.
-                if plan.has_tlv() {
-                    let t = plan.tls();
-                    let key = crate::tls::mac::Key::new(data + t.at - plan.text, t.data, t.size, t.align)?;
-                    plan.set_tls(key.thunk() as u64, key.key() as u64);
-                    image.tls = Some(key);
-                }
-                let mut bytes = vec![0u8; plan.size()];
-                let linked = plan.write(text as u64, data as u64, &mut bytes, &mut Live(rt, libs))?;
-                if unwind && linked.stats.no_dwarf > 0 {
-                    return Err(format!("{} function(s) have no unwind information this loader can register: a panic through one could not be caught", linked.stats.no_dwarf));
-                }
-                jit_writable(true);
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), text as *mut u8, plan.text);
-                jit_writable(false);
-                sys_icache_invalidate(text as *mut c_void, text_len);
-                std::ptr::copy_nonoverlapping(bytes[plan.text..].as_ptr(), data as *mut u8, plan.size() - plan.text);
-                if plan.ro > 0 && libc::mprotect(data as *mut c_void, plan.ro, libc::PROT_READ) != 0 {
-                    return Err(format!("mprotect: {}", std::io::Error::last_os_error()));
-                }
-                image.exports = linked.exports;
-                image.stats = linked.stats;
-                if unwind {
-                    for fde in linked.fdes {
-                        __register_frame((data + fde) as *const u8);
-                        image.fdes.push(data + fde);
-                    }
-                    image.synthetic = linked.synthetic.0;
-                    for fde in linked.synthetic.1 {
-                        __register_frame(image.synthetic.as_ptr().add(fde));
-                        image.fdes.push(image.synthetic.as_ptr() as usize + fde);
-                    }
-                }
-                if let (Some(key), Some(_)) = (&mut image.tls, &image.stats.pinned) {
-                    // A thread may run a destructor of this node at its exit: the key stays.
-                    key.keep();
-                }
-                Ok(image)
-            }
-        }
-
-        pub fn symbol(&self, name: &str) -> Option<*const u8> {
-            self.exports.get(name).map(|a| *a as *const u8)
-        }
-
-        pub fn stats(&self) -> &Stats {
-            &self.stats
-        }
-
-        /// The code mapping: where it starts and how long it is.
-        pub fn range(&self) -> (usize, usize) {
-            self.text
-        }
-    }
-
-    impl Drop for Image {
-        fn drop(&mut self) {
-            if self.stats.pinned.is_some() {
-                // Registered FDEs point into this buffer for the life of the process.
-                std::mem::forget(std::mem::take(&mut self.synthetic));
-                return;
-            }
-            // SAFETY: the FDEs and mappings are what `load` made. The code range keeps no access,
-            // so a stale pointer into it faults; the data range is replaced by an inaccessible one.
-            unsafe {
-                for fde in &self.fdes {
-                    __deregister_frame(*fde as *const u8);
-                }
-                if libc::mprotect(self.text.0 as *mut c_void, self.text.1, libc::PROT_NONE) != 0 {
-                    libc::munmap(self.text.0 as *mut c_void, self.text.1);
-                }
-                libc::mmap(self.data.0 as *mut c_void, self.data.1, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED, -1, 0);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

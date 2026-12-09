@@ -83,8 +83,20 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   from the compiler's builtins and does not export (128-bit division, conversions between
   128-bit integers and floats). No system DLL has them (measured: a wgpu node and a device
   node were refused by such a name, and load with the lend).
-- **One public call.** `load(objects, runtime, grant)` is the only entry. The per-format loads
-  become private when the loader moves into `goofi_build`.
+- **One loader, one interface to the system.** One `Image`, one `load(objects, runtime, grant)`,
+  one resolution of outside names, one refusal text for each cause, one memo. Everything that
+  names an operating system is one directory (`os/`) with the same items for each system: the
+  object format of the system's compiler, the runtime library and a name in it, memory (map,
+  seal, retire), the thread-local place, the unwind tables, the granted libraries, the checked
+  versions of the bounded names, the stamp of a file for the memo. No other loader code has a
+  `cfg` of a system. Measured on Linux, Windows and macOS, x86-64 and ARM64 each: the 78 cases
+  of one driver answer five of five before and after; the lines that changed are those where
+  the systems differed without a reason of the system. Steady calls, new against old, on the
+  runners that resolve 5 %: 0.98 to 1.02, inside the control.
+- **The memo on Windows.** The key holds the file's update sequence number (the volume's change
+  journal), because the owner of a Windows file can set each of its times. A volume without an
+  active journal gives no memo. Measured on Windows x64 and Arm: kept and used on a volume with
+  a journal, a changed byte misses.
 - **What Windows judges.** The signed program and the signed runtime DLL, and nothing else.
   Measured under Microsoft's policy: the only events of a node load name the two files that
   carry the test signer. An unsigned runtime DLL is refused with error 4551 (measured).
@@ -472,14 +484,24 @@ The design keeps that.
 ## Remaining
 
 Loader and nodes:
-- **One path (in work).** The study's loader is three parallel loaders, one for each object
-  format (about 1800 lines each), with their own plan, layout, relocation and `why`; the image
-  memo exists on Linux and macOS only; the cases of the probe are three script sets. (The C
-  front is one rule now.) To do: one pipeline written once,
-  a format as a reader into one model, a processor as one set of patch functions, the OS as
-  one small interface (memory and protection, instruction cache, unwind tables, the
-  thread-local model, name lookup, page grain); one C compiler on every OS, the bundled zig;
-  one case list with the same expected lines on every OS.
+- **One pipeline (in work).** The system part of the loader is one interface. The three format
+  files (ELF, COFF, Mach-O; 1330 to 1631 lines each) still each parse, mark, lay out and
+  relocate. To do: one model (sections, symbols, relocations in one vocabulary, unwind and
+  thread-local facts) with one reader for each format, then one reach, one layout and one
+  relocation loop on it. The ELF reader must keep reading relocations for kept sections alone
+  (the parse is 11 of 52 ms of the wgpu bundle's load). The `object` crate is not the reader:
+  measured on one object for each target, it leaves the page relocations of ARM64 and every
+  thread-local relocation as raw types, so the tables that are written three times would stay.
+- **One pin rule.** ELF pins every image that declares a thread-local; the other two formats
+  pin by the names used. One rule needs a fixture for the reuse of a thread-local place.
+- **A refusal from the memo has no `why` chain.** It must read as the refusal without a memo.
+- **One case list under the policy.** One driver runs the same 78 cases on every OS on plain
+  runners. The policy stages of the probe still run three script sets; they take the driver.
+  When the loader moves into `goofi_build`, the situations of `goofi-tests` take its cases.
+- The study's host program keeps `cfg` lines of its own (gate, confine, bench). Those on a
+  node's path go behind the same interface.
+- The small load on macOS x86-64 with the phase clock on is about 1 % slower than before (2 to
+  3 microseconds of 0.2 ms; 1.00 with the clock off). Cause not shown.
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
 - Read on Linux, macOS and Windows x64 and Arm, 5 of 5: the crate cases load with no `system`
@@ -504,7 +526,7 @@ Loader and nodes:
 - Load time: read and parse the files of a bundle in parallel (not done; the first load of
   the wgpu bundle is still about 0.1 s on Linux, 126 to 155 ms on the hosted Mac and 113 to
   171 ms on the Windows runners, where today's library opens in 3 to 8 ms). A second use of
-  the image takes 1 to 3 ms on macOS; Windows keeps no memo and pays the whole load again. On
+  the image takes 1 to 3 ms on macOS; Windows keeps the memo on a volume with a change journal. On
   Windows 44 to 64 ms of each load open the granted libraries and read their export tables:
   one table for the process removes that from every later load. The shared image needs an
   owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45 ms more

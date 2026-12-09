@@ -16,11 +16,12 @@
 /// The rules a memo's image answers to: a change of what the loader keeps must change this text.
 pub const RULES: &str = concat!("objload ", env!("CARGO_PKG_VERSION"), " reach r7/H, lazy relocations r8/M");
 
-/// One line for each input file: what the key holds of it.
-#[cfg(unix)]
-fn identity_of(path: &std::path::Path, m: &std::fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!("{}\t{}\t{}.{:09}\tdev {} ino {} ctime {}.{:09}", path.display(), m.len(), m.mtime(), m.mtime_nsec(), m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+/// What a system knows of one input file: the line of it in the key (its size, its times and
+/// the stamp of its last change that no program of the user can set), and the newest of its
+/// times.
+pub(crate) struct Identity {
+    pub line: String,
+    pub newest: std::time::SystemTime,
 }
 
 /// How long a file must be unchanged before an image of it is kept in a [`Memo`]. A file system
@@ -29,36 +30,29 @@ fn identity_of(path: &std::path::Path, m: &std::fs::Metadata) -> String {
 /// change is this far in the past cannot share a tick with a write that comes after the read.
 pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The key of a [`Memo`]: the loader's rules, the runtime build `tag`, and for each file its path,
-/// size, modification time, device, inode and change time; when every file's change time and modification time lie
-/// [`SETTLE`] or more before `now` (taken before the files are read), else `None`: such a load is
-/// not kept. Only Unix change time binds the key to the bytes: no program of the user can set it
-/// (it follows every write, rename and change of mode), and a write changes it or the inode. On
-/// Windows every time of a file can be set by its owner, so there is no key and no memo.
+/// The key of a [`Memo`]: the loader's rules, the runtime build `tag`, and for each file its
+/// path and what the system knows of it (`os::identity`); when every file's times lie [`SETTLE`]
+/// or more before `now` (taken before the files are read), else `None`: such a load is not kept.
+///
+/// The key binds the image to the bytes read by a stamp that no program of the user can set and
+/// that every change of the file moves: the change time of a Unix file system, the update
+/// sequence number of a Windows volume with a change journal. A file on a Windows volume
+/// without a journal has no such stamp (its owner can set each of its times): no key, no memo.
 pub fn settled_key(files: &[std::path::PathBuf], tag: &str, now: std::time::SystemTime) -> Result<Option<String>, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let Some(limit) = now.checked_sub(SETTLE).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) else {
+    let Some(limit) = now.checked_sub(SETTLE) else {
+        return Ok(None);
+    };
+    let mut key = format!("{RULES}\nruntime {tag}\n");
+    for f in files {
+        let Ok(identity) = crate::os::identity(f)? else {
             return Ok(None);
         };
-        let limit = (limit.as_secs() as i64, limit.subsec_nanos() as i64);
-        let mut key = format!("{RULES}\nruntime {tag}\n");
-        for f in files {
-            let m = std::fs::metadata(f).map_err(|e| format!("{}: {e}", f.display()))?;
-            if (m.ctime(), m.ctime_nsec()) > limit || (m.mtime(), m.mtime_nsec()) > limit {
-                return Ok(None);
-            }
-            key.push_str(&identity_of(f, &m));
-            key.push('\n');
+        if identity.newest > limit {
+            return Ok(None);
         }
-        Ok(Some(key))
+        key.push_str(&format!("{}\t{}\n", f.display(), identity.line));
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (files, tag, now);
-        Ok(None)
-    }
+    Ok(Some(key))
 }
 
 /// r8/M: the images this process linked, for a second load of the same files in it.
@@ -73,20 +67,17 @@ pub fn settled_key(files: &[std::path::PathBuf], tag: &str, now: std::time::Syst
 /// The check at every load: the report's classes against this load's grant. The report is the
 /// gate's answer from the bytes this process read, so it is trusted data; the runtime build and
 /// the libraries the grant names are in the key.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 #[derive(Default)]
 pub struct Memo {
     linked: std::collections::HashMap<String, std::rc::Rc<Linked>>,
 }
 
 /// One image a [`Memo`] holds and what the gate read of it.
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub struct Linked {
     pub image: crate::Image,
     pub report: crate::caps::Report,
 }
 
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 impl Memo {
     /// The key of a load of `files` into this process against `rt` under `grant`, with the system
     /// grant's `libraries` (their names, as the grant lists them): [`settled_key`], the address of
@@ -123,22 +114,36 @@ impl Memo {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     /// r8/M: a file that changed in the last [`super::SETTLE`] gives no key; the same file, read
-    /// as if later, gives one that holds its change time.
+    /// as if later, gives one that holds the system's stamp of its last change (where the
+    /// volume has one), and a write moves that stamp.
     #[test]
     fn a_fresh_file_has_no_key() {
-        use std::os::unix::fs::MetadataExt;
         let path = std::env::temp_dir().join(format!("objload-r8m-settle-{}", std::process::id()));
         std::fs::write(&path, b"node").unwrap();
         let files = [path.clone()];
         let now = std::time::SystemTime::now();
         assert_eq!(super::settled_key(&files, "tag", now).unwrap(), None);
-        let key = super::settled_key(&files, "tag", now + super::SETTLE * 2).unwrap().unwrap();
-        let m = std::fs::metadata(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert!(key.contains(&format!("ctime {}.{:09}", m.ctime(), m.ctime_nsec())), "{key}");
+        let later = now + super::SETTLE * 2;
+        let Some(key) = super::settled_key(&files, "tag", later).unwrap() else {
+            // A Windows volume without a change journal: no stamp, no key at any time.
+            assert_eq!(crate::os::HERE, crate::System::Windows, "a Unix file has a change time");
+            println!("STAMP none in {}: {}", path.display(), crate::os::identity(&path).unwrap().err().unwrap_or_default());
+            std::fs::remove_file(&path).unwrap();
+            return;
+        };
+        let stamp = crate::os::identity(&path).unwrap().unwrap().line;
+        println!("STAMP in {}: {}", path.display(), stamp.replace('\t', " "));
+        assert!(key.contains(&stamp), "{key}");
         assert!(key.contains("runtime tag"), "{key}");
+        assert!(stamp.contains("ctime ") || stamp.contains("usn "), "{stamp}");
+        // The same length and, on a coarse clock, the same times: the stamp alone tells.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&path, b"edit").unwrap();
+        let after = super::settled_key(&files, "tag", later + super::SETTLE * 2).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_ne!(after, Some(key));
     }
 }

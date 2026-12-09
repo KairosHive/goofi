@@ -180,7 +180,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
             ehcont.extend(b.at(file, size)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize));
             Zone::Skip
         } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
-            return Err(format!("the object has section `{name}`: code that runs at load is refused"));
+            return Err(format!("the object has section `{name}`: code that runs at load or exit is refused"));
         } else if name == ".tls" || name.starts_with(".tls$") {
             Zone::Tls
         } else if name == ".pdata" || name.starts_with(".pdata$") {
@@ -381,6 +381,7 @@ type Parsed<'a> = (Vec<Object<'a>>, Arch, HashMap<&'a str, (usize, usize)>);
 
 fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
     let objects = files.iter().map(|f| parse(f)).collect::<Result<Vec<_>, _>>()?;
+    crate::profile::lap("parse");
     let arch = objects.first().ok_or("no object")?.arch;
     if objects.iter().any(|o| o.arch != arch) {
         return Err("the objects are for two processors".into());
@@ -408,6 +409,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
             }
         }
     }
+    crate::profile::lap("symbols");
     Ok((objects, arch, defs))
 }
 
@@ -476,16 +478,7 @@ const IMAGE_BASE: &str = "__ImageBase";
 /// per-thread block (a heap block), and so the runtime's arena.
 pub const TLS_ALIGN: usize = 16;
 
-/// The image after relocation: where the entry symbols are and what to protect and register.
-pub struct Linked {
-    pub exports: HashMap<String, u64>,
-    /// Offset and entry count of the sorted unwind table.
-    pub pdata: (usize, usize),
-    /// Addresses where execution continues after a `catch`, sorted. Windows with shadow stacks
-    /// refuses such a jump into memory no image owns unless the address is registered.
-    pub ehcont: Vec<u64>,
-    pub stats: Stats,
-}
+use crate::image::{Linked, Tables};
 
 enum Target {
     Inside(u64),
@@ -498,6 +491,7 @@ impl<'a> Plan<'a> {
         let pdata_len = pdata_len(arch);
         // r7/H: only what the entries reach is loaded (`reach`).
         let dropped = collect(&mut objects, &defs)?;
+        crate::profile::lap("mark");
         let (mut outside, mut slots) = (Vec::new(), Vec::new());
         let mut names_index = false;
         for object in &objects {
@@ -566,6 +560,7 @@ impl<'a> Plan<'a> {
         cursor = text + ro;
         place(&mut objects, Zone::Rw, &mut cursor);
         let rw = up(cursor, PAGE) - text - ro;
+        crate::profile::lap("place");
         Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata, tls, tls_index_at, tls_place: None, dropped })
     }
 
@@ -585,6 +580,11 @@ impl<'a> Plan<'a> {
     }
 
     /// Bytes of the whole image.
+    /// Bytes of thread-local storage the objects declare for each thread.
+    pub fn tls_size(&self) -> usize {
+        self.tls.1
+    }
+
     pub fn size(&self) -> usize {
         self.text + self.ro + self.rw
     }
@@ -614,7 +614,7 @@ impl<'a> Plan<'a> {
 
     /// Write the image for address `base` into `image`, which is zeroed and `size()` bytes long.
     /// `find` answers an outside name with its address and whether the runtime library has it.
-    pub fn write(&self, base: u64, image: &mut [u8], find: &mut dyn FnMut(&str) -> Option<(u64, bool)>) -> Result<Linked, String> {
+    pub fn write(&self, base: u64, image: &mut [u8], host: &mut dyn crate::link::Host) -> Result<Linked, String> {
         if image.len() != self.size() {
             return Err("the image buffer has the wrong length".into());
         }
@@ -652,22 +652,18 @@ impl<'a> Plan<'a> {
             }
         }
 
-        let missing = |name: &str| format!("`{name}` is neither a symbol of the runtime library nor one of the C symbols a node may use");
-        let mut count = |found: (u64, bool)| {
-            if found.1 {
-                stats.from_runtime += 1;
-            } else {
-                stats.from_system += 1;
-            }
-            found.0
-        };
-        // A weak external with no definition anywhere takes its fallback, so absence is allowed.
-        let outside: Vec<Option<u64>> = self.outside.iter().map(|name| find(name).map(&mut count)).collect();
+        // A weak external with no definition anywhere takes its fallback, so absence is allowed:
+        // what refuses a name is kept until a relocation needs it.
+        let system = crate::System::Windows;
+        let mut outside: Vec<Result<Option<u64>, String>> = Vec::with_capacity(self.outside.len());
+        for name in &self.outside {
+            outside.push(crate::link::outside(name, false, system, host, &mut stats));
+        }
         for (i, name) in self.slots.iter().enumerate() {
             let bare = &name["__imp_".len()..];
             let addr = match self.defs.get(bare) {
                 Some(&(o, s)) => self.inside(base, o, s)?,
-                None => count(find(bare).ok_or_else(|| missing(bare))?),
+                None => crate::link::outside(bare, false, system, host, &mut stats)?.ok_or_else(|| crate::link::missing(bare))?,
             };
             let at = self.slot_base + i * 8;
             image[at..at + 8].copy_from_slice(&addr.to_le_bytes());
@@ -775,19 +771,17 @@ impl<'a> Plan<'a> {
                             break Target::Inside(base + (self.slot_base + i * 8) as u64);
                         }
                         let i = self.outside.iter().position(|n| *n == symbol.name).ok_or("an undefined symbol that the plan does not list")?;
-                        match (outside[i], symbol.fallback) {
-                            (Some(addr), _) => break Target::Outside(i, addr),
-                            (None, Some(next)) => symbol = object.symbols.get(next).and_then(Option::as_ref).ok_or("a weak external names no fallback")?,
-                            (None, None) => return Err(missing(symbol.name)),
+                        match (&outside[i], symbol.fallback) {
+                            (Ok(Some(addr)), _) => break Target::Outside(i, *addr),
+                            (_, Some(next)) => symbol = object.symbols.get(next).and_then(Option::as_ref).ok_or("a weak external names no fallback")?,
+                            (Ok(None), None) => return Err(crate::link::missing(symbol.name)),
+                            (Err(why), None) => return Err(why.clone()),
                         }
                     };
                     let mut stub = |i: usize, addr: u64, image: &mut [u8]| {
                         *stubs[i].get_or_insert_with(|| {
                             let at = self.stub_base + i * STUB;
-                            image[at..at + 8].copy_from_slice(match self.arch {
-                                Arch::X86_64 => &[0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x0b],
-                                Arch::Aarch64 => &a64::VENEER,
-                            });
+                            image[at..at + 8].copy_from_slice(crate::far_jump(self.arch));
                             image[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
                             base + at as u64
                         })
@@ -917,7 +911,8 @@ impl<'a> Plan<'a> {
         let mut exports = HashMap::new();
         for (name, &(o, s)) in &self.defs {
             let in_tls = self.objects[o].symbols[s].as_ref().is_some_and(|sym| self.objects[o].sections[sym.section as usize - 1].zone == Zone::Tls);
-            if in_tls {
+            // What the host may look up: the entries (r8/M, as every format).
+            if in_tls || !crate::reach::entry(name) {
                 continue;
             }
             if let Ok(addr) = self.inside(base, o, s) {
@@ -935,7 +930,15 @@ impl<'a> Plan<'a> {
         stats.relocations = relocations;
         stats.stubs = stubs.iter().flatten().count();
         stats.pinned = self.outside.iter().chain(&self.slots).filter_map(|n| crate::outlives(n)).min().map(str::to_string);
-        Ok(Linked { exports, pdata: self.pdata, ehcont, stats })
+        // COFF gives a function no size: `trace` takes the next function's start.
+        let functions = self
+            .objects
+            .iter()
+            .flat_map(|o| o.symbols.iter().flatten().map(move |s| (o, s)))
+            .filter(|(o, s)| s.function && s.section > 0 && o.sections.get(s.section as usize - 1).is_some_and(|t| t.zone == Zone::Text))
+            .map(|(o, s)| (base + o.sections[s.section as usize - 1].at as u64 + s.value as u64, 0, s.name))
+            .collect();
+        Ok(Linked { exports, tables: Tables { pdata: self.pdata, ehcont, ..Tables::default() }, functions, stats })
     }
 }
 
@@ -999,410 +1002,6 @@ pub fn reserve_within(
     None
 }
 
-#[cfg(windows)]
-pub mod os {
-    use super::{Plan, PAGE};
-    use crate::{up, Stats};
-    use std::collections::HashMap;
-    use std::ffi::{c_void, CString};
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use std::ptr::null_mut;
-
-    const MEM_COMMIT_RESERVE: u32 = 0x3000;
-    const MEM_DECOMMIT: u32 = 0x4000;
-    const MEM_RELEASE: u32 = 0x8000;
-    const MEM_FREE: u32 = 0x1_0000;
-    const PAGE_READONLY: u32 = 0x02;
-    const PAGE_READWRITE: u32 = 0x04;
-    const PAGE_EXECUTE_READ: u32 = 0x20;
-    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x8;
-    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
-
-    /// MEMORY_BASIC_INFORMATION for a 64-bit process.
-    #[repr(C)]
-    struct Region {
-        base: usize,
-        allocation_base: usize,
-        allocation_protect: u32,
-        partition: u16,
-        size: usize,
-        state: u32,
-        protect: u32,
-        kind: u32,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-        fn GetLastError() -> u32;
-        fn VirtualAlloc(addr: *mut c_void, len: usize, kind: u32, protect: u32) -> *mut c_void;
-        fn VirtualProtect(addr: *mut c_void, len: usize, protect: u32, old: *mut u32) -> i32;
-        fn VirtualFree(addr: *mut c_void, len: usize, kind: u32) -> i32;
-        fn VirtualQuery(addr: *const c_void, info: *mut Region, len: usize) -> usize;
-        fn FlushInstructionCache(process: *mut c_void, addr: *const c_void, len: usize) -> i32;
-        fn GetCurrentProcess() -> *mut c_void;
-        fn RtlAddFunctionTable(table: *const c_void, count: u32, base: u64) -> u8;
-        fn RtlDeleteFunctionTable(table: *const c_void) -> u8;
-    }
-
-    /// The signed libraries a node object may take symbols from. They stay loaded.
-    pub struct Runtime {
-        /// Base and size of each library.
-        modules: Vec<(usize, usize)>,
-        /// `goofi_rt_c_symbol`: the runtime library's own table of the C symbols it lends.
-        lookup: Option<unsafe extern "C" fn(*const u8) -> *const c_void>,
-        /// Libraries of Windows itself, loaded from System32 alone: the C runtime for the math
-        /// functions, and those that hold the system functions std's inline code calls (Winsock
-        /// for `closesocket`).
-        system: Vec<usize>,
-        /// The runtime library's thread-local arena, when it has one.
-        arena: Option<crate::tls::win::Arena>,
-        /// `vcruntime140.dll`, when the memory functions come from it (`open_memory`).
-        memory: usize,
-    }
-
-    /// The names `open_memory` takes from the C runtime library of Visual C++.
-    const MEMORY: [&str; 4] = ["memcpy", "memmove", "memset", "memcmp"];
-
-    impl Runtime {
-        pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
-            // r7/H: bcryptprimitives.dll holds `ProcessPrng`, a base-list name (`getrandom`, and
-            // std's own random keys); std's runtime library has it loaded already.
-            let system = ["ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ws2_32.dll", "bcryptprimitives.dll"].iter().map(|name| {
-                let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-                // SAFETY: a NUL-terminated name, searched in System32 alone.
-                unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
-            });
-            let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None, memory: 0 };
-            for path in paths {
-                let full = std::path::absolute(path.as_ref()).map_err(|e| e.to_string())?;
-                let wide: Vec<u16> = full.as_os_str().encode_wide().chain(Some(0)).collect();
-                // SAFETY: `wide` is a NUL-terminated path. The module handle of a library loaded
-                // as code is its base address, and the PE header at the base gives its size.
-                unsafe {
-                    let module = LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH);
-                    if module.is_null() {
-                        return Err(format!("LoadLibraryExW({}): os error {}", full.display(), GetLastError()));
-                    }
-                    let base = module as usize;
-                    let header = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
-                    let size = ((header + 0x50) as *const u32).read_unaligned() as usize;
-                    rt.modules.push((base, size));
-                    let lookup = GetProcAddress(module, c"goofi_rt_c_symbol".as_ptr().cast());
-                    if !lookup.is_null() {
-                        rt.lookup = Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const u8) -> *const c_void>(lookup));
-                    }
-                    if rt.arena.is_none() {
-                        rt.arena = crate::tls::win::Arena::open(base, &|name| GetProcAddress(module, name.as_ptr().cast()) as usize)?;
-                    }
-                }
-            }
-            Ok(rt)
-        }
-
-        /// `open`, with the memory functions (`memcpy`, `memmove`, `memset`, `memcmp`) taken from
-        /// `vcruntime140.dll` of System32 and not from the copies the runtime library lends. A
-        /// node built as a DLL with the dynamic C runtime calls these; run 24 shows that the
-        /// copies of the static C runtime are slower on a copy of 16 KiB.
-        pub fn open_memory<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
-            let mut rt = Runtime::open(paths)?;
-            let wide: Vec<u16> = "vcruntime140.dll".encode_utf16().chain(Some(0)).collect();
-            // SAFETY: a NUL-terminated name, searched in System32 alone.
-            rt.memory = unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize };
-            match rt.memory {
-                0 => Err(format!("vcruntime140.dll of System32: os error {}", unsafe { GetLastError() })),
-                _ => Ok(rt),
-            }
-        }
-
-        /// An export of the runtime libraries, by its exact name.
-        pub fn symbol(&self, name: &str) -> Option<*const u8> {
-            let c = CString::new(name).ok()?;
-            // SAFETY: each base is a loaded module and `c` is NUL-terminated.
-            self.modules.iter().map(|(base, _)| unsafe { GetProcAddress(*base as *mut c_void, c.as_ptr().cast()) }).find(|a| !a.is_null()).map(|a| a as *const u8)
-        }
-
-        /// r8/J: the address a C name of the loader's list binds to without the system grant:
-        /// the runtime library's export, the C symbol it lends, or an export of the DLLs of
-        /// Windows the runtime opened (ucrtbase, kernel32, ...). What `objhost names` checks.
-        pub fn c_address(&self, name: &str) -> Option<usize> {
-            self.find(name).map(|f| f.0 as usize)
-        }
-
-        fn find(&self, name: &str) -> Option<(u64, bool)> {
-            // r8/K: a bounded name binds goofi's checked version, never the system's own.
-            if let Some(addr) = crate::bounded::address(name) {
-                return Some((addr, false));
-            }
-            if let Some(addr) = self.symbol(name) {
-                return Some((addr as u64, true));
-            }
-            if !crate::system_symbol(name, crate::System::Windows) {
-                return None;
-            }
-            let c = CString::new(name).ok()?;
-            // SAFETY: the runtime library's lookup and GetProcAddress take a NUL-terminated name.
-            unsafe {
-                let mut addr = match self.memory != 0 && MEMORY.contains(&name) {
-                    true => GetProcAddress(self.memory as *mut c_void, c.as_ptr().cast()).cast_const(),
-                    false => std::ptr::null(),
-                };
-                if addr.is_null() {
-                    addr = self.lookup.map_or(std::ptr::null(), |f| f(c.as_ptr().cast()));
-                }
-                for module in &self.system {
-                    if addr.is_null() {
-                        addr = GetProcAddress(*module as *mut c_void, c.as_ptr().cast());
-                    }
-                }
-                (!addr.is_null()).then_some((addr as u64, false))
-            }
-        }
-    }
-
-    /// Committed, zeroed, writable memory as near the runtime libraries as `super::windows`
-    /// allows, nearest window first, so that code calls the runtime directly and names its data
-    /// by a relative address. Anywhere, when no window has a hole.
-    fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
-        let arch = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
-        let windows = super::windows(arch, far);
-        // SAFETY: VirtualQuery fills `region`; VirtualAlloc at a free address harms nothing.
-        let mut region = |at: usize| unsafe {
-            let mut region: Region = std::mem::zeroed();
-            (VirtualQuery(at as *const c_void, &mut region, std::mem::size_of::<Region>()) != 0).then_some((region.base, region.size, region.state == MEM_FREE))
-        };
-        // SAFETY: as above.
-        let mut take = |at: usize| unsafe { Some(VirtualAlloc(at as *mut c_void, len, MEM_COMMIT_RESERVE, PAGE_READWRITE) as usize).filter(|p| *p != 0) };
-        for reach in windows {
-            if let Some(p) = super::reserve_within(&rt.modules, len, *reach, &mut region, &mut take) {
-                return Ok(p);
-            }
-        }
-        // SAFETY: as above.
-        let p = unsafe { VirtualAlloc(null_mut(), len, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
-        if p.is_null() {
-            // SAFETY: no other call in between.
-            return Err(format!("VirtualAlloc of {len} bytes: os error {}", unsafe { GetLastError() }));
-        }
-        Ok(p as usize)
-    }
-
-    /// PROCESS_DYNAMIC_EH_CONTINUATION_TARGET: flag 1 adds the address, flag 0 removes it.
-    #[repr(C)]
-    struct EhTarget {
-        address: usize,
-        flags: usize,
-    }
-
-    type SetEhTargets = unsafe extern "system" fn(process: *mut c_void, count: u16, targets: *mut EhTarget) -> i32;
-
-    /// Tell Windows the addresses where a `catch` in the image continues (`add`), or take them
-    /// back. With shadow stacks on, Windows ends a process that continues at an address in memory
-    /// no image owns unless the address is registered. The function is absent before Windows 10
-    /// 2004, which has no shadow stacks: `Ok` then. `Err` is the error code of Windows.
-    fn eh_targets(addresses: &[u64], add: bool) -> Result<(), u32> {
-        if addresses.is_empty() {
-            return Ok(());
-        }
-        // SAFETY: kernel32 is loaded in every process; the name is NUL-terminated; the function,
-        // when present, has this signature and reads `count` records.
-        unsafe {
-            let name: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
-            let kernel32 = LoadLibraryExW(name.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-            let set = GetProcAddress(kernel32, c"SetProcessDynamicEHContinuationTargets".as_ptr().cast());
-            if set.is_null() {
-                return Ok(());
-            }
-            let set = std::mem::transmute::<*mut c_void, SetEhTargets>(set);
-            for chunk in addresses.chunks(u16::MAX as usize) {
-                let mut targets: Vec<EhTarget> = chunk.iter().map(|a| EhTarget { address: *a as usize, flags: add as usize }).collect();
-                if set(GetCurrentProcess(), targets.len() as u16, targets.as_mut_ptr()) == 0 {
-                    return Err(GetLastError());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// One node's code and data, linked and mapped. Dropping it takes the memory away.
-    pub struct Image {
-        base: usize,
-        len: usize,
-        /// Address of the registered unwind table, or 0.
-        table: usize,
-        /// The registered `catch` continuation addresses, and the error of Windows if it refused.
-        ehcont: (Vec<u64>, Option<u32>),
-        exports: HashMap<String, u64>,
-        stats: Stats,
-        /// The image's place in the runtime's thread-local arena.
-        tls: Option<crate::tls::win::Place>,
-    }
-
-    // SAFETY: the image is immutable after `load`; the pointers it gives are plain addresses.
-    unsafe impl Send for Image {}
-    unsafe impl Sync for Image {}
-
-    impl Image {
-        /// Link `objects` (every `.o` that one rustc call made) against `rt` and map the result.
-        pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
-            Image::load_with(objects, rt, true)
-        }
-
-        /// `load`, with the unwind table left out when `unwind` is false: the broken variant of
-        /// the panic test, in which Windows cannot walk the node's frames.
-        pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
-            Image::load_placed(objects, rt, unwind, false, None)
-        }
-
-        /// `load` with the system grant: the system names come from the DLLs of `libs`, and an
-        /// import record of the bundle's archives names the DLL of its symbol.
-        pub fn load_granted(objects: &[&[u8]], rt: &Runtime, libs: &crate::Libraries) -> Result<Image, String> {
-            Image::load_placed(objects, rt, true, false, Some(libs))
-        }
-
-        /// `load` at the placement before round 5: within 1.75 GiB of the runtime and no
-        /// nearer by intent, so that on ARM64 every call into the runtime goes through a veneer.
-        /// The bench's broken variant of the placement; nothing else uses it.
-        pub fn load_far(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
-            Image::load_placed(objects, rt, true, true, None)
-        }
-
-        fn load_placed(objects: &[&[u8]], rt: &Runtime, unwind: bool, far: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
-            Image::load_plan(Plan::new(objects)?, rt, unwind, far, libs)
-        }
-
-        /// r8/M: map and link a plan that the capability gate has read (`caps::load`): one
-        /// parse for the check and the link.
-        pub(crate) fn load_plan(mut plan: Plan, rt: &Runtime, unwind: bool, far: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
-            let here = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
-            if plan.arch != here {
-                return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
-            }
-            let len = up(plan.size().max(PAGE), PAGE);
-            if len != plan.size() {
-                return Err("the objects hold no code or data".into());
-            }
-            // The node's own thread-locals: a place in the runtime's arena, before the link.
-            let (tls_at, tls_size, tls_align) = plan.tls();
-            let mut place = None;
-            if tls_size > 0 {
-                let arena = rt.arena.as_ref().ok_or("the node declares thread-local data of its own and the runtime library has no thread-local arena (`goofi_rt_tls_arena`)")?;
-                let p = arena.reserve(tls_size, tls_align)?;
-                plan.set_tls(arena.index, p.block_offset());
-                place = Some(p);
-            }
-            let base = match reserve(rt, len, far) {
-                Ok(base) => base,
-                Err(e) => {
-                    drop(place);
-                    return Err(e);
-                }
-            };
-            // SAFETY: `base` is `len` fresh bytes, committed, zeroed and writable, that only this
-            // function knows. The protections are set before any pointer into them leaves.
-            unsafe {
-                let image = std::slice::from_raw_parts_mut(base as *mut u8, len);
-                // A system name of a granted image comes from the grant's DLLs and nowhere else.
-                let mut find = |name: &str| match libs {
-                    Some(libs) if crate::caps::system_import(name, crate::System::Windows) => libs.find(name).map(|a| (a, false)),
-                    // r8/K: under the system grant a bounded name binds the system's own function
-                    // from the grant's DLLs, as before; with none of them the checked version.
-                    Some(libs) if crate::bounded::is_bounded(name, crate::System::Windows) => libs.find(name).map(|a| (a, false)).or_else(|| rt.find(name)),
-                    _ => rt.find(name),
-                };
-                let linked = match plan.write(base as u64, image, &mut find) {
-                    Ok(linked) => linked,
-                    Err(e) => {
-                        VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
-                        return Err(e);
-                    }
-                };
-                // Every thread made from now on starts with the template; this one gets it now.
-                if let Some(p) = &mut place {
-                    p.publish(base + tls_at);
-                }
-                let mut old = 0u32;
-                let mut protect = |at: usize, size: usize, how: u32| size == 0 || VirtualProtect((base + at) as *mut c_void, size, how, &mut old) != 0;
-                if !protect(0, plan.text, PAGE_EXECUTE_READ) || !protect(plan.text, plan.ro, PAGE_READONLY) {
-                    let code = GetLastError();
-                    VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
-                    return Err(format!("VirtualProtect: os error {code}"));
-                }
-                FlushInstructionCache(GetCurrentProcess(), base as *const c_void, plan.text);
-                let mut table = 0;
-                if unwind && linked.pdata.1 > 0 {
-                    table = base + linked.pdata.0;
-                    if RtlAddFunctionTable(table as *const c_void, linked.pdata.1 as u32, base as u64) == 0 {
-                        VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
-                        return Err("RtlAddFunctionTable refused the unwind table".into());
-                    }
-                }
-                // A refusal is kept, not returned: a process without shadow stacks needs none of it.
-                let refused = if unwind { eh_targets(&linked.ehcont, true).err() } else { None };
-                if let (Some(p), Some(_)) = (&mut place, &linked.stats.pinned) {
-                    // A thread may run a destructor of this node at its exit: the place stays.
-                    p.keep();
-                }
-                Ok(Image { base, len, table, ehcont: (linked.ehcont, refused), exports: linked.exports, stats: linked.stats, tls: place })
-            }
-        }
-
-        /// Make the node's thread-local data of the calling thread ready: once on each thread
-        /// that existed before `load` (the loading thread and every thread made later are
-        /// ready already), before node code runs on it. One comparison when it is ready.
-        pub fn enter(&self) {
-            if let Some(p) = &self.tls {
-                p.enter();
-            }
-        }
-
-        pub fn symbol(&self, name: &str) -> Option<*const u8> {
-            self.exports.get(name).map(|a| *a as *const u8)
-        }
-
-        pub fn stats(&self) -> &Stats {
-            &self.stats
-        }
-
-        pub fn range(&self) -> (usize, usize) {
-            (self.base, self.len)
-        }
-
-        /// How many `catch` continuation addresses the objects name, and the error code of
-        /// Windows if it did not take them.
-        pub fn eh_targets(&self) -> (usize, Option<u32>) {
-            (self.ehcont.0.len(), self.ehcont.1)
-        }
-
-        /// The `catch` continuation addresses themselves, for a registration by another process.
-        pub fn eh_addresses(&self) -> &[u64] {
-            &self.ehcont.0
-        }
-    }
-
-    impl Drop for Image {
-        fn drop(&mut self) {
-            if self.stats.pinned.is_some() {
-                return;
-            }
-            // The arena place goes back with the image (`Place` drops after this body).
-            // SAFETY: the table and the range are what `load` made. The pages go away and the
-            // address range stays reserved: a stale pointer faults and nothing lands there.
-            unsafe {
-                if self.table != 0 {
-                    RtlDeleteFunctionTable(self.table as *const c_void);
-                }
-                if self.ehcont.1.is_none() {
-                    let _ = eh_targets(&self.ehcont.0, false);
-                }
-                VirtualFree(self.base as *mut c_void, self.len, MEM_DECOMMIT);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1458,7 +1057,17 @@ mod tests {
             let imports: Vec<crate::archive::Import> = [midi, wsa].iter().map(|r| crate::archive::short_import(&hex(r)).unwrap().unwrap()).collect();
             // A made-up base address for each DLL; the export lies at its base plus the name's length.
             let dll_base = |dll: &str| if dll == "winmm.dll" { 0x7ff0_0000_0000u64 } else { 0x7ff1_0000_0000 };
-            let mut find = |name: &str| imports.iter().find(|i| i.symbol == name).map(|i| (dll_base(&i.dll) + name.len() as u64, false));
+            // The names are of the system class: the grant's libraries answer for them.
+            struct Granted<F>(F);
+            impl<F: FnMut(&str) -> Option<u64>> crate::link::Host for Granted<F> {
+                fn find(&mut self, _name: &str) -> Option<(u64, bool)> {
+                    None
+                }
+                fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
+                    Some((self.0)(name).ok_or_else(|| format!("`{name}` is in none of the libraries")))
+                }
+            }
+            let mut find = Granted(|name: &str| imports.iter().find(|i| i.symbol == name).map(|i| dll_base(&i.dll) + name.len() as u64));
             let mut image = vec![0u8; plan.size()];
             plan.write(0x1_4000_0000, &mut image, &mut find).unwrap();
             for (i, name) in plan.slots.iter().enumerate() {
@@ -1469,7 +1078,7 @@ mod tests {
                 assert_eq!(value, want, "{arch} {name}");
             }
             // With no record and no DLL for a name, the link fails by name.
-            let why = plan.write(0x1_4000_0000, &mut vec![0u8; plan.size()], &mut |_| None).map(|_| ()).unwrap_err();
+            let why = plan.write(0x1_4000_0000, &mut vec![0u8; plan.size()], &mut crate::link::finds(|_| None)).map(|_| ()).unwrap_err();
             assert!(why.contains("WSAGetLastError") || why.contains("midiInGetNumDevs"), "{why}");
         }
     }
@@ -1524,7 +1133,7 @@ mod tests {
         let object = call_object();
         let plan = Plan::new(&[&object]).expect("the plan");
         let mut image = vec![0u8; plan.size()];
-        let linked = plan.write(base, &mut image, &mut |name| (name == "rt_fn").then_some((target, true))).expect("the link");
+        let linked = plan.write(base, &mut image, &mut crate::link::finds(|name| (name == "rt_fn").then_some((target, true)))).expect("the link");
         let entry = linked.exports["entry"];
         let insn = u32::from_le_bytes(image[(entry - base) as usize..][..4].try_into().unwrap());
         let words = (((insn & 0x03ff_ffff) << 6) as i32 >> 6) as i64;
@@ -1561,7 +1170,7 @@ mod tests {
             let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, code, &relocs)], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
             let plan = Plan::new(&[&object]).expect("the plan");
             let mut image = vec![0u8; plan.size()];
-            plan.write(base, &mut image, &mut |name| (name == "free").then_some((far, false))).map(|l| (l.stats.stubs, image))
+            plan.write(base, &mut image, &mut crate::link::finds(|name| (name == "free").then_some((far, false)))).map(|l| (l.stats.stubs, image))
         };
         // jne free; call free; jmp free
         let code = [0x0f, 0x85, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0];
@@ -1587,7 +1196,7 @@ mod tests {
         let plan = Plan::new(&[&object]).expect("the plan");
         assert_eq!(plan.undefined().collect::<Vec<_>>(), Vec::<&str>::new());
         let mut image = vec![0u8; plan.size()];
-        plan.write(base, &mut image, &mut |_| None).expect("the image");
+        plan.write(base, &mut image, &mut crate::link::finds(|_| None)).expect("the image");
         assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
     }
 
@@ -1606,7 +1215,7 @@ mod tests {
         );
         let plan = Plan::new(&[&object]).expect("the plan");
         let mut image = vec![0u8; plan.size()];
-        plan.write(base, &mut image, &mut |_| None).expect("the image");
+        plan.write(base, &mut image, &mut crate::link::finds(|_| None)).expect("the image");
         let field = u32::from_le_bytes(image[4..8].try_into().unwrap());
         let table_at = image.windows(32).position(|w| w == table).expect("the table is loaded") as u32;
         assert_eq!(field, table_at.wrapping_sub(8));
@@ -1736,7 +1345,7 @@ mod tests {
         plan.set_tls(7, 0x40);
         let undefined = plan.undefined().map(str::to_string).collect();
         let mut image = vec![0u8; plan.size()];
-        (undefined, plan.write(0x7ff8_1000_0000, &mut image, &mut |_| None).map(|l| l.stats))
+        (undefined, plan.write(0x7ff8_1000_0000, &mut image, &mut crate::link::finds(|_| None)).map(|l| l.stats))
     }
 
     /// Run 25: a dependency's `thread_local!` in an rlib. Native model: rustc's import cell of

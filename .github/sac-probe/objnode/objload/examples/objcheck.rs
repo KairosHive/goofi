@@ -51,7 +51,7 @@ fn main() {
             // A made-up place in the runtime's thread-local arena: what `os::Image::load` sets.
             plan.set_tls(7, 0x40);
             let mut image = vec![0u8; plan.size()];
-            plan.write(base, &mut image, &mut |name| fake.lookup(name)).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
+            plan.write(base, &mut image, &mut objload::link::finds(|name| fake.lookup(name))).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
         })
     };
     match result {
@@ -97,7 +97,7 @@ impl Fake {
     }
 }
 
-impl objload::elf::Host for Fake {
+impl objload::link::Host for Fake {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.lookup(name)
     }
@@ -114,17 +114,8 @@ impl objload::elf::Host for Fake {
     fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
         (self.granted && objload::caps::system_import(name, self.system)).then(|| Ok(self.lookup(name).map_or(0, |f| f.0)))
     }
-}
-
-impl objload::macho::Host for Fake {
-    fn find(&mut self, name: &str) -> Option<(u64, bool)> {
-        self.lookup(name)
-    }
     fn selector(&mut self, _name: &str) -> Option<u64> {
         self.granted.then_some(0x1000)
-    }
-    fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
-        (self.granted && objload::caps::system_import(name, self.system)).then(|| Ok(self.lookup(name).map_or(0, |f| f.0)))
     }
     fn tlv(&mut self, name: &str) -> Option<u64> {
         self.lookup(name).map(|f| f.0)

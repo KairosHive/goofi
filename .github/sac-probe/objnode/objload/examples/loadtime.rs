@@ -5,12 +5,11 @@
 //! line: the rounds' minimum, median and maximum in ms, and the answer of the last round.
 //! `why`: the BROKEN variant, which also builds the reach explanation (`caps::why`) each round,
 //! as a loader that made it on every load would.
-#[cfg(target_os = "linux")]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rt = objload::Runtime::open(&[&args[0]]).expect("the runtime");
     let names: Vec<&str> = if args[1] == "-" { Vec::new() } else { args[1].split(',').collect() };
-    let libs = objload::Libraries::open(&names).expect("the libraries");
+    let libs = objload::Libraries::open(&names, &[]).expect("the libraries");
     let grant = objload::caps::Caps::parse_grant(&args[2]).expect("a grant");
     let mut paths: Vec<_> = std::fs::read_dir(&args[3]).expect("a directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o" || x == "rlib")).collect();
     paths.sort();
@@ -42,9 +41,4 @@ fn main() {
     }
     times.sort_by(f64::total_cmp);
     println!("{} objects :: min {:.2} median {:.2} max {:.2} ms :: {answer}", files.len(), times[0], times[rounds / 2], times[rounds - 1]);
-}
-
-#[cfg(not(target_os = "linux"))]
-fn main() {
-    println!("loadtime: Linux only");
 }
