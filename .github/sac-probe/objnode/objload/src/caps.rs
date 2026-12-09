@@ -344,7 +344,7 @@ fn std_class(rest: &str) -> Option<Class> {
         Some(Class::Processes)
     } else if under(&["env", "sys::env", "sys::args", "sys::paths"]) {
         Some(Class::Environment)
-    } else if under(&["time::SystemTime", "sys::time", "thread::functions::sleep", "thread::functions::sleep_until", "thread::sleep", "thread::sleep_until", "thread::sleep_ms"]) {
+    } else if under(&["time::SystemTime", "sys::time", "sys::pal::windows::time", "thread::functions::sleep", "thread::functions::sleep_until", "thread::sleep", "thread::sleep_until", "thread::sleep_ms"]) {
         Some(Class::Time)
     } else if under(&["time"]) {
         // `Instant` and `Duration`: the monotonic clock every node may read through `now`.
@@ -366,7 +366,8 @@ fn std_class(rest: &str) -> Option<Class> {
     ]) {
         // The calling thread's own handle, id, park and thread-locals start nothing.
         None
-    } else if under(&["thread", "sys::thread"]) {
+    } else if under(&["thread", "sys::thread", "sys::pal::unix::stack_overflow", "sys::pal::windows::stack_overflow"]) {
+        // The stack guard of a thread is a part of its start.
         Some(Class::Threads)
     } else if under(&["io::stdio", "sys::stdio"]) {
         Some(Class::Stdio)
@@ -375,9 +376,14 @@ fn std_class(rest: &str) -> Option<Class> {
     } else if under(&[
         "alloc", "any", "array", "ascii", "backtrace", "borrow", "boxed", "cell", "char", "clone", "cmp", "collections", "convert", "default", "error", "f32", "f64", "ffi", "fmt", "hash",
         "hint", "io", "iter", "marker", "mem", "num", "ops", "option", "panic", "panicking", "path", "pin", "prelude", "ptr", "rc", "result", "rt", "slice", "str", "string", "sync", "task",
-        "vec", "sys::sync", "sys::thread_local", "sys::random", "sys::alloc", "sys::pal::unix::futex", "sys::futex", "sys::os_str", "sys::path", "sys::io", "sys::cmath", "sys::exit_guard",
-        "sys::personality", "sys::backtrace", "sys::pal::windows::compat", "sys_common", "backtrace_rs",
+        "vec", "random", "sys::sync", "sys::thread_local", "sys::random", "sys::alloc", "sys::pal::unix::futex", "sys::pal::unix::sync", "sys::futex", "sys::os_str", "sys::path", "sys::io",
+        "sys::cmath", "sys::exit_guard", "sys::helpers", "sys::personality", "sys::backtrace", "sys::pal::windows::compat", "sys_common", "backtrace_rs",
     ]) {
+        // `sys::pal::unix::sync` is the pthread mutex and condition variable under `std::sync` on
+        // the systems with no futex (macOS).
+        None
+    } else if under(&["sys::IntoInner", "sys::AsInner", "sys::AsInnerMut", "sys::FromInner"]) {
+        // std's own conversion traits: the class is that of the type they convert.
         None
     } else {
         Some(Class::Unknown)
@@ -577,6 +583,16 @@ mod tests {
         assert_eq!(classify("close", System::Linux), Caps::of(Class::Files).with(Class::Network).with(Class::Processes));
         assert_eq!(classify("dlopen", System::Linux), Caps::of(Class::Forbidden));
         assert_eq!(classify("frobnicate", System::Macos), Caps::of(Class::Unknown));
+    }
+
+    #[test]
+    fn locks() {
+        // `std::sync::Mutex` where std has no futex: the pthread lock of macOS.
+        assert_eq!(classify("_RNvMNtNtNtNtNtCsfiKLhsWjRsE_3std3sys3pal4unix4sync5mutexNtB2_5Mutex4lock", System::Macos), Caps::NONE);
+        assert_eq!(rust_name("<std::sys::pal::unix::sync::mutex::Mutex as core::ops::drop::Drop>::drop"), Caps::NONE);
+        assert_eq!(rust_name("<std::sys::pal::unix::stack_overflow::Handler as core::ops::drop::Drop>::drop"), Caps::of(Class::Threads));
+        assert_eq!(rust_name("<std::process::Child as std::sys::IntoInner<std::sys::process::unix::unix::Process>>::into_inner"), Caps::of(Class::Processes));
+        assert_eq!(rust_name("<std::sys::pal::windows::time::WaitableTimer as core::ops::drop::Drop>::drop"), Caps::of(Class::Time));
     }
 
     #[test]
