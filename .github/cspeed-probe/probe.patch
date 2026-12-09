@@ -1,0 +1,284 @@
+diff --git a/deps/cbundle/CNode.rs b/deps/cbundle/CNode.rs
+index 9019dc7..e7eab44 100644
+--- a/deps/cbundle/CNode.rs
++++ b/deps/cbundle/CNode.rs
+@@ -6,6 +6,8 @@
+ //!   3: a panic in the bundle's Rust code after a C call (garbage given to zstd)
+ //!   4, n: n zstd compressions of 1 MiB at level 3 (the speed row); 5, n: n resamples of 1 s
+ //!   6: (r8/J) the whole libsoxr output of test 1, for `objhost ccompare`
++//!   7, n: (r9/Q) n times the 1 MiB input of test 4 alone (the Rust part of the speed row);
++//!   8, n: n zstd compressions as test 4 with one context and one output buffer (no allocation)
+ use probe_sdk::Node;
+ 
+ #[derive(Default)]
+@@ -64,6 +66,22 @@ impl Node for CNode {
+                 vec![n as f32]
+             }
+             6 => csys::soxr_resample(&sine(4800), 48000.0, 44100.0),
++            7 => {
++                let mut n = 0;
++                for _ in 0..rounds {
++                    n = corpus(std::hint::black_box(1024 * 1024)).len();
++                }
++                vec![n as f32]
++            }
++            8 => {
++                let src = corpus(1024 * 1024);
++                let mut zstd = csys::Zstd::new(src.len());
++                let mut n = 0;
++                for _ in 0..rounds {
++                    n = zstd.compress(std::hint::black_box(&src), 3);
++                }
++                vec![n as f32]
++            }
+             _ => {
+                 let src = sine(48000);
+                 let mut n = 0;
+diff --git a/deps/cbundle/csys/lib.rs b/deps/cbundle/csys/lib.rs
+index 0df71e0..a534a0d 100644
+--- a/deps/cbundle/csys/lib.rs
++++ b/deps/cbundle/csys/lib.rs
+@@ -22,6 +22,40 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
+     }
+ }
+ 
++/// r9/Q: one zstd compression context and one output buffer, kept for many compressions.
++pub struct Zstd {
++    ctx: *mut zstd_sys::ZSTD_CCtx,
++    dst: Vec<u8>,
++    len: usize,
++}
++
++impl Zstd {
++    /// A context, and an output buffer for inputs of up to `len` bytes.
++    pub fn new(len: usize) -> Zstd {
++        // SAFETY: answers a new context or null; `compressBound` is a pure function.
++        let (ctx, bound) = unsafe { (zstd_sys::ZSTD_createCCtx(), zstd_sys::ZSTD_compressBound(len)) };
++        assert!(!ctx.is_null(), "zstd: no context");
++        Zstd { ctx, dst: vec![0u8; bound], len }
++    }
++
++    /// `src` (at most the length given to `new`) compressed at `level`: the frame's length.
++    pub fn compress(&mut self, src: &[u8], level: i32) -> usize {
++        assert!(src.len() <= self.len, "zstd: input longer than the length given to `new`");
++        // SAFETY: `dst` has `dst.len()` bytes and the context is live.
++        let n = unsafe { zstd_sys::ZSTD_compressCCtx(self.ctx, self.dst.as_mut_ptr().cast::<c_void>(), self.dst.len(), src.as_ptr().cast::<c_void>(), src.len(), level) };
++        // SAFETY: a pure function of the code.
++        assert!(unsafe { zstd_sys::ZSTD_isError(n) } == 0, "zstd: compress failed");
++        n
++    }
++}
++
++impl Drop for Zstd {
++    fn drop(&mut self) {
++        // SAFETY: the context `new` made, freed once.
++        unsafe { zstd_sys::ZSTD_freeCCtx(self.ctx) };
++    }
++}
++
+ /// One zstd frame decompressed into at most `cap` bytes.
+ pub fn zstd_decompress(src: &[u8], cap: usize) -> Vec<u8> {
+     // SAFETY: as above.
+diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
+index 68b0d8a..b4609a5 100644
+--- a/win/host/src/cdeps.rs
++++ b/win/host/src/cdeps.rs
+@@ -10,6 +10,12 @@
+ //!       (r8/J) one call of each form, and how their numbers compare: BITS (every value has the
+ //!       same bits), ROUNDING (the largest difference is at most <bound> times the largest
+ //!       magnitude, default 1e-5), or DIFFERENT. See `compare` for what equality can mean.
++//!   objhost xbench <libraries> <classes> <runtime> <input> <rounds> <form>...
++//!       (r9/Q) one call of each form per round, the order rotated each round; each form's median
++//!       and its ratio to the first form. A form is `label=obj:<dir>` (objects linked in memory),
++//!       `label=objm:<dir>` (the same with the memory functions of `vcruntime140.dll`) or
++//!       `label=lib:<file>` (a library the system loads), with `@<input>` after it for an input of
++//!       its own (a control with more work). Forms with one input must answer the same.
+ 
+ use crate::probe::{give, read, VTable};
+ use objload::caps::{Caps, Class};
+@@ -20,7 +26,8 @@ pub fn run(args: &[&str]) -> Result<String, String> {
+         ["cbench", libs, grant, rt, node, lib, input, rounds] => cbench(libs, grant, rt, node, lib, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?),
+         ["ccompare", libs, grant, rt, node, lib, input] => ccompare(libs, grant, rt, node, lib, input, "1e-5"),
+         ["ccompare", libs, grant, rt, node, lib, input, bound] => ccompare(libs, grant, rt, node, lib, input, bound),
+-        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound]".into()),
++        ["xbench", libs, grant, rt, input, rounds, ref forms @ ..] => xbench(libs, grant, rt, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?, forms),
++        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound] | objhost xbench <libraries> <classes> <rt> <input> <rounds> <form>...".into()),
+     }
+ }
+ 
+@@ -173,6 +180,113 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
+     Ok(format!("{facts} :: {rounds} rounds of {input_text}, {what} :: {} :: {} :: obj/lib median {:.3}{noisy} :: answer {}", line(0), line(1), median(&times[0]) / median(&times[1]), answers[0]))
+ }
+ 
++// ---- r9/Q begin: many forms of one node in one process ----
++/// One call of each form per round, the order rotated each round: each form's median, minimum,
++/// maximum and spread, and the ratio of its median (and of its minimum) to the first form's.
++fn xbench(libs: &str, grant: &str, rt_path: &str, input_text: &str, rounds: usize, specs: &[&str]) -> Result<String, String> {
++    if rounds < 1 || specs.is_empty() {
++        return Err("at least one round and one form".into());
++    }
++    let rt = objload::Runtime::open(&[rt_path]).map_err(|e| format!("the runtime library: {e}"))?;
++    if let Some(quiet) = rt.symbol("probe_rt_quiet") {
++        // SAFETY: the runtime's `probe_rt_quiet` takes and answers nothing.
++        unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(quiet)() };
++    }
++    let mut memory_rt = None;
++    let mut images = Vec::new();
++    let mut forms: Vec<(String, *const VTable, Vec<f32>, String)> = Vec::new();
++    let mut refused = Vec::new();
++    for spec in specs {
++        let (label, rest) = spec.split_once('=').ok_or_else(|| format!("`{spec}`: not label=kind:path"))?;
++        let (rest, own) = match rest.rsplit_once('@') {
++            Some((r, i)) => (r, input(i)?),
++            None => (rest, input(input_text)?),
++        };
++        let (kind, path) = rest.split_once(':').ok_or_else(|| format!("`{spec}`: not label=kind:path"))?;
++        let (table, facts) = match kind {
++            "obj" | "objm" => {
++                let rt = if kind == "obj" {
++                    &rt
++                } else {
++                    if memory_rt.is_none() {
++                        memory_rt = Some(open_memory(rt_path)?);
++                    }
++                    memory_rt.as_ref().unwrap()
++                };
++                let image = match link(rt, libs, grant, path) {
++                    Ok((image, _)) => image,
++                    Err(e) => {
++                        refused.push(format!("{label}: {e}"));
++                        continue;
++                    }
++                };
++                let s = image.stats();
++                let near = rt.symbol("goofi_rt_c_symbol").map_or(0, |a| a as i64);
++                let place = (image.range().0 as i64 - near) / (1 << 20);
++                let facts = format!("{} relocations, {} stubs, {} runtime and {} C symbols, placed {place} MiB from the runtime", s.relocations, s.stubs, s.from_runtime, s.from_system);
++                let table = vtable(&image)?;
++                images.push(image);
++                (table, facts)
++            }
++            "lib" => (system_library(path)?, "a library the system loads".to_string()),
++            other => return Err(format!("`{spec}`: kind `{other}` is not obj, objm or lib")),
++        };
++        forms.push((label.to_string(), table, own, facts));
++    }
++    let n = forms.len();
++    let mut times = vec![Vec::new(); n];
++    let mut answers = vec![String::new(); n];
++    for round in 0..rounds {
++        for j in 0..n {
++            let k = (round + j) % n;
++            let start = clock();
++            // SAFETY: the tables of the images and the libraries above.
++            let reply = unsafe { calls(forms[k].1, std::slice::from_ref(&forms[k].2))? };
++            times[k].push(clock() - start);
++            answers[k] = reply.join("");
++        }
++    }
++    for k in 1..n {
++        if forms[k].2 == forms[0].2 && answers[k] != answers[0] {
++            return Err(format!("the forms answer differently: {} {} against {} {}", forms[0].0, answers[0], forms[k].0, answers[k]));
++        }
++    }
++    let min = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
++    let max = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
++    let what = if cfg!(unix) { "thread processor time" } else { "wall time" };
++    let mut out = format!("{rounds} rounds of {input_text}, order rotating, {what}");
++    for k in 0..n {
++        let spread = (max(&times[k]) - min(&times[k])) / median(&times[k]) * 100.0;
++        out += &format!(
++            " :: {} ({}{}): median {:.3} ms min {:.3} max {:.3} spread {:.1}% ratio {:.3} (of minimums {:.3})",
++            forms[k].0,
++            forms[k].3,
++            if forms[k].2 == forms[0].2 { String::new() } else { format!(", input {:?}", forms[k].2) },
++            median(&times[k]),
++            min(&times[k]),
++            max(&times[k]),
++            spread,
++            median(&times[k]) / median(&times[0]),
++            min(&times[k]) / min(&times[0]),
++        );
++    }
++    if !refused.is_empty() {
++        out += &format!(" :: REFUSED {}", refused.join(" | "));
++    }
++    Ok(format!("{out} :: answer {}", answers[0]))
++}
++
++#[cfg(windows)]
++fn open_memory(rt: &str) -> Result<objload::Runtime, String> {
++    objload::Runtime::open_memory(&[rt]).map_err(|e| format!("the runtime library: {e}"))
++}
++
++#[cfg(not(windows))]
++fn open_memory(_rt: &str) -> Result<objload::Runtime, String> {
++    Err("`objm`: the memory functions of `vcruntime140.dll` are a Windows form".into())
++}
++// ---- r9/Q end ----
++
+ // ---- r8/J begin: the C objects against the C library form, by what equality can mean ----
+ /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
+ fn numbers(reply: &str) -> Result<Vec<f32>, String> {
+diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
+index 10ef12b..67c2786 100644
+--- a/win/host/src/cfront.rs
++++ b/win/host/src/cfront.rs
+@@ -40,6 +40,35 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+         return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
+     }
+     let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
++    // r10/Q probe: another clang (`OBJHOST_CC_CLANG`, its builtin headers in `OBJHOST_CC_CLANGRES`)
++    // with zig's arguments, zig's MinGW headers and the cc1 choices zig makes (`-O2`, frame
++    // pointers, codeview): the same compile with another LLVM.
++    if mode == "clang" {
++        let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
++        let clang = env("OBJHOST_CC_CLANG").ok_or("goofi cc: OBJHOST_CC_CLANG names no program")?;
++        let res = env("OBJHOST_CC_CLANGRES").ok_or("goofi cc: OBJHOST_CC_CLANGRES names no directory")?;
++        let libc = Path::new(&zig).parent().unwrap_or(Path::new(".")).join("lib/libc/include");
++        let mut argv = Vec::new();
++        for a in zig_args(&zig, rest)? {
++            match a.as_str() {
++                "-target" => {}
++                "x86_64-windows-gnu" => argv.push("--target=x86_64-w64-windows-gnu".to_string()),
++                "aarch64-windows-gnu" => argv.push("--target=aarch64-w64-windows-gnu".to_string()),
++                _ => argv.push(a),
++            }
++        }
++        let arch = if argv.iter().any(|a| a.starts_with("--target=aarch64")) { "aarch64" } else { "x86_64" };
++        let mut head = vec!["-nostdinc".to_string(), "-isystem".into(), res];
++        for d in [format!("{arch}-windows-gnu"), "generic-mingw".into(), format!("{arch}-windows-any"), "any-windows-any".into()] {
++            head.extend(["-isystem".to_string(), libc.join(d).display().to_string()]);
++        }
++        head.extend(["-D__MSVCRT_VERSION__=0xE00", "-D_WIN32_WINNT=0x0a00", "-D__CRT__NO_INLINE", "-DNDEBUG", "-fno-omit-frame-pointer", "-g", "-gcodeview"].map(String::from));
++        head.extend(argv);
++        head.push("-O2".into());
++        log(&format!("clang {clang}"));
++        let status = Command::new(&clang).args(&head).status().map_err(|e| format!("goofi cc: {clang}: {e}"))?;
++        return Ok(status.code().unwrap_or(1));
++    }
+     let system = match mode.as_str() {
+         "zig" => None,
+         "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
+diff --git a/win/host/src/main.rs b/win/host/src/main.rs
+index 3542e5c..a5b471f 100644
+--- a/win/host/src/main.rs
++++ b/win/host/src/main.rs
+@@ -22,6 +22,8 @@
+ //!                                                      dependencies: objects against today's library (cdeps.rs)
+ //!   objhost ccompare <libs> <classes> <rt> <dir> <lib> <input> [bound]  r8/J: how the two forms' numbers
+ //!                                                      compare: BITS, ROUNDING or DIFFERENT (cdeps.rs)
++//!   objhost xbench <libs> <classes> <rt> <input> <rounds> <form>...  r9/Q: many forms of one node,
++//!                                                      their medians and ratios to the first (cdeps.rs)
+ //!   objhost [wrap] <rustc> <args...>                   cargo's RUSTC_WRAPPER: no linker runs (see wrap.rs)
+ //!   goofi-cc|goofi-c++ <compiler arguments>           this program by that file name (a hard link): cargo's
+ //!                                                      CC and CXX, compile only, no link step (cfront.rs)
+@@ -88,7 +90,7 @@ fn main() {
+         #[cfg(feature = "bench")]
+         ["bench-child", ref rest @ ..] => bench::child(rest),
+         ["wrap", ..] => wrap::run(&args[1..]),
+-        ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
++        ["cbench" | "ccompare" | "xbench", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
+     };
