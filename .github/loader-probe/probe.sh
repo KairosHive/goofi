@@ -135,32 +135,41 @@ if [ "$part" = parity ]; then
 fi
 if [ "$part" != parity ] && [ $have_new = 1 ]; then
     case "$part-$(uname -s)" in
-        speed-MINGW* | speed-MSYS* | speed-CYGWIN*)
+        speed-MINGW* | speed-MSYS* | speed-CYGWIN* | steps-MINGW* | steps-MSYS* | steps-CYGWIN* | t1-MINGW* | t1-MSYS* | t1-CYGWIN*)
             # The loader before round 12, for the row of round 12 on Windows x64.
             three=57f7eeb5dd04b7b6f83ab7d8dababa71917a27c2
             mkdir -p "$w/three"
             git -C "$root" fetch -q --depth 1 origin "$three" && git -C "$root" archive "$three" .github/sac-probe/objnode/objload | tar -x -C "$w/three" --strip-components 3
             echo "sources: three: exit=$? $(ls "$w/three")"
             ;;
-        t1-*)
+        first-MINGW* | first-MSYS* | first-CYGWIN*)
+            # The runtime library of `old`: on Windows the thread-local arena is in it.
+            CARGO_TARGET_DIR="$w/old-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/old/win/Cargo.toml" >"$w/old-rt.log" 2>&1
+            echo "build: the runtime library of old: cargo exit=$?"
+            oldrt="$w/old-t/release/probe_rt.dll"
+            ;;
+    esac
+    case "$part" in
+        speed)
+            sources t1 step-1.patch
+            ;;
+        t1)
             sources t1a step-1a.patch
             sources t1b step-1b.patch
             sources t1c step-1c.patch
             sources t1 step-1.patch
             ;;
-        steps-*)
+        first)
+            # The proposed loader with the relocation record of before step 1B.
+            sources n24 loader.patch reloc-24.patch
+            ;;
+        steps)
             sources t1 step-1.patch
             sources t2 loader.patch
             # t2 is the proposed loader with one thread for every read.
             many="$w/t2/objload/src/many.rs"
             sed -i.bak 's/^    processors\.min(8)\.min(n)\.min(weight \/ grain\.max(1))\.max(1)$/    processors.min(n).min(weight \/ grain.max(1)).clamp(1, 1)/' "$many"
             echo "patch: t2: one thread: $(grep -c 'clamp(1, 1)' "$many") line"
-            ;;
-        first-MINGW* | first-MSYS* | first-CYGWIN*)
-            # The runtime library of `old`: on Windows the thread-local arena is in it.
-            CARGO_TARGET_DIR="$w/old-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/old/win/Cargo.toml" >"$w/old-rt.log" 2>&1
-            echo "build: the runtime library of old: cargo exit=$?"
-            oldrt="$w/old-t/release/probe_rt.dll"
             ;;
     esac
     . "$here/speed.sh"

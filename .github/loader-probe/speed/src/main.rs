@@ -10,6 +10,8 @@
 //!       the thread-local place: how many loads of the node, each dropped before the next, have
 //!       a place of their own; how many images that stay have one; the time of a call with a
 //!       place and without. Give it last: it can fill the place of a loader for good.
+//!   `fillold,...` the same with the loader `old` first: the two loaders share the places that
+//!       stay where they are the runtime library's (Windows) or the system's (macOS).
 //! (`+` for the comma of a grant or of a list of libraries). One round more runs first and is
 //! not counted.
 //!
@@ -274,8 +276,9 @@ fn line(row: &str, arm: &str, samples: &[f64], unit: &str, more: &str) {
 fn verdict(row: &str, arms: &[(&str, Vec<f64>)]) {
     let of = |name: &str| arms.iter().find(|a| a.0 == name).map(|a| median(a.1.clone()));
     let (Some(old), Some(new), Some(again)) = (of("old"), of("new"), of("old again")) else { return };
-    if old == 0.0 || new == 0.0 {
-        // A part that this system does not have.
+    if old < 0.001 || new < 0.001 {
+        // A part that this system does not have, or one of some tens of nanoseconds: two
+        // readings of the clock, and no work of a loader between them.
         return;
     }
     let more = of("old, 5 % more calls").map(|m| format!(" | old, 5 % more calls/old {:.3}", m / old)).unwrap_or_default();
@@ -467,7 +470,7 @@ fn fill_arm(row: &str, call: &Call, loader: &mut dyn Loader, objects: &[&[u8]]) 
     Ok(())
 }
 
-fn fill_row(call: &Call, old: &mut Old, new: &mut New) -> Result<(), String> {
+fn fill_row(call: &Call, old_first: bool, old: &mut Old, new: &mut New) -> Result<(), String> {
     let row = format!("fill {}", call.label);
     let files = inputs(Path::new(call.dir))?;
     let objects = old.read(&files)?;
@@ -476,6 +479,12 @@ fn fill_row(call: &Call, old: &mut Old, new: &mut New) -> Result<(), String> {
     new.libraries("-", &files)?;
     old.forget();
     new.forget();
+    // The second arm finds what the first left: places that stay are gone for both where the
+    // two loaders share them (the arena of the runtime library on Windows, the keys of macOS).
+    if old_first {
+        fill_arm(&row, call, old, &slices)?;
+        return fill_arm(&row, call, new, &slices);
+    }
     fill_arm(&row, call, new, &slices)?;
     fill_arm(&row, call, old, &slices)
 }
@@ -574,10 +583,10 @@ fn main() {
                 Ok(rounds) if rounds > 0 => first_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, &mut old, &mut new),
                 _ => Err(format!("`{rounds}` is not a count")),
             },
-            [kind @ ("call" | "fill"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
+            [kind @ ("call" | "fill" | "fillold"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
                 (Ok(calls), Ok(rounds)) if calls > 0 && rounds > 0 => {
                     let call = Call { label, dir, grant: &grant.replace('+', ","), input, calls, rounds };
-                    if kind == "call" { call_row(&call, &mut old, &mut new) } else { fill_row(&call, &mut old, &mut new) }
+                    if kind == "call" { call_row(&call, &mut old, &mut new) } else { fill_row(&call, kind == "fillold", &mut old, &mut new) }
                 }
                 _ => Err(format!("`{calls}` and `{rounds}` are not two counts")),
             },

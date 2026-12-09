@@ -1,0 +1,57 @@
+diff --git a/objload/src/model.rs b/objload/src/model.rs
+index 30e1251..9971692 100644
+--- a/objload/src/model.rs
++++ b/objload/src/model.rs
+@@ -308,8 +308,9 @@ pub(crate) enum Target {
+ pub(crate) struct Reloc {
+     /// The site: an offset in the relocation's section.
+     pub at: u32,
+-    /// The target's index (25 bits), is it a section, `far`, the fix (5 bits).
+-    word: u32,
++    fix: Fix,
++    far: bool,
++    target: Target,
+     pub addend: i64,
+ }
+ 
+@@ -317,36 +318,23 @@ pub(crate) struct Reloc {
+ /// in 25 bits.
+ const MOST: usize = 1 << 25;
+ 
+-const FIXES: [Fix; 32] = {
+-    use Fix::*;
+-    [
+-        Abs64, Abs32, Abs32S, Image32, Rel64, Rel32, Call32, Got32, Minus, Call26, Page21, Adr21, Lo12, Br19, Br14, GotPage, GotLo12, TlvGot32, TlvPage, TlvLo12, TlsGd, TlsLd, TlsDescPage,
+-        TlsDescLo12, TlsDescCall, TlsOff64, TlsOff32, TlsOffHi12, TlsOffLo12, Abs64, Abs64, Abs64,
+-    ]
+-};
+-
+ impl Reloc {
+     /// `far`: the site holds the address of code that is only ever called (an unwind handler):
+     /// when the fix cannot hold an outside address, the address of a far jump to it serves.
+     pub fn new(at: u32, fix: Fix, far: bool, target: Target, addend: i64) -> Reloc {
+-        let (index, section) = match target {
+-            Target::Symbol(i) => (i, 0),
+-            Target::Section(i) => (i, 1),
+-        };
+-        Reloc { at, word: index & (MOST as u32 - 1) | section << 25 | (far as u32) << 26 | (fix as u32) << 27, addend }
++        Reloc { at, fix, far, target, addend }
+     }
+ 
+     pub fn fix(&self) -> Fix {
+-        FIXES[(self.word >> 27) as usize]
++        self.fix
+     }
+ 
+     pub fn far(&self) -> bool {
+-        self.word & 1 << 26 != 0
++        self.far
+     }
+ 
+     pub fn target(&self) -> Target {
+-        let index = self.word & (MOST as u32 - 1);
+-        if self.word & 1 << 25 == 0 { Target::Symbol(index) } else { Target::Section(index) }
++        self.target
+     }
+ }
+ 

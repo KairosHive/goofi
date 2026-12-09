@@ -89,10 +89,10 @@ index 0000000..37888ec
 +done
 +# ---- r13/W end ----
 diff --git a/objload/src/archive.rs b/objload/src/archive.rs
-index 8067709..dd7394e 100644
+index 8067709..d643316 100644
 --- a/objload/src/archive.rs
 +++ b/objload/src/archive.rs
-@@ -17,24 +17,112 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
+@@ -17,24 +17,145 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
      Ok(members(bytes)?.into_iter().filter(|(name, _)| name.ends_with(".o")).collect())
  }
  
@@ -114,25 +114,44 @@ index 8067709..dd7394e 100644
 +
 +/// Read the files of a bundle, in the order of `files`: of an archive (`.rlib`, `.lib`) the
 +/// members whose names end in `.o` when `objects` and its import records when `imports`, in
-+/// one walk; any other file whole, as one object. Many files are read on more than one thread.
++/// one walk; any other file whole, as one object. A long read goes on on more than one thread.
 +/// An error names its file; of two files that fail, the first in the order of `files` is told.
 +pub fn read_files(files: &[std::path::PathBuf], objects: bool, imports: bool) -> Result<Bundle, String> {
-+    let one = |f: &std::path::PathBuf| -> Result<Bundle, String> {
-+        if f.extension().is_some_and(|x| x == "rlib" || x == "lib") {
-+            read(f, objects, imports)
++    // A thread pays for itself with about this much to read (the bundle of a node that uses
++    // tokio is 1 MiB of objects in 21 archives, and is read faster on one thread).
++    const GRAIN: usize = 2 << 20;
++    let one = |i: usize, out: &mut Bundle, ahead: &mut Vec<u8>| -> Result<(), String> {
++        let f = &files[i];
++        let name = f.as_os_str().as_encoded_bytes();
++        if name.ends_with(b".rlib") || name.ends_with(b".lib") {
++            read(f, objects, imports, out, ahead).map_err(|e| format!("{}: {e}", f.display()))?;
 +        } else if objects {
-+            Ok(Bundle { objects: vec![std::fs::read(f).map_err(|e| e.to_string())?], imports: Vec::new() })
-+        } else {
-+            Ok(Bundle::default())
++            out.objects.push(std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?);
 +        }
++        Ok(())
 +    };
-+    // A file is a few system calls and a copy: a thread pays from about four files.
-+    let read = crate::many::each(files.len(), crate::many::threads(files.len(), files.len(), 4), |i| one(&files[i]).map_err(|e| format!("{}: {e}", files[i].display())));
-+    let mut all = Bundle::default();
-+    for part in read {
-+        let part = part?;
-+        all.objects.extend(part.objects);
-+        all.imports.extend(part.imports);
++    let (mut all, mut ahead) = (Bundle::default(), Vec::new());
++    all.objects.reserve(files.len());
++    // One thread reads until what it has read says that the rest is long: the files behind
++    // are taken to hold as much each as the files before.
++    let mut bytes = 0;
++    for i in 0..files.len() {
++        let threads = if bytes < GRAIN { 1 } else { crate::many::threads(files.len() - i, bytes / i * (files.len() - i), GRAIN) };
++        if threads > 1 {
++            let rest = crate::many::each(files.len() - i, threads, |k| {
++                let mut part = Bundle::default();
++                one(i + k, &mut part, &mut Vec::new()).map(|()| part)
++            });
++            for part in rest {
++                let part = part?;
++                all.objects.extend(part.objects);
++                all.imports.extend(part.imports);
++            }
++            break;
++        }
++        let (had, records) = (all.objects.len(), all.imports.len());
++        one(i, &mut all, &mut ahead)?;
++        bytes += all.objects[had..].iter().map(Vec::len).sum::<usize>() + 64 * (all.imports.len() - records);
 +    }
 +    Ok(all)
 +}
@@ -140,16 +159,18 @@ index 8067709..dd7394e 100644
 +/// A file that is read at rising places with jumps between them: each read asks the system
 +/// for the bytes it wants and, after small members, for the bytes behind them as well (an
 +/// import library is thousands of records of some tens of bytes: one read for many).
-+struct Walk {
++struct Walk<'a> {
 +    file: std::fs::File,
 +    /// Where the system reads the file next.
 +    pos: u64,
-+    /// Bytes of the file from `base`, read with an earlier read.
-+    ahead: Vec<u8>,
++    /// `have` bytes of the file from `base`, read with an earlier read. The room is the
++    /// caller's, for all the files it reads.
++    ahead: &'a mut Vec<u8>,
++    have: usize,
 +    base: u64,
 +}
 +
-+impl Walk {
++impl Walk<'_> {
 +    /// Append the `n` bytes of the file at `at` to `data`. When this must read the file, it
 +    /// reads `more` bytes behind them too and keeps them, if `n` is less than `more`.
 +    fn take(&mut self, data: &mut Vec<u8>, mut at: u64, n: u64, more: usize) -> Result<(), String> {
@@ -157,9 +178,9 @@ index 8067709..dd7394e 100644
 +        let mut left = usize::try_from(n).map_err(|_| "a member too large")?;
 +        // Into capacity that is not zeroed first: `read_to_end` writes each byte once.
 +        data.reserve_exact(left);
-+        if at >= self.base && at - self.base < self.ahead.len() as u64 {
++        if at >= self.base && at - self.base < self.have as u64 {
 +            let from = (at - self.base) as usize;
-+            let have = left.min(self.ahead.len() - from);
++            let have = left.min(self.have - from);
 +            data.extend_from_slice(&self.ahead[from..from + have]);
 +            at += have as u64;
 +            left -= have;
@@ -172,11 +193,22 @@ index 8067709..dd7394e 100644
 +            self.pos = at;
 +        }
 +        let got = if left < more {
-+            self.ahead.clear();
-+            self.base = at;
-+            (&mut self.file).take((left + more) as u64).read_to_end(&mut self.ahead).map_err(|e| e.to_string())?;
-+            self.pos = at + self.ahead.len() as u64;
-+            let got = left.min(self.ahead.len());
++            // One call of the system for all of it, where the file has it.
++            let want = left + more;
++            if self.ahead.len() < want {
++                self.ahead.resize(want, 0);
++            }
++            let mut got = 0;
++            while got < left {
++                match self.file.read(&mut self.ahead[got..want]) {
++                    Ok(0) => break,
++                    Ok(n) => got += n,
++                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
++                    Err(e) => return Err(e.to_string()),
++                }
++            }
++            (self.base, self.have, self.pos) = (at, got, at + got as u64);
++            let got = left.min(got);
 +            data.extend_from_slice(&self.ahead[..got]);
 +            got
 +        } else {
@@ -196,13 +228,14 @@ index 8067709..dd7394e 100644
 +/// file. An rlib is mostly its metadata (`lib.rmeta`, 136 of the 158 MB of the GPU bundle's
 +/// rlibs), which the loader never reads; this reads the member headers, the long-name table,
 +/// the objects, and of each other member its first bytes, which say whether it is a record.
-+pub fn read(path: &std::path::Path, objects: bool, imports: bool) -> Result<Bundle, String> {
++/// They go behind what `out` holds. `ahead` is room for the walk.
++fn read(path: &std::path::Path, objects: bool, imports: bool, out: &mut Bundle, ahead: &mut Vec<u8>) -> Result<(), String> {
 +    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
      let len = file.metadata().map_err(|e| e.to_string())?.len();
 -    let mut magic = [0u8; 8];
 -    file.read_exact(&mut magic).map_err(|_| "not an archive (no `!<arch>` header)")?;
 -    if &magic != b"!<arch>\n" {
-+    let mut file = Walk { file, pos: 0, ahead: Vec::new(), base: 0 };
++    let mut file = Walk { file, pos: 0, ahead, have: 0, base: 0 };
 +    let mut head = Vec::new();
 +    if file.take(&mut head, 0, 8.min(len), 0).is_err() || head != b"!<arch>\n" {
          return Err("not an archive (no `!<arch>` header)".into());
@@ -210,7 +243,7 @@ index 8067709..dd7394e 100644
 -    let (mut at, mut long_names, mut out) = (8u64, Vec::new(), Vec::new());
 -    let mut head = [0u8; 60];
 +    // `more`: what a read takes behind the bytes it wants, after a small member.
-+    let (mut at, mut more, mut long_names, mut out) = (8u64, 0usize, Vec::new(), Bundle::default());
++    let (mut at, mut more, mut long_names) = (8u64, 0usize, Vec::new());
      while at < len {
 -        file.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
 -        file.read_exact(&mut head).map_err(|_| "an archive member header is cut short")?;
@@ -219,7 +252,7 @@ index 8067709..dd7394e 100644
          if &head[58..60] != b"`\n" {
              return Err(format!("a bad archive member header at {:#x}", at - 8));
          }
-@@ -45,42 +133,51 @@ pub fn read_objects(path: &std::path::Path) -> Result<Vec<Vec<u8>>, String> {
+@@ -45,45 +166,54 @@ pub fn read_objects(path: &std::path::Path) -> Result<Vec<Vec<u8>>, String> {
              return Err("an archive member is cut short".into());
          }
          let raw = field(0..16)?.to_string();
@@ -296,20 +329,29 @@ index 8067709..dd7394e 100644
 +        more = if size < 4096 { (more * 2).clamp(1 << 12, 1 << 16) } else { 0 };
          at = start + size + (size & 1);
      }
-     Ok(out)
-@@ -216,9 +313,9 @@ mod tests {
+-    Ok(out)
++    Ok(())
+ }
+ 
+ /// Every named member, with its bytes, in archive order; the symbol and long-name tables are
+@@ -212,13 +342,13 @@ mod tests {
+         bsd.extend(member("#1/12", b"zdep.0.o\0\0\0\0OBJ2"));
+         let got = objects(&bsd).unwrap();
+         assert_eq!(got, vec![("zdep.0.o".to_string(), &b"OBJ2"[..])]);
+-        // r8/M: `read_objects` reads the same members from a file, the metadata unread.
++        // r8/M: `read_files` reads the same members from a file, the metadata unread.
          for (name, archive) in [("gnu", &gnu), ("bsd", &bsd)] {
              let path = std::env::temp_dir().join(format!("objload-r8m-{}-{name}.rlib", std::process::id()));
              std::fs::write(&path, archive).unwrap();
 -            let read = super::read_objects(&path);
-+            let read = super::read(&path, true, true);
++            let read = super::read_files(std::slice::from_ref(&path), true, true);
              std::fs::remove_file(&path).unwrap();
 -            assert_eq!(read.unwrap(), objects(archive).unwrap().into_iter().map(|(_, d)| d.to_vec()).collect::<Vec<_>>(), "{name}");
 +            assert_eq!(read.unwrap().objects, objects(archive).unwrap().into_iter().map(|(_, d)| d.to_vec()).collect::<Vec<_>>(), "{name}");
          }
          assert!(objects(b"not an archive").is_err());
          assert!(objects(&gnu[..gnu.len() - 3]).is_err());
-@@ -252,7 +349,73 @@ mod tests {
+@@ -252,7 +382,81 @@ mod tests {
          lib.extend(member("ws2_32.dll/", &raw_dylib));
          lib.extend(member("a.o/", b"OBJ1x"));
          lib.extend(member("lib.rmeta/", b"META"));
@@ -317,24 +359,32 @@ index 8067709..dd7394e 100644
 +        assert_eq!(imports(&lib).unwrap(), vec![want.clone()]);
          assert_eq!(objects(&lib).unwrap().len(), 1);
 +        // r13/W: one walk of the file gives the same objects and the same records, and with
-+        // many files the order of the files; a file that fails is told by its name.
++        // many files the order of the files; a file that fails is told by its name. The files
++        // are 12 MB: the first seven are read on one thread and the rest on more than one.
 +        let dir = std::env::temp_dir().join(format!("objload-r13w-{}", std::process::id()));
 +        std::fs::create_dir_all(&dir).unwrap();
 +        let files: Vec<std::path::PathBuf> = (0..40).map(|i| dir.join(format!("{i:02}.rlib"))).collect();
++        let object = |i: usize| vec![i as u8; 300_000 + i];
 +        for (i, f) in files.iter().enumerate() {
 +            let mut one = lib.clone();
-+            one.extend(member("b.o/", format!("OBJ of {i}").as_bytes()));
++            one.extend(member("b.o/", &object(i)));
 +            std::fs::write(f, one).unwrap();
 +        }
 +        let both = super::read_files(&files, true, true).unwrap();
 +        assert_eq!(both.imports, vec![want; 40]);
-+        assert_eq!(both.objects, (0..40).flat_map(|i| [b"OBJ1x".to_vec(), format!("OBJ of {i}").into_bytes()]).collect::<Vec<_>>());
++        assert!(both.objects == (0..40).flat_map(|i| [b"OBJ1x".to_vec(), object(i)]).collect::<Vec<_>>());
 +        let records = super::read_files(&files, false, true).unwrap();
 +        assert_eq!((records.objects.len(), records.imports.len()), (0, 40));
 +        assert_eq!(super::read_files(&files, true, false).unwrap().imports, vec![]);
-+        std::fs::write(&files[7], b"not an archive").unwrap();
++        // Of two files that fail on the threads, the first in the order is told; and a file
++        // before them.
++        std::fs::write(&files[35], b"not an archive").unwrap();
 +        std::fs::write(&files[31], &lib[..lib.len() - 3]).unwrap();
-+        assert_eq!(super::read_files(&files, true, true).err(), Some(format!("{}: not an archive (no `!<arch>` header)", files[7].display())));
++        for _ in 0..20 {
++            assert_eq!(super::read_files(&files, true, true).err(), Some(format!("{}: an archive member is cut short", files[31].display())));
++        }
++        std::fs::write(&files[3], b"not an archive").unwrap();
++        assert_eq!(super::read_files(&files, true, true).err(), Some(format!("{}: not an archive (no `!<arch>` header)", files[3].display())));
 +        std::fs::remove_dir_all(&dir).unwrap();
 +    }
 +
@@ -367,18 +417,18 @@ index 8067709..dd7394e 100644
 +        lib.extend(member("last.o/", &big(66_000, 13)));
 +        let path = std::env::temp_dir().join(format!("objload-r13w-walk-{}.lib", std::process::id()));
 +        std::fs::write(&path, &lib).unwrap();
-+        let both = super::read(&path, true, true).unwrap();
++        let both = super::read_files(std::slice::from_ref(&path), true, true).unwrap();
 +        assert_eq!(both.objects, objects(&lib).unwrap().into_iter().map(|(_, d)| d.to_vec()).collect::<Vec<_>>());
 +        assert_eq!(both.objects.len(), 4);
 +        assert_eq!(both.imports, imports(&lib).unwrap());
 +        assert_eq!(both.imports.len(), 3000);
-+        assert_eq!(super::read(&path, false, true).unwrap().imports, both.imports);
-+        assert_eq!(super::read(&path, true, false).unwrap().objects, both.objects);
++        assert_eq!(super::read_files(std::slice::from_ref(&path), false, true).unwrap().imports, both.imports);
++        assert_eq!(super::read_files(std::slice::from_ref(&path), true, false).unwrap().objects, both.objects);
 +        // A file cut short is an error, wherever it is cut; the header alone is an archive of
 +        // no member. The reader of the whole file says the same of each.
 +        for (cut, bad) in [(5, true), (8, false), (30, true), (68, true), (70_100, true), (80_000, true), (200_000, true), (lib.len() - 66_001, true), (lib.len() - 1, true)] {
 +            std::fs::write(&path, &lib[..cut]).unwrap();
-+            assert_eq!(super::read(&path, true, true).is_err(), bad, "cut at {cut}");
++            assert_eq!(super::read_files(std::slice::from_ref(&path), true, true).is_err(), bad, "cut at {cut}");
 +            assert_eq!(objects(&lib[..cut]).is_err(), bad, "the whole file, cut at {cut}");
 +        }
 +        std::fs::remove_file(&path).unwrap();
@@ -780,10 +830,37 @@ index b5d06bb..c9db3e1 100644
          let scope = Scope::of(&libs)?;
          let keys: Vec<String> = libs.iter().map(|(full, _)| grants::key(full)).collect();
 diff --git a/objload/src/os/linux/mod.rs b/objload/src/os/linux/mod.rs
-index eb33e7e..8bf67b6 100644
+index eb33e7e..3522e9e 100644
 --- a/objload/src/os/linux/mod.rs
 +++ b/objload/src/os/linux/mod.rs
-@@ -335,8 +335,10 @@ impl Place {
+@@ -214,15 +214,22 @@ impl Host for Live<'_> {
+ 
+ 
+ /// A fresh writable mapping of `len` bytes, below the runtime library when the system has a
+-/// hole there, so that calls into the runtime are direct.
++/// hole there, so that calls into the runtime are direct. The hints go from near to far, the
++/// near ones in small steps: an ARM64 call reaches 128 MiB, and the room below the library is
++/// not all free (the allocator of each thread of the process reserves 64 MiB there).
+ fn map_near(rt: &Runtime, len: usize) -> Result<usize, String> {
+-    const STEP: usize = 64 << 20;
++    const NEAR: usize = 4 << 20;
++    const FAR: usize = 64 << 20;
+     let anon = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+-    let hints = rt.low().into_iter().flat_map(|low| (1..8).filter_map(move |k| low.checked_sub(len + k * STEP)));
++    let below = (1..32).map(|k| k * NEAR).chain((2..8).map(|k| k * FAR));
++    let hints = rt.low().into_iter().flat_map(|low| below.clone().filter_map(move |far| low.checked_sub(len + far)));
+     for hint in hints.chain(std::iter::once(0)) {
+         let hint = hint & !(Format::Elf.grain(here()) - 1);
++        // A hint that is taken fails at once where the system knows `MAP_FIXED_NOREPLACE`;
++        // an older system gives another place, which is given back below.
++        let exact = if hint == 0 { 0 } else { libc::MAP_FIXED_NOREPLACE };
+         // SAFETY: a fresh private mapping; with a hint and no MAP_FIXED it never replaces one.
+-        let at = unsafe { libc::mmap(hint as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE, anon, -1, 0) };
++        let at = unsafe { libc::mmap(hint as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE, anon | exact, -1, 0) };
+         if at == libc::MAP_FAILED {
+             continue;
+         }
+@@ -335,8 +342,10 @@ impl Place {
      /// The template is in the arena already: nothing to do.
      pub(crate) fn publish(&mut self, _space: &Space, _plan: &Plan) {}
  
@@ -882,6 +959,23 @@ index e7570b1..c6363e1 100644
 +        }
      }
  }
+diff --git a/objload/src/os/macos/tls.rs b/objload/src/os/macos/tls.rs
+index 2d7ae99..3024790 100644
+--- a/objload/src/os/macos/tls.rs
++++ b/objload/src/os/macos/tls.rs
+@@ -103,8 +103,10 @@ impl Key {
+         let mut key = 0;
+         // SAFETY: a key with this module's destructor; the checks write and clear its own slot.
+         unsafe {
+-            if libc::pthread_key_create(&mut key, Some(destroy)) != 0 {
+-                return Err(format!("pthread_key_create: {}", std::io::Error::last_os_error()));
++            // The call answers its error; it does not set `errno`.
++            let code = libc::pthread_key_create(&mut key, Some(destroy));
++            if code != 0 {
++                return Err(format!("no key for the node's thread-locals: pthread_key_create: {}", std::io::Error::from_raw_os_error(code)));
+             }
+             // The fast path reads the TSD slot the way dyld's thunk does: check it once.
+             let probe = &key as *const _ as usize;
 diff --git a/objload/src/os/windows/libraries.rs b/objload/src/os/windows/libraries.rs
 index 9cf9638..a0977c1 100644
 --- a/objload/src/os/windows/libraries.rs
@@ -1105,7 +1199,7 @@ index 0000000..531f5eb
 +    }
 +}
 diff --git a/objload/src/plan.rs b/objload/src/plan.rs
-index 418caec..2c052e2 100644
+index 418caec..3b828dd 100644
 --- a/objload/src/plan.rs
 +++ b/objload/src/plan.rs
 @@ -55,8 +55,16 @@ enum Bound {
@@ -1261,9 +1355,9 @@ index 418caec..2c052e2 100644
      }
  }
  
-+/// The threads that read the objects `files`: a megabyte of objects pays for a thread.
++/// The threads that read the objects `files`: 2 MiB of objects pay for a thread.
 +pub fn readers(files: &[&[u8]]) -> usize {
-+    crate::many::threads(files.len(), files.iter().map(|f| f.len()).sum(), 1 << 20)
++    crate::many::threads(files.len(), files.iter().map(|f| f.len()).sum(), 2 << 20)
 +}
 +
  /// Read the objects and bind the global names. The one duplicate rule: a name defined twice

@@ -14,7 +14,8 @@
 #
 # The words that start a line, each followed by `run <n> | <row> | ...`:
 #   SPEED    old, new          every load and call row (part speed)
-#   THREE    three, new        the load rows (part speed, Windows)
+#   THREE    three, new        the load rows (parts speed, steps and t1, Windows)
+#   THREE1   three, t1         the same for the plan's step alone: one thread, as `three` has
 #   STEP1    old, t1           the plan: a name looked up once, no table of bound symbols, a
 #                              relocation record of 16 bytes (part steps); and its four commits
 #                              each alone (part t1):
@@ -24,14 +25,16 @@
 #                              global definition
 #   STEP1D   t1c, t1           a name is looked up once and the symbol keeps the answer; no
 #                              table of bound symbols; a COFF relocation table is one slice
+#   STEPR    n24, new          the proposed loader with a relocation record of 24 bytes (step
+#                              1B taken out of it), and the proposed loader (part first)
 #   STEP2    t1, t2            one walk of an archive, one table of opened libraries for the
 #                              process, one rule for a thread-local place; no threads
 #   STEP3    t2, new           the files of a bundle read and its objects parsed on more than one
 #                              thread
 #   FIRST    old, new          all of a first load, by its parts (part first)
 #   FILL, FILLSTD              the limit of the thread-local place, each in a process of its own
-#   FILL-OLD-RT                the same with the runtime library of `old` (Windows: the arena is
-#                              the runtime library's)
+#   FILLOLD                    the first of them with the loader of `old` first and the runtime
+#                              library of `old` (Windows: the arena is the runtime library's)
 
 # directory, the copy of arm old, the copy of arm new, the features of the program (`a_walk`,
 # `b_walk`: that arm's loader has `archive::read_files`).
@@ -87,10 +90,24 @@ loads=(
     "loadq,small,$d/edit-a,none,-,${SPEED_SMALL:-300}"
     "loadq,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}"
 )
+# small: 5 object files. mid: 16 object files. reach: the node that uses tokio, 16 object files
+# and 21 archives. gpu: 16 object files and about 50 archives.
 firsts=(
     "first,small,$d/edit-a,none,-,${SPEED_SMALL:-300}"
     "first,gpu,$d/gpu-node,$grant,$libs,${SPEED_FIRST:-7}"
+    "first,mid,$d/probe,all,-,${SPEED_SMALL:-300}"
+    "first,reach,$d/reach-tokio,all,$libs,${SPEED_REACH:-40}"
 )
+
+# Windows: the load rows against the loader before round 12.
+three_rows() {
+    if [ -d "$w/three/objload" ]; then
+        speed_build "$w/s0" "$w/three" "$w/new" b_walk
+        speed_runs "$w/s0" THREE "$rt" "${loads[@]}"
+        speed_build "$w/s01" "$w/three" "$w/t1"
+        speed_runs "$w/s01" THREE1 "$rt" "${loads[@]}"
+    fi
+}
 
 if [ "$part" = speed ]; then
     speed_build "$w" "$w/old" "$w/new" b_walk
@@ -98,22 +115,21 @@ if [ "$part" = speed ]; then
         "call,probe,$d/probe,all,0;0.5;2,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
         "call,thread-local,$d/tls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
         "call,std thread-local,$d/probetls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}"
-    if [ -d "$w/three/objload" ]; then
-        speed_build "$w/s0" "$w/three" "$w/new" b_walk
-        speed_runs "$w/s0" THREE "$rt" "${loads[@]}"
-    fi
+    three_rows
 fi
 
 if [ "$part" = steps ]; then
+    three_rows
     speed_build "$w/s1" "$w/old" "$w/t1"
     speed_runs "$w/s1" STEP1 "$rt" "${loads[@]}"
     speed_build "$w/s2" "$w/t1" "$w/t2" b_walk
-    speed_runs "$w/s2" STEP2 "$rt" "${loads[@]}" "${firsts[1]}"
+    speed_runs "$w/s2" STEP2 "$rt" "${loads[@]}" "${firsts[@]:1}"
     speed_build "$w/s3" "$w/t2" "$w/new" a_walk,b_walk
-    speed_runs "$w/s3" STEP3 "$rt" "${loads[@]}" "${firsts[1]}"
+    speed_runs "$w/s3" STEP3 "$rt" "${loads[@]}" "${firsts[@]:1}"
 fi
 
 if [ "$part" = t1 ]; then
+    three_rows
     speed_build "$w/a" "$w/old" "$w/t1a"
     speed_runs "$w/a" STEP1A "$rt" "${loads[@]}"
     speed_build "$w/b" "$w/t1a" "$w/t1b"
@@ -130,8 +146,9 @@ if [ "$part" = first ]; then
     # A fill row can fill the place of a loader for good: a process for each.
     speed_runs "$w" FILL "$rt" "fill,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
     speed_runs "$w" FILLSTD "$rt" "fill,std thread-local,$d/probetls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
-    if [ -n "${oldrt:-}" ]; then
-        echo "speed: runtime library of old $oldrt"
-        speed_runs "$w" FILL-OLD-RT "$oldrt" "fill,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
-    fi
+    speed_build "$w/e" "$w/n24" "$w/new" a_walk,b_walk
+    speed_runs "$w/e" STEPR "$rt" "${loads[@]}"
+    # The loader of `old` first, with its own runtime library where the arena is in it (Windows).
+    echo "speed: runtime library of old ${oldrt:-$rt}"
+    speed_runs "$w" FILLOLD "${oldrt:-$rt}" "fillold,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
 fi
