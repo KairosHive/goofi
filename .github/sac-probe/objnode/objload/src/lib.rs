@@ -42,6 +42,16 @@ pub enum Arch {
     Aarch64,
 }
 
+/// How far from a call its target may lie for the call to be direct, less a margin: `BL` on
+/// AArch64 reaches +-128 MiB, `CALL rel32` on x86-64 +-2 GiB. A target farther away is reached
+/// through a stub (x86-64) or a veneer (AArch64), which costs a load and an indirect branch.
+pub fn call_reach(arch: Arch) -> usize {
+    match arch {
+        Arch::X86_64 => 0x7000_0000,
+        Arch::Aarch64 => 0x0780_0000,
+    }
+}
+
 /// The system whose C names an object may use.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum System {

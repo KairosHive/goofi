@@ -5,8 +5,13 @@
 //! signal node, `goofi_sdk::audio::abi::VTable::process` for an audio node).
 //!
 //!   objhost bench signal|audio <type> --lib <label> <file> --obj <label> <dir> [--rt <runtime>]
-//!       [--obj <label> <dir> ...] [--shape CxN] [--channels N] [--param group.name=value ...]
-//!       [--per N] [--rounds N] [--ms N] [--row <name>]
+//!       [--obj <label> <dir> ...] [--obj-far <label> <dir> ...] [--shape CxN] [--channels N]
+//!       [--param group.name=value ...] [--per N] [--rounds N] [--ms N] [--row <name>]
+//!
+//! `--obj-far` (Windows): the objects at the loader's placement before round 5, within 1.75 GiB
+//! of the runtime and no nearer by intent: on ARM64 every call into the runtime then goes through
+//! a veneer. Each objects form adds its placement to the line: the stubs the image needed and its
+//! distance from the runtime library in MiB.
 //!
 //! The first form is the reference. The first replies of every form are compared bit for bit
 //! before any timing. Then `--rounds` rounds (at least 9): in each round every form runs the same
@@ -53,6 +58,8 @@ struct Args {
 enum Kind {
     Lib,
     Obj,
+    /// The objects at the placement before round 5 (`objload::Image::load_far`).
+    ObjFar,
 }
 
 fn parse(args: &[&str]) -> Result<Args, String> {
@@ -76,8 +83,12 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     let mut next = |what: &str| it.next().map(|s| s.to_string()).ok_or_else(|| format!("{what} needs a value"));
     while let Ok(flag) = next("") {
         match flag.as_str() {
-            "--lib" | "--obj" => {
-                let kind = if flag == "--lib" { Kind::Lib } else { Kind::Obj };
+            "--lib" | "--obj" | "--obj-far" => {
+                let kind = match flag.as_str() {
+                    "--lib" => Kind::Lib,
+                    "--obj" => Kind::Obj,
+                    _ => Kind::ObjFar,
+                };
                 let label = next(&flag)?;
                 a.forms.push((label, kind, next(&flag)?));
             }
@@ -112,6 +123,8 @@ fn parse(args: &[&str]) -> Result<Args, String> {
 struct Entries {
     describe: String,
     entry: *const u8,
+    /// Objects: the stubs the image needed and its distance from the runtime library.
+    placement: Option<String>,
 }
 
 /// A form's symbol lookup: the system's for a library, the image's for objects.
@@ -125,19 +138,27 @@ struct Forms {
 
 impl Forms {
     fn open(&mut self, kind: Kind, path: &str, rt: Option<&str>, entry: &str) -> Result<Entries, String> {
+        let mut placement = None;
         let find: Find<'_> = match kind {
             Kind::Lib => {
                 let lib = system::open(path)?;
                 Box::new(move |name| system::symbol(lib, name))
             }
-            Kind::Obj => {
+            Kind::Obj | Kind::ObjFar => {
                 if self.rt.is_none() {
                     let rt = rt.ok_or("an --obj form needs --rt <runtime library>")?;
                     self.rt = Some(objload::Runtime::open(&[rt]).map_err(|e| format!("the runtime library: {e}"))?);
                 }
                 let files = read(path)?;
                 let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
-                let image = objload::Image::load(&slices, self.rt.as_ref().expect("opened above")).map_err(|e| format!("the link in memory: {e}"))?;
+                let rt = self.rt.as_ref().expect("opened above");
+                let image = match kind {
+                    Kind::ObjFar => far(&slices, rt),
+                    _ => objload::Image::load(&slices, rt),
+                }
+                .map_err(|e| format!("the link in memory: {e}"))?;
+                let from = rt.symbol("goofi_rt_c_symbol").map(|a| (a as usize).abs_diff(image.range().0) >> 20);
+                placement = Some(format!("{} stubs, {} MiB from the runtime", image.stats().stubs, from.map_or("?".into(), |m| m.to_string())));
                 self.images.push(image);
                 let image = self.images.last().expect("pushed above");
                 let names = ["goofi_describe", entry];
@@ -154,8 +175,19 @@ impl Forms {
             }
             CStr::from_ptr(text).to_string_lossy().into_owned()
         };
-        Ok(Entries { describe, entry: find(entry).ok_or_else(|| format!("no `{entry}`"))? })
+        Ok(Entries { describe, entry: find(entry).ok_or_else(|| format!("no `{entry}`"))?, placement })
     }
+}
+
+/// The objects at the placement before round 5: Windows only, where the loader keeps it.
+#[cfg(windows)]
+fn far(slices: &[&[u8]], rt: &objload::Runtime) -> Result<objload::Image, String> {
+    objload::Image::load_far(slices, rt)
+}
+
+#[cfg(not(windows))]
+fn far(_: &[&[u8]], _: &objload::Runtime) -> Result<objload::Image, String> {
+    Err("--obj-far is a Windows form: the placement it keeps is the COFF loader's".into())
 }
 
 /// One object file, or every `.o` file of a directory (one for each codegen unit).
@@ -367,7 +399,7 @@ fn verdict(forms: &[Timed<'_>]) -> &'static str {
     if noisy { "NOISY" } else { "steady" }
 }
 
-fn summary(a: &Args, row: &str, check: &str, forms: &[Timed<'_>], calls: usize, load: String) -> String {
+fn summary(a: &Args, row: &str, check: &str, entries: &[Entries], forms: &[Timed<'_>], calls: usize, load: String) -> String {
     let unit = if a.per > 1.0 { "ns per access" } else { "ns per call" };
     let (rm, rn) = (median(&forms[0].times), min(&forms[0].times));
     let each: Vec<String> = forms
@@ -380,8 +412,13 @@ fn summary(a: &Args, row: &str, check: &str, forms: &[Timed<'_>], calls: usize, 
             format!("{} median {} min {} max {} spread {spread:.1}% {ratio}", f.label, num(md), num(lo), num(hi))
         })
         .collect();
+    let placed: Vec<String> = forms.iter().zip(entries).filter_map(|(f, e)| Some(format!("{} {}", f.label, e.placement.as_ref()?))).collect();
+    let placed = match placed.is_empty() {
+        true => String::new(),
+        false => format!(" :: placement: {}", placed.join(", ")),
+    };
     format!(
-        "row {row} :: {unit}: {} :: {} rounds of {calls} calls each, order rotating :: {check} :: {load} :: {}",
+        "row {row} :: {unit}: {} :: {} rounds of {calls} calls each, order rotating :: {check}{placed} :: {load} :: {}",
         each.join(" | "),
         a.rounds,
         verdict(forms)
@@ -538,7 +575,7 @@ fn signal(a: &Args, entries: &[Entries]) -> Result<String, String> {
         .collect();
     let calls = measure(&mut forms, a.rounds, a.ms, a.per);
     let row = a.row.clone().unwrap_or_else(|| format!("{} {}x{}", a.node, a.shape.0, a.shape.1));
-    Ok(summary(a, &row, &check, &forms, calls, probe.end()))
+    Ok(summary(a, &row, &check, entries, &forms, calls, probe.end()))
 }
 
 /// An audio node behind its C vtable, called as the audio engine's handle calls it: the block's
@@ -694,7 +731,7 @@ fn audio(a: &Args, entries: &[Entries]) -> Result<String, String> {
         .collect();
     let calls = measure(&mut forms, a.rounds, a.ms, a.per);
     let row = a.row.clone().unwrap_or_else(|| format!("{} {}ch", a.node, a.channels));
-    Ok(summary(a, &row, &check, &forms, calls, probe.end()))
+    Ok(summary(a, &row, &check, entries, &forms, calls, probe.end()))
 }
 
 pub fn main(args: &[&str]) -> Result<String, String> {

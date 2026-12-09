@@ -1,20 +1,26 @@
 //! objcheck: link the objects of a directory against made-up addresses, for any target: what a
 //! machine without that target's system can check of the objects rustc makes for it. Every
 //! section, symbol and relocation is one the linker takes; the names wanted from outside.
-//! usage: objcheck <dir of .o> [near|far]
+//! usage: objcheck <dir of .o> [near|old|far]
 //!   near: the runtime 64 MiB above the image (the placement the loader asks for)
+//!   old:  the runtime 1.75 GiB above the image (the Windows placement before round 5: beyond
+//!         the reach of an ARM64 `BL`, within that of `ADRP` and of an x86-64 `rel32`)
 //!   far:  the runtime 6 GiB above the image (beyond the reach of every short form)
 use std::collections::BTreeSet;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let far = args.get(1).is_some_and(|a| a == "far");
+    let mode = args.get(1).map_or("near", |a| a.as_str());
     let mut paths: Vec<_> = std::fs::read_dir(&args[0]).expect("the directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
     paths.sort();
     let files: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).expect("an object")).collect();
     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
     let base = 0x7ff8_1000_0000u64;
-    let start = base + if far { 0x1_8000_0000 } else { 0x400_0000 };
+    let start = base + match mode {
+        "far" => 0x1_8000_0000,
+        "old" => 0x7000_0000,
+        _ => 0x400_0000,
+    };
     let mut fake = Fake { next: start, c: BTreeSet::new(), unknown: BTreeSet::new(), system: objload::System::Linux };
     let head = slices.first().map(|f| &f[..4]).unwrap_or(&[]);
     let result = if head == b"\x7fELF" {

@@ -66,8 +66,10 @@
 #                                              review NAME, then add it to its class there
 #     "FAILED: the link in memory: VirtualProtect: os error N"       the policy refused executable memory
 #     "FAILED: the link in memory: RtlAddFunctionTable ..."          the unwind table was refused
-#     "in reach of the runtime Some(false)"     no free memory within 1.75 GiB of the runtime DLL was found
-#                                              (x64 reaches 2 GiB, ARM64 ADRP 4 GiB; calls go through stubs)
+#     "in reach of the runtime Some(false)"     a call into the runtime DLL is not direct: no free memory was
+#                                              found within the reach of a call (x64 2 GiB, ARM64 `BL` 128 MiB;
+#                                              r5/W). Calls then go through stubs; on ARM64 `stubs` then counts
+#                                              every runtime function the node calls (run 13: 49 for the probe)
 #   On ARM64 the unwind table is 8-byte .pdata entries (packed or .xdata); `stubs` are veneers.
 #     exit=-1073741819 (0xC0000005) or another NTSTATUS: the linked code crashed; the lines before it
 #                                              in the `said` list show the last call that answered
@@ -482,6 +484,7 @@ function ObjBench-Prepare {
         Get-Content "$objBench\host.err" -Tail 6 | ForEach-Object { Say "    $_" }
     }
     Say "objnode bench: prepare took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
+    ObjBenchW-Prepare # r5/W
 }
 
 # Every row once, with the host given. 9 rounds of 100 ms for each form: about 30 s for all rows.
@@ -506,5 +509,118 @@ function ObjBench-Run([string]$when) {
         Try-Run "bench thread_local, mode $mode" { & $exe bench signal TlsCount --lib lib "$objBench\dll\signal_tlscount.dll" --obj obj-emulated "$objBench\obj\signal_tlscount-emu" --row "thread_local, mode $mode" --param "count.mode=$mode" --per 1000000 --shape 1x1 @common }
     }
     Say "objnode bench: the rows took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
+    ObjBenchW-Run $when # r5/W
 }
 # ==== END node speed bench (round 4, agent R) ====
+
+# ---- r5/W begin: what costs the objects time on the audio call of Windows on Arm (round 5, item A)
+# Called by ObjBench-Prepare (ObjBenchW-Prepare, at its end) and by ObjBench-Run (ObjBenchW-Run
+# $when, at its end). The probe nodes are in objnode\bench\nodes: Calls, Copy, Chain, entry.rs.
+# Forms beside `lib` (the reference, today's DLL with VCRUNTIME140.dll) and `obj` (the objects
+# at the loader's placement of round 5: within the reach of a call into goofi_rt.dll):
+#   obj-far     the same objects at the placement before round 5 (1.75 GiB; on ARM64 every call
+#               into goofi_rt.dll goes through a veneer). Run 19 measured this form.
+#   lib-static  today's DLL built with the static C runtime: memcpy and memset are then the same
+#               code in both forms (the objects take goofi_rt.dll's static copy).
+#   obj-entry   objects whose audio entry (`process`) is compiled into the node, as in the DLL.
+#   obj-more    the control: the Chain objects built 5 % longer.
+# Each objects form adds `placement: <form> N stubs, M MiB from the runtime` to its line.
+# EXPECTED (ARM64): placement of `obj` 1 stub (the unwind handler; a node that calls ucrtbase
+#   math adds one for each such function) and under 128 MiB; `obj-far` about 12 to 20 stubs and
+#   about 1700 MiB. x64: both under 2048 MiB, no stub for a runtime function: `obj` and `obj-far`
+#   alike. CONTROL ratio 1.04 to 1.06 on both. What each row decides: see the report r5/W.
+$objBenchW = @(
+    @('Null', 'node-bundles/audio/Null.rs'),
+    @('Gain', 'node-bundles/audio/Gain.rs'),
+    @('Reverb', 'node-bundles/audio/Reverb.rs'),
+    @('BandFilter', 'node-bundles/audio/BandFilter.rs'),
+    @('Calls', '.github/sac-probe/objnode/bench/nodes/Calls.rs'),
+    @('Copy', '.github/sac-probe/objnode/bench/nodes/Copy.rs'),
+    @('Chain', '.github/sac-probe/objnode/bench/nodes/Chain.rs')
+)
+
+# Today's DLL of one audio node file into $out, built in the target directory $target with the
+# RUSTFLAGS given ('' for none), signed. One line.
+function ObjBenchW-Dll([string]$name, [string]$file, [string]$target, [string]$flags, [string]$out) {
+    $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+    $crate = "$objBench\crates\$name"
+    New-Item -ItemType Directory -Force "$crate\src", $out | Out-Null
+    Set-Content "$crate\Cargo.toml" "[package]`nname = `"$name`"`nversion = `"0.0.0`"`nedition = `"2021`"`npublish = false`n`n[lib]`ncrate-type = [`"cdylib`"]`n`n[dependencies]`ngoofi-sdk = { path = `"$repo/backend/goofi-sdk`" }`ngoofi-core = { path = `"$repo/backend/goofi-core`" }`nlibm = `"0.2`"`n`n[profile.release]`nopt-level = 3`ndebug = false`nincremental = true`ncodegen-units = 16`npanic = `"unwind`"`n`n[workspace]"
+    Set-Content "$crate\src\lib.rs" "#[forbid(unsafe_code)]`n#[path = `"$repo/$file`"]`nmod node;`ngoofi_sdk::audio::cdylib!(node, `"audio`", `"bench`");"
+    if (-not (Test-Path "$crate\Cargo.lock")) { Copy-Item "$repo/Cargo.lock" "$crate\Cargo.lock" }
+    if ($flags) { $env:RUSTFLAGS = $flags } else { Remove-Item Env:\RUSTFLAGS -ErrorAction SilentlyContinue }
+    $env:CARGO_TARGET_DIR = $target
+    & cargo build --release --manifest-path "$crate\Cargo.toml" 2>"$out\$name.err" | Out-Null
+    $code = $LASTEXITCODE
+    Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+    $dll = Get-ChildItem $target -Recurse -Filter "$name.dll" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $dll) { return "cargo exit=$code, no file" }
+    Copy-Item $dll.FullName $out -Force
+    $r = Set-AuthenticodeSignature -FilePath "$out\$name.dll" -Certificate (Test-Signer) -HashAlgorithm SHA256
+    "cargo exit=$code, $((Get-Item "$out\$name.dll").Length) bytes, signed: $($r.Status)"
+}
+
+# The objects of one node file with the wrapper tail given, into $dir.
+function ObjBenchW-Obj([string]$name, [string]$file, [string]$dir, [string]$tail) {
+    $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+    $wrapper = "$objBench\wrap-$(Split-Path $dir -Leaf).rs"
+    Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$repo/$file`"]`nmod node;`n$tail"
+    $inc = "$objBench\inc\$(Split-Path $dir -Leaf)"
+    Remove-Item $inc -Recurse -Force -ErrorAction SilentlyContinue
+    ObjNode-Build $wrapper $name "$objnode\goofi-sdk" @('goofi_sdk', 'goofi_core', 'rustfft', 'realfft', 'libm') $dir @('-C', "incremental=$inc")
+}
+
+function ObjBenchW-Prepare {
+    if (-not (Test-Path "$objnode\bin\goofi_rt.dll")) { return }
+    $t0 = Get-Date
+    $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+    $cdylib = 'goofi_sdk::audio::cdylib!(node, "audio", "bench");'
+    foreach ($node in $objBenchW) {
+        $name = "audio_$($node[0].ToLower())"
+        if ($node[1] -like '.github/*') {
+            Say "objnode bench r5/W: today's DLL ${name}.dll: $(ObjBenchW-Dll $name $node[1] "$objBench\tn" '' "$objBench\dll")"
+            Say "objnode bench r5/W: objects of ${name}: $(ObjBenchW-Obj $name $node[1] "$objBench\obj\$name" $cdylib 2>&1)"
+        }
+        if ($node[0] -ne 'Calls' -and $node[0] -ne 'Chain') {
+            Say "objnode bench r5/W: today's DLL ${name}.dll with the static C runtime: $(ObjBenchW-Dll $name $node[1] "$objBench\tns" '-C target-feature=+crt-static' "$objBench\dll-static")"
+        }
+    }
+    $env:GOOFI_BENCH_MORE = '1'
+    try {
+        Say "objnode bench r5/W: CONTROL objects of audio_chain, 5 % longer: $(ObjBenchW-Obj 'audio_chain' $objBenchW[6][1] "$objBench\obj\audio_chain-more" $cdylib 2>&1)"
+    } finally {
+        Remove-Item Env:\GOOFI_BENCH_MORE -ErrorAction SilentlyContinue
+    }
+    $entry = "include!(`"$repo/.github/sac-probe/objnode/bench/nodes/entry.rs`");"
+    foreach ($node in $objBenchW[0..1]) {
+        $name = "audio_$($node[0].ToLower())"
+        Say "objnode bench r5/W: objects of $name with the audio entry in them: $(ObjBenchW-Obj $name $node[1] "$objBench\obj\$name-entry" $entry 2>&1)"
+    }
+    Say "objnode bench r5/W: prepare took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
+}
+
+function ObjBenchW-Run([string]$when) {
+    $exe = "$objnode\bin\objhost-bench.exe"
+    if (-not (Test-Path $exe)) { return }
+    Say "==== ${when}: r5/W, the audio call: placement, C runtime, the entry's place ===="
+    $t0 = Get-Date
+    $common = @('--rt', "$objnode\bin\goofi_rt.dll", '--rounds', '9', '--ms', '100', '--channels', '1')
+    $d = "$objBench\dll"
+    $s = "$objBench\dll-static"
+    $o = "$objBench\obj"
+    Try-Run 'bench r5/W CONTROL Chain' { & $exe bench audio Chain --lib lib "$d\audio_chain.dll" --obj obj-more "$o\audio_chain-more" --row 'CONTROL audio Chain, objects 5 % longer (must be 1.04 to 1.06)' @common }
+    foreach ($node in $objBenchW[0..3]) {
+        $name = "audio_$($node[0].ToLower())"
+        Try-Run "bench r5/W audio $($node[0])" { & $exe bench audio $node[0] --lib lib "$d\$name.dll" --obj obj "$o\$name" --obj-far obj-far "$o\$name" --lib lib-static "$s\$name.dll" --row "r5/W audio $($node[0]) 1ch" @common }
+    }
+    Try-Run 'bench r5/W audio Calls' { & $exe bench audio Calls --lib lib "$d\audio_calls.dll" --obj obj "$o\audio_calls" --obj-far obj-far "$o\audio_calls" --row 'r5/W audio Calls, 256 calls into the SDK' @common }
+    foreach ($spec in @(@('64', '0'), @('256', '0'), @('4096', '0'), @('4096', '2'))) {
+        Try-Run "bench r5/W audio Copy $($spec[0]) at $($spec[1])" { & $exe bench audio Copy --lib lib "$d\audio_copy.dll" --obj obj "$o\audio_copy" --obj-far obj-far "$o\audio_copy" --lib lib-static "$s\audio_copy.dll" --param "copy.floats=$($spec[0])" --param "copy.offset=$($spec[1])" --row "r5/W audio Copy, 16 x $($spec[0]) floats at offset $($spec[1])" @common }
+    }
+    foreach ($node in $objBenchW[0..1]) {
+        $name = "audio_$($node[0].ToLower())"
+        Try-Run "bench r5/W audio $($node[0]), the entry in the objects" { & $exe bench audio $node[0] --lib lib "$d\$name.dll" --obj obj "$o\$name" --obj obj-entry "$o\$name-entry" --row "r5/W audio $($node[0]), the entry in the objects" @common }
+    }
+    Say "objnode bench r5/W: the rows took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
+}
+# ---- r5/W end

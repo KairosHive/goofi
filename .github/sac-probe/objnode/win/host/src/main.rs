@@ -109,7 +109,9 @@ mod probe {
         let s = image.stats();
         let (base, len) = image.range();
         // Mach-O code reaches the runtime only through its offset table and stubs: no reach to ask.
-        let near = if cfg!(target_os = "macos") { None } else { rt.symbol("goofi_rt_c_symbol").map(|a| (a as usize).abs_diff(base) < 0x7000_0000) };
+        // Elsewhere: whether a call into the runtime is direct (ARM64 `BL` 128 MiB, x86-64 2 GiB).
+        let arch = if cfg!(target_arch = "aarch64") { objload::Arch::Aarch64 } else { objload::Arch::X86_64 };
+        let near = if cfg!(target_os = "macos") { None } else { rt.symbol("goofi_rt_c_symbol").map(|a| (a as usize).abs_diff(base) < objload::call_reach(arch)) };
         let facts = format!(
             "linked {} object(s): text {} ro {} rw {} bytes, {} sections, {} relocations, {} symbols of the runtime, {} C symbols, {} pointer slots, {} stubs, {} unwind entries, in reach of the runtime {:?}, {} bytes mapped, pinned {:?}",
             files.len(), s.text, s.ro, s.rw, s.sections, s.relocations, s.from_runtime, s.from_system, s.got_slots, s.stubs, s.unwind_entries, near, len, s.pinned

@@ -43,6 +43,10 @@ jobs:
       - name: Microsoft's Smart App Control audit policy
         if: always()
         run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage msaudit
+      # Last: if Windows takes the switch to enforced Smart App Control, it can stop the runner.
+      - name: Real Smart App Control
+        if: always()
+        run: powershell -ExecutionPolicy Bypass -File .github/sac-probe/sac.ps1 -Stage realsac
 
   # A macOS job of this workflow that waits beside the CI's macOS job of the same push got no
   # runner (runs 7 to 9). This job ends when the CI run of this commit has ended.

@@ -693,6 +693,49 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// The distances from the runtime libraries at which an image is placed, nearest first: the
+/// reach of a call, so that every call into the runtime is direct, then the reach of a 32-bit
+/// relative data address (`rel32` on x86-64, and the bound this loader has always used on ARM64,
+/// where `ADRP` reaches 4 GiB). On ARM64 the first is 128 MiB: an image placed only within the
+/// second calls every runtime function through a veneer. `far` keeps the widest alone: the
+/// placement before round 5, which the bench keeps as its broken variant.
+pub fn windows(arch: Arch, far: bool) -> &'static [usize] {
+    let all: &'static [usize] = match arch {
+        Arch::X86_64 => &[0x7000_0000],
+        Arch::Aarch64 => &[0x0780_0000, 0x7000_0000],
+    };
+    if far { &all[all.len() - 1..] } else { all }
+}
+
+/// The first address, in steps of the allocation grain from the low end, at which `len` bytes
+/// are free and lie within `reach` of every byte of every module (`(base, size)`). `region`
+/// answers the region that holds an address: its base, its size and whether it is free; `take`
+/// claims `len` bytes at an address and answers where it got them.
+pub fn reserve_within(
+    modules: &[(usize, usize)],
+    len: usize,
+    reach: usize,
+    region: &mut dyn FnMut(usize) -> Option<(usize, usize, bool)>,
+    take: &mut dyn FnMut(usize) -> Option<usize>,
+) -> Option<usize> {
+    const GRAIN: usize = 0x1_0000;
+    let low = modules.iter().map(|m| m.0).min()?;
+    let high = modules.iter().map(|m| m.0 + m.1).max()?;
+    let last = (low + reach).saturating_sub(len);
+    let mut at = up(high.saturating_sub(reach).max(GRAIN), GRAIN);
+    while at < last {
+        let (base, size, free) = region(at)?;
+        let end = base + size;
+        if free && at + len <= end {
+            if let Some(p) = take(at) {
+                return Some(p);
+            }
+        }
+        at = up(end.max(at + GRAIN), GRAIN);
+    }
+    None
+}
+
 #[cfg(windows)]
 pub mod os {
     use super::{Plan, PAGE};
@@ -816,39 +859,31 @@ pub mod os {
         }
     }
 
-    /// Committed, zeroed, writable memory within 32-bit reach of every runtime library, so that
-    /// code can name the runtime's data by a relative address. Anywhere, when no such hole exists.
-    fn reserve(rt: &Runtime, len: usize) -> Result<usize, String> {
-        const REACH: usize = 0x7000_0000;
-        const GRAIN: usize = 0x1_0000;
-        let low = rt.modules.iter().map(|m| m.0).min();
-        let high = rt.modules.iter().map(|m| m.0 + m.1).max();
+    /// Committed, zeroed, writable memory as near the runtime libraries as `super::windows`
+    /// allows, nearest window first, so that code calls the runtime directly and names its data
+    /// by a relative address. Anywhere, when no window has a hole.
+    fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
+        let arch = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
+        let windows = super::windows(arch, far);
         // SAFETY: VirtualQuery fills `region`; VirtualAlloc at a free address harms nothing.
-        unsafe {
-            if let (Some(low), Some(high)) = (low, high) {
-                let last = (low + REACH).saturating_sub(len);
-                let mut at = up(high.saturating_sub(REACH).max(GRAIN), GRAIN);
-                while at < last {
-                    let mut region: Region = std::mem::zeroed();
-                    if VirtualQuery(at as *const c_void, &mut region, std::mem::size_of::<Region>()) == 0 {
-                        break;
-                    }
-                    let end = region.base + region.size;
-                    if region.state == MEM_FREE && at + len <= end {
-                        let p = VirtualAlloc(at as *mut c_void, len, MEM_COMMIT_RESERVE, PAGE_READWRITE);
-                        if !p.is_null() {
-                            return Ok(p as usize);
-                        }
-                    }
-                    at = up(end.max(at + GRAIN), GRAIN);
-                }
+        let mut region = |at: usize| unsafe {
+            let mut region: Region = std::mem::zeroed();
+            (VirtualQuery(at as *const c_void, &mut region, std::mem::size_of::<Region>()) != 0).then_some((region.base, region.size, region.state == MEM_FREE))
+        };
+        // SAFETY: as above.
+        let mut take = |at: usize| unsafe { Some(VirtualAlloc(at as *mut c_void, len, MEM_COMMIT_RESERVE, PAGE_READWRITE) as usize).filter(|p| *p != 0) };
+        for reach in windows {
+            if let Some(p) = super::reserve_within(&rt.modules, len, *reach, &mut region, &mut take) {
+                return Ok(p);
             }
-            let p = VirtualAlloc(null_mut(), len, MEM_COMMIT_RESERVE, PAGE_READWRITE);
-            if p.is_null() {
-                return Err(format!("VirtualAlloc of {len} bytes: os error {}", GetLastError()));
-            }
-            Ok(p as usize)
         }
+        // SAFETY: as above.
+        let p = unsafe { VirtualAlloc(null_mut(), len, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
+        if p.is_null() {
+            // SAFETY: no other call in between.
+            return Err(format!("VirtualAlloc of {len} bytes: os error {}", unsafe { GetLastError() }));
+        }
+        Ok(p as usize)
     }
 
     /// PROCESS_DYNAMIC_EH_CONTINUATION_TARGET: flag 1 adds the address, flag 0 removes it.
@@ -915,6 +950,17 @@ pub mod os {
         /// `load`, with the unwind table left out when `unwind` is false: the broken variant of
         /// the panic test, in which Windows cannot walk the node's frames.
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
+            Image::load_placed(objects, rt, unwind, false)
+        }
+
+        /// `load` at the placement before round 5: within 1.75 GiB of the runtime and no
+        /// nearer by intent, so that on ARM64 every call into the runtime goes through a veneer.
+        /// The bench's broken variant of the placement; nothing else uses it.
+        pub fn load_far(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
+            Image::load_placed(objects, rt, true, true)
+        }
+
+        fn load_placed(objects: &[&[u8]], rt: &Runtime, unwind: bool, far: bool) -> Result<Image, String> {
             let mut plan = Plan::new(objects)?;
             let here = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
             if plan.arch != here {
@@ -933,7 +979,7 @@ pub mod os {
                 plan.set_tls(arena.index, p.block_offset());
                 place = Some(p);
             }
-            let base = match reserve(rt, len) {
+            let base = match reserve(rt, len, far) {
                 Ok(base) => base,
                 Err(e) => {
                     drop(place);
@@ -1032,5 +1078,93 @@ pub mod os {
                 VirtualFree(self.base as *mut c_void, self.len, MEM_DECOMMIT);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One ARM64 COFF object: `entry` is `bl rt_fn; ret`, and `rt_fn` is a function of the runtime.
+    fn call_object() -> Vec<u8> {
+        let (text, reloc, symtab) = (20 + 40, 20 + 40 + 8, 20 + 40 + 8 + 10);
+        let mut o = Vec::new();
+        o.extend(MACHINE_ARM64.to_le_bytes());
+        o.extend(1u16.to_le_bytes());
+        o.extend(0u32.to_le_bytes());
+        o.extend((symtab as u32).to_le_bytes());
+        o.extend(3u32.to_le_bytes());
+        o.extend(0u32.to_le_bytes());
+        o.extend(b".text\0\0\0");
+        for v in [0u32, 0, 8, text as u32, reloc as u32, 0] {
+            o.extend(v.to_le_bytes());
+        }
+        o.extend(1u16.to_le_bytes());
+        o.extend(0u16.to_le_bytes());
+        o.extend((SCN_CODE | SCN_EXECUTE | 0x4000_0000 | 0x30_0000).to_le_bytes());
+        o.extend(0x9400_0000u32.to_le_bytes());
+        o.extend(0xd65f_03c0u32.to_le_bytes());
+        o.extend(0u32.to_le_bytes());
+        o.extend(1u32.to_le_bytes());
+        o.extend(arm::BRANCH26.to_le_bytes());
+        for (name, section, class) in [(b".text\0\0\0", 1i16, 3u8), (b"rt_fn\0\0\0", 0, CLASS_EXTERNAL), (b"entry\0\0\0", 1, CLASS_EXTERNAL)] {
+            o.extend(name);
+            o.extend(0u32.to_le_bytes());
+            o.extend(section.to_le_bytes());
+            o.extend(0x20u16.to_le_bytes());
+            o.push(class);
+            o.push(0);
+        }
+        o.extend(4u32.to_le_bytes());
+        o
+    }
+
+    /// Where the placement puts an image of `len` bytes for a runtime library of 6 MiB at
+    /// `rt`, in an address space that is free but for that library: the first hole of the
+    /// nearest window, as `os::reserve` asks Windows.
+    fn place(arch: Arch, rt: usize, len: usize, far: bool) -> usize {
+        let modules = [(rt, 0x60_0000)];
+        let mut region = |at: usize| Some(if at < rt { (0, rt, true) } else if at < rt + 0x60_0000 { (rt, 0x60_0000, false) } else { (rt + 0x60_0000, usize::MAX / 2, true) });
+        let mut take = Some;
+        windows(arch, far).iter().find_map(|reach| reserve_within(&modules, len, *reach, &mut region, &mut take)).expect("a hole")
+    }
+
+    /// Link the call object at `base` against `rt_fn` at `target`: the stubs it needed and the
+    /// address its `bl` reaches.
+    fn link(base: u64, target: u64) -> (usize, u64) {
+        let object = call_object();
+        let plan = Plan::new(&[&object]).expect("the plan");
+        let mut image = vec![0u8; plan.size()];
+        let linked = plan.write(base, &mut image, &mut |name| (name == "rt_fn").then_some((target, true))).expect("the link");
+        let entry = linked.exports["entry"];
+        let insn = u32::from_le_bytes(image[(entry - base) as usize..][..4].try_into().unwrap());
+        let words = (((insn & 0x03ff_ffff) << 6) as i32 >> 6) as i64;
+        (linked.stats.stubs, (entry as i64 + words * 4) as u64)
+    }
+
+    /// ARM64: the image lies within the reach of `BL` of the whole runtime library, so a call
+    /// into the runtime is direct. Before round 5 the window was 1.75 GiB from its low end,
+    /// and every call went through a veneer (run 13: 49 stubs for the probe node).
+    #[test]
+    fn arm64_calls_into_the_runtime_are_direct() {
+        let rt = 0x7ffa_4000_0000usize;
+        let target = rt as u64 + 0x5f_0000;
+        let base = place(Arch::Aarch64, rt, 0x1_0000, false);
+        assert!(base.abs_diff(rt) <= crate::call_reach(Arch::Aarch64), "the image is {} MiB from the runtime", base.abs_diff(rt) >> 20);
+        assert_eq!(link(base as u64, target), (0, target), "a direct `bl` to the runtime");
+        // The broken variant the bench keeps: the widest window alone, a veneer for each call.
+        let far = place(Arch::Aarch64, rt, 0x1_0000, true);
+        let (stubs, reached) = link(far as u64, target);
+        assert_eq!(stubs, 1);
+        assert_ne!(reached, target, "the call lands on the veneer");
+    }
+
+    /// x86-64 keeps its one window: a `rel32` call reaches 2 GiB, so the image placed there
+    /// already calls the runtime directly.
+    #[test]
+    fn x86_64_keeps_its_window() {
+        assert_eq!(windows(Arch::X86_64, false), &[0x7000_0000]);
+        let rt = 0x7ffa_4000_0000usize;
+        assert!(place(Arch::X86_64, rt, 0x1_0000, false).abs_diff(rt) <= crate::call_reach(Arch::X86_64));
     }
 }

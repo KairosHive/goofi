@@ -936,5 +936,15 @@ Source: "{#Bin}\probe-signed.exe"; DestDir: "{app}"
     }
 }
 
+'realsac' {
+    # Loaded here alone: a defect of this file must not end another stage.
+    try {
+        . "$here\realsac\realsac.ps1"
+        RealSac-Run
+    } catch {
+        Say "realsac: FAILED :: $($_ | Out-String)"
+    }
+}
+
 default { Say "unknown stage $Stage"; exit 2 }
 }

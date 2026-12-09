@@ -164,6 +164,7 @@ EOF
     echo "bench: cargo build of objhost with the bench mode: exit=$?"
     tail -3 "$BENCH_WORK/host.log"
     cp "$BENCH_WORK/th/release/objhost" "$BENCH_WORK/objhost-bench" 2>/dev/null || cp "$(find "$BENCH_WORK/th" -name objhost -type f -perm -u+x | head -1)" "$BENCH_WORK/objhost-bench"
+    bench_w_prepare # r5/W
     echo "bench: prepare took $(($(date +%s) - t0)) s"
 }
 
@@ -194,7 +195,81 @@ bench_run() {
         echo "[bench $label] $("$host" bench signal TlsCount --rt "$rt" "${tls[@]}" --row "thread_local, mode $mode" --param "count.mode=$mode" --per 1000000 \
             --rounds "$rounds" --ms "$ms" --shape 1x1 2>&1 | tr '\n' ' ') exit=$?"
     done
+    bench_w_run "$work" "$host" # r5/W
 }
+
+# ---- r5/W begin: what costs the objects time on the audio call (round 5, item A)
+# Probe nodes of `nodes/`: Calls (256 calls into the SDK in each block), Copy (16 `memcpy` of
+# `copy.floats` floats), Chain (the control: GOOFI_BENCH_MORE makes it 5 % longer), and the audio
+# entry compiled into the objects (`nodes/entry.rs`). Windows adds the forms `obj-far` (the
+# placement before round 5) and `lib-static` (today's DLL with the static C runtime).
+bench_w_nodes() {
+    printf '%s\n' Calls Copy Chain
+}
+
+# The objects of one node file with the wrapper tail given (the SDK's cdylib! or entry.rs) and
+# extra variables in the compiler's empty environment.
+bench_w_obj() {
+    local file="$1" name="$2" out="$3" tail="$4"
+    shift 4
+    local wrapper="$BENCH_WORK/wrap/$(basename "$out").rs" sdk="$BENCH_WORK/sdk" ext=() mac=()
+    mkdir -p "$BENCH_WORK/wrap"
+    printf '#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\n%s\n' "$file" "$tail" >"$wrapper"
+    for crate in goofi_sdk goofi_core rustfft realfft libm; do
+        ext+=(--extern "$crate=$(ls "$sdk"/lib$crate-*.rlib | head -1)")
+    done
+    [ "$(uname -s)" = Darwin ] && mac=(-C llvm-args=--emit-dwarf-unwind=always)
+    rm -rf "$out" "$BENCH_WORK/inc/$(basename "$out")"
+    mkdir -p "$out" "$BENCH_WORK/inc"
+    env -i HOME="$HOME" PATH="$BENCH_SYSROOT/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent RUSTC_BOOTSTRAP=1 "$@" \
+        "$BENCH_SYSROOT/bin/rustc" --edition 2021 --crate-name "$name" --crate-type cdylib --emit=obj \
+        -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C "incremental=$BENCH_WORK/inc/$(basename "$out")" \
+        ${mac[@]+"${mac[@]}"} "${ext[@]}" -L "dependency=$sdk" --out-dir "$out" "$wrapper"
+}
+
+bench_w_prepare() {
+    local ext node name file cdylib='goofi_sdk::audio::cdylib!(node, "audio", "bench");'
+    ext="$(bench_lib_ext)"
+    for node in $(bench_w_nodes); do
+        file="$bench_dir/nodes/$node.rs"
+        name="audio_$(echo "$node" | tr 'A-Z' 'a-z')"
+        bench_crate audio "$file" "$name" "$BENCH_WORK/crates/$name"
+        CARGO_TARGET_DIR="$BENCH_WORK/tn" cargo build --release --manifest-path "$BENCH_WORK/crates/$name/Cargo.toml" >"$BENCH_WORK/lib-$name.log" 2>&1
+        echo "bench: cargo build of today's library $name: exit=$?"
+        cp "$(find "$BENCH_WORK/tn" -name "lib$name.$ext" -type f | head -1)" "$BENCH_WORK/lib/" || echo "bench: no lib$name.$ext under $BENCH_WORK/tn"
+        bench_w_obj "$file" "$name" "$BENCH_WORK/obj/$name" "$cdylib" 2>"$BENCH_WORK/obj-$name.log"
+        echo "bench: rustc --emit=obj $name: exit=$? $(ls "$BENCH_WORK/obj/$name" | grep -c '\.o$') objects"
+    done
+    bench_w_obj "$bench_dir/nodes/Chain.rs" audio_chain "$BENCH_WORK/obj/audio_chain-more" "$cdylib" GOOFI_BENCH_MORE=1 2>"$BENCH_WORK/obj-chain-more.log"
+    echo "bench: CONTROL Chain, 5 % longer: exit=$?"
+    for node in Null Gain; do
+        name="audio_$(echo "$node" | tr 'A-Z' 'a-z')"
+        bench_w_obj "$bench_repo/node-bundles/audio/$node.rs" "$name" "$BENCH_WORK/obj/$name-entry" "include!(\"$bench_dir/nodes/entry.rs\");" 2>"$BENCH_WORK/obj-$name-entry.log"
+        echo "bench: $name with the audio entry in the objects: exit=$?"
+    done
+}
+
+bench_w_run() {
+    local work="$1" host="$2" ms="${BENCH_MS:-100}" rounds="${BENCH_ROUNDS:-9}" ext label rt
+    ext="$(bench_lib_ext)"
+    label="$(basename "$host")"
+    rt="$work/libgoofi_rt.$ext"
+    w_row() {
+        local type="$1" name="$2" row="$3"
+        shift 3
+        echo "[bench $label] $("$host" bench audio "$type" --rt "$rt" --lib lib "$work/lib/lib$name.$ext" --row "$row" --rounds "$rounds" --ms "$ms" --channels 1 "$@" 2>&1 | tr '\n' ' ') exit=$?"
+    }
+    w_row Chain audio_chain 'CONTROL audio Chain, objects 5 % longer (must be 1.04 to 1.06)' --obj obj-more "$work/obj/audio_chain-more"
+    w_row Calls audio_calls 'audio Calls, 256 calls into the SDK' --obj obj "$work/obj/audio_calls"
+    local spec
+    for spec in '64 0' '256 0' '4096 0' '4096 2'; do
+        set -- $spec
+        w_row Copy audio_copy "audio Copy, 16 x $1 floats at offset $2" --obj obj "$work/obj/audio_copy" --param "copy.floats=$1" --param "copy.offset=$2"
+    done
+    w_row Null audio_null 'audio Null, the entry in the objects' --obj obj "$work/obj/audio_null" --obj obj-entry "$work/obj/audio_null-entry"
+    w_row Gain audio_gain 'audio Gain, the entry in the objects' --obj obj "$work/obj/audio_gain" --obj obj-entry "$work/obj/audio_gain-entry"
+}
+# ---- r5/W end
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     case "${1:-}" in
