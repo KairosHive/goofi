@@ -1,0 +1,80 @@
+#!/bin/bash
+# r11/U: the loader probe. A study, not a gate: the node cases of the object loader, the same
+# list and the same lines on Linux, Windows and macOS, for today's loader and for the one loader
+# that replaces its three parallel ones.
+#
+# The script copies .github/sac-probe/objnode twice. `old` gets tooling.patch alone: the test
+# driver `parity` (objnode/win/parity), `objhost reload` and the node of the reload case. `new`
+# gets tooling.patch and loader.patch (the proposed loader), when that file exists. Each copy is
+# built with one cargo call and its `parity` runs every case five times.
+#
+# How to read the output:
+#   OLD PARITY <case> | x5 | exit=<code> | <answer>     a case of today's loader
+#   NEW PARITY ...                                      the same case of the proposed loader
+#   PARITY-DIFF ...                                     a line of one log that the other does not have
+#   PARITY-SAME <n> lines equal, <m> differ             the verdict of this runner
+# An answer holds no address, size, time or path, so the logs of two runners compare line by
+# line as well. `speed` (the second part) times both loaders in one process: see speed/.
+set -u
+part="${1:-parity}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+tmp="${RUNNER_TEMP:?this script runs on a CI runner}"
+tmp="$(cygpath -m "$tmp" 2>/dev/null || echo "$tmp")"
+w="$tmp/lp"
+rm -rf "$w"
+mkdir -p "$w"
+case "$(uname -s)" in
+    # A static C runtime for the host and the runtime library: Windows does not ship VCRUNTIME140.dll.
+    MINGW* | MSYS* | CYGWIN*) hostflags='-C target-feature=+crt-static' ;;
+    *) hostflags='' ;;
+esac
+echo "machine: $(uname -sm); $(rustc -V); $(cargo -V)"
+
+# name, then the patches of this directory to apply to the copy.
+prepare() {
+    local name="$1" p start
+    shift
+    cp -R "$root/.github/sac-probe/objnode" "$w/$name"
+    rm -rf "$w/$name/win/target" "$w/$name/bench/target"
+    for p in "$@"; do
+        (cd "$w/$name" && git apply --whitespace=nowarn "$here/$p")
+        echo "patch: $name: git apply $p exit=$?"
+    done
+    start=$(date +%s)
+    CARGO_TARGET_DIR="$w/$name-t" RUSTFLAGS="$hostflags" cargo build --release --manifest-path "$w/$name/win/Cargo.toml" >"$w/$name-build.log" 2>&1
+    echo "build: $name: cargo exit=$? in $(($(date +%s) - start)) s"
+    tail -3 "$w/$name-build.log" | sed 's/^/    /'
+}
+
+run_parity() {
+    local name="$1" label="$2" start
+    start=$(date +%s)
+    "$w/$name-t/release/parity" "$w/$name" "$w/$name-w" >"$w/$name.log" 2>"$w/$name.err"
+    echo "parity: $name: exit=$? in $(($(date +%s) - start)) s"
+    sed "s/^/$label /" "$w/$name.log"
+    tail -5 "$w/$name.err" | sed "s/^/$label stderr: /"
+}
+
+prepare old tooling.patch
+have_new=0
+if [ -s "$here/loader.patch" ]; then
+    have_new=1
+    prepare new tooling.patch loader.patch
+fi
+
+if [ "$part" = parity ]; then
+    run_parity old OLD
+    if [ $have_new = 1 ]; then
+        run_parity new NEW
+        grep '^PARITY' "$w/old.log" >"$w/old.parity"
+        grep '^PARITY' "$w/new.log" >"$w/new.parity"
+        diff "$w/old.parity" "$w/new.parity" | grep '^[<>]' | sed 's/^</PARITY-DIFF old:/; s/^>/PARITY-DIFF new:/'
+        same=$(comm -12 <(sort "$w/old.parity") <(sort "$w/new.parity") | wc -l | tr -d ' ')
+        differ=$(diff "$w/old.parity" "$w/new.parity" | grep -c '^[<>]')
+        echo "PARITY-SAME $same lines equal, $differ differ"
+    fi
+fi
+if [ "$part" = speed ] && [ -x "$here/speed.sh" ]; then
+    . "$here/speed.sh"
+fi

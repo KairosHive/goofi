@@ -1,7 +1,8 @@
 name: C speed probe
 
-# A study, not a gate (r9/Q): why the C code of a dependency is slower on Windows x64 as zig
-# objects linked in memory than as today's DLL that cargo and MSVC build, and what closes the gap.
+# A study, not a gate (r11/W): the C code of a node's dependencies with ONE rule on every OS, the
+# bundled zig, against today's library that cargo and the runner's own C compiler build (MSVC on
+# Windows, gcc on Linux, Apple clang on macOS): the speed rows, the answers, the study bundles.
 # It builds .github/sac-probe/objnode with .github/cspeed-probe/objnode.patch applied to a copy.
 # Removed when the study ends.
 on:
@@ -12,12 +13,8 @@ on:
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: powershell
-
 jobs:
-  speed:
+  windows:
     strategy:
       fail-fast: false
       matrix:
@@ -26,10 +23,30 @@ jobs:
           - { os: windows-2025, part: b }
           - { os: windows-11-arm, part: arm }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
     env:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v7
       - name: Forms of the C bundle, timed in one process
         run: powershell -ExecutionPolicy Bypass -File .github/cspeed-probe/probe.ps1 -Part ${{ matrix.part }}
+
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+      - name: Forms of the C bundle, timed in one process
+        run: bash .github/cspeed-probe/probe.sh
