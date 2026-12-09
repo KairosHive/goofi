@@ -1,3 +1,39 @@
+diff --git a/deps/objgpu-fragment.ps1 b/deps/objgpu-fragment.ps1
+index f6fcb82..686800d 100644
+--- a/deps/objgpu-fragment.ps1
++++ b/deps/objgpu-fragment.ps1
+@@ -158,8 +158,11 @@ function ObjGpu-Run([string]$when, [string]$hostExe, [string]$rt) {
+ # objhost loadtime prints `LOADTIME <ms> :: <phase> <ms>, ...`: read, directives, parse, symbols,
+ # mark (the reach mark), classify (the gate), place, map, relocate, protect, entry. libtime is
+ # today's form: LoadLibraryExW and GetProcAddress of the DLL. loadtwice loads twice in one process
+-# through the memo (objload::cache::Memo). Windows has no change time that its owner cannot set,
+-# so the memo has no key there and the second load is a first load again. Test 4 without
++# through the memo (objload::cache::Memo). r11/U: the owner of a Windows file can set each of its
++# times, so the memo's key holds the file's update sequence number, which the file system takes
++# from the volume's change journal. On a volume with no active journal (`fsutil usn queryjournal`
++# answers error 1179; the work volume D: of a hosted runner is one) a file has no such stamp: the
++# memo has no key there and the second load is a first load again. Test 4 without
+ # OBJGPU_LIB answers at once (an error of the node), so the call costs nothing.
+ # EXPECTED (INFERENCE: not run on Windows), each line x5, with no policy and enforced:
+ #   [objgpu r8/M: first load, the phases (objects)] exit=0 :: LOADTIME N ms :: libraries N, read N,
+@@ -169,10 +172,14 @@ function ObjGpu-Run([string]$when, [string]$hostExe, [string]$rt) {
+ #   [objgpu r8/M: today's form, open and entry (libtime)] no policy: exit=0 :: LOADTIME N ms ::
+ #       open N, entry N :: call [4.0] -> Err("panic: OBJGPU_LIB: ..."); enforced: exit=1 ::
+ #       FAILED: Windows did not load ...gpu-control.dll
+-#   [objgpu r8/M: two loads in one process (loadtwice)] exit=0 :: two LOADTIME lines with all the
+-#       phases, each `memo not kept (no key: ...)`, and the same reply
++#   [objgpu r8/M: two loads in one process (loadtwice)] exit=0 :: on a volume with a change
++#       journal the first LOADTIME line with all the phases and `memo kept`, the second
++#       `LOADTIME N ms :: libraries N, key N, entry N :: memo used`, and the same reply; on a
++#       volume without one two LOADTIME lines with all the phases, each
++#       `memo not kept (no key: ...)`
+ #   [objgpu r8/M: BROKEN two loads, the second with a grant without environment] exit=0 :: the
+-#       first LOADTIME line, then REFUSED: the node asks for environment (...) :: memo missed
++#       first LOADTIME line, then REFUSED: the node asks for environment (...) :: memo used
++#       (without a journal: memo missed)
+ # Time: Linux x86-64 loads this bundle in 75 to 125 ms; the part takes well under a minute.
+ function ObjGpu-LoadTime([string]$when, [string]$hostExe, [string]$rt) {
+     $dir = "$objnode\$when-gpu"
 diff --git a/objload/examples/loadtime.rs b/objload/examples/loadtime.rs
 index 2f3ebd1..2080da1 100644
 --- a/objload/examples/loadtime.rs
@@ -575,7 +611,7 @@ index af95670..66e27fd 100644
  
  #[cfg(test)]
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index cacc9f9..96e24bd 100644
+index cacc9f9..a59a45c 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
 @@ -180,7 +180,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
@@ -689,7 +725,7 @@ index cacc9f9..96e24bd 100644
              };
              let at = self.slot_base + i * 8;
              image[at..at + 8].copy_from_slice(&addr.to_le_bytes());
-@@ -775,10 +771,11 @@ impl<'a> Plan<'a> {
+@@ -775,19 +771,17 @@ impl<'a> Plan<'a> {
                              break Target::Inside(base + (self.slot_base + i * 8) as u64);
                          }
                          let i = self.outside.iter().position(|n| *n == symbol.name).ok_or("an undefined symbol that the plan does not list")?;
@@ -705,7 +741,17 @@ index cacc9f9..96e24bd 100644
                          }
                      };
                      let mut stub = |i: usize, addr: u64, image: &mut [u8]| {
-@@ -917,7 +914,8 @@ impl<'a> Plan<'a> {
+                         *stubs[i].get_or_insert_with(|| {
+                             let at = self.stub_base + i * STUB;
+-                            image[at..at + 8].copy_from_slice(match self.arch {
+-                                Arch::X86_64 => &[0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x0b],
+-                                Arch::Aarch64 => &a64::VENEER,
+-                            });
++                            image[at..at + 8].copy_from_slice(crate::far_jump(self.arch));
+                             image[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
+                             base + at as u64
+                         })
+@@ -917,7 +911,8 @@ impl<'a> Plan<'a> {
          let mut exports = HashMap::new();
          for (name, &(o, s)) in &self.defs {
              let in_tls = self.objects[o].symbols[s].as_ref().is_some_and(|sym| self.objects[o].sections[sym.section as usize - 1].zone == Zone::Tls);
@@ -715,7 +761,7 @@ index cacc9f9..96e24bd 100644
                  continue;
              }
              if let Ok(addr) = self.inside(base, o, s) {
-@@ -935,7 +933,15 @@ impl<'a> Plan<'a> {
+@@ -935,7 +930,15 @@ impl<'a> Plan<'a> {
          stats.relocations = relocations;
          stats.stubs = stubs.iter().flatten().count();
          stats.pinned = self.outside.iter().chain(&self.slots).filter_map(|n| crate::outlives(n)).min().map(str::to_string);
@@ -726,13 +772,13 @@ index cacc9f9..96e24bd 100644
 +            .iter()
 +            .flat_map(|o| o.symbols.iter().flatten().map(move |s| (o, s)))
 +            .filter(|(o, s)| s.function && s.section > 0 && o.sections.get(s.section as usize - 1).is_some_and(|t| t.zone == Zone::Text))
-+            .map(|(o, s)| (base + o.sections[s.section as usize - 1].at as u64 + s.value as u64, 0, s.name.to_string()))
++            .map(|(o, s)| (base + o.sections[s.section as usize - 1].at as u64 + s.value as u64, 0, s.name))
 +            .collect();
 +        Ok(Linked { exports, tables: Tables { pdata: self.pdata, ehcont, ..Tables::default() }, functions, stats })
      }
  }
  
-@@ -999,410 +1005,6 @@ pub fn reserve_within(
+@@ -999,410 +1002,6 @@ pub fn reserve_within(
      None
  }
  
@@ -1143,7 +1189,7 @@ index cacc9f9..96e24bd 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -1458,7 +1060,17 @@ mod tests {
+@@ -1458,7 +1057,17 @@ mod tests {
              let imports: Vec<crate::archive::Import> = [midi, wsa].iter().map(|r| crate::archive::short_import(&hex(r)).unwrap().unwrap()).collect();
              // A made-up base address for each DLL; the export lies at its base plus the name's length.
              let dll_base = |dll: &str| if dll == "winmm.dll" { 0x7ff0_0000_0000u64 } else { 0x7ff1_0000_0000 };
@@ -1162,7 +1208,7 @@ index cacc9f9..96e24bd 100644
              let mut image = vec![0u8; plan.size()];
              plan.write(0x1_4000_0000, &mut image, &mut find).unwrap();
              for (i, name) in plan.slots.iter().enumerate() {
-@@ -1469,7 +1081,7 @@ mod tests {
+@@ -1469,7 +1078,7 @@ mod tests {
                  assert_eq!(value, want, "{arch} {name}");
              }
              // With no record and no DLL for a name, the link fails by name.
@@ -1171,7 +1217,7 @@ index cacc9f9..96e24bd 100644
              assert!(why.contains("WSAGetLastError") || why.contains("midiInGetNumDevs"), "{why}");
          }
      }
-@@ -1524,7 +1136,7 @@ mod tests {
+@@ -1524,7 +1133,7 @@ mod tests {
          let object = call_object();
          let plan = Plan::new(&[&object]).expect("the plan");
          let mut image = vec![0u8; plan.size()];
@@ -1180,7 +1226,7 @@ index cacc9f9..96e24bd 100644
          let entry = linked.exports["entry"];
          let insn = u32::from_le_bytes(image[(entry - base) as usize..][..4].try_into().unwrap());
          let words = (((insn & 0x03ff_ffff) << 6) as i32 >> 6) as i64;
-@@ -1561,7 +1173,7 @@ mod tests {
+@@ -1561,7 +1170,7 @@ mod tests {
              let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, code, &relocs)], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
              let plan = Plan::new(&[&object]).expect("the plan");
              let mut image = vec![0u8; plan.size()];
@@ -1189,7 +1235,7 @@ index cacc9f9..96e24bd 100644
          };
          // jne free; call free; jmp free
          let code = [0x0f, 0x85, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0];
-@@ -1587,7 +1199,7 @@ mod tests {
+@@ -1587,7 +1196,7 @@ mod tests {
          let plan = Plan::new(&[&object]).expect("the plan");
          assert_eq!(plan.undefined().collect::<Vec<_>>(), Vec::<&str>::new());
          let mut image = vec![0u8; plan.size()];
@@ -1198,7 +1244,7 @@ index cacc9f9..96e24bd 100644
          assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
      }
  
-@@ -1606,7 +1218,7 @@ mod tests {
+@@ -1606,7 +1215,7 @@ mod tests {
          );
          let plan = Plan::new(&[&object]).expect("the plan");
          let mut image = vec![0u8; plan.size()];
@@ -1207,7 +1253,7 @@ index cacc9f9..96e24bd 100644
          let field = u32::from_le_bytes(image[4..8].try_into().unwrap());
          let table_at = image.windows(32).position(|w| w == table).expect("the table is loaded") as u32;
          assert_eq!(field, table_at.wrapping_sub(8));
-@@ -1736,7 +1348,7 @@ mod tests {
+@@ -1736,7 +1345,7 @@ mod tests {
          plan.set_tls(7, 0x40);
          let undefined = plan.undefined().map(str::to_string).collect();
          let mut image = vec![0u8; plan.size()];
@@ -1217,7 +1263,7 @@ index cacc9f9..96e24bd 100644
  
      /// Run 25: a dependency's `thread_local!` in an rlib. Native model: rustc's import cell of
 diff --git a/objload/src/elf.rs b/objload/src/elf.rs
-index 0e05b3d..9b860c3 100644
+index 0e05b3d..4953452 100644
 --- a/objload/src/elf.rs
 +++ b/objload/src/elf.rs
 @@ -109,31 +109,7 @@ const BRIDGE: usize = 56;
@@ -1322,16 +1368,32 @@ index 0e05b3d..9b860c3 100644
                          }
                      };
                      resolved.insert(n, addr);
-@@ -1216,7 +1173,7 @@ impl<'a> Plan<'a> {
+@@ -1077,11 +1034,7 @@ impl<'a> Plan<'a> {
+                     let Target::Outside(name) = target else { return Err(format!("`{}` is out of reach inside the image", name_of(target))) };
+                     let at = self.stubs_at + self.far[&name] * STUB;
+                     if stubs_used.insert(name, base + at as u64).is_none() {
+-                        match self.arch {
+-                            // jmp *2(%rip); ud2; the 64-bit target
+-                            Arch::X86_64 => buf.put(at, &[0xff, 0x25, 2, 0, 0, 0, 0x0f, 0x0b])?,
+-                            Arch::Aarch64 => buf.put(at, &a64::VENEER)?,
+-                        }
++                        buf.put(at, crate::far_jump(self.arch))?;
+                         buf.w64(at + 8, s)?;
+                     }
+                     Ok(base + at as u64)
+@@ -1214,9 +1167,9 @@ impl<'a> Plan<'a> {
+             .iter()
+             .flat_map(|o| o.symbols.iter().map(move |s| (o, s)))
              .filter(|(o, s)| s.kind == STT_FUNC && o.sections.get(s.shndx as usize).is_some_and(|t| t.zone == Zone::Text))
-             .map(|(o, s)| (base + (o.sections[s.shndx as usize].at + s.value) as u64, s.size as u64, s.name.to_string()))
+-            .map(|(o, s)| (base + (o.sections[s.shndx as usize].at + s.value) as u64, s.size as u64, s.name.to_string()))
++            .map(|(o, s)| (base + (o.sections[s.shndx as usize].at + s.value) as u64, s.size as u64, s.name))
              .collect();
 -        Ok(Linked { exports, eh_frames, functions, stats })
 +        Ok(Linked { exports, tables: Tables { eh_frames, ..Tables::default() }, functions, stats })
      }
  }
  
-@@ -1328,424 +1285,6 @@ fn entries(image: &[u8], at: usize, size: usize) -> usize {
+@@ -1328,424 +1281,6 @@ fn entries(image: &[u8], at: usize, size: usize) -> usize {
      n
  }
  
@@ -1758,7 +1820,7 @@ index 0e05b3d..9b860c3 100644
      /// r7/H: rustc 1.97, `--crate-type lib --emit=obj -C opt-level=2 -C codegen-units=1` of: a
 diff --git a/objload/src/image.rs b/objload/src/image.rs
 new file mode 100644
-index 0000000..9c8b9e9
+index 0000000..8590473
 --- /dev/null
 +++ b/objload/src/image.rs
 @@ -0,0 +1,239 @@
@@ -1791,7 +1853,7 @@ index 0000000..9c8b9e9
 +    pub tables: Tables,
 +    /// Every function of the objects, local ones too: its address, size and name, for the
 +    /// names of node frames in a backtrace (`trace`).
-+    pub functions: Vec<crate::trace::Function>,
++    pub functions: crate::trace::Functions,
 +    pub stats: Stats,
 +}
 +
@@ -2002,7 +2064,7 @@ index 0000000..9c8b9e9
 +    }
 +}
 diff --git a/objload/src/lib.rs b/objload/src/lib.rs
-index 027e166..dc4cb37 100644
+index 027e166..79db31c 100644
 --- a/objload/src/lib.rs
 +++ b/objload/src/lib.rs
 @@ -22,29 +22,22 @@ pub mod caps;
@@ -2041,6 +2103,23 @@ index 027e166..dc4cb37 100644
  
  /// The processor an object is for.
  #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+@@ -209,6 +202,16 @@ impl Buf<'_> {
+     }
+ }
+ 
++/// A far call's code of `arch`: eight bytes of code that jump to the address in the eight bytes
++/// after them. One form for each processor, on every format: the x86-64 stub
++/// (`jmp *2(%rip); ud2`) and the AArch64 veneer.
++pub(crate) fn far_jump(arch: Arch) -> &'static [u8; 8] {
++    match arch {
++        Arch::X86_64 => &[0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0x0f, 0x0b],
++        Arch::Aarch64 => &a64::VENEER,
++    }
++}
++
+ /// AArch64 instruction fields, shared by the ELF, COFF and Mach-O backends.
+ pub(crate) mod a64 {
+     /// A far branch: `ldr x16, #8; br x16; .quad target`. x16 is the intra-procedure-call
 diff --git a/objload/src/link.rs b/objload/src/link.rs
 new file mode 100644
 index 0000000..ae504b6
@@ -2143,7 +2222,7 @@ index 0000000..ae504b6
 +    }
 +}
 diff --git a/objload/src/macho.rs b/objload/src/macho.rs
-index e02633a..3c06e71 100644
+index e02633a..082b97b 100644
 --- a/objload/src/macho.rs
 +++ b/objload/src/macho.rs
 @@ -677,25 +677,7 @@ enum Target {
@@ -2264,6 +2343,15 @@ index e02633a..3c06e71 100644
              });
          }
          let value = |t: Target| -> u64 {
+@@ -1131,7 +1096,7 @@ impl<'a> Plan<'a> {
+                             return Ok(*at);
+                         }
+                         let at = self.stubs_at + self.far[&n] * STUB;
+-                        buf.put(at, if self.arch == Arch::Aarch64 { &a64::VENEER } else { &[0xff, 0x25, 2, 0, 0, 0, 0x0f, 0x0b] })?;
++                        buf.put(at, crate::far_jump(self.arch))?;
+                         buf.w64(at + 8, s)?;
+                         stubs.insert(n, addr(at));
+                         Ok(addr(at))
 @@ -1264,12 +1229,22 @@ impl<'a> Plan<'a> {
          for (name, &(o, i)) in &self.defs {
              let d = &self.objects[o].symbols[i];
@@ -2284,7 +2372,7 @@ index e02633a..3c06e71 100644
 +            .iter()
 +            .flat_map(|o| o.symbols.iter().map(move |s| (o, s)))
 +            .filter(|(o, s)| s.kind == N_SECT && !s.stab && !s.name.starts_with('L') && !s.name.starts_with("ltmp") && o.sections[s.sect - 1].zone == Zone::Text)
-+            .map(|(o, s)| (addr(o.sections[s.sect - 1].at) + s.value - o.sections[s.sect - 1].addr, 0, s.name.strip_prefix('_').unwrap_or(s.name).to_string()))
++            .map(|(o, s)| (addr(o.sections[s.sect - 1].at) + s.value - o.sections[s.sect - 1].addr, 0, s.name.strip_prefix('_').unwrap_or(s.name)))
 +            .collect();
 +        Ok(Linked { exports, tables: Tables { fdes, synthetic, ..Tables::default() }, functions, stats })
      }
@@ -4686,10 +4774,10 @@ index 0000000..a42ffa2
 +);
 diff --git a/objload/src/os/mod.rs b/objload/src/os/mod.rs
 new file mode 100644
-index 0000000..c5f2a7d
+index 0000000..276d56e
 --- /dev/null
 +++ b/objload/src/os/mod.rs
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,67 @@
 +//! The operating system's part of the loader. One module for each system gives the same items;
 +//! `crate::image` is written once on them. Nothing outside this directory names a system in a
 +//! `cfg`.
@@ -4723,9 +4811,22 @@ index 0000000..c5f2a7d
 +//!   COFF through the module's slot in the thread's array (`_tls_index`), Mach-O through a
 +//!   descriptor's function. Each needs its own storage from the system.
 +//! - `HERE`: the system whose C names an object may use.
++//! - `Libraries`: the libraries of the system that a grant names, and a C name in them. Linux
++//!   and macOS share the code (`libraries.rs`: `dlopen`, `dlsym`, `dladdr`) and differ in what a
++//!   library of the system is and where a name may bind from (`grants`): a root-owned file of
++//!   the library directories and the kernel's vDSO, or an image of the dyld shared cache and
++//!   those it re-exports. Windows loads a DLL from System32 and binds by the import records of
++//!   the archives, which name the DLL of each symbol; the other two formats have no such record.
++//! - `checked`, `refusals`: goofi's own version of a bounded name. The names are the system's
++//!   (`syscall`, `dlsym`, `sched_getaffinity` of Linux; `GetModuleHandleA`, `GetProcAddress` of
++//!   Windows; none of macOS), and each version calls the system function it stands for.
++//! - `identity`: what the memo's key holds of a file. A Unix file has a change time that no
++//!   program of the user can set. The owner of a Windows file can set each of its times; the
++//!   stamp there is the update sequence number of the volume's change journal, and a volume
++//!   without a journal gives none.
 +//!
-+//! The granted libraries (`crate::system`), the checked system calls (`crate::bounded`) and
-+//! the file identity of the memo (`crate::cache`) are the rest of the interface.
++//! `unix.rs` and `libraries.rs` are the code Linux and macOS share; `tally.rs` is the code
++//! Linux and Windows share. Each system's module names them by path.
 +
 +#[cfg(target_os = "linux")]
 +mod linux;
@@ -7362,25 +7463,82 @@ index 0a00e26..0000000
 -    );
 -}
 diff --git a/objload/src/trace.rs b/objload/src/trace.rs
-index 7bd35c9..ff8d1e6 100644
+index 7bd35c9..246b455 100644
 --- a/objload/src/trace.rs
 +++ b/objload/src/trace.rs
-@@ -21,8 +21,15 @@ struct Entry {
+@@ -8,21 +8,52 @@
+ 
+ use std::sync::Mutex;
+ 
+-/// One function of an image: start address, size in bytes, symbol name.
+-pub type Function = (u64, u64, String);
++/// The functions of an image: the start address, the size in bytes and the symbol name of each.
++/// The names lie in one text, so a load makes two allocations for them and not one for each
++/// function (r11/U: the list is made on every system at every load).
++#[derive(Default)]
++pub struct Functions {
++    names: String,
++    /// Start, size, and where the name lies in `names`. Sorted by start once registered.
++    list: Vec<(u64, u64, u32, u32)>,
++}
++
++impl Functions {
++    pub fn push(&mut self, start: u64, size: u64, name: &str) {
++        self.list.push((start, size, self.names.len() as u32, name.len() as u32));
++        self.names.push_str(name);
++    }
++}
++
++impl<'a> FromIterator<(u64, u64, &'a str)> for Functions {
++    fn from_iter<I: IntoIterator<Item = (u64, u64, &'a str)>>(functions: I) -> Functions {
++        let mut out = Functions::default();
++        for (start, size, name) in functions {
++            out.push(start, size, name);
++        }
++        out
++    }
++}
+ 
+ struct Entry {
+     base: usize,
+     len: usize,
+-    /// Sorted by start address.
+-    functions: Vec<Function>,
++    functions: Functions,
+ }
+ 
  static IMAGES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
  
  /// Name the functions of the image at `base` (`len` bytes) until [`unregister`].
+-pub fn register(base: usize, len: usize, mut functions: Vec<Function>) {
+-    functions.sort_by_key(|f| f.0);
 +/// A function of size 0 (a format that records none) ends where the next one starts.
- pub fn register(base: usize, len: usize, mut functions: Vec<Function>) {
-     functions.sort_by_key(|f| f.0);
-+    for i in 0..functions.len() {
-+        if functions[i].1 == 0 {
-+            let end = functions.get(i + 1).map_or((base + len) as u64, |next| next.0);
-+            functions[i].1 = end.saturating_sub(functions[i].0);
++pub fn register(base: usize, len: usize, mut functions: Functions) {
++    let list = &mut functions.list;
++    list.sort_by_key(|f| f.0);
++    for i in 0..list.len() {
++        if list[i].1 == 0 {
++            let end = list.get(i + 1).map_or((base + len) as u64, |next| next.0);
++            list[i].1 = end.saturating_sub(list[i].0);
 +        }
 +    }
      IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(Entry { base, len, functions });
  }
  
+@@ -40,9 +71,10 @@ pub fn images() -> usize {
+ pub fn symbolize(ip: usize) -> Option<String> {
+     let images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+     let entry = images.iter().find(|e| ip >= e.base && ip < e.base + e.len)?;
+-    let at = entry.functions.partition_point(|f| f.0 <= ip as u64);
+-    match at.checked_sub(1).map(|i| &entry.functions[i]) {
+-        Some((start, size, name)) if (ip as u64) < start + size.max(&1) => Some(format!("{}+{:#x}", crate::caps::readable(name), ip as u64 - start)),
++    let list = &entry.functions.list;
++    let at = list.partition_point(|f| f.0 <= ip as u64);
++    match at.checked_sub(1).map(|i| list[i]) {
++        Some((start, size, name, len)) if (ip as u64) < start + size.max(1) => Some(format!("{}+{:#x}", crate::caps::readable(&entry.functions.names[name as usize..(name + len) as usize]), ip as u64 - start)),
+         _ => Some(format!("<image {:#x}>+{:#x}", entry.base, ip - entry.base)),
+     }
+ }
 diff --git a/win/host/src/gate.rs b/win/host/src/gate.rs
 index 37f5964..2f13993 100644
 --- a/win/host/src/gate.rs

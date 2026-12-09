@@ -129,15 +129,13 @@ macro_rules! loader {
     };
 }
 
-// `Libraries::open` takes the import records of the archives on Windows alone.
+// Today's `Libraries::open` takes the import records of the archives on Windows alone; the
+// proposed one takes them on every system.
 #[cfg(windows)]
 loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records));
 #[cfg(not(windows))]
 loader!(Old, objload_old, "old", |names, _records| objload_old::Libraries::open(names));
-#[cfg(windows)]
 loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records));
-#[cfg(not(windows))]
-loader!(New, objload, "new", |names, _records| objload::Libraries::open(names));
 
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.total_cmp(b));
