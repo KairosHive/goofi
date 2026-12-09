@@ -726,7 +726,9 @@ python3 - "$objcratesdir" "$objcratestriple" <<'PY'
 import json, shutil, sys
 d, triple = sys.argv[1], sys.argv[2]
 # The direct dependencies, as cargo spells them in a package id (`...#getrandom@0.4.4`).
-direct = ["parking_lot@0.13.0", "dashmap@", "num_cpus@", "env_logger@", "getrandom@0.4.4", "uuid@", "socket2@"]
+# `log` is here for the env_logger case, which calls `log::info!` (run 44: without it that case
+# did not compile).
+direct = ["parking_lot@0.13.0", "dashmap@", "num_cpus@", "env_logger@", "log@", "getrandom@0.4.4", "uuid@", "socket2@"]
 ext = []
 for line in open(f"{d}/cargo.json"):
     if not line.startswith("{"):
