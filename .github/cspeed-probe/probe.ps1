@@ -223,13 +223,9 @@ foreach ($f in $forms) {
         Say "[node $f] $($o.Count) files, $(($o | Measure-Object Length -Sum).Sum) bytes"
     }
 }
-# The relocations that name zstd's table of block compressors in cl.exe's objects (dumpbin reads).
-$dumpbin = (Get-ChildItem 'C:\Program Files\Microsoft Visual Studio' -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'Hostx64\\x64|Hostarm64\\arm64' } | Select-Object -Last 1)
-if ($dumpbin -and (Test-Path "$w\obj-msvc-node")) {
-    foreach ($o in Get-ChildItem "$w\obj-msvc-node" -File) {
-        $hits = @(& $dumpbin.FullName /nologo /relocations $o.FullName 2>&1 | Select-String -Pattern 'rowBasedBlockCompressors|blockCompressor@' | Select-Object -First 6)
-        foreach ($h in $hits) { Say "[reloc $($o.Name)] $(($h.Line -replace '\s+', ' ').Trim())" }
-    }
+# The compiler each front build ran (the front's log: mode and program).
+foreach ($f in $forms) {
+    Get-Content "$w\$f.cc.log" -ErrorAction SilentlyContinue | Sort-Object -Unique | ForEach-Object { Say "[cc $f] $_" }
 }
 Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' $forms
 Xbench 'zstd one context 8,20 (control 8,21)' '8,20' '8,21' $forms

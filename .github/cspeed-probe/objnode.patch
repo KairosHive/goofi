@@ -186,7 +186,7 @@ index af95670..795847b 100644
              &[Windows],
              ALL,
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index 4e0505e..ae6d301 100644
+index 4e0505e..729c91f 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
 @@ -470,6 +470,7 @@ pub struct Plan<'a> {
@@ -218,16 +218,36 @@ index 4e0505e..ae6d301 100644
                              break Target::Inside(base);
                          }
                          if symbol.name == TLS_INDEX {
-@@ -869,7 +875,7 @@ impl<'a> Plan<'a> {
+@@ -810,8 +816,7 @@ impl<'a> Plan<'a> {
+                                     Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
+                                     Target::Inside(a) => a,
+                                 };
+-                                let value = value.wrapping_add(old as u64).wrapping_sub(if kind == arm::ADDR32NB { base } else { 0 });
+-                                u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?
++                                addr32(value, old, (kind == arm::ADDR32NB).then_some(base), symbol.name)?
+                             }
+                             arm::REL32 => {
+                                 let v = (addr as i64).wrapping_add(old as i32 as i64).wrapping_sub(place as i64 + 4);
+@@ -860,7 +865,7 @@ impl<'a> Plan<'a> {
+                             image[site..site + 8].copy_from_slice(&value.wrapping_add(addend).to_le_bytes());
+                         }
+                         REL_ADDR32 | REL_ADDR32NB => {
+-                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap()) as u64;
++                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
+                             let value = match target {
+                                 Target::Inside(a) => a,
+                                 // An unwind handler of the runtime: Windows wants it relative to
+@@ -868,8 +873,7 @@ impl<'a> Plan<'a> {
+                                 Target::Outside(i, a) if kind == REL_ADDR32NB && (symbol.function || section.name.starts_with(".xdata")) => stub(i, a, image),
                                  Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
                              };
-                             let value = value.wrapping_add(addend).wrapping_sub(if kind == REL_ADDR32NB { base } else { 0 });
+-                            let value = value.wrapping_add(addend).wrapping_sub(if kind == REL_ADDR32NB { base } else { 0 });
 -                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?;
-+                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address (relocation type {kind} in section `{}`, value {value:#x})", symbol.name, section.name))?;
++                            let value = addr32(value, addend as u32, (kind == REL_ADDR32NB).then_some(base), symbol.name)?;
                              image[site..site + 4].copy_from_slice(&value.to_le_bytes());
                          }
                          REL_REL32..=REL_REL32_5 => {
-@@ -881,7 +887,11 @@ impl<'a> Plan<'a> {
+@@ -881,7 +885,11 @@ impl<'a> Plan<'a> {
                                  Target::Outside(i, a) => match reach(a) {
                                      Ok(v) => v,
                                      // Only a call or a jump may go through a stub: data must be in reach.
@@ -240,7 +260,7 @@ index 4e0505e..ae6d301 100644
                                          let s = stub(i, a, image);
                                          reach(s).map_err(|_| "a stub out of reach")?
                                      }
-@@ -931,6 +941,13 @@ impl<'a> Plan<'a> {
+@@ -931,6 +939,23 @@ impl<'a> Plan<'a> {
      }
  }
  
@@ -251,10 +271,20 @@ index 4e0505e..ae6d301 100644
 +    matches!(before(1), Some(0xe8 | 0xe9)) || (before(2) == Some(0x0f) && before(1).is_some_and(|b| b & 0xf0 == 0x80))
 +}
 +
++/// A 32-bit address field: `target` (relative to `base` for an image-relative one) plus the
++/// field's addend. The target must fit 32 bits; the addend adds in the field's 32 bits, as
++/// `link.exe` does. `cl.exe` indexes a table by an image-relative field whose addend can be
++/// negative (`[rax + rcx*8 + imagerel(table) - 8]`); r9/Q measured one in zstd's compressor.
++fn addr32(target: u64, addend: u32, base: Option<u64>, name: &str) -> Result<u32, String> {
++    let at = target.wrapping_sub(base.unwrap_or(0));
++    let at = u32::try_from(at).map_err(|_| format!("`{name}` does not fit a 32-bit address ({at:#x})"))?;
++    Ok(at.wrapping_add(addend))
++}
++
  /// The distances from the runtime libraries at which an image is placed, nearest first: the
  /// reach of a call, so that every call into the runtime is direct, then the reach of a 32-bit
  /// relative data address (`rel32` on x86-64, and the bound this loader has always used on ARM64,
-@@ -1523,6 +1540,49 @@ mod tests {
+@@ -1523,6 +1548,70 @@ mod tests {
          assert_ne!(reached, target, "the call lands on the veneer");
      }
  
@@ -299,6 +329,27 @@ index 4e0505e..ae6d301 100644
 +        let mut image = vec![0u8; plan.size()];
 +        plan.write(base, &mut image, &mut |_| None).expect("the image");
 +        assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
++    }
++
++    /// r9/Q: an image-relative field with a negative addend (`cl.exe`'s index into a table, run
++    /// 48263204345) adds in its 32 bits.
++    #[test]
++    fn an_image_relative_field_takes_a_negative_addend() {
++        let base = 0x7ff8_1000_0000u64;
++        // mov rax, [rax + rcx*8 + imagerel(table) - 8]
++        let code = [0x48, 0x8b, 0x84, 0xc8, 0xf8, 0xff, 0xff, 0xff];
++        let table = [7u8; 32];
++        let object = object(
++            MACHINE_AMD64,
++            &[Sec(".text", TEXT, &code, &[(4, 1, REL_ADDR32NB)]), Sec(".rdata", 0x40 | 0x4000_0000 | 0x40_0000, &table, &[])],
++            &[("entry", 1, CLASS_EXTERNAL), ("table", 2, CLASS_EXTERNAL)],
++        );
++        let plan = Plan::new(&[&object]).expect("the plan");
++        let mut image = vec![0u8; plan.size()];
++        plan.write(base, &mut image, &mut |_| None).expect("the image");
++        let field = u32::from_le_bytes(image[4..8].try_into().unwrap());
++        let table_at = image.windows(32).position(|w| w == table).expect("the table is loaded") as u32;
++        assert_eq!(field, table_at.wrapping_sub(8));
 +    }
 +
      /// x86-64 keeps its one window: a `rel32` call reaches 2 GiB, so the image placed there
@@ -551,7 +602,7 @@ index 68b0d8a..b4609a5 100644
  /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
  fn numbers(reply: &str) -> Result<Vec<f32>, String> {
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 10ef12b..c6cff51 100644
+index 10ef12b..900eceb 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
 @@ -7,13 +7,28 @@
@@ -559,8 +610,8 @@ index 10ef12b..c6cff51 100644
  //!   auto    (default) the machine's own `cc` (`c++`) when PATH has one, on Linux and macOS: today's
  //!           library on that machine is built by that compiler, so the objects get the same code;
 -//!           else the bundled zig. On Windows always zig: `cl.exe` takes other flags. On macOS
-+//!           else the bundled zig. On Windows (r9/Q) the machine's `cl.exe` for a
-+//!           `*-pc-windows-msvc` target when MSVC is installed (as `msvc`), else zig. On macOS
++//!           else the bundled zig. On Windows (r9/Q) the machine's `cl.exe` for the
++//!           `x86_64-pc-windows-msvc` target when MSVC is installed (as `msvc`), else zig. On macOS
  //!           only when `xcode-select -p` names a developer directory: without the developer
  //!           tools `/usr/bin/cc` is a stub that asks the user to install them.
  //!   zig     the bundled zig (`zig cc`: clang with its own headers), always
@@ -584,7 +635,7 @@ index 10ef12b..c6cff51 100644
  //! zig reads `--target` as its own target query and refuses the LLVM triple that the `cc` crate
  //! gives, so the front maps each Rust target to zig's triple. On Windows zig ships the MinGW-w64
  //! headers and no Microsoft headers: the default is the MinGW triple (gnu ABI). The two ABIs differ
-@@ -35,16 +50,27 @@ pub fn called_as() -> Option<&'static str> {
+@@ -35,16 +50,28 @@ pub fn called_as() -> Option<&'static str> {
  
  /// Run one compile step. The answer is the compiler's exit code.
  pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
@@ -594,7 +645,8 @@ index 10ef12b..c6cff51 100644
 +    // r9/Q: `cl.exe` when the mode asks for it, or `auto` finds one for an MSVC target.
 +    let found = match mode.as_str() {
 +        "msvc" => Some(cl(&target).ok_or_else(|| format!("goofi cc: OBJHOST_CC_MODE=msvc and this machine has no cl.exe for {target}"))?),
-+        "auto" if target.ends_with("-pc-windows-msvc") => cl(&target),
++        // Not on Arm64: there zig's objects are as fast on zstd and faster on soxr (run 48263204345).
++        "auto" if target == "x86_64-pc-windows-msvc" => cl(&target),
 +        _ => None,
 +    };
 +    let msvc_like = found.is_some() || mode == "clang-cl";
@@ -615,7 +667,7 @@ index 10ef12b..c6cff51 100644
      };
      if mode == "system" && system.is_none() {
          return Err(format!("goofi cc: OBJHOST_CC_MODE=system and PATH has no {driver}"));
-@@ -66,6 +92,46 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -66,6 +93,46 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
      Ok(status.code().unwrap_or(1))
  }
  
