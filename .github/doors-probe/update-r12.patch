@@ -1,0 +1,3496 @@
+diff --git a/.github/sac-probe/update/Cargo.lock b/.github/sac-probe/update/Cargo.lock
+index 3db5293..e8c88cf 100644
+--- a/.github/sac-probe/update/Cargo.lock
++++ b/.github/sac-probe/update/Cargo.lock
+@@ -142,7 +142,6 @@ name = "goofi-launcher"
+ version = "0.1.0"
+ dependencies = [
+  "goofi-update",
+- "libc",
+ ]
+ 
+ [[package]]
+diff --git a/.github/sac-probe/update/crates/app/src/main.rs b/.github/sac-probe/update/crates/app/src/main.rs
+index f0380ec..cdd7b6b 100644
+--- a/.github/sac-probe/update/crates/app/src/main.rs
++++ b/.github/sac-probe/update/crates/app/src/main.rs
+@@ -1,6 +1,7 @@
+ //! `goofi-app`: the stand-in for a goofi version. It serves one page with its version and the
+ //! update button's two calls, `/api/update/check` and `/api/update/apply`, and it leaves with the
+-//! restart code so that the launcher starts the new version on the same port.
++//! restart code so that the launcher starts the new version on the same port. A start that the
++//! environment refuses (the port, the install folder) ends with `REFUSED` and says why.
+ //!
+ //! One program file stands for every version in the tests: it reads its version from the
+ //! `tree.json` beside it, and a `behaviour.json` beside it can make it a version that fails.
+@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+ use goofi_update::layout::{Refusal, Session};
+-use goofi_update::{update, Root, RESTART};
++use goofi_update::{fault, update, Root, REFUSED, RESTART};
+ use serde_json::{json, Value};
+ 
+ struct App {
+@@ -66,13 +67,20 @@ document.getElementById('update').onclick = async () => {
+ fetch('/api/update/status').then(r => r.json()).then(s => { if (s.failure_message) say(s.failure_message); });
+ </script>"#;
+ 
+-/// Leave so that the launcher starts again: the answer is on the wire first, and the session's
+-/// record is released.
+-fn restart(app: &App, stream: &mut TcpStream) -> ! {
++/// Leave with `code`: the answer is on the wire first, and the session's record is released.
++/// With `RESTART` the launcher starts again.
++fn leave(app: &App, stream: &mut TcpStream, code: i32) -> ! {
+     let _ = stream.flush();
+     let _ = stream.shutdown(std::net::Shutdown::Both);
+     drop(app.session.lock().ok().and_then(|mut s| s.take()));
+-    std::process::exit(RESTART);
++    std::process::exit(code);
++}
++
++/// The current version, when this session runs an older one and no version waits: another
++/// session installed it, and this one only has to restart.
++fn behind(app: &App) -> Result<Option<String>, Refusal> {
++    let waits = app.root.pending()?.is_some();
++    Ok(app.root.current()?.filter(|c| *c != app.version && !waits))
+ }
+ 
+ fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &str) {
+@@ -104,12 +112,24 @@ fn handle(app: &App, mut stream: TcpStream) {
+             Err(e) => respond(&mut stream, "500 Internal Server Error", "text/plain", &format!("asset of {}: {e}", app.version)),
+         },
+         ("GET", "/api/update/status") => {
+-            let mut status = serde_json::to_value(update::status(&app.root)).unwrap_or(Value::Null);
++            let status = update::status(&app.root);
++            // A record that cannot be read is what the page says, in place of the last failure.
++            let said = match &status {
++                Ok(status) => status.last_failure.as_ref().map(|f| f.message()),
++                Err(e) => Some(e.message.clone()),
++            };
++            let mut status = answer(status);
+             status["version"] = json!(app.version);
+-            status["failure_message"] = json!(app.root.failure().map(|f| f.message()));
++            status["failure_message"] = json!(said);
+             status["recording"] = json!(app.recording.load(Ordering::Relaxed));
+             json_out(&mut stream, &status)
+         }
++        // The stop from the page: the user closes goofi.
++        ("POST", "/api/quit") => {
++            json_out(&mut stream, &json!({ "ok": true }));
++            leave(app, &mut stream, 0);
++        }
++        ("POST", "/api/update/cancel") => json_out(&mut stream, &answer(update::cancel(&app.root))),
+         ("POST", "/api/update/check") => {
+             let mut value = answer(update::check(&app.root));
+             value["running"] = json!(app.version);
+@@ -123,13 +143,11 @@ fn handle(app: &App, mut stream: TcpStream) {
+                 let e = Refusal::new("recording", "a recording is running; a restart would end it. Stop the recording, or confirm the restart");
+                 return json_out(&mut stream, &refused(&e));
+             }
+-            // A session that still runs an older version than the current one (another session
+-            // installed it) only has to restart.
+-            let behind = app.root.current().filter(|c| *c != app.version && app.root.pending().is_none());
+-            let result = match (path.ends_with("rollback"), behind) {
++            let result = match (path.ends_with("rollback"), behind(app)) {
+                 (true, _) => update::rollback(&app.root),
+-                (false, Some(version)) => Ok(update::Applied { version, from: app.version.clone() }),
+-                (false, None) => update::apply(&app.root),
++                (false, Ok(Some(version))) => Ok(update::Applied { version, from: app.version.clone() }),
++                (false, Ok(None)) => update::apply(&app.root),
++                (false, Err(e)) => Err(e),
+             };
+             let done = result.is_ok();
+             let mut value = answer(result);
+@@ -138,7 +156,7 @@ fn handle(app: &App, mut stream: TcpStream) {
+             }
+             json_out(&mut stream, &value);
+             if done {
+-                restart(app, &mut stream);
++                leave(app, &mut stream, RESTART);
+             }
+         }
+         ("POST", "/api/recording/start") | ("POST", "/api/recording/stop") => {
+@@ -149,7 +167,25 @@ fn handle(app: &App, mut stream: TcpStream) {
+     }
+ }
+ 
++/// Who holds `port`, for the user: a goofi answers with its version.
++fn holder(port: u16) -> String {
++    let ask = || -> Option<String> {
++        let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
++        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
++        write!(stream, "GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
++        let mut text = String::new();
++        let _ = stream.read_to_string(&mut text);
++        let body: Value = serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()?;
++        Some(body["version"].as_str()?.to_string())
++    };
++    match ask() {
++        Some(version) => format!("goofi {version} already runs there: open http://127.0.0.1:{port}/, or close that goofi first"),
++        None => format!("another program uses it: close that program, or start goofi with another port (`goofi --port {}`)", port.wrapping_add(1)),
++    }
++}
++
+ fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
++    fault::kill_point("serve-begun");
+     if let Some(code) = behaviour["exit_at_start"].as_i64() {
+         eprintln!("goofi-app {}: this version ends at start with {code}", app.version);
+         return code as i32;
+@@ -160,24 +196,33 @@ fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
+         }
+     }
+     // The version before this one may still hold the port for an instant.
+-    let deadline = Instant::now() + update::PORT_WAIT;
++    let deadline = Instant::now() + fault::port_wait(update::PORT_WAIT);
+     let listener = loop {
+         match TcpListener::bind(("127.0.0.1", port)) {
+             Ok(listener) => break listener,
+             Err(e) if Instant::now() > deadline => {
+-                eprintln!("goofi-app {}: port {port}: {e}", app.version);
+-                return 71;
++                eprintln!("goofi {} did not start: port {port} is not free ({e}); {}.", app.version, holder(port));
++                return REFUSED;
+             }
+             Err(_) => std::thread::sleep(Duration::from_millis(50)),
+         }
+     };
+-    *app.session.lock().expect("the session slot") = app.root.hold_session(&app.version, port).ok();
++    // A session with no record is a tree that the next sweep removes under it.
++    match app.root.hold_session(&app.version, port) {
++        Ok(session) => *app.session.lock().expect("the session slot") = Some(session),
++        Err(e) if fault::broken("serve-unmarked") => eprintln!("goofi-app {}: no session record: {e}", app.version),
++        Err(e) => {
++            eprintln!("goofi {} did not start: goofi cannot write to its install folder {} ({e}). Make room on the disk or give the folder back its write right, then start goofi again.", app.version, app.root.dir().display());
++            return REFUSED;
++        }
++    }
+     // Ready means: the server is bound. The report is on the disk before the first answer, so
+     // a version that answered is a version that is kept. One that cannot report does not serve.
+     if let Err(e) = update::ready(&app.root, &app.version) {
+-        eprintln!("goofi-app {} does not serve: {e}", app.version);
+-        return 73;
++        eprintln!("goofi {} did not start: {}. Start goofi again when that is repaired.", app.version, e.message);
++        return REFUSED;
+     }
++    fault::trace("serves");
+     eprintln!("goofi-app {} serves http://127.0.0.1:{port}/ (pid {})", app.version, std::process::id());
+     let app = Arc::new(app);
+     for stream in listener.incoming().flatten() {
+@@ -193,12 +238,14 @@ fn command(root: &Root, step: &str) -> i32 {
+         "check" => answer(update::check(root)),
+         "apply" => answer(update::apply(root)),
+         "rollback" => answer(update::rollback(root)),
+-        "status" => serde_json::to_value(update::status(root)).unwrap_or(Value::Null),
++        // The defect `no-cancel`: goofi has no such step.
++        "cancel" if !fault::broken("no-cancel") => answer(update::cancel(root)),
++        "status" => answer(update::status(root)),
+         "verify" => {
+             let faults = update::faults(root);
+-            json!({ "ok": faults.is_empty(), "faults": faults, "current": root.current() })
++            json!({ "ok": faults.is_empty(), "faults": faults, "current": root.current().ok().flatten() })
+         }
+-        other => json!({ "ok": false, "refused": "usage", "message": format!("unknown step `{other}`: check, apply, rollback, status, verify") }),
++        other => json!({ "ok": false, "refused": "usage", "message": format!("unknown step `{other}`: check, apply, rollback, cancel, status, verify") }),
+     };
+     println!("{value}");
+     i32::from(value["ok"] == json!(false))
+diff --git a/.github/sac-probe/update/crates/launcher/Cargo.toml b/.github/sac-probe/update/crates/launcher/Cargo.toml
+index ef7c247..f74949f 100644
+--- a/.github/sac-probe/update/crates/launcher/Cargo.toml
++++ b/.github/sac-probe/update/crates/launcher/Cargo.toml
+@@ -11,8 +11,5 @@ path = "src/main.rs"
+ [dependencies]
+ goofi-update = { path = "../update" }
+ 
+-[target.'cfg(unix)'.dependencies]
+-libc = "0.2"
+-
+ [features]
+ faults = ["goofi-update/faults"]
+diff --git a/.github/sac-probe/update/crates/launcher/src/main.rs b/.github/sac-probe/update/crates/launcher/src/main.rs
+index 21c4995..f0cf289 100644
+--- a/.github/sac-probe/update/crates/launcher/src/main.rs
++++ b/.github/sac-probe/update/crates/launcher/src/main.rs
+@@ -2,17 +2,19 @@
+ //! the desktop entry name it. It reads the pointer, starts that version with its own arguments
+ //! and streams, and returns the version's exit code. It starts the version again when the
+ //! version asks for it, and it watches a trial: a new version becomes current when it reported
+-//! ready. The launcher goes back, and says why, only when it saw the version end or stay silent
+-//! without that report. A launcher that dies in a trial decides nothing: the next start reads
+-//! the records again.
++//! ready. The launcher goes back, and says why, only when it saw the version fail by itself, or
++//! stay silent, without that report. A stop request, an end with success and a start that the
++//! system refused are no verdict about the version: it stays on trial. A launcher that dies in
++//! a trial decides nothing: the next start reads the records again. `goofi update cancel` is
++//! the way out of a version that never comes up and that no launcher lives to judge.
+ 
+ use std::ffi::OsString;
+ use std::process::{Child, Command, ExitStatus};
+ use std::time::{Duration, Instant};
+ 
+ use goofi_update::layout::{exe, Lock, ROOT_ENV};
+-use goofi_update::update::{abandon, adopt, install, plan, settle, uninstall, Settled, Start, PROGRAM};
+-use goofi_update::{fault, Root, LAUNCHER, RESTART};
++use goofi_update::update::{abandon, adopt, install, judge, plan, settle, uninstall, Judgement, Settled, Start, PROGRAM};
++use goofi_update::{fault, os, Root, LAUNCHER, RESTART};
+ 
+ /// How long a trial waits for the ready file, in seconds: this variable, else 60.
+ const TRIAL_ENV: &str = "GOOFI_TRIAL_SECONDS";
+@@ -23,61 +25,16 @@ enum Outcome {
+     Exit(i32),
+ }
+ 
+-#[cfg(unix)]
+-mod signals {
+-    use std::sync::atomic::{AtomicI32, Ordering};
+-
+-    static CHILD: AtomicI32 = AtomicI32::new(0);
+-
+-    extern "C" fn forward(signal: libc::c_int) {
+-        let child = CHILD.load(Ordering::Relaxed);
+-        if child > 0 {
+-            unsafe { libc::kill(child, signal) };
+-        }
+-    }
+-
+-    extern "C" fn nothing(_signal: libc::c_int) {}
+-
+-    /// A stop request to the launcher is a stop request to the version. An interrupt from the
+-    /// terminal reaches the version by itself; the launcher only has to outlive it. Handlers,
+-    /// not `SIG_IGN`: an ignored signal would stay ignored in the version.
+-    pub fn install() {
+-        unsafe {
+-            libc::signal(libc::SIGTERM, forward as extern "C" fn(libc::c_int) as libc::sighandler_t);
+-            libc::signal(libc::SIGHUP, forward as extern "C" fn(libc::c_int) as libc::sighandler_t);
+-            libc::signal(libc::SIGINT, nothing as extern "C" fn(libc::c_int) as libc::sighandler_t);
+-        }
+-    }
+-
+-    pub fn child(pid: u32) {
+-        CHILD.store(pid as i32, Ordering::Relaxed);
+-    }
+-}
+-
+-#[cfg(not(unix))]
+-mod signals {
+-    pub fn install() {}
+-    pub fn child(_pid: u32) {}
+-}
+-
+ fn spawn(root: &Root, version: &str, args: &[OsString]) -> std::io::Result<Child> {
+     let child = Command::new(root.version(version).join(exe(PROGRAM))).args(args).env(ROOT_ENV, root.dir()).spawn()?;
+-    signals::child(child.id());
++    os::stop::child(child.id());
+     Ok(child)
+ }
+ 
+-fn code(status: ExitStatus) -> i32 {
+-    #[cfg(unix)]
+-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+-        return 128 + signal;
+-    }
+-    status.code().unwrap_or(1)
+-}
+-
+ fn finish(mut child: Child) -> Outcome {
+     match child.wait() {
+         Ok(status) if status.code() == Some(RESTART) => Outcome::Again,
+-        Ok(status) => Outcome::Exit(code(status)),
++        Ok(status) => Outcome::Exit(os::exit_code(status)),
+         Err(e) => {
+             eprintln!("goofi: lost the running version: {e}");
+             Outcome::Exit(70)
+@@ -85,67 +42,118 @@ fn finish(mut child: Child) -> Outcome {
+     }
+ }
+ 
+-/// Start `version` on trial and watch it. The version itself writes the ready mark; this
+-/// launcher makes it current as soon as the mark is there. If the version ends first, or stays
+-/// silent past the deadline, it is abandoned and the launcher starts `from` again, unless the
+-/// records say that it reported ready.
+-fn trial(root: &Root, version: &str, from: &str, lock: Lock, args: &[OsString]) -> Outcome {
+-    let back = |reason: &str| match abandon(root, version, reason, &lock) {
+-        Ok(abandoned) => {
+-            if abandoned {
++/// One version on trial, and what this launcher may do about it.
++struct Trial<'a> {
++    root: &'a Root,
++    version: &'a str,
++    from: &'a str,
++    lock: Lock,
++}
++
++impl Trial<'_> {
++    /// The launcher saw the version fail: go back, unless the records say that it reported
++    /// ready. `code` is what this launcher exits with when it does not start `from`.
++    fn back(self, reason: &str, code: i32) -> Outcome {
++        let Trial { root, version, from, lock } = self;
++        match abandon(root, version, reason, &lock) {
++            Ok(true) => {
+                 eprintln!("goofi: version {version} did not start: {reason}. goofi went back to version {from}.");
++                Outcome::Again
++            }
++            // The defect `judge-stopped`: a version that reported ready and ended is started again.
++            Ok(false) if fault::broken("judge-stopped") => Outcome::Again,
++            // It reported ready before it ended: it is the current version, and this is its end.
++            Ok(false) => Outcome::Exit(code),
++            Err(e) => {
++                eprintln!("goofi: version {version} did not start: {reason}. goofi did not go back: {}", e.message);
++                Outcome::Exit(70)
+             }
+-            Outcome::Again
+         }
+-        Err(e) => {
+-            eprintln!("goofi: version {version} did not start: {reason}. goofi cannot write to its install folder {}: {e}", root.dir().display());
+-            Outcome::Exit(70)
++    }
++
++    /// The version ended and this launcher does not judge it. The records decide: a version that
++    /// reported ready is current, any other stays on trial for the next start.
++    fn leave(self, why: &str, code: i32) -> Outcome {
++        let Trial { root, version, from, lock } = self;
++        match settle(root, &lock) {
++            Ok(Settled::Untried(_)) => eprintln!("goofi: version {version} {why}. It is not the current version yet: the next start of goofi tries it again. `goofi update cancel` goes back to version {from}."),
++            Ok(Settled::Unwritten { error, .. }) => eprintln!("goofi: version {version} ran, but goofi could not write that it is the current version: {error}. goofi tries again at its next start."),
++            Ok(Settled::Clean) => {}
++            Err(e) => eprintln!("goofi: {e}"),
+         }
+-    };
++        Outcome::Exit(code)
++    }
++
++    /// The process of the version ended before this launcher saw a ready mark.
++    fn ended(self, status: ExitStatus) -> Outcome {
++        let code = os::exit_code(status);
++        match judge(os::stop::asked(), os::stop::ended(status), status.code()) {
++            Judgement::Failed => self.back(&format!("it ended with {status} before it was ready"), code),
++            other => self.leave(other.reason(), code),
++        }
++    }
++}
++
++/// Start `version` on trial and watch it. The version itself writes the ready mark; this
++/// launcher makes it current as soon as the mark is there. If the version fails first, or stays
++/// silent past the deadline, it is abandoned and the launcher starts `from` again, unless the
++/// records say that it reported ready.
++fn trial(root: &Root, version: &str, from: &str, lock: Lock, args: &[OsString]) -> Outcome {
++    let trial = Trial { root, version, from, lock };
++    eprintln!("goofi: version {version} starts for the first time. If goofi does not come up, `goofi update cancel` goes back to version {from}.");
+     fault::kill_point("trial-begun");
+     let mut child = match spawn(root, version, args) {
++        // The system ran this file when the version was applied (`probe`): this is the version.
++        Err(e) => return trial.back(&format!("the system refused to run it ({e})"), 70),
+         Ok(child) => child,
+-        Err(e) => return back(&format!("the system refused to run it ({e})")),
+     };
+     fault::kill_point("trial-spawned");
+     let seconds = std::env::var(TRIAL_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+     let deadline = Instant::now() + Duration::from_secs(seconds);
+     loop {
+-        if root.ready().as_deref() == Some(version) {
++        if root.ready().is_ok_and(|mark| mark.as_deref() == Some(version)) {
+             fault::kill_point("ready-seen");
+-            if let Settled::Unwritten { error, .. } = settle(root, &lock) {
+-                eprintln!("goofi: version {version} runs, but goofi could not write that it is the current version: {error}. goofi tries again at its next start.");
++            match settle(root, &trial.lock) {
++                Ok(Settled::Unwritten { error, .. }) => eprintln!("goofi: version {version} runs, but goofi could not write that it is the current version: {error}. goofi tries again at its next start."),
++                Err(e) => eprintln!("goofi: version {version} runs. {e}"),
++                Ok(_) => {}
+             }
+-            drop(lock);
++            drop(trial);
+             return finish(child);
+         }
++        fault::hold_point("trial-waits");
+         match child.try_wait() {
+-            Ok(Some(status)) => return back(&format!("it ended with {status} before it was ready")),
++            Ok(Some(status)) => return trial.ended(status),
+             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+-            _ => {
++            Ok(None) if os::stop::asked() && !fault::broken("judge-stopped") => {
++                // The user asked for the end and the version did not answer in time.
+                 let _ = child.kill();
+-                let _ = child.wait();
+-                return back(&format!("it was not ready in {seconds} s"));
++                let status = child.wait();
++                return trial.leave(Judgement::Stopped.reason(), status.map_or(70, os::exit_code));
++            }
++            // The deadline. The mark is read once more: the wait is over only now.
++            Ok(None) => match root.ready() {
++                Ok(mark) if mark.as_deref() == Some(version) => {}
++                Err(unread) => {
++                    // Silence is no verdict when the mark cannot be read: the version may serve.
++                    eprintln!("goofi: {unread}. goofi does not know whether version {version} is ready: it stays on trial.");
++                    drop(trial);
++                    return finish(child);
++                }
++                Ok(_) => {
++                    let _ = child.kill();
++                    let _ = child.wait();
++                    return trial.back(&format!("it was not ready in {seconds} s"), 70);
++                }
++            },
++            Err(e) => {
++                eprintln!("goofi: lost version {version}: {e}. It stays on trial.");
++                return Outcome::Exit(70);
+             }
+         }
+     }
+ }
+ 
+-/// Windows: the named mutex that says "goofi runs" to the installer and the uninstaller
+-/// (`AppMutex` in goofi.iss). It lives until this process ends.
+-#[cfg(windows)]
+-fn mark_running() {
+-    #[link(name = "kernel32")]
+-    unsafe extern "system" {
+-        fn CreateMutexW(attributes: *const core::ffi::c_void, owner: i32, name: *const u16) -> *mut core::ffi::c_void;
+-    }
+-    let name: Vec<u16> = "goofi-is-running\0".encode_utf16().collect();
+-    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+-}
+-
+-#[cfg(not(windows))]
+-fn mark_running() {}
+-
+ /// The commands of an installer: `--install [--version V]`, `--adopt V`, `--uninstall`.
+ fn installer(root: &Root, args: &[OsString]) -> Option<i32> {
+     let word = |n: usize| args.get(n).map(|a| a.to_string_lossy().into_owned());
+@@ -156,11 +164,10 @@ fn installer(root: &Root, args: &[OsString]) -> Option<i32> {
+         }
+         "--adopt" => adopt(root, &word(1).unwrap_or_default()).map(|a| format!("goofi {} is in place", a.version)),
+         "--uninstall" => uninstall(root).map(|()| {
+-            // Where a running program may be removed, the launcher goes too, and its folder.
+-            if cfg!(unix) {
+-                let _ = std::fs::remove_file(root.dir().join(exe("goofi")));
+-                let _ = std::fs::remove_dir(root.dir());
+-            }
++            // The launcher goes too, and its folder, where the system removes a program that
++            // runs. Where it does not, the uninstaller that called this removes both.
++            let _ = std::fs::remove_file(root.dir().join(exe("goofi")));
++            let _ = std::fs::remove_dir(root.dir());
+             "goofi is removed".to_string()
+         }),
+         _ => return None,
+@@ -193,12 +200,12 @@ fn main() {
+     if let Some(code) = installer(&root, &args) {
+         std::process::exit(code);
+     }
+-    mark_running();
++    os::running_mark();
+     fault::own_ready();
+     // The rule of goofi's own `main`: no argument, or a flag first, serves; a bare word is a
+     // command for a running server. Only a serve start tries a pending version.
+     let serve = args.first().is_none_or(|a| a.to_string_lossy().starts_with('-'));
+-    signals::install();
++    os::stop::watch();
+     loop {
+         let outcome = match plan(&root, serve) {
+             Ok(Start::Plain { version }) => match spawn(&root, &version, &args) {
+diff --git a/.github/sac-probe/update/crates/matrix/src/lib.rs b/.github/sac-probe/update/crates/matrix/src/lib.rs
+index 402bcfa..4b51f07 100644
+--- a/.github/sac-probe/update/crates/matrix/src/lib.rs
++++ b/.github/sac-probe/update/crates/matrix/src/lib.rs
+@@ -10,9 +10,13 @@
+ //! - nothing waits: no pending record, no ready mark, nothing in staging.
+ //!
+ //! A BROKEN case switches one defect on (`GOOFI_UPDATE_BREAK`) and must fail: it shows that the
+-//! case can see the loss.
++//! case can see the loss. A case that needs no hook of round 12 also runs against the build of
++//! the protocol before it (`--base`), where it must fail.
++
++pub mod os;
+ 
+ use std::collections::BTreeSet;
++use std::ffi::OsStr;
+ use std::fs::{self, File};
+ use std::io::{Read, Write};
+ use std::net::{SocketAddr, TcpListener, TcpStream};
+@@ -24,9 +28,11 @@ use std::time::{Duration, Instant};
+ 
+ use goofi_update::layout::{exe, ROOT_ENV};
+ use goofi_update::update::{faults, PORT_WAIT, PROGRAM, URL_ENV};
+-use goofi_update::Root;
++use goofi_update::{Root, REFUSED};
+ use serde_json::Value;
+ 
++use os::Stop;
++
+ /// How long a case waits for a state before it fails.
+ const WAIT: Duration = Duration::from_secs(60);
+ const KILL: &str = "GOOFI_UPDATE_KILL_AT";
+@@ -34,6 +40,14 @@ const FAIL: &str = "GOOFI_UPDATE_FAIL_AT";
+ const BREAK: &str = "GOOFI_UPDATE_BREAK";
+ const HOLD: &str = "GOOFI_UPDATE_HOLD_AT";
+ const HOLD_FILE: &str = "GOOFI_UPDATE_HOLD_FILE";
++const TRACE: &str = "GOOFI_UPDATE_TRACE";
++const PORT_WAIT_MS: &str = "GOOFI_PORT_WAIT_MS";
++const TRIAL_SECONDS: &str = "GOOFI_TRIAL_SECONDS";
++/// How long the cleanup after a commit may take, once the wanted version serves and nothing
++/// waits, before a case says that the root is wrong.
++const CLEANUP: Duration = Duration::from_secs(10);
++/// The files of the release that the cost of a flush is measured with.
++const BIG_FILES: usize = 2000;
+ const V1: &str = "1.0.0";
+ const V2: &str = "2.0.0";
+ const V3: &str = "3.0.0";
+@@ -67,14 +81,8 @@ pub struct World {
+ }
+ 
+ impl Drop for World {
+-    /// A case can end while a version waits for its port: that process has no record yet, so
+-    /// the case cannot name it. The port of an ended case stays held, so that process never
+-    /// serves: it ends when its wait ends. This waits that long, then gives the ports away.
+     fn drop(&mut self) {
+-        let last = self.plugs.lock().ok().and_then(|plugs| plugs.1);
+-        if let Some(left) = last.and_then(|at| (at + PORT_WAIT + Duration::from_secs(1)).checked_duration_since(Instant::now())) {
+-            std::thread::sleep(left);
+-        }
++        self.rest();
+     }
+ }
+ 
+@@ -83,26 +91,27 @@ fn file_url(path: &Path) -> String {
+     format!("file://{}{text}", if text.starts_with('/') { "" } else { "/" })
+ }
+ 
+-fn kill_pid(pid: u32) {
+-    let pid = pid.to_string();
+-    // The one step that differs by OS: there is no portable call that ends another process.
+-    let _ = if cfg!(windows) { Command::new("taskkill").args(["/F", "/PID", &pid]).output() } else { Command::new("kill").args(["-9", &pid]).output() };
+-}
+-
+ impl World {
+     /// Make the releases under `dir` with the release key `key`: `v1`, `v2`, `v3`, and `v2bad`,
+-    /// a 2.0.0 that ends at its start.
+-    pub fn new(dir: &Path, bins: &Bins, key: &Path) -> Result<World, String> {
++    /// a 2.0.0 that ends at its start. With `big`, also `v2big`: a 2.0.0 of `BIG_FILES` files.
++    pub fn new(dir: &Path, bins: &Bins, key: &Path, big: bool) -> Result<World, String> {
+         let _ = fs::remove_dir_all(dir);
+         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+         let dir = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+         // Windows: the long form `\\?\C:\x` is no path for a `file://` URL.
+         let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
+         let world = World { dir, bins: bins.clone(), cases: AtomicU32::new(0), plugs: Mutex::new((Vec::new(), None)) };
+-        for (name, version, behaviour) in [("v1", V1, None), ("v2", V2, None), ("v3", V3, None), ("v2bad", V2, Some(r#"{"exit_at_start": 3}"#))] {
++        let big = big.then_some(("v2big", V2, None));
++        for (name, version, behaviour) in [("v1", V1, None), ("v2", V2, None), ("v3", V3, None), ("v2bad", V2, Some(r#"{"exit_at_start": 3}"#))].into_iter().chain(big) {
+             let tree = world.dir.join(format!("tree-{name}"));
+             let io = |e: std::io::Error| format!("make the tree of {name}: {e}");
+             fs::create_dir_all(&tree).map_err(io)?;
++            if name == "v2big" {
++                fs::create_dir_all(tree.join("data")).map_err(io)?;
++                for n in 0..BIG_FILES {
++                    fs::write(tree.join("data").join(format!("{n:04}.bin")), format!("{n:04096}")).map_err(io)?;
++                }
++            }
+             fs::copy(&bins.app, tree.join(exe(PROGRAM))).map_err(io)?;
+             fs::write(tree.join("asset.txt"), format!("asset of {version}\n")).map_err(io)?;
+             if let Some(behaviour) = behaviour {
+@@ -121,6 +130,26 @@ impl World {
+     fn url(&self, release: &str) -> String {
+         file_url(&self.dir.join(format!("dist-{release}")).join("manifest.json"))
+     }
++
++    /// A case can end while a version waits for its port: that process has no record yet, so
++    /// the case cannot name it. The port of an ended case stays held, so that process never
++    /// serves: it ends when its wait ends. This waits that long, once.
++    fn rest(&self) {
++        let last = self.plugs.lock().ok().and_then(|mut plugs| plugs.1.take());
++        if let Some(left) = last.and_then(|at| (at + PORT_WAIT + Duration::from_secs(1)).checked_duration_since(Instant::now())) {
++            std::thread::sleep(left);
++        }
++    }
++
++    /// The processes on this machine whose program is one of this world: a launcher of the
++    /// build, a version in an install root of a case. After the cases there must be none.
++    pub fn left(&self) -> Vec<String> {
++        self.rest();
++        // One spelling for a path: Windows names a file with either slash and in either case.
++        let spell = |path: &str| path.replace('\\', "/").to_lowercase();
++        let mine = [spell(&self.dir.to_string_lossy()), spell(&self.bins.launcher.to_string_lossy())];
++        os::programs().into_iter().filter(|program| mine.iter().any(|path| spell(program).contains(path.as_str()))).collect()
++    }
+ }
+ 
+ /// One case: its install root, its port, and the processes it started.
+@@ -161,7 +190,7 @@ impl<'a> Run<'a> {
+     fn command(&self, program: &Path, release: &str) -> Command {
+         let mut command = Command::new(program);
+         command.env(ROOT_ENV, self.root.dir()).env(URL_ENV, self.world.url(release)).stdin(Stdio::null());
+-        for name in [KILL, FAIL, BREAK, HOLD, HOLD_FILE, "GOOFI_UPDATE_SLOW_AT", "GOOFI_UPDATE_READY_OWNER", "GOOFI_TRIAL_SECONDS"] {
++        for name in [KILL, FAIL, BREAK, HOLD, HOLD_FILE, TRACE, PORT_WAIT_MS, TRIAL_SECONDS, "GOOFI_UPDATE_SLOW_AT", "GOOFI_UPDATE_READY_OWNER"] {
+             command.env_remove(name);
+         }
+         if let Some(breaks) = self.breaks {
+@@ -181,7 +210,11 @@ impl<'a> Run<'a> {
+ 
+     /// `goofi update apply` by the installed version `running`: stage `release` and name it.
+     fn apply(&self, running: &str, release: &str) -> Result<(), String> {
+-        let done = self.command(&self.root.version(running).join(exe(PROGRAM)), release).args(["update", "apply"]).output().map_err(|e| format!("start version {running}: {e}"))?;
++        self.apply_with(running, release, &[])
++    }
++
++    fn apply_with(&self, running: &str, release: &str, faults: &[(&str, &OsStr)]) -> Result<(), String> {
++        let done = self.command(&self.root.version(running).join(exe(PROGRAM)), release).args(["update", "apply"]).envs(faults.iter().copied()).output().map_err(|e| format!("start version {running}: {e}"))?;
+         let said = String::from_utf8_lossy(&done.stdout).trim().to_string();
+         match serde_json::from_str::<Value>(&said).is_ok_and(|v| v["ok"] == Value::Bool(true)) {
+             true => Ok(()),
+@@ -200,15 +233,38 @@ impl<'a> Run<'a> {
+     /// A serve start of the launcher, with `faults` in its environment and in that of every
+     /// version it starts. Answers its number.
+     fn serve(&mut self, release: &str, faults: &[(&str, &str)]) -> Result<usize, String> {
++        let port = self.port.to_string();
++        self.launch(release, &["--port", &port], faults, false)
++    }
++
++    /// The same in a terminal session of its own, so that the case can give it a stop request.
++    fn serve_apart(&mut self, release: &str, faults: &[(&str, &str)]) -> Result<usize, String> {
++        let port = self.port.to_string();
++        self.launch(release, &["--port", &port], faults, true)
++    }
++
++    /// Start the launcher with `words`. Its output goes to the log of its number.
++    fn launch(&mut self, release: &str, words: &[&str], faults: &[(&str, &str)], apart: bool) -> Result<usize, String> {
+         let number = self.launchers.len();
+         let log = File::create(self.log_path(number)).map_err(|e| format!("create the log: {e}"))?;
+         let mut command = self.command(&self.world.bins.launcher, release);
+-        command.args(["--port", &self.port.to_string()]).envs(faults.iter().copied());
++        command.args(words).envs(faults.iter().copied());
+         command.stdout(log.try_clone().map_err(|e| format!("the log: {e}"))?).stderr(log);
++        if apart {
++            os::apart(&mut command);
++        }
+         self.launchers.push(command.spawn().map_err(|e| format!("start the launcher: {e}"))?);
+         Ok(number)
+     }
+ 
++    /// Run the launcher with `words` to its end, as a user types a command. Answers its exit
++    /// code and what it said.
++    fn command_line(&mut self, release: &str, words: &[&str]) -> Result<(i32, String), String> {
++        let launcher = self.launch(release, words, &[], false)?;
++        self.exited(launcher)?;
++        Ok((self.code(launcher).unwrap_or(-1), self.log(launcher)))
++    }
++
+     fn http(&self, method: &str, path: &str) -> Option<String> {
+         let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], self.port)), Duration::from_millis(500)).ok()?;
+         stream.set_read_timeout(Some(WAIT)).ok()?;
+@@ -251,7 +307,61 @@ impl<'a> Run<'a> {
+     }
+ 
+     fn exited(&mut self, launcher: usize) -> Result<(), String> {
+-        self.wait(&format!("launcher {launcher} ends"), |run| !matches!(run.launchers[launcher].try_wait(), Ok(None)))
++        self.wait(&format!("launcher {launcher} ends"), |run| run.ended(launcher))
++    }
++
++    fn ended(&mut self, launcher: usize) -> bool {
++        !matches!(self.launchers[launcher].try_wait(), Ok(None))
++    }
++
++    /// The exit code of a launcher that ended; none for one that a signal ended.
++    fn code(&mut self, launcher: usize) -> Option<i32> {
++        self.launchers[launcher].try_wait().ok().flatten().and_then(|status| status.code())
++    }
++
++    /// The launcher ended with `code` and said `text`.
++    fn ended_with(&mut self, launcher: usize, code: i32, text: &str) -> Result<(), String> {
++        self.exited(launcher)?;
++        match (self.code(launcher), self.log(launcher).contains(text)) {
++            (Some(with), true) if with == code => Ok(()),
++            (with, _) => Err(format!("the launcher must end with {code} and say `{text}`; it ended with {with:?}; {}", self.evidence())),
++        }
++    }
++
++    fn current(&self) -> Option<String> {
++        self.root.current().ok().flatten()
++    }
++
++    /// Whether the records say that `version` waits for its trial.
++    fn waits(&self, version: &str) -> bool {
++        self.root.pending().is_ok_and(|p| p.is_some_and(|p| p.version == version))
++    }
++
++    /// Whether a record says that a version waits, or the record cannot be read.
++    fn something_waits(&self) -> bool {
++        !matches!(self.root.pending(), Ok(None))
++    }
++
++    /// Nothing was decided about `version`: it waits for its trial, its tree is there, the old
++    /// version is current and no failure is written.
++    fn on_trial(&self, version: &str, old: &str) -> Result<(), String> {
++        let mut wrong = Vec::new();
++        if !self.waits(version) {
++            wrong.push(format!("version {version} does not wait for its trial any more"));
++        }
++        if !self.root.version(version).join(exe(PROGRAM)).is_file() {
++            wrong.push(format!("the tree of {version} is gone"));
++        }
++        if self.current().as_deref() != Some(old) {
++            wrong.push(format!("`current` is not {old}"));
++        }
++        if !matches!(self.root.failure(), Ok(None)) {
++            wrong.push("a failure is written".into());
++        }
++        match wrong.is_empty() {
++            true => Ok(()),
++            false => Err(format!("JUDGED: {}; {}", wrong.join(", "), self.evidence())),
++        }
+     }
+ 
+     /// Stop every process of this install, by pid: the launchers this case started, then the
+@@ -268,16 +378,24 @@ impl<'a> Run<'a> {
+         }
+         let deadline = Instant::now() + WAIT;
+         while Instant::now() < deadline {
+-            let sessions = self.root.sessions();
++            let sessions = self.root.sessions().unwrap_or_default();
+             if let (true, Ok(port)) = (sessions.is_empty(), TcpListener::bind(("127.0.0.1", self.port))) {
+                 return Some(port);
+             }
+-            sessions.iter().for_each(|s| kill_pid(s.pid));
++            sessions.iter().for_each(|s| os::kill(s.pid));
++            // A version that serves with no record says its process itself.
++            if let Some(pid) = self.json("GET", "/api/version")["pid"].as_u64() {
++                os::kill(pid as u32);
++            }
+             std::thread::sleep(Duration::from_millis(20));
+         }
+         None
+     }
+ 
++    fn port_is_free(&self) -> bool {
++        TcpListener::bind(("127.0.0.1", self.port)).is_ok()
++    }
++
+     fn line(&self, name: &str) -> String {
+         fs::read_to_string(self.root.dir().join(name)).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_else(|_| "absent".into())
+     }
+@@ -304,16 +422,16 @@ impl<'a> Run<'a> {
+     fn wrong(&self, want: &str, old: &str) -> Vec<String> {
+         let mut wrong = Vec::new();
+         let program = |v: &str| self.root.version(v).join(exe(PROGRAM)).is_file();
+-        if self.root.current().as_deref() != Some(want) {
++        if self.current().as_deref() != Some(want) {
+             wrong.push(format!("`current` is not {want}"));
+         }
+         if !program(want) {
+             wrong.push(format!("the tree of the current version {want} is missing"));
+         }
+-        if want != old && (self.root.previous().as_deref() != Some(old) || !program(old)) {
++        if want != old && (self.root.previous().ok().flatten().as_deref() != Some(old) || !program(old)) {
+             wrong.push(format!("the version before, {old}, is not kept"));
+         }
+-        if self.root.pending().is_some() {
++        if self.something_waits() {
+             wrong.push("a pending record is left".into());
+         }
+         if self.root.dir().join("ready").exists() {
+@@ -330,7 +448,7 @@ impl<'a> Run<'a> {
+ 
+     /// A version that answered a request must be the current one.
+     fn lost(&self, new: &str) -> Result<(), String> {
+-        match self.served.contains(new) && self.root.current().as_deref() != Some(new) {
++        match self.served.contains(new) && self.current().as_deref() != Some(new) {
+             true => Err(format!("LOST: version {new} served, and it is not the current version; {}", self.evidence())),
+             false => Ok(()),
+         }
+@@ -340,17 +458,25 @@ impl<'a> Run<'a> {
+     /// the current version over `old`, its trees are whole and nothing waits. Answers the state.
+     fn settled(&mut self, want: &str, old: &str, new: &str) -> Result<String, String> {
+         self.stop();
+-        self.serve("v2", &[])?;
++        let launcher = self.serve("v2", &[])?;
+         let deadline = Instant::now() + WAIT;
++        let mut quiet: Option<Instant> = None;
+         loop {
+             let serves = self.serves();
+             let wrong = self.wrong(want, old);
+             if serves.as_deref() == Some(want) && wrong.is_empty() {
+                 break;
+             }
+-            // Another version serves and nothing waits: this root does not change any more.
+-            let other = serves.as_deref().is_some_and(|v| v != want) && self.root.pending().is_none();
+-            if other || Instant::now() > deadline {
++            let waits = self.something_waits();
++            // Another version serves and nothing waits, or the launcher ended and nothing
++            // serves: this root does not change any more.
++            let other = serves.as_deref().is_some_and(|v| v != want) && !waits;
++            let ended = serves.is_none() && self.ended(launcher) && self.serves().is_none();
++            // The wanted version serves and nothing waits: only the cleanup is still at work.
++            if serves.is_some() && !waits {
++                quiet.get_or_insert_with(Instant::now);
++            }
++            if other || ended || Instant::now() > deadline || quiet.is_some_and(|since| since.elapsed() > CLEANUP) {
+                 return Err(format!("after the restart: serves {serves:?}, wanted {want}; wrong: {}; {}", wrong.join(", "), self.evidence()));
+             }
+             std::thread::sleep(Duration::from_millis(20));
+@@ -387,6 +513,10 @@ fn apply_kill(run: &mut Run, point: &str, lands: bool) -> Result<String, String>
+         return run.settled(V2, V1, V2);
+     }
+     run.settled(V1, V1, V2)?;
++    // No trial began: a kill in `apply` is no failure of the version.
++    if !matches!(run.root.failure(), Ok(None)) {
++        return Err(format!("a failure is written after a kill in apply; {}", run.evidence()));
++    }
+     let answer = run.json("POST", "/api/update/apply");
+     if answer["ok"] != Value::Bool(true) {
+         return Err(format!("the click after the kill did not update: {answer}; {}", run.evidence()));
+@@ -395,6 +525,19 @@ fn apply_kill(run: &mut Run, point: &str, lands: bool) -> Result<String, String>
+     run.settled(V2, V1, V2)
+ }
+ 
++/// A kill of the version in `apply`, by the button, and `apply` again with no start between:
++/// the second one must not take what the first one left for a whole tree.
++fn apply_twice(run: &mut Run, point: &str) -> Result<String, String> {
++    run.install()?;
++    let launcher = run.serve("v2", &[(KILL, point)])?;
++    run.wait_serves(V1)?;
++    let _ = run.http("POST", "/api/update/apply");
++    run.killed(launcher, point)?;
++    run.exited(launcher)?;
++    run.apply(V1, "v2")?;
++    run.settled(V2, V1, V2)
++}
++
+ /// A kill in the trial of a staged 2.0.0, at a serve start. `answers`: the version that must
+ /// answer before the restart: 2.0.0 when the version outlives its launcher, 1.0.0 when the
+ /// launcher lives and goes back. `want`: the version that is current after the restart.
+@@ -434,8 +577,9 @@ fn second_start(run: &mut Run) -> Result<String, String> {
+     let _ = run.http("POST", "/api/update/apply");
+     run.killed(first, "trial-spawned")?;
+     run.wait_serves(V2)?;
+-    let second = run.serve("v2", &[])?;
+-    // The second launcher cannot have the port: it ends when its version gives up.
++    // The process that the second launcher starts dies at its start: a launcher that takes it
++    // for the version on trial sees that version fail.
++    let second = run.serve("v2", &[(KILL, "serve-begun")])?;
+     run.exited(second)?;
+     let serves = run.serves();
+     run.lost(V2)?;
+@@ -494,9 +638,9 @@ impl Hold {
+ 
+ /// The version reports ready in the instant in which a launcher goes back from it. A version
+ /// outlived its launcher and holds the port; it waits before its ready report. The process that
+-/// a second launcher starts cannot have the port and ends, and that launcher waits after it
+-/// decided to go back. Then the version reports ready, then the launcher goes on. The version
+-/// that answers a request after this must be the current one.
++/// a second launcher starts dies at its start, and that launcher waits after it decided to go
++/// back. Then the version reports ready, then the launcher goes on. The version that answers a
++/// request after this must be the current one.
+ fn ready_while_going_back(run: &mut Run) -> Result<String, String> {
+     run.install()?;
+     run.apply(V1, "v2")?;
+@@ -505,13 +649,13 @@ fn ready_while_going_back(run: &mut Run) -> Result<String, String> {
+     version.reached(run, "ready-bound")?;
+     let _ = run.launchers[first].kill();
+     let _ = run.launchers[first].wait();
+-    run.serve("v2", &launcher.faults("abandon-decided"))?;
++    let [hold, file] = launcher.faults("abandon-decided");
++    run.serve("v2", &[hold, file, (KILL, "serve-begun")])?;
+     launcher.reached(run, "abandon-decided")?;
+     version.release()?;
+-    let port = run.port;
+-    run.wait("the version that was held serves or ends", |run| run.serves().is_some() || TcpListener::bind(("127.0.0.1", port)).is_ok())?;
++    run.wait("the version that was held serves or ends", |run| run.serves().is_some() || run.port_is_free())?;
+     launcher.release()?;
+-    run.wait("the launcher decides", |run| run.root.pending().is_none())?;
++    run.wait("the launcher decides", |run| !run.something_waits())?;
+     run.lost(V2)?;
+     run.settled(V2, V1, V2)
+ }
+@@ -524,30 +668,34 @@ fn commit_refused(run: &mut Run) -> Result<String, String> {
+     for _ in 0..2 {
+         run.serve("v2", &[(FAIL, "write-current")])?;
+         run.wait_serves(V2)?;
+-        run.wait("the page says that the commit failed", |run| run.failure(V2, "commit").is_ok())?;
+-        if run.root.current().as_deref() != Some(V1) || run.root.pending().is_none() {
++        run.wait("the page says that the commit failed, or the records changed", |run| run.failure(V2, "commit").is_ok() || !run.waits(V2))?;
++        if run.current().as_deref() != Some(V1) || !run.waits(V2) {
+             return Err(format!("the refused commit changed the records; {}", run.evidence()));
+         }
+         run.stop();
+     }
+     let state = run.settled(V2, V1, V2)?;
+     match run.root.failure() {
+-        Some(failure) => Err(format!("the failure record is left after the commit: {failure:?}")),
+-        None => Ok(state),
++        Ok(None) => Ok(state),
++        failure => Err(format!("the failure record is left after the commit: {failure:?}")),
+     }
+ }
+ 
+-/// The version cannot write its ready mark: it must not serve, and goofi goes back.
+-fn mark_refused(run: &mut Run) -> Result<String, String> {
++/// The install folder refuses a write that the version needs before it serves (`point`): its
++/// ready mark, the record of its session. The version must not serve, and it must say that the
++/// folder is the cause. That is no verdict about the version: it stays on trial, and the next
++/// start, with the folder as it must be, makes it current.
++fn write_refused(run: &mut Run, point: &str) -> Result<String, String> {
+     run.install()?;
+     run.apply(V1, "v2")?;
+-    run.serve("v2", &[(FAIL, "write-ready")])?;
+-    run.wait_serves(V1)?;
+-    run.failure(V2, "abandoned")?;
++    let launcher = run.serve("v2", &[(FAIL, point)])?;
++    run.wait("the launcher ends or decides, or a version serves", |run| run.ended(launcher) || !run.waits(V2) || run.serves().is_some())?;
+     if run.served.contains(V2) {
+-        return Err(format!("version {V2} answered without a ready mark; {}", run.evidence()));
++        return Err(format!("version {V2} answered with no record of it; {}", run.evidence()));
+     }
+-    run.settled(V1, V1, V2)
++    run.on_trial(V2, V1)?;
++    run.ended_with(launcher, REFUSED, "cannot write to its install folder")?;
++    run.settled(V2, V1, V2)
+ }
+ 
+ /// A kill while the trial of a 2.0.0 that ends at its start is abandoned.
+@@ -567,9 +715,9 @@ fn abandon_refused(run: &mut Run) -> Result<String, String> {
+     run.install()?;
+     run.apply(V1, "v2bad")?;
+     let launcher = run.serve("v2bad", &[(FAIL, "remove-next.json")])?;
+-    run.exited(launcher)?;
++    run.wait("the launcher ends, or a version serves", |run| run.ended(launcher) || run.serves().is_some())?;
+     let said = run.log(launcher);
+-    if said.matches("ends at start").count() != 1 || !said.contains("cannot write to its install folder") {
++    if !run.ended(launcher) || said.matches("ends at start").count() != 1 || !said.contains("cannot write to its install folder") {
+         return Err(format!("the launcher did not end after one trial with the reason; {}", run.evidence()));
+     }
+     let state = run.settled(V1, V1, V2)?;
+@@ -583,7 +731,7 @@ fn sweep_kill(run: &mut Run) -> Result<String, String> {
+     run.apply(V1, "v2")?;
+     run.serve("v2", &[])?;
+     run.wait_serves(V2)?;
+-    run.wait("2.0.0 is current", |run| run.root.pending().is_none())?;
++    run.wait("2.0.0 is current", |run| !run.something_waits())?;
+     run.stop();
+     run.apply(V2, "v3")?;
+     let launcher = run.serve("v3", &[(KILL, "sweep-moved")])?;
+@@ -592,74 +740,414 @@ fn sweep_kill(run: &mut Run) -> Result<String, String> {
+     run.settled(V3, V2, V3)
+ }
+ 
++/// A stop request reaches goofi while the version on trial is not ready yet: the version waits
++/// before its ready report. The launcher that got the request must not judge the version: it
++/// stays on trial, and the next start makes it current.
++fn stop_before_ready(run: &mut Run, stop: Stop) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let hold = Hold::new(run, "hold-version");
++    let launcher = run.serve_apart("v2", &hold.faults("ready-bound"))?;
++    hold.reached(run, "ready-bound")?;
++    os::ask(&run.launchers[launcher], stop)?;
++    run.wait("the launcher ends or decides", |run| run.ended(launcher) || !run.waits(V2))?;
++    run.on_trial(V2, V1)?;
++    run.exited(launcher)?;
++    run.settled(V2, V1, V2)
++}
++
++/// `goofi --version` is the first start after an update: the version prints and ends with
++/// success, before any ready report. That says nothing about whether the version serves.
++fn prints_and_ends(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let (code, said) = run.command_line("v2", &["--version"])?;
++    if code != 0 || !said.contains("goofi-app") {
++        return Err(format!("`goofi --version` ended with {code}; {}", run.evidence()));
++    }
++    run.on_trial(V2, V1)?;
++    run.settled(V2, V1, V2)
++}
++
++/// The user stops goofi from the page right after the new version came up: the launcher sees
++/// the end of the version before it saw the ready mark. It must end with the version, not start
++/// goofi again, and the version that served is the current one.
++fn stop_from_the_page(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let hold = Hold::new(run, "hold-launcher");
++    let launcher = run.serve("v2", &hold.faults("trial-waits"))?;
++    hold.reached(run, "trial-waits")?;
++    run.wait_serves(V2)?;
++    let _ = run.http("POST", "/api/quit");
++    run.wait("the version ends", |run| run.serves().is_none() && run.port_is_free())?;
++    hold.release()?;
++    run.wait("the launcher ends, or a version serves again", |run| run.ended(launcher) || run.serves().is_some())?;
++    if !run.ended(launcher) || run.code(launcher) != Some(0) {
++        return Err(format!("the launcher did not end with the version that the user stopped (exit {:?}); {}", run.code(launcher), run.evidence()));
++    }
++    run.lost(V2)?;
++    run.settled(V2, V1, V2)
++}
++
++/// Another program holds the port at the first start of the new version. The version must say
++/// so and end with the code of a refused start; the launcher must not go back from it.
++fn port_taken(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let held = TcpListener::bind(("127.0.0.1", run.port)).map_err(|e| format!("hold the port: {e}"))?;
++    let launcher = run.serve("v2", &[(PORT_WAIT_MS, "300")])?;
++    run.wait("the launcher ends or decides", |run| run.ended(launcher) || !run.waits(V2))?;
++    run.on_trial(V2, V1)?;
++    run.ended_with(launcher, REFUSED, "is not free")?;
++    drop(held);
++    run.settled(V2, V1, V2)
++}
++
++/// A goofi serves; an update is staged; the user starts goofi a second time on the same port.
++/// The second start cannot serve. It must say that goofi already runs, and decide nothing.
++fn second_goofi(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.serve("v2", &[])?;
++    run.wait_serves(V1)?;
++    run.apply(V1, "v2")?;
++    let second = run.serve("v2", &[(PORT_WAIT_MS, "300")])?;
++    run.wait("the second launcher ends or decides", |run| run.ended(second) || !run.waits(V2))?;
++    run.on_trial(V2, V1)?;
++    run.ended_with(second, REFUSED, "already runs there")?;
++    if run.serves().as_deref() != Some(V1) {
++        return Err(format!("the first goofi does not serve any more; {}", run.evidence()));
++    }
++    run.settled(V2, V1, V2)
++}
++
++/// A 2.0.0 that never becomes ready, and takes the launcher with it at each start (the kill
++/// stands for a machine that goes down). No launcher lives to judge it, so no start decides
++/// anything, three times. `goofi update cancel` is the way out, and a trial start says so.
++fn cancel_after_dead_starts(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2bad")?;
++    let mut said = String::new();
++    for _ in 0..3 {
++        let launcher = run.serve("v2bad", &[(KILL, "trial-spawned")])?;
++        run.killed(launcher, "trial-spawned")?;
++        run.exited(launcher)?;
++        said = run.log(launcher);
++    }
++    run.on_trial(V2, V1)?;
++    let (code, answer) = run.command_line("v2bad", &["update", "cancel"])?;
++    if code != 0 || run.something_waits() || run.root.version(V2).exists() {
++        return Err(format!("`goofi update cancel` ended with {code} and said `{answer}`; {}", run.evidence()));
++    }
++    let (code, answer) = run.command_line("v2bad", &["update", "cancel"])?;
++    if code == 0 || !answer.contains("nothing_waits") {
++        return Err(format!("a second `goofi update cancel` ended with {code} and said `{answer}`; {}", run.evidence()));
++    }
++    let state = run.settled(V1, V1, V2)?;
++    run.failure(V2, "cancelled")?;
++    match said.contains("goofi update cancel") {
++        true => Ok(state),
++        false => Err(format!("a trial start does not name `goofi update cancel`: `{said}`")),
++    }
++}
++
++/// The user cancels while a process of the version still runs: it outlived its launcher and
++/// waits before its ready report. When it goes on, it must not serve: its version is forgotten.
++fn cancel_under_a_version(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let hold = Hold::new(run, "hold-version");
++    let first = run.serve("v2", &hold.faults("ready-bound"))?;
++    hold.reached(run, "ready-bound")?;
++    let _ = run.launchers[first].kill();
++    let _ = run.launchers[first].wait();
++    let (code, answer) = run.command_line("v2", &["update", "cancel"])?;
++    if code != 0 || run.something_waits() {
++        return Err(format!("`goofi update cancel` ended with {code} and said `{answer}`; {}", run.evidence()));
++    }
++    hold.release()?;
++    run.wait("the version that was held serves or ends", |run| run.serves().is_some() || run.port_is_free())?;
++    if run.served.contains(V2) {
++        return Err(format!("LOST: version {V2} serves after the user cancelled it; {}", run.evidence()));
++    }
++    let state = run.settled(V1, V1, V2)?;
++    run.failure(V2, "cancelled")?;
++    Ok(state)
++}
++
++/// The page stages an update and the user cancels it there, before any restart.
++fn cancel_from_the_page(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.serve("v2", &[])?;
++    run.wait_serves(V1)?;
++    let staged = run.json("POST", "/api/update/download");
++    if staged["ok"] != Value::Bool(true) {
++        return Err(format!("the page did not stage the update: {staged}; {}", run.evidence()));
++    }
++    run.on_trial(V2, V1)?;
++    let answer = run.json("POST", "/api/update/cancel");
++    if answer["ok"] != Value::Bool(true) || answer["version"] != V2 || run.something_waits() {
++        return Err(format!("the page did not cancel the update: {answer}; {}", run.evidence()));
++    }
++    run.failure(V2, "cancelled")?;
++    run.settled(V1, V1, V2)
++}
++
++/// How a record cannot be read.
++#[derive(Clone, Copy, PartialEq)]
++enum Unread {
++    /// The system refuses the read: a directory has the name of the file.
++    Refused,
++    /// The file holds zeros, as a file that was not flushed can after a power loss.
++    Damaged,
++}
++
++/// The record `file` cannot be read at a start. goofi must not start from it as from an absent
++/// record: it ends, names the file, and removes nothing. With the record readable again, or
++/// repaired by the action that the message names, the next start goes on.
++fn unreadable_record(run: &mut Run, file: &str, how: Unread) -> Result<String, String> {
++    run.install()?;
++    let staged = file == "next.json";
++    if staged {
++        run.apply(V1, "v2")?;
++    }
++    let (path, kept) = (run.root.dir().join(file), run.dir.join("kept"));
++    let io = |e: std::io::Error| format!("make {file} unreadable: {e}");
++    match how {
++        Unread::Refused => fs::rename(&path, &kept).and_then(|()| fs::create_dir(&path)).map_err(io)?,
++        Unread::Damaged => fs::write(&path, [0u8; 64]).map_err(io)?,
++    }
++    let trees = run.trees();
++    let launcher = run.serve("v2", &[])?;
++    run.wait("the launcher ends, or a version serves", |run| run.ended(launcher) || run.serves().is_some())?;
++    if let Some(version) = run.serves() {
++        return Err(format!("goofi serves {version} from a record that it could not read; {}", run.evidence()));
++    }
++    let said = run.log(launcher);
++    let named = said.contains(&*path.to_string_lossy()) && said.contains(if how == Unread::Refused { "cannot read" } else { "is damaged" });
++    if run.code(launcher) == Some(0) || !named || run.trees() != trees {
++        return Err(format!("goofi must end, name {file} and remove nothing (trees before: {}); {}", trees.join(","), run.evidence()));
++    }
++    match (how, staged) {
++        (Unread::Refused, _) => fs::remove_dir(&path).and_then(|()| fs::rename(&kept, &path)).map_err(|e| format!("give {file} back: {e}"))?,
++        // The messages name these two repairs.
++        (Unread::Damaged, true) => {
++            let (code, answer) = run.command_line("v2", &["update", "cancel"])?;
++            if code != 0 || !said.contains("goofi update cancel") {
++                return Err(format!("`goofi update cancel` ended with {code} and said `{answer}`; {}", run.evidence()));
++            }
++        }
++        (Unread::Damaged, false) => {
++            let (code, answer) = run.command_line("v2", &["--adopt", V1])?;
++            if code != 0 || !said.contains("Install goofi again") {
++                return Err(format!("`goofi --adopt` ended with {code} and said `{answer}`; {}", run.evidence()));
++            }
++        }
++    }
++    match (how, staged) {
++        (Unread::Refused, true) => run.settled(V2, V1, V2),
++        _ => run.settled(V1, V1, V2),
++    }
++}
++
++/// The ready mark cannot be read when the trial's time is over, and the version serves. The
++/// launcher does not know that the version is silent: it must not stop it and must not go back.
++fn mark_unreadable(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let hold = Hold::new(run, "hold-launcher");
++    let [point, file] = hold.faults("trial-waits");
++    let launcher = run.serve("v2", &[point, file, (TRIAL_SECONDS, "2")])?;
++    hold.reached(run, "trial-waits")?;
++    run.wait_serves(V2)?;
++    let (mark, kept) = (run.root.dir().join("ready"), run.dir.join("kept"));
++    fs::rename(&mark, &kept).and_then(|()| fs::create_dir(&mark)).map_err(|e| format!("make the mark unreadable: {e}"))?;
++    hold.release()?;
++    run.wait("the launcher passes its deadline", |run| run.log(launcher).contains("does not know whether") || run.ended(launcher) || !run.waits(V2))?;
++    if !run.log(launcher).contains("does not know whether") || run.serves().as_deref() != Some(V2) {
++        return Err(format!("LOST: the launcher judged a version whose mark it could not read; {}", run.evidence()));
++    }
++    run.on_trial(V2, V1)?;
++    fs::remove_dir(&mark).and_then(|()| fs::rename(&kept, &mark)).map_err(|e| format!("give the mark back: {e}"))?;
++    run.settled(V2, V1, V2)
++}
++
++/// The events of a trace file, in the order in which they were written, with their times in
++/// microseconds.
++fn events(trace: &Path) -> Vec<(u128, String)> {
++    let text = fs::read_to_string(trace).unwrap_or_default();
++    text.lines().filter_map(|line| {
++        let mut words = line.splitn(3, ' ');
++        let at = words.next()?.parse().ok()?;
++        Some((at, words.nth(1)?.to_string()))
++    }).collect()
++}
++
++/// `wanted` is in `events`, in this order. Answers the first event that is not.
++fn in_order(events: &[(u128, String)], wanted: &[&str]) -> Result<(), String> {
++    let mut rest = events.iter();
++    for name in wanted {
++        if !rest.any(|(_, event)| event == name) {
++            let all: Vec<&str> = events.iter().map(|(_, event)| event.as_str()).collect();
++            return Err(format!("`{name}` is not in its place in the order {wanted:?}; the trace: {}", all.join(", ")));
++        }
++    }
++    Ok(())
++}
++
++/// One update with a trace of every flush, every durable rename and every removal.
++fn traced(run: &mut Run, release: &str) -> Result<Vec<(u128, String)>, String> {
++    run.install()?;
++    let trace = run.dir.join("trace");
++    run.apply_with(V1, release, &[(TRACE, trace.as_os_str())])?;
++    run.serve(release, &[(TRACE, trace.to_str().expect("a path of the case"))])?;
++    run.wait_serves(V2)?;
++    run.wait("2.0.0 is current", |run| !run.something_waits())?;
++    Ok(events(&trace))
++}
++
++/// The order in which an update reaches the disk. This reads the calls, not the disk: it shows
++/// that each step is flushed before the step that relies on it, not that a flush holds.
++fn flush_order(run: &mut Run) -> Result<String, String> {
++    let events = traced(run, "v2")?;
++    // The tree is whole on the disk before it has its name; it has its name before the record
++    // that names it is written.
++    in_order(&events, &["apply-begin", "flush-file asset.txt", "durable 2.0.0", "flush next.json", "durable next.json", "apply-end"])?;
++    // The mark is on the disk before the version answers.
++    in_order(&events, &["flush ready", "durable ready", "serves"])?;
++    // `previous` before `current`, `current` before the removal of the mark and of the pending
++    // record: every prefix of this is a state that the next start ends.
++    in_order(&events, &["durable ready", "commit-begin", "flush previous", "durable previous", "flush current", "durable current", "remove ready", "remove next.json", "commit-end"])?;
++    run.settled(V2, V1, V2)
++}
++
+ type Body = Box<dyn Fn(&mut Run) -> Result<String, String>>;
+ 
++/// What a case does against the build of the protocol before round 12.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Base {
++    /// It needs a hook that the build does not have: it does not run there.
++    No,
++    /// It shows a defect of that build: it must fail there.
++    Fails,
++    /// That build holds the case on this system, for the reason given: the row is printed.
++    Holds(&'static str),
++}
++
+ /// One row of the matrix.
+ pub struct Case {
+     pub group: &'static str,
+     pub name: String,
+     /// The defect that is on. The case must then fail.
+     pub breaks: Option<&'static str>,
++    pub base: Base,
+     body: Body,
+ }
+ 
+-fn case(group: &'static str, name: &str, breaks: Option<&'static str>, body: impl Fn(&mut Run) -> Result<String, String> + 'static) -> Case {
+-    Case { group, name: name.to_string(), breaks, body: Box::new(body) }
+-}
+-
+-/// Every case, in the order of an update: apply and staging, trial, commit, cleanup, and the
+-/// refused writes. The BROKEN cases follow the case that they prove.
++/// Every case, in the order of an update: apply and staging, trial, commit, cleanup, the
++/// refused writes, the stop requests, the refused starts, the cancel, the unreadable records
++/// and the flush order. A case runs with no defect and then with each defect of `breaks`: those
++/// BROKEN rows must fail.
+ pub fn cases() -> Vec<Case> {
+-    let mut all = Vec::new();
+-    for (point, lands) in [("download-mid", false), ("download-done", false), ("unpack-mid", false), ("staged", false), ("renamed", false), ("part-next.json", false), ("pending-written", true)] {
+-        all.push(case(if point.contains("pack") || point == "staged" || point == "renamed" { "staging" } else { "apply" }, &format!("kill the version at {point}"), None, move |run| apply_kill(run, point, lands)));
+-    }
+-    all.push(case("trial", "kill the launcher at trial-begun", None, |run| trial_kill(run, "trial-begun", None, V2)));
+-    all.push(case("trial", "kill the launcher at trial-begun, twice", None, killed_twice));
+-    all.push(case("trial", "kill the launcher at trial-begun, twice", Some("count-starts"), killed_twice));
+-    all.push(case("trial", "kill the launcher at trial-spawned", None, |run| trial_kill(run, "trial-spawned", Some(V2), V2)));
+-    all.push(case("trial", "kill the launcher at trial-spawned, start a second one on the port", None, second_start));
+-    all.push(case("trial", "kill the launcher at trial-spawned, start a second one on the port", Some("private-ready"), second_start));
+-    all.push(case("trial", "kill the version at part-ready", None, |run| trial_kill(run, "part-ready", Some(V1), V1)));
+-    all.push(case("trial", "kill the version at ready-written", None, |run| trial_kill(run, "ready-written", None, V2)));
+-    for point in ["ready-seen", "part-previous", "commit-previous", "part-current", "commit-current", "commit-logged"] {
+-        all.push(case("commit", &format!("kill the launcher at {point}"), None, move |run| trial_kill(run, point, Some(V2), V2)));
+-    }
+-    all.push(case("commit", "refuse the write of current", None, commit_refused));
+-    all.push(case("trial", "refuse the write of the ready mark", None, mark_refused));
+-    all.push(case("trial", "the version reports ready while the launcher goes back", None, ready_while_going_back));
+-    all.push(case("trial", "the version reports ready while the launcher goes back", Some("one-read"), ready_while_going_back));
+-    for point in ["part-update-error.json", "abandon-decided", "abandon-noted", "abandon-moved"] {
+-        all.push(case("cleanup", &format!("kill the launcher at {point}"), None, move |run| abandon_kill(run, point)));
+-    }
+-    all.push(case("cleanup", "refuse the removal of the pending record", None, abandon_refused));
+-    all.push(case("cleanup", "kill the launcher at sweep-moved", None, sweep_kill));
++    let mut all: Vec<Case> = Vec::new();
++    let mut add = |group: &'static str, name: &str, base: Base, breaks: &[&'static str], body: fn(&mut Run) -> Result<String, String>| {
++        for breaks in [None].into_iter().chain(breaks.iter().copied().map(Some)) {
++            all.push(Case { group, name: name.to_string(), breaks, base: if breaks.is_none() { base } else { Base::No }, body: Box::new(body) });
++        }
++    };
++    add("apply", "kill the version at download-mid", Base::No, &[], |run| apply_kill(run, "download-mid", false));
++    add("apply", "kill the version at download-done", Base::No, &["early-pending"], |run| apply_kill(run, "download-done", false));
++    add("staging", "kill the version at unpack-mid", Base::No, &[], |run| apply_kill(run, "unpack-mid", false));
++    add("staging", "kill the version at unpack-mid, apply again with no start between", Base::No, &["inplace"], |run| apply_twice(run, "unpack-mid"));
++    add("staging", "kill the version at staged", Base::No, &[], |run| apply_kill(run, "staged", false));
++    add("staging", "kill the version at renamed", Base::No, &[], |run| apply_kill(run, "renamed", false));
++    add("apply", "kill the version at part-next.json", Base::No, &["inplace"], |run| apply_kill(run, "part-next.json", false));
++    add("apply", "kill the version at pending-written", Base::No, &[], |run| apply_kill(run, "pending-written", true));
++    add("trial", "kill the launcher at trial-begun", Base::No, &[], |run| trial_kill(run, "trial-begun", None, V2));
++    add("trial", "kill the launcher at trial-begun, twice", Base::No, &["count-starts"], killed_twice);
++    add("trial", "kill the launcher at trial-spawned", Base::No, &[], |run| trial_kill(run, "trial-spawned", Some(V2), V2));
++    add("trial", "kill the launcher at trial-spawned, start a second one on the port", Base::No, &["private-ready"], second_start);
++    add("trial", "kill the version at part-ready", Base::No, &[], |run| trial_kill(run, "part-ready", Some(V1), V1));
++    add("trial", "kill the version at ready-written", Base::No, &[], |run| trial_kill(run, "ready-written", None, V2));
++    add("commit", "kill the launcher at ready-seen", Base::No, &[], |run| trial_kill(run, "ready-seen", Some(V2), V2));
++    add("commit", "kill the launcher at part-previous", Base::No, &[], |run| trial_kill(run, "part-previous", Some(V2), V2));
++    add("commit", "kill the launcher at commit-previous", Base::No, &["pending-first"], |run| trial_kill(run, "commit-previous", Some(V2), V2));
++    add("commit", "kill the launcher at part-current", Base::No, &[], |run| trial_kill(run, "part-current", Some(V2), V2));
++    add("commit", "kill the launcher at commit-current", Base::No, &[], |run| trial_kill(run, "commit-current", Some(V2), V2));
++    add("commit", "kill the launcher at commit-logged", Base::No, &[], |run| trial_kill(run, "commit-logged", Some(V2), V2));
++    add("commit", "refuse the write of current", Base::No, &["commit-unchecked"], commit_refused);
++    add("trial", "the version reports ready while the launcher goes back", Base::No, &["one-read"], ready_while_going_back);
++    add("cleanup", "kill the launcher at part-update-error.json", Base::No, &[], |run| abandon_kill(run, "part-update-error.json"));
++    add("cleanup", "kill the launcher at abandon-decided", Base::No, &[], |run| abandon_kill(run, "abandon-decided"));
++    add("cleanup", "kill the launcher at abandon-noted", Base::No, &["reason-last"], |run| abandon_kill(run, "abandon-noted"));
++    add("cleanup", "kill the launcher at abandon-moved", Base::No, &[], |run| abandon_kill(run, "abandon-moved"));
++    add("cleanup", "refuse the removal of the pending record", Base::No, &["abandon-unchecked"], abandon_refused);
++    add("cleanup", "kill the launcher at sweep-moved", Base::No, &["gc-inuse"], sweep_kill);
++    // A stop request before ready. A launcher of the build before takes no stop request: where
++    // the system's own answer ends it, it cannot judge, and the case holds there by that.
++    let plain = |stop: Stop| if stop.ends_a_plain_launcher() { Base::Holds("the request ends the launcher of that build with its version") } else { Base::Fails };
++    add("stop", "the interrupt key before the version is ready", plain(Stop::Interrupt), &["judge-stopped"], |run| stop_before_ready(run, Stop::Interrupt));
++    add("stop", "the quit key before the version is ready", plain(Stop::Quit), &["judge-stopped"], |run| stop_before_ready(run, Stop::Quit));
++    add("stop", "the close of the terminal before the version is ready", plain(Stop::Close), &["judge-stopped"], |run| stop_before_ready(run, Stop::Close));
++    add("stop", "`goofi --version` is the first start after the update", Base::Fails, &["judge-stopped"], prints_and_ends);
++    add("stop", "a stop from the page before the launcher saw the ready mark", Base::No, &["judge-stopped"], stop_from_the_page);
++    // A start that the environment refuses.
++    add("refused", "another program holds the port", Base::Fails, &["refusal-is-verdict"], port_taken);
++    add("refused", "a second goofi on the port of one that serves", Base::Fails, &["refusal-is-verdict"], second_goofi);
++    add("refused", "refuse the write of the ready mark", Base::Fails, &["refusal-is-verdict", "serve-unmarked"], |run| write_refused(run, "write-ready"));
++    add("refused", "refuse the write of the session record", Base::No, &["refusal-is-verdict", "serve-unmarked"], |run| write_refused(run, "write-session"));
++    // A version that never becomes ready and takes the launcher with it.
++    add("cancel", "three starts that die with the launcher, then `goofi update cancel`", Base::Fails, &["no-cancel"], cancel_after_dead_starts);
++    add("cancel", "cancel while a process of the version waits before its ready report", Base::No, &["serve-forgotten"], cancel_under_a_version);
++    add("cancel", "cancel from the page before the restart", Base::No, &[], cancel_from_the_page);
++    // A record that cannot be read.
++    add("record", "the system refuses the read of current", Base::Fails, &["absent-unreadable"], |run| unreadable_record(run, "current", Unread::Refused));
++    add("record", "the system refuses the read of next.json", Base::Fails, &["absent-unreadable"], |run| unreadable_record(run, "next.json", Unread::Refused));
++    add("record", "current is damaged, the installer repairs it", Base::Fails, &["absent-unreadable"], |run| unreadable_record(run, "current", Unread::Damaged));
++    add("record", "next.json is damaged, `goofi update cancel` removes it", Base::Fails, &["absent-unreadable"], |run| unreadable_record(run, "next.json", Unread::Damaged));
++    add("record", "the ready mark cannot be read when the time of the trial is over", Base::No, &["absent-unreadable"], mark_unreadable);
++    // Durability: the order of the calls.
++    add("durable", "the order of the flushes of an update", Base::No, &["lazy-rename", "no-sync"], flush_order);
+     all
+ }
+ 
+ /// The case for a build that has no kill point after the start of the version.
+ pub fn outside_case() -> Case {
+-    case("trial", "kill the launcher from outside after it started the version, start a second one on the port", None, second_start_from_outside)
++    Case { group: "trial", name: "kill the launcher from outside after it started the version, start a second one on the port".into(), breaks: None, base: Base::No, body: Box::new(second_start_from_outside) }
++}
++
++/// How one row must end.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Must {
++    /// Hold in every run.
++    Hold,
++    /// Fail in every run: a BROKEN row, or a row against a build with the defect.
++    Fail,
++    /// Nothing: the row is printed for the record.
++    Tell,
+ }
+ 
+-/// Run `case` `runs` times. Answers whether it did what it must (a BROKEN case: fail every
+-/// time), and the lines to print.
+-pub fn run(world: &World, case: &Case, runs: u32) -> (bool, Vec<String>) {
++/// Run `case` `runs` times. Answers whether it did what it `must`, and the lines to print.
++pub fn run(world: &World, case: &Case, runs: u32, must: Must) -> (bool, Vec<String>) {
+     let label = format!("{}{}: {}", case.group, case.breaks.map(|b| format!(" BROKEN({b})")).unwrap_or_default(), case.name);
+     let begun = Instant::now();
+     let results: Vec<Result<String, String>> = (0..runs).map(|_| Run::new(world, case.breaks).and_then(|mut run| (case.body)(&mut run))).collect();
+     let took = begun.elapsed().as_secs();
+     let good = results.iter().filter(|r| r.is_ok()).count() as u32;
+     let mut lines = Vec::new();
+-    let ok = match case.breaks {
+-        None => {
++    let ok = match must {
++        Must::Hold => {
+             lines.push(format!("[matrix] {label}: held {good} of {runs} ({took} s)"));
+             good == runs
+         }
+-        Some(_) => {
++        Must::Fail => {
+             lines.push(format!("[matrix] {label}: failed {} of {runs} ({took} s)", runs - good));
+             good == 0
+         }
++        Must::Tell => {
++            lines.push(format!("[matrix] {label}: observed, held {good} of {runs} ({took} s)"));
++            true
++        }
+     };
+     let mut seen = BTreeSet::new();
+     for result in &results {
+@@ -675,3 +1163,28 @@ pub fn run(world: &World, case: &Case, runs: u32) -> (bool, Vec<String>) {
+     }
+     (ok, lines)
+ }
++
++/// What the flushes of an update cost: the time of `apply` and of the commit of a version of
++/// `BIG_FILES` files, `runs` times, as it is, with a rename that is not written through, and
++/// with no flush at all. Answers the lines to print.
++pub fn cost(world: &World, runs: u32) -> Result<Vec<String>, String> {
++    let span = |events: &[(u128, String)], from: &str, to: &str| -> Result<u128, String> {
++        let at = |name: &str| events.iter().find(|(_, event)| event == name).map(|(at, _)| *at).ok_or_else(|| format!("the trace has no `{name}`"));
++        Ok(at(to)?.saturating_sub(at(from)?))
++    };
++    let mut lines = Vec::new();
++    for (name, breaks) in [("as it is: every file, every tree and every record flushed, every rename durable", None), ("BROKEN(lazy-rename): files flushed, renames not written through", Some("lazy-rename")), ("BROKEN(no-sync): nothing flushed", Some("no-sync"))] {
++        let (mut applies, mut commits, mut flushes) = (Vec::new(), Vec::new(), 0);
++        for _ in 0..runs {
++            let mut run = Run::new(world, breaks)?;
++            let events = traced(&mut run, "v2big")?;
++            applies.push(span(&events, "apply-begin", "apply-end")?);
++            commits.push(span(&events, "commit-begin", "commit-end")?);
++            flushes = events.iter().filter(|(_, event)| event.starts_with("flush") || event.starts_with("durable")).count();
++        }
++        let ms = |micros: Option<&u128>| micros.copied().unwrap_or(0) as f64 / 1000.0;
++        let range = |times: &[u128]| format!("{:.1} to {:.1} ms", ms(times.iter().min()), ms(times.iter().max()));
++        lines.push(format!("[cost] {name}: apply {}, commit {} ({runs} runs, {flushes} flushes and durable renames in one update of {BIG_FILES} files)", range(&applies), range(&commits)));
++    }
++    Ok(lines)
++}
+diff --git a/.github/sac-probe/update/crates/matrix/src/main.rs b/.github/sac-probe/update/crates/matrix/src/main.rs
+index 01a0581..775c754 100644
+--- a/.github/sac-probe/update/crates/matrix/src/main.rs
++++ b/.github/sac-probe/update/crates/matrix/src/main.rs
+@@ -1,52 +1,92 @@
+ //! `update-matrix`: run the kill-point matrix against one build.
+ //!
+ //! ```text
+-//! update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--old-protocol]
++//! update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--part K/N] [--old-protocol | --base | --cost]
+ //! ```
+ //!
+ //! `DIR` holds `goofi`, `goofi-app` and `mkrelease`, built with the `faults` feature; `FILE` is
+-//! the release key whose public half that build carries. `--old-protocol` names a build from
+-//! before the ready mark: only the case that needs no new kill point runs, and it must fail.
++//! the release key whose public half that build carries. `--part K/N` runs every N-th case,
++//! from the K-th. `--old-protocol` names a build from before the ready mark: only the case that
++//! needs no new kill point runs, and it must fail. `--base` names a build of the protocol before
++//! round 12: the cases that need no hook of round 12 run, and each must fail where it shows a
++//! defect of that build. `--cost` measures what the flushes of an update cost.
+ 
+ use std::path::{Path, PathBuf};
+ use std::process::ExitCode;
+ 
+-use update_matrix::{cases, outside_case, run, Bins, World};
++use update_matrix::{cases, cost, os, outside_case, run, Base, Bins, Must, World};
+ 
+ fn main() -> ExitCode {
+     let args: Vec<String> = std::env::args().skip(1).collect();
++    if let [mode, pid, event] = args.as_slice() {
++        if mode == "--console-event" {
++            return ExitCode::from(os::console_event(pid.parse().unwrap_or(0), event));
++        }
++    }
++    match std::env::current_exe() {
++        Ok(program) => os::prepare(&program),
++        Err(e) => {
++            eprintln!("update-matrix: the path of this program: {e}");
++            return ExitCode::from(2);
++        }
++    }
+     let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
++    let has = |name: &str| args.iter().any(|a| a == name);
+     let (Some(bins), Some(key)) = (flag("--bins"), flag("--key")) else {
+-        eprintln!("update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--old-protocol]");
++        eprintln!("update-matrix --bins DIR --key FILE [--runs N] [--only TEXT] [--part K/N] [--old-protocol | --base | --cost]");
+         return ExitCode::from(2);
+     };
+     let runs = flag("--runs").and_then(|n| n.parse().ok()).unwrap_or(5);
+-    let old = args.iter().any(|a| a == "--old-protocol");
++    let (old, base, costs) = (has("--old-protocol"), has("--base"), has("--cost"));
++    let part = flag("--part").and_then(|p| p.split_once('/').and_then(|(k, n)| Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?)))).filter(|(k, n)| *k >= 1 && k <= n);
+     let dir = std::env::temp_dir().join(format!("update-matrix-{}", std::process::id()));
+-    let world = match Bins::in_dir(Path::new(&bins)).and_then(|bins| World::new(&dir, &bins, &PathBuf::from(key))) {
++    let world = match Bins::in_dir(Path::new(&bins)).and_then(|bins| World::new(&dir, &bins, &PathBuf::from(key), costs)) {
+         Ok(world) => world,
+         Err(e) => {
+             eprintln!("update-matrix: {e}");
+             return ExitCode::from(2);
+         }
+     };
+-    let note = if old { " (the protocol before the ready mark: the case must fail)" } else { "" };
++    let note = match (old, base) {
++        (true, _) => " (the protocol before the ready mark: the case must fail)",
++        (_, true) => " (the protocol before round 12: a case that shows its defect must fail)",
++        _ => "",
++    };
+     println!("[matrix] {}-{}, {runs} runs of each case, the build in {bins}{note}", std::env::consts::OS, std::env::consts::ARCH);
+-    let mut all = if old { Vec::new() } else { cases() };
+-    all.push(outside_case());
+-    let mut bad = 0;
+-    let mut count = 0;
+-    for case in all.iter().filter(|c| flag("--only").is_none_or(|only| c.name.contains(&only))) {
+-        let (ok, lines) = run(&world, case, runs);
+-        lines.iter().for_each(|line| println!("{line}"));
++    let (mut bad, mut count) = (0, 0);
++    if costs {
++        match cost(&world, runs) {
++            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
++            Err(e) => {
++                println!("[cost] failed: {e}");
++                bad += 1;
++            }
++        }
+         count += 1;
+-        // The old protocol must lose the update in every run.
+-        let ok = if old { !ok && lines[0].contains(&format!("held 0 of {runs} ")) } else { ok };
+-        if !ok {
+-            bad += 1;
++    } else {
++        let mut all = if old { Vec::new() } else { cases() };
++        if !base {
++            all.push(outside_case());
++        }
++        let chosen = all.iter().filter(|c| flag("--only").is_none_or(|only| c.name.contains(&only))).filter(|c| !base || c.base != Base::No);
++        for (_, case) in chosen.enumerate().filter(|(n, _)| part.is_none_or(|(k, of)| n % of == k - 1)) {
++            let must = match (old, base, case.base, case.breaks) {
++                (true, ..) | (_, true, Base::Fails, _) | (false, false, _, Some(_)) => Must::Fail,
++                (_, true, ..) => Must::Tell,
++                _ => Must::Hold,
++            };
++            let (ok, mut lines) = run(&world, case, runs, must);
++            if let (true, Base::Holds(why)) = (base, case.base) {
++                lines.insert(1, format!("    not a control on this system: {why}"));
++            }
++            lines.iter().for_each(|line| println!("{line}"));
++            count += 1;
++            bad += u32::from(!ok);
+         }
+     }
++    let left = world.left();
++    drop(world);
+     let _ = std::fs::remove_dir_all(&dir);
+-    println!("[matrix] {count} cases, {bad} not as they must be");
+-    ExitCode::from(u8::from(bad > 0 || count == 0))
++    println!("[matrix] {count} cases, {bad} not as they must be; processes left: {}{}", left.len(), left.iter().map(|p| format!("\n    left: {p}")).collect::<String>());
++    ExitCode::from(u8::from(bad > 0 || count == 0 || !left.is_empty()))
+ }
+diff --git a/.github/sac-probe/update/crates/matrix/src/os/mod.rs b/.github/sac-probe/update/crates/matrix/src/os/mod.rs
+new file mode 100644
+index 0000000..d57ef2c
+--- /dev/null
++++ b/.github/sac-probe/update/crates/matrix/src/os/mod.rs
+@@ -0,0 +1,84 @@
++//! What the test program must do in a different way on each system: end another process, start
++//! a launcher where a stop request reaches it and its version and nothing else, and give that
++//! stop request as the system gives it. The product has its own such module
++//! (`goofi_update::os`); nothing here is in a product path.
++
++#[cfg(unix)]
++#[path = "unix.rs"]
++mod system;
++#[cfg(windows)]
++#[path = "windows.rs"]
++mod system;
++
++use std::path::{Path, PathBuf};
++use std::process::{Child, Command};
++use std::sync::OnceLock;
++
++/// The `update-matrix` program: on Windows it gives a console event in a process of its own.
++static HELPER: OnceLock<PathBuf> = OnceLock::new();
++
++/// A stop request, as a user gives it.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Stop {
++    /// The interrupt key: Ctrl-C.
++    Interrupt,
++    /// The quit key: Ctrl-\ on Unix, Ctrl-Break on Windows.
++    Quit,
++    /// The end of the terminal: the hangup on Unix, the close of the console window on Windows.
++    Close,
++}
++
++impl Stop {
++    pub fn name(self) -> &'static str {
++        match self {
++            Stop::Interrupt => "the interrupt key",
++            Stop::Quit => "the quit key",
++            Stop::Close => "the close of the terminal",
++        }
++    }
++
++    /// Whether this request ends a launcher that takes no stop request (the system's own answer
++    /// to it), so that such a launcher cannot judge.
++    pub fn ends_a_plain_launcher(self) -> bool {
++        system::ends_a_plain_launcher(self)
++    }
++}
++
++/// Call this first in the test program, with the path of `update-matrix`: it makes the
++/// children of this process take the interrupt key.
++pub fn prepare(helper: &Path) {
++    let _ = HELPER.set(helper.to_path_buf());
++    system::prepare()
++}
++
++/// The `update-matrix` program that `prepare` named.
++pub fn helper() -> Option<&'static Path> {
++    HELPER.get().map(PathBuf::as_path)
++}
++
++/// End the process `pid` at once.
++pub fn kill(pid: u32) {
++    system::kill(pid)
++}
++
++/// Start `command` in a terminal session of its own: a process group on Unix, a console on
++/// Windows. A stop request to it reaches its children and not this program.
++pub fn apart(command: &mut Command) {
++    system::apart(command)
++}
++
++/// Give `stop` to the session of `launcher`, which was started `apart`.
++pub fn ask(launcher: &Child, stop: Stop) -> Result<(), String> {
++    system::ask(launcher, stop)
++}
++
++/// The helper mode of the test program on Windows: join the console of `pid` and give it
++/// `event`. Answers the exit code.
++pub fn console_event(pid: u32, event: &str) -> u8 {
++    system::console_event(pid, event)
++}
++
++/// The program file of every process on this machine, where the system tells.
++pub fn programs() -> Vec<String> {
++    system::programs()
++}
+diff --git a/.github/sac-probe/update/crates/matrix/src/os/unix.rs b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
+new file mode 100644
+index 0000000..fd11c9d
+--- /dev/null
++++ b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
+@@ -0,0 +1,46 @@
++//! The Unix side of [`super`]: Linux and macOS.
++
++use std::os::unix::process::CommandExt;
++use std::process::{Child, Command};
++
++use super::Stop;
++
++pub fn prepare() {}
++
++pub fn kill(pid: u32) {
++    let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
++}
++
++pub fn apart(command: &mut Command) {
++    command.process_group(0);
++}
++
++/// The terminal gives its signals to every process of the foreground group: so does this.
++pub fn ask(launcher: &Child, stop: Stop) -> Result<(), String> {
++    let signal = match stop {
++        Stop::Interrupt => "-INT",
++        Stop::Quit => "-QUIT",
++        Stop::Close => "-HUP",
++    };
++    let done = Command::new("kill").args([signal, "--", &format!("-{}", launcher.id())]).output().map_err(|e| format!("start kill: {e}"))?;
++    match done.status.success() {
++        true => Ok(()),
++        false => Err(format!("kill {signal} to the group {}: {}", launcher.id(), String::from_utf8_lossy(&done.stderr).trim())),
++    }
++}
++
++/// The quit key ends a process that has no handler for it. The interrupt and the hangup of a
++/// launcher that only passes them on do not end it.
++pub fn ends_a_plain_launcher(stop: Stop) -> bool {
++    stop == Stop::Quit
++}
++
++pub fn console_event(_pid: u32, _event: &str) -> u8 {
++    eprintln!("update-matrix: --console-event is for Windows");
++    2
++}
++
++pub fn programs() -> Vec<String> {
++    let done = Command::new("ps").args(["-axo", "args="]).output();
++    done.map(|out| String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect()).unwrap_or_default()
++}
+diff --git a/.github/sac-probe/update/crates/matrix/src/os/windows.rs b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
+new file mode 100644
+index 0000000..4f8edb9
+--- /dev/null
++++ b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
+@@ -0,0 +1,109 @@
++//! The Windows side of [`super`].
++
++use std::os::windows::process::CommandExt;
++use std::process::{Child, Command, Stdio};
++
++use super::Stop;
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn AttachConsole(process: u32) -> i32;
++    fn FreeConsole() -> i32;
++    fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
++    fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
++    fn GetConsoleWindow() -> *mut core::ffi::c_void;
++}
++
++#[link(name = "user32")]
++unsafe extern "system" {
++    fn PostMessageW(window: *mut core::ffi::c_void, message: u32, w: usize, l: isize) -> i32;
++}
++
++const CREATE_NEW_CONSOLE: u32 = 0x10;
++const CTRL_C_EVENT: u32 = 0;
++const CTRL_BREAK_EVENT: u32 = 1;
++const WM_CLOSE: u32 = 0x10;
++
++/// A process whose parent ignores Ctrl-C ignores it too. The runner's shell can be such a
++/// parent: this takes the test program, and so its children, back to the system's own answer.
++pub fn prepare() {
++    unsafe { SetConsoleCtrlHandler(None, 0) };
++}
++
++pub fn kill(pid: u32) {
++    let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
++}
++
++pub fn apart(command: &mut Command) {
++    command.creation_flags(CREATE_NEW_CONSOLE);
++}
++
++/// A console event goes to the processes of one console, from a process on that console: this
++/// program starts itself once more, and that process joins the console of the launcher.
++pub fn ask(launcher: &Child, stop: Stop) -> Result<(), String> {
++    let event = match stop {
++        Stop::Interrupt => "c",
++        Stop::Quit => "break",
++        Stop::Close => "close",
++    };
++    let program = super::helper().ok_or("os::prepare was not called")?;
++    let done = Command::new(program).args(["--console-event", &launcher.id().to_string(), event]).stdin(Stdio::null()).output().map_err(|e| format!("start the console helper: {e}"))?;
++    match done.status.success() {
++        true => Ok(()),
++        false => Err(format!("the console helper could not give `{event}`: {}", String::from_utf8_lossy(&done.stderr).trim())),
++    }
++}
++
++/// The system's own answer to every console event ends the process.
++pub fn ends_a_plain_launcher(_stop: Stop) -> bool {
++    true
++}
++
++unsafe extern "system" fn swallow(_event: u32) -> i32 {
++    1
++}
++
++pub fn console_event(pid: u32, event: &str) -> u8 {
++    let failed = |what: &str| {
++        eprintln!("{what}: {}", std::io::Error::last_os_error());
++        3
++    };
++    unsafe {
++        FreeConsole();
++        if AttachConsole(pid) == 0 {
++            return failed("AttachConsole");
++        }
++        match event {
++            "close" => {
++                // What the close button of the console window does.
++                let window = GetConsoleWindow();
++                if window.is_null() {
++                    eprintln!("the console of process {pid} has no window");
++                    return 4;
++                }
++                if PostMessageW(window, WM_CLOSE, 0, 0) == 0 {
++                    return failed("PostMessageW");
++                }
++                FreeConsole();
++            }
++            key => {
++                // This process is on the console too: it lives through the event that it gives.
++                SetConsoleCtrlHandler(Some(swallow), 1);
++                let code = if key == "c" { CTRL_C_EVENT } else { CTRL_BREAK_EVENT };
++                if GenerateConsoleCtrlEvent(code, 0) == 0 {
++                    return failed("GenerateConsoleCtrlEvent");
++                }
++                // The event reaches this process as it reaches the others: then it is given.
++                std::thread::sleep(std::time::Duration::from_millis(300));
++                FreeConsole();
++            }
++        }
++    }
++    0
++}
++
++pub fn programs() -> Vec<String> {
++    let script = "Get-CimInstance Win32_Process | ForEach-Object { $_.ExecutablePath }";
++    let done = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).stdin(Stdio::null()).output();
++    done.map(|out| String::from_utf8_lossy(&out.stdout).lines().map(|line| line.trim().to_string()).filter(|line| !line.is_empty()).collect()).unwrap_or_default()
++}
+diff --git a/.github/sac-probe/update/crates/matrix/tests/matrix.rs b/.github/sac-probe/update/crates/matrix/tests/matrix.rs
+index f3f44f7..57554b3 100644
+--- a/.github/sac-probe/update/crates/matrix/tests/matrix.rs
++++ b/.github/sac-probe/update/crates/matrix/tests/matrix.rs
+@@ -5,7 +5,7 @@
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ 
+-use update_matrix::{cases, outside_case, run, Bins, World};
++use update_matrix::{cases, os, outside_case, run, Bins, Must, World};
+ 
+ /// Build the three programs with the `faults` feature, optimized: a case checks every file of
+ /// every tree against its SHA-256. Answers their directory.
+@@ -27,15 +27,19 @@ fn every_case_holds_and_every_broken_case_fails() {
+     let bins = Bins::in_dir(&built()).expect("the programs");
+     let key = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../keys/release.key");
+     let dir = std::env::temp_dir().join(format!("update-matrix-test-{}", std::process::id()));
+-    let world = World::new(&dir, &bins, &key).expect("the releases");
++    os::prepare(Path::new(env!("CARGO_BIN_EXE_update-matrix")));
++    let world = World::new(&dir, &bins, &key, false).expect("the releases");
+     let mut bad = Vec::new();
+     for case in cases().iter().chain([&outside_case()]) {
+-        let (ok, lines) = run(&world, case, 1);
++        let (ok, lines) = run(&world, case, 1, if case.breaks.is_some() { Must::Fail } else { Must::Hold });
+         println!("{}", lines.join("\n"));
+         if !ok {
+             bad.push(lines.join("\n"));
+         }
+     }
++    let left = world.left();
++    drop(world);
+     let _ = std::fs::remove_dir_all(&dir);
++    assert!(left.is_empty(), "processes are left: {left:?}");
+     assert!(bad.is_empty(), "{} cases are not as they must be:\n{}", bad.len(), bad.join("\n"));
+ }
+diff --git a/.github/sac-probe/update/crates/update/src/fault.rs b/.github/sac-probe/update/crates/update/src/fault.rs
+index 2fbc872..4628200 100644
+--- a/.github/sac-probe/update/crates/update/src/fault.rs
++++ b/.github/sac-probe/update/crates/update/src/fault.rs
+@@ -63,21 +63,7 @@ pub fn count_start(_root: &crate::Root) -> u32 {
+ pub fn kill_point(name: &str) {
+     if std::env::var("GOOFI_UPDATE_KILL_AT").is_ok_and(|v| v == name) {
+         eprintln!("fault: killed at {name}");
+-        #[cfg(unix)]
+-        unsafe {
+-            libc::kill(libc::getpid(), libc::SIGKILL);
+-        }
+-        // Windows: the end that a kill from outside makes. An abort is a crash report there.
+-        #[cfg(windows)]
+-        unsafe {
+-            #[link(name = "kernel32")]
+-            unsafe extern "system" {
+-                fn GetCurrentProcess() -> *mut core::ffi::c_void;
+-                fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
+-            }
+-            TerminateProcess(GetCurrentProcess(), 137);
+-        }
+-        std::process::abort();
++        crate::os::die();
+     }
+ }
+ 
+@@ -132,3 +118,31 @@ pub fn slow_point(name: &str) {
+ 
+ #[cfg(not(feature = "faults"))]
+ pub fn slow_point(_name: &str) {}
++
++/// One line to the file that `GOOFI_UPDATE_TRACE` names: the time in microseconds, the process,
++/// the event. A test reads from it in which order the steps of an update reached the disk, and
++/// how long a step took.
++#[cfg(feature = "faults")]
++pub fn trace(event: &str) {
++    use std::io::Write;
++    let Some(file) = std::env::var_os("GOOFI_UPDATE_TRACE") else { return };
++    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
++    if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(file) {
++        let _ = file.write_all(format!("{micros} {} {event}\n", std::process::id()).as_bytes());
++    }
++}
++
++#[cfg(not(feature = "faults"))]
++pub fn trace(_event: &str) {}
++
++/// How long a version waits for its port: `wait`, or the milliseconds of `GOOFI_PORT_WAIT_MS`,
++/// so that a case in which the port stays taken does not take ten seconds.
++#[cfg(feature = "faults")]
++pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
++    std::env::var("GOOFI_PORT_WAIT_MS").ok().and_then(|ms| ms.parse().ok()).map_or(wait, std::time::Duration::from_millis)
++}
++
++#[cfg(not(feature = "faults"))]
++pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
++    wait
++}
+diff --git a/.github/sac-probe/update/crates/update/src/fetch.rs b/.github/sac-probe/update/crates/update/src/fetch.rs
+index 3d646bd..50c4d36 100644
+--- a/.github/sac-probe/update/crates/update/src/fetch.rs
++++ b/.github/sac-probe/update/crates/update/src/fetch.rs
+@@ -10,8 +10,8 @@ use std::time::Duration;
+ 
+ use sha2::{Digest, Sha256};
+ 
+-use crate::fault;
+-use crate::layout::Refusal;
++use crate::layout::{flush, Refusal};
++use crate::{fault, os};
+ use crate::manifest::hex;
+ 
+ /// The largest manifest or signature this program reads into memory.
+@@ -32,9 +32,7 @@ pub fn sibling(base: &str, relative: &str) -> String {
+ fn open(url: &str) -> Result<Box<dyn Read>, Refusal> {
+     let fail = |why: String| Refusal::new("fetch", format!("{url}: {why}"));
+     if let Some(path) = url.strip_prefix("file://") {
+-        // `file:///C:/x` on Windows, `file:///x` elsewhere.
+-        let path = if cfg!(windows) { path.trim_start_matches('/') } else { path };
+-        return Ok(Box::new(File::open(path).map_err(|e| fail(e.to_string()))?));
++        return Ok(Box::new(File::open(os::file_url_path(path)).map_err(|e| fail(e.to_string()))?));
+     }
+     let rest = url.strip_prefix("http://").ok_or_else(|| fail("only file:// and http:// in this prototype".into()))?;
+     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+@@ -100,6 +98,6 @@ pub fn get_to_file(url: &str, dest: &Path, limit: u64) -> Result<String, Refusal
+             fault::kill_point("download-mid");
+         }
+     }
+-    file.sync_all().map_err(Refusal::io(format!("write {}", dest.display())))?;
++    flush(&file, "download").map_err(Refusal::io(format!("write {}", dest.display())))?;
+     Ok(hex(&hasher.finalize()))
+ }
+diff --git a/.github/sac-probe/update/crates/update/src/layout.rs b/.github/sac-probe/update/crates/update/src/layout.rs
+index 2290a60..674757a 100644
+--- a/.github/sac-probe/update/crates/update/src/layout.rs
++++ b/.github/sac-probe/update/crates/update/src/layout.rs
+@@ -3,11 +3,11 @@
+ use std::fs::{self, File, TryLockError};
+ use std::io::{self, Write};
+ use std::path::{Path, PathBuf};
+-use std::time::{Duration, SystemTime, UNIX_EPOCH};
++use std::time::{SystemTime, UNIX_EPOCH};
+ 
+ use serde::{Deserialize, Serialize};
+ 
+-use crate::fault;
++use crate::{fault, os};
+ 
+ /// Env var that names the install root; unset, it is found from the running program's path.
+ pub const ROOT_ENV: &str = "GOOFI_INSTALL_ROOT";
+@@ -44,6 +44,58 @@ impl std::fmt::Display for Refusal {
+     }
+ }
+ 
++/// Why a record of the install root cannot be used. An absent record is not this: it is an
++/// answer. Nothing is decided from a record that is unreadable.
++#[derive(Debug)]
++pub struct Unreadable {
++    /// The record, as the root names it: `current`, `next.json`.
++    pub file: String,
++    pub path: PathBuf,
++    pub cause: Cause,
++}
++
++#[derive(Debug)]
++pub enum Cause {
++    /// The system refused the read. The file can be whole: its content is not known.
++    Refused(io::Error),
++    /// The file was read and does not hold what goofi writes there. goofi writes a record whole
++    /// (a part beside it, renamed in), so another program did this.
++    Damaged(String),
++}
++
++impl Unreadable {
++    pub fn damaged(&self) -> bool {
++        matches!(self.cause, Cause::Damaged(_))
++    }
++
++    /// The sentence for the user: the file, the cause, and the standard action that repairs it.
++    pub fn message(&self) -> String {
++        let path = self.path.display();
++        match &self.cause {
++            Cause::Refused(e) => format!("goofi cannot read its record {path}: {e}. Nothing was changed. Start goofi again when the file can be read"),
++            // The installer is the one that names the installed version and its receipt.
++            Cause::Damaged(why) if self.file == "current" || self.file == "install.json" => format!("the record {path} is damaged ({why}). Nothing was changed. Install goofi again to repair it; your files in ~/.goofi stay"),
++            Cause::Damaged(why) if self.file.starts_with("run") => format!("the record {path} of a goofi that runs is damaged ({why}). Nothing was changed. Close goofi and start it again"),
++            Cause::Damaged(why) => format!("the record {path} is damaged ({why}). Nothing was changed. Run `goofi update cancel` to remove it"),
++        }
++    }
++}
++
++impl std::fmt::Display for Unreadable {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(&self.message())
++    }
++}
++
++impl From<Unreadable> for Refusal {
++    fn from(e: Unreadable) -> Refusal {
++        Refusal::new(if e.damaged() { "damaged" } else { "unreadable" }, e.message())
++    }
++}
++
++/// A record: there with its value, or absent, or unreadable.
++pub type Record<T> = Result<Option<T>, Unreadable>;
++
+ /// The version to try at the next serve start.
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+ pub struct Pending {
+@@ -97,6 +149,9 @@ pub enum FailureKind {
+     /// It serves, and goofi could not write that it is current. Nothing is removed; every holder
+     /// of the lock tries the write again.
+     Commit,
++    /// The user cancelled it before it reported ready: its tree is removed. `check` offers that
++    /// version again.
++    Cancelled,
+ }
+ 
+ /// The last failure of an update. The button shows it.
+@@ -115,6 +170,7 @@ impl Failure {
+         match self.kind {
+             FailureKind::Abandoned => format!("Version {version} did not start: {reason}. goofi went back to the version before it"),
+             FailureKind::Commit => format!("Version {version} runs, but goofi could not write that it is the current version: {reason}. goofi tries again at its next start"),
++            FailureKind::Cancelled => format!("The update to version {version} was cancelled: {reason}. goofi stays on the version before it; check for updates to try it again"),
+         }
+     }
+ }
+@@ -158,10 +214,8 @@ impl Root {
+         if let Some(dir) = std::env::var_os(ROOT_ENV).filter(|v| !v.is_empty()) {
+             return Ok(Root(PathBuf::from(dir)));
+         }
+-        let exe = std::env::current_exe()?;
+         // `~/.local/bin/goofi` is a link to the launcher: the root is where the launcher is.
+-        #[cfg(unix)]
+-        let exe = fs::canonicalize(&exe).unwrap_or(exe);
++        let exe = os::program()?;
+         let here = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
+         if here.join("versions").is_dir() {
+             return Ok(Root(here));
+@@ -200,45 +254,89 @@ impl Root {
+         self.0.join("run")
+     }
+ 
+-    fn line(&self, name: &str) -> Option<String> {
+-        let text = fs::read_to_string(self.0.join(name)).ok()?;
++    /// The bytes of the record `name`. Only "no such file" is an absent record: every other
++    /// answer of the system is a read that it refused.
++    fn bytes(&self, name: &str) -> Record<Vec<u8>> {
++        let path = self.0.join(name);
++        match fault::fail_point(&format!("read-{name}")).and_then(|()| os::read(&path)) {
++            Ok(bytes) => Ok(Some(bytes)),
++            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
++            // The defect: a record that cannot be read is taken for an absent one.
++            Err(_) if fault::broken("absent-unreadable") => Ok(None),
++            Err(e) => Err(Unreadable { file: name.into(), path, cause: Cause::Refused(e) }),
++        }
++    }
++
++    fn damaged<T>(&self, name: &str, why: String) -> Record<T> {
++        if fault::broken("absent-unreadable") {
++            return Ok(None);
++        }
++        Err(Unreadable { file: name.into(), path: self.0.join(name), cause: Cause::Damaged(why) })
++    }
++
++    /// A record of one line that names a version.
++    fn line(&self, name: &str) -> Record<String> {
++        let Some(bytes) = self.bytes(name)? else { return Ok(None) };
++        let text = String::from_utf8_lossy(&bytes);
+         let text = text.trim();
+-        (!text.is_empty()).then(|| text.to_string())
++        match semver::Version::parse(text) {
++            Ok(_) => Ok(Some(text.to_string())),
++            Err(_) if text.is_empty() => self.damaged(name, "it is empty".into()),
++            Err(_) => self.damaged(name, format!("it names no version: `{}`", text.chars().take(40).collect::<String>().escape_default())),
++        }
+     }
+ 
+-    fn json<T: for<'de> Deserialize<'de>>(&self, name: &str) -> Option<T> {
+-        serde_json::from_slice(&fs::read(self.0.join(name)).ok()?).ok()
++    fn json<T: for<'de> Deserialize<'de>>(&self, name: &str) -> Record<T> {
++        let Some(bytes) = self.bytes(name)? else { return Ok(None) };
++        match serde_json::from_slice(&bytes) {
++            Ok(value) => Ok(Some(value)),
++            Err(e) => self.damaged(name, e.to_string()),
++        }
+     }
+ 
+     /// The version that last reported ready.
+-    pub fn current(&self) -> Option<String> {
++    pub fn current(&self) -> Record<String> {
+         self.line("current")
+     }
+ 
+-    pub fn previous(&self) -> Option<String> {
++    pub fn previous(&self) -> Record<String> {
+         self.line("previous")
+     }
+ 
+-    pub fn pending(&self) -> Option<Pending> {
++    pub fn pending(&self) -> Record<Pending> {
+         self.json("next.json")
+     }
+ 
+-    pub fn receipt(&self) -> Receipt {
+-        self.json("install.json").unwrap_or_default()
++    /// The receipt of the installer. An install with no receipt updates itself and names no
++    /// server.
++    pub fn receipt(&self) -> Result<Receipt, Unreadable> {
++        Ok(self.json("install.json")?.unwrap_or_default())
+     }
+ 
+     /// The version on trial that reported that it serves.
+-    pub fn ready(&self) -> Option<String> {
++    pub fn ready(&self) -> Record<String> {
+         if let Some(mark) = fault::private_ready(self) {
+-            return fs::read_to_string(mark).ok().map(|text| text.trim().to_string());
++            return Ok(fs::read_to_string(mark).ok().map(|text| text.trim().to_string()));
+         }
+         self.line("ready")
+     }
+ 
+-    pub fn failure(&self) -> Option<Failure> {
++    pub fn failure(&self) -> Record<Failure> {
+         self.json("update-error.json")
+     }
+ 
++    /// The records of the update that hold no value goofi wrote, each with why. `cancel`
++    /// removes them.
++    pub fn damaged_records(&self) -> Vec<Unreadable> {
++        let checks = [self.pending().err(), self.ready().err(), self.previous().err(), self.failure().err()];
++        checks.into_iter().flatten().filter(Unreadable::damaged).collect()
++    }
++
++    /// Remove the record `name` of the update, whatever it holds.
++    pub fn remove_record(&self, name: &str) -> io::Result<()> {
++        remove_if_present(&self.0.join(name))
++    }
++
+     pub fn set_current(&self, version: &str) -> io::Result<()> {
+         write_whole(&self.0.join("current"), format!("{version}\n").as_bytes())
+     }
+@@ -292,6 +390,7 @@ impl Root {
+ 
+     /// Record this process as a running session of `version`, for as long as the result lives.
+     pub fn hold_session(&self, version: &str, port: u16) -> io::Result<Session> {
++        fault::fail_point("write-session")?;
+         fs::create_dir_all(self.run())?;
+         let pid = std::process::id();
+         let alive = self.run().join(format!("{pid}.alive"));
+@@ -302,8 +401,10 @@ impl Root {
+         Ok(Session { alive, record, _lock: lock })
+     }
+ 
+-    /// Every running session. A record whose lock nobody holds is a dead session's and is removed.
+-    pub fn sessions(&self) -> Vec<SessionRecord> {
++    /// Every running session. A record whose lock nobody holds is a dead session's and is
++    /// removed. A held lock with no record is a session that starts or ends. A held lock whose
++    /// record cannot be read is a running session of a version that is not known.
++    pub fn sessions(&self) -> Result<Vec<SessionRecord>, Unreadable> {
+         let mut out = Vec::new();
+         for entry in fs::read_dir(self.run()).into_iter().flatten().flatten() {
+             let path = entry.path();
+@@ -315,11 +416,11 @@ impl Root {
+             if dead {
+                 let _ = fs::remove_file(&path);
+                 let _ = fs::remove_file(&record);
+-            } else if let Some(r) = fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
++            } else if let Some(r) = self.json(&format!("run/{}", record.file_name().unwrap_or_default().to_string_lossy()))? {
+                 out.push(r);
+             }
+         }
+-        out
++        Ok(out)
+     }
+ 
+     /// One line to the update log. A root that cannot be written has no log.
+@@ -342,35 +443,44 @@ pub fn now() -> u64 {
+     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+ }
+ 
++/// Remove the record at `path`. The removal is not flushed: after a power loss the record can be
++/// back. Every step that removes a record can be done again, and the steps before it are on the
++/// disk, so a record that comes back is a state that a kill at that step also leaves.
+ fn remove_if_present(path: &Path) -> io::Result<()> {
+-    fault::fail_point(&format!("remove-{}", path.file_name().unwrap_or_default().to_string_lossy()))?;
++    let name = path.file_name().unwrap_or_default().to_string_lossy();
++    fault::fail_point(&format!("remove-{name}"))?;
+     match fs::remove_file(path) {
+         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+-        _ => Ok(()),
++        Err(_) => Ok(()),
++        Ok(()) => {
++            fault::trace(&format!("remove {name}"));
++            Ok(())
++        }
+     }
+ }
+ 
+-/// Write `bytes` at `path` whole or not at all: a part beside it, flushed to the disk, renamed
+-/// in, and the directory entry flushed. A reader sees the old content or the new one.
++/// Write `bytes` at `path` whole or not at all, and on the disk when this returns: a part beside
++/// it, flushed, then renamed in by [`place`]. A reader sees the old content or the new one, and
++/// so does a start after a power loss.
+ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
++    let name = path.file_name().unwrap_or_default().to_string_lossy();
+     if fault::broken("inplace") {
+         // The defect: truncate, then write. A death between the two leaves an empty pointer.
+         let mut file = File::create(path)?;
+-        fault::kill_point(&format!("truncated-{}", path.file_name().unwrap_or_default().to_string_lossy()));
++        fault::kill_point(&format!("truncated-{name}"));
++        fault::kill_point(&format!("part-{name}"));
+         return file.write_all(bytes);
+     }
+     let mut part = path.as_os_str().to_owned();
+     part.push(format!(".{}.part", std::process::id()));
+     let part = PathBuf::from(part);
+-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+     let done = (|| {
+         fault::fail_point(&format!("write-{name}"))?;
+         let mut file = File::create(&part)?;
+         file.write_all(bytes)?;
+-        file.sync_all()?;
++        flush(&file, &name)?;
+         fault::kill_point(&format!("part-{name}"));
+-        rename(&part, path)?;
+-        sync_dir(path.parent().unwrap_or(Path::new(".")))
++        place(&part, path)
+     })();
+     if done.is_err() {
+         let _ = fs::remove_file(&part);
+@@ -378,56 +488,44 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+     done
+ }
+ 
+-/// Rename, with patience on Windows: a scanner that holds a new file open makes a rename fail
+-/// with "access denied" or "sharing violation" for a short time.
+-pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+-    let mut tries = 0;
+-    loop {
+-        match fs::rename(from, to) {
+-            Err(e) if cfg!(windows) && tries < 100 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+-                tries += 1;
+-                std::thread::sleep(Duration::from_millis(100));
+-            }
+-            other => return other,
+-        }
++/// Put the content of `file` on the disk: the one flush of the update path. On macOS this is
++/// `F_FULLFSYNC` (the standard library asks for it), on Linux `fsync`, on Windows
++/// `FlushFileBuffers`.
++pub fn flush(file: &File, name: &str) -> io::Result<()> {
++    // The defect `no-sync`: nothing is flushed. It measures what the flushes cost.
++    if !fault::broken("no-sync") {
++        file.sync_all()?;
++        fault::trace(&format!("flush {name}"));
+     }
++    Ok(())
+ }
+ 
+-/// Flush a directory's entries to the disk. Windows has no such call for a directory.
+-pub fn sync_dir(dir: &Path) -> io::Result<()> {
+-    if cfg!(unix) {
+-        File::open(dir)?.sync_all()?;
++/// Give a file or a tree that is whole and flushed its live name, in place of what has that
++/// name: the one durable rename of the update path. When this returns, the name is on the disk.
++/// What is guaranteed is what the system documents for `fsync` of the directory (Unix) and for a
++/// move that is written through (Windows); a drive that reports a flush that it did not do
++/// breaks it.
++pub fn place(from: &Path, to: &Path) -> io::Result<()> {
++    // The defect `lazy-rename`: the name is not written through. On Windows this is the rename
++    // before round 12.
++    let durable = !fault::broken("lazy-rename") && !fault::broken("no-sync");
++    os::rename(from, to, durable)?;
++    if durable {
++        fault::trace(&format!("durable {}", to.file_name().unwrap_or_default().to_string_lossy()));
+     }
+     Ok(())
+ }
+ 
+-/// The free bytes of the file system that holds `dir`, where the platform says.
+-pub fn free_space(dir: &Path) -> Option<u64> {
+-    #[cfg(unix)]
+-    {
+-        use std::os::unix::ffi::OsStrExt;
+-        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+-        if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+-            return None;
+-        }
+-        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+-    }
+-    #[cfg(windows)]
+-    {
+-        use std::os::windows::ffi::OsStrExt;
+-        #[link(name = "kernel32")]
+-        unsafe extern "system" {
+-            fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+-        }
+-        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+-        let mut available = 0u64;
+-        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+-        (ok != 0).then_some(available)
+-    }
+-    #[cfg(not(any(unix, windows)))]
+-    {
+-        let _ = dir;
+-        None
++/// Move a file or a tree away from its live name, to be deleted. Not flushed: after a power loss
++/// it is under its old name, whole, or under the new one.
++pub fn move_away(from: &Path, to: &Path) -> io::Result<()> {
++    os::rename(from, to, false)
++}
++
++/// Put the entries of `dir` on the disk, where the system has a call for that.
++pub fn sync_dir(dir: &Path) -> io::Result<()> {
++    if fault::broken("no-sync") {
++        return Ok(());
+     }
++    os::sync_dir(dir)
+ }
+diff --git a/.github/sac-probe/update/crates/update/src/lib.rs b/.github/sac-probe/update/crates/update/src/lib.rs
+index 2d2108e..2e3effc 100644
+--- a/.github/sac-probe/update/crates/update/src/lib.rs
++++ b/.github/sac-probe/update/crates/update/src/lib.rs
+@@ -10,7 +10,7 @@
+ //! previous                one line: the version before it, kept for the way back
+ //! next.json               the version to try at the next serve start, and the one to go back to
+ //! ready                   one line: the version on trial that serves, written by that version
+-//! update-error.json       why a version was abandoned, or why a commit could not be written
++//! update-error.json       why a version was abandoned or cancelled, or why a commit could not be written
+ //! versions/<v>/           one immutable tree for each goofi version, with its `tree.json`
+ //! components/<name>-<v>/  the toolchain, uv and the interpreters, each with its own version
+ //! staging/                downloads and half-unpacked trees: never read by a start
+@@ -20,7 +20,13 @@
+ //!
+ //! A directory under `versions/` or `components/` exists only after its files were checked
+ //! against its `tree.json` and it was renamed in whole. A pointer is written beside itself and
+-//! renamed in. So a process that dies at any instruction leaves a root that starts.
++//! renamed in. So a process that dies at any instruction leaves a root that starts. Each file
++//! is flushed before it gets its name, and the name is on the disk before the step that relies
++//! on it (`layout::flush`, `layout::place`): a power loss leaves what a death at that step
++//! leaves, on a drive that does what it reports.
++//!
++//! A record is absent, or read, or not readable (`layout::Record`). Nothing is decided from a
++//! record that could not be read: the step ends, names the file and changes nothing.
+ //!
+ //! A trial is decided from these records and from nothing a process remembers. The version on
+ //! trial writes `ready` when its server is bound, before its first answer. From that write on it
+@@ -29,19 +35,31 @@
+ //! that mark abandons a version. It writes its reason before it reads the mark a last time, and
+ //! the version reads that reason after it wrote the mark: a version that serves is never the one
+ //! that is removed. A launcher that dies decides nothing and counts nothing.
++//!
++//! Only a failure of the version by itself is a verdict (`update::judge`). A launcher that got
++//! a stop request does not judge. A version that ended with success before it was ready, and a
++//! version that the environment did not let start ([`REFUSED`]), stay on trial. So a version can
++//! stay on trial for any number of starts, and no count ends that: `update::cancel` does, by the
++//! user's word (`goofi update cancel`). What the systems force to differ is in [`os`].
+ 
+ pub mod fault;
+ pub mod fetch;
+ pub mod layout;
+ pub mod manifest;
++pub mod os;
+ pub mod stage;
+ pub mod update;
+ 
+-pub use layout::{Refusal, Root};
++pub use layout::{Refusal, Root, Unreadable};
+ 
+ /// The exit code with which a version asks its launcher to start again.
+ pub const RESTART: i32 = 75;
+ 
++/// The exit code of a version that the environment did not let start: its port is taken, its
++/// install folder cannot be written or read. The version says why on its error stream. This is
++/// not a verdict about the version: a launcher does not go back from it.
++pub const REFUSED: i32 = 69;
++
+ /// The launcher's protocol number: a manifest names the lowest one its version works with.
+ pub const LAUNCHER: u32 = 1;
+ 
+diff --git a/.github/sac-probe/update/crates/update/src/os/mod.rs b/.github/sac-probe/update/crates/update/src/os/mod.rs
+new file mode 100644
+index 0000000..2c66366
+--- /dev/null
++++ b/.github/sac-probe/update/crates/update/src/os/mod.rs
+@@ -0,0 +1,119 @@
++//! What the operating system forces to differ: one small interface, one implementation for each
++//! system. Nothing else in the update path (`update`, `launcher`, `app`) is under `cfg`.
++//!
++//! Each function names the system fact that keeps it from one shared form:
++//!
++//! | Function | The fact |
++//! |---|---|
++//! | [`rename`] | A rename is on the disk after `fsync` of the directory on Unix. Windows has no flush of a directory: it has a rename that is written through (`MOVEFILE_WRITE_THROUGH`). A scanner that holds a new file makes a rename fail for a short time on Windows only. |
++//! | [`sync_dir`] | The same fact, for a directory that got entries by other means than a rename. |
++//! | [`sync_file`] | Windows flushes a file only through a handle that may write. |
++//! | [`read`] | On Windows another program can hold a file so that no one else may open it (a sharing violation); the hold is short. Unix has no such refusal. |
++//! | [`free_space`] | `statvfs` on Unix, `GetDiskFreeSpaceExW` on Windows; the standard library has no call. |
++//! | [`program`] | On Unix the launcher on the PATH is a symbolic link, and the system can name the link as the running program. |
++//! | [`file_url_path`] | A `file://` URL of a Windows path has a slash before the drive letter. |
++//! | [`shown_version`] | Windows lists the installed programs from the registry; the other systems read no record that goofi writes. |
++//! | [`running_mark`] | The Windows installer asks a named mutex whether goofi runs; the other doors ask the launcher. |
++//! | [`stop`] | A stop request is a signal on Unix and a console control event on Windows. |
++//! | [`exit_code`] | A Unix process that a signal ended has no exit code. |
++//! | [`die`] | (test hook) The end that a kill from outside makes: `SIGKILL` on Unix, `TerminateProcess` on Windows. |
++
++#[cfg(unix)]
++#[path = "unix.rs"]
++mod system;
++#[cfg(windows)]
++#[path = "windows.rs"]
++mod system;
++
++use std::io;
++use std::path::{Path, PathBuf};
++use std::process::ExitStatus;
++
++/// Give `from` the name `to`, in place of what has that name. With `durable`, the new name is on
++/// the disk when this returns: a power loss after it leaves `to` with the content of `from`.
++/// Without it the system writes the name when it will: after a power loss `to` is the old file
++/// or the new one, never a mix.
++pub fn rename(from: &Path, to: &Path, durable: bool) -> io::Result<()> {
++    system::rename(from, to, durable)
++}
++
++/// Put the entries of `dir` on the disk.
++pub fn sync_dir(dir: &Path) -> io::Result<()> {
++    system::sync_dir(dir)
++}
++
++/// Put the content of the file at `path` on the disk.
++pub fn sync_file(path: &Path) -> io::Result<()> {
++    system::sync_file(path)
++}
++
++/// The content of the file at `path`.
++pub fn read(path: &Path) -> io::Result<Vec<u8>> {
++    system::read(path)
++}
++
++/// The free bytes of the file system that holds `dir`, where the system says.
++pub fn free_space(dir: &Path) -> Option<u64> {
++    system::free_space(dir)
++}
++
++/// The file of the running program, with no link in its path.
++pub fn program() -> io::Result<PathBuf> {
++    system::program()
++}
++
++/// The path that a `file://` URL names: `rest` is the URL after `file://`.
++pub fn file_url_path(rest: &str) -> &str {
++    system::file_url_path(rest)
++}
++
++/// Write the version that the system's list of installed programs shows for the install `key`.
++/// Answers what the system said, for the log; `None` where the system has no such list.
++pub fn shown_version(key: &str, version: &str) -> Option<String> {
++    system::shown_version(key, version)
++}
++
++/// Say "goofi runs" to an installer of this system, until this process ends.
++pub fn running_mark() {
++    system::running_mark()
++}
++
++/// The exit code that stands for `status`.
++pub fn exit_code(status: ExitStatus) -> i32 {
++    system::exit_code(status)
++}
++
++/// End this process at once, as a kill from outside does. A test hook.
++#[cfg(feature = "faults")]
++pub fn die() -> ! {
++    system::die()
++}
++
++/// A stop request to this process: the interrupt key, the quit key, the end of the terminal, a
++/// request from a service manager.
++pub mod stop {
++    use super::system;
++    use std::process::ExitStatus;
++
++    /// Take the stop requests of this process from now on. The process lives through a request
++    /// where the system lets it, and passes on to its child a request that the system gave to
++    /// this process alone.
++    pub fn watch() {
++        system::stop::watch()
++    }
++
++    /// Whether a stop request reached this process since `watch`.
++    pub fn asked() -> bool {
++        system::stop::asked()
++    }
++
++    /// The child that a stop request to this process is also for.
++    pub fn child(pid: u32) {
++        system::stop::child(pid)
++    }
++
++    /// Whether the system says that a stop request ended the process with `status`.
++    pub fn ended(status: ExitStatus) -> bool {
++        system::stop::ended(status)
++    }
++}
+diff --git a/.github/sac-probe/update/crates/update/src/os/unix.rs b/.github/sac-probe/update/crates/update/src/os/unix.rs
+new file mode 100644
+index 0000000..8bf1012
+--- /dev/null
++++ b/.github/sac-probe/update/crates/update/src/os/unix.rs
+@@ -0,0 +1,110 @@
++//! The Unix side of [`super`]: Linux and macOS.
++
++use std::fs::{self, File};
++use std::io;
++use std::os::unix::ffi::OsStrExt;
++use std::os::unix::process::ExitStatusExt;
++use std::path::{Path, PathBuf};
++use std::process::ExitStatus;
++
++pub fn rename(from: &Path, to: &Path, durable: bool) -> io::Result<()> {
++    fs::rename(from, to)?;
++    if durable {
++        sync_dir(to.parent().unwrap_or(Path::new(".")))?;
++    }
++    Ok(())
++}
++
++/// `sync_all` is `fsync`; on macOS the standard library asks for `F_FULLFSYNC`, which also empties
++/// the drive's own cache.
++pub fn sync_dir(dir: &Path) -> io::Result<()> {
++    File::open(dir)?.sync_all()
++}
++
++pub fn sync_file(path: &Path) -> io::Result<()> {
++    File::open(path)?.sync_all()
++}
++
++pub fn read(path: &Path) -> io::Result<Vec<u8>> {
++    fs::read(path)
++}
++
++pub fn free_space(dir: &Path) -> Option<u64> {
++    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
++    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
++    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
++        return None;
++    }
++    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
++}
++
++pub fn program() -> io::Result<PathBuf> {
++    let exe = std::env::current_exe()?;
++    Ok(fs::canonicalize(&exe).unwrap_or(exe))
++}
++
++pub fn file_url_path(rest: &str) -> &str {
++    rest
++}
++
++pub fn shown_version(_key: &str, _version: &str) -> Option<String> {
++    None
++}
++
++pub fn running_mark() {}
++
++pub fn exit_code(status: ExitStatus) -> i32 {
++    match status.signal() {
++        Some(signal) => 128 + signal,
++        None => status.code().unwrap_or(1),
++    }
++}
++
++#[cfg(feature = "faults")]
++pub fn die() -> ! {
++    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
++    std::process::abort()
++}
++
++pub mod stop {
++    use std::os::unix::process::ExitStatusExt;
++    use std::process::ExitStatus;
++    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
++
++    static ASKED: AtomicBool = AtomicBool::new(false);
++    static CHILD: AtomicI32 = AtomicI32::new(0);
++
++    /// The signals that ask a process to end. The terminal gives the interrupt key (`SIGINT`),
++    /// the quit key (`SIGQUIT`) and its own end (`SIGHUP`) to every process of the group, so the
++    /// child has them by itself. `SIGTERM` comes to one process.
++    const REQUESTS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM];
++
++    extern "C" fn take(signal: libc::c_int) {
++        ASKED.store(true, Ordering::SeqCst);
++        // An interrupt or a quit from the terminal reached the child by itself: a second one
++        // would ask a child that ends in order to end at once.
++        let child = CHILD.load(Ordering::SeqCst);
++        if child > 0 && (signal == libc::SIGTERM || signal == libc::SIGHUP) {
++            unsafe { libc::kill(child, signal) };
++        }
++    }
++
++    /// Handlers, not `SIG_IGN`: an ignored signal would stay ignored in the child.
++    pub fn watch() {
++        for signal in REQUESTS {
++            unsafe { libc::signal(signal, take as extern "C" fn(libc::c_int) as libc::sighandler_t) };
++        }
++    }
++
++    pub fn asked() -> bool {
++        ASKED.load(Ordering::SeqCst)
++    }
++
++    pub fn child(pid: u32) {
++        CHILD.store(pid as i32, Ordering::SeqCst);
++    }
++
++    pub fn ended(status: ExitStatus) -> bool {
++        status.signal().is_some_and(|signal| REQUESTS.contains(&signal))
++    }
++}
+diff --git a/.github/sac-probe/update/crates/update/src/os/windows.rs b/.github/sac-probe/update/crates/update/src/os/windows.rs
+new file mode 100644
+index 0000000..93f5c86
+--- /dev/null
++++ b/.github/sac-probe/update/crates/update/src/os/windows.rs
+@@ -0,0 +1,148 @@
++//! The Windows side of [`super`].
++
++use std::fs::{self, File};
++use std::io;
++use std::os::windows::ffi::OsStrExt;
++use std::path::{Path, PathBuf};
++use std::process::{Command, ExitStatus, Stdio};
++use std::time::Duration;
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
++    fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
++    fn CreateMutexW(attributes: *const core::ffi::c_void, owner: i32, name: *const u16) -> *mut core::ffi::c_void;
++    fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
++    #[cfg(feature = "faults")]
++    fn GetCurrentProcess() -> *mut core::ffi::c_void;
++    #[cfg(feature = "faults")]
++    fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
++}
++
++const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
++const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
++/// Access denied, sharing violation, lock violation: what a program that holds the file gives.
++const HELD: [i32; 3] = [5, 32, 33];
++
++fn wide(path: &Path) -> Vec<u16> {
++    path.as_os_str().encode_wide().chain(Some(0)).collect()
++}
++
++/// Try `step` again while another program holds the file: `tries` times, 100 ms apart.
++fn patient<T>(tries: u32, held: &[i32], mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
++    let mut tried = 0;
++    loop {
++        match step() {
++            Err(e) if tried < tries && e.raw_os_error().is_some_and(|code| held.contains(&code)) => {
++                tried += 1;
++                std::thread::sleep(Duration::from_millis(100));
++            }
++            other => return other,
++        }
++    }
++}
++
++/// `MOVEFILE_WRITE_THROUGH`: the call does not return before the move is on the disk.
++pub fn rename(from: &Path, to: &Path, durable: bool) -> io::Result<()> {
++    let (from, to) = (wide(from), wide(to));
++    let flags = MOVEFILE_REPLACE_EXISTING | if durable { MOVEFILE_WRITE_THROUGH } else { 0 };
++    patient(100, &HELD, || match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } {
++        0 => Err(io::Error::last_os_error()),
++        _ => Ok(()),
++    })
++}
++
++/// Windows has no flush of a directory. A name is on the disk by [`rename`] or by the flush of
++/// its file.
++pub fn sync_dir(_dir: &Path) -> io::Result<()> {
++    Ok(())
++}
++
++pub fn sync_file(path: &Path) -> io::Result<()> {
++    File::options().read(true).write(true).open(path)?.sync_all()
++}
++
++/// A sharing violation ends when the other program closes the file: ten tries, one second.
++pub fn read(path: &Path) -> io::Result<Vec<u8>> {
++    patient(10, &HELD[1..], || fs::read(path))
++}
++
++pub fn free_space(dir: &Path) -> Option<u64> {
++    let dir = wide(dir);
++    let mut available = 0u64;
++    let ok = unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
++    (ok != 0).then_some(available)
++}
++
++pub fn program() -> io::Result<PathBuf> {
++    std::env::current_exe()
++}
++
++/// `file:///C:/x` names `C:/x`.
++pub fn file_url_path(rest: &str) -> &str {
++    rest.trim_start_matches('/')
++}
++
++/// The uninstall key under HKCU: the Apps list and winget read `DisplayVersion` there.
++pub fn shown_version(key: &str, version: &str) -> Option<String> {
++    let path = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
++    let done = Command::new("reg.exe").args(["add", &path, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
++    Some(format!("DisplayVersion {version}: {done:?}"))
++}
++
++/// The named mutex that `AppMutex` in goofi.iss names. It lives until this process ends.
++pub fn running_mark() {
++    let name: Vec<u16> = "goofi-is-running\0".encode_utf16().collect();
++    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
++}
++
++pub fn exit_code(status: ExitStatus) -> i32 {
++    status.code().unwrap_or(1)
++}
++
++/// An abort is a crash report on Windows: this is the end that a kill from outside makes.
++#[cfg(feature = "faults")]
++pub fn die() -> ! {
++    unsafe { TerminateProcess(GetCurrentProcess(), 137) };
++    std::process::abort()
++}
++
++pub mod stop {
++    use std::process::ExitStatus;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    static ASKED: AtomicBool = AtomicBool::new(false);
++
++    const CTRL_C_EVENT: u32 = 0;
++    const CTRL_BREAK_EVENT: u32 = 1;
++    /// The exit code of a process that the system's own answer to a console event ended.
++    const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
++
++    /// The console gives every event to every process on it, so the child has it by itself.
++    /// After Ctrl-C and Ctrl-Break this process lives on and ends with its child. After the
++    /// close of the console, a logoff or a shutdown the system ends the process when this
++    /// returns, or some seconds later: it waits here, so that the main thread can end first.
++    unsafe extern "system" fn take(event: u32) -> i32 {
++        ASKED.store(true, Ordering::SeqCst);
++        if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
++            loop {
++                std::thread::sleep(std::time::Duration::from_secs(1));
++            }
++        }
++        1
++    }
++
++    pub fn watch() {
++        unsafe { super::SetConsoleCtrlHandler(Some(take), 1) };
++    }
++
++    pub fn asked() -> bool {
++        ASKED.load(Ordering::SeqCst)
++    }
++
++    pub fn child(_pid: u32) {}
++
++    pub fn ended(status: ExitStatus) -> bool {
++        status.code() == Some(STATUS_CONTROL_C_EXIT as i32)
++    }
++}
+diff --git a/.github/sac-probe/update/crates/update/src/stage.rs b/.github/sac-probe/update/crates/update/src/stage.rs
+index b33461d..03f028c 100644
+--- a/.github/sac-probe/update/crates/update/src/stage.rs
++++ b/.github/sac-probe/update/crates/update/src/stage.rs
+@@ -5,9 +5,9 @@ use std::fs::{self, File};
+ use std::io::BufReader;
+ use std::path::Path;
+ 
+-use crate::fault;
+-use crate::layout::{rename, sync_dir, Refusal, Root};
++use crate::layout::{place, sync_dir, Refusal, Root};
+ use crate::manifest::{verify_tree, Artifact, Kind};
++use crate::{fault, os};
+ 
+ /// Unpack a `.tar.gz` into `dest`. Only files and directories are taken, and none that would
+ /// land outside `dest`. Every file is flushed to the disk.
+@@ -40,9 +40,14 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Refusal> {
+     sync_tree(dest).map_err(Refusal::io(format!("flush {}", dest.display())))
+ }
+ 
+-/// Flush one file to the disk. Windows flushes only through a handle that may write.
++/// Flush one file to the disk.
+ fn sync_file(path: &Path) -> std::io::Result<()> {
+-    File::options().read(true).write(cfg!(windows)).open(path)?.sync_all()
++    if fault::broken("no-sync") {
++        return Ok(());
++    }
++    os::sync_file(path)?;
++    fault::trace(&format!("flush-file {}", path.file_name().unwrap_or_default().to_string_lossy()));
++    Ok(())
+ }
+ 
+ /// Flush the entries of every directory under `dir`.
+@@ -94,8 +99,7 @@ pub fn stage(root: &Root, artifact: &Artifact, archive: &Path) -> Result<(), Ref
+         return Err(e);
+     }
+     fault::kill_point("staged");
+-    rename(&part, &home).map_err(Refusal::io(format!("move the new tree to {}", home.display())))?;
+-    sync_dir(parent).map_err(Refusal::io(format!("flush {}", parent.display())))?;
++    place(&part, &home).map_err(Refusal::io(format!("move the new tree to {}", home.display())))?;
+     fault::kill_point("renamed");
+     Ok(())
+ }
+diff --git a/.github/sac-probe/update/crates/update/src/update.rs b/.github/sac-probe/update/crates/update/src/update.rs
+index 29bcc21..d4abfa9 100644
+--- a/.github/sac-probe/update/crates/update/src/update.rs
++++ b/.github/sac-probe/update/crates/update/src/update.rs
+@@ -1,11 +1,14 @@
+-//! The update steps: `check`, `download`, `apply`, `rollback` and `ready` for the running
+-//! version, and `plan`, `settle`, `abandon` for the launcher. `apply` never touches the running
+-//! version: it adds a tree and writes `next.json`. The switch happens at a serve start, as a
+-//! trial: the new version becomes `current` only after it reported ready.
++//! The update steps: `check`, `download`, `apply`, `rollback`, `cancel` and `ready` for the
++//! running version, and `plan`, `settle`, `judge`, `abandon` for the launcher. `apply` never
++//! touches the running version: it adds a tree and writes `next.json`. The switch happens at a
++//! serve start, as a trial: the new version becomes `current` only after it reported ready.
+ //!
+ //! The report is a record, not a message to one process: the version writes the `ready` mark,
+ //! and `settle` makes a marked version current. Every holder of the lock settles first, so a
+ //! version that reported ready stays, whichever process dies after the mark is written.
++//!
++//! A step decides from records that it read. A record that cannot be read is not an absent
++//! record: the step stops and changes nothing ([`Unreadable`]).
+ 
+ use std::collections::BTreeSet;
+ use std::fs;
+@@ -15,10 +18,9 @@ use std::time::{Duration, Instant};
+ 
+ use serde::Serialize;
+ 
+-use crate::fault;
+-use crate::layout::{exe, rename, Failure, FailureKind, Lock, Pending, Refusal, Root, SessionRecord};
++use crate::layout::{exe, move_away, Failure, FailureKind, Lock, Pending, Refusal, Root, SessionRecord, Unreadable};
+ use crate::manifest::{self, verify_archive, verify_tree, Artifact, Kind, Manifest};
+-use crate::{fetch, stage};
++use crate::{fault, fetch, os, stage, REFUSED};
+ 
+ /// Env var that names the manifest URL, over the receipt's: for tests and for a mirror.
+ pub const URL_ENV: &str = "GOOFI_UPDATE_URL";
+@@ -64,12 +66,12 @@ pub struct Status {
+     pub sessions: Vec<SessionRecord>,
+ }
+ 
+-pub fn status(root: &Root) -> Status {
+-    Status { installed: root.current(), previous: root.previous(), pending: root.pending(), last_failure: root.failure(), manager: root.receipt().manager, sessions: root.sessions() }
++pub fn status(root: &Root) -> Result<Status, Refusal> {
++    Ok(Status { installed: root.current()?, previous: root.previous()?, pending: root.pending()?, last_failure: root.failure()?, manager: root.receipt()?.manager, sessions: root.sessions()? })
+ }
+ 
+ fn installed(root: &Root) -> Result<String, Refusal> {
+-    root.current().ok_or_else(|| Refusal::new("install", format!("{} has no current version; run the goofi installer", root.dir().display())))
++    root.current()?.ok_or_else(|| Refusal::new("install", format!("{} has no current version; run the goofi installer", root.dir().display())))
+ }
+ 
+ /// Fetch the manifest and its signature, check the signature, and admit it against what is
+@@ -80,7 +82,7 @@ pub fn offer(root: &Root) -> Result<Offer, Refusal> {
+ 
+ /// `pin`: the one version the user asked for, at a first install.
+ fn offer_for(root: &Root, installed: &str, pin: Option<&str>) -> Result<Offer, Refusal> {
+-    let receipt = root.receipt();
++    let receipt = root.receipt()?;
+     let url = std::env::var(URL_ENV).ok().filter(|v| !v.is_empty()).unwrap_or(receipt.manifest_url);
+     if url.is_empty() {
+         return Err(Refusal::new("fetch", "this install names no update server"));
+@@ -98,7 +100,7 @@ fn offer_for(root: &Root, installed: &str, pin: Option<&str>) -> Result<Offer, R
+ /// Is there a newer version, and may this install take it?
+ pub fn check(root: &Root) -> Result<Check, Refusal> {
+     let installed = installed(root)?;
+-    let receipt = root.receipt();
++    let receipt = root.receipt()?;
+     if receipt.manager != "self" {
+         return Ok(Check::Managed { installed, manager: receipt.manager, command: receipt.upgrade_command });
+     }
+@@ -107,10 +109,10 @@ pub fn check(root: &Root) -> Result<Check, Refusal> {
+     if version == installed {
+         return Ok(Check::UpToDate { installed });
+     }
+-    if let Some(failure) = root.failure().filter(|f| f.version == version && f.kind == FailureKind::Abandoned) {
++    if let Some(failure) = root.failure()?.filter(|f| f.version == version && f.kind == FailureKind::Abandoned) {
+         return Err(Refusal::new("failed_before", format!("version {version} did not start on this machine ({}); goofi stays on {installed} until a newer version is published", failure.reason)));
+     }
+-    let staged = root.pending().is_some_and(|p| p.version == version);
++    let staged = root.pending()?.is_some_and(|p| p.version == version);
+     let download_bytes = offer.manifest.artifacts.iter().filter(|a| !a.home(root).is_dir()).map(|a| a.size).sum();
+     Ok(Check::Available { installed, version, download_bytes, staged })
+ }
+@@ -133,7 +135,7 @@ pub fn download(root: &Root, offer: &Offer, _lock: &Lock) -> Result<Vec<(Artifac
+         let archive = root.staging().join(format!("{}.archive", artifact.sha256));
+         fetch::get_to_file(&fetch::sibling(&offer.url, &artifact.url), &part, artifact.size.max(1) * if fault::broken("nohash") { 1 << 20 } else { 1 })?;
+         verify_archive(&part, artifact)?;
+-        rename(&part, &archive).map_err(Refusal::io("keep the download"))?;
++        move_away(&part, &archive).map_err(Refusal::io("keep the download"))?;
+         fault::kill_point("download-done");
+         out.push((artifact.clone(), archive));
+     }
+@@ -179,7 +181,7 @@ fn place(root: &Root, offer: &Offer, lock: &Lock) -> Result<(), Refusal> {
+     sweep_staging(root);
+     let missing: Vec<&Artifact> = offer.manifest.artifacts.iter().filter(|a| !a.home(root).is_dir()).collect();
+     let need: u64 = missing.iter().map(|a| a.size + a.unpacked_size).sum();
+-    if let Some(free) = crate::layout::free_space(root.dir()).filter(|free| *free < need && !fault::broken("nospacecheck")) {
++    if let Some(free) = os::free_space(root.dir()).filter(|free| *free < need && !fault::broken("nospacecheck")) {
+         return Err(Refusal::new("no_space", format!("goofi {version} needs {need} bytes in {}, {free} are free. Nothing was changed", root.dir().display())));
+     }
+     let made: Vec<PathBuf> = missing.iter().map(|a| a.home(root)).collect();
+@@ -198,7 +200,7 @@ fn place(root: &Root, offer: &Offer, lock: &Lock) -> Result<(), Refusal> {
+             // half-removed tree is ever under a live name.
+             for home in made.iter().filter(|h| h.is_dir()) {
+                 let _ = fs::create_dir_all(root.staging());
+-                let _ = rename(home, &root.staging().join(format!("{}.{}.trash", home.file_name().unwrap_or_default().to_string_lossy(), std::process::id())));
++                let _ = move_away(home, &root.staging().join(format!("{}.{}.trash", home.file_name().unwrap_or_default().to_string_lossy(), std::process::id())));
+             }
+             sweep_staging(root);
+         }
+@@ -221,7 +223,7 @@ fn whole(root: &Root, version: &str) -> Result<(), Refusal> {
+ /// the next serve start. The running version and its files are not touched. On any refusal the
+ /// root is as it was.
+ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
+-    let receipt = root.receipt();
++    let receipt = root.receipt()?;
+     if receipt.manager != "self" {
+         return Err(Refusal::new("managed", format!("{} installed goofi and updates it: {}", receipt.manager, receipt.upgrade_command)));
+     }
+@@ -232,14 +234,20 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
+     if version == from {
+         return Err(Refusal::new("up_to_date", format!("goofi {from} is the newest version")));
+     }
+-    if root.pending().is_some_and(|p| p.version == version) && verify_tree(&root.version(&version), "goofi", &version).is_ok() {
++    if root.pending()?.is_some_and(|p| p.version == version) && verify_tree(&root.version(&version), "goofi", &version).is_ok() {
+         return Ok(Applied { version, from });
+     }
++    fault::trace("apply-begin");
++    if fault::broken("early-pending") {
++        // The defect: the version is named before its tree is in place.
++        name_next(root, &version, &from)?;
++    }
+     place(root, &offer, &lock)?;
+     name_next(root, &version, &from)?;
+     fault::kill_point("pending-written");
+     sweep_staging(root);
+     root.log(&format!("apply {version}: staged over {from}"));
++    fault::trace("apply-end");
+     Ok(Applied { version, from })
+ }
+ 
+@@ -248,8 +256,12 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
+ /// the test and the version is current at once. `pin` asks for one exact version.
+ pub fn install(root: &Root, pin: Option<&str>) -> Result<Applied, Refusal> {
+     let lock = root.try_lock()?;
+-    if let Some(have) = root.current() {
+-        return Err(Refusal::new("installed", format!("goofi {have} is installed in {}", root.dir().display())));
++    match root.current() {
++        Ok(None) => {}
++        Ok(Some(have)) => return Err(Refusal::new("installed", format!("goofi {have} is installed in {}", root.dir().display()))),
++        // The repair of a damaged `current`: the installer names the installed version again.
++        Err(e) if e.damaged() => root.log(&format!("install: repair: {e}")),
++        Err(e) => return Err(e.into()),
+     }
+     let offer = offer_for(root, "0.0.0", pin)?;
+     let version = offer.manifest.version.clone();
+@@ -263,13 +275,25 @@ pub fn install(root: &Root, pin: Option<&str>) -> Result<Applied, Refusal> {
+ /// An installer put the tree of `version` and its components in place: take it. With no
+ /// current version it is current at once. Over an older one it is the version to try at the
+ /// next serve start, with the trial and the way back of an update. Over a newer one nothing
+-/// changes: goofi does not go back because an old installer ran.
++/// changes: goofi does not go back because an old installer ran. A `current` that is damaged is
++/// no current version: the installer is its repair, and `version` is current at once.
+ pub fn adopt(root: &Root, version: &str) -> Result<Applied, Refusal> {
+-    let _lock = locked(root)?;
++    let lock = root.try_lock()?;
++    let current = match root.current() {
++        Err(e) if e.damaged() => {
++            root.log(&format!("adopt: repair: {e}"));
++            None
++        }
++        other => {
++            other?;
++            settled(root, &lock)?;
++            root.current()?
++        }
++    };
+     whole(root, version)?;
+     probe(root, version)?;
+     let parse = |v: &str| semver::Version::parse(v).map_err(|e| Refusal::new("manifest", format!("version `{v}`: {e}")));
+-    let from = root.current().filter(|c| root.version(c).join(exe(PROGRAM)).is_file());
++    let from = current.filter(|c| root.version(c).join(exe(PROGRAM)).is_file());
+     match &from {
+         None => root.set_current(version).map_err(Refusal::io("name the installed version"))?,
+         Some(from) if parse(version)? > parse(from)? => name_next(root, version, from)?,
+@@ -285,7 +309,7 @@ pub fn adopt(root: &Root, version: &str) -> Result<Applied, Refusal> {
+ /// caller (the install script, the uninstaller) removes the launcher and the folder.
+ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
+     let lock = root.try_lock()?;
+-    let running: Vec<String> = root.sessions().iter().map(|s| s.pid.to_string()).collect();
++    let running: Vec<String> = root.sessions()?.iter().map(|s| s.pid.to_string()).collect();
+     if !running.is_empty() {
+         return Err(Refusal::new("running", format!("goofi runs (process {}); close it first. Nothing was removed", running.join(", "))));
+     }
+@@ -311,20 +335,61 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
+ pub fn rollback(root: &Root) -> Result<Applied, Refusal> {
+     let _lock = locked(root)?;
+     let from = installed(root)?;
+-    let version = root.previous().filter(|p| *p != from).ok_or_else(|| Refusal::new("no_previous", "no earlier version is kept on this machine"))?;
++    let version = root.previous()?.filter(|p| *p != from).ok_or_else(|| Refusal::new("no_previous", "no earlier version is kept on this machine"))?;
+     verify_tree(&root.version(&version), "goofi", &version)?;
+     name_next(root, &version, &from)?;
+     root.log(&format!("rollback: {version} named over {from}"));
+     Ok(Applied { version, from })
+ }
+ 
++/// What `cancel` removed.
++#[derive(Debug, Clone, PartialEq, Serialize)]
++pub struct Cancelled {
++    /// The version that waited, when its record could be read.
++    pub version: Option<String>,
++    /// The records that were damaged and are removed.
++    pub removed: Vec<String>,
++}
++
++/// Forget the version that waits for its first start: the way out when that version does not
++/// come up and takes goofi, or the machine, down with it at each start. No count of starts can
++/// tell that case from a launcher that was killed, so goofi never decides it: the user does,
++/// with this op. It also removes the records of the update that are damaged. The current
++/// version stays. A version that reported ready is not cancelled: it is the current version
++/// (`rollback` goes back from it).
++pub fn cancel(root: &Root) -> Result<Cancelled, Refusal> {
++    let lock = root.try_lock()?;
++    // A damaged record holds nothing that goofi wrote: it goes first. With a damaged pending
++    // record the mark answers a trial that is not known: it goes too. The tree that waited is
++    // removed by the next start, which keeps no tree that no record names.
++    let removed: Vec<String> = root.damaged_records().into_iter().map(|e| e.file).collect();
++    for file in &removed {
++        root.remove_record(file).map_err(Refusal::io(format!("remove the damaged record {file}")))?;
++    }
++    if !removed.is_empty() {
++        if removed.iter().any(|file| file == "next.json") {
++            root.clear_ready().map_err(Refusal::io("remove the ready mark"))?;
++        }
++        root.log(&format!("cancel: removed the damaged records {removed:?}"));
++    }
++    match settle(root, &lock)? {
++        Settled::Clean if removed.is_empty() => Err(Refusal::new("nothing_waits", "no update waits for its first start; nothing was changed")),
++        Settled::Clean => Ok(Cancelled { version: None, removed }),
++        Settled::Unwritten { pending, error } => Err(Refusal::io(format!("goofi cannot write that version {} is the current version", pending.version))(error)),
++        Settled::Untried(pending) => match give_up(root, &pending.version, FailureKind::Cancelled, "the user cancelled it before it was ready", &lock)? {
++            true => Ok(Cancelled { version: Some(pending.version), removed }),
++            false => Err(Refusal::new("ready", format!("version {} reported ready in this instant: it is the current version", pending.version))),
++        },
++    }
++}
++
+ /// What the launcher starts.
+ pub enum Start {
+     /// The version that last reported ready.
+     Plain { version: String },
+     /// A version on trial: it becomes current when it reports ready. If the launcher sees it
+-    /// end or stay silent before that, `from` starts again. The lock is held for the whole
+-    /// trial, so one launcher tries at a time.
++    /// fail before that, `from` starts again. The lock is held for the whole trial, so one
++    /// launcher tries at a time.
+     Trial { version: String, from: String, lock: Lock },
+ }
+ 
+@@ -335,13 +400,19 @@ fn newest_tree(root: &Root) -> Option<String> {
+     found.pop().map(|v| v.to_string())
+ }
+ 
++/// Settle, and refuse when a version that reported ready cannot be made current.
++fn settled(root: &Root, lock: &Lock) -> Result<(), Refusal> {
++    match settle(root, lock)? {
++        Settled::Unwritten { pending, error } => Err(Refusal::io(format!("goofi cannot write that version {} is the current version", pending.version))(error)),
++        _ => Ok(()),
++    }
++}
++
+ /// Take the lock and settle. A step that writes pointers decides from settled records only.
+ fn locked(root: &Root) -> Result<Lock, Refusal> {
+     let lock = root.try_lock()?;
+-    match settle(root, &lock) {
+-        Settled::Unwritten { pending, error } => Err(Refusal::io(format!("goofi cannot write that version {} is the current version", pending.version))(error)),
+-        _ => Ok(lock),
+-    }
++    settled(root, &lock)?;
++    Ok(lock)
+ }
+ 
+ /// Name the version to try at the next serve start. A ready mark is the answer of one trial:
+@@ -352,22 +423,31 @@ fn name_next(root: &Root, version: &str, from: &str) -> Result<(), Refusal> {
+ }
+ 
+ /// The version `version` serves: it calls this when its server is bound, before its first
+-/// answer. For the version on trial this writes the ready mark, whole. From that write on the
+-/// version is kept. An error says that the version must not serve: the caller ends.
++/// answer. For the version on trial this writes the ready mark, whole and on the disk. From
++/// that write on the version is kept. A refusal says that the version must not serve: the
++/// caller ends with [`REFUSED`], because the cause is the install folder and not the version.
+ ///
+-/// A launcher that goes back writes its reason first and reads the mark after (`abandon`). The
+-/// version writes the mark first and reads the reason after. So one of the two sees the other:
+-/// the version that serves is never the one whose tree is removed.
+-pub fn ready(root: &Root, version: &str) -> std::io::Result<()> {
++/// A launcher that goes back, and a user who cancels, write their reason first and read the
++/// mark after (`give_up`). The version writes the mark first and reads the reason after. So one
++/// of the two sees the other: the version that serves is never the one whose tree is removed.
++/// A process of the version that reads the records after all of that (it outlived its launcher
++/// and was slow) finds no pending record: it reads the reason too, unless it is the current
++/// version.
++pub fn ready(root: &Root, version: &str) -> Result<(), Refusal> {
+     fault::hold_point("ready-bound");
+-    if root.pending().is_some_and(|p| p.version == version) {
+-        let refused = |e: std::io::Error| std::io::Error::new(e.kind(), format!("goofi cannot write to its install folder {}: {e}", root.dir().display()));
+-        root.set_ready(version).map_err(refused)?;
+-        fault::kill_point("ready-written");
+-        let gone_back = root.failure().filter(|f| f.kind == FailureKind::Abandoned && f.version == version);
+-        if let Some(failure) = gone_back.filter(|_| !fault::broken("one-read")) {
+-            return Err(std::io::Error::other(format!("goofi went back from this version: {}", failure.reason)));
++    if root.pending()?.is_some_and(|p| p.version == version) {
++        match root.set_ready(version) {
++            // The defect: a version that cannot report ready serves.
++            Err(_) if fault::broken("serve-unmarked") => return Ok(()),
++            done => done.map_err(Refusal::io(format!("goofi cannot write to its install folder {}", root.dir().display())))?,
+         }
++        fault::kill_point("ready-written");
++    } else if root.current()?.as_deref() == Some(version) || fault::broken("serve-forgotten") {
++        return Ok(());
++    }
++    let gone_back = root.failure()?.filter(|f| f.kind != FailureKind::Commit && f.version == version);
++    if let Some(failure) = gone_back.filter(|_| !fault::broken("one-read")) {
++        return Err(Refusal::new("gone_back", format!("goofi went back from this version: {}", failure.reason)));
+     }
+     Ok(())
+ }
+@@ -386,35 +466,37 @@ pub enum Settled {
+ 
+ /// Bring the pointers to what the records say. Every holder of the lock calls this before it
+ /// decides anything. A version on trial that reported ready becomes current here, whoever
+-/// started it and whichever process died since; a commit that a death cut short is ended.
+-pub fn settle(root: &Root, lock: &Lock) -> Settled {
+-    let Some(pending) = root.pending() else {
++/// started it and whichever process died since; a commit that a death cut short is ended. A
++/// record that cannot be read ends this with no change.
++pub fn settle(root: &Root, lock: &Lock) -> Result<Settled, Unreadable> {
++    let Some(pending) = root.pending()? else {
+         // A mark with no version on trial answers nothing.
+         let _ = root.clear_ready();
+-        return Settled::Clean;
++        return Ok(Settled::Clean);
+     };
+     let version = &pending.version;
+-    let switched = root.current().as_deref() == Some(version);
+-    let ready = root.ready().as_deref() == Some(version) && root.version(version).join(exe(PROGRAM)).is_file();
++    let switched = root.current()?.as_deref() == Some(version);
++    let ready = root.ready()?.as_deref() == Some(version) && root.version(version).join(exe(PROGRAM)).is_file();
+     if !switched && !ready {
+-        return Settled::Untried(pending);
++        return Ok(Settled::Untried(pending));
+     }
+-    match commit(root, &pending, lock) {
++    Ok(match commit(root, &pending, switched, lock) {
+         Ok(()) => Settled::Clean,
+         Err(error) => {
+             root.log(&format!("commit {version}: {error}"));
+             let _ = root.set_failure(version, FailureKind::Commit, &error.to_string());
+             Settled::Unwritten { pending, error }
+         }
+-    }
++    })
+ }
+ 
+ /// Decide what to start. Only a serve start (`serve`) tries a pending version: a short command
+-/// that ends at once says nothing about whether a version comes up.
++/// that ends at once says nothing about whether a version comes up. A short command reads
++/// `current` alone, so `goofi update cancel` starts when a record of the update is damaged.
+ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
+     if serve {
+         if let Ok(lock) = root.try_lock() {
+-            match settle(root, &lock) {
++            match settle(root, &lock)? {
+                 Settled::Clean => {}
+                 Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version }),
+                 Settled::Untried(pending) => {
+@@ -430,31 +512,46 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
+                     } else {
+                         // A launcher that died while it went back left its reason. This start
+                         // tries the version again: the version must not read that reason.
+-                        if root.failure().is_some_and(|f| f.kind == FailureKind::Abandoned && f.version == pending.version) {
++                        if root.failure()?.is_some_and(|f| f.kind != FailureKind::Commit && f.version == pending.version) {
+                             root.clear_failure().map_err(Refusal::io("remove the reason of the trial before"))?;
+                         }
+                         return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
+                     }
+                 }
+             }
+-            sweep(root, &lock);
++            sweep(root, &lock)?;
+         }
+     }
+     let usable = |v: &String| root.version(v).join(exe(PROGRAM)).is_file();
+-    root.current().filter(usable).or_else(|| root.previous().filter(usable)).or_else(|| newest_tree(root).filter(usable))
+-        .map(|version| Start::Plain { version })
+-        .ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
++    let version = match root.current()?.filter(usable) {
++        Some(version) => Some(version),
++        None => match root.previous()?.filter(usable) {
++            Some(version) => Some(version),
++            None => newest_tree(root).filter(usable),
++        },
++    };
++    version.map(|version| Start::Plain { version }).ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
+ }
+ 
+-/// Make the version on trial the current one. Each step is one whole write and can be done
+-/// again; the pending record goes last. So a process that dies in here leaves records from
+-/// which `settle` ends the work.
+-fn commit(root: &Root, pending: &Pending, lock: &Lock) -> std::io::Result<()> {
++/// Make the version on trial the current one. Each step is one whole write that is on the disk
++/// when it returns, and can be done again; the pending record goes last. So a process that dies
++/// in here, or a power loss, leaves records from which `settle` ends the work. `switched`:
++/// `current` names the version already.
++fn commit(root: &Root, pending: &Pending, switched: bool, lock: &Lock) -> std::io::Result<()> {
+     let Pending { version, from } = pending;
+-    if root.current().as_deref() != Some(version) {
++    fault::trace("commit-begin");
++    if fault::broken("pending-first") {
++        // The defect: the pending record is removed before `current` is written.
++        root.clear_pending()?;
++    }
++    if !switched {
+         root.set_previous(from)?;
+         fault::kill_point("commit-previous");
+-        root.set_current(version)?;
++        match root.set_current(version) {
++            // The defect: the write of `current` is not checked.
++            Err(_) if fault::broken("commit-unchecked") => {}
++            done => done?,
++        }
+     }
+     fault::kill_point("commit-current");
+     root.clear_ready()?;
+@@ -463,31 +560,87 @@ fn commit(root: &Root, pending: &Pending, lock: &Lock) -> std::io::Result<()> {
+     root.log(&format!("commit: {version} is current, {from} is kept"));
+     fault::kill_point("commit-logged");
+     root.clear_pending()?;
+-    sweep(root, lock);
++    fault::trace("commit-end");
++    let _ = sweep(root, lock);
+     Ok(())
+ }
+ 
+-/// The launcher saw the trial of `version` fail: the process it started ended, or stayed
+-/// silent. The records decide, not that one process: a version that reported ready is made
+-/// current and kept. Answers whether the version was abandoned. An error says that a record
+-/// could not be written: the trial is still open, and the caller must not start it again in a
+-/// loop.
+-///
+-/// Another process of the version can report ready at any instant (one that outlived its
+-/// launcher). So the reason is written first and the records are read once more after: see
+-/// `ready`.
+-pub fn abandon(root: &Root, version: &str, reason: &str, lock: &Lock) -> std::io::Result<bool> {
++/// How the process of a version on trial ended, before the launcher saw a ready mark.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum Judgement {
++    /// The version failed by itself: the launcher goes back from it.
++    Failed,
++    /// A stop request ended it, or reached the launcher: this start says nothing about the
++    /// version.
++    Stopped,
++    /// It ended with success: it did what it was asked (a stop from the page, a start that only
++    /// prints) and says nothing about whether the version serves.
++    Done,
++    /// The environment refused its start ([`REFUSED`]): the version said why.
++    Refused,
++}
++
++impl Judgement {
++    /// Why the launcher does not judge the version, for the user.
++    pub fn reason(self) -> &'static str {
++        match self {
++            Judgement::Failed => "it failed",
++            Judgement::Stopped => "it was stopped before it was ready",
++            Judgement::Done => "it ended before it was ready, as it was asked",
++            Judgement::Refused => "the system did not let it start",
++        }
++    }
++}
++
++/// Judge the end of a trial process. `asked`: a stop request reached the launcher. `stopped`:
++/// the system says that a stop request ended the process. `code`: its exit code, if it has one.
++/// Only [`Judgement::Failed`] is a verdict about the version. A launcher that got a stop
++/// request does not judge: it cannot tell the end that the request made from a failure.
++pub fn judge(asked: bool, stopped: bool, code: Option<i32>) -> Judgement {
++    // The defect `judge-stopped`: every end before the mark is a failure of the version.
++    if (asked || stopped) && !fault::broken("judge-stopped") {
++        Judgement::Stopped
++    } else if code == Some(0) && !fault::broken("judge-stopped") {
++        Judgement::Done
++    } else if code == Some(REFUSED) && !fault::broken("refusal-is-verdict") {
++        Judgement::Refused
++    } else {
++        Judgement::Failed
++    }
++}
++
++/// The launcher saw the trial of `version` fail: the process it started ended by itself with a
++/// failure, or stayed silent. The records decide, not that one process: a version that reported
++/// ready is made current and kept. Answers whether the version was abandoned. A refusal says
++/// that a record could not be read or written: the trial is still open, and the caller must not
++/// start it again in a loop.
++pub fn abandon(root: &Root, version: &str, reason: &str, lock: &Lock) -> Result<bool, Refusal> {
++    give_up(root, version, FailureKind::Abandoned, reason, lock)
++}
++
++/// Remove the version on trial, for `reason`. Another process of the version can report ready
++/// at any instant (one that outlived its launcher). So the reason is written first and the
++/// records are read once more after: see `ready`.
++fn give_up(root: &Root, version: &str, kind: FailureKind, reason: &str, lock: &Lock) -> Result<bool, Refusal> {
+     let on_trial = |settled: Settled| matches!(settled, Settled::Untried(pending) if pending.version == version);
+-    if !on_trial(settle(root, lock)) {
++    if !on_trial(settle(root, lock)?) {
+         return Ok(false);
+     }
+-    root.set_failure(version, FailureKind::Abandoned, reason)?;
++    let unwritten = Refusal::io(format!("goofi cannot write to its install folder {}", root.dir().display()));
++    if !fault::broken("reason-last") {
++        root.set_failure(version, kind, reason).map_err(&unwritten)?;
++    }
+     fault::kill_point("abandon-decided");
+     fault::hold_point("abandon-decided");
+-    if !fault::broken("one-read") && !on_trial(settle(root, lock)) {
++    if !fault::broken("one-read") && !on_trial(settle(root, lock)?) {
+         return Ok(false);
+     }
+-    forget(root, version, reason).map(|()| true)
++    forget(root, version, reason).map_err(&unwritten)?;
++    if fault::broken("reason-last") {
++        // The defect: the reason is written after the version is removed.
++        root.set_failure(version, kind, reason).map_err(&unwritten)?;
++    }
++    Ok(true)
+ }
+ 
+ /// Forget a version on trial that cannot start: keep the reason for the user, then remove the
+@@ -499,48 +652,56 @@ fn drop_trial(root: &Root, version: &str, reason: &str) -> std::io::Result<()> {
+ }
+ 
+ fn forget(root: &Root, version: &str, reason: &str) -> std::io::Result<()> {
+-    root.clear_pending()?;
++    match root.clear_pending() {
++        // The defect: a pending record that cannot be removed is taken for removed.
++        Err(_) if fault::broken("abandon-unchecked") => {}
++        done => done?,
++    }
+     let _ = root.clear_ready();
+     fault::kill_point("abandon-noted");
+-    if let Some(current) = root.current() {
+-        displayed_version(root, &current);
++    let current = root.current().ok().flatten();
++    if let Some(current) = &current {
++        displayed_version(root, current);
+     }
+     let tree = root.version(version);
+-    if tree.is_dir() && root.current().as_deref() != Some(version) && fs::create_dir_all(root.staging()).is_ok() {
++    if tree.is_dir() && current.as_deref() != Some(version) && fs::create_dir_all(root.staging()).is_ok() {
+         let trash = root.staging().join(format!("{version}.{}.trash", std::process::id()));
+-        if rename(&tree, &trash).is_ok() {
++        if move_away(&tree, &trash).is_ok() {
+             fault::kill_point("abandon-moved");
+             let _ = fs::remove_dir_all(&trash);
+         }
+     }
+-    root.log(&format!("abandon: {version}: {reason}"));
++    root.log(&format!("forget: {version}: {reason}"));
+     Ok(())
+ }
+ 
+-/// Windows: write the version the Apps list and winget read. Not an error when it fails.
++/// Write the version that the system's list of installed programs shows. Not an error when it
++/// fails.
+ fn displayed_version(root: &Root, version: &str) {
+-    let key = root.receipt().arp_key;
+-    if cfg!(windows) && !key.is_empty() {
+-        let path = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
+-        let done = Command::new("reg.exe").args(["add", &path, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+-        root.log(&format!("DisplayVersion {version}: {done:?}"));
++    let Ok(receipt) = root.receipt() else { return };
++    if !receipt.arp_key.is_empty() {
++        if let Some(said) = os::shown_version(&receipt.arp_key, version) {
++            root.log(&said);
++        }
+     }
+ }
+ 
+ /// Remove what nothing needs: staging, version trees that are neither current, previous,
+ /// pending nor in use by a running session, and components none of the kept versions names.
+-/// A tree leaves its live name by one rename before it is deleted.
+-pub fn sweep(root: &Root, _lock: &Lock) {
++/// A tree leaves its live name by one rename before it is deleted. With a record that cannot be
++/// read, which trees are needed is not known: no tree is removed.
++pub fn sweep(root: &Root, _lock: &Lock) -> Result<(), Unreadable> {
+     sweep_staging(root);
+     if fault::broken("nosweep") {
+-        return;
++        return Ok(());
+     }
+-    let pending = root.pending();
+-    let mut keep: BTreeSet<String> = root.current().into_iter().collect();
++    let pending = root.pending()?;
++    let mut keep: BTreeSet<String> = root.current()?.into_iter().collect();
++    let (previous, sessions) = (root.previous()?, root.sessions()?);
+     if !fault::broken("gc-inuse") {
+-        keep.extend(root.previous());
++        keep.extend(previous);
+         keep.extend(pending.iter().flat_map(|p| [p.version.clone(), p.from.clone()]));
+-        keep.extend(root.sessions().into_iter().map(|s| s.version));
++        keep.extend(sessions.into_iter().map(|s| s.version));
+     }
+     let mut wanted = BTreeSet::new();
+     let mut trash = Vec::new();
+@@ -562,7 +723,7 @@ pub fn sweep(root: &Root, _lock: &Lock) {
+     if !trash.is_empty() && fs::create_dir_all(root.staging()).is_ok() {
+         for (n, path) in trash.iter().enumerate() {
+             let away = root.staging().join(format!("{n}.{}.trash", std::process::id()));
+-            if rename(path, &away).is_ok() {
++            if move_away(path, &away).is_ok() {
+                 fault::kill_point("sweep-moved");
+                 root.log(&format!("sweep: removed {}", path.display()));
+                 let _ = fs::remove_dir_all(&away);
+@@ -574,20 +735,25 @@ pub fn sweep(root: &Root, _lock: &Lock) {
+             let _ = fs::remove_file(entry.path());
+         }
+     }
++    Ok(())
+ }
+ 
+-/// Every fault in the root, for a test or a support request: a pointer that names no tree, a
+-/// tree that does not match its description.
++/// Every fault in the root, for a test or a support request: a record that cannot be read, a
++/// pointer that names no tree, a tree that does not match its description.
+ pub fn faults(root: &Root) -> Vec<String> {
+     let mut out = Vec::new();
+     match root.current() {
+-        None => out.push("`current` is missing or empty".to_string()),
+-        Some(v) if !root.version(&v).is_dir() => out.push(format!("`current` names {v}, which has no tree")),
+-        _ => {}
++        Err(e) => out.push(e.message()),
++        Ok(None) => out.push("`current` is missing".to_string()),
++        Ok(Some(v)) if !root.version(&v).is_dir() => out.push(format!("`current` names {v}, which has no tree")),
++        Ok(Some(_)) => {}
+     }
+-    if let Some(p) = root.pending().filter(|p| !root.version(&p.version).is_dir()) {
+-        out.push(format!("`next.json` names {}, which has no tree", p.version));
++    match root.pending() {
++        Err(e) => out.push(e.message()),
++        Ok(Some(p)) if !root.version(&p.version).is_dir() => out.push(format!("`next.json` names {}, which has no tree", p.version)),
++        Ok(_) => {}
+     }
++    out.extend([root.previous().err(), root.ready().err(), root.failure().err()].into_iter().flatten().map(|e| e.message()));
+     for (dir, kind) in [(root.versions(), Kind::Version), (root.components(), Kind::Component)] {
+         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+             let name = entry.file_name().to_string_lossy().into_owned();
