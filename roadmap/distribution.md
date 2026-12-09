@@ -47,8 +47,10 @@ How the study measured. "Measured" means five runs of five that the study lead r
   network. A bundle with dependencies adds a signed `cargo`; see "Bundles with dependencies".
   On Windows goofi signs these files: the toolchain of the Rust project has no signature and
   gets event 3076 under Microsoft's policy (measured).
-- goofi's own binaries link the C runtime statically (`VCRUNTIME140.dll` is not a part of
-  Windows).
+- goofi's binaries use the dynamic C runtime, and the installer puts `vcruntime140.dll`
+  (signed by Microsoft) beside the program: that DLL is not a part of Windows, and its
+  `memcpy` is the one today's node libraries call. A node's objects bind `memcpy`, `memmove`,
+  `memset` and `memcmp` to it. Not checked: the licence terms for the copy in the installer.
 
 ### Nodes: native objects linked in memory
 
@@ -96,11 +98,11 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
     audio call alone 1.00 to 1.02, BandFilter 1.00.
   - Linux x86-64: medians 0.56 to 1.02 with a spread up to 80 %. macOS: no steady row.
   - The objects are not always faster. Every row above is inside 5 %.
-- **One row fails the 5 % bound on Windows: a node that only copies memory.** 16 KiB for each
-  call: 1.06 to 1.07 on x64, 1.06 to 1.20 on Arm. Today's library with the static C runtime
-  loses the same, so the object form is not the cause. Today's library calls `memcpy` of
-  `vcruntime140.dll`; the objects call the copy of the static C runtime that the runtime
-  library lends. See Remaining.
+- **Memory copies on Windows need the `memcpy` of `vcruntime140.dll`.** A node that only
+  copies 16 KiB for each call, with the copy of the static C runtime: 1.05 to 1.06 on x64,
+  1.07 to 1.20 on Arm, and today's library with the static C runtime loses the same. With the
+  memory functions bound to `vcruntime140.dll`: 1.00 to 1.03 on x64, 1.00 to 1.01 on Arm
+  (two runs of two rows on each runner, each way). Rows of 256 and 1024 bytes on Arm: 1.02.
 - **A node's own `thread_local!`** uses the native model on the three formats (measured: two
   instances, a new thread and destructors). Cost of an access over today's library: 1.00 on
   Windows on Arm (steady), 1.01 to 1.03 on macOS (noisy), under 1.00 on ELF. The emulated model
@@ -301,10 +303,8 @@ The direction below keeps that. It is measured on Linux only; see Remaining.
 ## Remaining
 
 Loader and nodes:
-- The memory functions on Windows. Bind `memcpy`, `memmove`, `memset` and `memcmp` of node
-  objects to `vcruntime140.dll`, as today's library does, and ship that DLL (signed by
-  Microsoft, free to redistribute) beside the program. The probe rows for it are written and
-  not read yet. The line "goofi's own binaries link the C runtime statically" changes with it.
+- The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
+  the copy beside the program, loaded under the policy.
 - A thread-local of a dependency crate does not link on Windows (measured on Arm, both TLS
   models). The node's own thread-local works.
 - Bundles with dependencies on Windows under the policy and on macOS: the launcher as a link to
