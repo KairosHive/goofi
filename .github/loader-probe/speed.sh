@@ -42,6 +42,8 @@ for n in 1 2 3 4 5; do
     "$w/speed-t/release/speed" "$rt" \
         "load,small,$d/edit-a,none,-,${SPEED_SMALL:-300}" \
         "load,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}" \
+        "loadq,small,$d/edit-a,none,-,${SPEED_SMALL:-300}" \
+        "loadq,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}" \
         "call,probe,$d/probe,all,0;0.5;2,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
         "call,thread-local,$d/tls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
         "call,std thread-local,$d/probetls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" >"$w/speed-$n.log" 2>"$w/speed-$n.err"

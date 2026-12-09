@@ -2,6 +2,7 @@
 //!
 //! `speed <runtime library> <row>...` where a row is
 //!   `load,<label>,<node directory>,<grant>,<libraries or ->,<rounds>`
+//!   `loadq,...` the same load with the phase clock off, as a host that prints no phases loads
 //!   `call,<label>,<node directory>,<grant>,<input>,<calls in one round>,<rounds>`
 //! (`+` for the comma of a grant or of a list of libraries). One round more runs first and is
 //! not counted.
@@ -58,7 +59,7 @@ trait Loader {
     /// Open the grant's libraries, when `libs` names some.
     fn libraries(&mut self, libs: &str, files: &[PathBuf]) -> Result<(), String>;
     /// One load: the time of it with the entry lookup, its phases, the entry. The image stays.
-    fn load(&mut self, objects: &[&[u8]], grant: &str) -> Result<(Duration, Laps, usize), String>;
+    fn load(&mut self, objects: &[&[u8]], grant: &str, phases: bool) -> Result<(Duration, Laps, usize), String>;
 }
 
 macro_rules! loader {
@@ -110,9 +111,13 @@ macro_rules! loader {
                 self.libs = Some(open(&names, &records).map_err(|e| format!("the grant's libraries: {e}"))?);
                 Ok(())
             }
-            fn load(&mut self, objects: &[&[u8]], grant: &str) -> Result<(Duration, Laps, usize), String> {
+            fn load(&mut self, objects: &[&[u8]], grant: &str, phases: bool) -> Result<(Duration, Laps, usize), String> {
                 let grant = $krate::caps::Caps::parse_grant(grant)?;
-                $krate::profile::start();
+                // Forget an earlier clock; start one when the row wants the phases.
+                $krate::profile::take();
+                if phases {
+                    $krate::profile::start();
+                }
                 let start = Instant::now();
                 let loaded = match &self.libs {
                     Some(libs) => $krate::load_granted(objects, &self.rt, grant, libs),
@@ -155,8 +160,8 @@ fn verdict(row: &str, arms: &[(&str, Vec<f64>)]) {
     println!("SPEED {row} | new/old {:.3} | old again/old {:.3}{more}", new / old, again / old);
 }
 
-fn load_row(label: &str, dir: &str, grant: &str, libs: &str, rounds: usize, old: &mut Old, new: &mut New) -> Result<(), String> {
-    let row = format!("load {label}");
+fn load_row(label: &str, dir: &str, grant: &str, libs: &str, rounds: usize, phases: bool, old: &mut Old, new: &mut New) -> Result<(), String> {
+    let row = if phases { format!("load {label}") } else { format!("load {label}, no phases") };
     let files = inputs(Path::new(dir))?;
     let objects = old.read(&files)?;
     let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
@@ -169,8 +174,8 @@ fn load_row(label: &str, dir: &str, grant: &str, libs: &str, rounds: usize, old:
         for k in 0..arms.len() {
             let a = (k + round) % arms.len();
             let (took, laps, _) = match arms[a].0 {
-                "new" | "new again" => new.load(&slices, grant)?,
-                _ => old.load(&slices, grant)?,
+                "new" | "new again" => new.load(&slices, grant, phases)?,
+                _ => old.load(&slices, grant, phases)?,
             };
             if round == 0 {
                 continue;
@@ -216,7 +221,7 @@ fn call_row(row: &Call, old: &mut Old, new: &mut New) -> Result<(), String> {
     new.libraries("-", &files)?;
     let more = calls + calls / 20;
     // arm, the entry of its image, the calls of one round.
-    let entries = [("old", old.load(&slices, grant)?.2, calls), ("new", new.load(&slices, grant)?.2, calls), ("old again", old.load(&slices, grant)?.2, calls), ("old, 5 % more calls", old.load(&slices, grant)?.2, more)];
+    let entries = [("old", old.load(&slices, grant, false)?.2, calls), ("new", new.load(&slices, grant, false)?.2, calls), ("old again", old.load(&slices, grant, false)?.2, calls), ("old, 5 % more calls", old.load(&slices, grant, false)?.2, more)];
     let mut arms: Vec<(&str, Vec<f64>)> = entries.iter().map(|e| (e.0, Vec::new())).collect();
     let mut nodes = Vec::new();
     let mut said = (0i32, 0usize);
@@ -281,8 +286,8 @@ fn main() {
     for row in &args[1..] {
         let parts: Vec<&str> = row.split(',').collect();
         let answer = match parts[..] {
-            ["load", label, dir, grant, libs, rounds] => match rounds.parse::<usize>() {
-                Ok(rounds) if rounds > 0 => load_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, &mut old, &mut new),
+            [kind @ ("load" | "loadq"), label, dir, grant, libs, rounds] => match rounds.parse::<usize>() {
+                Ok(rounds) if rounds > 0 => load_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, kind == "load", &mut old, &mut new),
                 _ => Err(format!("`{rounds}` is not a count")),
             },
             ["call", label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
