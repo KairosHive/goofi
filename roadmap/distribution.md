@@ -28,6 +28,9 @@ How the study measured. "Measured" means five runs of five that the study lead r
   Studio Build Tools, Xcode tools, Node.js, system Python or rustup).
 - A node that the user writes at run time has the speed and the features of a native node, with
   SAC on, and is wrapped safely.
+- One path for a node on every OS: the same code builds, loads and runs it on Linux, Windows
+  and macOS. Only what the OS forces differs, behind one small interface. The bundling and the
+  install differ by OS.
 - The frontend runs in the user's default browser.
 - goofi's release files can be signed. A file made on the user's machine cannot.
 
@@ -446,6 +449,14 @@ The design keeps that.
 ## Remaining
 
 Loader and nodes:
+- **One path (in work).** The study's loader is three parallel loaders, one for each object
+  format (about 1800 lines each), with their own plan, layout, relocation and `why`; the image
+  memo exists on Linux and macOS only; the C front takes the system compiler on Linux and zig
+  on Windows; the cases of the probe are three script sets. To do: one pipeline written once,
+  a format as a reader into one model, a processor as one set of patch functions, the OS as
+  one small interface (memory and protection, instruction cache, unwind tables, the
+  thread-local model, name lookup, page grain); one C compiler on every OS, the bundled zig;
+  one case list with the same expected lines on every OS.
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
 - Read on Linux, macOS and Windows x64 and Arm, 5 of 5: the crate cases load with no `system`
