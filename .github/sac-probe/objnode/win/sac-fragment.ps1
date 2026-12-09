@@ -322,6 +322,10 @@ panic = "unwind"
 "@
         Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
         Copy-Item "$objnodeSrc\rt\src\os" "$objnode\goofi-rt\src" -Recurse -Force
+        # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
+        # copy takes the file with it.
+        Copy-Item "$here\objnode\objload\src\places.rs" "$objnode\goofi-rt\src\os" -Force
+        (Get-Content "$objnode\goofi-rt\src\os\windows.rs") -replace '"\.\./\.\./\.\./\.\./objload/src/places\.rs"', '"places.rs"' | Set-Content "$objnode\goofi-rt\src\os\windows.rs"
         Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
         (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
         $env:RUSTFLAGS = '-C target-feature=+crt-static'

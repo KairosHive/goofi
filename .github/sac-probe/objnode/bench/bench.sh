@@ -128,6 +128,10 @@ panic = "unwind"
 EOF
     cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$BENCH_WORK/rt/src/"
     cp -R "$bench_dir/../win/rt/src/os" "$BENCH_WORK/rt/src/"
+    # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
+    # copy takes the file with it.
+    cp "$bench_dir/../objload/src/places.rs" "$BENCH_WORK/rt/src/os/places.rs"
+    sed 's|"../../../../objload/src/places.rs"|"places.rs"|' "$bench_dir/../win/rt/src/os/windows.rs" >"$BENCH_WORK/rt/src/os/windows.rs"
     cp "$bench_dir/../win/rt/build.rs" "$BENCH_WORK/rt/"
     sed 's/^pub extern crate probe_sdk;$/pub extern crate goofi_core;\npub extern crate goofi_sdk;\npub extern crate libm;\npub extern crate realfft;\npub extern crate rustfft;/' \
         "$bench_dir/../win/rt/src/lib.rs" >"$BENCH_WORK/rt/src/lib.rs"
