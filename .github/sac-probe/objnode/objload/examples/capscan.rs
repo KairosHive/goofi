@@ -1,14 +1,23 @@
 //! capscan: what the objects of a node ask for, for any of the six targets, with no memory mapped.
 //! usage:
-//!   capscan <dir of .o> ...                one line for each node: its classes, and the names of each
+//!   capscan <dir of .o and .rlib> ...                one line for each node: its classes, and the names of each
 //!   capscan --imports <dir of .o> ...      every import: its classes and its name as a person reads it
 //!   capscan --grant <classes> <dir> ...    OK or REFUSED, as the loader decides before mapping
 use std::path::Path;
 
 fn objects(dir: &Path) -> Vec<Vec<u8>> {
-    let mut paths: Vec<_> = std::fs::read_dir(dir).expect("a directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
+    let mut paths: Vec<_> = std::fs::read_dir(dir).expect("a directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o" || x == "rlib")).collect();
     paths.sort();
-    paths.iter().map(|p| std::fs::read(p).expect("an object")).collect()
+    let mut out = Vec::new();
+    for p in &paths {
+        let bytes = std::fs::read(p).expect("an object");
+        if p.extension().is_some_and(|x| x == "rlib") {
+            out.extend(objload::archive::objects(&bytes).expect("an rlib").into_iter().map(|(_, d)| d.to_vec()));
+        } else {
+            out.push(bytes);
+        }
+    }
+    out
 }
 
 fn main() {

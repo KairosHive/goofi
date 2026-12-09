@@ -9,7 +9,7 @@
 //! relative to an image base, and the base of the mapping is that base.
 
 use crate::{a64, up, Arch, Bytes, Stats, PAGE};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MACHINE_AMD64: u16 = 0x8664;
 const MACHINE_ARM64: u16 = 0xaa64;
@@ -25,6 +25,7 @@ const SCN_EXECUTE: u32 = 0x2000_0000;
 const SCN_WRITE: u32 = 0x8000_0000;
 
 const CLASS_EXTERNAL: u8 = 2;
+const CLASS_STATIC: u8 = 3;
 const CLASS_WEAK: u8 = 105;
 
 const REL_ABSOLUTE: u16 = 0;
@@ -209,6 +210,86 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
     Ok(Object { arch, bytes: b, sections, symbols, ehcont })
 }
 
+/// The symbol index of each relocation record of each section of `object`: (section, symbol).
+fn relocated<'o>(object: &'o Object) -> impl Iterator<Item = Result<(usize, usize), String>> + 'o {
+    object.sections.iter().enumerate().flat_map(move |(s, section)| (0..section.relocs.1).map(move |r| Ok((s, object.bytes.u32(section.relocs.0 + r * 10 + 4)? as usize))))
+}
+
+/// The symbols that relocations of loaded sections name (`live`, with the fallback of a weak
+/// external they name), and those that relocations of sections not loaded name (`dead`).
+fn uses(object: &Object) -> Result<(HashSet<usize>, HashSet<usize>), String> {
+    let (mut live, mut dead) = (HashSet::new(), HashSet::new());
+    for pair in relocated(object) {
+        let (s, i) = pair?;
+        if object.sections[s].zone == Zone::Skip {
+            dead.insert(i);
+            continue;
+        }
+        live.insert(i);
+        if let Some(next) = object.symbols.get(i).and_then(Option::as_ref).and_then(|x| x.fallback) {
+            live.insert(next);
+        }
+    }
+    Ok((live, dead))
+}
+
+/// r6/E: rustc writes into each object of an rlib for Windows an import cell for every global
+/// `X` it defines: `__imp_X`, eight bytes that hold `&X`, in a section of its own, so that a
+/// crate that takes `X` as a DLL import links against the rlib. In one image no code reads a
+/// cell that no relocation names. The cell of a thread-local `X` holds the address of the
+/// template, which no access may use; under the emulated model it names `X`, which that model
+/// never defines (the data is `__emutls_v.X`). Such a cell is not loaded. A cell that a loaded
+/// relocation names stays, and the relocation rules apply to it unchanged.
+fn drop_unused_cells(objects: &mut [Object]) -> Result<(), String> {
+    // A cell: a loaded data section whose symbols, but for its own section symbol, are all
+    // external `__imp_` definitions.
+    let cells: Vec<Vec<bool>> = objects
+        .iter()
+        .map(|o| {
+            o.sections
+                .iter()
+                .enumerate()
+                .map(|(s, section)| {
+                    let mut own = o.symbols.iter().flatten().filter(|x| x.section == s as i32 + 1 && !(x.class == CLASS_STATIC && x.name == section.name && x.value == 0)).peekable();
+                    matches!(section.zone, Zone::Ro | Zone::Rw) && own.peek().is_some() && own.all(|x| x.class == CLASS_EXTERNAL && x.name.starts_with("__imp_"))
+                })
+                .collect()
+        })
+        .collect();
+    // What the other loaded sections name: external names anywhere, a section by its local symbol.
+    let (mut names, mut local) = (HashSet::new(), HashSet::new());
+    for (o, object) in objects.iter().enumerate() {
+        for pair in relocated(object) {
+            let (s, i) = pair?;
+            if object.sections[s].zone == Zone::Skip || cells[o][s] {
+                continue;
+            }
+            // The symbol, and the fallback of a weak external.
+            let symbol = object.symbols.get(i).and_then(Option::as_ref);
+            for symbol in symbol.into_iter().chain(symbol.and_then(|x| x.fallback).and_then(|f| object.symbols.get(f)).and_then(Option::as_ref)) {
+                if matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) {
+                    names.insert(symbol.name);
+                } else if symbol.section > 0 {
+                    local.insert((o, symbol.section as usize - 1));
+                }
+            }
+        }
+    }
+    let mut dead = Vec::new();
+    for (o, object) in objects.iter().enumerate() {
+        for (s, _) in object.sections.iter().enumerate().filter(|(s, _)| cells[o][*s]) {
+            let named = object.symbols.iter().flatten().any(|x| x.section == s as i32 + 1 && names.contains(x.name));
+            if !named && !local.contains(&(o, s)) {
+                dead.push((o, s));
+            }
+        }
+    }
+    for (o, s) in dead {
+        objects[o].sections[s].zone = Zone::Skip;
+    }
+    Ok(())
+}
+
 /// The parsed objects with every section placed: what the image needs before memory exists.
 pub struct Plan<'a> {
     pub arch: Arch,
@@ -289,17 +370,26 @@ impl<'a> Plan<'a> {
                 }
             }
         }
+        drop_unused_cells(&mut objects)?;
         let (mut outside, mut slots) = (Vec::new(), Vec::new());
-        for symbol in objects.iter().flat_map(|o| o.symbols.iter().flatten()) {
-            if symbol.section != 0 || !matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) || defs.contains_key(symbol.name) {
-                continue;
-            }
-            if symbol.name == TLS_INDEX {
-                continue;
-            }
-            let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
-            if !list.contains(&symbol.name) {
-                list.push(symbol.name);
+        for object in &objects {
+            let (live, dead) = uses(object)?;
+            for (i, symbol) in object.symbols.iter().enumerate() {
+                let Some(symbol) = symbol else { continue };
+                if symbol.section != 0 || !matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) || defs.contains_key(symbol.name) {
+                    continue;
+                }
+                // r6/E: only sections that are not loaded name it, so nothing binds it.
+                if dead.contains(&i) && !live.contains(&i) {
+                    continue;
+                }
+                if symbol.name == TLS_INDEX {
+                    continue;
+                }
+                let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
+                if !list.contains(&symbol.name) {
+                    list.push(symbol.name);
+                }
             }
         }
 
@@ -993,17 +1083,23 @@ pub mod os {
         /// `load`, with the unwind table left out when `unwind` is false: the broken variant of
         /// the panic test, in which Windows cannot walk the node's frames.
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
-            Image::load_placed(objects, rt, unwind, false)
+            Image::load_placed(objects, rt, unwind, false, None)
+        }
+
+        /// `load` with the system grant: the system names come from the DLLs of `libs`, and an
+        /// import record of the bundle's archives names the DLL of its symbol.
+        pub fn load_granted(objects: &[&[u8]], rt: &Runtime, libs: &crate::Libraries) -> Result<Image, String> {
+            Image::load_placed(objects, rt, true, false, Some(libs))
         }
 
         /// `load` at the placement before round 5: within 1.75 GiB of the runtime and no
         /// nearer by intent, so that on ARM64 every call into the runtime goes through a veneer.
         /// The bench's broken variant of the placement; nothing else uses it.
         pub fn load_far(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
-            Image::load_placed(objects, rt, true, true)
+            Image::load_placed(objects, rt, true, true, None)
         }
 
-        fn load_placed(objects: &[&[u8]], rt: &Runtime, unwind: bool, far: bool) -> Result<Image, String> {
+        fn load_placed(objects: &[&[u8]], rt: &Runtime, unwind: bool, far: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
             let mut plan = Plan::new(objects)?;
             let here = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
             if plan.arch != here {
@@ -1033,7 +1129,12 @@ pub mod os {
             // function knows. The protections are set before any pointer into them leaves.
             unsafe {
                 let image = std::slice::from_raw_parts_mut(base as *mut u8, len);
-                let linked = match plan.write(base as u64, image, &mut |name| rt.find(name)) {
+                // A system name of a granted image comes from the grant's DLLs and nowhere else.
+                let mut find = |name: &str| match libs {
+                    Some(libs) if crate::caps::system_import(name, crate::System::Windows) => libs.find(name).map(|a| (a, false)),
+                    _ => rt.find(name),
+                };
+                let linked = match plan.write(base as u64, image, &mut find) {
                     Ok(linked) => linked,
                     Err(e) => {
                         VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
@@ -1128,6 +1229,42 @@ pub mod os {
 mod tests {
     use super::*;
 
+    /// rustc 1.97, `windows-sys` 0.61 (`raw-dylib`), for x86-64 and ARM64: one function that calls
+    /// `midiInGetNumDevs` and `WSAGetLastError`, and the import records of the windows-sys rlib
+    /// that declare them. Each `__imp_` slot gets the export of the DLL its record names.
+    #[test]
+    fn import_records_bind() {
+        let records = [
+            ("x86_64", "0000ffff00006486000000001b000000000004006d696469496e4765744e756d446576730077696e6d6d2e646c6c00", "0000ffff00006486000000001b000000000004005753414765744c6173744572726f72007773325f33322e646c6c00"),
+            ("aarch64", "0000ffff000064aa000000001b000000000004006d696469496e4765744e756d446576730077696e6d6d2e646c6c00", "0000ffff000064aa000000001b000000000004005753414765744c6173744572726f72007773325f33322e646c6c00"),
+        ];
+        let hex = |t: &str| (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        for (arch, midi, wsa) in records {
+            let object = crate::directives::fixture(&format!("winmm-coff-{arch}.o"));
+            let plan = Plan::new(&[&object]).unwrap();
+            let mut names: Vec<&str> = plan.undefined().collect();
+            names.sort();
+            assert_eq!(names, ["__imp_WSAGetLastError", "__imp_midiInGetNumDevs"], "{arch}");
+            assert!(names.iter().all(|n| crate::caps::system_import(crate::caps::undecorate(n, crate::System::Windows), crate::System::Windows)));
+            let imports: Vec<crate::archive::Import> = [midi, wsa].iter().map(|r| crate::archive::short_import(&hex(r)).unwrap().unwrap()).collect();
+            // A made-up base address for each DLL; the export lies at its base plus the name's length.
+            let dll_base = |dll: &str| if dll == "winmm.dll" { 0x7ff0_0000_0000u64 } else { 0x7ff1_0000_0000 };
+            let mut find = |name: &str| imports.iter().find(|i| i.symbol == name).map(|i| (dll_base(&i.dll) + name.len() as u64, false));
+            let mut image = vec![0u8; plan.size()];
+            plan.write(0x1_4000_0000, &mut image, &mut find).unwrap();
+            for (i, name) in plan.slots.iter().enumerate() {
+                let at = plan.slot_base + i * 8;
+                let value = u64::from_le_bytes(image[at..at + 8].try_into().unwrap());
+                let bare = &name["__imp_".len()..];
+                let want = if bare == "midiInGetNumDevs" { 0x7ff0_0000_0000 } else { 0x7ff1_0000_0000 } + bare.len() as u64;
+                assert_eq!(value, want, "{arch} {name}");
+            }
+            // With no record and no DLL for a name, the link fails by name.
+            let why = plan.write(0x1_4000_0000, &mut vec![0u8; plan.size()], &mut |_| None).map(|_| ()).unwrap_err();
+            assert!(why.contains("WSAGetLastError") || why.contains("midiInGetNumDevs"), "{why}");
+        }
+    }
+
     /// One ARM64 COFF object: `entry` is `bl rt_fn; ret`, and `rt_fn` is a function of the runtime.
     fn call_object() -> Vec<u8> {
         let (text, reloc, symtab) = (20 + 40, 20 + 40 + 8, 20 + 40 + 8 + 10);
@@ -1209,5 +1346,148 @@ mod tests {
         assert_eq!(windows(Arch::X86_64, false), &[0x7000_0000]);
         let rt = 0x7ffa_4000_0000usize;
         assert!(place(Arch::X86_64, rt, 0x1_0000, false).abs_diff(rt) <= crate::call_reach(Arch::X86_64));
+    }
+
+    /// One section of a made-up object: name, characteristics, bytes, relocations (offset,
+    /// symbol index, type).
+    struct Sec<'s>(&'s str, u32, &'s [u8], &'s [(u32, u32, u16)]);
+
+    /// A COFF object of `sections` and `symbols` (name, 1-based section or 0, storage class).
+    fn object(machine: u16, sections: &[Sec], symbols: &[(&str, i16, u8)]) -> Vec<u8> {
+        let mut at = 20 + 40 * sections.len();
+        let mut head = Vec::new();
+        let mut body = Vec::new();
+        for Sec(name, flags, data, relocs) in sections {
+            let mut raw = [0u8; 8];
+            raw[..name.len()].copy_from_slice(name.as_bytes());
+            head.extend(raw);
+            let reloc_at = at + data.len();
+            for v in [0u32, 0, data.len() as u32, at as u32, if relocs.is_empty() { 0 } else { reloc_at as u32 }, 0] {
+                head.extend(v.to_le_bytes());
+            }
+            head.extend((relocs.len() as u16).to_le_bytes());
+            head.extend(0u16.to_le_bytes());
+            head.extend(flags.to_le_bytes());
+            body.extend(*data);
+            for (va, symbol, kind) in *relocs {
+                body.extend(va.to_le_bytes());
+                body.extend(symbol.to_le_bytes());
+                body.extend(kind.to_le_bytes());
+            }
+            at = reloc_at + relocs.len() * 10;
+        }
+        let mut strings = Vec::new();
+        let mut table = Vec::new();
+        for (name, section, class) in symbols {
+            if name.len() <= 8 {
+                let mut raw = [0u8; 8];
+                raw[..name.len()].copy_from_slice(name.as_bytes());
+                table.extend(raw);
+            } else {
+                table.extend(0u32.to_le_bytes());
+                table.extend((4 + strings.len() as u32).to_le_bytes());
+                strings.extend(name.as_bytes());
+                strings.push(0);
+            }
+            table.extend(0u32.to_le_bytes());
+            table.extend(section.to_le_bytes());
+            table.extend(0u16.to_le_bytes());
+            table.push(*class);
+            table.push(0);
+        }
+        let mut o = Vec::new();
+        o.extend(machine.to_le_bytes());
+        o.extend((sections.len() as u16).to_le_bytes());
+        o.extend(0u32.to_le_bytes());
+        o.extend((at as u32).to_le_bytes());
+        o.extend((symbols.len() as u32).to_le_bytes());
+        o.extend(0u32.to_le_bytes());
+        o.extend(head);
+        o.extend(body);
+        o.extend(table);
+        o.extend((4 + strings.len() as u32).to_le_bytes());
+        o.extend(strings);
+        o
+    }
+
+    const TEXT: u32 = SCN_CODE | SCN_EXECUTE | 0x4000_0000 | 0x30_0000;
+    const DATA: u32 = 0x40 | 0x4000_0000 | SCN_WRITE | 0x40_0000;
+    /// rustc's import cell: a writable COMDAT section of eight bytes.
+    const CELL: u32 = DATA | SCN_LNK_COMDAT;
+    const X: &str = "_RNvNCNKNvCs1if6D3Wy9sF_4zdep4MINE0s_023___RUST_STD_INTERNAL_VAL";
+
+    /// The objects of a dependency crate's rlib with one `thread_local!`, as rustc writes them for
+    /// Windows (run 25; `zdep`): the access, the data, and rustc's import cell `__imp_X` = `&X`.
+    /// `native`: `X` in `.tls$`, read by a section-relative offset. Emulated: the data is
+    /// `__emutls_v.X` and the cell names `X`, which nothing defines. `used`: a loaded section
+    /// also names the cell (the control: the cell is read, so the old rules apply to it).
+    fn dep_tls(arch: Arch, native: bool, used: bool) -> Vec<u8> {
+        let (machine, secrel, rel32, addr64) = match arch {
+            Arch::X86_64 => (MACHINE_AMD64, REL_SECREL, REL_REL32, REL_ADDR64),
+            Arch::Aarch64 => (MACHINE_ARM64, arm::SECREL, arm::REL32, arm::ADDR64),
+        };
+        let imp = format!("__imp_{X}");
+        let control = format!("__emutls_v.{X}");
+        // The access (a section-relative offset of `X`, or a pc-relative address of the control
+        // variable), the cell's `&X`, and the control's read of the cell.
+        let (access, cell, user) = ([(0, if native { 0 } else { 2 }, if native { secrel } else { rel32 })], [(0, 0, addr64)], [(0, 1, addr64)]);
+        let mut sections = vec![Sec(".text", TEXT, &[0; 4], &access)];
+        let symbols: Vec<(&str, i16, u8)> = if native {
+            sections.push(Sec(".tls$", DATA, &[0; 4], &[]));
+            vec![(X, 2, CLASS_EXTERNAL), (&imp, 3, CLASS_EXTERNAL), ("entry", 1, CLASS_EXTERNAL)]
+        } else {
+            sections.push(Sec(".data", DATA, &[0; 32], &[]));
+            vec![(X, 0, CLASS_EXTERNAL), (&imp, 3, CLASS_EXTERNAL), (&control, 2, CLASS_EXTERNAL), ("entry", 1, CLASS_EXTERNAL)]
+        };
+        sections.push(Sec(".data", CELL, &[0; 8], &cell));
+        if used {
+            sections.push(Sec(".rdata", 0x40 | 0x4000_0000 | 0x40_0000, &[0; 8], &user));
+        }
+        object(machine, &sections, &symbols)
+    }
+
+    /// Plan and link at a made-up base, with a place in the arena; nothing outside the image
+    /// resolves. The undefined names and the link's answer.
+    fn dry(object: &[u8]) -> (Vec<String>, Result<Stats, String>) {
+        let mut plan = Plan::new(&[object]).expect("the plan");
+        plan.set_tls(7, 0x40);
+        let undefined = plan.undefined().map(str::to_string).collect();
+        let mut image = vec![0u8; plan.size()];
+        (undefined, plan.write(0x7ff8_1000_0000, &mut image, &mut |_| None).map(|l| l.stats))
+    }
+
+    /// Run 25: a dependency's `thread_local!` in an rlib. Native model: rustc's import cell of
+    /// the thread-local carries an absolute relocation to it ("relocation type 0xe against the
+    /// thread-local"); emulated: the cell names `X`, and the gate saw `zdep::MINE::...` as
+    /// unknown. No code reads the cell, so it is not loaded, on x86-64 and on ARM64.
+    #[test]
+    fn a_dependency_thread_local_links() {
+        let mut got = Vec::new();
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let (undefined, linked) = dry(&dep_tls(arch, true, false));
+            got.push(format!("{arch:?} native: undefined {undefined:?}, link {:?}", linked.map(|s| s.tls)));
+            let object = dep_tls(arch, false, false);
+            let (undefined, linked) = dry(&object);
+            let gate = crate::caps::inspect(&[&object]).expect("the report").refusal(crate::caps::Caps::NONE);
+            got.push(format!("{arch:?} emulated: undefined {undefined:?}, link {:?}, gate {gate:?}", linked.map(|s| s.tls)));
+        }
+        let want = ["X86_64 native: undefined [], link Ok(4)", "X86_64 emulated: undefined [], link Ok(0), gate None", "Aarch64 native: undefined [], link Ok(4)", "Aarch64 emulated: undefined [], link Ok(0), gate None"];
+        assert_eq!(got, want);
+    }
+
+    /// The control: a loaded section names the cell, so the cell stays and the rules hold. A
+    /// thread-local's address as data is refused; the name the emulated cell asks for is unknown.
+    #[test]
+    fn a_read_cell_of_a_thread_local_is_refused() {
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let (_, linked) = dry(&dep_tls(arch, true, true));
+            let why = linked.expect_err("the native cell in use");
+            assert!(why.contains("only a section-relative offset can name it"), "{arch:?}: {why}");
+            let object = dep_tls(arch, false, true);
+            let (undefined, _) = dry(&object);
+            assert_eq!(undefined, vec![X.to_string()], "{arch:?} emulated");
+            let why = crate::caps::inspect(&[&object]).expect("the report").refusal(crate::caps::Caps::grantable()).expect("a refusal");
+            assert!(why.contains("unknown"), "{arch:?}: {why}");
+        }
     }
 }

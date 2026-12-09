@@ -19,6 +19,7 @@ pub mod coff;
 mod directives;
 pub mod elf;
 pub mod macho;
+pub mod system;
 pub mod trace;
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
@@ -34,7 +35,10 @@ pub use coff::os::{Image, Runtime};
 pub use macho::os::{Image, Runtime};
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-pub use caps::{load, load_with};
+pub use caps::{load, load_granted, load_with};
+
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub use system::os::Libraries;
 
 /// The processor an object is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,6 +86,8 @@ pub struct Stats {
     pub no_dwarf: usize,
     /// Bytes of thread-local storage the object declares for each thread.
     pub tls: usize,
+    /// Mach-O: `__objc_selrefs` slots given their selector.
+    pub selectors: usize,
     /// Why the image is never unmapped, when it is not.
     pub pinned: Option<String>,
 }

@@ -190,8 +190,13 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
                     b.at(reloff, nreloc.checked_mul(8).ok_or("relocation count overflow")?)?;
                     let kind = flags & 0xff;
                     let zerofill = matches!(kind, S_ZEROFILL | S_THREAD_LOCAL_ZEROFILL);
-                    let zone = if flags & S_ATTR_DEBUG != 0 || seg == "__DWARF" || (seg == "__LD" && name == "__compact_unwind") {
+                    let zone = if flags & S_ATTR_DEBUG != 0 || seg == "__DWARF" || (seg == "__LD" && name == "__compact_unwind") || name == "__objc_imageinfo" {
                         Zone::Skip
+                    } else if matches!(name, "__objc_classlist" | "__objc_nlclslist" | "__objc_catlist" | "__objc_nlcatlist" | "__objc_protolist") {
+                        // A class, category or protocol written into the object: only dyld's
+                        // registration of an image (`_objc_map_images`) reads these, and it has
+                        // no public entry. objc2 defines classes at run time (`define_class!`).
+                        return Err(format!("the object defines Objective-C classes, categories or protocols statically (`{seg},{name}`): define them at run time"));
                     } else if matches!(kind, S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS) {
                         return Err(format!("the object has section `{seg},{name}`: code that runs at load or exit is refused"));
                     } else if matches!(kind, S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL) {
@@ -270,6 +275,17 @@ pub trait Host {
     fn find(&mut self, name: &str) -> Option<(u64, bool)>;
     /// The address of the runtime's thread-local descriptor for `name` (a variable of std).
     fn tlv(&mut self, name: &str) -> Option<u64>;
+    /// A name of the system class (`caps::system_import`) when the image has the system grant:
+    /// its address in the libraries of the grant, or why it has none. None: not such a name, or
+    /// no grant; the name then takes the runtime's path.
+    fn granted(&mut self, _name: &str) -> Option<Result<u64, String>> {
+        None
+    }
+    /// The Objective-C selector for `name` (`sel_registerName` of the grant's libobjc), for a
+    /// slot of `__objc_selrefs`. None: the image has no library that registers selectors.
+    fn selector(&mut self, _name: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// Give `key` the next number of `map`, once.
@@ -501,6 +517,15 @@ impl<'a> Plan<'a> {
                 buf.w64(at + 24, host.tlv(var).ok_or_else(|| format!("`{c}`: `{var}` is not a thread-local of the runtime library"))?)?;
                 stats.from_runtime += 1;
                 values.push(addr(at));
+                continue;
+            }
+            if let Some(found) = host.granted(c) {
+                stats.from_system += 1;
+                values.push(match found {
+                    Ok(a) => a,
+                    Err(_) if *weak => 0,
+                    Err(why) => return Err(why),
+                });
                 continue;
             }
             values.push(match host.find(c) {
@@ -741,6 +766,20 @@ impl<'a> Plan<'a> {
             }
         }
         stats.stubs = stubs.len();
+
+        // `__objc_selrefs`: each slot points at a selector's name; the runtime wants the selector
+        // the name registers to, as dyld writes it for a linked image.
+        for s in self.objects.iter().flat_map(|o| &o.sections).filter(|s| s.name == "__objc_selrefs" && s.zone != Zone::Skip) {
+            for at in (s.at..s.at + s.size).step_by(8) {
+                let ptr = buf.r64(at)?;
+                let off = ptr.checked_sub(data_base).map(|d| d as usize + self.text).ok_or("a selector reference outside the image's data")?;
+                let tail = buf.0.get(off..).ok_or("a selector reference past the image")?;
+                let name = std::str::from_utf8(&tail[..tail.iter().position(|b| *b == 0).ok_or("an unterminated selector name")?]).map_err(|e| e.to_string())?;
+                let sel = host.selector(name).ok_or_else(|| format!("the object names the Objective-C selector `{name}`: the grant needs the library that registers selectors (/usr/lib/libobjc.A.dylib)"))?;
+                buf.w64(at, sel)?;
+                stats.selectors += 1;
+            }
+        }
 
         // `__eh_frame`: fix the pointers the assembler left as plain offsets (no relocation), and
         // find the FDEs to register.
@@ -1155,9 +1194,20 @@ pub mod os {
         }
     }
 
-    struct Live<'a>(&'a Runtime);
+    struct Live<'a>(&'a Runtime, Option<&'a crate::Libraries>);
 
     impl Host for Live<'_> {
+        fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
+            let libs = self.1?;
+            crate::caps::system_import(name, crate::System::Macos).then(|| libs.find(name).ok_or_else(|| format!("`{name}` is in none of the libraries the grant names ({})", libs.names().join(", "))))
+        }
+        fn selector(&mut self, name: &str) -> Option<u64> {
+            let register = self.1?.find("sel_registerName")?;
+            let c = std::ffi::CString::new(name).ok()?;
+            // SAFETY: libobjc's `sel_registerName` takes a NUL-terminated name and answers the
+            // process's one selector for it.
+            Some(unsafe { std::mem::transmute::<u64, extern "C" fn(*const libc::c_char) -> *const c_void>(register)(c.as_ptr()) } as u64)
+        }
         fn find(&mut self, name: &str) -> Option<(u64, bool)> {
             self.0.find(name).map(|(a, r)| (a as u64, r))
         }
@@ -1195,6 +1245,15 @@ pub mod os {
         }
 
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
+            Image::load_full(objects, rt, unwind, None)
+        }
+
+        /// `load` with the system grant: the system names come from `libs`.
+        pub fn load_granted(objects: &[&[u8]], rt: &Runtime, libs: &crate::Libraries) -> Result<Image, String> {
+            Image::load_full(objects, rt, true, Some(libs))
+        }
+
+        fn load_full(objects: &[&[u8]], rt: &Runtime, unwind: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
             let mut plan = Plan::new(objects)?;
             let here = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
             if plan.arch != here {
@@ -1226,7 +1285,7 @@ pub mod os {
                     image.tls = Some(key);
                 }
                 let mut bytes = vec![0u8; plan.size()];
-                let linked = plan.write(text as u64, data as u64, &mut bytes, &mut Live(rt))?;
+                let linked = plan.write(text as u64, data as u64, &mut bytes, &mut Live(rt, libs))?;
                 if unwind && linked.stats.no_dwarf > 0 {
                     return Err(format!("{} function(s) have no unwind information this loader can register: a panic through one could not be caught", linked.stats.no_dwarf));
                 }
@@ -1292,5 +1351,59 @@ pub mod os {
                 libc::mmap(self.data.0 as *mut c_void, self.data.1, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED, -1, 0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Host, Plan};
+    use crate::directives::fixture;
+
+    /// Every Rust and base-list name in "the runtime", every system name in "the grant's
+    /// libraries", and a made-up selector for each name `sel_registerName` would register.
+    struct Fake(Vec<String>, bool);
+
+    impl Host for Fake {
+        fn find(&mut self, _name: &str) -> Option<(u64, bool)> {
+            Some((0x7000_0000_0000, true))
+        }
+        fn tlv(&mut self, _name: &str) -> Option<u64> {
+            None
+        }
+        fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
+            crate::caps::system_import(name, crate::System::Macos).then(|| {
+                self.0.push(name.to_string());
+                Ok(0x7100_0000_0000)
+            })
+        }
+        fn selector(&mut self, name: &str) -> Option<u64> {
+            self.1.then(|| 0x5e1_0000 + name.len() as u64)
+        }
+    }
+
+    /// rustc 1.97 for aarch64-apple-darwin, objc2 0.6 with `unstable-static-sel` and
+    /// `unstable-static-class`: `class!(CBCentralManager)`, `sel!(new)`, `sel!(state)`,
+    /// `sel!(description)` in one function. The object has `__objc_selrefs`, `__objc_classrefs`
+    /// and `__objc_imageinfo`.
+    #[test]
+    fn objc_static_references() {
+        let object = fixture("objc-static-macho.o");
+        let plan = Plan::new(&[&object]).unwrap();
+        let (text, data) = (0x1_0000_0000u64, 0x1_0000_0000u64 + plan.text as u64);
+        let mut image = vec![0u8; plan.size()];
+        let mut host = Fake(Vec::new(), true);
+        let linked = plan.write(text, data, &mut image, &mut host).unwrap();
+        assert_eq!(linked.stats.selectors, 2, "two selector slots (16 bytes of `__objc_selrefs`)");
+        assert!(host.0.iter().any(|n| n == "OBJC_CLASS_$_CBCentralManager"), "the class reference is a system name: {:?}", host.0);
+        assert!(host.0.iter().any(|n| n == "objc_msgSend"));
+        // Without a library that registers selectors the image is refused, by name.
+        let why = plan.write(text, data, &mut vec![0u8; plan.size()], &mut Fake(Vec::new(), false)).map(|_| ()).unwrap_err();
+        assert!(why.contains("Objective-C selector") && why.contains("libobjc"), "{why}");
+        // The same object with its selector section renamed `__objc_catlist` (same length): a
+        // category written into the object, which only dyld's image registration reads.
+        let mut catlist = object.clone();
+        let at = catlist.windows(14).position(|w| w == b"__objc_selrefs").unwrap();
+        catlist[at..at + 14].copy_from_slice(b"__objc_catlist");
+        assert!(Plan::new(&[&catlist]).map(|_| ()).unwrap_err().contains("statically"));
     }
 }

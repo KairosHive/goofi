@@ -11,6 +11,16 @@
 //!   objhost rss <runtime> <node> <n>            n edits: link, start a thread, join it, drop; the
 //!                                               resident size after edit 10 and after edit n
 //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
+//!   objhost sys <libraries> <classes> <runtime> <node> [input]
+//!                                               r6/C: link a node that brings its own device code
+//!                                               under a grant that holds `system`, its system names
+//!                                               bound from <libraries> (comma-separated: Linux
+//!                                               `libudev.so.1`, Windows `setupapi.dll`, macOS
+//!                                               `/usr/lib/libSystem.B.dylib`; `-` for none), and
+//!                                               call it once with input (`2` or `8,100000`)
+//!   objhost cdylib <library> [input]            the control of `sys`: today's form, the same node
+//!                                               built by the system linker into a library that the
+//!                                               system loader opens; one call with input
 
 use crate::probe::{give, read, VTable};
 use objload::caps::{Caps, Class};
@@ -25,6 +35,10 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["script", grant, rt, objects, ref args @ ..] => script(grant, rt, objects, args),
         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
         ["memfd", rt, node] => memfd(rt, node),
+        ["sys", libs, grant, rt, node] => sys(libs, grant, rt, node, "0"),
+        ["sys", libs, grant, rt, node, input] => sys(libs, grant, rt, node, input),
+        ["cdylib", file] => cdylib(file, "0"),
+        ["cdylib", file, input] => cdylib(file, input),
         _ => Err("usage: objhost tag <rt> | grant <classes> <rt> <node> | trace <rt> <node> [unnamed] | rss <rt> <node> <n> | memfd <rt> <node>".into()),
     }
 }
@@ -50,7 +64,11 @@ fn tag(rt: &str) -> Result<String, String> {
 
 /// One instance of the node, one call with `input`, the instance dropped: the reply.
 fn call_once(image: &objload::Image, input: &[f32]) -> Result<String, String> {
-    let table = image.symbol("probe_node").ok_or("the object does not define `probe_node`")?;
+    call_entry(image.symbol("probe_node").ok_or("the object does not define `probe_node`")?, input)
+}
+
+/// One call through the entry `probe_node` at `table`, of an image or of a library.
+fn call_entry(table: *const u8, input: &[f32]) -> Result<String, String> {
     // SAFETY: `probe_node` is the entry `probe_sdk::export!` defines; the table has the C layout.
     unsafe {
         let table = &*std::mem::transmute::<*const u8, extern "C" fn() -> *const VTable>(table)();
@@ -179,3 +197,112 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
     std::process::exit(code);
 }
 // ---- r5/Z end ----
+
+// ---- r6/C begin: the system grant, and its control ----
+fn inputs(text: &str) -> Result<Vec<f32>, String> {
+    text.split(',').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect()
+}
+
+/// The import records of the archives (`.rlib`, `.lib`) at `node`: where Windows takes each
+/// symbol of a `raw-dylib` crate or of an import library.
+#[cfg(windows)]
+fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
+    let path = std::path::Path::new(node);
+    let mut out = Vec::new();
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+            let p = entry.map_err(|e| e.to_string())?.path();
+            if p.extension().is_some_and(|x| x == "rlib" || x == "lib") {
+                let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                out.extend(objload::archive::imports(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn libraries(list: &str, _node: &str) -> Result<objload::Libraries, String> {
+    let names: Vec<&str> = if list == "-" { Vec::new() } else { list.split(',').collect() };
+    #[cfg(windows)]
+    let libs = objload::Libraries::open(&names, &import_records(_node)?);
+    #[cfg(not(windows))]
+    let libs = objload::Libraries::open(&names);
+    libs.map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
+}
+
+fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<String, String> {
+    let grant = Caps::parse_grant(grant)?;
+    let input = inputs(input)?;
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let loaded = if grant.has(Class::System) {
+        let libs = match libraries(libs, node) {
+            Ok(libs) => libs,
+            Err(why) => return Ok(why),
+        };
+        objload::load_granted(&slices, &rt, grant, &libs)
+    } else {
+        objload::load(&slices, &rt, grant)
+    };
+    match loaded {
+        Err(why) => Ok(format!("REFUSED: {why}")),
+        Ok((image, report)) => {
+            let s = image.stats();
+            Ok(format!("LOADED asks `{}` grant `{grant}`, {} objects, {} symbols of the runtime, {} C symbols, {} pointer slots, {} stubs :: call {input:?} -> {}", report.caps(), files.len(), s.from_runtime, s.from_system, s.got_slots, s.stubs, call_once(&image, &input)?))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn cdylib(file: &str, input: &str) -> Result<String, String> {
+    let input = inputs(input)?;
+    let path = std::ffi::CString::new(std::path::absolute(file).map_err(|e| e.to_string())?.into_os_string().into_encoded_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: a NUL-terminated path and name; the library is today's form of a probe node.
+    unsafe {
+        let module = libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        if module.is_null() {
+            return Err(format!("the system did not load {file}: {}", CStr::from_ptr(libc::dlerror()).to_string_lossy()));
+        }
+        let quiet = libc::dlsym(module, c"probe_quiet".as_ptr());
+        if !quiet.is_null() {
+            std::mem::transmute::<*mut c_void, extern "C" fn()>(quiet)();
+        }
+        let table = libc::dlsym(module, c"probe_node".as_ptr());
+        if table.is_null() {
+            return Err(format!("{file} has no `probe_node`"));
+        }
+        Ok(format!("LIBRARY :: call {input:?} -> {}", call_entry(table as *const u8, &input)?))
+    }
+}
+
+#[cfg(windows)]
+fn cdylib(file: &str, input: &str) -> Result<String, String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+    let input = inputs(input)?;
+    let wide: Vec<u16> = std::path::absolute(file).map_err(|e| e.to_string())?.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated path and name; the library is today's form of a probe node.
+    unsafe {
+        let module = LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0);
+        if module.is_null() {
+            return Err(format!("Windows did not load {file}: os error {}", GetLastError()));
+        }
+        let quiet = GetProcAddress(module, c"probe_quiet".as_ptr().cast());
+        if !quiet.is_null() {
+            std::mem::transmute::<*mut c_void, extern "C" fn()>(quiet)();
+        }
+        let table = GetProcAddress(module, c"probe_node".as_ptr().cast());
+        if table.is_null() {
+            return Err(format!("{file} has no `probe_node`"));
+        }
+        Ok(format!("LIBRARY :: call {input:?} -> {}", call_entry(table as *const u8, &input)?))
+    }
+}
+// ---- r6/C end ----

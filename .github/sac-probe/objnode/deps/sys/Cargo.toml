@@ -1,0 +1,36 @@
+# r6/C: a probe bundle that brings its own device code, as an ordinary Cargo package. Every crate
+# here calls the operating system's own libraries (libc, libudev, libasound, libdbus on Linux;
+# setupapi, ws2_32, winmm, WinRT on Windows; IOKit, CoreMIDI, CoreBluetooth on macOS).
+[package]
+name = "probe-sys"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+sysdep = { path = "sysdep" }
+serialport = "4"
+socket2 = "0.6"
+midir = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", features = ["time", "feature", "process"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+btleplug = "0.13"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Devices_Bluetooth", "Foundation"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16
+panic = "unwind"
+incremental = false
+
+[workspace]

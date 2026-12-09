@@ -72,7 +72,7 @@ fn main() {
         #[cfg(feature = "bench")]
         ["bench-child", ref rest @ ..] => bench::child(rest),
         ["wrap", ..] => wrap::run(&args[1..]),
-        ["tag" | "grant" | "trace" | "rss" | "memfd" | "script", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {

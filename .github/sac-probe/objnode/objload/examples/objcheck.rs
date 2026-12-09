@@ -35,7 +35,9 @@ fn main() {
         })
     } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
         fake.system = objload::System::Macos;
-        objload::macho::Plan::new(&slices).and_then(|plan| {
+        objload::macho::Plan::new(&slices).and_then(|mut plan| {
+            // A made-up thunk and key of the runtime's thread-local block: what `os::Image::load` sets.
+            plan.set_tls(base + 0x8000_0000, 7);
             let mut image = vec![0u8; plan.size()];
             // The data mapping lies just above the code mapping.
             let data = base + plan.text as u64 + 0x10_0000;
@@ -43,7 +45,9 @@ fn main() {
         })
     } else {
         fake.system = objload::System::Windows;
-        objload::coff::Plan::new(&slices).and_then(|plan| {
+        objload::coff::Plan::new(&slices).and_then(|mut plan| {
+            // A made-up place in the runtime's thread-local arena: what `os::Image::load` sets.
+            plan.set_tls(7, 0x40);
             let mut image = vec![0u8; plan.size()];
             plan.write(base, &mut image, &mut |name| fake.lookup(name)).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
         })

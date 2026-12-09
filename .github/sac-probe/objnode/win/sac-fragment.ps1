@@ -64,6 +64,8 @@
 #     "FAILED: the link in memory: the node asks for unknown, which no grant holds (NAME) ..."   an import
 #                                              that no class of objload/src/caps.rs names:
 #                                              review NAME, then add it to its class there
+#     "... the node asks for system (NAME) ..."   a C name off the loader's base list (r6/C): only a
+#                                              bundle with the system grant may take it
 #     "FAILED: the link in memory: VirtualProtect: os error N"       the policy refused executable memory
 #     "FAILED: the link in memory: RtlAddFunctionTable ..."          the unwind table was refused
 #     "in reach of the runtime Some(false)"     a call into the runtime DLL is not direct: no free memory was
@@ -136,6 +138,16 @@ try {
     function ObjBuild-Run { }
 }
 # ---- r6/B end ----
+
+# A node that brings its own device code, under the system grant (r6/C): `ObjSys-Prepare` and
+# `ObjSys-Run`, loaded the same way.
+try {
+    . "$here\objnode\deps\objsys-fragment.ps1"
+} catch {
+    Say "objsys: the fragment was not loaded: $($_ | Out-String)"
+    function ObjSys-Prepare { }
+    function ObjSys-Run { }
+}
 
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
@@ -269,6 +281,9 @@ panic = "unwind"
     # ---- r6/B begin ----
     try { ObjBuild-Prepare } catch { Say "objbuild: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r6/B end ----
+    # ---- r6/C begin ----
+    try { ObjSys-Prepare } catch { Say "objsys: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r6/C end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -411,6 +426,9 @@ function ObjNode-Run([string]$when) {
     # ---- r6/B begin ----
     try { ObjBuild-Run $when $hostExe $rt } catch { Say "objbuild: the run part FAILED :: $($_ | Out-String)" }
     # ---- r6/B end ----
+    # ---- r6/C begin ----
+    try { ObjSys-Run $when $hostExe $rt } catch { Say "objsys: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r6/C end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====

@@ -123,6 +123,12 @@ pub trait Host {
     fn tls_static(&mut self, _template: &[u8], _align: usize) -> Option<i64> {
         None
     }
+    /// A name of the system class (`caps::system_import`) when the image has the system grant:
+    /// its address in the libraries of the grant, or why it has none. None: not such a name, or
+    /// no grant; the name then takes the runtime's path.
+    fn granted(&mut self, _name: &str) -> Option<Result<u64, String>> {
+        None
+    }
 }
 
 /// The module word of a pair whose offset is from the thread pointer (see `tls::STATIC`).
@@ -519,6 +525,13 @@ impl<'a> Plan<'a> {
                         base + (self.bridges_at + slot * BRIDGE) as u64
                     } else if name == "__tls_get_addr" {
                         host.tls_entry()
+                    } else if let Some(found) = host.granted(name) {
+                        stats.from_system += 1;
+                        match found {
+                            Ok(addr) => addr,
+                            Err(_) if weak => 0,
+                            Err(why) => return Err(why),
+                        }
                     } else {
                         match host.find(name) {
                             Some((addr, true)) => {
@@ -1065,9 +1078,14 @@ pub mod os {
         }
     }
 
-    struct Live<'a>(&'a Runtime, Option<tls::arena::Place>);
+    struct Live<'a>(&'a Runtime, Option<tls::arena::Place>, Option<&'a crate::Libraries>);
 
     impl Host for Live<'_> {
+        fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
+            let libs = self.2?;
+            let system = crate::System::Linux;
+            crate::caps::system_import(crate::caps::undecorate(name, system), system).then(|| libs.find(name).ok_or_else(|| format!("`{name}` is in none of the libraries the grant names ({})", libs.names().join(", "))))
+        }
         fn tls_static(&mut self, template: &[u8], align: usize) -> Option<i64> {
             let (place, offset) = tls::arena::place(template, align)?;
             self.1 = Some(place);
@@ -1169,7 +1187,12 @@ pub mod os {
         /// [`Image::load`], with the unwind tables registered or (`unwind` false) left out: the
         /// broken variant of the panic fixture, where a panic in the image cannot unwind.
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
-            Image::load_full(objects, rt, unwind, false)
+            Image::load_full(objects, rt, unwind, false, None)
+        }
+
+        /// [`Image::load`] with the system grant: the system names come from `libs`.
+        pub fn load_granted(objects: &[&[u8]], rt: &Runtime, libs: &crate::Libraries) -> Result<Image, String> {
+            Image::load_full(objects, rt, true, false, Some(libs))
         }
 
         /// [`Image::load`], with the text backed by a memfd: the relocated code is written to the
@@ -1177,10 +1200,10 @@ pub mod os {
         /// made executable (what SELinux `deny_execmem` refuses), and no writable view of the
         /// code stays mapped. The address is the same, so no relocation differs.
         pub fn load_memfd(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
-            Image::load_full(objects, rt, true, true)
+            Image::load_full(objects, rt, true, true, None)
         }
 
-        fn load_full(objects: &[&[u8]], rt: &Runtime, unwind: bool, memfd: bool) -> Result<Image, String> {
+        fn load_full(objects: &[&[u8]], rt: &Runtime, unwind: bool, memfd: bool, libs: Option<&crate::Libraries>) -> Result<Image, String> {
             let plan = Plan::new(objects)?;
             let here = here();
             if plan.arch != here {
@@ -1197,7 +1220,7 @@ pub mod os {
             let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default(), counted: None, tls: None };
             // SAFETY: `base` is `len` fresh, zeroed, writable bytes that only this function knows.
             let bytes = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
-            let mut live = Live(rt, None);
+            let mut live = Live(rt, None, libs);
             let linked = plan.write(base as u64, bytes, &mut live)?;
             image.tls = live.1;
             image.exports = linked.exports;

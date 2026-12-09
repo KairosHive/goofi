@@ -5,10 +5,21 @@
 //! Formats: the GNU form (`/` symbol table, `//` long names, `/<offset>` and `name/` names) that
 //! rustc writes for ELF and COFF targets, and the BSD form (`#1/<len>` names, `__.SYMDEF`) that it
 //! writes for Mach-O targets.
+//!
+//! Windows (r6/C): an archive can also hold import records, the short import format of the PE
+//! specification: rustc writes one for each function a `raw-dylib` crate declares (`windows-link`,
+//! `windows-sys` 0.60 and later), and an import library (`windows-targets` 0.52) is an archive of
+//! them. Each says which DLL a symbol comes from; the loader reads them, as a linker would.
 
 /// Each member whose name ends in `.o`, with its bytes, in archive order. `lib.rmeta` and the
 /// symbol tables are skipped.
 pub fn objects(bytes: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
+    Ok(members(bytes)?.into_iter().filter(|(name, _)| name.ends_with(".o")).collect())
+}
+
+/// Every named member, with its bytes, in archive order; the symbol and long-name tables are
+/// left out.
+pub fn members(bytes: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
     let body = bytes.strip_prefix(b"!<arch>\n").ok_or("not an archive (no `!<arch>` header)")?;
     let mut at = 0usize;
     let mut long_names: &[u8] = &[];
@@ -31,7 +42,7 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
         } else if raw == "//" {
             long_names = data;
             (String::new(), data)
-        } else if raw == "/" || raw == "/SYM64/" || raw.starts_with("__.SYMDEF") {
+        } else if raw == "/" || raw == "/SYM64/" || raw.starts_with("__.SYMDEF") || raw == "/<ECSYMBOLS>" || raw == "/<HYBRIDMAP>" {
             (String::new(), data)
         } else if let Some(offset) = raw.strip_prefix('/') {
             let offset: usize = offset.parse().map_err(|_| format!("a bad long-name reference `{raw}`"))?;
@@ -41,7 +52,7 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
         } else {
             (raw.trim_end_matches('/').to_string(), data)
         };
-        if name.ends_with(".o") {
+        if !name.is_empty() {
             out.push((name, data));
         }
         // Members start on an even offset.
@@ -50,9 +61,60 @@ pub fn objects(bytes: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
     Ok(out)
 }
 
+/// Where Windows takes the symbol of an import record from its DLL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Export {
+    Name(String),
+    Ordinal(u16),
+}
+
+/// One import record: the symbol an object names (`__imp_` removed), the DLL that has it, and the
+/// export to look up there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    pub symbol: String,
+    pub dll: String,
+    pub export: Export,
+}
+
+/// The import record a member holds, if it is one (PE specification, "Import Library Format":
+/// `Sig1` 0, `Sig2` 0xFFFF, version, machine, time stamp, size of the strings, ordinal or hint,
+/// type; then the symbol and the DLL, each ending in NUL; for the name type `EXPORTAS` the export
+/// name after them).
+pub fn short_import(member: &[u8]) -> Result<Option<Import>, String> {
+    if member.len() < 20 || member[..4] != [0, 0, 0xff, 0xff] {
+        return Ok(None);
+    }
+    let u16_at = |at: usize| u16::from_le_bytes([member[at], member[at + 1]]);
+    let size = u32::from_le_bytes(member[12..16].try_into().unwrap()) as usize;
+    let (hint, kind) = (u16_at(16), u16_at(18));
+    let strings = member.get(20..20 + size).ok_or("an import record is cut short")?;
+    let mut parts = strings.split(|b| *b == 0).map(|p| std::str::from_utf8(p).map_err(|e| e.to_string()));
+    let symbol = parts.next().ok_or("an import record has no symbol")??.to_string();
+    let dll = parts.next().ok_or("an import record has no DLL")??.to_string();
+    if symbol.is_empty() || dll.is_empty() {
+        return Err("an import record has an empty symbol or DLL".into());
+    }
+    let bare = || symbol.trim_start_matches(['?', '@', '_']).to_string();
+    let export = match (kind >> 2) & 7 {
+        0 => Export::Ordinal(hint),
+        1 => Export::Name(symbol.clone()),
+        2 => Export::Name(bare()),
+        3 => Export::Name(bare().split('@').next().unwrap_or_default().to_string()),
+        4 => Export::Name(parts.next().ok_or("an import record of type EXPORTAS has no export name")??.to_string()),
+        other => return Err(format!("an import record has name type {other}")),
+    };
+    Ok(Some(Import { symbol, dll, export }))
+}
+
+/// The import records of an archive (an rlib of a `raw-dylib` crate, or an import library).
+pub fn imports(bytes: &[u8]) -> Result<Vec<Import>, String> {
+    members(bytes)?.into_iter().filter_map(|(_, data)| short_import(data).transpose()).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::objects;
+    use super::{imports, objects, short_import, Export, Import};
 
     fn member(name: &str, data: &[u8]) -> Vec<u8> {
         let mut m = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 644, data.len()).into_bytes();
@@ -83,5 +145,37 @@ mod tests {
         assert_eq!(got, vec![("zdep.0.o".to_string(), &b"OBJ2"[..])]);
         assert!(objects(b"not an archive").is_err());
         assert!(objects(&gnu[..gnu.len() - 3]).is_err());
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn import_records() {
+        // rustc 1.97 for x86_64-pc-windows-msvc, `windows-sys` 0.61 (`raw-dylib`): the member
+        // `ws2_32.dll` of its rlib that declares `closesocket`.
+        let raw_dylib = hex("0000ffff00006486000000001700000000000400636c6f7365736f636b6574007773325f33322e646c6c00");
+        let want = Import { symbol: "closesocket".into(), dll: "ws2_32.dll".into(), export: Export::Name("closesocket".into()) };
+        assert_eq!(short_import(&raw_dylib).unwrap(), Some(want.clone()));
+        // `windows-targets` 0.52, its import library `windows.0.52.0.lib`: `midiInGetNumDevs`
+        // of winmm.dll, with a hint.
+        let import_lib = hex("0000ffff00006486000000001b000000350004006d696469496e4765744e756d446576730077696e6d6d2e646c6c00");
+        assert_eq!(short_import(&import_lib).unwrap().map(|i| (i.dll, i.export)), Some(("winmm.dll".into(), Export::Name("midiInGetNumDevs".into()))));
+        // The same record by ordinal 0x35 (name type 0), and cut short.
+        let mut by_ordinal = import_lib.clone();
+        by_ordinal[18] = 0;
+        assert_eq!(short_import(&by_ordinal).unwrap().map(|i| i.export), Some(Export::Ordinal(0x35)));
+        assert!(short_import(&import_lib[..30]).is_err());
+        // A COFF object is not a record.
+        assert_eq!(short_import(&hex("6486020000000000a1000000070000000000")).unwrap(), None);
+        // In an archive, beside an object and the metadata.
+        let mut lib = b"!<arch>\n".to_vec();
+        lib.extend(member("/", b"\0\0\0\0"));
+        lib.extend(member("ws2_32.dll/", &raw_dylib));
+        lib.extend(member("a.o/", b"OBJ1x"));
+        lib.extend(member("lib.rmeta/", b"META"));
+        assert_eq!(imports(&lib).unwrap(), vec![want]);
+        assert_eq!(objects(&lib).unwrap().len(), 1);
     }
 }

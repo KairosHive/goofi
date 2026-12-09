@@ -336,6 +336,101 @@ for form in link copy symlink; do
     five "objbuild: launcher $form" objblaunch "$form"
 done
 # ---- r6/B end ----
+# ---- r6/C begin: a node that brings its own device code, under the system grant ----
+# A bundle may call the system's own libraries through its dependencies: serialport (IOKit,
+# CoreFoundation), midir (CoreMIDI), objc2-core-bluetooth (libobjc, CoreBluetooth), socket2 and
+# nix (libSystem), libloading (dlopen). Today such a bundle is a dylib made on the machine, which
+# library validation refuses in the hardened host. Here the node is ONE rustc call (objects), its
+# dependencies are rlibs, and the signed host links them in MAP_JIT memory. The user grants the
+# class `system` with the list of libraries the bundle names: every system name is bound from
+# those alone (full paths on the system volume, checked again by dladdr), and a `dlopen` of the
+# bundle goes to goofi's checked version, which opens a library of the system volume alone.
+# Tests by input: 0 serial ports, 2 a UDP and a TCP round trip, 3 MIDI inputs, 4 a CoreBluetooth
+# central manager, 5 getpid and uname, 6 libSystem opened by the dependency itself.
+# EXPECTED, each x5:
+#   [objsys: cargo build of the device bundle] :: exit=0
+#   [objsys: one rustc call: the device node against its rlibs] x5 :: N object files, 0 other files exit=0
+#   [objsys jit: objects + rlibs, grant system, test T] x5 :: LOADED asks `files,network,
+#       environment,system` grant `...,system`, N objects, ... :: call [T.0] -> R exit=0
+#     with R: test 0 [N] (serial ports, often [0.0]); test 2 [3.0, 1.0, 1.0]; test 3 [N] (MIDI
+#     inputs, often [0.0]); test 4 [N] (CBManagerState, usually [0.0]); test 5 [1.0, 6.0, 613.0];
+#     test 6 [1.0]. Test 4 may end with exit=134 and no reply in BOTH forms: TCC ends a process
+#     that touches Bluetooth without a usage description. Then the two forms still agree.
+#   [objsys linker: today's form, the dylib, test T] x5 :: LIBRARY :: call [T.0] -> R exit=0
+#       (R equal to the objects line, word for word)
+#   [objsys jit: BROKEN today's form, the dylib, in the hardened host] x5 :: FAILED: the system did
+#       not load ...: ... different Team IDs exit=1 (library validation), or the `linker` answer
+#       where the hardened runtime is not applied
+#   [objsys jit: BROKEN grant without system] x5 :: REFUSED: the node asks for system (NAME, ...,
+#       and N more) and the grant holds `files,network,processes,threads,environment,time,stdio` exit=0
+#   [objsys jit: BROKEN a library outside the system volume] x5 :: REFUSED: the grant's libraries:
+#       `.../sys-control.dylib`: not a library of the system volume ... exit=0
+#   [objsys jit: BROKEN the grant names libSystem alone] x5 :: REFUSED: ... `NAME` is in none of the
+#       libraries the grant names exit=0 (a name of CoreMIDI, IOKit or CoreFoundation)
+#   [objsys jit: BROKEN the dependency opens a library of the user (checked dlopen)] x5 :: LOADED ...
+#       :: call [7.0] -> Err("panic: ...goofi: the system grant opens only a library of the system...") exit=0
+#   [objsys linker: the same in today's form] x5 :: LIBRARY :: call [7.0] -> [1.0] exit=0
+#   Other answers name the step: "in none of the libraries the grant names" for a name of a library
+#   this list leaves out (add the library to `objsyslibs`, it is a library of the system); "asks for
+#   unknown" (a Rust name of no class: review it in caps.rs).
+objsysdir="$objdir/sys"
+objsyssrc="$here/objnode/deps/sys"
+objsystriple="$(rustc -vV | sed -n 's/^host: //p')"
+rm -rf "$objsysdir/rlibs"
+mkdir -p "$objsysdir/rlibs"
+CARGO_TARGET_DIR="$objsysdir/t" RUSTFLAGS="-C llvm-args=--emit-dwarf-unwind=always" cargo build --release --target "$objsystriple" \
+    --manifest-path "$objsyssrc/Cargo.toml" --message-format=json >"$objsysdir/cargo.json" 2>"$objsysdir/build.err"
+say "objsys: cargo build of the device bundle: exit=$?"
+tail -3 "$objsysdir/build.err"
+python3 - "$objsysdir" "$objsystriple" <<'PY'
+import json, shutil, sys
+d, triple = sys.argv[1], sys.argv[2]
+direct = {"serialport": None, "socket2": None, "midir": None, "nix@0.30": None, "sysdep": None}
+ext = []
+for line in open(f"{d}/cargo.json"):
+    if not line.startswith("{"):
+        continue
+    m = json.loads(line)
+    if m.get("reason") != "compiler-artifact" or "lib" not in m["target"]["kind"]:
+        continue
+    for f in m["filenames"]:
+        if f.endswith(".rlib") and f"/{triple}/release/deps/" in f:
+            shutil.copy(f, f"{d}/rlibs/")
+            for k in direct:
+                name, _, ver = k.partition("@")
+                if m["target"]["name"] == name and (not ver or f"@{ver}" in m["package_id"]):
+                    ext += ["--extern", f"{name}={d}/rlibs/{f.rsplit('/', 1)[1]}"]
+open(f"{d}/externs.txt", "w").write("\n".join(ext) + "\n")
+PY
+objsysext=()
+while read -r objline; do [ -n "$objline" ] && objsysext+=("$objline"); done <"$objsysdir/externs.txt"
+say "objsys: $(ls "$objsysdir"/rlibs/*.rlib | wc -l | tr -d ' ') rlibs, externs: ${objsysext[*]}"
+sed -e "s/probe_rt_tag_BUILD/$objtag/" -e "s|#\[path = \"Sys.rs\"\]|#[path = \"$objsyssrc/Sys.rs\"]|" "$objsyssrc/sys_wrap.rs" >"$objsysdir/sys_wrap.rs"
+sed -e "s|#\[path = \"Sys.rs\"\]|#[path = \"$objsyssrc/Sys.rs\"]|" "$objsyssrc/sys_cdylib.rs" >"$objsysdir/sys_cdylib.rs"
+rustc --edition 2021 --crate-name sys_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind \
+    --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" "${objsysext[@]}" -L "dependency=$objsysdir/rlibs" \
+    -L "dependency=$objsysdir/t/release/deps" -o "$objsysdir/sys-control.dylib" "$objsysdir/sys_cdylib.rs"
+say "objsys: the control, the device node as a dylib (rustc and ld of this machine): exit=$?"
+five 'objsys: one rustc call: the device node against its rlibs' objbuild "$objsysdir/sys_wrap.rs" sys "$objsysdir/node" \
+    "${objsysext[@]}" -L "dependency=$objsysdir/rlibs" -L "dependency=$objsysdir/t/release/deps"
+cp "$objsysdir"/rlibs/*.rlib "$objsysdir/node/"
+objsyslibs=/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation,/System/Library/Frameworks/IOKit.framework/IOKit,/System/Library/Frameworks/CoreMIDI.framework/CoreMIDI,/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth
+objsysgrant=files,network,processes,threads,environment,time,stdio,system
+for objsystest in 0:serial 2:sockets 3:midi 4:bluetooth 5:nix 6:dlopen; do
+    t="${objsystest%%:*}"
+    five "objsys jit: objects + rlibs, grant system, test $t (${objsystest#*:})" "$h" sys "$objsyslibs" "$objsysgrant" "$objrt" "$objsysdir/node" "$t"
+    five "objsys linker: today's form, the dylib, test $t (${objsystest#*:})" "$objdir/objhost-linker" cdylib "$objsysdir/sys-control.dylib" "$t"
+done
+five 'objsys forced-jit: objects + rlibs, grant system, test 0 (serial)' "$objdir/objhost-forced-jit" sys "$objsyslibs" "$objsysgrant" "$objrt" "$objsysdir/node" 0
+five 'objsys jit: BROKEN today'"'"'s form, the dylib, in the hardened host' "$h" cdylib "$objsysdir/sys-control.dylib" 0
+five 'objsys jit: BROKEN grant without system' "$h" sys "$objsyslibs" files,network,processes,threads,environment,time,stdio "$objrt" "$objsysdir/node" 0
+five 'objsys jit: BROKEN a library outside the system volume' "$h" sys "/usr/lib/libSystem.B.dylib,$objsysdir/sys-control.dylib" "$objsysgrant" "$objrt" "$objsysdir/node" 0
+five 'objsys jit: BROKEN the grant names libSystem alone' "$h" sys /usr/lib/libSystem.B.dylib "$objsysgrant" "$objrt" "$objsysdir/node" 0
+export OBJSYS_LIB="$objsysdir/sys-control.dylib"
+five 'objsys jit: BROKEN the dependency opens a library of the user (checked dlopen)' "$h" sys "$objsyslibs" "$objsysgrant" "$objrt" "$objsysdir/node" 7
+five 'objsys linker: the same in today'"'"'s form' "$objdir/objhost-linker" cdylib "$objsysdir/sys-control.dylib" 7
+unset OBJSYS_LIB
+# ---- r6/C end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

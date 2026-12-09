@@ -34,6 +34,11 @@ pub enum Class {
     Time,
     /// The process's standard input, output and error.
     Stdio,
+    /// The exports of the operating system's own libraries, bound by name: what a device crate
+    /// calls (libc, libudev, setupapi, IOKit), and the raw handles of the system. A grant holds
+    /// it only with the list of libraries the bundle names (`Libraries`), by an act of the user
+    /// for that bundle; `all` never holds it.
+    System,
     /// Replace a process-wide hook of the one std all nodes share (the panic hook, the
     /// allocation error hook). Never granted: the runtime owns the one hook.
     Hooks,
@@ -42,14 +47,14 @@ pub enum Class {
     Global,
     /// End the whole process by name (`std::process::exit`). Never granted.
     Exit,
-    /// What no node file may name: dynamic library loading, executable memory, raw handles of
-    /// the system, signals. Never granted.
+    /// What no node may name, with or without the system grant: executable memory, and the
+    /// memory or threads of another process. Never granted.
     Forbidden,
     /// A name the table does not know. Never granted.
     Unknown,
 }
 
-pub const ALL: [Class; 12] = [
+pub const ALL: [Class; 13] = [
     Class::Files,
     Class::Network,
     Class::Processes,
@@ -57,6 +62,7 @@ pub const ALL: [Class; 12] = [
     Class::Environment,
     Class::Time,
     Class::Stdio,
+    Class::System,
     Class::Hooks,
     Class::Global,
     Class::Exit,
@@ -74,6 +80,7 @@ impl Class {
             Class::Environment => "environment",
             Class::Time => "time",
             Class::Stdio => "stdio",
+            Class::System => "system",
             Class::Hooks => "hooks",
             Class::Global => "global",
             Class::Exit => "exit",
@@ -106,9 +113,10 @@ impl Caps {
     pub fn of(class: Class) -> Caps {
         Caps(class.bit())
     }
-    /// Every class a grant may hold.
+    /// Every class `all` holds: each class a grant may hold but `system`, which comes only with
+    /// the list of libraries a bundle names.
     pub fn grantable() -> Caps {
-        ALL.into_iter().filter(|c| c.grantable()).fold(Caps::NONE, Caps::with)
+        ALL.into_iter().filter(|c| c.grantable() && *c != Class::System).fold(Caps::NONE, Caps::with)
     }
     pub fn with(self, class: Class) -> Caps {
         Caps(self.0 | class.bit())
@@ -132,8 +140,8 @@ impl Caps {
         self.iter().next()
     }
 
-    /// A grant as the user writes it: `none`, `all` (every grantable class) or a list such as
-    /// `files,network`. A class no grant may hold is an error, not a silent no.
+    /// A grant as the user writes it: `none`, `all` (every grantable class but `system`) or a list
+    /// such as `files,network,system`. A class no grant may hold is an error, not a silent no.
     pub fn parse_grant(text: &str) -> Result<Caps, String> {
         match text.trim() {
             "none" | "" => Ok(Caps::NONE),
@@ -227,12 +235,13 @@ impl Report {
 }
 
 /// The name as its object spells it, without the format's decoration: COFF names an import of a
-/// library's symbol `__imp_<name>`; Mach-O puts an underscore before every C-level name.
+/// library's symbol `__imp_<name>`; Mach-O puts an underscore before every C-level name; an ELF
+/// object can name one version of a C library's symbol, `<name>@<version>` (the libc crate does).
 pub fn undecorate(name: &str, system: System) -> &str {
     match system {
         System::Windows => name.strip_prefix("__imp_").unwrap_or(name),
         System::Macos => name.strip_prefix('_').unwrap_or(name),
-        System::Linux => name,
+        System::Linux => name.split_once('@').map_or(name, |(bare, _)| bare),
     }
 }
 
@@ -258,8 +267,25 @@ pub fn classify(name: &str, system: System) -> Caps {
     }
     match rustc_demangle::try_demangle(name) {
         Ok(d) if name.starts_with("_R") || name.starts_with("_ZN") => rust_name(&format!("{d:#}")),
-        _ => c_name(name, system).unwrap_or(Caps::of(Class::Unknown)),
+        _ => c_name(name, system).unwrap_or(Caps::of(Class::System)),
     }
+}
+
+/// Is `name` (decoration removed) a C name that the system grant binds from the libraries the
+/// bundle names, not from the runtime library.
+pub fn system_import(name: &str, system: System) -> bool {
+    !crate::rust_symbol(name) && classify(name, system) == Caps::of(Class::System)
+}
+
+/// The functions that load a library, which the system grant binds to goofi's checked versions
+/// (`system::checked`): they open only a library of the system's own directories, never a file
+/// made on the machine.
+pub fn loader(name: &str, system: System) -> bool {
+    let names: &[&str] = match system {
+        System::Linux | System::Macos => &["dlopen", "dlerror"],
+        System::Windows => &["LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW"],
+    };
+    names.contains(&name)
 }
 
 /// A demangled Rust name: the worst class of every path in it (the function's own, and those of
@@ -372,7 +398,8 @@ fn std_class(rest: &str) -> Option<Class> {
     } else if under(&["io::stdio", "sys::stdio"]) {
         Some(Class::Stdio)
     } else if under(&["os", "sys::fd", "sys::pal::unix::fd", "sys::pal::windows::handle", "sys::pipe", "sys::anonymous_pipe", "io::pipe", "sys::pal::unix::weak", "sys::pal::windows::c"]) {
-        Some(Class::Forbidden)
+        // The raw handles of the system: what a device crate passes to the C functions it calls.
+        Some(Class::System)
     } else if under(&[
         "alloc", "any", "array", "ascii", "backtrace", "borrow", "boxed", "cell", "char", "clone", "cmp", "collections", "convert", "default", "error", "f32", "f64", "ffi", "fmt", "hash",
         "hint", "io", "iter", "marker", "mem", "num", "ops", "option", "panic", "panicking", "path", "pin", "prelude", "ptr", "rc", "result", "rt", "slice", "str", "string", "sync", "task",
@@ -396,19 +423,31 @@ fn os_fn(rest: &str, area: &str, functions: &[&str]) -> bool {
 }
 
 /// A C name: one the loader binds from its fixed list ([`c_symbol`]), or a known name it never
-/// binds. `None`: a name this table does not know.
+/// binds. `None`: any other C name, which only the system grant binds.
 fn c_name(name: &str, system: System) -> Option<Caps> {
     if let Some(needs) = c_symbol(name, system) {
         return Some(needs);
     }
-    // Names that no node may name on any system: they would load code, make memory executable
-    // or reach raw system state. They are on no list the loader binds.
+    // Names that no node may name, with the system grant too: they change the protection of
+    // memory (the loader's pages are writable or executable, never both), load a library by a
+    // path the checked loader does not see, or reach the memory or threads of another process.
     const NEVER: &[&str] = &[
-        "dlopen", "dlsym", "dlmopen", "dlclose", "LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "GetProcAddress", "GetModuleHandleW", "mmap", "mprotect",
-        "VirtualAlloc", "VirtualProtect", "NtAllocateVirtualMemory", "system", "popen", "ptrace", "syscall", "signal", "sigaction", "raise", "RegOpenKeyExW", "RegSetValueExW",
-        "RegQueryValueExW", "CreateRemoteThread", "WriteProcessMemory",
+        "mprotect", "pkey_mprotect", "dlmopen", "VirtualAlloc", "VirtualAllocEx", "VirtualProtect", "VirtualProtectEx", "NtAllocateVirtualMemory", "NtProtectVirtualMemory", "ptrace",
+        "process_vm_writev", "CreateRemoteThread", "CreateRemoteThreadEx", "WriteProcessMemory", "LoadPackagedLibrary", "LdrLoadDll",
     ];
-    NEVER.contains(&name).then_some(Caps::of(Class::Forbidden))
+    // The C forms of what std's `global` and `exit` classes hold: process-wide state that every
+    // node and the host read, and the end of the whole process.
+    const GLOBAL: &[&str] = &["setenv", "unsetenv", "putenv", "clearenv", "chdir", "fchdir", "SetEnvironmentVariableA", "SetEnvironmentVariableW", "SetCurrentDirectoryA", "SetCurrentDirectoryW"];
+    const EXIT: &[&str] = &["exit", "_exit", "_Exit", "quick_exit", "ExitProcess"];
+    if NEVER.contains(&name) {
+        Some(Caps::of(Class::Forbidden))
+    } else if GLOBAL.contains(&name) {
+        Some(Caps::of(Class::Global))
+    } else if EXIT.contains(&name) {
+        Some(Caps::of(Class::Exit))
+    } else {
+        None
+    }
 }
 
 /// The C names a node object may take from outside the runtime library, with the classes that
@@ -554,8 +593,20 @@ pub fn load(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<(crat
 /// panic fixture).
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn load_with(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, unwind: bool) -> Result<(crate::Image, Report), String> {
+    if grant.has(Class::System) {
+        return Err("the system grant comes with the libraries a bundle names: `load_granted`".into());
+    }
     let report = check(objects, rt, grant)?;
     Ok((crate::Image::load_with(objects, rt, unwind)?, report))
+}
+
+/// [`load`] for a bundle whose grant holds `system`: its `system` names are bound from `libraries`
+/// (the operating system's own, which the bundle names and the user granted) and from no other
+/// place. Every other rule of `load` holds unchanged.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub fn load_granted(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps, libraries: &crate::Libraries) -> Result<(crate::Image, Report), String> {
+    let report = check(objects, rt, grant)?;
+    Ok((crate::Image::load_granted(objects, rt, libraries)?, report))
 }
 
 #[cfg(test)]
@@ -568,6 +619,34 @@ mod tests {
         assert!(Caps::parse_grant("hooks").is_err());
         assert!(Caps::parse_grant("unknown").is_err());
         assert!(!Caps::grantable().has(Class::Exit));
+        // `system` is granted only by name, never by `all`.
+        assert!(!Caps::parse_grant("all").unwrap().has(Class::System));
+        assert!(Caps::parse_grant("network,system").unwrap().has(Class::System));
+    }
+
+    #[test]
+    fn system_names() {
+        // A device crate's C names: the system class, without and with an ELF version.
+        assert_eq!(classify("udev_new", System::Linux), Caps::of(Class::System));
+        assert_eq!(classify(undecorate("cfsetspeed@GLIBC_2.2.5", System::Linux), System::Linux), Caps::of(Class::System));
+        assert_eq!(classify(undecorate("__imp_SetupDiGetClassDevsW", System::Windows), System::Windows), Caps::of(Class::System));
+        assert!(system_import("snd_seq_open", System::Linux));
+        // The base list stays what it was: no grant needed, not bound from the grant's libraries.
+        assert!(!system_import("memcpy", System::Linux));
+        assert_eq!(classify("closesocket", System::Windows), Caps::of(Class::Network));
+        // Never with the system grant either: memory protection, another process, the process's
+        // environment and its end.
+        assert_eq!(classify("VirtualProtect", System::Windows), Caps::of(Class::Forbidden));
+        assert_eq!(classify("setenv", System::Linux), Caps::of(Class::Global));
+        assert_eq!(classify("ExitProcess", System::Windows), Caps::of(Class::Exit));
+        // The loaders: system class, bound to goofi's checked versions.
+        assert_eq!(classify("dlopen", System::Linux), Caps::of(Class::System));
+        assert!(loader("LoadLibraryExW", System::Windows) && !loader("GetProcAddress", System::Windows));
+        // A raw handle of std: what the system grant holds.
+        assert_eq!(rust_name("<std::os::fd::owned::OwnedFd>::try_clone"), Caps::of(Class::System));
+        let r = Report::of(["udev_new", "memcpy"], System::Linux);
+        assert!(r.refusal(Caps::grantable()).unwrap().contains("system (udev_new)"));
+        assert!(r.refusal(Caps::of(Class::System)).is_none());
     }
 
     #[test]
@@ -581,8 +660,9 @@ mod tests {
     fn c_names() {
         assert_eq!(classify("memcpy", System::Linux), Caps::NONE);
         assert_eq!(classify("close", System::Linux), Caps::of(Class::Files).with(Class::Network).with(Class::Processes));
-        assert_eq!(classify("dlopen", System::Linux), Caps::of(Class::Forbidden));
-        assert_eq!(classify("frobnicate", System::Macos), Caps::of(Class::Unknown));
+        assert_eq!(classify("mprotect", System::Linux), Caps::of(Class::Forbidden));
+        assert_eq!(classify("frobnicate", System::Macos), Caps::of(Class::System));
+        assert_eq!(classify("_RNvCs1234_7unknown5thing", System::Linux), Caps::of(Class::Unknown));
     }
 
     #[test]
