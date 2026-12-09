@@ -2,11 +2,13 @@ name: Doors probe
 
 # A study, not a gate: the install doors of the distribution study, each run with the update
 # prototype of .github/sac-probe/update. Round 11: the update trial. Run 48298295253 lost an
-# update 2 of 5 times as a standard account on windows-2025; `cycles` runs that cycle 40 times
-# with the evidence of each cycle. The doors themselves (windows.ps1, mac.sh, linux.sh) are
-# measured and not run here any more.
-# A change to the prototype is the patch .github/doors-probe/update.patch: the `patched` variant
-# applies it to a copy of the prototype before the build.
+# update 2 of 5 times as a standard account on windows-2025. `cycles` runs that cycle 40 times
+# with the evidence of each cycle (the prototype as it is: run 48305118179, 8 of 80 lost).
+# `matrix` kills a process at every kill point of an update, on each OS, five times, and reads
+# the settled state. The doors themselves (windows.ps1, mac.sh, linux.sh) are measured and not
+# run here any more.
+# The change to the prototype is the patch .github/doors-probe/update.patch: a job applies it to
+# a copy of the prototype before the build.
 # Removed when the study ends; its findings are in roadmap/distribution.md.
 on:
   push:
@@ -26,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [head]
+        variant: [patched]
         sample: [1, 2]
     name: cycles (${{ matrix.variant }}, sample ${{ matrix.sample }})
     runs-on: windows-2025
@@ -56,3 +58,42 @@ jobs:
           TRIAL_CYCLES: 40
           TRIAL_EXPECT: ${{ matrix.variant == 'patched' && 'kept' || 'any' }}
         run: pwsh -NoProfile -File .github/doors-probe/trial.ps1
+
+  matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-2025, windows-11-arm]
+    name: matrix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Copy the update prototype twice and apply the patch to one copy
+        run: |
+          rm -rf ../update-copy ../update-head
+          cp -R .github/sac-probe/update ../update-head
+          cp -R .github/sac-probe/update ../update-copy
+          patch="$PWD/.github/doors-probe/update.patch"
+          (cd ../update-copy && git apply -p4 "$patch")
+      - name: Build both with the faults feature
+        run: |
+          faults=goofi-launcher/faults,goofi-app/faults
+          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p mkrelease
+          target="$(cd "$CARGO_TARGET_DIR" && pwd)"
+          "$target/release/mkrelease" keygen ../update-copy/keys release
+          "$target/release/mkrelease" keygen ../update-copy/keys other
+          cp -R ../update-copy/keys ../update-head/keys
+          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p goofi-launcher -p goofi-app -p update-matrix --features $faults
+          cargo build -q --release --manifest-path ../update-head/Cargo.toml -p goofi-launcher -p goofi-app -p mkrelease --features $faults --target-dir "$CARGO_TARGET_DIR/head"
+      - name: The prototype as it is loses the update (the case must fail 5 of 5)
+        run: |
+          target="$(cd "$CARGO_TARGET_DIR" && pwd)"
+          "$target/release/update-matrix" --bins "$target/head/release" --key ../update-copy/keys/release.key --old-protocol
+      - name: The kill-point matrix of the patched prototype
+        run: |
+          target="$(cd "$CARGO_TARGET_DIR" && pwd)"
+          "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key
