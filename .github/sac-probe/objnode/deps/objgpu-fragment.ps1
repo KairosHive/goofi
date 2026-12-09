@@ -96,7 +96,7 @@ function ObjGpu-Prepare {
     Set-Content "$gpu\externs.txt" $externs
     $cert = Test-Signer
     Get-ChildItem "$gpu\pm" -Filter *.dll | ForEach-Object { Set-AuthenticodeSignature -FilePath $_.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
-    Say "objgpu: $(@(Get-ChildItem "$gpu\rlibs" -Filter *.rlib).Count) rlibs, externs: $($externs.Count), proc macros signed: $(@(Get-ChildItem "$gpu\pm" -Filter *.dll | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq 'Valid' }).Count) of $(@(Get-ChildItem "$gpu\pm" -Filter *.dll).Count)"
+    Say "objgpu: $(@(Get-ChildItem "$gpu\rlibs" -Filter *.rlib).Count) rlibs, externs: $($externs.Count), proc macros signed: $(@(Get-ChildItem "$gpu\pm" -Filter *.dll | Where-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate.Thumbprint -eq $cert.Thumbprint }).Count) of $(@(Get-ChildItem "$gpu\pm" -Filter *.dll).Count)"
     Copy-Item "$env:SystemRoot\System32\d3d12.dll" "$gpu\fake\d3d12.dll" -Force
     Try-Run 'objgpu: the control, the GPU node as a DLL (rustc and link.exe of this machine)' {
         $ext = foreach ($e in $externs) { '--extern'; $e }

@@ -91,7 +91,7 @@ function ObjSys-Prepare {
     # Linux). They stand for goofi's prebuilt, signed set.
     $cert = Test-Signer
     Get-ChildItem "$sys\pm" -Filter *.dll | ForEach-Object { Set-AuthenticodeSignature -FilePath $_.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
-    Say "objsys: $(@(Get-ChildItem "$sys\rlibs" -Filter *.rlib).Count) rlibs, $(@(Get-ChildItem "$sys\rlibs" -Filter *.lib).Count) import libraries, externs: $($externs.Count), proc macros signed: $(@(Get-ChildItem "$sys\pm" -Filter *.dll | Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq 'Valid' }).Count) of $(@(Get-ChildItem "$sys\pm" -Filter *.dll).Count)"
+    Say "objsys: $(@(Get-ChildItem "$sys\rlibs" -Filter *.rlib).Count) rlibs, $(@(Get-ChildItem "$sys\rlibs" -Filter *.lib).Count) import libraries, externs: $($externs.Count), proc macros signed: $(@(Get-ChildItem "$sys\pm" -Filter *.dll | Where-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate.Thumbprint -eq $cert.Thumbprint }).Count) of $(@(Get-ChildItem "$sys\pm" -Filter *.dll).Count)"
     Copy-Item "$env:SystemRoot\System32\ucrtbase.dll" "$sys\fake\ucrtbase.dll" -Force
     Try-Run 'objsys: the control, the device node as a DLL (rustc and link.exe of this machine)' {
         $ext = foreach ($e in $externs) { '--extern'; $e }

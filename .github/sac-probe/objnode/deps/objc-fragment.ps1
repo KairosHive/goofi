@@ -51,13 +51,23 @@
 $objcSrc = "$here\objnode\deps"
 $objc = "$objnode\objc"
 $objcZig = "$objc\zigtree\ziglang\zig.exe"
+# The broken variant: an unsigned copy beside the signed zig.exe, where zig finds its `lib`.
+$objcZigUnsigned = "$objc\zigtree\ziglang\zig-unsigned.exe"
 # The ziglang 0.17.1 wheels on PyPI: file, SHA-256 (read from PyPI's JSON and checked by download).
 $objcWheels = @{
     'x86_64-pc-windows-msvc'  = @('https://files.pythonhosted.org/packages/c8/6c/2013114fa780f0cf490cdc98bdd5bf7dce706a5dbd86e50ec4132cf7d4b1/ziglang-0.17.1-py3-none-win_amd64.whl', '69c3dfc3aff6a297ec4017aa904782c0e450eb988982d7f675d83edce27526fb')
     'aarch64-pc-windows-msvc' = @('https://files.pythonhosted.org/packages/70/34/a1d775ceaf325b08c3aca909865e057919d0fe1355e2b59081500ef230a1/ziglang-0.17.1-py3-none-win_arm64.whl', '27a8da5f8eaa0e76ebbc7c2594130ed4646c1101ada2ce0aa86fe580c74154b9')
 }
 
-function ObjC-Triple { ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim() }
+# The host triple. The runner's own rustc answers only with no policy: the prepare stage asks it
+# once and keeps the answer in a file.
+function ObjC-Triple {
+    if (-not (Test-Path "$objc\triple.txt")) {
+        New-Item -ItemType Directory -Force $objc | Out-Null
+        Set-Content "$objc\triple.txt" ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
+    }
+    (Get-Content "$objc\triple.txt" -First 1).Trim()
+}
 
 # Start a program by its path and answer its output, or the Windows error code of a refused start.
 function ObjC-Launch([string]$exe, [string[]]$argv) {
@@ -88,7 +98,7 @@ function ObjC-Prepare {
         Say "objc: no zig wheel for $triple; this part is skipped"
         return
     }
-    New-Item -ItemType Directory -Force $objc, "$objc\dl", "$objc\zig-unsigned", "$objc\bin", "$objc\sdk", "$objc\pm" | Out-Null
+    New-Item -ItemType Directory -Force $objc, "$objc\dl", "$objc\bin", "$objc\sdk", "$objc\pm" | Out-Null
     $url = $objcWheels[$triple][0]
     $want = $objcWheels[$triple][1]
     $wheel = "$objc\dl\$(Split-Path -Leaf $url)"
@@ -121,8 +131,8 @@ function ObjC-Prepare {
         Say 'objc: no zig.exe in the wheel; this part is skipped'
         return
     }
-    Copy-Item $objcZig "$objc\zig-unsigned\zig.exe" -Force
-    $all = @(Get-ChildItem "$objc\zigtree" -Recurse -File)
+    Copy-Item $objcZig $objcZigUnsigned -Force
+    $all = @(Get-ChildItem "$objc\zigtree" -Recurse -File | Where-Object { $_.FullName -ne $objcZigUnsigned })
     $pe = @($all | Where-Object { $_.Extension -in '.exe', '.dll' })
     Say "objc: the zig tree: $($all.Count) files, $(($all | Measure-Object Length -Sum).Sum) bytes, PE files: $(($pe | ForEach-Object { $_.Name }) -join ', ')"
     $cert = Test-Signer
@@ -271,7 +281,7 @@ function ObjC-Run([string]$when, [string]$hostExe, [string]$rt) {
     }
     $h = "$objc\bin\objhost.exe"
     $crt = "$objc\bin\probe_rt.dll"
-    Say "objc: signatures: objhost.exe $((Get-AuthenticodeSignature $h).Status), goofi-cc.exe $((Get-AuthenticodeSignature "$objc\bin\goofi-cc.exe").Status), zig.exe $((Get-AuthenticodeSignature $objcZig).Status), the unsigned copy $((Get-AuthenticodeSignature "$objc\zig-unsigned\zig.exe").Status)"
+    Say "objc: signatures: objhost.exe $((Get-AuthenticodeSignature $h).Status), goofi-cc.exe $((Get-AuthenticodeSignature "$objc\bin\goofi-cc.exe").Status), zig.exe $((Get-AuthenticodeSignature $objcZig).Status), the unsigned copy $((Get-AuthenticodeSignature $objcZigUnsigned).Status)"
 
     # The C kernel: one C file with no header, its Rust side, the node.
     $rlib = "$objc\$when-ckernel-rlib"
@@ -286,8 +296,8 @@ function ObjC-Run([string]$when, [string]$hostExe, [string]$rt) {
     Remove-Item "$dir-noc\ckernel.o" -Force -ErrorAction SilentlyContinue
     Five 'objc: grant none: the C kernel linked in memory' { & $h sys - none $crt $dir }
     Five "objc: BROKEN the C kernel's node without its C object" { & $h sys - none $crt "$dir-noc" }
-    Five 'objc: BROKEN goofi-cc with the unsigned zig.exe' { ObjC-Compile "$objc\$when-ck-unsigned" "$objc\zig-unsigned\zig.exe" }
-    Five 'objc: BROKEN the unsigned zig.exe started by itself' { ObjC-Launch "$objc\zig-unsigned\zig.exe" @('version') }
+    Five 'objc: BROKEN goofi-cc with the unsigned zig.exe' { ObjC-Compile "$objc\$when-ck-unsigned" $objcZigUnsigned }
+    Five 'objc: BROKEN the unsigned zig.exe started by itself' { ObjC-Launch $objcZigUnsigned @('version') }
 
     # A bundle whose dependencies are two real -sys crates: zstd-sys and soxr-sys (deps\cbundle).
     $target = "$objc\$when-cb"

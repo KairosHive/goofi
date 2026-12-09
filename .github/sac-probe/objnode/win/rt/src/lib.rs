@@ -96,7 +96,9 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
         b"___chkstk_ms" => c::___chkstk_ms as *const c_void,
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         name => atomics::lend(name),
-        #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+        #[cfg(windows)]
+        name => builtins::lend(name),
+        #[cfg(not(any(windows, all(target_os = "linux", target_arch = "aarch64"))))]
         _ => std::ptr::null(),
     }
 }
@@ -160,25 +162,36 @@ pub extern "C" fn goofi_rt_build_tag() -> *const c_char {
 /// image started.
 pub mod hook;
 
-/// Linux on AArch64: the out-of-line atomics rustc calls (`__aarch64_cas8_acq` and the rest),
-/// which this library links from the compiler builtins and does not export.
+/// Symbols this library links from the compiler builtins and does not export, and `lend`: the
+/// address of one by its name, or null.
+#[cfg(any(windows, all(target_os = "linux", target_arch = "aarch64")))]
+macro_rules! lend {
+    ($($name:ident)*) => {
+        extern "C" {
+            $(fn $name();)*
+        }
+        pub fn lend(name: &[u8]) -> *const std::ffi::c_void {
+            $(if name == stringify!($name).as_bytes() {
+                return $name as *const std::ffi::c_void;
+            })*
+            std::ptr::null()
+        }
+    };
+}
+
+/// Windows: the builtins LLVM calls by name for 128-bit integers and `powi` (`__udivti3` and the
+/// rest; the loader's base list holds the same names). No DLL of the system exports them.
+#[cfg(windows)]
+mod builtins {
+    lend! {
+        __powisf2 __powidf2 __divti3 __modti3 __udivti3 __umodti3 __muloti4
+        __floattisf __floattidf __floatuntisf __floatuntidf __fixsfti __fixdfti __fixunssfti __fixunsdfti
+    }
+}
+
+/// Linux on AArch64: the out-of-line atomics rustc calls (`__aarch64_cas8_acq` and the rest).
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod atomics {
-    use std::ffi::c_void;
-
-    macro_rules! lend {
-        ($($name:ident)*) => {
-            extern "C" {
-                $(fn $name();)*
-            }
-            pub fn lend(name: &[u8]) -> *const c_void {
-                $(if name == stringify!($name).as_bytes() {
-                    return $name as *const c_void;
-                })*
-                std::ptr::null()
-            }
-        };
-    }
 
     // Every operation, size and order the builtins define (16 bytes for `cas` only).
     lend! {
