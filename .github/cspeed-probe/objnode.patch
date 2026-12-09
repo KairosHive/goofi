@@ -1,170 +1,203 @@
-diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index 4e0505e..cacc9f9 100644
---- a/objload/src/coff.rs
-+++ b/objload/src/coff.rs
-@@ -470,6 +470,7 @@ pub struct Plan<'a> {
+diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
+index 10ef12b..c9a2c00 100644
+--- a/win/host/src/cfront.rs
++++ b/win/host/src/cfront.rs
+@@ -4,25 +4,50 @@
+ //! `-E`, `-S` and the version probes); a step that links is refused, because the loader links
+ //! objects in memory.
+ //!
+-//! Which compiler (`OBJHOST_CC_MODE`):
+-//!   auto    (default) the machine's own `cc` (`c++`) when PATH has one, on Linux and macOS: today's
+-//!           library on that machine is built by that compiler, so the objects get the same code;
+-//!           else the bundled zig. On Windows always zig: `cl.exe` takes other flags. On macOS
+-//!           only when `xcode-select -p` names a developer directory: without the developer
+-//!           tools `/usr/bin/cc` is a stub that asks the user to install them.
+-//!   zig     the bundled zig (`zig cc`: clang with its own headers), always
+-//!   system  the machine's `cc`; an error when PATH has none
+-//! `OBJHOST_CC_ZIG`: the zig program. `OBJHOST_CC_LOG`: a file that gets one line per call.
++//! One rule on every OS: the bundled zig (`zig cc`: clang with the headers of every target it
++//! carries). The front reads no compiler of the machine, so the code and the bits of a node do
++//! not depend on what the user has installed. `OBJHOST_CC_ZIG`: the zig program.
++//! `OBJHOST_CC_LOG`: a file that gets one line per call.
+ //!
+-//! zig reads `--target` as its own target query and refuses the LLVM triple that the `cc` crate
+-//! gives, so the front maps each Rust target to zig's triple. On Windows zig ships the MinGW-w64
+-//! headers and no Microsoft headers: the default is the MinGW triple (gnu ABI). The two ABIs differ
+-//! only in `long double` on x86-64. `OBJHOST_CC_WINABI=msvc` takes the msvc triple with the
+-//! MinGW-w64 headers on their GCC path (`_MSC_VER` off, `__GNUC__` on).
++//! zig reads `-target` as its own target query and refuses the LLVM triple that the `cc` crate
++//! gives, so the front maps the triple (`SYSTEMS`, `ARCHS`: data, the one thing that differs by
++//! target). The flags are one list for every target (`FLAGS`).
  
- /// The name rustc's thread-local access reads for the module's TLS index.
- const TLS_INDEX: &str = "_tls_index";
-+const IMAGE_BASE: &str = "__ImageBase";
+-use std::path::{Path, PathBuf};
++use std::path::PathBuf;
+ use std::process::Command;
  
- /// The most alignment a node's thread-local data may ask for: what Windows gives a module's
- /// per-thread block (a heap block), and so the runtime's arena.
-@@ -514,6 +515,11 @@ impl<'a> Plan<'a> {
-                     names_index = true;
-                     continue;
-                 }
-+                // r9/Q: the image's own base, which a linker defines and `cl.exe` names for a
-+                // table it indexes (`lea rcx, __ImageBase`); the write binds it to the base.
-+                if symbol.name == IMAGE_BASE {
-+                    continue;
-+                }
-                 let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
-                 if !list.contains(&symbol.name) {
-                     list.push(symbol.name);
-@@ -756,7 +762,7 @@ impl<'a> Plan<'a> {
-                         if symbol.section < 0 {
-                             return Err(format!("a relocation against the absolute symbol `{}`", symbol.name));
-                         }
--                        if symbol.name == "__ImageBase" {
-+                        if symbol.name == IMAGE_BASE {
-                             break Target::Inside(base);
-                         }
-                         if symbol.name == TLS_INDEX {
-@@ -810,8 +816,7 @@ impl<'a> Plan<'a> {
-                                     Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
-                                     Target::Inside(a) => a,
-                                 };
--                                let value = value.wrapping_add(old as u64).wrapping_sub(if kind == arm::ADDR32NB { base } else { 0 });
--                                u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?
-+                                addr32(value, old, (kind == arm::ADDR32NB).then_some(base), symbol.name)?
-                             }
-                             arm::REL32 => {
-                                 let v = (addr as i64).wrapping_add(old as i32 as i64).wrapping_sub(place as i64 + 4);
-@@ -860,7 +865,7 @@ impl<'a> Plan<'a> {
-                             image[site..site + 8].copy_from_slice(&value.wrapping_add(addend).to_le_bytes());
-                         }
-                         REL_ADDR32 | REL_ADDR32NB => {
--                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap()) as u64;
-+                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
-                             let value = match target {
-                                 Target::Inside(a) => a,
-                                 // An unwind handler of the runtime: Windows wants it relative to
-@@ -868,8 +873,7 @@ impl<'a> Plan<'a> {
-                                 Target::Outside(i, a) if kind == REL_ADDR32NB && (symbol.function || section.name.starts_with(".xdata")) => stub(i, a, image),
-                                 Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
-                             };
--                            let value = value.wrapping_add(addend).wrapping_sub(if kind == REL_ADDR32NB { base } else { 0 });
--                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?;
-+                            let value = addr32(value, addend, (kind == REL_ADDR32NB).then_some(base), symbol.name)?;
-                             image[site..site + 4].copy_from_slice(&value.to_le_bytes());
-                         }
-                         REL_REL32..=REL_REL32_5 => {
-@@ -881,7 +885,11 @@ impl<'a> Plan<'a> {
-                                 Target::Outside(i, a) => match reach(a) {
-                                     Ok(v) => v,
-                                     // Only a call or a jump may go through a stub: data must be in reach.
--                                    Err(_) if addend == 0 && (symbol.function || (va > 0 && matches!(image[site - 1], 0xe8 | 0xe9))) => {
-+                                    // r9/Q: a conditional jump (`0f 80` to `0f 8f`) is a tail call
-+                                    // too (LLVM's conditional tail call: zstd's `jne free` with
-+                                    // `-fomit-frame-pointer`), and zig marks no undefined name as a
-+                                    // function.
-+                                    Err(_) if addend == 0 && (symbol.function || branch(image, site)) => {
-                                         let s = stub(i, a, image);
-                                         reach(s).map_err(|_| "a stub out of reach")?
-                                     }
-@@ -931,6 +939,23 @@ impl<'a> Plan<'a> {
++/// One system of the node path. zig's name selects the header set that zig carries for it.
++struct System {
++    /// `std::env::consts::OS` of a host on this system.
++    os: &'static str,
++    /// The system part of a compiler triple, as rustc and the `cc` crate spell it.
++    triples: &'static [&'static str],
++    /// Whether a version after the system part is the oldest OS the code runs on.
++    version: bool,
++    /// zig's name. Linux: glibc. macOS: Apple's SDK headers. Windows: zig carries the MinGW-w64
++    /// headers and no Microsoft headers, so the objects have the gnu ABI, which differs from
++    /// the MSVC ABI only in `long double` on x86-64.
++    zig: &'static str,
++}
++
++const SYSTEMS: &[System] = &[
++    System { os: "linux", triples: &["unknown-linux-gnu"], version: false, zig: "linux-gnu" },
++    System { os: "macos", triples: &["apple-darwin"], version: false, zig: "macos" },
++    System { os: "macos", triples: &["apple-macosx"], version: true, zig: "macos" },
++    System { os: "windows", triples: &["pc-windows-msvc"], version: false, zig: "windows-gnu" },
++];
++
++/// A processor in a compiler triple, and zig's name for it.
++const ARCHS: &[(&str, &str)] = &[("x86_64", "x86_64"), ("aarch64", "aarch64"), ("arm64", "aarch64")];
++
++/// What zig gets before the caller's arguments, for every target: a flag of the caller wins.
++/// - zig makes `__DATE__` and `__TIME__` an error (reproducible builds); gcc, clang and cl warn
++///   at most, and a C library that prints its build date compiles with them (libmimalloc-sys).
++/// - zig compiles a file with `-O0` or no `-O` in its Debug mode: with the undefined-behaviour
++///   sanitizer and the stack protector. No library of the node path has the sanitizer's handlers
++///   (`__ubsan_handle_*`), and none of Windows has the canary (`__stack_chk_*`).
++const FLAGS: &[&str] = &["-Wno-error=date-time", "-fno-sanitize=undefined", "-fno-stack-protector"];
++
+ /// The driver (`cc` or `c++`) when this program was started as the C front.
+ pub fn called_as() -> Option<&'static str> {
+     let first = PathBuf::from(std::env::args_os().next()?);
+@@ -39,96 +64,54 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+     if !compiles {
+         return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
      }
+-    let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
+-    let system = match mode.as_str() {
+-        "zig" => None,
+-        "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
+-        "auto" | "system" => on_path(driver),
+-        other => return Err(format!("goofi cc: OBJHOST_CC_MODE={other}: not auto, zig or system")),
+-    };
+-    if mode == "system" && system.is_none() {
+-        return Err(format!("goofi cc: OBJHOST_CC_MODE=system and PATH has no {driver}"));
+-    }
+-    let (program, argv) = match system {
+-        Some(program) => {
+-            log(&format!("system {}", program.display()));
+-            (program, rest.to_vec())
+-        }
+-        None => {
+-            let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
+-            log(&format!("zig {zig}"));
+-            let mut argv = vec![driver.to_string()];
+-            argv.extend(zig_args(&zig, rest)?);
+-            (PathBuf::from(zig), argv)
+-        }
+-    };
+-    let status = Command::new(&program).args(&argv).status().map_err(|e| format!("goofi cc: {}: {e}", program.display()))?;
++    let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
++    log(&format!("zig {zig}"));
++    let mut argv = vec![driver.to_string()];
++    argv.extend(zig_args(rest)?);
++    let status = Command::new(&zig).args(&argv).status().map_err(|e| format!("goofi cc: {zig}: {e}"))?;
+     Ok(status.code().unwrap_or(1))
  }
  
-+/// r9/Q: whether the `rel32` field at `site` is the target of an x86-64 branch: `call`
-+/// (`e8`), `jmp` (`e9`) or a conditional jump (`0f 80` to `0f 8f`).
-+fn branch(image: &[u8], site: usize) -> bool {
-+    let before = |n: usize| site.checked_sub(n).map(|at| image[at]);
-+    matches!(before(1), Some(0xe8 | 0xe9)) || (before(2) == Some(0x0f) && before(1).is_some_and(|b| b & 0xf0 == 0x80))
-+}
-+
-+/// A 32-bit address field: `target` (relative to `base` for an image-relative one) plus the
-+/// field's addend. The target must fit 32 bits; the addend adds in the field's 32 bits, as
-+/// `link.exe` does. `cl.exe` indexes a table by an image-relative field whose addend can be
-+/// negative (`[rax + rcx*8 + imagerel(table) - 8]`); r9/Q measured one in zstd's compressor.
-+fn addr32(target: u64, addend: u32, base: Option<u64>, name: &str) -> Result<u32, String> {
-+    let at = target.wrapping_sub(base.unwrap_or(0));
-+    let at = u32::try_from(at).map_err(|_| format!("`{name}` does not fit a 32-bit address ({at:#x})"))?;
-+    Ok(at.wrapping_add(addend))
-+}
-+
- /// The distances from the runtime libraries at which an image is placed, nearest first: the
- /// reach of a call, so that every call into the runtime is direct, then the reach of a 32-bit
- /// relative data address (`rel32` on x86-64, and the bound this loader has always used on ARM64,
-@@ -1523,6 +1548,70 @@ mod tests {
-         assert_ne!(reached, target, "the call lands on the veneer");
+-/// The arguments for zig: the `cc` crate's `--target` as zig's triple, always one target. With
+-/// none, zig looks for a system `cc` to find the native C library.
+-fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
+-    let msvc = env("OBJHOST_CC_WINABI").as_deref() == Some("msvc");
+-    let mingw = Path::new(zig).parent().unwrap_or(Path::new(".")).join("lib/libc/include/any-windows-any");
+-    let windows = |arch: &str| -> Vec<String> {
+-        if msvc {
+-            let mut v = vec!["-target".into(), format!("{arch}-windows-msvc"), "-isystem".into(), mingw.display().to_string()];
+-            v.extend(["-U_MSC_VER", "-D__GNUC__=4", "-fgnu89-inline"].map(String::from));
+-            v
+-        } else {
+-            vec!["-target".into(), format!("{arch}-windows-gnu")]
+-        }
+-    };
+-    // zig makes `__DATE__` and `__TIME__` an error (reproducible builds); gcc and clang warn at
+-    // most, and a C library that prints its build date compiles with them (libmimalloc-sys).
+-    // zig compiles a file with `-O0` or no `-O` in its Debug mode: with the undefined-behaviour
+-    // sanitizer and the stack protector, which gcc, clang and cl do not add. No library of the
+-    // node path has the sanitizer's handlers (`__ubsan_handle_*`), and none of Windows has the
+-    // canary (`__stack_chk_*`). Both flags are first: a flag of the build script wins.
+-    let mut out = vec!["-Wno-error=date-time".to_string(), "-fno-sanitize=undefined".to_string()];
+-    let mut target = false;
+-    let mut for_windows = false;
++/// The arguments for zig: `FLAGS`, one target, then the caller's arguments. zig always gets a
++/// target: with none it looks for a system `cc` to find the native C library.
++fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
++    let mut target = host()?;
++    let mut args = Vec::new();
+     for a in rest {
+-        let Some(triple) = a.strip_prefix("--target=") else {
++        match a.strip_prefix("--target=") {
++            Some(triple) => target = zig_target(triple).ok_or_else(|| format!("goofi cc: no header set for --target={triple}"))?,
+             // A cl.exe flag that build scripts add for MSVC targets, in clang's spelling.
+-            out.push(if a == "/source-charset:utf-8" { "-finput-charset=UTF-8".into() } else { a.clone() });
+-            continue;
+-        };
+-        target = true;
+-        for_windows = triple.contains("windows");
+-        match triple {
+-            "x86_64-unknown-linux-gnu" => out.extend(["-target", "x86_64-linux-gnu"].map(String::from)),
+-            "aarch64-unknown-linux-gnu" => out.extend(["-target", "aarch64-linux-gnu"].map(String::from)),
+-            "x86_64-pc-windows-msvc" => out.extend(windows("x86_64")),
+-            "aarch64-pc-windows-msvc" => out.extend(windows("aarch64")),
+-            t if t.starts_with("arm64-apple-macosx") || t == "aarch64-apple-darwin" => out.extend(["-target", "aarch64-macos"].map(String::from)),
+-            t if t.starts_with("x86_64-apple-macosx") || t == "x86_64-apple-darwin" => out.extend(["-target", "x86_64-macos"].map(String::from)),
+-            t => return Err(format!("goofi cc: no header set for --target={t}")),
++            None if a == "/source-charset:utf-8" => args.push("-finput-charset=UTF-8".to_string()),
++            None => args.push(a.clone()),
+         }
      }
+-    if !target {
+-        let host = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+-        let os = if cfg!(windows) { "windows-gnu" } else if cfg!(target_os = "macos") { "macos" } else { "linux-gnu" };
+-        out.splice(2..2, ["-target".to_string(), format!("{host}-{os}")]);
+-        for_windows = cfg!(windows);
+-    }
+-    if for_windows {
+-        out.insert(2, "-fno-stack-protector".to_string());
+-    }
++    let mut out: Vec<String> = FLAGS.iter().map(|f| f.to_string()).collect();
++    out.extend(["-target".to_string(), target]);
++    out.extend(args);
+     Ok(out)
+ }
  
-+    /// r9/Q (run 48258434283): zig's C objects name an undefined function with no function
-+    /// type, and LLVM ends a function with a conditional tail call (`jne free`). A `call`, a
-+    /// `jmp` and a conditional jump to a name more than 2 GiB away go through one stub; a data
-+    /// address of it (`lea`) is refused.
-+    #[test]
-+    fn x86_64_branches_to_a_far_name_take_a_stub() {
-+        let far = 0x1000_0000u64;
-+        let base = 0x7ff8_1000_0000u64;
-+        let link = |code: &[u8], sites: &[u32]| {
-+            let relocs: Vec<(u32, u32, u16)> = sites.iter().map(|at| (*at, 1, REL_REL32)).collect();
-+            let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, code, &relocs)], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
-+            let plan = Plan::new(&[&object]).expect("the plan");
-+            let mut image = vec![0u8; plan.size()];
-+            plan.write(base, &mut image, &mut |name| (name == "free").then_some((far, false))).map(|l| (l.stats.stubs, image))
-+        };
-+        // jne free; call free; jmp free
-+        let code = [0x0f, 0x85, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0];
-+        let (stubs, image) = link(&code, &[2, 7, 12]).expect("three branches link");
-+        assert_eq!(stubs, 1);
-+        let reached: Vec<u64> = [2usize, 7, 12].iter().map(|at| (base as i64 + *at as i64 + 4 + i32::from_le_bytes(image[*at..*at + 4].try_into().unwrap()) as i64) as u64).collect();
-+        assert!(reached.iter().all(|r| *r == reached[0] && *r != far), "each branch lands on the one stub: {reached:x?}");
-+        let stub = (reached[0] - base) as usize;
-+        assert_eq!(u64::from_le_bytes(image[stub + 8..stub + 16].try_into().unwrap()), far, "the stub jumps to `free`");
-+        // lea rax, [rip + free]: an address of data must be in reach.
-+        let err = link(&[0x48, 0x8d, 0x05, 0, 0, 0, 0], &[3]).map(|_| ()).unwrap_err();
-+        assert!(err.contains("not a call target"), "{err}");
+-/// Whether macOS has its developer tools: `xcode-select -p` names a directory that exists.
+-fn developer_tools() -> bool {
+-    Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success() && Path::new(String::from_utf8_lossy(&o.stdout).trim()).is_dir())
++/// zig's target for a compiler triple: `arm64-apple-macosx11.0` is `aarch64-macos.11.0`.
++fn zig_target(triple: &str) -> Option<String> {
++    let (arch, rest) = triple.split_once('-')?;
++    let arch = ARCHS.iter().find(|(name, _)| *name == arch)?.1;
++    SYSTEMS.iter().find_map(|system| {
++        let version = system.triples.iter().find_map(|t| rest.strip_prefix(t))?;
++        let plain = version.is_empty();
++        let numbered = system.version && version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
++        (plain || numbered).then(|| format!("{arch}-{}{}{version}", system.zig, if plain { "" } else { "." }))
++    })
+ }
+ 
+-/// The first `name` program on PATH that is not this program.
+-fn on_path(name: &str) -> Option<PathBuf> {
+-    let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+-    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|p| p.is_file() && p.canonicalize().ok() != me)
++/// zig's target for the machine this program runs on: what a call with no `--target` compiles for.
++fn host() -> Result<String, String> {
++    let (arch, os) = (std::env::consts::ARCH, std::env::consts::OS);
++    let arch = ARCHS.iter().find(|(name, _)| *name == arch);
++    let system = SYSTEMS.iter().find(|system| system.os == os);
++    match (arch, system) {
++        (Some((_, arch)), Some(system)) => Ok(format!("{arch}-{}", system.zig)),
++        _ => Err(format!("goofi cc: no header set for this machine ({}-{os})", std::env::consts::ARCH)),
 +    }
-+
-+    /// r9/Q: `cl.exe` names the image's base for a table it indexes (`lea rcx, __ImageBase`). The
-+    /// loader defines it: it is no undefined name, and the reference reads the base.
-+    #[test]
-+    fn the_image_base_is_the_loaders_own_name() {
-+        let base = 0x7ff8_1000_0000u64;
-+        // lea rcx, [rip + __ImageBase]
-+        let code = [0x48, 0x8d, 0x0d, 0, 0, 0, 0];
-+        let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, &code, &[(3, 1, REL_REL32)])], &[("entry", 1, CLASS_EXTERNAL), ("__ImageBase", 0, CLASS_EXTERNAL)]);
-+        let plan = Plan::new(&[&object]).expect("the plan");
-+        assert_eq!(plan.undefined().collect::<Vec<_>>(), Vec::<&str>::new());
-+        let mut image = vec![0u8; plan.size()];
-+        plan.write(base, &mut image, &mut |_| None).expect("the image");
-+        assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
-+    }
-+
-+    /// r9/Q: an image-relative field with a negative addend (`cl.exe`'s index into a table, run
-+    /// 48263204345) adds in its 32 bits.
-+    #[test]
-+    fn an_image_relative_field_takes_a_negative_addend() {
-+        let base = 0x7ff8_1000_0000u64;
-+        // mov rax, [rax + rcx*8 + imagerel(table) - 8]
-+        let code = [0x48, 0x8b, 0x84, 0xc8, 0xf8, 0xff, 0xff, 0xff];
-+        let table = [7u8; 32];
-+        let object = object(
-+            MACHINE_AMD64,
-+            &[Sec(".text", TEXT, &code, &[(4, 1, REL_ADDR32NB)]), Sec(".rdata", 0x40 | 0x4000_0000 | 0x40_0000, &table, &[])],
-+            &[("entry", 1, CLASS_EXTERNAL), ("table", 2, CLASS_EXTERNAL)],
-+        );
-+        let plan = Plan::new(&[&object]).expect("the plan");
-+        let mut image = vec![0u8; plan.size()];
-+        plan.write(base, &mut image, &mut |_| None).expect("the image");
-+        let field = u32::from_le_bytes(image[4..8].try_into().unwrap());
-+        let table_at = image.windows(32).position(|w| w == table).expect("the table is loaded") as u32;
-+        assert_eq!(field, table_at.wrapping_sub(8));
-+    }
-+
-     /// x86-64 keeps its one window: a `rel32` call reaches 2 GiB, so the image placed there
-     /// already calls the runtime directly.
-     #[test]
+ }
+ 
+ fn env(name: &str) -> Option<String> {

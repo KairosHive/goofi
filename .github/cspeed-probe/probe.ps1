@@ -1,23 +1,20 @@
-# r9/Q and r10/Q: why C code of a dependency is slower on Windows x64 as zig objects linked in
-# memory than as today's DLL that cargo and MSVC build, and which rule of the C front closes the
-# gap with the bundled zig alone. A study, not a gate.
+# r11/W: the C code of a node's dependencies on Windows: ONE rule, the bundled zig. The Linux and
+# macOS side is probe.sh. A study, not a gate.
 #
-# The probe copies .github/sac-probe/objnode, applies objnode.patch (the proposed change) and then
-# probe.patch (probe tooling: `objhost xbench`, inputs 7 and 8 of the C bundle, the front's probe
-# mode `clang`) to the copy, builds the host and the runtime with c-glue, and builds the C bundle
+# The probe copies .github/sac-probe/objnode, applies objnode.patch (the proposed change: the C
+# front with one rule) and probe.patch (probe tooling: `objhost xbench`, inputs 7 and 8 of the C
+# bundle) to the copy, builds the host and the runtime with c-glue, and builds the C bundle
 # (deps/cbundle: zstd-sys and soxr-sys) in several forms. `objhost xbench` times the forms in one
 # process, one call of each per round, the order rotated each round, against the first form:
 # today's DLL. Every line is a ratio of medians to that DLL. A control form is the same DLL with
-# 5 % more work (input n+1 of n = 20): a ratio is believed only when the control reads 1.04 to
-# 1.06 in the same run.
+# 5 % more work (input n+1 of n = 20): a ratio is believed only when the control reads 1.03 to
+# 1.07 in the same run.
 #
 # Forms:
-#   lib          today's form: plain cargo, MSVC cl.exe and link.exe, +crt-static
-#   lib2         a copy of the same DLL file (A/A: the ratio must be 1.00)
-#   dll-clangcl  plain cargo with CC=clang-cl (the runner's LLVM), link.exe: a reference
-#   obj-zig      the object form: wrapped cargo, goofi-cc with zig, linked in memory
-#   obj-zig-*    the same with one difference in CFLAGS (see the list below)
-#   obj-clang    goofi-cc mode `clang`: the runner's clang with zig's arguments and headers
+#   lib             today's form: plain cargo, MSVC cl.exe and link.exe, +crt-static
+#   lib2            a copy of the same DLL file (A/A: the ratio must be 1.00)
+#   obj-zig         THE RULE: wrapped cargo, goofi-cc (the bundled zig), linked in memory
+#   obj-zig-srcfix  the same with line 108 of zstd's bits.h also accepting `_WIN64` (r10/Q)
 # -Part names the job: a and b on two x64 machines, arm on Windows on Arm.
 param([string]$Part = 'a')
 
@@ -95,22 +92,18 @@ function Prep {
 }
 
 function Clear-Build {
-    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANG, Env:\OBJHOST_CC_CLANGRES, Env:\OBJHOST_CC_MIX, Env:\OBJHOST_CC_MIXWITH, Env:\OBJHOST_CC_MIXFLAGS, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\CFLAGS, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
 }
 
-# The front's environment: the compiler mode, zig's extra flags.
-function Front-Env([string]$name, [string]$mode, [string]$cflags, [string]$winabi) {
+# The front's environment for build `$name`; `$cflags`: zig's extra flags.
+function Front-Env([string]$name, [string]$cflags) {
     $env:CC = "$bin\goofi-cc.exe"
     $env:CXX = "$bin\goofi-c++.exe"
     $env:AR = "$zig lib"
     $env:OBJHOST_CC_ZIG = $zig
     $env:OBJHOST_CC_LOG = "$w\$name.cc.log"
-    if ($mode) { $env:OBJHOST_CC_MODE = $mode }
     # cargo's `cc` crate puts CFLAGS after its own flags, for every compiler.
     if ($cflags) { $env:CFLAGS = $cflags }
-    if ($winabi) { $env:OBJHOST_CC_WINABI = $winabi }
-    $env:OBJHOST_CC_CLANG = $clang
-    $env:OBJHOST_CC_CLANGRES = $clangres
     $env:ZIG_GLOBAL_CACHE_DIR = "$w\$name-zc"
     $env:ZIG_LOCAL_CACHE_DIR = "$w\$name-zc"
 }
@@ -123,8 +116,8 @@ function Report-Build([string]$name, [int]$code, [datetime]$t) {
     }
 }
 
-# Wrapped cargo: objects linked in memory (`$w\$name-node`).
-function Build-Obj([string]$name, [string]$mode, [string]$cflags, [string]$winabi) {
+# Wrapped cargo: objects linked in memory (`$w\$name-node`). `$bundle`: a directory of deps.
+function Build-Obj([string]$name, [string]$cflags, [string]$bundle = 'cbundle') {
     $t = Get-Date
     $env:CARGO_HOME = "$w\home"
     $env:CARGO_TARGET_DIR = "$w\$name"
@@ -136,8 +129,8 @@ function Build-Obj([string]$name, [string]$mode, [string]$cflags, [string]$winab
     $env:OBJHOST_WRAP_PM = "$w\pm"
     $env:OBJHOST_WRAP_NODE = "$w\$name-node"
     $env:OBJHOST_WRAP_LOG = "$w\$name.wrap.log"
-    Front-Env $name $mode $cflags $winabi
-    & cargo build --release --offline --locked --manifest-path "$on\deps\cbundle\Cargo.toml" 2>"$w\$name.log" | Out-Null
+    Front-Env $name $cflags
+    & cargo build --release --offline --locked --manifest-path "$on\deps\$bundle\Cargo.toml" 2>"$w\$name.log" | Out-Null
     $code = $LASTEXITCODE
     Clear-Build
     Report-Build $name $code $t
@@ -170,22 +163,12 @@ function Started([datetime]$since) {
     "programs started: $($groups -join ', '); a linker $($links.Count)$(if ($links) { ' (' + ($links -join ' | ') + ')' })"
 }
 
-# Plain cargo and link.exe: a DLL (`$w\$name\release\probe_cbundle.dll`). `$cc`: none (cargo's
-# own choice, MSVC), `zig` (goofi-cc in zig mode; the linker takes MinGW's stack probe as MSVC's,
-# the same contract, as the runtime's lend does), or a program. `$lld`: rust-lld links in place
-# of link.exe (run 48257361236: link.exe 14.29 calls the codeview of zig's soxr.o corrupt, LNK1143).
-function Build-Lib([string]$name, [string]$cc, [bool]$lld = $false) {
+# Plain cargo, cl.exe and link.exe: a DLL (`$w\$name\release\probe_cbundle.dll`).
+function Build-Lib([string]$name) {
     $t = Get-Date
     $env:CARGO_HOME = "$w\home"
     $env:CARGO_TARGET_DIR = "$w\$name"
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
-    if ($lld) { $env:RUSTFLAGS += ' -C linker=rust-lld' }
-    if ($cc -eq 'zig') {
-        Front-Env $name 'zig' '' ''
-        $env:RUSTFLAGS += ' -C link-arg=/alternatename:___chkstk_ms=__chkstk'
-    } elseif ($cc) {
-        $env:CC = $cc
-    }
     & cargo build --release --offline --locked --manifest-path "$on\deps\cbundle\Cargo.toml" 2>"$w\$name.log" | Out-Null
     $code = $LASTEXITCODE
     Clear-Build
@@ -207,45 +190,33 @@ function Xbench([string]$row, [string]$in, [string]$control, [string[]]$forms) {
     }
 }
 
-# One compile of the C front and of clang-cl as cargo's `cc` crate ran it (its `running:` line),
-# again with `-###`: the cc1 line of each, for zstd's double-fast strategy (level 3).
-function Cc1([string]$name, [string]$file) {
-    $out = Get-ChildItem "$w\$name\release\build" -Recurse -Filter output -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'zstd-sys' } | Select-Object -First 1
-    $line = if ($out) { Get-Content $out.FullName | Where-Object { $_ -match '^running: ' -and $_ -match [regex]::Escape($file) } | Select-Object -First 1 }
-    if ($line) {
-        $parts = @([regex]::Matches($line, '"((?:[^"\\]|\\.)*)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' -replace '\\"', '"' })
-    } else {
-        # No `running:` line: the flags that the cc crate gives a GNU-like compiler and clang-cl.
-        $lib = (Get-ChildItem "$w\home\registry\src" -Directory -Recurse -Filter 'zstd-sys-*' | Select-Object -First 1).FullName + '\zstd\lib'
-        $src = "$lib\compress\$file"
-        $parts = if ($name -like 'obj-*') { @("$bin\goofi-cc.exe", '-O3', '-ffunction-sections', '-fdata-sections', '-m64', '--target=x86_64-pc-windows-msvc', "-I$lib", "-I$lib\common", '-DZSTD_MULTITHREAD=0', '-o', "$w\cc1.o", '-c', $src) } else { @('C:\Program Files\LLVM\bin\clang-cl.exe', '-nologo', '-MT', '-O2', '-Z7', '-Brepro', '-m64', '--target=x86_64-pc-windows-msvc', "-I$lib", "-I$lib\common", "-Fo$w\cc1.o", '-c', '--', $src) }
-        Say "[cc1 $name] no running: line; the flags are the probe's own"
+# Five runs of `$body`: each distinct answer with its count.
+function Five([string]$label, [scriptblock]$body) {
+    $answers = foreach ($n in 1..5) {
+        $global:LASTEXITCODE = $null
+        try {
+            $text = (& $body 2>&1 | Out-String).Trim() -replace '\s*\r?\n\s*', ' '
+            "exit=$LASTEXITCODE :: $text"
+        } catch {
+            "REFUSED :: $($_.Exception.Message)"
+        }
     }
-    Say "[cc1 $name] cc crate: $($parts -join ' ')"
-    $program = $parts[0]
-    $rest = @('-###') + @($parts[1..($parts.Count - 1)])
-    Front-Env "$name-cc1" $(if ($name -like 'obj-zig*') { 'zig' } else { '' }) '' ''
-    $saved = Get-Location
-    if ($out) { Set-Location ($out.Directory.FullName) }
-    $text = & $program @rest 2>&1 | ForEach-Object { "$_" }
-    Set-Location $saved
-    Clear-Build
-    $cc1 = $text | Where-Object { $_ -match '-cc1' } | Select-Object -First 1
-    Say "[cc1 $name] $cc1"
+    $answers | Group-Object | ForEach-Object { Say "[$label] x$($_.Count) $($_.Name)" }
 }
 
 Prep
-$clang = 'C:\Program Files\LLVM\bin\clang.exe'
-$clangres = if (Test-Path $clang) { "$((& $clang -print-resource-dir).Trim())\include" } else { '' }
-Say "clang: $clang resource include $clangres"
-Build-Lib 'lib' ''
+$triple = ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
+$h = "$bin\objhost.exe"
+$rt = "$bin\probe_rt.dll"
+$grant = 'environment,time,stdio'
+Build-Lib 'lib'
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-# Run 48293625342: zstd bits.h takes `__builtin_ctzll` only with `__LP64__`, which no Windows
-# compiler defines. Here: the exact source edit, bits.h line 108 also accepting `_WIN64`, for every
-# zstd file by the bundled zig with today's front flags. The registry copy is changed after the
-# other forms are built and is put back after this one.
 $forms = @('obj-zig')
-Build-Obj 'obj-zig' 'zig' '' ''
+Build-Obj 'obj-zig' ''
+# Run 48295710227: zstd bits.h takes `__builtin_ctzll` only with `__LP64__`, which no Windows
+# compiler defines. The form obj-zig-srcfix has the exact source edit, bits.h line 108 also
+# accepting `_WIN64`. The registry copy is changed after the other forms are built and is put back
+# after this one.
 $bits = Get-ChildItem "$w\home\registry\src" -Recurse -Filter bits.h -File | Where-Object { $_.FullName -match 'zstd-sys-[^\\]+\\zstd\\lib\\common\\bits\.h$' } | Select-Object -First 1
 $old = '#elif defined(__GNUC__) && (__GNUC__ >= 4) && defined(__LP64__)'
 $new = '#elif defined(__GNUC__) && (__GNUC__ >= 4) && (defined(__LP64__) || defined(_WIN64))'
@@ -259,7 +230,7 @@ if ($bits) {
         $edited = $text.Replace($old, $new)
         [IO.File]::WriteAllBytes($bits.FullName, [Text.Encoding]::GetEncoding(28591).GetBytes($edited))
         Say "[srcfix] bits.h sha256 before $((Get-FileHash -InputStream ([IO.MemoryStream]::new($orig))).Hash) after $((Get-FileHash $bits.FullName).Hash); line 108 now: $(([IO.File]::ReadAllLines($bits.FullName))[107])"
-        Build-Obj 'obj-zig-srcfix' 'zig' '' ''
+        Build-Obj 'obj-zig-srcfix' ''
         [IO.File]::WriteAllBytes($bits.FullName, $orig)
         Say "[srcfix] bits.h put back: sha256 $((Get-FileHash $bits.FullName).Hash)"
         $forms += 'obj-zig-srcfix'
@@ -271,5 +242,58 @@ foreach ($f in $forms) {
         Say "[node $f] $($o.Count) files, $(($o | Measure-Object Length -Sum).Sum) bytes"
     }
 }
+
+# The study bundles with the one rule: they build and answer.
+Say '==== the study bundles with the one rule ===='
+$node = "$w\obj-zig-node"
+foreach ($t in 0, 1, 3) {
+    Five "cbundle: grant $grant, test $t" { & $h sys - $grant $rt $node $t }
+}
+Five 'cbundle: BROKEN grant time,stdio' { & $h sys - 'time,stdio' $rt $node 0 }
+$env:OBJHOST_CC_ZIG = $zig
+Five 'goofi-cc: BROKEN asked to link' { & "$bin\goofi-cc.exe" -o "$w\linked.exe" "$on\deps\ckernel\ckernel.c" }
+Five 'goofi-cc: BROKEN a target with no header set' { & "$bin\goofi-cc.exe" '--target=riscv64gc-unknown-linux-gnu' -c "$on\deps\ckernel\ckernel.c" -o "$w\riscv.o" }
+Clear-Build
+# The C kernel: one C file with no header (one goofi-cc call), its Rust side (an rlib), the node.
+$ck = "$w\ck"
+$ckr = "$w\ck-rlib"
+New-Item -ItemType Directory -Force $ck, $ckr | Out-Null
+$tag = & $h tag $rt
+$ckSrc = "$on\deps\ckernel" -replace '\\', '/'
+$text = (Get-Content -Raw "$on\deps\ckernel\ckernel_wrap.rs").Replace('probe_rt_tag_BUILD', $tag) -replace '#\[path = "(?![A-Za-z]:|/)', "#[path = `"$ckSrc/"
+Set-Content "$w\ck.wrap.rs" $text
+& rustc --edition 2021 --crate-name ckernel --crate-type rlib --emit=link -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C embed-bitcode=no -C extra-filename=-local -C target-feature=+crt-static --out-dir $ckr "$on\deps\ckernel\lib.rs"
+Say "ckernel: one rustc call, the Rust side to an rlib: exit=$LASTEXITCODE"
+$sdkFile = (Get-ChildItem "$w\sdk" -Filter 'libprobe_sdk-*.rlib' | Select-Object -First 1).FullName
+& rustc --edition 2021 --crate-name ck --crate-type cdylib --emit=obj -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C target-feature=+crt-static --extern "probe_sdk=$sdkFile" -L "dependency=$w\sdk" --extern "ckernel=$ckr\libckernel-local.rlib" -L "dependency=$ckr" --out-dir $ck "$w\ck.wrap.rs"
+Say "ckernel: one rustc call, the node against the rlib: exit=$LASTEXITCODE"
+Front-Env 'ck' ''
+Five 'ckernel: goofi-cc, the C kernel to one object' { & "$bin\goofi-cc.exe" "--target=$triple" -O2 -c "$on\deps\ckernel\ckernel.c" -o "$ck\ckernel.o" }
+Clear-Build
+Copy-Item "$ckr\libckernel-local.rlib" $ck -Force
+Five 'ckernel: grant none, the C kernel linked in memory' { & $h sys - none $rt $ck }
+New-Item -ItemType Directory -Force "$ck-noc" | Out-Null
+Copy-Item "$ck\*" "$ck-noc" -Force
+Remove-Item "$ck-noc\ckernel.o" -Force -ErrorAction SilentlyContinue
+Five 'ckernel: BROKEN the node without its C object' { & $h sys - none $rt "$ck-noc" }
+# The bundle with a build script (crossbeam-utils), built with the front in its environment.
+$env:CARGO_HOME = "$w\home"
+& cargo fetch --locked --manifest-path "$on\deps\scriptbundle\Cargo.toml" 2>&1 | Select-Object -Last 1 | ForEach-Object { Say "fetch scriptbundle: $_" }
+Remove-Item Env:\CARGO_HOME
+Build-Obj 'script' '' 'scriptbundle'
+Five 'scriptbundle: the node' { & $h obj $rt "$w\script-node" }
+
+# The bits: the objects of zig against the DLL of MSVC.
+Say '==== the answers: zig objects against the DLL of MSVC ===='
+$lib = "$w\lib\release\probe_cbundle.dll"
+Five 'ccompare: test 6 (the whole soxr output)' { & $h ccompare - $grant $rt $node $lib 6 }
+Five 'ccompare: test 1 (soxr: count, three samples, the peak)' { & $h ccompare - $grant $rt $node $lib 1 }
+Five 'ccompare: test 0 (zstd: integers)' { & $h ccompare - $grant $rt $node $lib 0 }
+Five 'ccompare: test 6 with bound 0 (ROUNDING then reads DIFFERENT)' { & $h ccompare - $grant $rt $node $lib 6 0 }
+
+Say '==== the rows ===='
 Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' $forms
 Xbench 'zstd one context 8,20 (control 8,21)' '8,20' '8,21' $forms
+Xbench 'soxr 5,20 (control 5,21)' '5,20' '5,21' $forms
+Xbench 'rust part 7,20 (control 7,21)' '7,20' '7,21' $forms
+Say 'probe: done'
