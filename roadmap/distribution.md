@@ -478,8 +478,7 @@ Loader and nodes:
   grant and answer as today's library (under both policy stages on Windows); every C name the
   gate allows has an address or a stated reason; a bundle that reaches a bounded name loads
   with grant `none`. On Windows the checked module lookup refuses another module, another
-  export, the program's own module and an ordinal, each with its reason; these four ran 4
-  times a stage, not 5, by a defect of the fixture (a loop variable), to correct.
+  export, the program's own module and an ordinal, each with its reason.
 - Crates that still ask `system`: socket2 and mio (sockets and the poll of the system), a
   serial port crate on macOS and Windows (a device crate; the device grant is its place),
   console colours on Windows (env_logger), libc++'s atomic wait and `sysctl` on macOS (faer,
