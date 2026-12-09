@@ -24,6 +24,7 @@ jobs:
         include:
           - { os: windows-2025, part: a }
           - { os: windows-2025, part: b }
+          - { os: windows-11-arm, part: arm }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
