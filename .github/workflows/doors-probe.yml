@@ -21,7 +21,9 @@ name: Doors probe
 #             need no new hook against update-base (each must fail 5 of 5), and what the opener
 #             of the system does with the page of a start from an icon (an observation)
 #   cost      on each OS: a durable apply of 20000 files of real sizes, five times in each form
-#             of the flush; three jobs on Windows, where the form of round 12 takes minutes
+#             of the flush. On Windows the form of round 12 takes 2 to 5 minutes for one apply
+#             and the low priority of a thread as long: run 48374564842 measured both, with the
+#             call that leaves the cache of the drive alone; they are not run again
 #   matrix    every case of the kill-point matrix against update-copy, five times, on each OS;
 #             five jobs on Windows, where a case takes longer
 #   mac       all of the above and the door of macOS, in one job
@@ -107,13 +109,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, forms: 'round12,after-1,after-8,split-1,split-8,split-32,low,none' }
-          - { os: windows-2025, forms: 'round12' }
-          - { os: windows-2025, forms: 'after-1,after-8,none' }
-          - { os: windows-2025, forms: 'split-1,split-8,split-32,low' }
-          - { os: windows-11-arm, forms: 'round12' }
-          - { os: windows-11-arm, forms: 'after-1,after-8,none' }
-          - { os: windows-11-arm, forms: 'split-1,split-8,split-32,low' }
+          - { os: ubuntu-latest, forms: 'round12,after-1,after-8,split-1,split-8,split-32,none' }
+          - { os: windows-2025, forms: 'split-1,split-8,split-32,none' }
+          - { os: windows-11-arm, forms: 'split-1,split-8,split-32,none' }
     name: cost (${{ matrix.os }}, ${{ matrix.forms }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

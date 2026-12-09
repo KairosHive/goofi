@@ -11,7 +11,7 @@ index e8c88cf..92cca75 100644
  ]
  
 diff --git a/.github/sac-probe/update/crates/app/src/main.rs b/.github/sac-probe/update/crates/app/src/main.rs
-index cdd7b6b..06deae7 100644
+index cdd7b6b..5563b4d 100644
 --- a/.github/sac-probe/update/crates/app/src/main.rs
 +++ b/.github/sac-probe/update/crates/app/src/main.rs
 @@ -1,7 +1,13 @@
@@ -176,7 +176,7 @@ index cdd7b6b..06deae7 100644
 +        if let Some(runs) = app.root.sessions().ok().and_then(|all| all.into_iter().find(|s| s.port == port)) {
 +            // The defect `second-refused`: a second start from an icon is a refusal.
 +            if opens && !fault::broken("second-refused") && page::open(&page::url(port)).is_ok() {
-+                eprintln!("goofi {} already runs: its page {} is open.", runs.version, page::url(port));
++                eprintln!("goofi {} already runs: the browser was asked to open its page {}.", runs.version, page::url(port));
 +                return 0;
              }
 -            Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -511,7 +511,7 @@ index 935c16f..a658d6f 100644
 +[target.'cfg(unix)'.dependencies]
 +libc = "0.2"
 diff --git a/.github/sac-probe/update/crates/matrix/src/lib.rs b/.github/sac-probe/update/crates/matrix/src/lib.rs
-index 2e08a7b..46eb485 100644
+index 2e08a7b..63ddd59 100644
 --- a/.github/sac-probe/update/crates/matrix/src/lib.rs
 +++ b/.github/sac-probe/update/crates/matrix/src/lib.rs
 @@ -12,6 +12,10 @@
@@ -902,7 +902,7 @@ index 2e08a7b..46eb485 100644
  fn killed_twice(run: &mut Run) -> Result<String, String> {
      run.install()?;
      run.apply(V1, "v2")?;
-@@ -592,10 +810,87 @@ fn killed_twice(run: &mut Run) -> Result<String, String> {
+@@ -592,10 +810,88 @@ fn killed_twice(run: &mut Run) -> Result<String, String> {
          let launcher = run.serve("v2", &[(KILL, "trial-begun")])?;
          run.killed(launcher, "trial-begun")?;
          run.exited(launcher)?;
@@ -966,15 +966,16 @@ index 2e08a7b..46eb485 100644
 +    run.settled(V2, V1, V2)
 +}
 +
-+/// The system refuses to run the program of the version at its trial: the file is not a program
-+/// any more (64 zero bytes stand for a file that another program changed or holds back). No
-+/// process of the version ran, so the launcher saw nothing of the version: no verdict. The start
-+/// serves the version before, and the page asks. "Discard" removes the version.
++/// The system refuses to run the program of the version at its trial (`os::unrunnable`: this
++/// stands for a file that another program changed or holds back, or that a policy of the system
++/// does not let run). No process of the version ran, so the launcher saw nothing of the version:
++/// no verdict. The start serves the version before, and the page asks. "Discard" removes the
++/// version.
 +fn spawn_refused(run: &mut Run) -> Result<String, String> {
 +    run.install()?;
 +    run.apply(V1, "v2")?;
 +    let program = run.root.version(V2).join(exe(PROGRAM));
-+    fs::write(&program, [0u8; 64]).map_err(|e| format!("change the program of {V2}: {e}"))?;
++    os::unrunnable(&program).map_err(|e| format!("change the program of {V2}: {e}"))?;
 +    let launcher = run.asks(V2, V1, &[])?;
 +    if !run.log(launcher).contains("the system refused to run version") {
 +        return Err(format!("the launcher does not say that the system refused the program; {}", run.evidence()));
@@ -990,7 +991,7 @@ index 2e08a7b..46eb485 100644
  /// The measured defect. The button applies 2.0.0; the launcher dies right after it started the
  /// version, which lives on, serves and holds the port. A second launcher starts on that port.
  fn second_start(run: &mut Run) -> Result<String, String> {
-@@ -677,6 +972,9 @@ fn ready_while_going_back(run: &mut Run) -> Result<String, String> {
+@@ -677,6 +973,9 @@ fn ready_while_going_back(run: &mut Run) -> Result<String, String> {
      version.reached(run, "ready-bound")?;
      let _ = run.launchers[first].kill();
      let _ = run.launchers[first].wait();
@@ -1000,7 +1001,7 @@ index 2e08a7b..46eb485 100644
      let [hold, file] = launcher.faults("abandon-decided");
      run.serve("v2", &[hold, file, (KILL, "serve-begun")])?;
      launcher.reached(run, "abandon-decided")?;
-@@ -726,15 +1024,28 @@ fn write_refused(run: &mut Run, point: &str) -> Result<String, String> {
+@@ -726,15 +1025,28 @@ fn write_refused(run: &mut Run, point: &str) -> Result<String, String> {
      run.settled(V2, V1, V2)
  }
  
@@ -1032,7 +1033,7 @@ index 2e08a7b..46eb485 100644
  }
  
  /// The pending record of a 2.0.0 that ends at its start cannot be removed. The launcher must
-@@ -804,6 +1115,25 @@ fn stop_while_restarting(run: &mut Run) -> Result<String, String> {
+@@ -804,6 +1116,25 @@ fn stop_while_restarting(run: &mut Run) -> Result<String, String> {
      run.settled(V2, V1, V2)
  }
  
@@ -1050,15 +1051,15 @@ index 2e08a7b..46eb485 100644
 +    hold.reached(run, "ready-bound")?;
 +    os::ask(&run.launchers[launcher], Stop::Interrupt)?;
 +    run.wait("the launcher ends or decides", |run| run.ended(launcher) || !run.waits(V2))?;
-+    run.exited(launcher)?;
 +    run.on_trial(V2, V1)?;
++    run.exited(launcher)?;
 +    run.settled(V2, V1, V2)
 +}
 +
  /// `goofi --version` is the first start after an update: the version prints and ends with
  /// success, before any ready report. That says nothing about whether the version serves.
  fn prints_and_ends(run: &mut Run) -> Result<String, String> {
-@@ -869,20 +1199,80 @@ fn second_goofi(run: &mut Run) -> Result<String, String> {
+@@ -869,20 +1200,80 @@ fn second_goofi(run: &mut Run) -> Result<String, String> {
      run.settled(V2, V1, V2)
  }
  
@@ -1149,7 +1150,7 @@ index 2e08a7b..46eb485 100644
      let (code, answer) = run.command_line("v2bad", &["update", "cancel"])?;
      if code != 0 || run.something_waits() || run.root.version(V2).exists() {
          return Err(format!("`goofi update cancel` ended with {code} and said `{answer}`; {}", run.evidence()));
-@@ -893,10 +1283,7 @@ fn cancel_after_dead_starts(run: &mut Run) -> Result<String, String> {
+@@ -893,10 +1284,7 @@ fn cancel_after_dead_starts(run: &mut Run) -> Result<String, String> {
      }
      let state = run.settled(V1, V1, V2)?;
      run.failure(V2, "cancelled")?;
@@ -1161,7 +1162,7 @@ index 2e08a7b..46eb485 100644
  }
  
  /// The user cancels while a process of the version still runs: it outlived its launcher and
-@@ -941,6 +1328,170 @@ fn cancel_from_the_page(run: &mut Run) -> Result<String, String> {
+@@ -941,6 +1329,170 @@ fn cancel_from_the_page(run: &mut Run) -> Result<String, String> {
      run.settled(V1, V1, V2)
  }
  
@@ -1332,7 +1333,7 @@ index 2e08a7b..46eb485 100644
  /// How a record cannot be read.
  #[derive(Clone, Copy, PartialEq)]
  enum Unread {
-@@ -1015,7 +1566,8 @@ fn mark_unreadable(run: &mut Run) -> Result<String, String> {
+@@ -1015,7 +1567,8 @@ fn mark_unreadable(run: &mut Run) -> Result<String, String> {
      if !run.log(launcher).contains("does not know whether") || run.serves().as_deref() != Some(V2) {
          return Err(format!("LOST: the launcher judged a version whose mark it could not read; {}", run.evidence()));
      }
@@ -1342,7 +1343,7 @@ index 2e08a7b..46eb485 100644
      fs::remove_dir(&mark).and_then(|()| fs::rename(&kept, &mark)).map_err(|e| format!("give the mark back: {e}"))?;
      run.settled(V2, V1, V2)
  }
-@@ -1051,6 +1603,8 @@ fn traced(run: &mut Run, release: &str) -> Result<Vec<(u128, String)>, String> {
+@@ -1051,6 +1604,8 @@ fn traced(run: &mut Run, release: &str) -> Result<Vec<(u128, String)>, String> {
      run.serve(release, &[(TRACE, trace.to_str().expect("a path of the case"))])?;
      run.wait_serves(V2)?;
      run.wait("2.0.0 is current", |run| !run.something_waits())?;
@@ -1351,7 +1352,7 @@ index 2e08a7b..46eb485 100644
      Ok(events(&trace))
  }
  
-@@ -1060,7 +1614,7 @@ fn flush_order(run: &mut Run) -> Result<String, String> {
+@@ -1060,7 +1615,7 @@ fn flush_order(run: &mut Run) -> Result<String, String> {
      let events = traced(run, "v2")?;
      // The tree is whole on the disk before it has its name; it has its name before the record
      // that names it is written.
@@ -1360,7 +1361,7 @@ index 2e08a7b..46eb485 100644
      // The mark is on the disk before the version answers.
      in_order(&events, &["flush ready", "durable ready", "serves"])?;
      // `previous` before `current`, `current` before the removal of the mark and of the pending
-@@ -1091,6 +1645,8 @@ pub struct Case {
+@@ -1091,6 +1646,8 @@ pub struct Case {
      pub base: Base,
      /// The stop request that the case gives: the machine must have the means for it.
      pub needs: Option<Stop>,
@@ -1369,7 +1370,7 @@ index 2e08a7b..46eb485 100644
      body: Body,
  }
  
-@@ -1104,7 +1660,10 @@ pub fn cases() -> Vec<Case> {
+@@ -1104,7 +1661,10 @@ pub fn cases() -> Vec<Case> {
          for breaks in [None].into_iter().chain(breaks.iter().copied().map(Some)) {
              // The one request that a machine with no desktop may have no means for.
              let needs = name.starts_with("the close of the terminal").then_some(Stop::Close);
@@ -1381,7 +1382,7 @@ index 2e08a7b..46eb485 100644
          }
      };
      add("apply", "kill the version at download-mid", Base::No, &[], |run| apply_kill(run, "download-mid", false));
-@@ -1115,10 +1674,16 @@ pub fn cases() -> Vec<Case> {
+@@ -1115,10 +1675,16 @@ pub fn cases() -> Vec<Case> {
      add("staging", "kill the version at renamed", Base::No, &[], |run| apply_kill(run, "renamed", false));
      add("apply", "kill the version at part-next.json", Base::No, &["inplace"], |run| apply_kill(run, "part-next.json", false));
      add("apply", "kill the version at pending-written", Base::No, &[], |run| apply_kill(run, "pending-written", true));
@@ -1401,7 +1402,7 @@ index 2e08a7b..46eb485 100644
      add("trial", "kill the version at part-ready", Base::No, &[], |run| trial_kill(run, "part-ready", Some(V1), V1));
      add("trial", "kill the version at ready-written", Base::No, &[], |run| trial_kill(run, "ready-written", None, V2));
      add("commit", "kill the launcher at ready-seen", Base::No, &[], |run| trial_kill(run, "ready-seen", Some(V2), V2));
-@@ -1129,28 +1694,32 @@ pub fn cases() -> Vec<Case> {
+@@ -1129,28 +1695,32 @@ pub fn cases() -> Vec<Case> {
      add("commit", "kill the launcher at commit-logged", Base::No, &[], |run| trial_kill(run, "commit-logged", Some(V2), V2));
      add("commit", "refuse the write of current", Base::No, &["commit-unchecked"], commit_refused);
      add("trial", "the version reports ready while the launcher goes back", Base::No, &["one-read"], ready_while_going_back);
@@ -1441,7 +1442,7 @@ index 2e08a7b..46eb485 100644
      add("cancel", "cancel while a process of the version waits before its ready report", Base::No, &["serve-forgotten"], cancel_under_a_version);
      add("cancel", "cancel from the page before the restart", Base::No, &[], cancel_from_the_page);
      // A record that cannot be read.
-@@ -1159,14 +1728,25 @@ pub fn cases() -> Vec<Case> {
+@@ -1159,14 +1729,25 @@ pub fn cases() -> Vec<Case> {
      add("record", "current is damaged, the installer repairs it", Base::Fails, &["absent-unreadable"], |run| unreadable_record(run, "current", Unread::Damaged));
      add("record", "next.json is damaged, `goofi update cancel` removes it", Base::Fails, &["absent-unreadable"], |run| unreadable_record(run, "next.json", Unread::Damaged));
      add("record", "the ready mark cannot be read when the time of the trial is over", Base::No, &["absent-unreadable"], mark_unreadable);
@@ -1469,7 +1470,7 @@ index 2e08a7b..46eb485 100644
  }
  
  /// How one row must end.
-@@ -1187,6 +1767,7 @@ pub fn run(world: &World, case: &Case, runs: u32, must: Must) -> (bool, Vec<Stri
+@@ -1187,6 +1768,7 @@ pub fn run(world: &World, case: &Case, runs: u32, must: Must) -> (bool, Vec<Stri
      if let Some(Err(why)) = case.needs.map(os::can) {
          return (true, vec![format!("[matrix] {label}: NOT RUN: {why}")]);
      }
@@ -1477,7 +1478,7 @@ index 2e08a7b..46eb485 100644
      let begun = Instant::now();
      let results: Vec<Result<String, String>> = (0..runs).map(|_| Run::new(world, case.breaks).and_then(|mut run| (case.body)(&mut run))).collect();
      let took = begun.elapsed().as_secs();
-@@ -1206,6 +1787,7 @@ pub fn run(world: &World, case: &Case, runs: u32, must: Must) -> (bool, Vec<Stri
+@@ -1206,6 +1788,7 @@ pub fn run(world: &World, case: &Case, runs: u32, must: Must) -> (bool, Vec<Stri
              true
          }
      };
@@ -1485,7 +1486,7 @@ index 2e08a7b..46eb485 100644
      let mut seen = BTreeSet::new();
      for result in &results {
          let text = match result {
-@@ -1221,27 +1803,108 @@ pub fn run(world: &World, case: &Case, runs: u32, must: Must) -> (bool, Vec<Stri
+@@ -1221,27 +1804,108 @@ pub fn run(world: &World, case: &Case, runs: u32, must: Must) -> (bool, Vec<Stri
      (ok, lines)
  }
  
@@ -1495,14 +1496,14 @@ index 2e08a7b..46eb485 100644
 -pub fn cost(world: &World, runs: u32) -> Result<Vec<String>, String> {
 +/// The forms of the flush of a tree that `cost` measures: a short name, what it is, and the
 +/// switches that make it.
-+pub const FORMS: [(&str, &str, Option<&str>); 8] = [
++pub const FORMS: [(&str, &str, Option<&str>); 7] = [
 +    ("round12", "round 12: the whole flush of each file after its write, one thread", Some("flush-each")),
 +    ("after-1", "the whole flush of each file after all the writes, one thread", Some("flush-full,pool-1")),
 +    ("after-8", "the whole flush of each file after all the writes, 8 threads", Some("flush-full")),
++    // On Linux and Windows the two calls are one: these forms are the two above.
 +    ("split-1", "each file given to the drive after all the writes, one thread, then one whole flush", Some("pool-1")),
 +    ("split-8", "as it is: each file given to the drive after all the writes, 8 threads, then one whole flush", None),
 +    ("split-32", "as it is, with 32 threads", Some("pool-32")),
-+    ("low", "as it is, at the low priority of the disk", Some("low-io")),
 +    ("none", "BROKEN(no-sync): nothing flushed", Some("no-sync")),
 +];
 +
@@ -1528,7 +1529,7 @@ index 2e08a7b..46eb485 100644
              commits.push(span(&events, "commit-begin", "commit-end")?);
 -            flushes = events.iter().filter(|(_, event)| event.starts_with("flush") || event.starts_with("durable")).count();
 +            let count = |prefix: &str| events.iter().filter(|(_, event)| event.starts_with(prefix)).count();
-+            counts = format!("{} whole flushes of a file, {} files given to the drive, {} of them by a whole flush, {} threads at the low priority, {} refused", count("flush-file") + count("flush-tree"), count("write-out "), count("write-out-whole"), count("io-low") - count("io-low-refused"), count("io-low-refused"));
++            counts = format!("{} whole flushes of a file, {} files given to the drive", count("flush-file") + count("flush-tree"), count("write-out "));
          }
          let ms = |micros: Option<&u128>| micros.copied().unwrap_or(0) as f64 / 1000.0;
 -        let range = |times: &[u128]| format!("{:.1} to {:.1} ms", ms(times.iter().min()), ms(times.iter().max()));
@@ -1669,10 +1670,23 @@ index e3c80eb..0b39ae5 100644
              Err(e) => {
                  println!("[cost] failed: {e}");
 diff --git a/.github/sac-probe/update/crates/matrix/src/os/mod.rs b/.github/sac-probe/update/crates/matrix/src/os/mod.rs
-index 8361706..1a33b74 100644
+index 8361706..556f11a 100644
 --- a/.github/sac-probe/update/crates/matrix/src/os/mod.rs
 +++ b/.github/sac-probe/update/crates/matrix/src/os/mod.rs
-@@ -70,6 +70,18 @@ pub fn terminal(program: &Path, takes: Stop) -> Command {
+@@ -52,6 +52,12 @@ pub fn prepare(helper: &Path) {
+     system::prepare()
+ }
+ 
++/// Change the program file at `path` so that the system refuses to start it, with an error of
++/// the start and no process.
++pub fn unrunnable(path: &Path) -> std::io::Result<()> {
++    system::unrunnable(path)
++}
++
+ /// The `update-matrix` program that `prepare` named.
+ pub fn helper() -> Option<&'static Path> {
+     HELPER.get().map(PathBuf::as_path)
+@@ -70,6 +76,18 @@ pub fn terminal(program: &Path, takes: Stop) -> Command {
      system::terminal(program, takes)
  }
  
@@ -1692,13 +1706,20 @@ index 8361706..1a33b74 100644
  /// a case, made once, on a process that only waits.
  pub fn can(stop: Stop) -> Result<(), String> {
 diff --git a/.github/sac-probe/update/crates/matrix/src/os/unix.rs b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
-index 541fea6..697f307 100644
+index 541fea6..ff4c1e2 100644
 --- a/.github/sac-probe/update/crates/matrix/src/os/unix.rs
 +++ b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
-@@ -18,6 +18,26 @@ pub fn terminal(program: &Path, _takes: Stop) -> Command {
+@@ -18,6 +18,33 @@ pub fn terminal(program: &Path, _takes: Stop) -> Command {
      command
  }
  
++/// No right to execute: `EACCES` at the start. A file that is not a program is no refusal on
++/// every Unix: macOS runs it with `sh`, which ends with 126.
++pub fn unrunnable(path: &Path) -> std::io::Result<()> {
++    use std::os::unix::fs::PermissionsExt;
++    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
++}
++
 +/// `setsid` in the child: a session with no controlling terminal, as a desktop gives a program
 +/// that it starts from an icon.
 +pub fn detached(program: &Path) -> Command {
@@ -1723,7 +1744,7 @@ index 541fea6..697f307 100644
  pub fn ask(launcher: &Child, stop: Stop) -> Result<(), String> {
      let signal = match stop {
 diff --git a/.github/sac-probe/update/crates/matrix/src/os/windows.rs b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
-index 1549f61..22c3693 100644
+index 1549f61..bfce094 100644
 --- a/.github/sac-probe/update/crates/matrix/src/os/windows.rs
 +++ b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
 @@ -88,6 +88,7 @@ unsafe extern "system" {
@@ -1734,10 +1755,15 @@ index 1549f61..22c3693 100644
  const CREATE_NEW_CONSOLE: u32 = 0x10;
  const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
  const STARTF_USESTDHANDLES: u32 = 0x100;
-@@ -129,6 +130,19 @@ pub fn terminal(program: &Path, takes: Stop) -> Command {
+@@ -129,6 +130,24 @@ pub fn terminal(program: &Path, takes: Stop) -> Command {
      }
  }
  
++/// A file that is not a program: `ERROR_BAD_EXE_FORMAT` at the start.
++pub fn unrunnable(path: &Path) -> std::io::Result<()> {
++    std::fs::write(path, [0u8; 64])
++}
++
 +/// `DETACHED_PROCESS`: the process has no console, as a program that the shell starts from an
 +/// icon with no console window.
 +pub fn detached(program: &Path) -> Command {
@@ -1868,15 +1894,14 @@ index 2e3effc..b8d15bc 100644
  pub mod update;
  
 diff --git a/.github/sac-probe/update/crates/update/src/os/mod.rs b/.github/sac-probe/update/crates/update/src/os/mod.rs
-index 2c66366..b07e1a4 100644
+index 2c66366..6a827e9 100644
 --- a/.github/sac-probe/update/crates/update/src/os/mod.rs
 +++ b/.github/sac-probe/update/crates/update/src/os/mod.rs
-@@ -8,12 +8,15 @@
+@@ -8,12 +8,14 @@
  //! | [`rename`] | A rename is on the disk after `fsync` of the directory on Unix. Windows has no flush of a directory: it has a rename that is written through (`MOVEFILE_WRITE_THROUGH`). A scanner that holds a new file makes a rename fail for a short time on Windows only. |
  //! | [`sync_dir`] | The same fact, for a directory that got entries by other means than a rename. |
  //! | [`sync_file`] | Windows flushes a file only through a handle that may write. |
-+//! | [`write_out`] | A flush has two parts: the system writes the file to the drive, and the drive empties its cache. Linux has one call for both (`fsync`). macOS has `fsync` for the first and `F_FULLFSYNC` for both. Windows has `FlushFileBuffers` for both and `NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC` for the first. |
-+//! | [`background`] | Each system has its own call for the disk priority of a thread: `ioprio_set`, `setiopolicy_np`, `SetThreadPriority`. |
++//! | [`write_out`] | A flush has two parts: the system writes the file to the drive, and the drive empties its cache. macOS has `fsync` for the first part and `F_FULLFSYNC` for both. Linux has one call for both (`fsync`), and so has Windows (`FlushFileBuffers`). |
  //! | [`read`] | On Windows another program can hold a file so that no one else may open it (a sharing violation); the hold is short. Unix has no such refusal. |
  //! | [`free_space`] | `statvfs` on Unix, `GetDiskFreeSpaceExW` on Windows; the standard library has no call. |
  //! | [`program`] | On Unix the launcher on the PATH is a symbolic link, and the system can name the link as the running program. |
@@ -1887,7 +1912,7 @@ index 2c66366..b07e1a4 100644
  //! | [`stop`] | A stop request is a signal on Unix and a console control event on Windows. |
  //! | [`exit_code`] | A Unix process that a signal ended has no exit code. |
  //! | [`die`] | (test hook) The end that a kill from outside makes: `SIGKILL` on Unix, `TerminateProcess` on Windows. |
-@@ -47,6 +50,24 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
+@@ -47,6 +49,18 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
      system::sync_file(path)
  }
  
@@ -1903,16 +1928,10 @@ index 2c66366..b07e1a4 100644
 +    system::write_out_dir(dir)
 +}
 +
-+/// From now on this thread reads and writes the disk behind the threads that did not ask for
-+/// this. Answers whether the system took the request.
-+pub fn background() -> bool {
-+    system::background()
-+}
-+
  /// The content of the file at `path`.
  pub fn read(path: &Path) -> io::Result<Vec<u8>> {
      system::read(path)
-@@ -78,6 +99,12 @@ pub fn running_mark() {
+@@ -78,6 +92,12 @@ pub fn running_mark() {
      system::running_mark()
  }
  
@@ -1926,7 +1945,7 @@ index 2c66366..b07e1a4 100644
  pub fn exit_code(status: ExitStatus) -> i32 {
      system::exit_code(status)
 diff --git a/.github/sac-probe/update/crates/update/src/os/unix.rs b/.github/sac-probe/update/crates/update/src/os/unix.rs
-index 8bf1012..b0e907d 100644
+index 8bf1012..aa37f24 100644
 --- a/.github/sac-probe/update/crates/update/src/os/unix.rs
 +++ b/.github/sac-probe/update/crates/update/src/os/unix.rs
 @@ -3,9 +3,10 @@
@@ -1941,7 +1960,7 @@ index 8bf1012..b0e907d 100644
  
  pub fn rename(from: &Path, to: &Path, durable: bool) -> io::Result<()> {
      fs::rename(from, to)?;
-@@ -25,6 +26,48 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
+@@ -25,6 +26,25 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
      File::open(path)?.sync_all()
  }
  
@@ -1964,33 +1983,10 @@ index 8bf1012..b0e907d 100644
 +    write_out(dir)
 +}
 +
-+/// `ioprio_set` for this thread, with the idle class: the schedulers BFQ and mq-deadline serve
-+/// it after the other classes; a drive with no scheduler has no order.
-+#[cfg(target_os = "linux")]
-+pub fn background() -> bool {
-+    const IOPRIO_WHO_PROCESS: libc::c_int = 1;
-+    const IOPRIO_CLASS_IDLE: libc::c_int = 3;
-+    const IOPRIO_CLASS_SHIFT: libc::c_int = 13;
-+    unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT) == 0 }
-+}
-+
-+/// `setiopolicy_np` for this thread, with the policy `IOPOL_THROTTLE`: the system slows its
-+/// requests while another thread uses the disk.
-+#[cfg(not(target_os = "linux"))]
-+pub fn background() -> bool {
-+    extern "C" {
-+        fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
-+    }
-+    const IOPOL_TYPE_DISK: libc::c_int = 0;
-+    const IOPOL_SCOPE_THREAD: libc::c_int = 1;
-+    const IOPOL_THROTTLE: libc::c_int = 3;
-+    unsafe { setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE) == 0 }
-+}
-+
  pub fn read(path: &Path) -> io::Result<Vec<u8>> {
      fs::read(path)
  }
-@@ -53,6 +96,16 @@ pub fn shown_version(_key: &str, _version: &str) -> Option<String> {
+@@ -53,6 +73,16 @@ pub fn shown_version(_key: &str, _version: &str) -> Option<String> {
  
  pub fn running_mark() {}
  
@@ -2008,44 +2004,13 @@ index 8bf1012..b0e907d 100644
      match status.signal() {
          Some(signal) => 128 + signal,
 diff --git a/.github/sac-probe/update/crates/update/src/os/windows.rs b/.github/sac-probe/update/crates/update/src/os/windows.rs
-index 93f5c86..61ce574 100644
+index 93f5c86..a42c888 100644
 --- a/.github/sac-probe/update/crates/update/src/os/windows.rs
 +++ b/.github/sac-probe/update/crates/update/src/os/windows.rs
-@@ -3,6 +3,7 @@
- use std::fs::{self, File};
- use std::io;
- use std::os::windows::ffi::OsStrExt;
-+use std::os::windows::io::AsRawHandle;
- use std::path::{Path, PathBuf};
- use std::process::{Command, ExitStatus, Stdio};
- use std::time::Duration;
-@@ -13,12 +14,35 @@ unsafe extern "system" {
-     fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
-     fn CreateMutexW(attributes: *const core::ffi::c_void, owner: i32, name: *const u16) -> *mut core::ffi::c_void;
-     fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
-+    fn GetCurrentThread() -> *mut core::ffi::c_void;
-+    fn SetThreadPriority(thread: *mut core::ffi::c_void, priority: i32) -> i32;
-     #[cfg(feature = "faults")]
-     fn GetCurrentProcess() -> *mut core::ffi::c_void;
-     #[cfg(feature = "faults")]
+@@ -19,6 +19,12 @@ unsafe extern "system" {
      fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
  }
  
-+#[link(name = "ntdll")]
-+unsafe extern "system" {
-+    fn NtFlushBuffersFileEx(file: *mut core::ffi::c_void, flags: u32, parameters: *mut core::ffi::c_void, size: u32, status: *mut IoStatus) -> i32;
-+}
-+
-+/// `IO_STATUS_BLOCK`.
-+#[repr(C)]
-+struct IoStatus {
-+    status: usize,
-+    information: usize,
-+}
-+
-+const FLUSH_FLAGS_NO_SYNC: u32 = 0x2;
-+const THREAD_MODE_BACKGROUND_BEGIN: i32 = 0x0001_0000;
-+
 +#[link(name = "shell32")]
 +unsafe extern "system" {
 +    fn ShellExecuteW(window: *mut core::ffi::c_void, verb: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
@@ -2055,37 +2020,25 @@ index 93f5c86..61ce574 100644
  const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
  const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
  /// Access denied, sharing violation, lock violation: what a program that holds the file gives.
-@@ -62,6 +86,29 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
+@@ -62,6 +68,17 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
      File::options().read(true).write(true).open(path)?.sync_all()
  }
  
-+/// `NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC`: NTFS writes the data and the metadata of
-+/// the file, and does not ask the drive to empty its cache; the `FlushFileBuffers` of any file
-+/// does that. A file system that does not take the flag gets the whole flush.
++/// `FlushFileBuffers`: the whole flush. Windows has a call that writes a file to the drive and
++/// leaves the cache of the drive alone (`NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC`); with
++/// 20000 files it made no apply faster on the two Windows systems that were measured.
 +pub fn write_out(path: &Path) -> io::Result<()> {
-+    let file = File::options().read(true).write(true).open(path)?;
-+    let mut status = IoStatus { status: 0, information: 0 };
-+    if unsafe { NtFlushBuffersFileEx(file.as_raw_handle().cast(), FLUSH_FLAGS_NO_SYNC, std::ptr::null_mut(), 0, &mut status) } >= 0 {
-+        return Ok(());
-+    }
-+    crate::fault::trace("write-out-whole");
-+    file.sync_all()
++    sync_file(path)
 +}
 +
 +pub fn write_out_dir(_dir: &Path) -> io::Result<()> {
 +    Ok(())
 +}
 +
-+/// `THREAD_MODE_BACKGROUND_BEGIN`: the requests of this thread have the lowest priority of the
-+/// disk; the system also lowers its priority for the processor and for memory.
-+pub fn background() -> bool {
-+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0 }
-+}
-+
  /// A sharing violation ends when the other program closes the file: ten tries, one second.
  pub fn read(path: &Path) -> io::Result<Vec<u8>> {
      patient(10, &HELD[1..], || fs::read(path))
-@@ -96,6 +143,17 @@ pub fn running_mark() {
+@@ -96,6 +113,17 @@ pub fn running_mark() {
      unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
  }
  
@@ -2103,7 +2056,7 @@ index 93f5c86..61ce574 100644
  pub fn exit_code(status: ExitStatus) -> i32 {
      status.code().unwrap_or(1)
  }
-@@ -123,6 +181,8 @@ pub mod stop {
+@@ -123,6 +151,8 @@ pub mod stop {
      /// close of the console, a logoff or a shutdown the system ends the process when this
      /// returns, or some seconds later: it waits here, so that the main thread can end first.
      unsafe extern "system" fn take(event: u32) -> i32 {
@@ -2200,10 +2153,10 @@ index 0000000..f434d9f
 +    read
 +}
 diff --git a/.github/sac-probe/update/crates/update/src/stage.rs b/.github/sac-probe/update/crates/update/src/stage.rs
-index 03f028c..38eca5d 100644
+index 03f028c..e002363 100644
 --- a/.github/sac-probe/update/crates/update/src/stage.rs
 +++ b/.github/sac-probe/update/crates/update/src/stage.rs
-@@ -1,22 +1,50 @@
+@@ -1,22 +1,31 @@
  //! From a checked archive to a tree in its place: unpack beside the root's live directories,
 -//! check every file, flush, then rename the whole directory in.
 +//! put every file on the disk, check every file, then rename the whole directory in.
@@ -2220,35 +2173,16 @@ index 03f028c..38eca5d 100644
  use crate::manifest::{verify_tree, Artifact, Kind};
  use crate::{fault, os};
  
-+/// The threads that give the files of a tree to the drive. The flushes of files that are
-+/// written at the same time share the writes of the file system's journal: one thread pays one
-+/// journal write for each file.
++/// The threads that give the files of a tree to the drive. On Linux the flushes of files that
++/// are flushed at the same time share the writes of the file system's journal: with 20000 files
++/// eight threads took a third of the time of one. On macOS and Windows the number of threads
++/// changed nothing that the measurement shows.
 +const FLUSHERS: usize = 8;
 +
  /// Unpack a `.tar.gz` into `dest`. Only files and directories are taken, and none that would
 -/// land outside `dest`. Every file is flushed to the disk.
 +/// land outside `dest`. When this answers, every file and every directory is on the disk.
  pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Refusal> {
-+    // A thread of its own: the low priority that it takes for the disk ends with it.
-+    std::thread::scope(|scope| {
-+        let work = scope.spawn(|| {
-+            background();
-+            unpack_here(archive, dest)
-+        });
-+        work.join().unwrap_or_else(|_| Err(Refusal::new("tree", format!("{}: the unpacking stopped", archive.display()))))
-+    })
-+}
-+
-+/// A download that nobody waits for must not hold up the disk for the patch: its threads read
-+/// and write behind every other thread, where the system has such an order.
-+fn background() {
-+    if fault::broken("low-io") {
-+        let taken = os::background();
-+        fault::trace(if taken { "io-low" } else { "io-low-refused" });
-+    }
-+}
-+
-+fn unpack_here(archive: &Path, dest: &Path) -> Result<(), Refusal> {
      let bad = |why: String| Refusal::new("tree", format!("{}: {why}", archive.display()));
      fs::create_dir_all(dest).map_err(Refusal::io(format!("create {}", dest.display())))?;
      let file = File::open(archive).map_err(Refusal::io("open the download"))?;
@@ -2259,7 +2193,7 @@ index 03f028c..38eca5d 100644
      for entry in tar.entries().map_err(|e| bad(e.to_string()))? {
          let mut entry = entry.map_err(|e| bad(e.to_string()))?;
          let kind = entry.header().entry_type();
-@@ -29,36 +57,102 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Refusal> {
+@@ -29,36 +38,99 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Refusal> {
              return Err(bad(format!("{} would land outside the tree", path.display())));
          }
          if kind.is_file() {
@@ -2333,30 +2267,27 @@ index 03f028c..38eca5d 100644
 +    directories(dest, &mut all)?;
 +    // The measurements of the report: the whole flush for each file, and other numbers of threads.
 +    let whole = fault::broken("flush-full");
-+    let threads = [1, 4, 16, 32].into_iter().find(|n| fault::broken(&format!("pool-{n}"))).unwrap_or(FLUSHERS);
++    let threads = [1, 32].into_iter().find(|n| fault::broken(&format!("pool-{n}"))).unwrap_or(FLUSHERS);
 +    let (next, failed) = (AtomicUsize::new(0), Mutex::new(None));
 +    std::thread::scope(|scope| {
 +        for _ in 0..threads.min(all.len()) {
-+            scope.spawn(|| {
-+                background();
-+                loop {
-+                    let n = next.fetch_add(1, Ordering::Relaxed);
-+                    let Some(path) = all.get(n) else { break };
-+                    let done = match (n < count, whole) {
-+                        (true, false) => os::write_out(path),
-+                        (true, true) => os::sync_file(path),
-+                        (false, false) => os::write_out_dir(path),
-+                        (false, true) => os::sync_dir(path),
-+                    };
-+                    match done {
-+                        Ok(()) if n < count => fault::trace(&format!("write-out {}", name(path))),
-+                        Ok(()) => {}
-+                        Err(e) => {
-+                            // The other threads stop at their next file.
-+                            next.store(all.len(), Ordering::Relaxed);
-+                            *failed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(e);
-+                            break;
-+                        }
++            scope.spawn(|| loop {
++                let n = next.fetch_add(1, Ordering::Relaxed);
++                let Some(path) = all.get(n) else { break };
++                let done = match (n < count, whole) {
++                    (true, false) => os::write_out(path),
++                    (true, true) => os::sync_file(path),
++                    (false, false) => os::write_out_dir(path),
++                    (false, true) => os::sync_dir(path),
++                };
++                match done {
++                    Ok(()) if n < count => fault::trace(&format!("{} {}", if whole { "flush-file" } else { "write-out" }, name(path))),
++                    Ok(()) => {}
++                    Err(e) => {
++                        // The other threads stop at their next file.
++                        next.store(all.len(), Ordering::Relaxed);
++                        *failed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(e);
++                        break;
 +                    }
 +                }
 +            });
@@ -2364,7 +2295,8 @@ index 03f028c..38eca5d 100644
 +    });
 +    if let Some(e) = failed.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()) {
 +        return Err(e);
-+    }
+     }
+-    sync_dir(dir)
 +    if fault::broken("no-barrier") {
 +        // The defect: the drive holds the tree in its cache when the tree gets its name.
 +        return Ok(());
@@ -2372,8 +2304,7 @@ index 03f028c..38eca5d 100644
 +    match last {
 +        Some(file) => os::sync_file(&file)?,
 +        None => os::sync_dir(dest)?,
-     }
--    sync_dir(dir)
++    }
 +    fault::trace("flush-tree");
 +    Ok(())
  }
