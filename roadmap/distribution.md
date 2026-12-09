@@ -539,6 +539,8 @@ The design keeps that.
 Loader and nodes:
 - **One case list under the policy.** One driver runs the same 81 cases on every OS on plain
   runners. The policy stages of the probe still run three script sets; they take the driver.
+  The script sets pass on the one pipeline under both Windows stages and the hardened runtime
+  on macOS: the same lines as before it, but for the order of the names in a refusal.
   When the loader moves into `goofi_build`, the situations of `goofi-tests` take its cases.
 - **Load time on Windows x64, one kind of machine.** The one-pipeline loader touches more fresh
   memory in a load than the form before (about 2000 more page faults for the wgpu bundle). In
@@ -610,9 +612,8 @@ Loader and nodes:
 - The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
   a chain of nodes in one child. An installer for one user must give goofi's container an entry
   in the access list of the program folder (agent inference).
-- Node names in backtraces and the counted unmap for COFF and Mach-O (done for ELF). A node
-  that is linked in memory has no file: a debugger and a profiler need a symbol map that goofi
-  writes.
+- A node that is linked in memory has no file: a debugger and a profiler need a symbol map that
+  goofi writes. (A backtrace names the node's functions and an unmap is counted on every OS.)
 - Move the loader, the capability classes, the build step and the tag into `goofi_build`; make
   the per-format loads private; move the shipped nodes to the same path; drop the `cargo` build
   of nodes and `Tool::Cargo` from the run-time path.
