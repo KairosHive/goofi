@@ -1,25 +1,29 @@
-# r9/Q: why C code of a dependency is slower on Windows x64 as zig objects linked in memory than
-# as today's DLL that cargo and MSVC build, and what closes the gap. A study, not a gate.
+# r9/Q and r10/Q: why C code of a dependency is slower on Windows x64 as zig objects linked in
+# memory than as today's DLL that cargo and MSVC build, and which rule of the C front closes the
+# gap with the bundled zig alone. A study, not a gate.
 #
-# The probe copies .github/sac-probe/objnode, applies objnode.patch to the copy, builds the host
-# and the runtime with c-glue, and builds the C bundle (deps/cbundle: zstd-sys and soxr-sys) in
-# several forms. `objhost xbench` times the forms in one process, one call of each per round,
-# the order rotated each round, against the first form: today's DLL. Every line is a ratio of
-# medians to that DLL. A control form is the same DLL with 5 % more work (input n+1 of n = 20):
-# a ratio is believed only when the control reads 1.04 to 1.06 in the same run.
+# The probe copies .github/sac-probe/objnode, applies objnode.patch (the proposed change) and then
+# probe.patch (probe tooling: `objhost xbench`, inputs 7 and 8 of the C bundle, the front's probe
+# mode `clang`) to the copy, builds the host and the runtime with c-glue, and builds the C bundle
+# (deps/cbundle: zstd-sys and soxr-sys) in several forms. `objhost xbench` times the forms in one
+# process, one call of each per round, the order rotated each round, against the first form:
+# today's DLL. Every line is a ratio of medians to that DLL. A control form is the same DLL with
+# 5 % more work (input n+1 of n = 20): a ratio is believed only when the control reads 1.04 to
+# 1.06 in the same run.
 #
 # Forms:
-#   lib        today's form: plain cargo, MSVC cl.exe and link.exe, +crt-static
-#   lib2       a copy of the same DLL file (A/A: the ratio must be 1.00)
-#   obj-msvc   wrapped cargo, goofi-cc with the machine's cl.exe (OBJHOST_CC_MODE=msvc), in memory
-#   obj-auto   wrapped cargo, goofi-cc in its default mode (it takes cl.exe where MSVC is installed)
-#   obj-zig    today's object form: wrapped cargo, goofi-cc with zig, linked in memory
-#   obj-clangcl  wrapped cargo, goofi-cc with clang-cl (the runner's LLVM; x64 only)
-# Earlier runs (48258434283, 48259840362) measured the zig variants, dll-zig and lib-lld.
+#   lib          today's form: plain cargo, MSVC cl.exe and link.exe, +crt-static
+#   lib2         a copy of the same DLL file (A/A: the ratio must be 1.00)
+#   dll-clangcl  plain cargo with CC=clang-cl (the runner's LLVM), link.exe: a reference
+#   obj-zig      the object form: wrapped cargo, goofi-cc with zig, linked in memory
+#   obj-zig-*    the same with one difference in CFLAGS (see the list below)
+#   obj-clang    goofi-cc mode `clang`: the runner's clang with zig's arguments and headers
 # -Part names the job: a and b on two x64 machines, arm on Windows on Arm.
 param([string]$Part = 'a')
 
 $ErrorActionPreference = 'Continue'
+# cargo's `cc` crate prints each compile it runs (`running: ...`) to the build script's output.
+$env:CC_ENABLE_DEBUG_OUTPUT = '1'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $w = "$env:RUNNER_TEMP\cs"
 if (-not $env:RUNNER_TEMP) { throw 'RUNNER_TEMP is not set: this script runs on a CI runner' }
@@ -40,8 +44,10 @@ function Prep {
     Say "machine: $($cpu.Name), $($cpu.NumberOfLogicalProcessors) logical processors; $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
     Copy-Item "$root\.github\sac-probe\objnode" $on -Recurse -Force
     Push-Location $on
-    & git apply --whitespace=nowarn "$PSScriptRoot\objnode.patch" 2>&1 | ForEach-Object { Say "    $_" }
-    Say "patch: git apply exit=$LASTEXITCODE"
+    foreach ($p in 'objnode.patch', 'probe.patch') {
+        & git apply --whitespace=nowarn "$PSScriptRoot\$p" 2>&1 | ForEach-Object { Say "    $_" }
+        Say "patch: git apply $p exit=$LASTEXITCODE"
+    }
     Pop-Location
 
     $triple = ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
@@ -89,7 +95,7 @@ function Prep {
 }
 
 function Clear-Build {
-    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANGCL, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANG, Env:\OBJHOST_CC_CLANGRES, Env:\OBJHOST_CC_MIX, Env:\OBJHOST_CC_MIXWITH, Env:\OBJHOST_CC_MIXFLAGS, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
 }
 
 # The front's environment: the compiler mode, zig's extra flags.
@@ -103,7 +109,8 @@ function Front-Env([string]$name, [string]$mode, [string]$cflags, [string]$winab
     # cargo's `cc` crate puts CFLAGS after its own flags, for every compiler.
     if ($cflags) { $env:CFLAGS = $cflags }
     if ($winabi) { $env:OBJHOST_CC_WINABI = $winabi }
-    $env:OBJHOST_CC_CLANGCL = 'C:\Program Files\LLVM\bin\clang-cl.exe'
+    $env:OBJHOST_CC_CLANG = $clang
+    $env:OBJHOST_CC_CLANGRES = $clangres
     $env:ZIG_GLOBAL_CACHE_DIR = "$w\$name-zc"
     $env:ZIG_LOCAL_CACHE_DIR = "$w\$name-zc"
 }
@@ -200,34 +207,71 @@ function Xbench([string]$row, [string]$in, [string]$control, [string[]]$forms) {
     }
 }
 
+# One compile of the C front and of clang-cl as cargo's `cc` crate ran it (its `running:` line),
+# again with `-###`: the cc1 line of each, for zstd's double-fast strategy (level 3).
+function Cc1([string]$name, [string]$file) {
+    $out = Get-ChildItem "$w\$name\release\build" -Recurse -Filter output -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'zstd-sys' } | Select-Object -First 1
+    $line = if ($out) { Get-Content $out.FullName | Where-Object { $_ -match '^running: ' -and $_ -match [regex]::Escape($file) } | Select-Object -First 1 }
+    if ($line) {
+        $parts = @([regex]::Matches($line, '"((?:[^"\\]|\\.)*)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' -replace '\\"', '"' })
+    } else {
+        # No `running:` line: the flags that the cc crate gives a GNU-like compiler and clang-cl.
+        $lib = (Get-ChildItem "$w\home\registry\src" -Directory -Recurse -Filter 'zstd-sys-*' | Select-Object -First 1).FullName + '\zstd\lib'
+        $src = "$lib\compress\$file"
+        $parts = if ($name -like 'obj-*') { @("$bin\goofi-cc.exe", '-O3', '-ffunction-sections', '-fdata-sections', '-m64', '--target=x86_64-pc-windows-msvc', "-I$lib", "-I$lib\common", '-DZSTD_MULTITHREAD=0', '-o', "$w\cc1.o", '-c', $src) } else { @('C:\Program Files\LLVM\bin\clang-cl.exe', '-nologo', '-MT', '-O2', '-Z7', '-Brepro', '-m64', '--target=x86_64-pc-windows-msvc', "-I$lib", "-I$lib\common", "-Fo$w\cc1.o", '-c', '--', $src) }
+        Say "[cc1 $name] no running: line; the flags are the probe's own"
+    }
+    Say "[cc1 $name] cc crate: $($parts -join ' ')"
+    $program = $parts[0]
+    $rest = @('-###') + @($parts[1..($parts.Count - 1)])
+    Front-Env "$name-cc1" $(if ($name -like 'obj-zig*') { 'zig' } else { '' }) '' ''
+    $saved = Get-Location
+    if ($out) { Set-Location ($out.Directory.FullName) }
+    $text = & $program @rest 2>&1 | ForEach-Object { "$_" }
+    Set-Location $saved
+    Clear-Build
+    $cc1 = $text | Where-Object { $_ -match '-cc1' } | Select-Object -First 1
+    Say "[cc1 $name] $cc1"
+}
+
 Prep
+$clang = 'C:\Program Files\LLVM\bin\clang.exe'
+$clangres = if (Test-Path $clang) { "$((& $clang -print-resource-dir).Trim())\include" } else { '' }
+Say "clang: $clang resource include $clangres"
 Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-# obj-auto: the front's default (no OBJHOST_CC_MODE), which takes cl.exe where MSVC is installed.
-$forms = @('obj-msvc', 'obj-auto', 'obj-zig')
-if ($Part -ne 'arm') { $forms += 'obj-clangcl' }
-foreach ($f in $forms) {
-    switch ($f) {
-        'obj-msvc' { Build-Obj $f 'msvc' '' '' }
-        'obj-auto' { Build-Obj $f '' '' '' }
-        'obj-zig' { Build-Obj $f 'zig' '' '' }
-        'obj-clangcl' { Build-Obj $f 'clang-cl' '' '' }
-    }
+# Run 48292235534: MSVC headers fast, MinGW headers slow under the same MSVC triple; frame pointer
+# and debug info no factor. Hypothesis: zstd bits.h takes `__builtin_ctzll` only with `__LP64__`,
+# which no Windows compiler defines (LLP64), so a GNU-style compile counts trailing zeros in two
+# 32-bit halves in ZSTD_count. Here: that one condition, on zstd_double_fast.c alone.
+#   obj-mix-df            clang 20, MSVC triple, MSVC headers (the fast reference)
+#   obj-mix-msvcmingw     clang 20, MSVC triple, MinGW headers (slow in run 48292235534)
+#   obj-mix-msvcmingw-lp  the same with -D__LP64__ (the 64-bit count)
+#   obj-mixz-lp           zig with -D__LP64__
+$forms = @('obj-zig')
+Build-Obj 'obj-zig' 'zig' '' ''
+$mixes = [ordered]@{
+    'obj-mix-df'           = @('msvc', '')
+    'obj-mix-msvcmingw'    = @('msvc-mingw', '')
+    'obj-mix-msvcmingw-lp' = @('msvc-mingw', '-D__LP64__')
+    'obj-mixz-lp'          = @('zig', '-D__LP64__')
 }
-# Where the C names of the objects bind (the runtime's lend or a DLL of Windows).
-& "$bin\objhost.exe" names "$bin\probe_rt.dll" list 2>&1 | Select-String -Pattern '^(memcpy|memmove|memset|malloc|calloc|free|realloc|__chkstk|___chkstk_ms|__security_cookie|__security_check_cookie|__GSHandlerCheck|__report_rangecheckfailure|__isa_available|fprintf) ' | ForEach-Object { Say "binds: $_" }
-Say "names: $(& "$bin\objhost.exe" names "$bin\probe_rt.dll" 2>&1)"
+foreach ($f in $mixes.Keys) {
+    if ($mixes[$f][0] -ne 'zig' -and -not (Test-Path $clang)) { continue }
+    $env:OBJHOST_CC_MIX = 'zstd_double_fast.c'
+    $env:OBJHOST_CC_MIXWITH = $mixes[$f][0]
+    $env:OBJHOST_CC_MIXFLAGS = $mixes[$f][1]
+    Build-Obj $f 'mix' '' ''
+    $forms += $f
+}
+Cc1 'obj-zig' 'zstd_double_fast.c'
+if ($Part -ne 'arm' -and (Test-Path $clang)) { Cc1 'dll-clangcl' 'zstd_double_fast.c' }
 foreach ($f in $forms) {
+    Get-Content "$w\$f.cc.log" -ErrorAction SilentlyContinue | Sort-Object -Unique | ForEach-Object { Say "[cc $f] $_" }
     if (Test-Path "$w\$f-node") {
         $o = @(Get-ChildItem "$w\$f-node" -File)
         Say "[node $f] $($o.Count) files, $(($o | Measure-Object Length -Sum).Sum) bytes"
     }
 }
-# The compiler each front build ran (the front's log: mode and program).
-foreach ($f in $forms) {
-    Get-Content "$w\$f.cc.log" -ErrorAction SilentlyContinue | Sort-Object -Unique | ForEach-Object { Say "[cc $f] $_" }
-}
 Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' $forms
 Xbench 'zstd one context 8,20 (control 8,21)' '8,20' '8,21' $forms
-Xbench 'rust part 7,20 (control 7,21)' '7,20' '7,21' $forms
-Xbench 'soxr 5,20 (control 5,21)' '5,20' '5,21' $forms
