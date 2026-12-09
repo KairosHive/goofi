@@ -16,14 +16,21 @@ port=28800
 gport=28731
 base="http://127.0.0.1:$port"
 app=/Applications/Goofi.app
-root=$app/Contents/MacOS
+root=$app/Contents/Resources/goofi
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
 export GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@localhost GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@localhost
 
 say() { printf '%s\n' "$*"; }
+# Progress, on stderr: where a step that hangs is.
+step() { printf '%s %s\n' "$(date +%T)" "$*" >&2; }
+# An external command with a time limit: exit 124 when the limit ends it.
+tmo() { perl -e 'my $s = shift; my $p = fork; if ($p == 0) { exec @ARGV or exit 127 } $SIG{ALRM} = sub { kill "KILL", $p; print STDERR "TIMEOUT after $s s: @ARGV\n"; exit 124 }; alarm $s; waitpid($p, 0); exit($? >> 8)' "$@"; }
 rm -rf "$work"
 mkdir -p "$work/www/dist" "$work/rel" "$work/log"
 
+BREW=$(command -v brew)
+# Every brew call has a time limit: a prompt nobody answers ends as exit 124.
+brew() { tmo 300 "$BREW" "$@"; }
 say "==== inventory ===="
 say "system: $(sw_vers -productName) $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m)"
 say "user: $(id -un), groups: $(id -Gn | tr ' ' ',')"
@@ -42,15 +49,8 @@ for v in 1.0.0 2.0.0 3.0.0; do
 done
 publish() { rm -f "$work/www/dist/"*; cp "$work/rel/$1/"* "$work/www/dist/"; }
 
-# Goofi.app: the launcher is the bundle's program; the receipt and the version tree beside it.
-make_app() { # version
-	local out=$work/app-$1 c
-	c=$out/Goofi.app/Contents
-	mkdir -p "$c/MacOS/versions/$1"
-	cp "$target/release/goofi" "$c/MacOS/goofi"
-	tar -xzf "$work/rel/v$1/goofi-$1-$platform.tar.gz" -C "$c/MacOS/versions/$1"
-	printf '{"manager": "self", "channel": "stable", "manifest_url": "%s/dist/manifest.json"}\n' "$base" >"$c/MacOS/install.json"
-	cat >"$c/Info.plist" <<EOF
+plist() { # version
+	cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -63,10 +63,42 @@ make_app() { # version
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict></plist>
 EOF
-	say "app $1: codesign ad hoc: $(codesign --force --deep -s - "$out/Goofi.app" 2>&1 | tail -1) exit=$?; verify: $(codesign --verify --deep --strict "$out/Goofi.app" 2>&1 | tail -1) exit=$?"
+}
+# BROKEN layout: the prototype's install root in Contents/MacOS (launcher, receipt, versions/).
+broken_app() { # version
+	local c=$work/broken-$1/Goofi.app/Contents out code
+	mkdir -p "$c/MacOS/versions/$1"
+	cp "$target/release/goofi" "$c/MacOS/goofi"
+	tar -xzf "$work/rel/v$1/goofi-$1-$platform.tar.gz" -C "$c/MacOS/versions/$1"
+	echo '{}' >"$c/MacOS/install.json"
+	plist "$1" >"$c/Info.plist"
+	out=$(codesign --force --deep -s - "$work/broken-$1/Goofi.app" 2>&1)
+	code=$?
+	say "BROKEN layout (root in Contents/MacOS) $1: codesign exit=$code $(printf '%s' "$out" | tail -1 | sed "s|$work|W|g"); verify exit=$(codesign --verify --deep --strict "$work/broken-$1/Goofi.app" >/dev/null 2>&1; echo $?)"
+}
+# Goofi.app: the install root of the prototype is Contents/Resources/goofi (launcher, receipt,
+# versions/); the bundle's program is a two-line script that starts the launcher.
+make_app() { # version
+	local out=$work/app-$1 c r o1 c1
+	c=$out/Goofi.app/Contents
+	r=$c/Resources/goofi
+	mkdir -p "$c/MacOS" "$r/versions/$1"
+	cp "$target/release/goofi" "$r/goofi"
+	tar -xzf "$work/rel/v$1/goofi-$1-$platform.tar.gz" -C "$r/versions/$1"
+	printf '{"manager": "self", "channel": "stable", "manifest_url": "%s/dist/manifest.json"}\n' "$base" >"$r/install.json"
+	# The pointer an installer's `--adopt` writes elsewhere: a cask runs no program at install.
+	echo "$1" >"$r/current"
+	printf '#!/bin/sh\nexec "${0%%/MacOS/*}/Resources/goofi/goofi" "$@"\n' >"$c/MacOS/goofi"
+	chmod 755 "$c/MacOS/goofi"
+	plist "$1" >"$c/Info.plist"
+	codesign --force -s - "$r/goofi" "$r/versions/$1/goofi-app" >/dev/null 2>&1
+	o1=$(codesign --force -s - "$out/Goofi.app" 2>&1)
+	c1=$?
+	say "app $1: codesign ad hoc exit=$c1 $(printf '%s' "$o1" | tail -1 | sed "s|$work|W|g"); verify --deep --strict exit=$(codesign --verify --deep --strict "$out/Goofi.app" >/dev/null 2>&1; echo $?)"
 	hdiutil create -quiet -volname goofi -srcfolder "$out" -ov -format UDZO "$work/www/Goofi-$1.dmg"
 	say "Goofi-$1.dmg: $(stat -f %z "$work/www/Goofi-$1.dmg") bytes"
 }
+for v in 1.0.0 2.0.0 3.0.0; do broken_app "$v"; done
 for v in 1.0.0 2.0.0 3.0.0; do make_app "$v"; done
 
 python3 -m http.server --bind 127.0.0.1 --directory "$work/www" "$port" >"$work/log/http.log" 2>&1 &
@@ -97,7 +129,7 @@ $auto
   depends_on macos: ">= :big_sur"
 
   app "Goofi.app"
-  binary "#{appdir}/Goofi.app/Contents/MacOS/goofi"
+  binary "#{appdir}/Goofi.app/Contents/Resources/goofi/goofi"
 
   uninstall quit: "org.goofi.standin"
 
@@ -111,18 +143,28 @@ EOF
 cask 1.0.0
 say "---- the cask ----"
 sed 's/^/    | /' "$tap/Casks/goofi.rb"
-say "brew style: $(brew style --cask doors/probe/goofi 2>&1 | tail -2 | tr '\n' ' ') exit=${PIPESTATUS[0]}"
-say "brew audit --cask --strict (offline): $(brew audit --cask --strict doors/probe/goofi 2>&1 | tail -6 | tr '\n' ' ') exit=${PIPESTATUS[0]}"
-say "brew audit --cask --new --strict --online: $(brew audit --cask --new --strict --online doors/probe/goofi 2>&1 | tail -10 | tr '\n' ' ') exit=${PIPESTATUS[0]}"
+report() { # label, command...
+	local label=$1 out code
+	shift
+	out=$(tmo 300 "$@" 2>&1)
+	code=$?
+	say "$label: exit=$code"
+	printf '%s\n' "$out" | sed -e 's/\x1b\[[0-9;]*m//g' -e "s|$tap|TAP|g" | grep -v '^$' | tail -15 | sed 's/^/    | /'
+}
+report 'brew audit, before any trust' brew audit --cask --strict doors/probe/goofi
+report 'brew trust --cask doors/probe/goofi' brew trust --cask doors/probe/goofi
+report 'brew style' brew style --cask doors/probe/goofi
+report 'brew audit --cask --strict' brew audit --cask --strict doors/probe/goofi
+report 'brew audit --cask --new --strict --online' brew audit --cask --new --strict --online doors/probe/goofi
 
 api() { curl -s -m 60 -X "$1" "http://127.0.0.1:${3:-$gport}$2"; }
 field() { python3 -c 'import json,sys
 try: v=json.load(sys.stdin)
 except Exception: print("no-answer"); sys.exit()
 print(v.get(sys.argv[1]) if isinstance(v,dict) else None)' "$1"; }
-serves() { # version [port]
+serves() { # version [port] [quarter seconds]
 	local seen=none
-	for _ in $(seq 1 240); do
+	for _ in $(seq 1 "${3:-240}"); do
 		seen=$(api GET /api/version "${2:-$gport}" | field version)
 		if [ "$seen" = "$1" ] && [ "$(cat "$root/current" 2>/dev/null)" = "$1" ] && [ ! -e "$root/next.json" ]; then
 			echo "$1"
@@ -142,53 +184,96 @@ caskver() { brew list --cask --versions goofi 2>/dev/null | cut -d ' ' -f 2-; }
 
 cycle() {
 	local c out code before
-	brew uninstall --cask --force goofi >/dev/null 2>&1
+	step "cycle $1: clean, install"
+	tmo 120 brew uninstall --cask --force goofi >/dev/null 2>&1
 	publish v1.0.0
 	cask 1.0.0
-	out=$(brew install --cask doors/probe/goofi 2>&1)
+	out=$(tmo 300 brew install --cask doors/probe/goofi 2>&1)
 	code=$?
-	[ "$1" = 1 ] && printf '%s\n' "$out" | tail -6 | sed 's/^/      | /' >&2
+	[ "$1" = 1 ] && printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | tail -6 | sed 's/^/      | /' >&2
 	c="install exit=$code apps=$(apps) cask=$(caskver)"
 	c="$c quarantine=$(xattr -p com.apple.quarantine "$app" >/dev/null 2>&1 && echo set || echo absent)"
-	c="$c spctl=\"$(spctl --assess --type execute "$app" 2>&1 | tr '\n' ' ' | sed "s|$app|APP|g" | cut -c1-80)\""
-	c="$c cli=$("$(brew --prefix)/bin/goofi" --launcher-version 2>&1)"
-	# Through Launch Services, as a click would start it.
-	open -g -a "$app" --args --port "$((gport + 1))" 2>"$work/log/open.err"
+	step "cycle $1: spctl"
+	out=$(tmo 60 spctl --assess --type execute "$app" 2>&1)
 	code=$?
-	c="$c; open exit=$code serves $(serves 1.0.0 "$((gport + 1))")"
+	c="$c spctl exit=$code \"$(printf '%s' "$out" | tr '\n' ' ' | sed "s|$app|APP|g" | cut -c1-60)\""
+	step "cycle $1: the linked command"
+	out=$(tmo 30 "$(brew --prefix)/bin/goofi" --launcher-version 2>&1)
+	code=$?
+	c="$c cli exit=$code says=$(printf '%s' "$out" | tail -1 | cut -c1-60)"
+	# Through Launch Services, as a click starts it.
+	step "cycle $1: open"
+	tmo 20 open -g -a "$app" --args --port "$((gport + 1))" 2>"$work/log/open.err"
+	code=$?
+	c="$c; open exit=$code serves $(serves 1.0.0 "$((gport + 1))" 60)"
 	[ "$1" = 1 ] && say "      | open said: $(cat "$work/log/open.err")" >&2
 	stop_app
+	# TEST ONLY, the stand-in for a notarized app: Gatekeeper passes a notarized app; this run
+	# has no Developer ID, so the quarantine attribute is taken off to measure the rest.
+	xattr -dr com.apple.quarantine "$app"
+	out=$(tmo 30 "$(brew --prefix)/bin/goofi" --launcher-version 2>&1)
+	code=$?
+	c="$c; WITHOUT quarantine: cli exit=$code says=$(printf '%s' "$out" | tail -1 | cut -c1-40)"
+	tmo 20 open -g -a "$app" --args --port "$((gport + 1))" 2>"$work/log/open.err"
+	code=$?
+	c="$c open exit=$code serves $(serves 1.0.0 "$((gport + 1))" 80)"
+	stop_app
+	step "cycle $1: start, update"
 	start
 	c="$c; serves $(serves 1.0.0)"
+	[ "$1" = 1 ] && tail -5 "$work/log/goofi.log" | sed 's/^/      | goofi: /' >&2
 	publish v2.0.0
 	c="$c; button: check=$(api POST /api/update/check | field state) apply=$(api POST /api/update/apply | field ok), serves $(serves 2.0.0)"
-	c="$c, codesign after the update: $(codesign --verify --deep --strict "$app" >/dev/null 2>&1 && echo valid || echo INVALID)"
 	stop
+	c="$c, seal after the update: $(codesign --verify --deep --strict "$app" >/dev/null 2>&1 && echo valid || echo INVALID), quarantine on the new tree: $(xattr -p com.apple.quarantine "$root/versions/2.0.0/goofi-app" >/dev/null 2>&1 && echo set || echo absent)"
+	step "cycle $1: open after the update"
+	tmo 20 open -g -a "$app" --args --port "$((gport + 2))" 2>"$work/log/open2.err"
+	code=$?
+	c="$c, open exit=$code serves $(serves 2.0.0 "$((gport + 2))" 80)"
+	stop_app
 	before=$(ident)
+	step "cycle $1: brew upgrade"
 	cask 2.0.0
-	c="$c; cask 2.0.0: outdated=$(brew outdated --cask 2>/dev/null | grep -c goofi) greedy-outdated=$(brew outdated --cask --greedy 2>/dev/null | grep -c goofi)"
-	brew upgrade --cask >/dev/null 2>&1
-	c="$c, brew upgrade exit=$? app-replaced=$([ "$(ident)" = "$before" ] && echo no || echo yes) current=$(cat "$root/current" 2>/dev/null) apps=$(apps) cask=$(caskver)"
+	c="$c; cask 2.0.0: outdated=$(tmo 120 brew outdated --cask 2>/dev/null | grep -c goofi) greedy-outdated=$(tmo 120 brew outdated --cask --greedy 2>/dev/null | grep -c goofi)"
+	tmo 300 brew upgrade --cask >/dev/null 2>&1
+	code=$?
+	c="$c, brew upgrade exit=$code app-replaced=$([ "$(ident)" = "$before" ] && echo no || echo yes) current=$(cat "$root/current" 2>/dev/null) apps=$(apps) cask=$(caskver)"
 	cask 3.0.0
-	brew upgrade --cask >/dev/null 2>&1
-	c="$c; cask 3.0.0: brew upgrade exit=$? app-replaced=$([ "$(ident)" = "$before" ] && echo no || echo yes)"
-	brew upgrade --cask --greedy goofi >/dev/null 2>&1
-	c="$c, --greedy exit=$? app-replaced=$([ "$(ident)" = "$before" ] && echo no || echo yes) apps=$(apps) cask=$(caskver) trees=$(ls "$root/versions" 2>/dev/null | tr '\n' ',')"
+	tmo 300 brew upgrade --cask >/dev/null 2>&1
+	code=$?
+	c="$c; cask 3.0.0: brew upgrade exit=$code app-replaced=$([ "$(ident)" = "$before" ] && echo no || echo yes)"
+	tmo 300 brew upgrade --cask --greedy goofi >/dev/null 2>&1
+	code=$?
+	c="$c, --greedy exit=$code app-replaced=$([ "$(ident)" = "$before" ] && echo no || echo yes) apps=$(apps) cask=$(caskver) trees=$(ls "$root/versions" 2>/dev/null | tr '\n' ',') previous=$(cat "$root/previous" 2>/dev/null || echo none)"
+	xattr -dr com.apple.quarantine "$app"
 	start
 	c="$c serves $(serves 3.0.0)"
 	stop
+	step "cycle $1: uninstall, zap"
 	mkdir -p "$HOME/Library/Application Support/goofi" "$HOME/.goofi"
 	echo runtime >"$HOME/Library/Application Support/goofi/marker"
 	echo mine >"$HOME/.goofi/patch.gfi"
-	brew uninstall --cask goofi >/dev/null 2>&1
-	c="$c; uninstall exit=$? app=$([ -e "$app" ] && echo present || echo absent) cli-link=$([ -L "$(brew --prefix)/bin/goofi" ] && echo present || echo absent) runtime=$([ -e "$HOME/Library/Application Support/goofi" ] && echo kept || echo removed)"
-	brew install --cask doors/probe/goofi >/dev/null 2>&1
-	brew uninstall --cask --zap goofi >/dev/null 2>&1
-	c="$c; reinstall and --zap exit=$? app=$([ -e "$app" ] && echo present || echo absent) runtime=$([ -e "$HOME/Library/Application Support/goofi" ] && echo kept || echo removed) ~/.goofi=$(cat "$HOME/.goofi/patch.gfi" 2>/dev/null)"
+	tmo 120 brew uninstall --cask goofi >/dev/null 2>&1
+	code=$?
+	c="$c; uninstall exit=$code app=$([ -e "$app" ] && echo present || echo absent) cli-link=$([ -L "$(brew --prefix)/bin/goofi" ] && echo present || echo absent) runtime=$([ -e "$HOME/Library/Application Support/goofi" ] && echo kept || echo removed)"
+	tmo 300 brew install --cask doors/probe/goofi >/dev/null 2>&1
+	tmo 120 brew uninstall --cask --zap goofi >/dev/null 2>&1
+	code=$?
+	c="$c; reinstall and --zap exit=$code app=$([ -e "$app" ] && echo present || echo absent) runtime=$([ -e "$HOME/Library/Application Support/goofi" ] && echo kept || echo removed) ~/.goofi=$(cat "$HOME/.goofi/patch.gfi" 2>/dev/null)"
 	rm -rf "$HOME/.goofi"
 	echo "$c"
 }
-five() { say "---- $1 ----"; for i in 1 2 3 4 5; do "$2" "$i"; done | sort | uniq -c | sed 's/^ */    x/'; }
+# Five runs; each line on stderr when it is known, then each distinct line with its count.
+five() {
+	local all="" one i
+	say "---- $1 ----"
+	for i in 1 2 3 4 5; do
+		one=$("$2" "$i")
+		printf '    [%s %s] %s\n' "$2" "$i" "$one" >&2
+		all="$all$one"$'\n'
+	done
+	printf '%s' "$all" | sort | uniq -c | sed 's/^ */    x/'
+}
 
 say "==== the door: brew install --cask, start, update, brew upgrade, uninstall (5 cycles) ===="
 five 'the cask with auto_updates true' cycle
@@ -199,6 +284,7 @@ no_auto() {
 	publish v1.0.0
 	cask 1.0.0 no
 	brew install --cask doors/probe/goofi >/dev/null 2>&1
+	xattr -dr com.apple.quarantine "$app"
 	start
 	publish v2.0.0
 	c="apply=$(api POST /api/update/apply | field ok) serves $(serves 2.0.0)"
@@ -225,7 +311,7 @@ five 'BROKEN: a cask with the sha256 of another file' bad_sha
 say "==== a standard user (not in the admin group) ===="
 sudo sysadminctl -addUser gu -password 'goofi-probe-1' >/dev/null 2>&1
 say "user gu: $(id gu 2>&1); admin: $(dseditgroup -o checkmember -m gu admin 2>&1 | head -1)"
-as_gu() { sudo -u gu -H env -i HOME=/Users/gu PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOMEBREW_NO_AUTO_UPDATE=1 sh -c "$1"; }
+as_gu() { tmo 300 sudo -u gu -H env -i HOME=/Users/gu PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOMEBREW_NO_AUTO_UPDATE=1 sh -c "$1"; }
 gu_brew() {
 	local out
 	out=$(as_gu "brew install --cask doors/probe/goofi --appdir=/Users/gu/Applications" 2>&1)
@@ -247,7 +333,7 @@ sudo sysadminctl -deleteUser gu >/dev/null 2>&1
 say "==== quarantine and Gatekeeper, on the downloaded disk image ===="
 curl -fsSL "$base/Goofi-1.0.0.dmg" -o "$work/dl.dmg"
 xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$work/dl.dmg"
-say "dmg with a quarantine attribute as a browser sets it: spctl --assess --type open --context context:primary-signature: $(spctl --assess --type open --context context:primary-signature -vv "$work/dl.dmg" 2>&1 | tr '\n' ' ')"
-say "the app on it: spctl --assess --type execute: $(spctl --assess --type execute -vv "$work/app-1.0.0/Goofi.app" 2>&1 | tr '\n' ' ')"
+say "dmg with a quarantine attribute as a browser sets it: spctl --assess --type open --context context:primary-signature: $(tmo 60 spctl --assess --type open --context context:primary-signature -vv "$work/dl.dmg" 2>&1 | tr '\n' ' ')"
+say "the app on it: spctl --assess --type execute: $(tmo 60 spctl --assess --type execute -vv "$work/app-1.0.0/Goofi.app" 2>&1 | tr '\n' ' ')"
 say "codesign -dv: $(codesign -dv "$work/app-1.0.0/Goofi.app" 2>&1 | grep -E 'Signature|TeamIdentifier|flags' | tr '\n' ' ')"
 brew untap doors/probe >/dev/null 2>&1
