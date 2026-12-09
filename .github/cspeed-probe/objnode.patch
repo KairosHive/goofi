@@ -119,10 +119,10 @@ index 0df71e0..a534a0d 100644
  pub fn zstd_decompress(src: &[u8], cap: usize) -> Vec<u8> {
      // SAFETY: as above.
 diff --git a/objload/src/caps.rs b/objload/src/caps.rs
-index af95670..033e85e 100644
+index af95670..d401545 100644
 --- a/objload/src/caps.rs
 +++ b/objload/src/caps.rs
-@@ -601,6 +601,13 @@ const WINDOWS_PURE: &[&str] = &[
+@@ -601,6 +601,16 @@ const WINDOWS_PURE: &[&str] = &[
      "_hypot", "_hypotf",
      // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
      "GetSystemInfo",
@@ -133,36 +133,130 @@ index af95670..033e85e 100644
 +    // runtime library lends its own (the static C runtime it links), so one cookie serves the
 +    // process's nodes.
 +    "__security_cookie", "__security_check_cookie", "__GSHandlerCheck",
++    // r9/Q: the processor's instruction set level that `cl.exe` reads before a loop it vectorizes
++    // for AVX2 (x86-64): one integer the runtime library's C runtime set at its load.
++    "__isa_available",
  ];
  // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
  // pattern fill LLVM emits for a repeated 16-byte store.
+@@ -631,7 +641,9 @@ const C_PURE: &[&str] = &[
+ const LINUX_C_PURE: &[&str] =
+     &["sysconf", "getrandom", "__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
+ const MACOS_C_PURE: &[&str] = &["sysconf", "__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
+-const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf"];
++// r9/Q: `qsort_s`, the sort with a context of the C runtime of Windows (`qsort_r` elsewhere):
++// zstd's dictionary builder calls it where `_MSC_VER` is defined (cl.exe, clang-cl).
++const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf", "qsort_s"];
+ 
+ /// The C names any code may need: the loader's base list.
+ fn pure_c(name: &str, system: System) -> bool {
+@@ -729,6 +741,7 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
+         (&[Windows], &[Aarch64], &["__CxxFrameHandler4"], "rustc's MSVC targets name `__CxxFrameHandler3`"),
+         (&[Windows], &[X86_64], &["_fltused"], "MSVC objects name it, but no relocation does, and the loader binds only the names a loaded section uses"),
+         (&[Windows], &[Aarch64], &["_fltused"], "rustc names it on x86 alone"),
++        (&[Windows], &[Aarch64], &["__isa_available"], "cl.exe checks the instruction set level only for x86 and x86-64 code"),
+         (
+             &[Windows],
+             ALL,
+diff --git a/objload/src/coff.rs b/objload/src/coff.rs
+index 4e0505e..8c7797d 100644
+--- a/objload/src/coff.rs
++++ b/objload/src/coff.rs
+@@ -881,7 +881,11 @@ impl<'a> Plan<'a> {
+                                 Target::Outside(i, a) => match reach(a) {
+                                     Ok(v) => v,
+                                     // Only a call or a jump may go through a stub: data must be in reach.
+-                                    Err(_) if addend == 0 && (symbol.function || (va > 0 && matches!(image[site - 1], 0xe8 | 0xe9))) => {
++                                    // r9/Q: a conditional jump (`0f 80` to `0f 8f`) is a tail call
++                                    // too (LLVM's conditional tail call: zstd's `jne free` with
++                                    // `-fomit-frame-pointer`), and zig marks no undefined name as a
++                                    // function.
++                                    Err(_) if addend == 0 && (symbol.function || branch(image, site)) => {
+                                         let s = stub(i, a, image);
+                                         reach(s).map_err(|_| "a stub out of reach")?
+                                     }
+@@ -931,6 +935,13 @@ impl<'a> Plan<'a> {
+     }
+ }
+ 
++/// r9/Q: whether the `rel32` field at `site` is the target of an x86-64 branch: `call`
++/// (`e8`), `jmp` (`e9`) or a conditional jump (`0f 80` to `0f 8f`).
++fn branch(image: &[u8], site: usize) -> bool {
++    let before = |n: usize| site.checked_sub(n).map(|at| image[at]);
++    matches!(before(1), Some(0xe8 | 0xe9)) || (before(2) == Some(0x0f) && before(1).is_some_and(|b| b & 0xf0 == 0x80))
++}
++
+ /// The distances from the runtime libraries at which an image is placed, nearest first: the
+ /// reach of a call, so that every call into the runtime is direct, then the reach of a 32-bit
+ /// relative data address (`rel32` on x86-64, and the bound this loader has always used on ARM64,
+@@ -1523,6 +1534,34 @@ mod tests {
+         assert_ne!(reached, target, "the call lands on the veneer");
+     }
+ 
++    /// r9/Q (run 48258434283): zig's C objects name an undefined function with no function
++    /// type, and LLVM ends a function with a conditional tail call (`jne free`). A `call`, a
++    /// `jmp` and a conditional jump to a name more than 2 GiB away go through one stub; a data
++    /// address of it (`lea`) is refused.
++    #[test]
++    fn x86_64_branches_to_a_far_name_take_a_stub() {
++        let far = 0x1000_0000u64;
++        let base = 0x7ff8_1000_0000u64;
++        let link = |code: &[u8], sites: &[u32]| {
++            let relocs: Vec<(u32, u32, u16)> = sites.iter().map(|at| (*at, 1, REL_REL32)).collect();
++            let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, code, &relocs)], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
++            let plan = Plan::new(&[&object]).expect("the plan");
++            let mut image = vec![0u8; plan.size()];
++            plan.write(base, &mut image, &mut |name| (name == "free").then_some((far, false))).map(|l| (l.stats.stubs, image))
++        };
++        // jne free; call free; jmp free
++        let code = [0x0f, 0x85, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0];
++        let (stubs, image) = link(&code, &[2, 7, 12]).expect("three branches link");
++        assert_eq!(stubs, 1);
++        let reached: Vec<u64> = [2usize, 7, 12].iter().map(|at| (base as i64 + *at as i64 + 4 + i32::from_le_bytes(image[*at..*at + 4].try_into().unwrap()) as i64) as u64).collect();
++        assert!(reached.iter().all(|r| *r == reached[0] && *r != far), "each branch lands on the one stub: {reached:x?}");
++        let stub = (reached[0] - base) as usize;
++        assert_eq!(u64::from_le_bytes(image[stub + 8..stub + 16].try_into().unwrap()), far, "the stub jumps to `free`");
++        // lea rax, [rip + free]: an address of data must be in reach.
++        let err = link(&[0x48, 0x8d, 0x05, 0, 0, 0, 0], &[3]).map(|_| ()).unwrap_err();
++        assert!(err.contains("not a call target"), "{err}");
++    }
++
+     /// x86-64 keeps its one window: a `rel32` call reaches 2 GiB, so the image placed there
+     /// already calls the runtime directly.
+     #[test]
 diff --git a/objload/src/directives.rs b/objload/src/directives.rs
-index 28b3c1e..a2106b0 100644
+index 28b3c1e..54b69f2 100644
 --- a/objload/src/directives.rs
 +++ b/objload/src/directives.rs
-@@ -8,6 +8,8 @@
+@@ -8,6 +8,12 @@
  //!   against the runtime library and the C list alone, so such a request can only be refused or
  //!   ignored; it is refused, because no object of a safe node file carries one (the 85 shipped
  //!   nodes and a node with `#[link(name = "m")]` carry none on any of the six targets).
-+//! - Accepted: a `.drectve` that holds only spaces and NUL bytes. It asks a linker for nothing;
-+//!   `cl.exe` writes one when `/Zl` removes its C runtime library names (r9/Q, run 48257361236).
++//! - Accepted (r9/Q): a `.drectve` that holds only spaces, NUL bytes and `/alternatename:A=B`.
++//!   Blank, it asks a linker for nothing: `cl.exe` writes one when `/Zl` removes its C runtime
++//!   library names (run 48257361236). `/alternatename:A=B` asks a linker to take B where nothing
++//!   defines A: `cl.exe` names `__isa_available=__isa_available_default` for a loop it vectorizes
++//!   with a check of the processor (run 48258434283). This loader never takes B: A binds as any
++//!   C name does (the runtime library lends `__isa_available`), or the object is refused.
  //! - Kept: `#[used]`, which keeps a static the compiler would drop. Its marks (ELF
  //!   `SHF_GNU_RETAIN`, Mach-O `N_NO_DEAD_STRIP`, COFF `/INCLUDE:` for a global) ask a linker not
  //!   to strip a section; the loader strips the sections no entry reaches (r7/H, `crate::reach`)
-@@ -76,7 +78,11 @@ fn coff(b: Bytes) -> Result<Option<String>, String> {
+@@ -76,7 +82,13 @@ fn coff(b: Bytes) -> Result<Option<String>, String> {
          };
          if name == ".drectve" {
              let (size, file) = (b.u32(h + 16)? as usize, b.u32(h + 20)? as usize);
 -            return Ok(Some(format!("`{}` in section `.drectve`", shown(b.at(file, size)?))));
 +            let text = b.at(file, size)?;
-+            if text.iter().all(|c| *c == b' ' || *c == 0) {
-+                continue;
++            let words = text.split(|c| *c == b' ' || *c == 0).filter(|w| !w.is_empty());
++            let fallback = |w: &[u8]| w.len() > 15 && (w[0] == b'/' || w[0] == b'-') && w[1..15].eq_ignore_ascii_case(b"alternatename:");
++            match words.into_iter().find(|w| !fallback(w)) {
++                None => continue,
++                Some(_) => return Ok(Some(format!("`{}` in section `.drectve`", shown(text)))),
 +            }
-+            return Ok(Some(format!("`{}` in section `.drectve`", shown(text))));
          }
      }
      Ok(None)
-@@ -121,6 +127,29 @@ mod tests {
+@@ -121,6 +133,32 @@ mod tests {
          }
      }
  
@@ -182,11 +276,14 @@ index 28b3c1e..a2106b0 100644
 +    }
 +
 +    #[test]
-+    fn a_blank_drectve_asks_for_nothing() {
++    fn a_blank_drectve_or_a_fallback_name_asks_for_nothing() {
 +        assert_eq!(super::check(&[&drectve(b"   ")]), Ok(()));
 +        assert_eq!(super::check(&[&drectve(b"  \0")]), Ok(()));
 +        let why = super::check(&[&drectve(b"   /DEFAULTLIB:\"LIBCMT\" ")]).unwrap_err();
 +        assert!(why.contains("LIBCMT"), "{why}");
++        assert_eq!(super::check(&[&drectve(b"   /alternatename:__isa_available=__isa_available_default ")]), Ok(()));
++        let why = super::check(&[&drectve(b" /alternatename:a=b /DEFAULTLIB:OLDNAMES ")]).unwrap_err();
++        assert!(why.contains("OLDNAMES"), "{why}");
 +    }
 +
      #[test]
@@ -374,10 +471,10 @@ index 68b0d8a..b4609a5 100644
  /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
  fn numbers(reply: &str) -> Result<Vec<f32>, String> {
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 10ef12b..a5404bb 100644
+index 10ef12b..9e22ecc 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
-@@ -12,7 +12,18 @@
+@@ -12,8 +12,18 @@
  //!           tools `/usr/bin/cc` is a stub that asks the user to install them.
  //!   zig     the bundled zig (`zig cc`: clang with its own headers), always
  //!   system  the machine's `cc`; an error when PATH has none
@@ -386,17 +483,17 @@ index 10ef12b..a5404bb 100644
 +//!           Studio), with its `INCLUDE`; an error when the machine has none
 +//!   clang-cl (r9/Q, Windows) `OBJHOST_CC_CLANGCL`, the probe's second MSVC-like compiler
  //! `OBJHOST_CC_ZIG`: the zig program. `OBJHOST_CC_LOG`: a file that gets one line per call.
-+//! `OBJHOST_CC_ZIGFLAGS` (r9/Q, the probe): more flags for zig, before those of the build script.
-+//!
+ //!
 +//! An MSVC-like compiler gets `/Zl` first: an object of `cl.exe` names its C runtime libraries in
 +//! `.drectve` (`/DEFAULTLIB:LIBCMT`) for a linker, and the loader refuses any linker directive.
 +//! The C runtime names of the object bind from the runtime library and the system's C runtime,
 +//! as those of zig's objects do. `-?` passes to it: the `cc` crate tells an MSVC-like compiler
 +//! by it.
- //!
++//!
  //! zig reads `--target` as its own target query and refuses the LLVM triple that the `cc` crate
  //! gives, so the front maps each Rust target to zig's triple. On Windows zig ships the MinGW-w64
-@@ -35,11 +46,15 @@ pub fn called_as() -> Option<&'static str> {
+ //! headers and no Microsoft headers: the default is the MinGW triple (gnu ABI). The two ABIs differ
+@@ -35,11 +45,15 @@ pub fn called_as() -> Option<&'static str> {
  
  /// Run one compile step. The answer is the compiler's exit code.
  pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
@@ -414,7 +511,7 @@ index 10ef12b..a5404bb 100644
      let system = match mode.as_str() {
          "zig" => None,
          "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
-@@ -66,6 +81,44 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -66,6 +80,44 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
      Ok(status.code().unwrap_or(1))
  }
  
@@ -459,22 +556,6 @@ index 10ef12b..a5404bb 100644
  /// The arguments for zig: the `cc` crate's `--target` as zig's triple, always one target. With
  /// none, zig looks for a system `cc` to find the native C library.
  fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
-@@ -87,6 +140,7 @@ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
-     // node path has the sanitizer's handlers (`__ubsan_handle_*`), and none of Windows has the
-     // canary (`__stack_chk_*`). Both flags are first: a flag of the build script wins.
-     let mut out = vec!["-Wno-error=date-time".to_string(), "-fno-sanitize=undefined".to_string()];
-+    let extra: Vec<String> = env("OBJHOST_CC_ZIGFLAGS").map(|f| f.split_whitespace().map(String::from).collect()).unwrap_or_default();
-     let mut target = false;
-     let mut for_windows = false;
-     for a in rest {
-@@ -116,6 +170,7 @@ fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
-     if for_windows {
-         out.insert(2, "-fno-stack-protector".to_string());
-     }
-+    out.splice(2..2, extra);
-     Ok(out)
- }
- 
 diff --git a/win/host/src/main.rs b/win/host/src/main.rs
 index 3542e5c..a5b471f 100644
 --- a/win/host/src/main.rs
@@ -498,10 +579,10 @@ index 3542e5c..a5b471f 100644
          _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
      };
 diff --git a/win/rt/src/lib.rs b/win/rt/src/lib.rs
-index 3ed42fd..4eca182 100644
+index 3ed42fd..3bcd8b3 100644
 --- a/win/rt/src/lib.rs
 +++ b/win/rt/src/lib.rs
-@@ -34,6 +34,10 @@ mod c {
+@@ -34,6 +34,15 @@ mod c {
          pub fn __chkstk();
          #[link_name = "\x01??_7type_info@@6B@"]
          pub static TYPE_INFO_VTABLE: *const u8;
@@ -509,10 +590,15 @@ index 3ed42fd..4eca182 100644
 +        pub static __security_cookie: usize;
 +        pub fn __security_check_cookie();
 +        pub fn __GSHandlerCheck();
++    }
++    // r9/Q: the instruction set level that `cl.exe`'s vectorized loops read (x86-64).
++    #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
++    extern "C" {
++        pub static __isa_available: i32;
      }
      // MinGW: the unwinder of libgcc and its stack probe.
      #[cfg(all(windows, target_env = "gnu"))]
-@@ -74,6 +78,14 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
+@@ -74,6 +83,16 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
          b"__chkstk" => c::__chkstk as *const c_void,
          #[cfg(target_env = "msvc")]
          b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
@@ -524,6 +610,8 @@ index 3ed42fd..4eca182 100644
 +        b"__security_check_cookie" => c::__security_check_cookie as *const c_void,
 +        #[cfg(target_env = "msvc")]
 +        b"__GSHandlerCheck" => c::__GSHandlerCheck as *const c_void,
++        #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
++        b"__isa_available" => std::ptr::addr_of!(c::__isa_available).cast(),
          // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
          // LLVM emits the same call for `___chkstk_ms` as for MSVC's `__chkstk` (RAX the size, the
          // caller moves RSP; measured: one code for both triples), and `__chkstk` changes only R10,

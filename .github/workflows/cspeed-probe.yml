@@ -22,8 +22,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, part: split }
-          - { os: windows-2025, part: msvc }
+          - { os: windows-2025, part: a }
+          - { os: windows-2025, part: b }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:

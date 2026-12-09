@@ -17,8 +17,12 @@
 #   dll-clangcl  plain cargo with CC=clang-cl (the runner's LLVM)
 #   obj-msvc   wrapped cargo, goofi-cc with the machine's cl.exe, linked in memory
 #   obj-clangcl  wrapped cargo, goofi-cc with clang-cl, linked in memory
-#   *-nofp     zig with -fomit-frame-pointer (zig's default is -mframe-pointer=all on x86-64)
-param([string]$Part = 'split')
+#   obj-zig-nofp     zig with -fomit-frame-pointer (zig's default is -mframe-pointer=all on x86-64)
+#   obj-zig-msvcabi  zig with the msvc triple (OBJHOST_CC_WINABI=msvc: MinGW headers, no _MSC_VER)
+#   obj-zig-nobmi2   zig with -DDYNAMIC_BMI2=0 (zstd's run-time BMI2 dispatch, on for GNU C alone)
+#   obj-clangcl-fp   clang-cl with frame pointers (-fno-omit-frame-pointer)
+# -Part names the job only: each job builds and times every form, on a machine of its own.
+param([string]$Part = 'a')
 
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -87,18 +91,20 @@ function Prep {
 }
 
 function Clear-Build {
-    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\OBJHOST_CC_ZIGFLAGS, Env:\OBJHOST_CC_CLANGCL, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANGCL, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
 }
 
 # The front's environment: the compiler mode, zig's extra flags.
-function Front-Env([string]$name, [string]$mode, [string]$zigflags) {
+function Front-Env([string]$name, [string]$mode, [string]$cflags, [string]$winabi) {
     $env:CC = "$bin\goofi-cc.exe"
     $env:CXX = "$bin\goofi-c++.exe"
     $env:AR = "$zig lib"
     $env:OBJHOST_CC_ZIG = $zig
     $env:OBJHOST_CC_LOG = "$w\$name.cc.log"
     $env:OBJHOST_CC_MODE = $mode
-    if ($zigflags) { $env:OBJHOST_CC_ZIGFLAGS = $zigflags }
+    # cargo's `cc` crate puts CFLAGS after its own flags, for every compiler.
+    if ($cflags) { $env:CFLAGS = $cflags }
+    if ($winabi) { $env:OBJHOST_CC_WINABI = $winabi }
     $env:OBJHOST_CC_CLANGCL = 'C:\Program Files\LLVM\bin\clang-cl.exe'
     $env:ZIG_GLOBAL_CACHE_DIR = "$w\$name-zc"
     $env:ZIG_LOCAL_CACHE_DIR = "$w\$name-zc"
@@ -113,7 +119,7 @@ function Report-Build([string]$name, [int]$code, [datetime]$t) {
 }
 
 # Wrapped cargo: objects linked in memory (`$w\$name-node`).
-function Build-Obj([string]$name, [string]$mode, [string]$zigflags) {
+function Build-Obj([string]$name, [string]$mode, [string]$cflags, [string]$winabi) {
     $t = Get-Date
     $env:CARGO_HOME = "$w\home"
     $env:CARGO_TARGET_DIR = "$w\$name"
@@ -125,7 +131,7 @@ function Build-Obj([string]$name, [string]$mode, [string]$zigflags) {
     $env:OBJHOST_WRAP_PM = "$w\pm"
     $env:OBJHOST_WRAP_NODE = "$w\$name-node"
     $env:OBJHOST_WRAP_LOG = "$w\$name.wrap.log"
-    Front-Env $name $mode $zigflags
+    Front-Env $name $mode $cflags $winabi
     & cargo build --release --offline --locked --manifest-path "$on\deps\cbundle\Cargo.toml" 2>"$w\$name.log" | Out-Null
     $code = $LASTEXITCODE
     Clear-Build
@@ -154,14 +160,14 @@ function Started([datetime]$since) {
 # own choice, MSVC), `zig` (goofi-cc in zig mode; the linker takes MinGW's stack probe as MSVC's,
 # the same contract, as the runtime's lend does), or a program. `$lld`: rust-lld links in place
 # of link.exe (run 48257361236: link.exe 14.29 calls the codeview of zig's soxr.o corrupt, LNK1143).
-function Build-Lib([string]$name, [string]$cc, [string]$zigflags, [bool]$lld = $false) {
+function Build-Lib([string]$name, [string]$cc, [bool]$lld = $false) {
     $t = Get-Date
     $env:CARGO_HOME = "$w\home"
     $env:CARGO_TARGET_DIR = "$w\$name"
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
     if ($lld) { $env:RUSTFLAGS += ' -C linker=rust-lld' }
     if ($cc -eq 'zig') {
-        Front-Env $name 'zig' $zigflags
+        Front-Env $name 'zig' '' ''
         $env:RUSTFLAGS += ' -C link-arg=/alternatename:___chkstk_ms=__chkstk'
     } elseif ($cc) {
         $env:CC = $cc
@@ -188,21 +194,20 @@ function Xbench([string]$row, [string]$in, [string]$control, [string[]]$forms) {
 }
 
 Prep
-Build-Lib 'lib' '' ''
+Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-$forms = switch ($Part) {
-    'split' { @('obj-zig', 'dll-zig', 'lib-lld', 'dll-clangcl', 'obj-zig-nofp') }
-    'msvc' { @('obj-msvc', 'obj-clangcl', 'obj-zig', 'dll-clangcl') }
-}
+$forms = @('obj-msvc', 'obj-zig', 'obj-zig-nofp', 'obj-zig-msvcabi', 'obj-zig-nobmi2', 'obj-clangcl', 'obj-clangcl-fp', 'dll-zig', 'lib-lld')
 foreach ($f in $forms) {
     switch ($f) {
-        'obj-zig' { Build-Obj $f 'zig' '' }
-        'obj-zig-nofp' { Build-Obj $f 'zig' '-fomit-frame-pointer' }
-        'dll-zig' { Build-Lib $f 'zig' '' $true }
-        'lib-lld' { Build-Lib $f '' '' $true }
-        'dll-clangcl' { Build-Lib $f 'C:\Program Files\LLVM\bin\clang-cl.exe' '' }
-        'obj-msvc' { Build-Obj $f 'msvc' '' }
-        'obj-clangcl' { Build-Obj $f 'clang-cl' '' }
+        'obj-msvc' { Build-Obj $f 'msvc' '' '' }
+        'obj-zig' { Build-Obj $f 'zig' '' '' }
+        'obj-zig-nofp' { Build-Obj $f 'zig' '-fomit-frame-pointer' '' }
+        'obj-zig-msvcabi' { Build-Obj $f 'zig' '' 'msvc' }
+        'obj-zig-nobmi2' { Build-Obj $f 'zig' '-DDYNAMIC_BMI2=0' '' }
+        'obj-clangcl' { Build-Obj $f 'clang-cl' '' '' }
+        'obj-clangcl-fp' { Build-Obj $f 'clang-cl' '/clang:-fno-omit-frame-pointer' '' }
+        'dll-zig' { Build-Lib $f 'zig' $true }
+        'lib-lld' { Build-Lib $f '' $true }
     }
 }
 # Where the C names of the objects bind (the runtime's lend or a DLL of Windows).
