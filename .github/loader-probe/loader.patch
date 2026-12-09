@@ -3350,7 +3350,7 @@ index 0000000..bbaaff4
 +    }
 +}
 diff --git a/objload/src/image.rs b/objload/src/image.rs
-index 8590473..2e5ba0d 100644
+index 8590473..0c5baa0 100644
 --- a/objload/src/image.rs
 +++ b/objload/src/image.rs
 @@ -1,23 +1,25 @@
@@ -3387,7 +3387,7 @@ index 8590473..2e5ba0d 100644
      pub ehcont: Vec<u64>,
  }
  
-@@ -62,6 +64,51 @@ pub(crate) fn here() -> Arch {
+@@ -62,6 +64,49 @@ pub(crate) fn here() -> Arch {
      }
  }
  
@@ -3397,8 +3397,7 @@ index 8590473..2e5ba0d 100644
 +/// where `ADRP` reaches 4 GiB). On ARM64 the first is 128 MiB: an image placed only within the
 +/// second calls every runtime function through a veneer. `far` keeps the widest alone: the
 +/// placement before round 5, which the bench keeps as its broken variant.
-+#[cfg(any(windows, test))]
-+pub(crate) fn windows(arch: Arch, far: bool) -> &'static [usize] {
++pub fn windows(arch: Arch, far: bool) -> &'static [usize] {
 +    let all: &'static [usize] = match arch {
 +        Arch::X86_64 => &[0x7000_0000],
 +        Arch::Aarch64 => &[0x0780_0000, 0x7000_0000],
@@ -3410,8 +3409,7 @@ index 8590473..2e5ba0d 100644
 +/// are free and lie within `reach` of every byte of every module (`(base, size)`). `region`
 +/// answers the region that holds an address: its base, its size and whether it is free; `take`
 +/// claims `len` bytes at an address and answers where it got them.
-+#[cfg(any(windows, test))]
-+pub(crate) fn reserve_within(
++pub fn reserve_within(
 +    modules: &[(usize, usize)],
 +    len: usize,
 +    reach: usize,
@@ -3439,7 +3437,7 @@ index 8590473..2e5ba0d 100644
  /// The runtime's count of the threads an image started (feature `counted-threads` of the
  /// runtime): its id, and the runtime's `goofi_rt_image_live` and `_remove`.
  type Counted = (u64, extern "C" fn(u64) -> usize, extern "C" fn(u64));
-@@ -133,7 +180,7 @@ impl Image {
+@@ -133,7 +178,7 @@ impl Image {
  
      /// r8/M: map and link a plan that the capability gate has read (`caps::load`): one parse
      /// for the check and the link.
@@ -3448,7 +3446,7 @@ index 8590473..2e5ba0d 100644
          let here = here();
          if plan.arch != here {
              return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
-@@ -142,7 +189,7 @@ impl Image {
+@@ -142,7 +187,7 @@ impl Image {
          crate::profile::lap("map");
          // From here a failure drops `image`, which gives the memory back.
          let mut image = Image { space, unwind: Unwind::default(), exports: HashMap::new(), stats: Stats::default(), counted: None, tls: None, whole: false };
@@ -3458,7 +3456,7 @@ index 8590473..2e5ba0d 100644
          image.tls = place;
          image.exports = linked.exports;
 diff --git a/objload/src/lib.rs b/objload/src/lib.rs
-index 79db31c..24138a9 100644
+index 79db31c..c1bffc3 100644
 --- a/objload/src/lib.rs
 +++ b/objload/src/lib.rs
 @@ -5,13 +5,12 @@
@@ -3500,6 +3498,37 @@ index 79db31c..24138a9 100644
  pub mod profile;
  pub mod reach;
  pub mod system;
+@@ -64,6 +66,30 @@ pub enum System {
+     Macos,
+ }
+ 
++/// The system this loader runs on.
++pub use os::HERE;
++
++impl System {
++    /// The libraries of this system that a program in a process of its own may call beside
++    /// those the import records of its archives name: the C library, and on Windows the DLLs
++    /// that a Rust program binds by name without an import record (`#[link(name = ...)]` with
++    /// an import library of the Windows SDK, as `jobserver` and `find-msvc-tools` do).
++    pub fn program_libraries(self) -> &'static [&'static str] {
++        match self {
++            System::Linux => &["libc.so.6", "libm.so.6"],
++            System::Macos => &["/usr/lib/libSystem.B.dylib"],
++            System::Windows => &["kernel32.dll", "kernelbase.dll", "ntdll.dll", "advapi32.dll", "ole32.dll", "oleaut32.dll", "ws2_32.dll", "bcryptprimitives.dll", "userenv.dll", "shell32.dll", "ucrtbase.dll"],
++        }
++    }
++
++    /// Does a symbol of a library bind by an import record of an archive (COFF): then a grant
++    /// of libraries reads the records of the node's archives. The other formats have no such
++    /// record, and a read of every archive would give nothing.
++    pub fn import_records(self) -> bool {
++        self == System::Windows
++    }
++}
++
+ /// What one load did, for a log line and for the tests.
+ #[derive(Debug, Clone, Default)]
+ pub struct Stats {
 diff --git a/objload/src/link.rs b/objload/src/link.rs
 index 580a312..57beb5b 100644
 --- a/objload/src/link.rs
@@ -5769,7 +5798,7 @@ index 0000000..6318d57
 +    }
 +}
 diff --git a/objload/src/os/linux/mod.rs b/objload/src/os/linux/mod.rs
-index cbb0810..8090553 100644
+index cbb0810..eb33e7e 100644
 --- a/objload/src/os/linux/mod.rs
 +++ b/objload/src/os/linux/mod.rs
 @@ -1,7 +1,8 @@
@@ -5782,15 +5811,17 @@ index cbb0810..8090553 100644
  use crate::image::{Linked, Tables};
  use crate::Arch;
  use std::ffi::{c_void, CString};
-@@ -22,7 +23,7 @@ mod unix;
+@@ -22,8 +23,8 @@ mod unix;
  pub(crate) use unix::identity;
  
  /// The object format rustc emits for this system.
 -pub(crate) type Plan<'a> = crate::elf::Plan<'a>;
+-pub(crate) const HERE: crate::System = crate::System::Linux;
 +use crate::plan::Plan;
- pub(crate) const HERE: crate::System = crate::System::Linux;
++pub const HERE: crate::System = crate::System::Linux;
  
  extern "C" {
+     // libgcc's registry of unwind tables that no loaded library owns.
 @@ -187,23 +188,26 @@ impl Host for Live<'_> {
          }
          crate::caps::system_import(crate::caps::undecorate(name, system), system).then(|| libs.find(name).ok_or_else(|| libs.refusal(name)))
@@ -5887,7 +5918,7 @@ index 2fa6c2d..e7570b1 100644
  /// image keeps the emulated blocks above.
  pub(crate) mod arena {
 diff --git a/objload/src/os/macos/mod.rs b/objload/src/os/macos/mod.rs
-index 2791dac..a2aec43 100644
+index 2791dac..e0fe653 100644
 --- a/objload/src/os/macos/mod.rs
 +++ b/objload/src/os/macos/mod.rs
 @@ -3,7 +3,9 @@
@@ -5901,15 +5932,17 @@ index 2791dac..a2aec43 100644
  use std::ffi::{c_void, CString};
  
  use std::path::Path;
-@@ -26,8 +28,6 @@ pub(crate) fn refusals() -> Vec<(String, u64)> {
+@@ -26,9 +28,7 @@ pub(crate) fn refusals() -> Vec<(String, u64)> {
      Vec::new()
  }
  
 -/// The object format rustc emits for this system.
 -pub(crate) type Plan<'a> = crate::macho::Plan<'a>;
- pub(crate) const HERE: crate::System = crate::System::Macos;
+-pub(crate) const HERE: crate::System = crate::System::Macos;
++pub const HERE: crate::System = crate::System::Macos;
  
  extern "C" {
+     // libunwind of macOS: register one FDE of code no image owns.
 @@ -152,7 +152,8 @@ impl Runtime {
      }
  }
@@ -6074,7 +6107,7 @@ index 276d56e..7e45236 100644
  //! - `Libraries`: the libraries of the system that a grant names, and a C name in them. Linux
  //!   and macOS share the code (`libraries.rs`: `dlopen`, `dlsym`, `dladdr`) and differ in what a
 diff --git a/objload/src/os/windows/mod.rs b/objload/src/os/windows/mod.rs
-index 62144da..868f7f9 100644
+index 62144da..86ffa14 100644
 --- a/objload/src/os/windows/mod.rs
 +++ b/objload/src/os/windows/mod.rs
 @@ -3,6 +3,8 @@
@@ -6086,15 +6119,17 @@ index 62144da..868f7f9 100644
  use crate::{up, PAGE};
  use std::ffi::{c_void, CString};
  use std::os::windows::ffi::OsStrExt;
-@@ -135,8 +137,6 @@ pub(crate) fn identity(path: &std::path::Path) -> Result<Result<crate::cache::Id
+@@ -135,9 +137,7 @@ pub(crate) fn identity(path: &std::path::Path) -> Result<Result<crate::cache::Id
      }))
  }
  
 -/// The object format rustc emits for this system.
 -pub(crate) type Plan<'a> = crate::coff::Plan<'a>;
- pub(crate) const HERE: crate::System = crate::System::Windows;
+-pub(crate) const HERE: crate::System = crate::System::Windows;
++pub const HERE: crate::System = crate::System::Windows;
  
  /// The signed libraries a node object may take symbols from. They stay loaded.
+ pub struct Runtime {
 @@ -254,12 +254,12 @@ impl Runtime {
      }
  }
@@ -8230,8 +8265,295 @@ index 1843e04..87fd7df 100644
      }
  
      #[test]
+diff --git a/win/host/src/confine.rs b/win/host/src/confine.rs
+index bfe3563..adef054 100644
+--- a/win/host/src/confine.rs
++++ b/win/host/src/confine.rs
+@@ -24,10 +24,27 @@
+ 
+ use crate::hop;
+ 
+-#[cfg(unix)]
+-pub type Raw = i32;
++// The system's part, with the same names on each: `Raw` (what a child inherits), `Proc` and
++// `spawn` (a child of this program), `enter` (the child's side), `LEVELS` (the levels this
++// system has beside `open` and `box`), `BELL` (the bell of the reach probe) and `diag`.
++#[cfg(target_os = "linux")]
++use linux as os;
++#[cfg(target_os = "macos")]
++use mac as os;
+ #[cfg(windows)]
+-pub type Raw = win::Handle;
++use win as os;
++pub use os::{Proc, Raw};
++
++/// Start this program again with `args`, confined at `level`, inheriting `inherit`.
++pub fn spawn(args: &[String], level: Level, inherit: &[Raw]) -> Result<Proc, String> {
++    os::spawn(args, level, inherit)
++}
++
++/// The child's side: apply `level` to this process, keeping the descriptors `keep`. The answer
++/// says what was applied, as the system reports it back.
++pub fn enter(level: Level, keep: &[i32]) -> Result<String, String> {
++    os::enter(level, keep)
++}
+ 
+ /// How a child is confined.
+ #[derive(Clone, Copy, PartialEq, Debug)]
+@@ -46,15 +63,16 @@ pub enum Level {
+ 
+ impl Level {
+     pub fn parse(text: &str) -> Result<Level, String> {
+-        Ok(match text {
+-            "open" => Level::Open,
+-            "box" => Level::Box,
+-            "seccomp" if cfg!(target_os = "linux") => Level::Seccomp,
+-            "landlock" if cfg!(target_os = "linux") => Level::Landlock,
+-            "strict" if cfg!(windows) => Level::Strict,
+-            "acg" if cfg!(windows) => Level::Acg,
+-            other => return Err(format!("no confinement `{other}` on this system")),
+-        })
++        let level = match text {
++            "open" => Some(Level::Open),
++            "box" => Some(Level::Box),
++            "seccomp" => Some(Level::Seccomp),
++            "landlock" => Some(Level::Landlock),
++            "strict" => Some(Level::Strict),
++            "acg" => Some(Level::Acg),
++            _ => None,
++        };
++        level.filter(|l| matches!(l, Level::Open | Level::Box) || os::LEVELS.contains(l)).ok_or_else(|| format!("no confinement `{text}` on this system"))
+     }
+     pub fn arg(&self) -> &'static str {
+         match self {
+@@ -88,81 +106,64 @@ pub fn pin(cpu: usize) -> Result<(), String> {
+     Ok(())
+ }
+ 
+-/// A child process of this program.
+-pub struct Proc {
+-    #[cfg(unix)]
+-    child: std::process::Child,
+-    #[cfg(windows)]
+-    process: win::Handle,
+-    #[cfg(windows)]
+-    job: win::Handle,
+-}
+-
+-/// Start this program again with `args`, confined at `level`, inheriting `inherit`.
++/// Linux and macOS: a child is a process of std; it confines itself (`enter`).
+ #[cfg(unix)]
+-pub fn spawn(args: &[String], _level: Level, _inherit: &[Raw]) -> Result<Proc, String> {
+-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+-    let child = std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("spawn the child: {e}"))?;
+-    Ok(Proc { child })
+-}
++mod unix {
++    use super::Level;
+ 
+-#[cfg(unix)]
+-impl Proc {
+-    pub fn alive(&mut self) -> Result<(), String> {
+-        match self.child.try_wait() {
+-            Ok(Some(status)) => Err(format!("the child exited: {status}")),
+-            Ok(None) => Ok(()),
+-            Err(e) => Err(e.to_string()),
+-        }
++    pub type Raw = i32;
++    pub const BELL: &str = "sock";
++
++    /// A child process of this program.
++    pub struct Proc {
++        child: std::process::Child,
+     }
+-    pub fn wait(&mut self) -> Result<i32, String> {
+-        let status = self.child.wait().map_err(|e| e.to_string())?;
+-        Ok(status.code().unwrap_or_else(|| {
+-            use std::os::unix::process::ExitStatusExt;
+-            -status.signal().unwrap_or(0)
+-        }))
++
++    /// Start this program again with `args`, confined at `level`, inheriting `inherit`.
++    pub fn spawn(args: &[String], _level: Level, _inherit: &[Raw]) -> Result<Proc, String> {
++        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
++        let child = std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("spawn the child: {e}"))?;
++        Ok(Proc { child })
+     }
+-}
+ 
+-#[cfg(unix)]
+-impl Drop for Proc {
+-    fn drop(&mut self) {
+-        if let Ok(None) = self.child.try_wait() {
+-            let _ = self.child.kill();
+-            let _ = self.child.wait();
++    impl Proc {
++        pub fn alive(&mut self) -> Result<(), String> {
++            match self.child.try_wait() {
++                Ok(Some(status)) => Err(format!("the child exited: {status}")),
++                Ok(None) => Ok(()),
++                Err(e) => Err(e.to_string()),
++            }
++        }
++        pub fn wait(&mut self) -> Result<i32, String> {
++            let status = self.child.wait().map_err(|e| e.to_string())?;
++            Ok(status.code().unwrap_or_else(|| {
++                use std::os::unix::process::ExitStatusExt;
++                -status.signal().unwrap_or(0)
++            }))
+         }
+     }
+-}
+ 
+-/// The child's side: apply `level` to this process, keeping the descriptors `keep`. The answer
+-/// says what was applied, as the kernel reports it back.
+-#[cfg(target_os = "linux")]
+-pub fn enter(level: Level, keep: &[i32]) -> Result<String, String> {
+-    if level == Level::Open {
+-        return Ok("open: no confinement".into());
++    impl Drop for Proc {
++        fn drop(&mut self) {
++            if let Ok(None) = self.child.try_wait() {
++                let _ = self.child.kill();
++                let _ = self.child.wait();
++            }
++        }
+     }
+-    linux::enter(level, keep)
+-}
+ 
+-#[cfg(target_os = "macos")]
+-pub fn enter(level: Level, _keep: &[i32]) -> Result<String, String> {
+-    if level == Level::Open {
+-        return Ok("open: no confinement".into());
++    pub fn diag(_: &[&str]) -> Result<String, String> {
++        Err("reach-diag is a diagnostic of the Windows confinement".into())
+     }
+-    mac::enter()
+-}
+-
+-#[cfg(windows)]
+-pub fn enter(level: Level, _keep: &[i32]) -> Result<String, String> {
+-    // Windows confines at the start, in the parent: this reports what the token and job say.
+-    let _ = level;
+-    win::report()
+ }
+ 
+ #[cfg(target_os = "linux")]
+ mod linux {
++    pub use super::unix::{diag, spawn, Proc, Raw, BELL};
+     use super::Level;
+ 
++    pub const LEVELS: &[Level] = &[Level::Seccomp, Level::Landlock];
++
+     fn err(what: &str) -> String {
+         format!("{what}: {}", std::io::Error::last_os_error())
+     }
+@@ -331,7 +332,12 @@ mod linux {
+         std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("Threads:").and_then(|n| n.trim().parse().ok()))).unwrap_or(0)
+     }
+ 
++    /// The child's side: apply `level` to this process, keeping the descriptors `keep`. The
++    /// answer says what was applied, as the kernel reports it back.
+     pub fn enter(level: Level, keep: &[i32]) -> Result<String, String> {
++        if level == Level::Open {
++            return Ok("open: no confinement".into());
++        }
+         // Landlock confines the calling thread and the threads it starts later: one thread now.
+         let n = threads();
+         if n != 1 {
+@@ -374,8 +380,12 @@ mod linux {
+ 
+ #[cfg(target_os = "macos")]
+ mod mac {
++    pub use super::unix::{diag, spawn, Proc, Raw, BELL};
++    use super::Level;
+     use std::ffi::{c_char, CStr};
+ 
++    pub const LEVELS: &[Level] = &[];
++
+     extern "C" {
+         fn sandbox_init(profile: *const c_char, flags: u64, errorbuf: *mut *mut c_char) -> i32;
+         fn sandbox_free_error(errorbuf: *mut c_char);
+@@ -391,7 +401,11 @@ mod mac {
+ (allow process-info* (target self))
+ ";
+ 
+-    pub fn enter() -> Result<String, String> {
++    /// The child's side: apply `level` to this process. The answer says what was applied.
++    pub fn enter(level: Level, _keep: &[i32]) -> Result<String, String> {
++        if level == Level::Open {
++            return Ok("open: no confinement".into());
++        }
+         let mut e: *mut c_char = std::ptr::null_mut();
+         // SAFETY: a NUL-terminated profile; flags 0 compiles the text as a profile.
+         let r = unsafe { sandbox_init(PROFILE.as_ptr(), 0, &mut e) };
+@@ -411,11 +425,26 @@ mod mac {
+ #[cfg(windows)]
+ pub mod win {
+     #![allow(clippy::upper_case_acronyms)]
+-    use super::{Level, Proc, Raw};
++    use super::Level;
+     use std::ffi::c_void;
+     use std::os::windows::ffi::OsStrExt;
+ 
+     pub type Handle = *mut c_void;
++    pub type Raw = Handle;
++    pub const LEVELS: &[Level] = &[Level::Strict, Level::Acg];
++    pub const BELL: &str = "event";
++
++    /// A child process of this program.
++    pub struct Proc {
++        process: Handle,
++        job: Handle,
++    }
++
++    /// The child's side. Windows confines at the start, in the parent: this reports what the
++    /// token and the job say.
++    pub fn enter(_level: Level, _keep: &[i32]) -> Result<String, String> {
++        report()
++    }
+     pub const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+     pub const PAGE_READWRITE: u32 = 0x04;
+     pub const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
+@@ -1429,24 +1458,13 @@ pub mod win {
+     }
+ }
+ 
+-#[cfg(windows)]
+-pub use win::spawn;
+-
+ /// `objhost reach-diag ...`: why a confined child does not start (Windows; see `win`). // r7/I
+ pub fn reach_diag(args: &[&str]) -> Result<String, String> {
+     // The minimal child: it ends before this program does anything of its own.
+     if args == ["exit"] {
+         std::process::exit(0);
+     }
+-    diag(args)
+-}
+-
+-#[cfg(windows)]
+-use win::diag;
+-
+-#[cfg(not(windows))]
+-fn diag(_: &[&str]) -> Result<String, String> {
+-    Err("reach-diag is a diagnostic of the Windows confinement".into())
++    os::diag(args)
+ }
+ 
+ /// The reach probe's request to its child: `[u32 n][u32 len]... [bytes]`, the object files.
+@@ -1507,8 +1525,7 @@ pub fn reach(args: &[&str]) -> Result<String, String> {
+     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+     // SAFETY (edition 2021: safe): one thread sets the variable before the child starts.
+     std::env::set_var("GOOFI_REACH_PORT", port.to_string());
+-    let bell = if cfg!(windows) { "event" } else { "sock" };
+-    let mut ends = hop::ends(bell, hop::Mode::Block, 16 << 20)?;
++    let mut ends = hop::ends(os::BELL, hop::Mode::Block, 16 << 20)?;
+     let mut child_args = vec!["reach-child".to_string(), level.arg().to_string(), input.to_string(), rt.to_string()];
+     child_args.append(&mut ends.child_args);
+     let mut child = spawn(&child_args, level, &ends.inherit)?;
 diff --git a/win/host/src/gate.rs b/win/host/src/gate.rs
-index 2f13993..238c7e0 100644
+index 2f13993..8dbb88d 100644
 --- a/win/host/src/gate.rs
 +++ b/win/host/src/gate.rs
 @@ -14,6 +14,10 @@
@@ -8301,7 +8623,84 @@ index 2f13993..238c7e0 100644
  #[cfg(target_os = "linux")]
  fn memfd(rt: &str, node: &str) -> Result<String, String> {
      let rt = runtime(rt)?;
-@@ -383,13 +429,13 @@ fn loadtime(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Resul
+@@ -250,37 +296,17 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
+ /// and on Windows the DLLs of the import records of its archives and the Win32 API's base DLLs.
+ /// Each is opened by the rule of the system grant (`objload::system`).
+ fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
+-    #[cfg(target_os = "linux")]
+-    let names: Vec<String> = vec!["libc.so.6".into(), "libm.so.6".into()];
+-    #[cfg(target_os = "macos")]
+-    let names: Vec<String> = vec!["/usr/lib/libSystem.B.dylib".into()];
+-    #[cfg(windows)]
+     let records = import_records(objects)?;
+-    #[cfg(windows)]
+-    let names: Vec<String> = {
+-        let mut names: Vec<String> = PROGRAM_DLLS.iter().map(|d| d.to_string()).collect();
+-        for r in &records {
+-            let dll = r.dll.to_ascii_lowercase();
+-            if !names.contains(&dll) {
+-                names.push(dll);
+-            }
++    let mut names: Vec<String> = objload::HERE.program_libraries().iter().map(|d| d.to_string()).collect();
++    for r in &records {
++        let dll = r.dll.to_ascii_lowercase();
++        if !names.contains(&dll) {
++            names.push(dll);
+         }
+-        names
+-    };
+-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+-    #[cfg(windows)]
+-    return objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"));
+-    #[cfg(not(windows))]
+-    {
+-        let _ = objects;
+-        objload::Libraries::open(&names, &[]).map_err(|e| format!("the program's libraries: {e}"))
+     }
++    let names: Vec<&str> = names.iter().map(String::as_str).collect();
++    objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"))
+ }
+-
+-/// The Win32 DLLs a Rust program binds by name without an import record (`#[link(name = ...)]`
+-/// with an import library of the Windows SDK, as `jobserver` and `find-msvc-tools` do).
+-#[cfg(windows)]
+-const PROGRAM_DLLS: &[&str] = &["kernel32.dll", "kernelbase.dll", "ntdll.dll", "advapi32.dll", "ole32.dll", "oleaut32.dll", "ws2_32.dll", "bcryptprimitives.dll", "userenv.dll", "shell32.dll", "ucrtbase.dll"];
+ // ---- r5/Z end ----
+ 
+ // ---- r6/C begin: the system grant, and its control ----
+@@ -289,12 +315,12 @@ fn inputs(text: &str) -> Result<Vec<f32>, String> {
+ }
+ 
+ /// The import records of the archives (`.rlib`, `.lib`) at `node`: where Windows takes each
+-/// symbol of a `raw-dylib` crate or of an import library.
+-#[cfg(windows)]
++/// symbol of a `raw-dylib` crate or of an import library. None on a system whose libraries do
++/// not bind by them.
+ fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
+     let path = std::path::Path::new(node);
+     let mut out = Vec::new();
+-    if path.is_dir() {
++    if objload::HERE.import_records() && path.is_dir() {
+         let mut files = Vec::new();
+         for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+             let p = entry.map_err(|e| e.to_string())?.path();
+@@ -314,13 +340,9 @@ fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
+     Ok(out)
+ }
+ 
+-pub(crate) fn libraries(list: &str, _node: &str) -> Result<objload::Libraries, String> {
++pub(crate) fn libraries(list: &str, node: &str) -> Result<objload::Libraries, String> {
+     let names: Vec<&str> = if list == "-" { Vec::new() } else { list.split(',').collect() };
+-    #[cfg(windows)]
+-    let libs = objload::Libraries::open(&names, &import_records(_node)?);
+-    #[cfg(not(windows))]
+-    let libs = objload::Libraries::open(&names, &[]);
+-    libs.map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
++    objload::Libraries::open(&names, &import_records(node)?).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
+ }
+ 
+ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<String, String> {
+@@ -383,13 +405,13 @@ fn loadtime(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Resul
  
  /// Two loads of `node` in this process through one [`objload::cache::Memo`], each as one
  /// `LOADTIME` line that ends with `memo used`, `memo kept` (a load the memo then holds) or
@@ -8318,7 +8717,7 @@ index 2f13993..238c7e0 100644
  fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &str, change: &str) -> Result<String, String> {
      let mut grant = Caps::parse_grant(grant)?;
      let input = inputs(input)?;
-@@ -415,11 +461,7 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
+@@ -415,11 +437,7 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
          let key = objload::cache::Memo::key(&paths, rt, grant, libs, std::time::SystemTime::now())?;
          objload::profile::lap("key");
          let (linked, said) = match key.as_deref().and_then(|k| memo.get(k, grant)) {
@@ -8331,7 +8730,7 @@ index 2f13993..238c7e0 100644
              None => {
                  let files = crate::probe::read_files(&paths)?;
                  objload::profile::lap("read");
-@@ -431,7 +473,7 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
+@@ -431,7 +449,7 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
                  let (image, report) = match loaded {
                      Ok(loaded) => loaded,
                      Err(why) => {
@@ -8340,6 +8739,18 @@ index 2f13993..238c7e0 100644
                          continue;
                      }
                  };
+@@ -657,9 +675,9 @@ fn image_of(addr: usize) -> String {
+ }
+ 
+ fn names(rt: &str, rest: &[&str]) -> Result<String, String> {
+-    use objload::{caps, Arch, System};
++    use objload::{caps, Arch};
+     let runtime = runtime(rt)?;
+-    let system = if cfg!(windows) { System::Windows } else if cfg!(target_os = "macos") { System::Macos } else { System::Linux };
++    let system = objload::HERE;
+     let arch = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
+     let list = rest.contains(&"list");
+     let mut allowed: Vec<String> = caps::allowed_c_names(system).into_iter().map(|(n, _)| n).collect();
 diff --git a/win/host/src/main.rs b/win/host/src/main.rs
 index 8c17113..a4fc20b 100644
 --- a/win/host/src/main.rs
@@ -8475,3 +8886,804 @@ index 870225f..9f16dcd 100644
          // A changed byte misses: each run edits its own copy of the objects.
          for run in 0..RUNS {
              let copy = format!("edit-change-{run}");
+diff --git a/win/rt/src/emutls.rs b/win/rt/src/emutls.rs
+index 2aef7df..4ca5a6f 100644
+--- a/win/rt/src/emutls.rs
++++ b/win/rt/src/emutls.rs
+@@ -18,7 +18,7 @@
+ //! control records (`__emutls_v.<std symbol>`), and this library's std uses native TLS. The node
+ //! loader makes such a record with alignment 0, which no compiled record has, and points its
+ //! initial word at a record whose first word is a function that answers the variable's address
+-//! for the calling thread: [`goofi_rt_tls_bridge`] with glibc's pair on ELF, or the runtime's own
++//! for the calling thread: `goofi_rt_tls_bridge` (`os`) with glibc's pair on ELF, or the runtime's own
+ //! TLV descriptor on Mach-O, whose thunk has that form.
+ 
+ use std::alloc::{alloc, alloc_zeroed, dealloc, handle_alloc_error, Layout};
+@@ -103,17 +103,3 @@ pub unsafe extern "C" fn __emutls_get_address(control: *const Control) -> *mut u
+     // The list is gone: this thread is past its last destructor.
+     found.unwrap_or_else(|_| make(control).0)
+ }
+-
+-/// The bridge function of ELF: `record` is (this function, module, offset), and glibc answers
+-/// the pair's address for the calling thread.
+-///
+-/// # Safety
+-/// `record` is a bridge record the node loader made from this library's own thread-local.
+-#[cfg(all(unix, not(target_vendor = "apple")))]
+-#[no_mangle]
+-pub unsafe extern "C" fn goofi_rt_tls_bridge(record: *const u8) -> *mut u8 {
+-    extern "C" {
+-        fn __tls_get_addr(index: *const usize) -> *mut u8;
+-    }
+-    __tls_get_addr((record as *const usize).add(1))
+-}
+diff --git a/win/rt/src/hook.rs b/win/rt/src/hook.rs
+index d655b6d..c064345 100644
+--- a/win/rt/src/hook.rs
++++ b/win/rt/src/hook.rs
+@@ -9,7 +9,6 @@
+ //!   code asked for the thread and counts the thread until it has ended, so the loader can unmap
+ //!   an image whose threads were all joined instead of keeping it for the life of the process.
+ 
+-use std::ffi::c_void;
+ use std::panic::PanicHookInfo;
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::Once;
+@@ -52,7 +51,7 @@ fn hook(info: &PanicHookInfo) {
+     let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+     let mut text = format!("panicked at {}: {what}\nstack backtrace:\n", info.location().map(|l| l.to_string()).unwrap_or_default());
+     let mut n = 0;
+-    frames(&mut |ip| {
++    crate::os::frames(&mut |ip| {
+         text.push_str(&format!("  {n:2}: {}\n", name(ip)));
+         n += 1;
+         n < 64
+@@ -71,72 +70,7 @@ fn name(ip: usize) -> String {
+             return String::from_utf8_lossy(&buf[..len]).into_owned();
+         }
+     }
+-    system_name(ip).unwrap_or_else(|| "<unknown>".into())
+-}
+-
+-#[cfg(unix)]
+-fn system_name(ip: usize) -> Option<String> {
+-    #[repr(C)]
+-    struct DlInfo {
+-        fname: *const std::ffi::c_char,
+-        fbase: *mut c_void,
+-        sname: *const std::ffi::c_char,
+-        saddr: *mut c_void,
+-    }
+-    extern "C" {
+-        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32;
+-    }
+-    let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
+-    // SAFETY: dladdr fills `info` for an address of a loaded library and answers 0 otherwise.
+-    if unsafe { dladdr(ip as *const c_void, &mut info) } == 0 || info.sname.is_null() {
+-        return None;
+-    }
+-    // SAFETY: `sname` is a NUL-terminated name of the library's symbol table.
+-    Some(format!("{}+{:#x}", unsafe { std::ffi::CStr::from_ptr(info.sname) }.to_string_lossy(), ip - info.saddr as usize))
+-}
+-
+-#[cfg(windows)]
+-fn system_name(_ip: usize) -> Option<String> {
+-    None
+-}
+-
+-/// Every return address of the calling thread's stack, innermost first, while `f` says go on.
+-/// The unwinder walks node frames through the tables the loader registered.
+-#[cfg(unix)]
+-pub fn frames(f: &mut dyn FnMut(usize) -> bool) {
+-    extern "C" {
+-        fn _Unwind_Backtrace(trace: extern "C" fn(*mut c_void, *mut c_void) -> i32, arg: *mut c_void) -> i32;
+-        fn _Unwind_GetIP(ctx: *mut c_void) -> usize;
+-    }
+-    extern "C" fn each(ctx: *mut c_void, arg: *mut c_void) -> i32 {
+-        // SAFETY: `arg` is the `&mut dyn FnMut` below, alive for the walk; `ctx` is the unwinder's.
+-        let f = unsafe { &mut *(arg as *mut &mut dyn FnMut(usize) -> bool) };
+-        // 0 is `_URC_NO_REASON` (go on), 5 `_URC_END_OF_STACK` (stop).
+-        if f(unsafe { _Unwind_GetIP(ctx) }) {
+-            0
+-        } else {
+-            5
+-        }
+-    }
+-    let mut f = f;
+-    // SAFETY: `each` reads `arg` as the closure reference for the length of this call.
+-    unsafe { _Unwind_Backtrace(each, &mut f as *mut &mut dyn FnMut(usize) -> bool as *mut c_void) };
+-}
+-
+-#[cfg(windows)]
+-pub fn frames(f: &mut dyn FnMut(usize) -> bool) {
+-    #[link(name = "kernel32")]
+-    extern "system" {
+-        fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
+-    }
+-    let mut buf = [std::ptr::null_mut(); 64];
+-    // SAFETY: a buffer of 64 pointers; the system walks the stack with the registered tables.
+-    let n = unsafe { RtlCaptureStackBackTrace(0, buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) };
+-    for ip in &buf[..n as usize] {
+-        if !f(*ip as usize) {
+-            break;
+-        }
+-    }
++    crate::os::system_name(ip).unwrap_or_else(|| "<unknown>".into())
+ }
+ 
+ /// The images whose threads are counted, and the spawn hook that counts them.
+@@ -174,7 +108,7 @@ mod threads {
+     fn owner() -> Option<Arc<AtomicUsize>> {
+         let images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+         let mut found = None;
+-        super::frames(&mut |ip| {
++        crate::os::frames(&mut |ip| {
+             found = images.iter().find(|i| ip >= i.base && ip < i.base + i.len).map(|i| i.live.clone());
+             found.is_none()
+         });
+diff --git a/win/rt/src/lib.rs b/win/rt/src/lib.rs
+index 3ed42fd..62e6bed 100644
+--- a/win/rt/src/lib.rs
++++ b/win/rt/src/lib.rs
+@@ -10,10 +10,12 @@ pub extern crate probe_sdk;
+ 
+ pub mod emutls;
+ 
+-/// Windows (MSVC): the place in this library's own thread-local block for node objects that
+-/// declare thread-locals of their own.
+-#[cfg(target_env = "msvc")]
+-pub mod arena;
++/// The one panic hook of the std all nodes share, its backtrace names, and the threads each
++/// image started.
++pub mod hook;
++
++/// What one system gives this library and another does not.
++pub mod os;
+ 
+ use std::ffi::{c_char, c_void, CStr};
+ 
+@@ -26,33 +28,6 @@ mod c {
+         pub fn memcmp(a: *const c_void, b: *const c_void, len: usize) -> i32;
+         pub fn strlen(text: *const c_char) -> usize;
+     }
+-    // MSVC: the C++ frame handler that rustc names in the unwind data of every function with a
+-    // destructor to run, the stack probe, and the `type_info` vtable of a `catch`.
+-    #[cfg(target_env = "msvc")]
+-    extern "C" {
+-        pub fn __CxxFrameHandler3();
+-        pub fn __chkstk();
+-        #[link_name = "\x01??_7type_info@@6B@"]
+-        pub static TYPE_INFO_VTABLE: *const u8;
+-    }
+-    // MinGW: the unwinder of libgcc and its stack probe.
+-    #[cfg(all(windows, target_env = "gnu"))]
+-    extern "C" {
+-        pub fn _Unwind_Resume();
+-        pub fn ___chkstk_ms();
+-    }
+-}
+-
+-/// Linux: the C math library, which a node object calls (`sinf`, `powf`) and this library's own
+-/// code does not. One use keeps it a dependency of this library (the linker drops a library
+-/// nothing uses), so its symbols are found through this library's handle.
+-#[cfg(target_os = "linux")]
+-mod math {
+-    extern "C" {
+-        fn sinf(x: f32) -> f32;
+-    }
+-    #[used]
+-    static KEEP: unsafe extern "C" fn(f32) -> f32 = sinf;
+ }
+ 
+ /// The address of a C symbol this library lends to a node object, or null. The loader asks only
+@@ -68,160 +43,8 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
+         b"memset" => c::memset as *const c_void,
+         b"memcmp" => c::memcmp as *const c_void,
+         b"strlen" => c::strlen as *const c_void,
+-        #[cfg(target_env = "msvc")]
+-        b"__CxxFrameHandler3" => c::__CxxFrameHandler3 as *const c_void,
+-        #[cfg(target_env = "msvc")]
+-        b"__chkstk" => c::__chkstk as *const c_void,
+-        #[cfg(target_env = "msvc")]
+-        b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
+-        // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
+-        // LLVM emits the same call for `___chkstk_ms` as for MSVC's `__chkstk` (RAX the size, the
+-        // caller moves RSP; measured: one code for both triples), and `__chkstk` changes only R10,
+-        // R11 and the flags, which hold nothing at a prologue's probe.
+-        #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
+-        b"___chkstk_ms" => c::__chkstk as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"fprintf" => glue::fprintf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"vfprintf" => glue::vfprintf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"printf" => glue::printf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"snprintf" => glue::snprintf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"vsnprintf" => glue::vsnprintf as *const c_void,
+-        // ---- r8/J begin: the other names MinGW-w64's headers declare and ucrtbase does not export ----
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"vprintf" => glue::vprintf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"frexpf" => glue::frexpf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"ldexpf" => glue::ldexpf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"hypotf" => glue::hypotf as *const c_void,
+-        #[cfg(all(target_env = "msvc", target_arch = "x86_64", feature = "c-glue"))]
+-        b"fabsf" => glue::fabsf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"sincos" => glue::sincos as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"sincosf" => glue::sincosf as *const c_void,
+-        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-        b"gettimeofday" => glue::gettimeofday as *const c_void,
+-        // ---- r8/J end ----
+-        #[cfg(all(windows, target_env = "gnu"))]
+-        b"_Unwind_Resume" => c::_Unwind_Resume as *const c_void,
+-        #[cfg(all(windows, target_env = "gnu"))]
+-        b"___chkstk_ms" => c::___chkstk_ms as *const c_void,
+-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+-        name => atomics::lend(name),
+-        #[cfg(windows)]
+-        name => builtins::lend(name),
+-        #[cfg(not(any(windows, all(target_os = "linux", target_arch = "aarch64"))))]
+-        _ => std::ptr::null(),
+-    }
+-}
+-
+-/// The stdio functions that the C runtime of Windows (ucrtbase) does not export: its headers make
+-/// each an inline call of one `__stdio_common_*` export, and MinGW-w64 puts that call in its
+-/// static library (`mingw/stdio/ucrt_fprintf.c` and its kin), which C objects of the MinGW ABI
+-/// name. The same bodies, with MinGW-w64's options (`ucrt___local_stdio_printf_options.c`).
+-#[cfg(all(target_env = "msvc", feature = "c-glue"))]
+-mod glue {
+-    use std::ffi::{c_char, c_int, c_void, VaList};
+-
+-    extern "C" {
+-        fn __acrt_iob_func(index: u32) -> *mut c_void;
+-        fn __stdio_common_vfprintf(options: u64, file: *mut c_void, format: *const c_char, locale: *mut c_void, args: VaList) -> c_int;
+-        fn __stdio_common_vsprintf(options: u64, buf: *mut c_char, len: usize, format: *const c_char, locale: *mut c_void, args: VaList) -> c_int;
+-    }
+-
+-    /// `_CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS | _CRT_INTERNAL_PRINTF_STANDARD_ROUNDING`.
+-    const OPTIONS: u64 = 0x4 | 0x20;
+-    /// `_CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR`: C99 `snprintf`.
+-    const SNPRINTF: u64 = 0x2;
+-
+-    pub unsafe extern "C" fn vfprintf(file: *mut c_void, format: *const c_char, args: VaList) -> c_int {
+-        __stdio_common_vfprintf(OPTIONS, file, format, std::ptr::null_mut(), args)
+-    }
+-
+-    pub unsafe extern "C" fn fprintf(file: *mut c_void, format: *const c_char, args: ...) -> c_int {
+-        vfprintf(file, format, args)
+-    }
+-
+-    pub unsafe extern "C" fn printf(format: *const c_char, args: ...) -> c_int {
+-        vfprintf(__acrt_iob_func(1), format, args)
+-    }
+-
+-    pub unsafe extern "C" fn vsnprintf(buf: *mut c_char, len: usize, format: *const c_char, args: VaList) -> c_int {
+-        __stdio_common_vsprintf(OPTIONS | SNPRINTF, buf, len, format, std::ptr::null_mut(), args)
+-    }
+-
+-    pub unsafe extern "C" fn snprintf(buf: *mut c_char, len: usize, format: *const c_char, args: ...) -> c_int {
+-        vsnprintf(buf, len, format, args)
+-    }
+-
+-    // ---- r8/J begin ----
+-    pub unsafe extern "C" fn vprintf(format: *const c_char, args: VaList) -> c_int {
+-        vfprintf(__acrt_iob_func(1), format, args)
+-    }
+-
+-    // The float forms that the headers of the C runtime of Windows make inline calls of the
+-    // `double` form (`corecrt_math.h`), and MinGW-w64 puts in its static library: the same bodies.
+-    // Each `double` result of a `float` argument is exact or rounds once, as in those headers.
+-    extern "C" {
+-        fn frexp(x: f64, exp: *mut c_int) -> f64;
+-        fn ldexp(x: f64, exp: c_int) -> f64;
+-        fn _hypot(x: f64, y: f64) -> f64;
+-        fn sin(x: f64) -> f64;
+-        fn cos(x: f64) -> f64;
+-        fn sinf(x: f32) -> f32;
+-        fn cosf(x: f32) -> f32;
+-    }
+-
+-    pub unsafe extern "C" fn frexpf(x: f32, exp: *mut c_int) -> f32 {
+-        frexp(x as f64, exp) as f32
+-    }
+-
+-    pub unsafe extern "C" fn ldexpf(x: f32, exp: c_int) -> f32 {
+-        ldexp(x as f64, exp) as f32
+-    }
+-
+-    pub unsafe extern "C" fn hypotf(x: f32, y: f32) -> f32 {
+-        _hypot(x as f64, y as f64) as f32
+-    }
+-
+-    #[cfg(target_arch = "x86_64")]
+-    pub extern "C" fn fabsf(x: f32) -> f32 {
+-        x.abs()
+-    }
+-
+-    // MinGW-w64's GNU extension (`mingwex/math/sincos.c`): the two calls.
+-    pub unsafe extern "C" fn sincos(x: f64, s: *mut f64, c: *mut f64) {
+-        *s = sin(x);
+-        *c = cos(x);
+-    }
+-
+-    pub unsafe extern "C" fn sincosf(x: f32, s: *mut f32, c: *mut f32) {
+-        *s = sinf(x);
+-        *c = cosf(x);
+-    }
+-
+-    /// The `struct timeval` of Windows: two 32-bit `long`.
+-    #[repr(C)]
+-    pub struct Timeval {
+-        sec: c_int,
+-        usec: c_int,
++        name => os::lend(name),
+     }
+-
+-    // MinGW-w64's `gettimeofday` (`mingwex/gettimeofday.c`): the system time, no time zone.
+-    pub unsafe extern "C" fn gettimeofday(tv: *mut Timeval, _tz: *mut c_void) -> c_int {
+-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+-        if !tv.is_null() {
+-            *tv = Timeval { sec: now.as_secs() as c_int, usec: now.subsec_micros() as c_int };
+-        }
+-        0
+-    }
+-    // ---- r8/J end ----
+ }
+ 
+ /// The build tag: a symbol whose NAME is this build of the runtime library (see `build.rs`).
+@@ -238,71 +61,3 @@ pub mod tag {
+ pub extern "C" fn goofi_rt_build_tag() -> *const c_char {
+     tag::TAG.as_ptr()
+ }
+-
+-/// The one panic hook of the std all nodes share, its backtrace names, and the threads each
+-/// image started.
+-pub mod hook;
+-
+-/// Symbols this library links from the compiler builtins and does not export, and `lend`: the
+-/// address of one by its name, or null.
+-#[cfg(any(windows, all(target_os = "linux", target_arch = "aarch64")))]
+-macro_rules! lend {
+-    ($($name:ident)*) => {
+-        extern "C" {
+-            $(fn $name();)*
+-        }
+-        pub fn lend(name: &[u8]) -> *const std::ffi::c_void {
+-            $(if name == stringify!($name).as_bytes() {
+-                return $name as *const std::ffi::c_void;
+-            })*
+-            std::ptr::null()
+-        }
+-    };
+-}
+-
+-/// Windows: the builtins LLVM calls by name for 128-bit integers and `powi` (`__udivti3` and the
+-/// rest; the loader's base list holds the same names), and the reentrant gamma. No DLL of the system exports them.
+-#[cfg(windows)]
+-mod builtins {
+-    lend! {
+-        __powisf2 __powidf2 __divti3 __modti3 __udivti3 __umodti3 __muloti4
+-        __floattisf __floattidf __floatuntisf __floatuntidf __fixsfti __fixdfti __fixunssfti __fixunsdfti
+-        // r8/J: std's `ln_gamma` calls these on every target; the C runtime of Windows has no
+-        // reentrant gamma, and compiler_builtins defines both.
+-        lgamma_r lgammaf_r
+-    }
+-}
+-
+-/// Linux on AArch64: the out-of-line atomics rustc calls (`__aarch64_cas8_acq` and the rest).
+-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+-mod atomics {
+-
+-    // Every operation, size and order the builtins define (16 bytes for `cas` only).
+-    lend! {
+-        __aarch64_cas1_relax __aarch64_cas1_acq __aarch64_cas1_rel __aarch64_cas1_acq_rel
+-        __aarch64_cas2_relax __aarch64_cas2_acq __aarch64_cas2_rel __aarch64_cas2_acq_rel
+-        __aarch64_cas4_relax __aarch64_cas4_acq __aarch64_cas4_rel __aarch64_cas4_acq_rel
+-        __aarch64_cas8_relax __aarch64_cas8_acq __aarch64_cas8_rel __aarch64_cas8_acq_rel
+-        __aarch64_cas16_relax __aarch64_cas16_acq __aarch64_cas16_rel __aarch64_cas16_acq_rel
+-        __aarch64_swp1_relax __aarch64_swp1_acq __aarch64_swp1_rel __aarch64_swp1_acq_rel
+-        __aarch64_swp2_relax __aarch64_swp2_acq __aarch64_swp2_rel __aarch64_swp2_acq_rel
+-        __aarch64_swp4_relax __aarch64_swp4_acq __aarch64_swp4_rel __aarch64_swp4_acq_rel
+-        __aarch64_swp8_relax __aarch64_swp8_acq __aarch64_swp8_rel __aarch64_swp8_acq_rel
+-        __aarch64_ldadd1_relax __aarch64_ldadd1_acq __aarch64_ldadd1_rel __aarch64_ldadd1_acq_rel
+-        __aarch64_ldadd2_relax __aarch64_ldadd2_acq __aarch64_ldadd2_rel __aarch64_ldadd2_acq_rel
+-        __aarch64_ldadd4_relax __aarch64_ldadd4_acq __aarch64_ldadd4_rel __aarch64_ldadd4_acq_rel
+-        __aarch64_ldadd8_relax __aarch64_ldadd8_acq __aarch64_ldadd8_rel __aarch64_ldadd8_acq_rel
+-        __aarch64_ldclr1_relax __aarch64_ldclr1_acq __aarch64_ldclr1_rel __aarch64_ldclr1_acq_rel
+-        __aarch64_ldclr2_relax __aarch64_ldclr2_acq __aarch64_ldclr2_rel __aarch64_ldclr2_acq_rel
+-        __aarch64_ldclr4_relax __aarch64_ldclr4_acq __aarch64_ldclr4_rel __aarch64_ldclr4_acq_rel
+-        __aarch64_ldclr8_relax __aarch64_ldclr8_acq __aarch64_ldclr8_rel __aarch64_ldclr8_acq_rel
+-        __aarch64_ldeor1_relax __aarch64_ldeor1_acq __aarch64_ldeor1_rel __aarch64_ldeor1_acq_rel
+-        __aarch64_ldeor2_relax __aarch64_ldeor2_acq __aarch64_ldeor2_rel __aarch64_ldeor2_acq_rel
+-        __aarch64_ldeor4_relax __aarch64_ldeor4_acq __aarch64_ldeor4_rel __aarch64_ldeor4_acq_rel
+-        __aarch64_ldeor8_relax __aarch64_ldeor8_acq __aarch64_ldeor8_rel __aarch64_ldeor8_acq_rel
+-        __aarch64_ldset1_relax __aarch64_ldset1_acq __aarch64_ldset1_rel __aarch64_ldset1_acq_rel
+-        __aarch64_ldset2_relax __aarch64_ldset2_acq __aarch64_ldset2_rel __aarch64_ldset2_acq_rel
+-        __aarch64_ldset4_relax __aarch64_ldset4_acq __aarch64_ldset4_rel __aarch64_ldset4_acq_rel
+-        __aarch64_ldset8_relax __aarch64_ldset8_acq __aarch64_ldset8_rel __aarch64_ldset8_acq_rel
+-    }
+-}
+diff --git a/win/rt/src/arena.rs b/win/rt/src/os/arena.rs
+similarity index 100%
+rename from win/rt/src/arena.rs
+rename to win/rt/src/os/arena.rs
+diff --git a/win/rt/src/os/mod.rs b/win/rt/src/os/mod.rs
+new file mode 100644
+index 0000000..54a78c7
+--- /dev/null
++++ b/win/rt/src/os/mod.rs
+@@ -0,0 +1,26 @@
++//! What one system gives this library and another does not: the C names it lends to a node
++//! beside those of every system (`lend`), the walk of a stack (`frames`), the name of a system
++//! function (`system_name`), and what its thread-locals need. One file for Windows and one for
++//! the Unix systems, with the same names in each; no other file of this library names a system.
++
++/// Symbols this library links from the compiler builtins and does not export, and `lend`: the
++/// address of one by its name, or null.
++#[cfg(any(windows, all(target_os = "linux", target_arch = "aarch64")))]
++macro_rules! lend {
++    ($($name:ident)*) => {
++        extern "C" {
++            $(fn $name();)*
++        }
++        pub fn lend(name: &[u8]) -> *const std::ffi::c_void {
++            $(if name == stringify!($name).as_bytes() {
++                return $name as *const std::ffi::c_void;
++            })*
++            std::ptr::null()
++        }
++    };
++}
++
++#[cfg_attr(unix, path = "unix.rs")]
++#[cfg_attr(windows, path = "windows.rs")]
++mod system;
++pub use system::*;
+diff --git a/win/rt/src/os/unix.rs b/win/rt/src/os/unix.rs
+new file mode 100644
+index 0000000..bdd2b91
+--- /dev/null
++++ b/win/rt/src/os/unix.rs
+@@ -0,0 +1,115 @@
++//! Linux and macOS.
++use std::ffi::c_void;
++
++/// Linux: the C math library, which a node object calls (`sinf`, `powf`) and this library's own
++/// code does not. One use keeps it a dependency of this library (the linker drops a library
++/// nothing uses), so its symbols are found through this library's handle.
++#[cfg(target_os = "linux")]
++mod math {
++    extern "C" {
++        fn sinf(x: f32) -> f32;
++    }
++    #[used]
++    static KEEP: unsafe extern "C" fn(f32) -> f32 = sinf;
++}
++
++/// Linux on AArch64: the out-of-line atomics rustc calls (`__aarch64_cas8_acq` and the rest).
++#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++mod atomics {
++
++    // Every operation, size and order the builtins define (16 bytes for `cas` only).
++    lend! {
++        __aarch64_cas1_relax __aarch64_cas1_acq __aarch64_cas1_rel __aarch64_cas1_acq_rel
++        __aarch64_cas2_relax __aarch64_cas2_acq __aarch64_cas2_rel __aarch64_cas2_acq_rel
++        __aarch64_cas4_relax __aarch64_cas4_acq __aarch64_cas4_rel __aarch64_cas4_acq_rel
++        __aarch64_cas8_relax __aarch64_cas8_acq __aarch64_cas8_rel __aarch64_cas8_acq_rel
++        __aarch64_cas16_relax __aarch64_cas16_acq __aarch64_cas16_rel __aarch64_cas16_acq_rel
++        __aarch64_swp1_relax __aarch64_swp1_acq __aarch64_swp1_rel __aarch64_swp1_acq_rel
++        __aarch64_swp2_relax __aarch64_swp2_acq __aarch64_swp2_rel __aarch64_swp2_acq_rel
++        __aarch64_swp4_relax __aarch64_swp4_acq __aarch64_swp4_rel __aarch64_swp4_acq_rel
++        __aarch64_swp8_relax __aarch64_swp8_acq __aarch64_swp8_rel __aarch64_swp8_acq_rel
++        __aarch64_ldadd1_relax __aarch64_ldadd1_acq __aarch64_ldadd1_rel __aarch64_ldadd1_acq_rel
++        __aarch64_ldadd2_relax __aarch64_ldadd2_acq __aarch64_ldadd2_rel __aarch64_ldadd2_acq_rel
++        __aarch64_ldadd4_relax __aarch64_ldadd4_acq __aarch64_ldadd4_rel __aarch64_ldadd4_acq_rel
++        __aarch64_ldadd8_relax __aarch64_ldadd8_acq __aarch64_ldadd8_rel __aarch64_ldadd8_acq_rel
++        __aarch64_ldclr1_relax __aarch64_ldclr1_acq __aarch64_ldclr1_rel __aarch64_ldclr1_acq_rel
++        __aarch64_ldclr2_relax __aarch64_ldclr2_acq __aarch64_ldclr2_rel __aarch64_ldclr2_acq_rel
++        __aarch64_ldclr4_relax __aarch64_ldclr4_acq __aarch64_ldclr4_rel __aarch64_ldclr4_acq_rel
++        __aarch64_ldclr8_relax __aarch64_ldclr8_acq __aarch64_ldclr8_rel __aarch64_ldclr8_acq_rel
++        __aarch64_ldeor1_relax __aarch64_ldeor1_acq __aarch64_ldeor1_rel __aarch64_ldeor1_acq_rel
++        __aarch64_ldeor2_relax __aarch64_ldeor2_acq __aarch64_ldeor2_rel __aarch64_ldeor2_acq_rel
++        __aarch64_ldeor4_relax __aarch64_ldeor4_acq __aarch64_ldeor4_rel __aarch64_ldeor4_acq_rel
++        __aarch64_ldeor8_relax __aarch64_ldeor8_acq __aarch64_ldeor8_rel __aarch64_ldeor8_acq_rel
++        __aarch64_ldset1_relax __aarch64_ldset1_acq __aarch64_ldset1_rel __aarch64_ldset1_acq_rel
++        __aarch64_ldset2_relax __aarch64_ldset2_acq __aarch64_ldset2_rel __aarch64_ldset2_acq_rel
++        __aarch64_ldset4_relax __aarch64_ldset4_acq __aarch64_ldset4_rel __aarch64_ldset4_acq_rel
++        __aarch64_ldset8_relax __aarch64_ldset8_acq __aarch64_ldset8_rel __aarch64_ldset8_acq_rel
++    }
++}
++
++/// The address of a C symbol that this system's objects alone name, or null.
++#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++pub use atomics::lend;
++
++/// The address of a C symbol that this system's objects alone name, or null: there is none.
++#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
++pub fn lend(_name: &[u8]) -> *const c_void {
++    std::ptr::null()
++}
++
++/// The name of the system function at `ip`, when the system's loader knows one.
++pub fn system_name(ip: usize) -> Option<String> {
++    #[repr(C)]
++    struct DlInfo {
++        fname: *const std::ffi::c_char,
++        fbase: *mut c_void,
++        sname: *const std::ffi::c_char,
++        saddr: *mut c_void,
++    }
++    extern "C" {
++        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32;
++    }
++    let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
++    // SAFETY: dladdr fills `info` for an address of a loaded library and answers 0 otherwise.
++    if unsafe { dladdr(ip as *const c_void, &mut info) } == 0 || info.sname.is_null() {
++        return None;
++    }
++    // SAFETY: `sname` is a NUL-terminated name of the library's symbol table.
++    Some(format!("{}+{:#x}", unsafe { std::ffi::CStr::from_ptr(info.sname) }.to_string_lossy(), ip - info.saddr as usize))
++}
++
++/// Every return address of the calling thread's stack, innermost first, while `f` says go on.
++/// The unwinder walks node frames through the tables the loader registered.
++pub fn frames(f: &mut dyn FnMut(usize) -> bool) {
++    extern "C" {
++        fn _Unwind_Backtrace(trace: extern "C" fn(*mut c_void, *mut c_void) -> i32, arg: *mut c_void) -> i32;
++        fn _Unwind_GetIP(ctx: *mut c_void) -> usize;
++    }
++    extern "C" fn each(ctx: *mut c_void, arg: *mut c_void) -> i32 {
++        // SAFETY: `arg` is the `&mut dyn FnMut` below, alive for the walk; `ctx` is the unwinder's.
++        let f = unsafe { &mut *(arg as *mut &mut dyn FnMut(usize) -> bool) };
++        // 0 is `_URC_NO_REASON` (go on), 5 `_URC_END_OF_STACK` (stop).
++        if f(unsafe { _Unwind_GetIP(ctx) }) {
++            0
++        } else {
++            5
++        }
++    }
++    let mut f = f;
++    // SAFETY: `each` reads `arg` as the closure reference for the length of this call.
++    unsafe { _Unwind_Backtrace(each, &mut f as *mut &mut dyn FnMut(usize) -> bool as *mut c_void) };
++}
++
++/// The bridge function of ELF: `record` is (this function, module, offset), and glibc answers
++/// the pair's address for the calling thread.
++///
++/// # Safety
++/// `record` is a bridge record the node loader made from this library's own thread-local.
++#[cfg(not(target_vendor = "apple"))]
++#[no_mangle]
++pub unsafe extern "C" fn goofi_rt_tls_bridge(record: *const u8) -> *mut u8 {
++    extern "C" {
++        fn __tls_get_addr(index: *const usize) -> *mut u8;
++    }
++    __tls_get_addr((record as *const usize).add(1))
++}
+diff --git a/win/rt/src/os/windows.rs b/win/rt/src/os/windows.rs
+new file mode 100644
+index 0000000..cef0e73
+--- /dev/null
++++ b/win/rt/src/os/windows.rs
+@@ -0,0 +1,214 @@
++//! Windows: the MSVC ABI, and the names of the MinGW ABI (goofi's C front).
++use std::ffi::c_void;
++
++/// MSVC: the place in this library's own thread-local block for node objects that declare
++/// thread-locals of their own.
++#[cfg(target_env = "msvc")]
++#[path = "arena.rs"]
++pub mod arena;
++
++mod c {
++    // MSVC: the C++ frame handler that rustc names in the unwind data of every function with a
++    // destructor to run, the stack probe, and the `type_info` vtable of a `catch`.
++    #[cfg(target_env = "msvc")]
++    extern "C" {
++        pub fn __CxxFrameHandler3();
++        pub fn __chkstk();
++        #[link_name = "\x01??_7type_info@@6B@"]
++        pub static TYPE_INFO_VTABLE: *const u8;
++    }
++    // MinGW: the unwinder of libgcc and its stack probe.
++    #[cfg(target_env = "gnu")]
++    extern "C" {
++        pub fn _Unwind_Resume();
++        pub fn ___chkstk_ms();
++    }
++}
++
++/// The address of a C symbol that this system's objects alone name, or null.
++pub fn lend(name: &[u8]) -> *const c_void {
++    match name {
++        #[cfg(target_env = "msvc")]
++        b"__CxxFrameHandler3" => c::__CxxFrameHandler3 as *const c_void,
++        #[cfg(target_env = "msvc")]
++        b"__chkstk" => c::__chkstk as *const c_void,
++        #[cfg(target_env = "msvc")]
++        b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
++        // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
++        // LLVM emits the same call for `___chkstk_ms` as for MSVC's `__chkstk` (RAX the size, the
++        // caller moves RSP; measured: one code for both triples), and `__chkstk` changes only R10,
++        // R11 and the flags, which hold nothing at a prologue's probe.
++        #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
++        b"___chkstk_ms" => c::__chkstk as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"fprintf" => glue::fprintf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"vfprintf" => glue::vfprintf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"printf" => glue::printf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"snprintf" => glue::snprintf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"vsnprintf" => glue::vsnprintf as *const c_void,
++        // ---- r8/J begin: the other names MinGW-w64's headers declare and ucrtbase does not export ----
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"vprintf" => glue::vprintf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"frexpf" => glue::frexpf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"ldexpf" => glue::ldexpf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"hypotf" => glue::hypotf as *const c_void,
++        #[cfg(all(target_env = "msvc", target_arch = "x86_64", feature = "c-glue"))]
++        b"fabsf" => glue::fabsf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"sincos" => glue::sincos as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"sincosf" => glue::sincosf as *const c_void,
++        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
++        b"gettimeofday" => glue::gettimeofday as *const c_void,
++        // ---- r8/J end ----
++        #[cfg(target_env = "gnu")]
++        b"_Unwind_Resume" => c::_Unwind_Resume as *const c_void,
++        #[cfg(target_env = "gnu")]
++        b"___chkstk_ms" => c::___chkstk_ms as *const c_void,
++        name => builtins::lend(name),
++    }
++}
++
++/// The stdio functions that the C runtime of Windows (ucrtbase) does not export: its headers make
++/// each an inline call of one `__stdio_common_*` export, and MinGW-w64 puts that call in its
++/// static library (`mingw/stdio/ucrt_fprintf.c` and its kin), which C objects of the MinGW ABI
++/// name. The same bodies, with MinGW-w64's options (`ucrt___local_stdio_printf_options.c`).
++#[cfg(all(target_env = "msvc", feature = "c-glue"))]
++mod glue {
++    use std::ffi::{c_char, c_int, c_void, VaList};
++
++    extern "C" {
++        fn __acrt_iob_func(index: u32) -> *mut c_void;
++        fn __stdio_common_vfprintf(options: u64, file: *mut c_void, format: *const c_char, locale: *mut c_void, args: VaList) -> c_int;
++        fn __stdio_common_vsprintf(options: u64, buf: *mut c_char, len: usize, format: *const c_char, locale: *mut c_void, args: VaList) -> c_int;
++    }
++
++    /// `_CRT_INTERNAL_PRINTF_LEGACY_WIDE_SPECIFIERS | _CRT_INTERNAL_PRINTF_STANDARD_ROUNDING`.
++    const OPTIONS: u64 = 0x4 | 0x20;
++    /// `_CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR`: C99 `snprintf`.
++    const SNPRINTF: u64 = 0x2;
++
++    pub unsafe extern "C" fn vfprintf(file: *mut c_void, format: *const c_char, args: VaList) -> c_int {
++        __stdio_common_vfprintf(OPTIONS, file, format, std::ptr::null_mut(), args)
++    }
++
++    pub unsafe extern "C" fn fprintf(file: *mut c_void, format: *const c_char, args: ...) -> c_int {
++        vfprintf(file, format, args)
++    }
++
++    pub unsafe extern "C" fn printf(format: *const c_char, args: ...) -> c_int {
++        vfprintf(__acrt_iob_func(1), format, args)
++    }
++
++    pub unsafe extern "C" fn vsnprintf(buf: *mut c_char, len: usize, format: *const c_char, args: VaList) -> c_int {
++        __stdio_common_vsprintf(OPTIONS | SNPRINTF, buf, len, format, std::ptr::null_mut(), args)
++    }
++
++    pub unsafe extern "C" fn snprintf(buf: *mut c_char, len: usize, format: *const c_char, args: ...) -> c_int {
++        vsnprintf(buf, len, format, args)
++    }
++
++    // ---- r8/J begin ----
++    pub unsafe extern "C" fn vprintf(format: *const c_char, args: VaList) -> c_int {
++        vfprintf(__acrt_iob_func(1), format, args)
++    }
++
++    // The float forms that the headers of the C runtime of Windows make inline calls of the
++    // `double` form (`corecrt_math.h`), and MinGW-w64 puts in its static library: the same bodies.
++    // Each `double` result of a `float` argument is exact or rounds once, as in those headers.
++    extern "C" {
++        fn frexp(x: f64, exp: *mut c_int) -> f64;
++        fn ldexp(x: f64, exp: c_int) -> f64;
++        fn _hypot(x: f64, y: f64) -> f64;
++        fn sin(x: f64) -> f64;
++        fn cos(x: f64) -> f64;
++        fn sinf(x: f32) -> f32;
++        fn cosf(x: f32) -> f32;
++    }
++
++    pub unsafe extern "C" fn frexpf(x: f32, exp: *mut c_int) -> f32 {
++        frexp(x as f64, exp) as f32
++    }
++
++    pub unsafe extern "C" fn ldexpf(x: f32, exp: c_int) -> f32 {
++        ldexp(x as f64, exp) as f32
++    }
++
++    pub unsafe extern "C" fn hypotf(x: f32, y: f32) -> f32 {
++        _hypot(x as f64, y as f64) as f32
++    }
++
++    #[cfg(target_arch = "x86_64")]
++    pub extern "C" fn fabsf(x: f32) -> f32 {
++        x.abs()
++    }
++
++    // MinGW-w64's GNU extension (`mingwex/math/sincos.c`): the two calls.
++    pub unsafe extern "C" fn sincos(x: f64, s: *mut f64, c: *mut f64) {
++        *s = sin(x);
++        *c = cos(x);
++    }
++
++    pub unsafe extern "C" fn sincosf(x: f32, s: *mut f32, c: *mut f32) {
++        *s = sinf(x);
++        *c = cosf(x);
++    }
++
++    /// The `struct timeval` of Windows: two 32-bit `long`.
++    #[repr(C)]
++    pub struct Timeval {
++        sec: c_int,
++        usec: c_int,
++    }
++
++    // MinGW-w64's `gettimeofday` (`mingwex/gettimeofday.c`): the system time, no time zone.
++    pub unsafe extern "C" fn gettimeofday(tv: *mut Timeval, _tz: *mut c_void) -> c_int {
++        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
++        if !tv.is_null() {
++            *tv = Timeval { sec: now.as_secs() as c_int, usec: now.subsec_micros() as c_int };
++        }
++        0
++    }
++    // ---- r8/J end ----
++}
++
++/// Windows: the builtins LLVM calls by name for 128-bit integers and `powi` (`__udivti3` and the
++/// rest; the loader's base list holds the same names), and the reentrant gamma. No DLL of the system exports them.
++mod builtins {
++    lend! {
++        __powisf2 __powidf2 __divti3 __modti3 __udivti3 __umodti3 __muloti4
++        __floattisf __floattidf __floatuntisf __floatuntidf __fixsfti __fixdfti __fixunssfti __fixunsdfti
++        // r8/J: std's `ln_gamma` calls these on every target; the C runtime of Windows has no
++        // reentrant gamma, and compiler_builtins defines both.
++        lgamma_r lgammaf_r
++    }
++}
++
++/// The name of the system function at `ip`: Windows has none without a symbol file.
++pub fn system_name(_ip: usize) -> Option<String> {
++    None
++}
++
++/// Every return address of the calling thread's stack, innermost first, while `f` says go on.
++/// The unwinder walks node frames through the tables the loader registered.
++pub fn frames(f: &mut dyn FnMut(usize) -> bool) {
++    #[link(name = "kernel32")]
++    extern "system" {
++        fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
++    }
++    let mut buf = [std::ptr::null_mut(); 64];
++    // SAFETY: a buffer of 64 pointers; the system walks the stack with the registered tables.
++    let n = unsafe { RtlCaptureStackBackTrace(0, buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) };
++    for ip in &buf[..n as usize] {
++        if !f(*ip as usize) {
++            break;
++        }
++    }
++}
