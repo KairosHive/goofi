@@ -265,7 +265,7 @@ index 66e27fd..195da91 100644
  /// Everything decided before memory is mapped: the linker directives, the build tag, and what
  /// the objects ask for against `grant`. The answer is what the node asks for.
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index a59a45c..e60e09a 100644
+index a59a45c..a1edaae 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
 @@ -1,15 +1,11 @@
@@ -286,7 +286,7 @@ index a59a45c..e60e09a 100644
  
 -use crate::{a64, up, Arch, Bytes, Stats, PAGE};
 -use std::collections::{HashMap, HashSet};
-+use crate::model::{branch, Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, NAMELESS, NO, PART, REPEAT, RUNS};
++use crate::model::{branch, Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, NAMELESS, NO, PART, REPEAT};
 +use crate::{Arch, Bytes};
  
  const MACHINE_AMD64: u16 = 0x8664;
@@ -413,7 +413,7 @@ index a59a45c..e60e09a 100644
      let mut sections = Vec::with_capacity(count);
 -    let mut ehcont = Vec::new();
 -    let mut includes = Vec::new();
-+    let (mut conts, mut includes, mut comdat) = (Vec::new(), Vec::new(), Vec::with_capacity(count));
++    let (mut conts, mut includes, mut comdat, mut runs) = (Vec::new(), Vec::new(), Vec::with_capacity(count), None);
      for i in 0..count {
          let h = 20 + i * 40;
          let raw = b.at(h, 8)?;
@@ -430,13 +430,12 @@ index a59a45c..e60e09a 100644
              let text = String::from_utf8_lossy(b.at(file, size)?);
              for word in text.split_whitespace() {
                  let lower = word.to_ascii_lowercase();
-@@ -173,1213 +77,159 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
+@@ -173,1213 +77,158 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
                  }
              }
          }
 -        let zone = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
 -            Zone::Skip
-+        let mut marks = 0;
 +        let kind = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
 +            Kind::Skip
          } else if name == ".gehcont$y" {
@@ -447,7 +446,7 @@ index a59a45c..e60e09a 100644
 +            Kind::Skip
          } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
 -            return Err(format!("the object has section `{name}`: code that runs at load or exit is refused"));
-+            marks |= RUNS;
++            runs.get_or_insert(i as u32);
 +            Kind::Skip
          } else if name == ".tls" || name.starts_with(".tls$") {
 -            Zone::Tls
@@ -477,7 +476,7 @@ index a59a45c..e60e09a 100644
          }
 -        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0, comdat: flags & SCN_LNK_COMDAT != 0, leader: None });
 +        comdat.push(flags & SCN_LNK_COMDAT != 0);
-+        sections.push(Section { name, segment: "", kind, data, size, align, flags: marks, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
++        sections.push(Section { name, segment: "", kind, data, size, align, flags: 0, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
      }
  
 +    // By symbol table index; the auxiliary records of a symbol are no symbol.
@@ -1255,7 +1254,7 @@ index a59a45c..e60e09a 100644
 +        symbols.extend((0..aux).map(|_| Symbol { name: "", def: Def::None, flags: NAMELESS, size: 0, alt: NO }));
 +        i += 1 + aux;
      }
-+    Ok(Object { format: crate::model::Format::Coff, arch, bytes, sections, symbols, groups, includes, conts, compact: None, atoms: Vec::new(), order: Vec::new() })
++    Ok(Object { format: crate::model::Format::Coff, arch, bytes, sections, symbols, groups, runs, includes, conts, compact: None, atoms: Vec::new(), order: Vec::new() })
  }
  
 -/// r9/Q: whether the `rel32` field at `site` is the target of an x86-64 branch: `call`
@@ -1757,7 +1756,7 @@ index a59a45c..e60e09a 100644
 +    Ok(())
  }
 diff --git a/objload/src/elf.rs b/objload/src/elf.rs
-index 4953452..14419f6 100644
+index 4953452..ccef2a7 100644
 --- a/objload/src/elf.rs
 +++ b/objload/src/elf.rs
 @@ -1,27 +1,9 @@
@@ -1788,7 +1787,7 @@ index 4953452..14419f6 100644
 -        Arch::X86_64 => PAGE,
 -    }
 -}
-+use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, NAMELESS, NO, REPEAT, RETAIN, RUNS, WEAK};
++use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, NAMELESS, NO, REPEAT, RETAIN, WEAK};
 +use crate::{Arch, Bytes, PAGE};
  
  const SHT_PROGBITS: u32 = 1;
@@ -2023,7 +2022,7 @@ index 4953452..14419f6 100644
      let names = b.u64(shoff + shstrndx * 64 + 24)? as usize;
      let mut sections: Vec<Section<'_>> = Vec::with_capacity(shnum);
 -    let mut links = Vec::with_capacity(shnum);
-+    let mut groups = Vec::new();
++    let (mut groups, mut runs_at) = (Vec::new(), None);
 +    // (type, file offset, size, link, info) of each section, for the tables read below.
 +    let mut heads = Vec::with_capacity(shnum);
      for i in 0..shnum {
@@ -2069,7 +2068,7 @@ index 4953452..14419f6 100644
 -            s.zone = if flags & SHF_TLS != 0 {
 -                Zone::Tls
 +            s.kind = if runs {
-+                s.flags |= RUNS;
++                runs_at.get_or_insert(i as u32);
 +                Kind::Skip
 +            } else if flags & SHF_TLS != 0 {
 +                Kind::Tls
@@ -3035,7 +3034,7 @@ index 4953452..14419f6 100644
 -        Ok(Linked { exports, tables: Tables { eh_frames, ..Tables::default() }, functions, stats })
 +        symbols.push(Symbol { name, def, flags, size: b.u64(s + 16)?, alt: NO });
      }
-+    Ok(Object { format: crate::model::Format::Elf, arch, bytes, sections, symbols, groups, includes: Vec::new(), conts: Vec::new(), compact: None, atoms: Vec::new(), order: Vec::new() })
++    Ok(Object { format: crate::model::Format::Elf, arch, bytes, sections, symbols, groups, runs: runs_at, includes: Vec::new(), conts: Vec::new(), compact: None, atoms: Vec::new(), order: Vec::new() })
  }
  
 -impl Plan<'_> {
@@ -3677,7 +3676,7 @@ index 580a312..57beb5b 100644
  pub struct Finds<F>(F);
  
 diff --git a/objload/src/macho.rs b/objload/src/macho.rs
-index 082b97b..7b59c1f 100644
+index 082b97b..3800c39 100644
 --- a/objload/src/macho.rs
 +++ b/objload/src/macho.rs
 @@ -1,38 +1,12 @@
@@ -3722,7 +3721,7 @@ index 082b97b..7b59c1f 100644
 -        Arch::X86_64 => 0x1000,
 -    }
 -}
-+use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, RUNS, SELECTORS, WEAK};
++use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, SELECTORS, WEAK};
 +use crate::{Arch, Bytes};
  
  const MH_MAGIC_64: u32 = 0xfeed_facf;
@@ -3868,7 +3867,7 @@ index 082b97b..7b59c1f 100644
 +    // The sections of the load commands, each with the type of its flags and its bytes.
 +    let mut whole: Vec<(Section, u32, Option<&[u8]>)> = Vec::new();
      let mut symtab = None;
-+    let mut compact = None;
++    let (mut compact, mut runs) = (None, None);
      let mut at = 32;
      for _ in 0..ncmds {
          let (cmd, size) = (b.u32(at)?, b.u32(at + 4)? as usize);
@@ -3906,7 +3905,7 @@ index 082b97b..7b59c1f 100644
 +                        return Err(format!("the object defines Objective-C classes, categories or protocols statically (`{segment},{name}`): define them at run time"));
                      } else if matches!(kind, S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS) {
 -                        return Err(format!("the object has section `{seg},{name}`: code that runs at load or exit is refused"));
-+                        marks |= RUNS;
++                        runs.get_or_insert(whole.len());
 +                        Kind::Skip
                      } else if matches!(kind, S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL) {
 -                        Zone::Tls
@@ -4719,8 +4718,8 @@ index 082b97b..7b59c1f 100644
 -                continue;
 +        symbols.push(Symbol { name, def, flags, size: 0, alt: NO });
 +    }
-+    let compact = compact.map(|c| atoms[c]);
-+    Ok(Object { format: crate::model::Format::Macho, arch, bytes, sections, symbols, groups: Vec::new(), includes: Vec::new(), conts: Vec::new(), compact, atoms, order })
++    let (compact, runs) = (compact.map(|c| atoms[c]), runs.map(|r| atoms[r]));
++    Ok(Object { format: crate::model::Format::Macho, arch, bytes, sections, symbols, groups: Vec::new(), runs, includes: Vec::new(), conts: Vec::new(), compact, atoms, order })
 +}
 +
 +/// The atom of load-command section `ord` (1-based, as a relocation names it) that holds the
@@ -5513,10 +5512,10 @@ index 082b97b..7b59c1f 100644
  }
 diff --git a/objload/src/model.rs b/objload/src/model.rs
 new file mode 100644
-index 0000000..a5abbd2
+index 0000000..2dff46f
 --- /dev/null
 +++ b/objload/src/model.rs
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,352 @@
 +//! The one model of a relocatable object. A reader (`elf`, `coff`, `macho`) turns the bytes of
 +//! its format into this model and does nothing else; `plan` does the rest once, for every
 +//! format: which sections live, where they lie, what each relocation writes.
@@ -5640,9 +5639,6 @@ index 0000000..a5abbd2
 +pub(crate) const RETAIN: u8 = 1;
 +/// Section flag: each 8-byte slot points at a selector's name and takes the selector.
 +pub(crate) const SELECTORS: u8 = 2;
-+/// Section flag: code, or pointers to code, that a system's loader runs with no call (a
-+/// constructor, a destructor). The section is not loaded: the plan refuses the object.
-+pub(crate) const RUNS: u8 = 4;
 +
 +pub(crate) struct Section<'a> {
 +    pub name: &'a str,
@@ -5813,6 +5809,10 @@ index 0000000..a5abbd2
 +    pub symbols: Vec<Symbol<'a>>,
 +    /// (leader, member): the member lives when the leader does.
 +    pub groups: Vec<(u32, u32)>,
++    /// The first section of code, or of pointers to code, that a system's loader runs with no
++    /// call (a constructor, a destructor). The reader does not load it; the plan refuses the
++    /// object.
++    pub runs: Option<u32>,
 +    /// Names the object asks a linker to keep (COFF `/INCLUDE:`).
 +    pub includes: Vec<String>,
 +    /// Symbols at which execution continues after a `catch` (COFF `.gehcont$y`).
@@ -6291,7 +6291,7 @@ index 62144da..86ffa14 100644
  /// The registered unwind table of one image and its `catch` continuation addresses.
 diff --git a/objload/src/plan.rs b/objload/src/plan.rs
 new file mode 100644
-index 0000000..ccd1cb5
+index 0000000..a1dcc7f
 --- /dev/null
 +++ b/objload/src/plan.rs
 @@ -0,0 +1,2024 @@
@@ -6313,7 +6313,7 @@ index 0000000..ccd1cb5
 +use crate::frames::{self, Record};
 +use crate::image::{Linked, Tables};
 +use crate::link::{Block, Host, Var};
-+use crate::model::{self, Def, Fix, Format, Kind, Object, Own, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, RUNS, SELECTORS, WEAK};
++use crate::model::{self, Def, Fix, Format, Kind, Object, Own, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, SELECTORS, WEAK};
 +use crate::reach::{Graph, Via};
 +use crate::{a64, up, Arch, Buf, Map, Stats};
 +
@@ -6664,8 +6664,8 @@ index 0000000..ccd1cb5
 +
 +/// The one rule on code that runs with no call, for every format: the object is refused.
 +fn no_constructor(object: Object) -> Result<Object, String> {
-+    match object.sections.iter().find(|s| s.flags & RUNS != 0) {
-+        Some(s) => Err(format!("the object has section `{}`: code that runs at load or exit is refused", s.title())),
++    match object.runs {
++        Some(s) => Err(format!("the object has section `{}`: code that runs at load or exit is refused", object.sections[s as usize].title())),
 +        None => Ok(object),
 +    }
 +}
