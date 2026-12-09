@@ -285,6 +285,33 @@ if [ "$part" = app ]; then
 	}
 	five 'new layout: open, button update, open again, one version back, uninstall' update_run
 	must 'open exit=0 serves 1\.0\.0; button: check=available apply=True; open again exit=0 serves 2\.0\.0 previous=1\.0\.0 trees=1\.0\.0,2\.0\.0,; seal=valid bundle-unchanged=yes quarantine on the new tree: absent; rollback=True open exit=0 serves 1\.0\.0 previous=2\.0\.0 seal=valid bundle-unchanged=yes; uninstall exit=0 root=absent$'
+	# A version waits: the page staged it while goofi serves the version before. A second start
+	# on the port is refused and judges nothing, and the cancel from the page removes the version
+	# that waits.
+	waiting_run() {
+		local c code
+		waits() { if [ -e "$uroot/next.json" ]; then field version <"$uroot/next.json"; else echo none; fi; }
+		stop_paths "$inst" "$uroot"
+		rm -rf "$inst" "$uroot"
+		ditto "$work/app-new-1.0.0/Goofi.app" "$inst"
+		publish v1.0.0
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		c="open exit=$? serves $(serves 1.0.0 8700 "$uroot" 80)"
+		publish v2.0.0
+		c="$c; download=$(api POST /api/update/download 8700 | field ok) waits=$(waits)"
+		GOOFI_INSTALL_ROOT="$uroot" tmo 60 "$inst/Contents/Helpers/goofi-launcher" --port 8700 >"$work/log/second.out" 2>&1
+		code=$?
+		c="$c; a second start on the port: exit=$code, $(grep -c 'already runs there' "$work/log/second.out") line says that goofi runs there, waits=$(waits)"
+		c="$c; cancel=$(api POST /api/update/cancel 8700 | field ok) waits=$(waits) tree=$([ -e "$uroot/versions/2.0.0" ] && echo present || echo absent) reason=$(field kind <"$uroot/update-error.json") serves $(serves 1.0.0 8700 "$uroot" 40)"
+		stop_paths "$inst" "$uroot"
+		GOOFI_INSTALL_ROOT="$uroot" "$inst/Contents/Helpers/goofi-launcher" --uninstall >"$work/log/uninstall.out" 2>&1
+		code=$?
+		rm -rf "$inst"
+		c="$c; uninstall exit=$code root=$([ -e "$uroot" ] && echo "present: $(ls -A "$uroot" | tr '\n' ',')" || echo absent)"
+		echo "$c"
+	}
+	five 'new layout: a version waits, a second start, the cancel from the page' waiting_run
+	must 'open exit=0 serves 1\.0\.0; download=True waits=2\.0\.0; a second start on the port: exit=69, 1 line says that goofi runs there, waits=2\.0\.0; cancel=True waits=none tree=absent reason=cancelled serves 1\.0\.0; uninstall exit=0 root=absent$'
 	# BROKEN control: the round 9 layout writes the update into the bundle.
 	old_update() {
 		local c r=$inst/Contents/Resources/goofi

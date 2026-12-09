@@ -207,16 +207,30 @@ if ($part -eq 'user') {
     function Current { (Get-Content "$dir\current" -ErrorAction SilentlyContinue | Out-String).Trim() }
     function Serves([string]$version, [int]$seconds = 60) {
         $seen = ''
+        $answered = $false
         # By the clock: a refused connection to the loopback takes seconds on these runners.
         $deadline = (Get-Date).AddSeconds($seconds)
         while ((Get-Date) -lt $deadline) {
             $v = Api 'GET' '/api/version' $gp
             if ($v) { $seen = [string]$v.version }
             if ($seen -eq $version -and (Current) -eq $version -and -not (Test-Path "$dir\next.json")) { return $version }
+            # The stop of this harness is a kill: it can end the first start of a version with no
+            # record of its end. Then goofi starts the version before, and its page asks. The
+            # harness answers as a user who wants the update: "Try again".
+            if ($seen -and $seen -ne $version) {
+                $st = Api 'GET' '/api/update/status' $gp
+                if (-not $answered -and $st -and $st.unfinished -eq $version) {
+                    $answered = $true
+                    $script:asked++
+                    Say "      the page of $seen asks: $($st.question); the harness answers `"Try again`": $((Api 'POST' '/api/update/retry' $gp).ok)"
+                }
+            }
             Start-Sleep -Milliseconds 250
         }
         "$seen(current=$(Current))"
     }
+    $script:asked = 0
+    function Waits { try { (Get-Content "$dir\next.json" -Raw -ErrorAction Stop | ConvertFrom-Json).version } catch { 'none' } }
     function Stop-Std {
         Get-CimInstance Win32_Process -Filter "Name='goofi.exe' OR Name='goofi-app.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Seconds 2
@@ -275,6 +289,40 @@ if ($part -eq 'user') {
         if (Test-Path "${env:ProgramFiles(x86)}\goofi-admin\unins000.exe") { Start-Process "${env:ProgramFiles(x86)}\goofi-admin\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null }
         $c
     }
+    Say "the page asked about a first start that did not finish $($script:asked) times in the cycles above; each time the harness answered `"Try again`""
+    # A version waits: the command line staged it while goofi serves the version before. A second
+    # start on the port is refused and judges nothing, the setup of the installed version changes
+    # nothing, and the cancel of the user removes the version that waits.
+    Five 'a version waits: a second start, the setup again, the cancel' {
+        param($i)
+        Stop-Std
+        Publish 'v1.0.0'
+        $r = As "`"$w\run\goofi-1.0.0-setup.exe`" /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
+        if (-not (Test-Path "$dir\goofi.exe")) { return "setup exit=$($r.code): not installed; the cycle ends here" }
+        As-Start "`"$dir\goofi.exe`" --port $gp" $script:way | Out-Null
+        $c = "setup exit=$($r.code); serves $(Serves '1.0.0' 30)"
+        Publish 'v2.0.0'
+        $a = As "`"$dir\goofi.exe`" update apply" 120
+        $c += "; apply exit=$($a.code) waits=$(Waits)"
+        $s = As "`"$dir\goofi.exe`" --port $gp" 60
+        $c += "; a second start on the port: exit=$($s.code) says that goofi runs there=$([bool]($s.out -match 'already runs there')) waits=$(Waits)"
+        Stop-Std
+        Publish 'v1.0.0'
+        $r2 = As "`"$w\run\goofi-1.0.0-setup.exe`" /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
+        $c += "; the setup again: exit=$($r2.code) waits=$(Waits) current=$(Current)"
+        $x = As "`"$dir\goofi.exe`" update cancel" 60
+        $reason = try { (Get-Content "$dir\update-error.json" -Raw -ErrorAction Stop | ConvertFrom-Json).kind } catch { 'none' }
+        $c += "; cancel exit=$($x.code) waits=$(Waits) tree=$(Test-Path "$dir\versions\2.0.0") reason=$reason"
+        if ($x.code -ne 0) { Say "      cycle $i, the cancel said: $(Clean $x.out)" }
+        As-Start "`"$dir\goofi.exe`" --port $gp" $script:way | Out-Null
+        $c += "; the next start serves $(Serves '1.0.0' 30)"
+        Stop-Std
+        $u = As "`"$dir\unins000.exe`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
+        foreach ($k in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep -Milliseconds 500 }
+        $c += "; uninstall exit=$($u.code) folder=$(Test-Path $dir)"
+        $c
+    }
+    Must '^setup exit=0; serves 1\.0\.0; apply exit=0 waits=2\.0\.0; a second start on the port: exit=69 says that goofi runs there=True waits=2\.0\.0; the setup again: exit=0 waits=2\.0\.0 current=1\.0\.0; cancel exit=0 waits=none tree=False reason=cancelled; the next start serves 1\.0\.0; uninstall exit=0 folder=False$'
     Say '==== machine-wide places: before the first cycle, after the last ===='
     Changes $m0 (Machine)
     foreach ($t in $script:tasks) { Unregister-ScheduledTask -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue }

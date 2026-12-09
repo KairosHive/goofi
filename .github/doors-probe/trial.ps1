@@ -148,12 +148,24 @@ function Stop-Std([bool]$launcher = $false) {
 }
 function Serves([string]$version, [int]$seconds = 60) {
     $seen = ''
+    $answered = $false
     # By the clock: a refused connection to the loopback takes seconds on these runners.
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         $v = Api 'GET' '/api/version' $gp
         if ($v) { $seen = [string]$v.version }
         if ($seen -eq $version -and (Current) -eq $version -and -not (Test-Path "$dir\next.json")) { return $version }
+        # The stop of this harness is a kill: it can end the first start of the version with no
+        # record of its end. Then goofi starts the version before, and its page asks. The harness
+        # answers as a user who wants the update: "Try again".
+        if ($seen -and $seen -ne $version) {
+            $st = Api 'GET' '/api/update/status' $gp
+            if (-not $answered -and $st -and $st.unfinished -eq $version) {
+                $answered = $true
+                $script:askedNow++
+                Say "    the page of $seen asks: $($st.question); the harness answers `"Try again`": $((Api 'POST' '/api/update/retry' $gp).ok)"
+            }
+        }
         # The trial was abandoned: the wait cannot end well. The caller reads the rest.
         if ($version -eq '2.0.0' -and (Test-Path "$dir\update-error.json") -and -not (Test-Path "$dir\next.json") -and (Current) -ne $version) { break }
         Start-Sleep -Milliseconds 250
@@ -168,6 +180,8 @@ $orphans = 0
 $exposed = 0
 $exposedLost = 0
 $lostAt = @()
+$asked = 0
+$script:askedNow = 0
 Say "==== $cycles cycles as the standard account ===="
 foreach ($i in 1..$cycles) {
     Publish 'v1.0.0'
@@ -192,7 +206,9 @@ foreach ($i in 1..$cycles) {
     $logged = (Log-From 0).Count
     As-Start "`"$dir\goofi.exe`" --port $gp" | Out-Null
     $l2 = $script:n
+    $script:askedNow = 0
     $s2 = Serves '2.0.0'
+    if ($script:askedNow -gt 0) { $asked++ }
     if ($s2 -ne '2.0.0') {
         # Let the launcher end what it does (a tree that is in use leaves its name slowly).
         $deadline = (Get-Date).AddSeconds(40)
@@ -209,10 +225,10 @@ foreach ($i in 1..$cycles) {
     $u = As "`"$dir\unins000.exe`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
     foreach ($k in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep -Milliseconds 500 }
     if ($ok) { $kept++ } else { $lost++; $lostAt += "$i"; if ($open) { $exposedLost++ } }
-    Say "[cycle $i] $(if ($ok) { 'kept' } else { 'LOST' }) orphan=$orphan; $c; $state; uninstall exit=$($u.code) folder=$(Test-Path $dir)"
+    Say "[cycle $i] $(if ($ok) { 'kept' } else { 'LOST' }) orphan=$orphan asked=$($script:askedNow); $c; $state; uninstall exit=$($u.code) folder=$(Test-Path $dir)"
 }
 Say "==== result ===="
-Say "[cycles] $cycles cycles: kept $kept, LOST $lost (cycles: $($lostAt -join ',')); a process outlived the stop after apply in $orphans cycles; exposed (the launcher stopped before its commit, the new version alive): $exposed cycles, of which $exposedLost lost"
+Say "[cycles] $cycles cycles: kept $kept, LOST $lost (cycles: $($lostAt -join ',')); a process outlived the stop after apply in $orphans cycles; exposed (the launcher stopped before its commit, the new version alive): $exposed cycles, of which $exposedLost lost; the page asked about a first start that did not finish in $asked cycles, and the harness answered `"Try again`""
 Stop-Std | Out-Null
 & net.exe user $user /delete | Out-Null
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue

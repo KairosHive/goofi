@@ -258,6 +258,36 @@ running() {
 five 'uninstall while goofi runs' running
 must 'serves 1\.0\.0; after stop: root=absent'
 
+# A version waits: the command line staged it while goofi serves the version before. A second
+# start on the port is refused and judges nothing, the installer of the installed version
+# changes nothing, and the cancel of the user removes the version that waits.
+waiting() {
+	local c out code root=$uhome/.local/lib/goofi
+	waits() { if [ -e "$root/next.json" ]; then field version <"$root/next.json"; else echo none; fi; }
+	publish v1
+	as "$plain" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+	start
+	c="serves $(serves 1.0.0)"
+	publish v2
+	c="$c; apply=$(as "$withbin" 'goofi update apply' | field ok) waits=$(waits)"
+	out=$(as "$withbin" "goofi --port $gport" 2>&1)
+	code=$?
+	c="$c; a second start on the port: exit=$code, $(printf '%s' "$out" | grep -c 'already runs there') line says that goofi runs there, waits=$(waits)"
+	stop
+	publish v1
+	as "$withbin" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+	c="$c; the installer again: exit=$? waits=$(waits) current=$(cat "$root/current" 2>/dev/null)"
+	c="$c; cancel=$(as "$withbin" 'goofi update cancel' | field ok) waits=$(waits) tree=$([ -e "$root/versions/2.0.0" ] && echo present || echo absent) reason=$(field kind <"$root/update-error.json")"
+	start
+	c="$c; the next start serves $(serves 1.0.0)"
+	stop
+	as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
+	c="$c; uninstall exit=$? root=$([ -e "$root" ] && echo present || echo absent)"
+	echo "$c"
+}
+five 'a version waits: a second start, the installer again, the cancel' waiting
+must 'serves 1\.0\.0; apply=True waits=2\.0\.0; a second start on the port: exit=69, 1 line says that goofi runs there, waits=2\.0\.0; the installer again: exit=0 waits=2\.0\.0 current=1\.0\.0; cancel=True waits=none tree=absent reason=cancelled; the next start serves 1\.0\.0; uninstall exit=0 root=absent$'
+
 say "==== shellcheck ===="
 if command -v shellcheck >/dev/null; then
 	shellcheck -s sh "$work/www/install.sh" && say "shellcheck -s sh install.sh: no finding (exit 0)"
