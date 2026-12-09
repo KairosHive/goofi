@@ -234,68 +234,82 @@ index 68b0d8a..b4609a5 100644
  /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
  fn numbers(reply: &str) -> Result<Vec<f32>, String> {
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 10ef12b..df5f91b 100644
+index 10ef12b..31232ca 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
-@@ -40,6 +40,57 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -40,6 +40,71 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
          return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
      }
      let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
-+    // r10/Q probe: another clang (`OBJHOST_CC_CLANG`, its builtin headers in `OBJHOST_CC_CLANGRES`)
-+    // with zig's arguments, zig's MinGW headers and the cc1 choices zig makes (`-O2`, frame
-+    // pointers, codeview): the same compile with another LLVM.
-+    // r10/Q probe: `mix` compiles the files named in `OBJHOST_CC_MIX` (comma list of file names,
-+    // or `*`) with `OBJHOST_CC_CLANG` for the MSVC triple (`_MSC_VER`, the machine's MSVC headers,
-+    // as clang-cl compiles), and every other file with zig: which file holds the cost.
++    // r10/Q probe. `clang`: another clang (`OBJHOST_CC_CLANG`, its builtin headers in
++    // `OBJHOST_CC_CLANGRES`) with zig's arguments, zig's MinGW headers and the cc1 choices zig makes
++    // (`-O2`, frame pointers, codeview). `mix`: the files named in `OBJHOST_CC_MIX` (comma list of
++    // file names, or `*`) by `OBJHOST_CC_MIXWITH`, with `OBJHOST_CC_MIXFLAGS` last, and every other
++    // file by zig:
++    //   zig         zig
++    //   msvc        clang for the MSVC triple with the machine's MSVC headers (as clang-cl)
++    //   msvc-mingw  clang for the MSVC triple with zig's MinGW headers on their GCC path
++    //   gnu         clang for the MinGW triple with zig's MinGW headers (the `clang` mode without
++    //               frame pointers and codeview)
 +    let source = rest.iter().find(|a| a.ends_with(".c")).map(|a| Path::new(a).file_name().unwrap_or_default().to_string_lossy().into_owned());
 +    let listed = |list: &str| source.as_deref().is_some_and(|f| list.split(',').any(|n| n == "*" || n == f));
-+    // `OBJHOST_CC_MIXFLAGS`: more flags for the listed files; `OBJHOST_CC_MIXWITH=zig`: the listed
-+    // files by zig too, with those flags.
 +    let more: Vec<String> = env("OBJHOST_CC_MIXFLAGS").map(|f| f.split(' ').filter(|a| !a.is_empty()).map(String::from).collect()).unwrap_or_default();
 +    let listed_here = mode == "mix" && rest.iter().any(|a| a == "-c") && env("OBJHOST_CC_MIX").is_some_and(|l| listed(&l));
++    let with = if listed_here { env("OBJHOST_CC_MIXWITH").unwrap_or_else(|| "msvc".into()) } else if mode == "clang" { "clang".into() } else { String::new() };
 +    let mut rest = rest.to_vec();
-+    if listed_here && env("OBJHOST_CC_MIXWITH").as_deref() == Some("zig") {
++    if with == "zig" {
 +        rest.extend(more.iter().cloned());
-+    } else if listed_here {
++    } else if !with.is_empty() {
++        let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
 +        let clang = env("OBJHOST_CC_CLANG").ok_or("goofi cc: OBJHOST_CC_CLANG names no program")?;
-+        let mut argv: Vec<String> = rest.to_vec();
-+        argv.extend(["-fno-stack-protector", "-fms-omit-default-lib", "-D_NO_CRT_STDIO_INLINE", "-O2"].map(String::from));
++        let res = env("OBJHOST_CC_CLANGRES").unwrap_or_default();
++        let libc = Path::new(&zig).parent().unwrap_or(Path::new(".")).join("lib/libc/include");
++        let arch = if rest.iter().any(|a| a.starts_with("--target=aarch64")) { "aarch64" } else { "x86_64" };
++        let mut mingw = vec!["-nostdinc".to_string(), "-isystem".into(), res];
++        for d in [format!("{arch}-windows-gnu"), "generic-mingw".into(), format!("{arch}-windows-any"), "any-windows-any".into()] {
++            mingw.extend(["-isystem".to_string(), libc.join(d).display().to_string()]);
++        }
++        mingw.extend(["-D__MSVCRT_VERSION__=0xE00", "-D_WIN32_WINNT=0x0a00", "-D__CRT__NO_INLINE", "-DNDEBUG"].map(String::from));
++        let msvc_base = ["-fno-stack-protector", "-fms-omit-default-lib", "-D_NO_CRT_STDIO_INLINE"].map(String::from);
++        let mut argv = Vec::new();
++        match with.as_str() {
++            "msvc" => {
++                argv.extend(rest.iter().cloned());
++                argv.extend(msvc_base);
++            }
++            "msvc-mingw" => {
++                argv.extend(mingw);
++                argv.extend(["-U_MSC_VER", "-D__GNUC__=4", "-D__GNUC_MINOR__=2", "-D__GNUC_PATCHLEVEL__=1"].map(String::from));
++                argv.extend(rest.iter().cloned());
++                argv.extend(msvc_base);
++            }
++            "gnu" | "clang" => {
++                argv.extend(mingw);
++                if with == "clang" {
++                    argv.extend(["-fno-omit-frame-pointer", "-g", "-gcodeview"].map(String::from));
++                }
++                for a in zig_args(&zig, &rest)? {
++                    match a.as_str() {
++                        "-target" => {}
++                        "x86_64-windows-gnu" => argv.push("--target=x86_64-w64-windows-gnu".to_string()),
++                        "aarch64-windows-gnu" => argv.push("--target=aarch64-w64-windows-gnu".to_string()),
++                        _ => argv.push(a),
++                    }
++                }
++            }
++            other => return Err(format!("goofi cc: OBJHOST_CC_MIXWITH={other}")),
++        }
++        argv.push("-O2".into());
 +        argv.extend(more);
-+        log(&format!("clang-msvc {clang}"));
++        log(&format!("clang-{with} {clang}"));
 +        let status = Command::new(&clang).args(&argv).status().map_err(|e| format!("goofi cc: {clang}: {e}"))?;
 +        return Ok(status.code().unwrap_or(1));
 +    }
 +    let mode = if mode == "mix" { "zig".to_string() } else { mode };
-+    if mode == "clang" {
-+        let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
-+        let clang = env("OBJHOST_CC_CLANG").ok_or("goofi cc: OBJHOST_CC_CLANG names no program")?;
-+        let res = env("OBJHOST_CC_CLANGRES").ok_or("goofi cc: OBJHOST_CC_CLANGRES names no directory")?;
-+        let libc = Path::new(&zig).parent().unwrap_or(Path::new(".")).join("lib/libc/include");
-+        let mut argv = Vec::new();
-+        for a in zig_args(&zig, &rest)? {
-+            match a.as_str() {
-+                "-target" => {}
-+                "x86_64-windows-gnu" => argv.push("--target=x86_64-w64-windows-gnu".to_string()),
-+                "aarch64-windows-gnu" => argv.push("--target=aarch64-w64-windows-gnu".to_string()),
-+                _ => argv.push(a),
-+            }
-+        }
-+        let arch = if argv.iter().any(|a| a.starts_with("--target=aarch64")) { "aarch64" } else { "x86_64" };
-+        let mut head = vec!["-nostdinc".to_string(), "-isystem".into(), res];
-+        for d in [format!("{arch}-windows-gnu"), "generic-mingw".into(), format!("{arch}-windows-any"), "any-windows-any".into()] {
-+            head.extend(["-isystem".to_string(), libc.join(d).display().to_string()]);
-+        }
-+        head.extend(["-D__MSVCRT_VERSION__=0xE00", "-D_WIN32_WINNT=0x0a00", "-D__CRT__NO_INLINE", "-DNDEBUG", "-fno-omit-frame-pointer", "-g", "-gcodeview"].map(String::from));
-+        head.extend(argv);
-+        head.push("-O2".into());
-+        log(&format!("clang {clang}"));
-+        let status = Command::new(&clang).args(&head).status().map_err(|e| format!("goofi cc: {clang}: {e}"))?;
-+        return Ok(status.code().unwrap_or(1));
-+    }
      let system = match mode.as_str() {
          "zig" => None,
          "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
-@@ -58,7 +109,7 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -58,7 +123,7 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
              let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
              log(&format!("zig {zig}"));
              let mut argv = vec![driver.to_string()];

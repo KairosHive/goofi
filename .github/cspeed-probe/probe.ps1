@@ -240,27 +240,24 @@ $clangres = if (Test-Path $clang) { "$((& $clang -print-resource-dir).Trim())\in
 Say "clang: $clang resource include $clangres"
 Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-# Run 48288257888: zstd_double_fast.c alone holds the cost (that file by clang 20 for the MSVC
-# triple, the rest by zig: 0.970-0.983 and 1.029-1.042 against zig's 1.063-1.096). Here: which
-# source path of that file does. Each form changes zstd_double_fast.c alone; the rest is zig.
-#   obj-mix-df        the file by clang 20, MSVC triple (zstd's `_MSC_VER` paths)
-#   obj-mix-df-gnuc   the same with `__GNUC__` defined (zstd's GNU paths, MSVC headers)
-#   obj-mixz-ctl      zig, -DZSTD_NO_INTRINSICS -DDYNAMIC_BMI2=0 (the control of the next one)
-#   obj-mixz-noasm    zig, -U__x86_64__ -DZSTD_NO_INTRINSICS (no `ZSTD_selectAddr` asm, no BMI2 dispatch)
-#   obj-mixz-nohint   zig, `__builtin_expect` a no-op (zstd's LIKELY/UNLIKELY, off under `_MSC_VER`)
-#   obj-mixz-both     zig, the two above together
+# Run 48292235534: MSVC headers fast, MinGW headers slow under the same MSVC triple; frame pointer
+# and debug info no factor. Hypothesis: zstd bits.h takes `__builtin_ctzll` only with `__LP64__`,
+# which no Windows compiler defines (LLP64), so a GNU-style compile counts trailing zeros in two
+# 32-bit halves in ZSTD_count. Here: that one condition, on zstd_double_fast.c alone.
+#   obj-mix-df            clang 20, MSVC triple, MSVC headers (the fast reference)
+#   obj-mix-msvcmingw     clang 20, MSVC triple, MinGW headers (slow in run 48292235534)
+#   obj-mix-msvcmingw-lp  the same with -D__LP64__ (the 64-bit count)
+#   obj-mixz-lp           zig with -D__LP64__
 $forms = @('obj-zig')
 Build-Obj 'obj-zig' 'zig' '' ''
 $mixes = [ordered]@{
-    'obj-mix-df'      = @('clang', '')
-    'obj-mix-df-gnuc' = @('clang', '-D__GNUC__=4 -D__GNUC_MINOR__=2 -D__GNUC_PATCHLEVEL__=1')
-    'obj-mixz-ctl'    = @('zig', '-DZSTD_NO_INTRINSICS -DDYNAMIC_BMI2=0')
-    'obj-mixz-noasm'  = @('zig', '-U__x86_64__ -DZSTD_NO_INTRINSICS')
-    'obj-mixz-nohint' = @('zig', '-D__builtin_expect(x,y)=(x)')
-    'obj-mixz-both'   = @('zig', '-U__x86_64__ -DZSTD_NO_INTRINSICS -D__builtin_expect(x,y)=(x)')
+    'obj-mix-df'           = @('msvc', '')
+    'obj-mix-msvcmingw'    = @('msvc-mingw', '')
+    'obj-mix-msvcmingw-lp' = @('msvc-mingw', '-D__LP64__')
+    'obj-mixz-lp'          = @('zig', '-D__LP64__')
 }
 foreach ($f in $mixes.Keys) {
-    if ($mixes[$f][0] -eq 'clang' -and -not (Test-Path $clang)) { continue }
+    if ($mixes[$f][0] -ne 'zig' -and -not (Test-Path $clang)) { continue }
     $env:OBJHOST_CC_MIX = 'zstd_double_fast.c'
     $env:OBJHOST_CC_MIXWITH = $mixes[$f][0]
     $env:OBJHOST_CC_MIXFLAGS = $mixes[$f][1]
@@ -278,5 +275,3 @@ foreach ($f in $forms) {
 }
 Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' $forms
 Xbench 'zstd one context 8,20 (control 8,21)' '8,20' '8,21' $forms
-Xbench 'rust part 7,20 (control 7,21)' '7,20' '7,21' $forms
-Xbench 'soxr 5,20 (control 5,21)' '5,20' '5,21' $forms
