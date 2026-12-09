@@ -10,15 +10,16 @@
 #     CARGO_TARGET_DIR  holds the built prototype (release)
 #     UPDATE_SRC        the source of the prototype that was built (keys, windows\goofi.iss)
 #     TRIAL_CYCLES      the number of cycles (40)
-#     TRIAL_EXPECT      `kept`: the script ends with 1 when a cycle loses the update;
-#                       `lost` (the control of the cause): it ends with 1 unless at least five
-#                       cycles are exposed and each of them loses the update. A cycle is exposed
-#                       when the launcher was stopped before it made the new version current
-#                       and the process of the new version lived on. The script cannot place the
-#                       stop before the commit, so it reads which cycles are exposed.
+#     TRIAL_EXPECT      `kept`: the script ends with 1 when a cycle loses the update
 #     TRIAL_STOP        `all` (the stop of windows.ps1), or `launcher`: the condition that the
 #                       stop of windows.ps1 makes by chance, made in every cycle: the stop waits
 #                       for the process of the new version and stops the launcher alone
+#
+# A cycle is exposed when the launcher was stopped before it made the new version current and the
+# process of the new version lived on. The script cannot place the stop before the commit: it
+# reads which cycles are exposed. At the branch head the launcher was mostly faster than this
+# stop (runs 48315362183 and 48319210145: 4 of 20 cycles exposed, each of the 4 lost), so the
+# control of the cause is not here: it is the matrix program (`update-matrix --old-protocol`).
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -216,5 +217,4 @@ Stop-Std | Out-Null
 & net.exe user $user /delete | Out-Null
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
 if ($env:TRIAL_EXPECT -eq 'kept' -and $lost -gt 0) { exit 1 }
-if ($env:TRIAL_EXPECT -eq 'lost' -and ($exposed -lt 5 -or $exposedLost -ne $exposed)) { exit 1 }
 exit 0
