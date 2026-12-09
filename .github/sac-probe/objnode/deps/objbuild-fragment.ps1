@@ -130,6 +130,16 @@ function ObjBuild-Cargo([string]$bundle, [string]$target, [bool]$wrap, [string]$
     $text = "cargo exit=$code; launchers: $(if ($how) { $how } else { 'none' }); $(ObjBuild-Pe $target $hostExe); $(ObjBuild-Started $t)"
     if ($err) { $text += "; first error: $(($err -replace '[0-9a-f]{16}', '*').Trim())" }
     if ($os) { $text += "; $(($os -replace '[0-9a-f]{16}', '*').Trim())" }
+    # What cargo printed after the first error: the reason of a failed build.
+    if (($code -ne 0) -and $err) {
+        $at = [array]::IndexOf($lines, $err)
+        if (($at -ge 0) -and (($at + 1) -lt $lines.Count)) {
+            $last = [Math]::Min($at + 16, $lines.Count - 1)
+            $more = @($lines[($at + 1)..$last] | Where-Object { $_ -and ($_ -notmatch 'NativeCommandError|CategoryInfo|FullyQualifiedErrorId|^\s*\+ ') } | ForEach-Object { ("$_" -replace '[0-9a-f]{16}', '*').Trim() }) -join ' | '
+            if ($more.Length -gt 1400) { $more = $more.Substring(0, 1400) }
+            $text += "; then: $more"
+        }
+    }
     $global:LASTEXITCODE = [int]($code -ne 0)
     $text
 }

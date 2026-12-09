@@ -69,6 +69,7 @@ fn main() {
         ["hop-child", ref rest @ ..] => hop::hop_child(rest),
         ["reach", ref rest @ ..] => confine::reach(rest),
         ["reach-child", ref rest @ ..] => confine::reach_child(rest),
+        ["reach-diag", ref rest @ ..] => confine::reach_diag(rest), // r7/I
         #[cfg(feature = "bench")]
         ["bench-child", ref rest @ ..] => bench::child(rest),
         ["wrap", ..] => wrap::run(&args[1..]),
