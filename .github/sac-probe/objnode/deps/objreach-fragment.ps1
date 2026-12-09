@@ -143,15 +143,15 @@ function ObjReach-Run([string]$when, [string]$hostExe, [string]$rt) {
     # ---- r8/K begin: the checked GetModuleHandleA and GetProcAddress ----
     Five 'objreach: BROKEN parking_lot, grant without time (r8/K)' { & $hostExe sys 'kernel32.dll' 'stdio' $rt "$objnode\$when-reach-parking_lot" 1 }
     $bnode = "$objnode\$when-reach-bounded"
-    foreach ($i in 2, 3, 4, 5) {
-        Five "objreach r8/K: bounded, input $i, objects, grant none" { & $hostExe sys 'kernel32.dll' 'none' $rt $bnode $i }
+    foreach ($inp in 2, 3, 4, 5) {
+        Five "objreach r8/K: bounded, input $inp, objects, grant none" { & $hostExe sys 'kernel32.dll' 'none' $rt $bnode $inp }
         try {
-            $said = & $hostExe sys 'kernel32.dll' 'none' $rt $bnode $i 2>&1 | Where-Object { "$_" -like 'goofi:*' } | Select-Object -First 1
-            Say "[objreach r8/K: bounded, input $i, the reason on the standard error] :: $said"
+            $said = & $hostExe sys 'kernel32.dll' 'none' $rt $bnode $inp 2>&1 | Where-Object { "$_" -like 'goofi:*' } | Select-Object -First 1
+            Say "[objreach r8/K: bounded, input $inp, the reason on the standard error] :: $said"
         } catch {
-            Say "[objreach r8/K: bounded, input $i, the reason on the standard error] FAILED :: $($_ | Out-String)"
+            Say "[objreach r8/K: bounded, input $inp, the reason on the standard error] FAILED :: $($_ | Out-String)"
         }
-        Five "objreach r8/K: bounded, input $i, today's form, a DLL built on this machine" { & $hostExe cdylib "$dir\reach-bounded.dll" $i }
+        Five "objreach r8/K: bounded, input $inp, today's form, a DLL built on this machine" { & $hostExe cdylib "$dir\reach-bounded.dll" $inp }
     }
     Five 'objreach r8/K: bounded, input 2, objects, grant system with kernel32.dll' { & $hostExe sys 'kernel32.dll' 'system' $rt $bnode 2 }
     # ---- r8/K end ----

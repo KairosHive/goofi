@@ -240,34 +240,32 @@ $clangres = if (Test-Path $clang) { "$((& $clang -print-resource-dir).Trim())\in
 Say "clang: $clang resource include $clangres"
 Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-# Run 48292235534: MSVC headers fast, MinGW headers slow under the same MSVC triple; frame pointer
-# and debug info no factor. Hypothesis: zstd bits.h takes `__builtin_ctzll` only with `__LP64__`,
-# which no Windows compiler defines (LLP64), so a GNU-style compile counts trailing zeros in two
-# 32-bit halves in ZSTD_count. Here: that one condition, on zstd_double_fast.c alone.
-#   obj-mix-df            clang 20, MSVC triple, MSVC headers (the fast reference)
-#   obj-mix-msvcmingw     clang 20, MSVC triple, MinGW headers (slow in run 48292235534)
-#   obj-mix-msvcmingw-lp  the same with -D__LP64__ (the 64-bit count)
-#   obj-mixz-lp           zig with -D__LP64__
+# Run 48293625342: zstd bits.h takes `__builtin_ctzll` only with `__LP64__`, which no Windows
+# compiler defines. Here: the exact source edit, bits.h line 108 also accepting `_WIN64`, for every
+# zstd file by the bundled zig with today's front flags. The registry copy is changed after the
+# other forms are built and is put back after this one.
 $forms = @('obj-zig')
 Build-Obj 'obj-zig' 'zig' '' ''
-$mixes = [ordered]@{
-    'obj-mix-df'           = @('msvc', '')
-    'obj-mix-msvcmingw'    = @('msvc-mingw', '')
-    'obj-mix-msvcmingw-lp' = @('msvc-mingw', '-D__LP64__')
-    'obj-mixz-lp'          = @('zig', '-D__LP64__')
-}
-foreach ($f in $mixes.Keys) {
-    if ($mixes[$f][0] -ne 'zig' -and -not (Test-Path $clang)) { continue }
-    $env:OBJHOST_CC_MIX = 'zstd_double_fast.c'
-    $env:OBJHOST_CC_MIXWITH = $mixes[$f][0]
-    $env:OBJHOST_CC_MIXFLAGS = $mixes[$f][1]
-    Build-Obj $f 'mix' '' ''
-    $forms += $f
-}
-Cc1 'obj-zig' 'zstd_double_fast.c'
-if ($Part -ne 'arm' -and (Test-Path $clang)) { Cc1 'dll-clangcl' 'zstd_double_fast.c' }
+$bits = Get-ChildItem "$w\home\registry\src" -Recurse -Filter bits.h -File | Where-Object { $_.FullName -match 'zstd-sys-[^\\]+\\zstd\\lib\\common\\bits\.h$' } | Select-Object -First 1
+$old = '#elif defined(__GNUC__) && (__GNUC__ >= 4) && defined(__LP64__)'
+$new = '#elif defined(__GNUC__) && (__GNUC__ >= 4) && (defined(__LP64__) || defined(_WIN64))'
+if ($bits) {
+    $orig = [IO.File]::ReadAllBytes($bits.FullName)
+    $lines = [IO.File]::ReadAllLines($bits.FullName)
+    $hits = @(0..($lines.Count - 1) | Where-Object { $lines[$_] -eq $old })
+    Say "[srcfix] $($bits.FullName): lines equal to the old condition: $(($hits | ForEach-Object { $_ + 1 }) -join ', ')"
+    if ($hits.Count -eq 1 -and $hits[0] -eq 107) {
+        $text = [Text.Encoding]::GetEncoding(28591).GetString($orig)
+        $edited = $text.Replace($old, $new)
+        [IO.File]::WriteAllBytes($bits.FullName, [Text.Encoding]::GetEncoding(28591).GetBytes($edited))
+        Say "[srcfix] bits.h sha256 before $((Get-FileHash -InputStream ([IO.MemoryStream]::new($orig))).Hash) after $((Get-FileHash $bits.FullName).Hash); line 108 now: $(([IO.File]::ReadAllLines($bits.FullName))[107])"
+        Build-Obj 'obj-zig-srcfix' 'zig' '' ''
+        [IO.File]::WriteAllBytes($bits.FullName, $orig)
+        Say "[srcfix] bits.h put back: sha256 $((Get-FileHash $bits.FullName).Hash)"
+        $forms += 'obj-zig-srcfix'
+    } else { Say "[srcfix] FAILED: the old condition is not on line 108 alone" }
+} else { Say "[srcfix] FAILED: no zstd bits.h in the registry copy" }
 foreach ($f in $forms) {
-    Get-Content "$w\$f.cc.log" -ErrorAction SilentlyContinue | Sort-Object -Unique | ForEach-Object { Say "[cc $f] $_" }
     if (Test-Path "$w\$f-node") {
         $o = @(Get-ChildItem "$w\$f-node" -File)
         Say "[node $f] $($o.Count) files, $(($o | Measure-Object Length -Sum).Sum) bytes"
