@@ -18,7 +18,16 @@
 
 use std::collections::HashMap;
 
-use crate::{a64, up, Arch, Buf, Bytes, Stats, PAGE};
+use crate::{a64, up, Arch, Buf, Bytes, Stats};
+
+/// The grain of the layout: the largest page of the machines that run the format. Apple silicon
+/// has 16 KiB pages, so a protection set on a 4 KiB zone would also cover its neighbour.
+pub(crate) fn page(arch: Arch) -> usize {
+    match arch {
+        Arch::Aarch64 => 0x4000,
+        Arch::X86_64 => 0x1000,
+    }
+}
 
 const MH_MAGIC_64: u32 = 0xfeed_facf;
 const CPU_X86_64: u32 = 0x0100_0007;
@@ -348,6 +357,7 @@ impl<'a> Plan<'a> {
         }
 
         // Layout: text, read-only data, writable data, each from its own page.
+        let page = page(plan.arch);
         let mut cursor = 0;
         for zone in [Zone::Text, Zone::Ro, Zone::Rw] {
             for s in plan.objects.iter_mut().flat_map(|o| o.sections.iter_mut()).filter(|s| s.zone == zone) {
@@ -358,16 +368,16 @@ impl<'a> Plan<'a> {
             match zone {
                 Zone::Text => {
                     plan.stubs_at = up(cursor, 16);
-                    plan.text = up(plan.stubs_at + plan.far.len() * STUB, PAGE);
+                    plan.text = up(plan.stubs_at + plan.far.len() * STUB, page);
                     cursor = plan.text;
                 }
                 Zone::Ro => {
                     plan.got_at = up(cursor, 8);
                     plan.bridges_at = plan.got_at + plan.got.len() * 8;
-                    plan.ro = up(plan.bridges_at + plan.bridges.len() * BRIDGE, PAGE) - plan.text;
+                    plan.ro = up(plan.bridges_at + plan.bridges.len() * BRIDGE, page) - plan.text;
                     cursor = plan.text + plan.ro;
                 }
-                _ => plan.rw = up(cursor, PAGE) - plan.text - plan.ro,
+                _ => plan.rw = up(cursor, page) - plan.text - plan.ro,
             }
         }
         if plan.objects.iter().flat_map(|o| &o.sections).any(|s| s.zone == Zone::Tls && s.size > 0) {
@@ -378,7 +388,7 @@ impl<'a> Plan<'a> {
 
     /// Bytes of the whole image: text first, then data.
     pub fn size(&self) -> usize {
-        (self.text + self.ro + self.rw).max(PAGE)
+        (self.text + self.ro + self.rw).max(page(self.arch))
     }
 
     pub fn undefined(&self) -> impl Iterator<Item = &'a str> + '_ {
@@ -785,7 +795,8 @@ fn eh_frame(buf: &mut Buf, object: &Object, s: &Section, done: &[usize], addr: &
 #[cfg(target_os = "macos")]
 pub mod os {
     use super::{Host, Plan};
-    use crate::{Arch, Stats, PAGE};
+    use super::page;
+    use crate::{Arch, Stats};
     use std::collections::HashMap;
     use std::ffi::{c_void, CString};
     use std::path::Path;
@@ -946,8 +957,8 @@ pub mod os {
             if plan.arch != here {
                 return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
             }
-            let text_len = plan.text.max(PAGE);
-            let data_len = (plan.size() - plan.text).max(PAGE);
+            let text_len = plan.text.max(page(plan.arch));
+            let data_len = (plan.size() - plan.text).max(page(plan.arch));
             // SAFETY: fresh private anonymous mappings that only this function knows.
             unsafe {
                 let text = libc::mmap(std::ptr::null_mut(), text_len, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT, -1, 0);

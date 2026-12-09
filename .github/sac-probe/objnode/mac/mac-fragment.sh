@@ -77,6 +77,7 @@ five 'objnode: one rustc call, no linker: the probe node to objects' objbuild "$
 five 'objnode: one rustc call: an object for another build of the runtime' objbuild "$objsrc/node/probestale_wrap.rs" probestale "$objdir/probestale"
 five 'objnode: one rustc call: a node with its own thread_local' objbuild "$objsrc/node/probetls_wrap.rs" probetls "$objdir/probetls"
 five 'objnode: one rustc call: own thread_local, emulated TLS' objbuild "$objsrc/node/probetls_wrap.rs" probetls "$objdir/probetls-emu" -Z tls-model=emulated
+five 'objnode: one rustc call: a node with writable statics' objbuild "$objsrc/node/probestatic_wrap.rs" probestatic "$objdir/probestatic"
 
 # name, then the entitlements; `options` names the code-signing flags. `linker` keeps the
 # signature the linker made: no hardened runtime.
@@ -111,3 +112,8 @@ five 'objnode jit: BROKEN no unwind registration (a panic cannot be caught)' "$h
 five 'objnode jit: BROKEN object of another build of the runtime (refused by its tag)' "$h" obj "$objrt" "$objdir/probestale"
 five 'objnode jit: REFUSAL own thread_local, native TLS (Mach-O: not linked)' "$h" obj "$objrt" "$objdir/probetls"
 five 'objnode jit: own thread_local, emulated TLS' "$h" obj "$objrt" "$objdir/probetls-emu"
+# Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
+# silicon made the writable zone read-only, and the first write ended the process (exit 138).
+five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"
+five 'objnode forced-jit: a node with writable statics' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probestatic"
+five 'objnode forced-jit: own thread_local, emulated TLS' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probetls-emu"

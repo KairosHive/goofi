@@ -30,8 +30,16 @@
 #     [objnode: REFUSAL own thread_local]      x5 exit=1 :: FAILED: the link in memory: the object has section `.tls$` ...
 #     [objnode: own thread_local, emulated TLS] x5 exit=0 :: linked N object(s): ... a[...] -> [1001.0]; ... b[1.0] -> [1008.0] :: unloaded
 #     [objnode: host built with Control Flow Guard ...] x5 exit=0 :: the same answer as the plain host
-#     [objnode: host under the mitigation UserShadowStack] x5 exit=0 :: the same answer
-#     [objnode: host under the mitigation DynamicCode] x5 exit=1 :: FAILED: the link in memory: VirtualProtect ...
+#     [objnode: a node with writable statics]  x5 exit=0 :: ... a[...] -> [2001.0, 4.0, 9.0]; ... b[1.0] -> [2008.0, 15.0, 9.0] :: unloaded
+#     [objnode: objects with the catch continuation table ...] x5 exit=0 :: ..., N catch continuation(s) registered :: the same answer
+#   Shadow stacks (x64; Arm has none), by the host's `/CETCOMPAT` mark or by the mitigation UserShadowStack:
+#     [... the control: the host catches its own panic] x5 exit=0 :: the host caught its own panic: true
+#     [... a node that catches no panic]       x5 exit=0 :: the answer of the node with writable statics
+#     [... BROKEN objects without the catch continuation table] x5 exit=-1073740791: Windows ends a
+#                                              process that continues after a `catch` at an address
+#                                              in memory no image owns (run 14 measured this)
+#     [... objects with the catch continuation table] x5 exit=0 :: the same answer as the plain host
+#     [objnode: mitigation DynamicCode: ...]   x5 exit=1 :: FAILED: the link in memory: VirtualProtect ...
 #   If the proposed path fails, the line names the step:
 #     "REFUSED :: ..."                          Windows did not start rustc.exe or objhost.exe at all
 #     "FAILED: the runtime library: ... os error N"   the signed runtime DLL did not load (4551: the policy)
@@ -111,6 +119,20 @@ function ObjNode-Prepare {
     if (Test-Path "$objnode\t-cfg\release\objhost.exe") {
         Copy-Item "$objnode\t-cfg\release\objhost.exe" "$objnode\bin\objhost-cfg.exe" -Force
         Set-AuthenticodeSignature -FilePath "$objnode\bin\objhost-cfg.exe" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+    }
+
+    # The same host marked compatible with shadow stacks (`/CETCOMPAT`): what goofi's own program is
+    # if it takes that mitigation for itself. x64 only: Windows on Arm has no shadow stack.
+    if ($triple -eq 'x86_64-pc-windows-msvc') {
+        $env:RUSTFLAGS = '-C target-feature=+crt-static -C link-arg=/CETCOMPAT'
+        $env:CARGO_TARGET_DIR = "$objnode\t-cet"
+        & cargo build --release --manifest-path "$objnodeSrc\Cargo.toml" --bin objhost 2>"$objnode\cet.err" | Out-Null
+        Say "objnode: cargo build of the host with /CETCOMPAT: exit=$LASTEXITCODE"
+        Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR
+        if (Test-Path "$objnode\t-cet\release\objhost.exe") {
+            Copy-Item "$objnode\t-cet\release\objhost.exe" "$objnode\bin\objhost-cet.exe" -Force
+            Set-AuthenticodeSignature -FilePath "$objnode\bin\objhost-cet.exe" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+        }
     }
 
     # The compiler a release would ship for native node builds: two PE files and the std of the
@@ -204,23 +226,48 @@ function ObjNode-Run([string]$when) {
     Five 'objnode: one rustc call: own thread_local, emulated TLS' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls-emu" @('-Z', 'tls-model=emulated') }
     Five 'objnode: own thread_local, emulated TLS' { & $hostExe obj $rt "$objnode\$when-probetls-emu" }
 
-    # Process mitigations of Windows, one at a time. EXPECTED: Control Flow Guard and shadow stacks
-    # in compatibility mode answer as the plain host; the strict shadow stack may end the process
-    # (then the node's text range must be declared with SetProcessDynamicEnforcedCetCompatibleRanges);
-    # Arbitrary Code Guard must FAIL at VirtualProtect, and goofi never turns it on for itself.
+    # A node with writable statics: data the loader maps writable beside the read-only data.
+    Five 'objnode: one rustc call: a node with writable statics' { ObjNode-Build "$objnodeSrc\node\probestatic_wrap.rs" 'probestatic' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probestatic" }
+    Five 'objnode: a node with writable statics' { & $hostExe obj $rt "$objnode\$when-probestatic" }
+    # The probe node with the table of its `catch` continuation addresses (`.gehcont$y`): the
+    # loader gives them to Windows, which a process with shadow stacks needs to catch a panic.
+    Five 'objnode: one rustc call: the probe node with the catch continuation table' { ObjNode-Build "$objnodeSrc\node\probe_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probe-ehcont" @('-Z', 'ehcont-guard') }
+    Five 'objnode: objects with the catch continuation table (-Z ehcont-guard)' { & $hostExe obj $rt "$objnode\$when-probe-ehcont" }
+
+    # Process mitigations of Windows. EXPECTED: Control Flow Guard answers as the plain host. With
+    # shadow stacks a `catch` in the node needs its continuation address registered: the objects
+    # without the table are the broken variant. Arbitrary Code Guard (DynamicCode) must FAIL at
+    # VirtualProtect, and goofi never turns it on for itself.
     if (Test-Path "$objnode\bin\objhost-cfg.exe") {
         Five 'objnode: host built with Control Flow Guard links and calls the node' { & "$objnode\bin\objhost-cfg.exe" obj $rt "$objnode\$when-probe" }
     }
+    $cases = {
+        param([string]$exe, [string]$tag)
+        Five "objnode: ${tag}: the control: the host catches its own panic" { & $exe catch }
+        Five "objnode: ${tag}: a node that catches no panic" { & $exe obj $rt "$objnode\$when-probestatic" }
+        Five "objnode: ${tag}: BROKEN objects without the catch continuation table" { & $exe obj $rt "$objnode\$when-probe" }
+        Five "objnode: ${tag}: objects with the catch continuation table" { & $exe obj $rt "$objnode\$when-probe-ehcont" }
+    }
+    if (Test-Path "$objnode\bin\objhost-cet.exe") {
+        & $cases "$objnode\bin\objhost-cet.exe" 'host marked /CETCOMPAT'
+    }
+    # A mitigation set for the program's name lives in this registry key. Run 14: `-Remove` of
+    # Set-ProcessMitigation failed ("Invalid input parameters") and left the mitigation set.
+    $ifeo = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\objhost.exe'
+    Remove-Item $ifeo -Recurse -Force -ErrorAction SilentlyContinue
     foreach ($m in 'UserShadowStack', 'UserShadowStackStrictMode', 'DynamicCode') {
         try {
             Set-ProcessMitigation -Name objhost.exe -Enable $m -ErrorAction Stop
-            Five "objnode: host under the mitigation $m" { & $hostExe obj $rt "$objnode\$when-probe" }
+            $set = (Get-ItemProperty $ifeo -ErrorAction SilentlyContinue).MitigationOptions
+            Say "objnode: mitigation $m set for objhost.exe: MitigationOptions=$(if ($null -ne $set) { (@($set) | ForEach-Object { '{0:x2}' -f $_ }) -join '' } else { 'NOT FOUND in the registry' })"
+            & $cases $hostExe "mitigation $m"
         } catch {
             Say "objnode: the mitigation $m was not set: $($_.Exception.Message)"
         } finally {
-            Set-ProcessMitigation -Name objhost.exe -Remove -ErrorAction SilentlyContinue
+            Remove-Item $ifeo -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    Say "objnode: mitigations of objhost.exe after the cases: $(if (Test-Path $ifeo) { 'STILL SET' } else { 'none' })"
 
     if (Test-Path "$objnode\bin\goofi_rt.dll") {
         Say "==== ${when}: real goofi nodes, the same way ===="

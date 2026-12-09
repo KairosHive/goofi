@@ -9,6 +9,7 @@
 //!   objhost goofi <runtime.dll> <node.o | dir of .o>   the same for a node of goofi: its version,
 //!                                                      its description, one instance made and dropped
 //!   objhost dll <file.dll> <symbol>                    the broken variant: let the system load a library
+//!   objhost catch                                      the control: this program catches its own panic
 //!
 //! Every answer is one line without an address, so five runs of one command compare equal.
 
@@ -26,6 +27,7 @@ fn main() {
         ["obj-no-unwind", rt, node] => probe::obj(rt, node, false),
         ["goofi", rt, node] => probe::goofi(rt, node),
         ["dll", file, symbol] => probe::dll(file, symbol),
+        ["catch"] => probe::catch(),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {
@@ -88,7 +90,22 @@ mod probe {
             "linked {} object(s): text {} ro {} rw {} bytes, {} sections, {} relocations, {} symbols of the runtime, {} C symbols, {} pointer slots, {} stubs, {} unwind entries, in reach of the runtime {:?}, {} bytes mapped, pinned {:?}",
             files.len(), s.text, s.ro, s.rw, s.sections, s.relocations, s.from_runtime, s.from_system, s.got_slots, s.stubs, s.unwind_entries, near, len, s.pinned
         );
+        // Windows: the `catch` continuation addresses the objects name (`-Z ehcont-guard`), and
+        // whether Windows took them. A process with shadow stacks needs them to catch a panic.
+        #[cfg(windows)]
+        let facts = match image.eh_targets() {
+            (0, _) => facts,
+            (n, None) => format!("{facts}, {n} catch continuation(s) registered"),
+            (n, Some(code)) => format!("{facts}, {n} catch continuation(s) NOT registered (os error {code})"),
+        };
         Ok((rt, image, facts))
+    }
+
+    /// The control for the shadow-stack cases: a panic thrown and caught in this program's image.
+    pub fn catch() -> Result<String, String> {
+        std::panic::set_hook(Box::new(|_| {}));
+        let caught = std::panic::catch_unwind(|| -> u32 { std::hint::black_box(None::<u32>).expect("boom in the host") });
+        Ok(format!("the host caught its own panic: {}", caught.is_err()))
     }
 
     unsafe fn entry<T: Copy>(image: &objload::Image, name: &str) -> Result<T, String> {

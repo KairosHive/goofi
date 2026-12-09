@@ -99,6 +99,8 @@ struct Object<'a> {
     sections: Vec<Section<'a>>,
     /// By symbol table index; the auxiliary records of a symbol are `None`.
     symbols: Vec<Option<Symbol<'a>>>,
+    /// Symbol table indices of `.gehcont$y`: where execution may continue after a `catch`.
+    ehcont: Vec<usize>,
 }
 
 fn short(raw: &[u8]) -> Result<&str, String> {
@@ -125,6 +127,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
     let strtab = symtab.checked_add(nsyms.checked_mul(18).ok_or("symbol count overflow")?).ok_or("symbol table overflow")?;
 
     let mut sections = Vec::with_capacity(count);
+    let mut ehcont = Vec::new();
     for i in 0..count {
         let h = 20 + i * 40;
         let raw = b.at(h, 8)?;
@@ -141,6 +144,10 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         }
         b.at(reloc_at, reloc_count.checked_mul(10).ok_or("relocation count overflow")?)?;
         let zone = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
+            Zone::Skip
+        } else if name == ".gehcont$y" {
+            // A table for the linker, not data of the node: one symbol index for each address.
+            ehcont.extend(b.at(file, size)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize));
             Zone::Skip
         } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
             return Err(format!("the object has section `{name}`: code that runs at load is refused"));
@@ -188,7 +195,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         symbols.extend((0..aux).map(|_| None));
         i += 1 + aux;
     }
-    Ok(Object { arch, bytes: b, sections, symbols })
+    Ok(Object { arch, bytes: b, sections, symbols, ehcont })
 }
 
 /// The parsed objects with every section placed: what the image needs before memory exists.
@@ -215,6 +222,9 @@ pub struct Linked {
     pub exports: HashMap<String, u64>,
     /// Offset and entry count of the sorted unwind table.
     pub pdata: (usize, usize),
+    /// Addresses where execution continues after a `catch`, sorted. Windows with shadow stacks
+    /// refuses such a jump into memory no image owns unless the address is registered.
+    pub ehcont: Vec<u64>,
     pub stats: Stats,
 }
 
@@ -293,6 +303,9 @@ impl<'a> Plan<'a> {
     fn inside(&self, base: u64, object: usize, symbol: usize) -> Result<u64, String> {
         let o = &self.objects[object];
         let s = o.symbols.get(symbol).and_then(Option::as_ref).ok_or("a relocation names no symbol")?;
+        if s.section <= 0 {
+            return Err(format!("`{}` is not defined in its object", s.name));
+        }
         let section = &o.sections[s.section as usize - 1];
         if section.zone == Zone::Skip {
             return Err(format!("`{}` is in section `{}`, which is not loaded", s.name, section.name));
@@ -528,10 +541,18 @@ impl<'a> Plan<'a> {
                 exports.insert(name.to_string(), addr);
             }
         }
+        let mut ehcont = Vec::new();
+        for (o, object) in self.objects.iter().enumerate() {
+            for &symbol in &object.ehcont {
+                ehcont.push(self.inside(base, o, symbol)?);
+            }
+        }
+        ehcont.sort_unstable();
+        ehcont.dedup();
         stats.relocations = relocations;
         stats.stubs = stubs.iter().flatten().count();
         stats.pinned = self.outside.iter().chain(&self.slots).find_map(|n| crate::outlives(n)).map(str::to_string);
-        Ok(Linked { exports, pdata: self.pdata, stats })
+        Ok(Linked { exports, pdata: self.pdata, ehcont, stats })
     }
 }
 
@@ -688,12 +709,51 @@ pub mod os {
         }
     }
 
+    /// PROCESS_DYNAMIC_EH_CONTINUATION_TARGET: flag 1 adds the address, flag 0 removes it.
+    #[repr(C)]
+    struct EhTarget {
+        address: usize,
+        flags: usize,
+    }
+
+    type SetEhTargets = unsafe extern "system" fn(process: *mut c_void, count: u16, targets: *mut EhTarget) -> i32;
+
+    /// Tell Windows the addresses where a `catch` in the image continues (`add`), or take them
+    /// back. With shadow stacks on, Windows ends a process that continues at an address in memory
+    /// no image owns unless the address is registered. The function is absent before Windows 10
+    /// 2004, which has no shadow stacks: `Ok` then. `Err` is the error code of Windows.
+    fn eh_targets(addresses: &[u64], add: bool) -> Result<(), u32> {
+        if addresses.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: kernel32 is loaded in every process; the name is NUL-terminated; the function,
+        // when present, has this signature and reads `count` records.
+        unsafe {
+            let name: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+            let kernel32 = LoadLibraryExW(name.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            let set = GetProcAddress(kernel32, c"SetProcessDynamicEHContinuationTargets".as_ptr().cast());
+            if set.is_null() {
+                return Ok(());
+            }
+            let set = std::mem::transmute::<*mut c_void, SetEhTargets>(set);
+            for chunk in addresses.chunks(u16::MAX as usize) {
+                let mut targets: Vec<EhTarget> = chunk.iter().map(|a| EhTarget { address: *a as usize, flags: add as usize }).collect();
+                if set(GetCurrentProcess(), targets.len() as u16, targets.as_mut_ptr()) == 0 {
+                    return Err(GetLastError());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// One node's code and data, linked and mapped. Dropping it takes the memory away.
     pub struct Image {
         base: usize,
         len: usize,
         /// Address of the registered unwind table, or 0.
         table: usize,
+        /// The registered `catch` continuation addresses, and the error of Windows if it refused.
+        ehcont: (Vec<u64>, Option<u32>),
         exports: HashMap<String, u64>,
         stats: Stats,
     }
@@ -748,7 +808,9 @@ pub mod os {
                         return Err("RtlAddFunctionTable refused the unwind table".into());
                     }
                 }
-                Ok(Image { base, len, table, exports: linked.exports, stats: linked.stats })
+                // A refusal is kept, not returned: a process without shadow stacks needs none of it.
+                let refused = if unwind { eh_targets(&linked.ehcont, true).err() } else { None };
+                Ok(Image { base, len, table, ehcont: (linked.ehcont, refused), exports: linked.exports, stats: linked.stats })
             }
         }
 
@@ -763,6 +825,12 @@ pub mod os {
         pub fn range(&self) -> (usize, usize) {
             (self.base, self.len)
         }
+
+        /// How many `catch` continuation addresses the objects name, and the error code of
+        /// Windows if it did not take them.
+        pub fn eh_targets(&self) -> (usize, Option<u32>) {
+            (self.ehcont.0.len(), self.ehcont.1)
+        }
     }
 
     impl Drop for Image {
@@ -775,6 +843,9 @@ pub mod os {
             unsafe {
                 if self.table != 0 {
                     RtlDeleteFunctionTable(self.table as *const c_void);
+                }
+                if self.ehcont.1.is_none() {
+                    let _ = eh_targets(&self.ehcont.0, false);
                 }
                 VirtualFree(self.base as *mut c_void, self.len, MEM_DECOMMIT);
             }
