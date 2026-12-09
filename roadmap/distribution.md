@@ -232,8 +232,8 @@ The design keeps that.
   Measured on macOS, Windows x64 and Windows on Arm (also under the enforced stand-in): the
   two crates build through `goofi-cc` with the signed zig (63 compiler calls, no linker, no
   build-script program), the node asks `environment,time` (on Windows also `stdio`), and the
-  zstd answer is the same on every system; on Windows an unsigned zig is blocked (error 4551). The floats of soxr differ
-  between systems from the third digit. On Linux the objects of zig and the gcc library agree
+  zstd answer is the same on every system; on Windows an unsigned zig is blocked (error 4551).
+  The floats of soxr differ between systems from the third digit. On Linux the objects of zig and the gcc library agree
   in every bit at the default flags, and differ by rounding (3e-7 of the peak) when both
   contract to FMA (measured). On
   Windows the objects use the MinGW ABI of zig (its only difference there is `long double` on
@@ -269,7 +269,8 @@ The design keeps that.
   are never bound (memory protection, process memory, tracing).
 - Windows: a name binds through the import record of its DLL, else by a lookup in each granted
   DLL. A name can have two records with different DLLs; the loader keeps both (measured: with
-  the last alone the device node was refused on `CoIncrementMTAUsage`). An export that forwards is followed inside System32.
+  the last alone the device node was refused on `CoIncrementMTAUsage`). An export that
+  forwards is followed inside System32.
 - This grant is consent, not containment: the code calls the OS as today's library does. The
   list of libraries is one for the process while a grant lives, not one for each node.
 - Measured against today's library, the same answers, five runs. Linux: serial, sockets, MIDI,
@@ -414,7 +415,8 @@ Loader and nodes:
 - The list of granted libraries for each node and not for the process.
 - The gate's work at load for a large bundle (agent report: about 120 ms of 170 to 196 ms for
   a wgpu node before the reach rule, against 7 ms for today's library): store the answer by
-  the hash of the objects. In work. A refusal costs 25 to 45 ms more than a load, for the chain (Linux, noisy).
+  the hash of the objects. In work. A refusal costs 25 to 45 ms more than a load, for the
+  chain (Linux, noisy).
 - C code on Windows: the front always uses zig, also where MSVC is installed, and the speed of
   zig's code against MSVC's is not measured. Against gcc on Linux (agent report, noisy): soxr
   1.14, zstd 1.01 to 1.03; gcc objects against the gcc library 1.00.
