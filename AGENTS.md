@@ -121,7 +121,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
   the runtime (one version's interpreters and build caches), the session, and the PATH lookup of
   each tool. Nothing else reads a path or tool from the environment. `goofi-init` provisions the
-  runtime and removes `target/` artifacts untouched for three days.
+  runtime and removes build artifacts untouched for three days: the repo's `target/` and the
+  runtime's node builds.
 - A session (`goofi_supervisor::session`) owns every ephemeral resource; its lock is the one
   aliveness answer. Children, long-lived threads, scratch paths and devices are minted through
   `goofi_supervisor::{child, worker, scope}`, and listed by `session status`. A child's output

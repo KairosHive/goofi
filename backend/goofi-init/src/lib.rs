@@ -74,7 +74,14 @@ pub fn init(root: &Path) -> Result<(), String> {
         progress::report("Installing the frontend's dependencies");
         run(layout::command(Tool::Npm).args(["install", "--no-fund", "--no-audit"]).current_dir(&frontend), "install the frontend's dependencies")?;
     }
-    let (entries, bytes) = sweep_target(&root.join("target"), STALE_AFTER);
+    let build = runtime.build();
+    let swept = [
+        sweep_target(&root.join("target"), STALE_AFTER),
+        sweep_target(&build.join("target"), STALE_AFTER),
+        sweep_entries(&build.join("out"), STALE_AFTER),
+        sweep_entries(&build.join("crates"), STALE_AFTER),
+    ];
+    let (entries, bytes) = swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb));
     if entries > 0 {
         progress::note(format!("removed {entries} build artifacts untouched for {} days ({} MB)", STALE_AFTER.as_secs() / 86_400, bytes >> 20));
     }
@@ -90,25 +97,30 @@ pub const STALE_AFTER: Duration = Duration::from_secs(3 * 86_400);
 /// this takes and it still needs. Answers how many entries went and how many bytes with them.
 pub fn sweep_target(target: &Path, stale: Duration) -> (usize, u64) {
     let Ok(profiles) = std::fs::read_dir(target) else { return (0, 0) };
+    let kinds = profiles.flatten().filter(|p| p.path().is_dir()).flat_map(|profile| {
+        ["incremental", "deps", "build", ".fingerprint"].map(|kind| sweep_entries(&profile.path().join(kind), stale))
+    });
+    kinds.fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
+}
+
+/// Remove every entry of `dir` untouched for `stale`: a node build's `out/<key>` and `crates/<key>`
+/// are never reused once its source or the SDK moves on. Answers entries and bytes removed.
+pub fn sweep_entries(dir: &Path, stale: Duration) -> (usize, u64) {
+    let Ok(artifacts) = std::fs::read_dir(dir) else { return (0, 0) };
     let now = std::time::SystemTime::now();
     let (mut entries, mut bytes) = (0, 0);
-    for profile in profiles.flatten().filter(|p| p.path().is_dir()) {
-        for kind in ["incremental", "deps", "build", ".fingerprint"] {
-            let Ok(artifacts) = std::fs::read_dir(profile.path().join(kind)) else { continue };
-            for artifact in artifacts.flatten() {
-                let path = artifact.path();
-                let touched = artifact.metadata().and_then(|m| m.modified()).ok();
-                let old = touched.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > stale);
-                if !old {
-                    continue;
-                }
-                let size = size_of(&path);
-                let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-                if removed.is_ok() {
-                    entries += 1;
-                    bytes += size;
-                }
-            }
+    for artifact in artifacts.flatten() {
+        let path = artifact.path();
+        let touched = artifact.metadata().and_then(|m| m.modified()).ok();
+        let old = touched.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > stale);
+        if !old {
+            continue;
+        }
+        let size = size_of(&path);
+        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        if removed.is_ok() {
+            entries += 1;
+            bytes += size;
         }
     }
     (entries, bytes)
