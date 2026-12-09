@@ -1,9 +1,12 @@
 name: Doors probe
 
 # A study, not a gate: the install doors of the distribution study, each run with the update
-# prototype of .github/sac-probe/update, five runs each way with broken variants. Round 10:
-# Windows as a real standard account and the winget zone on Arm; macOS with the version trees
-# outside the app bundle. install.sh (linux.sh) is measured and not run here any more.
+# prototype of .github/sac-probe/update. Round 11: the update trial. Run 48298295253 lost an
+# update 2 of 5 times as a standard account on windows-2025; `cycles` runs that cycle 40 times
+# with the evidence of each cycle. The doors themselves (windows.ps1, mac.sh, linux.sh) are
+# measured and not run here any more.
+# A change to the prototype is the patch .github/doors-probe/update.patch: the `patched` variant
+# applies it to a copy of the prototype before the build.
 # Removed when the study ends; its findings are in roadmap/distribution.md.
 on:
   push:
@@ -16,57 +19,40 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   CARGO_TARGET_DIR: ${{ github.workspace }}/../doors-target
+  UPDATE_SRC: ../update-copy
 
 jobs:
-  windows:
+  cycles:
     strategy:
       fail-fast: false
       matrix:
-        # windows-11-arm user is answered in run 48298295253.
-        os: [windows-2025]
-        # winget is answered in run 48294411295.
-        part: [user]
-    runs-on: ${{ matrix.os }}
+        variant: [head]
+        sample: [1, 2]
+    name: cycles (${{ matrix.variant }}, sample ${{ matrix.sample }})
+    runs-on: windows-2025
     timeout-minutes: 20
-    defaults:
-      run:
-        shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - name: Build the update prototype
-        run: |
-          $m = '.github/sac-probe/update/Cargo.toml'
-          cargo build -q --release --manifest-path $m -p mkrelease
-          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen .github/sac-probe/update/keys release
-          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen .github/sac-probe/update/keys other
-          cargo build -q --release --manifest-path $m -p goofi-launcher -p goofi-app
-      - name: ${{ matrix.part }}
-        env:
-          DOORS_PART: ${{ matrix.part }}
-        run: pwsh -NoProfile -File .github/doors-probe/windows.ps1
-
-  macos:
-    # Answered in runs 48286914024, 48290726512 and 48294411295.
-    if: false
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [app, cask]
-    runs-on: macos-latest
-    timeout-minutes: 20
-    defaults:
-      run:
+      - name: Copy the update prototype (${{ matrix.variant }})
         shell: bash
-    steps:
-      - uses: actions/checkout@v7
-      - name: Build the update prototype
         run: |
-          m=.github/sac-probe/update/Cargo.toml
+          rm -rf ../update-copy
+          cp -R .github/sac-probe/update ../update-copy
+          if [ "${{ matrix.variant }}" = patched ]; then
+            patch="$PWD/.github/doors-probe/update.patch"
+            (cd ../update-copy && git apply -p4 --verbose "$patch")
+          fi
+      - name: Build the update prototype
+        shell: pwsh
+        run: |
+          $m = "$env:UPDATE_SRC/Cargo.toml"
           cargo build -q --release --manifest-path $m -p mkrelease
-          "$CARGO_TARGET_DIR/release/mkrelease" keygen .github/sac-probe/update/keys release
-          "$CARGO_TARGET_DIR/release/mkrelease" keygen .github/sac-probe/update/keys other
+          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen "$env:UPDATE_SRC/keys" release
+          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen "$env:UPDATE_SRC/keys" other
           cargo build -q --release --manifest-path $m -p goofi-launcher -p goofi-app
-      - name: ${{ matrix.part }}
+      - name: 40 cycles as a standard account
+        shell: pwsh
         env:
-          MAC_PART: ${{ matrix.part }}
-        run: bash .github/doors-probe/mac.sh
+          TRIAL_CYCLES: 40
+          TRIAL_EXPECT: ${{ matrix.variant == 'patched' && 'kept' || 'any' }}
+        run: pwsh -NoProfile -File .github/doors-probe/trial.ps1
