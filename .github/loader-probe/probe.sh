@@ -60,13 +60,31 @@ run_parity() {
 run_units() {
     local name="$1" n
     for n in 1 2 3 4 5; do
-        (cd "$w/$name/objload" && CARGO_TARGET_DIR="$w/$name-u" cargo test --release 2>&1) >"$w/$name-unit.log"
+        (cd "$w/$name/objload" && CARGO_TARGET_DIR="$w/$name-u" cargo test --release -- --nocapture 2>&1) >"$w/$name-unit.log"
         echo "UNIT $name run $n: exit=$? $(grep -E '^test result' "$w/$name-unit.log" | head -1)"
-        grep -E '^test .* FAILED|panicked at' "$w/$name-unit.log" | head -6 | sed 's/^/    /'
+        grep -E '^test .* FAILED|panicked at|^STAMP' "$w/$name-unit.log" | head -6 | cut -c1-300 | sed 's/^/    /'
     done
 }
 
-prepare old tooling.patch
+# What Windows says of the change journal of the volume of the work directory and of the
+# volume of the user's temporary directory (the memo's stamp is a file's update sequence number).
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*)
+        for drive in "${tmp:0:2}" "$(cygpath -m "${TEMP:-$tmp}" | cut -c1-2)"; do
+            echo "volume $drive: $(fsutil fsinfo volumeinfo "$drive" 2>&1 | tr -d '\r' | grep -iE 'file system name|usn' | tr '\n' ';')"
+            echo "volume $drive: change journal: $(fsutil usn queryjournal "$drive" 2>&1 | tr -d '\r' | head -4 | tr '\n' ';')"
+        done
+        ;;
+esac
+
+if [ "$part" = speed ]; then
+    # The speed part builds the copy `new` alone; it takes the loader's sources of `old`.
+    cp -R "$root/.github/sac-probe/objnode" "$w/old"
+    (cd "$w/old" && git apply --whitespace=nowarn "$here/tooling.patch")
+    echo "patch: old: git apply tooling.patch exit=$?"
+else
+    prepare old tooling.patch
+fi
 have_new=0
 if [ -s "$here/loader.patch" ]; then
     have_new=1
@@ -87,6 +105,6 @@ if [ "$part" = parity ]; then
         run_units new
     fi
 fi
-if [ "$part" = speed ] && [ -x "$here/speed.sh" ]; then
+if [ "$part" = speed ] && [ $have_new = 1 ]; then
     . "$here/speed.sh"
 fi

@@ -1,0 +1,18 @@
+# r11/U: both loaders in one process. speed.sh copies the two `objload` directories beside this
+# directory: `objload_old` (today's, its package renamed) and `objload_new` (the proposed one).
+[package]
+name = "speed"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+objload = { path = "../objload_new" }
+objload_old = { path = "../objload_old" }
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "unwind"
+
+[workspace]

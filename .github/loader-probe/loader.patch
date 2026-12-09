@@ -40,7 +40,7 @@ index 93e859a..833d27b 100644
          self.lookup(name).map(|f| f.0)
      }
 diff --git a/objload/src/cache.rs b/objload/src/cache.rs
-index 9443ba9..15e9c16 100644
+index 9443ba9..a913002 100644
 --- a/objload/src/cache.rs
 +++ b/objload/src/cache.rs
 @@ -16,11 +16,12 @@
@@ -89,7 +89,7 @@ index 9443ba9..15e9c16 100644
 +    };
 +    let mut key = format!("{RULES}\nruntime {tag}\n");
 +    for f in files {
-+        let Some(identity) = crate::os::identity(f)? else {
++        let Ok(identity) = crate::os::identity(f)? else {
              return Ok(None);
          };
 -        let limit = (limit.as_secs() as i64, limit.subsec_nanos() as i64);
@@ -137,7 +137,7 @@ index 9443ba9..15e9c16 100644
  impl Memo {
      /// The key of a load of `files` into this process against `rt` under `grant`, with the system
      /// grant's `libraries` (their names, as the grant lists them): [`settled_key`], the address of
-@@ -123,22 +114,34 @@ impl Memo {
+@@ -123,22 +114,36 @@ impl Memo {
      }
  }
  
@@ -164,10 +164,12 @@ index 9443ba9..15e9c16 100644
 +        let Some(key) = super::settled_key(&files, "tag", later).unwrap() else {
 +            // A Windows volume without a change journal: no stamp, no key at any time.
 +            assert_eq!(crate::os::HERE, crate::System::Windows, "a Unix file has a change time");
++            println!("STAMP none in {}: {}", path.display(), crate::os::identity(&path).unwrap().err().unwrap_or_default());
 +            std::fs::remove_file(&path).unwrap();
 +            return;
 +        };
 +        let stamp = crate::os::identity(&path).unwrap().unwrap().line;
++        println!("STAMP in {}: {}", path.display(), stamp.replace('\t', " "));
 +        assert!(key.contains(&stamp), "{key}");
          assert!(key.contains("runtime tag"), "{key}");
 +        assert!(stamp.contains("ctime ") || stamp.contains("usn "), "{stamp}");
@@ -3818,7 +3820,7 @@ index 0000000..c5f2a7d
 +compile_error!("objload links the objects of Linux, Windows and macOS");
 diff --git a/objload/src/os/unix.rs b/objload/src/os/unix.rs
 new file mode 100644
-index 0000000..67e121e
+index 0000000..c08473e
 --- /dev/null
 +++ b/objload/src/os/unix.rs
 @@ -0,0 +1,15 @@
@@ -3827,22 +3829,22 @@ index 0000000..67e121e
 +/// What the key of the memo holds of `path`: its size, modification time, device, inode and
 +/// change time. No program of the user can set the change time (it follows every write, rename
 +/// and change of mode), and a write changes it or the inode.
-+pub(crate) fn identity(path: &std::path::Path) -> Result<Option<crate::cache::Identity>, String> {
++pub(crate) fn identity(path: &std::path::Path) -> Result<Result<crate::cache::Identity, String>, String> {
 +    use std::os::unix::fs::MetadataExt;
 +    use std::time::{Duration, UNIX_EPOCH};
 +    let m = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
 +    let at = |secs: i64, nanos: i64| UNIX_EPOCH + Duration::new(secs.max(0) as u64, nanos as u32);
-+    Ok(Some(crate::cache::Identity {
++    Ok(Ok(crate::cache::Identity {
 +        line: format!("{}\t{}.{:09}\tdev {} ino {} ctime {}.{:09}", m.len(), m.mtime(), m.mtime_nsec(), m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
 +        newest: at(m.ctime(), m.ctime_nsec()).max(at(m.mtime(), m.mtime_nsec())),
 +    }))
 +}
 diff --git a/objload/src/os/windows/mod.rs b/objload/src/os/windows/mod.rs
 new file mode 100644
-index 0000000..2d6778d
+index 0000000..f0d825b
 --- /dev/null
 +++ b/objload/src/os/windows/mod.rs
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,478 @@
 +//! Windows: COFF objects, `VirtualAlloc` in a hole near the runtime library, the function
 +//! table of `RtlAddFunctionTable`, a place in the runtime library's thread-local arena. See
 +//! `crate::os` for what each item is.
@@ -3929,12 +3931,12 @@ index 0000000..2d6778d
 +/// can set every time of a file (`SetFileInformationByHandle`); none can set the sequence
 +/// number, which the file system takes from the volume's change journal at the first change a
 +/// handle makes of each kind and at the handle's close. A volume without a journal (FAT, exFAT,
-+/// a journal that was deleted) has no such stamp: `None`, and the load is not kept.
++/// a journal that was deleted) has no such stamp: the inner `Err` says so, and the load is not kept.
 +///
 +/// What the stamp does not see: a second write through a handle that wrote before the loader
 +/// read the file, until that handle closes. A load in that time gives the image linked from
 +/// the bytes read before, which the gate judged; a load after the close is a miss.
-+pub(crate) fn identity(path: &std::path::Path) -> Result<Option<crate::cache::Identity>, String> {
++pub(crate) fn identity(path: &std::path::Path) -> Result<Result<crate::cache::Identity, String>, String> {
 +    use std::os::windows::io::AsRawHandle;
 +    const FILE_BASIC_INFO: u32 = 0;
 +    const FSCTL_READ_FILE_USN_DATA: u32 = 0x0009_00eb;
@@ -3951,21 +3953,23 @@ index 0000000..2d6778d
 +        if GetFileInformationByHandleEx(handle, FILE_BASIC_INFO, &mut basic as *mut BasicInfo as *mut c_void, std::mem::size_of::<BasicInfo>() as u32) == 0 || GetFileInformationByHandle(handle, &mut by_handle) == 0 {
 +            return Err(format!("{}: os error {}", path.display(), GetLastError()));
 +        }
-+        let ok = DeviceIoControl(handle, FSCTL_READ_FILE_USN_DATA, null_mut(), 0, record.as_mut_ptr() as *mut c_void, std::mem::size_of_val(&record) as u32, &mut returned, null_mut()) != 0;
++        if DeviceIoControl(handle, FSCTL_READ_FILE_USN_DATA, null_mut(), 0, record.as_mut_ptr() as *mut c_void, std::mem::size_of_val(&record) as u32, &mut returned, null_mut()) == 0 {
++            return Ok(Err(format!("the volume answers no update sequence number (os error {})", GetLastError())));
++        }
 +        let major = (record[0] >> 32) as u16;
-+        match (ok, major) {
-+            (true, 2) if returned >= 32 => record[3] as i64,
-+            (true, 3) if returned >= 48 => record[5] as i64,
-+            _ => 0,
++        match major {
++            2 if returned >= 32 => record[3] as i64,
++            3 if returned >= 48 => record[5] as i64,
++            _ => return Ok(Err(format!("a record of version {major} and {returned} bytes"))),
 +        }
 +    };
 +    if usn == 0 {
-+        return Ok(None);
++        return Ok(Err("the update sequence number is 0: the volume keeps no change journal".to_string()));
 +    }
 +    let size = (by_handle.size_high as u64) << 32 | by_handle.size_low as u64;
 +    let index = (by_handle.index_high as u64) << 32 | by_handle.index_low as u64;
 +    let at = |t: i64| std::time::UNIX_EPOCH + std::time::Duration::from_nanos((t - EPOCH).max(0) as u64 * 100);
-+    Ok(Some(crate::cache::Identity {
++    Ok(Ok(crate::cache::Identity {
 +        line: format!("{size}\twrite {}\tvolume {:08x} file {index:x} change {} usn {usn}", basic.write, by_handle.volume, basic.change),
 +        newest: at(basic.write).max(at(basic.change)),
 +    }))

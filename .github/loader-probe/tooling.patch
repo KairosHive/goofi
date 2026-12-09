@@ -153,10 +153,10 @@ index 0000000..a0d33c5
 +description = "The node cases of the object loader, the same list and the same lines on every system."
 diff --git a/win/parity/src/main.rs b/win/parity/src/main.rs
 new file mode 100644
-index 0000000..9fad545
+index 0000000..870225f
 --- /dev/null
 +++ b/win/parity/src/main.rs
-@@ -0,0 +1,825 @@
+@@ -0,0 +1,873 @@
 +//! parity: the node cases of the object loader, the same list on Linux, Windows and macOS.
 +//!
 +//!   parity <objnode tree> <work dir> [only <text>]
@@ -202,6 +202,9 @@ index 0000000..9fad545
 +        }
 +    };
 +    p.all();
++    if p.only.as_deref() == Some("loadtime.gpu") {
++        p.gpu();
++    }
 +    println!("PARITY-END cases={} five-of-five={} other={} build-errors={}", p.cases, p.steady, p.cases - p.steady, p.build_errors);
 +    std::process::exit(if p.cases == p.steady && p.build_errors == 0 { 0 } else { 1 });
 +}
@@ -258,6 +261,17 @@ index 0000000..9fad545
 +}
 +
 +/// The compiler flags that the target needs for an object the loader takes.
++/// The libraries of the system that the GPU bundle's grant names.
++fn gpu_libraries() -> &'static str {
++    if cfg!(windows) {
++        "kernel32.dll,user32.dll,dxgi.dll,d3d12.dll,d3dcompiler_47.dll,setupapi.dll,oleaut32.dll,combase.dll,rpcrt4.dll,d2d1.dll,ucrtbase.dll,api-ms-win-core-winrt-error-l1-1-0.dll"
++    } else if cfg!(target_os = "macos") {
++        "/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,/System/Library/Frameworks/Metal.framework/Metal,/System/Library/Frameworks/Foundation.framework/Foundation,/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation,/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics,/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
++    } else {
++        "libc.so.6"
++    }
++}
++
 +fn target_flags() -> &'static [&'static str] {
 +    if cfg!(windows) {
 +        // A static C runtime: Windows does not ship VCRUNTIME140.dll.
@@ -736,6 +750,40 @@ index 0000000..9fad545
 +        }
 +        std::thread::sleep(std::time::Duration::from_millis(2500));
 +        self.changed();
++    }
++
++    /// The GPU bundle (`deps/gpu`: wgpu and its closure, about 2 minutes of cargo) and its load
++    /// time, with no device: input 4 without `OBJGPU_LIB` answers at once. Built and run only
++    /// for `only loadtime.gpu`.
++    fn gpu(&mut self) {
++        let rt = self.rt.clone();
++        let direct = ["wgpu", "pollster", "gpudep"];
++        let externs = self.bundle("gpu", &self.tree.join("deps/gpu/Cargo.toml"), &[&[]], &direct);
++        let mut more: Vec<String> = Vec::new();
++        if let Ok(externs) = &externs {
++            for e in externs {
++                more.push("--extern".into());
++                more.push(e.clone());
++            }
++            for d in ["rlibs", "pm"] {
++                more.push("-L".into());
++                more.push(format!("dependency={}/{d}", self.dir("gpu")));
++            }
++        }
++        if !self.built("gpu bundle", externs.map(|e| format!("{} direct crates", e.len()))) {
++            return;
++        }
++        let args: Vec<&str> = more.iter().map(String::as_str).collect();
++        let answer = self.rustc_obj("gpu-node", &self.tree.join("deps/gpu/gpu_wrap.rs"), "gpu", &args).and_then(|said| self.with_rlibs("gpu", "gpu-node").map(|n| format!("{said}, {n} rlibs beside them")));
++        if !self.built("gpu-node", answer.map(|_| "objects and the rlibs of the bundle".into())) {
++            return;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(2500));
++        std::env::remove_var("OBJGPU_LIB");
++        let grant = "files,network,processes,threads,environment,time,stdio,system";
++        println!("NOTE gpu libraries {}", gpu_libraries());
++        println!("NOTE gpu grant {grant}");
++        self.case("loadtime.gpu", Kind::Time, &["loadtime", gpu_libraries(), grant, &rt, &self.dir("gpu-node"), "4"]);
 +    }
 +
 +    /// `zdep` as an rlib: one rustc call, no linker.
