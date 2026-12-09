@@ -1,0 +1,34 @@
+name: C speed probe
+
+# A study, not a gate (r9/Q): why the C code of a dependency is slower on Windows x64 as zig
+# objects linked in memory than as today's DLL that cargo and MSVC build, and what closes the gap.
+# It builds .github/sac-probe/objnode with .github/cspeed-probe/objnode.patch applied to a copy.
+# Removed when the study ends.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/cspeed-probe/**', '.github/workflows/cspeed-probe.yml']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, part: a }
+          - { os: windows-2025, part: b }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+      - name: Forms of the C bundle, timed in one process
+        run: powershell -ExecutionPolicy Bypass -File .github/cspeed-probe/probe.ps1 -Part ${{ matrix.part }}
