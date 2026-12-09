@@ -22,3 +22,5 @@ panic = "unwind"
 # `archive::read_files`, round 13; without, with `archive::read_objects` and `archive::imports`.
 a_walk = []
 b_walk = []
+# r14/A: the loader of arm `new` reads the objects and the import records in one call.
+b_call = []

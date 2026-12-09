@@ -575,8 +575,42 @@ index 86ffa14..75fc70a 100644
      /// The node's own thread-locals: a place in the runtime's arena.
      fn tls_block(&mut self, template: &[u8], _at: u64, align: usize) -> Result<Block, String> {
          if align > TLS_ALIGN {
+diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
+index 68b0d8a..aedb15e 100644
+--- a/win/host/src/cdeps.rs
++++ b/win/host/src/cdeps.rs
+@@ -11,7 +11,7 @@
+ //!       same bits), ROUNDING (the largest difference is at most <bound> times the largest
+ //!       magnitude, default 1e-5), or DIFFERENT. See `compare` for what equality can mean.
+ 
+-use crate::probe::{give, read, VTable};
++use crate::probe::{give, VTable};
+ use objload::caps::{Caps, Class};
+ use std::ffi::c_void;
+ 
+@@ -53,16 +53,16 @@ unsafe fn calls(table: *const VTable, inputs: &[Vec<f32>]) -> Result<Vec<String>
+ /// The node's objects linked under `grant`, its `system` names bound from `libs`: the gate's rule.
+ fn link(rt: &objload::Runtime, libs: &str, grant: &str, node: &str) -> Result<(objload::Image, String), String> {
+     let grant = Caps::parse_grant(grant)?;
+-    let files = read(node)?;
+-    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
++    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
++    let slices: Vec<&[u8]> = bundle.objects.iter().map(|f| &**f).collect();
+     let (image, report) = if grant.has(Class::System) {
+-        objload::load_granted(&slices, rt, grant, &crate::gate::libraries(libs, node)?)
++        objload::load_granted(&slices, rt, grant, &crate::gate::libraries(libs, &bundle.imports)?)
+     } else {
+         objload::load(&slices, rt, grant)
+     }
+     .map_err(|e| format!("REFUSED: {e}"))?;
+     let s = image.stats();
+-    let facts = format!("linked {} object(s) asking `{}` under `{grant}`: {} relocations, {} symbols of the runtime, {} C symbols", files.len(), report.caps(), s.relocations, s.from_runtime, s.from_system);
++    let facts = format!("linked {} object(s) asking `{}` under `{grant}`: {} relocations, {} symbols of the runtime, {} C symbols", bundle.objects.len(), report.caps(), s.relocations, s.from_runtime, s.from_system);
+     Ok((image, facts))
+ }
+ 
 diff --git a/win/host/src/gate.rs b/win/host/src/gate.rs
-index a07191c..b6e2906 100644
+index a07191c..0e34456 100644
 --- a/win/host/src/gate.rs
 +++ b/win/host/src/gate.rs
 @@ -18,6 +18,16 @@
@@ -727,7 +761,150 @@ index a07191c..b6e2906 100644
  }
  
  #[cfg(target_os = "linux")]
-@@ -666,7 +791,7 @@ fn twice(node: &str) -> Result<String, String> {
+@@ -267,8 +392,8 @@ fn memfd(_rt: &str, _node: &str) -> Result<String, String> {
+ /// executable file is made: rustc wrote objects, and this program is the one Windows judges.
+ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<String, String> {
+     let rt = runtime(rt)?;
+-    let files = read(objects)?;
+-    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
++    let files = crate::probe::bundle(objects, grant == "program")?;
++    let slices: Vec<&[u8]> = files.objects.iter().map(|f| &**f).collect();
+     let (image, _) = match grant {
+         // `program`: what a process of its own may do to itself, as a build script does today: every
+         // grantable class; the hooks, the environment and the exit of THIS process, which serves this
+@@ -278,7 +403,7 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
+         // node, and the checked loaders stay: it opens no library made on the machine.
+         "program" => {
+             let grant = Caps::grantable().with(Class::Hooks).with(Class::Global).with(Class::Exit).with(Class::System);
+-            let libs = program_libraries(objects).map_err(|e| format!("REFUSED: {e}"))?;
++            let libs = program_libraries(&files.imports).map_err(|e| format!("REFUSED: {e}"))?;
+             objload::load_granted(&slices, &rt, grant, &libs)
+         }
+         other => objload::load(&slices, &rt, Caps::parse_grant(other)?),
+@@ -298,17 +423,16 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
+ /// The libraries of the system a program (a build script) may call: the C library of the system,
+ /// and on Windows the DLLs of the import records of its archives and the Win32 API's base DLLs.
+ /// Each is opened by the rule of the system grant (`objload::system`).
+-fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
+-    let records = import_records(objects)?;
++fn program_libraries(records: &[objload::archive::Import]) -> Result<objload::Libraries, String> {
+     let mut names: Vec<String> = objload::HERE.program_libraries().iter().map(|d| d.to_string()).collect();
+-    for r in &records {
++    for r in records {
+         let dll = r.dll.to_ascii_lowercase();
+         if !names.contains(&dll) {
+             names.push(dll);
+         }
+     }
+     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+-    objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"))
++    objload::Libraries::open(&names, records).map_err(|e| format!("the program's libraries: {e}"))
+ }
+ // ---- r5/Z end ----
+ 
+@@ -317,34 +441,11 @@ fn inputs(text: &str) -> Result<Vec<f32>, String> {
+     text.split(',').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect()
+ }
+ 
+-/// The import records of the archives (`.rlib`, `.lib`) at `node`: where Windows takes each
+-/// symbol of a `raw-dylib` crate or of an import library. None on a system whose libraries do
+-/// not bind by them.
+-fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
+-    let path = std::path::Path::new(node);
+-    let mut out = Vec::new();
+-    if objload::HERE.import_records() && path.is_dir() {
+-        let mut files = Vec::new();
+-        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
+-            let p = entry.map_err(|e| e.to_string())?.path();
+-            if p.extension().is_some_and(|x| x == "list") {
+-                // `deps.list` of the wrapper: the rlibs of a program's or a node's closure.
+-                let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+-                files.extend(text.lines().filter(|l| !l.is_empty()).map(std::path::PathBuf::from));
+-            } else {
+-                files.push(p);
+-            }
+-        }
+-        // r13/W: the records alone, not the objects and not the metadata.
+-        files.retain(|p| p.extension().is_some_and(|x| x == "rlib" || x == "lib"));
+-        out = objload::archive::read_files(&files, false, true)?.imports;
+-    }
+-    Ok(out)
+-}
+-
+-pub(crate) fn libraries(list: &str, node: &str) -> Result<objload::Libraries, String> {
++/// The libraries of a grant's list, with the import records of the node's archives: where
++/// Windows takes each symbol of a `raw-dylib` crate or of an import library.
++pub(crate) fn libraries(list: &str, records: &[objload::archive::Import]) -> Result<objload::Libraries, String> {
+     let names: Vec<&str> = if list == "-" { Vec::new() } else { list.split(',').collect() };
+-    objload::Libraries::open(&names, &import_records(node)?).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
++    objload::Libraries::open(&names, records).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
+ }
+ 
+ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<String, String> {
+@@ -352,12 +453,13 @@ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<Str
+     let input = inputs(input)?;
+     let rt = runtime(rt)?;
+     rt_call(&rt, "probe_rt_quiet");
+-    let files = read(node)?;
++    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
++    let files = bundle.objects;
+     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+     // r7/G: the libraries live as long as the call: the checked loaders open only what they name.
+     let granted;
+     let loaded = if grant.has(Class::System) {
+-        granted = match libraries(libs, node) {
++        granted = match libraries(libs, &bundle.imports) {
+             Ok(libs) => libs,
+             Err(why) => return Ok(why),
+         };
+@@ -384,10 +486,11 @@ fn loadtime(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Resul
+     let rt = runtime(rt)?;
+     rt_call(&rt, "probe_rt_quiet");
+     objload::profile::start();
+-    let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
+-    objload::profile::lap("libraries");
+-    let files = crate::probe::read(node)?;
++    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
+     objload::profile::lap("read");
++    let granted = if grant.has(Class::System) { Some(libraries(libs, &bundle.imports)?) } else { None };
++    objload::profile::lap("libraries");
++    let files = bundle.objects;
+     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+     let loaded = match &granted {
+         Some(libraries) => objload::load_granted(&slices, &rt, grant, libraries),
+@@ -433,9 +536,11 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
+         let rt = if round == 1 { second.as_ref().unwrap_or(&first) } else { &first };
+         let cpu = thread_cpu();
+         objload::profile::start();
+-        let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
+-        objload::profile::lap("libraries");
+         let paths = crate::probe::inputs(node)?;
++        // A memo that is used reads no object: the import records alone, for the libraries.
++        let records = if grant.has(Class::System) && objload::HERE.import_records() { objload::archive::read_files(&paths, false, true)?.imports } else { Vec::new() };
++        let granted = if grant.has(Class::System) { Some(libraries(libs, &records)?) } else { None };
++        objload::profile::lap("libraries");
+         let key = objload::cache::Memo::key(&paths, rt, grant, libs, std::time::SystemTime::now())?;
+         objload::profile::lap("key");
+         let (linked, said) = match key.as_deref().and_then(|k| memo.get(k, grant)) {
+@@ -638,7 +743,7 @@ fn cdylib(file: &str, input: &str) -> Result<String, String> {
+ 
+ // ---- r8/J begin: what binds is what the grant names; every allowed name has an address ----
+ fn binds(list: &str, names: &str) -> Result<String, String> {
+-    let libs = match libraries(list, "-") {
++    let libs = match libraries(list, &[]) {
+         Ok(libs) => libs,
+         Err(why) => return Ok(why),
+     };
+@@ -649,7 +754,7 @@ fn binds(list: &str, names: &str) -> Result<String, String> {
+ /// while that grant lives. The process keeps each library it opened in one table; a grant
+ /// still binds from the libraries it names alone.
+ fn binds_after(first: &str, list: &str, names: &str) -> Result<String, String> {
+-    let _other = match libraries(first, "-") {
++    let _other = match libraries(first, &[]) {
+         Ok(libs) => libs,
+         Err(why) => return Ok(why),
+     };
+@@ -666,7 +771,7 @@ fn twice(node: &str) -> Result<String, String> {
      impl objload::link::Host for Made {
          fn find(&mut self, name: &str) -> Option<(u64, bool)> {
              self.0 += 64;
@@ -737,7 +914,7 @@ index a07191c..b6e2906 100644
          fn tls_entry(&mut self) -> Option<u64> {
              self.0 += 64;
 diff --git a/win/host/src/main.rs b/win/host/src/main.rs
-index 3c31d37..f44192c 100644
+index 3c31d37..9ea7c81 100644
 --- a/win/host/src/main.rs
 +++ b/win/host/src/main.rs
 @@ -89,7 +89,7 @@ fn main() {
@@ -749,6 +926,19 @@ index 3c31d37..f44192c 100644
          _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
      };
      match answer {
+@@ -183,6 +183,12 @@ mod probe {
+         Ok(objload::archive::read_files(files, true, false)?.objects)
+     }
+ 
++    /// r14/A: the objects of the node at `path` and, where the system binds by them and `records`
++    /// asks for them, the import records of its archives, in one walk of each archive.
++    pub(crate) fn bundle(path: &str, records: bool) -> Result<objload::archive::Bundle, String> {
++        objload::archive::read_files(&inputs(path)?, true, records && objload::HERE.import_records())
++    }
++
+     fn link(rt: &str, node: &str, unwind: bool) -> Result<(objload::Runtime, objload::Image, String), String> {
+         let rt = objload::Runtime::open(&[rt]).map_err(|e| format!("the runtime library: {e}"))?;
+         let files = read(node)?;
 diff --git a/win/node/Hold.rs b/win/node/Hold.rs
 new file mode 100644
 index 0000000..f0981c9

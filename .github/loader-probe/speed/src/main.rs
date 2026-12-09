@@ -424,14 +424,27 @@ macro_rules! one_walk {
     };
 }
 
+/// r14/A: the host of round 14: the objects and the import records in one call.
+#[cfg(feature = "b_call")]
+macro_rules! one_call {
+    ($krate:ident) => {
+        |files, objects, records| {
+            let all = $krate::archive::read_files(files, objects, records)?;
+            Ok((all.objects, all.imports, None))
+        }
+    };
+}
+
 #[cfg(not(feature = "a_walk"))]
 loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), two_reads!(objload_old));
 #[cfg(feature = "a_walk")]
 loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), one_walk!(objload_old));
-#[cfg(not(feature = "b_walk"))]
+#[cfg(not(any(feature = "b_walk", feature = "b_call")))]
 loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), two_reads!(objload));
-#[cfg(feature = "b_walk")]
+#[cfg(all(feature = "b_walk", not(feature = "b_call")))]
 loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), one_walk!(objload));
+#[cfg(feature = "b_call")]
+loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), one_call!(objload));
 
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.total_cmp(b));

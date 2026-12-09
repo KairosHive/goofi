@@ -8,7 +8,9 @@
 #
 # The copies (probe.sh makes them): `old` is the loader of the checkout, `new` is the proposed
 # one (round 14: the runtime library holds an image while its code can run). Both have
-# `archive::read_files`, so the program is built with the features `a_walk,b_walk`.
+# `archive::read_files`, so the program is built with the features `a_walk,b_walk`; `b_call`:
+# the arm `new` reads the objects and the import records of a first load in one call, as the
+# host of round 14 (Task 4).
 #
 # The words that start a line, each followed by `run <n> | <row> | ...`:
 #   SPEED    old, new          every load and call row, and the first access (part speed)
@@ -87,7 +89,7 @@ firsts=(
 reach="first,reach,$d/reach-tokio,all,$libs,${SPEED_REACH:-20}"
 
 if [ "$part" = speed ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
     speed_runs "$w" SPEED "$rt" "${loads[@]}" \
         "call,probe,$d/probe,all,0;0.5;2,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
         "call,thread-local,$d/tls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
@@ -98,7 +100,7 @@ if [ "$part" = speed ]; then
 fi
 
 if [ "$part" = first ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
     speed_runs "$w" FIRST "$rt" "${firsts[@]}"
     speed_runs "$w" FIRST "$rt" "$reach"
     # A fill row can fill the place of a loader for good: a process for each.
@@ -114,7 +116,7 @@ if [ "$part" = first ]; then
 fi
 
 if [ "$part" = reload ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
     # r14/A: 1500 edits of a node with the loader `new`, then with the loader `old` (300 of the
     # GPU bundle: an image of `old` stays mapped), each row in a process of its own.
     n="${SPEED_RELOADS:-1500}"
