@@ -7,12 +7,16 @@
 #                      while ShellExecute does not return, and the zone of winget's download with
 #                      two winget versions on one system.
 #
-#   pwsh -File windows.ps1      (CARGO_TARGET_DIR holds the built prototype; RUNNER_TEMP is set)
+#   pwsh -File windows.ps1      (CARGO_TARGET_DIR holds the built prototype; RUNNER_TEMP is set;
+#                               UPDATE_SRC names the source that was built, else ..\sac-probe\update)
+#
+# Round 12: the cycle also goes back one version by the op. DOORS_EXPECT=whole: the script ends
+# with 1 unless each of the five cycles is the whole course.
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $here = $PSScriptRoot
-$proto = (Resolve-Path "$here\..\sac-probe\update").Path
+$proto = (Resolve-Path $(if ($env:UPDATE_SRC) { $env:UPDATE_SRC } else { "$here\..\sac-probe\update" })).Path
 if (-not $env:RUNNER_TEMP) { Write-Host 'refused: RUNNER_TEMP is not set; this script runs on a CI runner only'; exit 2 }
 $part = $env:DOORS_PART
 if ($part -notin 'user', 'winget') { Write-Host 'DOORS_PART is user or winget'; exit 2 }
@@ -31,6 +35,13 @@ function Hex($code) { if ($code -is [string]) { return $code }; '0x{0:X8}' -f ([
 function Five([string]$label, [scriptblock]$one) {
     $all = foreach ($i in 1..5) { $r = & $one $i; Say "    [$label $i] $r"; $r }
     $all | Group-Object | ForEach-Object { Say "[$label] x$($_.Count) $($_.Name)" }
+    $script:last = @($all)
+}
+$script:bad = 0
+# Each of the five courses of the last block matches the pattern.
+function Must([string]$pattern) {
+    $good = @($script:last | Where-Object { $_ -match $pattern }).Count
+    if ($good -ne 5) { Say "    NOT AS IT MUST BE: $good of 5 courses with: $pattern"; $script:bad = 1 }
 }
 
 Remove-Item $w -Recurse -Force -ErrorAction SilentlyContinue
@@ -239,6 +250,16 @@ if ($part -eq 'user') {
         }
         $owner = (Get-Process -Name goofi-app -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir) } | Select-Object -First 1).UserName
         $c += " runs as $owner"
+        # One version back by the op: the stop and the start of the harness, as after the update.
+        $rb = Api 'POST' '/api/update/rollback' $gp
+        Stop-Std
+        As-Start "`"$dir\goofi.exe`" --port $gp" $script:way | Out-Null
+        $c += "; rollback=$($rb.ok), serves $(Serves '1.0.0'), previous=$((Get-Content "$dir\previous" -ErrorAction SilentlyContinue | Out-String).Trim()) trees=$((Get-ChildItem "$dir\versions" -Directory -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',') shown=$(Shown)"
+        if ((Current) -ne '1.0.0') {
+            Say "      cycle $i, not back on 1.0.0: next.json: $((Get-Content "$dir\next.json" -ErrorAction SilentlyContinue | Out-String) -replace '\s+', ' ') update-error.json: $((Get-Content "$dir\update-error.json" -ErrorAction SilentlyContinue | Out-String) -replace '\s+', ' ')"
+            Get-Content "$dir\log\update.log" -ErrorAction SilentlyContinue | Select-Object -Last 8 | ForEach-Object { Say "      update.log: $_" }
+            Say "      the launcher said: $(Clean ((Get-Content "$w\run\$($script:n).out" -ErrorAction SilentlyContinue | Out-String)))"
+        }
         Stop-Std
         $u = As "`"$dir\unins000.exe`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
         foreach ($k in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep -Milliseconds 500 }
@@ -246,6 +267,7 @@ if ($part -eq 'user') {
         $c += "; uninstall exit=$($u.code) folder=$(Test-Path $dir) files-left=$($left.Count) shown=$(Shown)"
         $c
     }
+    Must '^setup exit=0 folder=True HKLM-key=False shown=1\.0\.0; serves 1\.0\.0; button: check=available apply=True, serves 2\.0\.0, previous=1\.0\.0 trees=1\.0\.0,2\.0\.0 shown=2\.0\.0 runs as \S+\\goofistd; rollback=True, serves 1\.0\.0, previous=2\.0\.0 trees=1\.0\.0,2\.0\.0 shown=1\.0\.0; uninstall exit=0 folder=False files-left=0 shown=no-key$'
     Five 'BROKEN admin setup, standard account' {
         param($i)
         $r = As "`"$w\run\goofi-admin-1.0.0-setup.exe`" /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
@@ -430,3 +452,4 @@ public static class Wins {
 }
 
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
+if ($env:DOORS_EXPECT -eq 'whole') { exit $script:bad }

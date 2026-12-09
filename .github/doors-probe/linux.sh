@@ -7,11 +7,13 @@
 #
 # DOORS_RUNAS=sudo makes a user `gu` with useradd (a CI runner); setpriv runs as uid 4242 with
 # a home under the work folder (the lead's machine, see lead.sh). The update prototype is built
-# from ../sac-probe/update with CARGO_TARGET_DIR, which the caller sets.
+# from UPDATE_SRC (else ../sac-probe/update) with CARGO_TARGET_DIR, which the caller sets.
+# Round 12: the cycle also goes back one version by the op. A `must` line names what each of the
+# five courses has to be; the script ends with 1 when one is not.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-proto=$(cd "$here/../sac-probe/update" && pwd)
+proto=$(cd "${UPDATE_SRC:-$here/../sac-probe/update}" && pwd)
 work=${DOORS_WORK:?DOORS_WORK names the work folder}
 runas=${DOORS_RUNAS:?DOORS_RUNAS is sudo or setpriv}
 case "$work" in
@@ -148,7 +150,15 @@ stop() {
 # One line per course; each distinct line with its count.
 five() { # label function
 	say "---- $1 ----"
-	for i in 1 2 3 4 5; do "$2" "$i"; done | sort | uniq -c | sed 's/^ */    x/'
+	last=$(for i in 1 2 3 4 5; do "$2" "$i"; done | sort | uniq -c | sed 's/^ */    x/')
+	say "$last"
+}
+bad=0
+# The five courses of the last block are one line, and it matches the pattern.
+must() {
+	if [ "$(printf '%s\n' "$last" | wc -l)" = 1 ] && printf '%s\n' "$last" | grep -Eq "^ *x5 .*$1"; then return; fi
+	say "    NOT AS IT MUST BE: five times a line with: $1"
+	bad=1
 }
 
 cycle() {
@@ -177,6 +187,7 @@ cycle() {
 	c="$c; button: check=$(api POST /api/update/check | field state) apply=$(api POST /api/update/apply | field ok)"
 	c="$c, serves $(serves 2.0.0), previous=$(cat "$uhome/.local/lib/goofi/previous" 2>/dev/null)"
 	c="$c; cli check=$(as "$withbin" 'goofi update check' | field state)"
+	c="$c; rollback=$(api POST /api/update/rollback | field ok), serves $(serves 1.0.0), previous=$(cat "$uhome/.local/lib/goofi/previous" 2>/dev/null)"
 	stop
 	as "$plain" 'mkdir -p ~/.goofi && echo mine > ~/.goofi/patch.gfi'
 	out=$(as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" 2>&1)
@@ -190,6 +201,7 @@ cycle() {
 say "==== the door: install, start, update, uninstall (5 cycles) ===="
 say "profiles before: $(hashes)"
 five 'curl -fsSL .../install.sh | sh, as the user' cycle
+must 'install exit=0 .*current=1\.0\.0 .*; serves 1\.0\.0; check=up_to_date; button: check=available apply=True, serves 2\.0\.0, previous=1\.0\.0; cli check=up_to_date; rollback=True, serves 1\.0\.0, previous=2\.0\.0; uninstall exit=0 root=absent link=absent ~/\.goofi=mine; profiles unchanged; other files written in the home: $'
 say "profiles after: $(hashes)"
 
 bad_archive() {
@@ -198,6 +210,7 @@ bad_archive() {
 	echo "BROKEN archive (one byte): exit=$? root=$([ -e "$uhome/.local/lib/goofi" ] && echo present || echo absent) link=$([ -L "$uhome/.local/bin/goofi" ] && echo present || echo absent) says: $(printf '%s' "$out" | tail -1 | sed 's/(SHA-256 [0-9a-f]*, expected [0-9a-f]*)/(SHA-256 ..)/')"
 }
 five 'BROKEN: the archive with one byte changed' bad_archive
+must 'exit=1 root=absent link=absent'
 
 bad_update() {
 	local c
@@ -216,6 +229,7 @@ bad_update() {
 	echo "$c"
 }
 five 'BROKEN: a manifest changed after signing, an older version' bad_update
+must 'edited manifest: signature; signed 2\.0\.0 serves 2\.0\.0; older 1\.0\.0 published: downgrade$'
 
 through_dash() {
 	local a b
@@ -227,6 +241,7 @@ through_dash() {
 	echo "dash: install exit=$a, uninstall exit=$b, root=$([ -e "$uhome/.local/lib/goofi" ] && echo present || echo absent)"
 }
 five '| dash' through_dash
+must 'dash: install exit=0, uninstall exit=0, root=absent$'
 
 running() {
 	local c
@@ -241,6 +256,7 @@ running() {
 	echo "$c"
 }
 five 'uninstall while goofi runs' running
+must 'serves 1\.0\.0; after stop: root=absent'
 
 say "==== shellcheck ===="
 if command -v shellcheck >/dev/null; then
@@ -267,7 +283,12 @@ if [ "${DOORS_CONTAINERS:-}" = 1 ]; then
 		docker exec "$name" sh -c 'command -v curl' >/dev/null || dl="wget -qO-"
 		for i in 1 2 3 4 5; do
 			docker exec -u "$uid" -e HOME=/home/gu -e PATH=/usr/local/bin:/usr/bin:/bin "$name" sh /probe/container-user.sh "$base" "$((gport + 10 + i))" "$dl"
-		done | sort | uniq -c | sed "s|^ *|    [$image] x|"
+		done | sort | uniq -c | sed "s|^ *|    [$image] x|" | tee "$work/log/container.out"
+		case $image in
+		alpine*) grep -Eq 'x5 install exit=1 ' "$work/log/container.out" || { say "    NOT AS IT MUST BE: [$image] five refused installs"; bad=1; } ;;
+		*) [ "$(wc -l <"$work/log/container.out")" = 1 ] && grep -Eq 'x5 install exit=0; serves 1\.0\.0; apply "ok":true, serves 2\.0\.0; rollback "ok":true, serves 1\.0\.0 previous=2\.0\.0; uninstall exit=0 root=absent link=absent$' "$work/log/container.out" || { say "    NOT AS IT MUST BE: [$image] five whole courses"; bad=1; } ;;
+		esac
 		docker rm -f "$name" >/dev/null
 	done
 fi
+exit "$bad"

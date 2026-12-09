@@ -7,11 +7,16 @@
 #   MAC_PART=app  bash mac.sh   `open`, the update, the seal, a standard user, hardened runtime
 #   MAC_PART=cask bash mac.sh   the Homebrew cask: brew upgrade after the button's update
 #
-# CARGO_TARGET_DIR holds the built prototype; RUNNER_TEMP is set.
+# CARGO_TARGET_DIR holds the built prototype; RUNNER_TEMP is set. UPDATE_SRC names the source
+# of the prototype that was built (its keys), else ../sac-probe/update.
+# Round 12: each cycle also goes back one version by the op and removes the install. A `must`
+# line names what each of the five courses has to be; the script ends with 1 when one is not.
+# MAC_SECTIONS=update leaves out what the update protocol does not touch (the open variants of
+# section 1, the quarantine cause, the hardened runtime), which round 10 measured.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-proto=$(cd "$here/../sac-probe/update" && pwd)
+proto=$(cd "${UPDATE_SRC:-$here/../sac-probe/update}" && pwd)
 [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${RUNNER_TEMP:-}" ] || { echo "refused: this script runs on a CI runner only" >&2; exit 2; }
 part=${MAC_PART:?MAC_PART is app or cask}
 work=$RUNNER_TEMP/doors
@@ -23,6 +28,13 @@ export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALY
 export GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@localhost GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@localhost
 
 say() { printf '%s\n' "$*"; }
+bad=0
+# The five courses of the last block (`five` keeps them in $last) are one line with the pattern.
+must() {
+	if [ "$(printf '%s\n' "$last" | wc -l | tr -d ' ')" = 1 ] && printf '%s\n' "$last" | grep -Eq "^ *x5 .*$1"; then return; fi
+	say "    NOT AS IT MUST BE: five times a line with: $1"
+	bad=1
+}
 step() { printf '%s %s\n' "$(date +%T)" "$*" >&2; }
 # An external command with a time limit: exit 124 when the limit ends it.
 tmo() { perl -e 'my $s = shift; my $p = fork; if ($p == 0) { exec @ARGV or exit 127 } $SIG{ALRM} = sub { kill "KILL", $p; print STDERR "TIMEOUT after $s s: @ARGV\n"; exit 124 }; alarm $s; waitpid($p, 0); exit($? >> 8)' "$@"; }
@@ -185,12 +197,14 @@ if [ "$part" = app ]; then
 			printf '    [%s %s] %s\n' "$label" "$i" "$one" >&2
 			all="$all$one"$'\n'
 		done
-		printf '%s' "$all" | sort | uniq -c | sed 's/^ */    x/'
+		last=$(printf '%s' "$all" | sort | uniq -c | sed 's/^ */    x/')
+		say "$last"
 	}
 	said() { # key: the layout and the count of open's arguments
 		say "    open said (run 1): $(one_line 300 <"$work/log/open-$1.said")"
 		sed "s|$HOME|~|g" "$work/log/open-$1.log" | cut -c1-260 | sed 's/^/    log: /'
 	}
+	if [ "${MAC_SECTIONS:-all}" = all ]; then
 	five 'BROKEN round 9 app, script main executable, open -a (no arguments)' open_run old
 	said old0
 	five 'BROKEN round 9 app, open -a --args --port 28741' open_run old --args --port 28741
@@ -200,6 +214,7 @@ if [ "$part" = app ]; then
 	five 'new layout (stub, root outside the bundle), open -a' open_run new
 	said new0
 	five 'new layout, open -a --args --port 28741' open_run new --args --port 28741
+	fi
 
 	say "==== 1b. the cause: a refused open of a quarantined app, then open without the attribute ===="
 	qmark() { xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$1"; }
@@ -230,10 +245,12 @@ if [ "$part" = app ]; then
 		stop_paths "$inst" "$uroot"
 		echo "$c"
 	}
+	if [ "${MAC_SECTIONS:-all}" = all ]; then
 	five 'new layout, never quarantined' q_run never
 	five 'new layout, quarantine set and removed before any open' q_run before
 	five 'BROKEN: new layout, quarantined open refused, then the attribute removed' q_run after
 	for l in q-gk q-after; do [ -e "$work/log/$l.log" ] && sed "s|$HOME|~|g" "$work/log/$l.log" | cut -c1-300 | sed "s/^/    log ($l): /"; done
+	fi
 
 	say "==== 2. the button update with the new layout, the user who installed (admin) ===="
 	# open starts version 1; the button applies 2.0.0; the next open starts 2.0.0.
@@ -253,10 +270,21 @@ if [ "$part" = app ]; then
 		code=$?
 		c="$c; open again exit=$code serves $(serves 2.0.0 8700 "$uroot" 120) previous=$(cat "$uroot/previous" 2>/dev/null || echo none) trees=$(ls "$uroot/versions" | tr '\n' ',')"
 		c="$c; seal=$(seal "$inst") bundle-unchanged=$([ "$(bundle_digest "$inst")" = "$d0" ] && echo yes || echo NO) quarantine on the new tree: $(xattr -p com.apple.quarantine "$uroot/versions/2.0.0/goofi-app" >/dev/null 2>&1 && echo set || echo absent)"
+		c="$c; rollback=$(api POST /api/update/rollback 8700 | field ok)"
 		stop_paths "$inst" "$uroot"
+		tmo 20 open -a "$inst" >/dev/null 2>&1
+		code=$?
+		c="$c open exit=$code serves $(serves 1.0.0 8700 "$uroot" 120) previous=$(cat "$uroot/previous" 2>/dev/null || echo none) seal=$(seal "$inst") bundle-unchanged=$([ "$(bundle_digest "$inst")" = "$d0" ] && echo yes || echo NO)"
+		stop_paths "$inst" "$uroot"
+		# The uninstall of this door: the op of the launcher empties the root, the user removes the app.
+		GOOFI_INSTALL_ROOT="$uroot" "$inst/Contents/Helpers/goofi-launcher" --uninstall >"$work/log/uninstall.out" 2>&1
+		code=$?
+		rm -rf "$inst"
+		c="$c; uninstall exit=$code root=$([ -e "$uroot" ] && echo "present: $(ls -A "$uroot" | tr '\n' ',')" || echo absent)"
 		echo "$c"
 	}
-	five 'new layout: open, button update, open again' update_run
+	five 'new layout: open, button update, open again, one version back, uninstall' update_run
+	must 'open exit=0 serves 1\.0\.0; button: check=available apply=True; open again exit=0 serves 2\.0\.0 previous=1\.0\.0 trees=1\.0\.0,2\.0\.0,; seal=valid bundle-unchanged=yes quarantine on the new tree: absent; rollback=True open exit=0 serves 1\.0\.0 previous=2\.0\.0 seal=valid bundle-unchanged=yes; uninstall exit=0 root=absent$'
 	# BROKEN control: the round 9 layout writes the update into the bundle.
 	old_update() {
 		local c r=$inst/Contents/Resources/goofi
@@ -306,15 +334,24 @@ if [ "$part" = app ]; then
 		as_gu "'$app/Contents/MacOS/goofi' --port $p >/dev/null 2>&1 &"
 		c="$c; again: serves $(serves 2.0.0 $p "$gu_root" 120 sread) previous=$(sudo cat "$gu_root/previous" 2>/dev/null || echo none) trees=$(sudo ls "$gu_root/versions" | tr '\n' ',')"
 		c="$c; seal=$(seal "$app") bundle-unchanged=$([ "$(sudo sh -c "cd '$app' && find . -type f -exec stat -f '%N %p %z' {} + | sort | shasum | cut -c1-12")" = "$d0" ] && echo yes || echo NO) owner of the root: $(sudo stat -f %Su "$gu_root")"
+		c="$c; rollback=$(api POST /api/update/rollback $p | field ok)"
 		stop_paths "$app" "$gu_root"
+		as_gu "'$app/Contents/MacOS/goofi' --port $p >/dev/null 2>&1 &"
+		c="$c serves $(serves 1.0.0 $p "$gu_root" 120 sread) previous=$(sudo cat "$gu_root/previous" 2>/dev/null || echo none)"
+		stop_paths "$app" "$gu_root"
+		as_gu "GOOFI_INSTALL_ROOT='$gu_root' '$app/Contents/Helpers/goofi-launcher' --uninstall" >"$work/log/uninstall-gu.out" 2>&1
+		c="$c; uninstall as gu exit=$? root=$(sudo test -e "$gu_root" && echo present || echo absent)"
 		echo "$c"
 	}
 	for v in 1.0.0; do hdiutil create -quiet -volname goofi -srcfolder "$work/app-new-$v" -ov -format UDZO "$work/www/Goofi-new-$v.dmg"; done
 	five 'standard user, the disk image into ~/Applications' gu_run home
+	must 'exit=0; gu starts it: serves 1\.0\.0; button: apply=True; again: serves 2\.0\.0 previous=1\.0\.0 trees=1\.0\.0,2\.0\.0,; seal=valid bundle-unchanged=yes owner of the root: gu; rollback=True serves 1\.0\.0 previous=2\.0\.0; uninstall as gu exit=0 root=absent$'
 	five 'standard user, the app that an admin put in /Applications' gu_run system
+	must 'gu can write the bundle: no; gu starts it: serves 1\.0\.0; button: apply=True; again: serves 2\.0\.0 previous=1\.0\.0 trees=1\.0\.0,2\.0\.0,; seal=valid bundle-unchanged=yes owner of the root: gu; rollback=True serves 1\.0\.0 previous=2\.0\.0; uninstall as gu exit=0 root=absent$'
 	sudo rm -rf /Applications/Goofi.app
 	sudo sysadminctl -deleteUser gu >/dev/null 2>&1
 
+	if [ "${MAC_SECTIONS:-all}" = all ]; then
 	say "==== 4. hardened runtime: a program outside the bundle, and a library ===="
 	child=$work/rt
 	mkdir -p "$child"
@@ -342,6 +379,7 @@ if [ "$part" = app ]; then
 	done
 	lv() { echo "$1 dlopen of an ad hoc library: $("$work/bin/$1" -l "$child/lib-adhoc.dylib" 2>&1 | one_line 180)"; }
 	for parent in exec-plain exec-runtime exec-runtime-nolv; do five "$parent, library" lv "$parent"; done
+	fi
 fi
 
 if [ "$part" = cask ]; then
@@ -435,6 +473,10 @@ EOF
 		unq
 		run_app
 		c="$c serves $(serves 3.0.0 $p "$uroot" 120) previous=$(cat "$uroot/previous" 2>/dev/null || echo none) seal=$(seal "$app")"
+		c="$c; rollback=$(api POST /api/update/rollback $p | field ok)"
+		stop_paths "$app" "$uroot"
+		run_app
+		c="$c serves $(serves 2.0.0 $p "$uroot" 120) previous=$(cat "$uroot/previous" 2>/dev/null || echo none) seal=$(seal "$app")"
 		stop_paths "$app" "$uroot"
 		brew uninstall --cask --zap goofi >/dev/null 2>&1
 		c="$c; uninstall --zap exit=$? app=$([ -e "$app" ] && echo present || echo absent) root=$([ -e "$uroot" ] && echo kept || echo removed)"
@@ -449,9 +491,11 @@ EOF
 			printf '    [%s %s] %s\n' "$label" "$i" "$one" >&2
 			all="$all$one"$'\n'
 		done
-		printf '%s' "$all" | sort | uniq -c | sed 's/^ */    x/'
+		last=$(printf '%s' "$all" | sort | uniq -c | sed 's/^ */    x/')
+		say "$last"
 	}
-	five 'new layout: brew install, button update, brew upgrade, an older app back, brew upgrade, zap' cask_cycle
+	five 'new layout: brew install, button update, brew upgrade, an older app back, brew upgrade, one version back, zap' cask_cycle
+	must 'install exit=0 quarantine=set; serves 1\.0\.0; button apply=True, serves 2\.0\.0; cask 2\.0\.0: brew upgrade exit=0 app-replaced=yes serves 2\.0\.0 previous=1\.0\.0; the 1\.0\.0 app put back: serves 2\.0\.0; cask 3\.0\.0: brew upgrade exit=0 serves 3\.0\.0 previous=2\.0\.0 seal=valid; rollback=True serves 2\.0\.0 previous=3\.0\.0 seal=valid; uninstall --zap exit=0 app=absent root=removed$'
 	# BROKEN control: the round 9 layout (root in the bundle) loses the update when the cask
 	# puts its app back.
 	old_cycle() {
@@ -481,3 +525,4 @@ EOF
 	five 'BROKEN control: the round 9 layout, brew reinstall after the button update' old_cycle
 	brew untap doors/probe >/dev/null 2>&1
 fi
+exit "$bad"

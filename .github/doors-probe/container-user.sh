@@ -1,6 +1,6 @@
 #!/bin/sh
 # Inside a container, as the user: the install line, a start, an update through the button's
-# HTTP call, an uninstall. One line: the course.
+# HTTP call, a step back by the op, an uninstall. One line: the course.
 base=$1
 port=$2
 dl=$3
@@ -33,6 +33,7 @@ pid=$!
 c="$c; serves $(wait_for 1.0.0)"
 c="$c; apply $(curl -s -m 60 -X POST "http://127.0.0.1:$port/api/update/apply" | grep -o '"ok":[a-z]*')"
 c="$c, serves $(wait_for 2.0.0)"
+c="$c; rollback $(curl -s -m 60 -X POST "http://127.0.0.1:$port/api/update/rollback" | grep -o '"ok":[a-z]*'), serves $(wait_for 1.0.0) previous=$(cat "$HOME/.local/lib/goofi/previous" 2>/dev/null)"
 kill "$pid"
 wait "$pid" 2>/dev/null
 $dl "$base/install.sh" | sh -s -- --uninstall >"$HOME/uninstall.log" 2>&1

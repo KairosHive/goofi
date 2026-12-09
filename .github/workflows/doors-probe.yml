@@ -1,19 +1,22 @@
 name: Doors probe
 
-# A study, not a gate: the install doors of the distribution study, each run with the update
-# prototype of .github/sac-probe/update. Round 11: the update trial. Run 48298295253 lost an
-# update 2 of 5 times as a standard account on windows-2025. `cycles` runs that cycle 40 times
-# with the evidence of each cycle (the prototype as it is: run 48305118179, 8 of 80 lost).
-# The lost cycles are those in which the stop of the harness missed the process of the new
-# version. `stop launcher` makes that condition in every cycle: the patched prototype must keep
-# the update 40 of 40. The control (the prototype as it is loses the update 5 of 5) is in
-# `matrix`: this stop is mostly too late for the launcher of the prototype as it is.
-# `matrix` kills a process at every kill point of an update, on each OS, five times, and reads
-# the settled state. The doors themselves (windows.ps1, mac.sh, linux.sh) are measured and not
-# run here any more.
-# The change to the prototype is merged in .github/sac-probe/update. The patch
-# .github/doors-probe/update.patch is that change: `matrix` takes it out of one copy (-R) to
-# build the prototype as it was, the control.
+# A study, not a gate: the update prototype of .github/sac-probe/update and the install doors.
+# Round 12: the open items of the update trial (a stop request before ready, a start that the
+# environment refuses, a version that never becomes ready, a record that cannot be read,
+# durability, the missing BROKEN controls, one code path), and the doors with that protocol.
+#
+# The change to the prototype is .github/doors-probe/update-r12.patch. copy.sh makes three
+# copies beside the checkout: update-copy (with the round 12 patch, the tested one), update-base
+# (the round 11 protocol, the tree before the patch) and update-head (before round 11:
+# update.patch taken out).
+#
+#   cycles    the update trial 40 times as a standard account on windows-2025 (round 11)
+#   controls  the new cases against update-base (each must fail 5 of 5), and the case of the lost
+#             update against update-head (must fail 5 of 5)
+#   matrix    every case of the kill-point matrix against update-copy, five times, on each OS
+#   door      each install door, five cycles: install, first run, update by the op, one version
+#             back by the op, uninstall
+#
 # Removed when the study ends; its findings are in roadmap/distribution.md.
 on:
   push:
@@ -28,33 +31,27 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/../doors-target
   UPDATE_SRC: ../update-copy
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   cycles:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { variant: patched, stop: all, sample: 1, cycles: 40, expect: kept }
-          - { variant: patched, stop: all, sample: 2, cycles: 40, expect: kept }
-          - { variant: patched, stop: launcher, sample: 1, cycles: 40, expect: kept }
-    name: cycles (${{ matrix.variant }}, stop ${{ matrix.stop }}, sample ${{ matrix.sample }})
+          - { stop: all, sample: 1, cycles: 40, expect: kept }
+          - { stop: launcher, sample: 1, cycles: 40, expect: kept }
+    name: cycles (stop ${{ matrix.stop }}, sample ${{ matrix.sample }})
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Copy the update prototype (${{ matrix.variant }})
-        shell: bash
+      - name: Copy and build the update prototype
         run: |
-          rm -rf ../update-copy
-          cp -R .github/sac-probe/update ../update-copy
-      - name: Build the update prototype
-        shell: pwsh
-        run: |
-          $m = "$env:UPDATE_SRC/Cargo.toml"
-          cargo build -q --release --manifest-path $m -p mkrelease
-          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen "$env:UPDATE_SRC/keys" release
-          & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen "$env:UPDATE_SRC/keys" other
-          cargo build -q --release --manifest-path $m -p goofi-launcher -p goofi-app
+          bash .github/doors-probe/copy.sh
+          bash .github/doors-probe/build.sh product
       - name: ${{ matrix.cycles }} cycles as a standard account (the update must be ${{ matrix.expect }})
         shell: pwsh
         env:
@@ -71,33 +68,75 @@ jobs:
     name: matrix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Copy the update prototype twice and take the patch out of one copy
+      - name: Copy and build the update prototype with the faults feature
         run: |
-          rm -rf ../update-copy ../update-head
-          cp -R .github/sac-probe/update ../update-head
-          cp -R .github/sac-probe/update ../update-copy
-          patch="$PWD/.github/doors-probe/update.patch"
-          (cd ../update-head && git apply -R -p4 "$patch")
-      - name: Build both with the faults feature
-        run: |
-          faults=goofi-launcher/faults,goofi-app/faults
-          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p mkrelease
-          target="$(cd "$CARGO_TARGET_DIR" && pwd)"
-          "$target/release/mkrelease" keygen ../update-copy/keys release
-          "$target/release/mkrelease" keygen ../update-copy/keys other
-          cp -R ../update-copy/keys ../update-head/keys
-          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p goofi-launcher -p goofi-app -p update-matrix --features $faults
-          cargo build -q --release --manifest-path ../update-head/Cargo.toml -p goofi-launcher -p goofi-app -p mkrelease --features $faults --target-dir "$CARGO_TARGET_DIR/head"
-      - name: The prototype as it is loses the update (the case must fail 5 of 5)
+          bash .github/doors-probe/copy.sh
+          bash .github/doors-probe/build.sh controls
+      - name: The prototype before round 11 loses the update (the case must fail 5 of 5)
         run: |
           target="$(cd "$CARGO_TARGET_DIR" && pwd)"
           "$target/release/update-matrix" --bins "$target/head/release" --key ../update-copy/keys/release.key --old-protocol
-      - name: The kill-point matrix of the patched prototype
+      - name: The kill-point matrix
         run: |
           target="$(cd "$CARGO_TARGET_DIR" && pwd)"
           "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key
+
+  door-linux:
+    name: door (install.sh, ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Copy and build the update prototype
+        run: |
+          bash .github/doors-probe/copy.sh
+          bash .github/doors-probe/build.sh product
+      - name: install.sh as a user with no sudo right, and in containers of other distributions
+        env:
+          DOORS_BUILT: 1
+          DOORS_RUNAS: sudo
+          DOORS_CONTAINERS: 1
+        run: DOORS_WORK="$RUNNER_TEMP/doors" bash .github/doors-probe/linux.sh
+
+  door-mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, cask]
+    name: door (Goofi.app, ${{ matrix.part }}, macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Copy and build the update prototype
+        run: |
+          bash .github/doors-probe/copy.sh
+          bash .github/doors-probe/build.sh product
+      - name: ${{ matrix.part }}
+        env:
+          MAC_PART: ${{ matrix.part }}
+          MAC_SECTIONS: update
+        run: bash .github/doors-probe/mac.sh
+
+  door-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    name: door (per-user setup, standard account, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Copy and build the update prototype
+        run: |
+          bash .github/doors-probe/copy.sh
+          bash .github/doors-probe/build.sh product
+      - name: The per-user installer as a standard account
+        shell: pwsh
+        env:
+          DOORS_PART: user
+          DOORS_EXPECT: whole
+        run: pwsh -NoProfile -File .github/doors-probe/windows.ps1
