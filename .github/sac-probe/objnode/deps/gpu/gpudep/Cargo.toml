@@ -1,0 +1,10 @@
+# r7/G: the dependency of the GPU probe that opens a library by a name or path it is given, as a
+# crate of a bundle does (libloading, already in wgpu's closure).
+[package]
+name = "gpudep"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libloading = "0.8"

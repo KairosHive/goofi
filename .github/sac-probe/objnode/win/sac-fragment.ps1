@@ -149,6 +149,16 @@ try {
     function ObjSys-Run { }
 }
 
+# ---- r7/G begin: a node that brings its own GPU device (wgpu, DX12), under the system grant ----
+try {
+    . "$here\objnode\deps\objgpu-fragment.ps1"
+} catch {
+    Say "objgpu: the fragment was not loaded: $($_ | Out-String)"
+    function ObjGpu-Prepare { }
+    function ObjGpu-Run { }
+}
+# ---- r7/G end ----
+
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
 function ObjNode-Prepare {
@@ -284,6 +294,9 @@ panic = "unwind"
     # ---- r6/C begin ----
     try { ObjSys-Prepare } catch { Say "objsys: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r6/C end ----
+    # ---- r7/G begin ----
+    try { ObjGpu-Prepare } catch { Say "objgpu: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r7/G end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -429,6 +442,9 @@ function ObjNode-Run([string]$when) {
     # ---- r6/C begin ----
     try { ObjSys-Run $when $hostExe $rt } catch { Say "objsys: the run part FAILED :: $($_ | Out-String)" }
     # ---- r6/C end ----
+    # ---- r7/G begin ----
+    try { ObjGpu-Run $when $hostExe $rt } catch { Say "objgpu: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r7/G end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====

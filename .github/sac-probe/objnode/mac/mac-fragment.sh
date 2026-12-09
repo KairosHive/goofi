@@ -444,6 +444,107 @@ five 'objsys linker: the same in today'"'"'s form' "$objdir/objhost-linker" cdyl
 unset OBJSYS_LIB
 fi
 # ---- r6/C end ----
+# ---- r7/G begin: a node that brings its own GPU device (wgpu, Metal), under the system grant ----
+# The bundle objnode/deps/gpu: wgpu 30.0.0 (goofi's version) with the Metal backend and the WGSL
+# front end, pollster, and `gpudep` (libloading). The node makes an instance, asks for an adapter
+# (the hosted Apple silicon runner has a paravirtual GPU), makes a device and runs work on it.
+# wgpu reaches Metal through objc2-metal: `MTLCopyAllDevices` of the Metal framework and messages
+# (objc_msgSend); it declares no Objective-C class in a section (none of classlist, catlist,
+# protolist in its objects: measured on a cross build). Today's form is a dylib made on the
+# machine, which library validation refuses in the hardened host.
+# Tests by input: 0 a compute shader over 1024 floats: [1571328.0, 0.0, 2.0, T, F] (backend 2 =
+# Metal; T the device type, F 1 when only a fallback adapter answered); 1 a triangle into a 64x64
+# texture: [255.0, 51.0, 153.0, 255.0, 0.0, 0.0, 0.0, 255.0, 2.0]; 4 the dependency opens the
+# library OBJGPU_LIB names and looks up MTLCreateSystemDefaultDevice: [1.0].
+# EXPECTED, each x5:
+#   [objgpu: cargo build of the GPU bundle] :: exit=0 in N s
+#   [objgpu: one rustc call: the GPU node against its rlibs] x5 :: 16 object files, 0 other files exit=0
+#   [objgpu jit: objects + rlibs, grant system, test T] x5 :: LOADED asks `files,environment,time,
+#       stdio,system` grant `...,system`, N objects, ... :: call [T.0] -> R exit=0
+#   [objgpu linker: today's form, the dylib, test T] x5 :: LIBRARY :: call [T.0] -> R exit=0
+#       (R equal to the objects line, word for word). If the runner has no Metal device, BOTH
+#       forms answer Err("panic: wgpu: no adapter: ...") and still agree: that is the line to read.
+#   [objgpu jit: the Metal framework by name through the dependency] x5 :: LOADED ... :: call [4.0] -> [1.0] exit=0
+#   [objgpu jit: BROKEN today's form, the dylib, in the hardened host] x5 :: FAILED: the system did
+#       not load ...: ... different Team IDs exit=1, or the `linker` answer where the hardened
+#       runtime is not applied
+#   [objgpu jit: BROKEN grant without system] x5 :: REFUSED: the node asks for system (NAME, ...,
+#       and N more) and the grant holds `files,network,processes,threads,environment,time,stdio` exit=0
+#   [objgpu jit: BROKEN the grant leaves out the Metal framework] x5 :: REFUSED: ... `MTLCopyAllDevices`
+#       is in none of the libraries the grant names (...) exit=0
+#   [objgpu jit: BROKEN a library of the user by path (checked dlopen)] x5 :: LOADED ... :: call [4.0]
+#       -> Err("panic: libloading: ... goofi: the system grant opens only a library of the system
+#       that the grant names: ... not a library of the system volume ...") exit=0
+#   [objgpu linker: the same in today's form] x5 :: LIBRARY :: call [4.0] -> [1.0] exit=0 (the
+#       user's dylib links Metal, so dlsym through its handle finds the function)
+#   Other answers name the step: "in none of the libraries the grant names" for a name of a library
+#   this list leaves out (add it to `objgpulibs`: it is a library of the system); "asks for
+#   unknown" (a Rust name of no class: review it in caps.rs).
+objgpudir="$objdir/gpu"
+objgpusrc="$here/objnode/deps/gpu"
+objgputriple="$(rustc -vV | sed -n 's/^host: //p')"
+rm -rf "$objgpudir/rlibs"
+mkdir -p "$objgpudir/rlibs" "$objgpudir/pm"
+objgpustart=$(date +%s)
+CARGO_TARGET_DIR="$objgpudir/t" RUSTFLAGS="-C llvm-args=--emit-dwarf-unwind=always" cargo build --release --locked --target "$objgputriple" \
+    --manifest-path "$objgpusrc/Cargo.toml" --message-format=json >"$objgpudir/cargo.json" 2>"$objgpudir/build.err"
+say "objgpu: cargo build of the GPU bundle: exit=$? in $(($(date +%s) - objgpustart)) s"
+tail -3 "$objgpudir/build.err"
+python3 - "$objgpudir" "$objgputriple" <<'PY'
+import json, shutil, sys
+d, triple = sys.argv[1], sys.argv[2]
+ext = []
+for line in open(f"{d}/cargo.json"):
+    if not line.startswith("{"):
+        continue
+    m = json.loads(line)
+    if m.get("reason") != "compiler-artifact":
+        continue
+    for f in m["filenames"]:
+        if "proc-macro" in m["target"]["kind"] and f.endswith(".dylib"):
+            shutil.copy(f, f"{d}/pm/")
+        if "lib" in m["target"]["kind"] and f.endswith(".rlib") and f"/{triple}/" in f:
+            shutil.copy(f, f"{d}/rlibs/")
+            if m["target"]["name"] in ("wgpu", "pollster", "gpudep"):
+                ext += ["--extern", f"{m['target']['name']}={d}/rlibs/{f.rsplit('/', 1)[1]}"]
+open(f"{d}/externs.txt", "w").write("\n".join(ext) + "\n")
+PY
+objgpuext=()
+while read -r objline; do [ -n "$objline" ] && objgpuext+=("$objline"); done <"$objgpudir/externs.txt"
+if [ "${#objgpuext[@]}" -eq 0 ]; then
+    say "objgpu: no rlib of the GPU bundle was found; the GPU lines are skipped. $(cargo -V); the start of cargo's output:"
+    head -12 "$objgpudir/build.err"
+else
+say "objgpu: $(ls "$objgpudir"/rlibs/*.rlib | wc -l | tr -d ' ') rlibs, $(ls "$objgpudir"/pm | wc -l | tr -d ' ') proc macros, externs: ${objgpuext[*]}"
+sed -e "s|#\[path = \"Gpu.rs\"\]|#[path = \"$objgpusrc/Gpu.rs\"]|" "$objgpusrc/gpu_cdylib.rs" >"$objgpudir/gpu_cdylib.rs"
+rustc --edition 2021 --crate-name gpu_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind \
+    --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" "${objgpuext[@]}" -L "dependency=$objgpudir/rlibs" \
+    -L "dependency=$objgpudir/pm" -o "$objgpudir/gpu-control.dylib" "$objgpudir/gpu_cdylib.rs"
+say "objgpu: the control, the GPU node as a dylib (rustc and ld of this machine): exit=$?"
+five 'objgpu: one rustc call: the GPU node against its rlibs' objbuild "$objgpusrc/gpu_wrap.rs" gpu "$objgpudir/node" \
+    "${objgpuext[@]}" -L "dependency=$objgpudir/rlibs" -L "dependency=$objgpudir/pm"
+cp "$objgpudir"/rlibs/*.rlib "$objgpudir/node/"
+objgpulibs=/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,/System/Library/Frameworks/Metal.framework/Metal,/System/Library/Frameworks/Foundation.framework/Foundation,/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation,/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics,/System/Library/Frameworks/QuartzCore.framework/QuartzCore
+objgpunometal=/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,/System/Library/Frameworks/Foundation.framework/Foundation,/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation,/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics,/System/Library/Frameworks/QuartzCore.framework/QuartzCore
+objgpugrant=files,network,processes,threads,environment,time,stdio,system
+for objgputest in 0:compute 1:triangle; do
+    t="${objgputest%%:*}"
+    five "objgpu jit: objects + rlibs, grant system, test $t (${objgputest#*:})" "$h" sys "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/node" "$t"
+    five "objgpu linker: today's form, the dylib, test $t (${objgputest#*:})" "$objdir/objhost-linker" cdylib "$objgpudir/gpu-control.dylib" "$t"
+done
+export OBJGPU_LIB=/System/Library/Frameworks/Metal.framework/Metal
+five 'objgpu jit: the Metal framework by name through the dependency' "$h" sys "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/node" 4
+five 'objgpu forced-jit: objects + rlibs, grant system, test 0 (compute)' "$objdir/objhost-forced-jit" sys "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/node" 0
+five 'objgpu jit: BROKEN today'"'"'s form, the dylib, in the hardened host' "$h" cdylib "$objgpudir/gpu-control.dylib" 0
+five 'objgpu jit: BROKEN grant without system' "$h" sys "$objgpulibs" files,network,processes,threads,environment,time,stdio "$objrt" "$objgpudir/node" 0
+five 'objgpu jit: BROKEN the grant leaves out the Metal framework' "$h" sys "$objgpunometal" "$objgpugrant" "$objrt" "$objgpudir/node" 0
+export OBJGPU_LIB="$objgpudir/gpu-control.dylib"
+five 'objgpu jit: BROKEN a library of the user by path (checked dlopen)' "$h" sys "$objgpulibs" "$objgpugrant" "$objrt" "$objgpudir/node" 4
+five 'objgpu linker: the same in today'"'"'s form' "$objdir/objhost-linker" cdylib "$objgpudir/gpu-control.dylib" 4
+unset OBJGPU_LIB
+fi
+rm -rf "$objgpudir/t"
+# ---- r7/G end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

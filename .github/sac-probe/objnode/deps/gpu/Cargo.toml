@@ -1,0 +1,33 @@
+# r7/G: a probe bundle that brings its own GPU device, as an ordinary Cargo package: wgpu, the
+# version goofi's graphics engine uses, with the one backend of each system (Vulkan on Linux,
+# DX12 on Windows, Metal on macOS) and the WGSL front end; pollster to wait on its futures.
+[package]
+name = "probe-gpu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+gpudep = { path = "gpudep" }
+pollster = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "=30.0.0", default-features = false, features = ["std", "wgsl", "vulkan"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "=30.0.0", default-features = false, features = ["std", "wgsl", "dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "=30.0.0", default-features = false, features = ["std", "wgsl", "metal"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16
+panic = "unwind"
+incremental = false
+
+[workspace]

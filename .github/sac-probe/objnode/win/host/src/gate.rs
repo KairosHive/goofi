@@ -237,12 +237,14 @@ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<Str
     rt_call(&rt, "probe_rt_quiet");
     let files = read(node)?;
     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    // r7/G: the libraries live as long as the call: the checked loaders open only what they name.
+    let granted;
     let loaded = if grant.has(Class::System) {
-        let libs = match libraries(libs, node) {
+        granted = match libraries(libs, node) {
             Ok(libs) => libs,
             Err(why) => return Ok(why),
         };
-        objload::load_granted(&slices, &rt, grant, &libs)
+        objload::load_granted(&slices, &rt, grant, &granted)
     } else {
         objload::load(&slices, &rt, grant)
     };

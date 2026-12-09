@@ -30,6 +30,53 @@ pub fn linux_dirs() -> &'static [&'static str] {
 /// read-only and sealed (its files live in the dyld shared cache).
 pub const MACOS_PREFIXES: &[&str] = &["/usr/lib/", "/System/Library/Frameworks/"];
 
+// ---- r7/G begin: the checked loaders open only a library a grant names ----
+/// The libraries the live grants name, each by its [`Libraries`](crate::Libraries) key (Linux: the
+/// real path of the file; macOS: the full path as the grant writes it; Windows: the DLL's file
+/// name in lower case), with the number of live `Libraries` values that name it. The user saw
+/// this list when they granted `system`, so a library the node's own code opens by name at run
+/// time (wgpu's `libvulkan.so.1`, `d3d12.dll`) must be on it, as the names the loader binds are.
+/// A library that a library of the system opens for itself (the Vulkan loader's driver, the
+/// D3D12 runtime's `d3d12core.dll`) goes through the system's own loader and is not counted.
+static GRANTED: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
+
+fn granted() -> std::sync::MutexGuard<'static, Vec<(String, usize)>> {
+    GRANTED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Count `keys` as named by one more live grant.
+pub(crate) fn grant(keys: &[String]) {
+    let mut list = granted();
+    for key in keys {
+        match list.iter_mut().find(|(k, _)| k == key) {
+            Some(entry) => entry.1 += 1,
+            None => list.push((key.clone(), 1)),
+        }
+    }
+}
+
+/// Count `keys` as named by one live grant fewer.
+pub(crate) fn revoke(keys: &[String]) {
+    let mut list = granted();
+    for key in keys {
+        if let Some(entry) = list.iter_mut().find(|(k, _)| k == key) {
+            entry.1 -= 1;
+        }
+    }
+    list.retain(|(_, n)| *n > 0);
+}
+
+/// Does a live grant name the library of `key`.
+pub(crate) fn is_granted(key: &str) -> bool {
+    granted().iter().any(|(k, _)| k == key)
+}
+
+/// The libraries the live grants name, for a refusal's text.
+pub(crate) fn granted_names() -> String {
+    granted().iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
+}
+// ---- r7/G end ----
+
 /// Is `name` written as the system grant takes a library on `system`: Linux a bare file name
 /// (`libudev.so.1`), searched in [`linux_dirs`]; Windows a bare DLL name (`setupapi.dll`), loaded
 /// from `System32`; macOS a full path under [`MACOS_PREFIXES`]. No form names a directory of the
@@ -98,6 +145,16 @@ pub mod checked {
         }
     }
 
+    /// r7/G: the key of the library at the full path `full` in the list of granted libraries:
+    /// Linux the real path (a link and its target are one library), macOS the path itself (the
+    /// system's libraries live in the dyld shared cache, not as files).
+    pub fn key(full: &str) -> String {
+        #[cfg(target_os = "macos")]
+        return full.to_string();
+        #[cfg(not(target_os = "macos"))]
+        std::fs::canonicalize(full).map_or_else(|_| full.to_string(), |p| p.to_string_lossy().into_owned())
+    }
+
     /// The `dlopen` a node with the system grant calls.
     ///
     /// # Safety
@@ -107,10 +164,12 @@ pub mod checked {
             return libc::dlopen(path, flags);
         }
         let name = CStr::from_ptr(path).to_string_lossy().into_owned();
-        match resolve(&name).and_then(|full| CString::new(full).map_err(|e| e.to_string())) {
+        // r7/G: a library of the system that a live grant names.
+        let named = |full: String| if super::is_granted(&key(&full)) { Ok(full) } else { Err(format!("`{name}` is not one of the libraries the grant names ({})", super::granted_names())) };
+        match resolve(&name).and_then(named).and_then(|full| CString::new(full).map_err(|e| e.to_string())) {
             Ok(full) => libc::dlopen(full.as_ptr(), flags),
             Err(why) => {
-                let why = CString::new(format!("goofi: the system grant opens only a library of the system: {why}")).unwrap_or_default();
+                let why = CString::new(format!("goofi: the system grant opens only a library of the system that the grant names: {why}")).unwrap_or_default();
                 REFUSAL.with(|r| r.borrow_mut().0 = Some(why));
                 std::ptr::null_mut()
             }
@@ -178,8 +237,17 @@ mod linux {
 pub mod os {
     use std::ffi::{c_void, CStr, CString};
 
+    /// The handles of one grant's libraries. While the value lives, the checked `dlopen` opens
+    /// these libraries (r7/G): keep it as long as the image it bound.
     pub struct Libraries {
         libs: Vec<(String, *mut c_void)>,
+        keys: Vec<String>,
+    }
+
+    impl Drop for Libraries {
+        fn drop(&mut self) {
+            super::revoke(&self.keys);
+        }
     }
 
     // The handles are process-wide and never closed.
@@ -203,7 +271,9 @@ pub mod os {
                 }
                 libs.push((full, handle));
             }
-            Ok(Libraries { libs })
+            let keys: Vec<String> = libs.iter().map(|(full, _)| super::checked::key(full)).collect();
+            super::grant(&keys);
+            Ok(Libraries { libs, keys })
         }
 
         /// The libraries, by their full paths.
@@ -304,8 +374,9 @@ pub mod os {
         file.strip_prefix(&dir).and_then(|r| r.strip_prefix('\\')).is_some_and(|rest| !rest.is_empty() && !rest.contains('\\'))
     }
 
-    /// Load the DLL `name` from System32, by the rule of [`super::check_name`].
-    fn load(name: &str) -> Result<*mut c_void, String> {
+    /// The bare DLL file name of `name` (a name, or a path in System32), by the rule of
+    /// [`super::check_name`].
+    fn dll_name(name: &str) -> Result<String, String> {
         let name = if name.contains(['\\', '/']) {
             if !of_system(name) {
                 return Err(format!("`{name}` is not a file of System32"));
@@ -316,6 +387,12 @@ pub mod os {
         };
         let name = if name.to_ascii_lowercase().ends_with(".dll") { name } else { format!("{name}.dll") };
         super::check_name(&name, crate::System::Windows)?;
+        Ok(name)
+    }
+
+    /// Load the DLL `name` from System32, by the rule of [`super::check_name`].
+    fn load(name: &str) -> Result<*mut c_void, String> {
+        let name = dll_name(name)?;
         let w = wide(&name);
         // SAFETY: a NUL-terminated name, searched in System32 alone.
         let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
@@ -329,6 +406,15 @@ pub mod os {
         Ok(module)
     }
 
+    /// r7/G: load the DLL `name` from System32 when a live grant names it.
+    fn load_named(name: &str) -> Result<*mut c_void, String> {
+        let bare = dll_name(name)?;
+        if !super::is_granted(&bare.to_ascii_lowercase()) {
+            return Err(format!("`{name}` is not one of the libraries the grant names ({})", super::granted_names()));
+        }
+        load(&bare)
+    }
+
     /// The `LoadLibraryExW` a node with the system grant calls: a DLL of System32 alone; a
     /// refusal answers null with error 5.
     ///
@@ -340,7 +426,7 @@ pub mod os {
             len += 1;
         }
         let text = String::from_utf16_lossy(std::slice::from_raw_parts(name, len));
-        load(&text).unwrap_or_else(|_| {
+        load_named(&text).unwrap_or_else(|_| {
             SetLastError(ERROR_ACCESS_DENIED);
             std::ptr::null_mut()
         })
@@ -356,7 +442,7 @@ pub mod os {
     /// `name` is a NUL-terminated string of the system's code page (ASCII names only here).
     pub unsafe extern "system" fn load_library_ex_a(name: *const u8, _file: *mut c_void, _flags: u32) -> *mut c_void {
         let text = CStr::from_ptr(name.cast()).to_string_lossy().into_owned();
-        load(&text).unwrap_or_else(|_| {
+        load_named(&text).unwrap_or_else(|_| {
             SetLastError(ERROR_ACCESS_DENIED);
             std::ptr::null_mut()
         })
@@ -369,6 +455,8 @@ pub mod os {
     }
 
     /// The DLLs of one bundle's grant, and the import records its archives hold.
+    /// While the value lives, the checked `LoadLibrary*` load these DLLs (r7/G): keep it as long
+    /// as the image it bound.
     pub struct Libraries {
         dlls: Vec<(String, usize)>,
         /// A symbol of an import record: its DLL (lower case) and its export.
@@ -384,8 +472,9 @@ pub mod os {
         pub fn open(names: &[&str], imports: &[Import]) -> Result<Libraries, String> {
             let mut dlls = Vec::new();
             for name in names {
-                dlls.push((name.to_ascii_lowercase(), load(name)? as usize));
+                dlls.push((dll_name(name)?.to_ascii_lowercase(), load(name)? as usize));
             }
+            super::grant(&dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
             let map = imports.iter().map(|i| (i.symbol.clone(), (i.dll.to_ascii_lowercase(), i.export.clone()))).collect();
             Ok(Libraries { dlls, imports: map })
         }
@@ -433,4 +522,42 @@ pub mod os {
             (found && of_system(&file_of(module))).then_some(addr)
         }
     }
+
+    impl Drop for Libraries {
+        fn drop(&mut self) {
+            super::revoke(&self.dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
+        }
+    }
 }
+
+// ---- r7/G begin ----
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::ffi::CStr;
+
+    fn open(name: &CStr) -> Result<(), String> {
+        // SAFETY: the checked loader with a NUL-terminated name; the handle is never closed.
+        unsafe {
+            if super::checked::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL).is_null() {
+                Err(CStr::from_ptr(super::checked::dlerror()).to_string_lossy().into_owned())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// The checked `dlopen` opens a library of the system only while a live grant names it.
+    #[test]
+    fn dlopen_takes_the_grant_list() {
+        let libc_only = super::os::Libraries::open(&["libc.so.6"]).expect("libc");
+        let refused = open(c"libm.so.6").expect_err("libm is not on the list");
+        assert!(refused.contains("not one of the libraries the grant names"), "{refused}");
+        let with_libm = super::os::Libraries::open(&["libm.so.6"]).expect("libm");
+        assert_eq!(open(c"libm.so.6"), Ok(()));
+        drop(with_libm);
+        assert!(open(c"libm.so.6").is_err(), "a dropped grant still opens libm");
+        assert_eq!(open(c"libc.so.6"), Ok(()));
+        drop(libc_only);
+    }
+}
+// ---- r7/G end ----
