@@ -13,7 +13,8 @@
 # after it as arm `new`.
 #
 # The part `t1` is also the part of the tries for one kind of `windows-2025` machine (the workflow
-# then lists that label alone): its rows THREE and THREE1 are the rows of Task 1.
+# then lists that label alone): its rows THREE and THREE1 are the rows of Task 1. Try 4 was run
+# 48397902403 (twelve machines, `directives` 0.46 to 0.95 ms).
 #
 # The words that start a line, each followed by `run <n> | <row> | ...`:
 #   SPEED    old, new          every load and call row (part speed)
