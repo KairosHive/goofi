@@ -95,7 +95,7 @@ function Prep {
 }
 
 function Clear-Build {
-    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANG, Env:\OBJHOST_CC_CLANGRES, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANG, Env:\OBJHOST_CC_CLANGRES, Env:\OBJHOST_CC_MIX, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
 }
 
 # The front's environment: the compiler mode, zig's extra flags.
@@ -240,33 +240,31 @@ $clangres = if (Test-Path $clang) { "$((& $clang -print-resource-dir).Trim())\in
 Say "clang: $clang resource include $clangres"
 Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-# The CFLAGS of each zig form: zig's cc1 gets -O2 for -O3, frame pointers, codeview debug info,
-# strict aliasing and zstd's packed-struct reads (`__GNUC__`); clang-cl gets -O2, no frame
-# pointers, relaxed aliasing and zstd's memcpy reads (`_MSC_VER`).
-$zigforms = [ordered]@{
-    'obj-zig'            = ''
-    'obj-zig-O3'         = '-Xclang -O3'
-    'obj-zig-O3nofp'     = '-Xclang -O3 -fomit-frame-pointer'
-    'obj-zig-alias'      = '-fno-strict-aliasing'
-    'obj-zig-g0'         = '-g0'
-    'obj-zig-mem0'       = '-DMEM_FORCE_MEMORY_ACCESS=0'
-    'obj-zig-likecl'     = '-fno-strict-aliasing -fomit-frame-pointer -g0 -DMEM_FORCE_MEMORY_ACCESS=0'
-}
+# Run 48286256693: no single flag of zig's cc1 line closes the gap, and the runner's clang 20 with
+# zig's arguments and MinGW headers is as slow. Here: which file holds the cost (`mix`: the listed
+# files by clang 20 for the MSVC triple, as clang-cl compiles them, the rest by zig), and whether
+# code alignment does (zstd notes a 5 % loss from a moved loop).
 $forms = @()
-foreach ($f in $zigforms.Keys) {
-    Build-Obj $f 'zig' $zigforms[$f] ''
+foreach ($f in 'obj-zig', 'obj-zig-loops32', 'obj-zig-fn64') {
+    $cflags = @{ 'obj-zig' = ''; 'obj-zig-loops32' = '-falign-loops=32'; 'obj-zig-fn64' = '-falign-functions=64' }[$f]
+    Build-Obj $f 'zig' $cflags ''
     $forms += $f
 }
-if ($clangres) {
-    Build-Obj 'obj-clang' 'clang' '' ''
-    $forms += 'obj-clang'
-    if ($Part -ne 'arm') {
-        Build-Lib 'dll-clangcl' 'C:\Program Files\LLVM\bin\clang-cl.exe'
-        $forms += 'dll-clangcl'
+$mixes = [ordered]@{
+    'obj-mix-all'  = '*'
+    'obj-mix-df'   = 'zstd_double_fast.c'
+    'obj-mix-cmp'  = 'zstd_compress.c'
+    'obj-mix-seq'  = 'zstd_compress_sequences.c,zstd_compress_superblock.c'
+    'obj-mix-lit'  = 'huf_compress.c,hist.c,zstd_compress_literals.c'
+    'obj-mix-fse'  = 'fse_compress.c,entropy_common.c'
+}
+if ($Part -ne 'arm' -and (Test-Path $clang)) {
+    foreach ($f in $mixes.Keys) {
+        $env:OBJHOST_CC_MIX = $mixes[$f]
+        Build-Obj $f 'mix' '' ''
+        $forms += $f
     }
 }
-Cc1 'obj-zig' 'zstd_double_fast.c'
-if ($Part -ne 'arm') { Cc1 'dll-clangcl' 'zstd_double_fast.c' }
 foreach ($f in $forms) {
     Get-Content "$w\$f.cc.log" -ErrorAction SilentlyContinue | Sort-Object -Unique | ForEach-Object { Say "[cc $f] $_" }
     if (Test-Path "$w\$f-node") {
