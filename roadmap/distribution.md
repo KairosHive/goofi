@@ -123,6 +123,13 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   the signed version tree. One path for every Rust node.
 - **Reload.** An image can be unmapped, so a new build replaces the old one in process. An
   image that can start a thread or declares a thread-local stays mapped until its threads end.
+- **Load time.** The loader reads only the object members of an rlib, parses each object once
+  for the gate and the link, and reads the relocations of reached sections only. Measured on
+  Linux, process time, medians of five alternating pairs: the wgpu bundle (283 objects) 293 ms
+  before these changes and 87 ms after; the device bundle 117 ms and 60 ms. Today's library
+  opens in 0.3 ms. A build's image is loaded once and shared by every instance of the node, as
+  a library is today: the owner of the build keeps it. Measured: a second use in one process
+  costs 0.4 ms. The load runs through `ready::prepare`, so no tick waits for it.
 
 ### Nodes: what "wrapped safely" means here
 
@@ -142,7 +149,8 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
    the table does not know is a refusal: two such gaps showed as refused nodes (the lock of std
    on macOS, a socket close on Windows) and are closed.
    A refusal says why the node asks for the class: the shortest chain of functions from an
-   entry of the node to the name (measured on Linux; a loader without the chain is the control).
+   entry of the node to the name (measured on Linux, macOS and Windows on Arm; a loader without
+   the chain is the control). A chain shows that the name is reached, not that it is called.
    The classes of a node belong to one compiler: rustc 1.100.1 puts a part of std's
    thread-local start, with a print to stderr, into the object of parking_lot, and the node
    asks `stdio`; rustc 1.97 does not (measured by a build under each). A stored answer is
@@ -229,13 +237,17 @@ The design keeps that.
   as today, else a bundled `zig cc`. Measured on Linux: zstd-sys and soxr-sys build with no
   system tool started, the node answers the same as the gcc library, and it asks
   `environment,time` and no `system`; libusb1-sys asks `system` and answers the same.
+  The front passes `-fno-sanitize=undefined` to zig, and `-fno-stack-protector` for Windows:
+  zig compiles a file at `-O0` with a sanitizer and a canary that gcc, clang and cl do not add,
+  and no library of the node path has their functions (measured both ways, four targets).
   Measured on macOS, Windows x64 and Windows on Arm (also under the enforced stand-in): the
   two crates build through `goofi-cc` with the signed zig (63 compiler calls, no linker, no
   build-script program), the node asks `environment,time` (on Windows also `stdio`), and the
   zstd answer is the same on every system; on Windows an unsigned zig is blocked (error 4551).
   The floats of soxr differ between systems from the third digit. On Linux the objects of zig
   and the gcc library agree in every bit at the default flags, and differ by rounding (3e-7 of
-  the peak) when both contract to FMA (measured). On
+  the peak) when both contract to FMA (measured). On macOS the objects of zig and the library
+  of the runner's clang agree in every bit, for soxr and zstd (measured). On
   Windows the objects use the MinGW ABI of zig (its only difference there is `long double` on
   x64: agent report). zig has no Apple framework headers and no headers of a system dev
   package, so a crate whose C includes them does not build (hidapi and vendored libusb on
@@ -284,7 +296,8 @@ The design keeps that.
   without the library, a user copy of a library. One control failed on macOS: a grant without
   the Metal framework still bound Metal, because every file of the system volume was accepted.
   The rule is now: a name binds from a library that the grant names, or from one that this
-  library re-exports (its run is in "Remaining").
+  library re-exports, read from the load commands of the images in the process (measured: the
+  grant without Metal is refused by name, and every other line answers as before).
 - A user-installed Vulkan loader or layer outside the system directories is refused; today's
   library opens it. A driver that a system library opens follows the system's own rules.
 - A second GPU device in a node does not share textures with the engine's device.
@@ -390,6 +403,9 @@ The design keeps that.
 - **A setting the user must change**: SAC off, Developer Mode, a Defender exclusion, an
   administrator install, a group.
 - **Docker, WSL, a virtual machine.**
+- **A cache of the link on disk.** Every program of the user can write a file of the user, and
+  a key for a signature lies in a file those programs can read. So a file cannot hold a trusted
+  plan, class set or image. A hint that the loader checks at each load saved nothing (measured).
 - **MSIX or the Microsoft Store as the main channel.** The Store applies updates, and its
   policy 10.2.2 forbids a product that changes its function by code it brings in later.
 - **Python in WebAssembly (Pyodide).** Few of the bundle's native packages exist there.
@@ -399,11 +415,11 @@ The design keeps that.
 Loader and nodes:
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
-- Runs that are written and not read yet: the grant rule of macOS (granted or re-exported);
-  a check that every C name the gate allows has an address or a stated reason on each system;
-  the comparison of a C node's values with the library of the system compiler on macOS and
-  Windows; the readable refusal on Windows and macOS; the C kernel node on Windows x64 (its
-  fixture named the tag of another runtime build).
+- Runs that are written and not read yet: a check that every C name the gate allows has an
+  address or a stated reason, on Windows (it passes on Linux; on macOS one name was missing
+  and is now stated); the comparison of a C node's values with a library of MSVC on Windows;
+  the readable refusal on Windows x64; the C kernel node on Windows x64 (its fixture named the
+  tag of another runtime build); the load time and the shared image on Windows and macOS.
 - parking_lot on Linux and Windows asks `system` for a wait primitive (`syscall`;
   `GetModuleHandleA` and `GetProcAddress`), and getrandom on Linux for its fallback. A checked
   form of these in the runtime (futex, thread id and random bytes only; a lookup of the wait
@@ -413,9 +429,9 @@ Loader and nodes:
   An object carries the tag of one runtime, so goofi ships one runtime, with the glue. The glue
   needs an unstable feature of the compiler (C variadics) or glue objects built at release.
 - The list of granted libraries for each node and not for the process.
-- The gate's work at load for a large bundle (agent report: about 120 ms of 170 to 196 ms for
-  a wgpu node before the reach rule, against 7 ms for today's library): store the answer by
-  the hash of the objects. In work. A refusal costs 25 to 45 ms more than a load, for the
+- Load time: read and parse the files of a bundle in parallel (not done; the first load of
+  the wgpu bundle is still about 0.1 s on Linux). The shared image needs an owner in goofi (the
+  build's `Ready`) and a `Send` form. A refusal costs 25 to 45 ms more than a load, for the
   chain (Linux, noisy).
 - C code on Windows: the front always uses zig, also where MSVC is installed, and the speed of
   zig's code against MSVC's is not measured. Against gcc on Linux (agent report, noisy): soxr
@@ -477,7 +493,8 @@ Owner decisions. A recommendation is given where the study has one.
   OS, compressed). Which proc macros are in the prebuilt set. Build scripts run in memory, or
   are refused.
 - **Git.** gitoxide in the program (no SSH without an `ssh` program, no sparse checkout), or a
-  signed MinGit. A Python requirement from git outside goofi's index needs a `git` program:
+  signed MinGit. `library.md` ("release tools") says to bundle Git: the two files must agree
+  after this decision. A Python requirement from git outside goofi's index needs a `git` program:
   refuse it or require Git.
 - **A public code-signing certificate before the build starts.** It is the only way to show
   the node path under the real Smart App Control.
@@ -507,8 +524,7 @@ Owner decisions. A recommendation is given where the study has one.
 - A public code-signing certificate. Every run used a test signer.
 - A Mac with System Integrity Protection on; notarization; x86-64 macOS.
 - Speed on a real PC and on macOS. The Windows rows come from hosted runners.
-- On macOS and Windows: that a C node's floats equal those of a library from the system
-  compiler; the grant rule of macOS after its change.
+- On Windows: that a C node's floats equal those of a library from MSVC.
 - A discrete GPU, and a real GPU on Windows and Linux. The wgpu node ran on a CPU device there
   (Vulkan, DX12) and on the integrated GPU of a hosted Mac.
 - Bluetooth with an adapter on Windows: the runners have none.
