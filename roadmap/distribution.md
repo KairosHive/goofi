@@ -496,8 +496,11 @@ Loader and nodes:
   MSVC is installed, because a user with no Visual Studio still gets the fallback and a
   node's bits and speed would depend on the PC. The row stays open for zstd built on the
   user's PC until zstd accepts `_WIN64` on that line (a report for upstream is an owner item).
-  In work: the measure of that one-line edit, and a survey of the same pattern in other C
-  libraries.
+  That one-line edit, `(defined(__LP64__) || defined(_WIN64))`, measured with zig and no
+  other change, 5 of 5: 0.99 to 1.04 on two x64 CPU kinds where zig without it reads 1.09 to
+  1.18, and 0.96 to 0.97 on Arm (0.98 to 1.01 without it); the answers equal the library's.
+  How common the pattern is (agent report, from the sources of 7 C libraries behind `-sys`
+  crates): zstd alone has it on a hot path.
   Against gcc on Linux (agent report, noisy): soxr 1.14, zstd 1.01 to 1.03; gcc objects
   against the gcc library 1.00.
 - The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
