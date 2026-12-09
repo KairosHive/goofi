@@ -240,28 +240,21 @@ $clangres = if (Test-Path $clang) { "$((& $clang -print-resource-dir).Trim())\in
 Say "clang: $clang resource include $clangres"
 Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-# Run 48290265534: zstd's GNU source paths are not the cost (obj-mix-df-gnuc, MSVC headers with
-# `__GNUC__`, is fast; zig without the asm or the hints stays slow). Here: which compile factor of
-# zstd_double_fast.c holds it. Each form changes that file alone; the rest is zig.
-#   obj-mix-df        clang 20, MSVC triple, MSVC headers (the fast reference)
-#   obj-mix-df-fp     the same with -fno-omit-frame-pointer (zig's frame pointer)
-#   obj-mix-df-g      the same with -g -gcodeview (zig's debug info)
-#   obj-mix-msvcmingw clang 20, MSVC triple, MinGW headers, GNU defines
-#   obj-mix-gnu       clang 20, GNU triple, MinGW headers, no frame pointer, no debug info
-#   obj-mix-gnu-fpg   clang 20, GNU triple, MinGW headers, frame pointer and codeview (zig's set)
-#   obj-mixz-ms       zig with -fms-extensions
-#   obj-mixz-nofp     zig with -fomit-frame-pointer
+# Run 48292235534: MSVC headers fast, MinGW headers slow under the same MSVC triple; frame pointer
+# and debug info no factor. Hypothesis: zstd bits.h takes `__builtin_ctzll` only with `__LP64__`,
+# which no Windows compiler defines (LLP64), so a GNU-style compile counts trailing zeros in two
+# 32-bit halves in ZSTD_count. Here: that one condition, on zstd_double_fast.c alone.
+#   obj-mix-df            clang 20, MSVC triple, MSVC headers (the fast reference)
+#   obj-mix-msvcmingw     clang 20, MSVC triple, MinGW headers (slow in run 48292235534)
+#   obj-mix-msvcmingw-lp  the same with -D__LP64__ (the 64-bit count)
+#   obj-mixz-lp           zig with -D__LP64__
 $forms = @('obj-zig')
 Build-Obj 'obj-zig' 'zig' '' ''
 $mixes = [ordered]@{
-    'obj-mix-df'        = @('msvc', '')
-    'obj-mix-df-fp'     = @('msvc', '-fno-omit-frame-pointer')
-    'obj-mix-df-g'      = @('msvc', '-g -gcodeview')
-    'obj-mix-msvcmingw' = @('msvc-mingw', '')
-    'obj-mix-gnu'       = @('gnu', '')
-    'obj-mix-gnu-fpg'   = @('clang', '')
-    'obj-mixz-ms'       = @('zig', '-fms-extensions')
-    'obj-mixz-nofp'     = @('zig', '-fomit-frame-pointer')
+    'obj-mix-df'           = @('msvc', '')
+    'obj-mix-msvcmingw'    = @('msvc-mingw', '')
+    'obj-mix-msvcmingw-lp' = @('msvc-mingw', '-D__LP64__')
+    'obj-mixz-lp'          = @('zig', '-D__LP64__')
 }
 foreach ($f in $mixes.Keys) {
     if ($mixes[$f][0] -ne 'zig' -and -not (Test-Path $clang)) { continue }
