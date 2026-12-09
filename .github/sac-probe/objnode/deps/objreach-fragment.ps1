@@ -19,6 +19,25 @@
 #       enforced:   exit=1 :: FAILED: Windows did not load ...: os error 4551
 #   [objreach: BROKEN parking_lot, grant without system] exit=0 :: REFUSED: the node asks for system
 #       (GetModuleHandleA, GetProcAddress) and the grant holds `time,stdio`
+#       r8/L, INFERENCE (from `capscan --grant` of objects cross-built with rustc 1.100.1, both
+#       Windows targets): the line goes on ". why system: probe_node -> reach::probe_node::TABLE
+#       [a table of 3 pointers] -> probe_sdk::call::<Reach> -> <Reach as Node>::process (reach) ->
+#       <RawMutex>::lock_slow (parking_lot) -> <WordLock>::lock_slow (parking_lot_core) ->
+#       <Backend>::create (parking_lot_core) -> `GetModuleHandleA`"
+# ---- r8/L begin: the refusal says why ----
+#   [objreach: BROKEN parking_lot, grant without stdio (r8/L: the refusal says why)] x5 exit=0 ::
+#       REFUSED: the node asks for stdio (<std::sys::stdio::windows::Stderr as
+#       core::io::write::Write>::write) and the grant holds `time,system`. why stdio: probe_node ->
+#       reach::probe_node::TABLE [a table of 3 pointers] -> probe_sdk::call::<Reach> -> <Reach as
+#       Node>::process (reach) -> <RawMutex>::lock_slow (parking_lot) -> <Storage<ThreadData,
+#       ()>>::get_or_init_slow::<__rust_std_internal_init_fn> (std) -> <Stderr as Write>::write_fmt
+#       (std) -> an anonymous constant [a table of 4 pointers] -> <Adapter<Stderr> as
+#       Write>::write_str (core) -> <Stderr as Write>::write_all (std) -> `<Stderr as Write>::write`
+#     INFERENCE, as above (x64 and ARM64 give the same text there). The step that holds the cause
+#     is `get_or_init_slow` (std's lazy thread-local, instantiated in parking_lot's object for
+#     parking_lot_core's THREAD_DATA): rustc 1.100.1 puts std's "fatal runtime error" output there,
+#     rustc 1.97 does not. Any other answer than REFUSED with "why stdio:" is a finding.
+# ---- r8/L end ----
 # Before r7/H every case asked `threads,environment,time,stdio,system` (the sections of all the
 # rlibs); a line that asks more than its A names a kept section to review (`capscan --imports`).
 $objreachSrc = "$here\objnode\deps\reach"
@@ -94,5 +113,8 @@ function ObjReach-Run([string]$when, [string]$hostExe, [string]$rt) {
         Five "objreach: today's form, a DLL built on this machine, case $c" { & $hostExe cdylib "$dir\reach-$c.dll" 1 }
     }
     Five 'objreach: BROKEN parking_lot, grant without system' { & $hostExe sys 'kernel32.dll' 'time,stdio' $rt "$objnode\$when-reach-parking_lot" 1 }
+    # ---- r8/L begin ----
+    Five 'objreach: BROKEN parking_lot, grant without stdio (r8/L: the refusal says why)' { & $hostExe sys 'kernel32.dll' 'time,system' $rt "$objnode\$when-reach-parking_lot" 1 }
+    # ---- r8/L end ----
 }
 # ---- r7/H end ----

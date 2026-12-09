@@ -446,19 +446,49 @@ fn aim(objects: &[Object], base: &[usize], defs: &HashMap<&str, (usize, usize)>,
 /// `__compact_unwind` entry (handled above). Nothing else may cross an atom's end
 /// (`MH_SUBSECTIONS_VIA_SYMBOLS`); an object without that flag is one piece per section.
 fn collect(objects: &mut [Object], defs: &HashMap<&str, (usize, usize)>, arch: Arch) -> Result<usize, String> {
+    let (graph, base, frames) = graph(objects, defs, arch, false);
+    let mut kept = graph.mark();
+    for (o, si, list) in frames {
+        let s = &mut objects[o].sections[si];
+        let dead: Vec<(usize, usize)> = list.iter().filter(|f| f.func.is_some_and(|p| !kept[p])).map(|f| (f.off, f.len)).collect();
+        if list.iter().any(|f| f.func.is_none_or(|p| kept[p])) {
+            kept[base[o] + si] = true;
+        }
+        s.rel.retain(|r| !dead.iter().any(|d| r.offset >= d.0 && r.offset < d.0 + d.1));
+        s.dead = dead;
+    }
+    let mut dropped = 0;
+    for (o, object) in objects.iter_mut().enumerate() {
+        for (si, s) in object.sections.iter_mut().enumerate() {
+            if s.zone != Zone::Skip && !kept[base[o] + si] {
+                s.zone = Zone::Skip;
+                dropped += 1;
+            }
+        }
+    }
+    Ok(dropped)
+}
+
+/// An `__eh_frame` piece's FDEs, each with the piece of its function: (object, piece, FDEs).
+type Frames = Vec<(usize, usize, Vec<Follows>)>;
+
+/// The reach graph of `objects` (see `collect`), the graph number of each object's piece 0, and
+/// the FDEs of each `__eh_frame`. `explain`: also record which piece names each outside name
+/// (r8/L, `why`).
+fn graph(objects: &[Object], defs: &HashMap<&str, (usize, usize)>, arch: Arch, explain: bool) -> (crate::reach::Graph, Vec<usize>, Frames) {
+    use crate::reach::Via;
     let mut base = Vec::with_capacity(objects.len());
     let mut n = 0;
     for o in objects.iter() {
         base.push(n);
         n += o.sections.len();
     }
-    let mut graph = crate::reach::Graph::new(n);
+    let mut graph = if explain { crate::reach::Graph::explaining(n) } else { crate::reach::Graph::new(n) };
     // Per `__eh_frame` piece (object, piece): each FDE's offset and length, and the piece of its
     // function (None: a pointer this collector cannot place; the FDE stays).
-    let mut frames: Vec<(usize, usize, Vec<Follows>)> = Vec::new();
+    let mut frames: Frames = Vec::new();
     let mut rooted_frames: Vec<usize> = Vec::new();
     {
-        let objects: &[Object] = objects;
         for (o, object) in objects.iter().enumerate() {
             for (i, s) in object.symbols.iter().enumerate() {
                 if s.kind != N_SECT || s.stab {
@@ -466,22 +496,27 @@ fn collect(objects: &mut [Object], defs: &HashMap<&str, (usize, usize)>, arch: A
                 }
                 let c = s.name.strip_prefix('_').unwrap_or(s.name);
                 let entry = s.ext && !s.pext && crate::reach::entry(c) && defs.get(s.name) == Some(&(o, i));
-                if entry || s.desc & N_NO_DEAD_STRIP != 0 {
+                if entry {
+                    graph.entry(base[o] + s.sect - 1);
+                } else if s.desc & N_NO_DEAD_STRIP != 0 {
                     graph.root(base[o] + s.sect - 1);
                 }
             }
             for (si, s) in object.sections.iter().enumerate() {
                 let node = base[o] + si;
-                let edge_to = |graph: &mut crate::reach::Graph, from: usize, a: Aim| match a {
-                    Aim::Here(t) => graph.edge(from, t),
+                let link_to = |graph: &mut crate::reach::Graph, from: usize, a: Aim, via: Via| match a {
+                    Aim::Here(t) => graph.link(from, t, via),
                     Aim::Any(k) => {
                         for p in &object.ords[k] {
-                            graph.edge(from, base[o] + p);
+                            graph.link(from, base[o] + p, via);
                         }
                     }
                     Aim::Outside(name) if crate::reach::loader_reads(&name) => graph.root(from),
-                    _ => {}
+                    Aim::Outside(name) => graph.ask(from, &name),
+                    Aim::None => {}
                 };
+                let edge_to = |graph: &mut crate::reach::Graph, from: usize, a: Aim| link_to(graph, from, a, Via::Reference);
+                let unwind_to = |graph: &mut crate::reach::Graph, from: usize, a: Aim| link_to(graph, from, a, Via::Unwind);
                 if s.seg == "__LD" && s.name == "__compact_unwind" {
                     for r in s.rel.iter().filter(|r| r.offset % 32 == 0) {
                         let Some(func) = s.data.and_then(|d| d.get(r.offset..r.offset + 8)).map(|f| u64::from_le_bytes(f.try_into().unwrap())) else { continue };
@@ -495,7 +530,7 @@ fn collect(objects: &mut [Object], defs: &HashMap<&str, (usize, usize)>, arch: A
                         };
                         let Some(f) = f else { continue };
                         for q in s.rel.iter().filter(|q| q.offset == r.offset + 16 || q.offset == r.offset + 24) {
-                            edge_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, q));
+                            unwind_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, q));
                         }
                     }
                     continue;
@@ -532,18 +567,18 @@ fn collect(objects: &mut [Object], defs: &HashMap<&str, (usize, usize)>, arch: A
                                     continue;
                                 };
                                 for r in s.rel.iter().filter(|r| r.offset > off + 8 && r.offset < off + len) {
-                                    edge_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, r));
+                                    unwind_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, r));
                                 }
                                 if let Some((q, old)) = lsda {
                                     if at(q).next().is_none() {
                                         if let Some(p) = object.holder(old) {
-                                            graph.edge(f, base[o] + p);
+                                            graph.link(f, base[o] + p, Via::Unwind);
                                         }
                                     }
                                 }
                                 if let Some(&(c, clen)) = cies.iter().find(|c| c.0 == cie_at) {
                                     for r in s.rel.iter().filter(|r| r.offset >= c && r.offset < c + clen) {
-                                        edge_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, r));
+                                        unwind_to(&mut graph, f, aim(objects, &base, defs, arch, o, s, r));
                                     }
                                 }
                                 out.push(Follows { off, len, func: Some(f) });
@@ -568,26 +603,7 @@ fn collect(objects: &mut [Object], defs: &HashMap<&str, (usize, usize)>, arch: A
     for &f in &rooted_frames {
         graph.root(f);
     }
-    let mut kept = graph.mark();
-    for (o, si, list) in frames {
-        let s = &mut objects[o].sections[si];
-        let dead: Vec<(usize, usize)> = list.iter().filter(|f| f.func.is_some_and(|p| !kept[p])).map(|f| (f.off, f.len)).collect();
-        if list.iter().any(|f| f.func.is_none_or(|p| kept[p])) {
-            kept[base[o] + si] = true;
-        }
-        s.rel.retain(|r| !dead.iter().any(|d| r.offset >= d.0 && r.offset < d.0 + d.1));
-        s.dead = dead;
-    }
-    let mut dropped = 0;
-    for (o, object) in objects.iter_mut().enumerate() {
-        for (si, s) in object.sections.iter_mut().enumerate() {
-            if s.zone != Zone::Skip && !kept[base[o] + si] {
-                s.zone = Zone::Skip;
-                dropped += 1;
-            }
-        }
-    }
-    Ok(dropped)
+    (graph, base, frames)
 }
 
 /// An FDE of `__eh_frame` as `collect` reads it: its offset, its length with the length field,
@@ -687,6 +703,71 @@ fn add<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
     map.entry(key).or_insert(n);
 }
 
+/// The parsed objects (split into pieces), their processor, and every global definition: name
+/// to (object, symbol).
+type Parsed<'a> = (Vec<Object<'a>>, Arch, HashMap<&'a str, (usize, usize)>);
+
+fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
+    let mut arch = None;
+    let mut objects = Vec::new();
+    for f in files {
+        let (o, a) = parse(f)?;
+        if arch.is_some_and(|x| x != a) {
+            return Err("the objects are for two processors".into());
+        }
+        arch = Some(a);
+        objects.push(o);
+    }
+    let arch = arch.ok_or("no object")?;
+    let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (o, object) in objects.iter().enumerate() {
+        for (i, s) in object.symbols.iter().enumerate() {
+            if s.ext && s.kind == N_SECT {
+                // r5/Z: a node and its dependencies are one image. A strong name defined
+                // twice is two crates that claim one symbol: refused. A weak definition
+                // (a linker keeps one) may repeat.
+                match defs.get(s.name) {
+                    Some(&(o2, i2)) if s.desc & N_WEAK_DEF == 0 && objects[o2].symbols[i2].desc & N_WEAK_DEF == 0 => {
+                        return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(s.name)));
+                    }
+                    Some(_) => {}
+                    None => {
+                        defs.insert(s.name, (o, i));
+                    }
+                }
+            }
+        }
+    }
+    Ok((objects, arch, defs))
+}
+
+/// r8/L: the reach graph of a node's objects, read for a person (`reach::Why`): what the load
+/// path builds and drops, with the name of each piece (atom) and the outside names it asks.
+pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
+    let (objects, arch, defs) = parse_all(files)?;
+    let (graph, _, _) = graph(&objects, &defs, arch, true);
+    let mut labels = Vec::new();
+    for (o, object) in objects.iter().enumerate() {
+        // The named symbols of each piece, in one pass.
+        let mut by: Vec<Vec<&Symbol>> = vec![Vec::new(); object.sections.len()];
+        for y in object.symbols.iter().filter(|y| y.kind == N_SECT && !y.stab && y.sect > 0 && !y.name.is_empty()) {
+            if let Some(list) = by.get_mut(y.sect - 1) {
+                list.push(y);
+            }
+        }
+        for (p, s) in object.sections.iter().enumerate() {
+            let own = || by[p].iter().copied();
+            let temp = |y: &Symbol| y.name.starts_with('L') || y.name.starts_with('l');
+            let symbol = own().min_by_key(|y| (y.value, temp(y), !y.ext)).map(|y| y.name.strip_prefix('_').unwrap_or(y.name).to_string());
+            let mut starts: Vec<u64> = own().filter(|y| !temp(y)).map(|y| y.value).collect();
+            starts.sort_unstable();
+            starts.dedup();
+            labels.push(crate::reach::Label { object: o, section: format!("{},{}", s.seg, s.name), symbol, functions: starts.len(), code: s.zone == Zone::Text });
+        }
+    }
+    Ok(crate::reach::Why::new(graph, labels))
+}
+
 /// The parsed objects with every section placed: what the image needs before memory exists.
 pub struct Plan<'a> {
     pub arch: Arch,
@@ -734,36 +815,7 @@ pub struct Linked {
 
 impl<'a> Plan<'a> {
     pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
-        let mut arch = None;
-        let mut objects = Vec::new();
-        for f in files {
-            let (o, a) = parse(f)?;
-            if arch.is_some_and(|x| x != a) {
-                return Err("the objects are for two processors".into());
-            }
-            arch = Some(a);
-            objects.push(o);
-        }
-        let arch = arch.ok_or("no object")?;
-        let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (o, object) in objects.iter().enumerate() {
-            for (i, s) in object.symbols.iter().enumerate() {
-                if s.ext && s.kind == N_SECT {
-                    // r5/Z: a node and its dependencies are one image. A strong name defined
-                    // twice is two crates that claim one symbol: refused. A weak definition
-                    // (a linker keeps one) may repeat.
-                    match defs.get(s.name) {
-                        Some(&(o2, i2)) if s.desc & N_WEAK_DEF == 0 && objects[o2].symbols[i2].desc & N_WEAK_DEF == 0 => {
-                            return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(s.name)));
-                        }
-                        Some(_) => {}
-                        None => {
-                            defs.insert(s.name, (o, i));
-                        }
-                    }
-                }
-            }
-        }
+        let (mut objects, arch, defs) = parse_all(files)?;
         let dropped = collect(&mut objects, &defs, arch)?;
         let mut plan = Plan { arch, objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0, tls: Template::default(), tls_place: None, dropped };
 

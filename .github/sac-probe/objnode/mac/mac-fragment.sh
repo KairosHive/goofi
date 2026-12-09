@@ -565,6 +565,22 @@ rm -rf "$objgpudir/t"
 #       (R equal to the objects line)
 #   [objreach jit: BROKEN nix_raise, grant without system] x5 :: REFUSED: the node asks for system
 #       (raise) and the grant holds `none` exit=0
+#       r8/L, INFERENCE (`capscan --grant` of objects cross-built with rustc 1.100.1 and the DWARF
+#       flag): the refusal goes on ". why system: probe_node -> reach::probe_node::TABLE [a table
+#       of 3 pointers] -> probe_sdk::call::<Reach> -> nix::sys::signal::raise -> `raise`"
+# ---- r8/L begin: the refusal says why ----
+#   [objreach jit: BROKEN parking_lot, grant without stdio (r8/L: the refusal says why)] x5 ::
+#       REFUSED: the node asks for stdio (<std::sys::stdio::unix::Stderr as
+#       core::io::write::Write>::write) and the grant holds `time`. why stdio: probe_node ->
+#       reach::probe_node::TABLE [a table of 3 pointers] -> probe_sdk::call::<Reach> -> <Reach as
+#       Node>::process (reach) -> <RawMutex>::lock_slow (parking_lot) -> <Storage<ThreadData,
+#       ()>>::get_or_init_slow::<__rust_std_internal_init_fn> (std) -> <Stderr as Write>::write_fmt
+#       (std) -> core::io::write::default_write_fmt::<Stderr> -> an anonymous constant [a table of
+#       4 pointers] -> <Adapter<Stderr> as Write>::write_char (core) -> <Stderr as Write>::write_all
+#       (std) -> `<Stderr as Write>::write` exit=0
+#     INFERENCE, as above. Mach-O passes the vtable of `Adapter<Stderr>` to `write_char` where
+#     ELF and COFF pass to `write_str`: the vtable keeps both, and the chain takes the first.
+# ---- r8/L end ----
 # Before r7/H every case asked `threads,environment,time,stdio,system` (the sections of all the
 # rlibs); a line that asks more than its A names a kept atom to review (`capscan --imports`).
 objreachdir="$objdir/reach"
@@ -618,6 +634,9 @@ for objreachcase in none parking_lot rand tokio nix_raise; do
     five "objreach linker: today's form, the dylib, case $objreachcase" "$objdir/objhost-linker" cdylib "$objreachdir/reach-$objreachcase.dylib" 1
 done
 five 'objreach jit: BROKEN nix_raise, grant without system' "$h" sys /usr/lib/libSystem.B.dylib none "$objrt" "$objreachdir/node-nix_raise" 1
+# ---- r8/L begin ----
+five 'objreach jit: BROKEN parking_lot, grant without stdio (r8/L: the refusal says why)' "$h" sys /usr/lib/libSystem.B.dylib time "$objrt" "$objreachdir/node-parking_lot" 1
+# ---- r8/L end ----
 fi
 # ---- r7/H end ----
 # ---- r7/F begin: dependencies with C code: the host as the C front (goofi-cc) and a bundled zig ----

@@ -19,7 +19,7 @@ pub mod coff;
 mod directives;
 pub mod elf;
 pub mod macho;
-mod reach;
+pub mod reach;
 pub mod system;
 pub mod trace;
 

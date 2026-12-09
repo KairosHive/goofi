@@ -283,6 +283,26 @@ fn uses(object: &Object) -> Result<HashSet<usize>, String> {
 ///   a section's bytes without a relocation. rustc puts every function and datum in a COMDAT, so
 ///   the sets agree (measured: no loadable non-COMDAT section with bytes in the device bundle).
 fn collect<'a>(objects: &mut [Object<'a>], defs: &HashMap<&'a str, (usize, usize)>) -> Result<usize, String> {
+    let (graph, first) = graph(objects, defs, false)?;
+    let kept = graph.mark();
+    let mut dropped = 0;
+    for (o, object) in objects.iter_mut().enumerate() {
+        for (s, section) in object.sections.iter_mut().enumerate() {
+            if section.zone != Zone::Skip && !kept[first[o] + s] {
+                section.zone = Zone::Skip;
+                dropped += 1;
+            }
+        }
+        // A `catch` continuation lives in its function: it goes with it.
+        let (sections, symbols) = (&object.sections, &object.symbols);
+        object.ehcont.retain(|&i| symbols.get(i).and_then(Option::as_ref).is_some_and(|x| x.section > 0 && sections[x.section as usize - 1].zone != Zone::Skip));
+    }
+    Ok(dropped)
+}
+
+/// The reach graph of `objects` (see `collect`) and the graph number of each object's section 0.
+/// `explain`: also record which section names each outside name (r8/L, `why`).
+fn graph<'a>(objects: &[Object<'a>], defs: &HashMap<&'a str, (usize, usize)>, explain: bool) -> Result<(crate::reach::Graph, Vec<usize>), String> {
     let mut first = Vec::with_capacity(objects.len());
     let mut n = 0;
     for o in objects.iter() {
@@ -315,17 +335,17 @@ fn collect<'a>(objects: &mut [Object<'a>], defs: &HashMap<&'a str, (usize, usize
         }
         defs.get(fb.name).and_then(|&(o2, i2)| section_of(o2, i2))
     };
-    let mut graph = crate::reach::Graph::new(n);
+    let mut graph = if explain { crate::reach::Graph::explaining(n) } else { crate::reach::Graph::new(n) };
     for (o, object) in objects.iter().enumerate() {
         for (s, section) in object.sections.iter().enumerate() {
             if let Some(l) = section.leader {
-                graph.edge(first[o] + l, first[o] + s);
+                graph.link(first[o] + l, first[o] + s, crate::reach::Via::Group);
             }
         }
         for symbol in object.symbols.iter().flatten() {
             if symbol.class == CLASS_EXTERNAL && symbol.section > 0 && crate::reach::entry(symbol.name) {
                 if let Some(&(o2, i2)) = defs.get(symbol.name) {
-                    graph.root(section_of(o2, i2).ok_or("an entry with no section")?);
+                    graph.entry(section_of(o2, i2).ok_or("an entry with no section")?);
                 }
             }
         }
@@ -342,27 +362,82 @@ fn collect<'a>(objects: &mut [Object<'a>], defs: &HashMap<&'a str, (usize, usize
             match home(o, i) {
                 Some(t) => graph.edge(first[o] + s, t),
                 None => {
-                    if object.symbols.get(i).and_then(Option::as_ref).is_some_and(|x| crate::reach::loader_reads(x.name)) {
+                    let symbol = object.symbols.get(i).and_then(Option::as_ref);
+                    if symbol.is_some_and(|x| crate::reach::loader_reads(x.name)) {
                         graph.root(first[o] + s);
+                    }
+                    if let Some(x) = symbol.filter(|x| explain && x.section == 0 && matches!(x.class, CLASS_EXTERNAL | CLASS_WEAK)) {
+                        graph.ask(first[o] + s, crate::caps::undecorate(x.name, crate::System::Windows));
                     }
                 }
             }
         }
     }
-    let kept = graph.mark();
-    let mut dropped = 0;
-    for (o, object) in objects.iter_mut().enumerate() {
-        for (s, section) in object.sections.iter_mut().enumerate() {
-            if section.zone != Zone::Skip && !kept[first[o] + s] {
-                section.zone = Zone::Skip;
-                dropped += 1;
+    Ok((graph, first))
+}
+
+/// The parsed objects, their processor, and every global definition: name to (object, symbol).
+type Parsed<'a> = (Vec<Object<'a>>, Arch, HashMap<&'a str, (usize, usize)>);
+
+fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
+    let objects = files.iter().map(|f| parse(f)).collect::<Result<Vec<_>, _>>()?;
+    let arch = objects.first().ok_or("no object")?.arch;
+    if objects.iter().any(|o| o.arch != arch) {
+        return Err("the objects are for two processors".into());
+    }
+    let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (o, object) in objects.iter().enumerate() {
+        for (s, symbol) in object.symbols.iter().enumerate() {
+            if let Some(symbol) = symbol {
+                if symbol.class == CLASS_EXTERNAL && symbol.section > 0 {
+                    // r5/Z: a node and its dependencies are one image. A name defined twice
+                    // outside COMDAT sections is two crates that claim one symbol: refused.
+                    let comdat = |o: usize, sec: i32| objects[o].sections.get(sec as usize - 1).is_some_and(|x| x.comdat);
+                    match defs.get(symbol.name) {
+                        Some(&(o2, s2)) => {
+                            let first = objects[o2].symbols[s2].as_ref().map_or(0, |x| x.section);
+                            if !comdat(o, symbol.section) && !comdat(o2, first) {
+                                return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(symbol.name)));
+                            }
+                        }
+                        None => {
+                            defs.insert(symbol.name, (o, s));
+                        }
+                    }
+                }
             }
         }
-        // A `catch` continuation lives in its function: it goes with it.
-        let (sections, symbols) = (&object.sections, &object.symbols);
-        object.ehcont.retain(|&i| symbols.get(i).and_then(Option::as_ref).is_some_and(|x| x.section > 0 && sections[x.section as usize - 1].zone != Zone::Skip));
     }
-    Ok(dropped)
+    Ok((objects, arch, defs))
+}
+
+/// r8/L: the reach graph of a node's objects, read for a person (`reach::Why`): what the load
+/// path builds and drops, with the name of each section and the outside names it asks.
+pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
+    let (objects, _, defs) = parse_all(files)?;
+    let (graph, _) = graph(&objects, &defs, true)?;
+    let mut labels = Vec::new();
+    for (o, object) in objects.iter().enumerate() {
+        // The named symbols of each section, in one pass.
+        let mut by: Vec<Vec<&Symbol>> = vec![Vec::new(); object.sections.len()];
+        for y in object.symbols.iter().flatten().filter(|y| y.section > 0 && !y.name.is_empty()) {
+            if let Some(list) = by.get_mut(y.section as usize - 1) {
+                list.push(y);
+            }
+        }
+        for (i, s) in object.sections.iter().enumerate() {
+            // The section's own symbol (static, the section's name, value 0) names no item.
+            let own = || by[i].iter().copied().filter(|y| !(y.class == CLASS_STATIC && y.name == s.name && y.value == 0));
+            let symbol = own().min_by_key(|y| (y.value, !y.function, y.class != CLASS_EXTERNAL)).map(|y| y.name.to_string());
+            // An MSVC funclet (`?catch$3@?0?<function>@4HA`, `?dtor$`) is a part of its function.
+            let funclet = |n: &str| ["?catch$", "?dtor$", "?filt$", "?fin$"].iter().any(|p| n.starts_with(p));
+            let mut starts: Vec<u32> = own().filter(|y| y.function && !funclet(y.name)).map(|y| y.value).collect();
+            starts.sort_unstable();
+            starts.dedup();
+            labels.push(crate::reach::Label { object: o, section: s.name.to_string(), symbol, functions: starts.len(), code: s.zone == Zone::Text });
+        }
+    }
+    Ok(crate::reach::Why::new(graph, labels))
 }
 
 /// The parsed objects with every section placed: what the image needs before memory exists.
@@ -418,35 +493,8 @@ enum Target {
 
 impl<'a> Plan<'a> {
     pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
-        let mut objects = files.iter().map(|f| parse(f)).collect::<Result<Vec<_>, _>>()?;
-        let arch = objects.first().ok_or("no object")?.arch;
-        if objects.iter().any(|o| o.arch != arch) {
-            return Err("the objects are for two processors".into());
-        }
+        let (mut objects, arch, defs) = parse_all(files)?;
         let pdata_len = pdata_len(arch);
-        let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (o, object) in objects.iter().enumerate() {
-            for (s, symbol) in object.symbols.iter().enumerate() {
-                if let Some(symbol) = symbol {
-                    if symbol.class == CLASS_EXTERNAL && symbol.section > 0 {
-                        // r5/Z: a node and its dependencies are one image. A name defined twice
-                        // outside COMDAT sections is two crates that claim one symbol: refused.
-                        let comdat = |o: usize, sec: i32| objects[o].sections.get(sec as usize - 1).is_some_and(|x| x.comdat);
-                        match defs.get(symbol.name) {
-                            Some(&(o2, s2)) => {
-                                let first = objects[o2].symbols[s2].as_ref().map_or(0, |x| x.section);
-                                if !comdat(o, symbol.section) && !comdat(o2, first) {
-                                    return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(symbol.name)));
-                                }
-                            }
-                            None => {
-                                defs.insert(symbol.name, (o, s));
-                            }
-                        }
-                    }
-                }
-            }
-        }
         // r7/H: only what the entries reach is loaded (`reach`).
         let dropped = collect(&mut objects, &defs)?;
         let (mut outside, mut slots) = (Vec::new(), Vec::new());

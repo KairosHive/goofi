@@ -362,93 +362,8 @@ fn records(bytes: &[u8]) -> Option<Vec<Record>> {
 /// - Thread-local data (`.tdata`, `.tbss`) is kept by the relocations of its accesses
 ///   (`R_X86_64_TLSGD`, `DTPOFF`, `TLSDESC`), as any section.
 fn collect(objects: &mut [Object], globals: &HashMap<&str, (usize, usize)>) -> Result<usize, String> {
-    let mut first = Vec::with_capacity(objects.len());
-    let mut n = 0;
-    for o in objects.iter() {
-        first.push(n);
-        n += o.sections.len();
-    }
-    // The section that defines what a relocation's symbol names, if the image holds it.
-    let home = |o: usize, sym: usize| -> Option<usize> {
-        let s = &objects[o].symbols[sym];
-        let (o, shndx) = if s.shndx != SHN_UNDEF {
-            (o, s.shndx)
-        } else {
-            let &(o2, i2) = globals.get(s.name)?;
-            (o2, objects[o2].symbols[i2].shndx)
-        };
-        (shndx != SHN_ABS && shndx != SHN_UNDEF).then(|| first[o] + shndx as usize)
-    };
-    let mut graph = crate::reach::Graph::new(n);
-    let mut frames: Vec<(usize, usize, Vec<Record>)> = Vec::new();
-    for (o, object) in objects.iter().enumerate() {
-        let base = first[o];
-        let mut parsed: HashMap<usize, Vec<Record>> = HashMap::new();
-        for (i, s) in object.sections.iter().enumerate() {
-            if s.unwind && s.zone != Zone::None {
-                match object.bytes.at(s.off, s.size).ok().and_then(records) {
-                    Some(r) => {
-                        parsed.insert(i, r);
-                    }
-                    None => graph.root(base + i),
-                }
-            }
-            if s.zone != Zone::None && s.flags & SHF_GNU_RETAIN != 0 {
-                graph.root(base + i);
-            }
-            if s.flags & SHF_LINK_ORDER != 0 && s.link < object.sections.len() {
-                graph.edge(base + s.link, base + i);
-            }
-            if s.kind == SHT_GROUP {
-                let words = object.bytes.at(s.off, s.size)?;
-                let members: Vec<usize> = words.chunks_exact(4).skip(1).map(|w| u32::from_le_bytes(w.try_into().unwrap()) as usize).filter(|m| *m < object.sections.len()).collect();
-                for a in &members {
-                    for b in &members {
-                        graph.edge(base + a, base + b);
-                    }
-                }
-            }
-        }
-        for s in &object.symbols {
-            let visible = s.other & 3 == 0 || s.other & 3 == 3;
-            if s.bind != STB_LOCAL && s.shndx != SHN_UNDEF && s.shndx != SHN_ABS && visible && crate::reach::entry(s.name) {
-                graph.root(base + s.shndx as usize);
-            }
-        }
-        for r in &object.relas {
-            let target = home(o, r.sym);
-            if target.is_none() && crate::reach::loader_reads(object.symbols[r.sym].name) {
-                graph.root(base + r.target);
-            }
-            let Some(records) = parsed.get(&r.target) else {
-                if let Some(t) = target {
-                    graph.edge(base + r.target, t);
-                }
-                continue;
-            };
-            let Some(t) = target else { continue };
-            let Some(rec) = records.iter().find(|q| r.offset >= q.start && r.offset < q.start + q.len) else { continue };
-            // An FDE's function: the relocation at `pc_begin`.
-            let fde_of = |rec: &Record| object.relas.iter().find(|q| q.target == r.target && q.offset == rec.start + 8).and_then(|q| home(o, q.sym));
-            match rec.cie {
-                Some(_) if r.offset == rec.start + 8 => {}
-                Some(_) => {
-                    if let Some(f) = fde_of(rec) {
-                        graph.edge(f, t);
-                    }
-                }
-                // A CIE's relocation (the personality): kept by every function whose FDE uses it.
-                None => {
-                    for fde in records.iter().filter(|q| q.cie == Some(rec.start)) {
-                        if let Some(f) = fde_of(fde) {
-                            graph.edge(f, t);
-                        }
-                    }
-                }
-            }
-        }
-        frames.extend(parsed.into_iter().map(|(i, r)| (o, i, r)));
-    }
+    let (graph, first, frames) = graph(objects, globals, false)?;
+    let home = |o: usize, sym: usize| home(objects, &first, globals, o, sym);
     let kept = graph.mark();
 
     // Each `.eh_frame`: the FDEs of kept functions, and the CIEs they use, in their order.
@@ -506,6 +421,188 @@ fn collect(objects: &mut [Object], globals: &HashMap<&str, (usize, usize)>) -> R
     Ok(dropped)
 }
 
+/// The section that defines what symbol `sym` of object `o` names, if the image holds it.
+/// `first`: the graph number of each object's section 0.
+fn home(objects: &[Object], first: &[usize], globals: &HashMap<&str, (usize, usize)>, o: usize, sym: usize) -> Option<usize> {
+    let s = &objects[o].symbols[sym];
+    let (o, shndx) = if s.shndx != SHN_UNDEF {
+        (o, s.shndx)
+    } else {
+        let &(o2, i2) = globals.get(s.name)?;
+        (o2, objects[o2].symbols[i2].shndx)
+    };
+    (shndx != SHN_ABS && shndx != SHN_UNDEF).then(|| first[o] + shndx as usize)
+}
+
+/// The FDE records of each parsed `.eh_frame`: (object, section, records).
+type Frames = Vec<(usize, usize, Vec<Record>)>;
+
+/// The reach graph of `objects` (see `collect`), the graph number of each object's section 0,
+/// and the parsed `.eh_frame` records. `explain`: also record which section names each outside
+/// name (r8/L, `why`).
+fn graph(objects: &[Object], globals: &HashMap<&str, (usize, usize)>, explain: bool) -> Result<(crate::reach::Graph, Vec<usize>, Frames), String> {
+    use crate::reach::Via;
+    let mut first = Vec::with_capacity(objects.len());
+    let mut n = 0;
+    for o in objects.iter() {
+        first.push(n);
+        n += o.sections.len();
+    }
+    let home = |o: usize, sym: usize| home(objects, &first, globals, o, sym);
+    // An outside name a relocation's symbol names: undefined here and in every object.
+    let outside = |o: usize, sym: usize| {
+        let s = &objects[o].symbols[sym];
+        (s.shndx == SHN_UNDEF && !s.name.is_empty() && !globals.contains_key(s.name)).then(|| crate::caps::undecorate(s.name, crate::System::Linux))
+    };
+    let mut graph = if explain { crate::reach::Graph::explaining(n) } else { crate::reach::Graph::new(n) };
+    let mut frames: Frames = Vec::new();
+    for (o, object) in objects.iter().enumerate() {
+        let base = first[o];
+        let mut parsed: HashMap<usize, Vec<Record>> = HashMap::new();
+        for (i, s) in object.sections.iter().enumerate() {
+            if s.unwind && s.zone != Zone::None {
+                match object.bytes.at(s.off, s.size).ok().and_then(records) {
+                    Some(r) => {
+                        parsed.insert(i, r);
+                    }
+                    None => graph.root(base + i),
+                }
+            }
+            if s.zone != Zone::None && s.flags & SHF_GNU_RETAIN != 0 {
+                graph.root(base + i);
+            }
+            if s.flags & SHF_LINK_ORDER != 0 && s.link < object.sections.len() {
+                graph.link(base + s.link, base + i, Via::Group);
+            }
+            if s.kind == SHT_GROUP {
+                let words = object.bytes.at(s.off, s.size)?;
+                let members: Vec<usize> = words.chunks_exact(4).skip(1).map(|w| u32::from_le_bytes(w.try_into().unwrap()) as usize).filter(|m| *m < object.sections.len()).collect();
+                for a in &members {
+                    for b in &members {
+                        graph.link(base + a, base + b, Via::Group);
+                    }
+                }
+            }
+        }
+        for s in &object.symbols {
+            let visible = s.other & 3 == 0 || s.other & 3 == 3;
+            if s.bind != STB_LOCAL && s.shndx != SHN_UNDEF && s.shndx != SHN_ABS && visible && crate::reach::entry(s.name) {
+                graph.entry(base + s.shndx as usize);
+            }
+        }
+        for r in &object.relas {
+            let target = home(o, r.sym);
+            if target.is_none() && crate::reach::loader_reads(object.symbols[r.sym].name) {
+                graph.root(base + r.target);
+            }
+            let Some(records) = parsed.get(&r.target) else {
+                match target {
+                    Some(t) => graph.edge(base + r.target, t),
+                    None => {
+                        if let Some(name) = explain.then(|| outside(o, r.sym)).flatten() {
+                            graph.ask(base + r.target, name);
+                        }
+                    }
+                }
+                continue;
+            };
+            let Some(rec) = records.iter().find(|q| r.offset >= q.start && r.offset < q.start + q.len) else { continue };
+            // An FDE's function: the relocation at `pc_begin`.
+            let fde_of = |rec: &Record| object.relas.iter().find(|q| q.target == r.target && q.offset == rec.start + 8).and_then(|q| home(o, q.sym));
+            let name = explain.then(|| outside(o, r.sym)).flatten();
+            let keep = |graph: &mut crate::reach::Graph, f: usize| match (target, name) {
+                (Some(t), _) => graph.link(f, t, Via::Unwind),
+                (None, Some(name)) => graph.ask(f, name),
+                (None, None) => {}
+            };
+            match rec.cie {
+                Some(_) if r.offset == rec.start + 8 => {}
+                Some(_) => {
+                    if let Some(f) = fde_of(rec) {
+                        keep(&mut graph, f);
+                    }
+                }
+                // A CIE's relocation (the personality): kept by every function whose FDE uses it.
+                None => {
+                    for fde in records.iter().filter(|q| q.cie == Some(rec.start)) {
+                        if let Some(f) = fde_of(fde) {
+                            keep(&mut graph, f);
+                        }
+                    }
+                }
+            }
+        }
+        frames.extend(parsed.into_iter().map(|(i, r)| (o, i, r)));
+    }
+    Ok((graph, first, frames))
+}
+
+/// The parsed objects, their processor, and every global definition: name to (object, symbol).
+type Parsed<'a> = (Vec<Object<'a>>, Arch, HashMap<&'a str, (usize, usize)>);
+
+fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
+    let mut arch = None;
+    let mut objects = Vec::with_capacity(files.len());
+    for f in files {
+        let (o, a) = parse(f, arch)?;
+        arch = Some(a);
+        objects.push(o);
+    }
+    let arch = arch.ok_or("no object")?;
+
+    // 1. Bind every relocation's symbol: its own object's definition, else another object's
+    // global one, else a name to find outside. (A symbol two units both define, such as the
+    // personality reference LLVM adds to each, is the same thing twice; each keeps its own.)
+    let mut globals: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (o, object) in objects.iter().enumerate() {
+        for (i, s) in object.symbols.iter().enumerate() {
+            if s.bind != STB_LOCAL && s.shndx != SHN_UNDEF && !s.name.is_empty() {
+                // r5/Z: the objects of several crates (a node and its dependencies) are one
+                // image. A strong name defined twice is two crates that claim one symbol
+                // (`#[no_mangle]` in a dependency, or one crate given twice): refused, as a
+                // linker refuses it. A weak name (LLVM's personality reference) is the same
+                // thing twice, and the first is kept.
+                match globals.get(s.name) {
+                    Some(&(o2, i2)) if s.bind != STB_WEAK && objects[o2].symbols[i2].bind != STB_WEAK => {
+                        return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(s.name)));
+                    }
+                    Some(_) => {}
+                    None => {
+                        globals.insert(s.name, (o, i));
+                    }
+                }
+            }
+        }
+    }
+    Ok((objects, arch, globals))
+}
+
+/// r8/L: the reach graph of a node's objects, read for a person (`reach::Why`): what the load
+/// path builds and drops, with the name of each section and the outside names it asks.
+pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
+    let (objects, _, globals) = parse_all(files)?;
+    let (graph, _, _) = graph(&objects, &globals, true)?;
+    let mut labels = Vec::new();
+    for (o, object) in objects.iter().enumerate() {
+        // The named symbols of each section, in one pass.
+        let mut by: Vec<Vec<&Symbol>> = vec![Vec::new(); object.sections.len()];
+        for y in object.symbols.iter().filter(|y| y.shndx != SHN_UNDEF && y.kind != STT_SECTION && y.kind != STT_FILE && !y.name.is_empty()) {
+            if let Some(list) = by.get_mut(y.shndx as usize) {
+                list.push(y);
+            }
+        }
+        for (i, s) in object.sections.iter().enumerate() {
+            let own = || by[i].iter().copied();
+            let symbol = own().min_by_key(|y| (y.value, y.kind != STT_FUNC, y.bind == STB_LOCAL)).map(|y| y.name.to_string());
+            let mut starts: Vec<usize> = own().filter(|y| y.kind == STT_FUNC).map(|y| y.value).collect();
+            starts.sort_unstable();
+            starts.dedup();
+            labels.push(crate::reach::Label { object: o, section: s.name.to_string(), symbol, functions: starts.len(), code: s.flags & SHF_EXECINSTR != 0 });
+        }
+    }
+    Ok(crate::reach::Why::new(graph, labels))
+}
+
 /// The parsed objects with every section placed: what the image needs before memory exists.
 pub struct Plan<'a> {
     pub arch: Arch,
@@ -549,40 +646,8 @@ pub struct Linked {
 
 impl<'a> Plan<'a> {
     pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
-        let mut arch = None;
-        let mut objects = Vec::with_capacity(files.len());
-        for f in files {
-            let (o, a) = parse(f, arch)?;
-            arch = Some(a);
-            objects.push(o);
-        }
-        let arch = arch.ok_or("no object")?;
+        let (mut objects, arch, globals) = parse_all(files)?;
         let pair_len = if arch == Arch::X86_64 { 16 } else { 32 };
-
-        // 1. Bind every relocation's symbol: its own object's definition, else another object's
-        // global one, else a name to find outside. (A symbol two units both define, such as the
-        // personality reference LLVM adds to each, is the same thing twice; each keeps its own.)
-        let mut globals: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (o, object) in objects.iter().enumerate() {
-            for (i, s) in object.symbols.iter().enumerate() {
-                if s.bind != STB_LOCAL && s.shndx != SHN_UNDEF && !s.name.is_empty() {
-                    // r5/Z: the objects of several crates (a node and its dependencies) are one
-                    // image. A strong name defined twice is two crates that claim one symbol
-                    // (`#[no_mangle]` in a dependency, or one crate given twice): refused, as a
-                    // linker refuses it. A weak name (LLVM's personality reference) is the same
-                    // thing twice, and the first is kept.
-                    match globals.get(s.name) {
-                        Some(&(o2, i2)) if s.bind != STB_WEAK && objects[o2].symbols[i2].bind != STB_WEAK => {
-                            return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(s.name)));
-                        }
-                        Some(_) => {}
-                        None => {
-                            globals.insert(s.name, (o, i));
-                        }
-                    }
-                }
-            }
-        }
         // r7/H: only what the entries reach is loaded (`reach`).
         let dropped = collect(&mut objects, &globals)?;
         let mut outside: Vec<(&str, bool)> = Vec::new();

@@ -634,6 +634,49 @@ pub fn imports(objects: &[&[u8]]) -> Result<(System, Vec<String>), String> {
     }
 }
 
+/// r8/L: the reach graph of one node's objects with the path to every kept section and the
+/// outside names each one asks (see `reach::Why`). It parses the objects again: a refusal and
+/// `capscan --why` read it; a load that is not refused never builds it.
+pub fn why(objects: &[&[u8]]) -> Result<crate::reach::Why, String> {
+    let head = objects.first().map(|f| f.get(..4).unwrap_or(&[])).ok_or("no object")?;
+    if head == b"\x7fELF" {
+        crate::elf::why(objects)
+    } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
+        crate::macho::why(objects)
+    } else {
+        crate::coff::why(objects)
+    }
+}
+
+/// r8/L: why the objects ask for each class `grant` does not hold: for the first name the
+/// refusal shows of each missing need of `report` (the objects' own), the shortest chain from an
+/// entry of the node to it. One line, or empty when the objects cannot be read again.
+pub fn because(objects: &[&[u8]], report: &Report, grant: Caps) -> String {
+    let Ok(why) = why(objects) else { return String::new() };
+    let mut readable_of: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+    for bare in why.names() {
+        readable_of.entry(readable(bare)).or_insert(bare);
+    }
+    let lines: Vec<String> = report
+        .needs
+        .values()
+        .filter(|(c, _)| !grant.meets(*c))
+        .filter_map(|(c, names)| {
+            let first = names.first()?;
+            let what = if c.iter().count() == 1 { c.to_string() } else { format!("one of {c}") };
+            Some(match readable_of.get(first).and_then(|bare| why.chain(bare)) {
+                Some(chain) => format!("why {what}: {}", chain.line()),
+                None => format!("why {what}: no kept section names `{}`", crate::reach::short(first)),
+            })
+        })
+        .collect();
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!(". {}", lines.join("; "))
+    }
+}
+
 /// The linker-directive rule of every format (see `directives`): refuse an object that asks a
 /// linker for a library or an option.
 pub fn directives(objects: &[&[u8]]) -> Result<(), String> {
@@ -671,7 +714,8 @@ pub fn check(objects: &[&[u8]], rt: &crate::Runtime, grant: Caps) -> Result<Repo
         _ => {}
     }
     match report.refusal(grant) {
-        Some(why) => Err(why),
+        // r8/L: the chains are read on a refusal only.
+        Some(refusal) => Err(format!("{refusal}{}", because(objects, &report, grant))),
         None => Ok(report),
     }
 }
@@ -835,5 +879,22 @@ mod tests {
         assert_eq!(r.caps(), Caps::of(Class::Files));
         assert!(r.refusal(Caps::of(Class::Network)).is_none());
         assert!(r.refusal(Caps::of(Class::Time)).is_some());
+    }
+
+    /// r8/L: the refusal says why, on the three formats and the two processors: the chain from
+    /// the entry to the name, and nothing for a name of a dropped section.
+    #[test]
+    fn refusal_says_why() {
+        for t in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-apple-darwin", "aarch64-apple-darwin"] {
+            let bytes = crate::directives::fixture(&format!("reach-{t}.o"));
+            let why = super::why(&[&bytes]).unwrap();
+            let chain = why.chain("kept_import").unwrap_or_else(|| panic!("{t}: no chain"));
+            assert_eq!(chain.root, crate::reach::Root::Entry, "{t}");
+            assert_eq!(chain.line(), "probe_entry -> `kept_import`", "{t}");
+            assert!(why.chain("dropped_import").is_none(), "{t}: a dropped section asks nothing");
+            let report = inspect(&[&bytes]).unwrap();
+            assert_eq!(because(&[&bytes], &report, Caps::NONE), ". why system: probe_entry -> `kept_import`", "{t}");
+            assert_eq!(because(&[&bytes], &report, Caps::of(Class::System)), "", "{t}");
+        }
     }
 }
