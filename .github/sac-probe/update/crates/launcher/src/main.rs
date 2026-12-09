@@ -1,20 +1,18 @@
 //! `goofi`: the launcher. It is the one stable program of an install: PATH, the Start menu and
 //! the desktop entry name it. It reads the pointer, starts that version with its own arguments
 //! and streams, and returns the version's exit code. It starts the version again when the
-//! version asks for it, and it is the judge of a trial: a new version becomes current only after
-//! it reported ready; else the launcher goes back and says why.
+//! version asks for it, and it watches a trial: a new version becomes current when it reported
+//! ready. The launcher goes back, and says why, only when it saw the version end or stay silent
+//! without that report. A launcher that dies in a trial decides nothing: the next start reads
+//! the records again.
 
 use std::ffi::OsString;
-use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use goofi_update::layout::{exe, Lock, ROOT_ENV};
-use goofi_update::update::{abandon, adopt, commit, install, plan, uninstall, Start, PROGRAM};
+use goofi_update::update::{abandon, adopt, install, plan, settle, uninstall, Settled, Start, PROGRAM};
 use goofi_update::{fault, Root, LAUNCHER, RESTART};
-
-/// The file a version creates when it serves: the launcher names it in this variable.
-const READY_ENV: &str = "GOOFI_READY_FILE";
 
 /// How long a trial waits for the ready file, in seconds: this variable, else 60.
 const TRIAL_ENV: &str = "GOOFI_TRIAL_SECONDS";
@@ -62,14 +60,8 @@ mod signals {
     pub fn child(_pid: u32) {}
 }
 
-fn spawn(root: &Root, version: &str, args: &[OsString], ready: Option<&Path>) -> std::io::Result<Child> {
-    let mut command = Command::new(root.version(version).join(exe(PROGRAM)));
-    command.args(args).env(ROOT_ENV, root.dir());
-    match ready {
-        Some(ready) => command.env(READY_ENV, ready),
-        None => command.env_remove(READY_ENV),
-    };
-    let child = command.spawn()?;
+fn spawn(root: &Root, version: &str, args: &[OsString]) -> std::io::Result<Child> {
+    let child = Command::new(root.version(version).join(exe(PROGRAM))).args(args).env(ROOT_ENV, root.dir()).spawn()?;
     signals::child(child.id());
     Ok(child)
 }
@@ -93,29 +85,36 @@ fn finish(mut child: Child) -> Outcome {
     }
 }
 
-/// Start `version` on trial. It is committed when its ready file appears; if it ends first, or
-/// stays silent past the deadline, it is abandoned and the launcher starts `from` again.
+/// Start `version` on trial and watch it. The version itself writes the ready mark; this
+/// launcher makes it current as soon as the mark is there. If the version ends first, or stays
+/// silent past the deadline, it is abandoned and the launcher starts `from` again, unless the
+/// records say that it reported ready.
 fn trial(root: &Root, version: &str, from: &str, lock: Lock, args: &[OsString]) -> Outcome {
-    let back = |reason: &str| {
-        abandon(root, version, reason);
-        eprintln!("goofi: version {version} did not start: {reason}. goofi went back to version {from}.");
-        Outcome::Again
+    let back = |reason: &str| match abandon(root, version, reason, &lock) {
+        Ok(abandoned) => {
+            if abandoned {
+                eprintln!("goofi: version {version} did not start: {reason}. goofi went back to version {from}.");
+            }
+            Outcome::Again
+        }
+        Err(e) => {
+            eprintln!("goofi: version {version} did not start: {reason}. goofi cannot write to its install folder {}: {e}", root.dir().display());
+            Outcome::Exit(70)
+        }
     };
-    let _ = std::fs::create_dir_all(root.run());
-    let ready = root.run().join(format!("ready.{}", std::process::id()));
-    let _ = std::fs::remove_file(&ready);
     fault::kill_point("trial-begun");
-    let mut child = match spawn(root, version, args, Some(&ready)) {
+    let mut child = match spawn(root, version, args) {
         Ok(child) => child,
         Err(e) => return back(&format!("the system refused to run it ({e})")),
     };
+    fault::kill_point("trial-spawned");
     let seconds = std::env::var(TRIAL_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(60);
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
-        if ready.exists() {
-            let _ = std::fs::remove_file(&ready);
-            if let Err(e) = commit(root, version, from, &lock) {
-                root.log(&format!("commit {version}: {e}"));
+        if root.ready().as_deref() == Some(version) {
+            fault::kill_point("ready-seen");
+            if let Settled::Unwritten { error, .. } = settle(root, &lock) {
+                eprintln!("goofi: version {version} runs, but goofi could not write that it is the current version: {error}. goofi tries again at its next start.");
             }
             drop(lock);
             return finish(child);
@@ -195,13 +194,14 @@ fn main() {
         std::process::exit(code);
     }
     mark_running();
+    fault::own_ready();
     // The rule of goofi's own `main`: no argument, or a flag first, serves; a bare word is a
     // command for a running server. Only a serve start tries a pending version.
     let serve = args.first().is_none_or(|a| a.to_string_lossy().starts_with('-'));
     signals::install();
     loop {
         let outcome = match plan(&root, serve) {
-            Ok(Start::Plain { version }) => match spawn(&root, &version, &args, None) {
+            Ok(Start::Plain { version }) => match spawn(&root, &version, &args) {
                 Ok(child) => finish(child),
                 Err(e) => {
                     eprintln!("goofi: cannot start version {version}: {e}");

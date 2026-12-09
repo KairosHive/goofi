@@ -50,9 +50,6 @@ pub struct Pending {
     pub version: String,
     /// The version that was current when this one was staged: the way back.
     pub from: String,
-    /// How many trial starts were begun. A launcher that dies in a trial leaves this above zero.
-    #[serde(default)]
-    pub attempts: u32,
 }
 
 /// Who installed goofi and owns its files. Written once by the installer.
@@ -91,13 +88,35 @@ impl Default for Receipt {
     }
 }
 
-/// A version that was tried and did not come up. The button shows it; `check` does not offer
-/// that version again.
+/// What went wrong with a version on trial.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// It did not come up: its tree is removed, and `check` does not offer that version again.
+    Abandoned,
+    /// It serves, and goofi could not write that it is current. Nothing is removed; every holder
+    /// of the lock tries the write again.
+    Commit,
+}
+
+/// The last failure of an update. The button shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub version: String,
+    pub kind: FailureKind,
     pub reason: String,
     pub at: u64,
+}
+
+impl Failure {
+    /// The sentence for the user.
+    pub fn message(&self) -> String {
+        let Failure { version, reason, .. } = self;
+        match self.kind {
+            FailureKind::Abandoned => format!("Version {version} did not start: {reason}. goofi went back to the version before it"),
+            FailureKind::Commit => format!("Version {version} runs, but goofi could not write that it is the current version: {reason}. goofi tries again at its next start"),
+        }
+    }
 }
 
 /// One running session, as its record spells it.
@@ -208,6 +227,14 @@ impl Root {
         self.json("install.json").unwrap_or_default()
     }
 
+    /// The version on trial that reported that it serves.
+    pub fn ready(&self) -> Option<String> {
+        if let Some(mark) = fault::private_ready(self) {
+            return fs::read_to_string(mark).ok().map(|text| text.trim().to_string());
+        }
+        self.line("ready")
+    }
+
     pub fn failure(&self) -> Option<Failure> {
         self.json("update-error.json")
     }
@@ -228,8 +255,19 @@ impl Root {
         remove_if_present(&self.0.join("next.json"))
     }
 
-    pub fn set_failure(&self, version: &str, reason: &str) -> io::Result<()> {
-        let failure = Failure { version: version.into(), reason: reason.into(), at: now() };
+    pub fn set_ready(&self, version: &str) -> io::Result<()> {
+        if let Some(mark) = fault::private_ready(self) {
+            return fs::write(mark, version);
+        }
+        write_whole(&self.0.join("ready"), format!("{version}\n").as_bytes())
+    }
+
+    pub fn clear_ready(&self) -> io::Result<()> {
+        remove_if_present(&self.0.join("ready"))
+    }
+
+    pub fn set_failure(&self, version: &str, kind: FailureKind, reason: &str) -> io::Result<()> {
+        let failure = Failure { version: version.into(), kind, reason: reason.into(), at: now() };
         write_whole(&self.0.join("update-error.json"), &serde_json::to_vec_pretty(&failure)?)
     }
 
@@ -305,6 +343,7 @@ pub fn now() -> u64 {
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
+    fault::fail_point(&format!("remove-{}", path.file_name().unwrap_or_default().to_string_lossy()))?;
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -323,11 +362,13 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut part = path.as_os_str().to_owned();
     part.push(format!(".{}.part", std::process::id()));
     let part = PathBuf::from(part);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let done = (|| {
+        fault::fail_point(&format!("write-{name}"))?;
         let mut file = File::create(&part)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        fault::kill_point(&format!("part-{}", path.file_name().unwrap_or_default().to_string_lossy()));
+        fault::kill_point(&format!("part-{name}"));
         rename(&part, path)?;
         sync_dir(path.parent().unwrap_or(Path::new(".")))
     })();

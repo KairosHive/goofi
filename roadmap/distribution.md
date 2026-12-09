@@ -412,9 +412,27 @@ The design keeps that.
 - `apply` downloads a manifest and its detached minisign signature, checks the signature before
   it parses the manifest, refuses an older version, checks each archive and each unpacked file,
   and starts the new program once with `--probe`. The running version is not touched.
-- The launcher tries the new version at the next serve start. The version becomes current when
-  it reports ready. If it ends or stays silent, the launcher starts the version before and the
-  page says why. The user can go back one version.
+- The launcher tries the new version at the next serve start. The version writes a ready mark
+  in the install root when its server is bound, before its first answer. From that write the
+  version is kept: every holder of the update lock first makes a marked version current. No
+  kill, crash or second start after the mark loses the version or removes its tree.
+- The launcher goes back to the version before only when it saw the process that it started
+  end, or stay silent for 60 s, with no ready mark. It writes its reason first and reads the
+  mark after; the version writes the mark first and reads the reason after, and a version that
+  reads the reason does not serve. So a version that serves is never the one that is removed.
+  The page shows the reason. A launcher that dies in a trial decides nothing and counts
+  nothing: the next start tries the version again. The user can go back one version.
+- A commit that cannot be written is shown on the page with its reason. The version serves, and
+  each start tries the write again.
+- One code path on every OS. Two facts of the OS stay: a rename waits on Windows when a scanner
+  holds the file, and a directory entry is flushed on Unix only.
+- Measured with the prototype. The protocol before (a ready file for one launcher, a count of
+  trial starts) lost the update when a version outlived its launcher and goofi started again:
+  8 of 80 cycles on Windows x64, and 5 of 5 in a fixture on Linux, macOS, Windows x64 and
+  Windows on Arm. This protocol holds that fixture 5 of 5 on each, and 40 of 40 cycles in which
+  the version outlived its launcher. A kill at each point of apply, staging, trial, commit and
+  cleanup (29 cases) leaves a whole install, 5 of 5 on the four systems; three defects put in
+  on purpose fail 5 of 5.
 - A pointer is written beside itself and renamed in. A tree gets its name by one rename after
   its files are checked. One lock serves download, staging, trial and cleanup.
 - The launcher is replaced by rename after a SHA-256 check from the signed manifest.
@@ -581,11 +599,14 @@ Release and install:
 - The refusal message for VST3, ASIO and Python imports; a fixture under the stand-in.
 - The `goofi-devices` rule and packages; a VM test with a seat session.
 - `goofi open`, the GUI-subsystem entry on Windows, the `.desktop` file, the Quit op.
-- **A lost update (in work).** One run on Windows x64, from a standard account: in 2 of 5
-  cycles goofi served the new version, and afterwards the old one was current and the new
-  tree was gone. Not seen in the next run or on Arm. The trial start must hold this rule:
-  once a version reported ready, no kill at any later point loses it. To do: the cause with a
-  fixture, the fix, the kill-point matrix on every OS.
+- **The update trial, open items (in work).** A Ctrl-C before ready on Unix abandons a good
+  version: a launcher that got a stop request must not judge the trial. A version that cannot
+  get its port is abandoned: a refusal of the environment is not a verdict and needs an exit
+  code of its own. With no count of starts, a version that takes the machine down before it is
+  ready is tried at each start: an op must remove the pending version. A record that cannot be
+  read is taken for absent: the read must tell absent from refused. No test covers a power
+  loss, and Windows does not flush the directory entry of a renamed pointer. The install doors
+  were not run again with this protocol.
 - `open` of the first prototype app failed on the hosted Mac also without the quarantine
   mark. Not reproduced on fresh copies (5 of 5 open). Seen once in 5: an open right after a
   refused open of the quarantined copy fails ("waiting for gatekeeper approval"). The cause

@@ -11,8 +11,9 @@ name: Doors probe
 # `matrix` kills a process at every kill point of an update, on each OS, five times, and reads
 # the settled state. The doors themselves (windows.ps1, mac.sh, linux.sh) are measured and not
 # run here any more.
-# The change to the prototype is the patch .github/doors-probe/update.patch: a job applies it to
-# a copy of the prototype before the build.
+# The change to the prototype is merged in .github/sac-probe/update. The patch
+# .github/doors-probe/update.patch is that change: `matrix` takes it out of one copy (-R) to
+# build the prototype as it was, the control.
 # Removed when the study ends; its findings are in roadmap/distribution.md.
 on:
   push:
@@ -46,10 +47,6 @@ jobs:
         run: |
           rm -rf ../update-copy
           cp -R .github/sac-probe/update ../update-copy
-          if [ "${{ matrix.variant }}" = patched ]; then
-            patch="$PWD/.github/doors-probe/update.patch"
-            (cd ../update-copy && git apply -p4 --verbose "$patch")
-          fi
       - name: Build the update prototype
         shell: pwsh
         run: |
@@ -79,13 +76,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - name: Copy the update prototype twice and apply the patch to one copy
+      - name: Copy the update prototype twice and take the patch out of one copy
         run: |
           rm -rf ../update-copy ../update-head
           cp -R .github/sac-probe/update ../update-head
           cp -R .github/sac-probe/update ../update-copy
           patch="$PWD/.github/doors-probe/update.patch"
-          (cd ../update-copy && git apply -p4 "$patch")
+          (cd ../update-head && git apply -R -p4 "$patch")
       - name: Build both with the faults feature
         run: |
           faults=goofi-launcher/faults,goofi-app/faults

@@ -15,7 +15,7 @@
 #   <app>\versions\<v>\goofi-app.exe   the program of a version, signed before it is packed;
 #                                  an update writes it to <app>\staging\goofi-<v>.<pid>.tmp\
 #                                  first, then renames that folder to <app>\versions\<v>
-# Nothing else is a PE file: current, previous, next.json, install.json, update-error.json,
+# Nothing else is a PE file: current, previous, next.json, ready, install.json, update-error.json,
 # update.lock, tree.json, asset.txt, log\update.log, run\<pid>.json, run\<pid>.alive, and in
 # <app>\staging the downloaded archives (*.part, *.archive). No update writes to %TEMP%.
 

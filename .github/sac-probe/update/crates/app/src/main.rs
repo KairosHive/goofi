@@ -63,7 +63,7 @@ document.getElementById('update').onclick = async () => {
 		if (v && v.version !== '@VERSION@') { clearInterval(wait); location.reload(); }
 	}, 300);
 };
-fetch('/api/update/status').then(r => r.json()).then(s => { if (s.last_failure) say('Version ' + s.last_failure.version + ' did not start: ' + s.last_failure.reason); });
+fetch('/api/update/status').then(r => r.json()).then(s => { if (s.failure_message) say(s.failure_message); });
 </script>"#;
 
 /// Leave so that the launcher starts again: the answer is on the wire first, and the session's
@@ -106,6 +106,7 @@ fn handle(app: &App, mut stream: TcpStream) {
         ("GET", "/api/update/status") => {
             let mut status = serde_json::to_value(update::status(&app.root)).unwrap_or(Value::Null);
             status["version"] = json!(app.version);
+            status["failure_message"] = json!(app.root.failure().map(|f| f.message()));
             status["recording"] = json!(app.recording.load(Ordering::Relaxed));
             json_out(&mut stream, &status)
         }
@@ -159,7 +160,7 @@ fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
         }
     }
     // The version before this one may still hold the port for an instant.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + update::PORT_WAIT;
     let listener = loop {
         match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => break listener,
@@ -171,9 +172,11 @@ fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
         }
     };
     *app.session.lock().expect("the session slot") = app.root.hold_session(&app.version, port).ok();
-    // Ready means: the server is bound and answers. The launcher commits a trial on this file.
-    if let Some(ready) = std::env::var_os("GOOFI_READY_FILE") {
-        let _ = std::fs::write(ready, &app.version);
+    // Ready means: the server is bound. The report is on the disk before the first answer, so
+    // a version that answered is a version that is kept. One that cannot report does not serve.
+    if let Err(e) = update::ready(&app.root, &app.version) {
+        eprintln!("goofi-app {} does not serve: {e}", app.version);
+        return 73;
     }
     eprintln!("goofi-app {} serves http://127.0.0.1:{port}/ (pid {})", app.version, std::process::id());
     let app = Arc::new(app);

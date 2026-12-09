@@ -2,7 +2,7 @@
 # A proof, not the product: small, blocking, no async runtime.
 [workspace]
 resolver = "2"
-members = ["crates/update", "crates/launcher", "crates/app", "crates/mkrelease"]
+members = ["crates/update", "crates/launcher", "crates/app", "crates/mkrelease", "crates/matrix"]
 
 [workspace.package]
 version = "0.1.0"

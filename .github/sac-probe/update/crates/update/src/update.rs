@@ -1,7 +1,11 @@
-//! The update steps: `check`, `download`, `apply`, `rollback` for the running version, and
-//! `plan`, `commit`, `abandon` for the launcher. `apply` never touches the running version: it
-//! adds a tree and writes `next.json`. The switch happens in the launcher, at a serve start, as
-//! a trial: the new version becomes `current` only after it reported ready.
+//! The update steps: `check`, `download`, `apply`, `rollback` and `ready` for the running
+//! version, and `plan`, `settle`, `abandon` for the launcher. `apply` never touches the running
+//! version: it adds a tree and writes `next.json`. The switch happens at a serve start, as a
+//! trial: the new version becomes `current` only after it reported ready.
+//!
+//! The report is a record, not a message to one process: the version writes the `ready` mark,
+//! and `settle` makes a marked version current. Every holder of the lock settles first, so a
+//! version that reported ready stays, whichever process dies after the mark is written.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -12,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::fault;
-use crate::layout::{exe, rename, Failure, Lock, Pending, Refusal, Root, SessionRecord};
+use crate::layout::{exe, rename, Failure, FailureKind, Lock, Pending, Refusal, Root, SessionRecord};
 use crate::manifest::{self, verify_archive, verify_tree, Artifact, Kind, Manifest};
 use crate::{fetch, stage};
 
@@ -22,9 +26,9 @@ pub const URL_ENV: &str = "GOOFI_UPDATE_URL";
 /// The program inside a version tree that the launcher starts.
 pub const PROGRAM: &str = "goofi-app";
 
-/// How many trial starts a version gets before the launcher goes back. The second one exists
-/// for a launcher that died in the first trial through no fault of the version.
-pub const TRIALS: u32 = 2;
+/// How long a version waits for its port at a start: the version before it may still hold the
+/// port for an instant. After that the version ends.
+pub const PORT_WAIT: Duration = Duration::from_secs(10);
 
 /// A manifest that passed its signature and the admission checks, and where it came from.
 pub struct Offer {
@@ -103,7 +107,7 @@ pub fn check(root: &Root) -> Result<Check, Refusal> {
     if version == installed {
         return Ok(Check::UpToDate { installed });
     }
-    if let Some(failure) = root.failure().filter(|f| f.version == version) {
+    if let Some(failure) = root.failure().filter(|f| f.version == version && f.kind == FailureKind::Abandoned) {
         return Err(Refusal::new("failed_before", format!("version {version} did not start on this machine ({}); goofi stays on {installed} until a newer version is published", failure.reason)));
     }
     let staged = root.pending().is_some_and(|p| p.version == version);
@@ -221,7 +225,7 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
     if receipt.manager != "self" {
         return Err(Refusal::new("managed", format!("{} installed goofi and updates it: {}", receipt.manager, receipt.upgrade_command)));
     }
-    let lock = root.try_lock()?;
+    let lock = locked(root)?;
     let from = installed(root)?;
     let offer = offer(root)?;
     let version = offer.manifest.version.clone();
@@ -232,7 +236,7 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
         return Ok(Applied { version, from });
     }
     place(root, &offer, &lock)?;
-    root.set_pending(&Pending { version: version.clone(), from: from.clone(), attempts: 0 }).map_err(Refusal::io("name the version to start next"))?;
+    name_next(root, &version, &from)?;
     fault::kill_point("pending-written");
     sweep_staging(root);
     root.log(&format!("apply {version}: staged over {from}"));
@@ -261,16 +265,14 @@ pub fn install(root: &Root, pin: Option<&str>) -> Result<Applied, Refusal> {
 /// next serve start, with the trial and the way back of an update. Over a newer one nothing
 /// changes: goofi does not go back because an old installer ran.
 pub fn adopt(root: &Root, version: &str) -> Result<Applied, Refusal> {
-    let _lock = root.try_lock()?;
+    let _lock = locked(root)?;
     whole(root, version)?;
     probe(root, version)?;
     let parse = |v: &str| semver::Version::parse(v).map_err(|e| Refusal::new("manifest", format!("version `{v}`: {e}")));
     let from = root.current().filter(|c| root.version(c).join(exe(PROGRAM)).is_file());
     match &from {
         None => root.set_current(version).map_err(Refusal::io("name the installed version"))?,
-        Some(from) if parse(version)? > parse(from)? => {
-            root.set_pending(&Pending { version: version.to_string(), from: from.clone(), attempts: 0 }).map_err(Refusal::io("name the version to start next"))?;
-        }
+        Some(from) if parse(version)? > parse(from)? => name_next(root, version, from)?,
         // The installer wrote its own version into the Apps list: say the true one again.
         Some(from) => displayed_version(root, from),
     }
@@ -288,7 +290,7 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
         return Err(Refusal::new("running", format!("goofi runs (process {}); close it first. Nothing was removed", running.join(", "))));
     }
     // The pointers go first: from here on the folder is no install, whatever is left of it.
-    for file in ["current", "previous", "next.json", "update-error.json", "install.json"] {
+    for file in ["current", "previous", "next.json", "ready", "update-error.json", "install.json"] {
         match fs::remove_file(root.dir().join(file)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Refusal::io(format!("remove {file}"))(e)),
             _ => {}
@@ -307,11 +309,11 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
 
 /// Go back to the version before the current one, at the next serve start. Its tree was kept.
 pub fn rollback(root: &Root) -> Result<Applied, Refusal> {
-    let _lock = root.try_lock()?;
+    let _lock = locked(root)?;
     let from = installed(root)?;
     let version = root.previous().filter(|p| *p != from).ok_or_else(|| Refusal::new("no_previous", "no earlier version is kept on this machine"))?;
     verify_tree(&root.version(&version), "goofi", &version)?;
-    root.set_pending(&Pending { version: version.clone(), from: from.clone(), attempts: 0 }).map_err(Refusal::io("name the version to start next"))?;
+    name_next(root, &version, &from)?;
     root.log(&format!("rollback: {version} named over {from}"));
     Ok(Applied { version, from })
 }
@@ -320,8 +322,9 @@ pub fn rollback(root: &Root) -> Result<Applied, Refusal> {
 pub enum Start {
     /// The version that last reported ready.
     Plain { version: String },
-    /// A version on trial: it becomes current when it reports ready, else `from` starts again.
-    /// The lock is held for the whole trial, so one launcher tries at a time.
+    /// A version on trial: it becomes current when it reports ready. If the launcher sees it
+    /// end or stay silent before that, `from` starts again. The lock is held for the whole
+    /// trial, so one launcher tries at a time.
     Trial { version: String, from: String, lock: Lock },
 }
 
@@ -332,27 +335,106 @@ fn newest_tree(root: &Root) -> Option<String> {
     found.pop().map(|v| v.to_string())
 }
 
+/// Take the lock and settle. A step that writes pointers decides from settled records only.
+fn locked(root: &Root) -> Result<Lock, Refusal> {
+    let lock = root.try_lock()?;
+    match settle(root, &lock) {
+        Settled::Unwritten { pending, error } => Err(Refusal::io(format!("goofi cannot write that version {} is the current version", pending.version))(error)),
+        _ => Ok(lock),
+    }
+}
+
+/// Name the version to try at the next serve start. A ready mark is the answer of one trial:
+/// it goes before the next trial is named.
+fn name_next(root: &Root, version: &str, from: &str) -> Result<(), Refusal> {
+    let pending = Pending { version: version.to_string(), from: from.to_string() };
+    root.clear_ready().and_then(|()| root.set_pending(&pending)).map_err(Refusal::io("name the version to start next"))
+}
+
+/// The version `version` serves: it calls this when its server is bound, before its first
+/// answer. For the version on trial this writes the ready mark, whole. From that write on the
+/// version is kept. An error says that the version must not serve: the caller ends.
+///
+/// A launcher that goes back writes its reason first and reads the mark after (`abandon`). The
+/// version writes the mark first and reads the reason after. So one of the two sees the other:
+/// the version that serves is never the one whose tree is removed.
+pub fn ready(root: &Root, version: &str) -> std::io::Result<()> {
+    fault::hold_point("ready-bound");
+    if root.pending().is_some_and(|p| p.version == version) {
+        let refused = |e: std::io::Error| std::io::Error::new(e.kind(), format!("goofi cannot write to its install folder {}: {e}", root.dir().display()));
+        root.set_ready(version).map_err(refused)?;
+        fault::kill_point("ready-written");
+        let gone_back = root.failure().filter(|f| f.kind == FailureKind::Abandoned && f.version == version);
+        if let Some(failure) = gone_back.filter(|_| !fault::broken("one-read")) {
+            return Err(std::io::Error::other(format!("goofi went back from this version: {}", failure.reason)));
+        }
+    }
+    Ok(())
+}
+
+/// What the records ask for after `settle`.
+pub enum Settled {
+    /// No version waits.
+    Clean,
+    /// A version waits for its trial: it did not report ready.
+    Untried(Pending),
+    /// A version reported ready and the pointers could not be written. The reason is in the
+    /// failure record; the version is the one to start, and the next holder of the lock tries
+    /// the write again.
+    Unwritten { pending: Pending, error: std::io::Error },
+}
+
+/// Bring the pointers to what the records say. Every holder of the lock calls this before it
+/// decides anything. A version on trial that reported ready becomes current here, whoever
+/// started it and whichever process died since; a commit that a death cut short is ended.
+pub fn settle(root: &Root, lock: &Lock) -> Settled {
+    let Some(pending) = root.pending() else {
+        // A mark with no version on trial answers nothing.
+        let _ = root.clear_ready();
+        return Settled::Clean;
+    };
+    let version = &pending.version;
+    let switched = root.current().as_deref() == Some(version);
+    let ready = root.ready().as_deref() == Some(version) && root.version(version).join(exe(PROGRAM)).is_file();
+    if !switched && !ready {
+        return Settled::Untried(pending);
+    }
+    match commit(root, &pending, lock) {
+        Ok(()) => Settled::Clean,
+        Err(error) => {
+            root.log(&format!("commit {version}: {error}"));
+            let _ = root.set_failure(version, FailureKind::Commit, &error.to_string());
+            Settled::Unwritten { pending, error }
+        }
+    }
+}
+
 /// Decide what to start. Only a serve start (`serve`) tries a pending version: a short command
 /// that ends at once says nothing about whether a version comes up.
 pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
     if serve {
         if let Ok(lock) = root.try_lock() {
-            if let Some(mut pending) = root.pending() {
-                if root.current().as_deref() == Some(&pending.version) {
-                    // Committed; the launcher died before it removed the note.
-                    let _ = root.clear_pending();
-                } else if fault::broken("norollback") {
-                    // The defect: switch at once, with no trial and no way back.
-                    let _ = root.set_current(&pending.version);
-                    let _ = root.clear_pending();
-                } else if !root.version(&pending.version).is_dir() {
-                    abandon(root, &pending.version, "its files are missing");
-                } else if pending.attempts >= TRIALS {
-                    abandon(root, &pending.version, &format!("it did not come up in {TRIALS} starts"));
-                } else {
-                    pending.attempts += 1;
-                    root.set_pending(&pending).map_err(Refusal::io("count the trial"))?;
-                    return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
+            match settle(root, &lock) {
+                Settled::Clean => {}
+                Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version }),
+                Settled::Untried(pending) => {
+                    if fault::broken("norollback") {
+                        // The defect: switch at once, with no trial and no way back.
+                        let _ = root.set_current(&pending.version);
+                        let _ = root.clear_pending();
+                    } else if !root.version(&pending.version).is_dir() {
+                        drop_trial(root, &pending.version, "its files are missing").map_err(Refusal::io("forget the version whose files are missing"))?;
+                    } else if fault::count_start(root) >= 2 {
+                        // The defect `count-starts`: a start is taken for a failure of the version.
+                        drop_trial(root, &pending.version, "it did not come up in 2 starts").map_err(Refusal::io("forget the version"))?;
+                    } else {
+                        // A launcher that died while it went back left its reason. This start
+                        // tries the version again: the version must not read that reason.
+                        if root.failure().is_some_and(|f| f.kind == FailureKind::Abandoned && f.version == pending.version) {
+                            root.clear_failure().map_err(Refusal::io("remove the reason of the trial before"))?;
+                        }
+                        return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
+                    }
                 }
             }
             sweep(root, &lock);
@@ -364,24 +446,62 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
         .ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
 }
 
-/// The trial version reported ready: it is the current version from here on.
-pub fn commit(root: &Root, version: &str, from: &str, lock: &Lock) -> std::io::Result<()> {
-    root.set_previous(from)?;
-    fault::kill_point("commit-previous");
-    root.set_current(version)?;
+/// Make the version on trial the current one. Each step is one whole write and can be done
+/// again; the pending record goes last. So a process that dies in here leaves records from
+/// which `settle` ends the work.
+fn commit(root: &Root, pending: &Pending, lock: &Lock) -> std::io::Result<()> {
+    let Pending { version, from } = pending;
+    if root.current().as_deref() != Some(version) {
+        root.set_previous(from)?;
+        fault::kill_point("commit-previous");
+        root.set_current(version)?;
+    }
     fault::kill_point("commit-current");
-    root.clear_pending()?;
+    root.clear_ready()?;
     let _ = root.clear_failure();
     displayed_version(root, version);
     root.log(&format!("commit: {version} is current, {from} is kept"));
+    fault::kill_point("commit-logged");
+    root.clear_pending()?;
     sweep(root, lock);
     Ok(())
 }
 
-/// The trial version did not come up: forget it, keep the reason for the user, remove its tree.
-pub fn abandon(root: &Root, version: &str, reason: &str) {
-    let _ = root.clear_pending();
-    let _ = root.set_failure(version, reason);
+/// The launcher saw the trial of `version` fail: the process it started ended, or stayed
+/// silent. The records decide, not that one process: a version that reported ready is made
+/// current and kept. Answers whether the version was abandoned. An error says that a record
+/// could not be written: the trial is still open, and the caller must not start it again in a
+/// loop.
+///
+/// Another process of the version can report ready at any instant (one that outlived its
+/// launcher). So the reason is written first and the records are read once more after: see
+/// `ready`.
+pub fn abandon(root: &Root, version: &str, reason: &str, lock: &Lock) -> std::io::Result<bool> {
+    let on_trial = |settled: Settled| matches!(settled, Settled::Untried(pending) if pending.version == version);
+    if !on_trial(settle(root, lock)) {
+        return Ok(false);
+    }
+    root.set_failure(version, FailureKind::Abandoned, reason)?;
+    fault::kill_point("abandon-decided");
+    fault::hold_point("abandon-decided");
+    if !fault::broken("one-read") && !on_trial(settle(root, lock)) {
+        return Ok(false);
+    }
+    forget(root, version, reason).map(|()| true)
+}
+
+/// Forget a version on trial that cannot start: keep the reason for the user, then remove the
+/// record and the tree. The reason is written first, so that no death leaves a removed version
+/// unexplained.
+fn drop_trial(root: &Root, version: &str, reason: &str) -> std::io::Result<()> {
+    let _ = root.set_failure(version, FailureKind::Abandoned, reason);
+    forget(root, version, reason)
+}
+
+fn forget(root: &Root, version: &str, reason: &str) -> std::io::Result<()> {
+    root.clear_pending()?;
+    let _ = root.clear_ready();
+    fault::kill_point("abandon-noted");
     if let Some(current) = root.current() {
         displayed_version(root, &current);
     }
@@ -389,10 +509,12 @@ pub fn abandon(root: &Root, version: &str, reason: &str) {
     if tree.is_dir() && root.current().as_deref() != Some(version) && fs::create_dir_all(root.staging()).is_ok() {
         let trash = root.staging().join(format!("{version}.{}.trash", std::process::id()));
         if rename(&tree, &trash).is_ok() {
+            fault::kill_point("abandon-moved");
             let _ = fs::remove_dir_all(&trash);
         }
     }
     root.log(&format!("abandon: {version}: {reason}"));
+    Ok(())
 }
 
 /// Windows: write the version the Apps list and winget read. Not an error when it fails.
@@ -441,6 +563,7 @@ pub fn sweep(root: &Root, _lock: &Lock) {
         for (n, path) in trash.iter().enumerate() {
             let away = root.staging().join(format!("{n}.{}.trash", std::process::id()));
             if rename(path, &away).is_ok() {
+                fault::kill_point("sweep-moved");
                 root.log(&format!("sweep: removed {}", path.display()));
                 let _ = fs::remove_dir_all(&away);
             }

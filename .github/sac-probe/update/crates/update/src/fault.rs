@@ -12,6 +12,51 @@ pub fn broken(_name: &str) -> bool {
     false
 }
 
+/// The defect `private-ready`: the ready mark belongs to one launcher, under a name with its
+/// process id, which its children read from `GOOFI_UPDATE_READY_OWNER`. A launcher that did not
+/// start the version never sees the mark. This was the protocol until round 11.
+#[cfg(feature = "faults")]
+pub fn private_ready(root: &crate::Root) -> Option<std::path::PathBuf> {
+    let owner = std::env::var("GOOFI_UPDATE_READY_OWNER").ok().filter(|_| broken("private-ready"))?;
+    Some(root.run().join(format!("ready.{owner}")))
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn private_ready(_root: &crate::Root) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// The launcher calls this first: under the defect `private-ready` it names itself as the owner
+/// of the ready mark, for itself and for the versions it starts.
+#[cfg(feature = "faults")]
+pub fn own_ready() {
+    if broken("private-ready") {
+        std::env::set_var("GOOFI_UPDATE_READY_OWNER", std::process::id().to_string());
+    }
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn own_ready() {}
+
+/// The defect `count-starts`: every trial start counts against the version, also one whose
+/// launcher was killed before the version could answer. Answers how many starts were counted
+/// before this one. This was the protocol until round 11.
+#[cfg(feature = "faults")]
+pub fn count_start(root: &crate::Root) -> u32 {
+    if !broken("count-starts") {
+        return 0;
+    }
+    let file = root.dir().join("next.starts");
+    let before = std::fs::read_to_string(&file).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    let _ = std::fs::write(&file, (before + 1).to_string());
+    before
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn count_start(_root: &crate::Root) -> u32 {
+    0
+}
+
 /// Die here, with no cleanup, when `GOOFI_UPDATE_KILL_AT` names this point. This stands for a
 /// crash or a kill from outside. It does not stand for a power loss: the page cache survives.
 #[cfg(feature = "faults")]
@@ -22,12 +67,58 @@ pub fn kill_point(name: &str) {
         unsafe {
             libc::kill(libc::getpid(), libc::SIGKILL);
         }
+        // Windows: the end that a kill from outside makes. An abort is a crash report there.
+        #[cfg(windows)]
+        unsafe {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetCurrentProcess() -> *mut core::ffi::c_void;
+                fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
+            }
+            TerminateProcess(GetCurrentProcess(), 137);
+        }
         std::process::abort();
     }
 }
 
 #[cfg(not(feature = "faults"))]
 pub fn kill_point(_name: &str) {}
+
+/// Fail here with an I/O error when `GOOFI_UPDATE_FAIL_AT` names this point. This stands for a
+/// write that the system refuses: a full disk, a folder that lost its write right, a file that
+/// another program holds.
+#[cfg(feature = "faults")]
+pub fn fail_point(name: &str) -> std::io::Result<()> {
+    if std::env::var("GOOFI_UPDATE_FAIL_AT").is_ok_and(|v| v == name) {
+        return Err(std::io::Error::other(format!("the test refused the write at {name}")));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn fail_point(_name: &str) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Wait here when `GOOFI_UPDATE_HOLD_AT` names this point: write `<file>.at`, then wait until
+/// `GOOFI_UPDATE_HOLD_FILE` (`<file>`) is there, a minute at most. A test puts two processes in
+/// one order with this.
+#[cfg(feature = "faults")]
+pub fn hold_point(name: &str) {
+    if std::env::var("GOOFI_UPDATE_HOLD_AT").is_ok_and(|v| v == name) {
+        let Some(file) = std::env::var_os("GOOFI_UPDATE_HOLD_FILE").map(std::path::PathBuf::from) else { return };
+        let mut at = file.clone().into_os_string();
+        at.push(".at");
+        let _ = std::fs::write(at, name);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !file.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn hold_point(_name: &str) {}
 
 /// Wait here when `GOOFI_UPDATE_SLOW_AT` names this point, for `GOOFI_UPDATE_SLOW_MS`: this
 /// makes two updaters overlap for certain.
