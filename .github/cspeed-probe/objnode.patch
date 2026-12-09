@@ -118,11 +118,33 @@ index 0df71e0..a534a0d 100644
  /// One zstd frame decompressed into at most `cap` bytes.
  pub fn zstd_decompress(src: &[u8], cap: usize) -> Vec<u8> {
      // SAFETY: as above.
+diff --git a/deps/objc-fragment.ps1 b/deps/objc-fragment.ps1
+index b1b981a..0d62a1c 100644
+--- a/deps/objc-fragment.ps1
++++ b/deps/objc-fragment.ps1
+@@ -175,6 +175,8 @@ function ObjC-Prepare {
+ # The environment of the C front for one call or one cargo run, on a PATH of Windows alone.
+ function ObjC-FrontEnv([string]$zig, [string]$cache, [string]$log) {
+     $env:PATH = "$env:SystemRoot\System32"
++    # r9/Q: zig always; `auto` takes the machine's cl.exe where MSVC is installed.
++    $env:OBJHOST_CC_MODE = 'zig'
+     $env:OBJHOST_CC_ZIG = $zig
+     $env:OBJHOST_CC_LOG = $log
+     $env:ZIG_GLOBAL_CACHE_DIR = $cache
+@@ -182,7 +184,7 @@ function ObjC-FrontEnv([string]$zig, [string]$cache, [string]$log) {
+ }
+ 
+ function ObjC-FrontClear {
+-    Remove-Item Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
++    Remove-Item Env:\OBJHOST_CC_MODE, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
+ }
+ 
+ # ONE goofi-cc call: the C kernel to one object in `$dir` (a fresh zig cache), with `$zig`.
 diff --git a/objload/src/caps.rs b/objload/src/caps.rs
-index af95670..d401545 100644
+index af95670..a73b0c8 100644
 --- a/objload/src/caps.rs
 +++ b/objload/src/caps.rs
-@@ -601,6 +601,16 @@ const WINDOWS_PURE: &[&str] = &[
+@@ -601,6 +601,17 @@ const WINDOWS_PURE: &[&str] = &[
      "_hypot", "_hypotf",
      // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
      "GetSystemInfo",
@@ -131,15 +153,16 @@ index af95670..d401545 100644
 +    // that checks the cookie of a frame an exception passes. They read and write the caller's
 +    // own frame; a wrong cookie ends the process (`__fastfail`), as a stack overflow can. The
 +    // runtime library lends its own (the static C runtime it links), so one cookie serves the
-+    // process's nodes.
-+    "__security_cookie", "__security_check_cookie", "__GSHandlerCheck",
++    // process's nodes. `__report_rangecheckfailure` is the end a `/GS` bounds check of an array
++    // index calls: it ends the process (`__fastfail`) and returns nothing.
++    "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
 +    // r9/Q: the processor's instruction set level that `cl.exe` reads before a loop it vectorizes
 +    // for AVX2 (x86-64): one integer the runtime library's C runtime set at its load.
 +    "__isa_available",
  ];
  // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
  // pattern fill LLVM emits for a repeated 16-byte store.
-@@ -631,7 +641,9 @@ const C_PURE: &[&str] = &[
+@@ -631,7 +642,9 @@ const C_PURE: &[&str] = &[
  const LINUX_C_PURE: &[&str] =
      &["sysconf", "getrandom", "__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
  const MACOS_C_PURE: &[&str] = &["sysconf", "__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
@@ -150,7 +173,7 @@ index af95670..d401545 100644
  
  /// The C names any code may need: the loader's base list.
  fn pure_c(name: &str, system: System) -> bool {
-@@ -729,6 +741,7 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
+@@ -729,6 +742,7 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
          (&[Windows], &[Aarch64], &["__CxxFrameHandler4"], "rustc's MSVC targets name `__CxxFrameHandler3`"),
          (&[Windows], &[X86_64], &["_fltused"], "MSVC objects name it, but no relocation does, and the loader binds only the names a loaded section uses"),
          (&[Windows], &[Aarch64], &["_fltused"], "rustc names it on x86 alone"),
@@ -159,10 +182,39 @@ index af95670..d401545 100644
              &[Windows],
              ALL,
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index 4e0505e..8c7797d 100644
+index 4e0505e..8f7262d 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
-@@ -881,7 +881,11 @@ impl<'a> Plan<'a> {
+@@ -470,6 +470,7 @@ pub struct Plan<'a> {
+ 
+ /// The name rustc's thread-local access reads for the module's TLS index.
+ const TLS_INDEX: &str = "_tls_index";
++const IMAGE_BASE: &str = "__ImageBase";
+ 
+ /// The most alignment a node's thread-local data may ask for: what Windows gives a module's
+ /// per-thread block (a heap block), and so the runtime's arena.
+@@ -514,6 +515,11 @@ impl<'a> Plan<'a> {
+                     names_index = true;
+                     continue;
+                 }
++                // r9/Q: the image's own base, which a linker defines and `cl.exe` names for a
++                // table it indexes (`lea rcx, __ImageBase`); the write binds it to the base.
++                if symbol.name == IMAGE_BASE {
++                    continue;
++                }
+                 let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
+                 if !list.contains(&symbol.name) {
+                     list.push(symbol.name);
+@@ -756,7 +762,7 @@ impl<'a> Plan<'a> {
+                         if symbol.section < 0 {
+                             return Err(format!("a relocation against the absolute symbol `{}`", symbol.name));
+                         }
+-                        if symbol.name == "__ImageBase" {
++                        if symbol.name == IMAGE_BASE {
+                             break Target::Inside(base);
+                         }
+                         if symbol.name == TLS_INDEX {
+@@ -881,7 +887,11 @@ impl<'a> Plan<'a> {
                                  Target::Outside(i, a) => match reach(a) {
                                      Ok(v) => v,
                                      // Only a call or a jump may go through a stub: data must be in reach.
@@ -175,7 +227,7 @@ index 4e0505e..8c7797d 100644
                                          let s = stub(i, a, image);
                                          reach(s).map_err(|_| "a stub out of reach")?
                                      }
-@@ -931,6 +935,13 @@ impl<'a> Plan<'a> {
+@@ -931,6 +941,13 @@ impl<'a> Plan<'a> {
      }
  }
  
@@ -189,7 +241,7 @@ index 4e0505e..8c7797d 100644
  /// The distances from the runtime libraries at which an image is placed, nearest first: the
  /// reach of a call, so that every call into the runtime is direct, then the reach of a 32-bit
  /// relative data address (`rel32` on x86-64, and the bound this loader has always used on ARM64,
-@@ -1523,6 +1534,34 @@ mod tests {
+@@ -1523,6 +1540,49 @@ mod tests {
          assert_ne!(reached, target, "the call lands on the veneer");
      }
  
@@ -219,6 +271,21 @@ index 4e0505e..8c7797d 100644
 +        // lea rax, [rip + free]: an address of data must be in reach.
 +        let err = link(&[0x48, 0x8d, 0x05, 0, 0, 0, 0], &[3]).map(|_| ()).unwrap_err();
 +        assert!(err.contains("not a call target"), "{err}");
++    }
++
++    /// r9/Q: `cl.exe` names the image's base for a table it indexes (`lea rcx, __ImageBase`). The
++    /// loader defines it: it is no undefined name, and the reference reads the base.
++    #[test]
++    fn the_image_base_is_the_loaders_own_name() {
++        let base = 0x7ff8_1000_0000u64;
++        // lea rcx, [rip + __ImageBase]
++        let code = [0x48, 0x8d, 0x0d, 0, 0, 0, 0];
++        let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, &code, &[(3, 1, REL_REL32)])], &[("entry", 1, CLASS_EXTERNAL), ("__ImageBase", 0, CLASS_EXTERNAL)]);
++        let plan = Plan::new(&[&object]).expect("the plan");
++        assert_eq!(plan.undefined().collect::<Vec<_>>(), Vec::<&str>::new());
++        let mut image = vec![0u8; plan.size()];
++        plan.write(base, &mut image, &mut |_| None).expect("the image");
++        assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
 +    }
 +
      /// x86-64 keeps its one window: a `rel32` call reaches 2 GiB, so the image placed there
@@ -471,10 +538,17 @@ index 68b0d8a..b4609a5 100644
  /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
  fn numbers(reply: &str) -> Result<Vec<f32>, String> {
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 10ef12b..9e22ecc 100644
+index 10ef12b..c6cff51 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
-@@ -12,8 +12,18 @@
+@@ -7,13 +7,28 @@
+ //! Which compiler (`OBJHOST_CC_MODE`):
+ //!   auto    (default) the machine's own `cc` (`c++`) when PATH has one, on Linux and macOS: today's
+ //!           library on that machine is built by that compiler, so the objects get the same code;
+-//!           else the bundled zig. On Windows always zig: `cl.exe` takes other flags. On macOS
++//!           else the bundled zig. On Windows (r9/Q) the machine's `cl.exe` for a
++//!           `*-pc-windows-msvc` target when MSVC is installed (as `msvc`), else zig. On macOS
+ //!           only when `xcode-select -p` names a developer directory: without the developer
  //!           tools `/usr/bin/cc` is a stub that asks the user to install them.
  //!   zig     the bundled zig (`zig cc`: clang with its own headers), always
  //!   system  the machine's `cc`; an error when PATH has none
@@ -489,47 +563,66 @@ index 10ef12b..9e22ecc 100644
 +//! The C runtime names of the object bind from the runtime library and the system's C runtime,
 +//! as those of zig's objects do. `-?` passes to it: the `cc` crate tells an MSVC-like compiler
 +//! by it.
++//! It also gets `/D_NO_CRT_STDIO_INLINE`: the Windows SDK's `printf` family is inline code that
++//! keeps its options in a static of an inline function (`__local_stdio_printf_options`), a name no
++//! object defines for the loader. With the define, `fprintf` and its kin are calls by name, which
++//! bind to the runtime library's bodies, as those of zig's objects do.
 +//!
  //! zig reads `--target` as its own target query and refuses the LLVM triple that the `cc` crate
  //! gives, so the front maps each Rust target to zig's triple. On Windows zig ships the MinGW-w64
  //! headers and no Microsoft headers: the default is the MinGW triple (gnu ABI). The two ABIs differ
-@@ -35,11 +45,15 @@ pub fn called_as() -> Option<&'static str> {
+@@ -35,16 +50,27 @@ pub fn called_as() -> Option<&'static str> {
  
  /// Run one compile step. The answer is the compiler's exit code.
  pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
 -    let compiles = rest.iter().any(|a| matches!(a.as_str(), "-c" | "-E" | "-S" | "--version" | "-v" | "-dumpversion" | "-dumpmachine" | "-###"));
 +    let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
-+    let msvc_like = matches!(mode.as_str(), "msvc" | "clang-cl");
++    let target = env("TARGET").unwrap_or_else(|| host_msvc().to_string());
++    // r9/Q: `cl.exe` when the mode asks for it, or `auto` finds one for an MSVC target.
++    let found = match mode.as_str() {
++        "msvc" => Some(cl(&target).ok_or_else(|| format!("goofi cc: OBJHOST_CC_MODE=msvc and this machine has no cl.exe for {target}"))?),
++        "auto" if target.ends_with("-pc-windows-msvc") => cl(&target),
++        _ => None,
++    };
++    let msvc_like = found.is_some() || mode == "clang-cl";
 +    let compiles = rest.iter().any(|a| matches!(a.as_str(), "-c" | "-E" | "-S" | "--version" | "-v" | "-dumpversion" | "-dumpmachine" | "-###") || (msvc_like && a == "-?"));
      if !compiles {
          return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
      }
 -    let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
 +    if msvc_like {
-+        return msvc(&mode, rest);
++        return msvc(found, rest);
 +    }
      let system = match mode.as_str() {
          "zig" => None,
          "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
-@@ -66,6 +80,44 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+         "auto" | "system" => on_path(driver),
+-        other => return Err(format!("goofi cc: OBJHOST_CC_MODE={other}: not auto, zig or system")),
++        other => return Err(format!("goofi cc: OBJHOST_CC_MODE={other}: not auto, zig, system, msvc or clang-cl")),
+     };
+     if mode == "system" && system.is_none() {
+         return Err(format!("goofi cc: OBJHOST_CC_MODE=system and PATH has no {driver}"));
+@@ -66,6 +92,46 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
      Ok(status.code().unwrap_or(1))
  }
  
-+/// Compile with an MSVC-like compiler: `cl.exe` of the machine, or the probe's `clang-cl`.
-+fn msvc(mode: &str, rest: &[String]) -> Result<i32, String> {
-+    let mut command = if mode == "clang-cl" {
-+        let program = env("OBJHOST_CC_CLANGCL").ok_or("goofi cc: OBJHOST_CC_MODE=clang-cl and OBJHOST_CC_CLANGCL names no program")?;
-+        log(&format!("clang-cl {program}"));
-+        Command::new(program)
-+    } else {
-+        let target = env("TARGET").unwrap_or_else(|| host_msvc().to_string());
-+        let (program, vars) = cl(&target).ok_or_else(|| format!("goofi cc: OBJHOST_CC_MODE=msvc and this machine has no cl.exe for {target}"))?;
-+        log(&format!("msvc {}", program.display()));
-+        let mut command = Command::new(program);
-+        command.envs(vars);
-+        command
++/// Compile with an MSVC-like compiler: `cl.exe` of the machine (`found`), else the probe's
++/// `clang-cl`.
++fn msvc(found: Option<(PathBuf, Vec<(std::ffi::OsString, std::ffi::OsString)>)>, rest: &[String]) -> Result<i32, String> {
++    let mut command = match found {
++        Some((program, vars)) => {
++            log(&format!("msvc {}", program.display()));
++            let mut command = Command::new(program);
++            command.envs(vars);
++            command
++        }
++        None => {
++            let program = env("OBJHOST_CC_CLANGCL").ok_or("goofi cc: OBJHOST_CC_MODE=clang-cl and OBJHOST_CC_CLANGCL names no program")?;
++            log(&format!("clang-cl {program}"));
++            Command::new(program)
++        }
 +    };
-+    let status = command.arg("/Zl").args(rest).status().map_err(|e| format!("goofi cc: {e}"))?;
++    let status = command.args(["/Zl", "/D_NO_CRT_STDIO_INLINE"]).args(rest).status().map_err(|e| format!("goofi cc: {e}"))?;
 +    Ok(status.code().unwrap_or(1))
 +}
 +
@@ -579,10 +672,10 @@ index 3542e5c..a5b471f 100644
          _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
      };
 diff --git a/win/rt/src/lib.rs b/win/rt/src/lib.rs
-index 3ed42fd..3bcd8b3 100644
+index 3ed42fd..6849fc0 100644
 --- a/win/rt/src/lib.rs
 +++ b/win/rt/src/lib.rs
-@@ -34,6 +34,15 @@ mod c {
+@@ -34,6 +34,16 @@ mod c {
          pub fn __chkstk();
          #[link_name = "\x01??_7type_info@@6B@"]
          pub static TYPE_INFO_VTABLE: *const u8;
@@ -590,6 +683,7 @@ index 3ed42fd..3bcd8b3 100644
 +        pub static __security_cookie: usize;
 +        pub fn __security_check_cookie();
 +        pub fn __GSHandlerCheck();
++        pub fn __report_rangecheckfailure();
 +    }
 +    // r9/Q: the instruction set level that `cl.exe`'s vectorized loops read (x86-64).
 +    #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
@@ -598,7 +692,7 @@ index 3ed42fd..3bcd8b3 100644
      }
      // MinGW: the unwinder of libgcc and its stack probe.
      #[cfg(all(windows, target_env = "gnu"))]
-@@ -74,6 +83,16 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
+@@ -74,6 +84,18 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
          b"__chkstk" => c::__chkstk as *const c_void,
          #[cfg(target_env = "msvc")]
          b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
@@ -610,6 +704,8 @@ index 3ed42fd..3bcd8b3 100644
 +        b"__security_check_cookie" => c::__security_check_cookie as *const c_void,
 +        #[cfg(target_env = "msvc")]
 +        b"__GSHandlerCheck" => c::__GSHandlerCheck as *const c_void,
++        #[cfg(target_env = "msvc")]
++        b"__report_rangecheckfailure" => c::__report_rangecheckfailure as *const c_void,
 +        #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
 +        b"__isa_available" => std::ptr::addr_of!(c::__isa_available).cast(),
          // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
