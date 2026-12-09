@@ -129,7 +129,7 @@ if ($part -eq 'user') {
                 $script:tasks += $name
             } catch { $said = "$_" }
         } else {
-            try { Start-Process cmd.exe -ArgumentList '/c', "`"$cmd`"" -Credential $cred -WorkingDirectory "$w\run" -WindowStyle Hidden -ErrorAction Stop | Out-Null } catch { $said = "$_" }
+            try { Start-Process cmd.exe -ArgumentList '/c', "`"$cmd`"" -Credential $cred -LoadUserProfile -WorkingDirectory "$w\run" -WindowStyle Hidden -ErrorAction Stop | Out-Null } catch { $said = "$_" }
         }
         @{ n = $n; said = $said; at = Get-Date }
     }
@@ -148,8 +148,9 @@ if ($part -eq 'user') {
     }
     $script:way = ''
     foreach ($try in 'task', 'credential') {
-        $r = As 'whoami /groups /fo csv /nh' 90 $try
-        $who = As 'whoami' 60 $try
+        $r = As 'whoami /groups /fo csv /nh' 45 $try
+        $who = As 'whoami' 45 $try
+        if ($try -eq 'task' -and $script:tasks) { $ti = Get-ScheduledTaskInfo -TaskName $script:tasks[-1] -ErrorAction SilentlyContinue; Say "    the task: state $((Get-ScheduledTask -TaskName $script:tasks[-1] -ErrorAction SilentlyContinue).State), last result $(Hex ([int64]$ti.LastTaskResult)), last run $($ti.LastRunTime)" }
         Say "way '$try': whoami exit=$($who.code) $(Clean $who.out)"
         if ($r.code -eq 0 -and $who.out -match $user) {
             $il = ($r.out -split "`r?`n" | Where-Object { $_ -match 'Mandatory Label' }) -join ''
@@ -171,9 +172,12 @@ if ($part -eq 'user') {
         exit 0
     }
     Say "processes of $user are started by: $script:way"
-    $la = As 'echo %LOCALAPPDATA%' 60
-    $dir = "$((Clean $la.out).Trim())\Programs\goofi"
-    Say "the install folder of $user`: $dir"
+    # The environment block is the caller's (LOCALAPPDATA names the admin's folder); the profile
+    # of the account is loaded, and its folder is read from the profile list.
+    $sid = (New-Object Security.Principal.NTAccount($user)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $prof = (Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid }).LocalPath
+    $dir = "$prof\AppData\Local\Programs\goofi"
+    Say "the profile of $user ($sid): $prof; its install folder: $dir"
     $mf = As "mkdir `"$env:ProgramFiles\goofi-probe-admin-test`"" 60
     Say "$user makes a folder in Program Files: exit=$($mf.code) $(Clean $mf.out)"
     $mr = As 'reg add HKLM\Software\goofi-probe-admin-test /f' 60
@@ -204,10 +208,11 @@ if ($part -eq 'user') {
         param($i)
         Stop-Std
         Publish 'v1.0.0'
-        $r = As "`"$w\run\goofi-1.0.0-setup.exe`" /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 180
+        $r = As "`"$w\run\goofi-1.0.0-setup.exe`" /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$w\run\setup-$i.log`"" 90
+        if ($i -eq 1 -and $r.code -ne 0) { Get-Content "$w\run\setup-$i.log" -ErrorAction SilentlyContinue | Select-Object -Last 8 | ForEach-Object { Say "      setup log: $_" } }
         $c = "setup exit=$($r.code) folder=$(Test-Path "$dir\goofi.exe") HKLM-key=$(Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\goofi_is1') shown=$(Shown)"
         As-Start "`"$dir\goofi.exe`" --port $gp" $script:way | Out-Null
-        $c += "; serves $(Serves '1.0.0')"
+        $c += "; serves $(Serves '1.0.0' 30)"
         Publish 'v2.0.0'
         $chk = Api 'POST' '/api/update/check' $gp
         $ap = Api 'POST' '/api/update/apply' $gp
@@ -218,7 +223,7 @@ if ($part -eq 'user') {
         $owner = (Get-Process -Name goofi-app -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($dir) } | Select-Object -First 1).UserName
         $c += " runs as $owner"
         Stop-Std
-        $u = As "`"$dir\unins000.exe`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 180
+        $u = As "`"$dir\unins000.exe`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
         foreach ($k in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep -Milliseconds 500 }
         $left = @(Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue)
         $c += "; uninstall exit=$($u.code) folder=$(Test-Path $dir) files-left=$($left.Count) shown=$(Shown)"
