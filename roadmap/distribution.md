@@ -448,11 +448,12 @@ The design keeps that.
 Loader and nodes:
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
-- Runs that are written and not read yet: the bounded names inside a bundle on Windows (the
-  reach lines of the probe). Read: the crate cases load with no `system` grant and answer as
-  today's library, 5 of 5, on macOS (seven cases) and on Windows x64 and Arm under both
-  policy stages (seven cases); the check that every C name the gate allows has an address or
-  a stated reason passes on Linux, macOS and Windows.
+- Read on Linux, macOS and Windows x64 and Arm, 5 of 5: the crate cases load with no `system`
+  grant and answer as today's library (under both policy stages on Windows); every C name the
+  gate allows has an address or a stated reason; a bundle that reaches a bounded name loads
+  with grant `none`. On Windows the checked module lookup refuses another module, another
+  export, the program's own module and an ordinal, each with its reason; these four ran 4
+  times a stage, not 5, by a defect of the fixture (a loop variable), to correct.
 - Crates that still ask `system`: socket2 and mio (sockets and the poll of the system), a
   serial port crate on macOS and Windows (a device crate; the device grant is its place),
   console colours on Windows (env_logger), libc++'s atomic wait and `sysctl` on macOS (faer,
