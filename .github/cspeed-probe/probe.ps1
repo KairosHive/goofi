@@ -15,6 +15,8 @@
 #   lib2            a copy of the same DLL file (A/A: the ratio must be 1.00)
 #   obj-zig         THE RULE: wrapped cargo, goofi-cc (the bundled zig), linked in memory
 #   obj-zig-srcfix  the same with line 108 of zstd's bits.h also accepting `_WIN64` (r10/Q)
+#   obj-zig-g       the rule with `-g3` after the front's `-g0`: the debug information that zig
+#                   adds when the front does not pass `-g0` (the load time fixture)
 # -Part names the job: a and b on two x64 machines, arm on Windows on Arm.
 param([string]$Part = 'a')
 
@@ -175,6 +177,12 @@ function Build-Lib([string]$name) {
     Report-Build $name $code $t
 }
 
+# The C archives of a build: size and SHA-256.
+function Archives([string]$name) {
+    @(Get-ChildItem "$w\$name\release\build" -Recurse -File -Include zstd.lib, soxr.lib, libzstd.a, libsoxr.a -ErrorAction SilentlyContinue | Sort-Object Name |
+        ForEach-Object { "$($_.Name) $($_.Length) bytes sha256 $((Get-FileHash $_.FullName).Hash.ToLower())" }) -join '; '
+}
+
 function Xbench([string]$row, [string]$in, [string]$control, [string[]]$forms) {
     $list = @("lib=lib:$w\lib\release\probe_cbundle.dll", "control=lib:$w\lib\release\probe_cbundle.dll@$control", "lib2=lib:$w\lib2.dll")
     foreach ($f in $forms) {
@@ -236,12 +244,36 @@ if ($bits) {
         $forms += 'obj-zig-srcfix'
     } else { Say "[srcfix] FAILED: the old condition is not on line 108 alone" }
 } else { Say "[srcfix] FAILED: no zstd bits.h in the registry copy" }
-foreach ($f in $forms) {
-    if (Test-Path "$w\$f-node") {
+Build-Obj 'obj-zig-g' '-g3'
+foreach ($f in $forms + 'obj-zig-g') {
+    if (Test-Path "$w\$f-node\deps.list") {
         $o = @(Get-ChildItem "$w\$f-node" -File)
-        Say "[node $f] $($o.Count) files, $(($o | Measure-Object Length -Sum).Sum) bytes"
+        $deps = (Get-Content "$w\$f-node\deps.list" | Where-Object { $_ } | ForEach-Object { (Get-Item $_).Length } | Measure-Object -Sum).Sum
+        Say "[node $f] $($o.Count) files, $(($o | Measure-Object Length -Sum).Sum) bytes in the node directory, $deps bytes of rlibs"
     }
 }
+Say "[archives obj-zig] $(Archives 'obj-zig')"
+# A second build with the whole tree: are the archives the same bytes from build to build?
+Build-Obj 'obj-zig-again' ''
+Say "[archives obj-zig-again] $(Archives 'obj-zig-again')"
+
+# The front gives zig one target for each triple and oldest-OS flag; a triple with no header set
+# is refused. zig is a cross compiler: the same lines on every runner.
+Say '==== the targets ===='
+Front-Env 'targets' ''
+$n = 0
+foreach ($a in '--target=x86_64-unknown-linux-gnu', '--target=aarch64-unknown-linux-gnu', '--target=x86_64-pc-windows-msvc', '--target=aarch64-pc-windows-msvc',
+    '--target=arm64-apple-macosx -mmacosx-version-min=11.0', '--target=arm64-apple-macosx12.3 -mmacosx-version-min=11.0', '--target=arm64-apple-macosx',
+    '--target=x86_64-apple-macosx10.12', '--target=aarch64-apple-darwin', '--target=aarch64-apple-darwin23', '--target=x86_64-unknown-linux-musl',
+    '--target=arm64-apple-macosx -mmacosx-version-min=eleven') {
+    $n++
+    Set-Content "$w\target$n.c" "int target$n(int x) { return x + $n; }"
+    $argv = $a -split ' '
+    $line = & "$bin\goofi-cc.exe" @argv -O2 -c "$w\target$n.c" -o "$w\target.o" -v 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match '-cc1|goofi cc' } | Select-Object -First 1
+    if ("$line" -match '-triple\W+([\w.\-]+)') { $line = "zig compiles for $($Matches[1])" }
+    Say "[target $a] $line"
+}
+Clear-Build
 
 # The study bundles with the one rule: they build and answer.
 Say '==== the study bundles with the one rule ===='
@@ -287,9 +319,45 @@ Five 'scriptbundle: the node' { & $h obj $rt "$w\script-node" }
 Say '==== the answers: zig objects against the DLL of MSVC ===='
 $lib = "$w\lib\release\probe_cbundle.dll"
 Five 'ccompare: test 6 (the whole soxr output)' { & $h ccompare - $grant $rt $node $lib 6 }
-Five 'ccompare: test 1 (soxr: count, three samples, the peak)' { & $h ccompare - $grant $rt $node $lib 1 }
 Five 'ccompare: test 0 (zstd: integers)' { & $h ccompare - $grant $rt $node $lib 0 }
 Five 'ccompare: test 6 with bound 0 (ROUNDING then reads DIFFERENT)' { & $h ccompare - $grant $rt $node $lib 6 0 }
+
+# The load time: the rule (`-g0`) against the same with debug information.
+Say '==== the load time ===='
+foreach ($f in 'obj-zig', 'obj-zig-g') {
+    foreach ($i in 1..5) {
+        $out = (& $h loadtime - $grant $rt "$w\$f-node" 0 2>&1 | Out-String).Trim() -replace '\s*\r?\n\s*', ' '
+        Say "[loadtime $f run $i] $($out -replace '^(LOADTIME [0-9.]+ ms) :: .*(read [0-9.]+),.* :: (asks .*)$', '$1, $2 :: $3')"
+    }
+}
+
+# The cut tree: the part of zig that the C front needs for Windows, at the same path. The C
+# archives must be the same bytes as from the whole tree, and the node must answer.
+Say '==== the cut tree ===='
+function Tree-Size([string]$dir) {
+    $f = @(Get-ChildItem $dir -Recurse -File)
+    "$(($f | Measure-Object Length -Sum).Sum) bytes, $($f.Count) files"
+}
+$gitbash = 'C:\Program Files\Git\bin\bash.exe'
+if (Test-Path $gitbash) {
+    Move-Item "$w\zigtree\ziglang" "$w\zigtree\whole"
+    & $gitbash ("$PSScriptRoot\cut.sh" -replace '\\', '/') ("$w\zigtree\whole" -replace '\\', '/') ("$w\zigtree\ziglang" -replace '\\', '/') windows 2>&1 | ForEach-Object { Say "    $_" }
+    Say "cut.sh: exit=$LASTEXITCODE"
+    Say "cut tree (windows): $(Tree-Size "$w\zigtree\ziglang"); the whole tree: $(Tree-Size "$w\zigtree\whole")"
+    Build-Obj 'obj-zig-cut' ''
+    Say "[archives obj-zig-cut] $(Archives 'obj-zig-cut')"
+    foreach ($t in 0, 1) {
+        Five "cut tree: cbundle, test $t" { & $h sys - $grant $rt "$w\obj-zig-cut-node" $t }
+    }
+    Front-Env 'ckcut' ''
+    Five 'cut tree: goofi-cc, the C kernel to one object' { & "$bin\goofi-cc.exe" "--target=$triple" -O2 -c "$on\deps\ckernel\ckernel.c" -o "$w\ckcut.o" }
+    Say "cut tree: the C kernel object: sha256 $((Get-FileHash "$w\ckcut.o").Hash.ToLower()), from the whole tree $((Get-FileHash "$ck\ckernel.o").Hash.ToLower())"
+    Set-Content "$w\cxx.cpp" "#include <vector>`n#include <string>`nint cxx(const std::vector<std::string>& v) { return (int)v.size(); }"
+    Five 'cut tree: goofi-c++, a C++ file with the standard library headers' { & "$bin\goofi-c++.exe" "--target=$triple" -O2 -c "$w\cxx.cpp" -o "$w\cxx.o" }
+    Clear-Build
+    Remove-Item "$w\zigtree\ziglang" -Recurse -Force
+    Move-Item "$w\zigtree\whole" "$w\zigtree\ziglang"
+} else { Say "cut tree: skipped (no $gitbash)" }
 
 Say '==== the rows ===='
 Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' $forms
