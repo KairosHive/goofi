@@ -50,7 +50,7 @@ $objsysGrant = 'files,network,processes,threads,environment,time,stdio,system'
 # (data files, never loaded by Windows) and the control, the same node as a DLL made here.
 function ObjSys-Prepare {
     $sys = "$objnode\sys"
-    New-Item -ItemType Directory -Force $sys, "$sys\rlibs", "$sys\fake" | Out-Null
+    New-Item -ItemType Directory -Force $sys, "$sys\rlibs", "$sys\pm", "$sys\fake" | Out-Null
     $triple = ((& rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
     $env:CARGO_TARGET_DIR = "$sys\t"
@@ -70,13 +70,15 @@ function ObjSys-Prepare {
         if ($m.reason -eq 'build-script-executed') {
             foreach ($p in $m.linked_paths) { $native += ($p -replace '^[a-z]+=', '') }
         }
-        if ($m.reason -ne 'compiler-artifact' -or -not ($m.target.kind -contains 'lib')) { continue }
+        if ($m.reason -ne 'compiler-artifact') { continue }
         foreach ($f in $m.filenames) {
-            # The target's rlibs only: proc macros and their rlibs live in the host's directory.
-            if ($f.EndsWith('.rlib') -and $f.Contains("\$triple\release\deps\")) {
+            # The target's rlibs and the host's proc macros, wherever this cargo keeps them: a
+            # cargo from 1.100 has a directory per package, an older one has `release\deps`.
+            if (($m.target.kind -contains 'lib') -and $f.EndsWith('.rlib') -and $f.Contains("\$triple\")) {
                 Copy-Item $f "$sys\rlibs" -Force
                 if ($direct -contains $m.target.name) { $externs += "$($m.target.name)=$sys\rlibs\$(Split-Path $f -Leaf)" }
             }
+            if (($m.target.kind -contains 'proc-macro') -and $f.EndsWith('.dll')) { Copy-Item $f "$sys\pm" -Force }
         }
     }
     # An import library (windows-targets 0.52) holds the import records of windows-sys 0.52.
@@ -84,7 +86,7 @@ function ObjSys-Prepare {
         Get-ChildItem $d -Filter *.lib -File -ErrorAction SilentlyContinue | Copy-Item -Destination "$sys\rlibs" -Force
     }
     Set-Content "$sys\externs.txt" $externs
-    Set-Content "$sys\hostdeps.txt" "$sys\t\release\deps"
+    Set-Content "$sys\hostdeps.txt" "$sys\pm"
     Say "objsys: $(@(Get-ChildItem "$sys\rlibs" -Filter *.rlib).Count) rlibs, $(@(Get-ChildItem "$sys\rlibs" -Filter *.lib).Count) import libraries, externs: $($externs.Count)"
     Copy-Item "$env:SystemRoot\System32\ucrtbase.dll" "$sys\fake\ucrtbase.dll" -Force
     Try-Run 'objsys: the control, the device node as a DLL (rustc and link.exe of this machine)' {
@@ -93,7 +95,7 @@ function ObjSys-Prepare {
         $sdkRlib = (Get-ChildItem "$objnode\sdk" -Filter 'libprobe_sdk-*.rlib' | Select-Object -First 1).FullName
         & "$tc\bin\rustc.exe" --edition 2021 --crate-name sys_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind `
             -C target-feature=+crt-static --extern "probe_sdk=$sdkRlib" -L "dependency=$objnode\sdk" @ext -L "dependency=$sys\rlibs" `
-            -L "dependency=$sys\t\release\deps" @nat -o "$sys\sys-control.dll" "$objsysSrc\sys_cdylib.rs"
+            -L "dependency=$sys\pm" @nat -o "$sys\sys-control.dll" "$objsysSrc\sys_cdylib.rs"
         "signature: $((Get-AuthenticodeSignature "$sys\sys-control.dll").Status)"
     }
 }

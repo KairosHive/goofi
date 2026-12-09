@@ -380,8 +380,8 @@ done
 objsysdir="$objdir/sys"
 objsyssrc="$here/objnode/deps/sys"
 objsystriple="$(rustc -vV | sed -n 's/^host: //p')"
-rm -rf "$objsysdir/rlibs"
-mkdir -p "$objsysdir/rlibs"
+rm -rf "$objsysdir/rlibs" "$objsysdir/pm"
+mkdir -p "$objsysdir/rlibs" "$objsysdir/pm"
 CARGO_TARGET_DIR="$objsysdir/t" RUSTFLAGS="-C llvm-args=--emit-dwarf-unwind=always" cargo build --release --target "$objsystriple" \
     --manifest-path "$objsyssrc/Cargo.toml" --message-format=json >"$objsysdir/cargo.json" 2>"$objsysdir/build.err"
 say "objsys: cargo build of the device bundle: exit=$?"
@@ -395,10 +395,13 @@ for line in open(f"{d}/cargo.json"):
     if not line.startswith("{"):
         continue
     m = json.loads(line)
-    if m.get("reason") != "compiler-artifact" or "lib" not in m["target"]["kind"]:
+    if m.get("reason") != "compiler-artifact":
         continue
     for f in m["filenames"]:
-        if f.endswith(".rlib") and f"/{triple}/release/deps/" in f:
+        # The host's proc macros and the target's rlibs, wherever this cargo keeps them.
+        if "proc-macro" in m["target"]["kind"] and f.endswith(".dylib"):
+            shutil.copy(f, f"{d}/pm/")
+        if "lib" in m["target"]["kind"] and f.endswith(".rlib") and f"/{triple}/" in f:
             shutil.copy(f, f"{d}/rlibs/")
             for k in direct:
                 name, _, ver = k.partition("@")
@@ -418,10 +421,10 @@ sed -e "s/probe_rt_tag_BUILD/$objtag/" -e "s|#\[path = \"Sys.rs\"\]|#[path = \"$
 sed -e "s|#\[path = \"Sys.rs\"\]|#[path = \"$objsyssrc/Sys.rs\"]|" "$objsyssrc/sys_cdylib.rs" >"$objsysdir/sys_cdylib.rs"
 rustc --edition 2021 --crate-name sys_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind \
     --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" "${objsysext[@]}" -L "dependency=$objsysdir/rlibs" \
-    -L "dependency=$objsysdir/t/release/deps" -o "$objsysdir/sys-control.dylib" "$objsysdir/sys_cdylib.rs"
+    -L "dependency=$objsysdir/pm" -o "$objsysdir/sys-control.dylib" "$objsysdir/sys_cdylib.rs"
 say "objsys: the control, the device node as a dylib (rustc and ld of this machine): exit=$?"
 five 'objsys: one rustc call: the device node against its rlibs' objbuild "$objsysdir/sys_wrap.rs" sys "$objsysdir/node" \
-    "${objsysext[@]}" -L "dependency=$objsysdir/rlibs" -L "dependency=$objsysdir/t/release/deps"
+    "${objsysext[@]}" -L "dependency=$objsysdir/rlibs" -L "dependency=$objsysdir/pm"
 cp "$objsysdir"/rlibs/*.rlib "$objsysdir/node/"
 objsyslibs=/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation,/System/Library/Frameworks/IOKit.framework/IOKit,/System/Library/Frameworks/CoreMIDI.framework/CoreMIDI,/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth
 objsysgrant=files,network,processes,threads,environment,time,stdio,system
