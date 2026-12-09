@@ -18,6 +18,9 @@
 //!                                                      link in memory, call its `main`, exit with its code
 //!   objhost hop <bell> <mode> <confine> [options]      r5/Y: the round trip to a confined child (hop.rs)
 //!   objhost reach <confine> <runtime.dll> <node dir>   r5/Y: the confinement control (confine.rs)
+//!   objhost [wrap] <rustc> <args...>                   cargo's RUSTC_WRAPPER: no linker runs (see wrap.rs)
+//!   <a launcher of this program> [args]                a build script: its directory's `goofi-script`
+//!                                                      names the runtime and the objects (see wrap.rs)
 //!
 //! Every answer is one line without an address, so five runs of one command compare equal.
 
@@ -36,6 +39,15 @@ mod bench;
 #[cfg(any(windows, unix))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((rt, objects)) = wrap::launcher() {
+        let rest: Vec<&str> = args.iter().map(String::as_str).collect();
+        let answer = gate::script("program", &rt, &objects, &rest);
+        println!("FAILED: {}", answer.unwrap_or_else(|e| e));
+        std::process::exit(1);
+    }
+    if wrap::called_as_wrapper(&args) {
+        wrap::run(&args);
+    }
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         #[cfg(feature = "bench")]
         ["bench", ref rest @ ..] => bench::main(rest),
@@ -59,6 +71,7 @@ fn main() {
         ["reach-child", ref rest @ ..] => confine::reach_child(rest),
         #[cfg(feature = "bench")]
         ["bench-child", ref rest @ ..] => bench::child(rest),
+        ["wrap", ..] => wrap::run(&args[1..]),
         ["tag" | "grant" | "trace" | "rss" | "memfd" | "script", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
@@ -81,6 +94,9 @@ mod confine;
 
 #[cfg(any(windows, unix))]
 mod hop;
+
+#[cfg(any(windows, unix))]
+mod wrap;
 
 #[cfg(any(windows, unix))]
 mod probe {
@@ -107,11 +123,12 @@ mod probe {
 
     /// One object file, or every `.o` file of a directory (one for each codegen unit), and the
     /// objects inside every `.rlib` there (r5/Z: a dependency crate, read by the loader's own
-    /// archive reader: no tool runs).
+    /// archive reader: no tool runs), and every file a `.list` there names, one path a line
+    /// (r6/B: the rlibs of a crate the wrapper built, read after cargo wrote them).
     pub(crate) fn read(path: &str) -> Result<Vec<Vec<u8>>, String> {
         let path = Path::new(path);
         let mut files: Vec<std::path::PathBuf> = if path.is_dir() {
-            std::fs::read_dir(path).map_err(|e| e.to_string())?.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o" || x == "rlib")).collect()
+            std::fs::read_dir(path).map_err(|e| e.to_string())?.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o" || x == "rlib" || x == "list")).collect()
         } else {
             vec![path.to_path_buf()]
         };
@@ -119,6 +136,16 @@ mod probe {
         if files.is_empty() {
             return Err(format!("no .o file in {}", path.display()));
         }
+        let mut named = Vec::new();
+        for f in files {
+            if f.extension().is_some_and(|x| x == "list") {
+                let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+                named.extend(text.lines().filter(|l| !l.is_empty()).map(std::path::PathBuf::from));
+            } else {
+                named.push(f);
+            }
+        }
+        let files = named;
         let mut out = Vec::new();
         for f in &files {
             let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;

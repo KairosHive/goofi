@@ -1,0 +1,30 @@
+# A probe bundle as a node author writes it today: a cdylib package with dependencies outside the
+# runtime. smallvec has no build script; crossbeam-utils has a build script that only prints cfg
+# lines; serde_json has a build script that writes code to OUT_DIR; serde with derive needs a proc
+# macro (goofi's prebuilt, signed set) and two build scripts that start `rustc --version`. The
+# `probe_sdk` dependency is the SDK: the wrapper gives the node crate the runtime's copy instead.
+[package]
+name = "probe-buildbundle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+probe_sdk = { path = "../../win/sdk" }
+smallvec = "=1.16.6"
+crossbeam-utils = "=0.8.23"
+serde_json = "=1.0.157"
+serde = { version = "=1.0.230", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16
+panic = "unwind"
+incremental = false
+
+[workspace]

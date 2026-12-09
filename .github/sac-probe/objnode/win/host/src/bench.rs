@@ -5,7 +5,8 @@
 //! signal node, `goofi_sdk::audio::abi::VTable::process` for an audio node).
 //!
 //!   objhost bench signal|audio <type> --lib <label> <file> --obj <label> <dir> [--rt <runtime>]
-//!       [--obj <label> <dir> ...] [--obj-far <label> <dir> ...] [--shape CxN] [--channels N]
+//!       [--obj <label> <dir> ...] [--obj-far <label> <dir> ...] [--obj-vcrt <label> <dir> ...]
+//!       [--shape CxN] [--channels N]
 //!       [--param group.name=value ...] [--per N] [--rounds N] [--ms N] [--row <name>]
 //!       [--child <label> <dir> <bell> <mode> <confine> ...] [--cpus P,C]
 //!
@@ -68,6 +69,8 @@ enum Kind {
     Obj,
     /// The objects at the placement before round 5 (`objload::Image::load_far`).
     ObjFar,
+    /// The objects with the memory functions of `vcruntime140.dll` (`objload::Runtime::open_memory`).
+    ObjVcrt,
     /// The objects in a confined child: bell, mode, confinement.
     Child(String, String, String),
 }
@@ -94,10 +97,11 @@ fn parse(args: &[&str]) -> Result<Args, String> {
     let mut next = |what: &str| it.next().map(|s| s.to_string()).ok_or_else(|| format!("{what} needs a value"));
     while let Ok(flag) = next("") {
         match flag.as_str() {
-            "--lib" | "--obj" | "--obj-far" => {
+            "--lib" | "--obj" | "--obj-far" | "--obj-vcrt" => {
                 let kind = match flag.as_str() {
                     "--lib" => Kind::Lib,
                     "--obj" => Kind::Obj,
+                    "--obj-vcrt" => Kind::ObjVcrt,
                     _ => Kind::ObjFar,
                 };
                 let label = next(&flag)?;
@@ -157,6 +161,8 @@ type Find<'a> = Box<dyn Fn(&str) -> Option<*const u8> + 'a>;
 /// Every form keeps its code mapped for the process, as goofi keeps a loaded library.
 struct Forms {
     rt: Option<objload::Runtime>,
+    /// The runtime of the `--obj-vcrt` forms.
+    rt_vcrt: Option<objload::Runtime>,
     images: Vec<objload::Image>,
 }
 
@@ -174,14 +180,16 @@ impl Forms {
                 Box::new(move |name| system::symbol(lib, name))
             }
             Kind::Child(..) => unreachable!("handled above"),
-            Kind::Obj | Kind::ObjFar => {
-                if self.rt.is_none() {
-                    let rt = rt.ok_or("an --obj form needs --rt <runtime library>")?;
-                    self.rt = Some(objload::Runtime::open(&[rt]).map_err(|e| format!("the runtime library: {e}"))?);
+            Kind::Obj | Kind::ObjFar | Kind::ObjVcrt => {
+                let rt = rt.ok_or("an --obj form needs --rt <runtime library>")?;
+                let slot = if *kind == Kind::ObjVcrt { &mut self.rt_vcrt } else { &mut self.rt };
+                if slot.is_none() {
+                    let opened = if *kind == Kind::ObjVcrt { vcrt(rt) } else { objload::Runtime::open(&[rt]) };
+                    *slot = Some(opened.map_err(|e| format!("the runtime library: {e}"))?);
                 }
                 let files = read(path)?;
                 let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
-                let rt = self.rt.as_ref().expect("opened above");
+                let rt = slot.as_ref().expect("opened above");
                 let image = match kind {
                     Kind::ObjFar => far(&slices, rt),
                     _ => objload::Image::load(&slices, rt),
@@ -218,6 +226,17 @@ fn far(slices: &[&[u8]], rt: &objload::Runtime) -> Result<objload::Image, String
 #[cfg(not(windows))]
 fn far(_: &[&[u8]], _: &objload::Runtime) -> Result<objload::Image, String> {
     Err("--obj-far is a Windows form: the placement it keeps is the COFF loader's".into())
+}
+
+/// The runtime with the memory functions of `vcruntime140.dll`: Windows only.
+#[cfg(windows)]
+fn vcrt(rt: &str) -> Result<objload::Runtime, String> {
+    objload::Runtime::open_memory(&[rt])
+}
+
+#[cfg(not(windows))]
+fn vcrt(_: &str) -> Result<objload::Runtime, String> {
+    Err("--obj-vcrt is a Windows form: the C runtime library it names is that of Visual C++".into())
 }
 
 /// One object file, or every `.o` file of a directory (one for each codegen unit).
@@ -777,7 +796,7 @@ pub fn main(args: &[&str]) -> Result<String, String> {
     if let Some((p, _)) = a.cpus {
         crate::confine::pin(p)?;
     }
-    let mut forms = Forms { rt: None, images: Vec::new() };
+    let mut forms = Forms { rt: None, rt_vcrt: None, images: Vec::new() };
     let mut entries = Vec::new();
     for (label, kind, path) in &a.forms {
         let e = forms.open(kind, path, a.rt.as_deref(), entry, &a.engine, a.cpus).map_err(|why| format!("form {label}: {why}"))?;

@@ -812,7 +812,12 @@ pub mod os {
         system: Vec<usize>,
         /// The runtime library's thread-local arena, when it has one.
         arena: Option<crate::tls::win::Arena>,
+        /// `vcruntime140.dll`, when the memory functions come from it (`open_memory`).
+        memory: usize,
     }
+
+    /// The names `open_memory` takes from the C runtime library of Visual C++.
+    const MEMORY: [&str; 4] = ["memcpy", "memmove", "memset", "memcmp"];
 
     impl Runtime {
         pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
@@ -821,7 +826,7 @@ pub mod os {
                 // SAFETY: a NUL-terminated name, searched in System32 alone.
                 unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
             });
-            let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None };
+            let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None, memory: 0 };
             for path in paths {
                 let full = std::path::absolute(path.as_ref()).map_err(|e| e.to_string())?;
                 let wide: Vec<u16> = full.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -848,6 +853,21 @@ pub mod os {
             Ok(rt)
         }
 
+        /// `open`, with the memory functions (`memcpy`, `memmove`, `memset`, `memcmp`) taken from
+        /// `vcruntime140.dll` of System32 and not from the copies the runtime library lends. A
+        /// node built as a DLL with the dynamic C runtime calls these; run 24 shows that the
+        /// copies of the static C runtime are slower on a copy of 16 KiB.
+        pub fn open_memory<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
+            let mut rt = Runtime::open(paths)?;
+            let wide: Vec<u16> = "vcruntime140.dll".encode_utf16().chain(Some(0)).collect();
+            // SAFETY: a NUL-terminated name, searched in System32 alone.
+            rt.memory = unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize };
+            match rt.memory {
+                0 => Err(format!("vcruntime140.dll of System32: os error {}", unsafe { GetLastError() })),
+                _ => Ok(rt),
+            }
+        }
+
         /// An export of the runtime libraries, by its exact name.
         pub fn symbol(&self, name: &str) -> Option<*const u8> {
             let c = CString::new(name).ok()?;
@@ -865,7 +885,13 @@ pub mod os {
             let c = CString::new(name).ok()?;
             // SAFETY: the runtime library's lookup and GetProcAddress take a NUL-terminated name.
             unsafe {
-                let mut addr = self.lookup.map_or(std::ptr::null(), |f| f(c.as_ptr().cast()));
+                let mut addr = match self.memory != 0 && MEMORY.contains(&name) {
+                    true => GetProcAddress(self.memory as *mut c_void, c.as_ptr().cast()).cast_const(),
+                    false => std::ptr::null(),
+                };
+                if addr.is_null() {
+                    addr = self.lookup.map_or(std::ptr::null(), |f| f(c.as_ptr().cast()));
+                }
                 for module in &self.system {
                     if addr.is_null() {
                         addr = GetProcAddress(*module as *mut c_void, c.as_ptr().cast());

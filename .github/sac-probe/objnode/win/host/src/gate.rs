@@ -156,7 +156,7 @@ fn memfd(_rt: &str, _node: &str) -> Result<String, String> {
 /// code. The program's environment is this process's: the caller (cargo, or goofi's build step)
 /// sets `OUT_DIR`, `TARGET`, `CARGO_*` and `RUSTC` before it starts this signed program. No
 /// executable file is made: rustc wrote objects, and this program is the one Windows judges.
-fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<String, String> {
+pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<String, String> {
     // `program`: what a process of its own may do to itself: every grantable class, and the
     // hooks, the environment and the exit of THIS process, which serves this one program and
     // ends with it. `forbidden` and `unknown` are refused as for a node.

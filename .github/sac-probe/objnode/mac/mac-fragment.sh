@@ -248,6 +248,94 @@ for name in linker jit forced-jit; do
     five "objdep $name: BROKEN zdep and the node linked by ld into a dylib" "$objdir/objhost-$name" dll "$objdir/dep-node.dylib" victim_answer
 done
 # ---- r5/Z end ----
+# ---- r6/B begin: a bundle with dependencies, built by cargo with objhost as RUSTC_WRAPPER ----
+# cargo drives the build; objhost (the `jit` variant: hardened runtime, allow-jit) is its
+# RUSTC_WRAPPER (objnode/win/host/src/wrap.rs). Library crates become rlibs; a build script becomes
+# objects, and at the path cargo runs, a hard link (else a copy) of objhost, which finds
+# `goofi-script` in its own directory and runs the script's `main` in MAP_JIT memory; serde_derive
+# is the prebuilt, signed dylib of proc-macros.lock; the node crate becomes objects and a list of its
+# rlibs. The user's runs have no developer tools in reach (PATH = the toolchain's bin, no Xcode,
+# DEVELOPER_DIR and SDKROOT point nowhere): a link would fail with "linker `cc` not found".
+# EXPECTED, each x5:
+#   [objbuild: wrapped cargo, the bundle] :: cargo exit=0; launchers: hard link 7; Mach-O programs and
+#       libraries made: objhost by link 14, by copy 0, prebuilt proc macro 1, other 0 exit=0
+#   [objbuild jit: the node of the bundle] :: linked N objects :: version 7;
+#       a[0.0, 0.5, 1.0, 2.0] -> [7.0, 0.0, 4.0, 39.0, 1.0]; a[1.0] -> Err("panic: a bad document: ...");
+#       ... b[0.0, 3.0] -> [6.0, 0.0, 2.0, 31.0, 1.0]; ... :: unloaded exit=0
+#   [objbuild: BROKEN plain cargo, no developer tools in reach] :: cargo exit=101; ... error: linker `cc` not found exit=101
+#   [objbuild: plain cargo with the developer tools (the control)] :: cargo exit=0; ... other 16 exit=0
+#   [objbuild: launcher <link|copy|symlink>] :: cargo exit=0; launchers: <form> 1; codesign of what
+#       cargo runs: valid on disk ... (the flags of objhost-jit: runtime); quarantine: none;
+#       script output: cargo:rerun-if-changed=no_atomic.rs ...; node: ... a[0.0, 0.5, 1.0, 2.0] -> [4.0] ... exit=0
+#   On a runner with System Integrity Protection off the hardened runtime is not applied: the
+#   `codesign` lines say what a Mac with it on would check (the copy carries the same signature).
+objbsrc="$here/objnode/deps"
+objb="$objdir/build"
+objbhost="$objdir/objhost-jit"
+mkdir -p "$objb"
+for b in buildbundle scriptbundle; do
+    CARGO_HOME="$objb/home" cargo fetch --locked --manifest-path "$objbsrc/$b/Cargo.toml" >"$objb/fetch-$b.log" 2>&1
+    say "objbuild: cargo fetch --locked, $b (the registry download): exit=$?"
+done
+# The release machine: serde_derive compiled for real through the wrapper, which writes the lock.
+env CARGO_HOME="$objb/home" CARGO_TARGET_DIR="$objb/t-record" RUSTC_WRAPPER="$objbhost" OBJHOST_WRAP_RECORD=1 \
+    OBJHOST_WRAP_PM="$objb/pm" OBJHOST_WRAP_RT="$objrt" OBJHOST_WRAP_SDK="$objsdk" OBJHOST_WRAP_NODE="$objb/t-record-node" \
+    cargo build --release --offline --locked --manifest-path "$objbsrc/buildbundle/Cargo.toml" >"$objb/record.log" 2>&1
+say "objbuild: the prebuilt proc macros, compiled through the wrapper: exit=$? :: $(tr '\n' ';' <"$objb/pm/proc-macros.lock" 2>/dev/null)"
+for f in "$objb"/pm/*.dylib; do codesign --force --sign - "$f"; done
+# objbmacho <dir>: the Mach-O programs and libraries under dir, by what they are.
+objbmacho() {
+    local link=0 copy=0 pm=0 other=0 f
+    while IFS= read -r f; do
+        case "$(od -An -tx1 -N4 "$f" | tr -d ' ')$(od -An -tx1 -j12 -N1 "$f" | tr -d ' ')" in
+            cffaedfe02 | cffaedfe06 | cffaedfe08) ;;
+            *) continue ;;
+        esac
+        if [ "$f" -ef "$objbhost" ]; then link=$((link + 1))
+        elif cmp -s "$f" "$objbhost"; then copy=$((copy + 1))
+        elif cmp -s "$f" "$objb/pm/libserde_derive-1.0.230.dylib"; then pm=$((pm + 1))
+        else other=$((other + 1)); fi
+    done < <(find "$1" -type f)
+    printf 'Mach-O programs and libraries made: objhost by link %s, by copy %s, prebuilt proc macro %s, other %s' "$link" "$copy" "$pm" "$other"
+}
+# objbcargo <bundle> <target> <wrap|plain|bare> [launcher]: one cargo build; one line.
+objbcargo() {
+    local bundle="$1" target="$2" how="$3" launcher="${4:-link}" envs code
+    rm -rf "$target" "$target-node" "$target.wrap.log"
+    envs=(CARGO_HOME="$objb/home" CARGO_TARGET_DIR="$target")
+    case "$how" in
+        wrap) envs+=(HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent RUSTC_WRAPPER="$objbhost"
+            OBJHOST_WRAP_PM="$objb/pm" OBJHOST_WRAP_RT="$objrt" OBJHOST_WRAP_SDK="$objsdk" OBJHOST_WRAP_NODE="$target-node"
+            OBJHOST_WRAP_LAUNCHER="$launcher" OBJHOST_WRAP_LOG="$target.wrap.log") ;;
+        bare) envs+=(HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent) ;;
+        plain) envs+=(HOME="$HOME" PATH="$PATH") ;;
+    esac
+    env -i "${envs[@]}" "$objsysroot/bin/cargo" build --release --offline --locked --manifest-path "$objbsrc/$bundle/Cargo.toml" >"$target.log" 2>&1
+    code=$?
+    printf 'cargo exit=%s; launchers: %s; %s' "$code" "$(grep -o 'launcher .*' "$target.wrap.log" 2>/dev/null | sed 's/launcher //' | sort | uniq -c | awk '{c=$1; $1=""; printf "%s %s,", substr($0,2), c}')" "$(objbmacho "$target")"
+    grep -m1 -E 'refused|error' "$target.log" | sed 's/^/; first error: /'
+    return "$code"
+}
+five 'objbuild: wrapped cargo, the bundle' objbcargo buildbundle "$objb/wrap" wrap
+five 'objbuild jit: the node of the bundle' "$objbhost" obj "$objrt" "$objb/wrap-node"
+five 'objbuild: BROKEN plain cargo, no developer tools in reach' objbcargo buildbundle "$objb/bare" bare
+five 'objbuild: plain cargo with the developer tools (the control)' objbcargo buildbundle "$objb/plain" plain
+# objblaunch <form>: the bundle with one build script, and what cargo ran: its signature, its
+# quarantine attribute, the script's output, the node.
+objblaunch() {
+    local t="$objb/launch-$1" f
+    objbcargo scriptbundle "$t" wrap "$1"
+    f="$(ls "$t"/release/build/crossbeam-utils-*/build-script-build | head -1)"
+    printf '; codesign of what cargo runs: %s' "$(codesign --verify --strict "$f" 2>&1 | tr '\n' ' ')$(codesign -dv "$f" 2>&1 | grep -E '^(CodeDirectory|Signature)' | sed 's/hashes=.*//' | tr '\n' ' ')"
+    printf '; quarantine: %s' "$(xattr -p com.apple.quarantine "$f" 2>/dev/null || echo none)"
+    printf '; spctl: %s' "$(spctl --assess --type execute "$f" 2>&1 | tr '\n' ' ')"
+    printf '; script output: %s' "$(cat "$t"/release/build/crossbeam-utils-*/output 2>/dev/null | tr '\n' ' ')"
+    printf '; node: %s\n' "$("$objbhost" obj "$objrt" "$t-node" 2>&1 | sed 's/^linked \([0-9]*\) object.*pinned[^:]*::/linked \1 objects ::/')"
+}
+for form in link copy symlink; do
+    five "objbuild: launcher $form" objblaunch "$form"
+done
+# ---- r6/B end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

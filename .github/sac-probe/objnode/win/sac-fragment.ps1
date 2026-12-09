@@ -125,6 +125,18 @@ try {
     function ObjConfine-Run { }
 }
 
+# ---- r6/B begin ----
+# A bundle with dependencies built by the signed cargo with objhost as RUSTC_WRAPPER: `ObjBuild-Prepare`
+# and `ObjBuild-Run`. No PowerShell parsed that file before its first run.
+try {
+    . "$here\objnode\deps\objbuild-fragment.ps1"
+} catch {
+    Say "objbuild: the fragment was not loaded: $($_ | Out-String)"
+    function ObjBuild-Prepare { }
+    function ObjBuild-Run { }
+}
+# ---- r6/B end ----
+
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
 function ObjNode-Prepare {
@@ -254,6 +266,9 @@ panic = "unwind"
     # ---- r5/Z begin ----
     ObjDep-Prepare
     # ---- r5/Z end ----
+    # ---- r6/B begin ----
+    try { ObjBuild-Prepare } catch { Say "objbuild: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r6/B end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -330,7 +345,7 @@ function ObjNode-Run([string]$when) {
     }
 
     # ---- r5/Y begin: the confined child tier (confine-fragment.ps1) ----
-    ObjConfine-Run $when $hostExe $rt
+    try { ObjConfine-Run $when $hostExe $rt } catch { Say "objnode r5/Y: the part FAILED :: $($_ | Out-String)" }
     # ---- r5/Y end ----
 
     # Process mitigations of Windows. EXPECTED: Control Flow Guard answers as the plain host. With
@@ -393,6 +408,9 @@ function ObjNode-Run([string]$when) {
     # ---- r5/Z begin ----
     ObjDep-Run $when $hostExe $rt
     # ---- r5/Z end ----
+    # ---- r6/B begin ----
+    try { ObjBuild-Run $when $hostExe $rt } catch { Say "objbuild: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r6/B end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====
@@ -648,6 +666,20 @@ function ObjBenchW-Run([string]$when) {
     foreach ($node in $objBenchW[0..1]) {
         $name = "audio_$($node[0].ToLower())"
         Try-Run "bench r5/W audio $($node[0]), the entry in the objects" { & $exe bench audio $node[0] --lib lib "$d\$name.dll" --obj obj "$o\$name" --obj obj-entry "$o\$name-entry" --row "r5/W audio $($node[0]), the entry in the objects" @common }
+    }
+    # The memory functions (lead, after run 24): today's DLL has the dynamic C runtime and calls
+    # memcpy of vcruntime140.dll; the objects, and a DLL with the static C runtime, call the copy
+    # the runtime DLL lends. Run 24: `obj` and `lib-static` read the same on every Copy row, up to
+    # 1.20 on arm64 and 1.07 on x64 at 4096 floats. `obj-vcrt` is the same objects with memcpy,
+    # memmove, memset and memcmp bound to vcruntime140.dll of System32.
+    # EXPECTED when that is the cause: `obj` (the BROKEN variant) as in run 24, `obj-vcrt` 0.98
+    # to 1.02 on the Copy rows, and nearer 1.00 than `obj` on Null and Gain.
+    foreach ($spec in @(@('64', '0'), @('256', '0'), @('4096', '0'), @('4096', '2'))) {
+        Try-Run "bench memory Copy $($spec[0]) at $($spec[1])" { & $exe bench audio Copy --lib lib "$d\audio_copy.dll" --obj obj "$o\audio_copy" --obj-vcrt obj-vcrt "$o\audio_copy" --lib lib-static "$s\audio_copy.dll" --param "copy.floats=$($spec[0])" --param "copy.offset=$($spec[1])" --row "memory: audio Copy, 16 x $($spec[0]) floats at offset $($spec[1])" @common }
+    }
+    foreach ($node in $objBenchW[0..3]) {
+        $name = "audio_$($node[0].ToLower())"
+        Try-Run "bench memory audio $($node[0])" { & $exe bench audio $node[0] --lib lib "$d\$name.dll" --obj obj "$o\$name" --obj-vcrt obj-vcrt "$o\$name" --lib lib-static "$s\$name.dll" --row "memory: audio $($node[0]) 1ch" @common }
     }
     Say "objnode bench r5/W: the rows took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
 }
