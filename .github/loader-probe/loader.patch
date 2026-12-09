@@ -2122,10 +2122,10 @@ index 027e166..79db31c 100644
      /// A far branch: `ldr x16, #8; br x16; .quad target`. x16 is the intra-procedure-call
 diff --git a/objload/src/link.rs b/objload/src/link.rs
 new file mode 100644
-index 0000000..ae504b6
+index 0000000..580a312
 --- /dev/null
 +++ b/objload/src/link.rs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,139 @@
 +//! What every format's link shares: what it asks of the process it links into ([`Host`]) and
 +//! where an outside name comes from ([`outside`]).
 +
@@ -2219,6 +2219,50 @@ index 0000000..ae504b6
 +        }
 +        Some(_) => Err(missing(name)),
 +        None => Ok(None),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A host that answers one granted name, one refused name, and what `find` is given.
++    struct Fake(Option<(u64, bool)>);
++
++    impl Host for Fake {
++        fn find(&mut self, _name: &str) -> Option<(u64, bool)> {
++            self.0
++        }
++        fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
++            match name {
++                "granted" => Some(Ok(7)),
++                "refused" => Some(Err("the grant's libraries do not have it".into())),
++                _ => None,
++            }
++        }
++    }
++
++    /// r11/U: one order on every system. The grant's libraries answer first; then the runtime
++    /// library; then a C symbol of the list. An address that is neither is a refusal, also for a
++    /// weak reference; a name that nothing has is `None`; a weak reference forgives the grant's
++    /// refusal alone.
++    #[test]
++    fn outside_names_resolve_in_one_order() {
++        for system in [System::Linux, System::Windows, System::Macos] {
++            let mut stats = Stats::default();
++            // The runtime would answer too: the grant wins.
++            assert_eq!(outside("granted", false, system, &mut Fake(Some((9, true))), &mut stats), Ok(Some(7)));
++            assert_eq!(outside("refused", false, system, &mut Fake(None), &mut stats), Err("the grant's libraries do not have it".into()));
++            assert_eq!(outside("refused", true, system, &mut Fake(None), &mut stats), Ok(None));
++            assert_eq!(outside("of_the_runtime", false, system, &mut Fake(Some((9, true))), &mut stats), Ok(Some(9)));
++            assert_eq!((stats.from_system, stats.from_runtime), (3, 1));
++            // `memcpy` is on the list of every system; a name on no list has an address in the
++            // process and is refused all the same, weak or not.
++            assert_eq!(outside("memcpy", false, system, &mut Fake(Some((11, false))), &mut stats), Ok(Some(11)));
++            assert_eq!(outside("goofi_no_such_name", false, system, &mut Fake(Some((11, false))), &mut stats), Err(missing("goofi_no_such_name")));
++            assert_eq!(outside("goofi_no_such_name", true, system, &mut Fake(Some((11, false))), &mut stats), Err(missing("goofi_no_such_name")));
++            assert_eq!(outside("goofi_no_such_name", false, system, &mut Fake(None), &mut stats), Ok(None));
++        }
 +    }
 +}
 diff --git a/objload/src/macho.rs b/objload/src/macho.rs
@@ -7463,7 +7507,7 @@ index 0a00e26..0000000
 -    );
 -}
 diff --git a/objload/src/trace.rs b/objload/src/trace.rs
-index 7bd35c9..246b455 100644
+index 7bd35c9..4aa88e5 100644
 --- a/objload/src/trace.rs
 +++ b/objload/src/trace.rs
 @@ -8,21 +8,52 @@
@@ -7539,6 +7583,37 @@ index 7bd35c9..246b455 100644
          _ => Some(format!("<image {:#x}>+{:#x}", entry.base, ip - entry.base)),
      }
  }
+@@ -62,3 +94,30 @@ pub unsafe extern "C" fn symbolize_c(ip: usize, buf: *mut u8, cap: usize) -> usi
+     unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), buf, n) };
+     n
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// r11/U: a format that records no size (COFF, Mach-O) gives 0; the function then ends where
++    /// the next one starts, and the last one at the end of the image. An address between two
++    /// functions with sizes is in the image and in no function.
++    #[test]
++    fn names_a_frame_by_the_function_that_holds_it() {
++        let base = 0x7000_0000_0000usize;
++        let mut functions = Functions::default();
++        functions.push(base as u64 + 0x40, 0, "second");
++        functions.push(base as u64 + 0x10, 0, "first");
++        functions.push(base as u64 + 0x80, 0x10, "sized");
++        register(base, 0x100, functions);
++        assert_eq!(symbolize(base + 0x10).as_deref(), Some("first+0x0"));
++        assert_eq!(symbolize(base + 0x3f).as_deref(), Some("first+0x2f"));
++        assert_eq!(symbolize(base + 0x44).as_deref(), Some("second+0x4"));
++        assert_eq!(symbolize(base + 0x8f).as_deref(), Some("sized+0xf"));
++        assert_eq!(symbolize(base + 0x90), Some(format!("<image {base:#x}>+0x90")));
++        assert_eq!(symbolize(base + 0x8), Some(format!("<image {base:#x}>+0x8")));
++        assert_eq!(symbolize(base + 0x100), None);
++        unregister(base);
++        assert_eq!(symbolize(base + 0x10), None);
++    }
++}
 diff --git a/win/host/src/gate.rs b/win/host/src/gate.rs
 index 37f5964..2f13993 100644
 --- a/win/host/src/gate.rs
