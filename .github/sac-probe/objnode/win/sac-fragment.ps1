@@ -118,6 +118,12 @@ try {
     function ObjDep-Prepare { }
     function ObjDep-Run { }
 }
+try {
+    . "$here\objnode\win\confine-fragment.ps1"
+} catch {
+    Say "objnode r5/Y: the fragment was not loaded: $($_ | Out-String)"
+    function ObjConfine-Run { }
+}
 
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
@@ -322,6 +328,10 @@ function ObjNode-Run([string]$when) {
         Five "objnode: grant none, the control that uses $class" { & $hostExe grant none $rt "$objnode\$when-uses-$class" }
         Five "objnode: grant $($own[$class]), the control that uses $class" { & $hostExe grant $own[$class] $rt "$objnode\$when-uses-$class" }
     }
+
+    # ---- r5/Y begin: the confined child tier (confine-fragment.ps1) ----
+    ObjConfine-Run $when $hostExe $rt
+    # ---- r5/Y end ----
 
     # Process mitigations of Windows. EXPECTED: Control Flow Guard answers as the plain host. With
     # shadow stacks a `catch` in the node needs its continuation address registered: the objects

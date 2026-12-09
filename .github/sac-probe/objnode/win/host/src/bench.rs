@@ -7,11 +7,18 @@
 //!   objhost bench signal|audio <type> --lib <label> <file> --obj <label> <dir> [--rt <runtime>]
 //!       [--obj <label> <dir> ...] [--obj-far <label> <dir> ...] [--shape CxN] [--channels N]
 //!       [--param group.name=value ...] [--per N] [--rounds N] [--ms N] [--row <name>]
+//!       [--child <label> <dir> <bell> <mode> <confine> ...] [--cpus P,C]
 //!
 //! `--obj-far` (Windows): the objects at the loader's placement before round 5, within 1.75 GiB
 //! of the runtime and no nearer by intent: on ARM64 every call into the runtime then goes through
 //! a veneer. Each objects form adds its placement to the line: the stubs the image needed and its
 //! distance from the runtime library in MiB.
+//!
+//! r5/Y: `--child` is a third form: the same objects linked in a child of this program, confined
+//! at <confine> (`box`, `seccomp`, `landlock`, or `open` for none), called over the shared region
+//! of `hop.rs` with the bell and mode given. Each call copies the request into the region and the
+//! reply out of it, as goofi's exchange does. `--cpus P,C` pins this process to CPU P and every
+//! child to CPU C.
 //!
 //! The first form is the reference. The first replies of every form are compared bit for bit
 //! before any timing. Then `--rounds` rounds (at least 9): in each round every form runs the same
@@ -52,14 +59,17 @@ struct Args {
     rounds: usize,
     ms: f64,
     row: Option<String>,
+    cpus: Option<(usize, usize)>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Kind {
     Lib,
     Obj,
     /// The objects at the placement before round 5 (`objload::Image::load_far`).
     ObjFar,
+    /// The objects in a confined child: bell, mode, confinement.
+    Child(String, String, String),
 }
 
 fn parse(args: &[&str]) -> Result<Args, String> {
@@ -78,6 +88,7 @@ fn parse(args: &[&str]) -> Result<Args, String> {
         rounds: MIN_ROUNDS,
         ms: 100.0,
         row: None,
+        cpus: None,
     };
     let mut it = rest.iter();
     let mut next = |what: &str| it.next().map(|s| s.to_string()).ok_or_else(|| format!("{what} needs a value"));
@@ -91,6 +102,17 @@ fn parse(args: &[&str]) -> Result<Args, String> {
                 };
                 let label = next(&flag)?;
                 a.forms.push((label, kind, next(&flag)?));
+            }
+            "--child" => {
+                let label = next(&flag)?;
+                let dir = next(&flag)?;
+                let kind = Kind::Child(next(&flag)?, next(&flag)?, next(&flag)?);
+                a.forms.push((label, kind, dir));
+            }
+            "--cpus" => {
+                let text = next("--cpus")?;
+                let (p, c) = text.split_once(',').ok_or("--cpus P,C")?;
+                a.cpus = Some((p.parse().map_err(|_| "--cpus P")?, c.parse().map_err(|_| "--cpus C")?));
             }
             "--rt" => a.rt = Some(next("--rt")?),
             "--param" => a.params.push(next("--param")?),
@@ -125,6 +147,8 @@ struct Entries {
     entry: *const u8,
     /// Objects: the stubs the image needed and its distance from the runtime library.
     placement: Option<String>,
+    /// A form in a child: its end of the region and the child.
+    remote: Option<Remote>,
 }
 
 /// A form's symbol lookup: the system's for a library, the image's for objects.
@@ -137,13 +161,19 @@ struct Forms {
 }
 
 impl Forms {
-    fn open(&mut self, kind: Kind, path: &str, rt: Option<&str>, entry: &str) -> Result<Entries, String> {
+    fn open(&mut self, kind: &Kind, path: &str, rt: Option<&str>, entry: &str, engine: &str, cpus: Option<(usize, usize)>) -> Result<Entries, String> {
+        if let Kind::Child(bell, mode, level) = kind {
+            let rt = rt.ok_or("a --child form needs --rt <runtime library>")?;
+            let remote = Remote::spawn(engine, rt, path, bell, mode, level, cpus.map(|c| c.1))?;
+            return Ok(Entries { describe: remote.describe.clone(), entry: std::ptr::null(), placement: None, remote: Some(remote) });
+        }
         let mut placement = None;
         let find: Find<'_> = match kind {
             Kind::Lib => {
                 let lib = system::open(path)?;
                 Box::new(move |name| system::symbol(lib, name))
             }
+            Kind::Child(..) => unreachable!("handled above"),
             Kind::Obj | Kind::ObjFar => {
                 if self.rt.is_none() {
                     let rt = rt.ok_or("an --obj form needs --rt <runtime library>")?;
@@ -175,7 +205,7 @@ impl Forms {
             }
             CStr::from_ptr(text).to_string_lossy().into_owned()
         };
-        Ok(Entries { describe, entry: find(entry).ok_or_else(|| format!("no `{entry}`"))?, placement })
+        Ok(Entries { describe, entry: find(entry).ok_or_else(|| format!("no `{entry}`"))?, placement, remote: None })
     }
 }
 
@@ -399,7 +429,7 @@ fn verdict(forms: &[Timed<'_>]) -> &'static str {
     if noisy { "NOISY" } else { "steady" }
 }
 
-fn summary(a: &Args, row: &str, check: &str, entries: &[Entries], forms: &[Timed<'_>], calls: usize, load: String) -> String {
+fn summary(a: &Args, row: &str, check: &str, placements: &[Option<String>], forms: &[Timed<'_>], calls: usize, load: String) -> String {
     let unit = if a.per > 1.0 { "ns per access" } else { "ns per call" };
     let (rm, rn) = (median(&forms[0].times), min(&forms[0].times));
     let each: Vec<String> = forms
@@ -412,7 +442,7 @@ fn summary(a: &Args, row: &str, check: &str, entries: &[Entries], forms: &[Timed
             format!("{} median {} min {} max {} spread {spread:.1}% {ratio}", f.label, num(md), num(lo), num(hi))
         })
         .collect();
-    let placed: Vec<String> = forms.iter().zip(entries).filter_map(|(f, e)| Some(format!("{} {}", f.label, e.placement.as_ref()?))).collect();
+    let placed: Vec<String> = forms.iter().zip(placements).filter_map(|(f, p)| Some(format!("{} {}", f.label, p.as_ref()?))).collect();
     let placed = match placed.is_empty() {
         true => String::new(),
         false => format!(" :: placement: {}", placed.join(", ")),
@@ -522,7 +552,7 @@ impl Drop for Signal {
     }
 }
 
-fn signal(a: &Args, entries: &[Entries]) -> Result<String, String> {
+fn signal(a: &Args, entries: Vec<Entries>) -> Result<String, String> {
     let manifest = manifest(&a.node, &entries[0].describe)?;
     let mut params = manifest.default_params();
     for spec in &a.params {
@@ -536,11 +566,15 @@ fn signal(a: &Args, entries: &[Entries]) -> Result<String, String> {
     };
     let segments: Vec<&[u8]> = request.iter().map(|r| &**r).collect();
 
+    let placements: Vec<Option<String>> = entries.iter().map(|e| e.placement.clone()).collect();
     let mut nodes = Vec::new();
     let mut first: Vec<Vec<u8>> = Vec::new();
     for e in entries {
-        // SAFETY: the entry is the form's `goofi_host_node`.
-        let mut node = unsafe { Signal::new(e.entry)? };
+        let mut node = match e.remote {
+            Some(r) => SigNode::Remote(r),
+            // SAFETY: the entry is the form's `goofi_host_node`.
+            None => SigNode::Local(unsafe { Signal::new(e.entry)? }),
+        };
         outputs(&node.call(0.0, &[&setup])).map_err(|why| format!("the setup: {why}"))?;
         let reply = node.call(1.0, &segments);
         outputs(&reply)?;
@@ -575,7 +609,7 @@ fn signal(a: &Args, entries: &[Entries]) -> Result<String, String> {
         .collect();
     let calls = measure(&mut forms, a.rounds, a.ms, a.per);
     let row = a.row.clone().unwrap_or_else(|| format!("{} {}x{}", a.node, a.shape.0, a.shape.1));
-    Ok(summary(a, &row, &check, entries, &forms, calls, probe.end()))
+    Ok(summary(a, &row, &check, &placements, &forms, calls, probe.end()))
 }
 
 /// An audio node behind its C vtable, called as the audio engine's handle calls it: the block's
@@ -655,7 +689,7 @@ fn param_value(p: &Param) -> f32 {
     }
 }
 
-fn audio(a: &Args, entries: &[Entries]) -> Result<String, String> {
+fn audio(a: &Args, entries: Vec<Entries>) -> Result<String, String> {
     let manifest = manifest(&a.node, &entries[0].describe)?;
     let mut defaults = manifest.default_params();
     for spec in &a.params {
@@ -679,20 +713,19 @@ fn audio(a: &Args, entries: &[Entries]) -> Result<String, String> {
     let counts: Vec<u16> = arena.ins.iter().map(|(_, c, _)| *c).chain(arena.params.iter().map(|(_, c, _)| *c)).collect();
     let scalars64: Vec<f64> = scalars.iter().map(|v| *v as f64).collect();
 
+    let placements: Vec<Option<String>> = entries.iter().map(|e| e.placement.clone()).collect();
     let mut nodes = Vec::new();
     let mut arenas = Vec::new();
     let mut last: Vec<Vec<u32>> = Vec::new();
     for e in entries {
-        // SAFETY: the entry is the form's `goofi_audio_node`.
-        let mut node = unsafe { Audio::new(e.entry)? };
+        let mut node = match e.remote {
+            Some(r) => AudNode::Remote(r),
+            // SAFETY: the entry is the form's `goofi_audio_node`.
+            None => AudNode::Local(unsafe { Audio::new(e.entry)? }),
+        };
         let mut outs = vec![1u16; manifest.outputs.len()];
-        node.answer(|n, sink| unsafe {
-            // SAFETY: every pointer addresses its stated count.
-            (node.table.channels)(n, counts.as_ptr(), counts.len(), scalars64.as_ptr(), scalars64.len(), outs.as_mut_ptr(), outs.len(), sink, aabi::collect)
-        })
-        .map_err(|why| format!("channels: {why}"))?;
-        // SAFETY: a live node.
-        node.answer(|n, sink| unsafe { (node.table.prepare)(n, RATE, sink, aabi::collect) }).map_err(|why| format!("prepare: {why}"))?;
+        node.channels(&counts, &scalars64, &mut outs).map_err(|why| format!("channels: {why}"))?;
+        node.prepare(RATE).map_err(|why| format!("prepare: {why}"))?;
         let mut mine = arena.clone();
         mine.outs = outs.iter().map(|c| (vec![0.0; *c as usize * BLOCK], *c)).collect();
         let mut got = Vec::new();
@@ -731,7 +764,7 @@ fn audio(a: &Args, entries: &[Entries]) -> Result<String, String> {
         .collect();
     let calls = measure(&mut forms, a.rounds, a.ms, a.per);
     let row = a.row.clone().unwrap_or_else(|| format!("{} {}ch", a.node, a.channels));
-    Ok(summary(a, &row, &check, entries, &forms, calls, probe.end()))
+    Ok(summary(a, &row, &check, &placements, &forms, calls, probe.end()))
 }
 
 pub fn main(args: &[&str]) -> Result<String, String> {
@@ -741,10 +774,13 @@ pub fn main(args: &[&str]) -> Result<String, String> {
         "audio" => "goofi_audio_node",
         other => return Err(format!("no engine {other}: signal or audio")),
     };
+    if let Some((p, _)) = a.cpus {
+        crate::confine::pin(p)?;
+    }
     let mut forms = Forms { rt: None, images: Vec::new() };
     let mut entries = Vec::new();
     for (label, kind, path) in &a.forms {
-        let e = forms.open(*kind, path, a.rt.as_deref(), entry).map_err(|why| format!("form {label}: {why}"))?;
+        let e = forms.open(kind, path, a.rt.as_deref(), entry, &a.engine, a.cpus).map_err(|why| format!("form {label}: {why}"))?;
         if let Some(first) = entries.first().map(|f: &Entries| &f.describe) {
             if *first != e.describe {
                 return Err(format!("form {label} describes another node than the first form"));
@@ -753,10 +789,417 @@ pub fn main(args: &[&str]) -> Result<String, String> {
         entries.push(e);
     }
     let answer = match entry {
-        "goofi_host_node" => signal(&a, &entries),
-        _ => audio(&a, &entries),
+        "goofi_host_node" => signal(&a, entries),
+        _ => audio(&a, entries),
     };
     // The images stay mapped until every node is dropped: the nodes were dropped inside.
     drop(forms);
     answer
+}
+
+// ---- r5/Y: the same node in a confined child ----
+
+use crate::hop;
+
+/// The bench child's own ops, above those of `hop.rs`.
+const OP_SIG_CALL: u32 = 16;
+const OP_AUD_CHANNELS: u32 = 17;
+const OP_AUD_PREPARE: u32 = 18;
+const OP_AUD_PROCESS: u32 = 19;
+
+/// Each area of a child's region: a 32x1024 frame and its reply fit many times over.
+const AREA: usize = 8 << 20;
+
+/// A form whose node runs in a confined child.
+struct Remote {
+    chan: hop::Channel,
+    child: crate::confine::Proc,
+    describe: String,
+}
+
+impl Remote {
+    fn spawn(engine: &str, rt: &str, dir: &str, bell: &str, mode: &str, level: &str, cpu: Option<usize>) -> Result<Remote, String> {
+        let level = crate::confine::Level::parse(level)?;
+        let mut ends = hop::ends(bell, hop::Mode::parse(mode)?, AREA)?;
+        let mut args = vec!["bench-child".to_string(), engine.to_string(), level.arg().to_string(), rt.to_string()];
+        args.append(&mut ends.child_args);
+        if let Some(c) = cpu {
+            args.push(c.to_string());
+        }
+        let mut child = crate::confine::spawn(&args, level, &ends.inherit)?;
+        let mut chan = ends.parent;
+        let said = crate::confine::send_objects(&mut chan, dir, &mut || child.alive())?;
+        // HELLO answers `<confinement>\n<describe>`.
+        let (confined, describe) = said.split_once('\n').ok_or("the child's HELLO has no description")?;
+        eprintln!("bench child ({level:?}, {bell}, {mode}): {confined}");
+        Ok(Remote { chan, child, describe: describe.to_string() })
+    }
+
+    fn ask(&mut self, op: u32, len: usize) -> Result<Vec<u8>, String> {
+        let child = &mut self.child;
+        let (status, len) = self.chan.ask(op, len, &mut || child.alive())?;
+        let reply = self.chan.region.take_rep(len)?;
+        match status {
+            0 => Ok(reply),
+            _ => Err(String::from_utf8_lossy(&reply).into_owned()),
+        }
+    }
+
+    fn put(&self, at: usize, bytes: &[u8]) -> Result<(), String> {
+        self.chan.region.put_req(at, bytes)
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        let child = &mut self.child;
+        let _ = self.chan.ask(hop::OP_QUIT, 0, &mut || child.alive());
+    }
+}
+
+enum SigNode {
+    Local(Signal),
+    Remote(Remote),
+}
+
+impl SigNode {
+    fn call(&mut self, now: f64, request: &[&[u8]]) -> Vec<u8> {
+        match self {
+            SigNode::Local(s) => s.call(now, request),
+            SigNode::Remote(r) => {
+                // [f64 now][u32 n][u32 len]...[bytes]
+                let mut at = 0;
+                let mut head = now.to_le_bytes().to_vec();
+                head.extend((request.len() as u32).to_le_bytes());
+                for seg in request {
+                    head.extend((seg.len() as u32).to_le_bytes());
+                }
+                let ok = r.put(0, &head).is_ok() && {
+                    at += head.len();
+                    request.iter().all(|seg| {
+                        let ok = r.put(at, seg).is_ok();
+                        at += seg.len();
+                        ok
+                    })
+                };
+                if !ok {
+                    return rpc::encode_error_response("the request does not fit the region");
+                }
+                r.ask(OP_SIG_CALL, at).unwrap_or_else(|e| rpc::encode_error_response(&format!("the child: {e}")))
+            }
+        }
+    }
+}
+
+enum AudNode {
+    Local(Audio),
+    Remote(Remote),
+}
+
+impl AudNode {
+    fn channels(&mut self, counts: &[u16], scalars: &[f64], outs: &mut [u16]) -> Result<(), String> {
+        match self {
+            AudNode::Local(node) => node.answer(|n, sink| unsafe {
+                // SAFETY: every pointer addresses its stated count.
+                (node.table.channels)(n, counts.as_ptr(), counts.len(), scalars.as_ptr(), scalars.len(), outs.as_mut_ptr(), outs.len(), sink, aabi::collect)
+            }),
+            AudNode::Remote(r) => {
+                let mut req = (counts.len() as u32).to_le_bytes().to_vec();
+                req.extend(counts.iter().flat_map(|c| (*c as u32).to_le_bytes()));
+                req.extend((scalars.len() as u32).to_le_bytes());
+                req.extend(scalars.iter().flat_map(|v| v.to_le_bytes()));
+                req.extend((outs.len() as u32).to_le_bytes());
+                r.put(0, &req)?;
+                let reply = r.ask(OP_AUD_CHANNELS, req.len())?;
+                for (o, c) in outs.iter_mut().zip(reply.chunks_exact(2)) {
+                    *o = u16::from_le_bytes([c[0], c[1]]);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn prepare(&mut self, rate: f64) -> Result<(), String> {
+        match self {
+            // SAFETY: a live node.
+            AudNode::Local(node) => node.answer(|n, sink| unsafe { (node.table.prepare)(n, rate, sink, aabi::collect) }),
+            AudNode::Remote(r) => {
+                r.put(0, &rate.to_le_bytes())?;
+                r.ask(OP_AUD_PREPARE, 8).map(|_| ())
+            }
+        }
+    }
+
+    /// One block. The child form copies the ports in and the outputs out each call.
+    fn process(&mut self, arena: &mut Arena) -> Result<(), String> {
+        match self {
+            AudNode::Local(node) => node.process(arena),
+            AudNode::Remote(r) => {
+                let mut head: Vec<u8> = Vec::with_capacity(256);
+                for n in [arena.ins.len(), arena.params.len(), arena.outs.len(), arena.scalars.len()] {
+                    head.extend((n as u32).to_le_bytes());
+                }
+                for (_, c, w) in arena.ins.iter().chain(arena.params.iter()) {
+                    head.extend(c.to_le_bytes());
+                    head.extend([*w as u8, 0]);
+                }
+                for (_, c) in &arena.outs {
+                    head.extend(c.to_le_bytes());
+                    head.extend([0, 0]);
+                }
+                head.extend(arena.scalars.iter().flat_map(|v| v.to_le_bytes()));
+                r.put(0, &head)?;
+                let mut at = head.len();
+                for (d, _, _) in arena.ins.iter().chain(arena.params.iter()) {
+                    // SAFETY: plain floats viewed as bytes.
+                    let bytes = unsafe { std::slice::from_raw_parts(d.as_ptr().cast::<u8>(), d.len() * 4) };
+                    r.put(at, bytes)?;
+                    at += bytes.len();
+                }
+                let child = &mut r.child;
+                let (status, len) = r.chan.ask(OP_AUD_PROCESS, at, &mut || child.alive())?;
+                if status != 0 {
+                    return Err(String::from_utf8_lossy(&r.chan.region.take_rep(len)?).into_owned());
+                }
+                let want: usize = arena.outs.iter().map(|(d, _)| d.len() * 4).sum();
+                if len != want {
+                    return Err(format!("the child answered {len} bytes of outputs, not {want}"));
+                }
+                let mut from = r.chan.region.rep() as *const u8;
+                for (d, _) in arena.outs.iter_mut() {
+                    // SAFETY: `want` bytes of the reply area, checked against the length above.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(from, d.as_mut_ptr().cast::<u8>(), d.len() * 4);
+                        from = from.add(d.len() * 4);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A sink that writes the node's reply straight into the reply area.
+struct AreaSink {
+    base: *mut u8,
+    cap: usize,
+    len: usize,
+    over: bool,
+}
+
+unsafe extern "C" fn area_write(sink: *mut c_void, bytes: goofi_sdk::node::abi::Bytes) {
+    let s = &mut *(sink as *mut AreaSink);
+    if s.len + bytes.len > s.cap {
+        s.over = true;
+        return;
+    }
+    std::ptr::copy_nonoverlapping(bytes.ptr, s.base.add(s.len), bytes.len);
+    s.len += bytes.len;
+}
+
+fn u32_at(b: &[u8], at: usize) -> Result<u32, String> {
+    b.get(at..at + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).ok_or_else(|| "a short request".into())
+}
+
+/// The node a child holds.
+enum Held {
+    Signal(Signal),
+    Audio(Audio),
+}
+
+/// `objhost bench-child <engine> <confine> <runtime> <region> <bell> <mode> [cpu]`: open the
+/// runtime, confine, take the objects (HELLO), link them inside the confinement, and serve.
+pub fn child(args: &[&str]) -> Result<String, String> {
+    let [engine, level, rt, region, bell, mode, rest @ ..] = args else {
+        return Err("usage: objhost bench-child <engine> <confine> <runtime> <region> <bell> <mode> [cpu]".into());
+    };
+    if let [cpu] = rest {
+        crate::confine::pin(cpu.parse().map_err(|_| "a cpu")?)?;
+    }
+    let mut chan = hop::child_end(region, bell, mode)?;
+    let rt = objload::Runtime::open(&[rt]).map_err(|e| format!("the runtime library: {e}"));
+    let heap = keep_heap();
+    let applied = crate::confine::enter(crate::confine::Level::parse(level)?, &crate::confine::keep_of(bell)).map(|a| format!("{a} :: {heap}"));
+    let (op, len) = chan.next()?;
+    if op != hop::OP_HELLO {
+        return Err(format!("the first request was op {op}"));
+    }
+    let mut keep: Option<objload::Image> = None;
+    let made = (|| -> Result<(String, Held), String> {
+        let applied = applied?;
+        let rt = rt?;
+        // SAFETY: `len` bytes of the request area, checked by `next`.
+        let req = unsafe { std::slice::from_raw_parts(chan.region.req(), len) };
+        let objects = crate::confine::unpack(req)?;
+        let image = objload::Image::load(&objects, &rt).map_err(|e| format!("the link in memory: {e}"))?;
+        let describe = image.symbol("goofi_describe").ok_or("no `goofi_describe`")?;
+        // SAFETY: `goofi_describe` is `extern "C" fn() -> *const c_char` in every goofi node.
+        let describe = unsafe { CStr::from_ptr(std::mem::transmute::<*const u8, extern "C" fn() -> *const c_char>(describe)()) }.to_string_lossy().into_owned();
+        let held = match *engine {
+            // SAFETY: the entries `cdylib!` defines.
+            "signal" => Held::Signal(unsafe { Signal::new(image.symbol("goofi_host_node").ok_or("no `goofi_host_node`")?)? }),
+            _ => Held::Audio(unsafe { Audio::new(image.symbol("goofi_audio_node").ok_or("no `goofi_audio_node`")?)? }),
+        };
+        keep = Some(image);
+        // The runtime stays open for the process: the image's code calls into it.
+        std::mem::forget(rt);
+        Ok((format!("{applied}\n{describe}"), held))
+    })();
+    let mut held = match made {
+        Ok((text, held)) => {
+            chan.reply_text(0, &text)?;
+            held
+        }
+        Err(text) => {
+            chan.reply_text(1, &text)?;
+            return Err(text);
+        }
+    };
+    hop::serve(&mut chan, |region, op, len| {
+        // SAFETY: `len` bytes of the request area, checked by `next`.
+        let req = unsafe { std::slice::from_raw_parts(region.req(), len) };
+        let fail = |text: String| {
+            let b = &text.as_bytes()[..text.len().min(region.cap())];
+            let _ = region.put_rep(0, b);
+            (1, b.len())
+        };
+        match (&mut held, op) {
+            (Held::Signal(node), OP_SIG_CALL) => {
+                let parse = || -> Result<(f64, Vec<goofi_sdk::node::abi::Bytes>), String> {
+                    let now = f64::from_le_bytes(req.get(..8).ok_or("a short request")?.try_into().unwrap());
+                    let n = u32_at(req, 8)? as usize;
+                    let mut at = 12 + 4 * n;
+                    let mut runs = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let l = u32_at(req, 12 + 4 * i)? as usize;
+                        runs.push(Bytes::of(req.get(at..at + l).ok_or("a segment past the request's end")?));
+                        at += l;
+                    }
+                    Ok((now, runs))
+                };
+                match parse() {
+                    Err(e) => fail(e),
+                    Ok((now, runs)) => {
+                        let mut sink = AreaSink { base: region.rep(), cap: region.cap(), len: 0, over: false };
+                        // SAFETY: a live node; the segments point into the request area, which
+                        // the parent does not write until this call is answered.
+                        unsafe { (node.table.call)(node.node, Ctx { now }, Segments::of(&runs), (&mut sink as *mut AreaSink).cast(), area_write) };
+                        match sink.over {
+                            true => fail("the reply does not fit the region".into()),
+                            false => (0, sink.len),
+                        }
+                    }
+                }
+            }
+            (Held::Audio(node), OP_AUD_CHANNELS) => {
+                let parse = || -> Result<(Vec<u16>, Vec<f64>, usize), String> {
+                    let n = u32_at(req, 0)? as usize;
+                    let counts = (0..n).map(|i| u32_at(req, 4 + 4 * i).map(|c| c as u16)).collect::<Result<Vec<_>, _>>()?;
+                    let at = 4 + 4 * n;
+                    let m = u32_at(req, at)? as usize;
+                    let scalars = (0..m).map(|i| req.get(at + 4 + 8 * i..at + 12 + 8 * i).map(|b| f64::from_le_bytes(b.try_into().unwrap())).ok_or("a short request")).collect::<Result<Vec<_>, _>>()?;
+                    Ok((counts, scalars, u32_at(req, at + 4 + 8 * m)? as usize))
+                };
+                match parse() {
+                    Err(e) => fail(e),
+                    Ok((counts, scalars, n_outs)) => {
+                        let mut outs = vec![1u16; n_outs];
+                        let r = node.answer(|n, sink| unsafe {
+                            // SAFETY: every pointer addresses its stated count.
+                            (node.table.channels)(n, counts.as_ptr(), counts.len(), scalars.as_ptr(), scalars.len(), outs.as_mut_ptr(), outs.len(), sink, aabi::collect)
+                        });
+                        match r {
+                            Err(e) => fail(e),
+                            Ok(()) => {
+                                let bytes: Vec<u8> = outs.iter().flat_map(|c| c.to_le_bytes()).collect();
+                                let _ = region.put_rep(0, &bytes);
+                                (0, bytes.len())
+                            }
+                        }
+                    }
+                }
+            }
+            (Held::Audio(node), OP_AUD_PREPARE) => match req.get(..8) {
+                None => fail("a short request".into()),
+                // SAFETY: a live node.
+                Some(b) => match node.answer(|n, sink| unsafe { (node.table.prepare)(n, f64::from_le_bytes(b.try_into().unwrap()), sink, aabi::collect) }) {
+                    Ok(()) => (0, 0),
+                    Err(e) => fail(e),
+                },
+            },
+            (Held::Audio(node), OP_AUD_PROCESS) => match process_in_area(node, region, req) {
+                Ok(len) => (0, len),
+                Err(e) => fail(e),
+            },
+            (_, op) => fail(format!("op {op} is not for this node")),
+        }
+    })?;
+    drop(held);
+    drop(keep);
+    Ok(String::new())
+}
+
+/// One block in the child: the ports are read where they lie in the request area, the outputs
+/// are written into the reply area.
+fn process_in_area(node: &mut Audio, region: &hop::Region, req: &[u8]) -> Result<usize, String> {
+    const NONE: aabi::PortDesc = aabi::PortDesc { data: std::ptr::null(), channels: 0, wired: false };
+    let (n_ins, n_params, n_outs, n_scalars) = (u32_at(req, 0)? as usize, u32_at(req, 4)? as usize, u32_at(req, 8)? as usize, u32_at(req, 12)? as usize);
+    if n_ins > MAX_PORTS || n_params > MAX_PORTS || n_outs > MAX_PORTS {
+        return Err("more ports than an audio node has".into());
+    }
+    let port = |i: usize| -> Result<(u16, bool), String> { Ok((u32_at(req, 16 + 4 * i)? as u16, req[16 + 4 * i + 2] != 0)) };
+    let mut at = 16 + 4 * (n_ins + n_params + n_outs);
+    let scalars = req.get(at..at + 4 * n_scalars).ok_or("a short request")?.as_ptr().cast::<f32>();
+    at += 4 * n_scalars;
+    let base = req.as_ptr();
+    let mut ins = [NONE; MAX_PORTS];
+    let mut params = [NONE; MAX_PORTS];
+    for i in 0..n_ins + n_params {
+        let (channels, wired) = port(i)?;
+        let len = channels as usize * BLOCK * 4;
+        if at + len > req.len() {
+            return Err("a port past the request's end".into());
+        }
+        // SAFETY: inside the request, checked above; 4-aligned (the header is whole words).
+        let d = aabi::PortDesc { data: unsafe { base.add(at) }.cast(), channels, wired };
+        if i < n_ins { ins[i] = d } else { params[i - n_ins] = d }
+        at += len;
+    }
+    let mut outs: [aabi::OutDesc; MAX_PORTS] = std::array::from_fn(|_| aabi::OutDesc { data: std::ptr::null_mut(), channels: 0 });
+    let mut out_at = 0usize;
+    for (i, o) in outs.iter_mut().enumerate().take(n_outs) {
+        let channels = port(n_ins + n_params + i)?.0;
+        let len = channels as usize * BLOCK * 4;
+        if out_at + len > region.cap() {
+            return Err("the outputs do not fit the region".into());
+        }
+        // SAFETY: inside the reply area, checked above.
+        *o = aabi::OutDesc { data: unsafe { region.rep().add(out_at) }.cast(), channels };
+        out_at += len;
+    }
+    let desc = aabi::BlockDesc { ins: ins.as_ptr(), n_ins, outs: outs.as_ptr(), n_outs, params: params.as_ptr(), n_params, scalars, n_scalars };
+    // SAFETY: a live node; every descriptor addresses `channels * BLOCK` floats of the region.
+    node.answer(|n, sink| unsafe { (node.table.process)(n, &desc, sink, aabi::collect) })?;
+    Ok(out_at)
+}
+
+/// glibc gives the top of the heap back after each free above 128 KiB and maps each block above
+/// 128 KiB on its own: in a child that serves one node, every call of a node that allocates a
+/// frame then faults its pages in again (measured: Filter 32x1024, 2500 `brk` calls in one row).
+/// The child keeps its heap. `GOOFI_CHILD_HEAP=default` is the broken variant.
+fn keep_heap() -> &'static str {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if std::env::var("GOOFI_CHILD_HEAP").as_deref() == Ok("default") {
+            return "heap: glibc default";
+        }
+        // SAFETY: mallopt with integer arguments, before this process allocates in a loop.
+        unsafe {
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 256 << 20);
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 32 << 20);
+        }
+        "heap: kept (trim 256 MiB, map 32 MiB)"
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    "heap: system default"
 }

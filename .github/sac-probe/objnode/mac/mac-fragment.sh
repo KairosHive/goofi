@@ -254,6 +254,39 @@ five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/prob
 five 'objnode forced-jit: a node with writable statics' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probestatic"
 five 'objnode forced-jit: own thread_local, emulated TLS' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probetls-emu"
 
+# ---- r5/Y begin: the confined child tier ----
+# The same signed host as a child that calls `sandbox_init` with a deny-default profile (system
+# libraries, sysctl reads, `dynamic-code-generation` for MAP_JIT, signals to itself) after it has
+# opened the runtime dylib. The parent sends the objects through a shared region (shm_open, the
+# name removed at once, the descriptor inherited) and rings a socket pair. Reach.rs is the control:
+# it reads a file the parent wrote in the home directory, connects to a TCP port the parent listens
+# on, and starts `sh -c 'exit 3'`; each answer is the result, or minus the errno.
+# EXPECTED x5 exit=0:
+#   [... reach control, child open] x5 :: reach open :: open: no confinement :: [file, network, process] -> [18.0, 1.0, 3.0] :: child exit 0 exit=0
+#       (the BROKEN variant: no confinement, all three succeed)
+#   [... reach control, child box]  x5 :: reach box :: sandbox_init: deny default; ... :: [file, network, process] -> [-1.0, -1.0, -1.0] :: child exit 0 exit=0
+#       (EPERM for each; another negative errno is a refusal too)
+#   [... a panic] x5 :: ... -> Err("panic: boom at call 1") ...; [... a thread] x5 :: ... -> [500501.0] ...
+# Other answers: "FAILED in the child: sandbox_init: <reason>": the profile was not compiled;
+# "FAILED in the child: the link in memory: mmap(MAP_JIT) ...": the profile refused dynamic code;
+# exit=134 or 139 with no answer: the child died inside the profile (a call the profile refuses
+# that std or the loader needed; run it once with `log stream --predicate 'sender == "Sandbox"'`).
+five 'objnode r5/Y: one rustc call: the reach control' objbuild "$objsrc/node/reach_wrap.rs" reach "$objdir/reach"
+for objlevel in open box; do
+    five "objnode r5/Y: reach control, child $objlevel" "$h" reach "$objlevel" "$objrt" "$objdir/reach"
+done
+five 'objnode r5/Y: probe node in the sandbox, a panic' "$h" reach box "$objrt" "$objdir/probe" 1
+five 'objnode r5/Y: probe node in the sandbox, a thread' "$h" reach box "$objrt" "$objdir/probe" 2
+# The hop: one empty request and its reply, a socket pair as the bell. Each run prints its own
+# numbers (five lines x1). Linux x86-64 (r5/Y, a VM): spin 0.7 to 1.4 us back to back.
+for objmode in block spin:50000; do
+    for objlevel in open box; do
+        five "objnode r5/Y: hop sock $objmode $objlevel, back to back" "$h" hop sock "$objmode" "$objlevel" --rounds 9 --calls 20000
+    done
+    five "objnode r5/Y: hop sock $objmode box, one request every 1333 us" "$h" hop sock "$objmode" box --rounds 9 --calls 750 --pace-us 1333
+done
+# ---- r5/Y end ----
+
 # ==== BEGIN node speed bench (round 4, agent R) ====
 # One goofi node as today's library (a dylib cargo builds with goofi's own profile) against the
 # same node file as objects linked in MAP_JIT memory against goofi_rt.dylib, through the node's

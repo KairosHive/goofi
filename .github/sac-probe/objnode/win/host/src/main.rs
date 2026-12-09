@@ -16,6 +16,8 @@
 //!   objhost ehreg <pid> <hex address>...               Windows: that second process
 //!   objhost script <grant> <runtime.dll> <dir of .o> [args]  a Rust program (a build script) as objects:
 //!                                                      link in memory, call its `main`, exit with its code
+//!   objhost hop <bell> <mode> <confine> [options]      r5/Y: the round trip to a confined child (hop.rs)
+//!   objhost reach <confine> <runtime.dll> <node dir>   r5/Y: the confinement control (confine.rs)
 //!
 //! Every answer is one line without an address, so five runs of one command compare equal.
 
@@ -50,10 +52,19 @@ fn main() {
         ["obj-helper", rt, node] => probe::obj_helper(rt, node),
         #[cfg(windows)]
         ["ehreg", pid, ref targets @ ..] => probe::ehreg(pid, targets),
+        // r5/Y: the confined child tier: the hop, the reach control, the bench child.
+        ["hop", ref rest @ ..] => hop::hop(rest),
+        ["hop-child", ref rest @ ..] => hop::hop_child(rest),
+        ["reach", ref rest @ ..] => confine::reach(rest),
+        ["reach-child", ref rest @ ..] => confine::reach_child(rest),
+        #[cfg(feature = "bench")]
+        ["bench-child", ref rest @ ..] => bench::child(rest),
         ["tag" | "grant" | "trace" | "rss" | "memfd" | "script", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {
+        // A child that served its parent has nothing to say.
+        Ok(text) if text.is_empty() => {}
         Ok(text) => println!("{text}"),
         Err(text) => {
             println!("FAILED: {text}");
@@ -64,6 +75,12 @@ fn main() {
 
 #[cfg(any(windows, unix))]
 mod gate;
+
+#[cfg(any(windows, unix))]
+mod confine;
+
+#[cfg(any(windows, unix))]
+mod hop;
 
 #[cfg(any(windows, unix))]
 mod probe {
