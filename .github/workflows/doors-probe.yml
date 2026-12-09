@@ -22,7 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-11-arm]
+        # windows-11-arm user is answered in run 48298295253.
+        os: [windows-2025]
         # winget is answered in run 48294411295.
         part: [user]
     runs-on: ${{ matrix.os }}
