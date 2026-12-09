@@ -552,7 +552,10 @@ if ($part -eq 'icon') {
             $script:fresh[$f[0]] = "$name/$($f[2])"
         }
     }
-    function Fresh { $all = @($script:fresh.Values | Sort-Object -Unique); if ($all.Count) { $all -join ',' } else { 'none' } }
+    # A console window names the process attached to it; a terminal hosts it in its own process.
+    $script:mine = 'goofi', 'goofi-open', 'goofi-app', 'conhost', 'OpenConsole', 'WindowsTerminal'
+    function Fresh { $all = @($script:fresh.Values | Where-Object { $script:mine -contains ($_ -split '/')[0] } | Sort-Object -Unique); if ($all.Count) { $all -join ',' } else { 'none' } }
+    function Others { $all = @($script:fresh.Values | Where-Object { $script:mine -notcontains ($_ -split '/')[0] } | Sort-Object -Unique); if ($all.Count) { $all -join ',' } else { 'none' } }
     function Poll([scriptblock]$done, [int]$seconds = 60) {
         $deadline = (Get-Date).AddSeconds($seconds)
         while ((Get-Date) -lt $deadline) { Look; if (& $done) { Look; return $true }; Start-Sleep -Milliseconds 100 }
@@ -587,7 +590,8 @@ if ($part -eq 'icon') {
         $c += "; Quit from the page: $((Api 'POST' '/api/quit' $ip).ok), $(Gone)"
         Start-Process $lnk
         $c += "; click: serves $(Serves '1.0.0') page read $(Read-Times 1)"
-        $c += "; new windows other than the browser: $(Fresh)"
+        $c += "; new windows of goofi or a console host: $(Fresh)"
+        if ((Others) -ne 'none') { Say "      cycle $i, new windows of other processes (not goofi's): $(Others)" }
         $help = Terminal 'help'
         $c += "; goofi help: $(if ($help -match '^exit=0 .*goofi quit') { 'exit=0, names goofi quit' } else { $help })"
         $st = Terminal 'update status'
@@ -600,7 +604,7 @@ if ($part -eq 'icon') {
         Sweep
         $c
     }
-    Must "^setup exit=0; goofi\.exe=console goofi-open\.exe=GUI unins000\.exe=GUI; the shortcut runs goofi-open\.exe ''; click: serves 1\.0\.0 console=hidden page read 1; second click: page read 2, processes (goofi-app\.exe,goofi\.exe|goofi\.exe,goofi-app\.exe); button: check=available apply=True, serves 2\.0\.0 console=hidden; rollback=True, serves 1\.0\.0 console=hidden; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; new windows other than the browser: none; goofi help: exit=0, names goofi quit; goofi update status: exit=0, ok; goofi quit: exit=0 ok, gone; uninstall exit=0 folder=False shortcut=False$"
+    Must "^setup exit=0; goofi\.exe=console goofi-open\.exe=GUI unins000\.exe=GUI; the shortcut runs goofi-open\.exe ''; click: serves 1\.0\.0 console=hidden page read 1; second click: page read 2, processes (goofi-app\.exe,goofi\.exe|goofi\.exe,goofi-app\.exe); button: check=available apply=True, serves 2\.0\.0 console=hidden; rollback=True, serves 1\.0\.0 console=hidden; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; new windows of goofi or a console host: none; goofi help: exit=0, names goofi quit; goofi update status: exit=0, ok; goofi quit: exit=0 ok, gone; uninstall exit=0 folder=False shortcut=False$"
     # BROKEN: a shortcut to the console program itself, `goofi.exe open`.
     Five 'BROKEN shortcut to goofi.exe open' {
         param($i)
@@ -616,14 +620,15 @@ if ($part -eq 'icon') {
         Mark
         Start-Process $bad
         $c = "setup exit=$($p.ExitCode); click: serves $(Serves '1.0.0') console=$((Api 'GET' '/api/version' $ip).console) page read $(Read-Times 1)"
-        $c += "; new windows other than the browser: $(Fresh)"
+        $c += "; new windows of goofi or a console host: $(Fresh)"
+        if ((Others) -ne 'none') { Say "      cycle $i, new windows of other processes (not goofi's): $(Others)" }
         $c += "; Quit: $((Api 'POST' '/api/quit' $ip).ok), $(Gone)"
         $u = Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
         $c += "; uninstall exit=$($u.ExitCode)"
         Sweep
         $c
     }
-    Must '^setup exit=0; click: serves 1\.0\.0 console=\S+ page read 1; new windows other than the browser: \S*(ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS)'
+    Must '^setup exit=0; click: serves 1\.0\.0 console=\S+ page read 1; new windows of goofi or a console host: \S*(ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS)'
     # The browser windows that the clicks opened, by pid.
     Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CreationDate -ge $t0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }

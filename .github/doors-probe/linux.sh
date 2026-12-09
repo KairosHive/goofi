@@ -355,7 +355,7 @@ if [ "$runas" = sudo ]; then
 	bus_pid=$(printf '%s\n' "$bus" | sed -n 2p)
 	trap 'kill "$http" "$xvfb" 2>/dev/null; sudo kill "$bus_pid" 2>/dev/null; [ -n "${dunst_pid:-}" ] && sudo kill "$dunst_pid" 2>/dev/null' EXIT
 	# As the user, in the desktop session.
-	asd() { sudo -u gu -H env -i HOME="$uhome" PATH="$1" LANG=C.UTF-8 DISPLAY=:77 DBUS_SESSION_BUS_ADDRESS="$bus_address" XDG_CURRENT_DESKTOP= sh -c "$2"; }
+	asd() { sudo -u gu -H env -i HOME="$uhome" PATH="$1" LANG=C.UTF-8 DISPLAY=:77 DBUS_SESSION_BUS_ADDRESS="$bus_address" XDG_CURRENT_DESKTOP= /bin/sh -c "$2"; }
 	asd /usr/bin:/bin 'dunst >"$HOME/dunst.log" 2>&1 & echo $! >"$HOME/dunst.pid"'
 	sleep 1
 	dunst_pid=$(cat "$uhome/dunst.pid")
@@ -389,7 +389,7 @@ except Exception: print(0)'; }
 		echo "left: goofi=$(ours goofi) goofi-app=$(ours goofi-app)"
 	}
 	base8700=http://127.0.0.1:8700/
-	click() { asd "${1:-/usr/bin:/bin}" "setsid /usr/bin/gio launch '$entry' </dev/null >>\"\$HOME/probe/gio.log\" 2>&1"; }
+	click() { asd "${1:-/usr/bin:/bin}" "/usr/bin/setsid /usr/bin/gio launch '$entry' </dev/null >>\"\$HOME/probe/gio.log\" 2>&1"; }
 	# Before each course, and after it whatever it did: no goofi of the user is left.
 	sweep() { for p in $(ours goofi) $(ours goofi-app); do sudo kill -KILL "$p" 2>/dev/null; done; }
 	icon() {

@@ -911,10 +911,10 @@ index ff4c1e2..c7e4fb3 100644
  
  /// A signal handler runs on the thread that it interrupts: the launcher has one thread.
 diff --git a/.github/sac-probe/update/crates/matrix/src/os/windows.rs b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
-index bfce094..45bfd53 100644
+index bfce094..77d0670 100644
 --- a/.github/sac-probe/update/crates/matrix/src/os/windows.rs
 +++ b/.github/sac-probe/update/crates/matrix/src/os/windows.rs
-@@ -84,11 +84,13 @@ unsafe extern "system" {
+@@ -84,14 +84,18 @@ unsafe extern "system" {
      fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
      fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
      fn ReadFile(file: Handle, buffer: *mut u8, size: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
@@ -929,7 +929,12 @@ index bfce094..45bfd53 100644
  const CREATE_NEW_CONSOLE: u32 = 0x10;
  const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
  const STARTF_USESTDHANDLES: u32 = 0x100;
-@@ -135,12 +137,165 @@ pub fn unrunnable(path: &Path) -> std::io::Result<()> {
++/// `INVALID_HANDLE_VALUE`.
++const INVALID_HANDLE: Handle = -1isize as Handle;
+ const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+ const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+ const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+@@ -135,12 +139,172 @@ pub fn unrunnable(path: &Path) -> std::io::Result<()> {
      std::fs::write(path, [0u8; 64])
  }
  
@@ -1054,6 +1059,13 @@ index bfce094..45bfd53 100644
 +            }
 +            let mut startup: StartupInfoEx = zeroed();
 +            startup.startup.size = size_of::<StartupInfoEx>() as u32;
++            // With no handles named, a console program gets the standard handles of this process
++            // where they are not a console (a pipe on a CI runner), and the shell writes there
++            // and not to the pseudoconsole. Invalid handles leave the pseudoconsole's in place.
++            startup.startup.flags = STARTF_USESTDHANDLES;
++            startup.startup.input = INVALID_HANDLE;
++            startup.startup.output = INVALID_HANDLE;
++            startup.startup.error = INVALID_HANDLE;
 +            startup.attributes = list.as_mut_ptr().cast();
 +            let mut started: ProcessInformation = zeroed();
 +            if CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block.as_ptr().cast(), null(), &startup.startup, &mut started) == 0 {
