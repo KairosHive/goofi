@@ -470,6 +470,7 @@ pub struct Plan<'a> {
 
 /// The name rustc's thread-local access reads for the module's TLS index.
 const TLS_INDEX: &str = "_tls_index";
+const IMAGE_BASE: &str = "__ImageBase";
 
 /// The most alignment a node's thread-local data may ask for: what Windows gives a module's
 /// per-thread block (a heap block), and so the runtime's arena.
@@ -512,6 +513,11 @@ impl<'a> Plan<'a> {
                 }
                 if symbol.name == TLS_INDEX {
                     names_index = true;
+                    continue;
+                }
+                // r9/Q: the image's own base, which a linker defines and `cl.exe` names for a
+                // table it indexes (`lea rcx, __ImageBase`); the write binds it to the base.
+                if symbol.name == IMAGE_BASE {
                     continue;
                 }
                 let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
@@ -756,7 +762,7 @@ impl<'a> Plan<'a> {
                         if symbol.section < 0 {
                             return Err(format!("a relocation against the absolute symbol `{}`", symbol.name));
                         }
-                        if symbol.name == "__ImageBase" {
+                        if symbol.name == IMAGE_BASE {
                             break Target::Inside(base);
                         }
                         if symbol.name == TLS_INDEX {
@@ -810,8 +816,7 @@ impl<'a> Plan<'a> {
                                     Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
                                     Target::Inside(a) => a,
                                 };
-                                let value = value.wrapping_add(old as u64).wrapping_sub(if kind == arm::ADDR32NB { base } else { 0 });
-                                u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?
+                                addr32(value, old, (kind == arm::ADDR32NB).then_some(base), symbol.name)?
                             }
                             arm::REL32 => {
                                 let v = (addr as i64).wrapping_add(old as i32 as i64).wrapping_sub(place as i64 + 4);
@@ -860,7 +865,7 @@ impl<'a> Plan<'a> {
                             image[site..site + 8].copy_from_slice(&value.wrapping_add(addend).to_le_bytes());
                         }
                         REL_ADDR32 | REL_ADDR32NB => {
-                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap()) as u64;
+                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
                             let value = match target {
                                 Target::Inside(a) => a,
                                 // An unwind handler of the runtime: Windows wants it relative to
@@ -868,8 +873,7 @@ impl<'a> Plan<'a> {
                                 Target::Outside(i, a) if kind == REL_ADDR32NB && (symbol.function || section.name.starts_with(".xdata")) => stub(i, a, image),
                                 Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
                             };
-                            let value = value.wrapping_add(addend).wrapping_sub(if kind == REL_ADDR32NB { base } else { 0 });
-                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?;
+                            let value = addr32(value, addend, (kind == REL_ADDR32NB).then_some(base), symbol.name)?;
                             image[site..site + 4].copy_from_slice(&value.to_le_bytes());
                         }
                         REL_REL32..=REL_REL32_5 => {
@@ -881,7 +885,11 @@ impl<'a> Plan<'a> {
                                 Target::Outside(i, a) => match reach(a) {
                                     Ok(v) => v,
                                     // Only a call or a jump may go through a stub: data must be in reach.
-                                    Err(_) if addend == 0 && (symbol.function || (va > 0 && matches!(image[site - 1], 0xe8 | 0xe9))) => {
+                                    // r9/Q: a conditional jump (`0f 80` to `0f 8f`) is a tail call
+                                    // too (LLVM's conditional tail call: zstd's `jne free` with
+                                    // `-fomit-frame-pointer`), and zig marks no undefined name as a
+                                    // function.
+                                    Err(_) if addend == 0 && (symbol.function || branch(image, site)) => {
                                         let s = stub(i, a, image);
                                         reach(s).map_err(|_| "a stub out of reach")?
                                     }
@@ -929,6 +937,23 @@ impl<'a> Plan<'a> {
         stats.pinned = self.outside.iter().chain(&self.slots).filter_map(|n| crate::outlives(n)).min().map(str::to_string);
         Ok(Linked { exports, pdata: self.pdata, ehcont, stats })
     }
+}
+
+/// r9/Q: whether the `rel32` field at `site` is the target of an x86-64 branch: `call`
+/// (`e8`), `jmp` (`e9`) or a conditional jump (`0f 80` to `0f 8f`).
+fn branch(image: &[u8], site: usize) -> bool {
+    let before = |n: usize| site.checked_sub(n).map(|at| image[at]);
+    matches!(before(1), Some(0xe8 | 0xe9)) || (before(2) == Some(0x0f) && before(1).is_some_and(|b| b & 0xf0 == 0x80))
+}
+
+/// A 32-bit address field: `target` (relative to `base` for an image-relative one) plus the
+/// field's addend. The target must fit 32 bits; the addend adds in the field's 32 bits, as
+/// `link.exe` does. `cl.exe` indexes a table by an image-relative field whose addend can be
+/// negative (`[rax + rcx*8 + imagerel(table) - 8]`); r9/Q measured one in zstd's compressor.
+fn addr32(target: u64, addend: u32, base: Option<u64>, name: &str) -> Result<u32, String> {
+    let at = target.wrapping_sub(base.unwrap_or(0));
+    let at = u32::try_from(at).map_err(|_| format!("`{name}` does not fit a 32-bit address ({at:#x})"))?;
+    Ok(at.wrapping_add(addend))
 }
 
 /// The distances from the runtime libraries at which an image is placed, nearest first: the
@@ -1521,6 +1546,70 @@ mod tests {
         let (stubs, reached) = link(far as u64, target);
         assert_eq!(stubs, 1);
         assert_ne!(reached, target, "the call lands on the veneer");
+    }
+
+    /// r9/Q (run 48258434283): zig's C objects name an undefined function with no function
+    /// type, and LLVM ends a function with a conditional tail call (`jne free`). A `call`, a
+    /// `jmp` and a conditional jump to a name more than 2 GiB away go through one stub; a data
+    /// address of it (`lea`) is refused.
+    #[test]
+    fn x86_64_branches_to_a_far_name_take_a_stub() {
+        let far = 0x1000_0000u64;
+        let base = 0x7ff8_1000_0000u64;
+        let link = |code: &[u8], sites: &[u32]| {
+            let relocs: Vec<(u32, u32, u16)> = sites.iter().map(|at| (*at, 1, REL_REL32)).collect();
+            let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, code, &relocs)], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
+            let plan = Plan::new(&[&object]).expect("the plan");
+            let mut image = vec![0u8; plan.size()];
+            plan.write(base, &mut image, &mut |name| (name == "free").then_some((far, false))).map(|l| (l.stats.stubs, image))
+        };
+        // jne free; call free; jmp free
+        let code = [0x0f, 0x85, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0];
+        let (stubs, image) = link(&code, &[2, 7, 12]).expect("three branches link");
+        assert_eq!(stubs, 1);
+        let reached: Vec<u64> = [2usize, 7, 12].iter().map(|at| (base as i64 + *at as i64 + 4 + i32::from_le_bytes(image[*at..*at + 4].try_into().unwrap()) as i64) as u64).collect();
+        assert!(reached.iter().all(|r| *r == reached[0] && *r != far), "each branch lands on the one stub: {reached:x?}");
+        let stub = (reached[0] - base) as usize;
+        assert_eq!(u64::from_le_bytes(image[stub + 8..stub + 16].try_into().unwrap()), far, "the stub jumps to `free`");
+        // lea rax, [rip + free]: an address of data must be in reach.
+        let err = link(&[0x48, 0x8d, 0x05, 0, 0, 0, 0], &[3]).map(|_| ()).unwrap_err();
+        assert!(err.contains("not a call target"), "{err}");
+    }
+
+    /// r9/Q: `cl.exe` names the image's base for a table it indexes (`lea rcx, __ImageBase`). The
+    /// loader defines it: it is no undefined name, and the reference reads the base.
+    #[test]
+    fn the_image_base_is_the_loaders_own_name() {
+        let base = 0x7ff8_1000_0000u64;
+        // lea rcx, [rip + __ImageBase]
+        let code = [0x48, 0x8d, 0x0d, 0, 0, 0, 0];
+        let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, &code, &[(3, 1, REL_REL32)])], &[("entry", 1, CLASS_EXTERNAL), ("__ImageBase", 0, CLASS_EXTERNAL)]);
+        let plan = Plan::new(&[&object]).expect("the plan");
+        assert_eq!(plan.undefined().collect::<Vec<_>>(), Vec::<&str>::new());
+        let mut image = vec![0u8; plan.size()];
+        plan.write(base, &mut image, &mut |_| None).expect("the image");
+        assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
+    }
+
+    /// r9/Q: an image-relative field with a negative addend (`cl.exe`'s index into a table, run
+    /// 48263204345) adds in its 32 bits.
+    #[test]
+    fn an_image_relative_field_takes_a_negative_addend() {
+        let base = 0x7ff8_1000_0000u64;
+        // mov rax, [rax + rcx*8 + imagerel(table) - 8]
+        let code = [0x48, 0x8b, 0x84, 0xc8, 0xf8, 0xff, 0xff, 0xff];
+        let table = [7u8; 32];
+        let object = object(
+            MACHINE_AMD64,
+            &[Sec(".text", TEXT, &code, &[(4, 1, REL_ADDR32NB)]), Sec(".rdata", 0x40 | 0x4000_0000 | 0x40_0000, &table, &[])],
+            &[("entry", 1, CLASS_EXTERNAL), ("table", 2, CLASS_EXTERNAL)],
+        );
+        let plan = Plan::new(&[&object]).expect("the plan");
+        let mut image = vec![0u8; plan.size()];
+        plan.write(base, &mut image, &mut |_| None).expect("the image");
+        let field = u32::from_le_bytes(image[4..8].try_into().unwrap());
+        let table_at = image.windows(32).position(|w| w == table).expect("the table is loaded") as u32;
+        assert_eq!(field, table_at.wrapping_sub(8));
     }
 
     /// x86-64 keeps its one window: a `rel32` call reaches 2 GiB, so the image placed there

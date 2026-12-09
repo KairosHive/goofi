@@ -476,18 +476,28 @@ Loader and nodes:
   one table for the process removes that from every later load. The shared image needs an
   owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45 ms more
   than a load, for the chain (Linux, noisy).
-- **C code on Windows x64 is slower from zig than from MSVC.** Measured against today's MSVC
-  library on the hosted runners, all forms in one process, 5 of 5 runs on two x64 jobs: zstd
-  from zig objects 1.08 to 1.21; the same sources from `cl.exe` objects linked in memory 0.97
-  to 1.03; from clang-cl objects 0.95 to 1.03. Arm: zstd from zig 0.99 to 1.00. soxr from zig
-  is faster than the MSVC library on both (0.78 to 0.95 and 0.86 to 0.88). Values: equal in
-  every bit on x64; on Arm zstd equal in every bit and soxr within rounding (largest
-  difference 5.4e-7 of the peak). Agent report: the same zig objects in a DLL are as slow, so
-  the loader is not the cause. clang reaches MSVC; zig's call of clang does not. Measured: zig
-  gives clang `-O2` for each of `-O1`, `-O2` and `-O3`, and keeps frame pointers; not shown
-  that this is the cause. Rejected: the machine's `cl.exe` where MSVC is installed. A user
-  with no Visual Studio still gets the slow code, and a node's bits and speed would depend on
-  the PC. In work: one rule for every user, the bundled zig, with a call that reaches 1.05.
+- **zstd on Windows x64 is slower from zig than from MSVC, by a condition in zstd's source.**
+  Measured against today's MSVC library on the hosted runners, all forms in one process, 5 of
+  5 runs, several x64 CPU kinds: zstd from zig objects 1.07 to 1.21; from `cl.exe` objects
+  linked in memory 0.97 to 1.03; from clang-cl objects 0.95 to 1.03. Arm: zstd from zig 0.99
+  to 1.00. soxr from zig is faster than the MSVC library on both (0.78 to 0.95 and 0.86 to
+  0.88). Values: equal in every bit on x64; on Arm zstd equal in every bit and soxr within
+  rounding (largest difference 5.4e-7 of the peak).
+  The cause, shown both ways on two CPU kinds: `common/bits.h` of zstd 1.6.0 counts the
+  trailing zeros of a 64-bit word with the compiler's builtin only where `__LP64__` is
+  defined, and with `_BitScanForward64` where `_MSC_VER` is. Windows is LLP64, so a GNU-style
+  compiler for Windows (zig, clang or gcc with the MinGW headers) takes the fallback with two
+  32-bit halves and a branch, in the match loop. With `__LP64__` defined for the one file
+  `zstd_double_fast.c` zig reads 0.95 to 1.02. Not the cause (agent report, measured): the
+  loader (the same objects in a DLL are as slow), the `-O` level (zig gives clang `-O2` for
+  `-O3`), frame pointers, the LLVM version, alignment, the triple.
+  Decision: one compiler for every user, the bundled zig. No rule in the front: a define of
+  `__LP64__` states a false data model for all C code. Rejected: the machine's `cl.exe` where
+  MSVC is installed, because a user with no Visual Studio still gets the fallback and a
+  node's bits and speed would depend on the PC. The row stays open for zstd built on the
+  user's PC until zstd accepts `_WIN64` on that line (a report for upstream is an owner item).
+  In work: the measure of that one-line edit, and a survey of the same pattern in other C
+  libraries.
   Against gcc on Linux (agent report, noisy): soxr 1.14, zstd 1.01 to 1.03; gcc objects
   against the gcc library 1.00.
 - The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
