@@ -86,6 +86,8 @@ make_app() { # version
 	cp "$target/release/goofi" "$r/goofi"
 	tar -xzf "$work/rel/v$1/goofi-$1-$platform.tar.gz" -C "$r/versions/$1"
 	printf '{"manager": "self", "channel": "stable", "manifest_url": "%s/dist/manifest.json"}\n' "$base" >"$r/install.json"
+	# The pointer an installer's `--adopt` writes elsewhere: a cask runs no program at install.
+	echo "$1" >"$r/current"
 	printf '#!/bin/sh\nexec "${0%%/MacOS/*}/Resources/goofi/goofi" "$@"\n' >"$c/MacOS/goofi"
 	chmod 755 "$c/MacOS/goofi"
 	plist "$1" >"$c/Info.plist"
@@ -219,6 +221,7 @@ cycle() {
 	step "cycle $1: start, update"
 	start
 	c="$c; serves $(serves 1.0.0)"
+	[ "$1" = 1 ] && tail -5 "$work/log/goofi.log" | sed 's/^/      | goofi: /' >&2
 	publish v2.0.0
 	c="$c; button: check=$(api POST /api/update/check | field state) apply=$(api POST /api/update/apply | field ok), serves $(serves 2.0.0)"
 	stop

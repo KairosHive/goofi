@@ -100,10 +100,15 @@ function Basic-Start([string]$line) {
     @{ n = $n; said = $said }
 }
 function Basic([string]$line, [int]$seconds = 300) {
+    $at = Get-Date
     $s = Basic-Start $line
     $deadline = (Get-Date).AddSeconds($seconds)
     while (-not (Test-Path "$w\basic\$($s.n).code") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
-    if (-not (Test-Path "$w\basic\$($s.n).code")) { return @{ code = "no end in $seconds s"; out = "runas said: $($s.said)" } }
+    if (-not (Test-Path "$w\basic\$($s.n).code")) {
+        Show-Since $at
+        Kill-Since $at
+        return @{ code = "no end in $seconds s"; out = (Get-Content "$w\basic\$($s.n).out" -Raw -ErrorAction SilentlyContinue) }
+    }
     Start-Sleep -Milliseconds 300
     @{ code = [int64]((Get-Content "$w\basic\$($s.n).code" | Out-String).Trim()); out = (Get-Content "$w\basic\$($s.n).out" -Raw) }
 }
@@ -127,8 +132,17 @@ function Limited-Start([string]$line) {
 }
 function Drop-Task([string]$name) { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
 # What a step that did not end left: its winget, its installer, its cmd. By pid.
-function Kill-Since([datetime]$at) {
-    Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $at -and ($_.Name -in 'winget.exe', 'WindowsPackageManagerServer.exe' -or ($_.CommandLine -and $_.CommandLine.Contains($w)) -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:TEMP) -and $_.Name -like '*.tmp')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+function Since([datetime]$at) {
+    Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $at -and ($_.Name -in 'winget.exe', 'WindowsPackageManagerServer.exe' -or ($_.CommandLine -and $_.CommandLine.Contains($w)) -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:TEMP))) }
+}
+function Kill-Since([datetime]$at) { Since $at | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
+# What still runs when a step did not end, and the zone of each file winget downloaded.
+function Show-Since([datetime]$at) {
+    Since $at | ForEach-Object { Say "    still running: $($_.Name) pid $($_.ProcessId): $($_.CommandLine)" }
+    Get-ChildItem "$env:TEMP\WinGet" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+        $z = (Get-Content -Path $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) -join ' '
+        Say "    downloaded: $($_.FullName.Substring($env:TEMP.Length)) zone: $(if ($z) { $z } else { 'none' })"
+    }
 }
 function Limited([string]$line, [int]$seconds = 300) {
     $s = Limited-Start $line
@@ -182,19 +196,19 @@ $r3 = Basic "reg add HKLM\Software\goofi-probe-admin-test /f" 60
 Say "basic user writes HKLM\Software: exit=$($r3.code) $((Clean $r3.out))"
 Remove-Item "$env:ProgramFiles\goofi-probe-admin-test" -Force -ErrorAction SilentlyContinue
 & reg.exe delete HKLM\Software\goofi-probe-admin-test /f 2>$null | Out-Null
-Say "the plain installer runs as the basic user: $script:basic"
+Say "winget and the plain installer run as the basic user: $script:basic"
 
 function WG([string[]]$a, [int]$seconds = 300) {
-    if ($script:limited) {
+    if ($script:basic) {
         $quoted = ($a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
-        return Limited "`"$winget`" $quoted --disable-interactivity" $seconds
+        return Basic "`"$winget`" $quoted --disable-interactivity" $seconds
     }
     $script:bn++
     $n = $script:bn
     $p = Start-Process -FilePath $winget -ArgumentList (@($a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) + '--disable-interactivity') -PassThru -WindowStyle Hidden -RedirectStandardOutput "$w\basic\$n.out" -RedirectStandardError "$w\basic\$n.err"
     $null = $p.Handle
     $at = Get-Date
-    if (-not $p.WaitForExit($seconds * 1000)) { Kill-Since $at; return @{ code = "no end in $seconds s"; out = (Get-Content "$w\basic\$n.out" -Raw) } }
+    if (-not $p.WaitForExit($seconds * 1000)) { Show-Since $at; Kill-Since $at; return @{ code = "no end in $seconds s"; out = (Get-Content "$w\basic\$n.out" -Raw) } }
     @{ code = $p.ExitCode; out = (Get-Content "$w\basic\$n.out" -Raw) }
 }
 
@@ -289,6 +303,32 @@ if ($script:basic) {
 # winget asks once for the agreements of its sources: taken here, before the snapshot.
 & $winget list --accept-source-agreements --disable-interactivity --count 1 2>&1 | Out-Null
 
+Say '==== cause: the mark of the web on an unsigned installer started through ShellExecute ===='
+function Zone-Run([string]$zone) {
+    $f = "$w\zone\goofi-1.0.0-setup-$zone.exe"
+    New-Item -ItemType Directory -Force "$w\zone" | Out-Null
+    Copy-Item "$w\www\setup\goofi-1.0.0-setup.exe" $f -Force
+    if ($zone -ne 'none') { Set-Content -Path $f -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=$zone`r`nHostUrl=$base/setup/goofi-1.0.0-setup.exe" }
+    $at = Get-Date
+    $p = Start-Process -FilePath $f -ArgumentList '/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+    $null = $p.Handle
+    $ended = $p.WaitForExit(45000)
+    $c = "ZoneId=$zone`: $(if ($ended) { "exit=$($p.ExitCode)" } else { 'no end in 45 s' }) folder=$(Test-Path "$appDir\goofi.exe")"
+    if (-not $ended) { Kill-Since $at; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+    if (Test-Path "$appDir\unins000.exe") { Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null; foreach ($k in 1..40) { if (-not (Test-Path $appDir)) { break }; Start-Sleep -Milliseconds 500 } }
+    $c
+}
+foreach ($z in 'none', '2', '3') { @(foreach ($i in 1..5) { Zone-Run $z }) | Group-Object | ForEach-Object { Say "[ShellExecute, mark of the web] x$($_.Count) $($_.Name)" } }
+
+# TEST ONLY: the loopback server in the user's Trusted Sites zone. winget marks a download from a
+# source it trusts (the community source) with the Trusted zone itself (DownloadFlow.cpp); a
+# local manifest has no source, and IAttachmentExecute takes the zone from the URL instead.
+$zm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ZoneMap\Ranges\DoorsProbe'
+New-Item -Path $zm -Force | Out-Null
+New-ItemProperty -Path $zm -Name ':Range' -Value '127.0.0.1' -Force | Out-Null
+New-ItemProperty -Path $zm -Name 'http' -Value 2 -PropertyType DWord -Force | Out-Null
+Say "test-only setting: 127.0.0.1 (http) in the Trusted Sites zone of this user"
+
 $m0 = Machine
 $u0 = User-State
 
@@ -309,7 +349,7 @@ function Serves([string]$version, [int]$seconds = 60) {
     "$seen(current=$(Current))"
 }
 function Start-Goofi {
-    if ($script:limited) { $script:goofiTask = (Limited-Start "`"$appDir\goofi.exe`" --port $gport").name }
+    if ($script:basic) { Basic-Start "`"$appDir\goofi.exe`" --port $gport" | Out-Null }
     else { Start-Process -FilePath "$appDir\goofi.exe" -ArgumentList '--port', "$gport" -WindowStyle Hidden | Out-Null }
 }
 # Ends this cycle's goofi: the launcher and the program, found by their path in the install.
@@ -330,7 +370,7 @@ function Cycle([int]$i) {
     $show = $i -eq 1
     Step "cycle $i`: winget install"
     Publish 'v1.0.0'
-    $r = WG @('install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--log', "$w\log\winget-install.log", '--verbose-logs')
+    $r = WG @('install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--log', "$w\log\winget-install.log", '--verbose-logs') 150
     $c = "install exit=$(Hex $r.code)"
     if ($show) { Say "    winget install said: $(Last $r.out)" }
     if ($show -and $r.code -ne 0) { Get-Content "$w\log\winget-install.log" -ErrorAction SilentlyContinue | Select-Object -Last 25 | ForEach-Object { Say "    log: $_" } }
@@ -384,6 +424,9 @@ function Cycle([int]$i) {
 }
 
 Say '==== the door: winget install, start, update, upgrade, uninstall (5 cycles) ===='
+$r = WG @('install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements') 120
+Say "probe install: exit=$(Hex $r.code) $(Last $r.out)"
+if (Test-Path "$appDir\unins000.exe") { Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null; foreach ($k in 1..40) { if (-not (Test-Path $appDir)) { break }; Start-Sleep -Milliseconds 500 } }
 $courses = foreach ($i in 1..5) { $one = Cycle $i; Say "    [cycle $i] $one"; $one }
 $courses | Group-Object | ForEach-Object { Say "[winget cycle] x$($_.Count) $($_.Name)" }
 
@@ -429,3 +472,4 @@ Get-Content "$w\log\winget-install.log" -ErrorAction SilentlyContinue | Select-S
 
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
 foreach ($t in $script:tasks) { Drop-Task $t }
+Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ZoneMap\Ranges\DoorsProbe' -Recurse -ErrorAction SilentlyContinue
