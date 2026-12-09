@@ -73,8 +73,13 @@ function ObjReach-Prepare {
     $env:CARGO_TARGET_DIR = "$dir\t"
     $start = Get-Date
     try {
-        $json = & cargo build --release --target $triple --manifest-path "$objreachSrc\Cargo.toml" -p parking_lot -p dashmap -p rand -p tokio -p reachdep --message-format=json 2>"$dir\build.err"
-        Say "objreach: cargo build of the reach bundle (5 crates): exit=$LASTEXITCODE in $([int]((Get-Date) - $start).TotalSeconds) s"
+        # Two calls: cargo matches no registry package in a call that also names the path package
+        # `reachdep` ("package ID specification `dashmap` did not match any packages", run 44).
+        $json = @(& cargo build --release --target $triple --manifest-path "$objreachSrc\Cargo.toml" -p parking_lot -p dashmap -p rand -p tokio --message-format=json 2>"$dir\build.err")
+        $first = $LASTEXITCODE
+        $json += @(& cargo build --release --target $triple --manifest-path "$objreachSrc\Cargo.toml" -p reachdep --message-format=json 2>"$dir\build2.err")
+        Say "objreach: cargo build of the reach bundle (5 crates): exit=$first and $LASTEXITCODE in $([int]((Get-Date) - $start).TotalSeconds) s"
+        Get-Content "$dir\build2.err" -Tail 2 | ForEach-Object { Say "    $_" }
     } finally {
         Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
     }

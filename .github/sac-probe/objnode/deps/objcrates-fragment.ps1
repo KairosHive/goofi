@@ -54,9 +54,14 @@ function ObjCrates-Prepare {
     }
     Get-Content "$dir\build.err" -Tail 3 | ForEach-Object { Say "    $_" }
     $externs = @()
+    # The directories of import libraries that a build script names (`windows.lib` of an older
+    # windows-sys, which atomic-wait uses): only the control's linker reads them (run 44: the
+    # control of atomic_wait did not link without them). The object path has no linker.
+    $native = @()
     foreach ($line in $json) {
         if (-not $line.StartsWith('{')) { continue }
         $m = $line | ConvertFrom-Json
+        if ($m.reason -eq 'build-script-executed') { foreach ($l in $m.linked_paths) { if ($native -notcontains $l) { $native += $l } } }
         if ($m.reason -ne 'compiler-artifact') { continue }
         foreach ($f in $m.filenames) {
             if (($m.target.kind -contains 'proc-macro') -and $f.EndsWith('.dll')) { Copy-Item $f "$dir\pm" -Force }
@@ -75,12 +80,14 @@ function ObjCrates-Prepare {
     Get-ChildItem "$dir\pm" -Filter *.dll | ForEach-Object { Set-AuthenticodeSignature -FilePath $_.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
     Say "objcrates: $(@(Get-ChildItem "$dir\rlibs" -Filter *.rlib).Count) rlibs, externs: $($externs.Count), proc macros: $(@(Get-ChildItem "$dir\pm" -Filter *.dll).Count)"
     $ext = foreach ($e in $externs) { '--extern'; $e }
+    $nat = foreach ($l in $native) { '-L'; $l }
+    Say "objcrates: import library directories for the control: $($native.Count)"
     $sdkRlib = (Get-ChildItem "$objnode\sdk" -Filter 'libprobe_sdk-*.rlib' | Select-Object -First 1).FullName
     foreach ($case in $objcratesCases) {
         $c = $case[0]
         Try-Run "objcrates: the control, case $c as a DLL (rustc and link.exe of this machine)" {
             & "$tc\bin\rustc.exe" --edition 2021 --crate-name crates_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind `
-                -C target-feature=+crt-static --cfg "crates_$c" --extern "probe_sdk=$sdkRlib" -L "dependency=$objnode\sdk" @ext -L "dependency=$dir\rlibs" `
+                -C target-feature=+crt-static --cfg "crates_$c" --extern "probe_sdk=$sdkRlib" -L "dependency=$objnode\sdk" @ext @nat -L "dependency=$dir\rlibs" `
                 -L "dependency=$dir\pm" -o "$dir\crates-$c.dll" "$objcratesSrc\crates_cdylib.rs"
         }
     }
