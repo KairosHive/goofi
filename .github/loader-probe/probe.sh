@@ -32,7 +32,7 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) hostflags='-C target-feature=+crt-static' ;;
     *) hostflags='' ;;
 esac
-echo "machine: $(uname -sm); $(rustc -V); $(cargo -V)"
+echo "machine: $(uname -sm); $(rustc -V); $(cargo -V); cpu: $(grep -m1 "model name" /proc/cpuinfo 2>/dev/null | cut -d: -f2 | xargs)"
 
 # name, then the patches of this directory to apply to the copy.
 prepare() {
