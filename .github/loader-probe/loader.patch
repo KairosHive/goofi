@@ -1,3 +1,30 @@
+diff --git a/objload/examples/loadtime.rs b/objload/examples/loadtime.rs
+index 2f3ebd1..2080da1 100644
+--- a/objload/examples/loadtime.rs
++++ b/objload/examples/loadtime.rs
+@@ -5,12 +5,11 @@
+ //! line: the rounds' minimum, median and maximum in ms, and the answer of the last round.
+ //! `why`: the BROKEN variant, which also builds the reach explanation (`caps::why`) each round,
+ //! as a loader that made it on every load would.
+-#[cfg(target_os = "linux")]
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let rt = objload::Runtime::open(&[&args[0]]).expect("the runtime");
+     let names: Vec<&str> = if args[1] == "-" { Vec::new() } else { args[1].split(',').collect() };
+-    let libs = objload::Libraries::open(&names).expect("the libraries");
++    let libs = objload::Libraries::open(&names, &[]).expect("the libraries");
+     let grant = objload::caps::Caps::parse_grant(&args[2]).expect("a grant");
+     let mut paths: Vec<_> = std::fs::read_dir(&args[3]).expect("a directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o" || x == "rlib")).collect();
+     paths.sort();
+@@ -43,8 +42,3 @@ fn main() {
+     times.sort_by(f64::total_cmp);
+     println!("{} objects :: min {:.2} median {:.2} max {:.2} ms :: {answer}", files.len(), times[0], times[rounds / 2], times[rounds - 1]);
+ }
+-
+-#[cfg(not(target_os = "linux"))]
+-fn main() {
+-    println!("loadtime: Linux only");
+-}
 diff --git a/objload/examples/objcheck.rs b/objload/examples/objcheck.rs
 index 93e859a..833d27b 100644
 --- a/objload/examples/objcheck.rs
@@ -39,6 +66,277 @@ index 93e859a..833d27b 100644
      fn tlv(&mut self, name: &str) -> Option<u64> {
          self.lookup(name).map(|f| f.0)
      }
+diff --git a/objload/src/bounded.rs b/objload/src/bounded.rs
+index 0a9ddf2..f1cc682 100644
+--- a/objload/src/bounded.rs
++++ b/objload/src/bounded.rs
+@@ -49,219 +49,14 @@ pub fn is_bounded(name: &str, system: System) -> bool {
+     }
+ }
+ 
+-/// The refusals of the checked versions so far, each with the number of times it happened, in
+-/// the order of the first time.
+-static REFUSALS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+-
+ /// The refusals of the checked versions in this process so far, each with its count.
+ pub fn refusals() -> Vec<(String, u64)> {
+-    REFUSALS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+-}
+-
+-/// The most refusals with different texts that are kept: a node decides the text (a name it
+-/// looks up, a call number), so the list has a bound.
+-#[cfg(any(target_os = "linux", windows))]
+-const KEPT: usize = 64;
+-
+-/// Record a refusal; write it to the standard error the first time. After [`KEPT`] different
+-/// refusals a new one is counted in the last entry and not written.
+-#[cfg(any(target_os = "linux", windows))]
+-fn refuse(why: String) {
+-    let mut list = REFUSALS.lock().unwrap_or_else(|e| e.into_inner());
+-    if let Some(at) = list.iter().position(|(w, _)| *w == why) {
+-        list[at].1 += 1;
+-    } else if list.len() < KEPT {
+-        eprintln!("goofi: {why}");
+-        list.push((why, 1));
+-    } else if list.len() == KEPT {
+-        eprintln!("goofi: more refusals of the checked names follow; they are counted and not written");
+-        list.push(("more refusals of the checked names".into(), 1));
+-    } else {
+-        list[KEPT].1 += 1;
+-    }
++    crate::os::refusals()
+ }
+ 
+ /// The address of goofi's checked version of the bounded name `name` in this process.
+ pub fn address(name: &str) -> Option<u64> {
+-    #[cfg(target_os = "linux")]
+-    return match name {
+-        "syscall" => Some(linux::syscall as *const () as u64),
+-        "dlsym" => Some(linux::dlsym as *const () as u64),
+-        "sched_getaffinity" => Some(linux::sched_getaffinity as *const () as u64),
+-        _ => None,
+-    };
+-    #[cfg(windows)]
+-    return match name {
+-        "GetModuleHandleA" => Some(win::get_module_handle_a as *const () as u64),
+-        "GetProcAddress" => Some(win::get_proc_address as *const () as u64),
+-        _ => None,
+-    };
+-    #[cfg(not(any(target_os = "linux", windows)))]
+-    {
+-        let _ = name;
+-        None
+-    }
+-}
+-
+-/// Linux: the checked `syscall`.
+-#[cfg(target_os = "linux")]
+-pub mod linux {
+-    use libc::c_long;
+-
+-    /// The system calls the checked `syscall` answers, by the number of this architecture
+-    /// (x86-64 and AArch64 have their own numbers; the `libc` constants follow the target):
+-    /// - `futex`, private (`FUTEX_PRIVATE_FLAG`) wait and wake, plain or with a bit set: a wait
+-    ///   on a word of this process and the wake of its waiters, as `std::sync` and the thread
+-    ///   parker do;
+-    /// - `gettid`: the id of the calling thread;
+-    /// - `getrandom`, with the flags `GRND_NONBLOCK`, `GRND_RANDOM`, `GRND_INSECURE`: random bytes
+-    ///   of the kernel into the caller's buffer.
+-    pub const ALLOWED: &[(c_long, &str)] = &[(libc::SYS_futex, "futex"), (libc::SYS_gettid, "gettid"), (libc::SYS_getrandom, "getrandom")];
+-
+-    /// Why the call `n` with the first three arguments `a`, `b`, `c` is outside the list, or Ok.
+-    pub fn check(n: c_long, _a: c_long, b: c_long, c: c_long) -> Result<(), String> {
+-        if n == libc::SYS_gettid {
+-            return Ok(());
+-        }
+-        if n == libc::SYS_getrandom {
+-            let flags = libc::GRND_NONBLOCK | libc::GRND_RANDOM | libc::GRND_INSECURE;
+-            return match c as libc::c_uint & !flags {
+-                0 => Ok(()),
+-                other => Err(format!("getrandom with the flags {other:#x}")),
+-            };
+-        }
+-        if n == libc::SYS_futex {
+-            let op = b as libc::c_int;
+-            if op & libc::FUTEX_PRIVATE_FLAG == 0 {
+-                return Err(format!("futex operation {op:#x}, which is not private to this process (no FUTEX_PRIVATE_FLAG)"));
+-            }
+-            let cmd = op & !(libc::FUTEX_PRIVATE_FLAG | libc::FUTEX_CLOCK_REALTIME);
+-            return match [libc::FUTEX_WAIT, libc::FUTEX_WAKE, libc::FUTEX_WAIT_BITSET, libc::FUTEX_WAKE_BITSET].contains(&cmd) {
+-                true => Ok(()),
+-                false => Err(format!("futex operation {op:#x} (only wait and wake)")),
+-            };
+-        }
+-        Err(format!("system call {n} of {}", std::env::consts::ARCH))
+-    }
+-
+-    /// The `syscall` a node without the system grant calls. A refusal answers -1 with `errno`
+-    /// `ENOSYS`, as the kernel answers a call it does not have.
+-    ///
+-    /// The C function is variadic. On x86-64 and AArch64 Linux a variadic integer argument goes
+-    /// where a named one goes (registers, then the stack), so seven named `long` arguments read
+-    /// what the caller passed; an argument the caller did not pass is read and never used, as
+-    /// glibc's own `syscall` does.
+-    ///
+-    /// # Safety
+-    /// As for the system's `syscall`: a permitted call reads and writes the addresses its
+-    /// arguments name.
+-    pub unsafe extern "C" fn syscall(n: c_long, a: c_long, b: c_long, c: c_long, d: c_long, e: c_long, f: c_long) -> c_long {
+-        match check(n, a, b, c) {
+-            Ok(()) => libc::syscall(n, a, b, c, d, e, f),
+-            Err(what) => {
+-                let list: Vec<&str> = ALLOWED.iter().map(|(_, name)| *name).collect();
+-                super::refuse(format!(
+-                    "the checked `syscall` of a node without the system grant answers {} alone; it refused {what} (grant `system` to this node to allow it)",
+-                    list.join(", ")
+-                ));
+-                *libc::__errno_location() = libc::ENOSYS;
+-                -1
+-            }
+-        }
+-    }
+-
+-    /// The `dlsym` a node without the system grant calls: glibc's `getrandom`, looked up in the
+-    /// default scope, alone (getrandom 0.3 and 0.4 find it so). A refusal answers null.
+-    ///
+-    /// # Safety
+-    /// `name` is a NUL-terminated string, as for the system's `dlsym`.
+-    pub unsafe extern "C" fn dlsym(handle: *mut libc::c_void, name: *const libc::c_char) -> *mut libc::c_void {
+-        let text = if name.is_null() { String::new() } else { std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned() };
+-        if handle == libc::RTLD_DEFAULT && text == "getrandom" {
+-            return libc::dlsym(handle, name);
+-        }
+-        super::refuse(format!("the checked `dlsym` of a node without the system grant answers glibc's `getrandom` alone; it refused `{text}` (grant `system` to this node to allow it)"));
+-        std::ptr::null_mut()
+-    }
+-
+-    /// The `sched_getaffinity` a node without the system grant calls: the processors of the
+-    /// calling process or thread alone (`pid` 0, its own process id or thread id). A refusal
+-    /// answers -1 with `EPERM`.
+-    ///
+-    /// # Safety
+-    /// `mask` points to `size` bytes, as for the system's function.
+-    pub unsafe extern "C" fn sched_getaffinity(pid: libc::pid_t, size: libc::size_t, mask: *mut libc::cpu_set_t) -> libc::c_int {
+-        if pid == 0 || pid == libc::getpid() || pid == libc::gettid() {
+-            return libc::sched_getaffinity(pid, size, mask);
+-        }
+-        super::refuse(format!("the checked `sched_getaffinity` of a node without the system grant answers the calling process alone; it refused process {pid} (grant `system` to this node to allow it)"));
+-        *libc::__errno_location() = libc::EPERM;
+-        -1
+-    }
+-}
+-
+-/// Windows: the checked `GetModuleHandleA` and `GetProcAddress`.
+-#[cfg(windows)]
+-pub mod win {
+-    use std::ffi::{c_void, CStr, CString};
+-
+-    const ERROR_ACCESS_DENIED: u32 = 5;
+-
+-    #[link(name = "kernel32")]
+-    extern "system" {
+-        fn GetModuleHandleA(name: *const u8) -> *mut c_void;
+-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+-        fn SetLastError(code: u32);
+-    }
+-
+-    fn refused(what: String) -> *mut c_void {
+-        let modules: Vec<String> = super::MODULES.iter().map(|(m, names)| format!("{m} ({})", names.join(", "))).collect();
+-        super::refuse(format!(
+-            "the checked module lookup of a node without the system grant answers {} alone; it refused {what} (grant `system` to this node to allow it)",
+-            modules.join("; ")
+-        ));
+-        // SAFETY: sets this thread's last error.
+-        unsafe { SetLastError(ERROR_ACCESS_DENIED) };
+-        std::ptr::null_mut()
+-    }
+-
+-    /// The `GetModuleHandleA` a node without the system grant calls: a module of
+-    /// [`super::MODULES`], by its name in any case. A refusal answers null with error 5.
+-    ///
+-    /// # Safety
+-    /// `name` is null or a NUL-terminated string, as for the system's function.
+-    pub unsafe extern "system" fn get_module_handle_a(name: *const u8) -> *mut c_void {
+-        if name.is_null() {
+-            return refused("the module of the program (a null name)".into());
+-        }
+-        let text = CStr::from_ptr(name.cast()).to_string_lossy();
+-        match super::MODULES.iter().any(|(m, _)| m.eq_ignore_ascii_case(&text)) {
+-            true => GetModuleHandleA(name),
+-            false => refused(format!("the module `{text}`")),
+-        }
+-    }
+-
+-    /// The `GetProcAddress` a node without the system grant calls: an export of
+-    /// [`super::MODULES`] by name, from the handle the checked `GetModuleHandleA` answers for its
+-    /// module. A refusal answers null with error 5.
+-    ///
+-    /// # Safety
+-    /// `name` is a NUL-terminated string or an ordinal in its low word, as for the system's
+-    /// function.
+-    pub unsafe extern "system" fn get_proc_address(module: *mut c_void, name: *const u8) -> *mut c_void {
+-        if (name as usize) >> 16 == 0 {
+-            return refused(format!("the export with the ordinal {} (by name only)", name as usize));
+-        }
+-        let text = CStr::from_ptr(name.cast()).to_string_lossy();
+-        for (m, names) in super::MODULES {
+-            let Ok(c) = CString::new(*m) else { continue };
+-            let handle = GetModuleHandleA(c.as_ptr().cast());
+-            if !handle.is_null() && handle == module && names.contains(&&*text) {
+-                return GetProcAddress(module, name);
+-            }
+-        }
+-        refused(format!("the export `{text}` of the module at {module:p}"))
+-    }
++    crate::os::checked(name)
+ }
+ 
+ #[cfg(test)]
+@@ -278,44 +73,4 @@ mod tests {
+         assert!(!is_bounded("open", System::Linux));
+         assert!(!is_bounded("read", System::Linux));
+     }
+-
+-    /// The checked `syscall` answers its list and refuses the rest with `ENOSYS`, and says why.
+-    #[cfg(target_os = "linux")]
+-    #[test]
+-    fn checked_syscall() {
+-        use libc::c_long;
+-        // SAFETY: each call names memory of this test or no memory at all.
+-        unsafe {
+-            let call = |n: c_long, a: c_long, b: c_long, c: c_long| linux::syscall(n, a, b, c, 0, 0, 0);
+-            assert!(call(libc::SYS_gettid, 0, 0, 0) > 0);
+-            let word = 0i32;
+-            let private_wake = (libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG) as c_long;
+-            assert_eq!(call(libc::SYS_futex, &word as *const i32 as c_long, private_wake, 1), 0);
+-            let mut buf = [0u8; 16];
+-            assert_eq!(call(libc::SYS_getrandom, buf.as_mut_ptr() as c_long, 16, 0), 16);
+-            for (n, a, b, c) in [(libc::SYS_getpid, 0, 0, 0), (libc::SYS_futex, &word as *const i32 as c_long, libc::FUTEX_WAKE as c_long, 1), (libc::SYS_futex, 0, (libc::FUTEX_CMP_REQUEUE | libc::FUTEX_PRIVATE_FLAG) as c_long, 0), (libc::SYS_getrandom, buf.as_mut_ptr() as c_long, 16, 0x40)] {
+-                *libc::__errno_location() = 0;
+-                assert_eq!(call(n, a, b, c), -1, "call {n} {b:#x}");
+-                assert_eq!(*libc::__errno_location(), libc::ENOSYS);
+-            }
+-        }
+-        let said = refusals();
+-        assert!(said.iter().any(|(w, _)| w.contains("refused system call") && w.contains("grant `system`")), "{said:?}");
+-        assert!(said.iter().any(|(w, _)| w.contains("not private")), "{said:?}");
+-    }
+-
+-    /// The checked `dlsym` answers glibc's `getrandom` alone; the checked `sched_getaffinity` the
+-    /// calling process alone.
+-    #[cfg(target_os = "linux")]
+-    #[test]
+-    fn checked_lookup_and_affinity() {
+-        // SAFETY: each call names memory of this test.
+-        unsafe {
+-            assert!(!linux::dlsym(libc::RTLD_DEFAULT, c"getrandom".as_ptr()).is_null());
+-            assert!(linux::dlsym(libc::RTLD_DEFAULT, c"system".as_ptr()).is_null());
+-            let mut set: libc::cpu_set_t = std::mem::zeroed();
+-            assert_eq!(linux::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set), 0);
+-            assert_eq!(linux::sched_getaffinity(1, std::mem::size_of::<libc::cpu_set_t>(), &mut set), -1);
+-        }
+-    }
+ }
 diff --git a/objload/src/cache.rs b/objload/src/cache.rs
 index 9443ba9..a913002 100644
 --- a/objload/src/cache.rs
@@ -1704,10 +2002,10 @@ index 0000000..9c8b9e9
 +    }
 +}
 diff --git a/objload/src/lib.rs b/objload/src/lib.rs
-index 027e166..64afaaf 100644
+index 027e166..dc4cb37 100644
 --- a/objload/src/lib.rs
 +++ b/objload/src/lib.rs
-@@ -22,28 +22,21 @@ pub mod caps;
+@@ -22,29 +22,22 @@ pub mod caps;
  pub mod coff;
  mod directives;
  pub mod elf;
@@ -1738,9 +2036,11 @@ index 027e166..64afaaf 100644
  pub use caps::{load, load_granted, load_with};
  
 -#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
- pub use system::os::Libraries;
+-pub use system::os::Libraries;
++pub use os::Libraries;
  
  /// The processor an object is for.
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 diff --git a/objload/src/link.rs b/objload/src/link.rs
 new file mode 100644
 index 0000000..ae504b6
@@ -2293,12 +2593,497 @@ index e02633a..3c06e71 100644
  #[cfg(test)]
  mod tests {
      use super::{Host, Plan};
+diff --git a/objload/src/os/libraries.rs b/objload/src/os/libraries.rs
+new file mode 100644
+index 0000000..b5d06bb
+--- /dev/null
++++ b/objload/src/os/libraries.rs
+@@ -0,0 +1,184 @@
++//! What Linux and macOS share of the system grant: the libraries one bundle's grant names,
++//! opened with `dlopen`, the binding of its `system` names from them, and the checked `dlopen`
++//! and `dlerror` a node with the grant calls.
++//!
++//! What each system has of its own is in its `grants` module: how a name becomes the full path
++//! of a library of the system, the key of a library in the list of live grants, and the places
++//! a name may bind from (`Scope`).
++
++use super::grants::{self, Scope};
++use std::ffi::{c_void, CStr, CString};
++
++/// The checked library loaders: `dlopen` opens only a library of the system, by the rule of
++/// [`crate::system::check_name`]; a refusal answers null, and `dlerror` then says why.
++pub mod checked {
++    use super::grants::{key, resolve};
++    use std::cell::RefCell;
++    use std::ffi::{c_char, c_int, c_void, CStr, CString};
++
++    thread_local! {
++        static REFUSAL: RefCell<(Option<CString>, Option<CString>)> = const { RefCell::new((None, None)) };
++    }
++
++    /// The `dlopen` a node with the system grant calls.
++    ///
++    /// # Safety
++    /// `path` is null or a NUL-terminated string, as for the system's `dlopen`.
++    pub unsafe extern "C" fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void {
++        if path.is_null() {
++            return libc::dlopen(path, flags);
++        }
++        let name = CStr::from_ptr(path).to_string_lossy().into_owned();
++        // r7/G: a library of the system that a live grant names.
++        let named = |full: String| if crate::system::is_granted(&key(&full)) { Ok(full) } else { Err(format!("`{name}` is not one of the libraries the grant names ({})", crate::system::granted_names())) };
++        match resolve(&name).and_then(named).and_then(|full| CString::new(full).map_err(|e| e.to_string())) {
++            Ok(full) => libc::dlopen(full.as_ptr(), flags),
++            Err(why) => {
++                let why = CString::new(format!("goofi: the system grant opens only a library of the system that the grant names: {why}")).unwrap_or_default();
++                REFUSAL.with(|r| r.borrow_mut().0 = Some(why));
++                std::ptr::null_mut()
++            }
++        }
++    }
++
++    /// The `dlerror` a node with the system grant calls: the checked `dlopen`'s refusal first.
++    ///
++    /// # Safety
++    /// As for the system's `dlerror`.
++    pub unsafe extern "C" fn dlerror() -> *mut c_char {
++        let own = REFUSAL.with(|r| {
++            let mut r = r.borrow_mut();
++            r.1 = r.0.take();
++            r.1.as_ref().map(|c| c.as_ptr() as *mut c_char)
++        });
++        own.unwrap_or_else(|| libc::dlerror())
++    }
++
++    /// The checked function to bind for the loader name `name`, if it is one.
++    pub fn address(name: &str) -> Option<u64> {
++        match name {
++            "dlopen" => Some(dlopen as *const () as u64),
++            "dlerror" => Some(dlerror as *const () as u64),
++            _ => None,
++        }
++    }
++}
++
++/// The handles of one grant's libraries. While the value lives, the checked `dlopen` opens
++/// these libraries (r7/G): keep it as long as the image it bound.
++pub struct Libraries {
++    libs: Vec<(String, *mut c_void)>,
++    keys: Vec<String>,
++    /// The places a name may bind from, read once at `open`.
++    scope: Scope,
++}
++
++impl Drop for Libraries {
++    fn drop(&mut self) {
++        crate::system::revoke(&self.keys);
++    }
++}
++
++// The handles are process-wide and never closed.
++unsafe impl Send for Libraries {}
++unsafe impl Sync for Libraries {}
++
++/// Where a lookup in a handle found a name: its address, the file `dladdr` names, and the
++/// base of that file's image.
++pub(crate) struct Found {
++    addr: *mut c_void,
++    pub file: String,
++    pub base: *mut c_void,
++}
++
++impl Libraries {
++    /// Open each library `names` lists, by the rule of [`crate::system::check_name`]. An error
++    /// names the first library that is not one of the system's. `imports` are the import
++    /// records of the bundle's archives: an ELF or a Mach-O archive holds none, and an
++    /// undefined symbol of these formats names no library.
++    pub fn open(names: &[&str], _imports: &[crate::archive::Import]) -> Result<Libraries, String> {
++        let mut libs = Vec::new();
++        for name in names {
++            let full = grants::resolve(name)?;
++            let c = CString::new(full.clone()).map_err(|e| e.to_string())?;
++            // SAFETY: a plain dlopen of a library of the system; its symbols stay private.
++            let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
++            if handle.is_null() {
++                // SAFETY: dlerror answers the reason of the failed dlopen above.
++                let why = unsafe { CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
++                return Err(format!("`{name}`: {why}"));
++            }
++            libs.push((full, handle));
++        }
++        let scope = Scope::of(&libs)?;
++        let keys: Vec<String> = libs.iter().map(|(full, _)| grants::key(full)).collect();
++        crate::system::grant(&keys);
++        Ok(Libraries { libs, keys, scope })
++    }
++
++    /// The libraries, by their full paths.
++    pub fn names(&self) -> Vec<&str> {
++        self.libs.iter().map(|l| l.0.as_str()).collect()
++    }
++
++    /// Each lookup of the C name `name` in a handle of the grant that answers, in the
++    /// grant's order. A lookup in a handle also searches the libraries it depends on, so a
++    /// place is not yet a place the name may bind from (`Scope::binds_from`).
++    fn places(&self, name: &str) -> Vec<Found> {
++        let (bare, version) = name.split_once('@').map_or((name, None), |(b, v)| (b, Some(v.trim_start_matches('@'))));
++        let (Ok(c), Ok(v)) = (CString::new(bare), version.map(CString::new).transpose()) else { return Vec::new() };
++        let mut out = Vec::new();
++        for (_, handle) in &self.libs {
++            // SAFETY: a lookup in a handle this value opened; both names are NUL-terminated.
++            let addr = unsafe {
++                match &v {
++                    Some(v) => grants::versioned(*handle, &c, v),
++                    None => libc::dlsym(*handle, c.as_ptr()),
++                }
++            };
++            if addr.is_null() {
++                continue;
++            }
++            let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
++            // SAFETY: dladdr fills `info` for an address of a loaded library.
++            if unsafe { libc::dladdr(addr, &mut info) } == 0 || info.dli_fname.is_null() {
++                continue;
++            }
++            let file = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned();
++            out.push(Found { addr, file, base: info.dli_fbase });
++        }
++        out
++    }
++
++    /// The address of the C name `name` (decoration removed but an ELF version, `name@V`):
++    /// goofi's checked loader for a loader name, else the first answer of a library of the
++    /// grant that lies in a library the name may bind from (r8/J: a granted library, or one
++    /// that a granted library re-exports).
++    pub fn find(&self, name: &str) -> Option<u64> {
++        if let Some(addr) = checked::address(name) {
++            return Some(addr);
++        }
++        self.places(name).into_iter().find(|p| self.scope.binds_from(p)).map(|p| p.addr as u64)
++    }
++
++    /// r8/J: why `name` does not bind: the text of a refusal, with the library where the
++    /// system's loader found the name, when it found it.
++    pub fn refusal(&self, name: &str) -> String {
++        let head = format!("`{name}` is in none of the libraries the grant names ({})", self.names().join(", "));
++        match self.places(name).into_iter().next() {
++            Some(p) => format!("{head}; {}", grants::elsewhere(&p.file)),
++            None => head,
++        }
++    }
++
++    /// r8/J: where `name` binds from and why, or why not: one line for `objhost binds`.
++    pub fn explain(&self, name: &str) -> String {
++        if checked::address(name).is_some() {
++            return format!("`{name}` binds to goofi's checked loader");
++        }
++        match self.places(name).into_iter().find(|p| self.scope.binds_from(p)) {
++            Some(p) => format!("`{name}` binds from `{}`, {}", p.file, self.scope.why(&p)),
++            None => format!("REFUSED: {}", self.refusal(name)),
++        }
++    }
++}
+diff --git a/objload/src/os/linux/bounded.rs b/objload/src/os/linux/bounded.rs
+new file mode 100644
+index 0000000..e43dfe0
+--- /dev/null
++++ b/objload/src/os/linux/bounded.rs
+@@ -0,0 +1,145 @@
++//! Linux: the checked `syscall`.
++
++use libc::c_long;
++
++/// The system calls the checked `syscall` answers, by the number of this architecture
++/// (x86-64 and AArch64 have their own numbers; the `libc` constants follow the target):
++/// - `futex`, private (`FUTEX_PRIVATE_FLAG`) wait and wake, plain or with a bit set: a wait
++///   on a word of this process and the wake of its waiters, as `std::sync` and the thread
++///   parker do;
++/// - `gettid`: the id of the calling thread;
++/// - `getrandom`, with the flags `GRND_NONBLOCK`, `GRND_RANDOM`, `GRND_INSECURE`: random bytes
++///   of the kernel into the caller's buffer.
++pub const ALLOWED: &[(c_long, &str)] = &[(libc::SYS_futex, "futex"), (libc::SYS_gettid, "gettid"), (libc::SYS_getrandom, "getrandom")];
++
++/// Why the call `n` with the first three arguments `a`, `b`, `c` is outside the list, or Ok.
++pub fn check(n: c_long, _a: c_long, b: c_long, c: c_long) -> Result<(), String> {
++    if n == libc::SYS_gettid {
++        return Ok(());
++    }
++    if n == libc::SYS_getrandom {
++        let flags = libc::GRND_NONBLOCK | libc::GRND_RANDOM | libc::GRND_INSECURE;
++        return match c as libc::c_uint & !flags {
++            0 => Ok(()),
++            other => Err(format!("getrandom with the flags {other:#x}")),
++        };
++    }
++    if n == libc::SYS_futex {
++        let op = b as libc::c_int;
++        if op & libc::FUTEX_PRIVATE_FLAG == 0 {
++            return Err(format!("futex operation {op:#x}, which is not private to this process (no FUTEX_PRIVATE_FLAG)"));
++        }
++        let cmd = op & !(libc::FUTEX_PRIVATE_FLAG | libc::FUTEX_CLOCK_REALTIME);
++        return match [libc::FUTEX_WAIT, libc::FUTEX_WAKE, libc::FUTEX_WAIT_BITSET, libc::FUTEX_WAKE_BITSET].contains(&cmd) {
++            true => Ok(()),
++            false => Err(format!("futex operation {op:#x} (only wait and wake)")),
++        };
++    }
++    Err(format!("system call {n} of {}", std::env::consts::ARCH))
++}
++
++/// The `syscall` a node without the system grant calls. A refusal answers -1 with `errno`
++/// `ENOSYS`, as the kernel answers a call it does not have.
++///
++/// The C function is variadic. On x86-64 and AArch64 Linux a variadic integer argument goes
++/// where a named one goes (registers, then the stack), so seven named `long` arguments read
++/// what the caller passed; an argument the caller did not pass is read and never used, as
++/// glibc's own `syscall` does.
++///
++/// # Safety
++/// As for the system's `syscall`: a permitted call reads and writes the addresses its
++/// arguments name.
++pub unsafe extern "C" fn syscall(n: c_long, a: c_long, b: c_long, c: c_long, d: c_long, e: c_long, f: c_long) -> c_long {
++    match check(n, a, b, c) {
++        Ok(()) => libc::syscall(n, a, b, c, d, e, f),
++        Err(what) => {
++            let list: Vec<&str> = ALLOWED.iter().map(|(_, name)| *name).collect();
++            super::tally::refuse(format!(
++                "the checked `syscall` of a node without the system grant answers {} alone; it refused {what} (grant `system` to this node to allow it)",
++                list.join(", ")
++            ));
++            *libc::__errno_location() = libc::ENOSYS;
++            -1
++        }
++    }
++}
++
++/// The `dlsym` a node without the system grant calls: glibc's `getrandom`, looked up in the
++/// default scope, alone (getrandom 0.3 and 0.4 find it so). A refusal answers null.
++///
++/// # Safety
++/// `name` is a NUL-terminated string, as for the system's `dlsym`.
++pub unsafe extern "C" fn dlsym(handle: *mut libc::c_void, name: *const libc::c_char) -> *mut libc::c_void {
++    let text = if name.is_null() { String::new() } else { std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned() };
++    if handle == libc::RTLD_DEFAULT && text == "getrandom" {
++        return libc::dlsym(handle, name);
++    }
++    super::tally::refuse(format!("the checked `dlsym` of a node without the system grant answers glibc's `getrandom` alone; it refused `{text}` (grant `system` to this node to allow it)"));
++    std::ptr::null_mut()
++}
++
++/// The `sched_getaffinity` a node without the system grant calls: the processors of the
++/// calling process or thread alone (`pid` 0, its own process id or thread id). A refusal
++/// answers -1 with `EPERM`.
++///
++/// # Safety
++/// `mask` points to `size` bytes, as for the system's function.
++pub unsafe extern "C" fn sched_getaffinity(pid: libc::pid_t, size: libc::size_t, mask: *mut libc::cpu_set_t) -> libc::c_int {
++    if pid == 0 || pid == libc::getpid() || pid == libc::gettid() {
++        return libc::sched_getaffinity(pid, size, mask);
++    }
++    super::tally::refuse(format!("the checked `sched_getaffinity` of a node without the system grant answers the calling process alone; it refused process {pid} (grant `system` to this node to allow it)"));
++    *libc::__errno_location() = libc::EPERM;
++    -1
++}
++
++/// The address of goofi's checked version of the bounded name `name`.
++pub(crate) fn checked(name: &str) -> Option<u64> {
++    match name {
++        "syscall" => Some(syscall as *const () as u64),
++        "dlsym" => Some(dlsym as *const () as u64),
++        "sched_getaffinity" => Some(sched_getaffinity as *const () as u64),
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    /// The checked `syscall` answers its list and refuses the rest with `ENOSYS`, and says why.
++    #[test]
++    fn checked_syscall() {
++        use libc::c_long;
++        // SAFETY: each call names memory of this test or no memory at all.
++        unsafe {
++            let call = |n: c_long, a: c_long, b: c_long, c: c_long| super::syscall(n, a, b, c, 0, 0, 0);
++            assert!(call(libc::SYS_gettid, 0, 0, 0) > 0);
++            let word = 0i32;
++            let private_wake = (libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG) as c_long;
++            assert_eq!(call(libc::SYS_futex, &word as *const i32 as c_long, private_wake, 1), 0);
++            let mut buf = [0u8; 16];
++            assert_eq!(call(libc::SYS_getrandom, buf.as_mut_ptr() as c_long, 16, 0), 16);
++            for (n, a, b, c) in [(libc::SYS_getpid, 0, 0, 0), (libc::SYS_futex, &word as *const i32 as c_long, libc::FUTEX_WAKE as c_long, 1), (libc::SYS_futex, 0, (libc::FUTEX_CMP_REQUEUE | libc::FUTEX_PRIVATE_FLAG) as c_long, 0), (libc::SYS_getrandom, buf.as_mut_ptr() as c_long, 16, 0x40)] {
++                *libc::__errno_location() = 0;
++                assert_eq!(call(n, a, b, c), -1, "call {n} {b:#x}");
++                assert_eq!(*libc::__errno_location(), libc::ENOSYS);
++            }
++        }
++        let said = super::super::tally::refusals();
++        assert!(said.iter().any(|(w, _)| w.contains("refused system call") && w.contains("grant `system`")), "{said:?}");
++        assert!(said.iter().any(|(w, _)| w.contains("not private")), "{said:?}");
++    }
++
++    /// The checked `dlsym` answers glibc's `getrandom` alone; the checked `sched_getaffinity` the
++    /// calling process alone.
++    #[test]
++    fn checked_lookup_and_affinity() {
++        // SAFETY: each call names memory of this test.
++        unsafe {
++            assert!(!super::dlsym(libc::RTLD_DEFAULT, c"getrandom".as_ptr()).is_null());
++            assert!(super::dlsym(libc::RTLD_DEFAULT, c"system".as_ptr()).is_null());
++            let mut set: libc::cpu_set_t = std::mem::zeroed();
++            assert_eq!(super::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set), 0);
++            assert_eq!(super::sched_getaffinity(1, std::mem::size_of::<libc::cpu_set_t>(), &mut set), -1);
++        }
++    }
++}
+diff --git a/objload/src/os/linux/grants.rs b/objload/src/os/linux/grants.rs
+new file mode 100644
+index 0000000..5254892
+--- /dev/null
++++ b/objload/src/os/linux/grants.rs
+@@ -0,0 +1,138 @@
++//! Linux: the system grant's own part. A library is a file of the system's library directories
++//! (owned by root, writable by no one else), named by its file name; a name binds from a file
++//! the grant names or from the kernel's vDSO.
++
++use super::libraries::Found;
++use std::ffi::{c_void, CStr};
++
++/// Where the system grant takes a library named at run time: the full path of a library of
++/// the system, or why not.
++pub(crate) fn resolve(name: &str) -> Result<String, String> {
++    if name.starts_with('/') {
++        let path = std::path::Path::new(name);
++        let file = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| format!("`{name}`: not a library path"))?;
++        let found = find(file)?;
++        let same = std::fs::canonicalize(path).map_err(|e| format!("`{name}`: {e}"))? == std::fs::canonicalize(&found).map_err(|e| format!("`{found}`: {e}"))?;
++        return if same { Ok(found) } else { Err(format!("`{name}` is not in the system's library directories")) };
++    }
++    crate::system::check_name(name, crate::System::Linux)?;
++    find(name)
++}
++
++/// r7/G: the key of the library at the full path `full` in the list of granted libraries: the
++/// real path (a link and its target are one library).
++pub(crate) fn key(full: &str) -> String {
++    std::fs::canonicalize(full).map_or_else(|_| full.to_string(), |p| p.to_string_lossy().into_owned())
++}
++
++/// The lookup of a name with an ELF symbol version.
++///
++/// # Safety
++/// `handle` is a handle of `dlopen`.
++pub(crate) unsafe fn versioned(handle: *mut c_void, name: &CStr, version: &CStr) -> *mut c_void {
++    libc::dlvsym(handle, name.as_ptr(), version.as_ptr())
++}
++
++/// What a refusal says of the file where the system's loader found the name.
++pub(crate) fn elsewhere(file: &str) -> String {
++    format!("it is in `{file}`, which the grant does not name")
++}
++
++/// The places a name may bind from: a library the grant names, of the system's directories (a
++/// lookup in `libm.so.6` answers for libc's `socket`), or the vDSO.
++pub(crate) struct Scope {
++    /// r8/M: the real path of each library, read once at `open` (a lookup read them again for
++    /// every name it bound).
++    real: Vec<std::path::PathBuf>,
++}
++
++impl Scope {
++    pub fn of(libs: &[(String, *mut c_void)]) -> Result<Scope, String> {
++        Ok(Scope { real: libs.iter().filter_map(|(full, _)| std::fs::canonicalize(full).ok()).collect() })
++    }
++
++    pub fn binds_from(&self, p: &Found) -> bool {
++        if vdso(p.base) {
++            return true;
++        }
++        let Ok(real) = std::fs::canonicalize(&p.file) else { return false };
++        of_system(&p.file) && self.real.contains(&real)
++    }
++
++    /// How the library of `p` comes into the grant.
++    pub fn why(&self, p: &Found) -> String {
++        if vdso(p.base) {
++            "the kernel's vDSO (glibc's `time` and `gettimeofday` resolve into it)".into()
++        } else {
++            "a library the grant names".into()
++        }
++    }
++}
++
++/// Is `base` the image the kernel maps into every process (the vDSO; glibc's `time` and
++/// `gettimeofday` resolve into it). It is no file of the machine.
++fn vdso(base: *mut c_void) -> bool {
++    // SAFETY: getauxval reads the auxiliary vector of this process.
++    let vdso = unsafe { libc::getauxval(libc::AT_SYSINFO_EHDR) } as usize;
++    vdso != 0 && base as usize == vdso
++}
++
++use std::os::unix::fs::MetadataExt;
++
++/// A file and a directory of the system: owned by root, writable by no one else.
++fn root_only(path: &std::path::Path) -> bool {
++    std::fs::metadata(path).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0)
++}
++
++/// The full path of the library file `name` in the system's library directories.
++fn find(name: &str) -> Result<String, String> {
++    for dir in crate::system::linux_dirs() {
++        let path = std::path::Path::new(dir).join(name);
++        let Ok(real) = std::fs::canonicalize(&path) else { continue };
++        let parent = real.parent().unwrap_or(std::path::Path::new("/"));
++        let in_system = crate::system::linux_dirs().iter().any(|d| std::fs::canonicalize(d).is_ok_and(|d| d == parent));
++        if in_system && root_only(&real) && root_only(parent) {
++            return Ok(path.to_string_lossy().into_owned());
++        }
++        return Err(format!("`{}` is not a file of the system (owned by root, in a library directory, writable by no one else)", path.display()));
++    }
++    Err(format!("`{name}` is in none of the system's library directories ({})", crate::system::linux_dirs().join(", ")))
++}
++
++/// Is the file a symbol was found in one of the system's own.
++fn of_system(file: &str) -> bool {
++    let path = std::path::Path::new(file);
++    let Ok(real) = std::fs::canonicalize(path) else { return false };
++    let parent = real.parent().unwrap_or(std::path::Path::new("/"));
++    crate::system::linux_dirs().iter().any(|d| std::fs::canonicalize(d).is_ok_and(|d| d == parent)) && root_only(&real)
++}
++
++#[cfg(test)]
++mod tests {
++    use std::ffi::CStr;
++
++    fn open(name: &CStr) -> Result<(), String> {
++        // SAFETY: the checked loader with a NUL-terminated name; the handle is never closed.
++        unsafe {
++            if super::super::libraries::checked::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL).is_null() {
++                Err(CStr::from_ptr(super::super::libraries::checked::dlerror()).to_string_lossy().into_owned())
++            } else {
++                Ok(())
++            }
++        }
++    }
++
++    /// The checked `dlopen` opens a library of the system only while a live grant names it.
++    #[test]
++    fn dlopen_takes_the_grant_list() {
++        let libc_only = super::super::Libraries::open(&["libc.so.6"], &[]).expect("libc");
++        let refused = open(c"libm.so.6").expect_err("libm is not on the list");
++        assert!(refused.contains("not one of the libraries the grant names"), "{refused}");
++        let with_libm = super::super::Libraries::open(&["libm.so.6"], &[]).expect("libm");
++        assert_eq!(open(c"libm.so.6"), Ok(()));
++        drop(with_libm);
++        assert!(open(c"libm.so.6").is_err(), "a dropped grant still opens libm");
++        assert_eq!(open(c"libc.so.6"), Ok(()));
++        drop(libc_only);
++    }
++}
 diff --git a/objload/src/os/linux/mod.rs b/objload/src/os/linux/mod.rs
 new file mode 100644
-index 0000000..9be72ec
+index 0000000..cbb0810
 --- /dev/null
 +++ b/objload/src/os/linux/mod.rs
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,381 @@
 +//! Linux: ELF objects, `mmap` near the runtime library, libgcc's frame registry, the static
 +//! thread-local arena or the emulated form. See `crate::os` for what each item is.
 +
@@ -2308,7 +3093,16 @@ index 0000000..9be72ec
 +use std::ffi::{c_void, CString};
 +use std::path::Path;
 +
++mod bounded;
++#[path = "../tally.rs"]
++mod tally;
++mod grants;
++#[path = "../libraries.rs"]
++mod libraries;
 +mod tls;
++pub use libraries::Libraries;
++pub(crate) use bounded::checked;
++pub(crate) use tally::refusals;
 +#[path = "../unix.rs"]
 +mod unix;
 +pub(crate) use unix::identity;
@@ -3094,12 +3888,131 @@ index 0000000..2fa6c2d
 +        }
 +    }
 +}
+diff --git a/objload/src/os/macos/grants.rs b/objload/src/os/macos/grants.rs
+new file mode 100644
+index 0000000..a2a4a81
+--- /dev/null
++++ b/objload/src/os/macos/grants.rs
+@@ -0,0 +1,113 @@
++//! macOS: the system grant's own part. A library is a full path of the system volume (the
++//! system's libraries live in the dyld shared cache, not as files); a name binds from the image
++//! of a granted dylib or of one they re-export (r8/J), read from dyld's image list and the load
++//! commands in each image's header.
++
++use super::libraries::Found;
++use crate::system::dylib;
++use std::ffi::{c_char, c_void, CStr, CString};
++
++/// Where the system grant takes a library named at run time: the full path of a library of
++/// the system, or why not.
++pub(crate) fn resolve(name: &str) -> Result<String, String> {
++    crate::system::check_name(name, crate::System::Macos)?;
++    Ok(name.to_string())
++}
++
++/// r7/G: the key of the library at the full path `full` in the list of granted libraries: the
++/// path itself.
++pub(crate) fn key(full: &str) -> String {
++    full.to_string()
++}
++
++/// The lookup of a name with a symbol version: a Mach-O name has none.
++///
++/// # Safety
++/// None: it reads nothing.
++pub(crate) unsafe fn versioned(_handle: *mut c_void, _name: &CStr, _version: &CStr) -> *mut c_void {
++    std::ptr::null_mut()
++}
++
++/// What a refusal says of the file where the system's loader found the name.
++pub(crate) fn elsewhere(file: &str) -> String {
++    format!("dyld finds it in `{file}`, which the grant does not name and no library of the grant re-exports")
++}
++
++/// The places a name may bind from: the images of the granted dylibs and of those they
++/// re-export, each by the address of its Mach-O header.
++pub(crate) struct Scope {
++    allowed: Vec<(usize, dylib::Allowed)>,
++}
++
++impl Scope {
++    pub fn of(libs: &[(String, *mut c_void)]) -> Result<Scope, String> {
++        Ok(Scope { allowed: allowed(libs)? })
++    }
++
++    pub fn binds_from(&self, p: &Found) -> bool {
++        self.allowed.iter().any(|(base, _)| *base == p.base as usize)
++    }
++
++    /// How the library of `p` comes into the grant.
++    pub fn why(&self, p: &Found) -> String {
++        match self.allowed.iter().find(|(base, _)| *base == p.base as usize) {
++            Some((_, a)) if dylib::same_library(&a.by, &a.name) || a.by == a.name => format!("a library the grant names ({})", a.by),
++            Some((_, a)) => format!("which `{}` re-exports", a.by),
++            None => "an image of the grant".into(),
++        }
++    }
++}
++
++extern "C" {
++    fn _dyld_image_count() -> u32;
++    fn _dyld_get_image_header(index: u32) -> *const c_void;
++    fn _dyld_get_image_name(index: u32) -> *const c_char;
++}
++
++/// Every loaded image: its header's address, its name in dyld's list, and what its load
++/// commands say. An image whose header cannot be read is left out (no name binds from it).
++fn images() -> Vec<(usize, String, dylib::Dylib)> {
++    let mut out = Vec::new();
++    // SAFETY: dyld's image list; an index past a concurrent removal answers null.
++    let count = unsafe { _dyld_image_count() };
++    for i in 0..count {
++        let (header, name) = unsafe { (_dyld_get_image_header(i), _dyld_get_image_name(i)) };
++        if header.is_null() || name.is_null() {
++            continue;
++        }
++        // SAFETY: a loaded image's Mach-O header is mapped and readable: first the
++        // 32-byte header, then the load commands its size field names.
++        let first = unsafe { std::slice::from_raw_parts(header.cast::<u8>(), 32) };
++        let Ok(len) = dylib::commands_len(first) else { continue };
++        let all = unsafe { std::slice::from_raw_parts(header.cast::<u8>(), len) };
++        let Ok(d) = dylib::read(all) else { continue };
++        out.push((header as usize, unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned(), d));
++    }
++    out
++}
++
++/// The image dyld opened for `handle`: the one whose name is the granted path, else the
++/// one whose own `dlopen` answers the same handle.
++fn root(grant: &str, handle: *mut c_void, list: &[(String, dylib::Dylib)]) -> Option<usize> {
++    dylib::root(grant, list).or_else(|| {
++        list.iter().position(|(name, _)| {
++            let Ok(c) = CString::new(name.as_str()) else { return false };
++            // SAFETY: RTLD_NOLOAD opens nothing new; an image of the list is loaded.
++            let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW | libc::RTLD_LOCAL) };
++            !h.is_null() && h == handle
++        })
++    })
++}
++
++/// The images of the granted dylibs `libs` (path, handle) and of every dylib they
++/// re-export, by header address. A granted dylib that is not in dyld's list is an error.
++fn allowed(libs: &[(String, *mut c_void)]) -> Result<Vec<(usize, dylib::Allowed)>, String> {
++    let all = images();
++    let list: Vec<(String, dylib::Dylib)> = all.iter().map(|(_, n, d)| (n.clone(), d.clone())).collect();
++    let mut roots = Vec::new();
++    for (path, handle) in libs {
++        let i = root(path, *handle, &list).ok_or_else(|| format!("`{path}`: opened, but no image of dyld's list is this library"))?;
++        roots.push((i, path.clone()));
++    }
++    Ok(dylib::closure(&roots, &list).into_iter().map(|a| (all[a.image].0, a)).collect())
++}
 diff --git a/objload/src/os/macos/mod.rs b/objload/src/os/macos/mod.rs
 new file mode 100644
-index 0000000..48c6939
+index 0000000..2791dac
 --- /dev/null
 +++ b/objload/src/os/macos/mod.rs
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,345 @@
 +//! macOS: Mach-O objects, code in `MAP_JIT` memory and data in a mapping beside it, the FDE
 +//! registry of libunwind, a thread-specific key for the image's thread-locals. See `crate::os`
 +//! for what each item is.
@@ -3110,10 +4023,23 @@ index 0000000..48c6939
 +
 +use std::path::Path;
 +
++mod grants;
++#[path = "../libraries.rs"]
++mod libraries;
 +mod tls;
++pub use libraries::Libraries;
 +#[path = "../unix.rs"]
 +mod unix;
 +pub(crate) use unix::identity;
++
++/// macOS has no bounded name: no checked version, and no refusal of one.
++pub(crate) fn checked(_name: &str) -> Option<u64> {
++    None
++}
++
++pub(crate) fn refusals() -> Vec<(String, u64)> {
++    Vec::new()
++}
 +
 +/// The object format rustc emits for this system.
 +pub(crate) type Plan<'a> = crate::macho::Plan<'a>;
@@ -3818,6 +4744,44 @@ index 0000000..c5f2a7d
 +
 +#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 +compile_error!("objload links the objects of Linux, Windows and macOS");
+diff --git a/objload/src/os/tally.rs b/objload/src/os/tally.rs
+new file mode 100644
+index 0000000..97d10fc
+--- /dev/null
++++ b/objload/src/os/tally.rs
+@@ -0,0 +1,32 @@
++//! What Linux and Windows share: the count of the refusals of their checked versions (macOS has
++//! no checked version of a bounded name).
++
++/// The refusals of the checked versions so far, each with the number of times it happened, in
++/// the order of the first time.
++static REFUSALS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
++
++/// The refusals of the checked versions in this process so far, each with its count.
++pub(crate) fn refusals() -> Vec<(String, u64)> {
++    REFUSALS.lock().unwrap_or_else(|e| e.into_inner()).clone()
++}
++
++/// The most refusals with different texts that are kept: a node decides the text (a name it
++/// looks up, a call number), so the list has a bound.
++const KEPT: usize = 64;
++
++/// Record a refusal; write it to the standard error the first time. After [`KEPT`] different
++/// refusals a new one is counted in the last entry and not written.
++pub(crate) fn refuse(why: String) {
++    let mut list = REFUSALS.lock().unwrap_or_else(|e| e.into_inner());
++    if let Some(at) = list.iter().position(|(w, _)| *w == why) {
++        list[at].1 += 1;
++    } else if list.len() < KEPT {
++        eprintln!("goofi: {why}");
++        list.push((why, 1));
++    } else if list.len() == KEPT {
++        eprintln!("goofi: more refusals of the checked names follow; they are counted and not written");
++        list.push(("more refusals of the checked names".into(), 1));
++    } else {
++        list[KEPT].1 += 1;
++    }
++}
 diff --git a/objload/src/os/unix.rs b/objload/src/os/unix.rs
 new file mode 100644
 index 0000000..c08473e
@@ -3839,12 +4803,327 @@ index 0000000..c08473e
 +        newest: at(m.ctime(), m.ctime_nsec()).max(at(m.mtime(), m.mtime_nsec())),
 +    }))
 +}
+diff --git a/objload/src/os/windows/bounded.rs b/objload/src/os/windows/bounded.rs
+new file mode 100644
+index 0000000..fedcfc9
+--- /dev/null
++++ b/objload/src/os/windows/bounded.rs
+@@ -0,0 +1,70 @@
++//! Windows: the checked `GetModuleHandleA` and `GetProcAddress`.
++
++use std::ffi::{c_void, CStr, CString};
++
++const ERROR_ACCESS_DENIED: u32 = 5;
++
++#[link(name = "kernel32")]
++extern "system" {
++    fn GetModuleHandleA(name: *const u8) -> *mut c_void;
++    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
++    fn SetLastError(code: u32);
++}
++
++fn refused(what: String) -> *mut c_void {
++    let modules: Vec<String> = crate::bounded::MODULES.iter().map(|(m, names)| format!("{m} ({})", names.join(", "))).collect();
++    super::tally::refuse(format!(
++        "the checked module lookup of a node without the system grant answers {} alone; it refused {what} (grant `system` to this node to allow it)",
++        modules.join("; ")
++    ));
++    // SAFETY: sets this thread's last error.
++    unsafe { SetLastError(ERROR_ACCESS_DENIED) };
++    std::ptr::null_mut()
++}
++
++/// The `GetModuleHandleA` a node without the system grant calls: a module of
++/// [`crate::bounded::MODULES`], by its name in any case. A refusal answers null with error 5.
++///
++/// # Safety
++/// `name` is null or a NUL-terminated string, as for the system's function.
++pub unsafe extern "system" fn get_module_handle_a(name: *const u8) -> *mut c_void {
++    if name.is_null() {
++        return refused("the module of the program (a null name)".into());
++    }
++    let text = CStr::from_ptr(name.cast()).to_string_lossy();
++    match crate::bounded::MODULES.iter().any(|(m, _)| m.eq_ignore_ascii_case(&text)) {
++        true => GetModuleHandleA(name),
++        false => refused(format!("the module `{text}`")),
++    }
++}
++
++/// The `GetProcAddress` a node without the system grant calls: an export of
++/// [`crate::bounded::MODULES`] by name, from the handle the checked `GetModuleHandleA` answers for its
++/// module. A refusal answers null with error 5.
++///
++/// # Safety
++/// `name` is a NUL-terminated string or an ordinal in its low word, as for the system's
++/// function.
++pub unsafe extern "system" fn get_proc_address(module: *mut c_void, name: *const u8) -> *mut c_void {
++    if (name as usize) >> 16 == 0 {
++        return refused(format!("the export with the ordinal {} (by name only)", name as usize));
++    }
++    let text = CStr::from_ptr(name.cast()).to_string_lossy();
++    for (m, names) in crate::bounded::MODULES {
++        let Ok(c) = CString::new(*m) else { continue };
++        let handle = GetModuleHandleA(c.as_ptr().cast());
++        if !handle.is_null() && handle == module && names.contains(&&*text) {
++            return GetProcAddress(module, name);
++        }
++    }
++    refused(format!("the export `{text}` of the module at {module:p}"))
++}
++
++/// The address of goofi's checked version of the bounded name `name`.
++pub(crate) fn checked(name: &str) -> Option<u64> {
++    match name {
++        "GetModuleHandleA" => Some(get_module_handle_a as *const () as u64),
++        "GetProcAddress" => Some(get_proc_address as *const () as u64),
++        _ => None,
++    }
++}
+diff --git a/objload/src/os/windows/libraries.rs b/objload/src/os/windows/libraries.rs
+new file mode 100644
+index 0000000..9cf9638
+--- /dev/null
++++ b/objload/src/os/windows/libraries.rs
+@@ -0,0 +1,233 @@
++//! Windows: the DLLs of the grant, from `System32` alone, and the checked `LoadLibrary` family.
++
++use crate::archive::{Export, Import};
++use std::collections::HashMap;
++use std::ffi::{c_void, CStr, CString};
++
++const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
++const ERROR_ACCESS_DENIED: u32 = 5;
++
++#[link(name = "kernel32")]
++extern "system" {
++    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
++    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
++    fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, len: u32) -> u32;
++    fn GetSystemDirectoryW(name: *mut u16, len: u32) -> u32;
++    fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
++    fn SetLastError(code: u32);
++}
++
++fn wide(s: &str) -> Vec<u16> {
++    s.encode_utf16().chain(Some(0)).collect()
++}
++
++fn system_dir() -> String {
++    let mut buf = [0u16; 512];
++    // SAFETY: the buffer and its length.
++    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
++    String::from_utf16_lossy(&buf[..n.min(buf.len())])
++}
++
++/// The full path of the file of a loaded module.
++fn file_of(module: *mut c_void) -> String {
++    let mut buf = [0u16; 1024];
++    // SAFETY: the buffer and its length.
++    let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
++    String::from_utf16_lossy(&buf[..n.min(buf.len())])
++}
++
++/// Is `file` directly in `System32`.
++fn of_system(file: &str) -> bool {
++    let dir = system_dir().to_ascii_lowercase();
++    let file = file.to_ascii_lowercase();
++    file.strip_prefix(&dir).and_then(|r| r.strip_prefix('\\')).is_some_and(|rest| !rest.is_empty() && !rest.contains('\\'))
++}
++
++/// The bare DLL file name of `name` (a name, or a path in System32), by the rule of
++/// [`crate::system::check_name`].
++fn dll_name(name: &str) -> Result<String, String> {
++    let name = if name.contains(['\\', '/']) {
++        if !of_system(name) {
++            return Err(format!("`{name}` is not a file of System32"));
++        }
++        name.rsplit(['\\', '/']).next().unwrap_or(name).to_string()
++    } else {
++        name.to_string()
++    };
++    let name = if name.to_ascii_lowercase().ends_with(".dll") { name } else { format!("{name}.dll") };
++    crate::system::check_name(&name, crate::System::Windows)?;
++    Ok(name)
++}
++
++/// Load the DLL `name` from System32, by the rule of [`crate::system::check_name`].
++fn load(name: &str) -> Result<*mut c_void, String> {
++    let name = dll_name(name)?;
++    let w = wide(&name);
++    // SAFETY: a NUL-terminated name, searched in System32 alone.
++    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
++    if module.is_null() {
++        return Err(format!("`{name}` is not in System32 ({})", std::io::Error::last_os_error()));
++    }
++    let file = file_of(module);
++    if !of_system(&file) {
++        return Err(format!("`{name}` was loaded from `{file}`, which is not System32"));
++    }
++    Ok(module)
++}
++
++/// r7/G: load the DLL `name` from System32 when a live grant names it.
++fn load_named(name: &str) -> Result<*mut c_void, String> {
++    let bare = dll_name(name)?;
++    if !crate::system::is_granted(&bare.to_ascii_lowercase()) {
++        return Err(format!("`{name}` is not one of the libraries the grant names ({})", crate::system::granted_names()));
++    }
++    load(&bare)
++}
++
++/// The `LoadLibraryExW` a node with the system grant calls: a DLL of System32 alone; a
++/// refusal answers null with error 5.
++///
++/// # Safety
++/// `name` is a NUL-terminated wide string, as for the system's function.
++pub unsafe extern "system" fn load_library_ex_w(name: *const u16, _file: *mut c_void, _flags: u32) -> *mut c_void {
++    let mut len = 0;
++    while *name.add(len) != 0 {
++        len += 1;
++    }
++    let text = String::from_utf16_lossy(std::slice::from_raw_parts(name, len));
++    load_named(&text).unwrap_or_else(|_| {
++        SetLastError(ERROR_ACCESS_DENIED);
++        std::ptr::null_mut()
++    })
++}
++
++/// # Safety
++/// As [`load_library_ex_w`].
++pub unsafe extern "system" fn load_library_w(name: *const u16) -> *mut c_void {
++    load_library_ex_w(name, std::ptr::null_mut(), 0)
++}
++
++/// # Safety
++/// `name` is a NUL-terminated string of the system's code page (ASCII names only here).
++pub unsafe extern "system" fn load_library_ex_a(name: *const u8, _file: *mut c_void, _flags: u32) -> *mut c_void {
++    let text = CStr::from_ptr(name.cast()).to_string_lossy().into_owned();
++    load_named(&text).unwrap_or_else(|_| {
++        SetLastError(ERROR_ACCESS_DENIED);
++        std::ptr::null_mut()
++    })
++}
++
++/// # Safety
++/// As [`load_library_ex_a`].
++pub unsafe extern "system" fn load_library_a(name: *const u8) -> *mut c_void {
++    load_library_ex_a(name, std::ptr::null_mut(), 0)
++}
++
++/// The DLLs of one bundle's grant, and the import records its archives hold.
++/// While the value lives, the checked `LoadLibrary*` load these DLLs (r7/G): keep it as long
++/// as the image it bound.
++pub struct Libraries {
++    dlls: Vec<(String, usize)>,
++    /// A symbol of the import records: the DLL (lower case) and the export of each record
++    /// that holds it, in archive order. Two crates can name two DLLs for one symbol
++    /// (`CoIncrementMTAUsage`: `combase.dll` in windows-core, `ole32.dll` in the import
++    /// library of windows-targets 0.52).
++    imports: HashMap<String, Vec<(String, Export)>>,
++}
++
++impl Libraries {
++    /// Load each DLL `names` lists from System32, and keep the import records of the
++    /// bundle's archives (`imports`). A record whose DLL the grant does not name binds
++    /// nothing: an object that imports a symbol with no other record is refused by name at
++    /// the link. (An
++    /// archive of `windows-sys` holds a record for every function of its features, used or
++    /// not, so the records alone are no list of what the node calls.)
++    pub fn open(names: &[&str], imports: &[Import]) -> Result<Libraries, String> {
++        let mut dlls = Vec::new();
++        for name in names {
++            dlls.push((dll_name(name)?.to_ascii_lowercase(), load(name)? as usize));
++        }
++        crate::system::grant(&dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
++        let mut map: HashMap<String, Vec<(String, Export)>> = HashMap::new();
++        for i in imports {
++            map.entry(i.symbol.clone()).or_default().push((i.dll.to_ascii_lowercase(), i.export.clone()));
++        }
++        Ok(Libraries { dlls, imports: map })
++    }
++
++    pub fn names(&self) -> Vec<&str> {
++        self.dlls.iter().map(|d| d.0.as_str()).collect()
++    }
++
++    /// The address of the C name `name` (`__imp_` removed): goofi's checked loader for a
++    /// loader name; the DLL and export of its first import record whose DLL the grant
++    /// names, when an archive holds a record; else the first DLL of the grant that exports it.
++    pub fn find(&self, name: &str) -> Option<u64> {
++        let checked = match name {
++            "LoadLibraryExW" => Some(load_library_ex_w as *const () as u64),
++            "LoadLibraryW" => Some(load_library_w as *const () as u64),
++            "LoadLibraryExA" => Some(load_library_ex_a as *const () as u64),
++            "LoadLibraryA" => Some(load_library_a as *const () as u64),
++            _ => None,
++        };
++        if checked.is_some() {
++            return checked;
++        }
++        let lookup = |module: usize, export: &Export| -> Option<u64> {
++            // SAFETY: a loaded module; a NUL-terminated name, or an ordinal in the low word
++            // of the name pointer as GetProcAddress takes it.
++            let addr = unsafe {
++                match export {
++                    Export::Name(n) => {
++                        let c = CString::new(n.as_str()).ok()?;
++                        GetProcAddress(module as *mut c_void, c.as_ptr().cast())
++                    }
++                    Export::Ordinal(o) => GetProcAddress(module as *mut c_void, *o as usize as *const u8),
++                }
++            };
++            (!addr.is_null()).then_some(addr as u64)
++        };
++        let addr = match self.imports.get(name) {
++            Some(records) => records.iter().find_map(|(dll, export)| lookup(self.dlls.iter().find(|(d, _)| d == dll)?.1, export))?,
++            None => self.dlls.iter().find_map(|(_, m)| lookup(*m, &Export::Name(name.to_string())))?,
++        };
++        // A forwarded export may live in another DLL: it must be one of System32 too.
++        let mut module = std::ptr::null_mut();
++        // SAFETY: GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS (4) | UNCHANGED_REFCOUNT (2).
++        let found = unsafe { GetModuleHandleExW(6, addr as *const u16, &mut module) } != 0;
++        (found && of_system(&file_of(module))).then_some(addr)
++    }
++
++    /// r8/J: why `name` does not bind: the text of a refusal.
++    pub fn refusal(&self, name: &str) -> String {
++        format!("`{name}` is in none of the libraries the grant names ({})", self.names().join(", "))
++    }
++
++    /// r8/J: where `name` binds from and why, or why not: one line for `objhost binds`. A
++    /// DLL the grant does not name answers only through a forwarder of a granted DLL's
++    /// export table: `GetProcAddress` reads that table alone, never the DLLs it imports.
++    pub fn explain(&self, name: &str) -> String {
++        if name.starts_with("LoadLibrary") && self.find(name).is_some_and(|a| a == load_library_ex_w as *const () as u64 || a == load_library_w as *const () as u64 || a == load_library_ex_a as *const () as u64 || a == load_library_a as *const () as u64) {
++            return format!("`{name}` binds to goofi's checked loader");
++        }
++        let Some(addr) = self.find(name) else { return format!("REFUSED: {}", self.refusal(name)) };
++        let mut module = std::ptr::null_mut();
++        // SAFETY: as in `find`: the module that holds a bound address.
++        if unsafe { GetModuleHandleExW(6, addr as *const u16, &mut module) } == 0 {
++            return format!("REFUSED: `{name}` is in no module of this process");
++        }
++        let file = file_of(module);
++        let dll = file.rsplit('\\').next().unwrap_or(&file).to_ascii_lowercase();
++        if self.dlls.iter().any(|(d, _)| *d == dll) {
++            format!("`{name}` binds from `{file}`, a library the grant names")
++        } else {
++            format!("`{name}` binds from `{file}`, by a forwarder in the export table of a library the grant names")
++        }
++    }
++}
++
++impl Drop for Libraries {
++    fn drop(&mut self) {
++        crate::system::revoke(&self.dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
++    }
++}
 diff --git a/objload/src/os/windows/mod.rs b/objload/src/os/windows/mod.rs
 new file mode 100644
-index 0000000..f0d825b
+index 0000000..62144da
 --- /dev/null
 +++ b/objload/src/os/windows/mod.rs
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,485 @@
 +//! Windows: COFF objects, `VirtualAlloc` in a hole near the runtime library, the function
 +//! table of `RtlAddFunctionTable`, a place in the runtime library's thread-local arena. See
 +//! `crate::os` for what each item is.
@@ -3856,7 +5135,14 @@ index 0000000..f0d825b
 +use std::path::Path;
 +use std::ptr::null_mut;
 +
++mod bounded;
++#[path = "../tally.rs"]
++mod tally;
++mod libraries;
 +mod tls;
++pub use libraries::Libraries;
++pub(crate) use bounded::checked;
++pub(crate) use tally::refusals;
 +
 +const MEM_COMMIT_RESERVE: u32 = 0x3000;
 +const MEM_DECOMMIT: u32 = 0x4000;
@@ -4486,6 +5772,662 @@ index 0000000..287cee3
 +// A plain address: the place is used by the image that owns it.
 +unsafe impl Send for Place {}
 +unsafe impl Sync for Place {}
+diff --git a/objload/src/system.rs b/objload/src/system.rs
+index f70509d..d27cc93 100644
+--- a/objload/src/system.rs
++++ b/objload/src/system.rs
+@@ -262,651 +262,6 @@ pub fn check_name(name: &str, system: System) -> Result<(), String> {
+     Ok(())
+ }
+ 
+-/// The checked library loaders of Linux and macOS: `dlopen` opens only a library of the system,
+-/// by the rule of [`check_name`]; a refusal answers null, and `dlerror` then says why.
+-#[cfg(unix)]
+-pub mod checked {
+-    use std::cell::RefCell;
+-    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+-
+-    thread_local! {
+-        static REFUSAL: RefCell<(Option<CString>, Option<CString>)> = const { RefCell::new((None, None)) };
+-    }
+-
+-    /// Where the system grant takes a library named at run time: the full path of a library of
+-    /// the system, or why not.
+-    pub fn resolve(name: &str) -> Result<String, String> {
+-        #[cfg(target_os = "macos")]
+-        {
+-            super::check_name(name, crate::System::Macos)?;
+-            Ok(name.to_string())
+-        }
+-        #[cfg(not(target_os = "macos"))]
+-        {
+-            if name.starts_with('/') {
+-                let path = std::path::Path::new(name);
+-                let file = path.file_name().and_then(|f| f.to_str()).ok_or_else(|| format!("`{name}`: not a library path"))?;
+-                let found = super::linux::find(file)?;
+-                let same = std::fs::canonicalize(path).map_err(|e| format!("`{name}`: {e}"))? == std::fs::canonicalize(&found).map_err(|e| format!("`{found}`: {e}"))?;
+-                return if same { Ok(found) } else { Err(format!("`{name}` is not in the system's library directories")) };
+-            }
+-            super::check_name(name, crate::System::Linux)?;
+-            super::linux::find(name)
+-        }
+-    }
+-
+-    /// r7/G: the key of the library at the full path `full` in the list of granted libraries:
+-    /// Linux the real path (a link and its target are one library), macOS the path itself (the
+-    /// system's libraries live in the dyld shared cache, not as files).
+-    pub fn key(full: &str) -> String {
+-        #[cfg(target_os = "macos")]
+-        return full.to_string();
+-        #[cfg(not(target_os = "macos"))]
+-        std::fs::canonicalize(full).map_or_else(|_| full.to_string(), |p| p.to_string_lossy().into_owned())
+-    }
+-
+-    /// The `dlopen` a node with the system grant calls.
+-    ///
+-    /// # Safety
+-    /// `path` is null or a NUL-terminated string, as for the system's `dlopen`.
+-    pub unsafe extern "C" fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void {
+-        if path.is_null() {
+-            return libc::dlopen(path, flags);
+-        }
+-        let name = CStr::from_ptr(path).to_string_lossy().into_owned();
+-        // r7/G: a library of the system that a live grant names.
+-        let named = |full: String| if super::is_granted(&key(&full)) { Ok(full) } else { Err(format!("`{name}` is not one of the libraries the grant names ({})", super::granted_names())) };
+-        match resolve(&name).and_then(named).and_then(|full| CString::new(full).map_err(|e| e.to_string())) {
+-            Ok(full) => libc::dlopen(full.as_ptr(), flags),
+-            Err(why) => {
+-                let why = CString::new(format!("goofi: the system grant opens only a library of the system that the grant names: {why}")).unwrap_or_default();
+-                REFUSAL.with(|r| r.borrow_mut().0 = Some(why));
+-                std::ptr::null_mut()
+-            }
+-        }
+-    }
+-
+-    /// The `dlerror` a node with the system grant calls: the checked `dlopen`'s refusal first.
+-    ///
+-    /// # Safety
+-    /// As for the system's `dlerror`.
+-    pub unsafe extern "C" fn dlerror() -> *mut c_char {
+-        let own = REFUSAL.with(|r| {
+-            let mut r = r.borrow_mut();
+-            r.1 = r.0.take();
+-            r.1.as_ref().map(|c| c.as_ptr() as *mut c_char)
+-        });
+-        own.unwrap_or_else(|| libc::dlerror())
+-    }
+-
+-    /// The checked function to bind for the loader name `name`, if it is one.
+-    pub fn address(name: &str) -> Option<u64> {
+-        match name {
+-            "dlopen" => Some(dlopen as *const () as u64),
+-            "dlerror" => Some(dlerror as *const () as u64),
+-            _ => None,
+-        }
+-    }
+-}
+-
+-#[cfg(all(unix, not(target_os = "macos")))]
+-mod linux {
+-    use std::os::unix::fs::MetadataExt;
+-
+-    /// A file and a directory of the system: owned by root, writable by no one else.
+-    fn root_only(path: &std::path::Path) -> bool {
+-        std::fs::metadata(path).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0)
+-    }
+-
+-    /// The full path of the library file `name` in the system's library directories.
+-    pub fn find(name: &str) -> Result<String, String> {
+-        for dir in super::linux_dirs() {
+-            let path = std::path::Path::new(dir).join(name);
+-            let Ok(real) = std::fs::canonicalize(&path) else { continue };
+-            let parent = real.parent().unwrap_or(std::path::Path::new("/"));
+-            let in_system = super::linux_dirs().iter().any(|d| std::fs::canonicalize(d).is_ok_and(|d| d == parent));
+-            if in_system && root_only(&real) && root_only(parent) {
+-                return Ok(path.to_string_lossy().into_owned());
+-            }
+-            return Err(format!("`{}` is not a file of the system (owned by root, in a library directory, writable by no one else)", path.display()));
+-        }
+-        Err(format!("`{name}` is in none of the system's library directories ({})", super::linux_dirs().join(", ")))
+-    }
+-
+-    /// Is the file a symbol was found in one of the system's own.
+-    pub fn of_system(file: &str) -> bool {
+-        let path = std::path::Path::new(file);
+-        let Ok(real) = std::fs::canonicalize(path) else { return false };
+-        let parent = real.parent().unwrap_or(std::path::Path::new("/"));
+-        super::linux_dirs().iter().any(|d| std::fs::canonicalize(d).is_ok_and(|d| d == parent)) && root_only(&real)
+-    }
+-}
+-
+-/// The libraries one bundle's grant names, opened, and the binding of its `system` names.
+-#[cfg(unix)]
+-pub mod os {
+-    use std::ffi::{c_void, CStr, CString};
+-
+-    /// The handles of one grant's libraries. While the value lives, the checked `dlopen` opens
+-    /// these libraries (r7/G): keep it as long as the image it bound.
+-    pub struct Libraries {
+-        libs: Vec<(String, *mut c_void)>,
+-        keys: Vec<String>,
+-        /// r8/J, macOS: the images a name may bind from (the granted dylibs and those they
+-        /// re-export), each by the address of its Mach-O header.
+-        #[cfg(target_os = "macos")]
+-        allowed: Vec<(usize, super::dylib::Allowed)>,
+-        /// r8/M: the real path of each library, read once at `open` (a lookup read them again for
+-        /// every name it bound).
+-        #[cfg(not(target_os = "macos"))]
+-        real: Vec<std::path::PathBuf>,
+-    }
+-
+-    impl Drop for Libraries {
+-        fn drop(&mut self) {
+-            super::revoke(&self.keys);
+-        }
+-    }
+-
+-    // The handles are process-wide and never closed.
+-    unsafe impl Send for Libraries {}
+-    unsafe impl Sync for Libraries {}
+-
+-    /// Where a lookup in a handle found a name: its address, the file `dladdr` names, and the
+-    /// base of that file's image.
+-    struct Found {
+-        addr: *mut c_void,
+-        file: String,
+-        base: *mut c_void,
+-    }
+-
+-    impl Libraries {
+-        /// Open each library `names` lists, by the rule of [`super::check_name`]. An error names
+-        /// the first library that is not one of the system's.
+-        pub fn open(names: &[&str]) -> Result<Libraries, String> {
+-            let mut libs = Vec::new();
+-            for name in names {
+-                let full = super::checked::resolve(name)?;
+-                let c = CString::new(full.clone()).map_err(|e| e.to_string())?;
+-                // SAFETY: a plain dlopen of a library of the system; its symbols stay private.
+-                let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+-                if handle.is_null() {
+-                    // SAFETY: dlerror answers the reason of the failed dlopen above.
+-                    let why = unsafe { CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
+-                    return Err(format!("`{name}`: {why}"));
+-                }
+-                libs.push((full, handle));
+-            }
+-            #[cfg(target_os = "macos")]
+-            let allowed = macos::allowed(&libs)?;
+-            let keys: Vec<String> = libs.iter().map(|(full, _)| super::checked::key(full)).collect();
+-            #[cfg(not(target_os = "macos"))]
+-            let real = libs.iter().filter_map(|(full, _)| std::fs::canonicalize(full).ok()).collect();
+-            super::grant(&keys);
+-            Ok(Libraries {
+-                libs,
+-                keys,
+-                #[cfg(target_os = "macos")]
+-                allowed,
+-                #[cfg(not(target_os = "macos"))]
+-                real,
+-            })
+-        }
+-
+-        /// The libraries, by their full paths.
+-        pub fn names(&self) -> Vec<&str> {
+-            self.libs.iter().map(|l| l.0.as_str()).collect()
+-        }
+-
+-        /// Each lookup of the C name `name` in a handle of the grant that answers, in the
+-        /// grant's order. A lookup in a handle also searches the libraries it depends on, so a
+-        /// place is not yet a place the name may bind from ([`Libraries::binds_from`]).
+-        fn places(&self, name: &str) -> Vec<Found> {
+-            let (bare, version) = name.split_once('@').map_or((name, None), |(b, v)| (b, Some(v.trim_start_matches('@'))));
+-            let (Ok(c), Ok(v)) = (CString::new(bare), version.map(CString::new).transpose()) else { return Vec::new() };
+-            let mut out = Vec::new();
+-            for (_, handle) in &self.libs {
+-                // SAFETY: a lookup in a handle this value opened; both names are NUL-terminated.
+-                let addr = unsafe {
+-                    match &v {
+-                        #[cfg(target_os = "linux")]
+-                        Some(v) => libc::dlvsym(*handle, c.as_ptr(), v.as_ptr()),
+-                        #[cfg(not(target_os = "linux"))]
+-                        Some(_) => std::ptr::null_mut(),
+-                        None => libc::dlsym(*handle, c.as_ptr()),
+-                    }
+-                };
+-                if addr.is_null() {
+-                    continue;
+-                }
+-                let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+-                // SAFETY: dladdr fills `info` for an address of a loaded library.
+-                if unsafe { libc::dladdr(addr, &mut info) } == 0 || info.dli_fname.is_null() {
+-                    continue;
+-                }
+-                let file = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned();
+-                out.push(Found { addr, file, base: info.dli_fbase });
+-            }
+-            out
+-        }
+-
+-        /// The address of the C name `name` (decoration removed but an ELF version, `name@V`):
+-        /// goofi's checked loader for a loader name, else the first answer of a library of the
+-        /// grant that lies in a library the name may bind from (r8/J: a granted library, or one
+-        /// that a granted library re-exports).
+-        pub fn find(&self, name: &str) -> Option<u64> {
+-            if let Some(addr) = super::checked::address(name) {
+-                return Some(addr);
+-            }
+-            self.places(name).into_iter().find(|p| self.binds_from(p)).map(|p| p.addr as u64)
+-        }
+-
+-        /// r8/J: why `name` does not bind: the text of a refusal, with the library where the
+-        /// system's loader found the name, when it found it.
+-        pub fn refusal(&self, name: &str) -> String {
+-            let head = format!("`{name}` is in none of the libraries the grant names ({})", self.names().join(", "));
+-            match self.places(name).into_iter().next() {
+-                #[cfg(target_os = "macos")]
+-                Some(p) => format!("{head}; dyld finds it in `{}`, which the grant does not name and no library of the grant re-exports", p.file),
+-                #[cfg(not(target_os = "macos"))]
+-                Some(p) => format!("{head}; it is in `{}`, which the grant does not name", p.file),
+-                None => head,
+-            }
+-        }
+-
+-        /// r8/J: where `name` binds from and why, or why not: one line for `objhost binds`.
+-        pub fn explain(&self, name: &str) -> String {
+-            if super::checked::address(name).is_some() {
+-                return format!("`{name}` binds to goofi's checked loader");
+-            }
+-            match self.places(name).into_iter().find(|p| self.binds_from(p)) {
+-                Some(p) => format!("`{name}` binds from `{}`, {}", p.file, self.why(&p)),
+-                None => format!("REFUSED: {}", self.refusal(name)),
+-            }
+-        }
+-
+-        /// How the library of `p` comes into the grant.
+-        #[cfg(target_os = "macos")]
+-        fn why(&self, p: &Found) -> String {
+-            match self.allowed.iter().find(|(base, _)| *base == p.base as usize) {
+-                Some((_, a)) if super::dylib::same_library(&a.by, &a.name) || a.by == a.name => format!("a library the grant names ({})", a.by),
+-                Some((_, a)) => format!("which `{}` re-exports", a.by),
+-                None => "an image of the grant".into(),
+-            }
+-        }
+-
+-        #[cfg(not(target_os = "macos"))]
+-        fn why(&self, p: &Found) -> String {
+-            if vdso(p.base) {
+-                "the kernel's vDSO (glibc's `time` and `gettimeofday` resolve into it)".into()
+-            } else {
+-                "a library the grant names".into()
+-            }
+-        }
+-
+-        /// May a name bind from the place `p`: on macOS when its image is a granted dylib or one
+-        /// they re-export; on Linux when its file is a library the grant names, of the system's
+-        /// directories (a lookup in `libm.so.6` answers for libc's `socket`), or the vDSO.
+-        #[cfg(target_os = "macos")]
+-        fn binds_from(&self, p: &Found) -> bool {
+-            self.allowed.iter().any(|(base, _)| *base == p.base as usize)
+-        }
+-
+-        #[cfg(not(target_os = "macos"))]
+-        fn binds_from(&self, p: &Found) -> bool {
+-            if vdso(p.base) {
+-                return true;
+-            }
+-            let Ok(real) = std::fs::canonicalize(&p.file) else { return false };
+-            super::linux::of_system(&p.file) && self.real.contains(&real)
+-        }
+-    }
+-
+-    /// Is `base` the image the kernel maps into every process (Linux: the vDSO; glibc's `time`
+-    /// and `gettimeofday` resolve into it). It is no file of the machine.
+-    #[cfg(target_os = "linux")]
+-    fn vdso(base: *mut c_void) -> bool {
+-        // SAFETY: getauxval reads the auxiliary vector of this process.
+-        let vdso = unsafe { libc::getauxval(libc::AT_SYSINFO_EHDR) } as usize;
+-        vdso != 0 && base as usize == vdso
+-    }
+-
+-    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+-    fn vdso(_base: *mut c_void) -> bool {
+-        false
+-    }
+-
+-    /// r8/J: the images of this process that a granted name may bind from, read from dyld's
+-    /// image list and the load commands in each image's header.
+-    #[cfg(target_os = "macos")]
+-    mod macos {
+-        use super::super::dylib;
+-        use std::ffi::{c_char, c_void, CStr, CString};
+-
+-        extern "C" {
+-            fn _dyld_image_count() -> u32;
+-            fn _dyld_get_image_header(index: u32) -> *const c_void;
+-            fn _dyld_get_image_name(index: u32) -> *const c_char;
+-        }
+-
+-        /// Every loaded image: its header's address, its name in dyld's list, and what its load
+-        /// commands say. An image whose header cannot be read is left out (no name binds from it).
+-        fn images() -> Vec<(usize, String, dylib::Dylib)> {
+-            let mut out = Vec::new();
+-            // SAFETY: dyld's image list; an index past a concurrent removal answers null.
+-            let count = unsafe { _dyld_image_count() };
+-            for i in 0..count {
+-                let (header, name) = unsafe { (_dyld_get_image_header(i), _dyld_get_image_name(i)) };
+-                if header.is_null() || name.is_null() {
+-                    continue;
+-                }
+-                // SAFETY: a loaded image's Mach-O header is mapped and readable: first the
+-                // 32-byte header, then the load commands its size field names.
+-                let first = unsafe { std::slice::from_raw_parts(header.cast::<u8>(), 32) };
+-                let Ok(len) = dylib::commands_len(first) else { continue };
+-                let all = unsafe { std::slice::from_raw_parts(header.cast::<u8>(), len) };
+-                let Ok(d) = dylib::read(all) else { continue };
+-                out.push((header as usize, unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned(), d));
+-            }
+-            out
+-        }
+-
+-        /// The image dyld opened for `handle`: the one whose name is the granted path, else the
+-        /// one whose own `dlopen` answers the same handle.
+-        fn root(grant: &str, handle: *mut c_void, list: &[(String, dylib::Dylib)]) -> Option<usize> {
+-            dylib::root(grant, list).or_else(|| {
+-                list.iter().position(|(name, _)| {
+-                    let Ok(c) = CString::new(name.as_str()) else { return false };
+-                    // SAFETY: RTLD_NOLOAD opens nothing new; an image of the list is loaded.
+-                    let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW | libc::RTLD_LOCAL) };
+-                    !h.is_null() && h == handle
+-                })
+-            })
+-        }
+-
+-        /// The images of the granted dylibs `libs` (path, handle) and of every dylib they
+-        /// re-export, by header address. A granted dylib that is not in dyld's list is an error.
+-        pub fn allowed(libs: &[(String, *mut c_void)]) -> Result<Vec<(usize, dylib::Allowed)>, String> {
+-            let all = images();
+-            let list: Vec<(String, dylib::Dylib)> = all.iter().map(|(_, n, d)| (n.clone(), d.clone())).collect();
+-            let mut roots = Vec::new();
+-            for (path, handle) in libs {
+-                let i = root(path, *handle, &list).ok_or_else(|| format!("`{path}`: opened, but no image of dyld's list is this library"))?;
+-                roots.push((i, path.clone()));
+-            }
+-            Ok(dylib::closure(&roots, &list).into_iter().map(|a| (all[a.image].0, a)).collect())
+-        }
+-    }
+-}
+-
+-/// Windows: the DLLs of the grant, from `System32` alone, and the checked `LoadLibrary` family.
+-#[cfg(windows)]
+-pub mod os {
+-    use crate::archive::{Export, Import};
+-    use std::collections::HashMap;
+-    use std::ffi::{c_void, CStr, CString};
+-
+-    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+-    const ERROR_ACCESS_DENIED: u32 = 5;
+-
+-    #[link(name = "kernel32")]
+-    extern "system" {
+-        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+-        fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, len: u32) -> u32;
+-        fn GetSystemDirectoryW(name: *mut u16, len: u32) -> u32;
+-        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
+-        fn SetLastError(code: u32);
+-    }
+-
+-    fn wide(s: &str) -> Vec<u16> {
+-        s.encode_utf16().chain(Some(0)).collect()
+-    }
+-
+-    fn system_dir() -> String {
+-        let mut buf = [0u16; 512];
+-        // SAFETY: the buffer and its length.
+-        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+-        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+-    }
+-
+-    /// The full path of the file of a loaded module.
+-    fn file_of(module: *mut c_void) -> String {
+-        let mut buf = [0u16; 1024];
+-        // SAFETY: the buffer and its length.
+-        let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+-        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+-    }
+-
+-    /// Is `file` directly in `System32`.
+-    fn of_system(file: &str) -> bool {
+-        let dir = system_dir().to_ascii_lowercase();
+-        let file = file.to_ascii_lowercase();
+-        file.strip_prefix(&dir).and_then(|r| r.strip_prefix('\\')).is_some_and(|rest| !rest.is_empty() && !rest.contains('\\'))
+-    }
+-
+-    /// The bare DLL file name of `name` (a name, or a path in System32), by the rule of
+-    /// [`super::check_name`].
+-    fn dll_name(name: &str) -> Result<String, String> {
+-        let name = if name.contains(['\\', '/']) {
+-            if !of_system(name) {
+-                return Err(format!("`{name}` is not a file of System32"));
+-            }
+-            name.rsplit(['\\', '/']).next().unwrap_or(name).to_string()
+-        } else {
+-            name.to_string()
+-        };
+-        let name = if name.to_ascii_lowercase().ends_with(".dll") { name } else { format!("{name}.dll") };
+-        super::check_name(&name, crate::System::Windows)?;
+-        Ok(name)
+-    }
+-
+-    /// Load the DLL `name` from System32, by the rule of [`super::check_name`].
+-    fn load(name: &str) -> Result<*mut c_void, String> {
+-        let name = dll_name(name)?;
+-        let w = wide(&name);
+-        // SAFETY: a NUL-terminated name, searched in System32 alone.
+-        let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+-        if module.is_null() {
+-            return Err(format!("`{name}` is not in System32 ({})", std::io::Error::last_os_error()));
+-        }
+-        let file = file_of(module);
+-        if !of_system(&file) {
+-            return Err(format!("`{name}` was loaded from `{file}`, which is not System32"));
+-        }
+-        Ok(module)
+-    }
+-
+-    /// r7/G: load the DLL `name` from System32 when a live grant names it.
+-    fn load_named(name: &str) -> Result<*mut c_void, String> {
+-        let bare = dll_name(name)?;
+-        if !super::is_granted(&bare.to_ascii_lowercase()) {
+-            return Err(format!("`{name}` is not one of the libraries the grant names ({})", super::granted_names()));
+-        }
+-        load(&bare)
+-    }
+-
+-    /// The `LoadLibraryExW` a node with the system grant calls: a DLL of System32 alone; a
+-    /// refusal answers null with error 5.
+-    ///
+-    /// # Safety
+-    /// `name` is a NUL-terminated wide string, as for the system's function.
+-    pub unsafe extern "system" fn load_library_ex_w(name: *const u16, _file: *mut c_void, _flags: u32) -> *mut c_void {
+-        let mut len = 0;
+-        while *name.add(len) != 0 {
+-            len += 1;
+-        }
+-        let text = String::from_utf16_lossy(std::slice::from_raw_parts(name, len));
+-        load_named(&text).unwrap_or_else(|_| {
+-            SetLastError(ERROR_ACCESS_DENIED);
+-            std::ptr::null_mut()
+-        })
+-    }
+-
+-    /// # Safety
+-    /// As [`load_library_ex_w`].
+-    pub unsafe extern "system" fn load_library_w(name: *const u16) -> *mut c_void {
+-        load_library_ex_w(name, std::ptr::null_mut(), 0)
+-    }
+-
+-    /// # Safety
+-    /// `name` is a NUL-terminated string of the system's code page (ASCII names only here).
+-    pub unsafe extern "system" fn load_library_ex_a(name: *const u8, _file: *mut c_void, _flags: u32) -> *mut c_void {
+-        let text = CStr::from_ptr(name.cast()).to_string_lossy().into_owned();
+-        load_named(&text).unwrap_or_else(|_| {
+-            SetLastError(ERROR_ACCESS_DENIED);
+-            std::ptr::null_mut()
+-        })
+-    }
+-
+-    /// # Safety
+-    /// As [`load_library_ex_a`].
+-    pub unsafe extern "system" fn load_library_a(name: *const u8) -> *mut c_void {
+-        load_library_ex_a(name, std::ptr::null_mut(), 0)
+-    }
+-
+-    /// The DLLs of one bundle's grant, and the import records its archives hold.
+-    /// While the value lives, the checked `LoadLibrary*` load these DLLs (r7/G): keep it as long
+-    /// as the image it bound.
+-    pub struct Libraries {
+-        dlls: Vec<(String, usize)>,
+-        /// A symbol of the import records: the DLL (lower case) and the export of each record
+-        /// that holds it, in archive order. Two crates can name two DLLs for one symbol
+-        /// (`CoIncrementMTAUsage`: `combase.dll` in windows-core, `ole32.dll` in the import
+-        /// library of windows-targets 0.52).
+-        imports: HashMap<String, Vec<(String, Export)>>,
+-    }
+-
+-    impl Libraries {
+-        /// Load each DLL `names` lists from System32, and keep the import records of the
+-        /// bundle's archives (`imports`). A record whose DLL the grant does not name binds
+-        /// nothing: an object that imports a symbol with no other record is refused by name at
+-        /// the link. (An
+-        /// archive of `windows-sys` holds a record for every function of its features, used or
+-        /// not, so the records alone are no list of what the node calls.)
+-        pub fn open(names: &[&str], imports: &[Import]) -> Result<Libraries, String> {
+-            let mut dlls = Vec::new();
+-            for name in names {
+-                dlls.push((dll_name(name)?.to_ascii_lowercase(), load(name)? as usize));
+-            }
+-            super::grant(&dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
+-            let mut map: HashMap<String, Vec<(String, Export)>> = HashMap::new();
+-            for i in imports {
+-                map.entry(i.symbol.clone()).or_default().push((i.dll.to_ascii_lowercase(), i.export.clone()));
+-            }
+-            Ok(Libraries { dlls, imports: map })
+-        }
+-
+-        pub fn names(&self) -> Vec<&str> {
+-            self.dlls.iter().map(|d| d.0.as_str()).collect()
+-        }
+-
+-        /// The address of the C name `name` (`__imp_` removed): goofi's checked loader for a
+-        /// loader name; the DLL and export of its first import record whose DLL the grant
+-        /// names, when an archive holds a record; else the first DLL of the grant that exports it.
+-        pub fn find(&self, name: &str) -> Option<u64> {
+-            let checked = match name {
+-                "LoadLibraryExW" => Some(load_library_ex_w as *const () as u64),
+-                "LoadLibraryW" => Some(load_library_w as *const () as u64),
+-                "LoadLibraryExA" => Some(load_library_ex_a as *const () as u64),
+-                "LoadLibraryA" => Some(load_library_a as *const () as u64),
+-                _ => None,
+-            };
+-            if checked.is_some() {
+-                return checked;
+-            }
+-            let lookup = |module: usize, export: &Export| -> Option<u64> {
+-                // SAFETY: a loaded module; a NUL-terminated name, or an ordinal in the low word
+-                // of the name pointer as GetProcAddress takes it.
+-                let addr = unsafe {
+-                    match export {
+-                        Export::Name(n) => {
+-                            let c = CString::new(n.as_str()).ok()?;
+-                            GetProcAddress(module as *mut c_void, c.as_ptr().cast())
+-                        }
+-                        Export::Ordinal(o) => GetProcAddress(module as *mut c_void, *o as usize as *const u8),
+-                    }
+-                };
+-                (!addr.is_null()).then_some(addr as u64)
+-            };
+-            let addr = match self.imports.get(name) {
+-                Some(records) => records.iter().find_map(|(dll, export)| lookup(self.dlls.iter().find(|(d, _)| d == dll)?.1, export))?,
+-                None => self.dlls.iter().find_map(|(_, m)| lookup(*m, &Export::Name(name.to_string())))?,
+-            };
+-            // A forwarded export may live in another DLL: it must be one of System32 too.
+-            let mut module = std::ptr::null_mut();
+-            // SAFETY: GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS (4) | UNCHANGED_REFCOUNT (2).
+-            let found = unsafe { GetModuleHandleExW(6, addr as *const u16, &mut module) } != 0;
+-            (found && of_system(&file_of(module))).then_some(addr)
+-        }
+-
+-        /// r8/J: why `name` does not bind: the text of a refusal.
+-        pub fn refusal(&self, name: &str) -> String {
+-            format!("`{name}` is in none of the libraries the grant names ({})", self.names().join(", "))
+-        }
+-
+-        /// r8/J: where `name` binds from and why, or why not: one line for `objhost binds`. A
+-        /// DLL the grant does not name answers only through a forwarder of a granted DLL's
+-        /// export table: `GetProcAddress` reads that table alone, never the DLLs it imports.
+-        pub fn explain(&self, name: &str) -> String {
+-            if name.starts_with("LoadLibrary") && self.find(name).is_some_and(|a| a == load_library_ex_w as *const () as u64 || a == load_library_w as *const () as u64 || a == load_library_ex_a as *const () as u64 || a == load_library_a as *const () as u64) {
+-                return format!("`{name}` binds to goofi's checked loader");
+-            }
+-            let Some(addr) = self.find(name) else { return format!("REFUSED: {}", self.refusal(name)) };
+-            let mut module = std::ptr::null_mut();
+-            // SAFETY: as in `find`: the module that holds a bound address.
+-            if unsafe { GetModuleHandleExW(6, addr as *const u16, &mut module) } == 0 {
+-                return format!("REFUSED: `{name}` is in no module of this process");
+-            }
+-            let file = file_of(module);
+-            let dll = file.rsplit('\\').next().unwrap_or(&file).to_ascii_lowercase();
+-            if self.dlls.iter().any(|(d, _)| *d == dll) {
+-                format!("`{name}` binds from `{file}`, a library the grant names")
+-            } else {
+-                format!("`{name}` binds from `{file}`, by a forwarder in the export table of a library the grant names")
+-            }
+-        }
+-    }
+-
+-    impl Drop for Libraries {
+-        fn drop(&mut self) {
+-            super::revoke(&self.dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
+-        }
+-    }
+-}
+-
+-// ---- r7/G begin ----
+-#[cfg(all(test, target_os = "linux"))]
+-mod tests {
+-    use std::ffi::CStr;
+-
+-    fn open(name: &CStr) -> Result<(), String> {
+-        // SAFETY: the checked loader with a NUL-terminated name; the handle is never closed.
+-        unsafe {
+-            if super::checked::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL).is_null() {
+-                Err(CStr::from_ptr(super::checked::dlerror()).to_string_lossy().into_owned())
+-            } else {
+-                Ok(())
+-            }
+-        }
+-    }
+-
+-    /// The checked `dlopen` opens a library of the system only while a live grant names it.
+-    #[test]
+-    fn dlopen_takes_the_grant_list() {
+-        let libc_only = super::os::Libraries::open(&["libc.so.6"]).expect("libc");
+-        let refused = open(c"libm.so.6").expect_err("libm is not on the list");
+-        assert!(refused.contains("not one of the libraries the grant names"), "{refused}");
+-        let with_libm = super::os::Libraries::open(&["libm.so.6"]).expect("libm");
+-        assert_eq!(open(c"libm.so.6"), Ok(()));
+-        drop(with_libm);
+-        assert!(open(c"libm.so.6").is_err(), "a dropped grant still opens libm");
+-        assert_eq!(open(c"libc.so.6"), Ok(()));
+-        drop(libc_only);
+-    }
+-}
+-// ---- r7/G end ----
+-
+ // ---- r8/J begin ----
+ #[cfg(test)]
+ mod dylib_tests {
 diff --git a/objload/src/tls.rs b/objload/src/tls.rs
 deleted file mode 100644
 index 0a00e26..0000000
@@ -5437,5 +7379,27 @@ index 7bd35c9..ff8d1e6 100644
 +        }
 +    }
      IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(Entry { base, len, functions });
+ }
+ 
+diff --git a/win/host/src/gate.rs b/win/host/src/gate.rs
+index 37f5964..2f13993 100644
+--- a/win/host/src/gate.rs
++++ b/win/host/src/gate.rs
+@@ -273,7 +273,7 @@ fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
+     #[cfg(not(windows))]
+     {
+         let _ = objects;
+-        objload::Libraries::open(&names).map_err(|e| format!("the program's libraries: {e}"))
++        objload::Libraries::open(&names, &[]).map_err(|e| format!("the program's libraries: {e}"))
+     }
+ }
+ 
+@@ -319,7 +319,7 @@ pub(crate) fn libraries(list: &str, _node: &str) -> Result<objload::Libraries, S
+     #[cfg(windows)]
+     let libs = objload::Libraries::open(&names, &import_records(_node)?);
+     #[cfg(not(windows))]
+-    let libs = objload::Libraries::open(&names);
++    let libs = objload::Libraries::open(&names, &[]);
+     libs.map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
  }
  

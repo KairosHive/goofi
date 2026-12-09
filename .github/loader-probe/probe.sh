@@ -103,6 +103,22 @@ if [ "$part" = parity ]; then
         echo "PARITY-SAME $same lines equal, $differ differ"
         run_units old
         run_units new
+        # Windows: the work directory of a runner is on a volume without a change journal (see
+        # the `volume` lines above), so no memo is kept there. The memo cases again, with the
+        # nodes on the volume of the user's temporary directory.
+        case "$(uname -s)" in
+            MINGW* | MSYS* | CYGWIN*)
+                j="$(cygpath -m "$TEMP")/lp-journal"
+                rm -rf "$j"
+                mkdir -p "$j"
+                for name in old new; do
+                    "$w/$name-t/release/parity" "$w/$name" "$j/$name-w" only memo. >"$w/$name-j.log" 2>"$w/$name-j.err"
+                    echo "parity, nodes on the volume ${j:0:2}: $name: exit=$?"
+                    grep '^PARITY' "$w/$name-j.log" | sed "s/^/JOURNAL $name /"
+                done
+                rm -rf "$j"
+                ;;
+        esac
     fi
 fi
 if [ "$part" = speed ] && [ $have_new = 1 ]; then
