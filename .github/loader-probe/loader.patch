@@ -1,16 +1,58 @@
 diff --git a/bench/bench.sh b/bench/bench.sh
-index eb026a4..a058189 100644
+index 2876fbd..8b7584d 100644
 --- a/bench/bench.sh
 +++ b/bench/bench.sh
-@@ -118,8 +118,6 @@ goofi-core = { path = "$bench_repo/backend/goofi-core" }
- rustfft = "6.4.1"
+@@ -102,16 +102,22 @@ bench_prepare() {
+     local ext rt t0
+     ext="$(bench_lib_ext)"
+     t0=$(date +%s)
+-    mkdir -p "$BENCH_WORK"/{rt/src,sdk,lib,obj,crates}
++    mkdir -p "$BENCH_WORK"/{rt,sdk,lib,obj,crates}
+     # The runtime library: std, the SDK closure and the allowlist as ONE Rust dylib, built as the
+-    # Windows fragment builds goofi_rt.dll (the probe runtime's source with goofi's crates).
++    # Windows fragment builds goofi_rt.dll (the probe runtime's source with goofi's crates). The
++    # manifest alone: the sources of win/rt are built where they are, so every file they take by
++    # a path is found (round 13 lost `places.rs` in a copy of them).
++    local rtsrc
++    rtsrc="$(cd "$bench_dir/../win/rt" && pwd)"
+     cat >"$BENCH_WORK/rt/Cargo.toml" <<EOF
+ [package]
+ name = "goofi_rt"
+ version = "0.0.0"
+ edition = "2021"
++build = "$rtsrc/build.rs"
+ [lib]
+ crate-type = ["dylib"]
++path = "$rtsrc/src/lib.rs"
+ [dependencies]
+ goofi-sdk = { path = "$bench_repo/backend/goofi-sdk" }
+ goofi-core = { path = "$bench_repo/backend/goofi-core" }
+@@ -119,22 +125,15 @@ rustfft = "6.4.1"
  realfft = "3"
  libm = "0.2"
--[features]
+ [features]
 -counted-threads = []
++default = ["goofi"]
++goofi = []
++c-glue = []
  [profile.release]
  opt-level = 3
  debug = false
+ panic = "unwind"
+ [workspace]
+ EOF
+-    cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$BENCH_WORK/rt/src/"
+-    cp -R "$bench_dir/../win/rt/src/os" "$BENCH_WORK/rt/src/"
+-    # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
+-    # copy takes the file with it.
+-    cp "$bench_dir/../objload/src/places.rs" "$BENCH_WORK/rt/src/os/places.rs"
+-    sed 's|"../../../../objload/src/places.rs"|"places.rs"|' "$bench_dir/../win/rt/src/os/windows.rs" >"$BENCH_WORK/rt/src/os/windows.rs"
+-    cp "$bench_dir/../win/rt/build.rs" "$BENCH_WORK/rt/"
+-    sed 's/^pub extern crate probe_sdk;$/pub extern crate goofi_core;\npub extern crate goofi_sdk;\npub extern crate libm;\npub extern crate realfft;\npub extern crate rustfft;/' \
+-        "$bench_dir/../win/rt/src/lib.rs" >"$BENCH_WORK/rt/src/lib.rs"
+     [ -f "$BENCH_WORK/rt/Cargo.lock" ] || cp "$bench_repo/Cargo.lock" "$BENCH_WORK/rt/Cargo.lock"
+     CARGO_TARGET_DIR="$BENCH_WORK/trt" cargo build --release --manifest-path "$BENCH_WORK/rt/Cargo.toml" >"$BENCH_WORK/rt.log" 2>&1
+     echo "bench: cargo build of goofi_rt: exit=$?"
 diff --git a/objload/src/holds.rs b/objload/src/holds.rs
 new file mode 100644
 index 0000000..a260f28
@@ -549,6 +591,35 @@ index e0fe653..f16a7e4 100644
      /// Copy the linked bytes in: the code while this thread's view of `MAP_JIT` memory is
      /// writable, then the data, and the constants to read only.
      pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
+diff --git a/objload/src/os/windows/bounded.rs b/objload/src/os/windows/bounded.rs
+index fedcfc9..537b2e4 100644
+--- a/objload/src/os/windows/bounded.rs
++++ b/objload/src/os/windows/bounded.rs
+@@ -57,7 +57,10 @@ pub unsafe extern "system" fn get_proc_address(module: *mut c_void, name: *const
+             return GetProcAddress(module, name);
+         }
+     }
+-    refused(format!("the export `{text}` of the module at {module:p}"))
++    // The module by its file name: an address differs from one process to the next.
++    let file = super::libraries::file_of(module);
++    let file = file.rsplit(['\\', '/']).next().filter(|f| !f.is_empty()).map_or("a module that is not loaded".to_string(), |f| format!("`{}`", f.to_ascii_lowercase()));
++    refused(format!("the export `{text}` of the module {file}"))
+ }
+ 
+ /// The address of goofi's checked version of the bounded name `name`.
+diff --git a/objload/src/os/windows/libraries.rs b/objload/src/os/windows/libraries.rs
+index a0977c1..596091e 100644
+--- a/objload/src/os/windows/libraries.rs
++++ b/objload/src/os/windows/libraries.rs
+@@ -29,7 +29,7 @@ fn system_dir() -> String {
+ }
+ 
+ /// The full path of the file of a loaded module.
+-fn file_of(module: *mut c_void) -> String {
++pub(super) fn file_of(module: *mut c_void) -> String {
+     let mut buf = [0u16; 1024];
+     // SAFETY: the buffer and its length.
+     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
 diff --git a/objload/src/os/windows/mod.rs b/objload/src/os/windows/mod.rs
 index 86ffa14..75fc70a 100644
 --- a/objload/src/os/windows/mod.rs
@@ -1078,10 +1149,10 @@ index ec752de..7581e0c 100644
          self.case("reload.same-12", Kind::Rss, &["rss", rt, &self.dir("edit-a"), "12"]);
          self.case("reload.thread-12", Kind::Rss, &["rss", rt, &self.dir("probe"), "12"]);
 diff --git a/win/rt/Cargo.toml b/win/rt/Cargo.toml
-index dca79b3..db3de36 100644
+index dca79b3..d608847 100644
 --- a/win/rt/Cargo.toml
 +++ b/win/rt/Cargo.toml
-@@ -11,8 +11,6 @@ crate-type = ["dylib"]
+@@ -11,8 +11,10 @@ crate-type = ["dylib"]
  probe_sdk = { path = "../sdk" }
  
  [features]
@@ -1090,6 +1161,10 @@ index dca79b3..db3de36 100644
  # The stdio functions C objects of the MinGW ABI name on Windows (`fprintf`): C-variadic
  # functions, unstable: build with RUSTC_BOOTSTRAP=1.
  c-glue = []
++# The runtime library with goofi's SDK in place of the probe's: only the manifest that
++# `win/sac-fragment.ps1` and `bench/bench.sh` write turns it on, with goofi's crates as its
++# dependencies.
++goofi = []
 diff --git a/win/rt/src/emutls.rs b/win/rt/src/emutls.rs
 index 4ca5a6f..c6cdae4 100644
 --- a/win/rt/src/emutls.rs
@@ -1833,17 +1908,31 @@ index c064345..08e08f7 100644
      }
  }
 diff --git a/win/rt/src/lib.rs b/win/rt/src/lib.rs
-index 62e6bed..9052d9a 100644
+index 62e6bed..d3dd7ee 100644
 --- a/win/rt/src/lib.rs
 +++ b/win/rt/src/lib.rs
-@@ -3,15 +3,14 @@
+@@ -3,15 +3,28 @@
  //! and the few C symbols rustc emits calls to from `goofi_rt_c_symbol`: the copies this library
  //! itself links, so a panic is thrown and its frames are handled by one C runtime.
  
 -#![cfg_attr(feature = "counted-threads", feature(thread_spawn_hook))]
  #![cfg_attr(all(feature = "c-glue", target_env = "msvc"), feature(c_variadic))]
  
++// The SDK this library exports: the probe's, or with the feature `goofi` (the manifest that
++// `win/sac-fragment.ps1` and `bench/bench.sh` write, which builds these sources in place) goofi's
++// SDK and the crates its nodes call.
++#[cfg(not(feature = "goofi"))]
  pub extern crate probe_sdk;
++#[cfg(feature = "goofi")]
++pub extern crate goofi_core;
++#[cfg(feature = "goofi")]
++pub extern crate goofi_sdk;
++#[cfg(feature = "goofi")]
++pub extern crate libm;
++#[cfg(feature = "goofi")]
++pub extern crate realfft;
++#[cfg(feature = "goofi")]
++pub extern crate rustfft;
  
  pub mod emutls;
  
@@ -2054,18 +2143,55 @@ index 0253b7c..705b9ef 100644
  /// thread-locals of their own.
  #[cfg(target_env = "msvc")]
 diff --git a/win/sac-fragment.ps1 b/win/sac-fragment.ps1
-index 57a4aa6..c62dbdf 100644
+index d8e40c6..3a285d8 100644
 --- a/win/sac-fragment.ps1
 +++ b/win/sac-fragment.ps1
-@@ -312,8 +312,6 @@ goofi-core = { path = "$repo/backend/goofi-core" }
- rustfft = "6.4.1"
+@@ -298,14 +298,19 @@ function ObjNode-Prepare {
+     # touch the probe above; the lines say which step failed.
+     Try-Run 'objnode: goofi runtime DLL (std, goofi-sdk, rustfft, realfft, libm as one dylib)' {
+         $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+-        New-Item -ItemType Directory -Force "$objnode\goofi-rt\src", "$objnode\goofi-sdk" | Out-Null
++        New-Item -ItemType Directory -Force "$objnode\goofi-rt", "$objnode\goofi-sdk" | Out-Null
++        # The manifest alone: the library builds the sources of win/rt where they are, so every
++        # file they take by a path is found (round 13 lost `places.rs` in a copy of them).
++        $rtSrc = (Resolve-Path "$objnodeSrc\rt").Path -replace '\\', '/'
+         Set-Content "$objnode\goofi-rt\Cargo.toml" @"
+ [package]
+ name = "goofi_rt"
+ version = "0.0.0"
+ edition = "2021"
++build = "$rtSrc/build.rs"
+ [lib]
+ crate-type = ["dylib"]
++path = "$rtSrc/src/lib.rs"
+ [dependencies]
+ goofi-sdk = { path = "$repo/backend/goofi-sdk" }
+ goofi-core = { path = "$repo/backend/goofi-core" }
+@@ -313,21 +318,15 @@ rustfft = "6.4.1"
  realfft = "3"
  libm = "0.2"
--[features]
+ [features]
 -counted-threads = []
++default = ["goofi"]
++goofi = []
++c-glue = []
  [profile.release]
  opt-level = 3
  debug = false
+ panic = "unwind"
+ [workspace]
+ "@
+-        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
+-        Copy-Item "$objnodeSrc\rt\src\os" "$objnode\goofi-rt\src" -Recurse -Force
+-        # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
+-        # copy takes the file with it.
+-        Copy-Item "$here\objnode\objload\src\places.rs" "$objnode\goofi-rt\src\os" -Force
+-        (Get-Content "$objnode\goofi-rt\src\os\windows.rs") -replace '"\.\./\.\./\.\./\.\./objload/src/places\.rs"', '"places.rs"' | Set-Content "$objnode\goofi-rt\src\os\windows.rs"
+-        Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
+-        (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
+         $env:RUSTFLAGS = '-C target-feature=+crt-static'
+         $env:CARGO_TARGET_DIR = "$objnode\tg"
+         & cargo build --release --manifest-path "$objnode\goofi-rt\Cargo.toml" 2>"$objnode\goofi-build.err" | Out-Null
 diff --git a/win/sdk/src/lib.rs b/win/sdk/src/lib.rs
 index a4651e7..aca9a31 100644
 --- a/win/sdk/src/lib.rs
