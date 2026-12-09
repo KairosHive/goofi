@@ -332,6 +332,11 @@ New-Item -Path $zm -Force | Out-Null
 New-ItemProperty -Path $zm -Name ':Range' -Value '127.0.0.1' -Force | Out-Null
 New-ItemProperty -Path $zm -Name 'http' -Value 2 -PropertyType DWord -Force | Out-Null
 Say "test-only setting: 127.0.0.1 (http) in the Trusted Sites zone of this user"
+# The zone that urlmon maps the server URL to (MapUrlToZone, through .NET Framework), for this
+# process and for the basic user, and the zone of the file winget downloads.
+$zq = "powershell.exe -NoProfile -Command `"[System.Security.Policy.Zone]::CreateFromUrl('$base/setup/goofi-1.0.0-setup.exe').SecurityZone`""
+Say "zone of the server URL, this process: $((& cmd.exe /c $zq 2>&1 | Out-String).Trim())"
+if ($script:basic) { $zr = Basic $zq 60; Say "zone of the server URL, the basic user: $(([string]$zr.out).Trim()) (exit=$($zr.code))" }
 
 $m0 = Machine
 $u0 = User-State
@@ -430,6 +435,7 @@ function Cycle([int]$i) {
 Say '==== the door: winget install, start, update, upgrade, uninstall (5 cycles) ===='
 $r = WG @('install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements') 120
 Say "probe install: exit=$(Hex $r.code) $(Last $r.out)"
+Get-ChildItem "$env:TEMP\WinGet" -Recurse -File -Filter '*setup*.exe' -ErrorAction SilentlyContinue | ForEach-Object { Say "    probe download: $($_.Name) zone: $(((Get-Content -Path $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) -join ' ') -replace '^$', 'none')" }
 if (Test-Path "$appDir\unins000.exe") { Start-Process "$appDir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null; foreach ($k in 1..40) { if (-not (Test-Path $appDir)) { break }; Start-Sleep -Milliseconds 500 } }
 $courses = foreach ($i in 1..5) { $one = Cycle $i; Say "    [cycle $i] $one"; $one }
 $courses | Group-Object | ForEach-Object { Say "[winget cycle] x$($_.Count) $($_.Name)" }
