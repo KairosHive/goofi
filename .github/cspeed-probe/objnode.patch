@@ -136,6 +136,62 @@ index af95670..033e85e 100644
  ];
  // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
  // pattern fill LLVM emits for a repeated 16-byte store.
+diff --git a/objload/src/directives.rs b/objload/src/directives.rs
+index 28b3c1e..a2106b0 100644
+--- a/objload/src/directives.rs
++++ b/objload/src/directives.rs
+@@ -8,6 +8,8 @@
+ //!   against the runtime library and the C list alone, so such a request can only be refused or
+ //!   ignored; it is refused, because no object of a safe node file carries one (the 85 shipped
+ //!   nodes and a node with `#[link(name = "m")]` carry none on any of the six targets).
++//! - Accepted: a `.drectve` that holds only spaces and NUL bytes. It asks a linker for nothing;
++//!   `cl.exe` writes one when `/Zl` removes its C runtime library names (r9/Q, run 48257361236).
+ //! - Kept: `#[used]`, which keeps a static the compiler would drop. Its marks (ELF
+ //!   `SHF_GNU_RETAIN`, Mach-O `N_NO_DEAD_STRIP`, COFF `/INCLUDE:` for a global) ask a linker not
+ //!   to strip a section; the loader strips the sections no entry reaches (r7/H, `crate::reach`)
+@@ -76,7 +78,11 @@ fn coff(b: Bytes) -> Result<Option<String>, String> {
+         };
+         if name == ".drectve" {
+             let (size, file) = (b.u32(h + 16)? as usize, b.u32(h + 20)? as usize);
+-            return Ok(Some(format!("`{}` in section `.drectve`", shown(b.at(file, size)?))));
++            let text = b.at(file, size)?;
++            if text.iter().all(|c| *c == b' ' || *c == 0) {
++                continue;
++            }
++            return Ok(Some(format!("`{}` in section `.drectve`", shown(text))));
+         }
+     }
+     Ok(None)
+@@ -121,6 +127,29 @@ mod tests {
+         }
+     }
+ 
++    /// r9/Q: a COFF object for x86-64 with one section `.drectve` that holds `text`.
++    fn drectve(text: &[u8]) -> Vec<u8> {
++        let mut o = vec![0u8; 20 + 40];
++        o[..2].copy_from_slice(&0x8664u16.to_le_bytes());
++        o[2..4].copy_from_slice(&1u16.to_le_bytes());
++        o[8..12].copy_from_slice(&((60 + text.len()) as u32).to_le_bytes());
++        o[20..28].copy_from_slice(b".drectve");
++        o[36..40].copy_from_slice(&(text.len() as u32).to_le_bytes());
++        o[40..44].copy_from_slice(&60u32.to_le_bytes());
++        o[56..60].copy_from_slice(&0x0010_0a00u32.to_le_bytes());
++        o.extend_from_slice(text);
++        o.extend_from_slice(&4u32.to_le_bytes());
++        o
++    }
++
++    #[test]
++    fn a_blank_drectve_asks_for_nothing() {
++        assert_eq!(super::check(&[&drectve(b"   ")]), Ok(()));
++        assert_eq!(super::check(&[&drectve(b"  \0")]), Ok(()));
++        let why = super::check(&[&drectve(b"   /DEFAULTLIB:\"LIBCMT\" ")]).unwrap_err();
++        assert!(why.contains("LIBCMT"), "{why}");
++    }
++
+     #[test]
+     fn benign() {
+         for format in ["elf", "elf-a64", "coff", "coff-a64", "macho", "macho-x64"] {
 diff --git a/win/Cargo.lock b/win/Cargo.lock
 index 17b2bab..8e56021 100644
 --- a/win/Cargo.lock
@@ -177,7 +233,7 @@ index dc5a79e..33e6c74 100644
  # goofi's SDK beside it; this package declares the name so its own build knows it.
  [lints.rust]
 diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
-index 68b0d8a..cb8ad2a 100644
+index 68b0d8a..b4609a5 100644
 --- a/win/host/src/cdeps.rs
 +++ b/win/host/src/cdeps.rs
 @@ -10,6 +10,12 @@
@@ -203,7 +259,7 @@ index 68b0d8a..cb8ad2a 100644
      }
  }
  
-@@ -173,6 +180,101 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
+@@ -173,6 +180,113 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
      Ok(format!("{facts} :: {rounds} rounds of {input_text}, {what} :: {} :: {} :: obj/lib median {:.3}{noisy} :: answer {}", line(0), line(1), median(&times[0]) / median(&times[1]), answers[0]))
  }
  
@@ -222,6 +278,7 @@ index 68b0d8a..cb8ad2a 100644
 +    let mut memory_rt = None;
 +    let mut images = Vec::new();
 +    let mut forms: Vec<(String, *const VTable, Vec<f32>, String)> = Vec::new();
++    let mut refused = Vec::new();
 +    for spec in specs {
 +        let (label, rest) = spec.split_once('=').ok_or_else(|| format!("`{spec}`: not label=kind:path"))?;
 +        let (rest, own) = match rest.rsplit_once('@') {
@@ -239,9 +296,17 @@ index 68b0d8a..cb8ad2a 100644
 +                    }
 +                    memory_rt.as_ref().unwrap()
 +                };
-+                let (image, _) = link(rt, libs, grant, path)?;
++                let image = match link(rt, libs, grant, path) {
++                    Ok((image, _)) => image,
++                    Err(e) => {
++                        refused.push(format!("{label}: {e}"));
++                        continue;
++                    }
++                };
 +                let s = image.stats();
-+                let facts = format!("{} relocations, {} stubs, {} runtime and {} C symbols", s.relocations, s.stubs, s.from_runtime, s.from_system);
++                let near = rt.symbol("goofi_rt_c_symbol").map_or(0, |a| a as i64);
++                let place = (image.range().0 as i64 - near) / (1 << 20);
++                let facts = format!("{} relocations, {} stubs, {} runtime and {} C symbols, placed {place} MiB from the runtime", s.relocations, s.stubs, s.from_runtime, s.from_system);
 +                let table = vtable(&image)?;
 +                images.push(image);
 +                (table, facts)
@@ -287,6 +352,9 @@ index 68b0d8a..cb8ad2a 100644
 +            median(&times[k]) / median(&times[0]),
 +            min(&times[k]) / min(&times[0]),
 +        );
++    }
++    if !refused.is_empty() {
++        out += &format!(" :: REFUSED {}", refused.join(" | "));
 +    }
 +    Ok(format!("{out} :: answer {}", answers[0]))
 +}

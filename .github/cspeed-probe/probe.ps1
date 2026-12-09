@@ -12,7 +12,8 @@
 #   lib        today's form: plain cargo, MSVC cl.exe and link.exe, +crt-static
 #   lib2       a copy of the same DLL file (A/A: the ratio must be 1.00)
 #   obj-zig    today's object form: wrapped cargo, goofi-cc with zig, linked in memory
-#   dll-zig    the zig objects of the same flags linked into a DLL by link.exe (no loader)
+#   dll-zig    the zig objects of the same flags linked into a DLL by rust-lld (no loader)
+#   lib-lld    today's form linked by rust-lld (the control of dll-zig: the same linker)
 #   dll-clangcl  plain cargo with CC=clang-cl (the runner's LLVM)
 #   obj-msvc   wrapped cargo, goofi-cc with the machine's cl.exe, linked in memory
 #   obj-clangcl  wrapped cargo, goofi-cc with clang-cl, linked in memory
@@ -31,6 +32,8 @@ function Say([string]$text) { Write-Output $text }
 
 function Prep {
     New-Item -ItemType Directory -Force $w, $bin, "$w\sdk", "$w\pm", "$w\dl" | Out-Null
+    & auditpol.exe /set /subcategory:"Process Creation" /success:enable | Out-Null
+    Say "process audit: auditpol exit=$LASTEXITCODE"
     $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1)
     Say "machine: $($cpu.Name), $($cpu.NumberOfLogicalProcessors) logical processors; $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
     Copy-Item "$root\.github\sac-probe\objnode" $on -Recurse -Force
@@ -127,16 +130,36 @@ function Build-Obj([string]$name, [string]$mode, [string]$zigflags) {
     $code = $LASTEXITCODE
     Clear-Build
     Report-Build $name $code $t
+    $pe = @(Get-ChildItem "$w\$name", "$w\$name-zc", "$w\$name-node" -Recurse -File -Include *.exe, *.dll -ErrorAction SilentlyContinue)
+    $me = (Get-FileHash "$bin\objhost.exe").Hash
+    $other = @($pe | Where-Object { (Get-FileHash $_.FullName).Hash -ne $me } | ForEach-Object { $_.Name })
+    Say "[build $name] PE files made: $($pe.Count) (objhost by link or copy $($pe.Count - $other.Count), other $($other.Count)$(if ($other) { ': ' + ($other -join ', ') })); $(Started $t)"
+}
+
+# The programs started since `$since`, by the process audit events (4688) that Prep turned on.
+function Started([datetime]$since) {
+    Start-Sleep -Seconds 2
+    $found = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688; StartTime = $since } -ErrorAction SilentlyContinue)
+    if (-not $found.Count) { return 'programs started: no 4688 event' }
+    $names = foreach ($e in $found) {
+        $data = @{}
+        foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $data[$d.Name] = $d.'#text' }
+        Split-Path -Leaf ([string]$data['NewProcessName'])
+    }
+    $groups = $names | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) $($_.Count)" }
+    "programs started: $($groups -join ', '); a linker $(@($names | Where-Object { $_ -match '^(link|lld-link|rust-lld|ld|ld\.lld)\.exe$' }).Count)"
 }
 
 # Plain cargo and link.exe: a DLL (`$w\$name\release\probe_cbundle.dll`). `$cc`: none (cargo's
-# own choice, MSVC), `zig` (goofi-cc in zig mode; link.exe takes MinGW's stack probe as MSVC's,
-# the same contract, as the runtime's lend does), or a program.
-function Build-Lib([string]$name, [string]$cc, [string]$zigflags) {
+# own choice, MSVC), `zig` (goofi-cc in zig mode; the linker takes MinGW's stack probe as MSVC's,
+# the same contract, as the runtime's lend does), or a program. `$lld`: rust-lld links in place
+# of link.exe (run 48257361236: link.exe 14.29 calls the codeview of zig's soxr.o corrupt, LNK1143).
+function Build-Lib([string]$name, [string]$cc, [string]$zigflags, [bool]$lld = $false) {
     $t = Get-Date
     $env:CARGO_HOME = "$w\home"
     $env:CARGO_TARGET_DIR = "$w\$name"
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    if ($lld) { $env:RUSTFLAGS += ' -C linker=rust-lld' }
     if ($cc -eq 'zig') {
         Front-Env $name 'zig' $zigflags
         $env:RUSTFLAGS += ' -C link-arg=/alternatename:___chkstk_ms=__chkstk'
@@ -168,15 +191,15 @@ Prep
 Build-Lib 'lib' '' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
 $forms = switch ($Part) {
-    'split' { @('obj-zig', 'dll-zig', 'dll-clangcl', 'obj-zig-nofp', 'dll-zig-nofp') }
+    'split' { @('obj-zig', 'dll-zig', 'lib-lld', 'dll-clangcl', 'obj-zig-nofp') }
     'msvc' { @('obj-msvc', 'obj-clangcl', 'obj-zig', 'dll-clangcl') }
 }
 foreach ($f in $forms) {
     switch ($f) {
         'obj-zig' { Build-Obj $f 'zig' '' }
         'obj-zig-nofp' { Build-Obj $f 'zig' '-fomit-frame-pointer' }
-        'dll-zig' { Build-Lib $f 'zig' '' }
-        'dll-zig-nofp' { Build-Lib $f 'zig' '-fomit-frame-pointer' }
+        'dll-zig' { Build-Lib $f 'zig' '' $true }
+        'lib-lld' { Build-Lib $f '' '' $true }
         'dll-clangcl' { Build-Lib $f 'C:\Program Files\LLVM\bin\clang-cl.exe' '' }
         'obj-msvc' { Build-Obj $f 'msvc' '' }
         'obj-clangcl' { Build-Obj $f 'clang-cl' '' }
