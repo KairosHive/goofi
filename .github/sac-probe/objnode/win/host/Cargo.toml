@@ -9,3 +9,8 @@ objload = { path = "../../objload" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# `feature = "bench"` is set only by the workspace `../../bench`, which builds this source with
+# goofi's SDK beside it; this package declares the name so its own build knows it.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("bench"))'] }

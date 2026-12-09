@@ -19,10 +19,20 @@ fn main() {
     std::process::exit(2);
 }
 
+// `objhost bench ...`: the speed of a goofi node as today's library and as objects linked in
+// memory (see bench.rs). It needs goofi's SDK, so only the workspace `../../bench` builds it, with
+// the feature `bench`; this package's own build keeps no goofi dependency.
+#[cfg(all(any(windows, unix), feature = "bench"))]
+mod bench;
+
 #[cfg(any(windows, unix))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        #[cfg(feature = "bench")]
+        ["bench", ref rest @ ..] => bench::main(rest),
+        #[cfg(not(feature = "bench"))]
+        ["bench", ..] => Err("this objhost has no bench mode: it is built by the workspace objnode/bench".into()),
         ["obj", rt, node] => probe::obj(rt, node, true),
         ["obj-no-unwind", rt, node] => probe::obj(rt, node, false),
         ["goofi", rt, node] => probe::goofi(rt, node),

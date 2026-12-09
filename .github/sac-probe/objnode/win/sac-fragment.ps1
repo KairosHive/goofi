@@ -201,6 +201,9 @@ panic = "unwind"
             "cargo exit=$code (the real-node part is skipped; the probe node part does not need it)"
         }
     }
+    # ==== BEGIN node speed bench (round 4, agent R) ====
+    ObjBench-Prepare
+    # ==== END node speed bench (round 4, agent R) ====
 }
 
 # The user's machine: build with the minimal toolchain, link in memory, call. Run once with no
@@ -283,4 +286,146 @@ function ObjNode-Run([string]$when) {
     } else {
         Say 'objnode: no goofi_rt.dll (see the prepare stage); the real-node part is skipped'
     }
+    # ==== BEGIN node speed bench (round 4, agent R) ====
+    ObjBench-Run $when
+    # ==== END node speed bench (round 4, agent R) ====
 }
+
+# ==== BEGIN node speed bench (round 4, agent R) ====
+# The speed of one goofi node as today's library (a DLL that cargo builds with goofi's own profile,
+# signed with the test signer, which stands for a signature the policy allows) against the same
+# node file as objects linked in memory against goofi_rt.dll. `objhost-bench.exe` is objhost built
+# by the workspace `objnode\bench` with its bench mode; it sends both forms the same request bytes
+# through the node's C entry, checks that the first replies are bit-equal, and times them
+# interleaved. The same rows as `objnode/bench/bench.sh` (macOS, Linux).
+#
+# How to read a line (one per row, no address in it):
+#   [bench <row>] exit=0 :: row <row> :: ns per call: lib median M min A max B spread S% reference |
+#       obj median ... spread S% ratio R (of minimums R2) :: 9 rounds of N calls each, order rotating ::
+#       first replies bit-equal (K bytes) :: cpu busy X% of C CPUs during the row (this row is 1 CPU) :: steady
+#   R is obj over lib: above 1.00 the objects are slower. T1 asks R <= 1.05 on every row.
+#   NOISY at the end: a form's spread is over 10 %, or R2 and R differ by more than 3 %. A hosted
+#   runner is a shared virtual machine: a NOISY row says nothing either way; read R2 (the ratio of
+#   the minimums, the least disturbed calls) and repeat the job before drawing a conclusion.
+#   "cpu busy" well above 100/C % means other work ran on the machine during the row.
+#   EXPECTED: R within 0.95 to 1.05 on every row but BROKEN; the BROKEN row (objects at opt-level 1)
+#   R clearly above 1 (Linux: about 1.3 to 2), which shows the bench can see a loss.
+#   `thread_local, mode tls` gives ns per ACCESS of the node's own thread_local!: lib (native TLS of
+#   a DLL) against obj-emulated (-Z tls-model=emulated, the form this loader links on Windows);
+#   `mode plain` is the same loop on a plain static, the floor. Linux measured 1.98 against 3.98 ns.
+#   "first replies DIFFER" or "outputs DIFFER": the two forms computed different bits; the ratio
+#   of that row is not a like-for-like comparison.
+#   "FAILED: form lib: Windows did not load ...: os error 4551": the policy refused the signed DLL.
+$objBenchRows = @(
+    @('signal', 'node-bundles/signal/Math.rs', 'signal Math 32x1024', @('--shape', '32x1024')),
+    @('signal', 'node-bundles/signal/Math.rs', 'signal Math 32x1024 clamp', @('--shape', '32x1024', '--param', 'range.bound=clamp')),
+    @('signal', 'node-bundles/signal/Filter.rs', 'signal Filter 32x1024 causal', @('--shape', '32x1024', '--param', 'filter.phase=causal')),
+    @('signal', 'node-bundles/signal/Fft.rs', 'signal Fft 32x1024 complex', @('--shape', '32x1024', '--param', 'fft.form=complex')),
+    @('signal', 'node-bundles/signal/Psd.rs', 'signal Psd 32x1024', @('--shape', '32x1024')),
+    @('audio', 'node-bundles/audio/Reverb.rs', 'audio Reverb 1ch', @('--channels', '1')),
+    @('audio', 'node-bundles/audio/Gain.rs', 'audio Gain 1ch', @('--channels', '1')),
+    @('audio', 'node-bundles/audio/BandFilter.rs', 'audio BandFilter 1ch', @('--channels', '1')),
+    @('signal', 'node-bundles/signal/Null.rs', 'micro: signal Null 1x1, the call alone', @('--shape', '1x1')),
+    @('audio', 'node-bundles/audio/Null.rs', 'micro: audio Null 1ch, the call alone', @('--channels', '1')),
+    @('signal', '.github/sac-probe/objnode/bench/nodes/TlsCount.rs', '', @())
+)
+$objBench = "$objnode\bench"
+
+function ObjBench-Name($row) { "$($row[0])_$([IO.Path]::GetFileNameWithoutExtension($row[1]).ToLower())" }
+
+# The node's compile in the proposed form, with the flags of today's profile: `-C incremental`
+# included, without which rustc makes other code for some nodes (r2/I: Fft complex 1.13 slower).
+function ObjBench-Obj($row, [string]$dir, [string[]]$more = @()) {
+    $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+    $name = ObjBench-Name $row
+    $wrapper = "$objBench\wrap-$name.rs"
+    Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$repo/$($row[1])`"]`nmod node;`ngoofi_sdk::$($row[0])::cdylib!(node, `"$($row[0])`", `"bench`");"
+    $inc = "$objBench\inc\$(Split-Path $dir -Leaf)"
+    Remove-Item $inc -Recurse -Force -ErrorAction SilentlyContinue
+    ObjNode-Build $wrapper $name "$objnode\goofi-sdk" @('goofi_sdk', 'goofi_core', 'rustfft', 'realfft', 'libm') $dir (@('-C', "incremental=$inc") + $more)
+}
+
+# The release machine's part: today's DLLs (cargo and this machine's linker, goofi's profile, as
+# goofi-build writes the crate), signed; the objects of the same files; the bench host, signed.
+function ObjBench-Prepare {
+    if (-not (Test-Path "$objnode\bin\goofi_rt.dll")) {
+        Say 'objnode bench: no goofi_rt.dll (see the prepare stage); the bench is skipped'
+        return
+    }
+    $t0 = Get-Date
+    $cert = Test-Signer
+    $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+    New-Item -ItemType Directory -Force $objBench, "$objBench\dll", "$objBench\obj" | Out-Null
+    Remove-Item Env:\RUSTFLAGS -ErrorAction SilentlyContinue
+    foreach ($row in $objBenchRows) {
+        $name = ObjBench-Name $row
+        if (Test-Path "$objBench\dll\$name.dll") { continue }
+        $crate = "$objBench\crates\$name"
+        New-Item -ItemType Directory -Force "$crate\src" | Out-Null
+        $deps = if ($row[0] -eq 'signal') { "rustfft = `"6.4.1`"`nrealfft = `"3`"`nlibm = `"0.2`"" } else { 'libm = "0.2"' }
+        Set-Content "$crate\Cargo.toml" "[package]`nname = `"$name`"`nversion = `"0.0.0`"`nedition = `"2021`"`npublish = false`n`n[lib]`ncrate-type = [`"cdylib`"]`n`n[dependencies]`ngoofi-sdk = { path = `"$repo/backend/goofi-sdk`" }`ngoofi-core = { path = `"$repo/backend/goofi-core`" }`n$deps`n`n[profile.release]`nopt-level = 3`ndebug = false`nincremental = true`ncodegen-units = 16`npanic = `"unwind`"`n`n[workspace]"
+        Set-Content "$crate\src\lib.rs" "#[forbid(unsafe_code)]`n#[path = `"$repo/$($row[1])`"]`nmod node;`ngoofi_sdk::$($row[0])::cdylib!(node, `"$($row[0])`", `"bench`");"
+        if (-not (Test-Path "$crate\Cargo.lock")) { Copy-Item "$repo/Cargo.lock" "$crate\Cargo.lock" }
+        $env:CARGO_TARGET_DIR = "$objBench\tn"
+        & cargo build --release --manifest-path "$crate\Cargo.toml" 2>"$objBench\dll-$name.err" | Out-Null
+        $code = $LASTEXITCODE
+        Remove-Item Env:\CARGO_TARGET_DIR
+        # cargo 1.100 keeps no fixed `release\deps`: take the newest file of that name anywhere.
+        $dll = Get-ChildItem "$objBench\tn" -Recurse -Filter "$name.dll" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($dll) {
+            Copy-Item $dll.FullName "$objBench\dll" -Force
+            $r = Set-AuthenticodeSignature -FilePath "$objBench\dll\$name.dll" -Certificate $cert -HashAlgorithm SHA256
+            Say "objnode bench: today's DLL $name.dll: cargo exit=$code, $((Get-Item "$objBench\dll\$name.dll").Length) bytes, signed: $($r.Status)"
+        } else {
+            Say "objnode bench: today's DLL $name.dll: cargo exit=$code, no file"
+            Get-Content "$objBench\dll-$name.err" -Tail 4 | ForEach-Object { Say "    $_" }
+        }
+        Say "objnode bench: objects of ${name}: $(ObjBench-Obj $row "$objBench\obj\$name" 2>&1)"
+    }
+    $math = $objBenchRows[0]
+    Say "objnode bench: BROKEN variant, signal_math at opt-level 1: $(ObjBench-Obj $math "$objBench\obj\signal_math-o1" @('-C', 'opt-level=1') 2>&1)"
+    $tls = $objBenchRows[-1]
+    Say "objnode bench: TlsCount, emulated TLS: $(ObjBench-Obj $tls "$objBench\obj\signal_tlscount-emu" @('-Z', 'tls-model=emulated') 2>&1)"
+    # The bench host: objhost's source with the bench mode and goofi's SDK. The target directory of
+    # goofi_rt.dll has the same profile and flags, so the SDK closure is not compiled twice.
+    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    $env:CARGO_TARGET_DIR = "$objnode\tg"
+    & cargo build --release --manifest-path "$objnodeSrc\..\bench\Cargo.toml" 2>"$objBench\host.err" | Out-Null
+    $code = $LASTEXITCODE
+    Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR
+    $exe = Get-ChildItem "$objnode\tg" -Recurse -Filter 'objhost.exe' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($exe) {
+        Copy-Item $exe.FullName "$objnode\bin\objhost-bench.exe" -Force
+        $r = Set-AuthenticodeSignature -FilePath "$objnode\bin\objhost-bench.exe" -Certificate $cert -HashAlgorithm SHA256
+        Say "objnode bench: objhost-bench.exe: cargo exit=$code, signed: $($r.Status)"
+    } else {
+        Say "objnode bench: objhost-bench.exe: cargo exit=$code, no file"
+        Get-Content "$objBench\host.err" -Tail 6 | ForEach-Object { Say "    $_" }
+    }
+    Say "objnode bench: prepare took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
+}
+
+# Every row once, with the host given. 9 rounds of 100 ms for each form: about 30 s for all rows.
+function ObjBench-Run([string]$when) {
+    $exe = "$objnode\bin\objhost-bench.exe"
+    if (-not (Test-Path $exe)) {
+        Say 'objnode bench: no objhost-bench.exe (see the prepare stage); the bench is skipped'
+        return
+    }
+    Say "==== ${when}: node speed, today's DLL against objects linked in memory ===="
+    $t0 = Get-Date
+    $rt = "$objnode\bin\goofi_rt.dll"
+    $common = @('--rt', $rt, '--rounds', '9', '--ms', '100')
+    foreach ($row in $objBenchRows[0..($objBenchRows.Count - 2)]) {
+        $name = ObjBench-Name $row
+        $type = [IO.Path]::GetFileNameWithoutExtension($row[1])
+        $more = $row[3]
+        Try-Run "bench $($row[2])" { & $exe bench $row[0] $type --lib lib "$objBench\dll\$name.dll" --obj obj "$objBench\obj\$name" --row $row[2] @common @more }
+    }
+    Try-Run 'bench BROKEN signal Math, objects at opt-level 1' { & $exe bench signal Math --lib lib "$objBench\dll\signal_math.dll" --obj obj "$objBench\obj\signal_math" --obj obj-O1 "$objBench\obj\signal_math-o1" --row 'BROKEN signal Math 32x1024, objects at opt-level 1' --shape 32x1024 @common }
+    foreach ($mode in 'tls', 'plain') {
+        Try-Run "bench thread_local, mode $mode" { & $exe bench signal TlsCount --lib lib "$objBench\dll\signal_tlscount.dll" --obj obj-emulated "$objBench\obj\signal_tlscount-emu" --row "thread_local, mode $mode" --param "count.mode=$mode" --per 1000000 --shape 1x1 @common }
+    }
+    Say "objnode bench: the rows took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
+}
+# ==== END node speed bench (round 4, agent R) ====

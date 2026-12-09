@@ -1,0 +1,33 @@
+# The object-loader probe's host with its bench mode: the same source as `../win/host`, built with
+# the feature `bench` and goofi's SDK, codec and core beside it, so that it can make goofi's
+# request bytes and call a goofi node's C entries. A workspace of its own, so the probe's own
+# workspace (`../win`) keeps no goofi dependency and its lock file is not touched.
+[package]
+name = "objhost-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "objhost"
+path = "../win/host/src/main.rs"
+
+[features]
+default = ["bench"]
+bench = []
+
+[dependencies]
+objload = { path = "../objload" }
+goofi-sdk = { path = "../../../../backend/goofi-sdk" }
+goofi-core = { path = "../../../../backend/goofi-core" }
+goofi-codec = { path = "../../../../backend/goofi-codec" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "unwind"
+
+[workspace]

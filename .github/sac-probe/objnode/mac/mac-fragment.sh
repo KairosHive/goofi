@@ -117,3 +117,29 @@ five 'objnode jit: own thread_local, emulated TLS' "$h" obj "$objrt" "$objdir/pr
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"
 five 'objnode forced-jit: a node with writable statics' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probestatic"
 five 'objnode forced-jit: own thread_local, emulated TLS' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probetls-emu"
+
+# ==== BEGIN node speed bench (round 4, agent R) ====
+# One goofi node as today's library (a dylib cargo builds with goofi's own profile) against the
+# same node file as objects linked in MAP_JIT memory against goofi_rt.dylib, through the node's
+# real C entry, first replies compared bit for bit, interleaved, 9 rounds. Read the lines by the
+# header of `bench_run` in objnode/bench/bench.sh: R = obj over lib, above 1.00 is a loss; NOISY
+# means a spread over 10 % or a ratio of minimums 3 % away from the ratio of medians (a hosted
+# runner is a shared virtual machine: such a row says nothing either way). The BROKEN row must
+# show R clearly above 1. `jit` is the release form (hardened runtime, allow-jit); `linker` has no
+# hardened runtime. On this runner the hardened runtime is not applied (run 10), so the two must
+# agree; a difference between them is noise or a fault, not a cost of the entitlement.
+source "$here/objnode/bench/bench.sh"
+say '==== objnode bench: node speed, today'"'"'s dylib against objects in MAP_JIT memory ===='
+bench_prepare "$objdir/bench"
+codesign --force --sign - "$objdir/bench/libgoofi_rt.dylib"
+for f in "$objdir"/bench/lib/*.dylib; do codesign --force --sign - "$f"; done
+cp "$objdir/bench/objhost-bench" "$objdir/bench/objhost-bench-linker"
+cp "$objdir/bench/objhost-bench" "$objdir/bench/objhost-bench-jit"
+entitlements objnode-bench-jit allow-jit
+codesign --force --sign - --options runtime --entitlements "$out/objnode-bench-jit.plist" "$objdir/bench/objhost-bench-jit" || say 'codesign refused the bench host'
+sysctl -n machdep.cpu.brand_string hw.ncpu 2>&1 | tr '\n' ' '
+echo
+benchstart=$(date +%s)
+for name in jit linker; do bench_run "$objdir/bench" "$objdir/bench/objhost-bench-$name"; done
+say "objnode bench: the rows took $(($(date +%s) - benchstart)) s"
+# ==== END node speed bench (round 4, agent R) ====
