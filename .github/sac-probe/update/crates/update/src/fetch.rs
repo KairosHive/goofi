@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::fault;
-use crate::layout::Refusal;
+use crate::layout::{flush, Refusal};
+use crate::{fault, os};
 use crate::manifest::hex;
 
 /// The largest manifest or signature this program reads into memory.
@@ -32,9 +32,7 @@ pub fn sibling(base: &str, relative: &str) -> String {
 fn open(url: &str) -> Result<Box<dyn Read>, Refusal> {
     let fail = |why: String| Refusal::new("fetch", format!("{url}: {why}"));
     if let Some(path) = url.strip_prefix("file://") {
-        // `file:///C:/x` on Windows, `file:///x` elsewhere.
-        let path = if cfg!(windows) { path.trim_start_matches('/') } else { path };
-        return Ok(Box::new(File::open(path).map_err(|e| fail(e.to_string()))?));
+        return Ok(Box::new(File::open(os::file_url_path(path)).map_err(|e| fail(e.to_string()))?));
     }
     let rest = url.strip_prefix("http://").ok_or_else(|| fail("only file:// and http:// in this prototype".into()))?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -100,6 +98,6 @@ pub fn get_to_file(url: &str, dest: &Path, limit: u64) -> Result<String, Refusal
             fault::kill_point("download-mid");
         }
     }
-    file.sync_all().map_err(Refusal::io(format!("write {}", dest.display())))?;
+    flush(&file, "download").map_err(Refusal::io(format!("write {}", dest.display())))?;
     Ok(hex(&hasher.finalize()))
 }

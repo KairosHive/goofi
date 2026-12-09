@@ -5,9 +5,9 @@ use std::fs::{self, File};
 use std::io::BufReader;
 use std::path::Path;
 
-use crate::fault;
-use crate::layout::{rename, sync_dir, Refusal, Root};
+use crate::layout::{place, sync_dir, Refusal, Root};
 use crate::manifest::{verify_tree, Artifact, Kind};
+use crate::{fault, os};
 
 /// Unpack a `.tar.gz` into `dest`. Only files and directories are taken, and none that would
 /// land outside `dest`. Every file is flushed to the disk.
@@ -40,9 +40,14 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<(), Refusal> {
     sync_tree(dest).map_err(Refusal::io(format!("flush {}", dest.display())))
 }
 
-/// Flush one file to the disk. Windows flushes only through a handle that may write.
+/// Flush one file to the disk.
 fn sync_file(path: &Path) -> std::io::Result<()> {
-    File::options().read(true).write(cfg!(windows)).open(path)?.sync_all()
+    if fault::broken("no-sync") {
+        return Ok(());
+    }
+    os::sync_file(path)?;
+    fault::trace(&format!("flush-file {}", path.file_name().unwrap_or_default().to_string_lossy()));
+    Ok(())
 }
 
 /// Flush the entries of every directory under `dir`.
@@ -94,8 +99,7 @@ pub fn stage(root: &Root, artifact: &Artifact, archive: &Path) -> Result<(), Ref
         return Err(e);
     }
     fault::kill_point("staged");
-    rename(&part, &home).map_err(Refusal::io(format!("move the new tree to {}", home.display())))?;
-    sync_dir(parent).map_err(Refusal::io(format!("flush {}", parent.display())))?;
+    place(&part, &home).map_err(Refusal::io(format!("move the new tree to {}", home.display())))?;
     fault::kill_point("renamed");
     Ok(())
 }

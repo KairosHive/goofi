@@ -3,11 +3,11 @@
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fault;
+use crate::{fault, os};
 
 /// Env var that names the install root; unset, it is found from the running program's path.
 pub const ROOT_ENV: &str = "GOOFI_INSTALL_ROOT";
@@ -43,6 +43,58 @@ impl std::fmt::Display for Refusal {
         write!(f, "{} ({})", self.message, self.kind)
     }
 }
+
+/// Why a record of the install root cannot be used. An absent record is not this: it is an
+/// answer. Nothing is decided from a record that is unreadable.
+#[derive(Debug)]
+pub struct Unreadable {
+    /// The record, as the root names it: `current`, `next.json`.
+    pub file: String,
+    pub path: PathBuf,
+    pub cause: Cause,
+}
+
+#[derive(Debug)]
+pub enum Cause {
+    /// The system refused the read. The file can be whole: its content is not known.
+    Refused(io::Error),
+    /// The file was read and does not hold what goofi writes there. goofi writes a record whole
+    /// (a part beside it, renamed in), so another program did this.
+    Damaged(String),
+}
+
+impl Unreadable {
+    pub fn damaged(&self) -> bool {
+        matches!(self.cause, Cause::Damaged(_))
+    }
+
+    /// The sentence for the user: the file, the cause, and the standard action that repairs it.
+    pub fn message(&self) -> String {
+        let path = self.path.display();
+        match &self.cause {
+            Cause::Refused(e) => format!("goofi cannot read its record {path}: {e}. Nothing was changed. Start goofi again when the file can be read"),
+            // The installer is the one that names the installed version and its receipt.
+            Cause::Damaged(why) if self.file == "current" || self.file == "install.json" => format!("the record {path} is damaged ({why}). Nothing was changed. Install goofi again to repair it; your files in ~/.goofi stay"),
+            Cause::Damaged(why) if self.file.starts_with("run") => format!("the record {path} of a goofi that runs is damaged ({why}). Nothing was changed. Close goofi and start it again"),
+            Cause::Damaged(why) => format!("the record {path} is damaged ({why}). Nothing was changed. Run `goofi update cancel` to remove it"),
+        }
+    }
+}
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl From<Unreadable> for Refusal {
+    fn from(e: Unreadable) -> Refusal {
+        Refusal::new(if e.damaged() { "damaged" } else { "unreadable" }, e.message())
+    }
+}
+
+/// A record: there with its value, or absent, or unreadable.
+pub type Record<T> = Result<Option<T>, Unreadable>;
 
 /// The version to try at the next serve start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +149,9 @@ pub enum FailureKind {
     /// It serves, and goofi could not write that it is current. Nothing is removed; every holder
     /// of the lock tries the write again.
     Commit,
+    /// The user cancelled it before it reported ready: its tree is removed. `check` offers that
+    /// version again.
+    Cancelled,
 }
 
 /// The last failure of an update. The button shows it.
@@ -115,6 +170,7 @@ impl Failure {
         match self.kind {
             FailureKind::Abandoned => format!("Version {version} did not start: {reason}. goofi went back to the version before it"),
             FailureKind::Commit => format!("Version {version} runs, but goofi could not write that it is the current version: {reason}. goofi tries again at its next start"),
+            FailureKind::Cancelled => format!("The update to version {version} was cancelled: {reason}. goofi stays on the version before it; check for updates to try it again"),
         }
     }
 }
@@ -158,10 +214,8 @@ impl Root {
         if let Some(dir) = std::env::var_os(ROOT_ENV).filter(|v| !v.is_empty()) {
             return Ok(Root(PathBuf::from(dir)));
         }
-        let exe = std::env::current_exe()?;
         // `~/.local/bin/goofi` is a link to the launcher: the root is where the launcher is.
-        #[cfg(unix)]
-        let exe = fs::canonicalize(&exe).unwrap_or(exe);
+        let exe = os::program()?;
         let here = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
         if here.join("versions").is_dir() {
             return Ok(Root(here));
@@ -200,43 +254,87 @@ impl Root {
         self.0.join("run")
     }
 
-    fn line(&self, name: &str) -> Option<String> {
-        let text = fs::read_to_string(self.0.join(name)).ok()?;
-        let text = text.trim();
-        (!text.is_empty()).then(|| text.to_string())
+    /// The bytes of the record `name`. Only "no such file" is an absent record: every other
+    /// answer of the system is a read that it refused.
+    fn bytes(&self, name: &str) -> Record<Vec<u8>> {
+        let path = self.0.join(name);
+        match os::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            // The defect: a record that cannot be read is taken for an absent one.
+            Err(_) if fault::broken("absent-unreadable") => Ok(None),
+            Err(e) => Err(Unreadable { file: name.into(), path, cause: Cause::Refused(e) }),
+        }
     }
 
-    fn json<T: for<'de> Deserialize<'de>>(&self, name: &str) -> Option<T> {
-        serde_json::from_slice(&fs::read(self.0.join(name)).ok()?).ok()
+    fn damaged<T>(&self, name: &str, why: String) -> Record<T> {
+        if fault::broken("absent-unreadable") {
+            return Ok(None);
+        }
+        Err(Unreadable { file: name.into(), path: self.0.join(name), cause: Cause::Damaged(why) })
+    }
+
+    /// A record of one line that names a version.
+    fn line(&self, name: &str) -> Record<String> {
+        let Some(bytes) = self.bytes(name)? else { return Ok(None) };
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.trim();
+        match semver::Version::parse(text) {
+            Ok(_) => Ok(Some(text.to_string())),
+            Err(_) if text.is_empty() => self.damaged(name, "it is empty".into()),
+            Err(_) => self.damaged(name, format!("it names no version: `{}`", text.chars().take(40).collect::<String>().escape_default())),
+        }
+    }
+
+    fn json<T: for<'de> Deserialize<'de>>(&self, name: &str) -> Record<T> {
+        let Some(bytes) = self.bytes(name)? else { return Ok(None) };
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) => self.damaged(name, e.to_string()),
+        }
     }
 
     /// The version that last reported ready.
-    pub fn current(&self) -> Option<String> {
+    pub fn current(&self) -> Record<String> {
         self.line("current")
     }
 
-    pub fn previous(&self) -> Option<String> {
+    pub fn previous(&self) -> Record<String> {
         self.line("previous")
     }
 
-    pub fn pending(&self) -> Option<Pending> {
+    pub fn pending(&self) -> Record<Pending> {
         self.json("next.json")
     }
 
-    pub fn receipt(&self) -> Receipt {
-        self.json("install.json").unwrap_or_default()
+    /// The receipt of the installer. An install with no receipt updates itself and names no
+    /// server.
+    pub fn receipt(&self) -> Result<Receipt, Unreadable> {
+        Ok(self.json("install.json")?.unwrap_or_default())
     }
 
     /// The version on trial that reported that it serves.
-    pub fn ready(&self) -> Option<String> {
+    pub fn ready(&self) -> Record<String> {
         if let Some(mark) = fault::private_ready(self) {
-            return fs::read_to_string(mark).ok().map(|text| text.trim().to_string());
+            return Ok(fs::read_to_string(mark).ok().map(|text| text.trim().to_string()));
         }
         self.line("ready")
     }
 
-    pub fn failure(&self) -> Option<Failure> {
+    pub fn failure(&self) -> Record<Failure> {
         self.json("update-error.json")
+    }
+
+    /// The records of the update that hold no value goofi wrote, each with why. `cancel`
+    /// removes them.
+    pub fn damaged_records(&self) -> Vec<Unreadable> {
+        let checks = [self.pending().err(), self.ready().err(), self.previous().err(), self.failure().err()];
+        checks.into_iter().flatten().filter(Unreadable::damaged).collect()
+    }
+
+    /// Remove the record `name` of the update, whatever it holds.
+    pub fn remove_record(&self, name: &str) -> io::Result<()> {
+        remove_if_present(&self.0.join(name))
     }
 
     pub fn set_current(&self, version: &str) -> io::Result<()> {
@@ -292,6 +390,7 @@ impl Root {
 
     /// Record this process as a running session of `version`, for as long as the result lives.
     pub fn hold_session(&self, version: &str, port: u16) -> io::Result<Session> {
+        fault::fail_point("write-session")?;
         fs::create_dir_all(self.run())?;
         let pid = std::process::id();
         let alive = self.run().join(format!("{pid}.alive"));
@@ -302,8 +401,10 @@ impl Root {
         Ok(Session { alive, record, _lock: lock })
     }
 
-    /// Every running session. A record whose lock nobody holds is a dead session's and is removed.
-    pub fn sessions(&self) -> Vec<SessionRecord> {
+    /// Every running session. A record whose lock nobody holds is a dead session's and is
+    /// removed. A held lock with no record is a session that starts or ends. A held lock whose
+    /// record cannot be read is a running session of a version that is not known.
+    pub fn sessions(&self) -> Result<Vec<SessionRecord>, Unreadable> {
         let mut out = Vec::new();
         for entry in fs::read_dir(self.run()).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -315,11 +416,11 @@ impl Root {
             if dead {
                 let _ = fs::remove_file(&path);
                 let _ = fs::remove_file(&record);
-            } else if let Some(r) = fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            } else if let Some(r) = self.json(&format!("run/{}", record.file_name().unwrap_or_default().to_string_lossy()))? {
                 out.push(r);
             }
         }
-        out
+        Ok(out)
     }
 
     /// One line to the update log. A root that cannot be written has no log.
@@ -342,35 +443,44 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Remove the record at `path`. The removal is not flushed: after a power loss the record can be
+/// back. Every step that removes a record can be done again, and the steps before it are on the
+/// disk, so a record that comes back is a state that a kill at that step also leaves.
 fn remove_if_present(path: &Path) -> io::Result<()> {
-    fault::fail_point(&format!("remove-{}", path.file_name().unwrap_or_default().to_string_lossy()))?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    fault::fail_point(&format!("remove-{name}"))?;
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        Err(_) => Ok(()),
+        Ok(()) => {
+            fault::trace(&format!("remove {name}"));
+            Ok(())
+        }
     }
 }
 
-/// Write `bytes` at `path` whole or not at all: a part beside it, flushed to the disk, renamed
-/// in, and the directory entry flushed. A reader sees the old content or the new one.
+/// Write `bytes` at `path` whole or not at all, and on the disk when this returns: a part beside
+/// it, flushed, then renamed in by [`place`]. A reader sees the old content or the new one, and
+/// so does a start after a power loss.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     if fault::broken("inplace") {
         // The defect: truncate, then write. A death between the two leaves an empty pointer.
         let mut file = File::create(path)?;
-        fault::kill_point(&format!("truncated-{}", path.file_name().unwrap_or_default().to_string_lossy()));
+        fault::kill_point(&format!("truncated-{name}"));
+        fault::kill_point(&format!("part-{name}"));
         return file.write_all(bytes);
     }
     let mut part = path.as_os_str().to_owned();
     part.push(format!(".{}.part", std::process::id()));
     let part = PathBuf::from(part);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let done = (|| {
         fault::fail_point(&format!("write-{name}"))?;
         let mut file = File::create(&part)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        flush(&file, &name)?;
         fault::kill_point(&format!("part-{name}"));
-        rename(&part, path)?;
-        sync_dir(path.parent().unwrap_or(Path::new(".")))
+        place(&part, path)
     })();
     if done.is_err() {
         let _ = fs::remove_file(&part);
@@ -378,56 +488,44 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     done
 }
 
-/// Rename, with patience on Windows: a scanner that holds a new file open makes a rename fail
-/// with "access denied" or "sharing violation" for a short time.
-pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    let mut tries = 0;
-    loop {
-        match fs::rename(from, to) {
-            Err(e) if cfg!(windows) && tries < 100 && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            other => return other,
-        }
-    }
-}
-
-/// Flush a directory's entries to the disk. Windows has no such call for a directory.
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    if cfg!(unix) {
-        File::open(dir)?.sync_all()?;
+/// Put the content of `file` on the disk: the one flush of the update path. On macOS this is
+/// `F_FULLFSYNC` (the standard library asks for it), on Linux `fsync`, on Windows
+/// `FlushFileBuffers`.
+pub fn flush(file: &File, name: &str) -> io::Result<()> {
+    // The defect `no-sync`: nothing is flushed. It measures what the flushes cost.
+    if !fault::broken("no-sync") {
+        file.sync_all()?;
+        fault::trace(&format!("flush {name}"));
     }
     Ok(())
 }
 
-/// The free bytes of the file system that holds `dir`, where the platform says.
-pub fn free_space(dir: &Path) -> Option<u64> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-            return None;
-        }
-        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+/// Give a file or a tree that is whole and flushed its live name, in place of what has that
+/// name: the one durable rename of the update path. When this returns, the name is on the disk.
+/// What is guaranteed is what the system documents for `fsync` of the directory (Unix) and for a
+/// move that is written through (Windows); a drive that reports a flush that it did not do
+/// breaks it.
+pub fn place(from: &Path, to: &Path) -> io::Result<()> {
+    // The defect `lazy-rename`: the name is not written through. On Windows this is the rename
+    // before round 12.
+    let durable = !fault::broken("lazy-rename") && !fault::broken("no-sync");
+    os::rename(from, to, durable)?;
+    if durable {
+        fault::trace(&format!("durable {}", to.file_name().unwrap_or_default().to_string_lossy()));
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
-        }
-        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut available = 0u64;
-        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
-        (ok != 0).then_some(available)
+    Ok(())
+}
+
+/// Move a file or a tree away from its live name, to be deleted. Not flushed: after a power loss
+/// it is under its old name, whole, or under the new one.
+pub fn move_away(from: &Path, to: &Path) -> io::Result<()> {
+    os::rename(from, to, false)
+}
+
+/// Put the entries of `dir` on the disk, where the system has a call for that.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    if fault::broken("no-sync") {
+        return Ok(());
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = dir;
-        None
-    }
+    os::sync_dir(dir)
 }

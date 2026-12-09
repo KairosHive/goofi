@@ -414,25 +414,41 @@ The design keeps that.
   and starts the new program once with `--probe`. The running version is not touched.
 - The launcher tries the new version at the next serve start. The version writes a ready mark
   in the install root when its server is bound, before its first answer. From that write the
-  version is kept: every holder of the update lock first makes a marked version current. No
-  kill, crash or second start after the mark loses the version or removes its tree.
-- The launcher goes back to the version before only when it saw the process that it started
-  end, or stay silent for 60 s, with no ready mark. It writes its reason first and reads the
-  mark after; the version writes the mark first and reads the reason after, and a version that
-  reads the reason does not serve. So a version that serves is never the one that is removed.
-  The page shows the reason. A launcher that dies in a trial decides nothing and counts
-  nothing: the next start tries the version again. The user can go back one version.
+  version is kept: every holder of the update lock first makes a marked version current.
+- Only one thing is a verdict about a version on trial: the launcher saw the process that it
+  started end with a failure, or stay silent for 60 s, with no ready mark, no stop request and
+  no refusal. It writes its reason first and reads the mark after; the version writes the mark
+  first and reads the reason after, and a version that reads the reason does not serve. So a
+  version that serves is never the one that is removed. The page shows the reason. The user
+  can go back one version.
+- A launcher that got a stop request (Ctrl-C, Ctrl-\ or Ctrl-Break, the close of the terminal
+  or console, a stop from the page) does not judge and starts nothing. A version that ends
+  with 0 before ready is not judged. The version stays on trial.
+- A start that the environment refuses (the port is held, the ready mark or the session record
+  cannot be written) ends with exit code 69 and a text that says why. It is not a verdict. A
+  version that cannot write its mark does not serve.
+- `update cancel` removes a version that waits for its trial, from the command line when no
+  version serves and from the page. No count of starts decides: a count cannot tell a bad
+  version from a machine that went down.
+- A record read answers absent, refused or damaged. Refused decides nothing. A damaged
+  `current` stops goofi and the installer repairs it; a damaged record of the update stops the
+  trial and `update cancel` removes it.
 - A commit that cannot be written is shown on the page with its reason. The version serves, and
   each start tries the write again.
-- One code path on every OS. Two facts of the OS stay: a rename waits on Windows when a scanner
-  holds the file, and a directory entry is flushed on Unix only.
-- Measured with the prototype. The protocol before (a ready file for one launcher, a count of
-  trial starts) lost the update when a version outlived its launcher and goofi started again:
-  8 of 80 cycles on Windows x64, and 5 of 5 in a fixture on Linux, macOS, Windows x64 and
-  Windows on Arm. This protocol holds that fixture 5 of 5 on each, and 40 of 40 cycles in which
-  the version outlived its launcher. A kill at each point of apply, staging, trial, commit and
-  cleanup (29 cases) leaves a whole install, 5 of 5 on the four systems; three defects put in
-  on purpose fail 5 of 5.
+- Each file of a new tree is flushed, and each pointer and tree name is renamed durably, before
+  the step that depends on it: `fsync` of file and directory on Linux, `F_FULLFSYNC` on macOS,
+  a flush and a write-through rename on Windows. Removals are not flushed.
+- One code path on every OS. What a system forces to differ is one module (`os`) with one
+  implementation for each system: durable rename, flush, a read that another program holds,
+  free space, the program path, the stop request, the exit code of a signal.
+- Measured with the prototype on Linux, macOS, Windows x64 and Windows on Arm. The protocol
+  before (a ready file for one launcher, a count of trial starts) lost the update when a
+  version outlived its launcher and goofi started again: 8 of 80 cycles on Windows x64, 5 of 5
+  in a fixture on each system. This protocol: 48 cases hold 5 of 5 (a kill or a refused write
+  at each point of apply, staging, trial, commit and cleanup; the stop requests; the refusals;
+  cancel; unreadable records; the flush order), and 32 defects put in on purpose fail 5 of 5.
+  The doors (install, first run, update by the button, rollback, uninstall) hold 5 of 5 with
+  it, on Windows from a standard account.
 - A pointer is written beside itself and renamed in. A tree gets its name by one rename after
   its files are checked. One lock serves download, staging, trial and cleanup.
 - The launcher is replaced by rename after a SHA-256 check from the signed manifest.
@@ -599,14 +615,19 @@ Release and install:
 - The refusal message for VST3, ASIO and Python imports; a fixture under the stand-in.
 - The `goofi-devices` rule and packages; a VM test with a seat session.
 - `goofi open`, the GUI-subsystem entry on Windows, the `.desktop` file, the Quit op.
-- **The update trial, open items (in work).** A Ctrl-C before ready on Unix abandons a good
-  version: a launcher that got a stop request must not judge the trial. A version that cannot
-  get its port is abandoned: a refusal of the environment is not a verdict and needs an exit
-  code of its own. With no count of starts, a version that takes the machine down before it is
-  ready is tried at each start: an op must remove the pending version. A record that cannot be
-  read is taken for absent: the read must tell absent from refused. No test covers a power
-  loss, and Windows does not flush the directory entry of a renamed pointer. The install doors
-  were not run again with this protocol.
+- **The update, a user with no terminal (in work).** A version that takes the launcher down
+  before it is ready is tried at each start, and the way out (`update cancel`) is named on the
+  standard error only. Rule to show: a trial that ended with no record of how it ended is not
+  tried again by itself; goofi starts the version before and the page offers "try again" and
+  "discard". A start from an icon must show a refusal (port held, record refused) in a place
+  that such a user sees; a second start of a goofi that serves opens its page.
+- **A durable apply is slow on Windows.** 2000 files: 12.8 to 15.8 s with the flushes, 2.1 to
+  2.4 s without (Linux 1.0 to 2.0 s against 0.2 s; macOS 1.9 to 2.7 s against 0.5 to 0.6 s).
+  A release holds about ten times as many files. To do: the cost with a real tree, a cheaper
+  form with the same guarantee, and a low I/O priority while goofi serves audio.
+- The update, not verified: a power loss (the flush order is proved by a trace only);
+  uninstall or a second install while a version waits; a spawn that the system refuses at a
+  trial; on Windows, a version that takes Ctrl-C itself before the launcher's handler ran.
 - `open` of the first prototype app failed on the hosted Mac also without the quarantine
   mark. Not reproduced on fresh copies (5 of 5 open). Seen once in 5: an open right after a
   refused open of the quarantined copy fails ("waiting for gatekeeper approval"). The cause

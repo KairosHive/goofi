@@ -1,0 +1,148 @@
+//! The Windows side of [`super`].
+
+use std::fs::{self, File};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    fn CreateMutexW(attributes: *const core::ffi::c_void, owner: i32, name: *const u16) -> *mut core::ffi::c_void;
+    fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    #[cfg(feature = "faults")]
+    fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    #[cfg(feature = "faults")]
+    fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
+}
+
+const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+/// Access denied, sharing violation, lock violation: what a program that holds the file gives.
+const HELD: [i32; 3] = [5, 32, 33];
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+/// Try `step` again while another program holds the file: `tries` times, 100 ms apart.
+fn patient<T>(tries: u32, held: &[i32], mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tried = 0;
+    loop {
+        match step() {
+            Err(e) if tried < tries && e.raw_os_error().is_some_and(|code| held.contains(&code)) => {
+                tried += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// `MOVEFILE_WRITE_THROUGH`: the call does not return before the move is on the disk.
+pub fn rename(from: &Path, to: &Path, durable: bool) -> io::Result<()> {
+    let (from, to) = (wide(from), wide(to));
+    let flags = MOVEFILE_REPLACE_EXISTING | if durable { MOVEFILE_WRITE_THROUGH } else { 0 };
+    patient(100, &HELD, || match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    })
+}
+
+/// Windows has no flush of a directory. A name is on the disk by [`rename`] or by the flush of
+/// its file.
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn sync_file(path: &Path) -> io::Result<()> {
+    File::options().read(true).write(true).open(path)?.sync_all()
+}
+
+/// A sharing violation ends when the other program closes the file: ten tries, one second.
+pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    patient(10, &HELD[1..], || fs::read(path))
+}
+
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let dir = wide(dir);
+    let mut available = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(available)
+}
+
+pub fn program() -> io::Result<PathBuf> {
+    std::env::current_exe()
+}
+
+/// `file:///C:/x` names `C:/x`.
+pub fn file_url_path(rest: &str) -> &str {
+    rest.trim_start_matches('/')
+}
+
+/// The uninstall key under HKCU: the Apps list and winget read `DisplayVersion` there.
+pub fn shown_version(key: &str, version: &str) -> Option<String> {
+    let path = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
+    let done = Command::new("reg.exe").args(["add", &path, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    Some(format!("DisplayVersion {version}: {done:?}"))
+}
+
+/// The named mutex that `AppMutex` in goofi.iss names. It lives until this process ends.
+pub fn running_mark() {
+    let name: Vec<u16> = "goofi-is-running\0".encode_utf16().collect();
+    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+}
+
+pub fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
+}
+
+/// An abort is a crash report on Windows: this is the end that a kill from outside makes.
+#[cfg(feature = "faults")]
+pub fn die() -> ! {
+    unsafe { TerminateProcess(GetCurrentProcess(), 137) };
+    std::process::abort()
+}
+
+pub mod stop {
+    use std::process::ExitStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ASKED: AtomicBool = AtomicBool::new(false);
+
+    const CTRL_C_EVENT: u32 = 0;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    /// The exit code of a process that the system's own answer to a console event ended.
+    const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+
+    /// The console gives every event to every process on it, so the child has it by itself.
+    /// After Ctrl-C and Ctrl-Break this process lives on and ends with its child. After the
+    /// close of the console, a logoff or a shutdown the system ends the process when this
+    /// returns, or some seconds later: it waits here, so that the main thread can end first.
+    unsafe extern "system" fn take(event: u32) -> i32 {
+        ASKED.store(true, Ordering::SeqCst);
+        if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        1
+    }
+
+    pub fn watch() {
+        unsafe { super::SetConsoleCtrlHandler(Some(take), 1) };
+    }
+
+    pub fn asked() -> bool {
+        ASKED.load(Ordering::SeqCst)
+    }
+
+    pub fn child(_pid: u32) {}
+
+    pub fn ended(status: ExitStatus) -> bool {
+        status.code() == Some(STATUS_CONTROL_C_EXIT as i32)
+    }
+}

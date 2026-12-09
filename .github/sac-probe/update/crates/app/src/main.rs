@@ -1,6 +1,7 @@
 //! `goofi-app`: the stand-in for a goofi version. It serves one page with its version and the
 //! update button's two calls, `/api/update/check` and `/api/update/apply`, and it leaves with the
-//! restart code so that the launcher starts the new version on the same port.
+//! restart code so that the launcher starts the new version on the same port. A start that the
+//! environment refuses (the port, the install folder) ends with `REFUSED` and says why.
 //!
 //! One program file stands for every version in the tests: it reads its version from the
 //! `tree.json` beside it, and a `behaviour.json` beside it can make it a version that fails.
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use goofi_update::layout::{Refusal, Session};
-use goofi_update::{update, Root, RESTART};
+use goofi_update::{fault, update, Root, REFUSED, RESTART};
 use serde_json::{json, Value};
 
 struct App {
@@ -66,13 +67,20 @@ document.getElementById('update').onclick = async () => {
 fetch('/api/update/status').then(r => r.json()).then(s => { if (s.failure_message) say(s.failure_message); });
 </script>"#;
 
-/// Leave so that the launcher starts again: the answer is on the wire first, and the session's
-/// record is released.
-fn restart(app: &App, stream: &mut TcpStream) -> ! {
+/// Leave with `code`: the answer is on the wire first, and the session's record is released.
+/// With `RESTART` the launcher starts again.
+fn leave(app: &App, stream: &mut TcpStream, code: i32) -> ! {
     let _ = stream.flush();
     let _ = stream.shutdown(std::net::Shutdown::Both);
     drop(app.session.lock().ok().and_then(|mut s| s.take()));
-    std::process::exit(RESTART);
+    std::process::exit(code);
+}
+
+/// The current version, when this session runs an older one and no version waits: another
+/// session installed it, and this one only has to restart.
+fn behind(app: &App) -> Result<Option<String>, Refusal> {
+    let waits = app.root.pending()?.is_some();
+    Ok(app.root.current()?.filter(|c| *c != app.version && !waits))
 }
 
 fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &str) {
@@ -104,12 +112,24 @@ fn handle(app: &App, mut stream: TcpStream) {
             Err(e) => respond(&mut stream, "500 Internal Server Error", "text/plain", &format!("asset of {}: {e}", app.version)),
         },
         ("GET", "/api/update/status") => {
-            let mut status = serde_json::to_value(update::status(&app.root)).unwrap_or(Value::Null);
+            let status = update::status(&app.root);
+            // A record that cannot be read is what the page says, in place of the last failure.
+            let said = match &status {
+                Ok(status) => status.last_failure.as_ref().map(|f| f.message()),
+                Err(e) => Some(e.message.clone()),
+            };
+            let mut status = answer(status);
             status["version"] = json!(app.version);
-            status["failure_message"] = json!(app.root.failure().map(|f| f.message()));
+            status["failure_message"] = json!(said);
             status["recording"] = json!(app.recording.load(Ordering::Relaxed));
             json_out(&mut stream, &status)
         }
+        // The stop from the page: the user closes goofi.
+        ("POST", "/api/quit") => {
+            json_out(&mut stream, &json!({ "ok": true }));
+            leave(app, &mut stream, 0);
+        }
+        ("POST", "/api/update/cancel") => json_out(&mut stream, &answer(update::cancel(&app.root))),
         ("POST", "/api/update/check") => {
             let mut value = answer(update::check(&app.root));
             value["running"] = json!(app.version);
@@ -123,13 +143,11 @@ fn handle(app: &App, mut stream: TcpStream) {
                 let e = Refusal::new("recording", "a recording is running; a restart would end it. Stop the recording, or confirm the restart");
                 return json_out(&mut stream, &refused(&e));
             }
-            // A session that still runs an older version than the current one (another session
-            // installed it) only has to restart.
-            let behind = app.root.current().filter(|c| *c != app.version && app.root.pending().is_none());
-            let result = match (path.ends_with("rollback"), behind) {
+            let result = match (path.ends_with("rollback"), behind(app)) {
                 (true, _) => update::rollback(&app.root),
-                (false, Some(version)) => Ok(update::Applied { version, from: app.version.clone() }),
-                (false, None) => update::apply(&app.root),
+                (false, Ok(Some(version))) => Ok(update::Applied { version, from: app.version.clone() }),
+                (false, Ok(None)) => update::apply(&app.root),
+                (false, Err(e)) => Err(e),
             };
             let done = result.is_ok();
             let mut value = answer(result);
@@ -138,7 +156,7 @@ fn handle(app: &App, mut stream: TcpStream) {
             }
             json_out(&mut stream, &value);
             if done {
-                restart(app, &mut stream);
+                leave(app, &mut stream, RESTART);
             }
         }
         ("POST", "/api/recording/start") | ("POST", "/api/recording/stop") => {
@@ -149,7 +167,25 @@ fn handle(app: &App, mut stream: TcpStream) {
     }
 }
 
+/// Who holds `port`, for the user: a goofi answers with its version.
+fn holder(port: u16) -> String {
+    let ask = || -> Option<String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        write!(stream, "GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
+        let mut text = String::new();
+        let _ = stream.read_to_string(&mut text);
+        let body: Value = serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()?;
+        Some(body["version"].as_str()?.to_string())
+    };
+    match ask() {
+        Some(version) => format!("goofi {version} already runs there: open http://127.0.0.1:{port}/, or close that goofi first"),
+        None => format!("another program uses it: close that program, or start goofi with another port (`goofi --port {}`)", port.wrapping_add(1)),
+    }
+}
+
 fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
+    fault::kill_point("serve-begun");
     if let Some(code) = behaviour["exit_at_start"].as_i64() {
         eprintln!("goofi-app {}: this version ends at start with {code}", app.version);
         return code as i32;
@@ -160,24 +196,33 @@ fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
         }
     }
     // The version before this one may still hold the port for an instant.
-    let deadline = Instant::now() + update::PORT_WAIT;
+    let deadline = Instant::now() + fault::port_wait(update::PORT_WAIT);
     let listener = loop {
         match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => break listener,
             Err(e) if Instant::now() > deadline => {
-                eprintln!("goofi-app {}: port {port}: {e}", app.version);
-                return 71;
+                eprintln!("goofi {} did not start: port {port} is not free ({e}); {}.", app.version, holder(port));
+                return REFUSED;
             }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    *app.session.lock().expect("the session slot") = app.root.hold_session(&app.version, port).ok();
+    // A session with no record is a tree that the next sweep removes under it.
+    match app.root.hold_session(&app.version, port) {
+        Ok(session) => *app.session.lock().expect("the session slot") = Some(session),
+        Err(e) if fault::broken("serve-unmarked") => eprintln!("goofi-app {}: no session record: {e}", app.version),
+        Err(e) => {
+            eprintln!("goofi {} did not start: goofi cannot write to its install folder {} ({e}). Make room on the disk or give the folder back its write right, then start goofi again.", app.version, app.root.dir().display());
+            return REFUSED;
+        }
+    }
     // Ready means: the server is bound. The report is on the disk before the first answer, so
     // a version that answered is a version that is kept. One that cannot report does not serve.
     if let Err(e) = update::ready(&app.root, &app.version) {
-        eprintln!("goofi-app {} does not serve: {e}", app.version);
-        return 73;
+        eprintln!("goofi {} did not start: {}. Start goofi again when that is repaired.", app.version, e.message);
+        return REFUSED;
     }
+    fault::trace("serves");
     eprintln!("goofi-app {} serves http://127.0.0.1:{port}/ (pid {})", app.version, std::process::id());
     let app = Arc::new(app);
     for stream in listener.incoming().flatten() {
@@ -193,12 +238,14 @@ fn command(root: &Root, step: &str) -> i32 {
         "check" => answer(update::check(root)),
         "apply" => answer(update::apply(root)),
         "rollback" => answer(update::rollback(root)),
-        "status" => serde_json::to_value(update::status(root)).unwrap_or(Value::Null),
+        // The defect `no-cancel`: goofi has no such step.
+        "cancel" if !fault::broken("no-cancel") => answer(update::cancel(root)),
+        "status" => answer(update::status(root)),
         "verify" => {
             let faults = update::faults(root);
-            json!({ "ok": faults.is_empty(), "faults": faults, "current": root.current() })
+            json!({ "ok": faults.is_empty(), "faults": faults, "current": root.current().ok().flatten() })
         }
-        other => json!({ "ok": false, "refused": "usage", "message": format!("unknown step `{other}`: check, apply, rollback, status, verify") }),
+        other => json!({ "ok": false, "refused": "usage", "message": format!("unknown step `{other}`: check, apply, rollback, cancel, status, verify") }),
     };
     println!("{value}");
     i32::from(value["ok"] == json!(false))

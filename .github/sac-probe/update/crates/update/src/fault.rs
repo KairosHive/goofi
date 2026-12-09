@@ -63,21 +63,7 @@ pub fn count_start(_root: &crate::Root) -> u32 {
 pub fn kill_point(name: &str) {
     if std::env::var("GOOFI_UPDATE_KILL_AT").is_ok_and(|v| v == name) {
         eprintln!("fault: killed at {name}");
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(libc::getpid(), libc::SIGKILL);
-        }
-        // Windows: the end that a kill from outside makes. An abort is a crash report there.
-        #[cfg(windows)]
-        unsafe {
-            #[link(name = "kernel32")]
-            unsafe extern "system" {
-                fn GetCurrentProcess() -> *mut core::ffi::c_void;
-                fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
-            }
-            TerminateProcess(GetCurrentProcess(), 137);
-        }
-        std::process::abort();
+        crate::os::die();
     }
 }
 
@@ -132,3 +118,31 @@ pub fn slow_point(name: &str) {
 
 #[cfg(not(feature = "faults"))]
 pub fn slow_point(_name: &str) {}
+
+/// One line to the file that `GOOFI_UPDATE_TRACE` names: the time in microseconds, the process,
+/// the event. A test reads from it in which order the steps of an update reached the disk, and
+/// how long a step took.
+#[cfg(feature = "faults")]
+pub fn trace(event: &str) {
+    use std::io::Write;
+    let Some(file) = std::env::var_os("GOOFI_UPDATE_TRACE") else { return };
+    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+    if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(file) {
+        let _ = file.write_all(format!("{micros} {} {event}\n", std::process::id()).as_bytes());
+    }
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn trace(_event: &str) {}
+
+/// How long a version waits for its port: `wait`, or the milliseconds of `GOOFI_PORT_WAIT_MS`,
+/// so that a case in which the port stays taken does not take ten seconds.
+#[cfg(feature = "faults")]
+pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
+    std::env::var("GOOFI_PORT_WAIT_MS").ok().and_then(|ms| ms.parse().ok()).map_or(wait, std::time::Duration::from_millis)
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
+    wait
+}
