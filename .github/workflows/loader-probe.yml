@@ -1,0 +1,33 @@
+name: Loader probe
+
+# A study, not a gate (r11/U): the node cases of the object loader, the same list and the same
+# lines on every system, for today's three parallel loaders and for the one loader that replaces
+# them. It builds .github/sac-probe/objnode with the patches of .github/loader-probe applied to
+# copies. Removed when the study ends; its findings are in roadmap/distribution.md.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/loader-probe/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  loader:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
+        part: [parity]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+      - name: ${{ matrix.part }}
+        run: bash .github/loader-probe/probe.sh ${{ matrix.part }}
