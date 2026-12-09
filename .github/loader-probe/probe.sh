@@ -154,14 +154,9 @@ if [ "$part" != parity ] && [ $have_new = 1 ]; then
             sources t1 step-1.patch
             ;;
         t1)
-            sources t1a step-1a.patch
-            sources t1b step-1b.patch
-            sources t1c step-1c.patch
+            # The plan's step with the relocation record of 16 bytes, and without it.
+            sources t1d step-1d.patch
             sources t1 step-1.patch
-            ;;
-        first)
-            # The proposed loader with the relocation record of before step 1B.
-            sources n24 loader.patch reloc-24.patch
             ;;
         steps)
             sources t1 step-1.patch

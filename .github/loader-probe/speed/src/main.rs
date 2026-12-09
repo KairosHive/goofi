@@ -185,7 +185,10 @@ macro_rules! loader {
             }
             fn keep(&mut self, objects: &[&[u8]], grant: &str) -> Result<(bool, usize), String> {
                 let grant = $krate::caps::Caps::parse_grant(grant)?;
-                let (image, _) = $krate::load(objects, &self.rt, grant)?;
+                let (image, _) = match &self.libs {
+                    Some(libs) => $krate::load_granted(objects, &self.rt, grant, libs),
+                    None => $krate::load(objects, &self.rt, grant),
+                }?;
                 let entry = image.symbol("probe_node").ok_or("the object does not define `probe_node`")? as usize;
                 let own = image.tls_static();
                 self.images.push(image);
@@ -246,11 +249,18 @@ macro_rules! two_reads {
     };
 }
 
-/// The same for a loader that reads both in one walk (round 13).
+/// The same for a loader with `archive::read_files` (round 13): no walk reads the metadata.
 #[cfg(any(feature = "a_walk", feature = "b_walk"))]
 macro_rules! one_walk {
     ($krate:ident) => {
-        |files, objects, records| $krate::archive::read_files(files, objects, records).map(|b| (b.objects, b.imports, None))
+        |files, objects, records| {
+            // As the study's host: the objects, then the records of the archives in a second walk.
+            let start = Instant::now();
+            let all = if objects { $krate::archive::read_files(files, true, false)?.objects } else { Vec::new() };
+            let alone = start.elapsed();
+            let archives: Vec<PathBuf> = files.iter().filter(|p| records && p.extension().is_some_and(|x| x == "rlib" || x == "lib")).cloned().collect();
+            Ok((all, $krate::archive::read_files(&archives, false, true)?.imports, Some(alone)))
+        }
     };
 }
 
@@ -414,9 +424,11 @@ fn fill_arm(row: &str, call: &Call, loader: &mut dyn Loader, objects: &[&[u8]]) 
         same += 1;
     }
     println!("SPEED {row} | {arm} | image 1 stays; loads, each image dropped before the next: load 1: {}; {same} of {LOADS} loads are so; the first that is not: {}", say(&Ok(first)), other.unwrap_or("none".into()));
-    // Then every image stays: how many more are as image 1, and what the next one gets.
+    // Then every image stays: how many more are as image 1, and what the next one gets. A
+    // bundle with libraries is large: fewer of them.
+    let stay = if call.libs == "-" { LOADS } else { 300 };
     let (mut same, mut other) = (0, None);
-    for n in 0..LOADS {
+    for n in 0..stay {
         let state = loader.keep(objects, call.grant);
         match &state {
             Ok((fixed, _)) if *fixed == first.0 => same += 1,
@@ -431,7 +443,7 @@ fn fill_arm(row: &str, call: &Call, loader: &mut dyn Loader, objects: &[&[u8]]) 
             }
         }
     }
-    println!("SPEED {row} | {arm} | then images that stay: {same} more of {LOADS} are as image 1; the first that is not: {}", other.unwrap_or("none".into()));
+    println!("SPEED {row} | {arm} | then images that stay: {same} more of {stay} are as image 1; the first that is not: {}", other.unwrap_or("none".into()));
     // The time of a call of the first image and of the one that is not as it, in turn.
     let mut nodes = Vec::new();
     for (_, entry) in &entries {
@@ -475,8 +487,8 @@ fn fill_row(call: &Call, old_first: bool, old: &mut Old, new: &mut New) -> Resul
     let files = inputs(Path::new(call.dir))?;
     let objects = old.read(&files)?;
     let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
-    old.libraries("-", &files)?;
-    new.libraries("-", &files)?;
+    old.libraries(call.libs, &files)?;
+    new.libraries(call.libs, &files)?;
     old.forget();
     new.forget();
     // The second arm finds what the first left: places that stay are gone for both where the
@@ -494,13 +506,15 @@ struct Call<'a> {
     label: &'a str,
     dir: &'a str,
     grant: &'a str,
+    /// A fill row: the grant's libraries, `-` for none.
+    libs: &'a str,
     input: &'a str,
     calls: usize,
     rounds: usize,
 }
 
 fn call_row(row: &Call, old: &mut Old, new: &mut New) -> Result<(), String> {
-    let Call { label, dir, grant, input, calls, rounds } = *row;
+    let Call { label, dir, grant, input, calls, rounds, .. } = *row;
     let row = format!("call {label}");
     let input: Vec<f32> = input.split(';').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect::<Result<_, _>>()?;
     let files = inputs(Path::new(dir))?;
@@ -585,7 +599,9 @@ fn main() {
             },
             [kind @ ("call" | "fill" | "fillold"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
                 (Ok(calls), Ok(rounds)) if calls > 0 && rounds > 0 => {
-                    let call = Call { label, dir, grant: &grant.replace('+', ","), input, calls, rounds };
+                    // A fill row names the grant's libraries behind `@`.
+                    let (grant, libs) = grant.split_once('@').unwrap_or((grant, "-"));
+                    let call = Call { label, dir, grant: &grant.replace('+', ","), libs: &libs.replace('+', ","), input, calls, rounds };
                     if kind == "call" { call_row(&call, &mut old, &mut new) } else { fill_row(&call, kind == "fillold", &mut old, &mut new) }
                 }
                 _ => Err(format!("`{calls}` and `{rounds}` are not two counts")),
