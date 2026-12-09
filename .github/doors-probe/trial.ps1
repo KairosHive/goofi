@@ -10,13 +10,18 @@
 #     CARGO_TARGET_DIR  holds the built prototype (release)
 #     UPDATE_SRC        the source of the prototype that was built (keys, windows\goofi.iss)
 #     TRIAL_CYCLES      the number of cycles (40)
-#     TRIAL_EXPECT      `kept`: the script ends with 1 when a cycle loses the update
+#     TRIAL_EXPECT      `kept`: the script ends with 1 when a cycle loses the update;
+#                       `lost`: it ends with 1 when a cycle keeps it (the control of the cause)
+#     TRIAL_STOP        `all` (the stop of windows.ps1), or `launcher`: the condition that the
+#                       stop of windows.ps1 makes by chance, made in every cycle: the stop waits
+#                       for the process of the new version and stops the launcher alone
 
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 if (-not $env:RUNNER_TEMP) { Write-Host 'refused: RUNNER_TEMP is not set; this script runs on a CI runner only'; exit 2 }
 $proto = (Resolve-Path $env:UPDATE_SRC).Path
 $cycles = if ($env:TRIAL_CYCLES) { [int]$env:TRIAL_CYCLES } else { 40 }
+$launcherOnly = $env:TRIAL_STOP -eq 'launcher'
 $w = Join-Path $env:RUNNER_TEMP 'trial'
 $target = $env:CARGO_TARGET_DIR
 $port = 28800
@@ -32,7 +37,7 @@ New-Item -ItemType Directory -Force $w, "$w\www\dist", "$w\www\setup", "$w\rel",
 & icacls.exe $w /grant '*S-1-1-0:(OI)(CI)F' /T /Q | Out-Null
 
 $os = Get-CimInstance Win32_OperatingSystem
-Say "system: $($os.Caption) $($os.Version) build $($os.BuildNumber), $env:PROCESSOR_ARCHITECTURE; cycles: $cycles; expect: $env:TRIAL_EXPECT"
+Say "system: $($os.Caption) $($os.Version) build $($os.BuildNumber), $env:PROCESSOR_ARCHITECTURE; cycles: $cycles; expect: $env:TRIAL_EXPECT; the stop after apply: $(if ($launcherOnly) { 'the launcher alone, after the new version runs' } else { 'all' })"
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 $mk = "$target\release\mkrelease.exe"
@@ -121,10 +126,15 @@ function Row($p) {
 function Rows($list) { if ($list) { (@($list | ForEach-Object { Row $_ })) -join ' | ' } else { 'none' } }
 # The stop of windows.ps1, unchanged: one list of the processes, a kill of those that run from the
 # install folder, two seconds. It answers what it saw, what it stopped and what was left.
-function Stop-Std {
+# `$launcher`: it waits for the process of version 2.0.0 and stops the launcher alone.
+function Stop-Std([bool]$launcher = $false) {
+    if ($launcher) {
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline -and -not (@(Procs) | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$dir\versions\2.0.0") })) { Start-Sleep -Milliseconds 50 }
+    }
     $at = Get-Date
     $seen = @(Procs)
-    $mine = @($seen | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir) })
+    $mine = @($seen | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir) -and (-not $launcher -or $_.Name -eq 'goofi.exe') })
     $mine | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     $done = Get-Date
     Start-Sleep -Seconds 2
@@ -164,7 +174,7 @@ foreach ($i in 1..$cycles) {
     $ap = Api 'POST' '/api/update/apply' $gp
     $answered = Get-Date
     $c = "setup exit=$($r.code); serves $s1; button: check=$($chk.state) apply=$($ap.ok)"
-    $st = Stop-Std
+    $st = Stop-Std $launcherOnly
     $orphan = $st.left.Count -gt 0
     if ($orphan) { $orphans++ }
     Say "    [cycle $i] the stop, $([int]($st.at - $answered).TotalMilliseconds) ms after apply answered, took $([int]($st.done - $st.at).TotalMilliseconds) ms; it saw: $(Rows $st.seen); it stopped: $($st.stopped -join ','); 2 s later: $(Rows $st.left)"
@@ -198,4 +208,5 @@ Stop-Std | Out-Null
 & net.exe user $user /delete | Out-Null
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
 if ($env:TRIAL_EXPECT -eq 'kept' -and $lost -gt 0) { exit 1 }
+if ($env:TRIAL_EXPECT -eq 'lost' -and $kept -gt 0) { exit 1 }
 exit 0

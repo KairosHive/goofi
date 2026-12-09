@@ -4,6 +4,9 @@ name: Doors probe
 # prototype of .github/sac-probe/update. Round 11: the update trial. Run 48298295253 lost an
 # update 2 of 5 times as a standard account on windows-2025. `cycles` runs that cycle 40 times
 # with the evidence of each cycle (the prototype as it is: run 48305118179, 8 of 80 lost).
+# The lost cycles are those in which the stop of the harness missed the process of the new
+# version. `stop launcher` makes that condition in every cycle: the prototype as it is must lose
+# the update 5 of 5, the patched one must keep it 40 of 40.
 # `matrix` kills a process at every kill point of an update, on each OS, five times, and reads
 # the settled state. The doors themselves (windows.ps1, mac.sh, linux.sh) are measured and not
 # run here any more.
@@ -28,9 +31,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [patched]
-        sample: [1, 2]
-    name: cycles (${{ matrix.variant }}, sample ${{ matrix.sample }})
+        include:
+          - { variant: patched, stop: all, sample: 1, cycles: 40, expect: kept }
+          - { variant: patched, stop: all, sample: 2, cycles: 40, expect: kept }
+          - { variant: patched, stop: launcher, sample: 1, cycles: 40, expect: kept }
+          - { variant: head, stop: launcher, sample: 1, cycles: 5, expect: lost }
+    name: cycles (${{ matrix.variant }}, stop ${{ matrix.stop }}, sample ${{ matrix.sample }})
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -52,11 +58,12 @@ jobs:
           & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen "$env:UPDATE_SRC/keys" release
           & "$env:CARGO_TARGET_DIR/release/mkrelease.exe" keygen "$env:UPDATE_SRC/keys" other
           cargo build -q --release --manifest-path $m -p goofi-launcher -p goofi-app
-      - name: 40 cycles as a standard account
+      - name: ${{ matrix.cycles }} cycles as a standard account (the update must be ${{ matrix.expect }})
         shell: pwsh
         env:
-          TRIAL_CYCLES: 40
-          TRIAL_EXPECT: ${{ matrix.variant == 'patched' && 'kept' || 'any' }}
+          TRIAL_CYCLES: ${{ matrix.cycles }}
+          TRIAL_EXPECT: ${{ matrix.expect }}
+          TRIAL_STOP: ${{ matrix.stop }}
         run: pwsh -NoProfile -File .github/doors-probe/trial.ps1
 
   matrix:
