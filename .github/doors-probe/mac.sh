@@ -160,9 +160,9 @@ field() { python3 -c 'import json,sys
 try: v=json.load(sys.stdin)
 except Exception: print("no-answer"); sys.exit()
 print(v.get(sys.argv[1]) if isinstance(v,dict) else None)' "$1"; }
-serves() { # version [port]
+serves() { # version [port] [quarter seconds]
 	local seen=none
-	for _ in $(seq 1 240); do
+	for _ in $(seq 1 "${3:-240}"); do
 		seen=$(api GET /api/version "${2:-$gport}" | field version)
 		if [ "$seen" = "$1" ] && [ "$(cat "$root/current" 2>/dev/null)" = "$1" ] && [ ! -e "$root/next.json" ]; then
 			echo "$1"
@@ -201,10 +201,20 @@ cycle() {
 	c="$c cli exit=$code says=$(printf '%s' "$out" | tail -1 | cut -c1-60)"
 	# Through Launch Services, as a click starts it.
 	step "cycle $1: open"
-	tmo 60 open -g -a "$app" --args --port "$((gport + 1))" 2>"$work/log/open.err"
+	tmo 20 open -g -a "$app" --args --port "$((gport + 1))" 2>"$work/log/open.err"
 	code=$?
-	c="$c; open exit=$code serves $(serves 1.0.0 "$((gport + 1))")"
+	c="$c; open exit=$code serves $(serves 1.0.0 "$((gport + 1))" 60)"
 	[ "$1" = 1 ] && say "      | open said: $(cat "$work/log/open.err")" >&2
+	stop_app
+	# TEST ONLY, the stand-in for a notarized app: Gatekeeper passes a notarized app; this run
+	# has no Developer ID, so the quarantine attribute is taken off to measure the rest.
+	xattr -dr com.apple.quarantine "$app"
+	out=$(tmo 30 "$(brew --prefix)/bin/goofi" --launcher-version 2>&1)
+	code=$?
+	c="$c; WITHOUT quarantine: cli exit=$code says=$(printf '%s' "$out" | tail -1 | cut -c1-40)"
+	tmo 20 open -g -a "$app" --args --port "$((gport + 1))" 2>"$work/log/open.err"
+	code=$?
+	c="$c open exit=$code serves $(serves 1.0.0 "$((gport + 1))" 80)"
 	stop_app
 	step "cycle $1: start, update"
 	start
@@ -212,11 +222,11 @@ cycle() {
 	publish v2.0.0
 	c="$c; button: check=$(api POST /api/update/check | field state) apply=$(api POST /api/update/apply | field ok), serves $(serves 2.0.0)"
 	stop
-	c="$c, seal after the update: $(codesign --verify --deep --strict "$app" >/dev/null 2>&1 && echo valid || echo INVALID)"
+	c="$c, seal after the update: $(codesign --verify --deep --strict "$app" >/dev/null 2>&1 && echo valid || echo INVALID), quarantine on the new tree: $(xattr -p com.apple.quarantine "$root/versions/2.0.0/goofi-app" >/dev/null 2>&1 && echo set || echo absent)"
 	step "cycle $1: open after the update"
-	tmo 60 open -g -a "$app" --args --port "$((gport + 2))" 2>"$work/log/open2.err"
+	tmo 20 open -g -a "$app" --args --port "$((gport + 2))" 2>"$work/log/open2.err"
 	code=$?
-	c="$c, open exit=$code serves $(serves 2.0.0 "$((gport + 2))")"
+	c="$c, open exit=$code serves $(serves 2.0.0 "$((gport + 2))" 80)"
 	stop_app
 	before=$(ident)
 	step "cycle $1: brew upgrade"
@@ -232,6 +242,7 @@ cycle() {
 	tmo 300 brew upgrade --cask --greedy goofi >/dev/null 2>&1
 	code=$?
 	c="$c, --greedy exit=$code app-replaced=$([ "$(ident)" = "$before" ] && echo no || echo yes) apps=$(apps) cask=$(caskver) trees=$(ls "$root/versions" 2>/dev/null | tr '\n' ',') previous=$(cat "$root/previous" 2>/dev/null || echo none)"
+	xattr -dr com.apple.quarantine "$app"
 	start
 	c="$c serves $(serves 3.0.0)"
 	stop
@@ -249,7 +260,17 @@ cycle() {
 	rm -rf "$HOME/.goofi"
 	echo "$c"
 }
-five() { say "---- $1 ----"; for i in 1 2 3 4 5; do "$2" "$i"; done | sort | uniq -c | sed 's/^ */    x/'; }
+# Five runs; each line on stderr when it is known, then each distinct line with its count.
+five() {
+	local all="" one i
+	say "---- $1 ----"
+	for i in 1 2 3 4 5; do
+		one=$("$2" "$i")
+		printf '    [%s %s] %s\n' "$2" "$i" "$one" >&2
+		all="$all$one"$'\n'
+	done
+	printf '%s' "$all" | sort | uniq -c | sed 's/^ */    x/'
+}
 
 say "==== the door: brew install --cask, start, update, brew upgrade, uninstall (5 cycles) ===="
 five 'the cask with auto_updates true' cycle
@@ -260,6 +281,7 @@ no_auto() {
 	publish v1.0.0
 	cask 1.0.0 no
 	brew install --cask doors/probe/goofi >/dev/null 2>&1
+	xattr -dr com.apple.quarantine "$app"
 	start
 	publish v2.0.0
 	c="apply=$(api POST /api/update/apply | field ok) serves $(serves 2.0.0)"
@@ -308,7 +330,7 @@ sudo sysadminctl -deleteUser gu >/dev/null 2>&1
 say "==== quarantine and Gatekeeper, on the downloaded disk image ===="
 curl -fsSL "$base/Goofi-1.0.0.dmg" -o "$work/dl.dmg"
 xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$work/dl.dmg"
-say "dmg with a quarantine attribute as a browser sets it: spctl --assess --type open --context context:primary-signature: $(spctl --assess --type open --context context:primary-signature -vv "$work/dl.dmg" 2>&1 | tr '\n' ' ')"
-say "the app on it: spctl --assess --type execute: $(spctl --assess --type execute -vv "$work/app-1.0.0/Goofi.app" 2>&1 | tr '\n' ' ')"
+say "dmg with a quarantine attribute as a browser sets it: spctl --assess --type open --context context:primary-signature: $(tmo 60 spctl --assess --type open --context context:primary-signature -vv "$work/dl.dmg" 2>&1 | tr '\n' ' ')"
+say "the app on it: spctl --assess --type execute: $(tmo 60 spctl --assess --type execute -vv "$work/app-1.0.0/Goofi.app" 2>&1 | tr '\n' ' ')"
 say "codesign -dv: $(codesign -dv "$work/app-1.0.0/Goofi.app" 2>&1 | grep -E 'Signature|TeamIdentifier|flags' | tr '\n' ' ')"
 brew untap doors/probe >/dev/null 2>&1

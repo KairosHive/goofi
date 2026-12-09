@@ -108,7 +108,64 @@ function Basic([string]$line, [int]$seconds = 300) {
     @{ code = [int64]((Get-Content "$w\basic\$($s.n).code" | Out-String).Trim()); out = (Get-Content "$w\basic\$($s.n).out" -Raw) }
 }
 
+# The same account with its filtered token: a scheduled task with RunLevel Limited (S4U logon).
+# UAC is on (EnableLUA=1), so this token has medium integrity and Administrators deny-only, as a
+# program that an administrator of a PC starts without "Run as administrator".
+$script:tasks = @()
+function Limited-Start([string]$line) {
+    $script:bn++
+    $n = $script:bn
+    $cmd = "$w\basic\$n.cmd"
+    Set-Content -Encoding ascii $cmd "@echo off`r`n$line > `"$w\basic\$n.out`" 2>&1`r`necho %ERRORLEVEL% > `"$w\basic\$n.code`""
+    $name = "doors-probe-$n"
+    $act = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$cmd`""
+    $pr = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
+    Register-ScheduledTask -TaskName $name -Action $act -Principal $pr -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30)) -Force | Out-Null
+    Start-ScheduledTask -TaskName $name
+    $script:tasks += $name
+    @{ n = $n; name = $name; at = Get-Date }
+}
+function Drop-Task([string]$name) { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue }
+# What a step that did not end left: its winget, its installer, its cmd. By pid.
+function Kill-Since([datetime]$at) {
+    Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $at -and ($_.Name -in 'winget.exe', 'WindowsPackageManagerServer.exe' -or ($_.CommandLine -and $_.CommandLine.Contains($w)) -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:TEMP) -and $_.Name -like '*.tmp')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+function Limited([string]$line, [int]$seconds = 300) {
+    $s = Limited-Start $line
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while (-not (Test-Path "$w\basic\$($s.n).code") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    if (-not (Test-Path "$w\basic\$($s.n).code")) {
+        Stop-ScheduledTask -TaskName $s.name -ErrorAction SilentlyContinue
+        Kill-Since $s.at
+        Drop-Task $s.name
+        return @{ code = "no end in $seconds s"; out = (Get-Content "$w\basic\$($s.n).out" -Raw -ErrorAction SilentlyContinue) }
+    }
+    Start-Sleep -Milliseconds 300
+    Drop-Task $s.name
+    @{ code = [int64]((Get-Content "$w\basic\$($s.n).code" | Out-String).Trim()); out = (Get-Content "$w\basic\$($s.n).out" -Raw) }
+}
+
 Say '==== a process with no administrator right ===='
+$lg = Limited 'whoami /groups /fo csv /nh' 60
+$ladm = ($lg.out -split "`r?`n" | Where-Object { $_ -match 'S-1-5-32-544' }) -join ''
+$lil = ($lg.out -split "`r?`n" | Where-Object { $_ -match 'Mandatory Label' }) -join ''
+$lp = Limited 'whoami /priv /fo csv /nh' 60
+$lpriv = @($lp.out -split "`r?`n" | Where-Object { $_ -match '^"Se' } | ForEach-Object { ($_ -split '","')[0].Trim('"') }) -join ' '
+Say "limited token (scheduled task, RunLevel Limited): exit=$($lg.code); Administrators: $ladm; integrity: $lil; privileges: $lpriv"
+$lf = Limited "mkdir `"$env:ProgramFiles\goofi-probe-admin-test`"" 60
+Say "limited token makes a folder in Program Files: exit=$($lf.code) $((Clean $lf.out))"
+$lr = Limited "reg add HKLM\Software\goofi-probe-admin-test /f" 60
+Say "limited token writes HKLM\Software: exit=$($lr.code) $((Clean $lr.out))"
+Remove-Item "$env:ProgramFiles\goofi-probe-admin-test" -Force -ErrorAction SilentlyContinue
+& reg.exe delete HKLM\Software\goofi-probe-admin-test /f 2>$null | Out-Null
+$script:limited = ($lg.code -eq 0) -and ($ladm -match 'deny only') -and ($lil -match 'Medium')
+if ($script:limited -and $winget) {
+    $lv = Limited "`"$winget`" --version" 120
+    Say "winget --version with the limited token: exit=$($lv.code) $((Clean $lv.out))"
+    $script:limited = $lv.code -eq 0
+}
+Say "winget runs with the limited token: $script:limited"
+
 $r = Basic 'whoami /groups /fo csv /nh' 60
 $adm = ($r.out -split "`r?`n" | Where-Object { $_ -match 'S-1-5-32-544' }) -join ''
 $il = ($r.out -split "`r?`n" | Where-Object { $_ -match 'Mandatory Label' }) -join ''
@@ -125,18 +182,19 @@ $r3 = Basic "reg add HKLM\Software\goofi-probe-admin-test /f" 60
 Say "basic user writes HKLM\Software: exit=$($r3.code) $((Clean $r3.out))"
 Remove-Item "$env:ProgramFiles\goofi-probe-admin-test" -Force -ErrorAction SilentlyContinue
 & reg.exe delete HKLM\Software\goofi-probe-admin-test /f 2>$null | Out-Null
-Say "winget and the installers run as the basic user: $script:basic"
+Say "the plain installer runs as the basic user: $script:basic"
 
 function WG([string[]]$a, [int]$seconds = 300) {
-    if ($script:basic) {
+    if ($script:limited) {
         $quoted = ($a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '
-        return Basic "`"$winget`" $quoted --disable-interactivity" $seconds
+        return Limited "`"$winget`" $quoted --disable-interactivity" $seconds
     }
     $script:bn++
     $n = $script:bn
     $p = Start-Process -FilePath $winget -ArgumentList (@($a | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) + '--disable-interactivity') -PassThru -WindowStyle Hidden -RedirectStandardOutput "$w\basic\$n.out" -RedirectStandardError "$w\basic\$n.err"
     $null = $p.Handle
-    if (-not $p.WaitForExit($seconds * 1000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; return @{ code = "no end in $seconds s"; out = (Get-Content "$w\basic\$n.out" -Raw) } }
+    $at = Get-Date
+    if (-not $p.WaitForExit($seconds * 1000)) { Kill-Since $at; return @{ code = "no end in $seconds s"; out = (Get-Content "$w\basic\$n.out" -Raw) } }
     @{ code = $p.ExitCode; out = (Get-Content "$w\basic\$n.out" -Raw) }
 }
 
@@ -235,7 +293,7 @@ $m0 = Machine
 $u0 = User-State
 
 function Api([string]$method, [string]$path) {
-    $text = (& curl.exe -s -m 90 -X $method "http://127.0.0.1:$gport$path" 2>$null | Out-String).Trim()
+    $text = (& curl.exe -s -m 20 -X $method "http://127.0.0.1:$gport$path" 2>$null | Out-String).Trim()
     try { $text | ConvertFrom-Json } catch { $null }
 }
 function Shown { [string](Get-ItemProperty $arpKey -ErrorAction SilentlyContinue).DisplayVersion }
@@ -251,13 +309,14 @@ function Serves([string]$version, [int]$seconds = 60) {
     "$seen(current=$(Current))"
 }
 function Start-Goofi {
-    if ($script:basic) { Basic-Start "`"$appDir\goofi.exe`" --port $gport" | Out-Null }
+    if ($script:limited) { $script:goofiTask = (Limited-Start "`"$appDir\goofi.exe`" --port $gport").name }
     else { Start-Process -FilePath "$appDir\goofi.exe" -ArgumentList '--port', "$gport" -WindowStyle Hidden | Out-Null }
 }
 # Ends this cycle's goofi: the launcher and the program, found by their path in the install.
 function Stop-Goofi {
     Get-CimInstance Win32_Process -Filter "Name='goofi.exe' OR Name='goofi-app.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($appDir) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
+    if ($script:goofiTask) { Drop-Task $script:goofiTask; $script:goofiTask = $null }
 }
 # The row winget lists for goofi, or `none`.
 function Row {
@@ -271,9 +330,10 @@ function Cycle([int]$i) {
     $show = $i -eq 1
     Step "cycle $i`: winget install"
     Publish 'v1.0.0'
-    $r = WG @('install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--log', "$w\log\winget-install.log")
+    $r = WG @('install', '--manifest', "$w\m\1.0.0", '--scope', 'user', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--log', "$w\log\winget-install.log", '--verbose-logs')
     $c = "install exit=$(Hex $r.code)"
     if ($show) { Say "    winget install said: $(Last $r.out)" }
+    if ($show -and $r.code -ne 0) { Get-Content "$w\log\winget-install.log" -ErrorAction SilentlyContinue | Select-Object -Last 25 | ForEach-Object { Say "    log: $_" } }
     $c += " current=$(Current) shown=$(Shown) folder=$(Test-Path "$appDir\goofi.exe") HKLM-key=$(Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\goofi_is1')"
     Step "cycle $i`: list"
     $c += "; list: $(Row)"
@@ -324,7 +384,7 @@ function Cycle([int]$i) {
 }
 
 Say '==== the door: winget install, start, update, upgrade, uninstall (5 cycles) ===='
-$courses = foreach ($i in 1..5) { Cycle $i }
+$courses = foreach ($i in 1..5) { $one = Cycle $i; Say "    [cycle $i] $one"; $one }
 $courses | Group-Object | ForEach-Object { Say "[winget cycle] x$($_.Count) $($_.Name)" }
 
 function Bad-Hash {
@@ -365,6 +425,7 @@ Changes $m1 (Machine)
 if (Test-Path "$env:ProgramFiles\goofi-admin\unins000.exe") { Start-Process "$env:ProgramFiles\goofi-admin\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait | Out-Null }
 
 Say '==== winget install log of the last cycle (lines with Installer, Elevat, scope, arg) ===='
-Get-Content "$w\log\winget-install.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'installer args|Elevat|scope|Installer type|Successfully|hash' | Select-Object -First 15 | ForEach-Object { Say "    $($_.Line)" }
+Get-Content "$w\log\winget-install.log" -ErrorAction SilentlyContinue | Select-String -Pattern 'arg|Elevat|scope|Installer type|Success|hash|Integrity|admin' | Select-Object -First 25 | ForEach-Object { Say "    $($_.Line)" }
 
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
+foreach ($t in $script:tasks) { Drop-Task $t }
