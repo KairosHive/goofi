@@ -233,9 +233,9 @@ The design keeps that.
   two crates build through `goofi-cc` with the signed zig (63 compiler calls, no linker, no
   build-script program), the node asks `environment,time` (on Windows also `stdio`), and the
   zstd answer is the same on every system; on Windows an unsigned zig is blocked (error 4551).
-  The floats of soxr differ between systems from the third digit. On Linux the objects of zig and the gcc library agree
-  in every bit at the default flags, and differ by rounding (3e-7 of the peak) when both
-  contract to FMA (measured). On
+  The floats of soxr differ between systems from the third digit. On Linux the objects of zig
+  and the gcc library agree in every bit at the default flags, and differ by rounding (3e-7 of
+  the peak) when both contract to FMA (measured). On
   Windows the objects use the MinGW ABI of zig (its only difference there is `long double` on
   x64: agent report). zig has no Apple framework headers and no headers of a system dev
   package, so a crate whose C includes them does not build (hidapi and vendored libusb on
