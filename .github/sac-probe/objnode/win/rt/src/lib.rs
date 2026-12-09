@@ -9,6 +9,11 @@ pub extern crate probe_sdk;
 
 pub mod emutls;
 
+/// Windows (MSVC): the place in this library's own thread-local block for node objects that
+/// declare thread-locals of their own.
+#[cfg(target_env = "msvc")]
+pub mod arena;
+
 use std::ffi::{c_char, c_void, CStr};
 
 mod c {

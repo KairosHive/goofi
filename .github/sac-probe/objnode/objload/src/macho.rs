@@ -7,10 +7,15 @@
 //! has JIT write access (`pthread_jit_write_protect_np` on Apple silicon); data memory next to it;
 //! `__register_frame` for each FDE of `__eh_frame`.
 //!
-//! Unwinding uses `__eh_frame` only. `__compact_unwind` is the linker's input for the
-//! `__unwind_info` of an image, which this loader does not build. On ARM64, rustc must be asked
-//! for DWARF unwind info for every function (`-C llvm-args=--emit-dwarf-unwind=always`); the
-//! plan counts the functions that have compact unwind info and no FDE (`Stats::no_dwarf`).
+//! Unwinding uses DWARF FDEs only: each FDE of `__eh_frame`, and for a function whose unwind
+//! info is compact alone (`__compact_unwind`, the linker's input for an image's `__unwind_info`,
+//! which this loader does not build) an FDE the plan writes from the compact encoding
+//! (`compact_fde`). A function whose unwind info is neither is counted (`Stats::no_dwarf`) and
+//! the image is refused: a panic through it could not be caught.
+//!
+//! A node's own thread-locals (`__thread_vars`): the plan writes each descriptor with the
+//! loader's thunk and the image's key (`Plan::set_tls`, `tls::mac`), so the node's code, which
+//! calls `desc->thunk(desc)` for every access, reaches a block the loader makes for each thread.
 //!
 //! Text and data are two mappings (a `MAP_JIT` mapping cannot be placed with `MAP_FIXED`), so the
 //! plan takes two base addresses. They must be within reach of each other: 4 GiB on ARM64
@@ -94,7 +99,11 @@ enum Zone {
     Text,
     Ro,
     Rw,
+    /// Thread-local data: the template of each thread's block (`__thread_data` is copied into
+    /// the read-only zone; `__thread_bss` has only an offset).
     Tls,
+    /// Thread-local descriptors (`__thread_vars`): 24 bytes each, thunk, key, offset.
+    Tlv,
 }
 
 struct Section<'a> {
@@ -109,6 +118,8 @@ struct Section<'a> {
     zone: Zone,
     /// Offset in the image at layout.
     at: usize,
+    /// Thread-local data: offset in each thread's block.
+    tls: usize,
 }
 
 struct Symbol<'a> {
@@ -184,8 +195,13 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
                         return Err(format!("the object has section `{seg},{name}`: code that runs at load or exit is refused"));
                     } else if matches!(kind, S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL) {
                         Zone::Tls
-                    } else if matches!(kind, S_THREAD_LOCAL_VARIABLES | S_THREAD_LOCAL_VARIABLE_POINTERS) {
-                        return Err(format!("the object has section `{seg},{name}`: a `thread_local!` of the node's own is not linked on macOS; compile the node with `-Z tls-model=emulated`"));
+                    } else if kind == S_THREAD_LOCAL_VARIABLES {
+                        if size % 24 != 0 {
+                            return Err(format!("section `{seg},{name}`: {size} bytes are not thread-local descriptors"));
+                        }
+                        Zone::Tlv
+                    } else if kind == S_THREAD_LOCAL_VARIABLE_POINTERS {
+                        return Err(format!("the object has section `{seg},{name}`: a linked image's section, refused here"));
                     } else if flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0 {
                         Zone::Text
                     } else if seg == "__TEXT" || (seg == "__DATA" && name == "__const") {
@@ -194,7 +210,7 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
                         Zone::Rw
                     };
                     let data = if zerofill || size == 0 { None } else { Some(b.at(offset, size)?) };
-                    sections.push(Section { seg, name, addr, size, data, align: 1 << align_log, relocs: (reloff, nreloc), zone, at: 0 });
+                    sections.push(Section { seg, name, addr, size, data, align: 1 << align_log, relocs: (reloff, nreloc), zone, at: 0, tls: 0 });
                 }
             }
             LC_SYMTAB => symtab = Some((b.u32(at + 8)? as usize, b.u32(at + 12)? as usize, b.u32(at + 16)? as usize, b.u32(at + 20)? as usize)),
@@ -279,6 +295,19 @@ pub struct Plan<'a> {
     pub rw: usize,
     stubs_at: usize,
     got_at: usize,
+    tls: Template,
+    /// Set by `set_tls`: the thunk and key every descriptor of the image gets.
+    tls_place: Option<(u64, u64)>,
+}
+
+/// The template of a node's thread-local block: where its initial bytes are in the image,
+/// how many there are, the whole block's size (initial bytes, then zeroes), its alignment.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Template {
+    pub at: usize,
+    pub data: usize,
+    pub size: usize,
+    pub align: usize,
 }
 
 /// The image after relocation.
@@ -286,6 +315,9 @@ pub struct Linked {
     pub exports: HashMap<String, u64>,
     /// Offsets (from the data base) of the FDEs to register.
     pub fdes: Vec<usize>,
+    /// FDEs written from compact unwind encodings, with absolute addresses (a CIE first), and
+    /// the offset of each FDE in it. They live outside the image; their owner registers them.
+    pub synthetic: Synthetic,
     pub stats: Stats,
 }
 
@@ -310,14 +342,14 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let mut plan = Plan { arch, files: files.to_vec(), objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0 };
+        let mut plan = Plan { arch, files: files.to_vec(), objects, defs, outside: Vec::new(), got: HashMap::new(), far: HashMap::new(), bridges: HashMap::new(), bridges_at: 0, text: 0, ro: 0, rw: 0, stubs_at: 0, got_at: 0, tls: Template::default(), tls_place: None };
 
         // What the relocations need beside the sections: offset table slots, stubs.
         let mut index: HashMap<&str, usize> = HashMap::new();
         for (o, file) in files.iter().enumerate() {
             for s in 0..plan.objects[o].sections.len() {
                 let section = &plan.objects[o].sections[s];
-                if section.zone == Zone::Skip {
+                if section.zone == Zone::Skip || section.zone == Zone::Tlv {
                     continue;
                 }
                 for r in relocs(file, section)? {
@@ -360,7 +392,7 @@ impl<'a> Plan<'a> {
         let page = page(plan.arch);
         let mut cursor = 0;
         for zone in [Zone::Text, Zone::Ro, Zone::Rw] {
-            for s in plan.objects.iter_mut().flat_map(|o| o.sections.iter_mut()).filter(|s| s.zone == zone) {
+            for s in plan.objects.iter_mut().flat_map(|o| o.sections.iter_mut()).filter(|s| s.zone == zone || (zone == Zone::Rw && s.zone == Zone::Tlv)) {
                 s.at = up(cursor, s.align);
                 // A zero word after `__eh_frame`, as after any unwind section.
                 cursor = s.at + s.size + if s.name == "__eh_frame" { 8 } else { 0 };
@@ -372,6 +404,24 @@ impl<'a> Plan<'a> {
                     cursor = plan.text;
                 }
                 Zone::Ro => {
+                    // The thread-local template: the initial bytes side by side, then the
+                    // zero-filled sections, whose offsets follow without bytes in the image.
+                    let tls = plan.objects.iter_mut().flat_map(|o| o.sections.iter_mut()).filter(|s| s.zone == Zone::Tls);
+                    let mut tls: Vec<&mut Section> = tls.collect();
+                    tls.sort_by_key(|s| s.data.is_none());
+                    let align = tls.iter().map(|s| s.align).max().unwrap_or(1);
+                    let base = up(cursor, align);
+                    let mut end = 0;
+                    for s in tls {
+                        s.tls = up(end, s.align);
+                        end = s.tls + s.size;
+                        if s.data.is_some() {
+                            s.at = base + s.tls;
+                            plan.tls.data = end;
+                        }
+                    }
+                    plan.tls = Template { at: base, data: plan.tls.data, size: end, align };
+                    cursor = base + plan.tls.data;
                     plan.got_at = up(cursor, 8);
                     plan.bridges_at = plan.got_at + plan.got.len() * 8;
                     plan.ro = up(plan.bridges_at + plan.bridges.len() * BRIDGE, page) - plan.text;
@@ -380,10 +430,23 @@ impl<'a> Plan<'a> {
                 _ => plan.rw = up(cursor, page) - plan.text - plan.ro,
             }
         }
-        if plan.objects.iter().flat_map(|o| &o.sections).any(|s| s.zone == Zone::Tls && s.size > 0) {
-            return Err("the object declares thread-local data of its own: compile the node with `-Z tls-model=emulated`".into());
-        }
         Ok(plan)
+    }
+
+    /// The template of the node's own thread-local block (size 0: it declares none).
+    pub fn tls(&self) -> Template {
+        self.tls
+    }
+
+    /// Every thread-local descriptor of the image gets `thunk` and `key`; its third word is the
+    /// variable's offset in the block (see `tls::mac`).
+    pub fn set_tls(&mut self, thunk: u64, key: u64) {
+        self.tls_place = Some((thunk, key));
+    }
+
+    /// Does the image have thread-local descriptors of its own.
+    pub fn has_tlv(&self) -> bool {
+        self.objects.iter().flat_map(|o| &o.sections).any(|s| s.zone == Zone::Tlv && s.size > 0)
     }
 
     /// Bytes of the whole image: text first, then data.
@@ -403,7 +466,11 @@ impl<'a> Plan<'a> {
         }
         let addr = |off: usize| if off < self.text { text_base + off as u64 } else { data_base + (off - self.text) as u64 };
         let mut buf = Buf(image);
-        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, got_slots: self.got.len(), ..Stats::default() };
+        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, got_slots: self.got.len(), tls: self.tls.size, ..Stats::default() };
+        let tlv = match (self.has_tlv(), self.tls_place) {
+            (true, None) => return Err("the node has thread-local data of its own and no thunk was set (`Plan::set_tls`)".into()),
+            (_, place) => place,
+        };
         for s in self.objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone != Zone::Skip) {
             stats.sections += 1;
             if let Some(data) = s.data {
@@ -450,7 +517,11 @@ impl<'a> Plan<'a> {
         };
         for (&(target, tlv), &slot) in &self.got {
             let v = if tlv {
-                let Target::Outside(n) = target else { return Err("a thread-local of the image's own".into()) };
+                // A descriptor of the image's own: the slot holds its address.
+                let Target::Outside(n) = target else {
+                    buf.w64(self.got_at + slot * 8, value(target))?;
+                    continue;
+                };
                 let c = self.outside[n].0.strip_prefix('_').unwrap_or(self.outside[n].0);
                 host.tlv(c).ok_or_else(|| format!("`{c}` is not a thread-local of the runtime library"))?
             } else {
@@ -463,10 +534,43 @@ impl<'a> Plan<'a> {
         let mut explicit: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
         for (o, object) in self.objects.iter().enumerate() {
             for (si, section) in object.sections.iter().enumerate() {
-                if section.zone == Zone::Skip || section.zone == Zone::Tls {
+                if section.zone == Zone::Skip || (section.zone == Zone::Tls && section.data.is_none()) {
                     continue;
                 }
                 let list = relocs(self.files[o], section)?;
+                if section.zone == Zone::Tlv {
+                    // Each descriptor: the loader's thunk, the image's key, and the variable's
+                    // offset in the block (the relocation at +16 names its initial value).
+                    let (thunk, key) = tlv.ok_or("thread-local descriptors without a thunk")?;
+                    for d in (0..section.size).step_by(24) {
+                        buf.w64(section.at + d, thunk)?;
+                        buf.w64(section.at + d + 8, key)?;
+                        buf.w64(section.at + d + 16, u64::MAX)?;
+                    }
+                    for r in &list {
+                        if r.offset % 24 == 0 {
+                            continue;
+                        }
+                        if r.offset % 24 != 16 || r.length != 3 || !r.external {
+                            return Err(format!("a relocation at {:#x} of the thread-local descriptors is not a variable's offset", r.offset));
+                        }
+                        let sym = object.symbols.get(r.index).ok_or("a relocation names no symbol")?;
+                        let (o2, sym) = if sym.kind == N_SECT { (o, sym) } else { let &(o2, i2) = self.defs.get(sym.name).ok_or_else(|| format!("`{}` is not defined", sym.name))?; (o2, &self.objects[o2].symbols[i2]) };
+                        let t = &self.objects[o2].sections[sym.sect - 1];
+                        if t.zone != Zone::Tls {
+                            return Err(format!("a thread-local descriptor whose variable `{}` is not thread-local data", sym.name));
+                        }
+                        let content = section.data.map_or(0, |d| u64::from_le_bytes(d[r.offset..r.offset + 8].try_into().unwrap()));
+                        buf.w64(section.at + r.offset, (t.tls as u64 + sym.value - t.addr).wrapping_add(content))?;
+                        stats.relocations += 1;
+                    }
+                    for d in (0..section.size).step_by(24) {
+                        if buf.r64(section.at + d + 16)? == u64::MAX {
+                            return Err("a thread-local descriptor with no variable".into());
+                        }
+                    }
+                    continue;
+                }
                 let (mut addend, mut minus): (i64, Option<u64>) = (0, None);
                 for r in &list {
                     let width = 1usize << r.length;
@@ -477,7 +581,7 @@ impl<'a> Plan<'a> {
                     let place = addr(site);
                     let old_place = section.addr + r.offset as u64;
                     // The target: an extern symbol, or a section whose old address is in the field.
-                    let target = |content: i64, extra: i64| -> Result<Target, String> {
+                    let target0 = |content: i64, extra: i64| -> Result<Target, String> {
                         if r.external {
                             let sym = object.symbols.get(r.index).ok_or("a relocation names no symbol")?;
                             return Ok(if sym.kind == N_SECT {
@@ -500,6 +604,17 @@ impl<'a> Plan<'a> {
                             return Err(format!("a relocation into `{}`, which is not loaded", object.sections[s].name));
                         }
                         Ok(Target::Here(o, s, off))
+                    };
+                    // Thread-local data is reached through its descriptor alone: its address
+                    // here would be the template's, not the thread's.
+                    let target = |content: i64, extra: i64| -> Result<Target, String> {
+                        let t = target0(content, extra)?;
+                        if let Target::Here(o2, s2, _) = t {
+                            if self.objects[o2].sections[s2].zone == Zone::Tls {
+                                return Err(format!("a relocation in `{},{}` names thread-local data directly", section.seg, section.name));
+                            }
+                        }
+                        Ok(t)
                     };
                     let content = match r.length {
                         2 => buf.r32(site)? as i32 as i64,
@@ -629,7 +744,9 @@ impl<'a> Plan<'a> {
             }
         }
         stats.unwind_entries = fdes.len();
-        stats.no_dwarf = self.compact_without_fde(&covered, &addr)?;
+        let (synthetic, no_dwarf) = self.compact_fdes(&covered, &addr)?;
+        stats.no_dwarf = no_dwarf;
+        stats.unwind_entries += synthetic.1.len();
 
         let mut exports = HashMap::new();
         for (name, &(o, i)) in &self.defs {
@@ -639,20 +756,24 @@ impl<'a> Plan<'a> {
                 exports.insert(name.strip_prefix('_').unwrap_or(name).to_string(), addr(s.at) + d.value - s.addr);
             }
         }
-        stats.pinned = self.outside.iter().find_map(|n| crate::outlives(n.0.strip_prefix('_').unwrap_or(n.0))).map(str::to_string);
-        Ok(Linked { exports, fdes, stats })
+        stats.pinned = self.outside.iter().filter_map(|n| crate::outlives(n.0.strip_prefix('_').unwrap_or(n.0))).min().map(str::to_string);
+        Ok(Linked { exports, fdes, synthetic, stats })
     }
 
-    /// Functions that `__compact_unwind` says need unwind info and that have no FDE: a panic
-    /// through one of them cannot be unwound by this loader's registration.
-    fn compact_without_fde(&self, covered: &[u64], addr: &dyn Fn(usize) -> u64) -> Result<usize, String> {
+    /// The functions that `__compact_unwind` says need unwind info and that have no FDE: an FDE
+    /// written from each one's compact encoding where the encoding says everything (ARM64 frame
+    /// and frameless modes, no personality, no LSDA), and the count of those it cannot cover.
+    fn compact_fdes(&self, covered: &[u64], addr: &dyn Fn(usize) -> u64) -> Result<(Synthetic, usize), String> {
+        let mut out = (Vec::new(), Vec::new());
         let mut missing = 0;
         for (o, object) in self.objects.iter().enumerate() {
             for s in object.sections.iter().filter(|s| s.seg == "__LD" && s.name == "__compact_unwind") {
                 let data = s.data.unwrap_or(&[]);
-                for r in relocs(self.files[o], s)?.iter().filter(|r| r.offset % 32 == 0) {
+                let list = relocs(self.files[o], s)?;
+                for r in list.iter().filter(|r| r.offset % 32 == 0) {
                     let at = r.offset;
                     let Some(entry) = data.get(at..at + 32) else { continue };
+                    let len = u32::from_le_bytes(entry[8..12].try_into().unwrap());
                     let encoding = u32::from_le_bytes(entry[12..16].try_into().unwrap());
                     let mode = encoding & 0x0f00_0000;
                     let func = u64::from_le_bytes(entry[..8].try_into().unwrap());
@@ -671,13 +792,119 @@ impl<'a> Plan<'a> {
                     };
                     let sec = &object.sections[target.0];
                     let new = addr(sec.at) + target.1 - sec.addr;
-                    if !covered.contains(&new) {
-                        missing += 1;
+                    if covered.contains(&new) {
+                        continue;
+                    }
+                    // A personality or an LSDA (a field with a value or a relocation) needs an FDE
+                    // with them: not written here.
+                    let extra = entry[16..32].iter().any(|b| *b != 0) || list.iter().any(|q| q.offset == at + 16 || q.offset == at + 24);
+                    match (self.arch, extra) {
+                        (Arch::Aarch64, false) => match compact_fde(&mut out.0, encoding, new, len) {
+                            Some(fde) => out.1.push(fde),
+                            None => missing += 1,
+                        },
+                        _ => missing += 1,
                     }
                 }
             }
         }
-        Ok(missing)
+        Ok((out, missing))
+    }
+}
+
+/// FDEs written from compact encodings, and the offset of each in the buffer.
+type Synthetic = (Vec<u8>, Vec<usize>);
+
+/// The CIE of the FDEs written from compact encodings: version 1, augmentation "zR" with
+/// absolute 8-byte addresses, code alignment 1, data alignment -8, return address in x30,
+/// and the frame at entry: CFA = sp.
+const CIE_A64: [u8; 24] = [
+    20, 0, 0, 0, // length
+    0, 0, 0, 0, // CIE id
+    1, b'z', b'R', 0, // version, augmentation
+    1, 0x78, 30, // code alignment, data alignment -8 (SLEB), return address register
+    1, 0x00, // augmentation data: the FDE pointer encoding, DW_EH_PE_absptr
+    0x0c, 31, 0, // DW_CFA_def_cfa sp, 0
+    0, 0, 0, 0, // DW_CFA_nop to 8 bytes
+];
+
+/// Append to `buf` an FDE equivalent to ARM64 compact encoding `encoding` for the function at
+/// `start` of `len` bytes (and the CIE first, when `buf` is empty); answer the FDE's offset.
+/// None for a mode that has no DWARF equivalent here.
+///
+/// The rules are those of libunwind's `CompactUnwinder_arm64` for the frame mode, and those
+/// of the CFI LLVM encodes for the frameless mode (`AArch64AsmBackend`): the pairs it names are
+/// saved downward from the frame's top, first register of a pair above the second, in register
+/// order X19..X28, then D8..D15.
+pub(crate) fn compact_fde(buf: &mut Vec<u8>, encoding: u32, start: u64, len: u32) -> Option<usize> {
+    let mut program = Vec::new();
+    // The registers the pair bits name, in their order of saving.
+    let mut regs: Vec<u8> = Vec::new();
+    for (bit, first) in [(0x1, 19), (0x2, 21), (0x4, 23), (0x8, 25), (0x10, 27)] {
+        if encoding & bit != 0 {
+            regs.extend([first, first + 1]);
+        }
+    }
+    for (bit, first) in [(0x100, 72), (0x200, 74), (0x400, 76), (0x800, 78)] {
+        if encoding & bit != 0 {
+            regs.extend([first, first + 1]);
+        }
+    }
+    // Unused bits, a personality, an LSDA, a range that is not a function's start: not here.
+    if encoding & 0xf000_00e0 != 0 || encoding & 0xf000 != 0 && encoding & 0x0f00_0000 == 0x0400_0000 {
+        return None;
+    }
+    let first = match encoding & 0x0f00_0000 {
+        // Frame: CFA = x29 + 16, x30 at CFA-8, x29 at CFA-16, the pairs below.
+        0x0400_0000 => {
+            program.extend([0x0c, 29, 16, 0x80 | 30, 1, 0x80 | 29, 2]);
+            3
+        }
+        // Frameless: CFA = sp + the stack size; the return address stays in x30.
+        0x0200_0000 => {
+            let size = 16 * ((encoding >> 12) & 0xfff) as u64;
+            program.extend([0x0c, 31]);
+            uleb(&mut program, size);
+            1
+        }
+        _ => return None,
+    };
+    for (i, reg) in regs.iter().enumerate() {
+        let factored = first + i as u64;
+        if *reg < 64 {
+            program.push(0x80 | reg);
+        } else {
+            // DW_CFA_offset_extended: the register number does not fit the opcode.
+            program.extend([0x05, *reg]);
+        }
+        uleb(&mut program, factored);
+    }
+    if buf.is_empty() {
+        buf.extend(CIE_A64);
+    }
+    let at = buf.len();
+    // length, CIE pointer, pc begin, pc range, augmentation length 0, program, padding.
+    let body = 4 + 8 + 8 + 1 + program.len();
+    let total = (4 + body).next_multiple_of(8);
+    buf.extend(((total - 4) as u32).to_le_bytes());
+    buf.extend(((at + 4) as u32).to_le_bytes());
+    buf.extend(start.to_le_bytes());
+    buf.extend((len as u64).to_le_bytes());
+    buf.push(0);
+    buf.extend(program);
+    buf.resize(at + total, 0);
+    Some(at)
+}
+
+fn uleb(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
     }
 }
 
@@ -932,8 +1159,12 @@ pub mod os {
         text: (usize, usize),
         data: (usize, usize),
         fdes: Vec<usize>,
+        /// The FDEs written from compact encodings (registered from this buffer).
+        synthetic: Vec<u8>,
         exports: HashMap<String, u64>,
         stats: Stats,
+        /// The image's thread-local key, when it declares thread-locals of its own.
+        tls: Option<crate::tls::mac::Key>,
     }
 
     unsafe impl Send for Image {}
@@ -952,7 +1183,7 @@ pub mod os {
         }
 
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
-            let plan = Plan::new(objects)?;
+            let mut plan = Plan::new(objects)?;
             let here = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
             if plan.arch != here {
                 return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
@@ -973,9 +1204,20 @@ pub mod os {
                     return Err(format!("mmap of {data_len} bytes: {}", std::io::Error::last_os_error()));
                 }
                 let data = data as usize;
-                let mut image = Image { text: (text, text_len), data: (data, data_len), fdes: Vec::new(), exports: HashMap::new(), stats: Stats::default() };
+                let mut image = Image { text: (text, text_len), data: (data, data_len), fdes: Vec::new(), synthetic: Vec::new(), exports: HashMap::new(), stats: Stats::default(), tls: None };
+                // The node's own thread-locals: a key for the image, and the loader's thunk in
+                // every descriptor. The template is in the data mapping once it is copied.
+                if plan.has_tlv() {
+                    let t = plan.tls();
+                    let key = crate::tls::mac::Key::new(data + t.at - plan.text, t.data, t.size, t.align)?;
+                    plan.set_tls(key.thunk() as u64, key.key() as u64);
+                    image.tls = Some(key);
+                }
                 let mut bytes = vec![0u8; plan.size()];
                 let linked = plan.write(text as u64, data as u64, &mut bytes, &mut Live(rt))?;
+                if unwind && linked.stats.no_dwarf > 0 {
+                    return Err(format!("{} function(s) have no unwind information this loader can register: a panic through one could not be caught", linked.stats.no_dwarf));
+                }
                 jit_writable(true);
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), text as *mut u8, plan.text);
                 jit_writable(false);
@@ -991,6 +1233,15 @@ pub mod os {
                         __register_frame((data + fde) as *const u8);
                         image.fdes.push(data + fde);
                     }
+                    image.synthetic = linked.synthetic.0;
+                    for fde in linked.synthetic.1 {
+                        __register_frame(image.synthetic.as_ptr().add(fde));
+                        image.fdes.push(image.synthetic.as_ptr() as usize + fde);
+                    }
+                }
+                if let (Some(key), Some(_)) = (&mut image.tls, &image.stats.pinned) {
+                    // A thread may run a destructor of this node at its exit: the key stays.
+                    key.keep();
                 }
                 Ok(image)
             }
@@ -1013,6 +1264,8 @@ pub mod os {
     impl Drop for Image {
         fn drop(&mut self) {
             if self.stats.pinned.is_some() {
+                // Registered FDEs point into this buffer for the life of the process.
+                std::mem::forget(std::mem::take(&mut self.synthetic));
                 return;
             }
             // SAFETY: the FDEs and mappings are what `load` made. The code range keeps no access,

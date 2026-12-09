@@ -117,7 +117,16 @@ pub trait Host {
     /// The function the image's thread-local accesses call: `__tls_get_addr` (x86-64) or the
     /// TLS descriptor resolver (AArch64).
     fn tls_entry(&mut self) -> u64;
+    /// A place for the image's whole template at one offset from the thread pointer in every
+    /// thread, with the template published; the offset. None: the template goes to
+    /// `tls_template`, and every access keeps its call.
+    fn tls_static(&mut self, _template: &[u8], _align: usize) -> Option<i64> {
+        None
+    }
 }
+
+/// The module word of a pair whose offset is from the thread pointer (see `tls::STATIC`).
+pub const TLS_STATIC: u64 = 1 << 62;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Zone {
@@ -556,7 +565,15 @@ impl<'a> Plan<'a> {
                 template.get_mut(at..at + 8).ok_or("a relocation past its section")?.copy_from_slice(&value.to_le_bytes());
             }
         }
-        let own = (self.tls_size > 0).then(|| host.tls_template(template, self.tls_align));
+        // The static form when the host has a place: every access below is rewritten to the
+        // local-exec form where its sequence is the standard one, and the pairs of the rest give
+        // the same address through the call.
+        let fixed = if self.tls_size > 0 { host.tls_static(&template, self.tls_align) } else { None };
+        let own = match fixed {
+            Some(_) => Some(TLS_STATIC),
+            None => (self.tls_size > 0).then(|| host.tls_template(template, self.tls_align)),
+        };
+        let fixed_or_0 = fixed.unwrap_or(0) as u64;
         let entry = if self.pairs.is_empty() && !self.local_dynamic { 0 } else { host.tls_entry() };
         let pair_len = if self.arch == Arch::X86_64 { 16 } else { 32 };
         let descriptor = |buf: &mut Buf, at: usize, module: u64, offset: u64| -> Result<(), String> {
@@ -573,7 +590,7 @@ impl<'a> Plan<'a> {
         };
         for (target, slot) in &self.pairs {
             let (module, offset) = match (thread_local(*target), *target) {
-                (Some(offset), _) => (own.expect("a template"), offset),
+                (Some(offset), _) => (own.expect("a template"), fixed_or_0.wrapping_add(offset)),
                 // A thread-local of the runtime library (std's own): glibc's pair for it.
                 (None, Target::Outside(n)) => {
                     stats.from_runtime += 1;
@@ -610,10 +627,12 @@ impl<'a> Plan<'a> {
 
         // The relocations.
         let mut stubs_used: HashMap<usize, u64> = HashMap::new();
+        // The call sites of rewritten thread-local sequences: no relocation applies there.
+        let mut rewritten: Vec<(usize, usize)> = Vec::new();
         for (o, object) in objects.iter().enumerate() {
             for r in &object.relas {
                 let section = &object.sections[r.target];
-                if section.zone == Zone::Tls {
+                if section.zone == Zone::Tls || rewritten.contains(&(o, section.at + r.offset)) {
                     continue;
                 }
                 if r.offset + 4 > section.size || section.kind == SHT_NOBITS {
@@ -662,10 +681,11 @@ impl<'a> Plan<'a> {
                         buf.w32(site, fits(s + a - pc, "pc-relative")?)?;
                     }
                     (Arch::X86_64, x64::R_GOTPCREL | x64::R_GOTPCRELX | x64::R_REX_GOTPCRELX) => buf.w32(site, fits((base as usize + self.got_at + self.got[&target] * 8) as i64 + a - pc, "offset table")?)?,
+                    (Arch::X86_64, x64::R_TLSGD | x64::R_TLSLD) if fixed.is_some() && self.x64_le(o, r, &mut buf, site, thread_local(target), fixed.unwrap_or(0), &mut rewritten)? => {}
                     (Arch::X86_64, x64::R_TLSGD) => buf.w32(site, fits(tls_slot(target)? as i64 + a - pc, "thread-local pair")?)?,
                     (Arch::X86_64, x64::R_TLSLD) => buf.w32(site, fits((base as usize + self.ld_at) as i64 + a - pc, "thread-local pair")?)?,
                     (Arch::X86_64, x64::R_DTPOFF32 | x64::R_DTPOFF64) => {
-                        let v = thread_local(target).ok_or_else(|| format!("`{}` is not a thread-local of this image", name_of(target)))? as i64 + a;
+                        let v = thread_local(target).ok_or_else(|| format!("`{}` is not a thread-local of this image", name_of(target)))? as i64 + a + fixed.unwrap_or(0);
                         if r.kind == x64::R_DTPOFF64 {
                             buf.w64(site, v as u64)?
                         } else {
@@ -720,6 +740,7 @@ impl<'a> Plan<'a> {
                         let s = base + (self.got_at + self.got[&target] * 8) as u64;
                         insn(&mut buf, &|i| a64::lo12(i, s), "offset table")?;
                     }
+                    (Arch::Aarch64, aa::TLSDESC_ADR_PAGE21) if fixed.is_some() && (thread_local(target).is_some() || name_of(target) == TLS_MODULE_BASE) && self.a64_le(o, r, &mut buf, site, thread_local(target).map(|v| v as i64 + a), fixed.unwrap_or(0), &mut rewritten)? => {}
                     (Arch::Aarch64, aa::TLSDESC_ADR_PAGE21) => {
                         let s = (tls_slot(target)? as i64 + a) as u64;
                         insn(&mut buf, &|i| a64::adrp(i, s, p), "thread-local descriptor")?;
@@ -729,7 +750,7 @@ impl<'a> Plan<'a> {
                         insn(&mut buf, &|i| a64::lo12(i, s), "thread-local descriptor")?;
                     }
                     (Arch::Aarch64, aa::TLSLD_ADD_DTPREL_HI12 | aa::TLSLD_ADD_DTPREL_LO12_NC) => {
-                        let v = (thread_local(target).ok_or_else(|| format!("`{}` is not a thread-local of this image", name_of(target)))? as i64 + a) as u64;
+                        let v = (thread_local(target).ok_or_else(|| format!("`{}` is not a thread-local of this image", name_of(target)))? as i64 + a + fixed.unwrap_or(0)) as u64;
                         if r.kind == aa::TLSLD_ADD_DTPREL_HI12 {
                             insn(&mut buf, &|i| a64::hi12(i, v), "thread-local offset")?;
                         } else {
@@ -757,7 +778,7 @@ impl<'a> Plan<'a> {
         // An image that can leave code running, or a pointer into itself, stays mapped.
         stats.pinned = (self.tls_size > 0)
             .then(|| "it declares a thread-local, whose destructor can run at any thread's exit".to_string())
-            .or_else(|| resolved.keys().find_map(|n| crate::outlives(outside[*n].0)).map(str::to_string));
+            .or_else(|| resolved.keys().filter_map(|n| crate::outlives(outside[*n].0)).min().map(str::to_string));
         let functions = objects
             .iter()
             .flat_map(|o| o.symbols.iter().map(move |s| (o, s)))
@@ -765,6 +786,95 @@ impl<'a> Plan<'a> {
             .map(|(o, s)| (base + (o.sections[s.shndx as usize].at + s.value) as u64, s.size as u64, s.name.to_string()))
             .collect();
         Ok(Linked { exports, eh_frames, functions, stats })
+    }
+}
+
+impl Plan<'_> {
+    /// Is the relocation at `offset` of object `o`'s section `section` a call of
+    /// `__tls_get_addr`, of kind `kind`.
+    fn tls_call(&self, o: usize, section: usize, offset: usize, kinds: &[u32]) -> bool {
+        let object = &self.objects[o];
+        object.relas.iter().any(|q| {
+            q.target == section
+                && q.offset == offset
+                && kinds.contains(&q.kind)
+                && match self.bound[o][&q.sym] {
+                    Target::Outside(n) => self.outside[n].0 == "__tls_get_addr",
+                    Target::Here(..) => false,
+                }
+        })
+    }
+
+    /// x86-64: rewrite a general-dynamic (`lea x@tlsgd(%rip),%rdi` with prefixes, `call
+    /// __tls_get_addr`, 16 bytes) or local-dynamic (`lea x@tlsld(%rip),%rdi; call
+    /// __tls_get_addr`, 12 bytes) sequence to the local-exec form `ld` writes; `fixed` is the
+    /// block's offset from the thread pointer, `var` the variable's offset in the block (None
+    /// for local-dynamic). False when the bytes are not the standard sequence: it keeps its call.
+    #[allow(clippy::too_many_arguments)]
+    fn x64_le(&self, o: usize, r: &Rela, buf: &mut Buf, site: usize, var: Option<u64>, fixed: i64, rewritten: &mut Vec<(usize, usize)>) -> Result<bool, String> {
+        let section = r.target;
+        let at = self.objects[o].sections[section].at;
+        let calls = [x64::R_PLT32, x64::R_PC32];
+        if r.kind == x64::R_TLSLD {
+            let Some(start) = site.checked_sub(3) else { return Ok(false) };
+            let b = buf.0.get(start..start + 12).ok_or("a relocation past the image")?;
+            if b[..3] != [0x48, 0x8d, 0x3d] || b[7] != 0xe8 || !self.tls_call(o, section, r.offset + 5, &calls) {
+                return Ok(false);
+            }
+            // data16 data16 data16 mov %fs:0, %rax: the block's offsets are added by the
+            // DTPOFF32 fields after it, which hold offsets from the thread pointer.
+            buf.put(start, &[0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0])?;
+            rewritten.push((o, at + r.offset + 5));
+            return Ok(true);
+        }
+        let Some(var) = var else { return Ok(false) };
+        let Some(start) = site.checked_sub(4) else { return Ok(false) };
+        let b = buf.0.get(start..start + 16).ok_or("a relocation past the image")?;
+        if b[..4] != [0x66, 0x48, 0x8d, 0x3d] || b[8..12] != [0x66, 0x66, 0x48, 0xe8] || !self.tls_call(o, section, r.offset + 8, &calls) {
+            return Ok(false);
+        }
+        let Ok(off) = i32::try_from(fixed + var as i64) else { return Ok(false) };
+        // mov %fs:0, %rax; lea off(%rax), %rax
+        buf.put(start, &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80])?;
+        buf.put(start + 12, &off.to_le_bytes())?;
+        rewritten.push((o, at + r.offset + 8));
+        Ok(true)
+    }
+
+    /// AArch64: rewrite a TLS descriptor sequence (`adrp x0; ldr xN, [x0]; add x0, x0; blr xN`)
+    /// to the local-exec form `ld` writes: `movz x0, #hi, lsl 16; movk x0, #lo; nop; nop`, x0
+    /// the variable's offset from the thread pointer (for `_TLS_MODULE_BASE_`, `var` None, the
+    /// block's base: 0, since the DTPREL offsets after it hold the whole offset). False when the
+    /// instructions are not that sequence: it keeps its descriptor.
+    #[allow(clippy::too_many_arguments)]
+    fn a64_le(&self, o: usize, r: &Rela, buf: &mut Buf, site: usize, var: Option<i64>, fixed: i64, rewritten: &mut Vec<(usize, usize)>) -> Result<bool, String> {
+        let section = r.target;
+        let at = self.objects[o].sections[section].at;
+        let ins: Vec<u32> = (0..4).map(|i| buf.r32(site + 4 * i)).collect::<Result<_, _>>()?;
+        let ldr_rt = ins[1] & 31;
+        let standard = ins[0] & 0x9f00_001f == 0x9000_0000
+            && ins[1] & 0xffc0_03e0 == 0xf940_0000
+            && ins[2] & 0xffc0_03ff == 0x9100_0000
+            && ins[3] & 0xffff_fc1f == 0xd63f_0000
+            && (ins[3] >> 5) & 31 == ldr_rt
+            && [(4, aa::TLSDESC_LD64_LO12), (8, aa::TLSDESC_ADD_LO12), (12, aa::TLSDESC_CALL)].iter().all(|(d, k)| self.objects[o].relas.iter().any(|q| q.target == section && q.offset == r.offset + d && q.kind == *k && q.sym == r.sym));
+        if !standard {
+            return Ok(false);
+        }
+        let value = match var {
+            Some(v) => fixed + v,
+            None => 0,
+        };
+        let Ok(v) = u32::try_from(value) else { return Ok(false) };
+        const NOP: u32 = 0xd503_201f;
+        buf.w32(site, 0xd2a0_0000 | ((v >> 16) << 5))?;
+        buf.w32(site + 4, 0xf280_0000 | ((v & 0xffff) << 5))?;
+        buf.w32(site + 8, NOP)?;
+        buf.w32(site + 12, NOP)?;
+        for d in [4, 8, 12] {
+            rewritten.push((o, at + r.offset + d));
+        }
+        Ok(true)
     }
 }
 
@@ -942,9 +1052,14 @@ pub mod os {
         }
     }
 
-    struct Live<'a>(&'a Runtime);
+    struct Live<'a>(&'a Runtime, Option<tls::arena::Place>);
 
     impl Host for Live<'_> {
+        fn tls_static(&mut self, template: &[u8], align: usize) -> Option<i64> {
+            let (place, offset) = tls::arena::place(template, align)?;
+            self.1 = Some(place);
+            Some(offset as i64)
+        }
         fn find(&mut self, name: &str) -> Option<(u64, bool)> {
             self.0.find(name).map(|(a, r)| (a as u64, r))
         }
@@ -970,6 +1085,8 @@ pub mod os {
         /// The runtime's count of the threads this image started (feature `counted-threads` of
         /// the runtime): its id, and the runtime's `goofi_rt_image_live` and `_remove`.
         counted: Option<(u64, extern "C" fn(u64) -> usize, extern "C" fn(u64))>,
+        /// The place of the image's own thread-locals in the static arena, if it has one.
+        tls: Option<tls::arena::Place>,
     }
 
     // The mapping is plain memory; what runs in it is the caller's contract.
@@ -1064,10 +1181,12 @@ pub mod os {
             let len = plan.size();
             let base = map(rt, len)?;
             // From here a failure drops `image`, which gives the mapping back.
-            let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default(), counted: None };
+            let mut image = Image { base, len, eh_frames: Vec::new(), exports: HashMap::new(), stats: Stats::default(), counted: None, tls: None };
             // SAFETY: `base` is `len` fresh, zeroed, writable bytes that only this function knows.
             let bytes = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
-            let linked = plan.write(base as u64, bytes, &mut Live(rt))?;
+            let mut live = Live(rt, None);
+            let linked = plan.write(base as u64, bytes, &mut live)?;
+            image.tls = live.1;
             image.exports = linked.exports;
             image.stats = linked.stats;
             // Seal: code is never writable and executable at once.
@@ -1101,6 +1220,21 @@ pub mod os {
         /// The address of a global symbol the image defines.
         pub fn symbol(&self, name: &str) -> Option<*const u8> {
             self.exports.get(name).map(|a| *a as *const u8)
+        }
+
+        /// Make the node's thread-local data of the calling thread ready: once on each thread
+        /// that existed before `load` (the loading thread and every thread made later are
+        /// ready already), before node code runs on it. One comparison when it is ready.
+        pub fn enter(&self) {
+            if let Some(p) = &self.tls {
+                p.enter();
+            }
+        }
+
+        /// Does the image reach its own thread-locals at a fixed offset from the thread pointer
+        /// (the local-exec form), rather than through a call.
+        pub fn tls_static(&self) -> bool {
+            self.tls.is_some()
         }
 
         pub fn stats(&self) -> &Stats {

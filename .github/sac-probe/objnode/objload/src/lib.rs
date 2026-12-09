@@ -20,7 +20,7 @@ pub mod elf;
 pub mod macho;
 pub mod trace;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod tls;
 
 #[cfg(target_os = "linux")]

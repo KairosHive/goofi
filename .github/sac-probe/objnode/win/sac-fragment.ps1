@@ -34,7 +34,8 @@
 #                                              environment 1.0; threads 5050.0; time 1.0; stdio 1.0 after "uses stdio")
 #     [objnode: grant all, the control that uses hooks|global|exit] x5 exit=0 :: REFUSED: the node asks for C,
 #                                              which no grant holds (...)
-#     [objnode: REFUSAL own thread_local]      x5 exit=1 :: FAILED: the link in memory: the object has section `.tls$` ...
+#     [objnode: own thread_local, native TLS]  x5 exit=0 :: linked N object(s): ... a[...] -> [1001.0]; ... b[1.0] -> [1008.0] :: unloaded
+#                                              (r4/S: linked in the runtime's arena; before r4 a REFUSAL)
 #     [objnode: own thread_local, emulated TLS] x5 exit=0 :: linked N object(s): ... a[...] -> [1001.0]; ... b[1.0] -> [1008.0] :: unloaded
 #     [objnode: host built with Control Flow Guard ...] x5 exit=0 :: the same answer as the plain host
 #     [objnode: a node with writable statics]  x5 exit=0 :: ... a[...] -> [2001.0, 4.0, 9.0]; ... b[1.0] -> [2008.0, 15.0, 9.0] :: unloaded
@@ -52,6 +53,10 @@
 #                                              line is printed before the node runs: the policy, the
 #                                              answer to this process and to the second process. If
 #                                              the node's answer follows, the remedy works
+#     [... the catch in the runtime library (r4/S)] x5 exit=0 :: the same answer as the plain host:
+#                                              the SDK's one `catch` is in probe_rt.dll. The objects
+#                                              keep the 2 continuations of std's thread start, which
+#                                              run only when a thread of the node panics
 #     [objnode: mitigation BlockDynamicCode: ...] x5 exit=1 :: FAILED: the link in memory: VirtualProtect ...
 #   If the proposed path fails, the line names the step:
 #     "REFUSED :: ..."                          Windows did not start rustc.exe or objhost.exe at all
@@ -205,8 +210,7 @@ debug = false
 panic = "unwind"
 [workspace]
 "@
-        Copy-Item "$objnodeSrc\rt\src\emutls.rs" "$objnode\goofi-rt\src" -Force
-        Copy-Item "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
+        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs", "$objnodeSrc\rt\src\arena.rs" "$objnode\goofi-rt\src" -Force
         Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
         (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
         $env:RUSTFLAGS = '-C target-feature=+crt-static'
@@ -252,10 +256,39 @@ function ObjNode-Run([string]$when) {
     Five 'objnode: one rustc call: an object for another build of the runtime' { ObjNode-Build "$objnodeSrc\node\probestale_wrap.rs" 'probestale' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probestale" }
     Five 'objnode: BROKEN object of another build of the runtime (refused by its tag)' { & $hostExe obj $rt "$objnode\$when-probestale" }
     Five 'objnode: one rustc call: a node with its own thread_local' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls" }
-    Five 'objnode: REFUSAL own thread_local (not linked on Windows yet)' { & $hostExe obj $rt "$objnode\$when-probetls" }
+    Five 'objnode: own thread_local, native TLS (r4/S: linked; before r4 a REFUSAL)' { & $hostExe obj $rt "$objnode\$when-probetls" }
     # The same node with the emulated TLS model: no `.tls$` section, one call into the runtime.
     Five 'objnode: one rustc call: own thread_local, emulated TLS' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls-emu" @('-Z', 'tls-model=emulated') }
     Five 'objnode: own thread_local, emulated TLS' { & $hostExe obj $rt "$objnode\$when-probetls-emu" }
+    # ---- r4/S begin: a node's own thread_local in the native model ----
+    # ProbeTlsNative has a const, a lazy and a destructor thread_local!; the host makes two
+    # instances, and an input of 1 runs `touch` on a new thread. The access is the compiler's own
+    # inline sequence (`_tls_index`, the TEB's array, a SECREL offset); `_tls_index` holds the
+    # runtime DLL's index and the offsets point into its arena (`goofi_rt_tls_arena`). EXPECTED,
+    # the same in both models, x5 exit=0:
+    #   ... :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [1001.0, 4.0]; a[1.0] -> [1001.0, 4.0, 7.0];
+    #   a[0.0, 0.5, 1.0, 2.0] -> [1002.0, 5.0]; a[2.0] -> [1002.0, 7.0]; a[3.0] -> [1002.0, 7.0];
+    #   a[3.0] -> [1002.0, 7.0]; b[0.0, 3.0] -> [1003.0, 6.0]; b[1.0] -> [1001.0, 4.0, 14.0] :: unloaded
+    # `[1001.0, 4.0, 7.0]`: the new thread starts at the initial values (1000 + 1, "tls" + "!"),
+    # and its destructor ran at its exit (+7); `b[1.0]`: a second new thread, 14. Other answers:
+    #   "... the runtime library has no thread-local arena"   a probe_rt.dll without rt/src/arena.rs
+    #   "... has no room for the node's N bytes"                the 16 KiB arena is full
+    #   "... is not inside its thread-local block"             the DLL's TLS directory is not as read
+    #   exit=-1073741819 at `a[1.0]`: the new thread's block was not filled (the `.CRT$XLC` callback)
+    Five 'objnode: one rustc call: own thread_local, native model, three forms' { ObjNode-Build "$objnodeSrc\node\probetlsnative_wrap.rs" 'probetlsnative' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetlsnative" }
+    Five 'objnode: own thread_local, native model: two instances, a new thread, destructors' { & $hostExe obj $rt "$objnode\$when-probetlsnative" }
+    Five 'objnode: one rustc call: own thread_local, three forms, emulated TLS' { ObjNode-Build "$objnodeSrc\node\probetlsnative_wrap.rs" 'probetlsnative' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetlsnative-emu" @('-Z', 'tls-model=emulated') }
+    Five 'objnode: own thread_local, emulated model: two instances, a new thread, destructors' { & $hostExe obj $rt "$objnode\$when-probetlsnative-emu" }
+    # The probe node with `export_guarded!`: the SDK's `catch` is `probe_sdk::guard`, code of
+    # probe_rt.dll, so a caught panic continues in a signed image. The dry link (r4/S scheck, with
+    # `-Z ehcont-guard`) counts the objects' catch continuations: the probe node 4 (the SDK's 2, and
+    # 2 of std's thread spawn, which the node instantiates), the same node guarded 2 (std's), a
+    # node with no thread 1 and guarded 0. EXPECTED x5 exit=0, the answer of the plain probe node;
+    # under shadow stacks see `$cases`. If that line ends with -1073740791 too, build probe_rt.dll
+    # with `-Z ehcont-guard`, so that its own continuation is in its table.
+    Five 'objnode: one rustc call: the probe node, catch in the runtime library' { ObjNode-Build "$objnodeSrc\node\probeguard_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probeguard" }
+    Five 'objnode: the probe node, catch in the runtime library' { & $hostExe obj $rt "$objnode\$when-probeguard" }
+    # ---- r4/S end ----
 
     # A node with writable statics: data the loader maps writable beside the read-only data.
     Five 'objnode: one rustc call: a node with writable statics' { ObjNode-Build "$objnodeSrc\node\probestatic_wrap.rs" 'probestatic' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probestatic" }
@@ -292,6 +325,7 @@ function ObjNode-Run([string]$when) {
         # same objects, with the addresses registered by a second process before the node runs.
         Five "objnode: ${tag}: the shadow stack policy of the process" { & $exe shadow }
         Five "objnode: ${tag}: objects with the table, registered by a second process" { & $exe obj-helper $rt "$objnode\$when-probe-ehcont" }
+        Five "objnode: ${tag}: the catch in the runtime library (r4/S)" { & $exe obj $rt "$objnode\$when-probeguard" }
     }
     & $cases $hostExe 'no mitigation'
     if (Test-Path "$objnode\bin\objhost-cet.exe") {

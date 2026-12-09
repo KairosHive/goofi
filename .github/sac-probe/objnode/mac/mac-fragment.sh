@@ -130,7 +130,7 @@ done
 h="$objdir/objhost-jit"
 five 'objnode jit: BROKEN no unwind registration (a panic cannot be caught)' "$h" obj-no-unwind "$objrt" "$objdir/probe"
 five 'objnode jit: BROKEN object of another build of the runtime (refused by its tag)' "$h" obj "$objrt" "$objdir/probestale"
-five 'objnode jit: REFUSAL own thread_local, native TLS (Mach-O: not linked)' "$h" obj "$objrt" "$objdir/probetls"
+five 'objnode jit: own thread_local, native TLS (r4/S: linked; before r4 a REFUSAL)' "$h" obj "$objrt" "$objdir/probetls"
 five 'objnode jit: own thread_local, emulated TLS' "$h" obj "$objrt" "$objdir/probetls-emu"
 # The capability gate (objload::caps): one control node for each class. Without its grant the
 # node is refused before any memory is mapped; with it the node runs. No grant holds `hooks`,
@@ -141,6 +141,54 @@ for objuse in files:files network:network processes:processes environment:enviro
     five "objnode jit: grant none, the control that uses $objclass" "$h" grant none "$objrt" "$objdir/uses-$objclass"
     five "objnode jit: grant ${objuse#*:}, the control that uses $objclass" "$h" grant "${objuse#*:}" "$objrt" "$objdir/uses-$objclass"
 done
+# ---- r4/S begin: a node's own thread_local in the native model; a panic through compact-only frames ----
+# ProbeTlsNative has a const, a lazy and a destructor thread_local!; the host makes two instances,
+# and an input of 1 runs `touch` on a new thread. Each `__thread_vars` descriptor gets the loader's
+# thunk (dyld's fast path: the key's slot in the thread's TSD, then the offset) and a pthread key
+# of the image's own; a thread's block is made at its first access. EXPECTED, the same in both
+# models, x5 exit=0 (the line before it, ProbeTls in the native model, answers as the emulated one):
+#   ... :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [1001.0, 4.0]; a[1.0] -> [1001.0, 4.0, 7.0];
+#   a[0.0, 0.5, 1.0, 2.0] -> [1002.0, 5.0]; a[2.0] -> [1002.0, 7.0]; a[3.0] -> [1002.0, 7.0];
+#   a[3.0] -> [1002.0, 7.0]; b[0.0, 3.0] -> [1003.0, 6.0]; b[1.0] -> [1001.0, 4.0, 14.0] :: unloaded
+# `[1001.0, 4.0, 7.0]`: the new thread starts at the initial values and its destructor ran at its
+# exit (+7). exit=138 or 139 at `a[0.0, ...]`: the thunk or the descriptors are wrong.
+objbuild_compact() {
+    # objbuild without `--emit-dwarf-unwind=always`: Apple's default, compact unwind alone where it
+    # says everything. The loader writes an FDE from each such encoding (arm64 frame and
+    # frameless modes) and refuses an image with a function it cannot cover.
+    local wrapper="$1" name="$2" dir="$3"
+    shift 3
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    if grep -q probe_rt_tag_BUILD "$wrapper"; then
+        objtagged "$wrapper" "$dir.wrap.rs"
+        wrapper="$dir.wrap.rs"
+    fi
+    env -i HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent RUSTC_BOOTSTRAP=1 \
+        "$objsysroot/bin/rustc" --edition 2021 --crate-name "$name" --crate-type cdylib --emit=obj \
+        -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 "$@" \
+        --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" --out-dir "$dir" "$wrapper" || return
+    printf '%s object files, %s other files\n' "$(ls "$dir"/*.o | wc -l | tr -d ' ')" "$(ls "$dir" | grep -cv '\.o$')"
+}
+five 'objnode: one rustc call: own thread_local, native model, three forms' objbuild "$objsrc/node/probetlsnative_wrap.rs" probetlsnative "$objdir/probetlsnative"
+five 'objnode jit: own thread_local, native model: two instances, a new thread, destructors' "$h" obj "$objrt" "$objdir/probetlsnative"
+five 'objnode: one rustc call: own thread_local, three forms, emulated TLS' objbuild "$objsrc/node/probetlsnative_wrap.rs" probetlsnative "$objdir/probetlsnative-emu" -Z tls-model=emulated
+five 'objnode jit: own thread_local, emulated model: two instances, a new thread, destructors' "$h" obj "$objrt" "$objdir/probetlsnative-emu"
+# ProbeCompact: `relay` keeps a frame record and saves nothing else, so on arm64 it has compact
+# unwind (0x04000000) and no FDE; the panic in `boom` crosses it. The dry link (r4/S scheck) gives
+# 1 synthetic FDE on arm64 and 0 on x86-64, whose compiler writes FDEs for all of this node.
+# EXPECTED, x5 exit=0:
+#   linked 5 object(s): ... :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [1.0];
+#   a[1.0] -> Err("panic: boom through a compact-only frame"); a[0.0, 0.5, 1.0, 2.0] -> [1.0];
+#   a[2.0] -> Err(...); a[3.0] -> Err(...); a[3.0] -> Err(...); b[0.0, 3.0] -> [1.0];
+#   b[1.0] -> Err("panic: boom through a compact-only frame") :: unloaded
+# The BROKEN variant: no unwind registration, so the first panic ends the process (exit=134).
+# "FAILED: ... N function(s) have no unwind information this loader can register": the refusal
+# that replaces a silent abort (a mode with no DWARF form, a personality, or x86-64).
+five 'objnode: one rustc call: a panic through compact-only frames (no --emit-dwarf-unwind)' objbuild_compact "$objsrc/node/probecompact_wrap.rs" probecompact "$objdir/probecompact"
+five 'objnode jit: a panic through compact-only frames is caught' "$h" obj "$objrt" "$objdir/probecompact"
+five 'objnode jit: BROKEN compact-only frames, no unwind registration' "$h" obj-no-unwind "$objrt" "$objdir/probecompact"
+# ---- r4/S end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

@@ -51,6 +51,78 @@ pub unsafe extern "C" fn call<N: Node>(node: *mut c_void, input: *const f32, len
     }
 }
 
+// ---- r4/S begin: the catch in the runtime library ----
+// Windows with shadow stacks ends a process that continues after a `catch` at an address no
+// image owns (probe run 17: 0xC0000409, with or without a registered table). `guard` is not
+// generic, so its code, and the one `catch` of a call, are in the runtime DLL, a signed image;
+// the generic glue below runs the node through a callback that has no `catch`. A panic still
+// runs the node's cleanups (drops) in the object: the frame handler calls them as functions and
+// they return, so no continuation is in loader memory.
+
+/// Run `f(data)`; a panic it raises is caught HERE, in the runtime library, and answered as its
+/// message.
+///
+/// # Safety
+/// `f` may be called with `data`.
+#[inline(never)]
+pub unsafe fn guard(f: unsafe fn(*mut c_void), data: *mut c_void) -> Result<(), String> {
+    // SAFETY: the caller's contract for `f` and `data`.
+    catch_unwind(AssertUnwindSafe(|| unsafe { f(data) })).map_err(message)
+}
+
+/// [`create`] with its `catch` in the runtime library.
+///
+/// # Safety
+/// The entry of a vtable: called by the host with no argument.
+pub unsafe extern "C" fn create_guarded<N: Node>() -> *mut c_void {
+    unsafe fn make<N: Node>(out: *mut c_void) {
+        *out.cast::<*mut N>() = Box::into_raw(Box::new(N::default()));
+    }
+    let mut node: *mut N = std::ptr::null_mut();
+    match guard(make::<N>, (&mut node as *mut *mut N).cast()) {
+        Ok(()) => node.cast(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// [`call`] with its `catch` in the runtime library.
+///
+/// # Safety
+/// `node` is a live pointer of `create_guarded::<N>`, `input` is `len` values, `give` takes `reply`.
+pub unsafe extern "C" fn call_guarded<N: Node>(node: *mut c_void, input: *const f32, len: usize, reply: *mut c_void, give: Give) {
+    struct Frame<'a, N> {
+        node: &'a mut N,
+        input: &'a [f32],
+        out: Vec<f32>,
+    }
+    unsafe fn run<N: Node>(frame: *mut c_void) {
+        let frame = &mut *frame.cast::<Frame<N>>();
+        frame.out = frame.node.process(frame.input);
+    }
+    let mut frame = Frame { node: &mut *node.cast::<N>(), input: std::slice::from_raw_parts(input, len), out: Vec::new() };
+    match guard(run::<N>, (&mut frame as *mut Frame<N>).cast()) {
+        Ok(()) => give(reply, 0, frame.out.as_ptr().cast(), frame.out.len() * 4),
+        Err(text) => give(reply, 1, text.as_ptr(), text.len()),
+    }
+}
+
+/// [`export!`] with the `catch` of every entry in the runtime library.
+#[macro_export]
+macro_rules! export_guarded {
+    ($node:ty) => {
+        #[no_mangle]
+        pub extern "C" fn probe_node() -> *const $crate::VTable {
+            static TABLE: $crate::VTable = $crate::VTable { create: $crate::create_guarded::<$node>, destroy: $crate::destroy::<$node>, call: $crate::call_guarded::<$node> };
+            &TABLE
+        }
+        #[no_mangle]
+        pub extern "C" fn probe_version() -> u32 {
+            $crate::VERSION
+        }
+    };
+}
+// ---- r4/S end ----
+
 /// Plain code of the runtime library that a node object calls.
 pub fn message(payload: Box<dyn Any + Send>) -> String {
     match payload.downcast::<String>() {

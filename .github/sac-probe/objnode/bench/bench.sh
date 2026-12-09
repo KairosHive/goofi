@@ -126,7 +126,7 @@ debug = false
 panic = "unwind"
 [workspace]
 EOF
-    cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$BENCH_WORK/rt/src/"
+    cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$bench_dir/../win/rt/src/arena.rs" "$BENCH_WORK/rt/src/"
     cp "$bench_dir/../win/rt/build.rs" "$BENCH_WORK/rt/"
     sed 's/^pub extern crate probe_sdk;$/pub extern crate goofi_core;\npub extern crate goofi_sdk;\npub extern crate libm;\npub extern crate realfft;\npub extern crate rustfft;/' \
         "$bench_dir/../win/rt/src/lib.rs" >"$BENCH_WORK/rt/src/lib.rs"

@@ -32,6 +32,7 @@ const REL_ADDR32: u16 = 2;
 const REL_ADDR32NB: u16 = 3;
 const REL_REL32: u16 = 4;
 const REL_REL32_5: u16 = 9;
+const REL_SECREL: u16 = 0xb;
 
 mod arm {
     pub const ABSOLUTE: u16 = 0;
@@ -42,6 +43,10 @@ mod arm {
     pub const REL21: u16 = 5;
     pub const PAGEOFFSET_12A: u16 = 6;
     pub const PAGEOFFSET_12L: u16 = 7;
+    pub const SECREL: u16 = 8;
+    pub const SECREL_LOW12A: u16 = 9;
+    pub const SECREL_HIGH12A: u16 = 0xa;
+    pub const SECREL_LOW12L: u16 = 0xb;
     pub const ADDR64: u16 = 0xe;
     pub const BRANCH19: u16 = 0xf;
     pub const BRANCH14: u16 = 0x10;
@@ -68,6 +73,9 @@ enum Zone {
     Ro,
     Pdata,
     Rw,
+    /// A node's own thread-local data (`.tls$`): its template lies in the read-only zone, and
+    /// each thread's copy in the runtime library's arena (see `Plan::set_tls`).
+    Tls,
 }
 
 struct Section<'a> {
@@ -151,8 +159,8 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
             Zone::Skip
         } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
             return Err(format!("the object has section `{name}`: code that runs at load is refused"));
-        } else if name.starts_with(".tls") {
-            return Err(format!("the object has section `{name}`: a `thread_local!` of the node's own is not supported on Windows yet"));
+        } else if name == ".tls" || name.starts_with(".tls$") {
+            Zone::Tls
         } else if name == ".pdata" || name.starts_with(".pdata$") {
             Zone::Pdata
         } else if flags & (SCN_CODE | SCN_EXECUTE) != 0 {
@@ -215,7 +223,21 @@ pub struct Plan<'a> {
     stub_base: usize,
     slot_base: usize,
     pdata: (usize, usize),
+    /// The thread-local template: offset in the image, size, alignment. Size 0: none.
+    tls: (usize, usize, usize),
+    /// Where the image's `_tls_index` lives (4 bytes in the read-only zone), when it names it.
+    tls_index_at: Option<usize>,
+    /// Set by `set_tls`: the TLS index of the runtime library, and the offset of this image's
+    /// thread-local data in that library's per-thread block.
+    tls_place: Option<(u32, u64)>,
 }
+
+/// The name rustc's thread-local access reads for the module's TLS index.
+const TLS_INDEX: &str = "_tls_index";
+
+/// The most alignment a node's thread-local data may ask for: what Windows gives a module's
+/// per-thread block (a heap block), and so the runtime's arena.
+pub const TLS_ALIGN: usize = 16;
 
 /// The image after relocation: where the entry symbols are and what to protect and register.
 pub struct Linked {
@@ -256,6 +278,9 @@ impl<'a> Plan<'a> {
             if symbol.section != 0 || !matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) || defs.contains_key(symbol.name) {
                 continue;
             }
+            if symbol.name == TLS_INDEX {
+                continue;
+            }
             let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
             if !list.contains(&symbol.name) {
                 list.push(symbol.name);
@@ -282,12 +307,42 @@ impl<'a> Plan<'a> {
         if cursor != pdata_base + pdata.1 * pdata_len {
             return Err("the unwind sections do not pack into one table".into());
         }
+        // The thread-local template: every `.tls$` section, side by side, as a linker joins them
+        // into the image's `.tls`. Its offsets are the `SECREL` values relative to its start.
+        let tls_align = objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone == Zone::Tls).map(|s| s.align).max().unwrap_or(1);
+        if tls_align > TLS_ALIGN {
+            return Err(format!("the node's thread-local data asks for alignment {tls_align}; Windows gives {TLS_ALIGN}"));
+        }
+        let tls_base = up(cursor, TLS_ALIGN);
+        cursor = tls_base;
+        place(&mut objects, Zone::Tls, &mut cursor);
+        let tls = (tls_base, cursor - tls_base, tls_align);
+        let names_index = objects.iter().flat_map(|o| o.symbols.iter().flatten()).any(|s| s.section == 0 && s.name == TLS_INDEX);
+        let tls_index_at = names_index.then(|| up(cursor, 4));
+        if let Some(at) = tls_index_at {
+            cursor = at + 4;
+        }
         let slot_base = up(cursor, 8);
         let ro = up(slot_base + slots.len() * 8, PAGE) - text;
         cursor = text + ro;
         place(&mut objects, Zone::Rw, &mut cursor);
         let rw = up(cursor, PAGE) - text - ro;
-        Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata })
+        Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata, tls, tls_index_at, tls_place: None })
+    }
+
+    /// The thread-local data the objects declare: (offset of the template in the image, size,
+    /// alignment). Size 0 when they declare none.
+    pub fn tls(&self) -> (usize, usize, usize) {
+        self.tls
+    }
+
+    /// Where the node's thread-local data lives for each thread: `index` is the runtime
+    /// library's TLS index (what Windows wrote to that library's `_tls_index`), `offset` the
+    /// place of this image's data in the library's per-thread block. The node's own access
+    /// sequence (`_tls_index`, the TEB's thread-local array, a `SECREL` offset) then reads the
+    /// runtime's block unchanged, at the cost of a library's thread-local.
+    pub fn set_tls(&mut self, index: u32, offset: u64) {
+        self.tls_place = Some((index, offset));
     }
 
     /// Bytes of the whole image.
@@ -319,7 +374,33 @@ impl<'a> Plan<'a> {
         if image.len() != self.size() {
             return Err("the image buffer has the wrong length".into());
         }
-        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, got_slots: self.slots.len(), unwind_entries: self.pdata.1, ..Stats::default() };
+        let mut stats = Stats { text: self.text, ro: self.ro, rw: self.rw, got_slots: self.slots.len(), unwind_entries: self.pdata.1, tls: self.tls.1, ..Stats::default() };
+        let tls_place = match (self.tls.1 > 0 || self.tls_index_at.is_some(), self.tls_place) {
+            (false, _) => None,
+            (true, Some(place)) => Some(place),
+            (true, None) => return Err("the node has thread-local data of its own and no place for it was set (`Plan::set_tls`)".into()),
+        };
+        if let (Some(at), Some((index, _))) = (self.tls_index_at, tls_place) {
+            image[at..at + 4].copy_from_slice(&index.to_le_bytes());
+        }
+        // A `SECREL` value: the offset of a thread-local symbol in the runtime's block.
+        let secrel = |object: &Object, symbol: &Symbol| -> Result<u64, String> {
+            let s = if symbol.class == CLASS_EXTERNAL {
+                let (oo, ss) = *self.defs.get(symbol.name).ok_or_else(|| format!("`{}` is not defined", symbol.name))?;
+                let o = &self.objects[oo];
+                let s = o.symbols[ss].as_ref().ok_or("a definition names no symbol")?;
+                (&o.sections[s.section as usize - 1], s.value)
+            } else if symbol.section > 0 {
+                (&object.sections[symbol.section as usize - 1], symbol.value)
+            } else {
+                return Err(format!("a section-relative relocation against `{}`, which is not thread-local data", symbol.name));
+            };
+            if s.0.zone != Zone::Tls {
+                return Err(format!("a section-relative relocation against `{}` in `{}`, which is not thread-local data", symbol.name, s.0.name));
+            }
+            let (_, offset) = tls_place.ok_or("a thread-local relocation without a place")?;
+            Ok(offset + (s.0.at - self.tls.0) as u64 + s.1 as u64)
+        };
         for section in self.objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone != Zone::Skip) {
             stats.sections += 1;
             if let Some(data) = section.data {
@@ -370,6 +451,55 @@ impl<'a> Plan<'a> {
 
                     // The symbol, through a weak external's fallback when nothing defines it.
                     let mut symbol = object.symbols.get(index).and_then(Option::as_ref).ok_or("a relocation names no symbol")?;
+
+                    // A node's own thread-local: its offset in the runtime's per-thread block.
+                    let is_secrel = match self.arch {
+                        Arch::X86_64 => kind == REL_SECREL,
+                        Arch::Aarch64 => matches!(kind, arm::SECREL | arm::SECREL_LOW12A | arm::SECREL_HIGH12A | arm::SECREL_LOW12L),
+                    };
+                    if is_secrel {
+                        let value = secrel(object, symbol)?;
+                        let old = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
+                        let new = match kind {
+                            // `add32` of lld: the field holds the addend.
+                            REL_SECREL if self.arch == Arch::X86_64 => u32::try_from(value + old as u64).map_err(|_| "a thread-local offset beyond 4 GiB")?,
+                            arm::SECREL => u32::try_from(value + old as u64).map_err(|_| "a thread-local offset beyond 4 GiB")?,
+                            // The immediate of `add` already there is the addend (lld `applyArm64Imm`).
+                            arm::SECREL_LOW12A => (old & !(0xfff << 10)) | ((((old >> 10) & 0xfff) as u64 + (value & 0xfff)) as u32 & 0xfff) << 10,
+                            arm::SECREL_HIGH12A => {
+                                let hi = (value + ((old >> 10) & 0xfff) as u64) >> 12;
+                                if hi > 0xfff {
+                                    return Err(format!("the thread-local `{}` lies beyond 16 MiB in the block", symbol.name));
+                                }
+                                (old & !(0xfff << 10)) | (hi as u32) << 10
+                            }
+                            // A load or store: the immediate is scaled by the access size.
+                            _ => {
+                                let scale = (old >> 30) + if old & 0x0480_0000 == 0x0480_0000 { 4 } else { 0 };
+                                let low = value & 0xfff;
+                                if low & ((1 << scale) - 1) != 0 {
+                                    return Err(format!("the thread-local `{}` is misaligned for its load", symbol.name));
+                                }
+                                let imm = ((old >> 10) & 0xfff) as u64 + (low >> scale);
+                                (old & !(0xfff << 10)) | ((imm as u32 & (0xfff >> scale)) << 10)
+                            }
+                        };
+                        image[site..site + 4].copy_from_slice(&new.to_le_bytes());
+                        relocations += 1;
+                        continue;
+                    }
+                    // Any other relocation against thread-local data would name the template, not
+                    // the thread's copy.
+                    if symbol.section > 0 {
+                        let s = if symbol.class == CLASS_EXTERNAL {
+                            self.defs.get(symbol.name).and_then(|&(oo, ss)| Some(&self.objects[oo].sections[self.objects[oo].symbols[ss].as_ref()?.section as usize - 1]))
+                        } else {
+                            object.sections.get(symbol.section as usize - 1)
+                        };
+                        if s.is_some_and(|s| s.zone == Zone::Tls) && section.zone != Zone::Skip {
+                            return Err(format!("relocation type {kind:#x} against the thread-local `{}`: only a section-relative offset can name it", symbol.name));
+                        }
+                    }
                     let target = loop {
                         if symbol.section > 0 {
                             // A global takes the first definition among the objects; a local is its own.
@@ -390,6 +520,9 @@ impl<'a> Plan<'a> {
                         }
                         if symbol.name == "__ImageBase" {
                             break Target::Inside(base);
+                        }
+                        if symbol.name == TLS_INDEX {
+                            break Target::Inside(base + self.tls_index_at.ok_or("`_tls_index` without its slot")? as u64);
                         }
                         if let Some(&(oo, ss)) = self.defs.get(symbol.name) {
                             break Target::Inside(self.inside(base, oo, ss)?);
@@ -537,6 +670,10 @@ impl<'a> Plan<'a> {
 
         let mut exports = HashMap::new();
         for (name, &(o, s)) in &self.defs {
+            let in_tls = self.objects[o].symbols[s].as_ref().is_some_and(|sym| self.objects[o].sections[sym.section as usize - 1].zone == Zone::Tls);
+            if in_tls {
+                continue;
+            }
             if let Ok(addr) = self.inside(base, o, s) {
                 exports.insert(name.to_string(), addr);
             }
@@ -551,7 +688,7 @@ impl<'a> Plan<'a> {
         ehcont.dedup();
         stats.relocations = relocations;
         stats.stubs = stubs.iter().flatten().count();
-        stats.pinned = self.outside.iter().chain(&self.slots).find_map(|n| crate::outlives(n)).map(str::to_string);
+        stats.pinned = self.outside.iter().chain(&self.slots).filter_map(|n| crate::outlives(n)).min().map(str::to_string);
         Ok(Linked { exports, pdata: self.pdata, ehcont, stats })
     }
 }
@@ -613,6 +750,8 @@ pub mod os {
         /// Libraries of Windows itself, loaded from System32 alone: the C runtime for the math
         /// functions, and the two that hold the system functions std's inline code calls.
         system: Vec<usize>,
+        /// The runtime library's thread-local arena, when it has one.
+        arena: Option<crate::tls::win::Arena>,
     }
 
     impl Runtime {
@@ -622,7 +761,7 @@ pub mod os {
                 // SAFETY: a NUL-terminated name, searched in System32 alone.
                 unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
             });
-            let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect() };
+            let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None };
             for path in paths {
                 let full = std::path::absolute(path.as_ref()).map_err(|e| e.to_string())?;
                 let wide: Vec<u16> = full.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -640,6 +779,9 @@ pub mod os {
                     let lookup = GetProcAddress(module, c"goofi_rt_c_symbol".as_ptr().cast());
                     if !lookup.is_null() {
                         rt.lookup = Some(std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const u8) -> *const c_void>(lookup));
+                    }
+                    if rt.arena.is_none() {
+                        rt.arena = crate::tls::win::Arena::open(base, &|name| GetProcAddress(module, name.as_ptr().cast()) as usize)?;
                     }
                 }
             }
@@ -756,6 +898,8 @@ pub mod os {
         ehcont: (Vec<u64>, Option<u32>),
         exports: HashMap<String, u64>,
         stats: Stats,
+        /// The image's place in the runtime's thread-local arena.
+        tls: Option<crate::tls::win::Place>,
     }
 
     // SAFETY: the image is immutable after `load`; the pointers it gives are plain addresses.
@@ -771,7 +915,7 @@ pub mod os {
         /// `load`, with the unwind table left out when `unwind` is false: the broken variant of
         /// the panic test, in which Windows cannot walk the node's frames.
         pub fn load_with(objects: &[&[u8]], rt: &Runtime, unwind: bool) -> Result<Image, String> {
-            let plan = Plan::new(objects)?;
+            let mut plan = Plan::new(objects)?;
             let here = if cfg!(target_arch = "aarch64") { crate::Arch::Aarch64 } else { crate::Arch::X86_64 };
             if plan.arch != here {
                 return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
@@ -780,7 +924,22 @@ pub mod os {
             if len != plan.size() {
                 return Err("the objects hold no code or data".into());
             }
-            let base = reserve(rt, len)?;
+            // The node's own thread-locals: a place in the runtime's arena, before the link.
+            let (tls_at, tls_size, tls_align) = plan.tls();
+            let mut place = None;
+            if tls_size > 0 {
+                let arena = rt.arena.as_ref().ok_or("the node declares thread-local data of its own and the runtime library has no thread-local arena (`goofi_rt_tls_arena`)")?;
+                let p = arena.reserve(tls_size, tls_align)?;
+                plan.set_tls(arena.index, p.block_offset());
+                place = Some(p);
+            }
+            let base = match reserve(rt, len) {
+                Ok(base) => base,
+                Err(e) => {
+                    drop(place);
+                    return Err(e);
+                }
+            };
             // SAFETY: `base` is `len` fresh bytes, committed, zeroed and writable, that only this
             // function knows. The protections are set before any pointer into them leaves.
             unsafe {
@@ -792,6 +951,10 @@ pub mod os {
                         return Err(e);
                     }
                 };
+                // Every thread made from now on starts with the template; this one gets it now.
+                if let Some(p) = &mut place {
+                    p.publish(base + tls_at);
+                }
                 let mut old = 0u32;
                 let mut protect = |at: usize, size: usize, how: u32| size == 0 || VirtualProtect((base + at) as *mut c_void, size, how, &mut old) != 0;
                 if !protect(0, plan.text, PAGE_EXECUTE_READ) || !protect(plan.text, plan.ro, PAGE_READONLY) {
@@ -810,7 +973,20 @@ pub mod os {
                 }
                 // A refusal is kept, not returned: a process without shadow stacks needs none of it.
                 let refused = if unwind { eh_targets(&linked.ehcont, true).err() } else { None };
-                Ok(Image { base, len, table, ehcont: (linked.ehcont, refused), exports: linked.exports, stats: linked.stats })
+                if let (Some(p), Some(_)) = (&mut place, &linked.stats.pinned) {
+                    // A thread may run a destructor of this node at its exit: the place stays.
+                    p.keep();
+                }
+                Ok(Image { base, len, table, ehcont: (linked.ehcont, refused), exports: linked.exports, stats: linked.stats, tls: place })
+            }
+        }
+
+        /// Make the node's thread-local data of the calling thread ready: once on each thread
+        /// that existed before `load` (the loading thread and every thread made later are
+        /// ready already), before node code runs on it. One comparison when it is ready.
+        pub fn enter(&self) {
+            if let Some(p) = &self.tls {
+                p.enter();
             }
         }
 
@@ -843,6 +1019,7 @@ pub mod os {
             if self.stats.pinned.is_some() {
                 return;
             }
+            // The arena place goes back with the image (`Place` drops after this body).
             // SAFETY: the table and the range are what `load` made. The pages go away and the
             // address range stays reserved: a stale pointer faults and nothing lands there.
             unsafe {

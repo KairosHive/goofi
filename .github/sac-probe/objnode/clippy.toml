@@ -1,0 +1,3 @@
+# The object-loader probe is a study outside goofi's workspace: it has no `goofi_supervisor`, so
+# the root file's rule (a thread starts in `goofi_supervisor::worker`) cannot hold here. The
+# loader takes that rule when it moves into `goofi_build`.
