@@ -24,10 +24,27 @@
 
 use crate::hop;
 
-#[cfg(unix)]
-pub type Raw = i32;
+// The system's part, with the same names on each: `Raw` (what a child inherits), `Proc` and
+// `spawn` (a child of this program), `enter` (the child's side), `LEVELS` (the levels this
+// system has beside `open` and `box`), `BELL` (the bell of the reach probe) and `diag`.
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(target_os = "macos")]
+use mac as os;
 #[cfg(windows)]
-pub type Raw = win::Handle;
+use win as os;
+pub use os::{Proc, Raw};
+
+/// Start this program again with `args`, confined at `level`, inheriting `inherit`.
+pub fn spawn(args: &[String], level: Level, inherit: &[Raw]) -> Result<Proc, String> {
+    os::spawn(args, level, inherit)
+}
+
+/// The child's side: apply `level` to this process, keeping the descriptors `keep`. The answer
+/// says what was applied, as the system reports it back.
+pub fn enter(level: Level, keep: &[i32]) -> Result<String, String> {
+    os::enter(level, keep)
+}
 
 /// How a child is confined.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,15 +63,16 @@ pub enum Level {
 
 impl Level {
     pub fn parse(text: &str) -> Result<Level, String> {
-        Ok(match text {
-            "open" => Level::Open,
-            "box" => Level::Box,
-            "seccomp" if cfg!(target_os = "linux") => Level::Seccomp,
-            "landlock" if cfg!(target_os = "linux") => Level::Landlock,
-            "strict" if cfg!(windows) => Level::Strict,
-            "acg" if cfg!(windows) => Level::Acg,
-            other => return Err(format!("no confinement `{other}` on this system")),
-        })
+        let level = match text {
+            "open" => Some(Level::Open),
+            "box" => Some(Level::Box),
+            "seccomp" => Some(Level::Seccomp),
+            "landlock" => Some(Level::Landlock),
+            "strict" => Some(Level::Strict),
+            "acg" => Some(Level::Acg),
+            _ => None,
+        };
+        level.filter(|l| matches!(l, Level::Open | Level::Box) || os::LEVELS.contains(l)).ok_or_else(|| format!("no confinement `{text}` on this system"))
     }
     pub fn arg(&self) -> &'static str {
         match self {
@@ -88,80 +106,63 @@ pub fn pin(cpu: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// A child process of this program.
-pub struct Proc {
-    #[cfg(unix)]
-    child: std::process::Child,
-    #[cfg(windows)]
-    process: win::Handle,
-    #[cfg(windows)]
-    job: win::Handle,
-}
-
-/// Start this program again with `args`, confined at `level`, inheriting `inherit`.
+/// Linux and macOS: a child is a process of std; it confines itself (`enter`).
 #[cfg(unix)]
-pub fn spawn(args: &[String], _level: Level, _inherit: &[Raw]) -> Result<Proc, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let child = std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("spawn the child: {e}"))?;
-    Ok(Proc { child })
-}
+mod unix {
+    use super::Level;
 
-#[cfg(unix)]
-impl Proc {
-    pub fn alive(&mut self) -> Result<(), String> {
-        match self.child.try_wait() {
-            Ok(Some(status)) => Err(format!("the child exited: {status}")),
-            Ok(None) => Ok(()),
-            Err(e) => Err(e.to_string()),
+    pub type Raw = i32;
+    pub const BELL: &str = "sock";
+
+    /// A child process of this program.
+    pub struct Proc {
+        child: std::process::Child,
+    }
+
+    /// Start this program again with `args`, confined at `level`, inheriting `inherit`.
+    pub fn spawn(args: &[String], _level: Level, _inherit: &[Raw]) -> Result<Proc, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let child = std::process::Command::new(exe).args(args).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("spawn the child: {e}"))?;
+        Ok(Proc { child })
+    }
+
+    impl Proc {
+        pub fn alive(&mut self) -> Result<(), String> {
+            match self.child.try_wait() {
+                Ok(Some(status)) => Err(format!("the child exited: {status}")),
+                Ok(None) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        pub fn wait(&mut self) -> Result<i32, String> {
+            let status = self.child.wait().map_err(|e| e.to_string())?;
+            Ok(status.code().unwrap_or_else(|| {
+                use std::os::unix::process::ExitStatusExt;
+                -status.signal().unwrap_or(0)
+            }))
         }
     }
-    pub fn wait(&mut self) -> Result<i32, String> {
-        let status = self.child.wait().map_err(|e| e.to_string())?;
-        Ok(status.code().unwrap_or_else(|| {
-            use std::os::unix::process::ExitStatusExt;
-            -status.signal().unwrap_or(0)
-        }))
-    }
-}
 
-#[cfg(unix)]
-impl Drop for Proc {
-    fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+    impl Drop for Proc {
+        fn drop(&mut self) {
+            if let Ok(None) = self.child.try_wait() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
         }
     }
-}
 
-/// The child's side: apply `level` to this process, keeping the descriptors `keep`. The answer
-/// says what was applied, as the kernel reports it back.
-#[cfg(target_os = "linux")]
-pub fn enter(level: Level, keep: &[i32]) -> Result<String, String> {
-    if level == Level::Open {
-        return Ok("open: no confinement".into());
+    pub fn diag(_: &[&str]) -> Result<String, String> {
+        Err("reach-diag is a diagnostic of the Windows confinement".into())
     }
-    linux::enter(level, keep)
-}
-
-#[cfg(target_os = "macos")]
-pub fn enter(level: Level, _keep: &[i32]) -> Result<String, String> {
-    if level == Level::Open {
-        return Ok("open: no confinement".into());
-    }
-    mac::enter()
-}
-
-#[cfg(windows)]
-pub fn enter(level: Level, _keep: &[i32]) -> Result<String, String> {
-    // Windows confines at the start, in the parent: this reports what the token and job say.
-    let _ = level;
-    win::report()
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
+    pub use super::unix::{diag, spawn, Proc, Raw, BELL};
     use super::Level;
+
+    pub const LEVELS: &[Level] = &[Level::Seccomp, Level::Landlock];
 
     fn err(what: &str) -> String {
         format!("{what}: {}", std::io::Error::last_os_error())
@@ -331,7 +332,12 @@ mod linux {
         std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("Threads:").and_then(|n| n.trim().parse().ok()))).unwrap_or(0)
     }
 
+    /// The child's side: apply `level` to this process, keeping the descriptors `keep`. The
+    /// answer says what was applied, as the kernel reports it back.
     pub fn enter(level: Level, keep: &[i32]) -> Result<String, String> {
+        if level == Level::Open {
+            return Ok("open: no confinement".into());
+        }
         // Landlock confines the calling thread and the threads it starts later: one thread now.
         let n = threads();
         if n != 1 {
@@ -374,7 +380,11 @@ mod linux {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    pub use super::unix::{diag, spawn, Proc, Raw, BELL};
+    use super::Level;
     use std::ffi::{c_char, CStr};
+
+    pub const LEVELS: &[Level] = &[];
 
     extern "C" {
         fn sandbox_init(profile: *const c_char, flags: u64, errorbuf: *mut *mut c_char) -> i32;
@@ -391,7 +401,11 @@ mod mac {
 (allow process-info* (target self))
 ";
 
-    pub fn enter() -> Result<String, String> {
+    /// The child's side: apply `level` to this process. The answer says what was applied.
+    pub fn enter(level: Level, _keep: &[i32]) -> Result<String, String> {
+        if level == Level::Open {
+            return Ok("open: no confinement".into());
+        }
         let mut e: *mut c_char = std::ptr::null_mut();
         // SAFETY: a NUL-terminated profile; flags 0 compiles the text as a profile.
         let r = unsafe { sandbox_init(PROFILE.as_ptr(), 0, &mut e) };
@@ -411,11 +425,26 @@ mod mac {
 #[cfg(windows)]
 pub mod win {
     #![allow(clippy::upper_case_acronyms)]
-    use super::{Level, Proc, Raw};
+    use super::Level;
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
 
     pub type Handle = *mut c_void;
+    pub type Raw = Handle;
+    pub const LEVELS: &[Level] = &[Level::Strict, Level::Acg];
+    pub const BELL: &str = "event";
+
+    /// A child process of this program.
+    pub struct Proc {
+        process: Handle,
+        job: Handle,
+    }
+
+    /// The child's side. Windows confines at the start, in the parent: this reports what the
+    /// token and the job say.
+    pub fn enter(_level: Level, _keep: &[i32]) -> Result<String, String> {
+        report()
+    }
     pub const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
     pub const PAGE_READWRITE: u32 = 0x04;
     pub const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
@@ -1429,24 +1458,13 @@ pub mod win {
     }
 }
 
-#[cfg(windows)]
-pub use win::spawn;
-
 /// `objhost reach-diag ...`: why a confined child does not start (Windows; see `win`). // r7/I
 pub fn reach_diag(args: &[&str]) -> Result<String, String> {
     // The minimal child: it ends before this program does anything of its own.
     if args == ["exit"] {
         std::process::exit(0);
     }
-    diag(args)
-}
-
-#[cfg(windows)]
-use win::diag;
-
-#[cfg(not(windows))]
-fn diag(_: &[&str]) -> Result<String, String> {
-    Err("reach-diag is a diagnostic of the Windows confinement".into())
+    os::diag(args)
 }
 
 /// The reach probe's request to its child: `[u32 n][u32 len]... [bytes]`, the object files.
@@ -1507,8 +1525,7 @@ pub fn reach(args: &[&str]) -> Result<String, String> {
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     // SAFETY (edition 2021: safe): one thread sets the variable before the child starts.
     std::env::set_var("GOOFI_REACH_PORT", port.to_string());
-    let bell = if cfg!(windows) { "event" } else { "sock" };
-    let mut ends = hop::ends(bell, hop::Mode::Block, 16 << 20)?;
+    let mut ends = hop::ends(os::BELL, hop::Mode::Block, 16 << 20)?;
     let mut child_args = vec!["reach-child".to_string(), level.arg().to_string(), input.to_string(), rt.to_string()];
     child_args.append(&mut ends.child_args);
     let mut child = spawn(&child_args, level, &ends.inherit)?;

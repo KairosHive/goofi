@@ -25,7 +25,6 @@ use std::sync::Mutex;
 struct Entry {
     key: libc::pthread_key_t,
     template: usize,
-    data: usize,
     size: usize,
     align: usize,
     /// Every block made and not freed: (the address the thunk answers from, the allocation).
@@ -70,8 +69,7 @@ unsafe extern "C" fn objload_tlv_slow(desc: *const Desc) -> *mut u8 {
         if libc::posix_memalign(&mut base, align, e.size.max(1)) != 0 {
             std::process::abort();
         }
-        std::ptr::copy_nonoverlapping(e.template as *const u8, base as *mut u8, e.data);
-        std::ptr::write_bytes((base as *mut u8).add(e.data), 0, e.size - e.data);
+        std::ptr::copy_nonoverlapping(e.template as *const u8, base as *mut u8, e.size);
         block = base as usize;
         e.blocks.push((block, block));
         drop(all);
@@ -100,9 +98,8 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    /// A key for an image whose template is `data` initial bytes at `template` followed by
-    /// zeroes up to `size`, with alignment `align`.
-    pub fn new(template: usize, data: usize, size: usize, align: usize) -> Result<Key, String> {
+    /// A key for an image whose template is `size` bytes at `template`, with alignment `align`.
+    pub fn new(template: usize, size: usize, align: usize) -> Result<Key, String> {
         let mut key = 0;
         // SAFETY: a key with this module's destructor; the checks write and clear its own slot.
         unsafe {
@@ -115,7 +112,7 @@ impl Key {
             let fast = objload_tsd_read(key as usize) == probe && libc::pthread_getspecific(key) as usize == probe;
             libc::pthread_setspecific(key, std::ptr::null());
             let thunk = if fast { objload_tlv_thunk as *const () as usize } else { objload_tlv_slow_entry as *const () as usize };
-            entries().push(Entry { key, template, data, size, align, blocks: Vec::new() });
+            entries().push(Entry { key, template, size, align, blocks: Vec::new() });
             Ok(Key { key, thunk, kept: false })
         }
     }

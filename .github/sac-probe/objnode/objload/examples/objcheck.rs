@@ -7,6 +7,7 @@
 //!         the reach of an ARM64 `BL`, within that of `ADRP` and of an x86-64 `rel32`)
 //!   far:  the runtime 6 GiB above the image (beyond the reach of every short form)
 //!   system: (r7/H) a name of the system class gets a made-up address, as under the system grant
+use objload::link::{Block, Var};
 use std::collections::BTreeSet;
 
 fn main() {
@@ -28,32 +29,14 @@ fn main() {
         _ => 0x400_0000,
     };
     let granted = args.iter().any(|a| a == "system" || a == "granted");
-    let mut fake = Fake { next: start, c: BTreeSet::new(), unknown: BTreeSet::new(), system: objload::System::Linux, granted };
-    let head = slices.first().map(|f| &f[..4]).unwrap_or(&[]);
-    let result = if head == b"\x7fELF" {
-        objload::elf::Plan::new(&slices).and_then(|plan| {
-            let mut image = vec![0u8; plan.size()];
-            plan.write(base, &mut image, &mut fake).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
-        })
-    } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
-        fake.system = objload::System::Macos;
-        objload::macho::Plan::new(&slices).and_then(|mut plan| {
-            // A made-up thunk and key of the runtime's thread-local block: what `os::Image::load` sets.
-            plan.set_tls(base + 0x8000_0000, 7);
-            let mut image = vec![0u8; plan.size()];
-            // The data mapping lies just above the code mapping.
-            let data = base + plan.text as u64 + 0x10_0000;
-            plan.write(base, data, &mut image, &mut fake).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
-        })
-    } else {
-        fake.system = objload::System::Windows;
-        objload::coff::Plan::new(&slices).and_then(|mut plan| {
-            // A made-up place in the runtime's thread-local arena: what `os::Image::load` sets.
-            plan.set_tls(7, 0x40);
-            let mut image = vec![0u8; plan.size()];
-            plan.write(base, &mut image, &mut objload::link::finds(|name| fake.lookup(name))).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
-        })
-    };
+    let mut fake = Fake { base, next: start, c: BTreeSet::new(), unknown: BTreeSet::new(), system: objload::System::Linux, granted };
+    let result = objload::plan::Plan::new(&slices).and_then(|plan| {
+        fake.system = plan.format.system();
+        let mut image = vec![0u8; plan.size()];
+        // macOS: the data mapping lies just above the code mapping.
+        let data = base + plan.text as u64 + if fake.system == objload::System::Macos { 0x10_0000 } else { 0 };
+        plan.write(base, data, &mut image, &mut fake).map(|l| (l.stats, l.exports.into_keys().collect::<Vec<_>>()))
+    });
     match result {
         Ok((s, exports)) => println!(
             "{}: {} objects LINK: text {} ro {} rw {}, {} sections, {} dropped, {} relocations, {} of the runtime, {} C, {} slots, {} stubs, {} unwind entries, {} without DWARF unwind, tls {}; entries: {:?}",
@@ -73,6 +56,7 @@ fn main() {
 }
 
 struct Fake {
+    base: u64,
     next: u64,
     c: BTreeSet<String>,
     unknown: BTreeSet<String>,
@@ -85,7 +69,7 @@ impl Fake {
     fn lookup(&mut self, name: &str) -> Option<(u64, bool)> {
         self.next += 64;
         // The runtime's own C exports: the emulated-TLS entry and its bridge.
-        if objload::rust_symbol(name) || name == objload::elf::BRIDGE_FN || name == "__emutls_get_address" {
+        if objload::rust_symbol(name) || name == objload::plan::BRIDGE_FN || name == "__emutls_get_address" {
             Some((self.next, true))
         } else if objload::system_symbol(name, self.system) || (self.granted && objload::caps::system_import(name, self.system)) {
             self.c.insert(name.to_string());
@@ -101,23 +85,28 @@ impl objload::link::Host for Fake {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.lookup(name)
     }
-    fn tls_template(&mut self, _bytes: Vec<u8>, _align: usize) -> u64 {
-        1 << 63
+    /// A made-up block of each system: what the system's own `tls_block` answers.
+    fn tls_block(&mut self, _template: &[u8], _at: u64, _align: usize) -> Result<Block, String> {
+        Ok(match self.system {
+            objload::System::Linux => Block::Module(1 << 63),
+            objload::System::Windows => Block::Index(7, 0x40),
+            objload::System::Macos => Block::Key(self.base + 0x8000_0000, 7),
+        })
     }
-    fn tls_runtime(&mut self, name: &str) -> Option<(u64, u64)> {
-        objload::rust_symbol(name).then_some((1, 64))
+    fn thread_local(&mut self, name: &str) -> Option<Var> {
+        match self.system {
+            objload::System::Macos => self.lookup(name).map(|f| Var::Descriptor(f.0)),
+            _ => objload::rust_symbol(name).then_some(Var::Pair(1, 64)),
+        }
     }
-    fn tls_entry(&mut self) -> u64 {
+    fn tls_entry(&mut self) -> Option<u64> {
         self.next += 64;
-        self.next
+        Some(self.next)
     }
     fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
         (self.granted && objload::caps::system_import(name, self.system)).then(|| Ok(self.lookup(name).map_or(0, |f| f.0)))
     }
     fn selector(&mut self, _name: &str) -> Option<u64> {
         self.granted.then_some(0x1000)
-    }
-    fn tlv(&mut self, name: &str) -> Option<u64> {
-        self.lookup(name).map(|f| f.0)
     }
 }

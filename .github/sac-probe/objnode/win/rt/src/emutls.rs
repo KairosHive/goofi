@@ -18,7 +18,7 @@
 //! control records (`__emutls_v.<std symbol>`), and this library's std uses native TLS. The node
 //! loader makes such a record with alignment 0, which no compiled record has, and points its
 //! initial word at a record whose first word is a function that answers the variable's address
-//! for the calling thread: [`goofi_rt_tls_bridge`] with glibc's pair on ELF, or the runtime's own
+//! for the calling thread: `goofi_rt_tls_bridge` (`os`) with glibc's pair on ELF, or the runtime's own
 //! TLV descriptor on Mach-O, whose thunk has that form.
 
 use std::alloc::{alloc, alloc_zeroed, dealloc, handle_alloc_error, Layout};
@@ -102,18 +102,4 @@ pub unsafe extern "C" fn __emutls_get_address(control: *const Control) -> *mut u
     });
     // The list is gone: this thread is past its last destructor.
     found.unwrap_or_else(|_| make(control).0)
-}
-
-/// The bridge function of ELF: `record` is (this function, module, offset), and glibc answers
-/// the pair's address for the calling thread.
-///
-/// # Safety
-/// `record` is a bridge record the node loader made from this library's own thread-local.
-#[cfg(all(unix, not(target_vendor = "apple")))]
-#[no_mangle]
-pub unsafe extern "C" fn goofi_rt_tls_bridge(record: *const u8) -> *mut u8 {
-    extern "C" {
-        fn __tls_get_addr(index: *const usize) -> *mut u8;
-    }
-    __tls_get_addr((record as *const usize).add(1))
 }

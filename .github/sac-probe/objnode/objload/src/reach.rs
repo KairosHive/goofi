@@ -88,11 +88,6 @@ impl Graph {
         }
     }
 
-    /// Every section a root reaches.
-    pub fn mark(&self) -> Vec<bool> {
-        self.mark_with(|_, _| {})
-    }
-
     /// r8/M: every section a root reaches, where `more(s, out)` adds to `out` the sections that
     /// `s` keeps beside its edges, once, when `s` is first kept: the targets of its relocations,
     /// which a backend reads only for a kept section.
@@ -497,7 +492,7 @@ mod tests {
         g.edge(3, 2);
         g.edge(1, 5);
         g.root(0);
-        assert_eq!(g.mark(), [true, true, true, false, false, true]);
+        assert_eq!(g.mark_with(|_, _| {}), [true, true, true, false, false, true]);
     }
 
     #[test]

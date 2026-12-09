@@ -9,7 +9,6 @@
 //!   code asked for the thread and counts the thread until it has ended, so the loader can unmap
 //!   an image whose threads were all joined instead of keeping it for the life of the process.
 
-use std::ffi::c_void;
 use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Once;
@@ -52,7 +51,7 @@ fn hook(info: &PanicHookInfo) {
     let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
     let mut text = format!("panicked at {}: {what}\nstack backtrace:\n", info.location().map(|l| l.to_string()).unwrap_or_default());
     let mut n = 0;
-    frames(&mut |ip| {
+    crate::os::frames(&mut |ip| {
         text.push_str(&format!("  {n:2}: {}\n", name(ip)));
         n += 1;
         n < 64
@@ -71,72 +70,7 @@ fn name(ip: usize) -> String {
             return String::from_utf8_lossy(&buf[..len]).into_owned();
         }
     }
-    system_name(ip).unwrap_or_else(|| "<unknown>".into())
-}
-
-#[cfg(unix)]
-fn system_name(ip: usize) -> Option<String> {
-    #[repr(C)]
-    struct DlInfo {
-        fname: *const std::ffi::c_char,
-        fbase: *mut c_void,
-        sname: *const std::ffi::c_char,
-        saddr: *mut c_void,
-    }
-    extern "C" {
-        fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32;
-    }
-    let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
-    // SAFETY: dladdr fills `info` for an address of a loaded library and answers 0 otherwise.
-    if unsafe { dladdr(ip as *const c_void, &mut info) } == 0 || info.sname.is_null() {
-        return None;
-    }
-    // SAFETY: `sname` is a NUL-terminated name of the library's symbol table.
-    Some(format!("{}+{:#x}", unsafe { std::ffi::CStr::from_ptr(info.sname) }.to_string_lossy(), ip - info.saddr as usize))
-}
-
-#[cfg(windows)]
-fn system_name(_ip: usize) -> Option<String> {
-    None
-}
-
-/// Every return address of the calling thread's stack, innermost first, while `f` says go on.
-/// The unwinder walks node frames through the tables the loader registered.
-#[cfg(unix)]
-pub fn frames(f: &mut dyn FnMut(usize) -> bool) {
-    extern "C" {
-        fn _Unwind_Backtrace(trace: extern "C" fn(*mut c_void, *mut c_void) -> i32, arg: *mut c_void) -> i32;
-        fn _Unwind_GetIP(ctx: *mut c_void) -> usize;
-    }
-    extern "C" fn each(ctx: *mut c_void, arg: *mut c_void) -> i32 {
-        // SAFETY: `arg` is the `&mut dyn FnMut` below, alive for the walk; `ctx` is the unwinder's.
-        let f = unsafe { &mut *(arg as *mut &mut dyn FnMut(usize) -> bool) };
-        // 0 is `_URC_NO_REASON` (go on), 5 `_URC_END_OF_STACK` (stop).
-        if f(unsafe { _Unwind_GetIP(ctx) }) {
-            0
-        } else {
-            5
-        }
-    }
-    let mut f = f;
-    // SAFETY: `each` reads `arg` as the closure reference for the length of this call.
-    unsafe { _Unwind_Backtrace(each, &mut f as *mut &mut dyn FnMut(usize) -> bool as *mut c_void) };
-}
-
-#[cfg(windows)]
-pub fn frames(f: &mut dyn FnMut(usize) -> bool) {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
-    }
-    let mut buf = [std::ptr::null_mut(); 64];
-    // SAFETY: a buffer of 64 pointers; the system walks the stack with the registered tables.
-    let n = unsafe { RtlCaptureStackBackTrace(0, buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) };
-    for ip in &buf[..n as usize] {
-        if !f(*ip as usize) {
-            break;
-        }
-    }
+    crate::os::system_name(ip).unwrap_or_else(|| "<unknown>".into())
 }
 
 /// The images whose threads are counted, and the spawn hook that counts them.
@@ -174,7 +108,7 @@ mod threads {
     fn owner() -> Option<Arc<AtomicUsize>> {
         let images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
         let mut found = None;
-        super::frames(&mut |ip| {
+        crate::os::frames(&mut |ip| {
             found = images.iter().find(|i| ip >= i.base && ip < i.base + i.len).map(|i| i.live.clone());
             found.is_none()
         });

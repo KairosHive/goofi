@@ -1,15 +1,11 @@
-//! COFF, x86-64 and ARM64: the objects `rustc --emit=obj` makes for Windows, linked in memory.
-//!
-//! `Plan` is plain byte work (parse, lay out, relocate) and builds on every system, so the
-//! objects of the Windows targets can be linked against made-up addresses in a Linux test.
-//! `os` is the Windows part: memory near the runtime library, page protection, the unwind table.
-//!
-//! The image is one mapping of three zones: text (with the far-jump stubs), read-only data (with
-//! the unwind table and the `__imp_` pointer slots), writable data. Windows unwind data is
-//! relative to an image base, and the base of the mapping is that base.
+//! The reader of COFF objects (Windows, x86-64 and ARM64): the bytes to the model of
+//! `crate::model`. What COFF hides and the reader decodes: the addend of a relocation lies in
+//! the bytes it patches (an instruction's own field on ARM64), a section says what it is by
+//! its name, a COMDAT section says by an auxiliary record which section it lives with, and
+//! only the bytes before a `rel32` field say whether it is a call.
 
-use crate::{a64, up, Arch, Bytes, Stats, PAGE};
-use std::collections::{HashMap, HashSet};
+use crate::model::{branch, Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, NAMELESS, NO, PART, REPEAT};
+use crate::{Arch, Bytes};
 
 const MACHINE_AMD64: u16 = 0x8664;
 const MACHINE_ARM64: u16 = 0xaa64;
@@ -28,104 +24,12 @@ const CLASS_EXTERNAL: u8 = 2;
 const CLASS_STATIC: u8 = 3;
 const CLASS_WEAK: u8 = 105;
 
-const REL_ABSOLUTE: u16 = 0;
-const REL_ADDR64: u16 = 1;
-const REL_ADDR32: u16 = 2;
-const REL_ADDR32NB: u16 = 3;
-const REL_REL32: u16 = 4;
-const REL_REL32_5: u16 = 9;
-const REL_SECREL: u16 = 0xb;
-
-mod arm {
-    pub const ABSOLUTE: u16 = 0;
-    pub const ADDR32: u16 = 1;
-    pub const ADDR32NB: u16 = 2;
-    pub const BRANCH26: u16 = 3;
-    pub const PAGEBASE_REL21: u16 = 4;
-    pub const REL21: u16 = 5;
-    pub const PAGEOFFSET_12A: u16 = 6;
-    pub const PAGEOFFSET_12L: u16 = 7;
-    pub const SECREL: u16 = 8;
-    pub const SECREL_LOW12A: u16 = 9;
-    pub const SECREL_HIGH12A: u16 = 0xa;
-    pub const SECREL_LOW12L: u16 = 0xb;
-    pub const ADDR64: u16 = 0xe;
-    pub const BRANCH19: u16 = 0xf;
-    pub const BRANCH14: u16 = 0x10;
-    pub const REL32: u16 = 0x11;
-}
-
-/// A call or an unwind handler out of reach goes through a stub in the image: on x86-64
-/// `jmp *2(%rip); ud2; .quad target`, on ARM64 `ldr x16, #8; br x16; .quad target`.
-const STUB: usize = 16;
-
-/// One RUNTIME_FUNCTION, relative to the image base: x86-64 begin, end, unwind info (12
-/// bytes); ARM64 begin and unwind info or packed unwind data (8 bytes).
-fn pdata_len(arch: Arch) -> usize {
-    match arch {
-        Arch::X86_64 => 12,
-        Arch::Aarch64 => 8,
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Zone {
-    Skip,
-    Text,
-    Ro,
-    Pdata,
-    Rw,
-    /// A node's own thread-local data (`.tls$`): its template lies in the read-only zone, and
-    /// each thread's copy in the runtime library's arena (see `Plan::set_tls`).
-    Tls,
-}
-
-struct Section<'a> {
-    name: &'a str,
-    zone: Zone,
-    data: Option<&'a [u8]>,
-    size: usize,
-    align: usize,
-    /// File offset of the relocation records, and how many.
-    relocs: (usize, usize),
-    /// Offset in the image.
-    at: usize,
-    /// A COMDAT section: a linker keeps one of its copies, so a name it defines may be defined again.
-    comdat: bool,
-    /// r7/H: an associative COMDAT section (`.pdata`, `.xdata` of one function): the section it
-    /// lives and dies with (0-based).
-    leader: Option<usize>,
-}
-
-struct Symbol<'a> {
-    name: &'a str,
-    value: u32,
-    /// 1-based section number; 0 undefined, -1 absolute, -2 debug.
-    section: i32,
-    class: u8,
-    function: bool,
-    /// A weak external's fallback: the index of the symbol to use when no definition exists.
-    fallback: Option<usize>,
-}
-
-struct Object<'a> {
-    arch: Arch,
-    bytes: Bytes<'a>,
-    sections: Vec<Section<'a>>,
-    /// By symbol table index; the auxiliary records of a symbol are `None`.
-    symbols: Vec<Option<Symbol<'a>>>,
-    /// Symbol table indices of `.gehcont$y`: where execution may continue after a `catch`.
-    ehcont: Vec<usize>,
-    /// r7/H: the names `.drectve` asks a linker to keep (`/INCLUDE:`).
-    includes: Vec<String>,
-}
-
 fn short(raw: &[u8]) -> Result<&str, String> {
     let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
     std::str::from_utf8(&raw[..end]).map_err(|e| e.to_string())
 }
 
-fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
+pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
     let b = Bytes(bytes);
     let (machine, count) = (b.u16(0)?, b.u16(2)? as usize);
     if machine == 0 && count == 0xffff {
@@ -136,7 +40,8 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         MACHINE_ARM64 => Arch::Aarch64,
         _ => return Err(format!("not a COFF object for x86-64 or ARM64 (machine {machine:#x})")),
     };
-    let pdata = pdata_len(arch);
+    // One function table entry: 12 bytes on x86-64, 8 on ARM64.
+    let entry = if arch == Arch::X86_64 { 12 } else { 8 };
     if b.u16(16)? != 0 {
         return Err("the file has an optional header: an image, not a relocatable object".into());
     }
@@ -144,8 +49,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
     let strtab = symtab.checked_add(nsyms.checked_mul(18).ok_or("symbol count overflow")?).ok_or("symbol table overflow")?;
 
     let mut sections = Vec::with_capacity(count);
-    let mut ehcont = Vec::new();
-    let mut includes = Vec::new();
+    let (mut conts, mut includes, mut comdat, mut runs) = (Vec::new(), Vec::new(), Vec::with_capacity(count), None);
     for i in 0..count {
         let h = 20 + i * 40;
         let raw = b.at(h, 8)?;
@@ -162,9 +66,9 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         }
         b.at(reloc_at, reloc_count.checked_mul(10).ok_or("relocation count overflow")?)?;
         if name == ".drectve" && file != 0 {
-            // r7/H: `/INCLUDE:name` keeps `name`, as a root (`collect`). The directive rule
-            // (`directives`) refuses an object that carries any `.drectve`; this reads it all
-            // the same, so a dry run that skips that rule keeps what a linker keeps.
+            // `/INCLUDE:name` keeps `name`. The directive rule (`directives`) refuses an object
+            // that carries any `.drectve`; this reads it all the same, so a dry run that skips
+            // that rule keeps what a linker keeps.
             let text = String::from_utf8_lossy(b.at(file, size)?);
             for word in text.split_whitespace() {
                 let lower = word.to_ascii_lowercase();
@@ -173,1213 +77,158 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
                 }
             }
         }
-        let zone = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
-            Zone::Skip
+        let kind = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
+            Kind::Skip
         } else if name == ".gehcont$y" {
             // A table for the linker, not data of the node: one symbol index for each address.
-            ehcont.extend(b.at(file, size)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()) as usize));
-            Zone::Skip
+            conts.extend(b.at(file, size)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+            Kind::Skip
         } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
-            return Err(format!("the object has section `{name}`: code that runs at load or exit is refused"));
+            runs.get_or_insert(i as u32);
+            Kind::Skip
         } else if name == ".tls" || name.starts_with(".tls$") {
-            Zone::Tls
+            Kind::Tls
         } else if name == ".pdata" || name.starts_with(".pdata$") {
-            Zone::Pdata
+            Kind::Table
         } else if flags & (SCN_CODE | SCN_EXECUTE) != 0 {
-            Zone::Text
+            Kind::Text
         } else if flags & SCN_WRITE != 0 {
-            Zone::Rw
+            Kind::Rw
         } else {
-            Zone::Ro
+            Kind::Ro
         };
-        let data = if flags & SCN_BSS != 0 || file == 0 { None } else { Some(b.at(file, size)?) };
+        let data = if flags & SCN_BSS != 0 || file == 0 { None } else { Some(b.at(file, size)?.into()) };
         let align = match (flags >> 20) & 0xf {
             0 => 16,
             n => 1usize << (n - 1),
         };
-        if zone == Zone::Pdata && (size % pdata != 0 || align > 4) {
+        if kind == Kind::Table && (size % entry != 0 || align > 4) {
             return Err(format!("section `{name}`: {size} bytes with alignment {align} is not an unwind table"));
         }
-        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0, comdat: flags & SCN_LNK_COMDAT != 0, leader: None });
+        comdat.push(flags & SCN_LNK_COMDAT != 0);
+        sections.push(Section { name, segment: "", kind, data, size, align, flags: 0, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
     }
 
+    // By symbol table index; the auxiliary records of a symbol are no symbol.
     let mut symbols = Vec::with_capacity(nsyms);
+    let mut groups = Vec::new();
     let mut i = 0;
     while i < nsyms {
         let raw = b.at(symtab + i * 18, 18)?;
         let name = if raw[..4] == [0; 4] { b.cstr(strtab + u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize)? } else { short(&raw[..8])? };
+        let value = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as u64;
+        // 1-based section number; 0 undefined, -1 absolute, -2 debug.
         let section = i16::from_le_bytes(raw[12..14].try_into().unwrap()) as i32;
         if section > count as i32 {
             return Err(format!("symbol `{name}` names section {section} of {count}"));
         }
         let (class, aux) = (raw[16], raw[17] as usize);
-        let fallback = if class == CLASS_WEAK && aux > 0 { Some(b.u32(symtab + (i + 1) * 18)? as usize) } else { None };
-        // r7/H: a section's own symbol and its definition record: an associative COMDAT section
-        // (selection 5) names the section it follows.
-        if class == CLASS_STATIC && aux > 0 && section > 0 {
-            let def = symtab + (i + 1) * 18;
-            let leader = b.u16(def + 12)? as usize;
-            let s = &mut sections[section as usize - 1];
-            if s.comdat && s.name == name && b.u8(def + 14)? == 5 && leader > 0 && leader <= count {
-                s.leader = Some(leader - 1);
+        let mut flags = 0;
+        let mut alt = NO;
+        // A weak external's fallback: the symbol to use when no definition exists.
+        if class == CLASS_WEAK && aux > 0 {
+            alt = b.u32(symtab + (i + 1) * 18)?;
+        }
+        if section > 0 {
+            let at = section as usize - 1;
+            // A section's own symbol and its definition record: an associative COMDAT section
+            // (selection 5: `.pdata`, `.xdata` of one function) names the section it follows.
+            let own = class == CLASS_STATIC && sections[at].name == name;
+            if own && aux > 0 && comdat[at] {
+                let def = symtab + (i + 1) * 18;
+                let leader = b.u16(def + 12)? as usize;
+                if b.u8(def + 14)? == 5 && leader > 0 && leader <= count {
+                    groups.push((leader as u32 - 1, at as u32));
+                }
+            }
+            if class == CLASS_EXTERNAL {
+                // A linker keeps one copy of a COMDAT section: a name it defines may repeat.
+                flags |= GLOBAL | if comdat[at] { REPEAT } else { 0 };
+            }
+            if own && value == 0 {
+                flags |= NAMELESS;
             }
         }
-        symbols.push(Some(Symbol {
-            name,
-            value: u32::from_le_bytes(raw[8..12].try_into().unwrap()),
-            section,
-            class,
-            function: u16::from_le_bytes(raw[14..16].try_into().unwrap()) == 0x20,
-            fallback,
-        }));
-        symbols.extend((0..aux).map(|_| None));
+        if u16::from_le_bytes(raw[14..16].try_into().unwrap()) == 0x20 {
+            flags |= FUNC;
+        }
+        // An MSVC funclet (`?catch$3@?0?<function>@4HA`, `?dtor$`) is a part of its function.
+        if ["?catch$", "?dtor$", "?filt$", "?fin$"].iter().any(|p| name.starts_with(p)) {
+            flags |= PART;
+        }
+        let def = match section {
+            0 if matches!(class, CLASS_EXTERNAL | CLASS_WEAK) => Def::Undefined,
+            -1 => Def::Absolute,
+            n if n > 0 => Def::At(n as u32 - 1, value),
+            _ => Def::None,
+        };
+        symbols.push(Symbol { name, def, flags, size: 0, alt });
+        symbols.extend((0..aux).map(|_| Symbol { name: "", def: Def::None, flags: NAMELESS, size: 0, alt: NO }));
         i += 1 + aux;
     }
-    Ok(Object { arch, bytes: b, sections, symbols, ehcont, includes })
+    Ok(Object { format: crate::model::Format::Coff, arch, bytes, sections, symbols, groups, runs, includes, conts, compact: None, atoms: Vec::new(), order: Vec::new() })
 }
 
-/// The symbol index of each relocation record of each section of `object`: (section, symbol).
-fn relocated<'o>(object: &'o Object) -> impl Iterator<Item = Result<(usize, usize), String>> + 'o {
-    object.sections.iter().enumerate().flat_map(move |(s, section)| (0..section.relocs.1).map(move |r| Ok((s, object.bytes.u32(section.relocs.0 + r * 10 + 4)? as usize))))
+/// The scale of an AArch64 load or store's 12-bit immediate.
+fn scale(insn: u32) -> u32 {
+    (insn >> 30) + if insn & 0x0480_0000 == 0x0480_0000 { 4 } else { 0 }
 }
 
-/// The symbols that relocations of loaded sections name, with the fallback of a weak external
-/// they name.
-fn uses(object: &Object) -> Result<HashSet<usize>, String> {
-    let mut live = HashSet::new();
-    for pair in relocated(object) {
-        let (s, i) = pair?;
-        if object.sections[s].zone == Zone::Skip {
+pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> Result<(), String> {
+    let s = &object.sections[section];
+    let b = Bytes(object.bytes);
+    let data = s.data.as_deref().unwrap_or(&[]);
+    out.reserve(s.rel.1);
+    for r in 0..s.rel.1 {
+        let record = s.rel.0 + r * 10;
+        let (at, index, kind) = (b.u32(record)?, b.u32(record + 4)?, b.u16(record + 8)?);
+        // IMAGE_REL_*_ABSOLUTE writes nothing.
+        if kind == 0 {
             continue;
         }
-        live.insert(i);
-        if let Some(next) = object.symbols.get(i).and_then(Option::as_ref).and_then(|x| x.fallback) {
-            live.insert(next);
-        }
-    }
-    Ok(live)
-}
-
-/// r7/H: keep the sections the entries reach (`reach`) and give the others `Zone::Skip`: no
-/// layout, no copy, no relocation, no symbol, no import. The count of loadable sections left out.
-///
-/// COFF rules beside "a relocation keeps its target":
-/// - Roots: a section that defines an external entry (`reach::entry`); the definition of a name
-///   `.drectve` names with `/INCLUDE:` (`#[used]` of an external symbol); a section that names
-///   the runtime build tag. A local `#[used]` static has no mark in a COFF object (LLVM writes
-///   `/INCLUDE:` for external symbols only), so `link /OPT:REF` drops it too; the tag rule keeps
-///   the one the loader reads. Static constructor sections (`.CRT$X*`) would be roots; `parse`
-///   refuses them, in any object, as before.
-/// - A global name binds the first definition among the objects (the COMDAT copy a linker keeps),
-///   as `write` does; a weak external without one binds its fallback. An `__imp_X` slot of a name
-///   the image defines holds `&X`, so it keeps `X`.
-/// - An associative COMDAT section (`.pdata`, `.xdata`) follows its leader and keeps nothing by
-///   itself; a kept one keeps what it names (the handler, the LSDA in `.xdata`). A COMDAT group
-///   of one leader and its associates lives or dies as one.
-/// - `.gehcont$y` keeps nothing: a `catch` continuation of a dropped function is dropped.
-/// - r6/E's rule is a case of this one: rustc's import cell `__imp_X` defines no entry, so it is
-///   kept only when a kept relocation names it, and the name it holds is then no import.
-/// - `link` keeps every section that is not COMDAT; this loader does not, since nothing reaches
-///   a section's bytes without a relocation. rustc puts every function and datum in a COMDAT, so
-///   the sets agree (measured: no loadable non-COMDAT section with bytes in the device bundle).
-fn collect<'a>(objects: &mut [Object<'a>], defs: &HashMap<&'a str, (usize, usize)>) -> Result<usize, String> {
-    let (graph, first) = graph(objects, defs, false)?;
-    let kept = graph.mark();
-    let mut dropped = 0;
-    for (o, object) in objects.iter_mut().enumerate() {
-        for (s, section) in object.sections.iter_mut().enumerate() {
-            if section.zone != Zone::Skip && !kept[first[o] + s] {
-                section.zone = Zone::Skip;
-                dropped += 1;
+        let symbol = object.symbols.get(index as usize).ok_or("a relocation names no symbol")?;
+        let field = |width: usize| data.get(at as usize..at as usize + width).ok_or_else(|| format!("a relocation of `{}` is outside the section", s.name));
+        let word = || field(4).map(|f| u32::from_le_bytes(f.try_into().unwrap()));
+        // An unwind handler of the runtime is named relative to the image base: a far jump in
+        // the image serves.
+        let handler = symbol.is(FUNC) || s.name.starts_with(".xdata");
+        let imm12 = |w: u32| ((w >> 10) & 0xfff) as i64;
+        let (fix, addend, far) = match (object.arch, kind) {
+            (Arch::X86_64, 1) => (Fix::Abs64, i64::from_le_bytes(field(8)?.try_into().unwrap()), false),
+            (Arch::X86_64, 2) => (Fix::Abs32, word()? as i64, false),
+            (Arch::X86_64, 3) => (Fix::Image32, word()? as i64, handler),
+            // REL32 to REL32_5: the distance is from the end of the field, and of the 0 to 5
+            // bytes after it. A call or a jump with no addend may go through a far jump; zig
+            // marks no undefined name as a function, so the bytes before the field say it too.
+            (Arch::X86_64, 4..=9) => {
+                let a = word()? as i32 as i64;
+                let call = kind == 4 && a == 0 && (symbol.is(FUNC) || branch(data, at as usize));
+                (if call { Fix::Call32 } else { Fix::Rel32 }, a - 4 - (kind as i64 - 4), false)
             }
-        }
-        // A `catch` continuation lives in its function: it goes with it.
-        let (sections, symbols) = (&object.sections, &object.symbols);
-        object.ehcont.retain(|&i| symbols.get(i).and_then(Option::as_ref).is_some_and(|x| x.section > 0 && sections[x.section as usize - 1].zone != Zone::Skip));
-    }
-    Ok(dropped)
-}
-
-/// The reach graph of `objects` (see `collect`) and the graph number of each object's section 0.
-/// `explain`: also record which section names each outside name (r8/L, `why`).
-fn graph<'a>(objects: &[Object<'a>], defs: &HashMap<&'a str, (usize, usize)>, explain: bool) -> Result<(crate::reach::Graph, Vec<usize>), String> {
-    let mut first = Vec::with_capacity(objects.len());
-    let mut n = 0;
-    for o in objects.iter() {
-        first.push(n);
-        n += o.sections.len();
-    }
-    let section_of = |o: usize, i: usize| -> Option<usize> {
-        let s = objects[o].symbols.get(i)?.as_ref()?;
-        (s.section > 0).then(|| first[o] + s.section as usize - 1)
-    };
-    // The section that defines what symbol `i` of object `o` names, as `write` binds it.
-    let home = |o: usize, i: usize| -> Option<usize> {
-        let s = objects[o].symbols.get(i)?.as_ref()?;
-        if s.section > 0 && s.class != CLASS_EXTERNAL {
-            return section_of(o, i);
-        }
-        if s.section < 0 {
-            return None;
-        }
-        if let Some(&(o2, i2)) = defs.get(s.name) {
-            return section_of(o2, i2);
-        }
-        if let Some(&(o2, i2)) = s.name.strip_prefix("__imp_").and_then(|bare| defs.get(bare)) {
-            return section_of(o2, i2);
-        }
-        let f = s.fallback?;
-        let fb = objects[o].symbols.get(f)?.as_ref()?;
-        if fb.section > 0 && fb.class != CLASS_EXTERNAL {
-            return section_of(o, f);
-        }
-        defs.get(fb.name).and_then(|&(o2, i2)| section_of(o2, i2))
-    };
-    let mut graph = if explain { crate::reach::Graph::explaining(n) } else { crate::reach::Graph::new(n) };
-    for (o, object) in objects.iter().enumerate() {
-        for (s, section) in object.sections.iter().enumerate() {
-            if let Some(l) = section.leader {
-                graph.link(first[o] + l, first[o] + s, crate::reach::Via::Group);
+            // SECREL: the field holds the addend.
+            (Arch::X86_64, 0xb) | (Arch::Aarch64, 8) => (Fix::TlsOff32, word()? as i64, false),
+            (Arch::Aarch64, 1) => (Fix::Abs32, word()? as i64, false),
+            (Arch::Aarch64, 2) => (Fix::Image32, word()? as i64, handler),
+            // The addend of an instruction is its own field: in words for a branch, in bytes
+            // for `adr` and `adrp`, the immediate (scaled for a load) for a page offset.
+            (Arch::Aarch64, 3) => (Fix::Call26, (((word()? & 0x03ff_ffff) << 6) as i32 >> 4) as i64, false),
+            (Arch::Aarch64, 4 | 5) => {
+                let w = word()?;
+                let a = (((((w >> 29) & 3) | ((w >> 3) & 0x1f_fffc)) << 11) as i32 >> 11) as i64;
+                (if kind == 4 { Fix::Page21 } else { Fix::Adr21 }, a, false)
             }
-        }
-        for symbol in object.symbols.iter().flatten() {
-            if symbol.class == CLASS_EXTERNAL && symbol.section > 0 && crate::reach::entry(symbol.name) {
-                if let Some(&(o2, i2)) = defs.get(symbol.name) {
-                    graph.entry(section_of(o2, i2).ok_or("an entry with no section")?);
-                }
-            }
-        }
-        for name in &object.includes {
-            if let Some(s) = defs.get(name.as_str()).and_then(|&(o2, i2)| section_of(o2, i2)) {
-                graph.root(s);
-            }
-        }
-        for pair in relocated(object) {
-            let (s, i) = pair?;
-            if object.sections[s].zone == Zone::Skip {
-                continue;
-            }
-            match home(o, i) {
-                Some(t) => graph.edge(first[o] + s, t),
-                None => {
-                    let symbol = object.symbols.get(i).and_then(Option::as_ref);
-                    if symbol.is_some_and(|x| crate::reach::loader_reads(x.name)) {
-                        graph.root(first[o] + s);
-                    }
-                    if let Some(x) = symbol.filter(|x| explain && x.section == 0 && matches!(x.class, CLASS_EXTERNAL | CLASS_WEAK)) {
-                        graph.ask(first[o] + s, crate::caps::undecorate(x.name, crate::System::Windows));
-                    }
-                }
-            }
-        }
-    }
-    Ok((graph, first))
-}
-
-/// The parsed objects, their processor, and every global definition: name to (object, symbol).
-type Parsed<'a> = (Vec<Object<'a>>, Arch, HashMap<&'a str, (usize, usize)>);
-
-fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
-    let objects = files.iter().map(|f| parse(f)).collect::<Result<Vec<_>, _>>()?;
-    crate::profile::lap("parse");
-    let arch = objects.first().ok_or("no object")?.arch;
-    if objects.iter().any(|o| o.arch != arch) {
-        return Err("the objects are for two processors".into());
-    }
-    let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
-    for (o, object) in objects.iter().enumerate() {
-        for (s, symbol) in object.symbols.iter().enumerate() {
-            if let Some(symbol) = symbol {
-                if symbol.class == CLASS_EXTERNAL && symbol.section > 0 {
-                    // r5/Z: a node and its dependencies are one image. A name defined twice
-                    // outside COMDAT sections is two crates that claim one symbol: refused.
-                    let comdat = |o: usize, sec: i32| objects[o].sections.get(sec as usize - 1).is_some_and(|x| x.comdat);
-                    match defs.get(symbol.name) {
-                        Some(&(o2, s2)) => {
-                            let first = objects[o2].symbols[s2].as_ref().map_or(0, |x| x.section);
-                            if !comdat(o, symbol.section) && !comdat(o2, first) {
-                                return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(symbol.name)));
-                            }
-                        }
-                        None => {
-                            defs.insert(symbol.name, (o, s));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    crate::profile::lap("symbols");
-    Ok((objects, arch, defs))
-}
-
-/// r8/L: the reach graph of a node's objects, read for a person (`reach::Why`): what the load
-/// path builds and drops, with the name of each section and the outside names it asks.
-pub fn why(files: &[&[u8]]) -> Result<crate::reach::Why, String> {
-    let (objects, _, defs) = parse_all(files)?;
-    let (graph, _) = graph(&objects, &defs, true)?;
-    let mut labels = Vec::new();
-    for (o, object) in objects.iter().enumerate() {
-        // The named symbols of each section, in one pass.
-        let mut by: Vec<Vec<&Symbol>> = vec![Vec::new(); object.sections.len()];
-        for y in object.symbols.iter().flatten().filter(|y| y.section > 0 && !y.name.is_empty()) {
-            if let Some(list) = by.get_mut(y.section as usize - 1) {
-                list.push(y);
-            }
-        }
-        for (i, s) in object.sections.iter().enumerate() {
-            // The section's own symbol (static, the section's name, value 0) names no item.
-            let own = || by[i].iter().copied().filter(|y| !(y.class == CLASS_STATIC && y.name == s.name && y.value == 0));
-            let symbol = own().min_by_key(|y| (y.value, !y.function, y.class != CLASS_EXTERNAL)).map(|y| y.name.to_string());
-            // An MSVC funclet (`?catch$3@?0?<function>@4HA`, `?dtor$`) is a part of its function.
-            let funclet = |n: &str| ["?catch$", "?dtor$", "?filt$", "?fin$"].iter().any(|p| n.starts_with(p));
-            let mut starts: Vec<u32> = own().filter(|y| y.function && !funclet(y.name)).map(|y| y.value).collect();
-            starts.sort_unstable();
-            starts.dedup();
-            labels.push(crate::reach::Label { object: o, section: s.name.to_string(), symbol, functions: starts.len(), code: s.zone == Zone::Text });
-        }
-    }
-    Ok(crate::reach::Why::new(graph, labels))
-}
-
-/// The parsed objects with every section placed: what the image needs before memory exists.
-pub struct Plan<'a> {
-    pub arch: Arch,
-    objects: Vec<Object<'a>>,
-    /// Global definitions: name to (object, symbol index). The first definition wins, which is
-    /// right for the COMDAT copies rustc makes.
-    defs: HashMap<&'a str, (usize, usize)>,
-    /// Undefined names that are not `__imp_` names, in the order of their stubs.
-    outside: Vec<&'a str>,
-    /// `__imp_` names: each gets a pointer slot.
-    slots: Vec<&'a str>,
-    pub text: usize,
-    pub ro: usize,
-    pub rw: usize,
-    stub_base: usize,
-    slot_base: usize,
-    pdata: (usize, usize),
-    /// The thread-local template: offset in the image, size, alignment. Size 0: none.
-    tls: (usize, usize, usize),
-    /// Where the image's `_tls_index` lives (4 bytes in the read-only zone), when it names it.
-    tls_index_at: Option<usize>,
-    /// Set by `set_tls`: the TLS index of the runtime library, and the offset of this image's
-    /// thread-local data in that library's per-thread block.
-    tls_place: Option<(u32, u64)>,
-    /// r7/H: loadable sections that no entry reaches, left out.
-    dropped: usize,
-}
-
-/// The name rustc's thread-local access reads for the module's TLS index.
-const TLS_INDEX: &str = "_tls_index";
-const IMAGE_BASE: &str = "__ImageBase";
-
-/// The most alignment a node's thread-local data may ask for: what Windows gives a module's
-/// per-thread block (a heap block), and so the runtime's arena.
-pub const TLS_ALIGN: usize = 16;
-
-use crate::image::{Linked, Tables};
-
-enum Target {
-    Inside(u64),
-    Outside(usize, u64),
-}
-
-impl<'a> Plan<'a> {
-    pub fn new(files: &[&'a [u8]]) -> Result<Plan<'a>, String> {
-        let (mut objects, arch, defs) = parse_all(files)?;
-        let pdata_len = pdata_len(arch);
-        // r7/H: only what the entries reach is loaded (`reach`).
-        let dropped = collect(&mut objects, &defs)?;
-        crate::profile::lap("mark");
-        let (mut outside, mut slots) = (Vec::new(), Vec::new());
-        let mut names_index = false;
-        for object in &objects {
-            let live = uses(object)?;
-            for (i, symbol) in object.symbols.iter().enumerate() {
-                let Some(symbol) = symbol else { continue };
-                if symbol.section != 0 || !matches!(symbol.class, CLASS_EXTERNAL | CLASS_WEAK) || defs.contains_key(symbol.name) {
-                    continue;
-                }
-                // r7/H: an outside name is an import only when a loaded section names it.
-                if !live.contains(&i) {
-                    continue;
-                }
-                if symbol.name == TLS_INDEX {
-                    names_index = true;
-                    continue;
-                }
-                // r9/Q: the image's own base, which a linker defines and `cl.exe` names for a
-                // table it indexes (`lea rcx, __ImageBase`); the write binds it to the base.
-                if symbol.name == IMAGE_BASE {
-                    continue;
-                }
-                let list = if symbol.name.starts_with("__imp_") { &mut slots } else { &mut outside };
-                if !list.contains(&symbol.name) {
-                    list.push(symbol.name);
-                }
-            }
-        }
-
-        let place = |objects: &mut Vec<Object<'a>>, zone: Zone, cursor: &mut usize| {
-            for section in objects.iter_mut().flat_map(|o| o.sections.iter_mut()).filter(|s| s.zone == zone) {
-                section.at = up(*cursor, section.align);
-                *cursor = section.at + section.size;
-            }
+            (Arch::Aarch64, 6) => (Fix::Lo12, imm12(word()?), false),
+            (Arch::Aarch64, 7) => (Fix::Lo12, imm12(word()?) << scale(word()?), false),
+            (Arch::Aarch64, 9) => (Fix::TlsOffLo12, imm12(word()?), false),
+            (Arch::Aarch64, 0xa) => (Fix::TlsOffHi12, imm12(word()?), false),
+            (Arch::Aarch64, 0xb) => (Fix::TlsOffLo12, imm12(word()?) << scale(word()?), false),
+            (Arch::Aarch64, 0xe) => (Fix::Abs64, i64::from_le_bytes(field(8)?.try_into().unwrap()), false),
+            (Arch::Aarch64, 0xf) => (Fix::Br19, 0, false),
+            (Arch::Aarch64, 0x10) => (Fix::Br14, 0, false),
+            (Arch::Aarch64, 0x11) => (Fix::Rel32, word()? as i32 as i64 - 4, false),
+            (_, other) => return Err(format!("COFF relocation type {other:#x} in section `{}` is not supported", s.name)),
         };
-        let mut cursor = 0;
-        place(&mut objects, Zone::Text, &mut cursor);
-        let stub_base = up(cursor, 16);
-        let text = up(stub_base + outside.len() * STUB, PAGE);
-        cursor = text;
-        place(&mut objects, Zone::Ro, &mut cursor);
-        // The unwind sections go side by side: Windows takes one sorted table for the image.
-        let pdata_base = up(cursor, 4);
-        cursor = pdata_base;
-        place(&mut objects, Zone::Pdata, &mut cursor);
-        let pdata = (pdata_base, (cursor - pdata_base) / pdata_len);
-        if cursor != pdata_base + pdata.1 * pdata_len {
-            return Err("the unwind sections do not pack into one table".into());
-        }
-        // The thread-local template: every `.tls$` section, side by side, as a linker joins them
-        // into the image's `.tls`. Its offsets are the `SECREL` values relative to its start.
-        let tls_align = objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone == Zone::Tls).map(|s| s.align).max().unwrap_or(1);
-        if tls_align > TLS_ALIGN {
-            return Err(format!("the node's thread-local data asks for alignment {tls_align}; Windows gives {TLS_ALIGN}"));
-        }
-        let tls_base = up(cursor, TLS_ALIGN);
-        cursor = tls_base;
-        place(&mut objects, Zone::Tls, &mut cursor);
-        let tls = (tls_base, cursor - tls_base, tls_align);
-        let tls_index_at = names_index.then(|| up(cursor, 4));
-        if let Some(at) = tls_index_at {
-            cursor = at + 4;
-        }
-        let slot_base = up(cursor, 8);
-        let ro = up(slot_base + slots.len() * 8, PAGE) - text;
-        cursor = text + ro;
-        place(&mut objects, Zone::Rw, &mut cursor);
-        let rw = up(cursor, PAGE) - text - ro;
-        crate::profile::lap("place");
-        Ok(Plan { arch, objects, defs, outside, slots, text, ro, rw, stub_base, slot_base, pdata, tls, tls_index_at, tls_place: None, dropped })
+        out.push(Reloc { at, fix, far, target: Target::Symbol(index), addend });
     }
-
-    /// The thread-local data the objects declare: (offset of the template in the image, size,
-    /// alignment). Size 0 when they declare none.
-    pub fn tls(&self) -> (usize, usize, usize) {
-        self.tls
-    }
-
-    /// Where the node's thread-local data lives for each thread: `index` is the runtime
-    /// library's TLS index (what Windows wrote to that library's `_tls_index`), `offset` the
-    /// place of this image's data in the library's per-thread block. The node's own access
-    /// sequence (`_tls_index`, the TEB's thread-local array, a `SECREL` offset) then reads the
-    /// runtime's block unchanged, at the cost of a library's thread-local.
-    pub fn set_tls(&mut self, index: u32, offset: u64) {
-        self.tls_place = Some((index, offset));
-    }
-
-    /// Bytes of the whole image.
-    /// Bytes of thread-local storage the objects declare for each thread.
-    pub fn tls_size(&self) -> usize {
-        self.tls.1
-    }
-
-    pub fn size(&self) -> usize {
-        self.text + self.ro + self.rw
-    }
-
-    /// The undefined names of the objects, for a log or a test.
-    pub fn undefined(&self) -> impl Iterator<Item = &'a str> + '_ {
-        self.outside.iter().chain(&self.slots).copied()
-    }
-
-    /// The names the capability gate reads: on COFF every outside name.
-    pub fn asked(&self) -> impl Iterator<Item = &'a str> + '_ {
-        self.undefined()
-    }
-
-    fn inside(&self, base: u64, object: usize, symbol: usize) -> Result<u64, String> {
-        let o = &self.objects[object];
-        let s = o.symbols.get(symbol).and_then(Option::as_ref).ok_or("a relocation names no symbol")?;
-        if s.section <= 0 {
-            return Err(format!("`{}` is not defined in its object", s.name));
-        }
-        let section = &o.sections[s.section as usize - 1];
-        if section.zone == Zone::Skip {
-            return Err(format!("`{}` is in section `{}`, which is not loaded", s.name, section.name));
-        }
-        Ok(base + section.at as u64 + s.value as u64)
-    }
-
-    /// Write the image for address `base` into `image`, which is zeroed and `size()` bytes long.
-    /// `find` answers an outside name with its address and whether the runtime library has it.
-    pub fn write(&self, base: u64, image: &mut [u8], host: &mut dyn crate::link::Host) -> Result<Linked, String> {
-        if image.len() != self.size() {
-            return Err("the image buffer has the wrong length".into());
-        }
-        let mut stats = Stats { dropped: self.dropped, text: self.text, ro: self.ro, rw: self.rw, got_slots: self.slots.len(), unwind_entries: self.pdata.1, tls: self.tls.1, ..Stats::default() };
-        let tls_place = match (self.tls.1 > 0 || self.tls_index_at.is_some(), self.tls_place) {
-            (false, _) => None,
-            (true, Some(place)) => Some(place),
-            (true, None) => return Err("the node has thread-local data of its own and no place for it was set (`Plan::set_tls`)".into()),
-        };
-        if let (Some(at), Some((index, _))) = (self.tls_index_at, tls_place) {
-            image[at..at + 4].copy_from_slice(&index.to_le_bytes());
-        }
-        // A `SECREL` value: the offset of a thread-local symbol in the runtime's block.
-        let secrel = |object: &Object, symbol: &Symbol| -> Result<u64, String> {
-            let s = if symbol.class == CLASS_EXTERNAL {
-                let (oo, ss) = *self.defs.get(symbol.name).ok_or_else(|| format!("`{}` is not defined", symbol.name))?;
-                let o = &self.objects[oo];
-                let s = o.symbols[ss].as_ref().ok_or("a definition names no symbol")?;
-                (&o.sections[s.section as usize - 1], s.value)
-            } else if symbol.section > 0 {
-                (&object.sections[symbol.section as usize - 1], symbol.value)
-            } else {
-                return Err(format!("a section-relative relocation against `{}`, which is not thread-local data", symbol.name));
-            };
-            if s.0.zone != Zone::Tls {
-                return Err(format!("a section-relative relocation against `{}` in `{}`, which is not thread-local data", symbol.name, s.0.name));
-            }
-            let (_, offset) = tls_place.ok_or("a thread-local relocation without a place")?;
-            Ok(offset + (s.0.at - self.tls.0) as u64 + s.1 as u64)
-        };
-        for section in self.objects.iter().flat_map(|o| &o.sections).filter(|s| s.zone != Zone::Skip) {
-            stats.sections += 1;
-            if let Some(data) = section.data {
-                image[section.at..section.at + section.size].copy_from_slice(data);
-            }
-        }
-
-        // A weak external with no definition anywhere takes its fallback, so absence is allowed:
-        // what refuses a name is kept until a relocation needs it.
-        let system = crate::System::Windows;
-        let mut outside: Vec<Result<Option<u64>, String>> = Vec::with_capacity(self.outside.len());
-        for name in &self.outside {
-            outside.push(crate::link::outside(name, false, system, host, &mut stats));
-        }
-        for (i, name) in self.slots.iter().enumerate() {
-            let bare = &name["__imp_".len()..];
-            let addr = match self.defs.get(bare) {
-                Some(&(o, s)) => self.inside(base, o, s)?,
-                None => crate::link::outside(bare, false, system, host, &mut stats)?.ok_or_else(|| crate::link::missing(bare))?,
-            };
-            let at = self.slot_base + i * 8;
-            image[at..at + 8].copy_from_slice(&addr.to_le_bytes());
-        }
-
-        let mut stubs: Vec<Option<u64>> = vec![None; self.outside.len()];
-        let mut relocations = 0;
-        for object in &self.objects {
-            for section in object.sections.iter().filter(|s| s.zone != Zone::Skip) {
-                for r in 0..section.relocs.1 {
-                    let record = section.relocs.0 + r * 10;
-                    let (va, index, kind) = (object.bytes.u32(record)? as usize, object.bytes.u32(record + 4)? as usize, object.bytes.u16(record + 8)?);
-                    if kind == REL_ABSOLUTE {
-                        continue;
-                    }
-                    if self.arch == Arch::Aarch64 && kind == arm::ADDR64 && (va.checked_add(8).is_none_or(|end| end > section.size) || section.data.is_none()) {
-                        return Err(format!("a relocation of `{}` is outside the section", section.name));
-                    }
-                    let width = if kind == REL_ADDR64 && self.arch == Arch::X86_64 { 8 } else { 4 };
-                    if va.checked_add(width).is_none_or(|end| end > section.size) || section.data.is_none() {
-                        return Err(format!("a relocation of `{}` is outside the section", section.name));
-                    }
-                    let site = section.at + va;
-                    let place = base + site as u64;
-
-                    // The symbol, through a weak external's fallback when nothing defines it.
-                    let mut symbol = object.symbols.get(index).and_then(Option::as_ref).ok_or("a relocation names no symbol")?;
-
-                    // A node's own thread-local: its offset in the runtime's per-thread block.
-                    let is_secrel = match self.arch {
-                        Arch::X86_64 => kind == REL_SECREL,
-                        Arch::Aarch64 => matches!(kind, arm::SECREL | arm::SECREL_LOW12A | arm::SECREL_HIGH12A | arm::SECREL_LOW12L),
-                    };
-                    if is_secrel {
-                        let value = secrel(object, symbol)?;
-                        let old = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
-                        let new = match kind {
-                            // `add32` of lld: the field holds the addend.
-                            REL_SECREL if self.arch == Arch::X86_64 => u32::try_from(value + old as u64).map_err(|_| "a thread-local offset beyond 4 GiB")?,
-                            arm::SECREL => u32::try_from(value + old as u64).map_err(|_| "a thread-local offset beyond 4 GiB")?,
-                            // The immediate of `add` already there is the addend (lld `applyArm64Imm`).
-                            arm::SECREL_LOW12A => (old & !(0xfff << 10)) | ((((old >> 10) & 0xfff) as u64 + (value & 0xfff)) as u32 & 0xfff) << 10,
-                            arm::SECREL_HIGH12A => {
-                                let hi = (value + ((old >> 10) & 0xfff) as u64) >> 12;
-                                if hi > 0xfff {
-                                    return Err(format!("the thread-local `{}` lies beyond 16 MiB in the block", symbol.name));
-                                }
-                                (old & !(0xfff << 10)) | (hi as u32) << 10
-                            }
-                            // A load or store: the immediate is scaled by the access size.
-                            _ => {
-                                let scale = (old >> 30) + if old & 0x0480_0000 == 0x0480_0000 { 4 } else { 0 };
-                                let low = value & 0xfff;
-                                if low & ((1 << scale) - 1) != 0 {
-                                    return Err(format!("the thread-local `{}` is misaligned for its load", symbol.name));
-                                }
-                                let imm = ((old >> 10) & 0xfff) as u64 + (low >> scale);
-                                (old & !(0xfff << 10)) | ((imm as u32 & (0xfff >> scale)) << 10)
-                            }
-                        };
-                        image[site..site + 4].copy_from_slice(&new.to_le_bytes());
-                        relocations += 1;
-                        continue;
-                    }
-                    // Any other relocation against thread-local data would name the template, not
-                    // the thread's copy.
-                    if symbol.section > 0 {
-                        let s = if symbol.class == CLASS_EXTERNAL {
-                            self.defs.get(symbol.name).and_then(|&(oo, ss)| Some(&self.objects[oo].sections[self.objects[oo].symbols[ss].as_ref()?.section as usize - 1]))
-                        } else {
-                            object.sections.get(symbol.section as usize - 1)
-                        };
-                        if s.is_some_and(|s| s.zone == Zone::Tls) && section.zone != Zone::Skip {
-                            return Err(format!("relocation type {kind:#x} against the thread-local `{}`: only a section-relative offset can name it", symbol.name));
-                        }
-                    }
-                    let target = loop {
-                        if symbol.section > 0 {
-                            // A global takes the first definition among the objects; a local is its own.
-                            let addr = if symbol.class == CLASS_EXTERNAL {
-                                let (oo, ss) = self.defs[symbol.name];
-                                self.inside(base, oo, ss)?
-                            } else {
-                                let s = &object.sections[symbol.section as usize - 1];
-                                if s.zone == Zone::Skip {
-                                    return Err(format!("`{}` is in section `{}`, which is not loaded", symbol.name, s.name));
-                                }
-                                base + s.at as u64 + symbol.value as u64
-                            };
-                            break Target::Inside(addr);
-                        }
-                        if symbol.section < 0 {
-                            return Err(format!("a relocation against the absolute symbol `{}`", symbol.name));
-                        }
-                        if symbol.name == IMAGE_BASE {
-                            break Target::Inside(base);
-                        }
-                        if symbol.name == TLS_INDEX {
-                            break Target::Inside(base + self.tls_index_at.ok_or("`_tls_index` without its slot")? as u64);
-                        }
-                        if let Some(&(oo, ss)) = self.defs.get(symbol.name) {
-                            break Target::Inside(self.inside(base, oo, ss)?);
-                        }
-                        if let Some(i) = self.slots.iter().position(|n| *n == symbol.name) {
-                            break Target::Inside(base + (self.slot_base + i * 8) as u64);
-                        }
-                        let i = self.outside.iter().position(|n| *n == symbol.name).ok_or("an undefined symbol that the plan does not list")?;
-                        match (&outside[i], symbol.fallback) {
-                            (Ok(Some(addr)), _) => break Target::Outside(i, *addr),
-                            (_, Some(next)) => symbol = object.symbols.get(next).and_then(Option::as_ref).ok_or("a weak external names no fallback")?,
-                            (Ok(None), None) => return Err(crate::link::missing(symbol.name)),
-                            (Err(why), None) => return Err(why.clone()),
-                        }
-                    };
-                    let mut stub = |i: usize, addr: u64, image: &mut [u8]| {
-                        *stubs[i].get_or_insert_with(|| {
-                            let at = self.stub_base + i * STUB;
-                            image[at..at + 8].copy_from_slice(crate::far_jump(self.arch));
-                            image[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
-                            base + at as u64
-                        })
-                    };
-
-                    if self.arch == Arch::Aarch64 {
-                        let addr = match target {
-                            Target::Inside(a) | Target::Outside(_, a) => a,
-                        };
-                        let old = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
-                        let fail = |what: &str| format!("`{}` is out of reach of the instruction ({what}) in `{}`", symbol.name, section.name);
-                        let new = match kind {
-                            arm::ABSOLUTE => old,
-                            arm::ADDR64 => {
-                                if va + 8 > section.size {
-                                    return Err(format!("a relocation of `{}` is outside the section", section.name));
-                                }
-                                let addend = u64::from_le_bytes(image[site..site + 8].try_into().unwrap());
-                                image[site..site + 8].copy_from_slice(&addr.wrapping_add(addend).to_le_bytes());
-                                relocations += 1;
-                                continue;
-                            }
-                            arm::ADDR32 | arm::ADDR32NB => {
-                                let value = match target {
-                                    Target::Outside(i, a) if kind == arm::ADDR32NB && (symbol.function || section.name.starts_with(".xdata")) => stub(i, a, image),
-                                    Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
-                                    Target::Inside(a) => a,
-                                };
-                                addr32(value, old, (kind == arm::ADDR32NB).then_some(base), symbol.name)?
-                            }
-                            arm::REL32 => {
-                                let v = (addr as i64).wrapping_add(old as i32 as i64).wrapping_sub(place as i64 + 4);
-                                i32::try_from(v).map_err(|_| fail("32-bit pc-relative data"))? as u32
-                            }
-                            arm::BRANCH26 => {
-                                // The addend is the instruction's own field, in words.
-                                let addend = (((old & 0x03ff_ffff) << 6) as i32 >> 4) as i64;
-                                let mut s = addr as i64;
-                                if a64::branch26(0, s + addend - place as i64).is_none() {
-                                    let Target::Outside(i, a) = target else { return Err(fail("branch inside the image")) };
-                                    s = stub(i, a, image) as i64;
-                                }
-                                a64::branch26(old, s + addend - place as i64).ok_or_else(|| fail("branch"))?
-                            }
-                            arm::BRANCH19 => a64::imm19(old & 0xff00_001f, addr as i64 - place as i64).ok_or_else(|| fail("19-bit branch"))?,
-                            arm::BRANCH14 => a64::imm14(old & 0xfff8_001f, addr as i64 - place as i64).ok_or_else(|| fail("14-bit branch"))?,
-                            arm::PAGEBASE_REL21 | arm::REL21 => {
-                                // The addend is the instruction's own 21-bit field, in bytes.
-                                let field = ((old >> 29) & 3) | ((old >> 3) & 0x1f_fffc);
-                                let addend = ((field << 11) as i32 >> 11) as i64;
-                                let s = (addr as i64 + addend) as u64;
-                                let cleared = old & 0x9f00_001f;
-                                if kind == arm::REL21 { a64::adr(cleared, s as i64 - place as i64) } else { a64::adrp(cleared, s, place) }.ok_or_else(|| fail("page address: the runtime is more than 4 GiB away"))?
-                            }
-                            arm::PAGEOFFSET_12A | arm::PAGEOFFSET_12L => {
-                                // The addend is the immediate already there (scaled for a load).
-                                let imm = ((old >> 10) & 0xfff) as u64;
-                                let is_ldst = kind == arm::PAGEOFFSET_12L;
-                                let scale = if is_ldst { (old >> 30) + if old & 0x0480_0000 == 0x0480_0000 { 4 } else { 0 } } else { 0 };
-                                let s = addr.wrapping_add(imm << scale);
-                                a64::lo12(old & 0xffc0_03ff, s).ok_or_else(|| fail("misaligned page offset"))?
-                            }
-                            other => return Err(format!("COFF ARM64 relocation type {other:#x} in section `{}` is not supported", section.name)),
-                        };
-                        image[site..site + 4].copy_from_slice(&new.to_le_bytes());
-                        relocations += 1;
-                        continue;
-                    }
-                    match kind {
-                        REL_ADDR64 => {
-                            let addend = u64::from_le_bytes(image[site..site + 8].try_into().unwrap());
-                            let value = match target {
-                                Target::Inside(a) | Target::Outside(_, a) => a,
-                            };
-                            image[site..site + 8].copy_from_slice(&value.wrapping_add(addend).to_le_bytes());
-                        }
-                        REL_ADDR32 | REL_ADDR32NB => {
-                            let addend = u32::from_le_bytes(image[site..site + 4].try_into().unwrap());
-                            let value = match target {
-                                Target::Inside(a) => a,
-                                // An unwind handler of the runtime: Windows wants it relative to
-                                // the image base, so it is reached through a stub in the image.
-                                Target::Outside(i, a) if kind == REL_ADDR32NB && (symbol.function || section.name.starts_with(".xdata")) => stub(i, a, image),
-                                Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
-                            };
-                            let value = addr32(value, addend, (kind == REL_ADDR32NB).then_some(base), symbol.name)?;
-                            image[site..site + 4].copy_from_slice(&value.to_le_bytes());
-                        }
-                        REL_REL32..=REL_REL32_5 => {
-                            let addend = i32::from_le_bytes(image[site..site + 4].try_into().unwrap()) as i64;
-                            let next = place as i64 + 4 + (kind - REL_REL32) as i64;
-                            let reach = |a: u64| i32::try_from(a as i64 + addend - next);
-                            let value = match target {
-                                Target::Inside(a) => reach(a).map_err(|_| format!("`{}` is out of reach inside the image", symbol.name))?,
-                                Target::Outside(i, a) => match reach(a) {
-                                    Ok(v) => v,
-                                    // Only a call or a jump may go through a stub: data must be in reach.
-                                    // r9/Q: a conditional jump (`0f 80` to `0f 8f`) is a tail call
-                                    // too (LLVM's conditional tail call: zstd's `jne free` with
-                                    // `-fomit-frame-pointer`), and zig marks no undefined name as a
-                                    // function.
-                                    Err(_) if addend == 0 && (symbol.function || branch(image, site)) => {
-                                        let s = stub(i, a, image);
-                                        reach(s).map_err(|_| "a stub out of reach")?
-                                    }
-                                    Err(_) => return Err(format!("`{}` of the runtime is more than 2 GiB from the image and is not a call target", symbol.name)),
-                                },
-                            };
-                            image[site..site + 4].copy_from_slice(&value.to_le_bytes());
-                        }
-                        other => return Err(format!("COFF relocation type {other:#x} in section `{}` is not supported", section.name)),
-                    }
-                    relocations += 1;
-                }
-            }
-        }
-
-        // Windows searches the table by address: sort the entries of all objects together.
-        let len = pdata_len(self.arch);
-        let table = &mut image[self.pdata.0..self.pdata.0 + self.pdata.1 * len];
-        let mut entries: Vec<Vec<u8>> = table.chunks_exact(len).map(|c| c.to_vec()).collect();
-        entries.sort_by_key(|e| u32::from_le_bytes(e[..4].try_into().unwrap()));
-        for (slot, entry) in table.chunks_exact_mut(len).zip(&entries) {
-            slot.copy_from_slice(entry);
-        }
-
-        let mut exports = HashMap::new();
-        for (name, &(o, s)) in &self.defs {
-            let in_tls = self.objects[o].symbols[s].as_ref().is_some_and(|sym| self.objects[o].sections[sym.section as usize - 1].zone == Zone::Tls);
-            // What the host may look up: the entries (r8/M, as every format).
-            if in_tls || !crate::reach::entry(name) {
-                continue;
-            }
-            if let Ok(addr) = self.inside(base, o, s) {
-                exports.insert(name.to_string(), addr);
-            }
-        }
-        let mut ehcont = Vec::new();
-        for (o, object) in self.objects.iter().enumerate() {
-            for &symbol in &object.ehcont {
-                ehcont.push(self.inside(base, o, symbol)?);
-            }
-        }
-        ehcont.sort_unstable();
-        ehcont.dedup();
-        stats.relocations = relocations;
-        stats.stubs = stubs.iter().flatten().count();
-        stats.pinned = self.outside.iter().chain(&self.slots).filter_map(|n| crate::outlives(n)).min().map(str::to_string);
-        // COFF gives a function no size: `trace` takes the next function's start.
-        let functions = self
-            .objects
-            .iter()
-            .flat_map(|o| o.symbols.iter().flatten().map(move |s| (o, s)))
-            .filter(|(o, s)| s.function && s.section > 0 && o.sections.get(s.section as usize - 1).is_some_and(|t| t.zone == Zone::Text))
-            .map(|(o, s)| (base + o.sections[s.section as usize - 1].at as u64 + s.value as u64, 0, s.name))
-            .collect();
-        Ok(Linked { exports, tables: Tables { pdata: self.pdata, ehcont, ..Tables::default() }, functions, stats })
-    }
-}
-
-/// r9/Q: whether the `rel32` field at `site` is the target of an x86-64 branch: `call`
-/// (`e8`), `jmp` (`e9`) or a conditional jump (`0f 80` to `0f 8f`).
-fn branch(image: &[u8], site: usize) -> bool {
-    let before = |n: usize| site.checked_sub(n).map(|at| image[at]);
-    matches!(before(1), Some(0xe8 | 0xe9)) || (before(2) == Some(0x0f) && before(1).is_some_and(|b| b & 0xf0 == 0x80))
-}
-
-/// A 32-bit address field: `target` (relative to `base` for an image-relative one) plus the
-/// field's addend. The target must fit 32 bits; the addend adds in the field's 32 bits, as
-/// `link.exe` does. `cl.exe` indexes a table by an image-relative field whose addend can be
-/// negative (`[rax + rcx*8 + imagerel(table) - 8]`); r9/Q measured one in zstd's compressor.
-fn addr32(target: u64, addend: u32, base: Option<u64>, name: &str) -> Result<u32, String> {
-    let at = target.wrapping_sub(base.unwrap_or(0));
-    let at = u32::try_from(at).map_err(|_| format!("`{name}` does not fit a 32-bit address ({at:#x})"))?;
-    Ok(at.wrapping_add(addend))
-}
-
-/// The distances from the runtime libraries at which an image is placed, nearest first: the
-/// reach of a call, so that every call into the runtime is direct, then the reach of a 32-bit
-/// relative data address (`rel32` on x86-64, and the bound this loader has always used on ARM64,
-/// where `ADRP` reaches 4 GiB). On ARM64 the first is 128 MiB: an image placed only within the
-/// second calls every runtime function through a veneer. `far` keeps the widest alone: the
-/// placement before round 5, which the bench keeps as its broken variant.
-pub fn windows(arch: Arch, far: bool) -> &'static [usize] {
-    let all: &'static [usize] = match arch {
-        Arch::X86_64 => &[0x7000_0000],
-        Arch::Aarch64 => &[0x0780_0000, 0x7000_0000],
-    };
-    if far { &all[all.len() - 1..] } else { all }
-}
-
-/// The first address, in steps of the allocation grain from the low end, at which `len` bytes
-/// are free and lie within `reach` of every byte of every module (`(base, size)`). `region`
-/// answers the region that holds an address: its base, its size and whether it is free; `take`
-/// claims `len` bytes at an address and answers where it got them.
-pub fn reserve_within(
-    modules: &[(usize, usize)],
-    len: usize,
-    reach: usize,
-    region: &mut dyn FnMut(usize) -> Option<(usize, usize, bool)>,
-    take: &mut dyn FnMut(usize) -> Option<usize>,
-) -> Option<usize> {
-    const GRAIN: usize = 0x1_0000;
-    let low = modules.iter().map(|m| m.0).min()?;
-    let high = modules.iter().map(|m| m.0 + m.1).max()?;
-    let last = (low + reach).saturating_sub(len);
-    let mut at = up(high.saturating_sub(reach).max(GRAIN), GRAIN);
-    while at < last {
-        let (base, size, free) = region(at)?;
-        let end = base + size;
-        if free && at + len <= end {
-            if let Some(p) = take(at) {
-                return Some(p);
-            }
-        }
-        at = up(end.max(at + GRAIN), GRAIN);
-    }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// r7/H: rustc 1.97, `--crate-type lib --emit=obj -C opt-level=2 -C codegen-units=1` of: a
-    /// `#[no_mangle] extern "C" fn probe_entry` that calls a helper and `kept_import`; a
-    /// `pub fn unreached` (a Rust name, so no entry) that calls `dropped_import`; and a
-    /// `#[used] static KEEP` that nothing names.
-    /// On COFF, `#[used]` of a global is `/INCLUDE:` in `.drectve`.
-    #[test]
-    fn keeps_what_the_entry_reaches() {
-        for arch in ["x86_64", "aarch64"] {
-            let mut bytes = crate::directives::fixture(&format!("reach-{arch}-pc-windows-msvc.o"));
-            let plan = Plan::new(&[&bytes]).unwrap();
-            let names: Vec<&str> = plan.undefined().collect();
-            assert_eq!(names, ["kept_import"], "{arch}: an import of a dropped section is no import");
-            let o = &plan.objects[0];
-            let home = |name: &str| o.symbols.iter().flatten().find(|s| s.name.ends_with(name)).unwrap().section as usize - 1;
-            let kept = |s: usize| o.sections[s].zone != Zone::Skip;
-            assert!(kept(home("probe_entry")) && kept(home("6helper")) && kept(home("4KEEP")) && !kept(home("9unreached")), "{arch}");
-            // The `.pdata` and `.xdata` of a function are associative to it: they follow it, and
-            // did not keep it.
-            let unwind = |leader: usize| (0..o.sections.len()).filter(move |s| o.sections[*s].leader == Some(leader));
-            assert!(unwind(home("9unreached")).count() > 0 && unwind(home("9unreached")).all(|s| !kept(s)), "{arch}");
-            assert!(unwind(home("probe_entry")).all(kept), "{arch}");
-            // Without its `/INCLUDE:` (the name in it changed), nothing keeps `KEEP`.
-            let at = bytes.windows(9).position(|w| w == b"/INCLUDE:").unwrap();
-            bytes[at + 9] = b'X';
-            let plan = Plan::new(&[&bytes]).unwrap();
-            let o = &plan.objects[0];
-            let s = o.symbols.iter().flatten().find(|s| s.name.ends_with("4KEEP")).unwrap().section as usize - 1;
-            assert_eq!(o.sections[s].zone, Zone::Skip, "{arch}");
-        }
-    }
-
-    /// rustc 1.97, `windows-sys` 0.61 (`raw-dylib`), for x86-64 and ARM64: one function that calls
-    /// `midiInGetNumDevs` and `WSAGetLastError`, and the import records of the windows-sys rlib
-    /// that declare them. Each `__imp_` slot gets the export of the DLL its record names.
-    #[test]
-    fn import_records_bind() {
-        let records = [
-            ("x86_64", "0000ffff00006486000000001b000000000004006d696469496e4765744e756d446576730077696e6d6d2e646c6c00", "0000ffff00006486000000001b000000000004005753414765744c6173744572726f72007773325f33322e646c6c00"),
-            ("aarch64", "0000ffff000064aa000000001b000000000004006d696469496e4765744e756d446576730077696e6d6d2e646c6c00", "0000ffff000064aa000000001b000000000004005753414765744c6173744572726f72007773325f33322e646c6c00"),
-        ];
-        let hex = |t: &str| (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
-        for (arch, midi, wsa) in records {
-            let object = crate::directives::fixture(&format!("winmm-coff-{arch}.o"));
-            let plan = Plan::new(&[&object]).unwrap();
-            let mut names: Vec<&str> = plan.undefined().collect();
-            names.sort();
-            assert_eq!(names, ["__imp_WSAGetLastError", "__imp_midiInGetNumDevs"], "{arch}");
-            assert!(names.iter().all(|n| crate::caps::system_import(crate::caps::undecorate(n, crate::System::Windows), crate::System::Windows)));
-            let imports: Vec<crate::archive::Import> = [midi, wsa].iter().map(|r| crate::archive::short_import(&hex(r)).unwrap().unwrap()).collect();
-            // A made-up base address for each DLL; the export lies at its base plus the name's length.
-            let dll_base = |dll: &str| if dll == "winmm.dll" { 0x7ff0_0000_0000u64 } else { 0x7ff1_0000_0000 };
-            // The names are of the system class: the grant's libraries answer for them.
-            struct Granted<F>(F);
-            impl<F: FnMut(&str) -> Option<u64>> crate::link::Host for Granted<F> {
-                fn find(&mut self, _name: &str) -> Option<(u64, bool)> {
-                    None
-                }
-                fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
-                    Some((self.0)(name).ok_or_else(|| format!("`{name}` is in none of the libraries")))
-                }
-            }
-            let mut find = Granted(|name: &str| imports.iter().find(|i| i.symbol == name).map(|i| dll_base(&i.dll) + name.len() as u64));
-            let mut image = vec![0u8; plan.size()];
-            plan.write(0x1_4000_0000, &mut image, &mut find).unwrap();
-            for (i, name) in plan.slots.iter().enumerate() {
-                let at = plan.slot_base + i * 8;
-                let value = u64::from_le_bytes(image[at..at + 8].try_into().unwrap());
-                let bare = &name["__imp_".len()..];
-                let want = if bare == "midiInGetNumDevs" { 0x7ff0_0000_0000 } else { 0x7ff1_0000_0000 } + bare.len() as u64;
-                assert_eq!(value, want, "{arch} {name}");
-            }
-            // With no record and no DLL for a name, the link fails by name.
-            let why = plan.write(0x1_4000_0000, &mut vec![0u8; plan.size()], &mut crate::link::finds(|_| None)).map(|_| ()).unwrap_err();
-            assert!(why.contains("WSAGetLastError") || why.contains("midiInGetNumDevs"), "{why}");
-        }
-    }
-
-    /// One ARM64 COFF object: `entry` is `bl rt_fn; ret`, and `rt_fn` is a function of the runtime.
-    fn call_object() -> Vec<u8> {
-        let (text, reloc, symtab) = (20 + 40, 20 + 40 + 8, 20 + 40 + 8 + 10);
-        let mut o = Vec::new();
-        o.extend(MACHINE_ARM64.to_le_bytes());
-        o.extend(1u16.to_le_bytes());
-        o.extend(0u32.to_le_bytes());
-        o.extend((symtab as u32).to_le_bytes());
-        o.extend(3u32.to_le_bytes());
-        o.extend(0u32.to_le_bytes());
-        o.extend(b".text\0\0\0");
-        for v in [0u32, 0, 8, text as u32, reloc as u32, 0] {
-            o.extend(v.to_le_bytes());
-        }
-        o.extend(1u16.to_le_bytes());
-        o.extend(0u16.to_le_bytes());
-        o.extend((SCN_CODE | SCN_EXECUTE | 0x4000_0000 | 0x30_0000).to_le_bytes());
-        o.extend(0x9400_0000u32.to_le_bytes());
-        o.extend(0xd65f_03c0u32.to_le_bytes());
-        o.extend(0u32.to_le_bytes());
-        o.extend(1u32.to_le_bytes());
-        o.extend(arm::BRANCH26.to_le_bytes());
-        for (name, section, class) in [(b".text\0\0\0", 1i16, 3u8), (b"rt_fn\0\0\0", 0, CLASS_EXTERNAL), (b"entry\0\0\0", 1, CLASS_EXTERNAL)] {
-            o.extend(name);
-            o.extend(0u32.to_le_bytes());
-            o.extend(section.to_le_bytes());
-            o.extend(0x20u16.to_le_bytes());
-            o.push(class);
-            o.push(0);
-        }
-        o.extend(4u32.to_le_bytes());
-        o
-    }
-
-    /// Where the placement puts an image of `len` bytes for a runtime library of 6 MiB at
-    /// `rt`, in an address space that is free but for that library: the first hole of the
-    /// nearest window, as `os::reserve` asks Windows.
-    fn place(arch: Arch, rt: usize, len: usize, far: bool) -> usize {
-        let modules = [(rt, 0x60_0000)];
-        let mut region = |at: usize| Some(if at < rt { (0, rt, true) } else if at < rt + 0x60_0000 { (rt, 0x60_0000, false) } else { (rt + 0x60_0000, usize::MAX / 2, true) });
-        let mut take = Some;
-        windows(arch, far).iter().find_map(|reach| reserve_within(&modules, len, *reach, &mut region, &mut take)).expect("a hole")
-    }
-
-    /// Link the call object at `base` against `rt_fn` at `target`: the stubs it needed and the
-    /// address its `bl` reaches.
-    fn link(base: u64, target: u64) -> (usize, u64) {
-        let object = call_object();
-        let plan = Plan::new(&[&object]).expect("the plan");
-        let mut image = vec![0u8; plan.size()];
-        let linked = plan.write(base, &mut image, &mut crate::link::finds(|name| (name == "rt_fn").then_some((target, true)))).expect("the link");
-        let entry = linked.exports["entry"];
-        let insn = u32::from_le_bytes(image[(entry - base) as usize..][..4].try_into().unwrap());
-        let words = (((insn & 0x03ff_ffff) << 6) as i32 >> 6) as i64;
-        (linked.stats.stubs, (entry as i64 + words * 4) as u64)
-    }
-
-    /// ARM64: the image lies within the reach of `BL` of the whole runtime library, so a call
-    /// into the runtime is direct. Before round 5 the window was 1.75 GiB from its low end,
-    /// and every call went through a veneer (run 13: 49 stubs for the probe node).
-    #[test]
-    fn arm64_calls_into_the_runtime_are_direct() {
-        let rt = 0x7ffa_4000_0000usize;
-        let target = rt as u64 + 0x5f_0000;
-        let base = place(Arch::Aarch64, rt, 0x1_0000, false);
-        assert!(base.abs_diff(rt) <= crate::call_reach(Arch::Aarch64), "the image is {} MiB from the runtime", base.abs_diff(rt) >> 20);
-        assert_eq!(link(base as u64, target), (0, target), "a direct `bl` to the runtime");
-        // The broken variant the bench keeps: the widest window alone, a veneer for each call.
-        let far = place(Arch::Aarch64, rt, 0x1_0000, true);
-        let (stubs, reached) = link(far as u64, target);
-        assert_eq!(stubs, 1);
-        assert_ne!(reached, target, "the call lands on the veneer");
-    }
-
-    /// r9/Q (run 48258434283): zig's C objects name an undefined function with no function
-    /// type, and LLVM ends a function with a conditional tail call (`jne free`). A `call`, a
-    /// `jmp` and a conditional jump to a name more than 2 GiB away go through one stub; a data
-    /// address of it (`lea`) is refused.
-    #[test]
-    fn x86_64_branches_to_a_far_name_take_a_stub() {
-        let far = 0x1000_0000u64;
-        let base = 0x7ff8_1000_0000u64;
-        let link = |code: &[u8], sites: &[u32]| {
-            let relocs: Vec<(u32, u32, u16)> = sites.iter().map(|at| (*at, 1, REL_REL32)).collect();
-            let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, code, &relocs)], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
-            let plan = Plan::new(&[&object]).expect("the plan");
-            let mut image = vec![0u8; plan.size()];
-            plan.write(base, &mut image, &mut crate::link::finds(|name| (name == "free").then_some((far, false)))).map(|l| (l.stats.stubs, image))
-        };
-        // jne free; call free; jmp free
-        let code = [0x0f, 0x85, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0];
-        let (stubs, image) = link(&code, &[2, 7, 12]).expect("three branches link");
-        assert_eq!(stubs, 1);
-        let reached: Vec<u64> = [2usize, 7, 12].iter().map(|at| (base as i64 + *at as i64 + 4 + i32::from_le_bytes(image[*at..*at + 4].try_into().unwrap()) as i64) as u64).collect();
-        assert!(reached.iter().all(|r| *r == reached[0] && *r != far), "each branch lands on the one stub: {reached:x?}");
-        let stub = (reached[0] - base) as usize;
-        assert_eq!(u64::from_le_bytes(image[stub + 8..stub + 16].try_into().unwrap()), far, "the stub jumps to `free`");
-        // lea rax, [rip + free]: an address of data must be in reach.
-        let err = link(&[0x48, 0x8d, 0x05, 0, 0, 0, 0], &[3]).map(|_| ()).unwrap_err();
-        assert!(err.contains("not a call target"), "{err}");
-    }
-
-    /// r9/Q: `cl.exe` names the image's base for a table it indexes (`lea rcx, __ImageBase`). The
-    /// loader defines it: it is no undefined name, and the reference reads the base.
-    #[test]
-    fn the_image_base_is_the_loaders_own_name() {
-        let base = 0x7ff8_1000_0000u64;
-        // lea rcx, [rip + __ImageBase]
-        let code = [0x48, 0x8d, 0x0d, 0, 0, 0, 0];
-        let object = object(MACHINE_AMD64, &[Sec(".text", TEXT, &code, &[(3, 1, REL_REL32)])], &[("entry", 1, CLASS_EXTERNAL), ("__ImageBase", 0, CLASS_EXTERNAL)]);
-        let plan = Plan::new(&[&object]).expect("the plan");
-        assert_eq!(plan.undefined().collect::<Vec<_>>(), Vec::<&str>::new());
-        let mut image = vec![0u8; plan.size()];
-        plan.write(base, &mut image, &mut crate::link::finds(|_| None)).expect("the image");
-        assert_eq!(base as i64 + 7 + i32::from_le_bytes(image[3..7].try_into().unwrap()) as i64, base as i64);
-    }
-
-    /// r9/Q: an image-relative field with a negative addend (`cl.exe`'s index into a table, run
-    /// 48263204345) adds in its 32 bits.
-    #[test]
-    fn an_image_relative_field_takes_a_negative_addend() {
-        let base = 0x7ff8_1000_0000u64;
-        // mov rax, [rax + rcx*8 + imagerel(table) - 8]
-        let code = [0x48, 0x8b, 0x84, 0xc8, 0xf8, 0xff, 0xff, 0xff];
-        let table = [7u8; 32];
-        let object = object(
-            MACHINE_AMD64,
-            &[Sec(".text", TEXT, &code, &[(4, 1, REL_ADDR32NB)]), Sec(".rdata", 0x40 | 0x4000_0000 | 0x40_0000, &table, &[])],
-            &[("entry", 1, CLASS_EXTERNAL), ("table", 2, CLASS_EXTERNAL)],
-        );
-        let plan = Plan::new(&[&object]).expect("the plan");
-        let mut image = vec![0u8; plan.size()];
-        plan.write(base, &mut image, &mut crate::link::finds(|_| None)).expect("the image");
-        let field = u32::from_le_bytes(image[4..8].try_into().unwrap());
-        let table_at = image.windows(32).position(|w| w == table).expect("the table is loaded") as u32;
-        assert_eq!(field, table_at.wrapping_sub(8));
-    }
-
-    /// x86-64 keeps its one window: a `rel32` call reaches 2 GiB, so the image placed there
-    /// already calls the runtime directly.
-    #[test]
-    fn x86_64_keeps_its_window() {
-        assert_eq!(windows(Arch::X86_64, false), &[0x7000_0000]);
-        let rt = 0x7ffa_4000_0000usize;
-        assert!(place(Arch::X86_64, rt, 0x1_0000, false).abs_diff(rt) <= crate::call_reach(Arch::X86_64));
-    }
-
-    /// One section of a made-up object: name, characteristics, bytes, relocations (offset,
-    /// symbol index, type).
-    struct Sec<'s>(&'s str, u32, &'s [u8], &'s [(u32, u32, u16)]);
-
-    /// A COFF object of `sections` and `symbols` (name, 1-based section or 0, storage class).
-    fn object(machine: u16, sections: &[Sec], symbols: &[(&str, i16, u8)]) -> Vec<u8> {
-        let mut at = 20 + 40 * sections.len();
-        let mut head = Vec::new();
-        let mut body = Vec::new();
-        for Sec(name, flags, data, relocs) in sections {
-            let mut raw = [0u8; 8];
-            raw[..name.len()].copy_from_slice(name.as_bytes());
-            head.extend(raw);
-            let reloc_at = at + data.len();
-            for v in [0u32, 0, data.len() as u32, at as u32, if relocs.is_empty() { 0 } else { reloc_at as u32 }, 0] {
-                head.extend(v.to_le_bytes());
-            }
-            head.extend((relocs.len() as u16).to_le_bytes());
-            head.extend(0u16.to_le_bytes());
-            head.extend(flags.to_le_bytes());
-            body.extend(*data);
-            for (va, symbol, kind) in *relocs {
-                body.extend(va.to_le_bytes());
-                body.extend(symbol.to_le_bytes());
-                body.extend(kind.to_le_bytes());
-            }
-            at = reloc_at + relocs.len() * 10;
-        }
-        let mut strings = Vec::new();
-        let mut table = Vec::new();
-        for (name, section, class) in symbols {
-            if name.len() <= 8 {
-                let mut raw = [0u8; 8];
-                raw[..name.len()].copy_from_slice(name.as_bytes());
-                table.extend(raw);
-            } else {
-                table.extend(0u32.to_le_bytes());
-                table.extend((4 + strings.len() as u32).to_le_bytes());
-                strings.extend(name.as_bytes());
-                strings.push(0);
-            }
-            table.extend(0u32.to_le_bytes());
-            table.extend(section.to_le_bytes());
-            table.extend(0u16.to_le_bytes());
-            table.push(*class);
-            table.push(0);
-        }
-        let mut o = Vec::new();
-        o.extend(machine.to_le_bytes());
-        o.extend((sections.len() as u16).to_le_bytes());
-        o.extend(0u32.to_le_bytes());
-        o.extend((at as u32).to_le_bytes());
-        o.extend((symbols.len() as u32).to_le_bytes());
-        o.extend(0u32.to_le_bytes());
-        o.extend(head);
-        o.extend(body);
-        o.extend(table);
-        o.extend((4 + strings.len() as u32).to_le_bytes());
-        o.extend(strings);
-        o
-    }
-
-    const TEXT: u32 = SCN_CODE | SCN_EXECUTE | 0x4000_0000 | 0x30_0000;
-    const DATA: u32 = 0x40 | 0x4000_0000 | SCN_WRITE | 0x40_0000;
-    /// rustc's import cell: a writable COMDAT section of eight bytes.
-    const CELL: u32 = DATA | SCN_LNK_COMDAT;
-    const X: &str = "_RNvNCNKNvCs1if6D3Wy9sF_4zdep4MINE0s_023___RUST_STD_INTERNAL_VAL";
-
-    /// The objects of a dependency crate's rlib with one `thread_local!`, as rustc writes them for
-    /// Windows (run 25; `zdep`): the access, the data, and rustc's import cell `__imp_X` = `&X`.
-    /// `native`: `X` in `.tls$`, read by a section-relative offset. Emulated: the data is
-    /// `__emutls_v.X` and the cell names `X`, which nothing defines. `used`: a loaded section
-    /// also names the cell (the control: the cell is read, so the old rules apply to it).
-    fn dep_tls(arch: Arch, native: bool, used: bool) -> Vec<u8> {
-        let (machine, secrel, rel32, addr64) = match arch {
-            Arch::X86_64 => (MACHINE_AMD64, REL_SECREL, REL_REL32, REL_ADDR64),
-            Arch::Aarch64 => (MACHINE_ARM64, arm::SECREL, arm::REL32, arm::ADDR64),
-        };
-        let imp = format!("__imp_{X}");
-        let control = format!("__emutls_v.{X}");
-        // The access (a section-relative offset of `X`, or a pc-relative address of the control
-        // variable), the cell's `&X`, and the control's read of the cell.
-        // r7/H: with `used`, the entry's code also names the reader (index 3 or 4, `reader`), so
-        // the reader is reached and kept; an unreached reader is dropped like any section.
-        let reader = if native { 3 } else { 4 };
-        let mut access = vec![(0, if native { 0 } else { 2 }, if native { secrel } else { rel32 })];
-        if used {
-            access.push((4, reader, rel32));
-        }
-        let (cell, user) = ([(0, 0, addr64)], [(0, 1, addr64)]);
-        let mut sections = vec![Sec(".text", TEXT, &[0; 8], &access)];
-        let mut symbols: Vec<(&str, i16, u8)> = if native {
-            sections.push(Sec(".tls$", DATA, &[0; 4], &[]));
-            vec![(X, 2, CLASS_EXTERNAL), (&imp, 3, CLASS_EXTERNAL), ("entry", 1, CLASS_EXTERNAL)]
-        } else {
-            sections.push(Sec(".data", DATA, &[0; 32], &[]));
-            vec![(X, 0, CLASS_EXTERNAL), (&imp, 3, CLASS_EXTERNAL), (&control, 2, CLASS_EXTERNAL), ("entry", 1, CLASS_EXTERNAL)]
-        };
-        if used {
-            symbols.push(("reader", 4, CLASS_STATIC));
-        }
-        sections.push(Sec(".data", CELL, &[0; 8], &cell));
-        if used {
-            sections.push(Sec(".rdata", 0x40 | 0x4000_0000 | 0x40_0000, &[0; 8], &user));
-        }
-        object(machine, &sections, &symbols)
-    }
-
-    /// Plan and link at a made-up base, with a place in the arena; nothing outside the image
-    /// resolves. The undefined names and the link's answer.
-    fn dry(object: &[u8]) -> (Vec<String>, Result<Stats, String>) {
-        let mut plan = Plan::new(&[object]).expect("the plan");
-        plan.set_tls(7, 0x40);
-        let undefined = plan.undefined().map(str::to_string).collect();
-        let mut image = vec![0u8; plan.size()];
-        (undefined, plan.write(0x7ff8_1000_0000, &mut image, &mut crate::link::finds(|_| None)).map(|l| l.stats))
-    }
-
-    /// Run 25: a dependency's `thread_local!` in an rlib. Native model: rustc's import cell of
-    /// the thread-local carries an absolute relocation to it ("relocation type 0xe against the
-    /// thread-local"); emulated: the cell names `X`, and the gate saw `zdep::MINE::...` as
-    /// unknown. No code reads the cell, so it is not loaded, on x86-64 and on ARM64.
-    #[test]
-    fn a_dependency_thread_local_links() {
-        let mut got = Vec::new();
-        for arch in [Arch::X86_64, Arch::Aarch64] {
-            let (undefined, linked) = dry(&dep_tls(arch, true, false));
-            got.push(format!("{arch:?} native: undefined {undefined:?}, link {:?}", linked.map(|s| s.tls)));
-            let object = dep_tls(arch, false, false);
-            let (undefined, linked) = dry(&object);
-            let gate = crate::caps::inspect(&[&object]).expect("the report").refusal(crate::caps::Caps::NONE);
-            got.push(format!("{arch:?} emulated: undefined {undefined:?}, link {:?}, gate {gate:?}", linked.map(|s| s.tls)));
-        }
-        let want = ["X86_64 native: undefined [], link Ok(4)", "X86_64 emulated: undefined [], link Ok(0), gate None", "Aarch64 native: undefined [], link Ok(4)", "Aarch64 emulated: undefined [], link Ok(0), gate None"];
-        assert_eq!(got, want);
-    }
-
-    /// The control: a loaded section names the cell, so the cell stays and the rules hold. A
-    /// thread-local's address as data is refused; the name the emulated cell asks for is unknown.
-    #[test]
-    fn a_read_cell_of_a_thread_local_is_refused() {
-        for arch in [Arch::X86_64, Arch::Aarch64] {
-            let (_, linked) = dry(&dep_tls(arch, true, true));
-            let why = linked.expect_err("the native cell in use");
-            assert!(why.contains("only a section-relative offset can name it"), "{arch:?}: {why}");
-            let object = dep_tls(arch, false, true);
-            let (undefined, _) = dry(&object);
-            assert_eq!(undefined, vec![X.to_string()], "{arch:?} emulated");
-            let why = crate::caps::inspect(&[&object]).expect("the report").refusal(crate::caps::Caps::grantable()).expect("a refusal");
-            assert!(why.contains("unknown"), "{arch:?}: {why}");
-        }
-    }
+    Ok(())
 }

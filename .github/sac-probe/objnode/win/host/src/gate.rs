@@ -14,6 +14,10 @@
 //!                                               same for <node 2> (the next build of the node
 //!                                               file) and for <node> again; after each drop the
 //!                                               count of images still mapped
+//!   objhost again <runtime> <node>              r12/V: an image dropped while a thread that used
+//!                                               its thread-locals still runs, then a second image
+//!                                               of the same objects on that thread, a new one and
+//!                                               this one
 //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
 //!   objhost sys <libraries> <classes> <runtime> <node> [input]
 //!                                               r6/C: link a node that brings its own device code
@@ -50,6 +54,7 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["trace", rt, node, "unnamed"] => trace(rt, node, false),
         ["script", grant, rt, objects, ref args @ ..] => script(grant, rt, objects, args),
         ["reload", rt, first, second] => reload(rt, first, second),
+        ["again", rt, node] => again(rt, node),
         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
         ["memfd", rt, node] => memfd(rt, node),
         ["sys", libs, grant, rt, node] => sys(libs, grant, rt, node, "0"),
@@ -188,6 +193,47 @@ fn reload(rt: &str, first: &str, second: &str) -> Result<String, String> {
     Ok(said.join("; "))
 }
 
+/// r12/V: the fixture of the pin rule (the names an image takes, on every system). A thread
+/// that used the thread-locals of an image still runs when the image is dropped; a second image
+/// of the same objects then starts from the initial values on that thread, on a new thread and
+/// on this one, and the older thread ends after both drops (a destructor of the first image
+/// runs then, if it registered one: such an image is pinned and still mapped).
+fn again(rt: &str, node: &str) -> Result<String, String> {
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    // The older thread: one call for each image address it gets.
+    let (ask, asked) = std::sync::mpsc::channel::<usize>();
+    let (answer, answers) = std::sync::mpsc::channel::<Result<String, String>>();
+    let call = |image: &objload::Image| {
+        image.enter();
+        call_once(image, &[0.0])
+    };
+    let older = std::thread::spawn(move || {
+        for image in asked {
+            // SAFETY: the sender keeps the image at this address until it has the answer.
+            let _ = answer.send(call(unsafe { &*(image as *const objload::Image) }));
+        }
+    });
+    let on_older = |image: &objload::Image| -> Result<String, String> {
+        ask.send(image as *const objload::Image as usize).map_err(|e| e.to_string())?;
+        answers.recv().map_err(|e| e.to_string())?
+    };
+    let (first, _) = objload::load(&slices, &rt, Caps::grantable())?;
+    let pinned = first.stats().pinned.clone();
+    let replies = [call(&first)?, on_older(&first)?, on_older(&first)?];
+    drop(first);
+    let mut said = format!("first: this thread {}, an older thread {} and {}, pinned {pinned:?}, dropped, images still mapped {}", replies[0], replies[1], replies[2], objload::trace::images());
+    let (second, _) = objload::load(&slices, &rt, Caps::grantable())?;
+    let replies = [call(&second)?, on_older(&second)?, std::thread::scope(|s| s.spawn(|| call(&second)).join()).map_err(|_| "the new thread panicked")??];
+    drop(second);
+    said += &format!("; second: this thread {}, the older thread {}, a new thread {}, dropped, images still mapped {}", replies[0], replies[1], replies[2], objload::trace::images());
+    drop(ask);
+    older.join().map_err(|_| "the older thread panicked")?;
+    Ok(format!("{said}; the older thread ended"))
+}
+
 #[cfg(target_os = "linux")]
 fn memfd(rt: &str, node: &str) -> Result<String, String> {
     let rt = runtime(rt)?;
@@ -250,37 +296,17 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
 /// and on Windows the DLLs of the import records of its archives and the Win32 API's base DLLs.
 /// Each is opened by the rule of the system grant (`objload::system`).
 fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
-    #[cfg(target_os = "linux")]
-    let names: Vec<String> = vec!["libc.so.6".into(), "libm.so.6".into()];
-    #[cfg(target_os = "macos")]
-    let names: Vec<String> = vec!["/usr/lib/libSystem.B.dylib".into()];
-    #[cfg(windows)]
     let records = import_records(objects)?;
-    #[cfg(windows)]
-    let names: Vec<String> = {
-        let mut names: Vec<String> = PROGRAM_DLLS.iter().map(|d| d.to_string()).collect();
-        for r in &records {
-            let dll = r.dll.to_ascii_lowercase();
-            if !names.contains(&dll) {
-                names.push(dll);
-            }
+    let mut names: Vec<String> = objload::HERE.program_libraries().iter().map(|d| d.to_string()).collect();
+    for r in &records {
+        let dll = r.dll.to_ascii_lowercase();
+        if !names.contains(&dll) {
+            names.push(dll);
         }
-        names
-    };
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    #[cfg(windows)]
-    return objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"));
-    #[cfg(not(windows))]
-    {
-        let _ = objects;
-        objload::Libraries::open(&names, &[]).map_err(|e| format!("the program's libraries: {e}"))
     }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"))
 }
-
-/// The Win32 DLLs a Rust program binds by name without an import record (`#[link(name = ...)]`
-/// with an import library of the Windows SDK, as `jobserver` and `find-msvc-tools` do).
-#[cfg(windows)]
-const PROGRAM_DLLS: &[&str] = &["kernel32.dll", "kernelbase.dll", "ntdll.dll", "advapi32.dll", "ole32.dll", "oleaut32.dll", "ws2_32.dll", "bcryptprimitives.dll", "userenv.dll", "shell32.dll", "ucrtbase.dll"];
 // ---- r5/Z end ----
 
 // ---- r6/C begin: the system grant, and its control ----
@@ -289,12 +315,12 @@ fn inputs(text: &str) -> Result<Vec<f32>, String> {
 }
 
 /// The import records of the archives (`.rlib`, `.lib`) at `node`: where Windows takes each
-/// symbol of a `raw-dylib` crate or of an import library.
-#[cfg(windows)]
+/// symbol of a `raw-dylib` crate or of an import library. None on a system whose libraries do
+/// not bind by them.
 fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
     let path = std::path::Path::new(node);
     let mut out = Vec::new();
-    if path.is_dir() {
+    if objload::HERE.import_records() && path.is_dir() {
         let mut files = Vec::new();
         for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
             let p = entry.map_err(|e| e.to_string())?.path();
@@ -314,13 +340,9 @@ fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
     Ok(out)
 }
 
-pub(crate) fn libraries(list: &str, _node: &str) -> Result<objload::Libraries, String> {
+pub(crate) fn libraries(list: &str, node: &str) -> Result<objload::Libraries, String> {
     let names: Vec<&str> = if list == "-" { Vec::new() } else { list.split(',').collect() };
-    #[cfg(windows)]
-    let libs = objload::Libraries::open(&names, &import_records(_node)?);
-    #[cfg(not(windows))]
-    let libs = objload::Libraries::open(&names, &[]);
-    libs.map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
+    objload::Libraries::open(&names, &import_records(node)?).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
 }
 
 fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<String, String> {
@@ -383,13 +405,13 @@ fn loadtime(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Resul
 
 /// Two loads of `node` in this process through one [`objload::cache::Memo`], each as one
 /// `LOADTIME` line that ends with `memo used`, `memo kept` (a load the memo then holds) or
-/// `memo not kept (why)`. Between the two: with `rt2` other than `-`, the second load is against
+/// `memo not kept (why)`, or as the refusal of the load with `memo not used`. Between the two: with `rt2` other than `-`, the second load is against
 /// that runtime (opened beside the first); with `change` other than `-` (`<file>:<from>:<to>`,
 /// two texts of one length), every `from` in the file becomes `to`, its modification time is set
 /// back to what it was, and the second load waits [`objload::cache::SETTLE`] first, so that the
 /// key differs by the change time alone. This is the fixture of the claim that a changed byte
-/// misses. With `change` as `grant=<classes>`, the second load has that grant: a memo hit is
-/// checked against it.
+/// misses. With `change` as `grant=<classes>`, the second load has that grant: the memo
+/// gives its image only to a grant that holds what the image asks for.
 fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &str, change: &str) -> Result<String, String> {
     let mut grant = Caps::parse_grant(grant)?;
     let input = inputs(input)?;
@@ -415,11 +437,7 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
         let key = objload::cache::Memo::key(&paths, rt, grant, libs, std::time::SystemTime::now())?;
         objload::profile::lap("key");
         let (linked, said) = match key.as_deref().and_then(|k| memo.get(k, grant)) {
-            Some(Ok(linked)) => (linked, "memo used".to_string()),
-            Some(Err(why)) => {
-                lines.push(format!("REFUSED: {why} :: memo used"));
-                continue;
-            }
+            Some(linked) => (linked, "memo used".to_string()),
             None => {
                 let files = crate::probe::read_files(&paths)?;
                 objload::profile::lap("read");
@@ -431,7 +449,7 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
                 let (image, report) = match loaded {
                     Ok(loaded) => loaded,
                     Err(why) => {
-                        lines.push(format!("REFUSED: {why} :: memo missed"));
+                        lines.push(format!("REFUSED: {why} :: memo not used"));
                         continue;
                     }
                 };
@@ -657,9 +675,9 @@ fn image_of(addr: usize) -> String {
 }
 
 fn names(rt: &str, rest: &[&str]) -> Result<String, String> {
-    use objload::{caps, Arch, System};
+    use objload::{caps, Arch};
     let runtime = runtime(rt)?;
-    let system = if cfg!(windows) { System::Windows } else if cfg!(target_os = "macos") { System::Macos } else { System::Linux };
+    let system = objload::HERE;
     let arch = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
     let list = rest.contains(&"list");
     let mut allowed: Vec<String> = caps::allowed_c_names(system).into_iter().map(|(n, _)| n).collect();

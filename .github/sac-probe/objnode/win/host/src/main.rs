@@ -89,7 +89,7 @@ fn main() {
         ["bench-child", ref rest @ ..] => bench::child(rest),
         ["wrap", ..] => wrap::run(&args[1..]),
         ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
-        ["tag" | "grant" | "trace" | "rss" | "reload" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {

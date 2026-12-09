@@ -65,10 +65,11 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   bundle at compile time. Measured on Windows x64 and arm64 under the enforced stand-in: one
   call makes object files and no PE file.
 - **Load.** A loader of goofi's own links the objects in memory against ONE signed runtime
-  library (std and the SDK closure as a Rust `dylib`) and a fixed list of C symbols. Six
-  backends: ELF, COFF and Mach-O, each for x86-64 and ARM64. Pages are writable or executable,
-  never both. Before it maps memory the loader refuses: a linker directive, a constructor, an
-  import outside the runtime and the list, and an object made for another build of the runtime
+  library (std and the SDK closure as a Rust `dylib`) and a fixed list of C symbols. Three
+  object formats (ELF, COFF, Mach-O), two processors (x86-64, ARM64). Pages are writable or
+  executable, never both. Before it maps memory the loader refuses: a linker directive, a
+  constructor, an import outside the runtime and the list, and an object made for another
+  build of the runtime
   (the runtime exports a symbol whose name is a hash of the compiler, the flags and the SDK
   sources).
 - **Only what the node reaches.** The loader marks the sections that the node's entries reach,
@@ -83,16 +84,33 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   from the compiler's builtins and does not export (128-bit division, conversions between
   128-bit integers and floats). No system DLL has them (measured: a wgpu node and a device
   node were refused by such a name, and load with the lend).
-- **One loader, one interface to the system.** One `Image`, one `load(objects, runtime, grant)`,
-  one resolution of outside names, one refusal text for each cause, one memo. Everything that
-  names an operating system is one directory (`os/`) with the same items for each system: the
-  object format of the system's compiler, the runtime library and a name in it, memory (map,
-  seal, retire), the thread-local place, the unwind tables, the granted libraries, the checked
-  versions of the bounded names, the stamp of a file for the memo. No other loader code has a
-  `cfg` of a system. Measured on Linux, Windows and macOS, x86-64 and ARM64 each: the 78 cases
-  of one driver answer five of five before and after; the lines that changed are those where
-  the systems differed without a reason of the system. Steady calls, new against old, on the
-  runners that resolve 5 %: 0.98 to 1.02, inside the control.
+- **One loader, one pipeline.** One `Image`, one `load(objects, runtime, grant)`, one memo. A
+  reader for each object format turns bytes into one model: sections with a kind, symbols with
+  flags, relocations in one vocabulary of fixes with an explicit addend. The reader decodes
+  what its format hides (the addend in the patched bytes, the COMDAT record, the atoms of a
+  Mach-O section) and decides nothing. One code does the rest for every format: one duplicate
+  rule, one constructor rule, one reach graph, one layout, one relocation loop with one patch
+  for each fix, one refusal text for each cause. A fact of a format is data that the reader
+  gives. Everything that names an operating system is one directory (`os/`) with the same
+  items for each system: the runtime library and a name in it, memory (map, seal, retire), the
+  thread-local place, the unwind tables, the granted libraries, the checked versions of the
+  bounded names, the stamp of a file for the memo. No other loader code has a `cfg` of a
+  system. The three readers are 230, 234 and 381 lines (1283, 1004 and 1522 before).
+  Measured on Linux, Windows and macOS, x86-64 and ARM64 each: the 78 cases of one driver
+  answer five of five before and after (81 after, with three new cases); the lines that changed
+  are those where the systems differed without a reason of the system. The load of the wgpu
+  bundle against the three-loader form: 0.96 to 0.99 on Linux x64, 0.93 to 0.96 on Linux Arm,
+  0.91 to 0.96 on Windows x64, 0.82 to 0.86 on Windows Arm, 0.54 to 0.73 on the Macs. Steady
+  calls are inside the control on the runners that resolve 5 %.
+- **One pin rule.** An image stays mapped when it takes from the runtime a name that can leave
+  code running after the node is gone: a thread start, a thread-local destructor, the panic
+  hook. The same rule on every system. An image with a plain thread-local can be unmapped
+  (measured on the six runners: a thread that used a dropped image reads the next image's own
+  values; an image with a thread-local destructor stays. Without the rule the second case ends
+  with a segmentation fault, 5 of 5, shown on Linux only).
+- **A refusal has one source.** The memo gives an image only to a grant that holds its classes;
+  otherwise the full load makes the refusal, so the text and its `why` chain are the same with
+  and without a memo. The names in a refusal are sorted.
 - **The memo on Windows.** The key holds the file's update sequence number (the volume's change
   journal), because the owner of a Windows file can set each of its times. A volume without an
   active journal gives no memo. Measured on Windows x64 and Arm: kept and used on a volume with
@@ -137,7 +155,8 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
 - **The shipped nodes** take the same path: their objects are built by the release and lie in
   the signed version tree. One path for every Rust node.
 - **Reload.** An image can be unmapped, so a new build replaces the old one in process. An
-  image that can start a thread or declares a thread-local stays mapped until its threads end.
+  image that can start a thread, registers a thread-local destructor or sets the panic hook
+  stays mapped.
 - **Load time.** The loader reads only the object members of an rlib, parses each object once
   for the gate and the link, and reads the relocations of reached sections only. Measured on
   Linux, process time, medians of five alternating pairs: the wgpu bundle (283 objects) 293 ms
@@ -518,24 +537,22 @@ The design keeps that.
 ## Remaining
 
 Loader and nodes:
-- **One pipeline (in work).** The system part of the loader is one interface. The three format
-  files (ELF, COFF, Mach-O; 1330 to 1631 lines each) still each parse, mark, lay out and
-  relocate. To do: one model (sections, symbols, relocations in one vocabulary, unwind and
-  thread-local facts) with one reader for each format, then one reach, one layout and one
-  relocation loop on it. The ELF reader must keep reading relocations for kept sections alone
-  (the parse is 11 of 52 ms of the wgpu bundle's load). The `object` crate is not the reader:
-  measured on one object for each target, it leaves the page relocations of ARM64 and every
-  thread-local relocation as raw types, so the tables that are written three times would stay.
-- **One pin rule.** ELF pins every image that declares a thread-local; the other two formats
-  pin by the names used. One rule needs a fixture for the reuse of a thread-local place.
-- **A refusal from the memo has no `why` chain.** It must read as the refusal without a memo.
-- **One case list under the policy.** One driver runs the same 78 cases on every OS on plain
+- **One case list under the policy.** One driver runs the same 81 cases on every OS on plain
   runners. The policy stages of the probe still run three script sets; they take the driver.
   When the loader moves into `goofi_build`, the situations of `goofi-tests` take its cases.
-- The study's host program keeps `cfg` lines of its own (gate, confine, bench). Those on a
-  node's path go behind the same interface.
-- The small load on macOS x86-64 with the phase clock on is about 1 % slower than before (2 to
-  3 microseconds of 0.2 ms; 1.00 with the clock off). Cause not shown.
+- **Load time on Windows x64, one kind of machine.** The one-pipeline loader touches more fresh
+  memory in a load than the form before (about 2000 more page faults for the wgpu bundle). In
+  five of six jobs the load still read 0.90 to 0.99 of the form before; in one job, on another
+  kind of machine, 1.00 to 1.04 (1.00 to 1.07 with the phase clock on). One part is fixed (one
+  allocation for the relocation list). Next: read the row on a machine of that kind; make the
+  table of bound symbols one zeroed index with a list, and the relocation record smaller.
+- A thread-local place on Linux is not reused after its image is dropped: each reload of a node
+  with a thread-local takes a new part of a 16 KiB arena, and a full arena means the emulated
+  blocks. Reuse needs a rule for threads that saw the old image.
+- The capability class tables are one table for each system. One table with a system column
+  only moves text; decide when the tables move into `goofi_build`.
+- The study's host keeps `cfg` lines in its tools (bench, C dependencies, measurement helpers).
+  They leave with the tools. Those on a node's path are behind `os` modules.
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
 - Read on Linux, macOS and Windows x64 and Arm, 5 of 5: the crate cases load with no `system`

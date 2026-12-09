@@ -1,7 +1,8 @@
 //! Linux: ELF objects, `mmap` near the runtime library, libgcc's frame registry, the static
 //! thread-local arena or the emulated form. See `crate::os` for what each item is.
 
-use crate::elf::Host;
+use crate::link::{Block, Host, Var};
+use crate::model::Format;
 use crate::image::{Linked, Tables};
 use crate::Arch;
 use std::ffi::{c_void, CString};
@@ -22,8 +23,8 @@ mod unix;
 pub(crate) use unix::identity;
 
 /// The object format rustc emits for this system.
-pub(crate) type Plan<'a> = crate::elf::Plan<'a>;
-pub(crate) const HERE: crate::System = crate::System::Linux;
+use crate::plan::Plan;
+pub const HERE: crate::System = crate::System::Linux;
 
 extern "C" {
     // libgcc's registry of unwind tables that no loaded library owns.
@@ -187,23 +188,26 @@ impl Host for Live<'_> {
         }
         crate::caps::system_import(crate::caps::undecorate(name, system), system).then(|| libs.find(name).ok_or_else(|| libs.refusal(name)))
     }
-    fn tls_static(&mut self, template: &[u8], align: usize) -> Option<i64> {
-        let (place, offset) = tls::arena::place(template, align)?;
-        self.1 = Some(place);
-        Some(offset as i64)
+    /// The static arena when it has room: the template at one offset from the thread pointer
+    /// in every thread. Else the template is kept for `__tls_get_addr`.
+    fn tls_block(&mut self, template: &[u8], _at: u64, align: usize) -> Result<Block, String> {
+        Ok(match tls::arena::place(template, align) {
+            Some((place, offset)) => {
+                self.1 = Some(place);
+                Block::Fixed(offset as i64)
+            }
+            None => Block::Module((tls::EMULATED | tls::register(tls::Template { bytes: template.to_vec(), align })) as u64),
+        })
     }
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.0.find(name).map(|(a, r)| (a as u64, r))
     }
-    fn tls_template(&mut self, bytes: Vec<u8>, align: usize) -> u64 {
-        (tls::EMULATED | tls::register(tls::Template { bytes, align })) as u64
-    }
-    fn tls_runtime(&mut self, name: &str) -> Option<(u64, u64)> {
+    fn thread_local(&mut self, name: &str) -> Option<Var> {
         let (addr, _) = self.0.find(name)?;
-        tls::locate(addr).map(|(m, o)| (m as u64, o as u64))
+        tls::locate(addr).map(|(m, o)| Var::Pair(m as u64, o as u64))
     }
-    fn tls_entry(&mut self) -> u64 {
-        tls::entry() as u64
+    fn tls_entry(&mut self) -> Option<u64> {
+        Some(tls::entry() as u64)
     }
 }
 
@@ -216,7 +220,7 @@ fn map_near(rt: &Runtime, len: usize) -> Result<usize, String> {
     let anon = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
     let hints = rt.low().into_iter().flat_map(|low| (1..8).filter_map(move |k| low.checked_sub(len + k * STEP)));
     for hint in hints.chain(std::iter::once(0)) {
-        let hint = hint & !(crate::elf::page(here()) - 1);
+        let hint = hint & !(Format::Elf.grain(here()) - 1);
         // SAFETY: a fresh private mapping; with a hint and no MAP_FIXED it never replaces one.
         let at = unsafe { libc::mmap(hint as *mut c_void, len, libc::PROT_READ | libc::PROT_WRITE, anon, -1, 0) };
         if at == libc::MAP_FAILED {
@@ -272,8 +276,8 @@ impl Space {
         }
         // SAFETY: sysconf reads a constant of the system.
         let kernel = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-        if kernel > crate::elf::page(here()) {
-            return Err(format!("this system's pages are {kernel} bytes, larger than the image's grain of {}", crate::elf::page(here())));
+        if kernel > Format::Elf.grain(here()) {
+            return Err(format!("this system's pages are {kernel} bytes, larger than the image's grain of {}", Format::Elf.grain(here())));
         }
         Ok(Space { base: map_near(rt, size)?, len: size })
     }
@@ -331,16 +335,16 @@ impl Place {
     /// The template is in the arena already: nothing to do.
     pub(crate) fn publish(&mut self, _space: &Space, _plan: &Plan) {}
 
-    /// The arena place of a pinned image stays with it: nothing to do.
+    /// No image gets the arena place of another one, pinned or dropped: nothing to do.
     pub(crate) fn keep(&mut self) {}
 }
 
 /// Relocate `plan` into `space` against `rt` (and `libs`, the grant's libraries).
-pub(crate) fn link(plan: &mut Plan, space: &mut Space, rt: &Runtime, libs: Option<&crate::Libraries>) -> Result<(Linked, Option<Place>), String> {
+pub(crate) fn link(plan: &Plan, space: &mut Space, rt: &Runtime, libs: Option<&crate::Libraries>) -> Result<(Linked, Option<Place>), String> {
     // SAFETY: the mapping is `len` fresh, zeroed, writable bytes that only the load knows.
     let bytes = unsafe { std::slice::from_raw_parts_mut(space.base as *mut u8, space.len) };
     let mut live = Live(rt, None, libs);
-    let linked = plan.write(space.base as u64, bytes, &mut live)?;
+    let linked = plan.write(space.base as u64, (space.base + plan.text) as u64, bytes, &mut live)?;
     Ok((linked, live.1.map(Place)))
 }
 

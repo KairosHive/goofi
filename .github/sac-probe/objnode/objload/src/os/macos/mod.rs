@@ -3,7 +3,9 @@
 //! for what each item is.
 
 use crate::image::{Linked, Tables};
-use crate::macho::{page, Host};
+use crate::link::{Block, Host, Var};
+use crate::model::Format;
+use crate::plan::Plan;
 use std::ffi::{c_void, CString};
 
 use std::path::Path;
@@ -26,9 +28,7 @@ pub(crate) fn refusals() -> Vec<(String, u64)> {
     Vec::new()
 }
 
-/// The object format rustc emits for this system.
-pub(crate) type Plan<'a> = crate::macho::Plan<'a>;
-pub(crate) const HERE: crate::System = crate::System::Macos;
+pub const HERE: crate::System = crate::System::Macos;
 
 extern "C" {
     // libunwind of macOS: register one FDE of code no image owns.
@@ -152,7 +152,8 @@ impl Runtime {
     }
 }
 
-struct Live<'a>(&'a Runtime, Option<&'a crate::Libraries>);
+/// The runtime, the grant's libraries, and the image's key once the link has asked for one.
+struct Live<'a>(&'a Runtime, Option<&'a crate::Libraries>, Option<Place>);
 
 impl Host for Live<'_> {
     fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
@@ -169,8 +170,16 @@ impl Host for Live<'_> {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.0.find(name).map(|(a, r)| (a as u64, r))
     }
-    fn tlv(&mut self, name: &str) -> Option<u64> {
-        self.0.tlv(name).map(|a| a as u64)
+    fn thread_local(&mut self, name: &str) -> Option<Var> {
+        self.0.tlv(name).map(|a| Var::Descriptor(a as u64))
+    }
+    /// The node's own thread-locals: a key for the image, and the loader's thunk in every
+    /// descriptor. The template is at `at` once the data is copied in.
+    fn tls_block(&mut self, template: &[u8], at: u64, align: usize) -> Result<Block, String> {
+        let key = tls::Key::new(at as usize, template.len(), align)?;
+        let block = Block::Key(key.thunk() as u64, key.key() as u64);
+        self.2 = Some(Place(key));
+        Ok(block)
     }
 }
 
@@ -188,17 +197,19 @@ unsafe fn jit_writable(writable: bool) {
 pub(crate) struct Space {
     text: (usize, usize),
     data: (usize, usize),
+    /// The image offset where the data starts.
+    split: usize,
     staged: Vec<u8>,
 }
 
 impl Space {
-    pub(crate) fn map(_rt: &Runtime, text: usize, size: usize, far: bool) -> Result<Space, String> {
+    pub(crate) fn map(_rt: &Runtime, split: usize, size: usize, far: bool) -> Result<Space, String> {
         if far {
             return Err("the far placement is a form of the Windows bench".into());
         }
-        let grain = page(crate::image::here());
-        let text_len = text.max(grain);
-        let data_len = (size - text).max(grain);
+        let grain = Format::Macho.grain(crate::image::here());
+        let text_len = split.max(grain);
+        let data_len = (size - split).max(grain);
         // SAFETY: fresh private anonymous mappings that only the load knows.
         unsafe {
             let text = libc::mmap(std::ptr::null_mut(), text_len, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT, -1, 0);
@@ -212,7 +223,7 @@ impl Space {
                 libc::munmap(text as *mut c_void, text_len);
                 return Err(format!("mmap of {data_len} bytes: {}", std::io::Error::last_os_error()));
             }
-            Ok(Space { text: (text, text_len), data: (data as usize, data_len), staged: vec![0u8; size] })
+            Ok(Space { text: (text, text_len), data: (data as usize, data_len), split, staged: vec![0u8; size] })
         }
     }
 
@@ -284,18 +295,10 @@ impl Place {
 }
 
 /// Relocate `plan` for `space` against `rt` (and `libs`, the grant's libraries).
-pub(crate) fn link(plan: &mut Plan, space: &mut Space, rt: &Runtime, libs: Option<&crate::Libraries>) -> Result<(Linked, Option<Place>), String> {
-    // The node's own thread-locals: a key for the image, and the loader's thunk in every
-    // descriptor. The template is in the data mapping once it is copied.
-    let mut place = None;
-    if plan.has_tlv() {
-        let t = plan.tls();
-        let key = tls::Key::new(space.data.0 + t.at - plan.text, t.data, t.size, t.align)?;
-        plan.set_tls(key.thunk() as u64, key.key() as u64);
-        place = Some(Place(key));
-    }
-    let linked = plan.write(space.text.0 as u64, space.data.0 as u64, &mut space.staged, &mut Live(rt, libs))?;
-    Ok((linked, place))
+pub(crate) fn link(plan: &Plan, space: &mut Space, rt: &Runtime, libs: Option<&crate::Libraries>) -> Result<(Linked, Option<Place>), String> {
+    let mut live = Live(rt, libs, None);
+    let linked = plan.write(space.text.0 as u64, space.data.0 as u64, &mut space.staged, &mut live)?;
+    Ok((linked, live.2))
 }
 
 /// The registered FDEs of one image.
@@ -312,8 +315,9 @@ impl Unwind {
         // SAFETY: relocated FDEs of the image and of the buffer, alive until `remove`.
         unsafe {
             for fde in tables.fdes {
-                __register_frame((space.data.0 + fde) as *const u8);
-                unwind.fdes.push(space.data.0 + fde);
+                let fde = space.data.0 + fde - space.split;
+                __register_frame(fde as *const u8);
+                unwind.fdes.push(fde);
             }
             for fde in tables.synthetic.1 {
                 __register_frame(unwind.synthetic.as_ptr().add(fde));

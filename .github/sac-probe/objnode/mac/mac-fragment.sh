@@ -576,7 +576,7 @@ rm -rf "$objgpudir/t"
 #       the first line `memo kept` with OBJGPU_LIB, the second with all the phases, `memo kept`,
 #       and Err("panic: OBJGPU_LIX: ...") exit=0
 #   [objgpu r8/M jit: BROKEN a memo hit with a grant without environment] x5 :: the first line,
-#       then REFUSED: the node asks for environment (...) ... :: memo used exit=0
+#       then REFUSED: the node asks for environment (...) ... :: memo not used exit=0
 # Time: about 6 s of waiting (SETTLE) for each edited run; the part stays under a minute.
 if [ -d "$objgpudir/node" ] && [ -f "$objgpudir/gpu-control.dylib" ]; then
     unset OBJGPU_LIB

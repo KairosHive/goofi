@@ -4,8 +4,6 @@
 //!
 //! What each item is, and why the systems cannot share it:
 //!
-//! - `Plan`: the object format rustc emits for the system (ELF, COFF, Mach-O). The compiler
-//!   decides it, not the loader.
 //! - `Runtime::open`, `find`: the runtime library and a name in it. Linux and macOS ask the
 //!   dynamic loader (`dlopen`, `dlsym`); Windows has `LoadLibraryExW` and `GetProcAddress`, and
 //!   no handle that answers for the whole process, so it opens the libraries of System32 that
@@ -29,7 +27,8 @@
 //! - `link` and `Place`: the thread-local model. The compiler's code reaches a thread-local in
 //!   the way of its format: ELF through `__tls_get_addr` or an offset from the thread pointer,
 //!   COFF through the module's slot in the thread's array (`_tls_index`), Mach-O through a
-//!   descriptor's function. Each needs its own storage from the system.
+//!   descriptor's function. Each needs its own storage from the system, which the system's
+//!   host gives the link as one fact (`link::Block`).
 //! - `HERE`: the system whose C names an object may use.
 //! - `Libraries`: the libraries of the system that a grant names, and a C name in them. Linux
 //!   and macOS share the code (`libraries.rs`: `dlopen`, `dlsym`, `dladdr`) and differ in what a

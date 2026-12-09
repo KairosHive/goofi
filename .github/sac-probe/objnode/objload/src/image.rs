@@ -1,23 +1,25 @@
 //! One image and one load, on every system: check the processor, map, link, seal, register the
 //! unwind tables. The system's part of each step is in `crate::os`.
 
-use crate::os::{self, Place, Plan, Runtime, Space, Unwind};
+use crate::os::{self, Place, Runtime, Space, Unwind};
+use crate::plan::Plan;
 use crate::{Arch, Stats};
 use std::collections::HashMap;
 
-/// What a link gives the system's unwinder. Each format fills the form its system reads.
+/// What a link gives the system's unwinder: each system reads the form its unwinder takes.
 #[derive(Default)]
 pub struct Tables {
-    /// ELF: offset and size of each `.eh_frame` in the image, each followed by a zero word.
+    /// Offset and size of each section of call frame records in the image, each followed by
+    /// a zero word (libgcc registers a section).
     pub eh_frames: Vec<(usize, usize)>,
-    /// Mach-O: offsets (from the data base) of the FDEs to register.
+    /// The offset in the image of each FDE of those sections (libunwind registers an FDE).
     pub fdes: Vec<usize>,
-    /// Mach-O: FDEs written from compact unwind encodings, with absolute addresses (a CIE
-    /// first), and the offset of each FDE in it. They live outside the image.
+    /// FDEs written from compact unwind encodings, with absolute addresses (a CIE first), and
+    /// the offset of each FDE in it. They live outside the image.
     pub synthetic: (Vec<u8>, Vec<usize>),
-    /// COFF: where the sorted function table is in the image, and how many entries it has.
+    /// Where the sorted function table is in the image, and how many entries it has (Windows).
     pub pdata: (usize, usize),
-    /// COFF: the addresses where a `catch` continues (`.gehcont$y`).
+    /// The addresses where a `catch` continues (Windows, `.gehcont$y`).
     pub ehcont: Vec<u64>,
 }
 
@@ -60,6 +62,49 @@ pub(crate) fn here() -> Arch {
     } else {
         Arch::X86_64
     }
+}
+
+/// Windows: the distances from the runtime libraries at which an image is placed, nearest first: the
+/// reach of a call, so that every call into the runtime is direct, then the reach of a 32-bit
+/// relative data address (`rel32` on x86-64, and the bound this loader has always used on ARM64,
+/// where `ADRP` reaches 4 GiB). On ARM64 the first is 128 MiB: an image placed only within the
+/// second calls every runtime function through a veneer. `far` keeps the widest alone: the
+/// placement before round 5, which the bench keeps as its broken variant.
+pub fn windows(arch: Arch, far: bool) -> &'static [usize] {
+    let all: &'static [usize] = match arch {
+        Arch::X86_64 => &[0x7000_0000],
+        Arch::Aarch64 => &[0x0780_0000, 0x7000_0000],
+    };
+    if far { &all[all.len() - 1..] } else { all }
+}
+
+/// The first address, in steps of the allocation grain from the low end, at which `len` bytes
+/// are free and lie within `reach` of every byte of every module (`(base, size)`). `region`
+/// answers the region that holds an address: its base, its size and whether it is free; `take`
+/// claims `len` bytes at an address and answers where it got them.
+pub fn reserve_within(
+    modules: &[(usize, usize)],
+    len: usize,
+    reach: usize,
+    region: &mut dyn FnMut(usize) -> Option<(usize, usize, bool)>,
+    take: &mut dyn FnMut(usize) -> Option<usize>,
+) -> Option<usize> {
+    const GRAIN: usize = 0x1_0000;
+    let low = modules.iter().map(|m| m.0).min()?;
+    let high = modules.iter().map(|m| m.0 + m.1).max()?;
+    let last = (low + reach).saturating_sub(len);
+    let mut at = crate::up(high.saturating_sub(reach).max(GRAIN), GRAIN);
+    while at < last {
+        let (base, size, free) = region(at)?;
+        let end = base + size;
+        if free && at + len <= end {
+            if let Some(p) = take(at) {
+                return Some(p);
+            }
+        }
+        at = crate::up(end.max(at + GRAIN), GRAIN);
+    }
+    None
 }
 
 /// The runtime's count of the threads an image started (feature `counted-threads` of the
@@ -133,7 +178,7 @@ impl Image {
 
     /// r8/M: map and link a plan that the capability gate has read (`caps::load`): one parse
     /// for the check and the link.
-    pub(crate) fn load_plan(mut plan: Plan, rt: &Runtime, options: Options) -> Result<Image, String> {
+    pub(crate) fn load_plan(plan: Plan, rt: &Runtime, options: Options) -> Result<Image, String> {
         let here = here();
         if plan.arch != here {
             return Err(format!("the objects are for {:?}, this process is {here:?}", plan.arch));
@@ -142,7 +187,7 @@ impl Image {
         crate::profile::lap("map");
         // From here a failure drops `image`, which gives the memory back.
         let mut image = Image { space, unwind: Unwind::default(), exports: HashMap::new(), stats: Stats::default(), counted: None, tls: None, whole: false };
-        let (linked, place) = os::link(&mut plan, &mut image.space, rt, options.libraries)?;
+        let (linked, place) = os::link(&plan, &mut image.space, rt, options.libraries)?;
         crate::profile::lap("relocate");
         image.tls = place;
         image.exports = linked.exports;

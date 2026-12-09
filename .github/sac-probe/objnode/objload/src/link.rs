@@ -15,36 +15,52 @@ pub trait Host {
     fn granted(&mut self, _name: &str) -> Option<Result<u64, String>> {
         None
     }
-    /// ELF: keep the image's thread-local template (its bytes, its alignment) for every thread;
-    /// the module word that its descriptors name.
-    fn tls_template(&mut self, _bytes: Vec<u8>, _align: usize) -> u64 {
-        0
+    /// A place for the image's own thread-local block in every thread. `template` is the
+    /// block's initial bytes, whole, in the image at address `at`.
+    fn tls_block(&mut self, _template: &[u8], _at: u64, _align: usize) -> Result<Block, String> {
+        Ok(Block::Module(0))
     }
-    /// ELF: glibc's pair (module id, offset) for a thread-local variable of the runtime library.
-    fn tls_runtime(&mut self, _name: &str) -> Option<(u64, u64)> {
+    /// The system's handle of a thread-local variable of the runtime library (std's own).
+    fn thread_local(&mut self, _name: &str) -> Option<Var> {
         None
     }
-    /// ELF: the function the image's thread-local accesses call: `__tls_get_addr` (x86-64) or
-    /// the TLS descriptor resolver (AArch64).
-    fn tls_entry(&mut self) -> u64 {
-        0
-    }
-    /// ELF: a place for the image's whole template at one offset from the thread pointer in
-    /// every thread, with the template published; the offset. None: the template goes to
-    /// `tls_template`, and every access keeps its call.
-    fn tls_static(&mut self, _template: &[u8], _align: usize) -> Option<i64> {
+    /// The function the image's thread-local accesses call, where the system has one:
+    /// `__tls_get_addr` (ELF x86-64) or the TLS descriptor resolver (ELF AArch64).
+    fn tls_entry(&mut self) -> Option<u64> {
         None
     }
-    /// Mach-O: the address of the runtime's thread-local descriptor for `name` (a variable of
-    /// std).
-    fn tlv(&mut self, _name: &str) -> Option<u64> {
-        None
-    }
-    /// Mach-O: the Objective-C selector for `name` (`sel_registerName` of the grant's libobjc),
+    /// The Objective-C selector for `name` (`sel_registerName` of the grant's libobjc),
     /// for a slot of `__objc_selrefs`. None: the image has no library that registers selectors.
     fn selector(&mut self, _name: &str) -> Option<u64> {
         None
     }
+}
+
+/// Where the system keeps an image's own thread-local block: the one fact of its thread-local
+/// model that the link needs.
+#[derive(Clone, Copy, Debug)]
+pub enum Block {
+    /// ELF: at this offset from the thread pointer in every thread. An access is rewritten to
+    /// the local-exec form.
+    Fixed(i64),
+    /// ELF: wherever the thread-local entry puts it for this module word. An access keeps its
+    /// call.
+    Module(u64),
+    /// Windows: in the runtime library's per-thread block: that library's TLS index, and the
+    /// offset of the image's block in it. The node's own access sequence (`_tls_index`, the
+    /// TEB's thread-local array, a section-relative offset) then reads it unchanged.
+    Index(u32, u64),
+    /// macOS: behind a key: the thunk and the key that every descriptor of the image gets.
+    Key(u64, u64),
+}
+
+/// The system's handle of a thread-local variable of the runtime library.
+#[derive(Clone, Copy, Debug)]
+pub enum Var {
+    /// ELF: glibc's pair (module id, offset).
+    Pair(u64, u64),
+    /// macOS: the address of the variable's descriptor.
+    Descriptor(u64),
 }
 
 /// A host that finds names with `find`, with no grant and no thread-locals.

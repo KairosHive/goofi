@@ -3,6 +3,8 @@
 //! `crate::os` for what each item is.
 
 use crate::image::{Linked, Tables};
+use crate::link::Block;
+use crate::plan::Plan;
 use crate::{up, PAGE};
 use std::ffi::{c_void, CString};
 use std::os::windows::ffi::OsStrExt;
@@ -135,9 +137,7 @@ pub(crate) fn identity(path: &std::path::Path) -> Result<Result<crate::cache::Id
     }))
 }
 
-/// The object format rustc emits for this system.
-pub(crate) type Plan<'a> = crate::coff::Plan<'a>;
-pub(crate) const HERE: crate::System = crate::System::Windows;
+pub const HERE: crate::System = crate::System::Windows;
 
 /// The signed libraries a node object may take symbols from. They stay loaded.
 pub struct Runtime {
@@ -254,12 +254,12 @@ impl Runtime {
     }
 }
 
-/// Committed, zeroed, writable memory as near the runtime libraries as `super::windows`
+/// Committed, zeroed, writable memory as near the runtime libraries as `image::windows`
 /// allows, nearest window first, so that code calls the runtime directly and names its data
 /// by a relative address. Anywhere, when no window has a hole.
 fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
     let arch = crate::image::here();
-    let windows = crate::coff::windows(arch, far);
+    let windows = crate::image::windows(arch, far);
     // SAFETY: VirtualQuery fills `region`; VirtualAlloc at a free address harms nothing.
     let mut region = |at: usize| unsafe {
         let mut region: Region = std::mem::zeroed();
@@ -268,7 +268,7 @@ fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
     // SAFETY: as above.
     let mut take = |at: usize| unsafe { Some(VirtualAlloc(at as *mut c_void, len, MEM_COMMIT_RESERVE, PAGE_READWRITE) as usize).filter(|p| *p != 0) };
     for reach in windows {
-        if let Some(p) = crate::coff::reserve_within(&rt.modules, len, *reach, &mut region, &mut take) {
+        if let Some(p) = crate::image::reserve_within(&rt.modules, len, *reach, &mut region, &mut take) {
             return Ok(p);
         }
     }
@@ -385,7 +385,7 @@ impl Place {
 
     /// Every thread made from now on starts with the template; this one gets it now.
     pub(crate) fn publish(&mut self, space: &Space, plan: &Plan) {
-        self.0.publish(space.base + plan.tls().0);
+        self.0.publish(space.base + plan.tls().at);
     }
 
     pub(crate) fn keep(&mut self) {
@@ -393,7 +393,13 @@ impl Place {
     }
 }
 
-struct Live<'a>(&'a Runtime, Option<&'a crate::Libraries>);
+/// The most alignment a node's thread-local data may ask for: what Windows gives a module's
+/// per-thread block (a heap block), and so the runtime's arena.
+const TLS_ALIGN: usize = 16;
+
+/// The runtime, the grant's libraries, and the image's place in the arena once the link has
+/// asked for one.
+struct Live<'a>(&'a Runtime, Option<&'a crate::Libraries>, Option<Place>);
 
 impl crate::link::Host for Live<'_> {
     fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
@@ -413,24 +419,27 @@ impl crate::link::Host for Live<'_> {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.0.find(name)
     }
+    /// The node's own thread-locals: a place in the runtime's arena.
+    fn tls_block(&mut self, template: &[u8], _at: u64, align: usize) -> Result<Block, String> {
+        if align > TLS_ALIGN {
+            return Err(format!("the node's thread-local data asks for alignment {align}; Windows gives {TLS_ALIGN}"));
+        }
+        let arena = self.0.arena.as_ref().ok_or("the node declares thread-local data of its own and the runtime library has no thread-local arena (`goofi_rt_tls_arena`)")?;
+        let place = arena.reserve(template.len(), align)?;
+        let block = Block::Index(arena.index, place.block_offset());
+        self.2 = Some(Place(place));
+        Ok(block)
+    }
 }
 
 /// Relocate `plan` into `space` against `rt` (and `libs`, the grant's libraries).
-pub(crate) fn link(plan: &mut Plan, space: &mut Space, rt: &Runtime, libs: Option<&crate::Libraries>) -> Result<(Linked, Option<Place>), String> {
-    // The node's own thread-locals: a place in the runtime's arena, before the link.
-    let (_, tls_size, tls_align) = plan.tls();
-    let mut place = None;
-    if tls_size > 0 {
-        let arena = rt.arena.as_ref().ok_or("the node declares thread-local data of its own and the runtime library has no thread-local arena (`goofi_rt_tls_arena`)")?;
-        let p = arena.reserve(tls_size, tls_align)?;
-        plan.set_tls(arena.index, p.block_offset());
-        place = Some(Place(p));
-    }
+pub(crate) fn link(plan: &Plan, space: &mut Space, rt: &Runtime, libs: Option<&crate::Libraries>) -> Result<(Linked, Option<Place>), String> {
     // SAFETY: the reservation is `len` fresh bytes, committed, zeroed and writable, that only
     // the load knows.
     let image = unsafe { std::slice::from_raw_parts_mut(space.base as *mut u8, space.len) };
-    let linked = plan.write(space.base as u64, image, &mut Live(rt, libs))?;
-    Ok((linked, place))
+    let mut live = Live(rt, libs, None);
+    let linked = plan.write(space.base as u64, (space.base + plan.text) as u64, image, &mut live)?;
+    Ok((linked, live.2))
 }
 
 /// The registered unwind table of one image and its `catch` continuation addresses.

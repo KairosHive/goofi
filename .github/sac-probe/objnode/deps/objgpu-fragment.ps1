@@ -178,8 +178,8 @@ function ObjGpu-Run([string]$when, [string]$hostExe, [string]$rt) {
 #       volume without one two LOADTIME lines with all the phases, each
 #       `memo not kept (no key: ...)`
 #   [objgpu r8/M: BROKEN two loads, the second with a grant without environment] exit=0 :: the
-#       first LOADTIME line, then REFUSED: the node asks for environment (...) :: memo used
-#       (without a journal: memo missed)
+#       first LOADTIME line, then REFUSED: the node asks for environment (...) and the grant
+#       holds `...`. why environment: ... :: memo not used (the text of a load without a memo)
 # Time: Linux x86-64 loads this bundle in 75 to 125 ms; the part takes well under a minute.
 function ObjGpu-LoadTime([string]$when, [string]$hostExe, [string]$rt) {
     $dir = "$objnode\$when-gpu"

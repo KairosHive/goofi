@@ -96,14 +96,11 @@ impl Memo {
         Ok(settled_key(files, &tag, now)?.map(|k| format!("{k}runtime at {at:#x}\n{binds}\n")))
     }
 
-    /// The image kept for `key`, when there is one: `Ok` when `grant` holds every class its
-    /// report asks for, else the refusal.
-    pub fn get(&self, key: &str, grant: crate::caps::Caps) -> Option<Result<std::rc::Rc<Linked>, String>> {
-        let linked = self.linked.get(key)?;
-        Some(match linked.report.refusal(grant) {
-            Some(why) => Err(why),
-            None => Ok(linked.clone()),
-        })
+    /// The image kept for `key`, when there is one and `grant` holds every class its report
+    /// asks for. Without such a grant the memo answers nothing: the load that follows reads the
+    /// objects and refuses them, so a refusal has one source and one text.
+    pub fn get(&self, key: &str, grant: crate::caps::Caps) -> Option<std::rc::Rc<Linked>> {
+        self.linked.get(key).filter(|linked| linked.report.refusal(grant).is_none()).cloned()
     }
 
     /// Keep `linked` for `key` and give it back.

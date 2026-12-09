@@ -308,7 +308,8 @@ debug = false
 panic = "unwind"
 [workspace]
 "@
-        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs", "$objnodeSrc\rt\src\arena.rs" "$objnode\goofi-rt\src" -Force
+        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
+        Copy-Item "$objnodeSrc\rt\src\os" "$objnode\goofi-rt\src" -Recurse -Force
         Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
         (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
         $env:RUSTFLAGS = '-C target-feature=+crt-static'
@@ -393,7 +394,7 @@ function ObjNode-Run([string]$when) {
     #   a[3.0] -> [1002.0, 7.0]; b[0.0, 3.0] -> [1003.0, 6.0]; b[1.0] -> [1001.0, 4.0, 14.0] :: unloaded
     # `[1001.0, 4.0, 7.0]`: the new thread starts at the initial values (1000 + 1, "tls" + "!"),
     # and its destructor ran at its exit (+7); `b[1.0]`: a second new thread, 14. Other answers:
-    #   "... the runtime library has no thread-local arena"   a probe_rt.dll without rt/src/arena.rs
+    #   "... the runtime library has no thread-local arena"   a probe_rt.dll without rt/src/os/arena.rs
     #   "... has no room for the node's N bytes"                the 16 KiB arena is full
     #   "... is not inside its thread-local block"             the DLL's TLS directory is not as read
     #   exit=-1073741819 at `a[1.0]`: the new thread's block was not filled (the `.CRT$XLC` callback)

@@ -329,6 +329,19 @@ impl Parity {
         answers.first().map(|a| a.1.clone())
     }
 
+    /// A case of two answers of earlier cases, which must be one text. A filter that left a
+    /// case out leaves this one out.
+    fn same(&mut self, id: &str, a: Option<&str>, b: Option<&str>) {
+        let (Some(a), Some(b)) = (a, b) else { return };
+        self.cases += 1;
+        if a == b {
+            self.steady += 1;
+            println!("PARITY {id} | x{RUNS} | exit=0 | one text");
+        } else {
+            println!("PARITY {id} | x0 | exit=0 | two texts: {a} // {b}");
+        }
+    }
+
     /// The comparable answer of one run, and the numbers taken out of it.
     fn normal(&self, kind: Kind, out: &str, err: &str) -> (String, Option<String>) {
         let clean = |t: &str| {
@@ -447,13 +460,14 @@ impl Parity {
         let libs = system_library();
 
         // ---- The nodes with no crate of their own ----
-        let plain: [(&str, &str, &str, &[&str]); 9] = [
+        let plain: [(&str, &str, &str, &[&str]); 10] = [
             ("probe", "win/node/probe_wrap.rs", "probe", &[]),
             ("probestale", "win/node/probestale_wrap.rs", "probestale", &[]),
             ("probestatic", "win/node/probestatic_wrap.rs", "probestatic", &[]),
             ("probeguard", "win/node/probeguard_wrap.rs", "probe", &[]),
             ("probetls", "win/node/probetls_wrap.rs", "probetls", &[]),
             ("probetls-emu", "win/node/probetls_wrap.rs", "probetls", &["-Z", "tls-model=emulated"]),
+            ("probetls-drop", "win/node/probetls_wrap.rs", "probetls", &["--cfg", "probetls_drop"]),
             ("tls", "win/node/probetlsnative_wrap.rs", "probetlsnative", &[]),
             ("tls-emu", "win/node/probetlsnative_wrap.rs", "probetlsnative", &["-Z", "tls-model=emulated"]),
             ("edit-a", "win/node/edit_wrap.rs", "edit", &[]),
@@ -477,6 +491,10 @@ impl Parity {
         self.case("probetls.obj", Kind::Obj, &["obj", rt, &self.dir("probetls")]);
         self.case("probetls-emu.obj", Kind::Obj, &["obj", rt, &self.dir("probetls-emu")]);
         // Reload: a build is unmapped and the next build of the same node file is loaded.
+        // The pin rule: a thread-local without a destructor, and one with (and no thread of the
+        // node's own): that image must stay for the exit of a thread that used it.
+        self.case("again.plain an image dropped under a thread that used its thread-local", Kind::Plain, &["again", rt, &self.dir("probetls")]);
+        self.case("again.destructor an image with a thread-local destructor stays", Kind::Plain, &["again", rt, &self.dir("probetls-drop")]);
         self.case("reload.edit", Kind::Plain, &["reload", rt, &self.dir("edit-a"), &self.dir("edit-b")]);
         self.case("reload.same-12", Kind::Rss, &["rss", rt, &self.dir("edit-a"), "12"]);
         self.case("reload.thread-12", Kind::Rss, &["rss", rt, &self.dir("probe"), "12"]);
@@ -500,10 +518,14 @@ impl Parity {
         }
 
         // ---- The capability controls: refused without the class, loaded with it ----
+        let mut refused: Option<String> = None;
         for (class, own) in [("files", "files"), ("network", "network"), ("processes", "processes"), ("environment", "environment"), ("threads", "threads,environment,stdio"), ("time", "time"), ("stdio", "stdio"), ("hooks", "all"), ("global", "all"), ("exit", "all")] {
             let name = format!("uses-{class}");
             if self.node(&name, "win/node/uses_wrap.rs", "uses", &["--cfg", &format!("uses_{class}")]) {
-                self.case(&format!("uses.{class}.grant-none"), Kind::Plain, &["grant", "none", rt, &self.dir(&name)]);
+                let answer = self.case(&format!("uses.{class}.grant-none"), Kind::Plain, &["grant", "none", rt, &self.dir(&name)]);
+                if class == "time" {
+                    refused = answer;
+                }
                 self.case(&format!("uses.{class}.grant-{own}"), Kind::Plain, &["grant", own, rt, &self.dir(&name)]);
             }
         }
@@ -581,7 +603,10 @@ impl Parity {
         std::thread::sleep(std::time::Duration::from_millis(2500));
         self.case("loadtime.small", Kind::Time, &["loadtime", "-", "none", rt, &self.dir("edit-a"), "1"]);
         self.case("memo.twice", Kind::Time, &["loadtwice", "-", "none", rt, &self.dir("edit-a"), "1", "-", "-"]);
-        self.case("memo.grant BROKEN the second load holds no class", Kind::Time, &["loadtwice", "-", "time", rt, &self.dir("uses-time"), "1", "-", "grant=none"]);
+        let twice = self.case("memo.grant BROKEN the second load holds no class", Kind::Time, &["loadtwice", "-", "time", rt, &self.dir("uses-time"), "1", "-", "grant=none"]);
+        // A refusal has one text: the second load's, and the load of `uses.time.grant-none`.
+        let second = twice.as_deref().and_then(|t| t.split_once(" // ")).map(|(_, second)| second.trim_end_matches(" :: memo not used"));
+        self.same("memo.grant.text the refusal with a memo reads as the refusal without", second, refused.as_deref());
         // A changed byte misses: each run edits its own copy of the objects.
         for run in 0..RUNS {
             let copy = format!("edit-change-{run}");

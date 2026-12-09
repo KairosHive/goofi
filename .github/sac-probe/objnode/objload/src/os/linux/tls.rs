@@ -258,8 +258,10 @@ pub(crate) fn locate(addr: usize) -> Option<(usize, usize)> {
 /// - A thread that existed before the load: [`Place::enter`], one comparison of the place's
 ///   generation word, before node code runs on it.
 ///
-/// A place is never released: an ELF image with its own thread-locals stays mapped (a
-/// destructor can run at any thread's exit). A template that does not fit, an alignment above
+/// A place is never given to a second image: a thread that saw the first one holds its bytes
+/// there, and the place holds no pointer into the image, so the image can be unmapped (a
+/// thread-local with a destructor pins it by the name that registers the destructor, as on
+/// every system). A template that does not fit, an alignment above
 /// [`ALIGN`], or an executable whose arena is not where this module expects: no place, and the
 /// image keeps the emulated blocks above.
 pub(crate) mod arena {

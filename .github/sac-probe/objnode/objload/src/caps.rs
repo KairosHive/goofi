@@ -172,8 +172,8 @@ impl fmt::Debug for Caps {
 }
 
 /// What the objects of one node ask for: each set of permitting classes with the names that need
-/// it. A set of one class is a plain need; a larger set is permitted by any one of them (the C
-/// `close` of a file, a socket or a pipe).
+/// it, sorted by name. A set of one class is a plain need; a larger set is permitted by any one
+/// of them (the C `close` of a file, a socket or a pipe).
 #[derive(Clone, Default, Debug)]
 pub struct Report {
     pub needs: BTreeMap<u16, (Caps, Vec<String>)>,
@@ -206,6 +206,9 @@ impl Report {
             1 => report.tag = tags.pop(),
             _ => report.needs.entry(Caps::of(Class::Unknown).0).or_insert((Caps::of(Class::Unknown), Vec::new())).1.push(format!("two build tags: {}", tags.join(", "))),
         }
+        // The order a refusal shows: the same on every system, whatever order the objects of
+        // a format name them in.
+        report.needs.values_mut().for_each(|(_, names)| names.sort());
         report
     }
 
@@ -262,7 +265,7 @@ pub fn readable(name: &str) -> String {
 /// nothing.
 pub fn classify(name: &str, system: System) -> Caps {
     // An emulated-TLS object names the control record of a thread-local of the runtime.
-    if let Some(var) = name.strip_prefix(crate::elf::EMUTLS) {
+    if let Some(var) = name.strip_prefix(crate::plan::EMUTLS) {
         return classify(var, system);
     }
     match rustc_demangle::try_demangle(name) {
@@ -759,29 +762,15 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static 
 /// The undefined names of one node's objects, as the loader of their format will bind them, and
 /// the system whose C names they use. No memory is mapped.
 pub fn imports(objects: &[&[u8]]) -> Result<(System, Vec<String>), String> {
-    let head = objects.first().map(|f| f.get(..4).unwrap_or(&[])).ok_or("no object")?;
-    let owned = |names: &mut dyn Iterator<Item = &str>| names.map(str::to_string).collect::<Vec<_>>();
-    if head == b"\x7fELF" {
-        Ok((System::Linux, owned(&mut crate::elf::Plan::new(objects)?.asked())))
-    } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
-        Ok((System::Macos, owned(&mut crate::macho::Plan::new(objects)?.undefined())))
-    } else {
-        Ok((System::Windows, owned(&mut crate::coff::Plan::new(objects)?.undefined())))
-    }
+    let plan = crate::plan::Plan::new(objects)?;
+    Ok((plan.format.system(), plan.asked().map(str::to_string).collect()))
 }
 
 /// r8/L: the reach graph of one node's objects with the path to every kept section and the
 /// outside names each one asks (see `reach::Why`). It parses the objects again: a refusal and
 /// `capscan --why` read it; a load that is not refused never builds it.
 pub fn why(objects: &[&[u8]]) -> Result<crate::reach::Why, String> {
-    let head = objects.first().map(|f| f.get(..4).unwrap_or(&[])).ok_or("no object")?;
-    if head == b"\x7fELF" {
-        crate::elf::why(objects)
-    } else if head == [0xcf, 0xfa, 0xed, 0xfe] {
-        crate::macho::why(objects)
-    } else {
-        crate::coff::why(objects)
-    }
+    crate::plan::why(objects)
 }
 
 /// r8/L: why the objects ask for each class `grant` does not hold: for the first name the
@@ -835,8 +824,9 @@ pub fn runtime_tag(rt: &crate::Runtime) -> Option<String> {
     Some(name.to_string_lossy().into_owned())
 }
 
-/// The object format of this system's loader, and the system whose C names it binds.
-use crate::os::{Plan as Native, HERE};
+/// The system whose C names this system's loader binds.
+use crate::os::HERE;
+use crate::plan::Plan as Native;
 
 /// Everything decided before memory is mapped: the linker directives, the build tag, and what
 /// the objects ask for against `grant`. The answer is what the node asks for.

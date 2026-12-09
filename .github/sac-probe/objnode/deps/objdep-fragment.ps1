@@ -11,7 +11,7 @@
 #   [objdep: one rustc call: zdep to an rlib ...] exit=0 :: 1 rlib (N bytes), 0 PE files
 #   [objdep: one rustc call: the node against the rlib ...] exit=0 :: 5 object files (N bytes), 0 PE files
 #   [objdep: node objects + zdep rlib, linked in memory ...] exit=0 :: linked 18 object(s): ... pinned
-#       Some("it declares a thread-local, ...") :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
+#       Some("it can start a thread, ...") :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
 #       a[1.0] -> Err("panic: zdep: negative input -1"); a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
 #       a[2.0] -> [1.0]; a[3.0] -> [-1.0, 1.0, 2.0, 1.0, 1.0]; a[3.0] -> [3.0, 2.0, 3.0, 2.0, 2.0];
 #       b[0.0, 3.0] -> [3.0, 4.0]; b[1.0] -> Err("panic: zdep: negative input -1") :: unloaded

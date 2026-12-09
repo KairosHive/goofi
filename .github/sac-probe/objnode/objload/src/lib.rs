@@ -5,13 +5,12 @@
 //! are resolved against the exports of the runtime library that goofi ships (std and the SDK in
 //! one dynamic library), then against a fixed list of C symbols.
 //!
-//! One backend for each object format. Each has a portable part (`Plan`: parse, lay out,
-//! relocate into a buffer for a given address) that builds on every system, so a Linux test can
-//! link the objects of every target against made-up addresses, and an `os` part (memory, page
-//! protection, instruction cache, unwind registration) for its own system:
-//! - `elf`: Linux, x86-64 and AArch64
-//! - `coff`: Windows, x86-64 and ARM64
-//! - `macho`: macOS, x86-64 and ARM64
+//! One reader for each object format (`elf`: Linux; `coff`: Windows; `macho`: macOS; x86-64 and
+//! AArch64 each) turns the bytes into one model (`model`). One pipeline (`plan::Plan`: bind,
+//! keep what the entries reach, lay out, relocate into a buffer for a given address) does the
+//! rest for every format and builds on every system, so a Linux test can link the objects of
+//! every target against made-up addresses. The `os` part (memory, page protection, instruction
+//! cache, unwind registration) is each system's own.
 
 pub mod archive;
 // r8/K: the checked versions of `syscall`, `dlsym`, `sched_getaffinity`, `GetModuleHandleA` and
@@ -19,12 +18,15 @@ pub mod archive;
 pub mod bounded;
 pub mod cache;
 pub mod caps;
-pub mod coff;
+mod coff;
 mod directives;
-pub mod elf;
+mod elf;
+mod frames;
 pub mod image;
 pub mod link;
-pub mod macho;
+mod macho;
+mod model;
+pub mod plan;
 pub mod profile;
 pub mod reach;
 pub mod system;
@@ -62,6 +64,30 @@ pub enum System {
     Linux,
     Windows,
     Macos,
+}
+
+/// The system this loader runs on.
+pub use os::HERE;
+
+impl System {
+    /// The libraries of this system that a program in a process of its own may call beside
+    /// those the import records of its archives name: the C library, and on Windows the DLLs
+    /// that a Rust program binds by name without an import record (`#[link(name = ...)]` with
+    /// an import library of the Windows SDK, as `jobserver` and `find-msvc-tools` do).
+    pub fn program_libraries(self) -> &'static [&'static str] {
+        match self {
+            System::Linux => &["libc.so.6", "libm.so.6"],
+            System::Macos => &["/usr/lib/libSystem.B.dylib"],
+            System::Windows => &["kernel32.dll", "kernelbase.dll", "ntdll.dll", "advapi32.dll", "ole32.dll", "oleaut32.dll", "ws2_32.dll", "bcryptprimitives.dll", "userenv.dll", "shell32.dll", "ucrtbase.dll"],
+        }
+    }
+
+    /// Does a symbol of a library bind by an import record of an archive (COFF): then a grant
+    /// of libraries reads the records of the node's archives. The other formats have no such
+    /// record, and a read of every archive would give nothing.
+    pub fn import_records(self) -> bool {
+        self == System::Windows
+    }
 }
 
 /// What one load did, for a log line and for the tests.
