@@ -1,27 +1,38 @@
 diff --git a/deps/cbundle/CNode.rs b/deps/cbundle/CNode.rs
-index 9019dc7..e7eab44 100644
+index 9019dc7..6c3f8e2 100644
 --- a/deps/cbundle/CNode.rs
 +++ b/deps/cbundle/CNode.rs
-@@ -6,6 +6,8 @@
+@@ -6,6 +6,9 @@
  //!   3: a panic in the bundle's Rust code after a C call (garbage given to zstd)
  //!   4, n: n zstd compressions of 1 MiB at level 3 (the speed row); 5, n: n resamples of 1 s
  //!   6: (r8/J) the whole libsoxr output of test 1, for `objhost ccompare`
 +//!   7, n: (r9/Q) n times the 1 MiB input of test 4 alone (the Rust part of the speed row);
 +//!   8, n: n zstd compressions as test 4 with one context and one output buffer (no allocation)
++//!   (r10/Q) tests 4 and 8 answer [frame bytes, fnv hi, fnv lo] of the last frame, once per call
  use probe_sdk::Node;
  
  #[derive(Default)]
-@@ -64,6 +66,22 @@ impl Node for CNode {
+@@ -57,13 +60,31 @@ impl Node for CNode {
+             3 => csys::zstd_decompress(b"not a zstd frame", 64).iter().map(|b| *b as f32).collect(),
+             4 => {
+                 let src = corpus(1024 * 1024);
++                let mut frame = Vec::new();
++                for _ in 0..rounds {
++                    frame = csys::zstd_compress(std::hint::black_box(&src), 3);
++                }
++                let [hi, lo] = fnv(&frame);
++                vec![frame.len() as f32, hi, lo]
++            }
++            6 => csys::soxr_resample(&sine(4800), 48000.0, 44100.0),
++            7 => {
+                 let mut n = 0;
+                 for _ in 0..rounds {
+-                    n = csys::zstd_compress(std::hint::black_box(&src), 3).len();
++                    n = corpus(std::hint::black_box(1024 * 1024)).len();
+                 }
                  vec![n as f32]
              }
-             6 => csys::soxr_resample(&sine(4800), 48000.0, 44100.0),
-+            7 => {
-+                let mut n = 0;
-+                for _ in 0..rounds {
-+                    n = corpus(std::hint::black_box(1024 * 1024)).len();
-+                }
-+                vec![n as f32]
-+            }
+-            6 => csys::soxr_resample(&sine(4800), 48000.0, 44100.0),
 +            8 => {
 +                let src = corpus(1024 * 1024);
 +                let mut zstd = csys::Zstd::new(src.len());
@@ -29,16 +40,17 @@ index 9019dc7..e7eab44 100644
 +                for _ in 0..rounds {
 +                    n = zstd.compress(std::hint::black_box(&src), 3);
 +                }
-+                vec![n as f32]
++                let [hi, lo] = fnv(zstd.frame(n));
++                vec![n as f32, hi, lo]
 +            }
              _ => {
                  let src = sine(48000);
                  let mut n = 0;
 diff --git a/deps/cbundle/csys/lib.rs b/deps/cbundle/csys/lib.rs
-index 0df71e0..a534a0d 100644
+index 0df71e0..e94cd73 100644
 --- a/deps/cbundle/csys/lib.rs
 +++ b/deps/cbundle/csys/lib.rs
-@@ -22,6 +22,40 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
+@@ -22,6 +22,45 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
      }
  }
  
@@ -66,6 +78,11 @@ index 0df71e0..a534a0d 100644
 +        // SAFETY: a pure function of the code.
 +        assert!(unsafe { zstd_sys::ZSTD_isError(n) } == 0, "zstd: compress failed");
 +        n
++    }
++
++    /// r10/Q: the first `n` bytes of the output buffer, the frame the last `compress` wrote.
++    pub fn frame(&self, n: usize) -> &[u8] {
++        &self.dst[..n]
 +    }
 +}
 +
