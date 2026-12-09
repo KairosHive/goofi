@@ -141,10 +141,10 @@ index b1b981a..0d62a1c 100644
  
  # ONE goofi-cc call: the C kernel to one object in `$dir` (a fresh zig cache), with `$zig`.
 diff --git a/objload/src/caps.rs b/objload/src/caps.rs
-index af95670..a73b0c8 100644
+index af95670..795847b 100644
 --- a/objload/src/caps.rs
 +++ b/objload/src/caps.rs
-@@ -601,6 +601,17 @@ const WINDOWS_PURE: &[&str] = &[
+@@ -601,6 +601,20 @@ const WINDOWS_PURE: &[&str] = &[
      "_hypot", "_hypotf",
      // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
      "GetSystemInfo",
@@ -159,10 +159,13 @@ index af95670..a73b0c8 100644
 +    // r9/Q: the processor's instruction set level that `cl.exe` reads before a loop it vectorizes
 +    // for AVX2 (x86-64): one integer the runtime library's C runtime set at its load.
 +    "__isa_available",
++    // r9/Q: the stack cookie of `cl.exe`'s Arm64 code: a prologue pushes the cookie of its frame
++    // and an epilogue pops and checks it, as `__security_check_cookie` does on x86-64.
++    "__security_push_cookie", "__security_pop_cookie",
  ];
  // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
  // pattern fill LLVM emits for a repeated 16-byte store.
-@@ -631,7 +642,9 @@ const C_PURE: &[&str] = &[
+@@ -631,7 +645,9 @@ const C_PURE: &[&str] = &[
  const LINUX_C_PURE: &[&str] =
      &["sysconf", "getrandom", "__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
  const MACOS_C_PURE: &[&str] = &["sysconf", "__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
@@ -173,16 +176,17 @@ index af95670..a73b0c8 100644
  
  /// The C names any code may need: the loader's base list.
  fn pure_c(name: &str, system: System) -> bool {
-@@ -729,6 +742,7 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
+@@ -729,6 +745,8 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
          (&[Windows], &[Aarch64], &["__CxxFrameHandler4"], "rustc's MSVC targets name `__CxxFrameHandler3`"),
          (&[Windows], &[X86_64], &["_fltused"], "MSVC objects name it, but no relocation does, and the loader binds only the names a loaded section uses"),
          (&[Windows], &[Aarch64], &["_fltused"], "rustc names it on x86 alone"),
 +        (&[Windows], &[Aarch64], &["__isa_available"], "cl.exe checks the instruction set level only for x86 and x86-64 code"),
++        (&[Windows], &[X86_64], &["__security_push_cookie", "__security_pop_cookie"], "cl.exe pushes and pops the stack cookie by call only in Arm64 code"),
          (
              &[Windows],
              ALL,
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index 4e0505e..8f7262d 100644
+index 4e0505e..ae6d301 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
 @@ -470,6 +470,7 @@ pub struct Plan<'a> {
@@ -214,6 +218,15 @@ index 4e0505e..8f7262d 100644
                              break Target::Inside(base);
                          }
                          if symbol.name == TLS_INDEX {
+@@ -869,7 +875,7 @@ impl<'a> Plan<'a> {
+                                 Target::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", symbol.name, section.name)),
+                             };
+                             let value = value.wrapping_add(addend).wrapping_sub(if kind == REL_ADDR32NB { base } else { 0 });
+-                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address", symbol.name))?;
++                            let value = u32::try_from(value).map_err(|_| format!("`{}` does not fit a 32-bit address (relocation type {kind} in section `{}`, value {value:#x})", symbol.name, section.name))?;
+                             image[site..site + 4].copy_from_slice(&value.to_le_bytes());
+                         }
+                         REL_REL32..=REL_REL32_5 => {
 @@ -881,7 +887,11 @@ impl<'a> Plan<'a> {
                                  Target::Outside(i, a) => match reach(a) {
                                      Ok(v) => v,
@@ -672,10 +685,10 @@ index 3542e5c..a5b471f 100644
          _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
      };
 diff --git a/win/rt/src/lib.rs b/win/rt/src/lib.rs
-index 3ed42fd..6849fc0 100644
+index 3ed42fd..1097db1 100644
 --- a/win/rt/src/lib.rs
 +++ b/win/rt/src/lib.rs
-@@ -34,6 +34,16 @@ mod c {
+@@ -34,6 +34,22 @@ mod c {
          pub fn __chkstk();
          #[link_name = "\x01??_7type_info@@6B@"]
          pub static TYPE_INFO_VTABLE: *const u8;
@@ -689,10 +702,16 @@ index 3ed42fd..6849fc0 100644
 +    #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
 +    extern "C" {
 +        pub static __isa_available: i32;
++    }
++    // r9/Q: the stack cookie calls of `cl.exe`'s Arm64 code, from the static C runtime.
++    #[cfg(all(target_env = "msvc", target_arch = "aarch64"))]
++    extern "C" {
++        pub fn __security_push_cookie();
++        pub fn __security_pop_cookie();
      }
      // MinGW: the unwinder of libgcc and its stack probe.
      #[cfg(all(windows, target_env = "gnu"))]
-@@ -74,6 +84,18 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
+@@ -74,6 +90,22 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
          b"__chkstk" => c::__chkstk as *const c_void,
          #[cfg(target_env = "msvc")]
          b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
@@ -708,6 +727,10 @@ index 3ed42fd..6849fc0 100644
 +        b"__report_rangecheckfailure" => c::__report_rangecheckfailure as *const c_void,
 +        #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
 +        b"__isa_available" => std::ptr::addr_of!(c::__isa_available).cast(),
++        #[cfg(all(target_env = "msvc", target_arch = "aarch64"))]
++        b"__security_push_cookie" => c::__security_push_cookie as *const c_void,
++        #[cfg(all(target_env = "msvc", target_arch = "aarch64"))]
++        b"__security_pop_cookie" => c::__security_pop_cookie as *const c_void,
          // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
          // LLVM emits the same call for `___chkstk_ms` as for MSVC's `__chkstk` (RAX the size, the
          // caller moves RSP; measured: one code for both triples), and `__chkstk` changes only R10,
