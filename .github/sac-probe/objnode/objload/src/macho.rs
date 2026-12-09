@@ -1616,6 +1616,13 @@ pub mod os {
             self.find(name).filter(|f| f.1).map(|f| f.0 as *const u8)
         }
 
+        /// r8/J: the address a C name of the loader's list binds to without the system grant:
+        /// the runtime library's export, the C symbol it lends, or the process's own (`dlsym`).
+        /// What `objhost names` checks.
+        pub fn c_address(&self, name: &str) -> Option<usize> {
+            self.find(name).map(|f| f.0)
+        }
+
         fn find(&self, name: &str) -> Option<(usize, bool)> {
             let c = CString::new(name).ok()?;
             for (handle, base) in &self.libraries {
@@ -1669,7 +1676,7 @@ pub mod os {
     impl Host for Live<'_> {
         fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
             let libs = self.1?;
-            crate::caps::system_import(name, crate::System::Macos).then(|| libs.find(name).ok_or_else(|| format!("`{name}` is in none of the libraries the grant names ({})", libs.names().join(", "))))
+            crate::caps::system_import(name, crate::System::Macos).then(|| libs.find(name).ok_or_else(|| libs.refusal(name)))
         }
         fn selector(&mut self, name: &str) -> Option<u64> {
             let register = self.1?.find("sel_registerName")?;

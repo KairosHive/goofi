@@ -6,6 +6,10 @@
 //!   objhost cbench <libraries> <classes> <runtime> <dir> <library> <input> <rounds>
 //!       one call of each form per round, the order swapped each round: each form's medians and
 //!       spread. <libraries> and <classes> as for `objhost sys` (`-` for no library).
+//!   objhost ccompare <libraries> <classes> <runtime> <dir> <library> <input> [bound]
+//!       (r8/J) one call of each form, and how their numbers compare: BITS (every value has the
+//!       same bits), ROUNDING (the largest difference is at most <bound> times the largest
+//!       magnitude, default 1e-5), or DIFFERENT. See `compare` for what equality can mean.
 
 use crate::probe::{give, read, VTable};
 use objload::caps::{Caps, Class};
@@ -14,7 +18,9 @@ use std::ffi::c_void;
 pub fn run(args: &[&str]) -> Result<String, String> {
     match args {
         ["cbench", libs, grant, rt, node, lib, input, rounds] => cbench(libs, grant, rt, node, lib, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?),
-        _ => Err("usage: objhost cbench <libraries> <classes> <rt> <dir> <library> <input> <rounds>".into()),
+        ["ccompare", libs, grant, rt, node, lib, input] => ccompare(libs, grant, rt, node, lib, input, "1e-5"),
+        ["ccompare", libs, grant, rt, node, lib, input, bound] => ccompare(libs, grant, rt, node, lib, input, bound),
+        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound]".into()),
     }
 }
 
@@ -166,3 +172,57 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text: 
     let what = if cfg!(unix) { "thread processor time" } else { "wall time" };
     Ok(format!("{facts} :: {rounds} rounds of {input_text}, {what} :: {} :: {} :: obj/lib median {:.3}{noisy} :: answer {}", line(0), line(1), median(&times[0]) / median(&times[1]), answers[0]))
 }
+
+// ---- r8/J begin: the C objects against the C library form, by what equality can mean ----
+/// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
+fn numbers(reply: &str) -> Result<Vec<f32>, String> {
+    let list = reply.rsplit_once("-> [").and_then(|(_, r)| r.strip_suffix(']')).ok_or_else(|| format!("no list of numbers: {reply}"))?;
+    list.split(',').filter(|v| !v.trim().is_empty()).map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect()
+}
+
+/// How two answers of one C source from two compilers compare. Without `-ffast-math` both follow
+/// IEEE 754 in the order the source gives, and every value has the same bits, except where a
+/// compiler may choose: a contraction of `a * b + c` into one fused multiply-add (C's
+/// `FP_CONTRACT`; clang contracts by default, MSVC does not), and a library function it calls by
+/// another name or folds at compile time. Each such choice changes one rounding, so the answers
+/// differ by a few units in the last place of the values a filter adds up. BITS: all bits equal.
+/// ROUNDING: the largest difference is at most `bound` times the largest magnitude of the answer.
+/// DIFFERENT: anything else, or answers of other lengths.
+pub fn compare(a: &[f32], b: &[f32], bound: f64) -> String {
+    if a.len() != b.len() {
+        return format!("DIFFERENT: {} values against {}", a.len(), b.len());
+    }
+    let same = a.iter().zip(b).filter(|(x, y)| x.to_bits() == y.to_bits()).count();
+    let ordered = |v: f32| {
+        let i = v.to_bits() as i32;
+        (if i < 0 { i32::MIN - i } else { i }) as i64
+    };
+    let ulp = a.iter().zip(b).map(|(x, y)| (ordered(*x) - ordered(*y)).abs()).max().unwrap_or(0);
+    let peak = a.iter().chain(b).map(|v| v.abs() as f64).fold(0.0, f64::max);
+    let diff = a.iter().zip(b).map(|(x, y)| (*x as f64 - *y as f64).abs()).fold(0.0, f64::max);
+    let rel = if peak > 0.0 { diff / peak } else { diff };
+    let verdict = if same == a.len() {
+        "BITS"
+    } else if rel <= bound && a.iter().chain(b).all(|v| v.is_finite()) {
+        "ROUNDING"
+    } else {
+        "DIFFERENT"
+    };
+    format!("{verdict}: {} values, {same} with the same bits, largest difference {ulp} ulp, {diff:.3e} = {rel:.3e} of the peak {peak:.4} (bound {bound:e})", a.len())
+}
+
+fn ccompare(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text: &str, bound: &str) -> Result<String, String> {
+    let bound: f64 = bound.parse().map_err(|_| format!("`{bound}` is not a number"))?;
+    let rt = objload::Runtime::open(&[rt]).map_err(|e| format!("the runtime library: {e}"))?;
+    if let Some(quiet) = rt.symbol("probe_rt_quiet") {
+        // SAFETY: the runtime's `probe_rt_quiet` takes and answers nothing.
+        unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(quiet)() };
+    }
+    let (image, _) = link(&rt, libs, grant, node)?;
+    let one = input(input_text)?;
+    // SAFETY: the tables of the image and the library.
+    let obj = unsafe { calls(vtable(&image)?, std::slice::from_ref(&one))? }.join("");
+    let lib = unsafe { calls(system_library(lib)?, std::slice::from_ref(&one))? }.join("");
+    Ok(format!("input {input_text}: obj against lib: {}", compare(&numbers(&obj)?, &numbers(&lib)?, bound)))
+}
+// ---- r8/J end ----

@@ -1258,6 +1258,16 @@ pub mod os {
             self.find(name).filter(|f| f.1).map(|f| f.0 as *const u8)
         }
 
+        /// r8/J: the address a C name of the loader's list binds to without the system grant:
+        /// the runtime library's export, the C symbol it lends, the process's own (`dlsym`), or
+        /// for `__tls_get_addr` the loader's own entry. What `objhost names` checks.
+        pub fn c_address(&self, name: &str) -> Option<usize> {
+            if name == "__tls_get_addr" {
+                return Some(tls::entry());
+            }
+            self.find(name).map(|f| f.0)
+        }
+
         /// The address of `name` in a runtime library, and whether that library itself defines it
         /// (a handle also answers for the C library it depends on). The C symbols a library lends
         /// (`goofi_rt_c_symbol`: the compiler builtins it links, which it does not export) come
@@ -1376,7 +1386,7 @@ pub mod os {
         fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
             let libs = self.2?;
             let system = crate::System::Linux;
-            crate::caps::system_import(crate::caps::undecorate(name, system), system).then(|| libs.find(name).ok_or_else(|| format!("`{name}` is in none of the libraries the grant names ({})", libs.names().join(", "))))
+            crate::caps::system_import(crate::caps::undecorate(name, system), system).then(|| libs.find(name).ok_or_else(|| libs.refusal(name)))
         }
         fn tls_static(&mut self, template: &[u8], align: usize) -> Option<i64> {
             let (place, offset) = tls::arena::place(template, align)?;

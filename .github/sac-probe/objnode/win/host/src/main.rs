@@ -20,6 +20,8 @@
 //!   objhost reach <confine> <runtime.dll> <node dir>   r5/Y: the confinement control (confine.rs)
 //!   objhost cbench <libs> <classes> <rt> <dir> <lib> <input> <rounds>  a node with C code in its
 //!                                                      dependencies: objects against today's library (cdeps.rs)
+//!   objhost ccompare <libs> <classes> <rt> <dir> <lib> <input> [bound]  r8/J: how the two forms' numbers
+//!                                                      compare: BITS, ROUNDING or DIFFERENT (cdeps.rs)
 //!   objhost [wrap] <rustc> <args...>                   cargo's RUSTC_WRAPPER: no linker runs (see wrap.rs)
 //!   goofi-cc|goofi-c++ <compiler arguments>           this program by that file name (a hard link): cargo's
 //!                                                      CC and CXX, compile only, no link step (cfront.rs)
@@ -86,8 +88,8 @@ fn main() {
         #[cfg(feature = "bench")]
         ["bench-child", ref rest @ ..] => bench::child(rest),
         ["wrap", ..] => wrap::run(&args[1..]),
-        ["cbench", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
-        ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        ["tag" | "grant" | "trace" | "rss" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "names", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {

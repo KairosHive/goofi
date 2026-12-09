@@ -5,6 +5,7 @@
 //!   2: libusb: [version, devices or -error]
 //!   3: a panic in the bundle's Rust code after a C call (garbage given to zstd)
 //!   4, n: n zstd compressions of 1 MiB at level 3 (the speed row); 5, n: n resamples of 1 s
+//!   6: (r8/J) the whole libsoxr output of test 1, for `objhost ccompare`
 use probe_sdk::Node;
 
 #[derive(Default)]
@@ -62,6 +63,7 @@ impl Node for CNode {
                 }
                 vec![n as f32]
             }
+            6 => csys::soxr_resample(&sine(4800), 48000.0, 44100.0),
             _ => {
                 let src = sine(48000);
                 let mut n = 0;

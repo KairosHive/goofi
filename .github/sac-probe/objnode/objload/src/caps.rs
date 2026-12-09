@@ -555,70 +555,179 @@ const C_CLASSED: &[(&str, &[Class])] = &[
     ("_wassert", &[S]),
 ];
 
+// The names rustc and LLVM emit calls to for any code: memory, unwinding, thread-local access.
+const EXACT: &[&str] = &[
+    "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "_Unwind_Resume", "__tls_get_addr", "__emutls_get_address", "rust_eh_personality", "__rust_probestack",
+    // compiler-rt builtins that LLVM calls by name
+    "__powisf2", "__powidf2", "__divti3", "__modti3", "__udivti3", "__umodti3", "__muloti4", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf", "__fixsfti", "__fixdfti",
+    "__fixunssfti", "__fixunsdfti",
+    // r7/H: the address of the calling thread's `errno` (glibc, macOS, the C runtime of
+    // Windows): what a crate reads after any C call. It reaches nothing.
+    "__errno_location", "__error", "_errno",
+    // r7/H: random bytes of the system (macOS `getentropy`, `CCRandomGenerateBytes`; Windows
+    // `ProcessPrng`): what `getrandom` calls for `rand` and `ahash`. They read and reach
+    // nothing of the user's.
+    "getentropy", "CCRandomGenerateBytes", "ProcessPrng",
+];
+// The C math library: every function LLVM lowers a float intrinsic to, with its `f` form.
+const MATH: &[&str] = &[
+    "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "copysign", "cos", "cosh", "erf", "erfc", "exp", "exp10", "exp2", "expm1", "fabs", "fdim", "floor", "fma",
+    "fmax", "fmin", "fmod", "frexp", "hypot", "ldexp", "lgamma", "log", "log10", "log1p", "log2", "modf", "nearbyint", "pow", "remainder", "rint", "round", "roundeven",
+    "scalbn", "sin", "sincos", "sinh", "sqrt", "tan", "tanh", "tgamma", "trunc",
+];
+// r8/J: the reentrant gamma, which every target's std calls for `ln_gamma` (rustc 1.97 and
+// 1.100.1, six targets). Its `f` form puts the `f` before the suffix, so it is not in `MATH`.
+const GAMMA_R: &[&str] = &["lgamma_r", "lgammaf_r"];
+// Windows: stack probe, C++ frame handler, the type_info vtable of a catch, and the system
+// functions that std's inline and generic code calls for any code (the heap behind `Box` and
+// `Vec`, the wait behind `Mutex`, a handle's close, the key of the GNU target's
+// `thread_local!`). Safe Rust cannot name them; they arrive only through std.
+const WINDOWS_PURE: &[&str] = &[
+    "__chkstk", "___chkstk_ms", "__CxxFrameHandler3", "__CxxFrameHandler4", "??_7type_info@@6B@", "_fltused", "__C_specific_handler", "__gxx_personality_seh0", "_GCC_specific_handler",
+    "HeapAlloc", "HeapFree", "HeapReAlloc", "GetProcessHeap", "GetLastError", "SetLastError", "CloseHandle", "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll", "TlsGetValue",
+    "TlsSetValue",
+    // The names the C runtime of Windows gives to `hypot`.
+    "_hypot", "_hypotf",
+];
+// macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
+// pattern fill LLVM emits for a repeated 16-byte store.
+// The pthread mutex and condition variable are `std::sync` on macOS (no futex): std's
+// inline code calls them by name from the object of a crate that waits on a `Condvar`.
+const MACOS_PURE: &[&str] = &[
+    "__chkstk_darwin", "__sincos_stret", "__sincosf_stret", "bzero", "__bzero", "memset_pattern16", "__exp10", "__exp10f",
+    "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutex_destroy", "pthread_mutexattr_init", "pthread_mutexattr_settype",
+    "pthread_mutexattr_destroy", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_destroy",
+];
+// The C library functions that compute on memory the caller gives and reach nothing else:
+// what the C code of a computation library (zstd, libsoxr) calls. The heap is the one the
+// runtime's own allocator uses; `qsort` calls back into the image; the conversions read the
+// process's locale, which no node may set (`setlocale` is a `system` name).
+const C_PURE: &[&str] = &[
+    "malloc", "calloc", "realloc", "free", "aligned_alloc", "posix_memalign", "qsort", "qsort_r", "bsearch", "div", "ldiv", "lldiv", "abs", "labs", "llabs", "strtol", "strtoul",
+    "strtoll", "strtoull", "strtod", "strtof", "atoi", "atol", "atof", "strcmp", "strncmp", "strchr", "strrchr", "strstr", "strnlen", "memchr", "snprintf", "vsnprintf",
+    "__stack_chk_fail", "__stack_chk_guard",
+];
+// Their spellings in each C library: errno, glibc's C23 conversions and fortified copies,
+// the character tables; the C runtime of Windows (ucrtbase) prints into memory through one
+// export.
+const LINUX_C_PURE: &[&str] =
+    &["__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
+const MACOS_C_PURE: &[&str] = &["__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
+const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf"];
+
 /// The C names any code may need: the loader's base list.
 fn pure_c(name: &str, system: System) -> bool {
-    const EXACT: &[&str] = &[
-        "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "_Unwind_Resume", "__tls_get_addr", "__emutls_get_address", "rust_eh_personality", "__rust_probestack",
-        // compiler-rt builtins that LLVM calls by name
-        "__powisf2", "__powidf2", "__divti3", "__modti3", "__udivti3", "__umodti3", "__muloti4", "__floattisf", "__floattidf", "__floatuntisf", "__floatuntidf", "__fixsfti", "__fixdfti",
-        "__fixunssfti", "__fixunsdfti",
-        // r7/H: the address of the calling thread's `errno` (glibc, macOS, the C runtime of
-        // Windows): what a crate reads after any C call. It reaches nothing.
-        "__errno_location", "__error", "_errno",
-        // r7/H: random bytes of the system (macOS `getentropy`, `CCRandomGenerateBytes`; Windows
-        // `ProcessPrng`): what `getrandom` calls for `rand` and `ahash`. They read and reach
-        // nothing of the user's.
-        "getentropy", "CCRandomGenerateBytes", "ProcessPrng",
-    ];
-    // The C math library: every function LLVM lowers a float intrinsic to, with its `f` form.
-    const MATH: &[&str] = &[
-        "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "copysign", "cos", "cosh", "erf", "erfc", "exp", "exp10", "exp2", "expm1", "fabs", "fdim", "floor", "fma",
-        "fmax", "fmin", "fmod", "frexp", "hypot", "ldexp", "lgamma", "lgamma_r", "log", "log10", "log1p", "log2", "modf", "nearbyint", "pow", "remainder", "rint", "round", "roundeven",
-        "scalbn", "sin", "sincos", "sinh", "sqrt", "tan", "tanh", "tgamma", "trunc",
-    ];
-    // Windows: stack probe, C++ frame handler, the type_info vtable of a catch, and the system
-    // functions that std's inline and generic code calls for any code (the heap behind `Box` and
-    // `Vec`, the wait behind `Mutex`, a handle's close, the key of the GNU target's
-    // `thread_local!`). Safe Rust cannot name them; they arrive only through std.
-    const WINDOWS_PURE: &[&str] = &[
-        "__chkstk", "___chkstk_ms", "__CxxFrameHandler3", "__CxxFrameHandler4", "??_7type_info@@6B@", "_fltused", "__C_specific_handler", "__gxx_personality_seh0", "_GCC_specific_handler",
-        "HeapAlloc", "HeapFree", "HeapReAlloc", "GetProcessHeap", "GetLastError", "SetLastError", "CloseHandle", "WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll", "TlsGetValue",
-        "TlsSetValue",
-        // The names the C runtime of Windows gives to `hypot`.
-        "_hypot", "_hypotf",
-    ];
-    // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
-    // pattern fill LLVM emits for a repeated 16-byte store.
-    // The pthread mutex and condition variable are `std::sync` on macOS (no futex): std's
-    // inline code calls them by name from the object of a crate that waits on a `Condvar`.
-    const MACOS_PURE: &[&str] = &[
-        "__chkstk_darwin", "__sincos_stret", "__sincosf_stret", "bzero", "__bzero", "memset_pattern16", "__exp10", "__exp10f",
-        "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutex_destroy", "pthread_mutexattr_init", "pthread_mutexattr_settype",
-        "pthread_mutexattr_destroy", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_destroy",
-    ];
-    // The C library functions that compute on memory the caller gives and reach nothing else:
-    // what the C code of a computation library (zstd, libsoxr) calls. The heap is the one the
-    // runtime's own allocator uses; `qsort` calls back into the image; the conversions read the
-    // process's locale, which no node may set (`setlocale` is a `system` name).
-    const C_PURE: &[&str] = &[
-        "malloc", "calloc", "realloc", "free", "aligned_alloc", "posix_memalign", "qsort", "qsort_r", "bsearch", "div", "ldiv", "lldiv", "abs", "labs", "llabs", "strtol", "strtoul",
-        "strtoll", "strtoull", "strtod", "strtof", "atoi", "atol", "atof", "strcmp", "strncmp", "strchr", "strrchr", "strstr", "strnlen", "memchr", "snprintf", "vsnprintf",
-        "__stack_chk_fail", "__stack_chk_guard",
-    ];
-    // Their spellings in each C library: errno, glibc's C23 conversions and fortified copies,
-    // the character tables; the C runtime of Windows (ucrtbase) prints into memory through one
-    // export.
-    const LINUX_C_PURE: &[&str] =
-        &["__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
-    const MACOS_C_PURE: &[&str] = &["__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
-    const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf"];
     let listed = match system {
         System::Windows => WINDOWS_PURE.contains(&name) || WINDOWS_C_PURE.contains(&name),
         System::Macos => MACOS_PURE.contains(&name) || MACOS_C_PURE.contains(&name),
         System::Linux => LINUX_C_PURE.contains(&name),
     };
-    listed || C_PURE.contains(&name) || EXACT.contains(&name) || MATH.contains(&name) || name.strip_suffix('f').is_some_and(|base| MATH.contains(&base)) || crate::outline_atomic(name)
+    listed || C_PURE.contains(&name) || EXACT.contains(&name) || GAMMA_R.contains(&name) || MATH.contains(&name) || name.strip_suffix('f').is_some_and(|base| MATH.contains(&base)) || crate::outline_atomic(name)
 }
+
+// ---- r8/J begin: every name the loader allows has an address there, or a stated reason ----
+/// Every C name the loader binds without the system grant for objects of `system` (the base
+/// list, the math library with its `f` forms, the per-system lists, the C lists, the out-of-line
+/// atomics and the class tables), with the classes that permit it. A dry link accepts each of
+/// them; only a real bind shows whether the machine has an address for it (run 35: `__udivti3`
+/// on Windows). `objhost names` asks the machine for each.
+pub fn allowed_c_names(system: System) -> Vec<(String, Caps)> {
+    let mut names: Vec<String> = EXACT.iter().chain(C_PURE).chain(GAMMA_R).map(|n| n.to_string()).collect();
+    names.extend(MATH.iter().flat_map(|n| [n.to_string(), format!("{n}f")]));
+    let own: &[&[&str]] = match system {
+        System::Windows => &[WINDOWS_PURE, WINDOWS_C_PURE],
+        System::Macos => &[MACOS_PURE, MACOS_C_PURE],
+        System::Linux => &[LINUX_C_PURE],
+    };
+    names.extend(own.iter().flat_map(|l| l.iter()).map(|n| n.to_string()));
+    for op in ["cas", "swp", "ldadd", "ldclr", "ldeor", "ldset"] {
+        for size in ["1", "2", "4", "8", "16"] {
+            for order in ["relax", "acq", "rel", "acq_rel"] {
+                names.push(format!("__aarch64_{op}{size}_{order}"));
+            }
+        }
+    }
+    let table = match system {
+        System::Linux => LINUX,
+        System::Windows => WINDOWS,
+        System::Macos => MACOS,
+    };
+    names.extend(table.iter().chain(C_CLASSED).map(|(n, _)| n.to_string()));
+    names.sort();
+    names.dedup();
+    names.into_iter().filter_map(|n| c_symbol(&n, system).map(|caps| (n, caps))).collect()
+}
+
+/// Why a name of [`allowed_c_names`] may have no address on this target: no compiler emits a
+/// call to it for objects of this system and processor (the reason says why), so a node never
+/// asks for it. A name with no address and no reason here is a hole: the gate lets a node ask
+/// for it and the bind refuses (fix: the runtime lends it, or the list leaves it out).
+pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static str> {
+    use crate::Arch::{Aarch64, X86_64};
+    use System::{Linux, Macos, Windows};
+    // The out-of-line atomics: LLVM emits them only for AArch64 Linux (`+outline-atomics`), and
+    // `cas` alone in 16 bytes.
+    if crate::outline_atomic(name) {
+        return Some(match (system, arch) {
+            (Linux, Aarch64) if name.contains("16_") && !name.starts_with("__aarch64_cas") => "LLVM's out-of-line atomics take 16 bytes for `cas` alone",
+            (Linux, Aarch64) => return None,
+            (_, X86_64) => "out-of-line atomics are an AArch64 form",
+            (Macos, Aarch64) => "Apple's AArch64 targets have the atomic instructions (LSE) in their base: no out-of-line atomics",
+            (Windows, Aarch64) => "rustc's aarch64-pc-windows-msvc target does not enable `outline-atomics`",
+        });
+    }
+    const ALL: &[crate::Arch] = &[X86_64, Aarch64];
+    // The systems, the processors, the names, and the reason.
+    type Row = (&'static [System], &'static [crate::Arch], &'static [&'static str], &'static str);
+    let table: &[Row] = &[
+        // The spellings of one C library, which the objects of another system never name.
+        (
+            &[Windows, Macos],
+            ALL,
+            &["__errno_location", "__tls_get_addr", "__isoc23_strtol", "__assert_fail", "__printf_chk", "__fprintf_chk", "__vfprintf_chk", "secure_getenv"],
+            "a name of glibc: the objects of this system do not name it",
+        ),
+        (&[Linux, Windows], ALL, &["__error", "CCRandomGenerateBytes", "__assert_rtn"], "a name of the C library of macOS: the objects of this system do not name it"),
+        (&[Windows], ALL, &["getentropy"], "a name of the C libraries of macOS and Linux: the objects of this system do not name it"),
+        (&[Linux, Macos], ALL, &["_errno", "ProcessPrng", "_assert", "_wassert"], "a name of the C runtime of Windows: the objects of this system do not name it"),
+        (&[Linux, Windows, Macos], ALL, &["__rust_probestack"], "rustc probes the stack inline (rustc 1.97 and 1.100.1 name it for none of six targets)"),
+        (&[Linux], ALL, &["__muloti4"], "LLVM multiplies 128-bit integers with overflow inline (rustc 1.97 and 1.100.1, zig 0.17.1), and no library of Linux exports it"),
+        (&[Linux], &[X86_64], &["__stack_chk_guard"], "the canary of x86-64 Linux is in the thread block (`%fs:0x28`): zig 0.17.1 names `__stack_chk_fail` alone"),
+        // Windows: names of the GNU ABI, the C library of glibc and C23.
+        (
+            &[Windows],
+            ALL,
+            &["_GCC_specific_handler", "_Unwind_Resume", "__gxx_personality_seh0", "rust_eh_personality"],
+            "rustc's MSVC targets unwind through `__CxxFrameHandler3`, and the C front compiles C, which names no unwinder",
+        ),
+        (&[Windows], &[Aarch64], &["___chkstk_ms"], "on AArch64 the stack probe of both ABIs is `__chkstk` (zig 0.17.1)"),
+        (&[Windows], &[Aarch64], &["__CxxFrameHandler4"], "rustc's MSVC targets name `__CxxFrameHandler3`"),
+        (&[Windows], &[X86_64], &["_fltused"], "MSVC objects name it, but no relocation does, and the loader binds only the names a loaded section uses"),
+        (&[Windows], &[Aarch64], &["_fltused"], "rustc names it on x86 alone"),
+        (
+            &[Windows],
+            ALL,
+            &["__stack_chk_fail", "__stack_chk_guard"],
+            "zig 0.17.1 names them only with `-fstack-protector`, which the C front does not pass; MSVC objects use `__security_cookie`",
+        ),
+        (&[Windows], ALL, &["bcmp"], "LLVM calls `bcmp` only where the C library is glibc or Darwin's"),
+        (
+            &[Windows],
+            ALL,
+            &["aligned_alloc", "posix_memalign", "qsort_r", "roundeven", "roundevenf"],
+            "the C headers of Windows (MinGW-w64, zig 0.17.1) do not declare it, and rustc does not call it",
+        ),
+        (&[Windows, Macos], ALL, &["exp10", "exp10f"], "LLVM calls `exp10` only where the C library is glibc; Darwin spells it `__exp10`"),
+        (
+            &[Macos],
+            ALL,
+            &["sincos", "sincosf", "roundeven", "roundevenf"],
+            "the C headers of macOS (zig 0.17.1) do not declare it; LLVM calls `__sincos_stret`, and rustc does not call `roundeven`",
+        ),
+    ];
+    table.iter().find(|(s, a, n, _)| s.contains(&system) && a.contains(&arch) && n.contains(&name)).map(|t| t.3)
+}
+// ---- r8/J end ----
 
 /// The undefined names of one node's objects, as the loader of their format will bind them, and
 /// the system whose C names they use. No memory is mapped.

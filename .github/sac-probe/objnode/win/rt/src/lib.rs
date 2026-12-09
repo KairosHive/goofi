@@ -90,6 +90,24 @@ pub unsafe extern "C" fn goofi_rt_c_symbol(name: *const c_char) -> *const c_void
         b"snprintf" => glue::snprintf as *const c_void,
         #[cfg(all(target_env = "msvc", feature = "c-glue"))]
         b"vsnprintf" => glue::vsnprintf as *const c_void,
+        // ---- r8/J begin: the other names MinGW-w64's headers declare and ucrtbase does not export ----
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"vprintf" => glue::vprintf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"frexpf" => glue::frexpf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"ldexpf" => glue::ldexpf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"hypotf" => glue::hypotf as *const c_void,
+        #[cfg(all(target_env = "msvc", target_arch = "x86_64", feature = "c-glue"))]
+        b"fabsf" => glue::fabsf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"sincos" => glue::sincos as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"sincosf" => glue::sincosf as *const c_void,
+        #[cfg(all(target_env = "msvc", feature = "c-glue"))]
+        b"gettimeofday" => glue::gettimeofday as *const c_void,
+        // ---- r8/J end ----
         #[cfg(all(windows, target_env = "gnu"))]
         b"_Unwind_Resume" => c::_Unwind_Resume as *const c_void,
         #[cfg(all(windows, target_env = "gnu"))]
@@ -141,6 +159,69 @@ mod glue {
     pub unsafe extern "C" fn snprintf(buf: *mut c_char, len: usize, format: *const c_char, args: ...) -> c_int {
         vsnprintf(buf, len, format, args)
     }
+
+    // ---- r8/J begin ----
+    pub unsafe extern "C" fn vprintf(format: *const c_char, args: VaList) -> c_int {
+        vfprintf(__acrt_iob_func(1), format, args)
+    }
+
+    // The float forms that the headers of the C runtime of Windows make inline calls of the
+    // `double` form (`corecrt_math.h`), and MinGW-w64 puts in its static library: the same bodies.
+    // Each `double` result of a `float` argument is exact or rounds once, as in those headers.
+    extern "C" {
+        fn frexp(x: f64, exp: *mut c_int) -> f64;
+        fn ldexp(x: f64, exp: c_int) -> f64;
+        fn _hypot(x: f64, y: f64) -> f64;
+        fn sin(x: f64) -> f64;
+        fn cos(x: f64) -> f64;
+        fn sinf(x: f32) -> f32;
+        fn cosf(x: f32) -> f32;
+    }
+
+    pub unsafe extern "C" fn frexpf(x: f32, exp: *mut c_int) -> f32 {
+        frexp(x as f64, exp) as f32
+    }
+
+    pub unsafe extern "C" fn ldexpf(x: f32, exp: c_int) -> f32 {
+        ldexp(x as f64, exp) as f32
+    }
+
+    pub unsafe extern "C" fn hypotf(x: f32, y: f32) -> f32 {
+        _hypot(x as f64, y as f64) as f32
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub extern "C" fn fabsf(x: f32) -> f32 {
+        x.abs()
+    }
+
+    // MinGW-w64's GNU extension (`mingwex/math/sincos.c`): the two calls.
+    pub unsafe extern "C" fn sincos(x: f64, s: *mut f64, c: *mut f64) {
+        *s = sin(x);
+        *c = cos(x);
+    }
+
+    pub unsafe extern "C" fn sincosf(x: f32, s: *mut f32, c: *mut f32) {
+        *s = sinf(x);
+        *c = cosf(x);
+    }
+
+    /// The `struct timeval` of Windows: two 32-bit `long`.
+    #[repr(C)]
+    pub struct Timeval {
+        sec: c_int,
+        usec: c_int,
+    }
+
+    // MinGW-w64's `gettimeofday` (`mingwex/gettimeofday.c`): the system time, no time zone.
+    pub unsafe extern "C" fn gettimeofday(tv: *mut Timeval, _tz: *mut c_void) -> c_int {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        if !tv.is_null() {
+            *tv = Timeval { sec: now.as_secs() as c_int, usec: now.subsec_micros() as c_int };
+        }
+        0
+    }
+    // ---- r8/J end ----
 }
 
 /// The build tag: a symbol whose NAME is this build of the runtime library (see `build.rs`).
@@ -180,12 +261,15 @@ macro_rules! lend {
 }
 
 /// Windows: the builtins LLVM calls by name for 128-bit integers and `powi` (`__udivti3` and the
-/// rest; the loader's base list holds the same names). No DLL of the system exports them.
+/// rest; the loader's base list holds the same names), and the reentrant gamma. No DLL of the system exports them.
 #[cfg(windows)]
 mod builtins {
     lend! {
         __powisf2 __powidf2 __divti3 __modti3 __udivti3 __umodti3 __muloti4
         __floattisf __floattidf __floatuntisf __floatuntidf __fixsfti __fixdfti __fixunssfti __fixunsdfti
+        // r8/J: std's `ln_gamma` calls these on every target; the C runtime of Windows has no
+        // reentrant gamma, and compiler_builtins defines both.
+        lgamma_r lgammaf_r
     }
 }
 

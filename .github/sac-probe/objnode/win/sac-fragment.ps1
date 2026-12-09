@@ -85,10 +85,12 @@ function ObjNode-Build([string]$wrapper, [string]$name, [string]$sdk, [string[]]
     New-Item -ItemType Directory -Force $dir | Out-Null
     Get-ChildItem $dir -File | Remove-Item -Force
     # The build tag: a wrapper names `probe_rt_tag_BUILD`, and the build step writes there the tag
-    # of the runtime the node is for (`objhost tag`): goofi_rt.dll for goofi's SDK, else probe_rt.dll.
+    # of the runtime the node is for (`objhost tag`): goofi_rt.dll for goofi's SDK, else the
+    # probe_rt.dll of the SDK's own build, in the `bin` directory beside the SDK.
     if (Select-String -Path $wrapper -SimpleMatch 'probe_rt_tag_BUILD' -Quiet) {
-        $rtFor = if ($sdk -like '*goofi-sdk') { "$objnode\bin\goofi_rt.dll" } else { "$objnode\bin\probe_rt.dll" }
-        $tag = & "$objnode\bin\objhost.exe" tag $rtFor
+        $bin = "$(Split-Path $sdk)\bin"
+        $rtFor = if ($sdk -like '*goofi-sdk') { "$bin\goofi_rt.dll" } else { "$bin\probe_rt.dll" }
+        $tag = & "$bin\objhost.exe" tag $rtFor
         $nodeDir = (Split-Path $wrapper) -replace '\\', '/'
         $text = (Get-Content -Raw $wrapper).Replace('probe_rt_tag_BUILD', $tag) -replace '#\[path = "(?![A-Za-z]:|/)', "#[path = `"$nodeDir/"
         $wrapper = "$dir.wrap.rs"
@@ -178,6 +180,18 @@ try {
     function ObjC-Run { }
 }
 # ---- r7/F end ----
+
+# ---- r8/J begin ----
+# What binds is what the grant names, every allowed name has an address, and the C controls
+# (r8/J): `ObjBind-Prepare` and `ObjBind-Run`, loaded the same way.
+try {
+    . "$here\objnode\deps\objbind-fragment.ps1"
+} catch {
+    Say "objbind: the fragment was not loaded: $($_ | Out-String)"
+    function ObjBind-Prepare { }
+    function ObjBind-Run { }
+}
+# ---- r8/J end ----
 
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
@@ -323,6 +337,9 @@ panic = "unwind"
     # ---- r7/F begin ----
     try { ObjC-Prepare } catch { Say "objc: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r7/F end ----
+    # ---- r8/J begin ----
+    try { ObjBind-Prepare } catch { Say "objbind: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r8/J end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -477,6 +494,9 @@ function ObjNode-Run([string]$when) {
     # ---- r7/F begin ----
     try { ObjC-Run $when $hostExe $rt } catch { Say "objc: the run part FAILED :: $($_ | Out-String)" }
     # ---- r7/F end ----
+    # ---- r8/J begin ----
+    try { ObjBind-Run $when $hostExe $rt } catch { Say "objbind: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r8/J end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====

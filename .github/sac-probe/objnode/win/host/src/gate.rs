@@ -21,6 +21,18 @@
 //!   objhost cdylib <library> [input]            the control of `sys`: today's form, the same node
 //!                                               built by the system linker into a library that the
 //!                                               system loader opens; one call with input
+//!   objhost binds <libraries> <name,...>        r8/J: where each C name binds from under a grant of
+//!                                               <libraries> (as for `sys`): a library the grant names,
+//!                                               one that a granted library re-exports (macOS) or
+//!                                               forwards to (Windows), or why it does not bind
+//!   objhost names <runtime> [list] [also <name,...>]
+//!                                               r8/J: every C name the loader allows without the
+//!                                               system grant on this target has an address here, or
+//!                                               is on the loader's list of names no compiler emits
+//!                                               for this target (`caps::absent`; a stated name with
+//!                                               an address fails as STALE); `list` names the
+//!                                               library of each; `also` adds names to the check (the
+//!                                               broken variant: a name nothing defines)
 
 use crate::probe::{give, read, VTable};
 use objload::caps::{Caps, Class};
@@ -39,6 +51,9 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["sys", libs, grant, rt, node, input] => sys(libs, grant, rt, node, input),
         ["cdylib", file] => cdylib(file, "0"),
         ["cdylib", file, input] => cdylib(file, input),
+        // r8/J
+        ["binds", libs, names] => binds(libs, names),
+        ["names", rt, ref rest @ ..] => names(rt, rest),
         _ => Err("usage: objhost tag <rt> | grant <classes> <rt> <node> | trace <rt> <node> [unnamed] | rss <rt> <node> <n> | memfd <rt> <node>".into()),
     }
 }
@@ -359,3 +374,95 @@ fn cdylib(file: &str, input: &str) -> Result<String, String> {
     }
 }
 // ---- r6/C end ----
+
+// ---- r8/J begin: what binds is what the grant names; every allowed name has an address ----
+fn binds(list: &str, names: &str) -> Result<String, String> {
+    let libs = match libraries(list, "-") {
+        Ok(libs) => libs,
+        Err(why) => return Ok(why),
+    };
+    Ok(names.split(',').map(|n| libs.explain(n.trim())).collect::<Vec<_>>().join(" :: "))
+}
+
+/// The file of the loaded image that holds `addr`.
+#[cfg(unix)]
+fn image_of(addr: usize) -> String {
+    let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+    // SAFETY: dladdr fills `info` for an address of a loaded image.
+    if unsafe { libc::dladdr(addr as *const c_void, &mut info) } == 0 || info.dli_fname.is_null() {
+        return "(no image)".into();
+    }
+    // SAFETY: dladdr's file name is a NUL-terminated string of the loader.
+    unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy().into_owned()
+}
+
+#[cfg(windows)]
+fn image_of(addr: usize) -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
+        fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, len: u32) -> u32;
+    }
+    let mut module = std::ptr::null_mut();
+    let mut buf = [0u16; 1024];
+    // SAFETY: GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | UNCHANGED_REFCOUNT, then the module's file.
+    unsafe {
+        if GetModuleHandleExW(6, addr as *const u16, &mut module) == 0 {
+            return "(no module)".into();
+        }
+        let n = GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) as usize;
+        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+    }
+}
+
+fn names(rt: &str, rest: &[&str]) -> Result<String, String> {
+    use objload::{caps, Arch, System};
+    let runtime = runtime(rt)?;
+    let system = if cfg!(windows) { System::Windows } else if cfg!(target_os = "macos") { System::Macos } else { System::Linux };
+    let arch = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
+    let list = rest.contains(&"list");
+    let mut allowed: Vec<String> = caps::allowed_c_names(system).into_iter().map(|(n, _)| n).collect();
+    if let Some(i) = rest.iter().position(|a| *a == "also") {
+        allowed.extend(rest.get(i + 1).ok_or("`also` takes a list of names")?.split(',').map(str::to_string));
+    }
+    let (mut bound, mut missing, mut stale) = (0, Vec::new(), Vec::new());
+    let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut lines = Vec::new();
+    for name in &allowed {
+        let addr = runtime.c_address(name);
+        let why = caps::absent(name, system, arch);
+        match (addr, why) {
+            (Some(a), None) => {
+                bound += 1;
+                if list {
+                    lines.push(format!("{name} {}", image_of(a)));
+                }
+            }
+            (Some(_), Some(_)) => stale.push(name.clone()),
+            (None, Some(why)) => match reasons.iter_mut().find(|(w, _)| *w == why) {
+                Some((_, names)) => names.push(name.clone()),
+                None => reasons.push((why, vec![name.clone()])),
+            },
+            (None, None) => missing.push(name.clone()),
+        }
+    }
+    let stated = reasons.iter().map(|(why, names)| format!("{} ({why}: {})", names.len(), if names.len() > 6 { format!("{}, ...", names[..6].join(", ")) } else { names.join(", ") })).collect::<Vec<_>>().join("; ");
+    let absent: usize = reasons.iter().map(|(_, n)| n.len()).sum();
+    let text = format!(
+        "{system:?} {arch:?}: {} C names the loader allows without the system grant; {bound} have an address here; {absent} have none and no compiler emits them for this target: {}; STALE (an address, and on the absent list) {}: {}; MISSING (no address, no reason) {}: {}",
+        allowed.len(),
+        if stated.is_empty() { "none".into() } else { stated },
+        stale.len(),
+        stale.join(", "),
+        missing.len(),
+        missing.join(", ")
+    );
+    let text = if list { format!("{text}\n{}", lines.join("\n")) } else { text };
+    // A hole lets a node ask for a name that does not bind; a stale reason states what is false.
+    match (missing.is_empty(), stale.is_empty()) {
+        (true, true) => Ok(format!("EVERY ALLOWED NAME BINDS OR IS STATED :: {text}")),
+        (false, _) => Err(format!("HOLE :: {text}")),
+        (true, false) => Err(format!("STALE :: {text}")),
+    }
+}
+// ---- r8/J end ----

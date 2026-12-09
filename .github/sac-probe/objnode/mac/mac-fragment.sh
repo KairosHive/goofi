@@ -322,6 +322,10 @@ five 'objbuild: wrapped cargo, the bundle' objbcargo buildbundle "$objb/wrap" wr
 grep -q 'Finished' "$objb/wrap.log" || { say "objbuild: the end of the log of the last wrapped build:"; tail -25 "$objb/wrap.log"; tail -15 "$objb/wrap.wrap.log" 2>/dev/null; }
 five 'objbuild jit: the node of the bundle' "$objbhost" obj "$objrt" "$objb/wrap-node"
 five 'objbuild: BROKEN plain cargo, no developer tools in reach' objbcargo buildbundle "$objb/bare" bare
+# The control's rustc is rustup's proxy. Runs 33, 37 and 39 lost the first of five control runs
+# ("component download failed for rust-src: could not rename"). HYPOTHESIS: the first proxy calls
+# install a component at the same time. One serial call first; the control must then show x5.
+say "objbuild: the control's rustc, one serial call: $(env -i HOME="$HOME" PATH="$PATH" rustc -V 2>&1 | tail -1)"
 five 'objbuild: plain cargo with the developer tools (the control)' objbcargo buildbundle "$objb/plain" plain
 grep -q 'Finished' "$objb/plain.log" || { say "objbuild: the end of the log of the last plain build:"; tail -25 "$objb/plain.log"; }
 # objblaunch <form>: the bundle with one build script, and what cargo ran: its signature, its
@@ -471,7 +475,9 @@ fi
 #   [objgpu jit: BROKEN grant without system] x5 :: REFUSED: the node asks for system (NAME, ...,
 #       and N more) and the grant holds `files,network,processes,threads,environment,time,stdio` exit=0
 #   [objgpu jit: BROKEN the grant leaves out the Metal framework] x5 :: REFUSED: ... `MTLCopyAllDevices`
-#       is in none of the libraries the grant names (...) exit=0
+#       is in none of the libraries the grant names (...); dyld finds it in `.../Metal.framework/Versions/A/Metal`,
+#       which the grant does not name and no library of the grant re-exports exit=0 (r8/J: before
+#       r8/J this line LOADED: dlsym on QuartzCore's handle found Metal, a dependent of QuartzCore)
 #   [objgpu jit: BROKEN a library of the user by path (checked dlopen)] x5 :: LOADED ... :: call [4.0]
 #       -> Err("panic: libloading: ... goofi: the system grant opens only a library of the system
 #       that the grant names: ... not a library of the system volume ...") exit=0
@@ -707,6 +713,81 @@ else
     say 'objc: no zig (the download failed or its SHA-256 differs); this part is skipped'
 fi
 # ---- r7/F end ----
+# ---- r8/J begin: what binds is what the grant names; every allowed name has an address; C controls ----
+# One rule on the three systems: a system name binds from a library the grant names, or from a
+# library that one of them re-exports (Mach-O `LC_REEXPORT_DYLIB`, read from the load commands of
+# the images in dyld's list: a library of the shared cache has no file), and from nothing else.
+# Before r8/J a name bound from any file of the system volume that dlsym found through a granted
+# handle, and dlsym searches a library's dependents too (QuartzCore loads Metal).
+# The grants were derived from the import names of the objects (a cross build for
+# aarch64-apple-darwin with rustc 1.100.1, MacOSX15.5.sdk stubs): the GPU node names 48 system
+# names; Metal alone exports `MTLCopyAllDevices`, and no other library of `objgpulibs` re-exports
+# Metal. The device node names 66 (libSystem with its re-exports, CoreFoundation, IOKit, CoreMIDI).
+# `objhost names` asks the machine for every C name the loader allows without the system grant:
+# each has an address, or is on the loader's list of names no compiler emits here, with the reason.
+# `objhost ccompare` gives the C bundle's numbers as objects (zig 0.17.1, clang 22) against the same
+# bundle as a dylib that the runner's clang compiles (today's form). Without -ffast-math both
+# follow IEEE 754 in source order; a compiler may still contract a*b+c into one FMA (clang does by
+# default on AArch64). BITS: every value has the same bits. ROUNDING: at most 1e-5 of the peak.
+# EXPECTED (all INFERENCE; Linux gives the same rule, MEASURED):
+#   [objbind jit: binds, the GPU grant] x5 :: `MTLCopyAllDevices` binds from
+#       `/System/Library/Frameworks/Metal.framework/Versions/A/Metal`, a library the grant names (...)
+#       :: `_NSConcreteStackBlock` binds from `/usr/lib/system/libsystem_blocks.dylib`, which
+#       `/usr/lib/libSystem.B.dylib` re-exports :: `CFRelease` binds from `.../CoreFoundation`, ...
+#       :: `objc_msgSend` binds from `/usr/lib/libobjc.A.dylib`, a library the grant names (...) exit=0
+#   [objbind jit: BROKEN binds, the GPU grant without Metal] x5 :: REFUSED: `MTLCopyAllDevices` is in
+#       none of the libraries the grant names (...); dyld finds it in `.../Metal.framework/Versions/A/Metal`,
+#       which the grant does not name and no library of the grant re-exports exit=0
+#   [objbind jit: BROKEN binds, libSystem alone, a name of CoreFoundation] x5 :: REFUSED: `CFRelease`
+#       is in none of the libraries the grant names (/usr/lib/libSystem.B.dylib) exit=0
+#   [objbind jit: every allowed name binds or is stated] x5 :: EVERY ALLOWED NAME BINDS OR IS STATED ::
+#       Macos Aarch64: 340 C names the loader allows without the system grant; 202 have an address
+#       here; 138 have none and no compiler emits them for this target: ... STALE ... 0: ; MISSING ... 0:  exit=0
+#       (the counts are a prediction from libSystem.tbd; a name under STALE or MISSING is a finding:
+#       STALE, remove it from `caps::absent`; MISSING, a hole: the runtime lends it or the list drops it)
+#   [objbind jit: BROKEN a name nothing defines] x5 :: FAILED: HOLE :: ... MISSING (no address, no
+#       reason) 1: goofi_no_such_name exit=1
+#   [objbind: plain cargo, the C bundle with the runner's clang (today's form)] cargo exit=0 ... exit=0
+#   [objbind jit-dlv: ccompare, test 6 (the whole soxr output)] x5 :: input 6: obj against lib: BITS
+#       or ROUNDING: 4410 values, ... exit=0
+#   [objbind jit-dlv: ccompare, test 1] x5 :: ... BITS or ROUNDING ... exit=0
+#   [objbind jit-dlv: ccompare, test 0 (zstd: integers)] x5 :: input 0: obj against lib: BITS: 6 values ... exit=0
+#   [objbind jit-dlv: BROKEN ccompare, test 6, bound 0] x5 :: BITS (the forms agree in every bit), or
+#       DIFFERENT where they do not (the bound of 0 refuses any difference)
+objjfw=/System/Library/Frameworks
+objjlibs="/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,$objjfw/Metal.framework/Metal,$objjfw/Foundation.framework/Foundation,$objjfw/CoreFoundation.framework/CoreFoundation,$objjfw/CoreGraphics.framework/CoreGraphics,$objjfw/QuartzCore.framework/QuartzCore"
+objjnometal="/usr/lib/libSystem.B.dylib,/usr/lib/libobjc.A.dylib,$objjfw/Foundation.framework/Foundation,$objjfw/CoreFoundation.framework/CoreFoundation,$objjfw/CoreGraphics.framework/CoreGraphics,$objjfw/QuartzCore.framework/QuartzCore"
+if [ -x "$objdir/objhost-jit" ]; then
+    hj="$objdir/objhost-jit"
+    five 'objbind jit: binds, the GPU grant' "$hj" binds "$objjlibs" MTLCopyAllDevices,_NSConcreteStackBlock,CFRelease,objc_msgSend
+    five 'objbind jit: BROKEN binds, the GPU grant without Metal' "$hj" binds "$objjnometal" MTLCopyAllDevices
+    five 'objbind jit: BROKEN binds, libSystem alone, a name of CoreFoundation' "$hj" binds /usr/lib/libSystem.B.dylib CFRelease
+    five 'objbind jit: every allowed name binds or is stated' "$hj" names "$objrt"
+    five 'objbind jit: BROKEN a name nothing defines' "$hj" names "$objrt" also goofi_no_such_name
+else
+    say 'objbind: no objhost-jit; the bind lines are skipped'
+fi
+if [ -d "$objc/cb-node" ] && [ -x "$objdir/objhost-jit-dlv" ]; then
+    rm -rf "$objc/clang-t"
+    env -i HOME="$HOME" PATH="$objsysroot/bin:/usr/bin:/bin" CARGO_HOME="$objb/home" CARGO_TARGET_DIR="$objc/clang-t" \
+        "$objsysroot/bin/cargo" build --release --offline --locked --manifest-path "$objbsrc/cbundle/Cargo.toml" >"$objc/clang.log" 2>&1
+    say "[objbind: plain cargo, the C bundle with the runner's clang (today's form)] cargo exit=$? $(grep -m1 -E 'error' "$objc/clang.log")"
+    objjlib="$objc/clang-t/release/libprobe_cbundle.dylib"
+    if [ -f "$objjlib" ]; then
+        hd="$objdir/objhost-jit-dlv"
+        five 'objbind jit-dlv: ccompare, test 6 (the whole soxr output)' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 6
+        five 'objbind jit-dlv: ccompare, test 1' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 1
+        five 'objbind jit-dlv: ccompare, test 0 (zstd: integers)' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 0
+        five 'objbind jit-dlv: BROKEN ccompare, test 6, bound 0' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 6 0
+    else
+        say 'objbind: no dylib of the C bundle; the compare lines are skipped. The end of the log:'
+        tail -5 "$objc/clang.log"
+    fi
+    rm -rf "$objc/clang-t"
+else
+    say 'objbind: no C bundle node or no objhost-jit-dlv; the compare lines are skipped'
+fi
+# ---- r8/J end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

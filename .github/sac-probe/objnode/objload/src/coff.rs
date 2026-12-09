@@ -1094,6 +1094,13 @@ pub mod os {
             self.modules.iter().map(|(base, _)| unsafe { GetProcAddress(*base as *mut c_void, c.as_ptr().cast()) }).find(|a| !a.is_null()).map(|a| a as *const u8)
         }
 
+        /// r8/J: the address a C name of the loader's list binds to without the system grant:
+        /// the runtime library's export, the C symbol it lends, or an export of the DLLs of
+        /// Windows the runtime opened (ucrtbase, kernel32, ...). What `objhost names` checks.
+        pub fn c_address(&self, name: &str) -> Option<usize> {
+            self.find(name).map(|f| f.0 as usize)
+        }
+
         fn find(&self, name: &str) -> Option<(u64, bool)> {
             if let Some(addr) = self.symbol(name) {
                 return Some((addr as u64, true));
