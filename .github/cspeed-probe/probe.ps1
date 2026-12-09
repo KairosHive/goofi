@@ -15,8 +15,10 @@
 #   lib2            a copy of the same DLL file (A/A: the ratio must be 1.00)
 #   obj-zig         THE RULE: wrapped cargo, goofi-cc (the bundled zig), linked in memory
 #   obj-zig-srcfix  the same with line 108 of zstd's bits.h also accepting `_WIN64` (r10/Q)
-#   obj-zig-g       the rule with `-g3` after the front's `-g0`: the debug information that zig
-#                   adds when the front does not pass `-g0` (the load time fixture)
+#   obj-zig-again   the rule once more: are the C archives the same bytes from build to build?
+#   obj-zig-nofma   the rule with `-ffp-contract=off` (the bits fixture)
+#   obj-zig-g       the rule with `-g` after the front's `-s`: the debug information that zig
+#                   adds when the front does not pass `-s` (the load time fixture)
 # -Part names the job: a and b on two x64 machines, arm on Windows on Arm.
 param([string]$Part = 'a')
 
@@ -244,7 +246,7 @@ if ($bits) {
         $forms += 'obj-zig-srcfix'
     } else { Say "[srcfix] FAILED: the old condition is not on line 108 alone" }
 } else { Say "[srcfix] FAILED: no zstd bits.h in the registry copy" }
-Build-Obj 'obj-zig-g' '-g3'
+Build-Obj 'obj-zig-g' '-g'
 foreach ($f in $forms + 'obj-zig-g') {
     if (Test-Path "$w\$f-node\deps.list") {
         $o = @(Get-ChildItem "$w\$f-node" -File)
@@ -321,8 +323,13 @@ $lib = "$w\lib\release\probe_cbundle.dll"
 Five 'ccompare: test 6 (the whole soxr output)' { & $h ccompare - $grant $rt $node $lib 6 }
 Five 'ccompare: test 0 (zstd: integers)' { & $h ccompare - $grant $rt $node $lib 0 }
 Five 'ccompare: test 6 with bound 0 (ROUNDING then reads DIFFERENT)' { & $h ccompare - $grant $rt $node $lib 6 0 }
+# Run 48305421595, Linux on Arm: with no contraction of a multiply and an add to one fused
+# operation in both compilers (`-ffp-contract=off`), every bit agrees. Here: the objects of zig
+# with no contraction against the DLL of MSVC as it is.
+Build-Obj 'obj-zig-nofma' '-ffp-contract=off'
+Five 'ccompare: test 6, the objects with -ffp-contract=off against the DLL as it is, bound 0' { & $h ccompare - $grant $rt "$w\obj-zig-nofma-node" $lib 6 0 }
 
-# The load time: the rule (`-g0`) against the same with debug information.
+# The load time: the rule (`-s`) against the same with debug information.
 Say '==== the load time ===='
 foreach ($f in 'obj-zig', 'obj-zig-g') {
     foreach ($i in 1..5) {

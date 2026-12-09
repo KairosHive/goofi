@@ -1,8 +1,8 @@
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 10ef12b..aed577c 100644
+index 10ef12b..885350b 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
-@@ -4,25 +4,53 @@
+@@ -4,25 +4,55 @@
  //! `-E`, `-S` and the version probes); a step that links is refused, because the loader links
  //! objects in memory.
  //!
@@ -64,14 +64,16 @@ index 10ef12b..aed577c 100644
 +/// - zig compiles a file with `-O0` or no `-O` in its Debug mode: with the undefined-behaviour
 +///   sanitizer and the stack protector. No library of the node path has the sanitizer's handlers
 +///   (`__ubsan_handle_*`), and none of Windows has the canary (`__stack_chk_*`).
-+/// - zig adds debug information to every object; gcc, clang and cl add it when the caller asks
-+///   (`-g`). It is 6 to 15 times the code in a file of zstd, and it names paths of the machine.
-+const FLAGS: &[&str] = &["-Wno-error=date-time", "-fno-sanitize=undefined", "-fno-stack-protector", "-g0"];
++/// - zig adds debug information to every object unless its strip option is set (`-s`); gcc,
++///   clang and cl add it when the caller asks (`-g`). It is 6 to 15 times the code in a file of
++///   zstd, and it names paths of the machine. Not `-g0`: after it a `-g` of the caller does not
++///   win, and a COFF object still names a temporary file whose path differs in each build.
++const FLAGS: &[&str] = &["-Wno-error=date-time", "-fno-sanitize=undefined", "-fno-stack-protector", "-s"];
 +
  /// The driver (`cc` or `c++`) when this program was started as the C front.
  pub fn called_as() -> Option<&'static str> {
      let first = PathBuf::from(std::env::args_os().next()?);
-@@ -39,96 +67,87 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -39,96 +69,87 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
      if !compiles {
          return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
      }

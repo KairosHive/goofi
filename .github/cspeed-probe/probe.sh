@@ -23,8 +23,8 @@
 #   mix-fft        Linux: plain cargo, the runner's cc for every file but soxr's fft4g32.c (zig)
 #   mix-inv        Linux: plain cargo, zig for every file but soxr's fft4g32.c (the runner's cc)
 #   gcc-noloopvec  Linux: plain cargo, the runner's cc with `-fno-tree-loop-vectorize`
-#   obj-zig-g      the rule with `-g3` after the front's `-g0`: the debug information that zig
-#                  adds when the front does not pass `-g0` (the load time fixture)
+#   obj-zig-g      the rule with `-g` after the front's `-s`: the debug information that zig
+#                  adds when the front does not pass `-s` (the load time fixture)
 #   *-nofma        Arm: the library and the objects with `-ffp-contract=off` (the bits fixture)
 # Environment (for a run outside CI): CS_WORK the work directory; CS_ZIG a zig program already
 # unpacked; CS_HOST_CARGO a cargo argument for the host build (`--offline`); CS_RUNS, CS_ROUNDS.
@@ -252,7 +252,7 @@ if [ "$ext" = so ]; then
     build_mix gcc-noloopvec '' '' -fno-tree-loop-vectorize
     forms+=(obj-zig-novec mix-fft mix-inv gcc-noloopvec)
 fi
-build_obj obj-zig-g -g3
+build_obj obj-zig-g -g
 for f in obj-zig obj-zig-novec obj-zig-g; do
     [ -f "$w/$f-node/deps.list" ] && say "[node $f] $(find "$w/$f-node" -type f | wc -l | tr -d ' ') files, $(cat "$w/$f-node"/*.o 2>/dev/null | wc -c | tr -d ' ') bytes of node objects, $(depbytes "$w/$f-node") bytes of rlibs"
 done
@@ -328,7 +328,7 @@ case "$(uname -m)" in
         ;;
 esac
 
-# The load time: the rule (`-g0`) against the same with debug information.
+# The load time: the rule (`-s`) against the same with debug information.
 say '==== the load time ===='
 for f in obj-zig obj-zig-g; do
     for i in 1 2 3 4 5; do

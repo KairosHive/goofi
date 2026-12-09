@@ -97,7 +97,7 @@ index 0df71e0..e94cd73 100644
  pub fn zstd_decompress(src: &[u8], cap: usize) -> Vec<u8> {
      // SAFETY: as above.
 diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
-index 68b0d8a..b4609a5 100644
+index 68b0d8a..a08f0d4 100644
 --- a/win/host/src/cdeps.rs
 +++ b/win/host/src/cdeps.rs
 @@ -10,6 +10,12 @@
@@ -123,7 +123,7 @@ index 68b0d8a..b4609a5 100644
      }
  }
  
-@@ -173,6 +180,113 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
+@@ -173,6 +180,116 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
      Ok(format!("{facts} :: {rounds} rounds of {input_text}, {what} :: {} :: {} :: obj/lib median {:.3}{noisy} :: answer {}", line(0), line(1), median(&times[0]) / median(&times[1]), answers[0]))
  }
  
@@ -205,7 +205,7 @@ index 68b0d8a..b4609a5 100644
 +    for k in 0..n {
 +        let spread = (max(&times[k]) - min(&times[k])) / median(&times[k]) * 100.0;
 +        out += &format!(
-+            " :: {} ({}{}): median {:.3} ms min {:.3} max {:.3} spread {:.1}% ratio {:.3} (of minimums {:.3})",
++            " :: {} ({}{}): median {:.3} ms min {:.3} max {:.3} spread {:.1}% ratio {:.3} (of minimums {:.3}, paired {:.3})",
 +            forms[k].0,
 +            forms[k].3,
 +            if forms[k].2 == forms[0].2 { String::new() } else { format!(", input {:?}", forms[k].2) },
@@ -215,6 +215,9 @@ index 68b0d8a..b4609a5 100644
 +            spread,
 +            median(&times[k]) / median(&times[0]),
 +            min(&times[k]) / min(&times[0]),
++            // Each round calls every form once: the median over the rounds of this form's time
++            // over the first form's time in the same round (a slow drift of the machine cancels).
++            median(&times[k].iter().zip(&times[0]).map(|(t, first)| t / first).collect::<Vec<_>>()),
 +        );
 +    }
 +    if !refused.is_empty() {
