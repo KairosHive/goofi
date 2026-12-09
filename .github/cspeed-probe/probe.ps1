@@ -95,7 +95,7 @@ function Prep {
 }
 
 function Clear-Build {
-    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANG, Env:\OBJHOST_CC_CLANGRES, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:\CARGO_HOME, Env:\CARGO_TARGET_DIR, Env:\RUSTFLAGS, Env:\RUSTC, Env:\RUSTC_WRAPPER, Env:\OBJHOST_WRAP_RT, Env:\OBJHOST_WRAP_SDK, Env:\OBJHOST_WRAP_PM, Env:\OBJHOST_WRAP_NODE, Env:\OBJHOST_WRAP_LOG, Env:\CC, Env:\CXX, Env:\AR, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\OBJHOST_CC_MODE, Env:\CFLAGS, Env:\OBJHOST_CC_WINABI, Env:\OBJHOST_CC_CLANG, Env:\OBJHOST_CC_CLANGRES, Env:\OBJHOST_CC_MIX, Env:\OBJHOST_CC_MIXWITH, Env:\OBJHOST_CC_MIXFLAGS, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
 }
 
 # The front's environment: the compiler mode, zig's extra flags.
@@ -223,7 +223,7 @@ function Cc1([string]$name, [string]$file) {
     }
     Say "[cc1 $name] cc crate: $($parts -join ' ')"
     $program = $parts[0]
-    $rest = @($parts[1..($parts.Count - 1)]) + '-###'
+    $rest = @('-###') + @($parts[1..($parts.Count - 1)])
     Front-Env "$name-cc1" $(if ($name -like 'obj-zig*') { 'zig' } else { '' }) '' ''
     $saved = Get-Location
     if ($out) { Set-Location ($out.Directory.FullName) }
@@ -240,33 +240,35 @@ $clangres = if (Test-Path $clang) { "$((& $clang -print-resource-dir).Trim())\in
 Say "clang: $clang resource include $clangres"
 Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-# The CFLAGS of each zig form: zig's cc1 gets -O2 for -O3, frame pointers, codeview debug info,
-# strict aliasing and zstd's packed-struct reads (`__GNUC__`); clang-cl gets -O2, no frame
-# pointers, relaxed aliasing and zstd's memcpy reads (`_MSC_VER`).
-$zigforms = [ordered]@{
-    'obj-zig'            = ''
-    'obj-zig-O3'         = '-Xclang -O3'
-    'obj-zig-O3nofp'     = '-Xclang -O3 -fomit-frame-pointer'
-    'obj-zig-alias'      = '-fno-strict-aliasing'
-    'obj-zig-g0'         = '-g0'
-    'obj-zig-mem0'       = '-DMEM_FORCE_MEMORY_ACCESS=0'
-    'obj-zig-likecl'     = '-fno-strict-aliasing -fomit-frame-pointer -g0 -DMEM_FORCE_MEMORY_ACCESS=0'
+# Run 48288257888: zstd_double_fast.c alone holds the cost (that file by clang 20 for the MSVC
+# triple, the rest by zig: 0.970-0.983 and 1.029-1.042 against zig's 1.063-1.096). Here: which
+# source path of that file does. Each form changes zstd_double_fast.c alone; the rest is zig.
+#   obj-mix-df        the file by clang 20, MSVC triple (zstd's `_MSC_VER` paths)
+#   obj-mix-df-gnuc   the same with `__GNUC__` defined (zstd's GNU paths, MSVC headers)
+#   obj-mixz-ctl      zig, -DZSTD_NO_INTRINSICS -DDYNAMIC_BMI2=0 (the control of the next one)
+#   obj-mixz-noasm    zig, -U__x86_64__ -DZSTD_NO_INTRINSICS (no `ZSTD_selectAddr` asm, no BMI2 dispatch)
+#   obj-mixz-nohint   zig, `__builtin_expect` a no-op (zstd's LIKELY/UNLIKELY, off under `_MSC_VER`)
+#   obj-mixz-both     zig, the two above together
+$forms = @('obj-zig')
+Build-Obj 'obj-zig' 'zig' '' ''
+$mixes = [ordered]@{
+    'obj-mix-df'      = @('clang', '')
+    'obj-mix-df-gnuc' = @('clang', '-D__GNUC__=4 -D__GNUC_MINOR__=2 -D__GNUC_PATCHLEVEL__=1')
+    'obj-mixz-ctl'    = @('zig', '-DZSTD_NO_INTRINSICS -DDYNAMIC_BMI2=0')
+    'obj-mixz-noasm'  = @('zig', '-U__x86_64__ -DZSTD_NO_INTRINSICS')
+    'obj-mixz-nohint' = @('zig', '-D__builtin_expect(x,y)=(x)')
+    'obj-mixz-both'   = @('zig', '-U__x86_64__ -DZSTD_NO_INTRINSICS -D__builtin_expect(x,y)=(x)')
 }
-$forms = @()
-foreach ($f in $zigforms.Keys) {
-    Build-Obj $f 'zig' $zigforms[$f] ''
+foreach ($f in $mixes.Keys) {
+    if ($mixes[$f][0] -eq 'clang' -and -not (Test-Path $clang)) { continue }
+    $env:OBJHOST_CC_MIX = 'zstd_double_fast.c'
+    $env:OBJHOST_CC_MIXWITH = $mixes[$f][0]
+    $env:OBJHOST_CC_MIXFLAGS = $mixes[$f][1]
+    Build-Obj $f 'mix' '' ''
     $forms += $f
 }
-if ($clangres) {
-    Build-Obj 'obj-clang' 'clang' '' ''
-    $forms += 'obj-clang'
-    if ($Part -ne 'arm') {
-        Build-Lib 'dll-clangcl' 'C:\Program Files\LLVM\bin\clang-cl.exe'
-        $forms += 'dll-clangcl'
-    }
-}
 Cc1 'obj-zig' 'zstd_double_fast.c'
-if ($Part -ne 'arm') { Cc1 'dll-clangcl' 'zstd_double_fast.c' }
+if ($Part -ne 'arm' -and (Test-Path $clang)) { Cc1 'dll-clangcl' 'zstd_double_fast.c' }
 foreach ($f in $forms) {
     Get-Content "$w\$f.cc.log" -ErrorAction SilentlyContinue | Sort-Object -Unique | ForEach-Object { Say "[cc $f] $_" }
     if (Test-Path "$w\$f-node") {

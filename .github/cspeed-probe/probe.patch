@@ -79,6 +79,19 @@ index 0df71e0..a534a0d 100644
  /// One zstd frame decompressed into at most `cap` bytes.
  pub fn zstd_decompress(src: &[u8], cap: usize) -> Vec<u8> {
      // SAFETY: as above.
+diff --git a/objload/src/caps.rs b/objload/src/caps.rs
+index af95670..3434fac 100644
+--- a/objload/src/caps.rs
++++ b/objload/src/caps.rs
+@@ -601,6 +601,8 @@ const WINDOWS_PURE: &[&str] = &[
+     "_hypot", "_hypotf",
+     // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
+     "GetSystemInfo",
++    // r10/Q probe: zstd's dictionary builder sorts with it under `_MSC_VER`.
++    "qsort_s",
+ ];
+ // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
+ // pattern fill LLVM emits for a repeated 16-byte store.
 diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
 index 68b0d8a..b4609a5 100644
 --- a/win/host/src/cdeps.rs
@@ -221,23 +234,45 @@ index 68b0d8a..b4609a5 100644
  /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
  fn numbers(reply: &str) -> Result<Vec<f32>, String> {
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 10ef12b..67c2786 100644
+index 10ef12b..df5f91b 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
-@@ -40,6 +40,35 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -40,6 +40,57 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
          return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
      }
      let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
 +    // r10/Q probe: another clang (`OBJHOST_CC_CLANG`, its builtin headers in `OBJHOST_CC_CLANGRES`)
 +    // with zig's arguments, zig's MinGW headers and the cc1 choices zig makes (`-O2`, frame
 +    // pointers, codeview): the same compile with another LLVM.
++    // r10/Q probe: `mix` compiles the files named in `OBJHOST_CC_MIX` (comma list of file names,
++    // or `*`) with `OBJHOST_CC_CLANG` for the MSVC triple (`_MSC_VER`, the machine's MSVC headers,
++    // as clang-cl compiles), and every other file with zig: which file holds the cost.
++    let source = rest.iter().find(|a| a.ends_with(".c")).map(|a| Path::new(a).file_name().unwrap_or_default().to_string_lossy().into_owned());
++    let listed = |list: &str| source.as_deref().is_some_and(|f| list.split(',').any(|n| n == "*" || n == f));
++    // `OBJHOST_CC_MIXFLAGS`: more flags for the listed files; `OBJHOST_CC_MIXWITH=zig`: the listed
++    // files by zig too, with those flags.
++    let more: Vec<String> = env("OBJHOST_CC_MIXFLAGS").map(|f| f.split(' ').filter(|a| !a.is_empty()).map(String::from).collect()).unwrap_or_default();
++    let listed_here = mode == "mix" && rest.iter().any(|a| a == "-c") && env("OBJHOST_CC_MIX").is_some_and(|l| listed(&l));
++    let mut rest = rest.to_vec();
++    if listed_here && env("OBJHOST_CC_MIXWITH").as_deref() == Some("zig") {
++        rest.extend(more.iter().cloned());
++    } else if listed_here {
++        let clang = env("OBJHOST_CC_CLANG").ok_or("goofi cc: OBJHOST_CC_CLANG names no program")?;
++        let mut argv: Vec<String> = rest.to_vec();
++        argv.extend(["-fno-stack-protector", "-fms-omit-default-lib", "-D_NO_CRT_STDIO_INLINE", "-O2"].map(String::from));
++        argv.extend(more);
++        log(&format!("clang-msvc {clang}"));
++        let status = Command::new(&clang).args(&argv).status().map_err(|e| format!("goofi cc: {clang}: {e}"))?;
++        return Ok(status.code().unwrap_or(1));
++    }
++    let mode = if mode == "mix" { "zig".to_string() } else { mode };
 +    if mode == "clang" {
 +        let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
 +        let clang = env("OBJHOST_CC_CLANG").ok_or("goofi cc: OBJHOST_CC_CLANG names no program")?;
 +        let res = env("OBJHOST_CC_CLANGRES").ok_or("goofi cc: OBJHOST_CC_CLANGRES names no directory")?;
 +        let libc = Path::new(&zig).parent().unwrap_or(Path::new(".")).join("lib/libc/include");
 +        let mut argv = Vec::new();
-+        for a in zig_args(&zig, rest)? {
++        for a in zig_args(&zig, &rest)? {
 +            match a.as_str() {
 +                "-target" => {}
 +                "x86_64-windows-gnu" => argv.push("--target=x86_64-w64-windows-gnu".to_string()),
@@ -260,6 +295,15 @@ index 10ef12b..67c2786 100644
      let system = match mode.as_str() {
          "zig" => None,
          "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
+@@ -58,7 +109,7 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+             let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
+             log(&format!("zig {zig}"));
+             let mut argv = vec![driver.to_string()];
+-            argv.extend(zig_args(&zig, rest)?);
++            argv.extend(zig_args(&zig, &rest)?);
+             (PathBuf::from(zig), argv)
+         }
+     };
 diff --git a/win/host/src/main.rs b/win/host/src/main.rs
 index 3542e5c..a5b471f 100644
 --- a/win/host/src/main.rs
