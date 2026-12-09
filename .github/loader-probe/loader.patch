@@ -1,3 +1,58 @@
+diff --git a/bench/bench.sh b/bench/bench.sh
+index a8b225c..eb026a4 100644
+--- a/bench/bench.sh
++++ b/bench/bench.sh
+@@ -126,7 +126,8 @@ debug = false
+ panic = "unwind"
+ [workspace]
+ EOF
+-    cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$bench_dir/../win/rt/src/arena.rs" "$BENCH_WORK/rt/src/"
++    cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$BENCH_WORK/rt/src/"
++    cp -R "$bench_dir/../win/rt/src/os" "$BENCH_WORK/rt/src/"
+     cp "$bench_dir/../win/rt/build.rs" "$BENCH_WORK/rt/"
+     sed 's/^pub extern crate probe_sdk;$/pub extern crate goofi_core;\npub extern crate goofi_sdk;\npub extern crate libm;\npub extern crate realfft;\npub extern crate rustfft;/' \
+         "$bench_dir/../win/rt/src/lib.rs" >"$BENCH_WORK/rt/src/lib.rs"
+diff --git a/deps/objdep-fragment.ps1 b/deps/objdep-fragment.ps1
+index 64df204..b0c882e 100644
+--- a/deps/objdep-fragment.ps1
++++ b/deps/objdep-fragment.ps1
+@@ -11,7 +11,7 @@
+ #   [objdep: one rustc call: zdep to an rlib ...] exit=0 :: 1 rlib (N bytes), 0 PE files
+ #   [objdep: one rustc call: the node against the rlib ...] exit=0 :: 5 object files (N bytes), 0 PE files
+ #   [objdep: node objects + zdep rlib, linked in memory ...] exit=0 :: linked 18 object(s): ... pinned
+-#       Some("it declares a thread-local, ...") :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
++#       Some("it can start a thread, ...") :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
+ #       a[1.0] -> Err("panic: zdep: negative input -1"); a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
+ #       a[2.0] -> [1.0]; a[3.0] -> [-1.0, 1.0, 2.0, 1.0, 1.0]; a[3.0] -> [3.0, 2.0, 3.0, 2.0, 2.0];
+ #       b[0.0, 3.0] -> [3.0, 4.0]; b[1.0] -> Err("panic: zdep: negative input -1") :: unloaded
+diff --git a/deps/objgpu-fragment.ps1 b/deps/objgpu-fragment.ps1
+index 686800d..9f266aa 100644
+--- a/deps/objgpu-fragment.ps1
++++ b/deps/objgpu-fragment.ps1
+@@ -178,8 +178,8 @@ function ObjGpu-Run([string]$when, [string]$hostExe, [string]$rt) {
+ #       volume without one two LOADTIME lines with all the phases, each
+ #       `memo not kept (no key: ...)`
+ #   [objgpu r8/M: BROKEN two loads, the second with a grant without environment] exit=0 :: the
+-#       first LOADTIME line, then REFUSED: the node asks for environment (...) :: memo used
+-#       (without a journal: memo missed)
++#       first LOADTIME line, then REFUSED: the node asks for environment (...) and the grant
++#       holds `...`. why environment: ... :: memo not used (the text of a load without a memo)
+ # Time: Linux x86-64 loads this bundle in 75 to 125 ms; the part takes well under a minute.
+ function ObjGpu-LoadTime([string]$when, [string]$hostExe, [string]$rt) {
+     $dir = "$objnode\$when-gpu"
+diff --git a/mac/mac-fragment.sh b/mac/mac-fragment.sh
+index d64aba1..20c36f1 100644
+--- a/mac/mac-fragment.sh
++++ b/mac/mac-fragment.sh
+@@ -576,7 +576,7 @@ rm -rf "$objgpudir/t"
+ #       the first line `memo kept` with OBJGPU_LIB, the second with all the phases, `memo kept`,
+ #       and Err("panic: OBJGPU_LIX: ...") exit=0
+ #   [objgpu r8/M jit: BROKEN a memo hit with a grant without environment] x5 :: the first line,
+-#       then REFUSED: the node asks for environment (...) ... :: memo used exit=0
++#       then REFUSED: the node asks for environment (...) ... :: memo not used exit=0
+ # Time: about 6 s of waiting (SETTLE) for each edited run; the part stays under a minute.
+ if [ -d "$objgpudir/node" ] && [ -f "$objgpudir/gpu-control.dylib" ]; then
+     unset OBJGPU_LIB
 diff --git a/objload/examples/objcheck.rs b/objload/examples/objcheck.rs
 index 833d27b..99ad8ff 100644
 --- a/objload/examples/objcheck.rs
@@ -9687,3 +9742,26 @@ index 0000000..cef0e73
 +        }
 +    }
 +}
+diff --git a/win/sac-fragment.ps1 b/win/sac-fragment.ps1
+index 83b1d29..8268f11 100644
+--- a/win/sac-fragment.ps1
++++ b/win/sac-fragment.ps1
+@@ -308,7 +308,8 @@ debug = false
+ panic = "unwind"
+ [workspace]
+ "@
+-        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs", "$objnodeSrc\rt\src\arena.rs" "$objnode\goofi-rt\src" -Force
++        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
++        Copy-Item "$objnodeSrc\rt\src\os" "$objnode\goofi-rt\src" -Recurse -Force
+         Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
+         (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
+         $env:RUSTFLAGS = '-C target-feature=+crt-static'
+@@ -393,7 +394,7 @@ function ObjNode-Run([string]$when) {
+     #   a[3.0] -> [1002.0, 7.0]; b[0.0, 3.0] -> [1003.0, 6.0]; b[1.0] -> [1001.0, 4.0, 14.0] :: unloaded
+     # `[1001.0, 4.0, 7.0]`: the new thread starts at the initial values (1000 + 1, "tls" + "!"),
+     # and its destructor ran at its exit (+7); `b[1.0]`: a second new thread, 14. Other answers:
+-    #   "... the runtime library has no thread-local arena"   a probe_rt.dll without rt/src/arena.rs
++    #   "... the runtime library has no thread-local arena"   a probe_rt.dll without rt/src/os/arena.rs
+     #   "... has no room for the node's N bytes"                the 16 KiB arena is full
+     #   "... is not inside its thread-local block"             the DLL's TLS directory is not as read
+     #   exit=-1073741819 at `a[1.0]`: the new thread's block was not filled (the `.CRT$XLC` callback)
