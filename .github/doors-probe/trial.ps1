@@ -11,7 +11,11 @@
 #     UPDATE_SRC        the source of the prototype that was built (keys, windows\goofi.iss)
 #     TRIAL_CYCLES      the number of cycles (40)
 #     TRIAL_EXPECT      `kept`: the script ends with 1 when a cycle loses the update;
-#                       `lost`: it ends with 1 when a cycle keeps it (the control of the cause)
+#                       `lost` (the control of the cause): it ends with 1 unless at least five
+#                       cycles are exposed and each of them loses the update. A cycle is exposed
+#                       when the launcher was stopped before it made the new version current
+#                       and the process of the new version lived on. The script cannot place the
+#                       stop before the commit, so it reads which cycles are exposed.
 #     TRIAL_STOP        `all` (the stop of windows.ps1), or `launcher`: the condition that the
 #                       stop of windows.ps1 makes by chance, made in every cycle: the stop waits
 #                       for the process of the new version and stops the launcher alone
@@ -160,6 +164,8 @@ function Log-From([int]$skip) { @(Get-Content "$dir\log\update.log" -ErrorAction
 $kept = 0
 $lost = 0
 $orphans = 0
+$exposed = 0
+$exposedLost = 0
 $lostAt = @()
 Say "==== $cycles cycles as the standard account ===="
 foreach ($i in 1..$cycles) {
@@ -178,7 +184,9 @@ foreach ($i in 1..$cycles) {
     $orphan = $st.left.Count -gt 0
     if ($orphan) { $orphans++ }
     Say "    [cycle $i] the stop, $([int]($st.at - $answered).TotalMilliseconds) ms after apply answered, took $([int]($st.done - $st.at).TotalMilliseconds) ms; it saw: $(Rows $st.seen); it stopped: $($st.stopped -join ','); 2 s later: $(Rows $st.left)"
-    Say "    [cycle $i] before the second start: current=$(Current) next.json=$(Flat "$dir\next.json") ready=$(Flat "$dir\ready") run=$((Get-ChildItem "$dir\run" -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',') trees=$(Trees)"
+    $open = $orphan -and (Current) -ne '2.0.0' -and (Test-Path "$dir\next.json")
+    if ($open) { $exposed++ }
+    Say "    [cycle $i] before the second start: exposed=$open current=$(Current) next.json=$(Flat "$dir\next.json") ready=$(Flat "$dir\ready") run=$((Get-ChildItem "$dir\run" -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',') trees=$(Trees)"
     Log-From 0 | ForEach-Object { Say "    [cycle $i] update.log (before): $_" }
     $logged = (Log-From 0).Count
     As-Start "`"$dir\goofi.exe`" --port $gp" | Out-Null
@@ -199,14 +207,14 @@ foreach ($i in 1..$cycles) {
     Stop-Std | Out-Null
     $u = As "`"$dir\unins000.exe`" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" 90
     foreach ($k in 1..60) { if (-not (Test-Path $dir)) { break }; Start-Sleep -Milliseconds 500 }
-    if ($ok) { $kept++ } else { $lost++; $lostAt += "$i" }
+    if ($ok) { $kept++ } else { $lost++; $lostAt += "$i"; if ($open) { $exposedLost++ } }
     Say "[cycle $i] $(if ($ok) { 'kept' } else { 'LOST' }) orphan=$orphan; $c; $state; uninstall exit=$($u.code) folder=$(Test-Path $dir)"
 }
 Say "==== result ===="
-Say "[cycles] $cycles cycles: kept $kept, LOST $lost (cycles: $($lostAt -join ',')); a process outlived the stop after apply in $orphans cycles"
+Say "[cycles] $cycles cycles: kept $kept, LOST $lost (cycles: $($lostAt -join ',')); a process outlived the stop after apply in $orphans cycles; exposed (the launcher stopped before its commit, the new version alive): $exposed cycles, of which $exposedLost lost"
 Stop-Std | Out-Null
 & net.exe user $user /delete | Out-Null
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
 if ($env:TRIAL_EXPECT -eq 'kept' -and $lost -gt 0) { exit 1 }
-if ($env:TRIAL_EXPECT -eq 'lost' -and $kept -gt 0) { exit 1 }
+if ($env:TRIAL_EXPECT -eq 'lost' -and ($exposed -lt 5 -or $exposedLost -ne $exposed)) { exit 1 }
 exit 0
