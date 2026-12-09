@@ -350,7 +350,20 @@ impl<'a> Plan<'a> {
         for (o, object) in objects.iter().enumerate() {
             for (i, s) in object.symbols.iter().enumerate() {
                 if s.bind != STB_LOCAL && s.shndx != SHN_UNDEF && !s.name.is_empty() {
-                    globals.entry(s.name).or_insert((o, i));
+                    // r5/Z: the objects of several crates (a node and its dependencies) are one
+                    // image. A strong name defined twice is two crates that claim one symbol
+                    // (`#[no_mangle]` in a dependency, or one crate given twice): refused, as a
+                    // linker refuses it. A weak name (LLVM's personality reference) is the same
+                    // thing twice, and the first is kept.
+                    match globals.get(s.name) {
+                        Some(&(o2, i2)) if s.bind != STB_WEAK && objects[o2].symbols[i2].bind != STB_WEAK => {
+                            return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(s.name)));
+                        }
+                        Some(_) => {}
+                        None => {
+                            globals.insert(s.name, (o, i));
+                        }
+                    }
                 }
             }
         }

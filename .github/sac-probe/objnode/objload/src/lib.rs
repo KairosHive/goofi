@@ -13,6 +13,7 @@
 //! - `coff`: Windows, x86-64 and ARM64
 //! - `macho`: macOS, x86-64 and ARM64
 
+pub mod archive;
 pub mod caps;
 pub mod coff;
 mod directives;

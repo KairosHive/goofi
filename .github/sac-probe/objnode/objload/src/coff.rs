@@ -15,6 +15,7 @@ const MACHINE_AMD64: u16 = 0x8664;
 const MACHINE_ARM64: u16 = 0xaa64;
 
 const SCN_CODE: u32 = 0x20;
+const SCN_LNK_COMDAT: u32 = 0x1000;
 const SCN_BSS: u32 = 0x80;
 const SCN_LNK_INFO: u32 = 0x200;
 const SCN_LNK_REMOVE: u32 = 0x800;
@@ -88,6 +89,8 @@ struct Section<'a> {
     relocs: (usize, usize),
     /// Offset in the image.
     at: usize,
+    /// A COMDAT section: a linker keeps one of its copies, so a name it defines may be defined again.
+    comdat: bool,
 }
 
 struct Symbol<'a> {
@@ -178,7 +181,7 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
         if zone == Zone::Pdata && (size % pdata != 0 || align > 4) {
             return Err(format!("section `{name}`: {size} bytes with alignment {align} is not an unwind table"));
         }
-        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0 });
+        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0, comdat: flags & SCN_LNK_COMDAT != 0 });
     }
 
     let mut symbols = Vec::with_capacity(nsyms);
@@ -263,12 +266,25 @@ impl<'a> Plan<'a> {
             return Err("the objects are for two processors".into());
         }
         let pdata_len = pdata_len(arch);
-        let mut defs = HashMap::new();
+        let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
         for (o, object) in objects.iter().enumerate() {
             for (s, symbol) in object.symbols.iter().enumerate() {
                 if let Some(symbol) = symbol {
                     if symbol.class == CLASS_EXTERNAL && symbol.section > 0 {
-                        defs.entry(symbol.name).or_insert((o, s));
+                        // r5/Z: a node and its dependencies are one image. A name defined twice
+                        // outside COMDAT sections is two crates that claim one symbol: refused.
+                        let comdat = |o: usize, sec: i32| objects[o].sections.get(sec as usize - 1).is_some_and(|x| x.comdat);
+                        match defs.get(symbol.name) {
+                            Some(&(o2, s2)) => {
+                                let first = objects[o2].symbols[s2].as_ref().map_or(0, |x| x.section);
+                                if !comdat(o, symbol.section) && !comdat(o2, first) {
+                                    return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(symbol.name)));
+                                }
+                            }
+                            None => {
+                                defs.insert(symbol.name, (o, s));
+                            }
+                        }
                     }
                 }
             }

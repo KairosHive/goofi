@@ -189,6 +189,65 @@ five 'objnode: one rustc call: a panic through compact-only frames (no --emit-dw
 five 'objnode jit: a panic through compact-only frames is caught' "$h" obj "$objrt" "$objdir/probecompact"
 five 'objnode jit: BROKEN compact-only frames, no unwind registration' "$h" obj-no-unwind "$objrt" "$objdir/probecompact"
 # ---- r4/S end ----
+# ---- r5/Z begin: a node with ONE local pure-Rust dependency (an rlib, no linker) ----
+# A bundle may name dependencies outside the runtime dylib. The bundled rustc compiles such a
+# crate to an rlib (rustc writes the archive itself: no linker, no `ar`, no Mach-O image), the node
+# is compiled against it, and the host reads the objects out of the rlib (objload::archive) and
+# links them in MAP_JIT memory with the node's. `zdep` (objnode/deps/zdep) holds unsafe code,
+# statics, a lock, a thread-local and panics of its own. EXPECTED, each x5:
+#   [objdep: one rustc call: zdep to an rlib, <model>] x5 :: 1 rlib, 0 other files exit=0
+#   [objdep jit: node objects + zdep rlib, <model>] x5 :: linked N object(s): ... :: version 7;
+#       a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0]; a[1.0] -> Err("panic: zdep: negative input -1");
+#       a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0]; a[2.0] -> [1.0]; a[3.0] -> [-1.0, 1.0, 2.0, 1.0, 1.0];
+#       a[3.0] -> [3.0, 2.0, 3.0, 2.0, 2.0]; b[0.0, 3.0] -> [3.0, 4.0];
+#       b[1.0] -> Err("panic: zdep: negative input -1") :: unloaded exit=0
+#   [objdep jit: BROKEN the node objects without the rlib] x5 :: FAILED: the link in memory: the node
+#       asks for unknown, which no grant holds (zdep::..., ...) exit=1
+#   [objdep jit: BROKEN the rlib twice] x5 :: FAILED: the link in memory: the symbol `...` is
+#       defined twice (objects N and M) exit=1
+#   [objdep <variant>: BROKEN zdep and the node linked by ld into a dylib] x5: the same answer as
+#       the line "BROKEN the node as a dylib built on this machine" of that variant above (refused
+#       by library validation where the hardened runtime is applied; loaded where it is not).
+objdepsrc="$here/objnode/deps"
+objdeprlib() {
+    local dir="$1"
+    shift
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    env -i HOME="$HOME" PATH="$objsysroot/bin" DEVELOPER_DIR=/nonexistent SDKROOT=/nonexistent RUSTC_BOOTSTRAP=1 \
+        "$objsysroot/bin/rustc" --edition 2021 --crate-name zdep --crate-type rlib --emit=link \
+        -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C embed-bitcode=no -C extra-filename=-local \
+        -C llvm-args=--emit-dwarf-unwind=always "$@" --out-dir "$dir" "$objdepsrc/zdep/src/lib.rs" || return
+    printf '%s rlib, %s other files\n' "$(ls "$dir"/*.rlib | wc -l | tr -d ' ')" "$(ls "$dir" | grep -cv '\.rlib$')"
+}
+# The broken variant: zdep and a caller linked by the machine's linker into a dylib.
+rustc --edition 2021 --crate-name zdep --crate-type rlib -C opt-level=3 -C extra-filename=-rel --out-dir "$objdir/zdep-rel" "$objdepsrc/zdep/src/lib.rs"
+rustc --edition 2021 --crate-name victim_dep --crate-type cdylib -C opt-level=3 --extern "zdep=$objdir/zdep-rel/libzdep-rel.rlib" \
+    -o "$objdir/dep-node.dylib" "$objdepsrc/local/victim_dep.rs"
+say "objdep: zdep and a caller as a dylib: exit=$?"
+for objtls in native emulated; do
+    objtlsflag=()
+    [ "$objtls" = emulated ] && objtlsflag=(-Z tls-model=emulated)
+    r="$objdir/zdep-$objtls"
+    d="$objdir/local-$objtls"
+    five "objdep: one rustc call: zdep to an rlib, $objtls TLS" objdeprlib "$r" ${objtlsflag[@]+"${objtlsflag[@]}"}
+    five "objdep: one rustc call: the node against the rlib, $objtls TLS" objbuild "$objdepsrc/local/local_wrap.rs" local "$d" \
+        --extern "zdep=$r/libzdep-local.rlib" -L "dependency=$r" ${objtlsflag[@]+"${objtlsflag[@]}"}
+    rm -rf "$d-norlib" "$d-twice"
+    cp -R "$d" "$d-norlib"
+    cp "$r/libzdep-local.rlib" "$d/"
+    cp -R "$d" "$d-twice"
+    cp "$r/libzdep-local.rlib" "$d-twice/libzdep-again.rlib"
+    five "objdep jit: node objects + zdep rlib, $objtls TLS" "$h" obj "$objrt" "$d"
+    five "objdep forced-jit: node objects + zdep rlib, $objtls TLS" "$objdir/objhost-forced-jit" obj "$objrt" "$d"
+    five "objdep jit: BROKEN the node objects without the rlib, $objtls TLS" "$h" obj "$objrt" "$d-norlib"
+    five "objdep jit: BROKEN the rlib twice, $objtls TLS" "$h" obj "$objrt" "$d-twice"
+    five "objdep jit: grant none, the node with zdep, $objtls TLS" "$h" grant none "$objrt" "$d"
+done
+for name in linker jit forced-jit; do
+    five "objdep $name: BROKEN zdep and the node linked by ld into a dylib" "$objdir/objhost-$name" dll "$objdir/dep-node.dylib" victim_answer
+done
+# ---- r5/Z end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
 five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"

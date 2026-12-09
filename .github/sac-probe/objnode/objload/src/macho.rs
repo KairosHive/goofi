@@ -60,6 +60,7 @@ const N_ABS: u8 = 0x2;
 const N_SECT: u8 = 0xe;
 const N_EXT: u8 = 0x01;
 const N_WEAK_REF: u16 = 0x40;
+const N_WEAK_DEF: u16 = 0x80;
 
 mod arm {
     pub const UNSIGNED: u8 = 0;
@@ -334,11 +335,22 @@ impl<'a> Plan<'a> {
             objects.push(o);
         }
         let arch = arch.ok_or("no object")?;
-        let mut defs = HashMap::new();
+        let mut defs: HashMap<&str, (usize, usize)> = HashMap::new();
         for (o, object) in objects.iter().enumerate() {
             for (i, s) in object.symbols.iter().enumerate() {
                 if s.ext && s.kind == N_SECT {
-                    defs.entry(s.name).or_insert((o, i));
+                    // r5/Z: a node and its dependencies are one image. A strong name defined
+                    // twice is two crates that claim one symbol: refused. A weak definition
+                    // (a linker keeps one) may repeat.
+                    match defs.get(s.name) {
+                        Some(&(o2, i2)) if s.desc & N_WEAK_DEF == 0 && objects[o2].symbols[i2].desc & N_WEAK_DEF == 0 => {
+                            return Err(format!("the symbol `{}` is defined twice (objects {o2} and {o})", crate::caps::readable(s.name)));
+                        }
+                        Some(_) => {}
+                        None => {
+                            defs.insert(s.name, (o, i));
+                        }
+                    }
                 }
             }
         }

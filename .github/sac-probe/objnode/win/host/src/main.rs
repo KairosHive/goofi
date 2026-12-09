@@ -14,6 +14,8 @@
 //!   objhost obj-helper <runtime.dll> <node.o | dir>    Windows: as `obj`, and a second process registers the
 //!                                                      `catch` continuation addresses for this one first
 //!   objhost ehreg <pid> <hex address>...               Windows: that second process
+//!   objhost script <grant> <runtime.dll> <dir of .o> [args]  a Rust program (a build script) as objects:
+//!                                                      link in memory, call its `main`, exit with its code
 //!
 //! Every answer is one line without an address, so five runs of one command compare equal.
 
@@ -48,7 +50,7 @@ fn main() {
         ["obj-helper", rt, node] => probe::obj_helper(rt, node),
         #[cfg(windows)]
         ["ehreg", pid, ref targets @ ..] => probe::ehreg(pid, targets),
-        ["tag" | "grant" | "trace" | "rss" | "memfd", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+        ["tag" | "grant" | "trace" | "rss" | "memfd" | "script", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
     };
     match answer {
@@ -86,11 +88,13 @@ mod probe {
         };
     }
 
-    /// One object file, or every `.o` file of a directory (one for each codegen unit).
+    /// One object file, or every `.o` file of a directory (one for each codegen unit), and the
+    /// objects inside every `.rlib` there (r5/Z: a dependency crate, read by the loader's own
+    /// archive reader: no tool runs).
     pub(crate) fn read(path: &str) -> Result<Vec<Vec<u8>>, String> {
         let path = Path::new(path);
-        let mut files = if path.is_dir() {
-            std::fs::read_dir(path).map_err(|e| e.to_string())?.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o")).collect()
+        let mut files: Vec<std::path::PathBuf> = if path.is_dir() {
+            std::fs::read_dir(path).map_err(|e| e.to_string())?.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o" || x == "rlib")).collect()
         } else {
             vec![path.to_path_buf()]
         };
@@ -98,7 +102,17 @@ mod probe {
         if files.is_empty() {
             return Err(format!("no .o file in {}", path.display()));
         }
-        files.iter().map(|f| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))).collect()
+        let mut out = Vec::new();
+        for f in &files {
+            let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            if f.extension().is_some_and(|x| x == "rlib") {
+                let members = objload::archive::objects(&bytes).map_err(|e| format!("{}: {e}", f.display()))?;
+                out.extend(members.into_iter().map(|(_, data)| data.to_vec()));
+            } else {
+                out.push(bytes);
+            }
+        }
+        Ok(out)
     }
 
     fn link(rt: &str, node: &str, unwind: bool) -> Result<(objload::Runtime, objload::Image, String), String> {

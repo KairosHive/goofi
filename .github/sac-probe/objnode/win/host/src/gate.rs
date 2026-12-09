@@ -13,7 +13,7 @@
 //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
 
 use crate::probe::{give, read, VTable};
-use objload::caps::Caps;
+use objload::caps::{Caps, Class};
 use std::ffi::{c_void, CStr};
 
 pub fn run(args: &[&str]) -> Result<String, String> {
@@ -22,6 +22,7 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["grant", classes, rt, node] => grant(classes, rt, node),
         ["trace", rt, node] => trace(rt, node, true),
         ["trace", rt, node, "unnamed"] => trace(rt, node, false),
+        ["script", grant, rt, objects, ref args @ ..] => script(grant, rt, objects, args),
         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
         ["memfd", rt, node] => memfd(rt, node),
         _ => Err("usage: objhost tag <rt> | grant <classes> <rt> <node> | trace <rt> <node> [unnamed] | rss <rt> <node> <n> | memfd <rt> <node>".into()),
@@ -148,3 +149,33 @@ fn memfd(rt: &str, node: &str) -> Result<String, String> {
 fn memfd(_rt: &str, _node: &str) -> Result<String, String> {
     Err("the memfd text is an option of the ELF backend on Linux".into())
 }
+
+// ---- r5/Z begin: a Rust program's objects run in memory (a build script of a dependency) ----
+/// Link the objects of a Rust program (`rustc --crate-type bin --emit=obj`, a build script of a
+/// dependency) in memory and call its C `main` with `args`, then end this process with its
+/// code. The program's environment is this process's: the caller (cargo, or goofi's build step)
+/// sets `OUT_DIR`, `TARGET`, `CARGO_*` and `RUSTC` before it starts this signed program. No
+/// executable file is made: rustc wrote objects, and this program is the one Windows judges.
+fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<String, String> {
+    // `program`: what a process of its own may do to itself: every grantable class, and the
+    // hooks, the environment and the exit of THIS process, which serves this one program and
+    // ends with it. `forbidden` and `unknown` are refused as for a node.
+    let grant = match grant {
+        "program" => Caps::grantable().with(Class::Hooks).with(Class::Global).with(Class::Exit),
+        other => Caps::parse_grant(other)?,
+    };
+    let rt = runtime(rt)?;
+    let files = read(objects)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let (image, _) = objload::load(&slices, &rt, grant).map_err(|e| format!("REFUSED: {e}"))?;
+    let main = image.symbol("main").ok_or("the objects define no `main`: not a program")?;
+    let argv: Vec<std::ffi::CString> = std::iter::once(objects).chain(args.iter().copied()).map(|a| std::ffi::CString::new(a).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+    let mut ptrs: Vec<*const std::ffi::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    // SAFETY: `main` is the C entry rustc writes for a bin crate: `int main(int, char **)`.
+    let code = unsafe { std::mem::transmute::<*const u8, extern "C" fn(i32, *const *const std::ffi::c_char) -> i32>(main)(argv.len() as i32, ptrs.as_ptr()) };
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(code);
+}
+// ---- r5/Z end ----

@@ -13,7 +13,12 @@ fn main() {
     let mode = args.get(1).map_or("near", |a| a.as_str());
     let mut paths: Vec<_> = std::fs::read_dir(&args[0]).expect("the directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
     paths.sort();
-    let files: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).expect("an object")).collect();
+    // The objects inside each `.rlib` of the directory (a dependency crate) join the image.
+    let rlibs: Vec<Vec<u8>> = std::fs::read_dir(&args[0]).expect("the directory").filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "rlib")).map(|p| std::fs::read(p).expect("an rlib")).collect();
+    let mut files: Vec<Vec<u8>> = paths.iter().map(|p| std::fs::read(p).expect("an object")).collect();
+    for rlib in &rlibs {
+        files.extend(objload::archive::objects(rlib).expect("an archive").into_iter().map(|(_, d)| d.to_vec()));
+    }
     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
     let base = 0x7ff8_1000_0000u64;
     let start = base + match mode {

@@ -190,7 +190,7 @@ bench_run() {
     echo "[bench $label] $("$host" bench signal Math --rt "$rt" --lib lib "$work/lib/libsignal_math.$ext" --obj obj "$work/obj/signal_math" --obj obj-O1 "$work/obj/signal_math-o1" \
         --row 'BROKEN signal Math 32x1024, objects at opt-level 1' --rounds "$rounds" --ms "$ms" --shape 32x1024 2>&1 | tr '\n' ' ') exit=$?"
     local tls=(--lib lib "$work/lib/libsignal_tlscount.$ext" --obj obj-emulated "$work/obj/signal_tlscount-emu")
-    [ "$ext" = so ] && tls+=(--obj obj-native "$work/obj/signal_tlscount")
+    tls+=(--obj obj-native "$work/obj/signal_tlscount")
     for mode in tls plain; do
         echo "[bench $label] $("$host" bench signal TlsCount --rt "$rt" "${tls[@]}" --row "thread_local, mode $mode" --param "count.mode=$mode" --per 1000000 \
             --rounds "$rounds" --ms "$ms" --shape 1x1 2>&1 | tr '\n' ' ') exit=$?"

@@ -109,6 +109,16 @@ function ObjNode-Build([string]$wrapper, [string]$name, [string]$sdk, [string[]]
     "$(@($made | Where-Object Extension -eq '.o').Count) object files ($(($made | Measure-Object Length -Sum).Sum) bytes), $(@($made | Where-Object { $_.Extension -in '.dll', '.exe' }).Count) PE files"
 }
 
+# A node with one local pure-Rust dependency (r5/Z): `ObjDep-Prepare` and `ObjDep-Run`. No
+# PowerShell parsed that file before its first run, so a defect of it must not end every stage.
+try {
+    . "$here\objnode\deps\objdep-fragment.ps1"
+} catch {
+    Say "objdep: the fragment was not loaded: $($_ | Out-String)"
+    function ObjDep-Prepare { }
+    function ObjDep-Run { }
+}
+
 # The release machine's part, before a policy is live: the host, the SDK and the runtime DLL
 # (cargo and the machine's linker), the signatures, the minimal toolchain for the host target.
 function ObjNode-Prepare {
@@ -235,6 +245,9 @@ panic = "unwind"
             "cargo exit=$code (the real-node part is skipped; the probe node part does not need it)"
         }
     }
+    # ---- r5/Z begin ----
+    ObjDep-Prepare
+    # ---- r5/Z end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Prepare
     # ==== END node speed bench (round 4, agent R) ====
@@ -367,6 +380,9 @@ function ObjNode-Run([string]$when) {
     } else {
         Say 'objnode: no goofi_rt.dll (see the prepare stage); the real-node part is skipped'
     }
+    # ---- r5/Z begin ----
+    ObjDep-Run $when $hostExe $rt
+    # ---- r5/Z end ----
     # ==== BEGIN node speed bench (round 4, agent R) ====
     ObjBench-Run $when
     # ==== END node speed bench (round 4, agent R) ====
@@ -507,6 +523,8 @@ function ObjBench-Run([string]$when) {
     Try-Run 'bench BROKEN signal Math, objects at opt-level 1' { & $exe bench signal Math --lib lib "$objBench\dll\signal_math.dll" --obj obj "$objBench\obj\signal_math" --obj obj-O1 "$objBench\obj\signal_math-o1" --row 'BROKEN signal Math 32x1024, objects at opt-level 1' --shape 32x1024 @common }
     foreach ($mode in 'tls', 'plain') {
         Try-Run "bench thread_local, mode $mode" { & $exe bench signal TlsCount --lib lib "$objBench\dll\signal_tlscount.dll" --obj obj-emulated "$objBench\obj\signal_tlscount-emu" --row "thread_local, mode $mode" --param "count.mode=$mode" --per 1000000 --shape 1x1 @common }
+        # A row of its own: if the native model does not link here, the emulated row above still answers.
+        Try-Run "bench thread_local, native model, mode $mode" { & $exe bench signal TlsCount --lib lib "$objBench\dll\signal_tlscount.dll" --obj obj-native "$objBench\obj\signal_tlscount" --row "thread_local, native model, mode $mode" --param "count.mode=$mode" --per 1000000 --shape 1x1 @common }
     }
     Say "objnode bench: the rows took $([math]::Round(((Get-Date) - $t0).TotalSeconds)) s"
     ObjBenchW-Run $when # r5/W

@@ -1,0 +1,9 @@
+[package]
+name = "zdep"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A probe dependency: what a bundle's own helper crate may hold that the node file may not (unsafe, statics, a thread-local, panics in its own code)."
+
+[lib]
+path = "src/lib.rs"

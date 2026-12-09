@@ -1,0 +1,18 @@
+# A probe bundle whose graph needs a proc macro (serde_derive, which goofi would ship prebuilt
+# and signed) and build scripts (serde, serde_core, serde_json, zmij: run as objects in memory).
+[package]
+name = "probe-serdebundle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+path = "lib.rs"
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "1"
+[profile.release]
+opt-level = 3
+codegen-units = 16
+panic = "unwind"
+incremental = false
+[workspace]
