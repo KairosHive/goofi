@@ -23,7 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, windows-11-arm]
-        part: [user, winget]
+        # winget is answered in run 48294411295.
+        part: [user]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -44,6 +45,8 @@ jobs:
         run: pwsh -NoProfile -File .github/doors-probe/windows.ps1
 
   macos:
+    # Answered in runs 48286914024, 48290726512 and 48294411295.
+    if: false
     strategy:
       fail-fast: false
       matrix:

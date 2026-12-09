@@ -114,11 +114,12 @@ if ($part -eq 'user') {
     # password logon, else Start-Process -Credential (CreateProcessWithLogonW).
     $script:n = 0
     $script:tasks = @()
+    $script:envset = ''
     function As-Start([string]$line, [string]$way) {
         $script:n++
         $n = $script:n
         $cmd = "$w\run\$n.cmd"
-        Set-Content -Encoding ascii $cmd "@echo off`r`n$line > `"$w\run\$n.out`" 2>&1`r`necho %ERRORLEVEL% > `"$w\run\$n.code`""
+        Set-Content -Encoding ascii $cmd "@echo off`r`n$($script:envset)$line > `"$w\run\$n.out`" 2>&1`r`necho %ERRORLEVEL% > `"$w\run\$n.code`""
         $said = ''
         if ($way -eq 'task') {
             $name = "doors-std-$n"
@@ -177,6 +178,13 @@ if ($part -eq 'user') {
     $sid = (New-Object Security.Principal.NTAccount($user)).Translate([Security.Principal.SecurityIdentifier]).Value
     $prof = (Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid }).LocalPath
     $dir = "$prof\AppData\Local\Programs\goofi"
+    # The harness only: CreateProcessWithLogonW passes the caller's environment block, so TEMP
+    # names the admin's folder, which this account cannot write. This run tests whether that is why
+    # setup ends with 1. A logon of the account sets these by itself.
+    $script:envset = "set `"USERPROFILE=$prof`"`r`nset `"LOCALAPPDATA=$prof\AppData\Local`"`r`nset `"APPDATA=$prof\AppData\Roaming`"`r`nset `"TEMP=$prof\AppData\Local\Temp`"`r`nset `"TMP=$prof\AppData\Local\Temp`"`r`n"
+    $t1 = As 'echo %TEMP%' 30
+    $t2 = As 'echo probe > "%TEMP%\goofi-probe.txt" && del "%TEMP%\goofi-probe.txt"' 30
+    Say "the account's TEMP: $(Clean $t1.out); it writes there: exit=$($t2.code)"
     Say "the profile of $user ($sid): $prof; its install folder: $dir"
     $mf = As "mkdir `"$env:ProgramFiles\goofi-probe-admin-test`"" 60
     Say "$user makes a folder in Program Files: exit=$($mf.code) $(Clean $mf.out)"
@@ -188,7 +196,9 @@ if ($part -eq 'user') {
     function Current { (Get-Content "$dir\current" -ErrorAction SilentlyContinue | Out-String).Trim() }
     function Serves([string]$version, [int]$seconds = 60) {
         $seen = ''
-        foreach ($i in 1..($seconds * 4)) {
+        # By the clock: a refused connection to the loopback takes seconds on these runners.
+        $deadline = (Get-Date).AddSeconds($seconds)
+        while ((Get-Date) -lt $deadline) {
             $v = Api 'GET' '/api/version' $gp
             if ($v) { $seen = [string]$v.version }
             if ($seen -eq $version -and (Current) -eq $version -and -not (Test-Path "$dir\next.json")) { return $version }
@@ -211,6 +221,7 @@ if ($part -eq 'user') {
         $r = As "`"$w\run\goofi-1.0.0-setup.exe`" /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$w\run\setup-$i.log`"" 90
         if ($i -eq 1 -and $r.code -ne 0) { Get-Content "$w\run\setup-$i.log" -ErrorAction SilentlyContinue | Select-Object -Last 8 | ForEach-Object { Say "      setup log: $_" } }
         $c = "setup exit=$($r.code) folder=$(Test-Path "$dir\goofi.exe") HKLM-key=$(Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\goofi_is1') shown=$(Shown)"
+        if (-not (Test-Path "$dir\goofi.exe")) { return "$c; not installed: the cycle ends here" }
         As-Start "`"$dir\goofi.exe`" --port $gp" $script:way | Out-Null
         $c += "; serves $(Serves '1.0.0' 30)"
         Publish 'v2.0.0'
