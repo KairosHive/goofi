@@ -70,7 +70,7 @@ objsysroot="$(rustc --print sysroot)"
 # the runtime (`objhost tag`) and makes the wrapper's relative `#[path]` absolute.
 objtag="$("$objrel/objhost" tag "$objrt")"
 say "objnode: the runtime's build tag: $objtag"
-objtagged() { sed -e "s/probe_rt_tag_BUILD/$objtag/" -e "s|#\[path = \"\([^/]\)|#[path = \"$objsrc/node/\1|" "$1" > "$2"; }
+objtagged() { sed -e "s/probe_rt_tag_BUILD/$objtag/" -e "s|#\[path = \"\([^/]\)|#[path = \"$(cd "$(dirname "$1")" && pwd)/\1|" "$1" > "$2"; }
 objbuild() {
     local wrapper="$1" name="$2" dir="$3"
     shift 3
