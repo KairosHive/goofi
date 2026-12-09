@@ -31,7 +31,7 @@ index 1564bc7..0a5156d 100644
  [workspace.package]
  version = "0.1.0"
 diff --git a/.github/sac-probe/update/crates/app/src/main.rs b/.github/sac-probe/update/crates/app/src/main.rs
-index 85957fd..8aa13a7 100644
+index 85957fd..f0380ec 100644
 --- a/.github/sac-probe/update/crates/app/src/main.rs
 +++ b/.github/sac-probe/update/crates/app/src/main.rs
 @@ -63,7 +63,7 @@ document.getElementById('update').onclick = async () => {
@@ -51,6 +51,15 @@ index 85957fd..8aa13a7 100644
              status["recording"] = json!(app.recording.load(Ordering::Relaxed));
              json_out(&mut stream, &status)
          }
+@@ -159,7 +160,7 @@ fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
+         }
+     }
+     // The version before this one may still hold the port for an instant.
+-    let deadline = Instant::now() + Duration::from_secs(10);
++    let deadline = Instant::now() + update::PORT_WAIT;
+     let listener = loop {
+         match TcpListener::bind(("127.0.0.1", port)) {
+             Ok(listener) => break listener,
 @@ -171,9 +172,11 @@ fn serve(app: App, port: u16, behaviour: &Value) -> i32 {
          }
      };
@@ -198,10 +207,10 @@ index 0000000..935c16f
 +serde_json = "1"
 diff --git a/.github/sac-probe/update/crates/matrix/src/lib.rs b/.github/sac-probe/update/crates/matrix/src/lib.rs
 new file mode 100644
-index 0000000..dda94c4
+index 0000000..402bcfa
 --- /dev/null
 +++ b/.github/sac-probe/update/crates/matrix/src/lib.rs
-@@ -0,0 +1,653 @@
+@@ -0,0 +1,677 @@
 +//! The kill-point matrix of the update prototype. One program, the same on every OS.
 +//!
 +//! A case makes an install root, drives the real launcher and the real stand-in version (both
@@ -223,10 +232,11 @@ index 0000000..dda94c4
 +use std::path::{Path, PathBuf};
 +use std::process::{Child, Command, Stdio};
 +use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::Mutex;
 +use std::time::{Duration, Instant};
 +
 +use goofi_update::layout::{exe, ROOT_ENV};
-+use goofi_update::update::{faults, PROGRAM, URL_ENV};
++use goofi_update::update::{faults, PORT_WAIT, PROGRAM, URL_ENV};
 +use goofi_update::Root;
 +use serde_json::Value;
 +
@@ -265,6 +275,20 @@ index 0000000..dda94c4
 +    dir: PathBuf,
 +    bins: Bins,
 +    cases: AtomicU32,
++    /// The port of every case that ended, held, and when the last one was taken.
++    plugs: Mutex<(Vec<TcpListener>, Option<Instant>)>,
++}
++
++impl Drop for World {
++    /// A case can end while a version waits for its port: that process has no record yet, so
++    /// the case cannot name it. The port of an ended case stays held, so that process never
++    /// serves: it ends when its wait ends. This waits that long, then gives the ports away.
++    fn drop(&mut self) {
++        let last = self.plugs.lock().ok().and_then(|plugs| plugs.1);
++        if let Some(left) = last.and_then(|at| (at + PORT_WAIT + Duration::from_secs(1)).checked_duration_since(Instant::now())) {
++            std::thread::sleep(left);
++        }
++    }
 +}
 +
 +fn file_url(path: &Path) -> String {
@@ -287,7 +311,7 @@ index 0000000..dda94c4
 +        let dir = fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
 +        // Windows: the long form `\\?\C:\x` is no path for a `file://` URL.
 +        let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
-+        let world = World { dir, bins: bins.clone(), cases: AtomicU32::new(0) };
++        let world = World { dir, bins: bins.clone(), cases: AtomicU32::new(0), plugs: Mutex::new((Vec::new(), None)) };
 +        for (name, version, behaviour) in [("v1", V1, None), ("v2", V2, None), ("v3", V3, None), ("v2bad", V2, Some(r#"{"exit_at_start": 3}"#))] {
 +            let tree = world.dir.join(format!("tree-{name}"));
 +            let io = |e: std::io::Error| format!("make the tree of {name}: {e}");
@@ -327,7 +351,10 @@ index 0000000..dda94c4
 +
 +impl Drop for Run<'_> {
 +    fn drop(&mut self) {
-+        self.stop();
++        if let (Some(port), Ok(mut plugs)) = (self.halt(), self.world.plugs.lock()) {
++            plugs.0.push(port);
++            plugs.1 = Some(Instant::now());
++        }
 +        let _ = fs::remove_dir_all(&self.dir);
 +    }
 +}
@@ -443,6 +470,11 @@ index 0000000..dda94c4
 +    /// Stop every process of this install, by pid: the launchers this case started, then the
 +    /// versions that outlived them.
 +    fn stop(&mut self) {
++        self.halt();
++    }
++
++    /// The same, and answer the port, held: no process of this install can take it after.
++    fn halt(&mut self) -> Option<TcpListener> {
 +        for launcher in &mut self.launchers {
 +            let _ = launcher.kill();
 +            let _ = launcher.wait();
@@ -450,12 +482,13 @@ index 0000000..dda94c4
 +        let deadline = Instant::now() + WAIT;
 +        while Instant::now() < deadline {
 +            let sessions = self.root.sessions();
-+            if sessions.is_empty() && TcpListener::bind(("127.0.0.1", self.port)).is_ok() {
-+                break;
++            if let (true, Ok(port)) = (sessions.is_empty(), TcpListener::bind(("127.0.0.1", self.port))) {
++                return Some(port);
 +            }
 +            sessions.iter().for_each(|s| kill_pid(s.pid));
 +            std::thread::sleep(Duration::from_millis(20));
 +        }
++        None
 +    }
 +
 +    fn line(&self, name: &str) -> String {
@@ -1221,7 +1254,7 @@ index 3c5513e..2d2108e 100644
  pub mod fault;
  pub mod fetch;
 diff --git a/.github/sac-probe/update/crates/update/src/update.rs b/.github/sac-probe/update/crates/update/src/update.rs
-index db0a374..5c8f648 100644
+index db0a374..29bcc21 100644
 --- a/.github/sac-probe/update/crates/update/src/update.rs
 +++ b/.github/sac-probe/update/crates/update/src/update.rs
 @@ -1,7 +1,11 @@
@@ -1249,18 +1282,20 @@ index db0a374..5c8f648 100644
  use crate::manifest::{self, verify_archive, verify_tree, Artifact, Kind, Manifest};
  use crate::{fetch, stage};
  
-@@ -22,10 +26,6 @@ pub const URL_ENV: &str = "GOOFI_UPDATE_URL";
+@@ -22,9 +26,9 @@ pub const URL_ENV: &str = "GOOFI_UPDATE_URL";
  /// The program inside a version tree that the launcher starts.
  pub const PROGRAM: &str = "goofi-app";
  
 -/// How many trial starts a version gets before the launcher goes back. The second one exists
 -/// for a launcher that died in the first trial through no fault of the version.
 -pub const TRIALS: u32 = 2;
--
++/// How long a version waits for its port at a start: the version before it may still hold the
++/// port for an instant. After that the version ends.
++pub const PORT_WAIT: Duration = Duration::from_secs(10);
+ 
  /// A manifest that passed its signature and the admission checks, and where it came from.
  pub struct Offer {
-     pub manifest: Manifest,
-@@ -103,7 +103,7 @@ pub fn check(root: &Root) -> Result<Check, Refusal> {
+@@ -103,7 +107,7 @@ pub fn check(root: &Root) -> Result<Check, Refusal> {
      if version == installed {
          return Ok(Check::UpToDate { installed });
      }
@@ -1269,7 +1304,7 @@ index db0a374..5c8f648 100644
          return Err(Refusal::new("failed_before", format!("version {version} did not start on this machine ({}); goofi stays on {installed} until a newer version is published", failure.reason)));
      }
      let staged = root.pending().is_some_and(|p| p.version == version);
-@@ -221,7 +221,7 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
+@@ -221,7 +225,7 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
      if receipt.manager != "self" {
          return Err(Refusal::new("managed", format!("{} installed goofi and updates it: {}", receipt.manager, receipt.upgrade_command)));
      }
@@ -1278,7 +1313,7 @@ index db0a374..5c8f648 100644
      let from = installed(root)?;
      let offer = offer(root)?;
      let version = offer.manifest.version.clone();
-@@ -232,7 +232,7 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
+@@ -232,7 +236,7 @@ pub fn apply(root: &Root) -> Result<Applied, Refusal> {
          return Ok(Applied { version, from });
      }
      place(root, &offer, &lock)?;
@@ -1287,7 +1322,7 @@ index db0a374..5c8f648 100644
      fault::kill_point("pending-written");
      sweep_staging(root);
      root.log(&format!("apply {version}: staged over {from}"));
-@@ -261,16 +261,14 @@ pub fn install(root: &Root, pin: Option<&str>) -> Result<Applied, Refusal> {
+@@ -261,16 +265,14 @@ pub fn install(root: &Root, pin: Option<&str>) -> Result<Applied, Refusal> {
  /// next serve start, with the trial and the way back of an update. Over a newer one nothing
  /// changes: goofi does not go back because an old installer ran.
  pub fn adopt(root: &Root, version: &str) -> Result<Applied, Refusal> {
@@ -1306,7 +1341,7 @@ index db0a374..5c8f648 100644
          // The installer wrote its own version into the Apps list: say the true one again.
          Some(from) => displayed_version(root, from),
      }
-@@ -288,7 +286,7 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
+@@ -288,7 +290,7 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
          return Err(Refusal::new("running", format!("goofi runs (process {}); close it first. Nothing was removed", running.join(", "))));
      }
      // The pointers go first: from here on the folder is no install, whatever is left of it.
@@ -1315,7 +1350,7 @@ index db0a374..5c8f648 100644
          match fs::remove_file(root.dir().join(file)) {
              Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Refusal::io(format!("remove {file}"))(e)),
              _ => {}
-@@ -307,11 +305,11 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
+@@ -307,11 +309,11 @@ pub fn uninstall(root: &Root) -> Result<(), Refusal> {
  
  /// Go back to the version before the current one, at the next serve start. Its tree was kept.
  pub fn rollback(root: &Root) -> Result<Applied, Refusal> {
@@ -1329,7 +1364,7 @@ index db0a374..5c8f648 100644
      root.log(&format!("rollback: {version} named over {from}"));
      Ok(Applied { version, from })
  }
-@@ -320,8 +318,9 @@ pub fn rollback(root: &Root) -> Result<Applied, Refusal> {
+@@ -320,8 +322,9 @@ pub fn rollback(root: &Root) -> Result<Applied, Refusal> {
  pub enum Start {
      /// The version that last reported ready.
      Plain { version: String },
@@ -1341,7 +1376,7 @@ index db0a374..5c8f648 100644
      Trial { version: String, from: String, lock: Lock },
  }
  
-@@ -332,27 +331,106 @@ fn newest_tree(root: &Root) -> Option<String> {
+@@ -332,27 +335,106 @@ fn newest_tree(root: &Root) -> Option<String> {
      found.pop().map(|v| v.to_string())
  }
  
@@ -1464,7 +1499,7 @@ index db0a374..5c8f648 100644
                  }
              }
              sweep(root, &lock);
-@@ -364,24 +442,62 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
+@@ -364,24 +446,62 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
          .ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
  }
  
@@ -1537,7 +1572,7 @@ index db0a374..5c8f648 100644
      if let Some(current) = root.current() {
          displayed_version(root, &current);
      }
-@@ -389,10 +505,12 @@ pub fn abandon(root: &Root, version: &str, reason: &str) {
+@@ -389,10 +509,12 @@ pub fn abandon(root: &Root, version: &str, reason: &str) {
      if tree.is_dir() && root.current().as_deref() != Some(version) && fs::create_dir_all(root.staging()).is_ok() {
          let trash = root.staging().join(format!("{version}.{}.trash", std::process::id()));
          if rename(&tree, &trash).is_ok() {
@@ -1550,7 +1585,7 @@ index db0a374..5c8f648 100644
  }
  
  /// Windows: write the version the Apps list and winget read. Not an error when it fails.
-@@ -441,6 +559,7 @@ pub fn sweep(root: &Root, _lock: &Lock) {
+@@ -441,6 +563,7 @@ pub fn sweep(root: &Root, _lock: &Lock) {
          for (n, path) in trash.iter().enumerate() {
              let away = root.staging().join(format!("{n}.{}.trash", std::process::id()));
              if rename(path, &away).is_ok() {
