@@ -807,7 +807,8 @@ pub mod os {
         /// `goofi_rt_c_symbol`: the runtime library's own table of the C symbols it lends.
         lookup: Option<unsafe extern "C" fn(*const u8) -> *const c_void>,
         /// Libraries of Windows itself, loaded from System32 alone: the C runtime for the math
-        /// functions, and the two that hold the system functions std's inline code calls.
+        /// functions, and those that hold the system functions std's inline code calls (Winsock
+        /// for `closesocket`).
         system: Vec<usize>,
         /// The runtime library's thread-local arena, when it has one.
         arena: Option<crate::tls::win::Arena>,
@@ -815,7 +816,7 @@ pub mod os {
 
     impl Runtime {
         pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
-            let system = ["ucrtbase.dll", "kernel32.dll", "kernelbase.dll"].iter().map(|name| {
+            let system = ["ucrtbase.dll", "kernel32.dll", "kernelbase.dll", "ws2_32.dll"].iter().map(|name| {
                 let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
                 // SAFETY: a NUL-terminated name, searched in System32 alone.
                 unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
