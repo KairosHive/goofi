@@ -29,5 +29,7 @@ jobs:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v7
+      - name: The compiler of the study, the same on every runner
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update && rustup default 1.100.1 && rustc -vV
       - name: ${{ matrix.part }}
         run: bash .github/loader-probe/probe.sh ${{ matrix.part }}

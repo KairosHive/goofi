@@ -153,10 +153,10 @@ index 0000000..a0d33c5
 +description = "The node cases of the object loader, the same list and the same lines on every system."
 diff --git a/win/parity/src/main.rs b/win/parity/src/main.rs
 new file mode 100644
-index 0000000..ffaf9c7
+index 0000000..9fad545
 --- /dev/null
 +++ b/win/parity/src/main.rs
-@@ -0,0 +1,823 @@
+@@ -0,0 +1,825 @@
 +//! parity: the node cases of the object loader, the same list on Linux, Windows and macOS.
 +//!
 +//!   parity <objnode tree> <work dir> [only <text>]
@@ -812,7 +812,9 @@ index 0000000..ffaf9c7
 +                *answers.entry(("not started".into(), "no object holds the text PARITY_MARK_A".into())).or_default() += 1;
 +                continue;
 +            };
-+            let change = format!("{}:PARITY_MARK_A:PARITY_MARK_C", text(&holder));
++            // The host parts the argument at its first colon: a path relative to the directory
++            // the host runs in has none (a drive letter of Windows has one).
++            let change = format!("../edit-change-{run_n}/{}:PARITY_MARK_A:PARITY_MARK_C", holder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
 +            let mut cmd = Command::new(&self.objhost);
 +            cmd.args(["loadtwice", "-", "none", &self.rt, &text(&dir), "1", "-", &change]).current_dir(self.work.join("cwd"));
 +            let (code, said) = match run(&mut cmd) {
