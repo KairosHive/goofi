@@ -433,9 +433,8 @@ Loader and nodes:
   the copy beside the program, loaded under the policy.
 - Runs that are written and not read yet: the bounded names and seven crate cases on Windows
   and macOS; the check that every C name the gate allows has an address or a stated reason, on
-  Windows x64 (it passes on Linux and macOS; on Windows on Arm it found one stale row, now
-  corrected); the C kernel node on Windows x64 (its fixture named the tag of another runtime
-  build); the load time on Windows.
+  Windows after its correction (it passes on Linux and macOS; on Windows it found one stale
+  row, `rust_eh_personality`, which std of the MSVC targets defines).
 - Crates that still ask `system`: socket2 and mio (sockets and the poll of the system), a
   serial port crate on macOS and Windows (a device crate; the device grant is its place),
   console colours on Windows (env_logger), libc++'s atomic wait and `sysctl` on macOS (faer,
@@ -451,16 +450,22 @@ Loader and nodes:
   needs an unstable feature of the compiler (C variadics) or glue objects built at release.
 - The list of granted libraries for each node and not for the process.
 - Load time: read and parse the files of a bundle in parallel (not done; the first load of
-  the wgpu bundle is still about 0.1 s on Linux, and 126 to 155 ms on the hosted Mac, where
-  today's library opens in 3 to 8 ms and a second use of the image takes 1 to 3 ms). The shared
+  the wgpu bundle is still about 0.1 s on Linux, 126 to 155 ms on the hosted Mac and 113 to
+  171 ms on the Windows runners, where today's library opens in 3 to 8 ms). A second use of
+  the image takes 1 to 3 ms on macOS; Windows keeps no memo and pays the whole load again. On
+  Windows 44 to 64 ms of each load read the export tables of the granted libraries: one table
+  for the process removes that from every later load. The shared
   image needs an owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45
   ms more than a load, for the chain (Linux, noisy).
-- C code on Windows: the front always uses zig, also where MSVC is installed. Measured on
-  Windows on Arm against the MSVC library: zstd equal in every bit, speed ratio 1.02 (two
-  passes, spread 2 to 6 %); soxr equal within rounding (largest difference 5.4e-7 of the peak;
-  681 of 4410 values with the same bits), speed ratio 0.82. Not read on x64. Against gcc on
-  Linux (agent report, noisy): soxr 1.14, zstd 1.01 to 1.03; gcc objects against the gcc
-  library 1.00.
+- **C code on Windows x64 is slower from zig than from MSVC.** The front always uses zig, also
+  where MSVC is installed. Measured against today's MSVC library on the hosted runners, three
+  runs of two passes: zstd on x64 1.03 to 1.16 (over the 5 % line in 5 of 6 passes); zstd on
+  Arm 0.99 to 1.02; soxr 0.84 to 0.97 on x64 and 0.82 to 0.88 on Arm. Values: equal in every
+  bit on x64; on Arm zstd equal in every bit and soxr within rounding (largest difference
+  5.4e-7 of the peak). The cause is not known. In work: find it, and use the machine's own
+  `cl.exe` where MSVC is installed (MSVC objects linked in memory), as on Linux and macOS.
+  Against gcc on Linux (agent report, noisy): soxr 1.14, zstd 1.01 to 1.03; gcc objects
+  against the gcc library 1.00.
 - The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
   a chain of nodes in one child. An installer for one user must give goofi's container an entry
   in the access list of the program folder (agent inference).
@@ -549,8 +554,8 @@ Owner decisions. A recommendation is given where the study has one.
 - A public code-signing certificate. Every run used a test signer.
 - A Mac with System Integrity Protection on; notarization; x86-64 macOS.
 - Speed on a real PC and on macOS. The Windows rows come from hosted runners.
-- On Windows x64: a C node's floats against a library from MSVC. On Arm they agree within
-  rounding, not in every bit: a C dependency built by zig is not bit-equal to one built by MSVC.
+- A C dependency built by zig is not always bit-equal to one built by MSVC: on Windows on Arm
+  soxr agrees within rounding only (x64: every bit, in three runs).
 - A discrete GPU, and a real GPU on Windows and Linux. The wgpu node ran on a CPU device there
   (Vulkan, DX12) and on the integrated GPU of a hosted Mac.
 - Bluetooth with an adapter on Windows: the runners have none.
