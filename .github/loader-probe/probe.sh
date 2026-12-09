@@ -1,7 +1,8 @@
 #!/bin/bash
-# r11/U, r12/V: the loader probe. A study, not a gate: the node cases of the object loader, the
-# same list and the same lines on Linux, Windows and macOS, for today's loader (three format
-# files, each a whole pipeline) and for the proposed one (three readers of one model, one plan).
+# r11/U, r12/V, r13/W: the loader probe. A study, not a gate: the node cases of the object
+# loader, the same list and the same lines on Linux, Windows and macOS, for today's loader (three
+# readers of one model, one plan) and for the proposed one (round 13: a load does no work that an
+# earlier step or an earlier load did; a thread-local place is given again).
 #
 # The script copies .github/sac-probe/objnode twice. `old` is the copy as it is. `new` gets
 # loader.patch (the proposed loader), when that file exists. Each copy is built with one cargo
@@ -13,9 +14,12 @@
 #   PARITY-DIFF ...                                     a line of one log that the other does not have
 #   PARITY-SAME <n> lines equal, <m> differ             the verdict of this runner
 # An answer holds no address, size, time or path, so the logs of two runners compare line by
-# line as well. `speed` (the second part) times both loaders in one process: see speed/.
+# line as well. The parts `speed`, `steps`, `t1` and `first` time two loaders in one process: see
+# speed.sh for their lines and speed/ for the program.
 set -u
+# `speed-2` is the part `speed` once more, on one more machine of the label.
 part="${1:-parity}"
+part="${part%%-*}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 tmp="${RUNNER_TEMP:?this script runs on a CI runner}"
@@ -76,11 +80,22 @@ case "$(uname -s)" in
         ;;
 esac
 
-if [ "$part" = speed ]; then
-    # The speed part builds the copy `new` alone; it takes the loader's sources of `old`.
-    cp -R "$root/.github/sac-probe/objnode" "$w/old"
-else
+# name, then the patches: a copy for its loader's sources alone.
+sources() {
+    local name="$1" p
+    shift
+    cp -R "$root/.github/sac-probe/objnode" "$w/$name"
+    for p in "$@"; do
+        (cd "$w/$name" && git apply --whitespace=nowarn "$here/$p")
+        echo "patch: $name: git apply $p exit=$?"
+    done
+}
+
+if [ "$part" = parity ]; then
     prepare old
+else
+    # A timed part builds the copy `new` alone; it takes the loader's sources of `old`.
+    sources old
 fi
 have_new=0
 if [ -s "$here/loader.patch" ]; then
@@ -118,12 +133,35 @@ if [ "$part" = parity ]; then
         esac
     fi
 fi
-if [ "$part" = speed ] && [ $have_new = 1 ]; then
-    # The proposed loader before its last step, when prev.patch says it: sources alone.
-    if [ -s "$here/prev.patch" ]; then
-        cp -R "$root/.github/sac-probe/objnode" "$w/prev"
-        (cd "$w/prev" && git apply --whitespace=nowarn "$here/prev.patch")
-        echo "patch: prev: git apply prev.patch exit=$?"
-    fi
+if [ "$part" != parity ] && [ $have_new = 1 ]; then
+    case "$part-$(uname -s)" in
+        speed-MINGW* | speed-MSYS* | speed-CYGWIN*)
+            # The loader before round 12, for the row of round 12 on Windows x64.
+            three=57f7eeb5dd04b7b6f83ab7d8dababa71917a27c2
+            mkdir -p "$w/three"
+            git -C "$root" fetch -q --depth 1 origin "$three" && git -C "$root" archive "$three" .github/sac-probe/objnode/objload | tar -x -C "$w/three" --strip-components 3
+            echo "sources: three: exit=$? $(ls "$w/three")"
+            ;;
+        t1-*)
+            sources t1a step-1a.patch
+            sources t1b step-1b.patch
+            sources t1c step-1c.patch
+            sources t1 step-1.patch
+            ;;
+        steps-*)
+            sources t1 step-1.patch
+            sources t2 loader.patch
+            # t2 is the proposed loader with one thread for every read.
+            many="$w/t2/objload/src/many.rs"
+            sed -i.bak 's/^    processors\.min(8)\.min(n)\.min(weight \/ grain\.max(1))\.max(1)$/    processors.min(n).min(weight \/ grain.max(1)).clamp(1, 1)/' "$many"
+            echo "patch: t2: one thread: $(grep -c 'clamp(1, 1)' "$many") line"
+            ;;
+        first-MINGW* | first-MSYS* | first-CYGWIN*)
+            # The runtime library of `old`: on Windows the thread-local arena is in it.
+            CARGO_TARGET_DIR="$w/old-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/old/win/Cargo.toml" >"$w/old-rt.log" 2>&1
+            echo "build: the runtime library of old: cargo exit=$?"
+            oldrt="$w/old-t/release/probe_rt.dll"
+            ;;
+    esac
     . "$here/speed.sh"
 fi

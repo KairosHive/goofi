@@ -1,12 +1,40 @@
-# r11/U, r12/V: the second part of probe.sh (sourced by it): the speed of today's loader and of the
-# proposed one, in one process. See speed/src/main.rs for the rows and the arms.
+# r11/U, r12/V, r13/W: the timed parts of probe.sh (sourced by it): two loaders in one process.
+# See speed/src/main.rs for the rows and the arms.
 #
-# Both loaders are built into one program: the `objload` of the copy `old` under the package name
-# `objload_old`, the one of `new` under its own. The names the old copy gives the linker
+# Both loaders are built into one program: the `objload` of one copy under the package name
+# `objload_old`, the one of the other under its own. The names the first copy gives the linker
 # (`objload_tl*`, `objload_tsd*`: its thread-local entry code) get the prefix `objold_`, or the
 # program would define them twice. Nothing else of either copy changes.
+#
+# The copies (probe.sh makes them): `old` is the loader of the checkout, `new` is the proposed
+# one. `three` is the loader before round 12 (three format files, each a whole pipeline): the
+# control of round 12's row for Windows x64. `t1` and `t2` are the proposed loader after its
+# first and its second step; a STEP line has the loader before a step as arm `old` and the loader
+# after it as arm `new`.
+#
+# The words that start a line, each followed by `run <n> | <row> | ...`:
+#   SPEED    old, new          every load and call row (part speed)
+#   THREE    three, new        the load rows (part speed, Windows)
+#   STEP1    old, t1           the plan: a name looked up once, no table of bound symbols, a
+#                              relocation record of 16 bytes (part steps); and its four commits
+#                              each alone (part t1):
+#   STEP1A   old, t1a          the table of bound symbols is one zeroed index and a list
+#   STEP1B   t1a, t1b          a relocation record of 16 bytes
+#   STEP1C   t1b, t1c          a funclet's name is tested by its first byte; one hash for each
+#                              global definition
+#   STEP1D   t1c, t1           a name is looked up once and the symbol keeps the answer; no
+#                              table of bound symbols; a COFF relocation table is one slice
+#   STEP2    t1, t2            one walk of an archive, one table of opened libraries for the
+#                              process, one rule for a thread-local place; no threads
+#   STEP3    t2, new           the files of a bundle read and its objects parsed on more than one
+#                              thread
+#   FIRST    old, new          all of a first load, by its parts (part first)
+#   FILL, FILLSTD              the limit of the thread-local place, each in a process of its own
+#   FILL-OLD-RT                the same with the runtime library of `old` (Windows: the arena is
+#                              the runtime library's)
 
-# directory, the copy of today's arm, the copy of the proposed arm.
+# directory, the copy of arm old, the copy of arm new, the features of the program (`a_walk`,
+# `b_walk`: that arm's loader has `archive::read_files`).
 speed_build() {
     local dir="$1" start
     mkdir -p "$dir"
@@ -16,8 +44,8 @@ speed_build() {
     sed -i.bak 's/^name = "objload"/name = "objload_old"/' "$dir/objload_old/Cargo.toml"
     find "$dir/objload_old/src" -name '*.rs' -exec sed -i.bak 's/objload_tl/objold_tl/g; s/objload_tsd/objold_tsd/g' {} +
     start=$(date +%s)
-    CARGO_TARGET_DIR="$dir/speed-t" RUSTFLAGS="$hostflags" cargo build --release --manifest-path "$dir/speed/Cargo.toml" >"$dir/speed-build.log" 2>&1
-    echo "build: speed in $(basename "$dir"): cargo exit=$? in $(($(date +%s) - start)) s"
+    CARGO_TARGET_DIR="$dir/speed-t" RUSTFLAGS="$hostflags" cargo build --release --manifest-path "$dir/speed/Cargo.toml" --features "${4:-}" >"$dir/speed-build.log" 2>&1
+    echo "build: speed in $(basename "$dir") ($(basename "$2"), $(basename "$3")): cargo exit=$? in $(($(date +%s) - start)) s"
     grep -E '^(warning|error)' -A6 "$dir/speed-build.log" | head -30 | sed 's/^/    /'
 }
 
@@ -31,13 +59,14 @@ speed_nodes() {
     tail -3 "$w/nodes.err" | sed 's/^/    stderr: /'
 }
 
-# directory of the program, the word that starts each line, then the rows: five runs.
+# directory of the program, the word that starts each line, the runtime library, then the rows:
+# five runs.
 speed_runs() {
-    local dir="$1" word="$2" n start
-    shift 2
+    local dir="$1" word="$2" lib="$3" n start
+    shift 3
     for n in 1 2 3 4 5; do
         start=$(date +%s)
-        "$dir/speed-t/release/speed" "$rt" "$@" >"$dir/speed-$n.log" 2>"$dir/speed-$n.err"
+        "$dir/speed-t/release/speed" "$lib" "$@" >"$dir/speed-$n.log" 2>"$dir/speed-$n.err"
         echo "speed: $word run $n: exit=$? in $(($(date +%s) - start)) s"
         sed "s/^SPEED /$word run $n | /" "$dir/speed-$n.log"
         tail -3 "$dir/speed-$n.err" | cut -c1-300 | sed 's/^/    stderr: /'
@@ -46,28 +75,63 @@ speed_runs() {
 
 # The rows hold `;` and `,`: the shell of Windows must hand them on as they are.
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-speed_build "$w" "$w/old" "$w/new"
 if [ -z "${SPEED_NODES_BUILT:-}" ]; then speed_nodes; fi
 rt="$(ls "$w"/new-t/release/libprobe_rt.so "$w"/new-t/release/libprobe_rt.dylib "$w"/new-t/release/probe_rt.dll 2>/dev/null | head -1)"
 libs="$(sed -n 's/^NOTE gpu libraries //p' "$w/nodes.log" | tr ',' '+')"
 grant="$(sed -n 's/^NOTE gpu grant //p' "$w/nodes.log" | tr ',' '+')"
 d="$w/new-w"
 echo "speed: runtime library $rt"
-speed_runs "$w" SPEED \
-    "load,small,$d/edit-a,none,-,${SPEED_SMALL:-300}" \
-    "load,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}" \
-    "loadq,small,$d/edit-a,none,-,${SPEED_SMALL:-300}" \
-    "loadq,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}" \
-    "call,probe,$d/probe,all,0;0.5;2,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
-    "call,thread-local,$d/tls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
-    "call,std thread-local,$d/probetls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}"
-# The last step of the proposed loader alone: the arm `old` of a STEP line is the proposed loader
-# before that step (the copy `prev`, from prev.patch), the arm `new` is the proposed loader.
-if [ -d "$w/prev" ]; then
-    speed_build "$w/step" "$w/prev" "$w/new"
-    speed_runs "$w/step" STEP \
-        "load,small,$d/edit-a,none,-,${SPEED_SMALL:-300}" \
-        "load,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}" \
-        "loadq,small,$d/edit-a,none,-,${SPEED_SMALL:-300}" \
-        "loadq,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}"
+loads=(
+    "load,small,$d/edit-a,none,-,${SPEED_SMALL:-300}"
+    "load,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}"
+    "loadq,small,$d/edit-a,none,-,${SPEED_SMALL:-300}"
+    "loadq,gpu,$d/gpu-node,$grant,$libs,${SPEED_GPU:-11}"
+)
+firsts=(
+    "first,small,$d/edit-a,none,-,${SPEED_SMALL:-300}"
+    "first,gpu,$d/gpu-node,$grant,$libs,${SPEED_FIRST:-7}"
+)
+
+if [ "$part" = speed ]; then
+    speed_build "$w" "$w/old" "$w/new" b_walk
+    speed_runs "$w" SPEED "$rt" "${loads[@]}" \
+        "call,probe,$d/probe,all,0;0.5;2,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
+        "call,thread-local,$d/tls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
+        "call,std thread-local,$d/probetls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}"
+    if [ -d "$w/three/objload" ]; then
+        speed_build "$w/s0" "$w/three" "$w/new" b_walk
+        speed_runs "$w/s0" THREE "$rt" "${loads[@]}"
+    fi
+fi
+
+if [ "$part" = steps ]; then
+    speed_build "$w/s1" "$w/old" "$w/t1"
+    speed_runs "$w/s1" STEP1 "$rt" "${loads[@]}"
+    speed_build "$w/s2" "$w/t1" "$w/t2" b_walk
+    speed_runs "$w/s2" STEP2 "$rt" "${loads[@]}" "${firsts[1]}"
+    speed_build "$w/s3" "$w/t2" "$w/new" a_walk,b_walk
+    speed_runs "$w/s3" STEP3 "$rt" "${loads[@]}" "${firsts[1]}"
+fi
+
+if [ "$part" = t1 ]; then
+    speed_build "$w/a" "$w/old" "$w/t1a"
+    speed_runs "$w/a" STEP1A "$rt" "${loads[@]}"
+    speed_build "$w/b" "$w/t1a" "$w/t1b"
+    speed_runs "$w/b" STEP1B "$rt" "${loads[@]}"
+    speed_build "$w/c" "$w/t1b" "$w/t1c"
+    speed_runs "$w/c" STEP1C "$rt" "${loads[@]}"
+    speed_build "$w/d" "$w/t1c" "$w/t1"
+    speed_runs "$w/d" STEP1D "$rt" "${loads[@]}"
+fi
+
+if [ "$part" = first ]; then
+    speed_build "$w" "$w/old" "$w/new" b_walk
+    speed_runs "$w" FIRST "$rt" "${firsts[@]}"
+    # A fill row can fill the place of a loader for good: a process for each.
+    speed_runs "$w" FILL "$rt" "fill,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
+    speed_runs "$w" FILLSTD "$rt" "fill,std thread-local,$d/probetls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
+    if [ -n "${oldrt:-}" ]; then
+        echo "speed: runtime library of old $oldrt"
+        speed_runs "$w" FILL-OLD-RT "$oldrt" "fill,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
+    fi
 fi

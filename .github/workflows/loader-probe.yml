@@ -1,10 +1,10 @@
 name: Loader probe
 
-# A study, not a gate (r11/U, r12/V): the node cases of the object loader, the same list and the
-# same lines on every system, for today's loader and for the proposed one (three readers of one
-# model, one plan). It builds .github/sac-probe/objnode as it is and with the patch of
-# .github/loader-probe applied to a copy. Removed when the study ends; its findings are in
-# roadmap/distribution.md.
+# A study, not a gate (r11/U, r12/V, r13/W): the node cases of the object loader, the same list
+# and the same lines on every system, for today's loader and for the proposed one. It builds
+# .github/sac-probe/objnode as it is and with the patch of .github/loader-probe applied to a
+# copy. The label `windows-2025` gives more than one kind of machine: the speed part runs there
+# three times. Removed when the study ends; its findings are in roadmap/distribution.md.
 on:
   push:
     branches: ['claude/affectionate-albattani-giwcir']
@@ -23,7 +23,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
-        part: [parity, speed]
+        part: [parity, speed, steps, t1, first]
+        include:
+          - {os: windows-2025, part: speed-2}
+          - {os: windows-2025, part: speed-3}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:

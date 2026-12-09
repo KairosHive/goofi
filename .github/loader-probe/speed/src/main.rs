@@ -1,9 +1,15 @@
-//! r11/U, r12/V: the speed of two loaders in one process, against one runtime library.
+//! r11/U, r12/V, r13/W: the speed of two loaders in one process, against one runtime library.
 //!
 //! `speed <runtime library> <row>...` where a row is
 //!   `load,<label>,<node directory>,<grant>,<libraries or ->,<rounds>`
 //!   `loadq,...` the same load with the phase clock off, as a host that prints no phases loads
+//!   `first,...` all that a host does for a load: the files read (their objects, and on Windows
+//!       their import records), the grant's libraries opened, the load. Its parts are told.
 //!   `call,<label>,<node directory>,<grant>,<input>,<calls in one round>,<rounds>`
+//!   `fill,<label>,<node directory>,<grant>,<input>,<calls in one round>,<rounds>` the limit of
+//!       the thread-local place: how many loads of the node, each dropped before the next, have
+//!       a place of their own; how many images that stay have one; the time of a call with a
+//!       place and without. Give it last: it can fill the place of a loader for good.
 //! (`+` for the comma of a grant or of a list of libraries). One round more runs first and is
 //! not counted.
 //!
@@ -95,12 +101,25 @@ trait Loader {
     fn read(&self, files: &[PathBuf]) -> Result<Vec<Vec<u8>>, String>;
     /// Open the grant's libraries, when `libs` names some.
     fn libraries(&mut self, libs: &str, files: &[PathBuf]) -> Result<(), String>;
+    /// All of a first load, as the host of this loader does it: the times of the files (the
+    /// objects, then what more the import records cost), of the libraries, of the load.
+    fn first(&mut self, files: &[PathBuf], libs: &str, grant: &str) -> Result<[Duration; 4], String>;
+    /// One load that stays until `forget`: does the image have a place of its own for its
+    /// thread-locals, and its entry.
+    fn keep(&mut self, objects: &[&[u8]], grant: &str) -> Result<(bool, usize), String>;
+    /// Drop the image of the last `keep`.
+    fn forget_last(&mut self);
+    fn forget(&mut self);
     /// One load: the time of it with the entry lookup, its phases, the entry. The image stays.
     fn load(&mut self, objects: &[&[u8]], grant: &str, phases: bool) -> Result<(Duration, Laps, usize), String>;
 }
 
+/// The files of a load: (the files, read the objects, read the import records) -> the objects,
+/// the records, and the time of the objects alone when the records are a second read.
+type Files<Import> = fn(&[PathBuf], bool, bool) -> Result<(Vec<Vec<u8>>, Vec<Import>, Option<Duration>), String>;
+
 macro_rules! loader {
-    ($name:ident, $krate:ident, $label:literal, $open:expr) => {
+    ($name:ident, $krate:ident, $label:literal, $open:expr, $files:expr) => {
         struct $name {
             rt: $krate::Runtime,
             libs: Option<$krate::Libraries>,
@@ -123,15 +142,8 @@ macro_rules! loader {
                 $label
             }
             fn read(&self, files: &[PathBuf]) -> Result<Vec<Vec<u8>>, String> {
-                let mut out = Vec::new();
-                for f in files {
-                    if f.extension().is_some_and(|x| x == "rlib") {
-                        out.extend($krate::archive::read_objects(f).map_err(|e| format!("{}: {e}", f.display()))?);
-                    } else {
-                        out.push(std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?);
-                    }
-                }
-                Ok(out)
+                let read: Files<$krate::archive::Import> = $files;
+                Ok(read(files, true, false)?.0)
             }
             fn libraries(&mut self, libs: &str, files: &[PathBuf]) -> Result<(), String> {
                 self.libs = None;
@@ -139,14 +151,49 @@ macro_rules! loader {
                     return Ok(());
                 }
                 let names: Vec<&str> = libs.split(',').collect();
-                let mut records = Vec::new();
-                for p in files.iter().filter(|p| p.extension().is_some_and(|x| x == "rlib")) {
-                    let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-                    records.extend($krate::archive::imports(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
-                }
+                let read: Files<$krate::archive::Import> = $files;
+                let records = read(files, false, true)?.1;
                 let open: fn(&[&str], &[$krate::archive::Import]) -> Result<$krate::Libraries, String> = $open;
                 self.libs = Some(open(&names, &records).map_err(|e| format!("the grant's libraries: {e}"))?);
                 Ok(())
+            }
+            fn first(&mut self, files: &[PathBuf], libs: &str, grant: &str) -> Result<[Duration; 4], String> {
+                let grant = $krate::caps::Caps::parse_grant(grant)?;
+                $krate::profile::take();
+                let names: Vec<&str> = if libs == "-" { Vec::new() } else { libs.split(',').collect() };
+                let read: Files<$krate::archive::Import> = $files;
+                let start = Instant::now();
+                // The import records as the host reads them: for a grant with libraries, on Windows.
+                let (objects, records, alone) = read(files, true, libs != "-" && cfg!(windows))?;
+                let read_all = start.elapsed();
+                let open: fn(&[&str], &[$krate::archive::Import]) -> Result<$krate::Libraries, String> = $open;
+                let granted = if libs == "-" { None } else { Some(open(&names, &records).map_err(|e| format!("the grant's libraries: {e}"))?) };
+                let opened = start.elapsed();
+                let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
+                let loaded = match &granted {
+                    Some(libs) => $krate::load_granted(&slices, &self.rt, grant, libs),
+                    None => $krate::load(&slices, &self.rt, grant),
+                };
+                let (image, _) = loaded?;
+                image.symbol("probe_node").ok_or("the object does not define `probe_node`")?;
+                let all = start.elapsed();
+                drop(image);
+                let alone = alone.unwrap_or(read_all);
+                Ok([alone, read_all - alone, opened - read_all, all - opened])
+            }
+            fn keep(&mut self, objects: &[&[u8]], grant: &str) -> Result<(bool, usize), String> {
+                let grant = $krate::caps::Caps::parse_grant(grant)?;
+                let (image, _) = $krate::load(objects, &self.rt, grant)?;
+                let entry = image.symbol("probe_node").ok_or("the object does not define `probe_node`")? as usize;
+                let own = image.tls_static();
+                self.images.push(image);
+                Ok((own, entry))
+            }
+            fn forget_last(&mut self) {
+                self.images.pop();
+            }
+            fn forget(&mut self) {
+                self.images.clear();
             }
             fn load(&mut self, objects: &[&[u8]], grant: &str, phases: bool) -> Result<(Duration, Laps, usize), String> {
                 let grant = $krate::caps::Caps::parse_grant(grant)?;
@@ -171,8 +218,48 @@ macro_rules! loader {
     };
 }
 
-loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records));
-loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records));
+/// The files of a first load, for a loader that reads an archive's objects and, a second time
+/// and whole, its import records (the host of rounds 8 to 12).
+#[cfg(not(all(feature = "a_walk", feature = "b_walk")))]
+macro_rules! two_reads {
+    ($krate:ident) => {
+        |files, objects, records| {
+            let start = Instant::now();
+            let mut all = Vec::new();
+            for f in files.iter().filter(|_| objects) {
+                if f.extension().is_some_and(|x| x == "rlib") {
+                    all.extend($krate::archive::read_objects(f).map_err(|e| format!("{}: {e}", f.display()))?);
+                } else {
+                    all.push(std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?);
+                }
+            }
+            let alone = start.elapsed();
+            let mut out = Vec::new();
+            for p in files.iter().filter(|p| records && p.extension().is_some_and(|x| x == "rlib")) {
+                let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+                out.extend($krate::archive::imports(&bytes).map_err(|e| format!("{}: {e}", p.display()))?);
+            }
+            Ok((all, out, Some(alone)))
+        }
+    };
+}
+
+/// The same for a loader that reads both in one walk (round 13).
+#[cfg(any(feature = "a_walk", feature = "b_walk"))]
+macro_rules! one_walk {
+    ($krate:ident) => {
+        |files, objects, records| $krate::archive::read_files(files, objects, records).map(|b| (b.objects, b.imports, None))
+    };
+}
+
+#[cfg(not(feature = "a_walk"))]
+loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), two_reads!(objload_old));
+#[cfg(feature = "a_walk")]
+loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), one_walk!(objload_old));
+#[cfg(not(feature = "b_walk"))]
+loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), two_reads!(objload));
+#[cfg(feature = "b_walk")]
+loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), one_walk!(objload));
 
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.total_cmp(b));
@@ -187,6 +274,10 @@ fn line(row: &str, arm: &str, samples: &[f64], unit: &str, more: &str) {
 fn verdict(row: &str, arms: &[(&str, Vec<f64>)]) {
     let of = |name: &str| arms.iter().find(|a| a.0 == name).map(|a| median(a.1.clone()));
     let (Some(old), Some(new), Some(again)) = (of("old"), of("new"), of("old again")) else { return };
+    if old == 0.0 || new == 0.0 {
+        // A part that this system does not have.
+        return;
+    }
     let more = of("old, 5 % more calls").map(|m| format!(" | old, 5 % more calls/old {:.3}", m / old)).unwrap_or_default();
     let more = of("new again").map(|m| format!("{more} | new again/new {:.3}", m / new)).unwrap_or(more);
     println!("SPEED {row} | new/old {:.3} | old again/old {:.3}{more}", new / old, again / old);
@@ -237,6 +328,156 @@ fn load_row(label: &str, dir: &str, grant: &str, libs: &str, rounds: usize, phas
     }
     verdict(&row, &arms.iter().map(|a| (a.0, a.1.clone())).collect::<Vec<_>>());
     Ok(())
+}
+
+/// All of a first load, in rounds, the arms in turn as in a load row.
+fn first_row(label: &str, dir: &str, grant: &str, libs: &str, rounds: usize, old: &mut Old, new: &mut New) -> Result<(), String> {
+    let row = format!("first {label}");
+    let files = inputs(Path::new(dir))?;
+    let names = ["old", "new", "old again", "new again"];
+    // arm: the whole, the objects, the records, the libraries, the load; then the page faults.
+    let mut arms: Vec<[Vec<f64>; 6]> = names.iter().map(|_| Default::default()).collect();
+    let mut opening = [0.0; 2];
+    for round in 0..rounds + 1 {
+        for k in 0..names.len() {
+            let a = (k + round) % names.len();
+            let before = faults();
+            let parts = match names[a] {
+                "new" | "new again" => new.first(&files, libs, grant)?,
+                _ => old.first(&files, libs, grant)?,
+            };
+            let after = faults();
+            let ms: Vec<f64> = parts.iter().map(|d| d.as_secs_f64() * 1e3).collect();
+            if round == 0 {
+                // The first time a loader opens the libraries in this process.
+                if a < 2 {
+                    opening[a] = ms[2];
+                }
+                continue;
+            }
+            arms[a][0].push(ms.iter().sum());
+            for (k, part) in ms.iter().enumerate() {
+                arms[a][k + 1].push(*part);
+            }
+            arms[a][5].push((after.wrapping_sub(before) & 0xffff_ffff) as f64);
+        }
+    }
+    for (name, arm) in names.iter().zip(&arms) {
+        let m = |k: usize| median(arm[k].clone());
+        line(&row, name, &arm[0], "ms", &format!(" | medians: the objects read {:.3}, the import records more {:.3}, the libraries opened {:.3}, the load {:.3} | page faults {}", m(1), m(2), m(3), m(4), m(5)));
+    }
+    println!("SPEED {row} | the libraries opened for the first time in the process: old {:.3} ms, new {:.3} ms", opening[0], opening[1]);
+    verdict(&row, &names.iter().zip(&arms).map(|(n, a)| (*n, a[0].clone())).collect::<Vec<_>>());
+    for (k, part) in ["the objects read", "the import records more", "the libraries opened", "the load"].iter().enumerate() {
+        verdict(&format!("{row}, {part}"), &names.iter().zip(&arms).map(|(n, a)| (*n, a[k + 1].clone())).collect::<Vec<_>>());
+    }
+    Ok(())
+}
+
+/// The limit of the thread-local place, for one loader. An image's state is `Ok(true)` (its
+/// thread-locals are at a fixed offset from the thread pointer), `Ok(false)` (the loader gave it
+/// another form: a call for each access on Linux, the runtime library's arena on Windows, a
+/// key on macOS) or the refusal of the load.
+fn fill_arm(row: &str, call: &Call, loader: &mut dyn Loader, objects: &[&[u8]]) -> Result<(), String> {
+    const LOADS: usize = 1500;
+    let arm = loader.name();
+    let input: Vec<f32> = call.input.split(';').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect::<Result<_, _>>()?;
+    let say = |s: &Result<(bool, usize), String>| match s {
+        Ok((true, _)) => "at a fixed offset".to_string(),
+        Ok((false, _)) => "not at a fixed offset".to_string(),
+        Err(why) => format!("the load fails: {why}"),
+    };
+    // Image 1 stays. Then loads, each image dropped before the next: the first that is not as
+    // image 1.
+    let first = match loader.keep(objects, call.grant) {
+        Ok(first) => first,
+        Err(why) => {
+            // The place is full already: the other loader of this process filled it for good.
+            println!("SPEED {row} | {arm} | image 1: the load fails: {why}");
+            return Ok(());
+        }
+    };
+    let mut entries = vec![first];
+    let (mut same, mut other) = (1, None);
+    for n in 1..LOADS {
+        let state = loader.keep(objects, call.grant);
+        if state.is_ok() {
+            loader.forget_last();
+        }
+        if state.as_ref().map(|s| s.0).map_err(|_| ()) != Ok(first.0) {
+            other = Some(format!("load {}: {}", n + 1, say(&state)));
+            break;
+        }
+        same += 1;
+    }
+    println!("SPEED {row} | {arm} | image 1 stays; loads, each image dropped before the next: load 1: {}; {same} of {LOADS} loads are so; the first that is not: {}", say(&Ok(first)), other.unwrap_or("none".into()));
+    // Then every image stays: how many more are as image 1, and what the next one gets.
+    let (mut same, mut other) = (0, None);
+    for n in 0..LOADS {
+        let state = loader.keep(objects, call.grant);
+        match &state {
+            Ok((fixed, _)) if *fixed == first.0 => same += 1,
+            Ok(image) => {
+                entries.push(*image);
+                other = Some(format!("image {}: {}", n + 2, say(&state)));
+                break;
+            }
+            Err(_) => {
+                other = Some(format!("image {}: {}", n + 2, say(&state)));
+                break;
+            }
+        }
+    }
+    println!("SPEED {row} | {arm} | then images that stay: {same} more of {LOADS} are as image 1; the first that is not: {}", other.unwrap_or("none".into()));
+    // The time of a call of the first image and of the one that is not as it, in turn.
+    let mut nodes = Vec::new();
+    for (_, entry) in &entries {
+        // SAFETY: `probe_node` is the entry `probe_sdk::export!` defines; the table has the C layout.
+        unsafe {
+            let table = &*std::mem::transmute::<usize, extern "C" fn() -> *const VTable>(*entry)();
+            let node = (table.create)();
+            if node.is_null() {
+                return Err("the node's constructor panicked".into());
+            }
+            nodes.push((table, node));
+        }
+    }
+    let mut samples: Vec<Vec<f64>> = vec![Vec::new(); nodes.len()];
+    let mut said = (0i32, 0usize);
+    for round in 0..call.rounds + 1 {
+        for (k, (table, node)) in nodes.iter().enumerate() {
+            let start = Instant::now();
+            for _ in 0..call.calls {
+                // SAFETY: the node of this table; `give` writes the status and the length.
+                unsafe { (table.call)(*node, input.as_ptr(), input.len(), (&mut said as *mut (i32, usize)).cast(), give) };
+            }
+            if round > 0 {
+                samples[k].push(start.elapsed().as_secs_f64() * 1e9 / call.calls as f64);
+            }
+        }
+    }
+    for (entry, samples) in entries.iter().zip(&samples) {
+        line(row, &format!("{arm}, an image with its thread-locals {}", say(&Ok(*entry))), samples, "ns for each call", &format!(" | status {}", said.0));
+    }
+    for (table, node) in nodes {
+        // SAFETY: the node `create` made.
+        unsafe { (table.destroy)(node) };
+    }
+    loader.forget();
+    Ok(())
+}
+
+fn fill_row(call: &Call, old: &mut Old, new: &mut New) -> Result<(), String> {
+    let row = format!("fill {}", call.label);
+    let files = inputs(Path::new(call.dir))?;
+    let objects = old.read(&files)?;
+    let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
+    old.libraries("-", &files)?;
+    new.libraries("-", &files)?;
+    old.forget();
+    new.forget();
+    fill_arm(&row, call, new, &slices)?;
+    fill_arm(&row, call, old, &slices)
 }
 
 /// The fields of a call row.
@@ -329,8 +570,15 @@ fn main() {
                 Ok(rounds) if rounds > 0 => load_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, kind == "load", &mut old, &mut new),
                 _ => Err(format!("`{rounds}` is not a count")),
             },
-            ["call", label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
-                (Ok(calls), Ok(rounds)) if calls > 0 && rounds > 0 => call_row(&Call { label, dir, grant: &grant.replace('+', ","), input, calls, rounds }, &mut old, &mut new),
+            ["first", label, dir, grant, libs, rounds] => match rounds.parse::<usize>() {
+                Ok(rounds) if rounds > 0 => first_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, &mut old, &mut new),
+                _ => Err(format!("`{rounds}` is not a count")),
+            },
+            [kind @ ("call" | "fill"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
+                (Ok(calls), Ok(rounds)) if calls > 0 && rounds > 0 => {
+                    let call = Call { label, dir, grant: &grant.replace('+', ","), input, calls, rounds };
+                    if kind == "call" { call_row(&call, &mut old, &mut new) } else { fill_row(&call, &mut old, &mut new) }
+                }
                 _ => Err(format!("`{calls}` and `{rounds}` are not two counts")),
             },
             _ => Err("a row is load,<label>,<dir>,<grant>,<libraries>,<rounds> or call,<label>,<dir>,<grant>,<input>,<calls>,<rounds>".to_string()),
