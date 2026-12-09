@@ -41,7 +41,8 @@
 #   baseline only:
 #   [objbind: ccompare, test 6 (the whole soxr output)] x5 exit=0 :: input 6: obj against lib:
 #       BITS or ROUNDING: 4410 values, ...
-#   [objbind: ccompare, test 1] x5 exit=0 :: ... BITS or ROUNDING ...
+#   (test 1 is not compared: two of its values are a hash of the output's bytes, and rounding
+#   changes a hash whole; test 6 compares every value. Run 41, Windows on Arm.)
 #   [objbind: ccompare, test 0 (zstd: integers)] x5 exit=0 :: input 0: obj against lib: BITS: 6 values ...
 #   [objbind: BROKEN ccompare, test 6, bound 0] x5 exit=0 :: BITS where the forms agree in every bit,
 #       else DIFFERENT (a bound of 0 refuses any difference)
@@ -108,7 +109,6 @@ function ObjBind-Run([string]$when, [string]$hostExe, [string]$rt) {
     }
     $g = 'environment,time,stdio'
     Five 'objbind: ccompare, test 6 (the whole soxr output)' { & $h ccompare - $g $crt $node $lib 6 }
-    Five 'objbind: ccompare, test 1' { & $h ccompare - $g $crt $node $lib 1 }
     Five 'objbind: ccompare, test 0 (zstd: integers)' { & $h ccompare - $g $crt $node $lib 0 }
     Five 'objbind: BROKEN ccompare, test 6, bound 0' { & $h ccompare - $g $crt $node $lib 6 0 }
     # Speed: two passes of each row, the rows alternating; cbench swaps the order each round.

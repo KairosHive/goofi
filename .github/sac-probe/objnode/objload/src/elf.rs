@@ -1391,6 +1391,10 @@ pub mod os {
         /// (`goofi_rt_c_symbol`: the compiler builtins it links, which it does not export) come
         /// next, then the process's own.
         fn find(&self, name: &str) -> Option<(usize, bool)> {
+            // r8/K: a bounded name binds goofi's checked version, never the system's own.
+            if let Some(addr) = crate::bounded::address(crate::caps::undecorate(name, crate::System::Linux)) {
+                return Some((addr as usize, false));
+            }
             let c = CString::new(name).ok()?;
             for (handle, lo, hi) in &self.libraries {
                 let addr = unsafe { libc::dlsym(*handle, c.as_ptr()) } as usize;
@@ -1504,6 +1508,11 @@ pub mod os {
         fn granted(&mut self, name: &str) -> Option<Result<u64, String>> {
             let libs = self.2?;
             let system = crate::System::Linux;
+            // r8/K: under the system grant a bounded name binds the system's own function from
+            // the grant's libraries, as before; with none of them it keeps the checked version.
+            if crate::bounded::is_bounded(crate::caps::undecorate(name, system), system) {
+                return libs.find(name).map(Ok);
+            }
             crate::caps::system_import(crate::caps::undecorate(name, system), system).then(|| libs.find(name).ok_or_else(|| libs.refusal(name)))
         }
         fn tls_static(&mut self, template: &[u8], align: usize) -> Option<i64> {

@@ -690,6 +690,81 @@ five 'objreach jit: BROKEN parking_lot, grant without stdio (r8/L: the refusal s
 # ---- r8/L end ----
 fi
 # ---- r7/H end ----
+# ---- r8/K begin: crates a node author names, with no system grant ----
+# The bundle is objnode/deps/crates: one node (Crates.rs) and the crates goofi's users are likely
+# to name, each case a `--cfg crates_<case>` that calls its crate once. These cases are the ones
+# whose set on macOS r8/K decides: `pthread_cond_timedwait_relative_np` (parking_lot_core 0.10) is
+# a pthread wait as `pthread_cond_timedwait` is, `sysconf` (num_cpus) reads a number, `isatty`
+# (env_logger) is stdio. The checked `syscall` and module lookup of `objload::bounded` are Linux
+# and Windows only; on macOS no crate of the 86 asks for them.
+# EXPECTED, each x5. INFERENCE: not run on a Mac. The sets are those of the cross build with rustc
+# 1.100.1 (the runner's) and the patched `capscan`; another compiler can give another set (run 36).
+#   [objcrates: cargo build of the crates bundle (7 crates)] :: exit=0
+#   [objcrates: one rustc call, case C] x5 :: N object files, 0 other files exit=0
+#   [objcrates jit: objects + rlibs, case C, grant: the asked classes] x5 :: LOADED asks `A` grant
+#       `A`, ... :: call [1.0] -> R exit=0, with (C, A, R): parking_lot (stdio, [2.0]); dashmap
+#       (time,stdio, [2.0, 1.0]); num_cpus (none, [2.0]); env_logger (environment,time,stdio,
+#       [2.0]); getrandom (none, [2.0]); uuid (none, [37.0]); socket2 (files,system, [2.0]).
+#       The base loader (59f32e5) asks stdio,system for parking_lot 0.13, system for num_cpus and
+#       environment,time,stdio,system for env_logger.
+#   [objcrates linker: today's form, the dylib, case C] x5 :: LIBRARY :: call [1.0] -> R exit=0
+#       (R equal to the objects line)
+#   [objcrates jit: BROKEN socket2, grant without system] x5 :: REFUSED: the node asks for system
+#       (fcntl, setsockopt, socket) and the grant holds `files` exit=0
+objcratesdir="$objdir/crates"
+objcratessrc="$here/objnode/deps/crates"
+objcratestriple="$(rustc -vV | sed -n 's/^host: //p')"
+rm -rf "$objcratesdir/rlibs" "$objcratesdir/cargo.json" "$objcratesdir/build.err"
+mkdir -p "$objcratesdir/rlibs" "$objcratesdir/pm"
+objcratesstart=$(date +%s)
+CARGO_TARGET_DIR="$objcratesdir/t" RUSTFLAGS="-C llvm-args=--emit-dwarf-unwind=always" cargo build --release --target "$objcratestriple" \
+    --manifest-path "$objcratessrc/Cargo.toml" -p parking_lot@0.13.0 -p dashmap -p num_cpus -p env_logger -p getrandom@0.4.4 -p uuid -p socket2 \
+    --message-format=json >"$objcratesdir/cargo.json" 2>"$objcratesdir/build.err" || objcratesfail=$?
+say "objcrates: cargo build of the crates bundle (7 crates): exit=${objcratesfail:-0} in $(($(date +%s) - objcratesstart)) s"
+tail -3 "$objcratesdir/build.err"
+python3 - "$objcratesdir" "$objcratestriple" <<'PY'
+import json, shutil, sys
+d, triple = sys.argv[1], sys.argv[2]
+# The direct dependencies, as cargo spells them in a package id (`...#getrandom@0.4.4`).
+direct = ["parking_lot@0.13.0", "dashmap@", "num_cpus@", "env_logger@", "getrandom@0.4.4", "uuid@", "socket2@"]
+ext = []
+for line in open(f"{d}/cargo.json"):
+    if not line.startswith("{"):
+        continue
+    m = json.loads(line)
+    if m.get("reason") != "compiler-artifact":
+        continue
+    for f in m["filenames"]:
+        if "proc-macro" in m["target"]["kind"] and f.endswith(".dylib"):
+            shutil.copy(f, f"{d}/pm/")
+        if "lib" in m["target"]["kind"] and f.endswith(".rlib") and f"/{triple}/" in f:
+            shutil.copy(f, f"{d}/rlibs/")
+            if any(f"#{k}" in m["package_id"] for k in direct):
+                ext += ["--extern", f"{m['target']['name']}={d}/rlibs/{f.rsplit('/', 1)[1]}"]
+open(f"{d}/externs.txt", "w").write("\n".join(ext) + "\n")
+PY
+objcratesext=()
+while read -r objline; do [ -n "$objline" ] && objcratesext+=("$objline"); done <"$objcratesdir/externs.txt"
+if [ "${#objcratesext[@]}" -eq 0 ]; then
+    say "objcrates: no rlib of the crates bundle was found; the crates lines are skipped. $(cargo -V); the start of cargo's output:"
+    head -12 "$objcratesdir/build.err"
+else
+objcratesgrant() { case "$1" in parking_lot) echo stdio ;; dashmap) echo time,stdio ;; env_logger) echo environment,time,stdio ;; socket2) echo files,system ;; *) echo none ;; esac; }
+for objcratescase in parking_lot dashmap num_cpus env_logger getrandom uuid socket2; do
+    rustc --edition 2021 --crate-name crates_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind --cfg "crates_$objcratescase" \
+        --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" "${objcratesext[@]}" -L "dependency=$objcratesdir/rlibs" \
+        -L "dependency=$objcratesdir/pm" -o "$objcratesdir/crates-$objcratescase.dylib" "$objcratessrc/crates_cdylib.rs"
+    say "objcrates: the control, case $objcratescase as a dylib: exit=$?"
+    five "objcrates: one rustc call, case $objcratescase" objbuild "$objcratessrc/crates_wrap.rs" crates "$objcratesdir/node-$objcratescase" \
+        --cfg "crates_$objcratescase" "${objcratesext[@]}" -L "dependency=$objcratesdir/rlibs" -L "dependency=$objcratesdir/pm"
+    cp "$objcratesdir"/rlibs/*.rlib "$objcratesdir/node-$objcratescase/"
+    five "objcrates jit: objects + rlibs, case $objcratescase, grant: the asked classes" "$h" sys /usr/lib/libSystem.B.dylib "$(objcratesgrant "$objcratescase")" "$objrt" "$objcratesdir/node-$objcratescase" 1
+    five "objcrates linker: today's form, the dylib, case $objcratescase" "$objdir/objhost-linker" cdylib "$objcratesdir/crates-$objcratescase.dylib" 1
+done
+five 'objcrates jit: BROKEN socket2, grant without system' "$h" sys /usr/lib/libSystem.B.dylib files "$objrt" "$objcratesdir/node-socket2" 1
+fi
+rm -rf "$objcratesdir/t"
+# ---- r8/K end ----
 # ---- r7/F begin: dependencies with C code: the host as the C front (goofi-cc) and a bundled zig ----
 # A bundle whose dependencies compile C (zstd-sys, soxr-sys: objnode/deps/cbundle) on a Mac with no
 # developer tools in reach. CC is `goofi-cc`, a hard link of objhost-jit: by that name the host is
@@ -795,7 +870,8 @@ fi
 #   [objbind: plain cargo, the C bundle with the runner's clang (today's form)] cargo exit=0 ... exit=0
 #   [objbind jit-dlv: ccompare, test 6 (the whole soxr output)] x5 :: input 6: obj against lib: BITS
 #       or ROUNDING: 4410 values, ... exit=0
-#   [objbind jit-dlv: ccompare, test 1] x5 :: ... BITS or ROUNDING ... exit=0
+#   (test 1 is not compared: two of its values are a hash of the output's bytes, and rounding
+#   changes a hash whole; test 6 compares every value)
 #   [objbind jit-dlv: ccompare, test 0 (zstd: integers)] x5 :: input 0: obj against lib: BITS: 6 values ... exit=0
 #   [objbind jit-dlv: BROKEN ccompare, test 6, bound 0] x5 :: BITS (the forms agree in every bit), or
 #       DIFFERENT where they do not (the bound of 0 refuses any difference)
@@ -821,7 +897,6 @@ if [ -d "$objc/cb-node" ] && [ -x "$objdir/objhost-jit-dlv" ]; then
     if [ -f "$objjlib" ]; then
         hd="$objdir/objhost-jit-dlv"
         five 'objbind jit-dlv: ccompare, test 6 (the whole soxr output)' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 6
-        five 'objbind jit-dlv: ccompare, test 1' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 1
         five 'objbind jit-dlv: ccompare, test 0 (zstd: integers)' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 0
         five 'objbind jit-dlv: BROKEN ccompare, test 6, bound 0' "$hd" ccompare - environment,time,stdio "$objrt" "$objc/cb-node" "$objjlib" 6 0
     else

@@ -389,7 +389,7 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
         let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
         objload::profile::lap("libraries");
         let paths = crate::probe::inputs(node)?;
-        let key = objload::cache::Memo::key(&paths, rt, libs, std::time::SystemTime::now())?;
+        let key = objload::cache::Memo::key(&paths, rt, grant, libs, std::time::SystemTime::now())?;
         objload::profile::lap("key");
         let (linked, said) = match key.as_deref().and_then(|k| memo.get(k, grant)) {
             Some(Ok(linked)) => (linked, "memo used".to_string()),

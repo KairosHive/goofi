@@ -14,6 +14,9 @@
 //! - `macho`: macOS, x86-64 and ARM64
 
 pub mod archive;
+// r8/K: the checked versions of `syscall`, `dlsym`, `sched_getaffinity`, `GetModuleHandleA` and
+// `GetProcAddress`.
+pub mod bounded;
 pub mod cache;
 pub mod caps;
 pub mod coff;

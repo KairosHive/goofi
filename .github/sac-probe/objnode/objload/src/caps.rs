@@ -471,7 +471,8 @@ fn c_name(name: &str, system: System) -> Option<Caps> {
 /// unwinding, thread-local access, atomics), which reach no capability. `None`: not on the list.
 /// A name with classes is bound only for an image whose grant holds one of them.
 pub fn c_symbol(name: &str, system: System) -> Option<Caps> {
-    if pure_c(name, system) {
+    // r8/K: a bounded name reaches only what its checked version answers (`bounded`).
+    if pure_c(name, system) || crate::bounded::is_bounded(name, system) {
         return Some(Caps::NONE);
     }
     let table: &[(&str, &[Class])] = match system {
@@ -489,6 +490,14 @@ use Class::{Environment as E, Files as F, Network as N, Processes as P, Stdio as
 const LINUX: &[(&str, &[Class])] = &[
     // `OwnedFd::drop`, inlined into the node: the end of a file, a socket or a pipe.
     ("close", &[F, N, P]),
+    // r8/K: the C names of file and descriptor access that a crate calls by name (getrandom's
+    // fallback reads `/dev/urandom` through them; nix and libc users call them for any file).
+    // Each reaches what std's own file, socket and pipe code reaches under the same class.
+    ("open", &[F]),
+    ("read", &[F, N, P]),
+    ("poll", &[F, N]),
+    // r8/K: is a descriptor a terminal: what a logger asks of the standard error (env_logger).
+    ("isatty", &[S]),
     // The standard streams of glibc, as data: the `FILE` of each.
     ("stdin", &[S]),
     ("stdout", &[S]),
@@ -516,6 +525,8 @@ const MACOS: &[(&str, &[Class])] = &[
     // `close$NOCANCEL`.
     ("close", &[F, N, P]),
     ("close$NOCANCEL", &[F, N, P]),
+    // r8/K: as on Linux.
+    ("isatty", &[S]),
     // The standard streams of the libc of macOS, as data: the `FILE` of each.
     ("__stdinp", &[S]),
     ("__stdoutp", &[S]),
@@ -588,6 +599,8 @@ const WINDOWS_PURE: &[&str] = &[
     "TlsSetValue",
     // The names the C runtime of Windows gives to `hypot`.
     "_hypot", "_hypotf",
+    // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
+    "GetSystemInfo",
 ];
 // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
 // pattern fill LLVM emits for a repeated 16-byte store.
@@ -597,6 +610,8 @@ const MACOS_PURE: &[&str] = &[
     "__chkstk_darwin", "__sincos_stret", "__sincosf_stret", "bzero", "__bzero", "memset_pattern16", "__exp10", "__exp10f",
     "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutex_destroy", "pthread_mutexattr_init", "pthread_mutexattr_settype",
     "pthread_mutexattr_destroy", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_destroy",
+    // r8/K: the wait with a relative timeout that parking_lot_core 0.10 (parking_lot 0.13) calls.
+    "pthread_cond_timedwait_relative_np",
 ];
 // The C library functions that compute on memory the caller gives and reach nothing else:
 // what the C code of a computation library (zstd, libsoxr) calls. The heap is the one the
@@ -610,9 +625,12 @@ const C_PURE: &[&str] = &[
 // Their spellings in each C library: errno, glibc's C23 conversions and fortified copies,
 // the character tables; the C runtime of Windows (ucrtbase) prints into memory through one
 // export.
+// r8/K: `sysconf` answers a constant of the system (the page size, the number of processors:
+// num_cpus and faer ask it, as std's `available_parallelism` does); glibc's `getrandom` gives
+// random bytes, as `getentropy` on macOS.
 const LINUX_C_PURE: &[&str] =
-    &["__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
-const MACOS_C_PURE: &[&str] = &["__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
+    &["sysconf", "getrandom", "__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
+const MACOS_C_PURE: &[&str] = &["sysconf", "__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
 const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf"];
 
 /// The C names any code may need: the loader's base list.
@@ -653,6 +671,13 @@ pub fn allowed_c_names(system: System) -> Vec<(String, Caps)> {
         System::Macos => MACOS,
     };
     names.extend(table.iter().chain(C_CLASSED).map(|(n, _)| n.to_string()));
+    // r8/K: the bounded names, which bind to goofi's checked versions.
+    let bounded: &[&str] = match system {
+        System::Linux => crate::bounded::LINUX,
+        System::Windows => crate::bounded::WINDOWS,
+        System::Macos => &[],
+    };
+    names.extend(bounded.iter().map(|n| n.to_string()));
     names.sort();
     names.dedup();
     names.into_iter().filter_map(|n| c_symbol(&n, system).map(|caps| (n, caps))).collect()
@@ -697,7 +722,7 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static 
         (
             &[Windows],
             ALL,
-            &["_GCC_specific_handler", "_Unwind_Resume", "__gxx_personality_seh0", "rust_eh_personality"],
+            &["_GCC_specific_handler", "_Unwind_Resume", "__gxx_personality_seh0"],
             "rustc's MSVC targets unwind through `__CxxFrameHandler3`, and the C front compiles C, which names no unwinder",
         ),
         (&[Windows], &[Aarch64], &["___chkstk_ms"], "on AArch64 the stack probe of both ABIs is `__chkstk` (zig 0.17.1)"),
@@ -920,9 +945,19 @@ mod tests {
         assert_eq!(classify("Sleep", System::Windows), Caps::of(Class::Time));
         assert_eq!(rust_name("std::os::windows::ffi::<impl std::ffi::os_str::OsString as std::os::windows::ffi::OsStringExt>::from_wide"), Caps::NONE);
         assert_eq!(rust_name("std::thread::functions::available_parallelism"), Caps::NONE);
-        assert_eq!(classify("syscall", System::Linux), Caps::of(Class::System));
-        assert_eq!(classify("GetProcAddress", System::Windows), Caps::of(Class::System));
-        assert_eq!(classify("dlsym", System::Linux), Caps::of(Class::System));
+        // r8/K: `syscall` and the Windows lookups are bound to checked versions (`bounded`).
+        assert_eq!(classify("syscall", System::Linux), Caps::NONE);
+        assert_eq!(classify("GetProcAddress", System::Windows), Caps::NONE);
+        assert_eq!(classify("GetModuleHandleA", System::Windows), Caps::NONE);
+        assert_eq!(classify("syscall", System::Macos), Caps::of(Class::System));
+        assert_eq!(classify("GetModuleHandleW", System::Windows), Caps::of(Class::System));
+        assert_eq!(classify("dlsym", System::Linux), Caps::NONE);
+        assert_eq!(classify("dlsym", System::Macos), Caps::of(Class::System));
+        assert_eq!(classify("sysconf", System::Linux), Caps::NONE);
+        assert_eq!(classify("isatty", System::Linux), Caps::of(Class::Stdio));
+        assert_eq!(classify("open", System::Linux), Caps::of(Class::Files));
+        assert_eq!(classify("poll", System::Linux), Caps::of(Class::Files).with(Class::Network));
+        assert_eq!(classify("GetSystemInfo", System::Windows), Caps::NONE);
     }
 
     #[test]
@@ -1009,6 +1044,7 @@ mod tests {
         assert_eq!(rust_name("<std::sys::pal::unix::sync::mutex::Mutex as core::ops::drop::Drop>::drop"), Caps::NONE);
         // std's inline `Condvar::wait` and its drop, in the object of a crate that uses them.
         assert_eq!(classify("pthread_cond_wait", System::Macos), Caps::NONE);
+        assert_eq!(classify("pthread_cond_timedwait_relative_np", System::Macos), Caps::NONE);
         assert_eq!(classify("pthread_cond_destroy", System::Macos), Caps::NONE);
         assert_eq!(classify("pthread_create", System::Macos), Caps::of(Class::System));
         assert_eq!(rust_name("<std::sys::pal::unix::stack_overflow::Handler as core::ops::drop::Drop>::drop"), Caps::of(Class::Threads));

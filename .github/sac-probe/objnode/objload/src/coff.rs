@@ -1107,6 +1107,10 @@ pub mod os {
         }
 
         fn find(&self, name: &str) -> Option<(u64, bool)> {
+            // r8/K: a bounded name binds goofi's checked version, never the system's own.
+            if let Some(addr) = crate::bounded::address(name) {
+                return Some((addr, false));
+            }
             if let Some(addr) = self.symbol(name) {
                 return Some((addr as u64, true));
             }
@@ -1278,6 +1282,9 @@ pub mod os {
                 // A system name of a granted image comes from the grant's DLLs and nowhere else.
                 let mut find = |name: &str| match libs {
                     Some(libs) if crate::caps::system_import(name, crate::System::Windows) => libs.find(name).map(|a| (a, false)),
+                    // r8/K: under the system grant a bounded name binds the system's own function
+                    // from the grant's DLLs, as before; with none of them the checked version.
+                    Some(libs) if crate::bounded::is_bounded(name, crate::System::Windows) => libs.find(name).map(|a| (a, false)).or_else(|| rt.find(name)),
                     _ => rt.find(name),
                 };
                 let linked = match plan.write(base as u64, image, &mut find) {

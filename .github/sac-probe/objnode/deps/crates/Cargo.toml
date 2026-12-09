@@ -1,0 +1,127 @@
+# r8/K: the crates goofi's users are likely to name in a node, one node file (`Crates.rs`) that
+# calls ONE typical function of ONE crate, picked by `--cfg crates_<case>` (the case is the
+# crate's name with `-` written `_`). The list: in each kind of crate a node author names (the
+# headings below), the crates that crates.io lists first by downloads in its category (Dec 2026)
+# and that a node calls at run time (no proc macro, no build tool, no TLS stack), at their newest
+# major version, and the audio and MIDI crates of goofi's own domain.
+[package]
+name = "probe-crates"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# audio and DSP
+hound = "3"
+rubato = "5"
+biquad = "0.6"
+dasp_sample = "0.11"
+realfft = "3"
+microfft = "0.6"
+symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm"] }
+midly = "0.5"
+wmidi = "4"
+# linear algebra and numbers
+glam = "0.34"
+faer = { version = "0.24", default-features = false, features = ["std", "rayon", "sparse-linalg", "rand"] }
+ndarray = "0.17"
+num-traits = "0.2"
+num-bigint = "0.5"
+ordered-float = "5"
+approx = "0.7"
+libm = "0.2"
+# statistics
+statrs = "0.19"
+rand_distr = "0.6"
+hdrhistogram = { version = "7", default-features = false }
+# random
+rand_chacha = "0.10"
+fastrand = "2"
+getrandom = "0.4"
+uuid = { version = "1", features = ["v4"] }
+# serde and formats
+bincode = { version = "2", features = ["serde"] }
+postcard = { version = "1", features = ["alloc"] }
+rmp-serde = "1"
+toml = "1"
+csv = "1"
+serde_yaml = "0.9"
+ciborium = "0.2"
+base64 = "0.23"
+hex = "0.4"
+quick-xml = "0.42"
+url = "2"
+httparse = "1"
+byteorder = "1"
+# async
+futures = "0.3"
+async-channel = "2"
+flume = "0.12"
+futures-lite = "2"
+async-lock = "3"
+# collections
+arrayvec = "0.7"
+tinyvec = { version = "1", features = ["alloc"] }
+slab = "0.4"
+bitvec = "1"
+petgraph = "0.8"
+ringbuf = "0.6"
+heapless = "0.9"
+lru = "0.19"
+# concurrency, the kin of parking_lot
+parking_lot = "0.13"
+dashmap = "6"
+crossbeam-queue = "0.3"
+arc-swap = "1"
+spin = "0.12"
+concurrent-queue = "2"
+rtrb = "0.4"
+triple_buffer = "9"
+atomic-wait = "1"
+thread_local = "1"
+sharded-slab = "0.1"
+# network
+socket2 = "0.6"
+mio = { version = "1", features = ["os-poll", "net"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+rosc = "0.11"
+# serial
+serialport = { version = "4", default-features = false }
+# time
+chrono = "0.4"
+time = { version = "0.3", features = ["formatting"] }
+humantime = "2"
+jiff = "1"
+# logging
+log = "0.4"
+env_logger = "0.11"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+# text
+unicode-segmentation = "1"
+aho-corasick = "1"
+nom = "8"
+strsim = "0.11"
+unicode-width = "0.2"
+encoding_rs = "0.8"
+# compression and hashes
+flate2 = "1"
+crc32fast = "1"
+sha2 = "0.11"
+lz4_flex = "0.14"
+# errors, hardware
+anyhow = "1"
+num_cpus = "1"
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16
+panic = "unwind"
+incremental = false
+
+[workspace]

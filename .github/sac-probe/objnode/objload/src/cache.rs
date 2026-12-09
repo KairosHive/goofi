@@ -88,13 +88,21 @@ pub struct Linked {
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 impl Memo {
-    /// The key of a load of `files` into this process against `rt`, with the system grant's
-    /// `libraries` (their names, as the grant lists them): [`settled_key`], the address of this
-    /// runtime's tag (one load of one runtime build), and the libraries.
-    pub fn key(files: &[std::path::PathBuf], rt: &crate::Runtime, libraries: &str, now: std::time::SystemTime) -> Result<Option<String>, String> {
+    /// The key of a load of `files` into this process against `rt` under `grant`, with the system
+    /// grant's `libraries` (their names, as the grant lists them): [`settled_key`], the address of
+    /// this runtime's tag (one load of one runtime build), and where the system names bind from.
+    /// r8/K: a bounded name (`crate::bounded`) binds goofi's checked function without the system
+    /// grant and the system's own function with it, and the report asks the same classes both
+    /// ways; so whether the grant holds `system` is part of the key, and a load under the other
+    /// form misses and is linked and judged again.
+    pub fn key(files: &[std::path::PathBuf], rt: &crate::Runtime, grant: crate::caps::Caps, libraries: &str, now: std::time::SystemTime) -> Result<Option<String>, String> {
         let tag = crate::caps::runtime_tag(rt).unwrap_or_default();
         let at = rt.symbol("goofi_rt_build_tag").map_or(0, |p| p as usize);
-        Ok(settled_key(files, &tag, now)?.map(|k| format!("{k}runtime at {at:#x}\nlibraries {libraries}\n")))
+        let binds = match grant.has(crate::caps::Class::System) {
+            true => format!("the system names bind from the libraries {libraries}"),
+            false => "no system grant: the bounded names bind goofi's checked functions".to_string(),
+        };
+        Ok(settled_key(files, &tag, now)?.map(|k| format!("{k}runtime at {at:#x}\n{binds}\n")))
     }
 
     /// The image kept for `key`, when there is one: `Ok` when `grant` holds every class its

@@ -13,21 +13,39 @@
 #     with (A, R): none (none, [2.0]); parking_lot (time,stdio,system, [2.0]); rand (stdio, [2.0]);
 #     tokio (threads,environment,stdio, [2.0]). The set is that of rustc 1.100.1, the runner's:
 #     there the parking_lot node holds std's abort path (`Stderr::write`); rustc 1.97 gives
-#     `time,system`.
+#     `time,system` (r8/K: `time,stdio` and `time`; the A list below replaces the one here).
 #   [objreach: today's form, a DLL built on this machine, case C]
 #       no policy:  exit=0 :: LIBRARY :: call [1.0] -> R   (R equal to the line above)
 #       enforced:   exit=1 :: FAILED: Windows did not load ...: os error 4551
-#   [objreach: BROKEN parking_lot, grant without system] exit=0 :: REFUSED: the node asks for system
-#       (GetModuleHandleA, GetProcAddress) and the grant holds `time,stdio`
-#       r8/L, INFERENCE (from `capscan --grant` of objects cross-built with rustc 1.100.1, both
-#       Windows targets): the line goes on ". why system: probe_node -> reach::probe_node::TABLE
-#       [a table of 3 pointers] -> probe_sdk::call::<Reach> -> <Reach as Node>::process (reach) ->
-#       <RawMutex>::lock_slow (parking_lot) -> <WordLock>::lock_slow (parking_lot_core) ->
-#       <Backend>::create (parking_lot_core) -> `GetModuleHandleA`"
+#   r8/K: parking_lot no longer asks `system` (its A is `time,stdio`): GetModuleHandleA and
+#   GetProcAddress are bound to goofi's checked versions (`objload::bounded`), which answer the
+#   API set `api-ms-win-core-synch-l1-2-0.dll` and its WaitOnAddress, WakeByAddressSingle and
+#   WakeByAddressAll alone. The r7/H line "BROKEN parking_lot, grant without system" and its r8/L
+#   ". why system" text are gone; the r8/L line below keeps its "why stdio" chain. EXPECTED, INFERENCE (not run on Windows; the sets are those of the
+#   cross build with rustc 1.100.1 and `capscan`):
+#   [objreach: BROKEN parking_lot, grant without time (r8/K)] exit=0 :: REFUSED: the node asks for
+#       time (Sleep) and the grant holds `stdio`. why time: probe_node -> ... -> `Sleep` (the r8/L
+#       chain; its steps are not checked here)
+#   [objreach r8/K: bounded, input I, objects, grant none] exit=0 :: LOADED asks `none` grant `none`,
+#       ... :: call [I.0] -> R(I), with R(1) = [1.0, 1.0, 1.0, 1.0] (the lookups of parking_lot_core
+#       answer); R(2) to R(5) = [0.0, 5.0] (refused, error 5): 2 GetModuleHandleA("kernel32.dll"),
+#       3 GetProcAddress(synch, "CreateFileW"), 4 GetModuleHandleA(NULL), 5 an export by ordinal
+#   [objreach r8/K: bounded, input I, the reason on the standard error] :: goofi: the checked module
+#       lookup of a node without the system grant answers api-ms-win-core-synch-l1-2-0.dll
+#       (WaitOnAddress, WakeByAddressSingle, WakeByAddressAll) alone; it refused ...
+#   [objreach r8/K: bounded, input I, today's form, a DLL built on this machine] (the BROKEN form:
+#       the system's own lookups)
+#       no policy:  exit=0 :: LIBRARY :: call [I.0] -> [1.0, 1.0, 1.0, 1.0] for 1; [1.0, 0.0] for 2,
+#                   3 and 4; for 5 [1.0, 0.0] if kernelbase.dll exports ordinal 1, else [0.0, 127.0]
+#       enforced:   exit=1 :: FAILED: Windows did not load ...: os error 4551
+#   [objreach r8/K: bounded, input 2, objects, grant system with kernel32.dll] exit=0 :: LOADED asks
+#       `none` grant `system`, ... :: call [2.0] -> [1.0, 0.0] (under the system grant the
+#       system's own GetModuleHandleA binds, as before r8/K)
 # ---- r8/L begin: the refusal says why ----
+#   (r8/K: the grant is `time`, all that parking_lot asks but stdio, now that it asks no system)
 #   [objreach: BROKEN parking_lot, grant without stdio (r8/L: the refusal says why)] x5 exit=0 ::
 #       REFUSED: the node asks for stdio (<std::sys::stdio::windows::Stderr as
-#       core::io::write::Write>::write) and the grant holds `time,system`. why stdio: probe_node ->
+#       core::io::write::Write>::write) and the grant holds `time`. why stdio: probe_node ->
 #       reach::probe_node::TABLE [a table of 3 pointers] -> probe_sdk::call::<Reach> -> <Reach as
 #       Node>::process (reach) -> <RawMutex>::lock_slow (parking_lot) -> <Storage<ThreadData,
 #       ()>>::get_or_init_slow::<__rust_std_internal_init_fn> (std) -> <Stderr as Write>::write_fmt
@@ -41,7 +59,9 @@
 # Before r7/H every case asked `threads,environment,time,stdio,system` (the sections of all the
 # rlibs); a line that asks more than its A names a kept section to review (`capscan --imports`).
 $objreachSrc = "$here\objnode\deps\reach"
-$objreachCases = @(@('none', 'none'), @('parking_lot', 'time,stdio,system'), @('rand', 'stdio'), @('tokio', 'threads,environment,stdio'))
+# r8/K: parking_lot asks `time,stdio` (no system); dashmap (`time,stdio`) and the bound test
+# `bounded` (`none`) are added. The sets are those of rustc 1.100.1 (INFERENCE, cross build).
+$objreachCases = @(@('none', 'none'), @('parking_lot', 'time,stdio'), @('dashmap', 'time,stdio'), @('rand', 'stdio'), @('tokio', 'threads,environment,stdio'), @('bounded', 'none'))
 
 # The release machine's part: cargo builds the crates of the cases to rlibs, and each case as
 # today's DLL (the control).
@@ -53,13 +73,13 @@ function ObjReach-Prepare {
     $env:CARGO_TARGET_DIR = "$dir\t"
     $start = Get-Date
     try {
-        $json = & cargo build --release --target $triple --manifest-path "$objreachSrc\Cargo.toml" -p parking_lot -p rand -p tokio --message-format=json 2>"$dir\build.err"
-        Say "objreach: cargo build of the reach bundle (3 crates): exit=$LASTEXITCODE in $([int]((Get-Date) - $start).TotalSeconds) s"
+        $json = & cargo build --release --target $triple --manifest-path "$objreachSrc\Cargo.toml" -p parking_lot -p dashmap -p rand -p tokio -p reachdep --message-format=json 2>"$dir\build.err"
+        Say "objreach: cargo build of the reach bundle (5 crates): exit=$LASTEXITCODE in $([int]((Get-Date) - $start).TotalSeconds) s"
     } finally {
         Remove-Item Env:\RUSTFLAGS, Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
     }
     Get-Content "$dir\build.err" -Tail 3 | ForEach-Object { Say "    $_" }
-    $direct = @('parking_lot', 'rand', 'tokio')
+    $direct = @('parking_lot', 'dashmap', 'rand', 'tokio', 'reachdep')
     $externs = @()
     foreach ($line in $json) {
         if (-not $line.StartsWith('{')) { continue }
@@ -112,9 +132,23 @@ function ObjReach-Run([string]$when, [string]$hostExe, [string]$rt) {
         Five "objreach: objects + rlibs, case $c, grant: the asked classes" { & $hostExe sys 'kernel32.dll' $case[1] $rt $node 1 }
         Five "objreach: today's form, a DLL built on this machine, case $c" { & $hostExe cdylib "$dir\reach-$c.dll" 1 }
     }
-    Five 'objreach: BROKEN parking_lot, grant without system' { & $hostExe sys 'kernel32.dll' 'time,stdio' $rt "$objnode\$when-reach-parking_lot" 1 }
     # ---- r8/L begin ----
-    Five 'objreach: BROKEN parking_lot, grant without stdio (r8/L: the refusal says why)' { & $hostExe sys 'kernel32.dll' 'time,system' $rt "$objnode\$when-reach-parking_lot" 1 }
+    Five 'objreach: BROKEN parking_lot, grant without stdio (r8/L: the refusal says why)' { & $hostExe sys 'kernel32.dll' 'time' $rt "$objnode\$when-reach-parking_lot" 1 }
     # ---- r8/L end ----
+    # ---- r8/K begin: the checked GetModuleHandleA and GetProcAddress ----
+    Five 'objreach: BROKEN parking_lot, grant without time (r8/K)' { & $hostExe sys 'kernel32.dll' 'stdio' $rt "$objnode\$when-reach-parking_lot" 1 }
+    $bnode = "$objnode\$when-reach-bounded"
+    foreach ($i in 2, 3, 4, 5) {
+        Five "objreach r8/K: bounded, input $i, objects, grant none" { & $hostExe sys 'kernel32.dll' 'none' $rt $bnode $i }
+        try {
+            $said = & $hostExe sys 'kernel32.dll' 'none' $rt $bnode $i 2>&1 | Where-Object { "$_" -like 'goofi:*' } | Select-Object -First 1
+            Say "[objreach r8/K: bounded, input $i, the reason on the standard error] :: $said"
+        } catch {
+            Say "[objreach r8/K: bounded, input $i, the reason on the standard error] FAILED :: $($_ | Out-String)"
+        }
+        Five "objreach r8/K: bounded, input $i, today's form, a DLL built on this machine" { & $hostExe cdylib "$dir\reach-bounded.dll" $i }
+    }
+    Five 'objreach r8/K: bounded, input 2, objects, grant system with kernel32.dll' { & $hostExe sys 'kernel32.dll' 'system' $rt $bnode 2 }
+    # ---- r8/K end ----
 }
 # ---- r7/H end ----

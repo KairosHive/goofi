@@ -9,3 +9,7 @@ path = "lib.rs"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# r8/K: the lookups of the bound test, declared as parking_lot_core declares them.
+[target.'cfg(windows)'.dependencies]
+windows-link = "0.2"

@@ -159,6 +159,15 @@ try {
     function ObjReach-Run { }
 }
 # ---- r7/H end ----
+# ---- r8/K begin: crates a node author names, with no system grant: `ObjCrates-Prepare`, `ObjCrates-Run` ----
+try {
+    . "$here\objnode\deps\objcrates-fragment.ps1"
+} catch {
+    Say "objcrates: the fragment was not loaded: $($_ | Out-String)"
+    function ObjCrates-Prepare { }
+    function ObjCrates-Run { }
+}
+# ---- r8/K end ----
 
 # ---- r7/G begin: a node that brings its own GPU device (wgpu, DX12), under the system grant ----
 try {
@@ -337,6 +346,9 @@ panic = "unwind"
     # ---- r7/H begin ----
     try { ObjReach-Prepare } catch { Say "objreach: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r7/H end ----
+    # ---- r8/K begin ----
+    try { ObjCrates-Prepare } catch { Say "objcrates: the prepare part FAILED :: $($_ | Out-String)" }
+    # ---- r8/K end ----
     # ---- r7/F begin ----
     try { ObjC-Prepare } catch { Say "objc: the prepare part FAILED :: $($_ | Out-String)" }
     # ---- r7/F end ----
@@ -497,6 +509,9 @@ function ObjNode-Run([string]$when) {
     # ---- r7/H begin ----
     try { ObjReach-Run $when $hostExe $rt } catch { Say "objreach: the run part FAILED :: $($_ | Out-String)" }
     # ---- r7/H end ----
+    # ---- r8/K begin ----
+    try { ObjCrates-Run $when $hostExe $rt } catch { Say "objcrates: the run part FAILED :: $($_ | Out-String)" }
+    # ---- r8/K end ----
     # ---- r7/F begin ----
     try { ObjC-Run $when $hostExe $rt } catch { Say "objc: the run part FAILED :: $($_ | Out-String)" }
     # ---- r7/F end ----
