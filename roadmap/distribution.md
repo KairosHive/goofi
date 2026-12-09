@@ -252,13 +252,21 @@ The design keeps that.
   under the enforced policy, and on macOS).
 - **C code in a dependency.** The signed goofi program is the C front by its file name
   (`goofi-cc`): it refuses a step that links and starts a C compiler to compile only. rustc
-  puts the C objects into the rlib. The compiler is the machine's own where one is installed,
-  as today, else a bundled `zig cc`. Measured on Linux: zstd-sys and soxr-sys build with no
-  system tool started, the node answers the same as the gcc library, and it asks
-  `environment,time` and no `system`; libusb1-sys asks `system` and answers the same.
-  The front passes `-fno-sanitize=undefined` to zig, and `-fno-stack-protector` for Windows:
-  zig compiles a file at `-O0` with a sanitizer and a canary that gcc, clang and cl do not add,
-  and no library of the node path has their functions (measured both ways, four targets).
+  puts the C objects into the rlib. The compiler is the bundled zig (`zig cc`) on every OS,
+  always: the front reads no compiler of the machine, so the code and the bits of a node do
+  not depend on what the user has installed. The target name that zig takes for each OS and
+  processor is a table; the flags are one list for every target. Measured on Linux x64 and
+  Arm, macOS Arm, Windows x64 and Arm (seven hosted runners, 5 of 5): zstd-sys and soxr-sys
+  build, the node answers the same values on every runner, and it asks `environment,time`
+  (on Windows also `stdio`) and no `system`; libusb1-sys asks `system` (Linux, earlier run).
+  The flags, each measured both ways: `-fno-sanitize=undefined` and `-fno-stack-protector`
+  (zig compiles a file at `-O0` with a sanitizer and a canary that gcc, clang and cl do not
+  add, and no library of the node path has their functions); `-s` (zig adds debug information
+  to every object: 3 to 7 times the bytes, and the C bundle loads in 2.4 to 5.7 ms without
+  it where it took 3.7 to 8.7 ms; with `-g0` a COFF object still names a temporary path and
+  differs in each build); `-Wno-error=date-time`. The front gives zig the oldest macOS
+  version that the caller asked for in its target, because zig ignores the flag for it.
+  Speed of zig's C code against each system's own compiler: see "Open".
   Measured on macOS, Windows x64 and Windows on Arm (also under the enforced stand-in): the
   two crates build through `goofi-cc` with the signed zig (63 compiler calls, no linker, no
   build-script program), the node asks `environment,time` (on Windows also `stdio`), and the
@@ -466,8 +474,8 @@ The design keeps that.
 Loader and nodes:
 - **One path (in work).** The study's loader is three parallel loaders, one for each object
   format (about 1800 lines each), with their own plan, layout, relocation and `why`; the image
-  memo exists on Linux and macOS only; the C front takes the system compiler on Linux and zig
-  on Windows; the cases of the probe are three script sets. To do: one pipeline written once,
+  memo exists on Linux and macOS only; the cases of the probe are three script sets. (The C
+  front is one rule now.) To do: one pipeline written once,
   a format as a reader into one model, a processor as one set of patch functions, the OS as
   one small interface (memory and protection, instruction cache, unwind tables, the
   thread-local model, name lookup, page grain); one C compiler on every OS, the bundled zig;
@@ -526,8 +534,6 @@ Loader and nodes:
   1.18, and 0.96 to 0.97 on Arm (0.98 to 1.01 without it); the answers equal the library's.
   How common the pattern is (agent report, from the sources of 7 C libraries behind `-sys`
   crates): zstd alone has it on a hot path.
-  Against gcc on Linux (agent report, noisy): soxr 1.14, zstd 1.01 to 1.03; gcc objects
-  against the gcc library 1.00.
 - The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
   a chain of nodes in one child. An installer for one user must give goofi's container an entry
   in the access list of the program folder (agent inference).
@@ -579,13 +585,31 @@ Owner decisions. A recommendation is given where the study has one.
 - **The system grant.** Accept that a bundle with OS code of its own runs after one consent
   that names its system libraries, with no containment. The alternative is to refuse such
   bundles and offer `goofi_sdk::device` only.
-- **A bundled C compiler.** Ship zig as a signed component (about 100 MB for each OS as the
-  project packs it; 52 MB in an agent's reduced archive), or state that a dependency with C
-  needs a C compiler on the machine, as today. Ship no perl, cmake, NASM or make (recommended):
-  those crates have alternatives.
-- **Which C compiler where one is installed.** The machine's own, as today (two code
-  generators, the speed of today), or zig on every machine (one code generator; soxr lost
-  14 % against gcc in an agent's noisy runs).
+- **A bundled C compiler.** Ship zig as a signed component, or state that a dependency with C
+  needs a C compiler on the machine, as today. Size (agent report, from the project's
+  archives): 97 to 105 MB packed, 359 to 398 MB on disk; cut to what the front needs for its
+  own OS (the program, clang's and libc++'s headers, the libc headers of that OS): 62 to 71
+  MB packed, 203 to 279 MB on disk, and the study bundles build the same with the cut tree.
+  Licences read in the archive: zig MIT; LLVM parts Apache 2.0 with LLVM exceptions; the
+  headers glibc LGPL, Linux GPL-2.0 with the syscall note, MinGW-w64 ZPL and others, Apple
+  APSL (no APSL text in the archive): a point for a lawyer. Ship no perl, cmake, NASM or make
+  (recommended): those crates have alternatives. zig refuses the GNU spellings of `-march`
+  and `-mcpu`: a build script that passes its own fails (agent report, not fixed).
+- **The price of one C compiler.** One path and no install by the user give one bundled C
+  compiler. Against each system's own compiler it is faster on some C libraries and slower
+  on others. zig objects over the library of the system's compiler, hosted runners, 5 of 5,
+  a control of 5 % reads 1.04 to 1.06: Linux x64 (gcc) zstd 0.96 to 1.03, soxr 1.12 to 1.15;
+  Linux Arm (gcc) zstd 0.97 to 0.99, soxr 1.07 to 1.14; macOS Arm (Apple clang, one Mac)
+  zstd 0.99 to 1.02, soxr 0.96 to 0.97; Windows x64 (MSVC) zstd 1.07 to 1.25, soxr 0.82 to
+  0.94; Windows Arm zstd 0.98 to 1.01, soxr 0.82 to 0.88. The Rust part of the same node:
+  0.95 to 1.02 (1.05 on one Arm CPU kind, where two system-linked libraries with the same
+  Rust code differ as much). Causes, shown both ways: soxr on Linux is one file
+  (`fft4g32.c`), where gcc's loop vectorizer wins and no flag of clang helps; zstd on Windows
+  x64 is one line of zstd (see "Remaining"). The same zig objects in a library that the
+  system loads are as slow, so the loader is not a cause. Alternatives: the machine's own
+  compiler where one is installed (a second path; a node's speed and bits depend on the PC),
+  or C objects of common libraries prebuilt by the release with each system's compiler (a
+  second source of objects; not built).
 - **A node's own GPU device.** Allow a second device beside the engine's, or keep run-time GPU
   code to `.wgsl` shaders.
 
