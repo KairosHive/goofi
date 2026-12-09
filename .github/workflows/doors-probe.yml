@@ -5,10 +5,10 @@ name: Doors probe
 # environment refuses, a version that never becomes ready, a record that cannot be read,
 # durability, the missing BROKEN controls, one code path), and the doors with that protocol.
 #
-# The change to the prototype is .github/doors-probe/update-r12.patch. copy.sh makes three
-# copies beside the checkout: update-copy (with the round 12 patch, the tested one), update-base
-# (the round 11 protocol, the tree before the patch) and update-head (before round 11:
-# update.patch taken out).
+# The tree holds the round 12 change (merged at 752c9fa); .github/doors-probe/update-r12.patch
+# is its record. copy.sh makes three copies beside the checkout: update-copy (the tree as it
+# is, the tested one), update-base (the round 11 protocol: update-r12.patch taken out) and
+# update-head (before round 11: update.patch taken out after it).
 #
 #   cycles    the update trial 40 times as a standard account on windows-2025 (round 11)
 #   controls  on each OS: the case of the lost update against update-head and the new cases that
