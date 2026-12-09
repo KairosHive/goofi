@@ -22,11 +22,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
-        part: [parity, speed, steps, t1, first]
-        include:
-          - {os: windows-2025, part: speed-2}
-          - {os: windows-2025, part: speed-3}
+        # r13/W, the last tries for Task 1: the label `windows-2025` alone, twelve machines, to find
+        # the kind whose `directives` phase reads about 1.1 ms. The full list is in the history
+        # of this file (os: ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm,
+        # macos-latest, macos-15-intel; part: parity, speed, steps, t1, first).
+        os: [windows-2025]
+        part: [t1, t1-2, t1-3, t1-4, t1-5, t1-6, t1-7, t1-8, t1-9, t1-10, t1-11, t1-12]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:

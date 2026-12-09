@@ -12,6 +12,9 @@
 # first and its second step; a STEP line has the loader before a step as arm `old` and the loader
 # after it as arm `new`.
 #
+# The part `t1` is also the part of the tries for one kind of `windows-2025` machine (the workflow
+# then lists that label alone): its rows THREE and THREE1 are the rows of Task 1.
+#
 # The words that start a line, each followed by `run <n> | <row> | ...`:
 #   SPEED    old, new          every load and call row (part speed)
 #   THREE    three, new        the load rows (parts speed, steps and t1, Windows)
