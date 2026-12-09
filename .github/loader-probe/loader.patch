@@ -265,7 +265,7 @@ index 66e27fd..195da91 100644
  /// Everything decided before memory is mapped: the linker directives, the build tag, and what
  /// the objects ask for against `grant`. The answer is what the node asks for.
 diff --git a/objload/src/coff.rs b/objload/src/coff.rs
-index a59a45c..643ef1e 100644
+index a59a45c..e60e09a 100644
 --- a/objload/src/coff.rs
 +++ b/objload/src/coff.rs
 @@ -1,15 +1,11 @@
@@ -286,7 +286,7 @@ index a59a45c..643ef1e 100644
  
 -use crate::{a64, up, Arch, Bytes, Stats, PAGE};
 -use std::collections::{HashMap, HashSet};
-+use crate::model::{branch, Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, NAMELESS, NO, PART, REPEAT};
++use crate::model::{branch, Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, NAMELESS, NO, PART, REPEAT, RUNS};
 +use crate::{Arch, Bytes};
  
  const MACHINE_AMD64: u16 = 0x8664;
@@ -430,12 +430,13 @@ index a59a45c..643ef1e 100644
              let text = String::from_utf8_lossy(b.at(file, size)?);
              for word in text.split_whitespace() {
                  let lower = word.to_ascii_lowercase();
-@@ -173,1213 +77,157 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
+@@ -173,1213 +77,159 @@ fn parse(bytes: &[u8]) -> Result<Object<'_>, String> {
                  }
              }
          }
 -        let zone = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
 -            Zone::Skip
++        let mut marks = 0;
 +        let kind = if flags & (SCN_LNK_INFO | SCN_LNK_REMOVE | SCN_DISCARDABLE) != 0 {
 +            Kind::Skip
          } else if name == ".gehcont$y" {
@@ -445,7 +446,9 @@ index a59a45c..643ef1e 100644
 +            conts.extend(b.at(file, size)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
 +            Kind::Skip
          } else if name.starts_with(".CRT$") || name.starts_with(".ctors") || name.starts_with(".dtors") {
-             return Err(format!("the object has section `{name}`: code that runs at load or exit is refused"));
+-            return Err(format!("the object has section `{name}`: code that runs at load or exit is refused"));
++            marks |= RUNS;
++            Kind::Skip
          } else if name == ".tls" || name.starts_with(".tls$") {
 -            Zone::Tls
 +            Kind::Tls
@@ -474,7 +477,7 @@ index a59a45c..643ef1e 100644
          }
 -        sections.push(Section { name, zone, data, size, align, relocs: (reloc_at, reloc_count), at: 0, comdat: flags & SCN_LNK_COMDAT != 0, leader: None });
 +        comdat.push(flags & SCN_LNK_COMDAT != 0);
-+        sections.push(Section { name, segment: "", kind, data, size, align, flags: 0, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
++        sections.push(Section { name, segment: "", kind, data, size, align, flags: marks, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
      }
  
 +    // By symbol table index; the auxiliary records of a symbol are no symbol.
@@ -1754,7 +1757,7 @@ index a59a45c..643ef1e 100644
 +    Ok(())
  }
 diff --git a/objload/src/elf.rs b/objload/src/elf.rs
-index 4953452..d9a0017 100644
+index 4953452..14419f6 100644
 --- a/objload/src/elf.rs
 +++ b/objload/src/elf.rs
 @@ -1,27 +1,9 @@
@@ -1785,7 +1788,7 @@ index 4953452..d9a0017 100644
 -        Arch::X86_64 => PAGE,
 -    }
 -}
-+use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, NAMELESS, NO, REPEAT, RETAIN, WEAK};
++use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, NAMELESS, NO, REPEAT, RETAIN, RUNS, WEAK};
 +use crate::{Arch, Bytes, PAGE};
  
  const SHT_PROGBITS: u32 = 1;
@@ -2015,7 +2018,7 @@ index 4953452..d9a0017 100644
      let shoff = b.u64(40)? as usize;
      let (shentsize, shnum, shstrndx) = (b.u16(58)? as usize, b.u16(60)? as usize, b.u16(62)? as usize);
      if shentsize != 64 || shnum == 0 || shstrndx >= shnum {
-@@ -229,28 +97,18 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
+@@ -229,1102 +97,134 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
      }
      let names = b.u64(shoff + shstrndx * 64 + 24)? as usize;
      let mut sections: Vec<Section<'_>> = Vec::with_capacity(shnum);
@@ -2050,16 +2053,25 @@ index 4953452..d9a0017 100644
          // A note (gcc's `.note.gnu.property`: the CET marks of the object) is a word to a linker
          // that writes a program header; nothing reads it at run time, so it is not loaded.
          if flags & SHF_ALLOC != 0 && kind != SHT_NOTE {
-@@ -261,1070 +119,111 @@ fn parse(bytes: &[u8], arch: Option<Arch>) -> Result<(Object<'_>, Arch), String>
+-            if matches!(kind, SHT_INIT_ARRAY | SHT_FINI_ARRAY | SHT_PREINIT_ARRAY) || [".ctors", ".dtors", ".init", ".fini"].iter().any(|p| s.name.starts_with(p)) {
+-                return Err(format!("the object has section `{}`: code that runs at load or exit is refused", s.name));
+-            }
+-            if kind != SHT_PROGBITS && kind != SHT_NOBITS && kind != SHT_X86_64_UNWIND {
++            let runs = matches!(kind, SHT_INIT_ARRAY | SHT_FINI_ARRAY | SHT_PREINIT_ARRAY) || [".ctors", ".dtors", ".init", ".fini"].iter().any(|p| s.name.starts_with(p));
++            if !runs && kind != SHT_PROGBITS && kind != SHT_NOBITS && kind != SHT_X86_64_UNWIND {
                  return Err(format!("section `{}` has a type this linker does not load ({kind:#x})", s.name));
              }
-             if kind != SHT_NOBITS {
+-            if kind != SHT_NOBITS {
 -                b.at(s.off, s.size)?;
++            if kind != SHT_NOBITS && !runs {
 +                s.data = Some(b.at(off, size)?.into());
              }
 -            s.zone = if flags & SHF_TLS != 0 {
 -                Zone::Tls
-+            s.kind = if flags & SHF_TLS != 0 {
++            s.kind = if runs {
++                s.flags |= RUNS;
++                Kind::Skip
++            } else if flags & SHF_TLS != 0 {
 +                Kind::Tls
              } else if flags & SHF_EXECINSTR != 0 {
 -                Zone::Text
@@ -2225,9 +2237,11 @@ index 4953452..d9a0017 100644
 -            if let Some(c) = r.cie {
 -                let cie_at = moved.iter().find(|m| m.0 == c).map(|m| m.2).ok_or("an FDE before its CIE")?;
 -                new[at + 4..at + 8].copy_from_slice(&((at + 4 - cie_at) as u32).to_le_bytes());
--            }
++            if flags & SHF_GNU_RETAIN != 0 {
++                s.flags |= RETAIN;
+             }
 -            moved.push((r.start, r.len, at));
--        }
+         }
 -        relas.retain_mut(|q| match record_at_moved(&moved, q.offset) {
 -            Some(m) => {
 -                q.offset = q.offset - m.0 + m.2;
@@ -2414,10 +2428,8 @@ index 4953452..d9a0017 100644
 -                        }
 -                    }
 -                }
-+            if flags & SHF_GNU_RETAIN != 0 {
-+                s.flags |= RETAIN;
-             }
-         }
+-            }
+-        }
 -        frames.extend(parsed.into_iter().map(|(i, (r, relas))| (o, i, r, relas)));
 -    }
 -    Ok((graph, first, frames, plain))
@@ -3665,7 +3677,7 @@ index 580a312..57beb5b 100644
  pub struct Finds<F>(F);
  
 diff --git a/objload/src/macho.rs b/objload/src/macho.rs
-index 082b97b..e3ab00b 100644
+index 082b97b..7b59c1f 100644
 --- a/objload/src/macho.rs
 +++ b/objload/src/macho.rs
 @@ -1,38 +1,12 @@
@@ -3710,7 +3722,7 @@ index 082b97b..e3ab00b 100644
 -        Arch::X86_64 => 0x1000,
 -    }
 -}
-+use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, SELECTORS, WEAK};
++use crate::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, RUNS, SELECTORS, WEAK};
 +use crate::{Arch, Bytes};
  
  const MH_MAGIC_64: u32 = 0xfeed_facf;
@@ -3860,7 +3872,7 @@ index 082b97b..e3ab00b 100644
      let mut at = 32;
      for _ in 0..ncmds {
          let (cmd, size) = (b.u32(at)?, b.u32(at + 4)? as usize);
-@@ -220,49 +77,57 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
+@@ -220,49 +77,58 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
          b.at(at, size)?;
          match cmd {
              LC_SEGMENT_64 => {
@@ -3883,6 +3895,7 @@ index 082b97b..e3ab00b 100644
 -                    let zone = if flags & S_ATTR_DEBUG != 0 || seg == "__DWARF" || (seg == "__LD" && name == "__compact_unwind") || name == "__objc_imageinfo" {
 -                        Zone::Skip
 +                    let unwind = segment == "__LD" && name == "__compact_unwind";
++                    let mut marks = if flags & S_ATTR_NO_DEAD_STRIP != 0 { RETAIN } else { 0 };
 +                    let zone = if flags & S_ATTR_DEBUG != 0 || segment == "__DWARF" || unwind || name == "__objc_imageinfo" {
 +                        Kind::Skip
                      } else if matches!(name, "__objc_classlist" | "__objc_nlclslist" | "__objc_catlist" | "__objc_nlcatlist" | "__objc_protolist") {
@@ -3893,7 +3906,8 @@ index 082b97b..e3ab00b 100644
 +                        return Err(format!("the object defines Objective-C classes, categories or protocols statically (`{segment},{name}`): define them at run time"));
                      } else if matches!(kind, S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS) {
 -                        return Err(format!("the object has section `{seg},{name}`: code that runs at load or exit is refused"));
-+                        return Err(format!("the object has section `{segment},{name}`: code that runs at load or exit is refused"));
++                        marks |= RUNS;
++                        Kind::Skip
                      } else if matches!(kind, S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL) {
 -                        Zone::Tls
 +                        Kind::Tls
@@ -3925,7 +3939,6 @@ index 082b97b..e3ab00b 100644
 +                    if unwind {
 +                        compact = Some(whole.len());
 +                    }
-+                    let mut marks = if flags & S_ATTR_NO_DEAD_STRIP != 0 { RETAIN } else { 0 };
 +                    if name == "__objc_selrefs" {
 +                        marks |= SELECTORS;
 +                    }
@@ -3938,7 +3951,7 @@ index 082b97b..e3ab00b 100644
                  }
              }
              LC_SYMTAB => symtab = Some((b.u32(at + 8)? as usize, b.u32(at + 12)? as usize, b.u32(at + 16)? as usize, b.u32(at + 20)? as usize)),
-@@ -273,7 +138,8 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
+@@ -273,7 +139,8 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
      // An empty codegen unit has no symbol table.
      let (symoff, nsyms, stroff, strsize) = symtab.unwrap_or((0, 0, 0, 0));
      b.at(stroff, strsize)?;
@@ -3948,7 +3961,7 @@ index 082b97b..e3ab00b 100644
      for i in 0..nsyms {
          let s = symoff + i * 16;
          let (strx, kind, sect, desc, value) = (b.u32(s)? as usize, b.u8(s + 4)?, b.u8(s + 5)? as usize, b.u16(s + 6)?, b.u64(s + 8)?);
-@@ -281,1351 +147,234 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
+@@ -281,1351 +148,234 @@ fn parse(bytes: &[u8]) -> Result<(Object<'_>, Arch), String> {
              return Err(format!("symbol {i} has a name outside the string table"));
          }
          if kind & N_STAB == 0 && kind & N_TYPE == N_SECT {
@@ -5500,10 +5513,10 @@ index 082b97b..e3ab00b 100644
  }
 diff --git a/objload/src/model.rs b/objload/src/model.rs
 new file mode 100644
-index 0000000..6318d57
+index 0000000..a5abbd2
 --- /dev/null
 +++ b/objload/src/model.rs
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,351 @@
 +//! The one model of a relocatable object. A reader (`elf`, `coff`, `macho`) turns the bytes of
 +//! its format into this model and does nothing else; `plan` does the rest once, for every
 +//! format: which sections live, where they lie, what each relocation writes.
@@ -5627,6 +5640,9 @@ index 0000000..6318d57
 +pub(crate) const RETAIN: u8 = 1;
 +/// Section flag: each 8-byte slot points at a selector's name and takes the selector.
 +pub(crate) const SELECTORS: u8 = 2;
++/// Section flag: code, or pointers to code, that a system's loader runs with no call (a
++/// constructor, a destructor). The section is not loaded: the plan refuses the object.
++pub(crate) const RUNS: u8 = 4;
 +
 +pub(crate) struct Section<'a> {
 +    pub name: &'a str,
@@ -6275,10 +6291,10 @@ index 62144da..86ffa14 100644
  /// The registered unwind table of one image and its `catch` continuation addresses.
 diff --git a/objload/src/plan.rs b/objload/src/plan.rs
 new file mode 100644
-index 0000000..1d6c980
+index 0000000..ccd1cb5
 --- /dev/null
 +++ b/objload/src/plan.rs
-@@ -0,0 +1,2016 @@
+@@ -0,0 +1,2024 @@
 +//! The one pipeline from the objects of a crate to the bytes of its image, for every format:
 +//! bind the names ([`Plan::new`]: one duplicate rule), keep what the entries reach (one reach
 +//! graph), lay the kept sections out (one layout), and apply the relocations for an address
@@ -6297,7 +6313,7 @@ index 0000000..1d6c980
 +use crate::frames::{self, Record};
 +use crate::image::{Linked, Tables};
 +use crate::link::{Block, Host, Var};
-+use crate::model::{self, Def, Fix, Format, Kind, Object, Own, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, SELECTORS, WEAK};
++use crate::model::{self, Def, Fix, Format, Kind, Object, Own, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, RUNS, SELECTORS, WEAK};
 +use crate::reach::{Graph, Via};
 +use crate::{a64, up, Arch, Buf, Map, Stats};
 +
@@ -6646,11 +6662,19 @@ index 0000000..1d6c980
 +/// object whether it names the runtime build tag.
 +type Parsed<'a> = (Vec<Object<'a>>, Vec<usize>, Map<&'a str, (u32, u32)>, Vec<bool>);
 +
++/// The one rule on code that runs with no call, for every format: the object is refused.
++fn no_constructor(object: Object) -> Result<Object, String> {
++    match object.sections.iter().find(|s| s.flags & RUNS != 0) {
++        Some(s) => Err(format!("the object has section `{}`: code that runs at load or exit is refused", s.title())),
++        None => Ok(object),
++    }
++}
++
 +/// Read the objects and bind the global names. The one duplicate rule: a name defined twice
 +/// is refused, as a linker refuses it (two crates that claim one symbol, or one crate given
 +/// twice), unless one of the two definitions may repeat; then the first is the one kept.
 +fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
-+    let objects = files.iter().map(|f| model::read(f)).collect::<Result<Vec<_>, _>>()?;
++    let objects = files.iter().map(|f| model::read(f).and_then(no_constructor)).collect::<Result<Vec<_>, _>>()?;
 +    crate::profile::lap("parse");
 +    let head = objects.first().ok_or("no object")?;
 +    if objects.iter().any(|o| o.arch != head.arch || o.format != head.format) {
