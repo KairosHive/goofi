@@ -119,5 +119,11 @@ if [ "$part" = parity ]; then
     fi
 fi
 if [ "$part" = speed ] && [ $have_new = 1 ]; then
+    # The proposed loader before its last step, when prev.patch says it: sources alone.
+    if [ -s "$here/prev.patch" ]; then
+        cp -R "$root/.github/sac-probe/objnode" "$w/prev"
+        (cd "$w/prev" && git apply --whitespace=nowarn "$here/prev.patch")
+        echo "patch: prev: git apply prev.patch exit=$?"
+    fi
     . "$here/speed.sh"
 fi

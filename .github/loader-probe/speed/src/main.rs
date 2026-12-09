@@ -21,6 +21,7 @@
 //!
 //! One line for each arm: `SPEED <row> | <arm> | median <n> | min <n> | max <n> | <unit> | ...`,
 //! then `SPEED <row> | new/old <ratio> | old again/old <ratio> | ...`.
+//! A load row says the page faults of one load as well (0: the system does not count them).
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,42 @@ fn inputs(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 type Laps = Vec<(&'static str, Duration)>;
+
+/// The page faults of this process so far, 0 when the system does not say: the faults of a load
+/// are the pages it touched for the first time.
+#[cfg(windows)]
+fn faults() -> u64 {
+    /// PROCESS_MEMORY_COUNTERS.
+    #[repr(C)]
+    struct Counters {
+        cb: u32,
+        faults: u32,
+        rest: [usize; 8],
+    }
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, faults: 0, rest: [0; 8] };
+    // SAFETY: the structure has the layout and the size the call is told.
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } == 0 {
+        return 0;
+    }
+    c.faults as u64
+}
+
+#[cfg(unix)]
+fn faults() -> u64 {
+    extern "C" {
+        fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
+    }
+    let mut usage = [0i64; 18];
+    // SAFETY: `struct rusage` of a 64-bit Linux or macOS is 18 words; word 8 is `ru_minflt`.
+    if unsafe { getrusage(0, &mut usage) } != 0 {
+        return 0;
+    }
+    usage[8] as u64
+}
 
 /// What the rows need of a loader, the same for both.
 trait Loader {
@@ -164,17 +201,23 @@ fn load_row(label: &str, dir: &str, grant: &str, libs: &str, rounds: usize, phas
     new.libraries(libs, &files)?;
     // arm, the samples of the whole, the samples of each phase.
     let mut arms: Vec<(&str, Vec<f64>, Vec<(&'static str, Vec<f64>)>)> = ["old", "new", "old again", "new again"].into_iter().map(|arm| (arm, Vec::new(), Vec::new())).collect();
+    // The page faults of each load of an arm.
+    let mut touched: Vec<Vec<f64>> = vec![Vec::new(); arms.len()];
     // One load of each first, not counted: the pages of the files and the first use of each path.
     for round in 0..rounds + 1 {
         for k in 0..arms.len() {
             let a = (k + round) % arms.len();
+            let before = faults();
             let (took, laps, _) = match arms[a].0 {
                 "new" | "new again" => new.load(&slices, grant, phases)?,
                 _ => old.load(&slices, grant, phases)?,
             };
+            let after = faults();
             if round == 0 {
                 continue;
             }
+            // The counter of Windows has 32 bits.
+            touched[a].push((after.wrapping_sub(before) & 0xffff_ffff) as f64);
             arms[a].1.push(took.as_secs_f64() * 1e3);
             for (phase, d) in laps {
                 match arms[a].2.iter_mut().find(|p| p.0 == phase) {
@@ -187,9 +230,10 @@ fn load_row(label: &str, dir: &str, grant: &str, libs: &str, rounds: usize, phas
         old.images.clear();
         new.images.clear();
     }
-    for (arm, samples, phases) in &arms {
+    for ((arm, samples, phases), touched) in arms.iter().zip(&touched) {
         let split: Vec<String> = phases.iter().map(|(p, s)| format!("{p} {:.3}", median(s.clone()))).collect();
-        line(&row, arm, samples, "ms", &format!(" | {} objects | phases (medians): {}", objects.len(), split.join(", ")));
+        let (low, high) = (touched.iter().cloned().fold(f64::INFINITY, f64::min), touched.iter().cloned().fold(0.0, f64::max));
+        line(&row, arm, samples, "ms", &format!(" | {} objects | phases (medians): {} | page faults of a load: median {}, min {low}, max {high}", objects.len(), split.join(", "), median(touched.clone())));
     }
     verdict(&row, &arms.iter().map(|a| (a.0, a.1.clone())).collect::<Vec<_>>());
     Ok(())

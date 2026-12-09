@@ -5512,10 +5512,10 @@ index 082b97b..3800c39 100644
  }
 diff --git a/objload/src/model.rs b/objload/src/model.rs
 new file mode 100644
-index 0000000..2dff46f
+index 0000000..018444a
 --- /dev/null
 +++ b/objload/src/model.rs
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,351 @@
 +//! The one model of a relocatable object. A reader (`elf`, `coff`, `macho`) turns the bytes of
 +//! its format into this model and does nothing else; `plan` does the rest once, for every
 +//! format: which sections live, where they lie, what each relocation writes.
@@ -5650,8 +5650,7 @@ index 0000000..2dff46f
 +    pub size: usize,
 +    pub align: usize,
 +    pub flags: u8,
-+    /// The reader's: where the relocation records are and how many (ELF: the index of the
-+    /// relocation section, and 1 when there is one).
++    /// Where the reader finds the relocation records, and how many there are.
 +    pub rel: (usize, usize),
 +    /// Mach-O: the address in the object's own address space. 0 elsewhere.
 +    pub addr: u64,
@@ -6291,10 +6290,10 @@ index 62144da..86ffa14 100644
  /// The registered unwind table of one image and its `catch` continuation addresses.
 diff --git a/objload/src/plan.rs b/objload/src/plan.rs
 new file mode 100644
-index 0000000..a1dcc7f
+index 0000000..418caec
 --- /dev/null
 +++ b/objload/src/plan.rs
-@@ -0,0 +1,2024 @@
+@@ -0,0 +1,2030 @@
 +//! The one pipeline from the objects of a crate to the bytes of its image, for every format:
 +//! bind the names ([`Plan::new`]: one duplicate rule), keep what the entries reach (one reach
 +//! graph), lay the kept sections out (one layout), and apply the relocations for an address
@@ -6505,6 +6504,8 @@ index 0000000..a1dcc7f
 +        Target::Section(s) => Some(first[o] + s as usize),
 +        Target::Symbol(i) => home(objects, first, globals, o, i as usize),
 +    };
++    // The relocation records of the sections the mark can keep.
++    let mut most = 0;
 +    for (o, object) in objects.iter().enumerate() {
 +        let (base, format) = (first[o], object.format);
 +        // An outside name a relocation names: undefined here and in every object.
@@ -6533,6 +6534,7 @@ index 0000000..a1dcc7f
 +        }
 +        for (i, s) in object.sections.iter().enumerate().filter(|(_, s)| s.kind != Kind::Skip) {
 +            let g = base + i;
++            most += s.rel.1;
 +            if s.flags & RETAIN != 0 {
 +                reach.graph.root(g);
 +            }
@@ -6655,6 +6657,9 @@ index 0000000..a1dcc7f
 +            }
 +        }
 +    }
++    // Room for all of them in the one list now, when the system has it: a list that grows is
++    // copied at each step, into memory the system hands out anew.
++    let _ = reach.read.try_reserve(most.saturating_sub(reach.read.len()));
 +    Ok(reach)
 +}
 +
