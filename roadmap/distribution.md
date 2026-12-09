@@ -337,12 +337,29 @@ The design keeps that.
 - Windows: a per-user Inno Setup installer (`PrivilegesRequired=lowest`, into
   `%LOCALAPPDATA%\Programs\goofi`), signed through Inno's `SignTool` hook (measured: with only
   the outer file signed it fails), published on the release page and as a winget manifest with
-  `RequireExplicitUpgrade: true`.
+  `RequireExplicitUpgrade: true`. Measured with a prototype on both hosted runners, 5 of 5:
+  install, serve, button update and uninstall, with no change in a machine-wide place, from a
+  token whose Administrators group is deny-only. The updater writes `DisplayVersion` under
+  HKCU; without it winget lists the old version and installs over the running one.
+- winget, measured with a local manifest: 5 of 5 on the x64 runner (winget 1.11), where the
+  test needs two settings that a user of the community source never needs. 0 of 5 on the Arm
+  runner (winget 1.30): winget marks the download as from the Internet, and the start of an
+  unsigned installer with that mark does not return on a runner (5 of 5 on both).
 - Linux: `install.sh` from the release page (the rustup and uv pattern). It checks the launcher
   archive against a SHA-256 that the script carries, installs into `~/.local/lib/goofi`, links
-  `~/.local/bin/goofi` and changes no shell profile.
-- macOS: a signed and notarized `Goofi.app` in a disk image, and a Homebrew cask with
-  `auto_updates true`. The unit of update is the app, with the toolchain and interpreters inside.
+  `~/.local/bin/goofi` and changes no shell profile. Measured with a prototype, 5 of 5, as a
+  user with no sudo right on Ubuntu, Debian, Fedora, Arch and openSUSE. glibc only: on Alpine
+  the script refuses with a message. No other Linux door: Flatpak and AppImage need a runtime
+  of their own or a sandbox that takes device access away, and a package repository needs root.
+- macOS: a signed and notarized `Goofi.app` in a disk image. A user who is not an
+  administrator copies it into `~/Applications` (measured with an ad hoc app, 5 of 5).
+  Homebrew: a cask in goofi's own tap. The main cask repository does not take goofi now (its
+  notability rule), and a user who is not an administrator cannot run the administrator's
+  Homebrew (measured).
+- macOS, measured with a prototype: an update that writes into the bundle makes the seal of
+  the bundle invalid, and `brew upgrade` replaces an app that updated itself, also with
+  `auto_updates true`. So the bundle holds a fixed launcher, and the version trees are in the
+  user's folder outside it.
 - Start from an icon: `goofi open` starts the server with no console if none runs, waits for
   ready and opens the default browser. A "Quit goofi" op ends the server. `goofi` and
   `goofi serve` still only print the URL.
@@ -431,10 +448,11 @@ The design keeps that.
 Loader and nodes:
 - The memory functions on Windows: measured with the `vcruntime140.dll` of System32. To show:
   the copy beside the program, loaded under the policy.
-- Runs that are written and not read yet: the bounded names and seven crate cases on Windows
-  and macOS; the check that every C name the gate allows has an address or a stated reason, on
-  Windows after its correction (it passes on Linux and macOS; on Windows it found one stale
-  row, `rust_eh_personality`, which std of the MSVC targets defines).
+- Runs that are written and not read yet: the bounded names inside a bundle on Windows (the
+  reach lines of the probe). Read: the crate cases load with no `system` grant and answer as
+  today's library, 5 of 5, on macOS (seven cases) and on Windows x64 and Arm under both
+  policy stages (seven cases); the check that every C name the gate allows has an address or
+  a stated reason passes on Linux, macOS and Windows.
 - Crates that still ask `system`: socket2 and mio (sockets and the poll of the system), a
   serial port crate on macOS and Windows (a device crate; the device grant is its place),
   console colours on Windows (env_logger), libc++'s atomic wait and `sysctl` on macOS (faer,
@@ -457,13 +475,18 @@ Loader and nodes:
   one table for the process removes that from every later load. The shared image needs an
   owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45 ms more
   than a load, for the chain (Linux, noisy).
-- **C code on Windows x64 is slower from zig than from MSVC.** The front always uses zig, also
-  where MSVC is installed. Measured against today's MSVC library on the hosted runners, three
-  runs of two passes: zstd on x64 1.03 to 1.16 (over the 5 % line in 5 of 6 passes); zstd on
-  Arm 0.99 to 1.02; soxr 0.84 to 0.97 on x64 and 0.82 to 0.88 on Arm. Values: equal in every
-  bit on x64; on Arm zstd equal in every bit and soxr within rounding (largest difference
-  5.4e-7 of the peak). The cause is not known. In work: find it, and use the machine's own
-  `cl.exe` where MSVC is installed (MSVC objects linked in memory), as on Linux and macOS.
+- **C code on Windows x64 is slower from zig than from MSVC.** Measured against today's MSVC
+  library on the hosted runners, all forms in one process, 5 of 5 runs on two x64 jobs: zstd
+  from zig objects 1.08 to 1.21; the same sources from `cl.exe` objects linked in memory 0.97
+  to 1.03; from clang-cl objects 0.95 to 1.03. Arm: zstd from zig 0.99 to 1.00. soxr from zig
+  is faster than the MSVC library on both (0.78 to 0.95 and 0.86 to 0.88). Values: equal in
+  every bit on x64; on Arm zstd equal in every bit and soxr within rounding (largest
+  difference 5.4e-7 of the peak). Agent report: the same zig objects in a DLL are as slow, so
+  the loader is not the cause. clang reaches MSVC; zig's call of clang does not. Measured: zig
+  gives clang `-O2` for each of `-O1`, `-O2` and `-O3`, and keeps frame pointers; not shown
+  that this is the cause. Rejected: the machine's `cl.exe` where MSVC is installed. A user
+  with no Visual Studio still gets the slow code, and a node's bits and speed would depend on
+  the PC. In work: one rule for every user, the bundled zig, with a call that reaches 1.05.
   Against gcc on Linux (agent report, noisy): soxr 1.14, zstd 1.01 to 1.03; gcc objects
   against the gcc library 1.00.
 - The contained child: its speed on Windows; a run as a normal Linux user; the device plane and
@@ -491,7 +514,10 @@ Release and install:
 - The refusal message for VST3, ASIO and Python imports; a fixture under the stand-in.
 - The `goofi-devices` rule and packages; a VM test with a seat session.
 - `goofi open`, the GUI-subsystem entry on Windows, the `.desktop` file, the Quit op.
-- winget and Homebrew cask tests in hosted CI; an offline install and an uninstall test.
+- Install doors, in work: why `open` of the prototype app fails on the hosted Mac; the
+  launcher with the trees outside the bundle (seal valid after an update, `brew upgrade`
+  harmless); the Windows cycle from a real standard account; the cause of the winget result
+  on Arm. An offline install test.
 - Firefox and WebKit projects in the e2e suite.
 - Check the ASIO licence statement in `audio-engine.md`: an agent reports that the ASIO SDK has
   a GPLv3 option since 2025-10-15.
@@ -562,6 +588,10 @@ Owner decisions. A recommendation is given where the study has one.
 - Agent reports on the round of 2026-12-09 that the lead did not run again: the class sets of
   the 86 crates outside Linux x86-64 and with rustc 1.100.1, the survey of 30 `-sys` crates, the
   ABI comparison of MinGW and MSVC objects, every speed row of the C and GPU nodes, link times.
+- The install doors with goofi itself. The probe installs a small stand-in program with the
+  same launcher, trees and update ops, not the real release with its toolchain.
+- An install from the winget community source, a Developer ID app, a cask from a real tap, a
+  real standard account on Windows (the test token keeps High integrity).
 - A run of the contained child as a normal Linux user (every run was as root).
 - A real 16 KiB or 64 KiB AArch64 Linux kernel (qemu does not enforce the page size).
 - Agent reports that the lead did not run again: the device API prototype, the trust gate
