@@ -8,6 +8,9 @@ name = "probe-buildbundle"
 version = "0.1.0"
 edition = "2021"
 publish = false
+# The node file is `Build.rs`. On a file system that ignores case (Windows, macOS) cargo would
+# take it for the package's build script `build.rs`.
+build = false
 
 [lib]
 path = "lib.rs"

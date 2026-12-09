@@ -408,6 +408,11 @@ open(f"{d}/externs.txt", "w").write("\n".join(ext) + "\n")
 PY
 objsysext=()
 while read -r objline; do [ -n "$objline" ] && objsysext+=("$objline"); done <"$objsysdir/externs.txt"
+if [ "${#objsysext[@]}" -eq 0 ]; then
+    say "objsys: no rlib of the device bundle was found; the device lines are skipped. $(cargo -V); compiler-artifact messages: $(grep -c '"reason":"compiler-artifact"' "$objsysdir/cargo.json"); the start of cargo's output:"
+    head -12 "$objsysdir/build.err"
+    grep -o '"filenames":\[[^]]*\]' "$objsysdir/cargo.json" | head -3
+else
 say "objsys: $(ls "$objsysdir"/rlibs/*.rlib | wc -l | tr -d ' ') rlibs, externs: ${objsysext[*]}"
 sed -e "s/probe_rt_tag_BUILD/$objtag/" -e "s|#\[path = \"Sys.rs\"\]|#[path = \"$objsyssrc/Sys.rs\"]|" "$objsyssrc/sys_wrap.rs" >"$objsysdir/sys_wrap.rs"
 sed -e "s|#\[path = \"Sys.rs\"\]|#[path = \"$objsyssrc/Sys.rs\"]|" "$objsyssrc/sys_cdylib.rs" >"$objsysdir/sys_cdylib.rs"
@@ -434,6 +439,7 @@ export OBJSYS_LIB="$objsysdir/sys-control.dylib"
 five 'objsys jit: BROKEN the dependency opens a library of the user (checked dlopen)' "$h" sys "$objsyslibs" "$objsysgrant" "$objrt" "$objsysdir/node" 7
 five 'objsys linker: the same in today'"'"'s form' "$objdir/objhost-linker" cdylib "$objsysdir/sys-control.dylib" 7
 unset OBJSYS_LIB
+fi
 # ---- r6/C end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
