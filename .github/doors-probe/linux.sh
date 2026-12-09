@@ -418,8 +418,12 @@ except Exception: print(0)'; }
 		asd /usr/bin:/bin 'dunstctl history-clear'
 		click "$uhome/probe/no-opener"
 		c="$c; click with no xdg-open: serves $(serves 1.0.0)"
-		for _ in $(seq 1 60); do asd /usr/bin:/bin 'dunstctl history' | grep -q 'Open http://127.0.0.1:8700/' && break; sleep 0.25; done
+		# A notice with no time limit stays on the screen; the history holds it once it is closed.
+		for _ in $(seq 1 60); do [ "$(asd /usr/bin:/bin 'dunstctl count displayed')" -ge 1 ] 2>/dev/null && break; sleep 0.25; done
+		c="$c, notices on the screen $(asd /usr/bin:/bin 'dunstctl count displayed')"
+		asd /usr/bin:/bin 'dunstctl close-all'
 		c="$c, the notice names the URL $(asd /usr/bin:/bin 'dunstctl history' | grep -c 'Open http://127.0.0.1:8700/ in your browser') time"
+		[ "$1" = 1 ] && sed 's/^/      goofi said: /' "$uhome/probe/gio.log" | tail -4 >&2
 		c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
 		as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
 		c="$c; uninstall exit=$? entry=$([ -e "$entry" ] && echo present || echo absent) icon=$([ -e "$uhome/.local/lib/goofi/goofi.svg" ] && echo present || echo absent)"
@@ -427,7 +431,7 @@ except Exception: print(0)'; }
 		echo "$c"
 	}
 	five 'the icon of the application list: validate, click, a second click, update and back, Quit, goofi quit, no browser' icon
-	must 'install exit=0 validate: exit=0 1 Exec line, 1 Terminal=false, icon=file; click: serves 1\.0\.0 console=none page read 1; second click: page read 2, launchers 1; button: check=available apply=True, serves 2\.0\.0; rollback=True, serves 1\.0\.0; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; goofi quit: True, gone; click with no xdg-open: serves 1\.0\.0, the notice names the URL 1 time; Quit: True, gone; uninstall exit=0 entry=absent icon=absent$'
+	must 'install exit=0 validate: exit=0 1 Exec line, 1 Terminal=false, icon=file; click: serves 1\.0\.0 console=none page read 1; second click: page read 2, launchers 1; button: check=available apply=True, serves 2\.0\.0; rollback=True, serves 1\.0\.0; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; goofi quit: True, gone; click with no xdg-open: serves 1\.0\.0, notices on the screen 1, the notice names the URL 1 time; Quit: True, gone; uninstall exit=0 entry=absent icon=absent$'
 	# BROKEN: an entry that names a terminal value the specification does not know and a quote
 	# that is not closed; an entry whose Exec has no `open` serves, but no page opens.
 	bad_entry() {
