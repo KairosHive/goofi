@@ -8,20 +8,15 @@
 # medians to that DLL. A control form is the same DLL with 5 % more work (input n+1 of n = 20):
 # a ratio is believed only when the control reads 1.04 to 1.06 in the same run.
 #
-# Forms (the part names which are built):
+# Forms:
 #   lib        today's form: plain cargo, MSVC cl.exe and link.exe, +crt-static
 #   lib2       a copy of the same DLL file (A/A: the ratio must be 1.00)
+#   obj-msvc   wrapped cargo, goofi-cc with the machine's cl.exe (OBJHOST_CC_MODE=msvc), in memory
+#   obj-auto   wrapped cargo, goofi-cc in its default mode (it takes cl.exe where MSVC is installed)
 #   obj-zig    today's object form: wrapped cargo, goofi-cc with zig, linked in memory
-#   dll-zig    the zig objects of the same flags linked into a DLL by rust-lld (no loader)
-#   lib-lld    today's form linked by rust-lld (the control of dll-zig: the same linker)
-#   dll-clangcl  plain cargo with CC=clang-cl (the runner's LLVM)
-#   obj-msvc   wrapped cargo, goofi-cc with the machine's cl.exe, linked in memory
-#   obj-clangcl  wrapped cargo, goofi-cc with clang-cl, linked in memory
-#   obj-zig-nofp     zig with -fomit-frame-pointer (zig's default is -mframe-pointer=all on x86-64)
-#   obj-zig-msvcabi  zig with the msvc triple (OBJHOST_CC_WINABI=msvc: MinGW headers, no _MSC_VER)
-#   obj-zig-nobmi2   zig with -DDYNAMIC_BMI2=0 (zstd's run-time BMI2 dispatch, on for GNU C alone)
-#   obj-clangcl-fp   clang-cl with frame pointers (-fno-omit-frame-pointer)
-# -Part names the job only: each job builds and times every form, on a machine of its own.
+#   obj-clangcl  wrapped cargo, goofi-cc with clang-cl (the runner's LLVM; x64 only)
+# Earlier runs (48258434283, 48259840362) measured the zig variants, dll-zig and lib-lld.
+# -Part names the job: a and b on two x64 machines, arm on Windows on Arm.
 param([string]$Part = 'a')
 
 $ErrorActionPreference = 'Continue'
@@ -38,6 +33,9 @@ function Prep {
     New-Item -ItemType Directory -Force $w, $bin, "$w\sdk", "$w\pm", "$w\dl" | Out-Null
     & auditpol.exe /set /subcategory:"Process Creation" /success:enable | Out-Null
     Say "process audit: auditpol exit=$LASTEXITCODE"
+    # The command line of each started program in its 4688 event: which call started a linker.
+    & reg.exe add 'HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System\Audit' /v ProcessCreationIncludeCmdLine_Enabled /t REG_DWORD /d 1 /f | Out-Null
+    Say "process audit command lines: reg exit=$LASTEXITCODE"
     $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1)
     Say "machine: $($cpu.Name), $($cpu.NumberOfLogicalProcessors) logical processors; $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
     Copy-Item "$root\.github\sac-probe\objnode" $on -Recurse -Force
@@ -101,7 +99,7 @@ function Front-Env([string]$name, [string]$mode, [string]$cflags, [string]$winab
     $env:AR = "$zig lib"
     $env:OBJHOST_CC_ZIG = $zig
     $env:OBJHOST_CC_LOG = "$w\$name.cc.log"
-    $env:OBJHOST_CC_MODE = $mode
+    if ($mode) { $env:OBJHOST_CC_MODE = $mode }
     # cargo's `cc` crate puts CFLAGS after its own flags, for every compiler.
     if ($cflags) { $env:CFLAGS = $cflags }
     if ($winabi) { $env:OBJHOST_CC_WINABI = $winabi }
@@ -147,13 +145,22 @@ function Started([datetime]$since) {
     Start-Sleep -Seconds 2
     $found = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688; StartTime = $since } -ErrorAction SilentlyContinue)
     if (-not $found.Count) { return 'programs started: no 4688 event' }
-    $names = foreach ($e in $found) {
+    $linker = '^(link|lld-link|rust-lld|ld|ld\.lld)\.exe$'
+    $names = @()
+    $links = @()
+    foreach ($e in $found) {
         $data = @{}
         foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $data[$d.Name] = $d.'#text' }
-        Split-Path -Leaf ([string]$data['NewProcessName'])
+        $leaf = Split-Path -Leaf ([string]$data['NewProcessName'])
+        $names += $leaf
+        if ($leaf -match $linker) {
+            $cmd = ([string]$data['CommandLine']) -replace '\s+', ' '
+            if ($cmd.Length -gt 300) { $cmd = $cmd.Substring(0, 300) + ' ...' }
+            $links += "$leaf from $(Split-Path -Leaf ([string]$data['ParentProcessName'])): $cmd"
+        }
     }
     $groups = $names | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Name) $($_.Count)" }
-    "programs started: $($groups -join ', '); a linker $(@($names | Where-Object { $_ -match '^(link|lld-link|rust-lld|ld|ld\.lld)\.exe$' }).Count)"
+    "programs started: $($groups -join ', '); a linker $($links.Count)$(if ($links) { ' (' + ($links -join ' | ') + ')' })"
 }
 
 # Plain cargo and link.exe: a DLL (`$w\$name\release\probe_cbundle.dll`). `$cc`: none (cargo's
@@ -196,27 +203,29 @@ function Xbench([string]$row, [string]$in, [string]$control, [string[]]$forms) {
 Prep
 Build-Lib 'lib' ''
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
-$forms = @('obj-msvc', 'obj-zig', 'obj-zig-nofp', 'obj-zig-msvcabi', 'obj-zig-nobmi2', 'obj-clangcl', 'obj-clangcl-fp', 'dll-zig', 'lib-lld')
+# obj-auto: the front's default (no OBJHOST_CC_MODE), which takes cl.exe where MSVC is installed.
+$forms = @('obj-msvc', 'obj-auto', 'obj-zig')
+if ($Part -ne 'arm') { $forms += 'obj-clangcl' }
 foreach ($f in $forms) {
     switch ($f) {
         'obj-msvc' { Build-Obj $f 'msvc' '' '' }
+        'obj-auto' { Build-Obj $f '' '' '' }
         'obj-zig' { Build-Obj $f 'zig' '' '' }
-        'obj-zig-nofp' { Build-Obj $f 'zig' '-fomit-frame-pointer' '' }
-        'obj-zig-msvcabi' { Build-Obj $f 'zig' '' 'msvc' }
-        'obj-zig-nobmi2' { Build-Obj $f 'zig' '-DDYNAMIC_BMI2=0' '' }
         'obj-clangcl' { Build-Obj $f 'clang-cl' '' '' }
-        'obj-clangcl-fp' { Build-Obj $f 'clang-cl' '/clang:-fno-omit-frame-pointer' '' }
-        'dll-zig' { Build-Lib $f 'zig' $true }
-        'lib-lld' { Build-Lib $f '' $true }
     }
 }
 # Where the C names of the objects bind (the runtime's lend or a DLL of Windows).
-& "$bin\objhost.exe" names "$bin\probe_rt.dll" list 2>&1 | Select-String -Pattern '^(memcpy|memmove|memset|malloc|calloc|free|realloc|__chkstk|___chkstk_ms|__security_cookie|__security_check_cookie|__GSHandlerCheck) ' | ForEach-Object { Say "binds: $_" }
+& "$bin\objhost.exe" names "$bin\probe_rt.dll" list 2>&1 | Select-String -Pattern '^(memcpy|memmove|memset|malloc|calloc|free|realloc|__chkstk|___chkstk_ms|__security_cookie|__security_check_cookie|__GSHandlerCheck|__report_rangecheckfailure|__isa_available|fprintf) ' | ForEach-Object { Say "binds: $_" }
+Say "names: $(& "$bin\objhost.exe" names "$bin\probe_rt.dll" 2>&1)"
 foreach ($f in $forms) {
     if (Test-Path "$w\$f-node") {
         $o = @(Get-ChildItem "$w\$f-node" -File)
         Say "[node $f] $($o.Count) files, $(($o | Measure-Object Length -Sum).Sum) bytes"
     }
+}
+# The compiler each front build ran (the front's log: mode and program).
+foreach ($f in $forms) {
+    Get-Content "$w\$f.cc.log" -ErrorAction SilentlyContinue | Sort-Object -Unique | ForEach-Object { Say "[cc $f] $_" }
 }
 Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' $forms
 Xbench 'zstd one context 8,20 (control 8,21)' '8,20' '8,21' $forms
