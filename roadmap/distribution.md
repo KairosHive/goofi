@@ -453,10 +453,10 @@ Loader and nodes:
   the wgpu bundle is still about 0.1 s on Linux, 126 to 155 ms on the hosted Mac and 113 to
   171 ms on the Windows runners, where today's library opens in 3 to 8 ms). A second use of
   the image takes 1 to 3 ms on macOS; Windows keeps no memo and pays the whole load again. On
-  Windows 44 to 64 ms of each load read the export tables of the granted libraries: one table
-  for the process removes that from every later load. The shared
-  image needs an owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45
-  ms more than a load, for the chain (Linux, noisy).
+  Windows 44 to 64 ms of each load open the granted libraries and read their export tables:
+  one table for the process removes that from every later load. The shared image needs an
+  owner in goofi (the build's `Ready`) and a `Send` form. A refusal costs 25 to 45 ms more
+  than a load, for the chain (Linux, noisy).
 - **C code on Windows x64 is slower from zig than from MSVC.** The front always uses zig, also
   where MSVC is installed. Measured against today's MSVC library on the hosted runners, three
   runs of two passes: zstd on x64 1.03 to 1.16 (over the 5 % line in 5 of 6 passes); zstd on
