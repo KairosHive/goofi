@@ -488,14 +488,18 @@ pub mod os {
     /// as the image it bound.
     pub struct Libraries {
         dlls: Vec<(String, usize)>,
-        /// A symbol of an import record: its DLL (lower case) and its export.
-        imports: HashMap<String, (String, Export)>,
+        /// A symbol of the import records: the DLL (lower case) and the export of each record
+        /// that holds it, in archive order. Two crates can name two DLLs for one symbol
+        /// (`CoIncrementMTAUsage`: `combase.dll` in windows-core, `ole32.dll` in the import
+        /// library of windows-targets 0.52).
+        imports: HashMap<String, Vec<(String, Export)>>,
     }
 
     impl Libraries {
         /// Load each DLL `names` lists from System32, and keep the import records of the
         /// bundle's archives (`imports`). A record whose DLL the grant does not name binds
-        /// nothing: an object that imports its symbol is refused by name at the link. (An
+        /// nothing: an object that imports a symbol with no other record is refused by name at
+        /// the link. (An
         /// archive of `windows-sys` holds a record for every function of its features, used or
         /// not, so the records alone are no list of what the node calls.)
         pub fn open(names: &[&str], imports: &[Import]) -> Result<Libraries, String> {
@@ -504,7 +508,10 @@ pub mod os {
                 dlls.push((dll_name(name)?.to_ascii_lowercase(), load(name)? as usize));
             }
             super::grant(&dlls.iter().map(|d| d.0.clone()).collect::<Vec<_>>());
-            let map = imports.iter().map(|i| (i.symbol.clone(), (i.dll.to_ascii_lowercase(), i.export.clone()))).collect();
+            let mut map: HashMap<String, Vec<(String, Export)>> = HashMap::new();
+            for i in imports {
+                map.entry(i.symbol.clone()).or_default().push((i.dll.to_ascii_lowercase(), i.export.clone()));
+            }
             Ok(Libraries { dlls, imports: map })
         }
 
@@ -513,8 +520,8 @@ pub mod os {
         }
 
         /// The address of the C name `name` (`__imp_` removed): goofi's checked loader for a
-        /// loader name; the DLL and export of its import record when an archive holds one; else
-        /// the first DLL of the grant that exports it.
+        /// loader name; the DLL and export of its first import record whose DLL the grant
+        /// names, when an archive holds a record; else the first DLL of the grant that exports it.
         pub fn find(&self, name: &str) -> Option<u64> {
             let checked = match name {
                 "LoadLibraryExW" => Some(load_library_ex_w as *const () as u64),
@@ -541,7 +548,7 @@ pub mod os {
                 (!addr.is_null()).then_some(addr as u64)
             };
             let addr = match self.imports.get(name) {
-                Some((dll, export)) => lookup(self.dlls.iter().find(|(d, _)| d == dll)?.1, export)?,
+                Some(records) => records.iter().find_map(|(dll, export)| lookup(self.dlls.iter().find(|(d, _)| d == dll)?.1, export))?,
                 None => self.dlls.iter().find_map(|(_, m)| lookup(*m, &Export::Name(name.to_string())))?,
             };
             // A forwarded export may live in another DLL: it must be one of System32 too.

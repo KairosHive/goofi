@@ -555,10 +555,12 @@ rm -rf "$objgpudir/t"
 #   [objreach: cargo build of the reach bundle (4 crates)] :: exit=0
 #   [objreach: one rustc call, case C] x5 :: N object files, 0 other files exit=0
 #   [objreach jit: objects + rlibs, case C, grant: the asked classes] x5 :: LOADED asks `A` grant
-#       `A`, ... :: call [1.0] -> R exit=0, with (A, R): none (none, [2.0]); parking_lot (time,
-#       [2.0]); rand (stdio, [2.0]); tokio (threads,environment,stdio, [2.0]); nix_raise (system,
-#       [2.0]). With f8f978c (the pthread names in the base list) beside this round; without it
-#       parking_lot and tokio also ask system (pthread_mutex_*, pthread_cond_*).
+#       `A`, ... :: call [1.0] -> R exit=0, with (A, R): none (none, [2.0]); parking_lot
+#       (time,stdio, [2.0]); rand (stdio, [2.0]); tokio (threads,environment,stdio, [2.0]);
+#       nix_raise (system, [2.0]). With f8f978c (the pthread names in the base list) beside this
+#       round; without it parking_lot and tokio also ask system (pthread_mutex_*, pthread_cond_*).
+#       The set is that of rustc 1.100.1, the runner's: there the parking_lot node holds std's
+#       abort path (`Stderr::write`, `process::abort`); rustc 1.97 gives `time` alone.
 #   [objreach linker: today's form, the dylib, case C] x5 :: LIBRARY :: call [1.0] -> R exit=0
 #       (R equal to the objects line)
 #   [objreach jit: BROKEN nix_raise, grant without system] x5 :: REFUSED: the node asks for system
@@ -603,7 +605,7 @@ if [ "${#objreachext[@]}" -eq 0 ]; then
     say "objreach: no rlib of the reach bundle was found; the reach lines are skipped. $(cargo -V); the start of cargo's output:"
     head -12 "$objreachdir/build.err"
 else
-objreachgrant() { case "$1" in none) echo none ;; parking_lot) echo time ;; rand) echo stdio ;; tokio) echo threads,environment,stdio ;; nix_raise) echo system ;; esac; }
+objreachgrant() { case "$1" in none) echo none ;; parking_lot) echo time,stdio ;; rand) echo stdio ;; tokio) echo threads,environment,stdio ;; nix_raise) echo system ;; esac; }
 for objreachcase in none parking_lot rand tokio nix_raise; do
     rustc --edition 2021 --crate-name reach_control --crate-type cdylib -C opt-level=3 -C codegen-units=16 -C panic=unwind --cfg "reach_$objreachcase" \
         --extern "probe_sdk=$objsdk" -L "dependency=$objdir/sdk" "${objreachext[@]}" -L "dependency=$objreachdir/rlibs" \

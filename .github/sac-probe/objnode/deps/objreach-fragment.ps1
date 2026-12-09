@@ -10,17 +10,19 @@
 #   [objreach: one rustc call, case C] exit=0 :: N object files (N bytes), 0 PE files
 #   [objreach: objects + rlibs, case C, grant: the asked classes] exit=0 :: LOADED asks `A` grant `A`, ...
 #       :: call [1.0] -> R
-#     with (A, R): none (none, [2.0]); parking_lot (time,system, [2.0]); rand (stdio, [2.0]);
-#     tokio (threads,environment,stdio, [2.0])
+#     with (A, R): none (none, [2.0]); parking_lot (time,stdio,system, [2.0]); rand (stdio, [2.0]);
+#     tokio (threads,environment,stdio, [2.0]). The set is that of rustc 1.100.1, the runner's:
+#     there the parking_lot node holds std's abort path (`Stderr::write`); rustc 1.97 gives
+#     `time,system`.
 #   [objreach: today's form, a DLL built on this machine, case C]
 #       no policy:  exit=0 :: LIBRARY :: call [1.0] -> R   (R equal to the line above)
 #       enforced:   exit=1 :: FAILED: Windows did not load ...: os error 4551
 #   [objreach: BROKEN parking_lot, grant without system] exit=0 :: REFUSED: the node asks for system
-#       (GetModuleHandleA, GetProcAddress) and the grant holds `time`
+#       (GetModuleHandleA, GetProcAddress) and the grant holds `time,stdio`
 # Before r7/H every case asked `threads,environment,time,stdio,system` (the sections of all the
 # rlibs); a line that asks more than its A names a kept section to review (`capscan --imports`).
 $objreachSrc = "$here\objnode\deps\reach"
-$objreachCases = @(@('none', 'none'), @('parking_lot', 'time,system'), @('rand', 'stdio'), @('tokio', 'threads,environment,stdio'))
+$objreachCases = @(@('none', 'none'), @('parking_lot', 'time,stdio,system'), @('rand', 'stdio'), @('tokio', 'threads,environment,stdio'))
 
 # The release machine's part: cargo builds the crates of the cases to rlibs, and each case as
 # today's DLL (the control).
@@ -91,6 +93,6 @@ function ObjReach-Run([string]$when, [string]$hostExe, [string]$rt) {
         Five "objreach: objects + rlibs, case $c, grant: the asked classes" { & $hostExe sys 'kernel32.dll' $case[1] $rt $node 1 }
         Five "objreach: today's form, a DLL built on this machine, case $c" { & $hostExe cdylib "$dir\reach-$c.dll" 1 }
     }
-    Five 'objreach: BROKEN parking_lot, grant without system' { & $hostExe sys 'kernel32.dll' 'time' $rt "$objnode\$when-reach-parking_lot" 1 }
+    Five 'objreach: BROKEN parking_lot, grant without system' { & $hostExe sys 'kernel32.dll' 'time,stdio' $rt "$objnode\$when-reach-parking_lot" 1 }
 }
 # ---- r7/H end ----
