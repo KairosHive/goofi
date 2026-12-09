@@ -96,7 +96,9 @@ sudo)
 	sudo useradd -m -u "$uid" -s /bin/bash gu
 	as() { sudo -u gu -H env -i HOME="$uhome" PATH="$1" LANG=C.UTF-8 sh -c "$2"; }
 	as_exec() { exec sudo -u gu -H env -i HOME="$uhome" PATH="$1" LANG=C.UTF-8 sh -c "$2"; }
-	say "user gu: $(id gu); sudo as gu: $(sudo -u gu -H sudo -n true 2>&1 | head -1 || true) (exit ${PIPESTATUS[0]})"
+	said=$(sudo -u gu -H sudo -n true 2>&1)
+	code=$?
+	say "user gu: $(id gu); sudo as gu: exit=$code $(printf '%s' "$said" | head -1)"
 	;;
 setpriv)
 	uhome=$work/home
