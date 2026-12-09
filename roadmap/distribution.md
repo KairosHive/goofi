@@ -342,12 +342,19 @@ The design keeps that.
   the outer file signed it fails), published on the release page and as a winget manifest with
   `RequireExplicitUpgrade: true`. Measured with a prototype on both hosted runners, 5 of 5:
   install, serve, button update and uninstall, with no change in a machine-wide place, from a
-  token whose Administrators group is deny-only. The updater writes `DisplayVersion` under
-  HKCU; without it winget lists the old version and installs over the running one.
-- winget, measured with a local manifest: 5 of 5 on the x64 runner (winget 1.11), where the
-  test needs two settings that a user of the community source never needs. 0 of 5 on the Arm
-  runner (winget 1.30): winget marks the download as from the Internet, and the start of an
-  unsigned installer with that mark does not return on a runner (5 of 5 on both).
+  real standard account (the group Users only, Medium integrity; a password logon) on Arm. On
+  x64 one run lost the update in 2 of 5 cycles and the next run passed 5 of 5: a defect of
+  the trial start, see "Remaining". The same installer with `PrivilegesRequired=admin` does
+  not end for that account (5 of 5). The updater writes `DisplayVersion` under HKCU; without
+  it winget lists the old version and installs over the running one.
+- winget, measured with a local manifest: 5 of 5 on the x64 runner with winget 1.11 and with
+  1.30, where the test needs two settings that a user of the community source never needs.
+  0 of 5 on the Arm runner with the same 1.30: there winget marks the download as from the
+  Internet, and the start of an unsigned installer with that mark waits at the dialog "Open
+  File - Security Warning" ("The publisher could not be verified"), which no one answers on
+  a runner (5 of 5 on both runners). From winget's source: only a source of trust level
+  Trusted marks its installers trusted, the community source is one, and to add a source
+  needs an administrator. So only the real listing in winget-pkgs can show this door on Arm.
 - Linux: `install.sh` from the release page (the rustup and uv pattern). It checks the launcher
   archive against a SHA-256 that the script carries, installs into `~/.local/lib/goofi`, links
   `~/.local/bin/goofi` and changes no shell profile. Measured with a prototype, 5 of 5, as a
@@ -359,10 +366,18 @@ The design keeps that.
   Homebrew: a cask in goofi's own tap. The main cask repository does not take goofi now (its
   notability rule), and a user who is not an administrator cannot run the administrator's
   Homebrew (measured).
-- macOS, measured with a prototype: an update that writes into the bundle makes the seal of
-  the bundle invalid, and `brew upgrade` replaces an app that updated itself, also with
-  `auto_updates true`. So the bundle holds a fixed launcher, and the version trees are in the
-  user's folder outside it.
+- macOS, the bundle is never written after install. `Goofi.app` holds a fixed Mach-O stub
+  (`Contents/MacOS`; a script there is a resource to Apple, not code), the launcher
+  (`Contents/Helpers`) and the shipped tree (`Contents/Resources/seed`). The version trees
+  are in `~/Library/Application Support/goofi/versions/<v>`; the first start copies the
+  shipped tree there, so one path serves a shipped and a fetched tree. The launcher places
+  the shipped tree only if that version is absent; an older version never becomes current.
+  Measured with a prototype, 5 of 5: after a button update the seal is valid and the bundle
+  unchanged, `open` serves the new version, the version before is kept; the same for a user
+  who is not an administrator, from `~/Applications` and from `/Applications`; after
+  `brew upgrade` to an equal or older cask goofi still serves the newest tree, and a newer
+  cask serves its own. Controls, 5 of 5: with the trees in the bundle the seal is invalid
+  after an update, and `brew reinstall` loses the update.
 - Start from an icon: `goofi open` starts the server with no console if none runs, waits for
   ready and opens the default browser. A "Quit goofi" op ends the server. `goofi` and
   `goofi serve` still only print the URL.
@@ -539,10 +554,20 @@ Release and install:
 - The refusal message for VST3, ASIO and Python imports; a fixture under the stand-in.
 - The `goofi-devices` rule and packages; a VM test with a seat session.
 - `goofi open`, the GUI-subsystem entry on Windows, the `.desktop` file, the Quit op.
-- Install doors, in work: why `open` of the prototype app fails on the hosted Mac; the
-  launcher with the trees outside the bundle (seal valid after an update, `brew upgrade`
-  harmless); the Windows cycle from a real standard account; the cause of the winget result
-  on Arm. An offline install test.
+- **A lost update (in work).** One run on Windows x64, from a standard account: in 2 of 5
+  cycles goofi served the new version, and afterwards the old one was current and the new
+  tree was gone. Not seen in the next run or on Arm. The trial start must hold this rule:
+  once a version reported ready, no kill at any later point loses it. To do: the cause with a
+  fixture, the fix, the kill-point matrix on every OS.
+- `open` of the first prototype app failed on the hosted Mac also without the quarantine
+  mark. Not reproduced on fresh copies (5 of 5 open). Seen once in 5: an open right after a
+  refused open of the quarantined copy fails ("waiting for gatekeeper approval"). The cause
+  of the first failure is not proven.
+- What the owner signs for macOS (an inference from Apple's documents; the hosted Mac has
+  System Integrity Protection off and enforces nothing): the stub, the launcher, the app and
+  every Mach-O of each version tree with a Developer ID and the hardened runtime; the disk
+  image and the tree archives notarized.
+- An offline install test.
 - Firefox and WebKit projects in the e2e suite.
 - Check the ASIO licence statement in `audio-engine.md`: an agent reports that the ASIO SDK has
   a GPLv3 option since 2025-10-15.
