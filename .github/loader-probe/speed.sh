@@ -7,36 +7,18 @@
 # program would define them twice. Nothing else of either copy changes.
 #
 # The copies (probe.sh makes them): `old` is the loader of the checkout, `new` is the proposed
-# one. `three` is the loader before round 12 (three format files, each a whole pipeline): the
-# control of round 12's row for Windows x64. `t1` and `t2` are the proposed loader after its
-# first and its second step; a STEP line has the loader before a step as arm `old` and the loader
-# after it as arm `new`.
-#
-# The part `t1` is also the part of the tries for one kind of `windows-2025` machine (the workflow
-# then lists that label alone): its rows THREE and THREE1 are the rows of Task 1. Try 4 was run
-# 48397902403 (twelve machines, `directives` 0.46 to 0.95 ms), try 5 run 48399365558 (twenty
-# machines, 0.46 to 0.96 ms).
+# one (round 14: the runtime library holds an image while its code can run). Both have
+# `archive::read_files`, so the program is built with the features `a_walk,b_walk`.
 #
 # The words that start a line, each followed by `run <n> | <row> | ...`:
-#   SPEED    old, new          every load and call row (part speed)
-#   THREE    three, new        the load rows (parts speed, steps and t1, Windows)
-#   THREE1   three, t1         the same for the plan's step alone: one thread, as `three` has
-#   STEP1    old, t1           the plan: a name looked up once and the symbol keeps the answer,
-#                              no table of bound symbols, a funclet's name tested by its first
-#                              byte, one hash for each global definition, a COFF relocation
-#                              table as one slice (part steps)
-#   STEP1X   t1d, t1           `t1d` is that step with a relocation record of 16 bytes: the
-#                              record was measured (runs 48387505399 and 48392151856, words
-#                              STEP1B and STEPR) and taken out; this is the take-out (part t1)
-#   STEP2    t1, t2            one walk of an archive, one table of opened libraries for the
-#                              process, one rule for a thread-local place; no threads
-#   STEP3    t2, new           the files of a bundle read and its objects parsed on more than one
-#                              thread
+#   SPEED    old, new          every load and call row, and the first access (part speed)
 #   FIRST    old, new          all of a first load, by its parts (part first)
 #   FILL, FILLSTD, FILLREACH   the limit of the thread-local place, each in a process of its own
 #   FILLOLD, FILLSTDOLD        the first two of them with the loader of `old` first and the
 #                              runtime library of `old` (Windows: the arena is the runtime
 #                              library's)
+#   RELOAD, RELOADOLD          r14/A: edits of a node, each image called on two threads and
+#                              dropped; then the images still mapped and held (part reload)
 
 # directory, the copy of arm old, the copy of arm new, the features of the program (`a_walk`,
 # `b_walk`: that arm's loader has `archive::read_files`).
@@ -104,45 +86,19 @@ firsts=(
 # gives the slower form). So the row has a process of its own and 84 loads in it.
 reach="first,reach,$d/reach-tokio,all,$libs,${SPEED_REACH:-20}"
 
-# Windows: the load rows against the loader before round 12.
-three_rows() {
-    if [ -d "$w/three/objload" ]; then
-        speed_build "$w/s0" "$w/three" "$w/new" b_walk
-        speed_runs "$w/s0" THREE "$rt" "${loads[@]}"
-        speed_build "$w/s01" "$w/three" "$w/t1"
-        speed_runs "$w/s01" THREE1 "$rt" "${loads[@]}"
-    fi
-}
-
 if [ "$part" = speed ]; then
-    speed_build "$w" "$w/old" "$w/new" b_walk
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk
     speed_runs "$w" SPEED "$rt" "${loads[@]}" \
         "call,probe,$d/probe,all,0;0.5;2,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
         "call,thread-local,$d/tls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
-        "call,std thread-local,$d/probetls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}"
-    three_rows
-fi
-
-if [ "$part" = steps ]; then
-    three_rows
-    speed_build "$w/s1" "$w/old" "$w/t1"
-    speed_runs "$w/s1" STEP1 "$rt" "${loads[@]}"
-    speed_build "$w/s2" "$w/t1" "$w/t2" b_walk
-    speed_runs "$w/s2" STEP2 "$rt" "${loads[@]}" "${firsts[@]:1}"
-    speed_runs "$w/s2" STEP2 "$rt" "$reach"
-    speed_build "$w/s3" "$w/t2" "$w/new" a_walk,b_walk
-    speed_runs "$w/s3" STEP3 "$rt" "${loads[@]}" "${firsts[@]:1}"
-    speed_runs "$w/s3" STEP3 "$rt" "$reach"
-fi
-
-if [ "$part" = t1 ]; then
-    three_rows
-    speed_build "$w/x" "$w/t1d" "$w/t1"
-    speed_runs "$w/x" STEP1X "$rt" "${loads[@]}"
+        "call,std thread-local,$d/probetls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
+        "firstaccess,thread-local,$d/tls,all,0,${SPEED_THREADS:-300},1" \
+        "firstaccess,std thread-local,$d/probetls,all,0,${SPEED_THREADS:-300},1" \
+        "firstaccess,hold,$d/hold,all,0,${SPEED_THREADS:-300},1"
 fi
 
 if [ "$part" = first ]; then
-    speed_build "$w" "$w/old" "$w/new" b_walk
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk
     speed_runs "$w" FIRST "$rt" "${firsts[@]}"
     speed_runs "$w" FIRST "$rt" "$reach"
     # A fill row can fill the place of a loader for good: a process for each.
@@ -155,4 +111,27 @@ if [ "$part" = first ]; then
     echo "speed: runtime library of old ${oldrt:-$rt}"
     speed_runs "$w" FILLOLD "${oldrt:-$rt}" "fillold,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
     speed_runs "$w" FILLSTDOLD "${oldrt:-$rt}" "fillold,std thread-local,$d/probetls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
+fi
+
+if [ "$part" = reload ]; then
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk
+    # r14/A: 1500 edits of a node with the loader `new`, then with the loader `old` (300 of the
+    # GPU bundle: an image of `old` stays mapped), each row in a process of its own.
+    n="${SPEED_RELOADS:-1500}"
+    for arm in reload reloadold; do
+        word=RELOAD
+        lib="$rt"
+        gpus="$n"
+        if [ $arm = reloadold ]; then
+            word=RELOADOLD
+            lib="${oldrt:-$rt}"
+            gpus=300
+        fi
+        speed_runs "$w" $word "$lib" "$arm,thread-local,$d/tls,all,0,$n,1"
+        # The node `hold` counts into the runtime library of round 14 (`probe_sdk_tally`).
+        speed_runs "$w" $word "$rt" "$arm,hold,$d/hold,all,0;1,$n,1"
+        speed_runs "$w" $word "$rt" "$arm,hold-emu,$d/hold-emu,all,0;1,$n,1"
+        speed_runs "$w" $word "$lib" "$arm,tokio,$d/reach-tokio,all@$libs,1,$n,1"
+        speed_runs "$w" $word "$lib" "$arm,gpu,$d/gpu-node,$grant@$libs,-,$gpus,1"
+    done
 fi

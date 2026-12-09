@@ -1,8 +1,8 @@
 #!/bin/bash
-# r11/U, r12/V, r13/W: the loader probe. A study, not a gate: the node cases of the object
-# loader, the same list and the same lines on Linux, Windows and macOS, for today's loader (three
-# readers of one model, one plan) and for the proposed one (round 13: a load does no work that an
-# earlier step or an earlier load did; a thread-local place is given again).
+# r11/U, r12/V, r13/W, r14/A: the loader probe. A study, not a gate: the node cases of the object
+# loader, the same list and the same lines on Linux, Windows and macOS, for today's loader and
+# for the proposed one (round 14: the runtime library holds an image while its code can run, in
+# place of the pin of an image that starts a thread or registers a thread-local destructor).
 #
 # The script copies .github/sac-probe/objnode twice. `old` is the copy as it is. `new` gets
 # loader.patch (the proposed loader), when that file exists. Each copy is built with one cargo
@@ -13,9 +13,12 @@
 #   NEW PARITY ...                                      the same case of the proposed loader
 #   PARITY-DIFF ...                                     a line of one log that the other does not have
 #   PARITY-SAME <n> lines equal, <m> differ             the verdict of this runner
+#   HOLDS <variant> <case> run <n>: exit=<code> | <answer>   r14/A: the node `hold` with the holds
+#                                                       (`fixed`) and with the image unmapped at
+#                                                       its drop (`broken`), five runs each
 # An answer holds no address, size, time or path, so the logs of two runners compare line by
 # line as well. The parts `speed`, `steps`, `t1` and `first` time two loaders in one process: see
-# speed.sh for their lines and speed/ for the program.
+# speed.sh for their lines and speed/ for the program. The part `reload` is the edits of round 14.
 set -u
 # `speed-2` is the part `speed` once more, on one more machine of the label.
 part="${1:-parity}"
@@ -115,6 +118,23 @@ if [ "$part" = parity ]; then
         echo "PARITY-SAME $same lines equal, $differ differ"
         run_units old
         run_units new
+        # r14/A: an image is not unmapped while code of it can run. `held`: the node's thread
+        # waits while the host drops the image, then answers from it. `reloads`: 20 edits, each
+        # called on two threads. `broken` unmaps the image at its drop.
+        host="$w/new-t/release/objhost"
+        rtlib="$(ls "$w"/new-t/release/libprobe_rt.so "$w"/new-t/release/libprobe_rt.dylib "$w"/new-t/release/probe_rt.dll 2>/dev/null | head -1)"
+        for variant in fixed broken; do
+            flag=""
+            [ $variant = broken ] && flag=broken
+            for node in hold hold-emu; do
+                for n in 1 2 3 4 5; do
+                    "$host" held "$rtlib" "$w/new-w/$node" $flag >"$w/holds.out" 2>&1
+                    echo "HOLDS $variant held.$node run $n: exit=$? | $(tail -1 "$w/holds.out" | cut -c1-300)"
+                    "$host" reloads "$rtlib" "$w/new-w/$node" 20 $flag >"$w/holds.out" 2>&1
+                    echo "HOLDS $variant reloads.$node run $n: exit=$? | $(tail -1 "$w/holds.out" | cut -c1-300)"
+                done
+            done
+        done
         # Windows: the work directory of a runner is on a volume without a change journal (see
         # the `volume` lines above), so no memo is kept there. The memo cases again, with the
         # nodes on the volume of the user's temporary directory.
@@ -135,36 +155,11 @@ if [ "$part" = parity ]; then
 fi
 if [ "$part" != parity ] && [ $have_new = 1 ]; then
     case "$part-$(uname -s)" in
-        speed-MINGW* | speed-MSYS* | speed-CYGWIN* | steps-MINGW* | steps-MSYS* | steps-CYGWIN* | t1-MINGW* | t1-MSYS* | t1-CYGWIN*)
-            # The loader before round 12, for the row of round 12 on Windows x64.
-            three=57f7eeb5dd04b7b6f83ab7d8dababa71917a27c2
-            mkdir -p "$w/three"
-            git -C "$root" fetch -q --depth 1 origin "$three" && git -C "$root" archive "$three" .github/sac-probe/objnode/objload | tar -x -C "$w/three" --strip-components 3
-            echo "sources: three: exit=$? $(ls "$w/three")"
-            ;;
-        first-MINGW* | first-MSYS* | first-CYGWIN*)
+        first-MINGW* | first-MSYS* | first-CYGWIN* | reload-MINGW* | reload-MSYS* | reload-CYGWIN*)
             # The runtime library of `old`: on Windows the thread-local arena is in it.
             CARGO_TARGET_DIR="$w/old-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/old/win/Cargo.toml" >"$w/old-rt.log" 2>&1
             echo "build: the runtime library of old: cargo exit=$?"
             oldrt="$w/old-t/release/probe_rt.dll"
-            ;;
-    esac
-    case "$part" in
-        speed)
-            sources t1 step-1.patch
-            ;;
-        t1)
-            # The plan's step with the relocation record of 16 bytes, and without it.
-            sources t1d step-1d.patch
-            sources t1 step-1.patch
-            ;;
-        steps)
-            sources t1 step-1.patch
-            sources t2 loader.patch
-            # t2 is the proposed loader with one thread for every read.
-            many="$w/t2/objload/src/many.rs"
-            sed -i.bak 's/^    processors\.min(8)\.min(n)\.min(weight \/ grain\.max(1))\.max(1)$/    processors.min(n).min(weight \/ grain.max(1)).clamp(1, 1)/' "$many"
-            echo "patch: t2: one thread: $(grep -c 'clamp(1, 1)' "$many") line"
             ;;
     esac
     . "$here/speed.sh"

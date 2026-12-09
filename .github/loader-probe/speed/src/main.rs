@@ -12,6 +12,12 @@
 //!       place and without. Give it last: it can fill the place of a loader for good.
 //!   `fillold,...` the same with the loader `old` first: the two loaders share the places that
 //!       stay where they are the runtime library's (Windows) or the system's (macOS).
+//!   `reload,<label>,<node directory>,<grant>[@<libraries>],<input>,<loads>,1` (r14/A) edits of
+//!       a node with the loader `new`: each image loaded, called on this thread and on a second
+//!       thread, dropped; then how many images are still mapped and held. Input `-`: no call. `reloadold,...` the same
+//!       with the loader `old`. Each in a process of its own.
+//!   `firstaccess,<label>,<node directory>,<grant>,<input>,<threads>,1` (r14/A) the first call of
+//!       a node on a new thread (its thread-locals made, a destructor registered) and the second.
 //! (`+` for the comma of a grant or of a list of libraries). One round more runs first and is
 //! not counted.
 //!
@@ -114,6 +120,44 @@ trait Loader {
     fn forget(&mut self);
     /// One load: the time of it with the entry lookup, its phases, the entry. The image stays.
     fn load(&mut self, objects: &[&[u8]], grant: &str, phases: bool) -> Result<(Duration, Laps, usize), String>;
+    /// r14/A: `loads` edits of a node: each image is loaded, called on this thread and on a
+    /// second thread that lives through all of them, and dropped. The line of the row.
+    fn reload(&mut self, objects: &[&[u8]], grant: &str, input: &[f32], loads: usize) -> Result<String, String>;
+    /// r14/A: the first call of the node on a new thread and the second one, in ns. The image
+    /// and its node are made at the first use and stay until `forget`.
+    fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String>;
+}
+
+/// One call of a node: its status.
+///
+/// # Safety
+///
+/// `table` and `node` are a node's table and a node `create` made, of an image that stays.
+unsafe fn call_node(table: usize, node: usize, input: &[f32]) -> i32 {
+    let table = &*(table as *const VTable);
+    let mut said = (0i32, 0usize);
+    (table.call)(node as *mut c_void, input.as_ptr(), input.len(), (&mut said as *mut (i32, usize)).cast(), give);
+    said.0
+}
+
+/// The table of a node's entry and a node of it.
+///
+/// # Safety
+///
+/// `entry` is the `probe_node` of an image that stays.
+unsafe fn make_node(entry: usize) -> Result<(usize, usize), String> {
+    let table = std::mem::transmute::<usize, extern "C" fn() -> *const VTable>(entry)();
+    let node = ((*table).create)();
+    if node.is_null() {
+        return Err("the node's constructor panicked".into());
+    }
+    Ok((table as usize, node as usize))
+}
+
+/// A function of the runtime library that takes nothing, when it has it.
+fn rt_fn<R>(symbol: Option<*const u8>) -> Option<extern "C" fn() -> R> {
+    // SAFETY: the runtime's functions of these names take nothing.
+    symbol.map(|f| unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> R>(f) })
 }
 
 /// The files of a load: (the files, read the objects, read the import records) -> the objects,
@@ -126,6 +170,8 @@ macro_rules! loader {
             rt: $krate::Runtime,
             libs: Option<$krate::Libraries>,
             images: Vec<$krate::Image>,
+            /// The node of `first_access`: its table and the node, of the last image.
+            node: Option<(usize, usize)>,
         }
 
         impl $name {
@@ -135,7 +181,15 @@ macro_rules! loader {
                     // SAFETY: the runtime's hook of this name takes nothing and answers nothing.
                     unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(f)() };
                 }
-                Ok($name { rt, libs: None, images: Vec::new() })
+                Ok($name { rt, libs: None, images: Vec::new(), node: None })
+            }
+
+            fn load_one(&self, objects: &[&[u8]], grant: $krate::caps::Caps) -> Result<$krate::Image, String> {
+                Ok(match &self.libs {
+                    Some(libs) => $krate::load_granted(objects, &self.rt, grant, libs),
+                    None => $krate::load(objects, &self.rt, grant),
+                }?
+                .0)
             }
         }
 
@@ -198,7 +252,113 @@ macro_rules! loader {
                 self.images.pop();
             }
             fn forget(&mut self) {
+                if let Some((table, node)) = self.node.take() {
+                    // SAFETY: the node `create` made, of the last image, which is still here.
+                    unsafe { ((*(table as *const VTable)).destroy)(node as *mut c_void) };
+                }
                 self.images.clear();
+            }
+            fn reload(&mut self, objects: &[&[u8]], grant: &str, input: &[f32], loads: usize) -> Result<String, String> {
+                let grant = $krate::caps::Caps::parse_grant(grant)?;
+                // The runtime library of round 14 holds an image while its code can run, and a
+                // thread gives up the values of dropped images when it is told to drain.
+                let drain = rt_fn::<()>(self.rt.symbol("goofi_rt_drain"));
+                // The loader before round 14 does not tell the runtime library of its images.
+                let held = rt_fn::<usize>(self.rt.symbol("goofi_rt_images_held")).filter(|_| $label == "new");
+                let (ask, asked) = std::sync::mpsc::channel::<(usize, usize, usize)>();
+                let (answer, answers) = std::sync::mpsc::channel::<i32>();
+                let (mut loaded, mut failed) = (0, None);
+                let start = Instant::now();
+                std::thread::scope(|s| -> Result<(), String> {
+                    let second = s.spawn(move || {
+                        for (image, table, node) in asked {
+                            // SAFETY: the sender keeps the image and its node until it has the answer.
+                            let status = unsafe {
+                                (*(image as *const $krate::Image)).enter();
+                                call_node(table, node, input)
+                            };
+                            if let Some(drain) = drain {
+                                drain();
+                            }
+                            let _ = answer.send(status);
+                        }
+                    });
+                    for n in 0..loads {
+                        let image = match self.load_one(objects, grant) {
+                            Ok(image) => image,
+                            Err(why) => {
+                                failed = Some(format!("load {}: {why}", n + 1));
+                                break;
+                            }
+                        };
+                        let entry = image.symbol("probe_node").ok_or("the object does not define `probe_node`")? as usize;
+                        // SAFETY: the entry of this image, which stays until the end of the turn.
+                        let (table, node) = unsafe { make_node(entry)? };
+                        // No input: the node is made and dropped, and not called (the GPU
+                        // bundle: a runner has no GPU).
+                        let (mine, theirs) = if input.is_empty() {
+                            (0, 0)
+                        } else {
+                            // SAFETY: the node of this image.
+                            let mine = unsafe { call_node(table, node, input) };
+                            ask.send((&image as *const $krate::Image as usize, table, node)).map_err(|e| e.to_string())?;
+                            (mine, answers.recv().map_err(|e| e.to_string())?)
+                        };
+                        // SAFETY: the node `create` made; the second thread is done with it.
+                        unsafe { ((*(table as *const VTable)).destroy)(node as *mut c_void) };
+                        drop(image);
+                        if let Some(drain) = drain {
+                            drain();
+                        }
+                        if (mine, theirs) != (0, 0) {
+                            failed = Some(format!("load {}: the calls answered the status {mine} and {theirs}", n + 1));
+                            break;
+                        }
+                        loaded += 1;
+                    }
+                    drop(ask);
+                    // A join waits for the end of the thread, its destructors included.
+                    second.join().map_err(|_| "the second thread panicked".to_string())
+                })?;
+                let took = start.elapsed().as_secs_f64();
+                let held = held.map_or("the loader gives the runtime library no image to hold".to_string(), |h| format!("held {}", h()));
+                Ok(format!(
+                    "{loaded} of {loads} loads, {} then dropped; the first that fails: {}; after the second thread ended: images still mapped {}, {held} | {:.3} s",
+                    if input.is_empty() { "the node made and not called," } else { "each called on this thread and on a second thread," },
+                    failed.unwrap_or("none".into()),
+                    $krate::trace::images(),
+                    took
+                ))
+            }
+            fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String> {
+                if self.node.is_none() {
+                    let grant = $krate::caps::Caps::parse_grant(grant)?;
+                    let image = self.load_one(objects, grant)?;
+                    let entry = image.symbol("probe_node").ok_or("the object does not define `probe_node`")? as usize;
+                    self.images.push(image);
+                    // SAFETY: the entry of an image that stays until `forget`.
+                    self.node = Some(unsafe { make_node(entry)? });
+                }
+                let (table, node) = self.node.ok_or("no node")?;
+                let image = self.images.last().ok_or("no image")?;
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        image.enter();
+                        let start = Instant::now();
+                        // SAFETY: the node of an image that stays; one thread calls it at a time.
+                        let first = unsafe { call_node(table, node, input) };
+                        let middle = Instant::now();
+                        // SAFETY: as above.
+                        let second = unsafe { call_node(table, node, input) };
+                        let end = Instant::now();
+                        if (first, second) != (0, 0) {
+                            return Err(format!("the calls answered the status {first} and {second}"));
+                        }
+                        Ok([(middle - start).as_secs_f64() * 1e9, (end - middle).as_secs_f64() * 1e9])
+                    })
+                    .join()
+                    .map_err(|_| "the thread panicked".to_string())?
+                })
             }
             fn load(&mut self, objects: &[&[u8]], grant: &str, phases: bool) -> Result<(Duration, Laps, usize), String> {
                 let grant = $krate::caps::Caps::parse_grant(grant)?;
@@ -501,6 +661,64 @@ fn fill_row(call: &Call, old_first: bool, old: &mut Old, new: &mut New) -> Resul
     fill_arm(&row, call, old, &slices)
 }
 
+/// r14/A: a reload row, for one loader: run it in a process of its own (`reload` the loader
+/// `new`, `reloadold` the loader `old`), for the loader before round 14 keeps the place of an
+/// image that registered a thread-local destructor.
+fn reload_row(call: &Call, old_arm: bool, old: &mut Old, new: &mut New) -> Result<(), String> {
+    let row = format!("reload {}", call.label);
+    let input: Vec<f32> = call.input.split(';').filter(|v| *v != "-").map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect::<Result<_, _>>()?;
+    let files = inputs(Path::new(call.dir))?;
+    let objects = old.read(&files)?;
+    let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
+    let loader: &mut dyn Loader = if old_arm { old } else { new };
+    loader.libraries(call.libs, &files)?;
+    let said = loader.reload(&slices, call.grant, &input, call.calls)?;
+    println!("SPEED {row} | {} | {said}", loader.name());
+    Ok(())
+}
+
+/// r14/A: the cost of the first access of a node's thread-locals on a thread: the first call of
+/// a node on a new thread, then its second call, the arms in turn as in a call row.
+fn first_access_row(call: &Call, rt: &str, old: &mut Old, new: &mut New) -> Result<(), String> {
+    let row = format!("first access {}", call.label);
+    let input: Vec<f32> = call.input.split(';').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect::<Result<_, _>>()?;
+    let files = inputs(Path::new(call.dir))?;
+    let objects = old.read(&files)?;
+    let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
+    old.libraries("-", &files)?;
+    new.libraries("-", &files)?;
+    old.forget();
+    new.forget();
+    // The arm `old again` is the loader `old` once more, with an image of its own.
+    let mut again = Old::new(rt)?;
+    let names = ["old", "new", "old again"];
+    let mut first: Vec<Vec<f64>> = vec![Vec::new(); 3];
+    let mut second: Vec<Vec<f64>> = vec![Vec::new(); 3];
+    for round in 0..call.calls + 1 {
+        for k in 0..names.len() {
+            let a = (k + round) % names.len();
+            let [one, two] = match a {
+                0 => old.first_access(&slices, call.grant, &input)?,
+                1 => new.first_access(&slices, call.grant, &input)?,
+                _ => again.first_access(&slices, call.grant, &input)?,
+            };
+            if round > 0 {
+                first[a].push(one);
+                second[a].push(two);
+            }
+        }
+    }
+    for (a, name) in names.iter().enumerate() {
+        line(&row, name, &first[a], "ns of the first call on a new thread", &format!(" | the second call: median {:.1} ns", median(second[a].clone())));
+    }
+    verdict(&row, &names.iter().enumerate().map(|(a, n)| (*n, first[a].clone())).collect::<Vec<_>>());
+    verdict(&format!("{row}, the second call"), &names.iter().enumerate().map(|(a, n)| (*n, second[a].clone())).collect::<Vec<_>>());
+    old.forget();
+    new.forget();
+    again.forget();
+    Ok(())
+}
+
 /// The fields of a call row.
 struct Call<'a> {
     label: &'a str,
@@ -597,12 +815,17 @@ fn main() {
                 Ok(rounds) if rounds > 0 => first_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, &mut old, &mut new),
                 _ => Err(format!("`{rounds}` is not a count")),
             },
-            [kind @ ("call" | "fill" | "fillold"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
+            [kind @ ("call" | "fill" | "fillold" | "reload" | "reloadold" | "firstaccess"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
                 (Ok(calls), Ok(rounds)) if calls > 0 && rounds > 0 => {
                     // A fill row names the grant's libraries behind `@`.
                     let (grant, libs) = grant.split_once('@').unwrap_or((grant, "-"));
                     let call = Call { label, dir, grant: &grant.replace('+', ","), libs: &libs.replace('+', ","), input, calls, rounds };
-                    if kind == "call" { call_row(&call, &mut old, &mut new) } else { fill_row(&call, kind == "fillold", &mut old, &mut new) }
+                    match kind {
+                        "call" => call_row(&call, &mut old, &mut new),
+                        "reload" | "reloadold" => reload_row(&call, kind == "reloadold", &mut old, &mut new),
+                        "firstaccess" => first_access_row(&call, rt, &mut old, &mut new),
+                        _ => fill_row(&call, kind == "fillold", &mut old, &mut new),
+                    }
                 }
                 _ => Err(format!("`{calls}` and `{rounds}` are not two counts")),
             },

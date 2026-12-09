@@ -1,6 +1,6 @@
 name: Loader probe
 
-# A study, not a gate (r11/U, r12/V, r13/W): the node cases of the object loader, the same list
+# A study, not a gate (r11/U, r12/V, r13/W, r14/A): the node cases of the object loader, the same list
 # and the same lines on every system, for today's loader and for the proposed one. It builds
 # .github/sac-probe/objnode as it is and with the patch of .github/loader-probe applied to a
 # copy. The label `windows-2025` gives more than one kind of machine: the speed part runs there
@@ -23,12 +23,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
-        part: [parity, speed, steps, t1, first]
+        part: [parity, speed, first, reload]
         include:
           - {os: windows-2025, part: speed-2}
           - {os: windows-2025, part: speed-3}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # The part `reload` loads the GPU bundle 1500 times, five runs.
+    timeout-minutes: 50
     env:
       CARGO_TERM_COLOR: never
     steps:
