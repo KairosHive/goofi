@@ -26,7 +26,7 @@ class LslIn(goofi.SignalNode):
             ),
             "prefix": goofi.StringParam("", show=("match", ["pattern"]), doc="The start of the stream's name; empty takes any start."),
             "suffix": goofi.StringParam("", show=("match", ["pattern"]), doc="The end of the stream's name; empty takes any end."),
-            "type": goofi.StringParam("EEG", doc="The stream's type; empty takes any type."),
+            "type": goofi.StringParam("", doc="The stream's type, such as `EEG`; empty takes any type."),
         }
     }
 
