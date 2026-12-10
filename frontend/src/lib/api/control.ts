@@ -12,6 +12,7 @@ export { PROTOCOL_VERSION, type NodeRuntime };
 /** A node's lifecycle stage. 'error' is terminal: the backend does not auto-restart it. */
 export type NodeStage = 'creating' | 'setup' | 'ready' | 'error';
 
+/** A palette row: what the add menu lists and a placement draws of a type. */
 export interface NodeTypeInfo {
 	/** The qualified `engine:Name` id; a structural type is bare. `engineOf` reads the engine. */
 	type: string;
@@ -32,6 +33,10 @@ export interface NodeTypeInfo {
 	/** Names of the variadic (multi) input slots. */
 	input_multi?: string[];
 	output_slots: Record<string, string>;
+}
+
+/** A type as the document declares it, for each type the patch uses: the palette row and the params. */
+export interface NodeTypeDecl extends NodeTypeInfo {
 	params: Record<string, Record<string, ParamDescriptor>>;
 }
 
@@ -47,7 +52,7 @@ export interface ScanDiff {
 export type NodeStats = { updates_per_second: number } | { frame_share: number };
 
 export interface NodeInstanceInfo
-	extends Pick<NodeTypeInfo, 'type' | 'doc' | 'editor' | 'input_slots' | 'input_multi' | 'output_slots' | 'params'> {
+	extends Pick<NodeTypeDecl, 'type' | 'doc' | 'editor' | 'input_slots' | 'input_multi' | 'output_slots' | 'params'> {
 	/** The universal node identity, stable across rename/restart/reload. */
 	uid: string;
 	/** Mutable display name — the label only, never an identity key. */
@@ -129,7 +134,7 @@ export interface GraphSnapshot {
 	/** The last status beat's readings, whole; `param_values` and `node_stats` then send what moved. */
 	param_values?: Record<string, LiveSource>;
 	node_stats?: Record<string, NodeStats>;
-	/** The node palette, carried on `hello`/`graph_replaced`. */
+	/** The node palette, carried on `hello`. */
 	node_types?: NodeTypeInfo[];
 	save_path: string | null;
 	unsaved_changes: boolean;

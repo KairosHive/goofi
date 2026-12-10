@@ -83,10 +83,15 @@ pub struct GraphDoc {
 }
 
 impl GraphDoc {
-    /// Born with the `nodes` root alone: every other root arrives whole with the first
-    /// projection, and a node's record is put under this one by its uid.
+    /// Born with the keyed roots alone: a type's declaration and a node's record are each put
+    /// under its own key, and every other root arrives whole with the first projection.
     pub fn new() -> GraphDoc {
-        GraphDoc { state: serde_json::json!({ "nodes": {} }), version: 0 }
+        GraphDoc { state: serde_json::json!({ "types": {}, "nodes": {} }), version: 0 }
+    }
+
+    /// The types the document declares: the ones the patch used when it was last projected.
+    pub fn types(&self) -> impl Iterator<Item = &str> {
+        self.state["types"].as_object().into_iter().flat_map(|m| m.keys().map(String::as_str))
     }
 
     pub fn to_json(&self) -> Value {
@@ -102,14 +107,17 @@ impl GraphDoc {
     /// change. A changed record is diffed against the one held, so a moved literal rides alone.
     pub fn apply_projection(&mut self, projection: goofi_graph::Projection) -> Option<Vec<Op>> {
         let mut ops = Vec::new();
-        for (hex, record) in &projection.nodes {
-            let path = vec!["nodes".to_string(), hex.clone()];
-            let held = self.state.get("nodes").and_then(|n| n.get(hex));
-            match (held, record) {
-                (Some(before), Some(after)) => diff_into(&mut ops, path, before, after),
-                (None, Some(after)) => ops.push(Op::Put { path, value: after.clone() }),
-                (Some(_), None) => ops.push(Op::Del { path }),
-                (None, None) => {}
+        // A type before the node that uses it: a replica reads the declaration as the node lands.
+        for (root, records) in [("types", &projection.types), ("nodes", &projection.nodes)] {
+            for (key, record) in records {
+                let path = vec![root.to_string(), key.clone()];
+                let held = self.state.get(root).and_then(|n| n.get(key));
+                match (held, record) {
+                    (Some(before), Some(after)) => diff_into(&mut ops, path, before, after),
+                    (None, Some(after)) => ops.push(Op::Put { path, value: after.clone() }),
+                    (Some(_), None) => ops.push(Op::Del { path }),
+                    (None, None) => {}
+                }
             }
         }
         for (root, after) in &projection.roots {

@@ -131,7 +131,7 @@ impl EffectOp for Save {
         {
             let mut g = state.graph.lock();
             crate::rescan(state, &mut g, &mount);
-            state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Full) });
+            state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Palette) });
         }
         crate::resync_and_broadcast(state);
         Ok(json!({ "type": goofi_core::node::qualify(engine, &saved_type), "path": goofi_core::path::to_slash(&to) }))
@@ -145,7 +145,7 @@ impl EffectOp for Refresh {
             let mut g = state.graph.lock();
             let (diff, _) = crate::rescan(state, &mut g, &state.mount());
             crate::restart_changed(&mut g, &diff);
-            state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Full) });
+            state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Palette) });
             json!({ "added": diff.added, "changed": diff.changed, "removed": diff.removed })
         };
         crate::resync_and_broadcast(state);

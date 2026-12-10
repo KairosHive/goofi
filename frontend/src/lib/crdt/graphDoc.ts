@@ -5,13 +5,14 @@
 import { EMPTY_PANEL_TYPE, OWN_GROUPS, RESERVED, SCOPE_TYPE, boundaryType } from '$lib/api/vocab';
 import { VIDEO_QUALITIES, type VideoQuality } from '$lib/api/types';
 import type { Control, Link, Literal, Lock, Machine } from '$lib/api/generated';
+import type { NodeTypeDecl } from '$lib/api/control';
 import type { LayoutNode, Workspace } from 'panelty';
 import { obj, type Obj } from './ops';
 
 export type Doc = Record<string, unknown>;
 
 export function emptyDoc(): Doc {
-	return { nodes: {}, links: {}, variables: {}, machines: {}, arrangement: {} };
+	return { types: {}, nodes: {}, links: {}, variables: {}, machines: {}, arrangement: {} };
 }
 
 /** What a sub-patch facade exposes, derived from the records that name it. */
@@ -33,6 +34,12 @@ export const optStr = (m: Obj | undefined, key: string): string | undefined => {
 
 export function nodesMap(doc: Doc): Record<string, Obj> {
 	return obj(doc.nodes) as Record<string, Obj>;
+}
+
+/** The declaration of `type`: the document holds one for each type the patch uses. */
+export function typeDecl(doc: Doc, type: string): NodeTypeDecl | undefined {
+	const types = obj(doc.types);
+	return Object.hasOwn(types, type) ? (types[type] as NodeTypeDecl) : undefined;
 }
 
 /** Each facade's face, keyed by its uid: a PORT is the facade's slot, keyed by the port's stable

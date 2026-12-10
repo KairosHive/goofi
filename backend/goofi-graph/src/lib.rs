@@ -154,6 +154,8 @@ pub struct Marks {
     pub groups: bool,
     /// A plugin's state moved: what each plugin service is told.
     pub plugins: bool,
+    /// The library moved: the declaration of a type the patch uses may have.
+    pub types: bool,
 }
 
 /// What the running instance reports about itself — a one-way projection with two writers by
@@ -2014,6 +2016,7 @@ impl Graph {
             leaf.values.typed.take();
         }
         self.runtime.redeliver = true;
+        self.runtime.marks.types = true;
     }
 
     /// The class's params with `values` folded in, each coerced to its declared type; a value
@@ -4167,9 +4170,11 @@ fn link_record(l: &Link) -> (String, doc::Link) {
 }
 
 /// What the document is told after a batch: the records that moved, serialized, and the roots that
-/// moved, whole. A node with no record was removed.
+/// moved, whole. A node with no record was removed. `types` is the owner's to fill: the
+/// declaration of each type that entered the patch, and none for one that left it.
 #[derive(Default)]
 pub struct Projection {
+    pub types: Vec<(String, Option<serde_json::Value>)>,
     pub nodes: Vec<(String, Option<serde_json::Value>)>,
     pub roots: Vec<(&'static str, serde_json::Value)>,
 }

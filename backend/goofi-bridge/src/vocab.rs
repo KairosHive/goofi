@@ -427,7 +427,7 @@ pub fn boundary_catalog(d: crate::schemas::Detail) -> Vec<(String, String, Value
                 "type": name,
                 "doc": format!("Sub-patch {} ({})", dir.name(), dtype.name().to_lowercase()),
             });
-            if d == crate::schemas::Detail::Full {
+            if d != crate::schemas::Detail::Index {
                 info["source"] = json!("builtin");
                 info["tags"] = json!([]);
                 info["available"] = json!(true);
@@ -435,6 +435,8 @@ pub fn boundary_catalog(d: crate::schemas::Detail) -> Vec<(String, String, Value
                 info["input_slots"] = inputs;
                 info["input_multi"] = json!([]);
                 info["output_slots"] = outputs;
+            }
+            if d == crate::schemas::Detail::Full {
                 info["params"] = json!({});
             }
             (String::new(), name.to_string(), info)

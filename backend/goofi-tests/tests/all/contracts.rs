@@ -239,7 +239,7 @@ fn the_document_a_client_holds_is_the_whole_projection_after_every_write() {
     let g = Goofi::new();
     let same = |what: &str| {
         let held = g.doc();
-        let whole = g.graph().replica();
+        let whole = goofi_bridge::schemas::replica(&g.graph());
         assert_eq!(held, whole, "after {what}, the replicated document is not the whole projection");
     };
     same("the boot");
@@ -268,9 +268,9 @@ fn the_document_a_client_holds_is_the_whole_projection_after_every_write() {
     same("a removal");
     g.call("undo", j!({}));
     same("an undo");
-    // The replica is the archive's own shape with every root present.
+    // The replica is the archive's own shape with every root present, and the declarations beside it.
     let doc = g.doc();
-    for root in ["nodes", "links", "variables", "variable_groups", "arrangement"] {
+    for root in ["types", "nodes", "links", "variables", "variable_groups", "arrangement"] {
         assert!(doc.get(root).is_some(), "the document is missing its `{root}` root: {doc}");
     }
     g.call("session new", j!({}));

@@ -1,6 +1,6 @@
 /** A node as the editor reads it: ONE stable object per uid, whose fields read the replica, the
  * catalog and the runtime overlay on each access, so a reader re-runs for its own leaf alone. */
-import type { NodeInstanceInfo, NodeTypeInfo, NodeStage, NodeStats, NodeRuntime } from '$lib/api/control';
+import type { NodeInstanceInfo, NodeTypeDecl, NodeStage, NodeStats, NodeRuntime } from '$lib/api/control';
 import { PARAM_BASE, PARAM_MODES, type ElementSource, type ParamDescriptor, type ParamMode } from '$lib/api/types';
 import { boundaryType } from '$lib/api/vocab';
 import { nodesMap, optStr, type Doc, type FacadeFace } from './graphDoc';
@@ -25,7 +25,7 @@ export interface RuntimeOverlay {
 /** Where a live node reads from: each is a reactive read, so the fields follow their sources. */
 export interface ViewSources {
 	doc(): Doc;
-	catalog(type: string): NodeTypeInfo | undefined;
+	catalog(type: string): NodeTypeDecl | undefined;
 	face(uid: string): FacadeFace | undefined;
 	runtime(uid: string): RuntimeOverlay | undefined;
 }

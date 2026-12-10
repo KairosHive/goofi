@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { flushSync } from 'svelte';
 import { SCOPE_TYPE, BOUNDARY_SLOT, boundaryType } from '$lib/api/vocab';
 import { ROOT_ID } from '$lib/editor/subpatchScene';
-import type { NodeTypeInfo } from '$lib/api/control';
+import type { NodeTypeDecl } from '$lib/api/control';
 import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
 import { liveCatalogue, machineCatalogue } from '$lib/inspector/expr/catalogue';
 import { fragmentOf, stateOf } from '$lib/machine/model';
@@ -15,7 +15,7 @@ import { GraphStore } from './graph.svelte';
 import { history } from './history.svelte';
 
 /** The catalog (`library list`) the manager provides: the static descriptors by type. */
-function catalog(): NodeTypeInfo[] {
+function catalog(): NodeTypeDecl[] {
 	return [
 		arrayType('signal:Oscillator', {
 			doc: 'A generator',
@@ -114,20 +114,25 @@ describe('the connection alarm', () => {
 	});
 });
 
-describe('nodes built from the doc, with descriptors from the catalog', () => {
-	it('assembles a node from doc identity + catalog descriptors', () => {
+describe('nodes built from the doc, with descriptors from the declaration of their type', () => {
+	it('assembles a node from doc identity + the descriptors the doc declares for its type', () => {
 		const { g, d } = boot(catalog());
 		d.node('n1', 'signal:Oscillator', 'osc0', [10, 20]);
 
 		const n = g.nodeById('n1');
 		expect(n, 'node exists purely from the doc').toBeDefined();
 		expect([n!.type, n!.name, n!.pos]).toEqual(['signal:Oscillator', 'osc0', [10, 20]]);
-		// Descriptors come from the catalog by type.
+		// Descriptors come from the declaration by type.
 		expect(n!.doc).toBe('A generator');
 		expect(n!.output_slots).toEqual({ out: 'ARRAY' });
 		expect(n!.params.common.max_frequency.type).toBe('num');
-		// No doc value written → the catalog default.
+		// No doc value written → the declared default.
 		expect(n!.params.common.max_frequency.value).toBe(30);
+
+		// The palette row draws no node: without the document's declaration the descriptors are gone.
+		d.remove('types', 'signal:Oscillator');
+		expect(g.nodeTypes!.some((t) => t.type === 'signal:Oscillator'), 'the palette still lists it').toBe(true);
+		expect([n!.params, n!.output_slots]).toEqual([{}, {}]);
 	});
 
 	it('state_update merges runtime bits without clobbering the doc-owned value', () => {

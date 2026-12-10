@@ -9,7 +9,7 @@ use ts_rs::TS;
 use goofi_core::node::{NodeManifest, ParamGroups};
 use serde_json::{json, Map, Value};
 
-pub const PROTOCOL_VERSION: i64 = 6;
+pub const PROTOCOL_VERSION: i64 = 7;
 
 /// The example patches goofi ships, compiled in beside the `.gfi` files they name.
 const EXAMPLES: &str = include_str!("../../../examples/index.json");
@@ -219,10 +219,12 @@ pub(crate) fn source_of(g: &Graph, type_name: &str) -> &'static str {
 }
 
 /// How much of a palette entry to project. [`Detail::Index`] is the name and the doc's FIRST
-/// LINE; [`Detail::Full`] is the descriptor a client builds nodes from.
+/// LINE; [`Detail::Palette`] is what an add menu shows and places; [`Detail::Full`] adds the
+/// params, the declaration a node of the type is drawn from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     Index,
+    Palette,
     Full,
 }
 
@@ -234,13 +236,13 @@ pub fn nutshell(doc: &str) -> &str {
 /// One palette row: a type that loads with its manifest `m`, or a `greyed` one that cannot,
 /// with the manifest it last had. The full fields are the same keys either way.
 pub fn palette_row(g: &Graph, engine: &str, ty: &str, m: Option<&'static NodeManifest>, greyed: Option<&str>, d: Detail) -> Value {
-    let doc = m.map_or("", |m| if d == Detail::Full { m.doc } else { nutshell(m.doc) });
+    let doc = m.map_or("", |m| if d == Detail::Index { nutshell(m.doc) } else { m.doc });
     let mut info = match greyed {
         None => json!({ "type": ty, "doc": doc }),
         // `available` rides the INDEX too where it is false: the one row a chooser must not skim past.
         Some(reason) => json!({ "type": ty, "doc": format!("This node could not be loaded: {reason}"), "available": false }),
     };
-    if d == Detail::Full {
+    if d != Detail::Index {
         info["source"] = json!(source_of(g, ty));
         if let Some(Origin::Root(bundle)) = g.origin(ty) {
             info["bundle"] = json!(bundle);
@@ -253,12 +255,49 @@ pub fn palette_row(g: &Graph, engine: &str, ty: &str, m: Option<&'static NodeMan
         // The names of the `multi` (variadic) input slots: the type's static shape, not an instance's.
         info["input_multi"] = json!(m.map_or(Vec::new(), |m| m.inputs.iter().filter(|s| s.multi).map(|s| s.name).collect()));
         info["output_slots"] = m.map_or_else(|| json!({}), |m| slot_map(m.outputs.iter().map(|s| (s.name, s.kind.name()))));
-        // The owning engine's own normalization, so palette and instance agree.
+    }
+    if d == Detail::Full {
+        // The owning engine's own normalization, so declaration and instance agree.
         info["params"] = m.map_or_else(|| json!({}), |m| {
             describe_params(g, engine, &g.default_params_of(ty).unwrap_or_default(), m)
         });
     }
     info
+}
+
+/// One type's catalog row by its id, as [`catalog_types`] lists it; a facade's type has none.
+pub fn type_row(g: &Graph, ty: &str, d: Detail) -> Option<Value> {
+    if goofi_core::node::split_type_id(ty).0.is_none() {
+        return crate::vocab::boundary_catalog(d).into_iter().find(|(_, name, _)| name == ty).map(|(_, _, row)| row);
+    }
+    match g.resolve_type(ty) {
+        Ok((engine, entry)) => Some(palette_row(g, engine, ty, Some(entry.manifest), None, d)),
+        Err(_) => g.unavailable_types().find(|(name, _)| *name == ty).map(|(name, reason)| {
+            let engine = goofi_core::node::split_type_id(name).0.unwrap_or_default();
+            palette_row(g, engine, name, g.last_manifest(name), Some(reason), d)
+        }),
+    }
+}
+
+/// What the document's `types` root is told after a batch: the full row of each type that entered
+/// the patch, and none for each that left it. With `all`, of every type the patch uses: the row
+/// the library has now, or none where it has none.
+pub fn declared_types<'a>(g: &Graph, held: impl Iterator<Item = &'a str>, all: bool) -> Vec<(String, Option<Value>)> {
+    let used: std::collections::BTreeSet<String> = g.all_uids().into_iter().filter_map(|uid| g.node_type(uid)).collect();
+    let held: std::collections::HashSet<&str> = held.collect();
+    let entered = used.iter().filter(|ty| all || !held.contains(ty.as_str()));
+    let mut out: Vec<(String, Option<Value>)> = entered.map(|ty| (ty.clone(), type_row(g, ty, Detail::Full))).collect();
+    out.extend(held.iter().filter(|ty| !used.contains(**ty)).map(|ty| (ty.to_string(), None)));
+    out
+}
+
+/// The whole document read fresh off the graph, the declarations included: what the deltas a
+/// client applied add up to.
+pub fn replica(g: &Graph) -> Value {
+    let mut doc = g.replica();
+    let types = declared_types(g, std::iter::empty(), true);
+    doc["types"] = Value::Object(types.into_iter().filter_map(|(ty, row)| Some((ty, row?))).collect());
+    doc
 }
 
 /// The `library list` palette catalog, sorted by (engine, bare name). Hidden test nodes

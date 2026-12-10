@@ -1156,7 +1156,6 @@ fn unfinished(e: tokio::task::JoinError) -> String {
 
 /// Seed (or re-seed) a control socket: the hello snapshot, then the whole document; false when a
 /// send fails. The filesystem reads happen BEFORE the graph lock, which the status drain waits on.
-/// A fresh socket takes the palette too; a re-seed's client holds it, and `node_types` moves it.
 async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, state: &AppState) -> bool {
     let unsaved = state.is_dirty();
     let saved_at = state.save_path();
@@ -1165,7 +1164,7 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
         let g = state.graph.lock();
         let mut snap = schemas::snapshot(&g, state, true, unsaved, saved_at.as_deref(), roster);
         // A lag may have dropped a `node_types` event, so a re-seed carries the palette too.
-        snap["node_types"] = schemas::catalog_types(&g, schemas::Detail::Full);
+        snap["node_types"] = schemas::catalog_types(&g, schemas::Detail::Palette);
         // The history outlives every socket: a reload finds the undo where it left it.
         snap["history"] = state.history_labels();
         Event::Hello(snap).text()
@@ -1495,9 +1494,13 @@ pub(crate) fn settle_and_project<'a>(state: &'a AppState, g: &mut Graph) -> (Mut
         state.recorder.arm(record::armed(g));
     }
     state.changed.ring(0);
+    let moved = marks.types;
     sync_followers(state, g, marks);
     state.live.fill(g);
-    (state.doc.lock(), g.projection())
+    let doc = state.doc.lock();
+    let mut projection = g.projection();
+    projection.types = schemas::declared_types(g, doc.types(), moved);
+    (doc, projection)
 }
 
 /// Wake the readers of settled state, then take the document to what `projection` says and

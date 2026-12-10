@@ -76,6 +76,8 @@ fn a_node_file_in_the_workspace_is_live_after_a_rescan_and_follows_its_edits() {
 
     let live = g.add("MyThing");
     emits(&g, live, 1.0);
+    let declared = |g: &Goofi| g.doc()["types"]["signal:MyThing"]["params"]["tuning"].clone();
+    assert!(declared(&g)["retired"].is_object(), "the document declares the type its node is of");
     g.call("node param edit", j!({ "node": live.to_string(), "param": "tuning/retired", "expression": "0.25", "mode": "constant" }));
 
     write_node(&mount.join("nodes_signal"), "my_thing.py", "2.0");
@@ -85,12 +87,15 @@ fn a_node_file_in_the_workspace_is_live_after_a_rescan_and_follows_its_edits() {
     assert_eq!((&diff["added"], &diff["removed"]), (&j!([]), &j!([])));
     emits(&g, live, 2.0); // the running node is the new code
     assert!(g.graph().param_source(live, "tuning", "retired").is_none(), "a retired param has no source");
+    assert_eq!(declared(&g).as_object().map(|p| p.keys().cloned().collect::<Vec<_>>()), Some(vec!["shape".to_string()]),
+               "the document's declaration follows the file");
 
     // Removal closes the door; it does not reach into the graph.
     std::fs::remove_file(mount.join("nodes_signal").join("my_thing.py")).unwrap();
     assert_eq!(rescan(&g)["removed"], j!(["signal:MyThing"]));
     g.refuse("node add", j!({ "type": "MyThing" }));
     emits(&g, live, 2.0); // …and its instance still runs
+    assert!(declared(&g).is_null(), "a type the library dropped is declared nowhere");
 }
 
 #[test]

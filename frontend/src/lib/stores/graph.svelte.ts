@@ -27,6 +27,7 @@ import {
 	nodesMap,
 	facadeFaces,
 	recordedSlots,
+	typeDecl,
 	variableViews,
 	variableGroupLocks,
 	controlGroups,
@@ -90,18 +91,17 @@ export class GraphStore {
 	nodeTypes = $state.raw<NodeTypeInfo[] | null>(null);
 
 	/** One live view per node the document holds, in document order. Each is the one object its
-	 * uid answers with; its fields read the document, the catalog and the runtime overlay. */
+	 * uid answers with; its fields read the document, its type's declaration and the runtime overlay. */
 	nodes: NodeInstanceInfo[] = $derived(Object.keys(nodesMap(this.doc)).flatMap((uid) => this._views.get(uid) ?? []));
 	/** The live views, by uid — made as a node enters the document, dropped as it leaves. */
 	private _views = new Map<string, NodeInstanceInfo>();
 	/** What the runtime planes reported per node. It also holds a node they named before the doc held
 	 * it (their channels have no order against the doc): the node's view takes that when it is made. */
 	private _rt = $state<Record<string, RuntimeOverlay>>({});
-	private _byType = $derived(new Map((this.nodeTypes ?? []).map((t) => [t.type, t])));
 	private _faces = $derived(facadeFaces(this.doc));
 	private _sources: ViewSources = {
 		doc: () => this.doc,
-		catalog: (type) => this._byType.get(type),
+		catalog: (type) => typeDecl(this.doc, type),
 		face: (uid) => this._faces.get(uid),
 		runtime: (uid) => this._rt[uid]
 	};
@@ -222,7 +222,7 @@ export class GraphStore {
 	 * what a same-session reconnect must not look like. */
 	private _replaceSnapshot(snap: GraphSnapshot): boolean {
 		// A `hello` always carries the palette; `graph_replaced` never does — the `node_types` event
-		// is what re-announces it there.
+		// is what re-announces it there. The document declares the types the patch uses.
 		if (snap.node_types?.length) this.nodeTypes = snap.node_types;
 		// Snapshot and doc delta cross in no order: the overlay of a node the doc does not hold yet
 		// waits for its view. A new session's nodes are all still to come, so every view goes now.

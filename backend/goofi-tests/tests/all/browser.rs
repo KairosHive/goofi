@@ -18,8 +18,11 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     assert_eq!(hello["protocol_version"], goofi_bridge::schemas::PROTOCOL_VERSION);
     assert!(hello["instance_id"].is_string());
     assert!(hello["runtime"].as_object().is_some_and(|m| m.is_empty()), "{hello}");
-    assert_eq!(hello["node_types"], g.call("library list", j!({ "full": true }))["types"],
-               "hello embeds the same palette `library list --full` answers");
+    let mut palette = g.call("library list", j!({ "full": true }))["types"].take();
+    for row in palette.as_array_mut().unwrap() {
+        assert!(row.as_object_mut().unwrap().shift_remove("params").is_some(), "a full entry declares its params: {row}");
+    }
+    assert_eq!(hello["node_types"], palette, "hello carries every `library list --full` entry, without its params");
     for dead in ["nodes", "links", "instances"] {
         assert!(hello.get(dead).is_none(), "`{dead}` is the doc's job, not the snapshot's");
     }
@@ -58,6 +61,15 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     let uid = c.call("node add", j!({ "type": "LFO" })).await["uid"].as_str().unwrap().to_string();
     c.until_doc(|d| d.to_json()["nodes"][&uid].is_object()).await;
     assert_eq!(c.doc().to_json()["nodes"][&uid]["type"], "signal:LFO", "the delta carried the node");
+    // The palette a tab is greeted with declares no params: the document declares each type the
+    // patch uses, in the delta that carries the first node of it.
+    let full = g.call("library list", j!({ "full": true }))["types"].take();
+    let lfo = full.as_array().unwrap().iter().find(|t| t["type"] == "signal:LFO").cloned().expect("the LFO's entry");
+    assert!(lfo["params"]["lfo"]["amplitude"].is_object(), "the entry declares the params: {lfo}");
+    assert_eq!(c.doc().to_json()["types"], j!({ "signal:LFO": lfo }), "the node's delta declared its type");
+    let (mut late, _) = Client::connect(&base).await;
+    late.until_doc(|d| d.version() > 0).await;
+    assert_eq!(late.doc().to_json()["types"], c.doc().to_json()["types"], "a later tab is seeded with the declaration");
 
     let panel = panels(c.doc()).first().cloned().expect("the default tab's one panel");
     let fresh = peer.call("layout panel add", j!({ "beside": panel,
@@ -103,6 +115,7 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     // A merge patch spells a delete as an explicit `null`, and the gate compares the whole projection.
     peer.call("node remove", j!({ "node": uid.clone() })).await;
     c.until_doc(|d| d.to_json()["nodes"].get(&uid).is_none()).await;
+    assert_eq!(c.doc().to_json()["types"], j!({}), "the last node of a type takes its declaration with it");
 
     // An op whose task died still answers the call that carries its id, and the socket serves on.
     let answered = tokio::time::timeout(WAIT, c.try_call("node add", j!({ "type": "wild:Unwinds" }))).await;
