@@ -1,7 +1,7 @@
 //! Buffer — a rolling window along one axis, one window per position along the other axes.
 //! An axis past the rank is a new trailing one, and each frame is one entry along it.
 
-use goofi_core::{resolve_axis, Axis, Data, SlotType};
+use goofi_core::{resolve_axis, Axes, Axis, Coord, Data, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
@@ -10,6 +10,10 @@ struct Buffer {
     windows: Vec<std::collections::VecDeque<u8>>,
     /// The shape the windows were filled from, with the buffered axis set to 0.
     layout: Vec<usize>,
+    /// The coords of the newest entries along the buffered axis, back to the last frame without.
+    coords: std::collections::VecDeque<Coord>,
+    /// The labels of the frame before: an axis outside the buffered one must hold them to keep them.
+    before: Axes,
 }
 
 impl Node for Buffer {
@@ -45,6 +49,8 @@ impl Node for Buffer {
         if layout != self.layout {
             self.windows = vec![Default::default(); outer];
             self.layout = layout;
+            self.coords.clear();
+            self.before = d.meta().channels().clone();
         }
 
         if stride == 0 { return Err("buffer needs nonempty dimensions outside its axis".into()); }
@@ -58,6 +64,15 @@ impl Node for Buffer {
             }
         }
 
+        // An entry's coord rolls with it; after a frame without coords the count falls short.
+        match d.meta().channels().get(axis).and_then(|x| x.coords.as_ref()) {
+            Some(new) => self.coords.extend(new.iter().cloned()),
+            None => self.coords.clear(),
+        }
+        if self.coords.len() > size {
+            self.coords.drain(..self.coords.len() - size);
+        }
+
         let kept = self.windows.first().map_or(0, |w| w.len() / stride);
         let mut buf = Vec::with_capacity(outer * kept * stride);
         for window in &self.windows {
@@ -68,12 +83,23 @@ impl Node for Buffer {
 
         let mut shape_out = shape.clone();
         shape_out[axis] = kept;
-        // Only the buffered axis' labels are dropped: they name entries that have rolled past.
+        // The buffered axis is labeled only while every entry in the window has its coord. Another
+        // axis is one for all entries: it is labeled only while its coords hold from frame to frame.
         let mut meta = d.meta().clone();
-        if meta.channels().get(axis).is_some_and(|x| !x.is_empty()) {
-            let axes = meta.channels().clone().with(axis, Axis::default());
-            meta.set_channels(axes);
+        let last = std::mem::replace(&mut self.before, meta.channels().clone());
+        let coords_of = |axes: &Axes, dim: usize| axes.get(dim).and_then(|x| x.coords.clone());
+        let mut axes = meta.channels().clone();
+        for dim in 0..axes.0.len() {
+            if dim != axis && coords_of(&axes, dim) != coords_of(&last, dim) {
+                axes = axes.with(dim, Axis::default());
+            }
         }
+        if kept > 0 && self.coords.len() == kept {
+            axes = axes.with(axis, Axis::coords(self.coords.iter().cloned().collect::<Vec<_>>()));
+        } else if axes.get(axis).is_some_and(|x| !x.is_empty()) {
+            axes = axes.with(axis, Axis::default());
+        }
+        meta.set_channels(axes);
         out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }

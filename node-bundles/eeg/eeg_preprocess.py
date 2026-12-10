@@ -122,6 +122,14 @@ class RunningScale:
         return (y - centre) / half if half > 0 else np.zeros_like(y)
 
 
+def after(meta, skip):
+    """The meta of a chunk without its first `skip` samples: the time axis' coords lose them too."""
+    stamps = meta.get("channels", {}).get("dim1")
+    if not skip or stamps is None:
+        return meta
+    return {**meta, "channels": {**meta["channels"], "dim1": stamps[skip:]}}
+
+
 def notch_list(text):
     """The notch frequencies a param spells, separated by commas or spaces."""
     try:
@@ -199,4 +207,4 @@ class EegPreprocess(goofi.SignalNode):
         y = y[:, skip:]
         if self.scale is not None:
             y = self.scale.apply(y)
-        return {"out": (y.astype(np.float32), input.meta)}
+        return {"out": (y.astype(np.float32), after(input.meta, skip))}

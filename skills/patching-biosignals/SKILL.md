@@ -16,7 +16,9 @@ source  →  EegPreprocess  →  Buffer (2–5 s)  →  analysis
 
 The source is `signal:LslIn` for a live device or `eeg:EegPlayback` for a recording. Both emit
 **fresh chunks**: `[channels, new samples]`, every sample exactly once, with labels and sample
-rate in the meta. Everything downstream relies on that.
+rate in the meta. Everything downstream relies on that. `LslIn` also gives each sample its LSL
+timestamp as the coordinate of its place on the time axis (`channels.dim1`), and `signal:Buffer`
+rolls those coordinates with the samples.
 
 ## Filter the stream, then buffer the filtered stream
 
