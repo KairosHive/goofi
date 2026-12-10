@@ -10,7 +10,7 @@ mod node;
 
 pub use module::exit_all;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -30,10 +30,6 @@ use node::{Knob, Plugin};
 
 /// A stepped parameter with this many steps or fewer is a `Str` of the plugin's own strings.
 const STR_STEPS: i32 = 64;
-
-/// The most parameters a plugin node declares. This is NOT the port ceiling — a plugin parameter
-/// is control rate and costs no port — but a row the document carries and the inspector draws.
-const MAX_PARAMS: usize = 4096;
 
 /// A CEILING on the child, as `OPEN_WAIT` is on a device: the scan runs under the graph lock, and
 /// a plugin that blocks at load must not wedge every op.
@@ -424,53 +420,31 @@ fn introspection(vendor: &str, class: &ClassInfo) -> (probe::Introspection, Vec<
         Vec::new()
     };
     let mut names: HashMap<String, Vec<String>> = HashMap::new();
-    let offered: Vec<&ParamInfo> = class
-        .params
-        .iter()
-        .filter(|p| p.flags & OMITTED == 0 && (p.flags & AUTOMATABLE != 0 || p.flags & PROGRAM != 0))
-        .collect();
-    let total = offered.len();
     let groups = unit_groups(class);
-    // Named and specced over the WHOLE offered set, so the name a param gets never depends on
-    // whether it was chosen — which is what lets one be adopted later under that same name.
-    let catalog: Vec<(Knob, probe::Param)> = offered
-        .iter()
-        .map(|p| {
-            let group = groups.get(&p.unit).cloned().unwrap_or_else(|| "plugin".into());
-            let name = unique(camel(&p.title).and_then(|n| lowered(&n)).unwrap_or_else(|| "param".into()), names.entry(group.clone()).or_default());
-            let (spec, steps, doc) = if p.steps <= 0 {
-                let shown = format!("{} {}", p.shown, p.units);
-                (float(p.default.clamp(0.0, 1.0), 0.0, 1.0), 1.0, format!("{}, normalized; {} by default.", p.title, shown.trim()))
-            } else if p.steps <= STR_STEPS {
-                let options = distinct(&p.steps_shown, p.steps as usize + 1);
-                let at = ((p.default * p.steps as f64).round() as usize).min(options.len() - 1);
-                let default = options[at].clone();
-                (probe::ParamSpec::Str { default, options, refresh: false }, p.steps as f64, p.title.clone())
-            } else {
-                let default = (p.default * p.steps as f64).round() as i64;
-                (probe::ParamSpec::Num { default: vec![default as f64], min: 0.0, max: p.steps as f64, int: true, options: vec![], face: goofi_core::Face::Plain }, p.steps as f64, p.title.clone())
-            };
-            (Knob::new(p.id, steps, p.default), probe::Param { group, name, doc: Some(doc), expression: None, expression_off: false, section: 0, show: Vec::new(), role: Some(probe::Role::Held), spec })
-        })
-        .collect();
-    // `chosen` bounds the KINDS too, which is what keeps a param's index and the id it writes back
-    // to in step.
-    let room = MAX_PARAMS - params.len();
-    let keep: HashSet<ParamID> = chosen(&offered, room, &groups).into_iter().map(|p| p.id).collect();
+    // A param and its knob are pushed together, so a param's index names the id it writes back to.
     let mut kinds = Vec::new();
-    for (knob, param) in catalog.iter().filter(|(k, _)| keep.contains(&k.id)) {
-        params.push(param.clone());
-        kinds.push(*knob);
+    for p in class.params.iter().filter(|p| p.flags & OMITTED == 0 && (p.flags & AUTOMATABLE != 0 || p.flags & PROGRAM != 0)) {
+        let group = groups.get(&p.unit).cloned().unwrap_or_else(|| "plugin".into());
+        let name = unique(camel(&p.title).and_then(|n| lowered(&n)).unwrap_or_else(|| "param".into()), names.entry(group.clone()).or_default());
+        let (spec, steps, doc) = if p.steps <= 0 {
+            let shown = format!("{} {}", p.shown, p.units);
+            (float(p.default.clamp(0.0, 1.0), 0.0, 1.0), 1.0, format!("{}, normalized; {} by default.", p.title, shown.trim()))
+        } else if p.steps <= STR_STEPS {
+            let options = distinct(&p.steps_shown, p.steps as usize + 1);
+            let at = ((p.default * p.steps as f64).round() as usize).min(options.len() - 1);
+            let default = options[at].clone();
+            (probe::ParamSpec::Str { default, options, refresh: false }, p.steps as f64, p.title.clone())
+        } else {
+            let default = (p.default * p.steps as f64).round() as i64;
+            (probe::ParamSpec::Num { default: vec![default as f64], min: 0.0, max: p.steps as f64, int: true, options: vec![], face: goofi_core::Face::Plain }, p.steps as f64, p.title.clone())
+        };
+        params.push(probe::Param { group, name, doc: Some(doc), expression: None, expression_off: false, section: 0, show: Vec::new(), role: Some(probe::Role::Held), spec });
+        kinds.push(Knob::new(p.id, steps, p.default));
     }
     // A plugin has no tag to name its vendor, so the doc line does — unless its name already has.
-    let named = match class.name.starts_with(vendor) {
+    let doc = match class.name.starts_with(vendor) {
         true => class.name.clone(),
         false => format!("{vendor}: {}", class.name),
-    };
-    // A parameter that is simply absent reads as one the plugin does not have, so the doc says so.
-    let doc = match total > room {
-        true => format!("{named} — the first {room} of its {total} parameters"),
-        false => named,
     };
     let tag = match class.sub_categories.contains("Instrument") {
         true => Tag::Generator,
@@ -514,23 +488,6 @@ fn unit_groups(class: &ClassInfo) -> HashMap<i32, String> {
         .filter(|u| u.id != 0)
         .filter_map(|u| lowered(&capitalized(&u.name, true)).map(|n| (u.id, unique(n, &mut used))))
         .collect()
-}
-
-/// The `room` params worth showing, out of everything the plugin offers. A named unit's params come
-/// before the root's, and one unit at a time, so no single family fills a node on its own.
-fn chosen<'a>(offered: &[&'a ParamInfo], room: usize, groups: &HashMap<i32, String>) -> Vec<&'a ParamInfo> {
-    let (named, root): (Vec<&'a ParamInfo>, Vec<&'a ParamInfo>) = offered.iter().partition(|p| groups.contains_key(&p.unit));
-    // One queue per unit, in the order the units are first seen.
-    let mut queues: Vec<(i32, Vec<&'a ParamInfo>)> = Vec::new();
-    for p in named {
-        match queues.iter_mut().find(|(unit, _)| *unit == p.unit) {
-            Some((_, queue)) => queue.push(p),
-            None => queues.push((p.unit, vec![p])),
-        }
-    }
-    let longest = queues.iter().map(|(_, queue)| queue.len()).max().unwrap_or(0);
-    let rounds = (0..longest).flat_map(|round| queues.iter().filter_map(move |(_, queue)| queue.get(round).copied()));
-    rounds.chain(root).take(room).collect()
 }
 
 /// The alnum words of `s`, capitalized and joined; with `caps`, a word with no lower case is
