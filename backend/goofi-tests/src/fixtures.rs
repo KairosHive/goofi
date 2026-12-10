@@ -52,6 +52,7 @@ pub fn register(g: &mut Graph) {
     add(g, manifest("_TestCounter", "emits its own run count", IN_ARRAY, OUT_ARRAY, NO_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestResettable", "counts up, and starts over on a pulse", &[], OUT_ARRAY, RESETTABLE_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestRequired", "refuses to run without its input", IN_REQUIRED, OUT_ARRAY, NO_PARAMS, false), || Box::new(RequiredCounter::default()));
+    add(g, manifest("_TestBus", "three inputs and three outputs, for a layout to wire by slot", IN_BUS, OUT_BUS, NO_PARAMS, false), || Box::new(Sink));
     add(g, manifest("_TestPicker", "a refreshable device list", &[], &[], PICKER_PARAMS, false), || Box::new(Picker));
     add(g, manifest("_TestMute", "a refreshable list with no hook behind it", &[], &[], PICKER_PARAMS, false), || Box::new(Sink));
     add(g, manifest("_TestConst", "constant float32 array source (value+length) — hidden test/bench scaffolding.", &[], OUT_ARRAY, CONST_PARAMS, true), || Box::new(TestConst));
@@ -69,6 +70,12 @@ static IN_ARRAY: &[SlotDecl] = &[slot("input", SlotType::Array)];
 static IN_REQUIRED: &[SlotDecl] = &[SlotDecl { required: true, ..slot("input", SlotType::Array) }];
 pub static OUT_ARRAY: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 static NO_PARAMS: &[ParamDecl] = &[];
+static IN_BUS: &[SlotDecl] = &[slot("a", SlotType::Array), slot("b", SlotType::Array), slot("c", SlotType::Array)];
+static OUT_BUS: &[OutputDecl] = &[
+    OutputDecl { name: "x", kind: SlotType::Array },
+    OutputDecl { name: "y", kind: SlotType::Array },
+    OutputDecl { name: "z", kind: SlotType::Array },
+];
 static OUT_TAKE: &[OutputDecl] = &[
     OutputDecl { name: "array", kind: SlotType::Array },
     OutputDecl { name: "text", kind: SlotType::String },

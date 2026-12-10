@@ -469,4 +469,23 @@ fn a_node_without_a_place_is_packed_clear_and_arrange_lays_a_scope_out_by_datafl
     // One step, taken back whole.
     g.call("undo", j!({}));
     assert_eq!(pos_of(&g, &tap), shelf, "undo restores the shelf");
+
+    // A fan-out stacks in the order of the outputs it hangs from, whatever order its nodes were
+    // made in, and a lead cable runs level: from its port to a port on the same row.
+    let add = |ty: &str| g.call("node add", j!({ "type": ty }))["uid"].as_str().unwrap().to_string();
+    let (low, mid, high, bus, next) = (add("_TestSink"), add("_TestSink"), add("_TestBus"), add("_TestBus"), add("_TestSink"));
+    g.call("link add", j!({ "from": ep(&bus, "z"), "to": ep(&low, "input") }));
+    g.call("link add", j!({ "from": ep(&bus, "y"), "to": ep(&mid, "input") }));
+    g.call("link add", j!({ "from": ep(&bus, "x"), "to": ep(&high, "c") }));
+    g.call("link add", j!({ "from": ep(&high, "x"), "to": ep(&next, "input") }));
+    g.call("nodes arrange", j!({}));
+    let at = |uid: &str| pos_of(&g, uid);
+    assert!(at(&bus)[0] < at(&high)[0] && at(&high)[0] < at(&next)[0], "a column per depth: {:?} {:?} {:?}", at(&bus), at(&high), at(&next));
+    assert!(at(&high)[0] == at(&mid)[0] && at(&mid)[0] == at(&low)[0], "what the bus feeds shares a column");
+    assert!(at(&high)[1] < at(&mid)[1] && at(&mid)[1] < at(&low)[1],
+            "the fan-out stacks as the outputs x, y, z do: {:?} {:?} {:?}", at(&high), at(&mid), at(&low));
+    // `x` is the bus's first port and `c` the third of what it feeds, two slot units down.
+    assert_eq!(at(&high)[1] + 2.0 * GRID, at(&bus)[1], "the cable from x into c runs level");
+    assert_eq!(at(&next)[1], at(&high)[1], "…and so does the one out of it");
+    assert_eq!(g.call("nodes arrange", j!({}))["moved"], 0, "arrange is idempotent");
 }
