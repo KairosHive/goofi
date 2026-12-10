@@ -236,17 +236,32 @@ fn newest_mtime(path: &Path, watch: bool) -> Option<SystemTime> {
     newest
 }
 
-/// Emit `$OUT_DIR/spa.rs`: every file under `build/`, keyed by the URL path it is served at, plus
-/// the `HEADLESS_BUILD` stamp that tells an empty table that was asked for from a broken build.
+/// Emit `$OUT_DIR/spa.rs`: every file under `build/`, keyed by the URL path it is served at and
+/// with its gzip where one is worth it, plus the `HEADLESS_BUILD` stamp that tells an empty table
+/// that was asked for from a broken build.
 ///
 /// Every embedded file is watched: `include_bytes!` names an absolute path, so a `build/` rewritten
 /// behind cargo's back would leave this table naming hashed files that are gone.
 fn embed_spa(build: &Path, headless: bool) {
     let files = if headless { Vec::new() } else { files_under(build) };
-    let rows: String = files.iter().map(|(url, path)| row(url, path)).collect();
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("spa.rs");
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let rows: String = files
+        .iter()
+        .enumerate()
+        .map(|(i, (url, path))| {
+            let gzip = match gzipped(path) {
+                Some(bytes) => {
+                    let packed = out.join(format!("spa-{i}.gz"));
+                    std::fs::write(&packed, bytes).expect("write a gzipped app file");
+                    format!("Some(include_bytes!({:?}))", packed.display().to_string())
+                }
+                None => "None".to_string(),
+            };
+            format!("    ({url:?}, include_bytes!({:?}), {gzip}),\n", path.display().to_string())
+        })
+        .collect();
     std::fs::write(
-        &out,
+        out.join("spa.rs"),
         format!(
             "pub static SPA: Spa = &[\n{rows}];\n\
              /// Built with `GOOFI_HEADLESS`: no app is compiled in, BY REQUEST. An empty [`SPA`] \
@@ -255,4 +270,14 @@ fn embed_spa(build: &Path, headless: bool) {
         ),
     )
     .expect("write spa.rs");
+}
+
+/// The gzip of a file, when it saves a tenth or more: text does, a font or a picture does not.
+fn gzipped(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let body = std::fs::read(path).expect("read a built app file");
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&body).expect("gzip to memory");
+    let gzip = encoder.finish().expect("gzip to memory");
+    (gzip.len() * 10 <= body.len() * 9).then_some(gzip)
 }

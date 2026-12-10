@@ -79,9 +79,9 @@ impl Caller {
     }
 }
 
-/// The built SPA as it ships: a URL path and its bytes, compiled into the binary. Empty when the
-/// crate was built without a frontend, which [`HEADLESS_BUILD`] says whether anyone asked for.
-pub type Spa = &'static [(&'static str, &'static [u8])];
+/// The built SPA as it ships: a URL path, its bytes, and their gzip where the build kept one.
+/// Empty when the crate was built without a frontend, which [`HEADLESS_BUILD`] says was asked for.
+pub type Spa = &'static [(&'static str, &'static [u8], Option<&'static [u8]>)];
 include!(concat!(env!("OUT_DIR"), "/spa.rs"));
 
 /// The doors this server opens, decided once at start and never again.
@@ -831,14 +831,15 @@ pub fn app(state: AppState, spa: Spa, dev_routes: bool) -> Router {
     let served = if spa.is_empty() {
         base
     } else {
-        base.fallback(move |uri| serve_spa_file(uri, dev_routes))
+        base.fallback(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| serve_spa_file(spa, uri, headers, dev_routes))
     };
     served.layer(axum::middleware::from_fn(origin::guard))
 }
 
 /// One embedded file, or the page itself for anything else: the client router owns every route
 /// under `/`, so an unknown path is one of ITS routes and not a 404.
-async fn serve_spa_file(uri: axum::http::Uri, dev_routes: bool) -> Response {
+async fn serve_spa_file(spa: Spa, uri: axum::http::Uri, headers: axum::http::HeaderMap, dev_routes: bool) -> Response {
+    use axum::http::{header, HeaderValue};
     // The client router owns unknown paths, so withholding a dev route means refusing it HERE —
     // handing back the page would let the router mount it anyway.
     if !dev_routes && uri.path().starts_with("/dev/") {
@@ -849,18 +850,43 @@ async fn serve_spa_file(uri: axum::http::Uri, dev_routes: bool) -> Response {
     }
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    let (name, body) = match SPA.iter().find(|(p, _)| *p == path) {
-        Some(&(p, b)) => (p, b),
-        None => match SPA.iter().find(|(p, _)| *p == "index.html") {
-            Some(&(p, b)) => (p, b),
+    let file = |name: &str| spa.iter().find(|(p, _, _)| *p == name);
+    // The build names a file under `IMMUTABLE` by its content, so a browser can keep it for ever.
+    // The page that stands in for an unknown path is never such a file, whatever the path asked.
+    let (&(name, body, gzip), cache) = match file(path) {
+        Some(found) if path.starts_with(IMMUTABLE) => (found, "public, max-age=31536000, immutable"),
+        Some(found) => (found, "no-cache"),
+        None => match file("index.html") {
+            Some(page) => (page, "no-cache"),
             None => return axum::response::IntoResponse::into_response(
                 (axum::http::StatusCode::NOT_FOUND, "no frontend build")),
         },
     };
-    axum::response::IntoResponse::into_response((
-        [(axum::http::header::CONTENT_TYPE, content_type(name))],
-        body,
-    ))
+    let packed = gzip.filter(|_| takes_gzip(&headers));
+    let mut response = axum::response::IntoResponse::into_response((
+        [(header::CONTENT_TYPE, content_type(name)), (header::CACHE_CONTROL, cache)],
+        packed.unwrap_or(body),
+    ));
+    if gzip.is_some() {
+        response.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if packed.is_some() {
+        response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    response
+}
+
+/// Where the frontend build puts the files it names by their content.
+const IMMUTABLE: &str = "_app/immutable/";
+
+/// Whether the request's `Accept-Encoding` lists gzip, and not at a weight of zero.
+fn takes_gzip(headers: &axum::http::HeaderMap) -> bool {
+    let listed = headers.get_all(axum::http::header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok());
+    listed.flat_map(|v| v.split(',')).any(|coding| {
+        let mut parts = coding.split(';').map(str::trim);
+        let named = parts.next().is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
+        named && !parts.any(|p| p.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()) == Some(0.0))
+    })
 }
 
 /// The types the built bundle contains, plus what a `static/` asset may add; anything else is

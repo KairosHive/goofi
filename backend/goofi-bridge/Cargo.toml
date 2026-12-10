@@ -12,6 +12,8 @@ goofi-init = { path = "../goofi-init" }
 goofi-build = { path = "../goofi-build" }
 # Where the pipeline's output goes: the same runtime a goofi from this build reads.
 goofi-supervisor = { path = "../goofi-supervisor" }
+# The gzip of each app file, made once here and not per request.
+flate2 = "1"
 
 [dependencies]
 goofi-runtime = { path = "../goofi-runtime" }

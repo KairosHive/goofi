@@ -211,7 +211,7 @@ async fn ask(addr: &str, path: &str, method: &str, headers: &str, host: &str) ->
 async fn every_route_answers_the_same_origin_question_the_same_way() {
     // Served WITH `/mcp`, so the route walk below covers it: a route added later inherits the guard.
     let g = Goofi::mcp();
-    let addr = host(&g.serve_spa_with(&[("index.html", b"<!doctype html>goofi")], false).await).to_string();
+    let addr = host(&g.serve_spa_with(&[("index.html", b"<!doctype html>goofi", None)], false).await).to_string();
     let port = addr.rsplit(':').next().unwrap().to_string();
 
     // (what the caller sends, the Host it sends it to, whether it is served, why)
@@ -260,6 +260,61 @@ async fn every_route_answers_the_same_origin_question_the_same_way() {
                403, "…but a tab FRAMING goofi is the drive-by, and only `Dest` tells them apart");
     assert_eq!(ask(&addr, "/mcp", "POST", &doc, &addr).await, 403,
                "…and a cross-site form POST is a navigation too, which is why the method is asked");
+}
+
+/// An app as a build ships it: the page, a file the build names by its content with its gzip, and
+/// a font the build kept no gzip of. The gzip is not read here: a client decodes it, not goofi.
+const APP: goofi_bridge::Spa = &[
+    ("index.html", b"<!doctype html>goofi", None),
+    ("_app/immutable/chunk.4f2a.js", b"export const answer = 42;", Some(b"\x1f\x8bthe chunk, packed")),
+    ("fonts/face.woff2", b"a font", None),
+];
+
+#[tokio::test]
+async fn an_app_file_is_kept_by_the_browser_only_if_its_name_is_its_content_and_packed_only_if_asked() {
+    let g = Goofi::new();
+    let addr = host(&g.serve_spa_with(APP, false).await).to_string();
+    let get = |path: &'static str, headers: &'static str| {
+        let addr = addr.clone();
+        async move {
+            let (status, head, body) = http(&addr, "GET", path, headers, b"").await;
+            assert_eq!(status, 200, "`{path}` is served");
+            (head.to_ascii_lowercase(), body)
+        }
+    };
+    const CHUNK: &str = "/_app/immutable/chunk.4f2a.js";
+    const FOR_EVER: &str = "cache-control: public, max-age=31536000, immutable";
+
+    let (head, body) = get(CHUNK, "Accept-Encoding: gzip, deflate\r\n").await;
+    assert_eq!(body, APP[1].2.unwrap(), "a client that takes gzip gets the packed file");
+    assert!(head.contains("content-encoding: gzip"), "and is told so: {head}");
+    assert!(head.contains("content-type: text/javascript"), "as the type the file is: {head}");
+    assert!(head.contains(FOR_EVER), "a name that is the content never changes: {head}");
+    assert!(head.contains("vary: accept-encoding"), "a cache between keeps the two forms apart: {head}");
+
+    for refusing in ["", "Accept-Encoding: br\r\n", "Accept-Encoding: gzip;q=0, identity\r\n"] {
+        let (head, body) = get(CHUNK, refusing).await;
+        assert_eq!(body, APP[1].1, "a client that does not take gzip gets the file as it is [{refusing:?}]");
+        assert!(!head.contains("content-encoding"), "with no coding named: {head}");
+        assert!(head.contains(FOR_EVER) && head.contains("vary: accept-encoding"), "and the same rules: {head}");
+    }
+
+    let (head, body) = get("/fonts/face.woff2", "Accept-Encoding: gzip\r\n").await;
+    assert_eq!(body, APP[2].1, "a file the build kept no gzip of goes as it is");
+    assert!(!head.contains("content-encoding") && !head.contains("vary:"), "in its one form: {head}");
+    assert!(head.contains("cache-control: no-cache"), "and a name a build can reuse is asked again: {head}");
+
+    // The page names the files of ITS build, so a kept page would ask a new binary for old files.
+    for page in ["/", "/index.html", "/some/client/route"] {
+        let (head, body) = get(page, "Accept-Encoding: gzip\r\n").await;
+        assert_eq!(body, APP[0].1, "`{page}` is the page");
+        assert!(head.contains("cache-control: no-cache"), "`{page}` is asked again at each load: {head}");
+    }
+
+    // The load-bearing negative: a file of an older build is gone, and the page stands in for it.
+    let (head, body) = get("/_app/immutable/chunk.0000.js", "Accept-Encoding: gzip\r\n").await;
+    assert_eq!(body, APP[0].1, "an unknown path answers the page");
+    assert!(head.contains("cache-control: no-cache"), "which is not kept under that file's name: {head}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
