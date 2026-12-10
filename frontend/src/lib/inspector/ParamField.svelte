@@ -14,6 +14,7 @@
 		NumberInput,
 		Toggle,
 		Select,
+		RefreshSelect,
 		TextInput,
 		Button,
 		Icon,
@@ -392,12 +393,20 @@
 					{options}
 					value={String(descriptor.value)}
 					onChange={onCommit}
-					onRefresh={descriptor.refreshable ? onRefresh : undefined}
-					{refreshing}
 					disabled={driven}
-					refreshTestid="param-refresh"
 					data-param-edit
 					data-testid="param-select"
+				/>
+			{:else if plan.face === 'refresh'}
+				<RefreshSelect
+					{options}
+					value={String(descriptor.value)}
+					onChange={onCommit}
+					onRefresh={() => onRefresh?.()}
+					{refreshing}
+					disabled={driven}
+					data-param-edit
+					data-testid="param-refresh"
 				/>
 			{:else if plan.face === 'text'}
 				<TextInput

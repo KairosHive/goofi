@@ -12,6 +12,7 @@
 		Slider,
 		Knob,
 		Select,
+		RefreshSelect,
 		TextInput,
 		Toggle,
 		Tabs,
@@ -58,7 +59,18 @@
 	let swapMode = $state<'number' | 'text' | 'raw'>('number');
 	let swapNum = $state(2);
 	let swapText = $state('sin(x)');
-	let refreshValue = $state('sine');
+	let selectValue = $state('sine');
+	let refreshValue = $state('built-in');
+	let found = $state(['built-in']);
+	let refreshing = $state(false);
+	/** A scan as a node answers one: late, and with one more device than the last. */
+	function scan(): void {
+		refreshing = true;
+		setTimeout(() => {
+			found = [...found, `device ${found.length}`].slice(0, 12);
+			refreshing = false;
+		}, 800);
+	}
 	let textText = $state('hello');
 	let toggled = $state(false);
 
@@ -204,15 +216,13 @@
 	</section>
 
 	<section>
-		<h2>Select (with refresh)</h2>
+		<h2>Select · RefreshSelect</h2>
 		<div class="form">
 			<Field label="waveform">
-				<Select
-					value={refreshValue}
-					onChange={(v) => (refreshValue = v)}
-					options={['sine', 'square', 'saw', 'triangle']}
-					onRefresh={() => {}}
-				/>
+				<Select value={selectValue} onChange={(v) => (selectValue = v)} options={['sine', 'square', 'saw', 'triangle']} />
+			</Field>
+			<Field label="device">
+				<RefreshSelect value={refreshValue} onChange={(v) => (refreshValue = v)} options={found} {refreshing} onRefresh={scan} data-testid="dev-refresh-select" />
 			</Field>
 		</div>
 	</section>

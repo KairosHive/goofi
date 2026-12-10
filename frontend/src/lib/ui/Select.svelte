@@ -1,8 +1,7 @@
-<!-- Select — a dumb dropdown: `value` in, `onChange` out, plus an optional ⟳ re-scan. A native
-     <select> commits on `change`, so it needs no `useLiveValue` latch. -->
+<!-- Select — a dumb dropdown: `value` in, `onChange` out. A native <select> commits on `change`,
+     so it needs no `useLiveValue` latch. Options that are found by a scan take `RefreshSelect`. -->
 <script lang="ts">
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { Icon, IconButton } from 'panelty';
 	import { claimFieldControlId } from './field';
 
 	let {
@@ -10,9 +9,6 @@
 		onChange,
 		options,
 		labels,
-		onRefresh,
-		refreshing = false,
-		refreshTestid,
 		disabled = false,
 		density = 'comfortable',
 		class: klass = '',
@@ -26,12 +22,6 @@
 		density?: 'comfortable' | 'chrome';
 		/** Display text per option; the committed value stays the raw option key. */
 		labels?: Record<string, string>;
-		/** Provide to show the ⟳ re-scan button; kept even when `options` is empty. */
-		onRefresh?: () => void;
-		/** A ⟳ re-scan is in flight. */
-		refreshing?: boolean;
-		/** `data-testid` stamped on the ⟳ button. */
-		refreshTestid?: string;
 		/** Show the value and take no input — what a driven param's own control wears. */
 		disabled?: boolean;
 	} = $props();
@@ -49,36 +39,18 @@
 		class="ui-select-input"
 		aria-label={name}
 		{value}
-		disabled={disabled || refreshing}
+		{disabled}
 		onchange={(e) => onChange((e.currentTarget as HTMLSelectElement).value)}
 	>
 		{#each items as opt (opt)}
 			<option value={opt}>{labels?.[opt] ?? opt}</option>
 		{/each}
 	</select>
-	{#if onRefresh}
-		<IconButton
-			size="sm"
-			label={refreshing ? 'Re-scanning…' : 'Re-scan for options'}
-			disabled={disabled || refreshing}
-			aria-busy={refreshing}
-			data-testid={refreshTestid}
-			onclick={() => onRefresh()}
-		>
-			{#if refreshing}
-				<span class="ui-select-spinner" aria-hidden="true"></span>
-			{:else}
-				<Icon name="refresh-cw" />
-			{/if}
-		</IconButton>
-	{/if}
 </div>
 
 <style>
 	.ui-select {
 		display: flex;
-		align-items: stretch;
-		gap: var(--space-2);
 		flex: 1 1 auto;
 		min-width: 0;
 	}
@@ -113,21 +85,6 @@
 		.ui-select.d-chrome .ui-select-input:hover {
 			color: var(--text);
 			border-color: var(--accent);
-		}
-	}
-	/* A bare ring, not the ⟳ icon: a circle rotates dead-centred where the glyph wobbles. */
-	.ui-select-spinner {
-		width: 0.85em;
-		height: 0.85em;
-		border-radius: 50%;
-		box-sizing: border-box;
-		border: 1.5px solid var(--accent-muted);
-		border-top-color: var(--accent);
-		animation: ui-select-spin 0.8s linear infinite;
-	}
-	@keyframes ui-select-spin {
-		to {
-			transform: rotate(360deg);
 		}
 	}
 </style>

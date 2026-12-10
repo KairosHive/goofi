@@ -3,7 +3,7 @@
 import type { NumParam, ParamDescriptor } from '$lib/api/types';
 import { ADSR_SHORT } from '$lib/ui/envelope';
 
-export type ControlKind = 'pulse' | 'numeric' | 'vector' | 'color' | 'envelope' | 'toggle' | 'select' | 'text' | 'unknown';
+export type ControlKind = 'pulse' | 'numeric' | 'vector' | 'color' | 'envelope' | 'toggle' | 'select' | 'refresh' | 'text' | 'unknown';
 
 export const isNumeric = (d: ParamDescriptor): d is NumParam => d.type === 'num';
 
@@ -21,7 +21,8 @@ export function controlKind(descriptor: ParamDescriptor): ControlKind {
 		case 'bool':
 			return 'toggle';
 		case 'string':
-			return (descriptor.options?.length ?? 0) > 0 || descriptor.refreshable ? 'select' : 'text';
+			if (descriptor.refreshable) return 'refresh';
+			return (descriptor.options?.length ?? 0) > 0 ? 'select' : 'text';
 		default:
 			return 'unknown';
 	}

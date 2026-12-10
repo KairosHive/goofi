@@ -1,6 +1,6 @@
-<!-- QuickPick — a short list to pick one option from, hung at a point and portalled to <body>: the
-     output a dropped node is read by, the attribute a state offers. Arrow keys walk it, Enter takes
-     the lit row, Escape and a press outside let it go without a pick. -->
+<!-- QuickPick — a short list to pick one option from, hung at a point or beneath an element and
+     portalled to <body>: the output a dropped node is read by, a dropdown's options. Arrow keys walk
+     it, Enter takes the lit row, Escape and a press outside let it go without a pick. -->
 <script lang="ts" module>
 	export interface PickOption {
 		id: string;
@@ -11,33 +11,44 @@
 </script>
 
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { Icon } from 'panelty';
 	import Popover from './Popover.svelte';
 	import { reveal, stepWrapped } from './listNav';
 
 	let {
-		x,
-		y,
+		at,
 		options,
+		selected,
 		onPick,
 		onClose,
 		label,
+		foot,
 		...rest
 	}: HTMLAttributes<HTMLDivElement> & {
-		/** The point the list hangs at, in client pixels. */
-		x: number;
-		y: number;
+		/** Where the list hangs: a point in client pixels, or the element it drops from. */
+		at: HTMLElement | { x: number; y: number };
 		options: PickOption[];
+		/** The option held now: it wears the tick, and the list opens lit on it. */
+		selected?: string;
 		onPick: (id: string) => void;
 		onClose: () => void;
 		/** What is being picked, for the list's accessible name. */
 		label: string;
+		/** What the surface shows under its rows. */
+		foot?: Snippet;
 	} = $props();
 
 	const id = $props.id();
 	let listEl = $state<HTMLDivElement | null>(null);
-	let active = $state(0);
+	/** The lit option, by id: the light stays on its row when the options change under it. */
+	let lit = $state(untrack(() => selected));
+	const active = $derived(Math.max(0, options.findIndex((o) => o.id === lit)));
+	const light = (row: number): void => {
+		lit = options[row]?.id;
+	};
 
 	// After the tick: the surface is hidden until it is placed, and a hidden element takes no focus.
 	onMount(() => {
@@ -49,16 +60,16 @@
 		if (n === 0) return;
 		switch (e.key) {
 			case 'ArrowDown':
-				active = stepWrapped(active, 1, n);
+				light(stepWrapped(active, 1, n));
 				break;
 			case 'ArrowUp':
-				active = stepWrapped(active, -1, n);
+				light(stepWrapped(active, -1, n));
 				break;
 			case 'Home':
-				active = 0;
+				light(0);
 				break;
 			case 'End':
-				active = n - 1;
+				light(n - 1);
 				break;
 			case 'Enter':
 			case ' ':
@@ -72,7 +83,7 @@
 	}
 </script>
 
-<Popover {...rest} anchor={{ x, y }} open onDismiss={onClose} class="ui-quickpick">
+<Popover {...rest} anchor={at} flip={at instanceof HTMLElement} open onDismiss={onClose} class="ui-quickpick">
 	<div
 		bind:this={listEl}
 		class="list thin-scrollbar"
@@ -90,16 +101,18 @@
 				use:reveal={i === active}
 				id={`${id}-${i}`}
 				role="option"
-				aria-selected={i === active}
+				aria-selected={o.id === (selected ?? options[active].id)}
 				tabindex="-1"
-				onpointermove={() => (active = i)}
+				onpointermove={() => (lit = o.id)}
 				onclick={() => onPick(o.id)}
 			>
 				<span class="label">{o.label}</span>
 				{#if o.hint}<span class="hint">{o.hint}</span>{/if}
+				{#if o.id === selected}<span class="tick"><Icon name="check" /></span>{/if}
 			</button>
 		{/each}
 	</div>
+	{@render foot?.()}
 </Popover>
 
 <style>
@@ -109,7 +122,7 @@
 	}
 	/* 12px for the clamp's two margins, 2px for the border of the surface. */
 	.list {
-		max-height: calc(100dvh - 14px);
+		max-height: var(--quickpick-max-height, calc(100dvh - 14px));
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		display: flex;
@@ -140,9 +153,17 @@
 	.label {
 		font-family: var(--font-mono);
 	}
-	.hint {
+	.hint,
+	.tick {
 		margin-left: auto;
 		color: var(--text-muted);
+	}
+	.hint + .tick {
+		margin-left: 0;
+	}
+	.tick {
+		align-self: center;
+		display: flex;
 	}
 	@media (hover: none) and (pointer: coarse) {
 		.row {

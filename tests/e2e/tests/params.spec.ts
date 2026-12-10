@@ -1,10 +1,10 @@
 // The inspector's param widgets that have a gesture of their own: a list section, the colormap
-// editor and the colour picker. Each runs with a mouse and with a finger.
+// editor, the colour picker and the refreshable list. Each runs with a mouse and with a finger.
 
 import { test, expect, type Page } from '@playwright/test';
 import { openApp, resetPatch } from '../lib/app';
 import { addReadyNode, selectNode } from '../lib/goofi';
-import { rawCall } from '../lib/raw';
+import { rawCall, writeNode } from '../lib/raw';
 import { touchSession, type TouchSession } from '../lib/touch';
 
 /** Use the project's pointer for held drags. */
@@ -170,5 +170,58 @@ test('a colour param is picked, and its alpha slid', async ({ page, hasTouch }) 
 		await expect.poll(text).toMatch(/threshold\.above = \[1, 0, 0\.25, 0\.[89]\d*\]/);
 	} finally {
 		await resetPatch(page);
+	}
+});
+
+test('a refreshable list scans as it opens and on request, and takes a pick', async ({ page }) => {
+	await openApp(page);
+	try {
+		// Each scan finds one more entry than the last, so a list names the scan it shows.
+		await writeNode(page, 'found_list.py', `import goofi
+class FoundList(goofi.SignalNode):
+    OUTPUTS = {"out": goofi.DataType.ARRAY}
+    PARAMS = {"io": {"device": goofi.StringParam("", options=[""], refresh=True)}}
+    def setup(self):
+        self.scans = 0
+    def process(self):
+        return None
+    def refresh_io_device(self):
+        self.scans += 1
+        return [f"found {k}" for k in range(1, self.scans + 1)]
+`);
+		const uid = await addReadyNode(page, 'FoundList', [300, 60]);
+		await selectNode(page, uid);
+		const face = page.locator('[data-param-key="io/device"]').getByTestId('param-refresh');
+		const list = page.getByRole('listbox');
+		const found = list.getByRole('option');
+		const held = async () => (await rawCall(page, 'node state', { node: uid })).result.text as string;
+
+		// The node is born with one scan; to open the list asks for the second, with no press more.
+		await face.click();
+		await expect(found).toHaveText(['found 1', 'found 2']);
+		// The list stays open over a scan asked from inside it.
+		await page.getByRole('button', { name: 'Scan again' }).click();
+		await expect(found).toHaveText(['found 1', 'found 2', 'found 3']);
+		await found.nth(1).click();
+		await expect(list).toHaveCount(0);
+		await expect(face).toHaveText('found 2');
+		await expect.poll(held).toContain('io.device = "found 2"');
+
+		// By the keys: an arrow opens the list lit on the held option, and Enter takes the lit one.
+		await expect(face).toBeFocused();
+		await page.keyboard.press('ArrowDown');
+		await expect(list).toBeFocused();
+		await expect(found.nth(1)).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('ArrowDown');
+		await page.keyboard.press('Enter');
+		await expect(face).toHaveText('found 3');
+		await expect.poll(held).toContain('io.device = "found 3"');
+		// Escape lets the list go without a pick.
+		await face.click();
+		await page.keyboard.press('Escape');
+		await expect(list).toHaveCount(0);
+		await expect.poll(held).toContain('io.device = "found 3"');
+	} finally {
+		await rawCall(page, 'session new');
 	}
 });
