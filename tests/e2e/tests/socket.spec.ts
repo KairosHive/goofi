@@ -547,8 +547,20 @@ test.describe('the control socket', () => {
 			const uid = await addReadyNode(page, 'LFO');
 			await expect(undoButton, 'the reply enabled Undo').toBeEnabled();
 
+			// The reload's socket is held back: until the document lands the page shows the loading
+			// screen, never a patch that is not the manager's.
+			let release = (): void => {};
+			const held = new Promise<void>((landed) => (release = landed));
+			await page.routeWebSocket(/\/control(\?.*)?$/, async (ws) => {
+				await held;
+				ws.connectToServer();
+			});
 			await page.reload();
+			const loading = page.getByTestId('sync-screen');
+			await expect(loading, 'the loading screen is up before the document').toBeVisible();
+			release();
 			await appReady(page);
+			await expect(loading, 'and down once it landed').toHaveCount(0);
 			await waitForNode(page, uid);
 			await expect(undoButton, 'the hello re-enabled Undo for the same actor').toBeEnabled();
 

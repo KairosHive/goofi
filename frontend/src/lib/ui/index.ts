@@ -35,6 +35,7 @@ export { default as Segmented, type Segment } from './Segmented.svelte';
 export { default as StatusDot, type StatusTone } from './StatusDot.svelte';
 export { default as EmptyState } from './EmptyState.svelte';
 export { default as Wave } from './Wave.svelte';
+export { default as Progress } from './Progress.svelte';
 export { default as ChoiceGrid, type Choice } from './ChoiceGrid.svelte';
 export { default as PaintPad } from './PaintPad.svelte';
 export { default as ColorPicker } from './ColorPicker.svelte';

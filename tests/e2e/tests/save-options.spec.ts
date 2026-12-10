@@ -33,8 +33,8 @@ test('a save over a file asks, and a refused load says why', async ({ page }) =>
 		await browser.locator('input[type=file]').setInputFiles({
 			name: 'broken.gfi', mimeType: 'application/octet-stream', buffer: Buffer.from('not a zip')
 		});
-		await expect(browser.getByTestId('fs-failure')).toBeVisible();
-		await expect(browser.getByTestId('fs-failure')).not.toHaveText('');
+		await expect(browser.getByTestId('progress-failure')).toBeVisible();
+		await expect(browser.getByTestId('progress-failure')).not.toHaveText('');
 		await expect(browser.getByTestId('fs-upload'), 'the browser stage left with the list').toHaveCount(0);
 		await expect(page.getByTestId('toast')).toHaveCount(0);
 		await browser.getByTestId('fs-back').click();

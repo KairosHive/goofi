@@ -4,7 +4,7 @@
 	import { FS_SORTS, getControl, type DirListing, type FsEntry, type FsRoot, type FsSort } from '$lib/api/control';
 	import { downloadPatch, patchStem } from '$lib/api/patchFile';
 	import { errorText } from '$lib/stores/notify.svelte';
-	import { Bar, Button, ConfirmDialog, Dialog, EmptyState, Icon, IconButton, ScrollArea, TextInput, Wave } from '$lib/ui';
+	import { Bar, Button, ConfirmDialog, Dialog, EmptyState, Icon, IconButton, Progress, ScrollArea, TextInput } from '$lib/ui';
 	import { onMount, untrack } from 'svelte';
 
 	type Props = {
@@ -38,21 +38,15 @@
 	let pathBarEl = $state<HTMLDivElement | null>(null);
 	let fileInput = $state<HTMLInputElement | null>(null);
 
-	// While a pick runs, the dialog is its progress: a wave beside what the backend has logged
-	// since the pick, read off the one console store.
+	// While a pick runs, the dialog is its progress: what the backend has logged since the pick,
+	// read off the one console store.
 	const cs = consoleStore();
 	let working = $state<number | null>(null);
 	let failure = $state<string | null>(null);
-	let logEl = $state<HTMLElement | null>(null);
 	const progress = $derived.by(() => {
 		if (working === null) return [];
 		void cs.version;
 		return cs.since(working);
-	});
-	$effect(() => {
-		void progress.length;
-		void failure;
-		if (logEl) logEl.scrollTop = logEl.scrollHeight;
 	});
 	async function run(task: () => Promise<void>): Promise<void> {
 		if (working !== null) return;
@@ -227,17 +221,8 @@
 		</Bar>
 
 		{#if working !== null}
-			<div class="body progress" data-testid="fs-progress" aria-live="polite">
-				<!-- Beside the log the wave travels down; above it, in a narrow dialog, across. -->
-				<Wave class="wave" halted={failure !== null} />
-				<ul class="log" bind:this={logEl}>
-					{#each progress as row (row.uid)}
-						<li class={row.level}>{row.text}</li>
-					{/each}
-					{#if failure !== null}
-						<li class="error" data-testid="fs-failure">{failure}</li>
-					{/if}
-				</ul>
+			<div class="body">
+				<Progress rows={progress} {failure} data-testid="fs-progress" />
 			</div>
 		{:else}
 		<div class="body">
@@ -405,43 +390,6 @@
 		/* `dvh`, not `vh`: on a phone `vh` is the largest viewport, so the modal would overflow. */
 		height: min(42rem, 70dvh);
 	}
-	/* The wave beside the log; a narrow dialog, taller than it is wide, stacks them instead. */
-	.progress {
-		flex-direction: row;
-		align-items: center;
-		gap: var(--space-6);
-		padding: var(--space-6);
-	}
-	.progress :global(.wave) {
-		--wave-flow: column;
-		--wave-dx: 1;
-		--wave-dy: 0;
-	}
-	.log {
-		flex: 1 1 auto;
-		align-self: stretch;
-		min-height: 0;
-		min-width: 0;
-		margin: 0;
-		padding: var(--space-3) var(--space-4);
-		list-style: none;
-		overflow-y: auto;
-		font-family: var(--font-mono);
-		color: var(--text-muted);
-		background: var(--surface-2);
-		border-radius: var(--radius-sm);
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-	}
-	.log li:last-child {
-		color: var(--text);
-	}
-	.log .warning {
-		color: var(--warning);
-	}
-	.log .error {
-		color: var(--danger);
-	}
 	.roots {
 		flex: 0 0 8.75rem;
 		display: flex;
@@ -567,14 +515,8 @@
 		color: var(--text-muted);
 	}
 	@container fs (max-width: 30rem) {
-		.body,
-		.progress {
+		.body {
 			flex-direction: column;
-		}
-		.progress :global(.wave) {
-			--wave-flow: row;
-			--wave-dx: 0;
-			--wave-dy: 1;
 		}
 		.roots {
 			flex: 0 0 auto;

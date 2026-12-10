@@ -4,14 +4,15 @@ import { expect, type Page } from '@playwright/test';
  * imports no frontend source. */
 const DEFAULT_PANEL_TYPE = 'node-editor';
 
-/** The bare readiness gate: `window.goofi` is published (AppShell mounted) and the node catalog
- * has arrived over the control WS (`query.nodeTypes()` non-empty ⇒ `hello` landed). On its own it
- * is for a RELOAD mid-spec, where the spec's own state is still live, and for the plugin host specs;
- * every product spec enters through `waitForApp`, which adds the hermeticity backstop. */
+/** The bare readiness gate: `window.goofi` is published (AppShell mounted), the palette has
+ * arrived over the control WS (`query.nodeTypes()` non-empty ⇒ `hello` landed) and the replica
+ * holds the document, so the loading screen is down. On its own it is for a RELOAD mid-spec,
+ * where the spec's own state is still live, and for the plugin host specs; every product spec
+ * enters through `waitForApp`, which adds the hermeticity backstop. */
 export async function appReady(page: Page): Promise<void> {
 	await page.waitForFunction(() => {
 		const g = (window as any).goofi;
-		return !!g && (g.query.nodeTypes()?.length ?? 0) > 0;
+		return !!g && (g.query.nodeTypes()?.length ?? 0) > 0 && g.query.docSynced();
 	});
 }
 

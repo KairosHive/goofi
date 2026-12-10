@@ -6,6 +6,7 @@
 	import Toast from '$lib/app/Toast.svelte';
 	import AgentClose from '$lib/app/AgentClose.svelte';
 	import RecoverDialog from '$lib/app/RecoverDialog.svelte';
+	import SyncScreen from '$lib/app/SyncScreen.svelte';
 	import TitleTip from '$lib/app/TitleTip.svelte';
 	import PresenceOverlay from '$lib/app/PresenceOverlay.svelte';
 	import { DragGhost } from '$lib/drag';
@@ -181,6 +182,9 @@
 			onFilePick={onFsFilePick}
 			onClose={() => (fsMode = null)}
 		/>
+	{/if}
+	{#if !g.docSynced}
+		<SyncScreen />
 	{/if}
 	<Toast />
 	<!-- Shell chrome, not a panel: it asks about an INSTANCE, and asking must not dirty the patch. -->

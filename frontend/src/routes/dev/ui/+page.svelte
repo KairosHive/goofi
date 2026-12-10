@@ -26,6 +26,7 @@
 		StatusDot,
 		EmptyState,
 		Wave,
+		Progress,
 		ChoiceGrid,
 		type IconName,
 		type ButtonVariant,
@@ -375,6 +376,18 @@
 			<Wave style="width: 24rem" />
 			<Wave style="height: 12rem; --wave-flow: column; --wave-dx: 1; --wave-dy: 0" />
 			<Wave style="width: 12rem" halted />
+		</div>
+	</section>
+
+	<section>
+		<h2>Progress (a wave beside what an operation has said)</h2>
+		<div class="grid">
+			<div style="display: flex; width: 36rem; height: 12rem">
+				<Progress rows={[{ uid: 1, level: 'info', text: 'Scanning the node files' }, { uid: 2, level: 'warning', text: 'One file does not load' }]} />
+			</div>
+			<div style="display: flex; width: 20rem; height: 12rem">
+				<Progress rows={[{ uid: 1, level: 'info', text: 'Opening the patch' }]} failure="The file is not a patch" />
+			</div>
 		</div>
 	</section>
 
