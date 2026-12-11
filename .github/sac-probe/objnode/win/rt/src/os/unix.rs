@@ -1,6 +1,60 @@
 //! Linux and macOS.
 use std::ffi::c_void;
 
+/// A forward (see `os::forward!`), x86-64 of the System V convention: rdi, rsi, rdx, rcx, r8,
+/// r9 and xmm0 to xmm7 carry arguments (rdi the address of a result); r11 is scratch.
+#[cfg(target_arch = "x86_64")]
+macro_rules! forward {
+    ($name:ident, $on:path) => {
+        /// A forward of a std function the loader binds here: it gives the caller to the hold code, then jumps to std.
+        ///
+        /// # Safety
+        ///
+        /// Only an image the loader linked calls it, with the arguments of the std function.
+        #[unsafe(naked)]
+        #[no_mangle]
+        pub unsafe extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "push rdi",
+                "push rsi",
+                "push rdx",
+                "push rcx",
+                "push r8",
+                "push r9",
+                "sub rsp, 136",
+                "movdqu [rsp], xmm0",
+                "movdqu [rsp + 16], xmm1",
+                "movdqu [rsp + 32], xmm2",
+                "movdqu [rsp + 48], xmm3",
+                "movdqu [rsp + 64], xmm4",
+                "movdqu [rsp + 80], xmm5",
+                "movdqu [rsp + 96], xmm6",
+                "movdqu [rsp + 112], xmm7",
+                "mov rdi, [rsp + 184]",
+                "call {on}",
+                "mov r11, rax",
+                "movdqu xmm7, [rsp + 112]",
+                "movdqu xmm6, [rsp + 96]",
+                "movdqu xmm5, [rsp + 80]",
+                "movdqu xmm4, [rsp + 64]",
+                "movdqu xmm3, [rsp + 48]",
+                "movdqu xmm2, [rsp + 32]",
+                "movdqu xmm1, [rsp + 16]",
+                "movdqu xmm0, [rsp]",
+                "add rsp, 136",
+                "pop r9",
+                "pop r8",
+                "pop rcx",
+                "pop rdx",
+                "pop rsi",
+                "pop rdi",
+                "jmp r11",
+                on = sym $on,
+            )
+        }
+    };
+}
+
 /// Linux: the C math library, which a node object calls (`sinf`, `powf`) and this library's own
 /// code does not. One use keeps it a dependency of this library (the linker drops a library
 /// nothing uses), so its symbols are found through this library's handle.

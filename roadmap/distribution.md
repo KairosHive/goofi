@@ -102,12 +102,20 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   bundle against the three-loader form: 0.96 to 0.99 on Linux x64, 0.93 to 0.96 on Linux Arm,
   0.91 to 0.96 on Windows x64, 0.82 to 0.86 on Windows Arm, 0.54 to 0.73 on the Macs. Steady
   calls are inside the control on the runners that resolve 5 %.
-- **One pin rule.** An image stays mapped when it takes from the runtime a name that can leave
-  code running after the node is gone: a thread start, a thread-local destructor, the panic
-  hook. The same rule on every system. An image with a plain thread-local can be unmapped
-  (measured on the six runners: a thread that used a dropped image reads the next image's own
-  values; an image with a thread-local destructor stays. Without the rule the second case ends
-  with a segmentation fault, 5 of 5, shown on Linux only).
+- **One hold rule.** The runtime library counts the holds on each image: a thread that the
+  image started and that has not ended, and a value of its thread-locals whose destructor has
+  not run. The loader binds the thread start and the destructor registration of the standard
+  library to the runtime for this. An edit unmaps the image when the last hold goes. A thread
+  runs the destructors of its own values, at its exit or when the host drains them. The same
+  rule on every system. Measured on the six runners, 5 of 5: 1500 of 1500 edits with no image
+  left mapped for a node with a thread-local destructor (native and emulated) and for a node
+  that uses tokio; each destructor runs once, on its own thread; an image stays mapped while
+  its thread runs. Without the hold the process ends with a fault, 5 of 5 on each runner.
+  Steady calls are inside the control. The price: the first call of a node on a new thread,
+  once for each thread and image, takes less than 1 µs more on each runner (Linux x64: 1.0 to
+  1.2 µs, before 0.5 to 0.6 µs). An image that takes the panic hook past the gate stays mapped
+  (the gate refuses the hook). Not covered: a callback that a node gives to a system library
+  under the `system` grant; that stays the contract of the node's `Drop`.
 - **One thread-local place rule.** Linux and Windows give a place again by one rule: every
   image takes a new generation, a place goes back only when its image is dropped and none of
   its code can run, and it is given again whole at its own offset, never split. macOS deletes
@@ -181,7 +189,9 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   Arm, 128 to 134 and 67 to 70 on Windows x64, 108 to 114 and 50 to 54 on Windows Arm, 121 to
   141 and 100 to 115 on the Intel Mac, 61 to 74 and 45 to 61 on the Arm Mac. A later load of
   it reads 0.70 to 0.80 of the load before on Linux and Windows, 0.76 to 0.84 on the Macs.
-  Steady calls stay inside 1 % of the control on Linux and Windows.
+  Steady calls stay inside 1 % of the control on Linux and Windows. The host takes the objects
+  and the import records from one call: the first load on Windows reads 0.94 to 0.97 (x64)
+  and 0.90 to 0.97 (Arm) of the load before, 5 runs.
 
 ### Nodes: what "wrapped safely" means here
 
@@ -581,7 +591,7 @@ The design keeps that.
 ## Remaining
 
 Loader and nodes:
-- **One case list under the policy.** One driver runs the same 85 cases on every OS on plain
+- **One case list under the policy.** One driver runs the same 91 cases on every OS on plain
   runners. The policy stages run the driver beside the three script sets, signed as the other
   programs of the stage (`win/parity-fragment.ps1`, `mac/parity-fragment.sh`): read its lines
   under both Windows stages and the hardened runtime, then remove the script cases that the
@@ -590,17 +600,25 @@ Loader and nodes:
   wrapped cargo, the device and GPU bundles, the bench. The driver does not run in the audit
   stages. When the loader moves into `goofi_build`, the situations of `goofi-tests` take its
   cases.
-- **A node that stays mapped has a limit of loads in one process.** An image with a
-  thread-local destructor or a thread start is pinned and keeps its thread-local place or key.
-  Measured, 5 of 5: a node with such a destructor loads 256 times on Linux (then each access
-  is a call: 13 against 16 ns for a call on x86-64, 18 against 68 ns on Arm64), 204 times on
-  Windows and 508 times on macOS, where the next load is refused; a node that uses tokio 170,
-  146 and 508 times. Each pinned image also keeps its memory. Next: the pin becomes a hold
-  that ends. The runtime library owns the list of the registered destructors of each image and
-  thread, and counts the threads an image started; a thread runs a dropped image's destructors
-  for its own values before it takes a place again; an image is unmapped when no thread and no
-  destructor of it is left. A full place must not be a refusal on one system and a slower
-  form on another.
+- **A large bundle has a limit of edits in one process on Windows and on Arm Macs.** Measured,
+  5 runs: the wgpu bundle, loaded and dropped, reaches 1500 of 1500 on Linux x64, Linux Arm and
+  the Intel Mac. Windows x64 stops at 709 and Windows Arm at 820 with the readable refusal
+  (out of reach of the runtime library); the Arm Mac stops at 496 in 2 of 5 runs. Before the
+  hold rule Windows stopped at 204. Inferred, not shown by a fixture: the addresses of an
+  unmapped image stay reserved, and the reserved ranges fill the window that the runtime
+  library can reach. Next: show the cause, then bound the reserved ranges by one number of
+  bytes for every system, the oldest released first.
+- **A full thread-local place answers differently by system.** For images that stay at the
+  same time, measured 5 of 5: a node with a thread-local destructor takes 256 fast places on
+  Linux, then each access is a call (13 against 16 ns for a call on x86-64, 18 against 68 ns
+  on Arm64); Windows refuses the load after 204 and macOS after 508; a node that uses tokio
+  170, 146 and 508. Next: one number of fast places and one form past it on every system.
+- **The hold rule, not tested.** A tokio runtime with more than one thread that the node shuts
+  down in its `Drop`; a destructor that panics; a thread start that fails (one hold stays: the
+  image stays mapped). The race check (ThreadSanitizer) is an agent report, Linux x64 only.
+- **Costs of the hold rule with no cause yet.** The first load of the wgpu bundle on Linux x64
+  reads 1.01 to 1.04 of the load before (control 0.99 to 1.00), with more page faults. The
+  load of a small node on the Macs reads 1.02 to 1.07 (0.01 ms in the protect phase).
 - **Load time on Windows x64.** On a machine of the kind that read 1.00 to 1.07 before (one
   job; the kind is inferred from its `directives` reading of 1.1 ms), the wgpu load now reads
   0.70 to 0.77 of the three-loader form, 5 of 5, and 0.80 to 0.91 on one thread. The agent
@@ -633,8 +651,7 @@ Loader and nodes:
   An object carries the tag of one runtime, so goofi ships one runtime, with the glue. The glue
   needs an unstable feature of the compiler (C variadics) or glue objects built at release.
 - Load time. The first load of the wgpu bundle is 28 to 115 ms by system, where today's
-  library opens in 3 to 8 ms. Remaining: the host takes the objects and the import records
-  from one call (4 ms on Windows for the wgpu bundle); the 2 MiB grain for threads is measured
+  library opens in 3 to 8 ms. Remaining: the 2 MiB grain for threads is measured
   at two bundle sizes only, and not on a machine with one processor; a second use of the
   image takes 1 to 3 ms on macOS, and Windows keeps the memo on a volume with a change
   journal. The shared image needs an owner in goofi (the build's `Ready`) and a `Send` form.

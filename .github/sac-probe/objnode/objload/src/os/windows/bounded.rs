@@ -57,7 +57,10 @@ pub unsafe extern "system" fn get_proc_address(module: *mut c_void, name: *const
             return GetProcAddress(module, name);
         }
     }
-    refused(format!("the export `{text}` of the module at {module:p}"))
+    // The module by its file name: an address differs from one process to the next.
+    let file = super::libraries::file_of(module);
+    let file = file.rsplit(['\\', '/']).next().filter(|f| !f.is_empty()).map_or("a module that is not loaded".to_string(), |f| format!("`{}`", f.to_ascii_lowercase()));
+    refused(format!("the export `{text}` of the module {file}"))
 }
 
 /// The address of goofi's checked version of the bounded name `name`.

@@ -159,3 +159,31 @@ macro_rules! export {
         }
     };
 }
+
+/// r14/A: counters that a node adds to and the host reads, for the fixtures of the holds of the
+/// runtime library: what a node's destructor or thread did, also after its image was dropped.
+pub mod tally {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TALLY: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+    pub fn add(i: usize, n: u64) {
+        TALLY[i % 8].fetch_add(n, Ordering::SeqCst);
+    }
+
+    pub fn get(i: usize) -> u64 {
+        TALLY[i % 8].load(Ordering::SeqCst)
+    }
+
+    /// The host's read of counter `i`.
+    #[no_mangle]
+    pub extern "C" fn probe_sdk_tally(i: usize) -> u64 {
+        get(i)
+    }
+
+    /// The host's add to counter `i`.
+    #[no_mangle]
+    pub extern "C" fn probe_sdk_tally_add(i: usize, n: u64) {
+        add(i, n)
+    }
+}

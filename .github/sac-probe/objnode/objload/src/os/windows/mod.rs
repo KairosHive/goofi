@@ -338,6 +338,11 @@ impl Space {
         (self.base, self.len)
     }
 
+    /// The writable data: in the one mapping.
+    pub(crate) fn data(&self) -> (usize, usize) {
+        self.range()
+    }
+
     /// Seal: code is never writable and executable at once.
     pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
         if memfd {
@@ -418,6 +423,9 @@ impl crate::link::Host for Live<'_> {
     }
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.0.find(name)
+    }
+    fn forward(&mut self, which: usize, real: u64, _ours: u64) -> Option<u64> {
+        crate::holds::forward(self.0, which, real)
     }
     /// The node's own thread-locals: a place in the runtime's arena.
     fn tls_block(&mut self, template: &[u8], _at: u64, align: usize) -> Result<Block, String> {

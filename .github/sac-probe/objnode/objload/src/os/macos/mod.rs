@@ -170,6 +170,9 @@ impl Host for Live<'_> {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.0.find(name).map(|(a, r)| (a as u64, r))
     }
+    fn forward(&mut self, which: usize, real: u64, _ours: u64) -> Option<u64> {
+        crate::holds::forward(self.0, which, real)
+    }
     fn thread_local(&mut self, name: &str) -> Option<Var> {
         self.0.tlv(name).map(|a| Var::Descriptor(a as u64))
     }
@@ -230,6 +233,11 @@ impl Space {
     /// The code mapping: where it starts and how long it is.
     pub(crate) fn range(&self) -> (usize, usize) {
         self.text
+    }
+
+    /// The writable data: a mapping of its own.
+    pub(crate) fn data(&self) -> (usize, usize) {
+        self.data
     }
 
     /// Copy the linked bytes in: the code while this thread's view of `MAP_JIT` memory is

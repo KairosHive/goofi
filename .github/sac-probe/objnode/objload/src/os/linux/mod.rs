@@ -202,6 +202,9 @@ impl Host for Live<'_> {
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.0.find(name).map(|(a, r)| (a as u64, r))
     }
+    fn forward(&mut self, which: usize, real: u64, _ours: u64) -> Option<u64> {
+        crate::holds::forward(self.0, which, real)
+    }
     fn thread_local(&mut self, name: &str) -> Option<Var> {
         let (addr, _) = self.0.find(name)?;
         tls::locate(addr).map(|(m, o)| Var::Pair(m as u64, o as u64))
@@ -292,6 +295,11 @@ impl Space {
     /// The mapping: where it starts and how long it is.
     pub(crate) fn range(&self) -> (usize, usize) {
         (self.base, self.len)
+    }
+
+    /// The writable data: in the one mapping.
+    pub(crate) fn data(&self) -> (usize, usize) {
+        self.range()
     }
 
     /// Seal: code is never writable and executable at once.

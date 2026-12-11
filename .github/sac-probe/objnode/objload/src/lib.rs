@@ -22,6 +22,7 @@ mod coff;
 mod directives;
 mod elf;
 mod frames;
+pub mod holds;
 pub mod image;
 pub mod link;
 mod macho;
@@ -37,6 +38,7 @@ mod os;
 #[cfg(any(target_os = "linux", test))]
 mod places;
 
+pub use holds::{drain, held};
 pub use image::{Image, Options};
 pub use os::Runtime;
 
@@ -324,19 +326,26 @@ fn outline_atomic(name: &str) -> bool {
     ops.contains(&op) && ["1", "2", "4", "8", "16"].contains(&size) && ["relax", "acq", "rel", "acq_rel"].contains(&order)
 }
 
-/// Why an image that takes `name` from the runtime can leave code running, or a pointer into
-/// itself, after its node is gone: such an image stays mapped for the life of the process.
+/// Why an image that takes `name` from the runtime can leave code running after its node is
+/// gone where no hold of the runtime counts it (`holds`): such an image stays mapped for the life
+/// of the process. The gate refuses the hooks (class `hooks`); the other two are generic code of
+/// std that the runtime library itself would hold, which a release build of it does not export.
 pub(crate) fn outlives(name: &str) -> Option<&'static str> {
     // v0 mangling spells a path as length-prefixed identifiers.
     let has = |parts: &[&str]| parts.iter().all(|p| name.contains(&format!("{}{p}", p.len())));
-    if has(&["std", "thread"]) && (name.contains("spawn") || name.contains("Builder") || name.contains("6Thread3new")) {
-        return Some("it can start a thread, which may run its code after the node is dropped");
-    }
-    if has(&["std", "thread_local"]) || name == "__cxa_thread_atexit_impl" {
-        return Some("it registers a thread-local destructor");
-    }
     if has(&["std", "panicking"]) && (name.contains("set_hook") || name.contains("take_hook")) {
         return Some("it sets the panic hook");
+    }
+    if has(&["std", "thread", "spawnhook", "SPAWN_HOOKS"]) {
+        return Some("it adds a spawn hook");
+    }
+    // A generic function of std (`_RI`) that the runtime library defines: its call of
+    // `Thread::new` or of `register` is the runtime's own, which no forward sees.
+    if name.starts_with("_RI") && has(&["std", "thread"]) && name.contains("spawn") {
+        return Some("it starts a thread through generic code of the runtime library");
+    }
+    if name.starts_with("_RI") && has(&["std", "thread_local"]) {
+        return Some("it registers a thread-local destructor through generic code of the runtime library");
     }
     None
 }

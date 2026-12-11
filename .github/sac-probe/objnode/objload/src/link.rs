@@ -34,6 +34,12 @@ pub trait Host {
     fn selector(&mut self, _name: &str) -> Option<u64> {
         None
     }
+    /// The address an image binds in place of std's own function at `real`: `ours`, the
+    /// runtime's forward `which` (`holds::Taken::forwards`), once the runtime knows `real`.
+    /// The dry run of a test has no runtime to tell.
+    fn forward(&mut self, _which: usize, _real: u64, ours: u64) -> Option<u64> {
+        Some(ours)
+    }
 }
 
 /// Where the system keeps an image's own thread-local block: the one fact of its thread-local
@@ -88,6 +94,9 @@ pub(crate) fn missing(name: &str) -> String {
 /// reference allows. `Err`: the name has an address that a node may not use, or the grant's
 /// libraries refuse it (a weak reference allows that as well).
 pub(crate) fn outside(name: &str, weak: bool, system: System, host: &mut dyn Host, stats: &mut Stats) -> Result<Option<u64>, String> {
+    if let Some(taken) = crate::holds::Taken::of(name) {
+        return taken_by_runtime(name, taken, host, stats).map(Some);
+    }
     if let Some(found) = host.granted(name) {
         stats.from_system += 1;
         return match found {
@@ -107,6 +116,21 @@ pub(crate) fn outside(name: &str, weak: bool, system: System, host: &mut dyn Hos
         }
         Some(_) => Err(missing(name)),
         None => Ok(None),
+    }
+}
+
+/// A name of std that the runtime takes over (`holds`): the runtime's function, which forwards
+/// to std's own where it must.
+fn taken_by_runtime(name: &str, taken: crate::holds::Taken, host: &mut dyn Host, stats: &mut Stats) -> Result<u64, String> {
+    let ours = match host.find(taken.runtime()) {
+        Some((addr, true)) => addr,
+        _ => return Err(format!("`{name}` is taken over by the runtime library, which has no `{}`", taken.runtime())),
+    };
+    stats.from_runtime += 1;
+    let Some(which) = taken.forwards() else { return Ok(ours) };
+    match host.find(name) {
+        Some((real, true)) => host.forward(which, real, ours).ok_or_else(|| format!("the runtime library did not take `{name}`")),
+        _ => Err(missing(name)),
     }
 }
 

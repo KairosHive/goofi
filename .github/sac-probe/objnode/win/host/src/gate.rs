@@ -18,6 +18,16 @@
 //!                                               its thread-locals still runs, then a second image
 //!                                               of the same objects on that thread, a new one and
 //!                                               this one
+//!   objhost reloads <runtime> <node> <n> [broken]
+//!                                               r14/A: n edits of one node in one process: link,
+//!                                               call [0, 1] on this thread and on a second thread
+//!                                               that drains after its call, drop, drain here; then
+//!                                               the second thread ends. The answers, the SDK's
+//!                                               counters, the images still mapped and held.
+//!                                               `broken`: the image goes at its drop (no holds)
+//!   objhost held <runtime> <node> [broken]      r14/A: a thread of the node outlives its call and
+//!                                               the drop of the image; the image is mapped until
+//!                                               the thread has answered and ended
 //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
 //!   objhost sys <libraries> <classes> <runtime> <node> [input]
 //!                                               r6/C: link a node that brings its own device code
@@ -55,6 +65,11 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["script", grant, rt, objects, ref args @ ..] => script(grant, rt, objects, args),
         ["reload", rt, first, second] => reload(rt, first, second),
         ["again", rt, node] => again(rt, node),
+        // r14/A
+        ["reloads", rt, node, n] => reloads(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, true),
+        ["reloads", rt, node, n, "broken"] => reloads(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, false),
+        ["held", rt, node] => held(rt, node, true),
+        ["held", rt, node, "broken"] => held(rt, node, false),
         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
         ["memfd", rt, node] => memfd(rt, node),
         ["sys", libs, grant, rt, node] => sys(libs, grant, rt, node, "0"),
@@ -234,7 +249,117 @@ fn again(rt: &str, node: &str) -> Result<String, String> {
     said += &format!("; second: this thread {}, the older thread {}, a new thread {}, dropped, images still mapped {}", replies[0], replies[1], replies[2], objload::trace::images());
     drop(ask);
     older.join().map_err(|_| "the older thread panicked")?;
-    Ok(format!("{said}; the older thread ended"))
+    objload::drain(&rt);
+    Ok(format!("{said}; the older thread ended, this thread drained: images still mapped {}, held {}", objload::trace::images(), objload::held(&rt)))
+}
+
+/// Link `node` under the grant `all`: with the holds of the runtime, or (`holds` false, the
+/// broken variant) an image that goes at its drop.
+fn link_all(slices: &[&[u8]], rt: &objload::Runtime, holds: bool) -> Result<objload::Image, String> {
+    objload::caps::check(slices, rt, Caps::grantable())?;
+    objload::Image::load_options(slices, rt, objload::Options { holds, ..Default::default() })
+}
+
+/// The SDK's counter `i` (`probe_sdk::tally`), and an add to it.
+fn tally(rt: &objload::Runtime, i: usize) -> u64 {
+    rt.symbol("probe_sdk_tally").map_or(0, |f| {
+        // SAFETY: the SDK's `probe_sdk_tally(i) -> u64`.
+        unsafe { std::mem::transmute::<*const u8, extern "C" fn(usize) -> u64>(f)(i) }
+    })
+}
+
+fn tally_add(rt: &objload::Runtime, i: usize, n: u64) {
+    if let Some(f) = rt.symbol("probe_sdk_tally_add") {
+        // SAFETY: the SDK's `probe_sdk_tally_add(i, n)`.
+        unsafe { std::mem::transmute::<*const u8, extern "C" fn(usize, u64)>(f)(i, n) };
+    }
+}
+
+/// r14/A: the claim of the holds for one node: `n` edits in one process, each called on this
+/// thread and on a second thread that lives through all of them, as an engine thread does,
+/// and drains after its call. Every image goes; every destructor runs once, on its own thread.
+fn reloads(rt: &str, node: &str, n: usize, holds: bool) -> Result<String, String> {
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let (ask, asked) = std::sync::mpsc::channel::<usize>();
+    let (answer, answers) = std::sync::mpsc::channel::<Result<String, String>>();
+    let call = |image: &objload::Image| {
+        image.enter();
+        call_once(image, &[0.0, 1.0])
+    };
+    let (mut here, mut there) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut loaded = 0;
+    std::thread::scope(|s| -> Result<(), String> {
+        let rt = &rt;
+        let second = s.spawn(move || {
+            for image in asked {
+                // SAFETY: the sender keeps the image at this address until it has the answer.
+                let said = call(unsafe { &*(image as *const objload::Image) });
+                objload::drain(rt);
+                let _ = answer.send(said);
+            }
+        });
+        for _ in 0..n {
+            let image = link_all(&slices, rt, holds)?;
+            let mine = call(&image)?;
+            ask.send(&image as *const objload::Image as usize).map_err(|e| e.to_string())?;
+            let theirs = answers.recv().map_err(|e| e.to_string())??;
+            drop(image);
+            objload::drain(rt);
+            loaded += 1;
+            for (said, seen) in [(mine, &mut here), (theirs, &mut there)] {
+                if !seen.contains(&said) {
+                    seen.push(said);
+                }
+            }
+        }
+        drop(ask);
+        // A join waits for the end of the thread, its destructors included (the end of a scope
+        // does not: it waits for the thread's closure alone).
+        second.join().map_err(|_| "the second thread panicked".to_string())
+    })?;
+    let first = |seen: &[String]| seen.first().cloned().unwrap_or_default();
+    Ok(format!(
+        "{loaded} of {n} loads; answers: this thread {} ({} different), the second thread {} ({} different); after the second thread ended: images still mapped {}, held {}; destructors on their own thread {}, on another {}, made in a destructor {}",
+        first(&here),
+        here.len(),
+        first(&there),
+        there.len(),
+        objload::trace::images(),
+        objload::held(&rt),
+        tally(&rt, 0),
+        tally(&rt, 1),
+        tally(&rt, 2)
+    ))
+}
+
+/// r14/A: an image is not unmapped while a thread it started runs. The node's thread waits for
+/// the host; the host drops the image, then lets the thread go, and the thread answers from the
+/// image's code and data. The image goes when the thread has ended.
+fn held(rt: &str, node: &str, holds: bool) -> Result<String, String> {
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let image = link_all(&slices, &rt, holds)?;
+    let started = call_once(&image, &[1.0])?;
+    drop(image);
+    let mut said = format!("call [1] -> {started}; dropped while its thread waits: images still mapped {}, held {}", objload::trace::images(), objload::held(&rt));
+    tally_add(&rt, 5, 1);
+    let until = |done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !done() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        done()
+    };
+    let answered = until(&|| tally(&rt, 3) != 0);
+    said += &format!("; the thread answered {} ({answered})", tally(&rt, 3));
+    let gone = until(&|| objload::held(&rt) == 0);
+    said += &format!("; it ended ({gone}): images still mapped {}, held {}, its destructor ran on its own thread {}, on another {}", objload::trace::images(), objload::held(&rt), tally(&rt, 0), tally(&rt, 1));
+    Ok(said)
 }
 
 #[cfg(target_os = "linux")]
@@ -267,8 +392,8 @@ fn memfd(_rt: &str, _node: &str) -> Result<String, String> {
 /// executable file is made: rustc wrote objects, and this program is the one Windows judges.
 pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<String, String> {
     let rt = runtime(rt)?;
-    let files = read(objects)?;
-    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let files = crate::probe::bundle(objects, grant == "program")?;
+    let slices: Vec<&[u8]> = files.objects.iter().map(|f| &**f).collect();
     let (image, _) = match grant {
         // `program`: what a process of its own may do to itself, as a build script does today: every
         // grantable class; the hooks, the environment and the exit of THIS process, which serves this
@@ -278,7 +403,7 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
         // node, and the checked loaders stay: it opens no library made on the machine.
         "program" => {
             let grant = Caps::grantable().with(Class::Hooks).with(Class::Global).with(Class::Exit).with(Class::System);
-            let libs = program_libraries(objects).map_err(|e| format!("REFUSED: {e}"))?;
+            let libs = program_libraries(&files.imports).map_err(|e| format!("REFUSED: {e}"))?;
             objload::load_granted(&slices, &rt, grant, &libs)
         }
         other => objload::load(&slices, &rt, Caps::parse_grant(other)?),
@@ -298,17 +423,16 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
 /// The libraries of the system a program (a build script) may call: the C library of the system,
 /// and on Windows the DLLs of the import records of its archives and the Win32 API's base DLLs.
 /// Each is opened by the rule of the system grant (`objload::system`).
-fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
-    let records = import_records(objects)?;
+fn program_libraries(records: &[objload::archive::Import]) -> Result<objload::Libraries, String> {
     let mut names: Vec<String> = objload::HERE.program_libraries().iter().map(|d| d.to_string()).collect();
-    for r in &records {
+    for r in records {
         let dll = r.dll.to_ascii_lowercase();
         if !names.contains(&dll) {
             names.push(dll);
         }
     }
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"))
+    objload::Libraries::open(&names, records).map_err(|e| format!("the program's libraries: {e}"))
 }
 // ---- r5/Z end ----
 
@@ -317,34 +441,11 @@ fn inputs(text: &str) -> Result<Vec<f32>, String> {
     text.split(',').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect()
 }
 
-/// The import records of the archives (`.rlib`, `.lib`) at `node`: where Windows takes each
-/// symbol of a `raw-dylib` crate or of an import library. None on a system whose libraries do
-/// not bind by them.
-fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
-    let path = std::path::Path::new(node);
-    let mut out = Vec::new();
-    if objload::HERE.import_records() && path.is_dir() {
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
-            let p = entry.map_err(|e| e.to_string())?.path();
-            if p.extension().is_some_and(|x| x == "list") {
-                // `deps.list` of the wrapper: the rlibs of a program's or a node's closure.
-                let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                files.extend(text.lines().filter(|l| !l.is_empty()).map(std::path::PathBuf::from));
-            } else {
-                files.push(p);
-            }
-        }
-        // r13/W: the records alone, not the objects and not the metadata.
-        files.retain(|p| p.extension().is_some_and(|x| x == "rlib" || x == "lib"));
-        out = objload::archive::read_files(&files, false, true)?.imports;
-    }
-    Ok(out)
-}
-
-pub(crate) fn libraries(list: &str, node: &str) -> Result<objload::Libraries, String> {
+/// The libraries of a grant's list, with the import records of the node's archives: where
+/// Windows takes each symbol of a `raw-dylib` crate or of an import library.
+pub(crate) fn libraries(list: &str, records: &[objload::archive::Import]) -> Result<objload::Libraries, String> {
     let names: Vec<&str> = if list == "-" { Vec::new() } else { list.split(',').collect() };
-    objload::Libraries::open(&names, &import_records(node)?).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
+    objload::Libraries::open(&names, records).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
 }
 
 fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<String, String> {
@@ -352,12 +453,13 @@ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<Str
     let input = inputs(input)?;
     let rt = runtime(rt)?;
     rt_call(&rt, "probe_rt_quiet");
-    let files = read(node)?;
+    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
+    let files = bundle.objects;
     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
     // r7/G: the libraries live as long as the call: the checked loaders open only what they name.
     let granted;
     let loaded = if grant.has(Class::System) {
-        granted = match libraries(libs, node) {
+        granted = match libraries(libs, &bundle.imports) {
             Ok(libs) => libs,
             Err(why) => return Ok(why),
         };
@@ -384,10 +486,11 @@ fn loadtime(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Resul
     let rt = runtime(rt)?;
     rt_call(&rt, "probe_rt_quiet");
     objload::profile::start();
-    let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
-    objload::profile::lap("libraries");
-    let files = crate::probe::read(node)?;
+    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
     objload::profile::lap("read");
+    let granted = if grant.has(Class::System) { Some(libraries(libs, &bundle.imports)?) } else { None };
+    objload::profile::lap("libraries");
+    let files = bundle.objects;
     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
     let loaded = match &granted {
         Some(libraries) => objload::load_granted(&slices, &rt, grant, libraries),
@@ -433,9 +536,11 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
         let rt = if round == 1 { second.as_ref().unwrap_or(&first) } else { &first };
         let cpu = thread_cpu();
         objload::profile::start();
-        let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
-        objload::profile::lap("libraries");
         let paths = crate::probe::inputs(node)?;
+        // A memo that is used reads no object: the import records alone, for the libraries.
+        let records = if grant.has(Class::System) && objload::HERE.import_records() { objload::archive::read_files(&paths, false, true)?.imports } else { Vec::new() };
+        let granted = if grant.has(Class::System) { Some(libraries(libs, &records)?) } else { None };
+        objload::profile::lap("libraries");
         let key = objload::cache::Memo::key(&paths, rt, grant, libs, std::time::SystemTime::now())?;
         objload::profile::lap("key");
         let (linked, said) = match key.as_deref().and_then(|k| memo.get(k, grant)) {
@@ -638,7 +743,7 @@ fn cdylib(file: &str, input: &str) -> Result<String, String> {
 
 // ---- r8/J begin: what binds is what the grant names; every allowed name has an address ----
 fn binds(list: &str, names: &str) -> Result<String, String> {
-    let libs = match libraries(list, "-") {
+    let libs = match libraries(list, &[]) {
         Ok(libs) => libs,
         Err(why) => return Ok(why),
     };
@@ -649,7 +754,7 @@ fn binds(list: &str, names: &str) -> Result<String, String> {
 /// while that grant lives. The process keeps each library it opened in one table; a grant
 /// still binds from the libraries it names alone.
 fn binds_after(first: &str, list: &str, names: &str) -> Result<String, String> {
-    let _other = match libraries(first, "-") {
+    let _other = match libraries(first, &[]) {
         Ok(libs) => libs,
         Err(why) => return Ok(why),
     };
@@ -666,7 +771,7 @@ fn twice(node: &str) -> Result<String, String> {
     impl objload::link::Host for Made {
         fn find(&mut self, name: &str) -> Option<(u64, bool)> {
             self.0 += 64;
-            Some((self.0, objload::rust_symbol(name) || name == objload::plan::BRIDGE_FN))
+            Some((self.0, objload::rust_symbol(name) || name == objload::plan::BRIDGE_FN || name.starts_with("goofi_rt_")))
         }
         fn tls_entry(&mut self) -> Option<u64> {
             self.0 += 64;

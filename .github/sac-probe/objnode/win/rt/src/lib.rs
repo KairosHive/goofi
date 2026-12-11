@@ -3,15 +3,28 @@
 //! and the few C symbols rustc emits calls to from `goofi_rt_c_symbol`: the copies this library
 //! itself links, so a panic is thrown and its frames are handled by one C runtime.
 
-#![cfg_attr(feature = "counted-threads", feature(thread_spawn_hook))]
 #![cfg_attr(all(feature = "c-glue", target_env = "msvc"), feature(c_variadic))]
 
+// The SDK this library exports: the probe's, or with the feature `goofi` (the manifest that
+// `win/sac-fragment.ps1` and `bench/bench.sh` write, which builds these sources in place) goofi's
+// SDK and the crates its nodes call.
+#[cfg(not(feature = "goofi"))]
 pub extern crate probe_sdk;
+#[cfg(feature = "goofi")]
+pub extern crate goofi_core;
+#[cfg(feature = "goofi")]
+pub extern crate goofi_sdk;
+#[cfg(feature = "goofi")]
+pub extern crate libm;
+#[cfg(feature = "goofi")]
+pub extern crate realfft;
+#[cfg(feature = "goofi")]
+pub extern crate rustfft;
 
 pub mod emutls;
 
-/// The one panic hook of the std all nodes share, its backtrace names, and the threads each
-/// image started.
+/// The one panic hook of the std all nodes share, its backtrace names, and the holds that keep
+/// an image mapped while its code can run.
 pub mod hook;
 
 /// What one system gives this library and another does not.

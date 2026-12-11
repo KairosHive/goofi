@@ -298,14 +298,19 @@ function ObjNode-Prepare {
     # touch the probe above; the lines say which step failed.
     Try-Run 'objnode: goofi runtime DLL (std, goofi-sdk, rustfft, realfft, libm as one dylib)' {
         $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
-        New-Item -ItemType Directory -Force "$objnode\goofi-rt\src", "$objnode\goofi-sdk" | Out-Null
+        New-Item -ItemType Directory -Force "$objnode\goofi-rt", "$objnode\goofi-sdk" | Out-Null
+        # The manifest alone: the library builds the sources of win/rt where they are, so every
+        # file they take by a path is found (round 13 lost `places.rs` in a copy of them).
+        $rtSrc = (Resolve-Path "$objnodeSrc\rt").Path -replace '\\', '/'
         Set-Content "$objnode\goofi-rt\Cargo.toml" @"
 [package]
 name = "goofi_rt"
 version = "0.0.0"
 edition = "2021"
+build = "$rtSrc/build.rs"
 [lib]
 crate-type = ["dylib"]
+path = "$rtSrc/src/lib.rs"
 [dependencies]
 goofi-sdk = { path = "$repo/backend/goofi-sdk" }
 goofi-core = { path = "$repo/backend/goofi-core" }
@@ -313,21 +318,15 @@ rustfft = "6.4.1"
 realfft = "3"
 libm = "0.2"
 [features]
-counted-threads = []
+default = ["goofi"]
+goofi = []
+c-glue = []
 [profile.release]
 opt-level = 3
 debug = false
 panic = "unwind"
 [workspace]
 "@
-        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
-        Copy-Item "$objnodeSrc\rt\src\os" "$objnode\goofi-rt\src" -Recurse -Force
-        # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
-        # copy takes the file with it.
-        Copy-Item "$here\objnode\objload\src\places.rs" "$objnode\goofi-rt\src\os" -Force
-        (Get-Content "$objnode\goofi-rt\src\os\windows.rs") -replace '"\.\./\.\./\.\./\.\./objload/src/places\.rs"', '"places.rs"' | Set-Content "$objnode\goofi-rt\src\os\windows.rs"
-        Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
-        (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
         $env:RUSTFLAGS = '-C target-feature=+crt-static'
         $env:CARGO_TARGET_DIR = "$objnode\tg"
         & cargo build --release --manifest-path "$objnode\goofi-rt\Cargo.toml" 2>"$objnode\goofi-build.err" | Out-Null

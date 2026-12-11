@@ -11,8 +11,10 @@ crate-type = ["dylib"]
 probe_sdk = { path = "../sdk" }
 
 [features]
-# Count the threads each image starts (std's spawn hook, unstable: build with RUSTC_BOOTSTRAP=1).
-counted-threads = []
 # The stdio functions C objects of the MinGW ABI name on Windows (`fprintf`): C-variadic
 # functions, unstable: build with RUSTC_BOOTSTRAP=1.
 c-glue = []
+# The runtime library with goofi's SDK in place of the probe's: only the manifest that
+# `win/sac-fragment.ps1` and `bench/bench.sh` write turns it on, with goofi's crates as its
+# dependencies.
+goofi = []

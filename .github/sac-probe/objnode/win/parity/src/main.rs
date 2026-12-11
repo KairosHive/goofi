@@ -515,7 +515,7 @@ impl Parity {
         let libs = system_library();
 
         // ---- The nodes with no crate of their own ----
-        let plain: [(&str, &str, &str, &[&str]); 10] = [
+        let plain: [(&str, &str, &str, &[&str]); 12] = [
             ("probe", "win/node/probe_wrap.rs", "probe", &[]),
             ("probestale", "win/node/probestale_wrap.rs", "probestale", &[]),
             ("probestatic", "win/node/probestatic_wrap.rs", "probestatic", &[]),
@@ -526,6 +526,8 @@ impl Parity {
             ("tls", "win/node/probetlsnative_wrap.rs", "probetlsnative", &[]),
             ("tls-emu", "win/node/probetlsnative_wrap.rs", "probetlsnative", &["-Z", "tls-model=emulated"]),
             ("edit-a", "win/node/edit_wrap.rs", "edit", &[]),
+            ("hold", "win/node/hold_wrap.rs", "hold", &[]),
+            ("hold-emu", "win/node/hold_wrap.rs", "hold", &["-Z", "tls-model=emulated"]),
         ];
         for (name, wrapper, krate, more) in plain {
             self.node(name, wrapper, krate, more);
@@ -550,6 +552,15 @@ impl Parity {
         // node's own): that image must stay for the exit of a thread that used it.
         self.case("again.plain an image dropped under a thread that used its thread-local", Kind::Plain, &["again", rt, &self.dir("probetls")]);
         self.case("again.destructor an image with a thread-local destructor stays", Kind::Plain, &["again", rt, &self.dir("probetls-drop")]);
+        // r14/A: the holds of the runtime. An image goes when no code of it can run: 1500 edits of
+        // a node with a thread-local destructor, called on this thread and on a thread that lives
+        // through them, leave no image; each destructor ran once, on its own thread, and a value
+        // made in a destructor was destroyed too. A thread of the node keeps its image mapped.
+        for (name, node) in [("tls", "tls"), ("tls-emu", "tls-emu"), ("hold", "hold"), ("hold-emu", "hold-emu")] {
+            self.case(&format!("holds.reloads.{name} 1500 edits"), Kind::Plain, &["reloads", rt, &self.dir(node), "1500"]);
+        }
+        self.case("holds.thread an image stays while a thread it started runs", Kind::Plain, &["held", rt, &self.dir("hold")]);
+        self.case("holds.thread-emu", Kind::Plain, &["held", rt, &self.dir("hold-emu")]);
         self.case("reload.edit", Kind::Plain, &["reload", rt, &self.dir("edit-a"), &self.dir("edit-b")]);
         self.case("reload.same-12", Kind::Rss, &["rss", rt, &self.dir("edit-a"), "12"]);
         self.case("reload.thread-12", Kind::Rss, &["rss", rt, &self.dir("probe"), "12"]);

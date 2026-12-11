@@ -102,16 +102,22 @@ bench_prepare() {
     local ext rt t0
     ext="$(bench_lib_ext)"
     t0=$(date +%s)
-    mkdir -p "$BENCH_WORK"/{rt/src,sdk,lib,obj,crates}
+    mkdir -p "$BENCH_WORK"/{rt,sdk,lib,obj,crates}
     # The runtime library: std, the SDK closure and the allowlist as ONE Rust dylib, built as the
-    # Windows fragment builds goofi_rt.dll (the probe runtime's source with goofi's crates).
+    # Windows fragment builds goofi_rt.dll (the probe runtime's source with goofi's crates). The
+    # manifest alone: the sources of win/rt are built where they are, so every file they take by
+    # a path is found (round 13 lost `places.rs` in a copy of them).
+    local rtsrc
+    rtsrc="$(cd "$bench_dir/../win/rt" && pwd)"
     cat >"$BENCH_WORK/rt/Cargo.toml" <<EOF
 [package]
 name = "goofi_rt"
 version = "0.0.0"
 edition = "2021"
+build = "$rtsrc/build.rs"
 [lib]
 crate-type = ["dylib"]
+path = "$rtsrc/src/lib.rs"
 [dependencies]
 goofi-sdk = { path = "$bench_repo/backend/goofi-sdk" }
 goofi-core = { path = "$bench_repo/backend/goofi-core" }
@@ -119,22 +125,15 @@ rustfft = "6.4.1"
 realfft = "3"
 libm = "0.2"
 [features]
-counted-threads = []
+default = ["goofi"]
+goofi = []
+c-glue = []
 [profile.release]
 opt-level = 3
 debug = false
 panic = "unwind"
 [workspace]
 EOF
-    cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$BENCH_WORK/rt/src/"
-    cp -R "$bench_dir/../win/rt/src/os" "$BENCH_WORK/rt/src/"
-    # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
-    # copy takes the file with it.
-    cp "$bench_dir/../objload/src/places.rs" "$BENCH_WORK/rt/src/os/places.rs"
-    sed 's|"../../../../objload/src/places.rs"|"places.rs"|' "$bench_dir/../win/rt/src/os/windows.rs" >"$BENCH_WORK/rt/src/os/windows.rs"
-    cp "$bench_dir/../win/rt/build.rs" "$BENCH_WORK/rt/"
-    sed 's/^pub extern crate probe_sdk;$/pub extern crate goofi_core;\npub extern crate goofi_sdk;\npub extern crate libm;\npub extern crate realfft;\npub extern crate rustfft;/' \
-        "$bench_dir/../win/rt/src/lib.rs" >"$BENCH_WORK/rt/src/lib.rs"
     [ -f "$BENCH_WORK/rt/Cargo.lock" ] || cp "$bench_repo/Cargo.lock" "$BENCH_WORK/rt/Cargo.lock"
     CARGO_TARGET_DIR="$BENCH_WORK/trt" cargo build --release --manifest-path "$BENCH_WORK/rt/Cargo.toml" >"$BENCH_WORK/rt.log" 2>&1
     echo "bench: cargo build of goofi_rt: exit=$?"

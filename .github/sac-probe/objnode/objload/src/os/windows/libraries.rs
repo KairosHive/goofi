@@ -29,7 +29,7 @@ fn system_dir() -> String {
 }
 
 /// The full path of the file of a loaded module.
-fn file_of(module: *mut c_void) -> String {
+pub(super) fn file_of(module: *mut c_void) -> String {
     let mut buf = [0u16; 1024];
     // SAFETY: the buffer and its length.
     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;

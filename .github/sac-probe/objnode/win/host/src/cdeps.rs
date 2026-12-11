@@ -11,7 +11,7 @@
 //!       same bits), ROUNDING (the largest difference is at most <bound> times the largest
 //!       magnitude, default 1e-5), or DIFFERENT. See `compare` for what equality can mean.
 
-use crate::probe::{give, read, VTable};
+use crate::probe::{give, VTable};
 use objload::caps::{Caps, Class};
 use std::ffi::c_void;
 
@@ -53,16 +53,16 @@ unsafe fn calls(table: *const VTable, inputs: &[Vec<f32>]) -> Result<Vec<String>
 /// The node's objects linked under `grant`, its `system` names bound from `libs`: the gate's rule.
 fn link(rt: &objload::Runtime, libs: &str, grant: &str, node: &str) -> Result<(objload::Image, String), String> {
     let grant = Caps::parse_grant(grant)?;
-    let files = read(node)?;
-    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
+    let slices: Vec<&[u8]> = bundle.objects.iter().map(|f| &**f).collect();
     let (image, report) = if grant.has(Class::System) {
-        objload::load_granted(&slices, rt, grant, &crate::gate::libraries(libs, node)?)
+        objload::load_granted(&slices, rt, grant, &crate::gate::libraries(libs, &bundle.imports)?)
     } else {
         objload::load(&slices, rt, grant)
     }
     .map_err(|e| format!("REFUSED: {e}"))?;
     let s = image.stats();
-    let facts = format!("linked {} object(s) asking `{}` under `{grant}`: {} relocations, {} symbols of the runtime, {} C symbols", files.len(), report.caps(), s.relocations, s.from_runtime, s.from_system);
+    let facts = format!("linked {} object(s) asking `{}` under `{grant}`: {} relocations, {} symbols of the runtime, {} C symbols", bundle.objects.len(), report.caps(), s.relocations, s.from_runtime, s.from_system);
     Ok((image, facts))
 }
 

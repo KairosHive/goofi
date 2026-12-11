@@ -1,10 +1,12 @@
 //! One image and one load, on every system: check the processor, map, link, seal, register the
 //! unwind tables. The system's part of each step is in `crate::os`.
 
+use crate::holds::Held;
 use crate::os::{self, Place, Runtime, Space, Unwind};
 use crate::plan::Plan;
 use crate::{Arch, Stats};
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 
 /// What a link gives the system's unwinder: each system reads the form its unwinder takes.
 #[derive(Default)]
@@ -47,11 +49,14 @@ pub struct Options<'a> {
     pub far: bool,
     /// The grant's libraries: the system names come from them and from no other place.
     pub libraries: Option<&'a crate::Libraries>,
+    /// Keep the image mapped while the runtime holds it (`holds`). False is the broken variant
+    /// of the hold fixtures: the image goes at its drop, whatever of it can still run.
+    pub holds: bool,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
-        Options { unwind: true, memfd: false, far: false, libraries: None }
+        Options { unwind: true, memfd: false, far: false, libraries: None, holds: true }
     }
 }
 
@@ -107,38 +112,36 @@ pub fn reserve_within(
     None
 }
 
-/// The runtime's count of the threads an image started (feature `counted-threads` of the
-/// runtime): its id, and the runtime's `goofi_rt_image_live` and `_remove`.
-type Counted = (u64, extern "C" fn(u64) -> usize, extern "C" fn(u64));
-
-/// An image whose one reason to stay mapped is a thread it may start, counted by the runtime
-/// (`goofi_rt_image_add`) when the runtime counts threads: then it is unmapped once its
-/// threads have ended, instead of never.
-fn counted(plan: &Plan, rt: &Runtime, base: usize, len: usize) -> Option<Counted> {
-    let mut reasons = plan.undefined().filter_map(crate::outlives);
-    if plan.tls_size() > 0 || !reasons.all(|r| r.starts_with("it can start a thread")) {
-        return None;
-    }
-    let (add, live, remove) = (rt.symbol("goofi_rt_image_add")?, rt.symbol("goofi_rt_image_live")?, rt.symbol("goofi_rt_image_remove")?);
-    // SAFETY: the runtime's three functions of `hook::threads`, with these C signatures.
-    unsafe {
-        let add = std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> u64>(add);
-        Some((add(base, len), std::mem::transmute::<*const u8, extern "C" fn(u64) -> usize>(live), std::mem::transmute::<*const u8, extern "C" fn(u64)>(remove)))
-    }
-}
-
-/// One crate's objects, linked and mapped. Dropping it takes the memory away, unless it is
-/// pinned.
+/// One crate's objects, linked and mapped. Dropping it takes the memory away when no code of
+/// it can run any more (`holds`), unless it is pinned.
 pub struct Image {
-    space: Space,
-    unwind: Unwind,
+    mapping: ManuallyDrop<Mapping>,
     exports: HashMap<String, u64>,
     stats: Stats,
-    counted: Option<Counted>,
-    /// The storage of the image's own thread-locals, when it declares some.
-    tls: Option<Place>,
+    /// The runtime's record of the image, which counts its holds.
+    held: Option<Held>,
+    holds: bool,
     /// False until the load is whole: a failed load gives its memory back.
     whole: bool,
+}
+
+/// What an image has of the system: its memory, its unwind tables, its thread-local place.
+struct Mapping {
+    space: Space,
+    unwind: Unwind,
+    /// The storage of the image's own thread-locals, when it declares some.
+    tls: Option<Place>,
+}
+
+/// The image goes: its thread-local place first (a thread made later copies no template of
+/// it), then its names of frames, its unwind tables and its memory.
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        self.tls = None;
+        crate::trace::unregister(self.space.range().0);
+        self.unwind.remove();
+        self.space.retire();
+    }
 }
 
 // SAFETY: the image is immutable after `load`; what runs in it is the caller's contract.
@@ -186,31 +189,33 @@ impl Image {
         let space = Space::map(rt, plan.text, plan.size(), options.far)?;
         crate::profile::lap("map");
         // From here a failure drops `image`, which gives the memory back.
-        let mut image = Image { space, unwind: Unwind::default(), exports: HashMap::new(), stats: Stats::default(), counted: None, tls: None, whole: false };
-        let (linked, place) = os::link(&plan, &mut image.space, rt, options.libraries)?;
+        let mapping = ManuallyDrop::new(Mapping { space, unwind: Unwind::default(), tls: None });
+        let mut image = Image { mapping, exports: HashMap::new(), stats: Stats::default(), held: None, holds: options.holds, whole: false };
+        let m = &mut *image.mapping;
+        let (linked, place) = os::link(&plan, &mut m.space, rt, options.libraries)?;
         crate::profile::lap("relocate");
-        image.tls = place;
+        m.tls = place;
         image.exports = linked.exports;
         image.stats = linked.stats;
         if options.unwind && image.stats.no_dwarf > 0 {
             return Err(format!("{} function(s) have no unwind information this loader can register: a panic through one could not be caught", image.stats.no_dwarf));
         }
-        image.space.seal(plan.text, plan.ro, options.memfd)?;
-        if let Some(place) = &mut image.tls {
-            place.publish(&image.space, &plan);
+        m.space.seal(plan.text, plan.ro, options.memfd)?;
+        if let Some(place) = &mut m.tls {
+            place.publish(&m.space, &plan);
         }
         if options.unwind {
-            image.unwind = Unwind::register(&image.space, linked.tables)?;
+            m.unwind = Unwind::register(&m.space, linked.tables)?;
         }
-        let (base, len) = image.space.range();
+        let (base, len) = m.space.range();
         crate::trace::register(base, len, linked.functions);
-        image.counted = image.stats.pinned.as_ref().and_then(|_| counted(&plan, rt, base, len));
-        if image.counted.is_some() {
-            image.stats.pinned = None;
-        }
-        if let (Some(place), Some(_)) = (&mut image.tls, &image.stats.pinned) {
-            // A thread may run a destructor of this node at its exit: the storage stays.
-            place.keep();
+        if image.stats.pinned.is_some() {
+            // Code of this node can run that no hold counts: the image stays, and its storage.
+            if let Some(place) = &mut m.tls {
+                place.keep();
+            }
+        } else {
+            image.held = Held::add(rt, (base, len), m.space.data());
         }
         image.whole = true;
         crate::profile::lap("protect");
@@ -226,7 +231,7 @@ impl Image {
     /// that existed before `load` (the loading thread and every thread made later are ready
     /// already), before node code runs on it. One comparison when it is ready.
     pub fn enter(&self) {
-        if let Some(p) = &self.tls {
+        if let Some(p) = &self.mapping.tls {
             p.enter();
         }
     }
@@ -234,7 +239,7 @@ impl Image {
     /// Does the image reach its own thread-locals at a fixed offset from the thread pointer
     /// (the local-exec form of ELF), rather than through a call.
     pub fn tls_static(&self) -> bool {
-        self.tls.as_ref().is_some_and(Place::is_static)
+        self.mapping.tls.as_ref().is_some_and(Place::is_static)
     }
 
     pub fn stats(&self) -> &Stats {
@@ -243,46 +248,39 @@ impl Image {
 
     /// The mapping (on macOS the code mapping): where it starts and how long it is.
     pub fn range(&self) -> (usize, usize) {
-        self.space.range()
+        self.mapping.space.range()
     }
 
     /// How many `catch` continuation addresses the objects name, and the error code of Windows
     /// if it did not take them.
     pub fn eh_targets(&self) -> (usize, Option<u32>) {
-        self.unwind.eh_targets()
+        self.mapping.unwind.eh_targets()
     }
 
     /// The `catch` continuation addresses themselves, for a registration by another process.
     pub fn eh_addresses(&self) -> &[u64] {
-        self.unwind.eh_addresses()
+        self.mapping.unwind.eh_addresses()
     }
 }
 
 impl Drop for Image {
     fn drop(&mut self) {
+        let m = &mut *self.mapping;
         if !self.whole {
-            self.unwind.remove();
-            self.space.release();
+            m.tls = None;
+            m.unwind.remove();
+            m.space.release();
             return;
         }
         if self.stats.pinned.is_some() {
-            self.unwind.leak();
+            m.unwind.leak();
             return;
         }
-        if let Some((id, live, remove)) = self.counted {
-            // A thread the image started still runs: the image stays, as a pinned one does.
-            if live(id) > 0 {
-                // Its thread-local place stays as well: that thread can read it.
-                if let Some(place) = &mut self.tls {
-                    place.keep();
-                }
-                self.unwind.leak();
-                return;
-            }
-            remove(id);
+        // SAFETY: taken once, here, and not used after.
+        let mapping = unsafe { ManuallyDrop::take(&mut self.mapping) };
+        match self.held.take() {
+            Some(held) if self.holds => held.drop_with(Box::new(mapping)),
+            _ => drop(mapping),
         }
-        crate::trace::unregister(self.space.range().0);
-        self.unwind.remove();
-        self.space.retire();
     }
 }
