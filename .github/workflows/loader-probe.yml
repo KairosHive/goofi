@@ -21,10 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
-        # r15/L part 2: the thread start that fails (parity), the host's rule of a full arena
-        # (first), the first call on a new thread against part 1 (cost), the arena sizes (arena).
-        part: [parity, first, cost, arena]
+        # r15/L part 2, second push: the `first` part on Windows alone, with 2000 images in the
+        # fill rows. The other parts and runners of part 2 are run 48829138613; macOS of that
+        # run was still queued, so this push adds no macOS job.
+        os: [windows-2025, windows-11-arm]
+        part: [first]
     runs-on: ${{ matrix.os }}
     # The parts `reload` and `broken` load the GPU bundle 1500 times, five runs; `long` 10000 times.
     timeout-minutes: 50
