@@ -1,0 +1,145 @@
+name: uv probe
+
+# A study, not a gate: goofi as a uv tool, one more door for the same launcher (round 15).
+# The update prototype of .github/sac-probe/update with the round 14 change (copy.sh of the doors
+# probe, read only) and .github/uv-probe/uv-door.patch: a launcher that a package manager places
+# alone finds the user's install root of the system and installs a version at its first start.
+#
+#   door    on each system: the wheel and what each installer puts where (door.py facts), the
+#           door cycle five times (door.py cycle) and its BROKEN control (the install root inside
+#           the tool environment); on Linux the C library that the wheel tag names (glibc.sh)
+#           and, on x64, the Python tier with a uv of each minor line (pytier.sh); on Windows the
+#           stand-in policy and Microsoft's audit policy (policy.ps1)
+#
+# Removed when the study ends.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/uv-probe/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uv-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_TARGET_DIR: ${{ github.workspace }}/../uvp-target
+  UV_VERSION: '0.11.32'
+  GOOFI_MANIFEST_URL: http://127.0.0.1:28911/dist/manifest.json
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  door:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, triple: x86_64-unknown-linux-gnu, static: x86_64-unknown-linux-musl, py: python3, exe: '' }
+          - { os: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu, static: aarch64-unknown-linux-musl, py: python3, exe: '' }
+          - { os: macos-latest, triple: aarch64-apple-darwin, py: python3, exe: '' }
+          - { os: macos-15-intel, triple: x86_64-apple-darwin, py: python3, exe: '' }
+          - { os: windows-2025, triple: x86_64-pc-windows-msvc, py: python, exe: .exe }
+          - { os: windows-11-arm, triple: aarch64-pc-windows-msvc, py: python, exe: .exe }
+    name: door (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PY: ${{ matrix.py }}
+      EXE: ${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The prototype with round 14 and the uv door patch, built as a release
+        run: |
+          bash .github/doors-probe/copy.sh
+          (cd ../update-copy && git apply -p4 "$GITHUB_WORKSPACE/.github/uv-probe/uv-door.patch")
+          echo "uv-door.patch applied: $(grep -c '^+[^+]' .github/uv-probe/uv-door.patch) added lines"
+          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p mkrelease
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$target/release/mkrelease" keygen ../update-copy/keys release
+          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p goofi-launcher -p goofi-app
+          ls -l "$target/release/" | grep -E ' (goofi|goofi-app|mkrelease)(\.exe)?$'
+      - name: uv ${{ env.UV_VERSION }}, the release of Astral, checked against its published SHA-256
+        run: |
+          echo "uv on the image: $(command -v uv || echo none) $(uv --version 2>/dev/null || true)"
+          echo "pipx on the image: $(command -v pipx || echo none); python: $("$PY" --version)"
+          base=https://github.com/astral-sh/uv/releases/download/$UV_VERSION
+          mkdir -p ../uv
+          cd ../uv
+          for t in ${{ matrix.triple }} ${{ matrix.static }}; do
+            case $t in *windows*) a=uv-$t.zip ;; *) a=uv-$t.tar.gz ;; esac
+            curl -fsSL -o "$a" "$base/$a"
+            curl -fsSL -o "$a.sha256" "$base/$a.sha256"
+            want=$(cut -d ' ' -f 1 "$a.sha256")
+            have=$( (sha256sum "$a" 2>/dev/null || shasum -a 256 "$a") | cut -d ' ' -f 1)
+            echo "$a: $(wc -c <"$a" | tr -d ' ') bytes, sha256 match: $([ "$want" = "$have" ] && echo yes || echo NO)"
+            [ "$want" = "$have" ] || exit 1
+            mkdir -p "$t"
+            case $a in *.zip) "$PY" -m zipfile -e "$a" "$t" ;; *) tar -xzf "$a" -C "$t" --strip-components 1 ;; esac
+            ls -l "$t"
+          done
+          echo "UV=$(pwd -W 2>/dev/null || pwd)/${{ matrix.triple }}/uv$EXE" >>"$GITHUB_ENV"
+      - name: The wheel tag that the launcher needs
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/tag.py "$target/release/goofi$EXE" | tee ../tag.txt
+          tail -1 ../tag.txt >../tag
+      - name: Task 1, what each installer puts where (five rounds of each form)
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/facts" --tag "$(cat ../tag)"
+      - name: Task 2, the door cycle, five times
+        if: always()
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part cycle --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle" --tag "$(cat ../tag)"
+      - name: Task 2, BROKEN control, the install root inside the tool environment, five times
+        if: always()
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part cycle --broken --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-broken" --tag "$(cat ../tag)"
+      - name: Task 1, the C library that the wheel tag names, in containers (five rounds each)
+        if: always() && runner.os == 'Linux'
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          bash .github/uv-probe/glibc.sh "$RUNNER_TEMP/glibc" "$target/release/goofi" "$(cat ../tag)" "$(cd ../uv && pwd)/${{ matrix.static }}/uv" .github/uv-probe/wheel.py
+      - name: Task 6, the Python tier with a uv of each minor line (five rounds each)
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: bash .github/uv-probe/pytier.sh "$RUNNER_TEMP/pytier" "$UV"
+      - name: Task 4, prepare the stand-in policy, the signed launcher and the wheels
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $target = (Resolve-Path $env:CARGO_TARGET_DIR).Path
+          $pa = @('-Bins', "$target\release", '-Key', (Resolve-Path ..\update-copy\keys\release.key).Path, '-Uv', $env:UV, '-Tag', (Get-Content ..\tag))
+          Set-Content "$env:RUNNER_TEMP\policy-args.txt" ($pa -join "`n")
+          powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage prepare @pa
+      - name: Task 4, install both forms with no policy; signature status
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"
+          powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage install @pa
+      - name: Task 4, the stand-in in audit mode
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"
+          powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage audit @pa
+      - name: Task 4, the stand-in enforced, five runs of each start
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"
+          powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage enforce @pa
+      - name: Task 4, Microsoft's Smart App Control audit policy
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"
+          powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage msaudit @pa

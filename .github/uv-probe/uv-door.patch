@@ -1,0 +1,125 @@
+diff --git a/.github/sac-probe/update/crates/launcher/src/main.rs b/.github/sac-probe/update/crates/launcher/src/main.rs
+index 2020f6b..4601eab 100644
+--- a/.github/sac-probe/update/crates/launcher/src/main.rs
++++ b/.github/sac-probe/update/crates/launcher/src/main.rs
+@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
+ 
+ use goofi_update::layout::{exe, Lock, ROOT_ENV};
+ use goofi_update::update::{abandon, adopt, begin, install, judge, plan, postpone, settle, uninstall, Judgement, Settled, Start, PROGRAM};
+-use goofi_update::{fault, os, page, Root, LAUNCHER, REFUSED, RESTART};
++use goofi_update::{fault, os, page, Refusal, Root, LAUNCHER, REFUSED, RESTART};
+ 
+ /// How long a trial waits for the ready file, in seconds: this variable, else 60.
+ const TRIAL_ENV: &str = "GOOFI_TRIAL_SECONDS";
+@@ -262,6 +262,17 @@ fn main() {
+     let icon = args.first().is_some_and(|a| a == page::OPEN);
+     let serve = icon || args.first().is_none_or(|a| a.to_string_lossy().starts_with('-'));
+     let mut run = Run { root: &root, args: &args, icon, shown: false };
++    // A door that places the launcher alone places no version: the first start installs one.
++    if matches!(root.current(), Ok(None)) && !root.versions().is_dir() {
++        let placed = std::fs::create_dir_all(root.dir()).map_err(Refusal::io("make the install folder")).and_then(|()| install(&root, None));
++        match placed {
++            Ok(applied) => eprintln!("goofi: goofi {} is installed in {}", applied.version, root.dir().display()),
++            Err(e) => {
++                run.refuse(&e.message);
++                std::process::exit(70);
++            }
++        }
++    }
+     os::stop::watch();
+     loop {
+         let outcome = match plan(&root, serve) {
+diff --git a/.github/sac-probe/update/crates/update/src/layout.rs b/.github/sac-probe/update/crates/update/src/layout.rs
+index 9e44cfb..99d2c8a 100644
+--- a/.github/sac-probe/update/crates/update/src/layout.rs
++++ b/.github/sac-probe/update/crates/update/src/layout.rs
+@@ -125,7 +125,8 @@ pub struct Receipt {
+     pub manager: String,
+     #[serde(default = "Receipt::stable")]
+     pub channel: String,
+-    /// Where the signed manifest of this channel and platform is published.
++    /// Where the signed manifest of this channel and platform is published. With no receipt: the
++    /// URL that the release build compiled in (`GOOFI_MANIFEST_URL`).
+     #[serde(default)]
+     pub manifest_url: String,
+     /// The command a user of a package manager runs to update: shown, never run.
+@@ -149,7 +150,7 @@ impl Receipt {
+ 
+ impl Default for Receipt {
+     fn default() -> Receipt {
+-        Receipt { manager: Receipt::own(), channel: Receipt::stable(), manifest_url: String::new(), upgrade_command: String::new(), arp_key: String::new() }
++        Receipt { manager: Receipt::own(), channel: Receipt::stable(), manifest_url: option_env!("GOOFI_MANIFEST_URL").unwrap_or_default().into(), upgrade_command: String::new(), arp_key: String::new() }
+     }
+ }
+ 
+@@ -222,7 +223,9 @@ impl Root {
+     }
+ 
+     /// The root this program belongs to: `$GOOFI_INSTALL_ROOT`, else the launcher's directory,
+-    /// else (for a version started by hand) two levels above `versions/<v>/<program>`.
++    /// else (for a version started by hand) two levels above `versions/<v>/<program>`. A
++    /// launcher that a package manager placed alone (uv's bin folder) has none of these: its
++    /// root is the user's root of the system, the same as the other doors'.
+     pub fn discover() -> io::Result<Root> {
+         if let Some(dir) = std::env::var_os(ROOT_ENV).filter(|v| !v.is_empty()) {
+             return Ok(Root(PathBuf::from(dir)));
+@@ -235,7 +238,9 @@ impl Root {
+         }
+         match here.parent().and_then(Path::parent) {
+             Some(up) if up.join("versions").is_dir() => Ok(Root(up.to_path_buf())),
+-            _ => Ok(Root(here)),
++            // install.sh writes the receipt beside the launcher before the first install.
++            _ if here.join("install.json").is_file() => Ok(Root(here)),
++            _ => Ok(Root(os::home_root().unwrap_or(here))),
+         }
+     }
+ 
+diff --git a/.github/sac-probe/update/crates/update/src/os/mod.rs b/.github/sac-probe/update/crates/update/src/os/mod.rs
+index 524fbd0..b3d0813 100644
+--- a/.github/sac-probe/update/crates/update/src/os/mod.rs
++++ b/.github/sac-probe/update/crates/update/src/os/mod.rs
+@@ -85,6 +85,11 @@ pub fn program() -> io::Result<PathBuf> {
+     system::program()
+ }
+ 
++/// The install root of this user when no door put the launcher in it.
++pub fn home_root() -> Option<PathBuf> {
++    system::home_root()
++}
++
+ /// The path that a `file://` URL names: `rest` is the URL after `file://`.
+ pub fn file_url_path(rest: &str) -> &str {
+     system::file_url_path(rest)
+diff --git a/.github/sac-probe/update/crates/update/src/os/unix.rs b/.github/sac-probe/update/crates/update/src/os/unix.rs
+index da73591..695cdf3 100644
+--- a/.github/sac-probe/update/crates/update/src/os/unix.rs
++++ b/.github/sac-probe/update/crates/update/src/os/unix.rs
+@@ -63,6 +63,12 @@ pub fn program() -> io::Result<PathBuf> {
+     Ok(fs::canonicalize(&exe).unwrap_or(exe))
+ }
+ 
++/// The root of install.sh on Linux, the root of the app on macOS.
++pub fn home_root() -> Option<PathBuf> {
++    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
++    Some(home.join(if cfg!(target_os = "macos") { "Library/Application Support/goofi" } else { ".local/lib/goofi" }))
++}
++
+ pub fn file_url_path(rest: &str) -> &str {
+     rest
+ }
+diff --git a/.github/sac-probe/update/crates/update/src/os/windows.rs b/.github/sac-probe/update/crates/update/src/os/windows.rs
+index 3d18f1f..c9da0ea 100644
+--- a/.github/sac-probe/update/crates/update/src/os/windows.rs
++++ b/.github/sac-probe/update/crates/update/src/os/windows.rs
+@@ -108,6 +108,11 @@ pub fn program() -> io::Result<PathBuf> {
+     std::env::current_exe()
+ }
+ 
++/// The root of the per-user setup.
++pub fn home_root() -> Option<PathBuf> {
++    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?).join("Programs").join("goofi"))
++}
++
+ /// `file:///C:/x` names `C:/x`.
+ pub fn file_url_path(rest: &str) -> &str {
+     rest.trim_start_matches('/')
