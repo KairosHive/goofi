@@ -1,11 +1,12 @@
 #!/bin/bash
-# r11/U, r12/V, r13/W, r14/A: the loader probe. A study, not a gate: the node cases of the object
-# loader, the same list and the same lines on Linux, Windows and macOS, for today's loader and
-# for the proposed one (round 14: the runtime library holds an image while its code can run, in
-# place of the pin of an image that starts a thread or registers a thread-local destructor).
+# r11/U, r12/V, r13/W, r14/A, r15/L: the loader probe. A study, not a gate: the node cases of the
+# object loader, the same list and the same lines on Linux, Windows and macOS, for today's loader
+# and for the proposed one (round 15: an edit never runs out of room; one answer when the
+# thread-local place is full).
 #
-# The script copies .github/sac-probe/objnode twice. `old` is the copy as it is. `new` gets
-# loader.patch (the proposed loader), when that file exists. Each copy is built with one cargo
+# The script copies .github/sac-probe/objnode twice. `old` is the copy as it is (round 15: the
+# tree with the round 14 change merged). `new` gets loader.patch (the proposed loader, a diff
+# against that tree), when that file exists. Each copy is built with one cargo
 # call and its `parity` (objnode/win/parity) runs every case five times.
 #
 # How to read the output:
@@ -18,7 +19,8 @@
 #                                                       its drop (`broken`), five runs each
 # An answer holds no address, size, time or path, so the logs of two runners compare line by
 # line as well. The parts `speed`, `steps`, `t1` and `first` time two loaders in one process: see
-# speed.sh for their lines and speed/ for the program. The part `reload` is the edits of round 14.
+# speed.sh for their lines and speed/ for the program. The parts `reload`, `broken` and `long` are
+# the edits of rounds 14 and 15.
 set -u
 # `speed-2` is the part `speed` once more, on one more machine of the label.
 part="${1:-parity}"

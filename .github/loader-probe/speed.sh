@@ -1,4 +1,4 @@
-# r11/U, r12/V, r13/W: the timed parts of probe.sh (sourced by it): two loaders in one process.
+# r11/U, r12/V, r13/W, r14/A, r15/L: the timed parts of probe.sh (sourced by it): two loaders in one process.
 # See speed/src/main.rs for the rows and the arms.
 #
 # Both loaders are built into one program: the `objload` of one copy under the package name
@@ -7,7 +7,7 @@
 # program would define them twice. Nothing else of either copy changes.
 #
 # The copies (probe.sh makes them): `old` is the loader of the checkout, `new` is the proposed
-# one (round 14: the runtime library holds an image while its code can run). Both have
+# one (round 15: the retired ranges of unmapped images have one bound in bytes). Both have
 # `archive::read_files`, so the program is built with the features `a_walk,b_walk`; `b_call`:
 # the arm `new` reads the objects and the import records of a first load in one call, as the
 # host of round 14 (Task 4).
@@ -21,6 +21,9 @@
 #                              library's)
 #   RELOAD, RELOADOLD          r14/A: edits of a node, each image called on two threads and
 #                              dropped; then the images still mapped and held (part reload)
+#   RELOADKEEP, RELOADOLD      r15/L: the GPU edits with every retired range kept (part broken)
+#   LONG, STAY                 r15/L: 10000 GPU edits with the memory of the process; GPU
+#                              images that all stay, until the refusal (part long)
 
 # directory, the copy of arm old, the copy of arm new, the features of the program (`a_walk`,
 # `b_walk`: that arm's loader has `archive::read_files`).
@@ -115,24 +118,30 @@ if [ "$part" = first ]; then
     speed_runs "$w" FILLSTDOLD "${oldrt:-$rt}" "fillold,std thread-local,$d/probetls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
 fi
 
+# r14/A, r15/L: edits of a node, each row in a process of its own. Every arm uses the runtime
+# library of `new`: the nodes are compiled for its build (a runtime of another build refuses
+# them). A row ends with where the images lay and the memory of the process (see main.rs).
+n="${SPEED_RELOADS:-1500}"
 if [ "$part" = reload ]; then
     speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
-    # r14/A: 1500 edits of a node with the loader `new`, then with the loader `old` (300 of the
-    # GPU bundle: an image of `old` stays mapped), each row in a process of its own.
-    n="${SPEED_RELOADS:-1500}"
-    # Both arms use the runtime library of `new`: the nodes are compiled for its build (a
-    # runtime of another build refuses them), and its thread-local arena is the one of `old`.
-    for arm in reload reloadold; do
-        word=RELOAD
-        gpus="$n"
-        if [ $arm = reloadold ]; then
-            word=RELOADOLD
-            gpus=300
-        fi
-        speed_runs "$w" $word "$rt" "$arm,thread-local,$d/tls,all,0,$n,1"
-        speed_runs "$w" $word "$rt" "$arm,hold,$d/hold,all,0;1,$n,1"
-        speed_runs "$w" $word "$rt" "$arm,hold-emu,$d/hold-emu,all,0;1,$n,1"
-        speed_runs "$w" $word "$rt" "$arm,tokio,$d/reach-tokio,all@$libs,1,$n,1"
-        speed_runs "$w" $word "$rt" "$arm,gpu,$d/gpu-node,$grant@$libs,-,$gpus,1"
-    done
+    # The loader `new`: 1500 edits of each node.
+    speed_runs "$w" RELOAD "$rt" "reload,thread-local,$d/tls,all,0,$n,1"
+    speed_runs "$w" RELOAD "$rt" "reload,hold,$d/hold,all,0;1,$n,1"
+    speed_runs "$w" RELOAD "$rt" "reload,hold-emu,$d/hold-emu,all,0;1,$n,1"
+    speed_runs "$w" RELOAD "$rt" "reload,tokio,$d/reach-tokio,all@$libs,1,$n,1"
+    speed_runs "$w" RELOAD "$rt" "reload,gpu,$d/gpu-node,$grant@$libs,-,$n,1"
+fi
+if [ "$part" = broken ]; then
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    # r15/L: the broken variant of the bound of the retired ranges: the loader `new` with every
+    # range kept (RELOADKEEP), and the loader `old`, which keeps every range (RELOADOLD).
+    speed_runs "$w" RELOADKEEP "$rt" "reloadkeep,gpu,$d/gpu-node,$grant@$libs,-,$n,1"
+    speed_runs "$w" RELOADOLD "$rt" "reloadold,gpu,$d/gpu-node,$grant@$libs,-,$n,1"
+fi
+if [ "$part" = long ]; then
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    # r15/L: 10000 edits of the GPU bundle in one process, one run: the memory at each 1000th.
+    "$w/speed-t/release/speed" "$rt" "reload,gpu,$d/gpu-node,$grant@$libs,-,${SPEED_LONG:-10000},1" 2>&1 | sed "s/^SPEED /LONG run 1 | /" | cut -c1-3000
+    # The GPU bundle loaded again and again, every image staying: how many fit, and the end.
+    speed_runs "$w" STAY "$rt" "stay,gpu,$d/gpu-node,$grant@$libs,-,${SPEED_STAY:-3000},1"
 fi

@@ -16,6 +16,11 @@
 //!       a node with the loader `new`: each image loaded, called on this thread and on a second
 //!       thread, dropped; then how many images are still mapped and held. Input `-`: no call. `reloadold,...` the same
 //!       with the loader `old`. Each in a process of its own.
+//!   `reloadkeep,...` (r15/L) the loader `new` with the range of every unmapped image kept (the
+//!       rule before round 15). `stay,<label>,<dir>,<grant>[@<libraries>],-,<cap>,1`: images
+//!       that all stay, until a load is refused or the cap. Each line ends with where the images
+//!       lay and the memory of the process (resident and mapped, MiB) at load 100, at each
+//!       1000th load and at the end.
 //!   `firstaccess,<label>,<node directory>,<grant>,<input>,<threads>,1` (r14/A) the first call of
 //!       a node on a new thread (its thread-locals made, a destructor registered) and the second.
 //! (`+` for the comma of a grant or of a list of libraries). One round more runs first and is
@@ -68,25 +73,35 @@ type Laps = Vec<(&'static str, Duration)>;
 
 /// The page faults of this process so far, 0 when the system does not say: the faults of a load
 /// are the pages it touched for the first time.
+/// PROCESS_MEMORY_COUNTERS of this process (zero when the system does not answer).
 #[cfg(windows)]
-fn faults() -> u64 {
-    /// PROCESS_MEMORY_COUNTERS.
-    #[repr(C)]
-    struct Counters {
-        cb: u32,
-        faults: u32,
-        rest: [usize; 8],
-    }
+#[repr(C)]
+#[derive(Default)]
+struct Counters {
+    cb: u32,
+    faults: u32,
+    peak: usize,
+    working_set: usize,
+    rest: [usize; 6],
+}
+
+#[cfg(windows)]
+fn counters() -> Counters {
     extern "system" {
         fn GetCurrentProcess() -> isize;
         fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
     }
-    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, faults: 0, rest: [0; 8] };
+    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Counters::default() };
     // SAFETY: the structure has the layout and the size the call is told.
     if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } == 0 {
-        return 0;
+        return Counters::default();
     }
-    c.faults as u64
+    c
+}
+
+#[cfg(windows)]
+fn faults() -> u64 {
+    counters().faults as u64
 }
 
 #[cfg(unix)]
@@ -100,6 +115,83 @@ fn faults() -> u64 {
         return 0;
     }
     usage[8] as u64
+}
+
+/// r15/L: the memory of this process, in bytes: resident, and mapped (every range the process
+/// holds, with or without pages).
+#[cfg(target_os = "linux")]
+fn memory() -> (u64, u64) {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    let f: Vec<u64> = statm.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    extern "C" {
+        fn sysconf(name: i32) -> i64;
+    }
+    // SAFETY: `_SC_PAGESIZE` is 30 on Linux.
+    let page = unsafe { sysconf(30) } as u64;
+    (f.get(1).copied().unwrap_or(0) * page, f.first().copied().unwrap_or(0) * page)
+}
+
+#[cfg(windows)]
+fn memory() -> (u64, u64) {
+    /// MEMORY_BASIC_INFORMATION of a 64-bit process.
+    #[repr(C)]
+    struct Region {
+        base: usize,
+        allocation_base: usize,
+        allocation_protect: u32,
+        partition: u16,
+        size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
+    extern "system" {
+        fn VirtualQuery(at: *const c_void, region: *mut Region, len: usize) -> usize;
+    }
+    let (mut at, mut mapped) = (0usize, 0u64);
+    loop {
+        // SAFETY: VirtualQuery fills one record for any address.
+        let mut r: Region = unsafe { std::mem::zeroed() };
+        if unsafe { VirtualQuery(at as *const c_void, &mut r, std::mem::size_of::<Region>()) } == 0 || r.size == 0 {
+            break;
+        }
+        // MEM_FREE
+        if r.state != 0x10000 {
+            mapped += r.size as u64;
+        }
+        match r.base.checked_add(r.size) {
+            Some(next) if next > at => at = next,
+            _ => break,
+        }
+    }
+    (counters().working_set as u64, mapped)
+}
+
+#[cfg(target_os = "macos")]
+fn memory() -> (u64, u64) {
+    /// mach_task_basic_info.
+    #[repr(C)]
+    struct Info {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        times: [u32; 4],
+        policy: i32,
+        suspend_count: i32,
+    }
+    extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut Info, count: *mut u32) -> i32;
+    }
+    let mut info: Info = unsafe { std::mem::zeroed() };
+    let mut count = (std::mem::size_of::<Info>() / 4) as u32;
+    // SAFETY: MACH_TASK_BASIC_INFO (20) fills this structure; the count is its size in words.
+    unsafe { task_info(mach_task_self_, 20, &mut info, &mut count) };
+    (info.resident_size, info.virtual_size)
+}
+
+fn mib(bytes: u64) -> u64 {
+    bytes >> 20
 }
 
 /// What the rows need of a loader, the same for both.
@@ -123,6 +215,11 @@ trait Loader {
     /// r14/A: `loads` edits of a node: each image is loaded, called on this thread and on a
     /// second thread that lives through all of them, and dropped. The line of the row.
     fn reload(&mut self, objects: &[&[u8]], grant: &str, input: &[f32], loads: usize) -> Result<String, String>;
+    /// r15/L: images of a node that all stay, until a load is refused, `cap` stay or the process
+    /// is resident in more than 4 GiB. The line of the row.
+    fn stay(&mut self, objects: &[&[u8]], grant: &str, cap: usize) -> Result<String, String>;
+    /// r15/L: keep the range of every unmapped image (the rule before round 15) or bound them.
+    fn keep_every_range(&mut self, keep: bool) -> Result<(), String>;
     /// r14/A: the first call of the node on a new thread and the second one, in ns. The image
     /// and its node are made at the first use and stay until `forget`.
     fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String>;
@@ -165,7 +262,7 @@ fn rt_fn<R>(symbol: Option<*const u8>) -> Option<extern "C" fn() -> R> {
 type Files<Import> = fn(&[PathBuf], bool, bool) -> Result<(Vec<Vec<u8>>, Vec<Import>, Option<Duration>), String>;
 
 macro_rules! loader {
-    ($name:ident, $krate:ident, $label:literal, $open:expr, $files:expr) => {
+    ($name:ident, $krate:ident, $label:literal, $open:expr, $files:expr, $more:expr) => {
         struct $name {
             rt: $krate::Runtime,
             libs: Option<$krate::Libraries>,
@@ -268,6 +365,8 @@ macro_rules! loader {
                 let (ask, asked) = std::sync::mpsc::channel::<(usize, usize, usize)>();
                 let (answer, answers) = std::sync::mpsc::channel::<i32>();
                 let (mut loaded, mut failed) = (0, None);
+                let more: More<$krate::Image> = $more;
+                let mut seen = Seen::new(self.rt.symbol("goofi_rt_build_tag").map_or(0, |a| a as usize));
                 let start = Instant::now();
                 std::thread::scope(|s| -> Result<(), String> {
                     let second = s.spawn(move || {
@@ -291,6 +390,7 @@ macro_rules! loader {
                                 break;
                             }
                         };
+                        seen.image(image.range(), (more.data)(&image));
                         let entry = image.symbol("probe_node").ok_or("the object does not define `probe_node`")? as usize;
                         // SAFETY: the entry of this image, which stays until the end of the turn.
                         let (table, node) = unsafe { make_node(entry)? };
@@ -315,6 +415,7 @@ macro_rules! loader {
                             break;
                         }
                         loaded += 1;
+                        seen.loaded(loaded);
                     }
                     drop(ask);
                     // A join waits for the end of the thread, its destructors included.
@@ -322,13 +423,48 @@ macro_rules! loader {
                 })?;
                 let took = start.elapsed().as_secs_f64();
                 let held = held.map_or("the loader gives the runtime library no image to hold".to_string(), |h| format!("held {}", h()));
+                seen.end();
                 Ok(format!(
-                    "{loaded} of {loads} loads, {} then dropped; the first that fails: {}; after the second thread ended: images still mapped {}, {held} | {:.3} s",
+                    "{loaded} of {loads} loads, {} then dropped; the first that fails: {}; after the second thread ended: images still mapped {}, {held} | {:.3} s | {}; retired ranges {}",
                     if input.is_empty() { "the node made and not called," } else { "each called on this thread and on a second thread," },
                     failed.unwrap_or("none".into()),
                     $krate::trace::images(),
-                    took
+                    took,
+                    seen.say(),
+                    (more.retired)().map_or("not counted".to_string(), |(n, bytes)| format!("{n}, {} MiB", mib(bytes as u64)))
                 ))
+            }
+            fn stay(&mut self, objects: &[&[u8]], grant: &str, cap: usize) -> Result<String, String> {
+                let grant = $krate::caps::Caps::parse_grant(grant)?;
+                let more: More<$krate::Image> = $more;
+                let mut seen = Seen::new(self.rt.symbol("goofi_rt_build_tag").map_or(0, |a| a as usize));
+                let mut why = format!("{cap} stay, the cap of the row");
+                let start = Instant::now();
+                for n in 0..cap {
+                    match self.load_one(objects, grant) {
+                        Ok(image) => {
+                            seen.image(image.range(), (more.data)(&image));
+                            self.images.push(image);
+                        }
+                        Err(e) => {
+                            why = format!("load {} is refused: {e}", n + 1);
+                            break;
+                        }
+                    }
+                    seen.loaded(n + 1);
+                    if memory().0 > 4 << 30 {
+                        why = format!("the process is resident in more than 4 GiB after load {}", n + 1);
+                        break;
+                    }
+                }
+                let stayed = self.images.len();
+                seen.end();
+                let said = format!("{stayed} images stay; the end: {why} | {:.3} s | {}", start.elapsed().as_secs_f64(), seen.say());
+                self.forget();
+                Ok(said)
+            }
+            fn keep_every_range(&mut self, keep: bool) -> Result<(), String> {
+                (more_bound::<$krate::Image>($more))(keep)
             }
             fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String> {
                 if self.node.is_none() {
@@ -381,6 +517,89 @@ macro_rules! loader {
             }
         }
     };
+}
+
+/// r15/L: what one loader has beside the other: the writable data of an image (macOS: a mapping
+/// of its own), the retired ranges, and the bound of the retired ranges (true: keep every one).
+struct More<I> {
+    data: fn(&I) -> Option<(usize, usize)>,
+    retired: fn() -> Option<(usize, usize)>,
+    bound: fn(bool) -> Result<(), String>,
+}
+
+fn more_bound<I>(more: More<I>) -> fn(bool) -> Result<(), String> {
+    more.bound
+}
+
+/// r15/L: where the images of a row lay, in MiB from a symbol of the runtime library, and the
+/// memory of the process at load 100, at each 1000th load and at the end.
+struct Seen {
+    rt: usize,
+    first: Option<(usize, usize)>,
+    low: usize,
+    high: usize,
+    bases: std::collections::HashSet<usize>,
+    adjacent: usize,
+    farthest: usize,
+    last: Option<(usize, usize)>,
+    samples: Vec<(usize, u64, u64)>,
+    count: usize,
+    images: usize,
+}
+
+impl Seen {
+    fn new(rt: usize) -> Seen {
+        Seen { rt, first: None, low: usize::MAX, high: 0, bases: Default::default(), adjacent: 0, farthest: 0, last: None, samples: Vec::new(), count: 0, images: 0 }
+    }
+
+    /// The code mapping of an image, and its data mapping when it has one of its own.
+    fn image(&mut self, code: (usize, usize), data: Option<(usize, usize)>) {
+        let end = data.map_or(code.0 + code.1, |d| (d.0 + d.1).max(code.0 + code.1));
+        let start = data.map_or(code.0, |d| d.0.min(code.0));
+        self.images += 1;
+        self.first.get_or_insert((code.0, end - start));
+        self.low = self.low.min(start);
+        self.high = self.high.max(end);
+        self.bases.insert(code.0);
+        if data.is_none_or(|d| d.0 == code.0 + code.1 || d.0 == code.0) {
+            self.adjacent += 1;
+        }
+        self.farthest = self.farthest.max(end - start);
+        self.last = Some((code.0, end - start));
+    }
+
+    fn loaded(&mut self, n: usize) {
+        self.count = n;
+        if n == 100 || n % 1000 == 0 {
+            let (resident, mapped) = memory();
+            self.samples.push((n, resident, mapped));
+        }
+    }
+
+    fn end(&mut self) {
+        if self.samples.last().is_none_or(|s| s.0 != self.count) {
+            let (resident, mapped) = memory();
+            self.samples.push((self.count, resident, mapped));
+        }
+    }
+
+    fn say(&self) -> String {
+        let at = |a: usize| (a as i64 - self.rt as i64) / (1 << 20);
+        let (first, size) = self.first.unwrap_or((self.rt, 0));
+        let memory: Vec<String> = self.samples.iter().map(|(n, r, m)| format!("{n}: {}/{}", mib(*r), mib(*m))).collect();
+        format!(
+            "image {} MiB, the first at {} MiB from the runtime, the last at {} MiB; span {} MiB; {} different code addresses; data after its code {} of {}, the farthest from code to data end {} MiB; memory in MiB resident/mapped at load {}",
+            mib(size as u64),
+            at(first),
+            self.last.map_or(0, |l| at(l.0)),
+            mib(self.high.saturating_sub(self.low) as u64),
+            self.bases.len(),
+            self.adjacent,
+            self.images,
+            mib(self.farthest as u64),
+            memory.join(", ")
+        )
+    }
 }
 
 /// The files of a first load, for a loader that reads an archive's objects and, a second time
@@ -436,15 +655,15 @@ macro_rules! one_call {
 }
 
 #[cfg(not(feature = "a_walk"))]
-loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), two_reads!(objload_old));
+loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), two_reads!(objload_old), More { data: |_| None, retired: || None, bound: |keep| if keep { Ok(()) } else { Err("the loader `old` has no bound of its retired ranges".into()) } });
 #[cfg(feature = "a_walk")]
-loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), one_walk!(objload_old));
+loader!(Old, objload_old, "old", |names, records| objload_old::Libraries::open(names, records), one_walk!(objload_old), More { data: |_| None, retired: || None, bound: |keep| if keep { Ok(()) } else { Err("the loader `old` has no bound of its retired ranges".into()) } });
 #[cfg(not(any(feature = "b_walk", feature = "b_call")))]
-loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), two_reads!(objload));
+loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), two_reads!(objload), More { data: |i: &objload::Image| Some(i.data()), retired: || Some(objload::image::retired()), bound: |keep| { objload::image::set_retired_bound(if keep { usize::MAX } else { objload::image::RETIRED }); Ok(()) } });
 #[cfg(all(feature = "b_walk", not(feature = "b_call")))]
-loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), one_walk!(objload));
+loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), one_walk!(objload), More { data: |i: &objload::Image| Some(i.data()), retired: || Some(objload::image::retired()), bound: |keep| { objload::image::set_retired_bound(if keep { usize::MAX } else { objload::image::RETIRED }); Ok(()) } });
 #[cfg(feature = "b_call")]
-loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), one_call!(objload));
+loader!(New, objload, "new", |names, records| objload::Libraries::open(names, records), one_call!(objload), More { data: |i: &objload::Image| Some(i.data()), retired: || Some(objload::image::retired()), bound: |keep| { objload::image::set_retired_bound(if keep { usize::MAX } else { objload::image::RETIRED }); Ok(()) } });
 
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(|a, b| a.total_cmp(b));
@@ -677,7 +896,8 @@ fn fill_row(call: &Call, old_first: bool, old: &mut Old, new: &mut New) -> Resul
 /// r14/A: a reload row, for one loader: run it in a process of its own (`reload` the loader
 /// `new`, `reloadold` the loader `old`), for the loader before round 14 keeps the place of an
 /// image that registered a thread-local destructor.
-fn reload_row(call: &Call, old_arm: bool, old: &mut Old, new: &mut New) -> Result<(), String> {
+fn reload_row(call: &Call, kind: &str, old: &mut Old, new: &mut New) -> Result<(), String> {
+    let old_arm = kind == "reloadold";
     let row = format!("reload {}", call.label);
     let input: Vec<f32> = call.input.split(';').filter(|v| *v != "-").map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect::<Result<_, _>>()?;
     let files = inputs(Path::new(call.dir))?;
@@ -685,8 +905,15 @@ fn reload_row(call: &Call, old_arm: bool, old: &mut Old, new: &mut New) -> Resul
     let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
     let loader: &mut dyn Loader = if old_arm { old } else { new };
     loader.libraries(call.libs, &files)?;
-    let said = loader.reload(&slices, call.grant, &input, call.calls)?;
-    println!("SPEED {row} | {} | {said}", loader.name());
+    // r15/L: `reloadkeep` is the loader `new` with every retired range kept, as before round
+    // 15: the broken variant of the bound. `stay`: every image stays.
+    loader.keep_every_range(kind == "reloadkeep" || old_arm)?;
+    let arm = if kind == "reloadkeep" { "new, every retired range kept" } else { loader.name() };
+    let said = match kind {
+        "stay" => loader.stay(&slices, call.grant, call.calls)?,
+        _ => loader.reload(&slices, call.grant, &input, call.calls)?,
+    };
+    println!("SPEED {} | {arm} | {said}", if kind == "stay" { format!("stay {}", call.label) } else { row });
     Ok(())
 }
 
@@ -828,14 +1055,14 @@ fn main() {
                 Ok(rounds) if rounds > 0 => first_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, &mut old, &mut new),
                 _ => Err(format!("`{rounds}` is not a count")),
             },
-            [kind @ ("call" | "fill" | "fillold" | "reload" | "reloadold" | "firstaccess"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
+            [kind @ ("call" | "fill" | "fillold" | "reload" | "reloadold" | "reloadkeep" | "stay" | "firstaccess"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
                 (Ok(calls), Ok(rounds)) if calls > 0 && rounds > 0 => {
                     // A fill row names the grant's libraries behind `@`.
                     let (grant, libs) = grant.split_once('@').unwrap_or((grant, "-"));
                     let call = Call { label, dir, grant: &grant.replace('+', ","), libs: &libs.replace('+', ","), input, calls, rounds };
                     match kind {
                         "call" => call_row(&call, &mut old, &mut new),
-                        "reload" | "reloadold" => reload_row(&call, kind == "reloadold", &mut old, &mut new),
+                        "reload" | "reloadold" | "reloadkeep" | "stay" => reload_row(&call, kind, &mut old, &mut new),
                         "firstaccess" => first_access_row(&call, rt, &mut old, &mut new),
                         _ => fill_row(&call, kind == "fillold", &mut old, &mut new),
                     }
