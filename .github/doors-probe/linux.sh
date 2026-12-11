@@ -545,6 +545,9 @@ except Exception: print(0)'); [ "$n" -ge 1 ] && break; sleep 0.5; done
 			echo "$c"
 		}
 		five 'an observation: Google Chrome as the browser of the desktop' real
+		# What Chrome says when the user starts it on this display with a page, for 20 s.
+		say "      Chrome started by the user for 20 s: $(asd /usr/bin:/bin 'out=$(timeout 20 google-chrome-stable --no-first-run --user-data-dir="$HOME/probe/chrome" about:blank 2>&1); code=$?; printf "exit=%s (124: it still ran) said: %s" "$code" "$(printf "%s\n" "$out" | grep -v "^$" | tail -3 | tr "\n" " " | cut -c1-400)"')"
+		for p in $(chrome_pids); do sudo kill -KILL "$p" 2>/dev/null; done
 	else
 		say "an observation: Google Chrome: not in this runner image"
 	fi
