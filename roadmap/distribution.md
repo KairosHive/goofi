@@ -797,6 +797,41 @@ Owner decisions. A recommendation is given where the study has one.
 - **macOS**: the app as the unit of update, or version trees. The `allow-jit` entitlement.
 - **Windows on Arm**: which bundles are absent or emulated.
 - **Which Python build ships** (python.org or python-build-standalone, signed by goofi).
+- **A uv tool door (`uv tool install goofi`).** Not decided. It is one more door for the same
+  signed launcher, not a second way to run goofi: a wheel for each platform holds the launcher
+  as a script file (`goofi-<v>.data/scripts/goofi[.exe]`, about 0.5 MB), with no entry point
+  and no Python file. The first start installs the version into the home root of the script
+  door, never into uv's tool environment, and the button updates as for every door. goofi's
+  own pinned uv stays the one owner of the Python tier. Measured with a prototype (uv 0.11.32,
+  six runners, 5 of 5):
+  - `uv tool install`, `uvx`, `pip` and `pipx` each place a file equal to the launcher byte
+    for byte, and the test signature stays on it. With an entry point the placed file differs
+    on every system; on Windows it is uv's own starter, with no signature, and the stand-in
+    policy refuses it.
+  - Linux and macOS: install, first start, button update, `uv tool upgrade` while goofi
+    serves, `--force`, `--reinstall`, uninstall and install again keep the newest version.
+    Control: with the root inside the tool environment `--force` and `--reinstall` lose it.
+  - Windows: `uv tool upgrade` and `uv tool uninstall` while goofi runs fail on the locked
+    `goofi.exe` and leave a half state that uv does not repair (upgrade: new environment, old
+    file, then "Nothing to upgrade"; uninstall: no environment, the file stays, then "not
+    installed" and "Executable already exists"). The goofi version is not touched.
+  - Windows on Arm: uv takes an x64 Python by default and refuses the Arm wheel; the install
+    needs `--python` with an Arm Python.
+  - `uv.exe`, the Python that uv manages and the environment's `python.exe` carry no
+    signature. The stand-in policy refuses each; only the launcher runs. Where a policy stops
+    uv, this door does not exist.
+  - The Linux wheel tag must come from the launcher's glibc needs: a tag that is too low
+    installs and then fails at start. musl is refused. The script door and uv both use
+    `~/.local/bin/goofi`; uv refuses when the other is there.
+  - The launcher needs 37 more lines (the home root for each system, the first-start install,
+    the manifest address built in). The patch is not merged.
+  - PyPI, from the source of its documentation: 100 MB for a file and 10 GB for a project by
+    default; a deleted file name cannot be used again.
+  The door saves no signing and no notarization: every door carries the same launcher. It has
+  no icon. Recommended: an extra door for users who have uv, not in place of the native
+  doors. A yes needs the PyPI name (owner), a rule for the Windows half state (the door's text
+  says "quit goofi first", or the launcher refuses), and an answer for Windows on Arm.
+  Not measured: a real index, real Smart App Control, a notarized file on a Mac.
 
 ## Not verified
 
