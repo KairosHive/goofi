@@ -171,9 +171,8 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   costs 1.8 to 2.8 and is not used.
 - **The shipped nodes** take the same path: their objects are built by the release and lie in
   the signed version tree. One path for every Rust node.
-- **Reload.** An image can be unmapped, so a new build replaces the old one in process. An
-  image that can start a thread, registers a thread-local destructor or sets the panic hook
-  stays mapped.
+- **Reload.** An image can be unmapped, so a new build replaces the old one in process. The
+  hold rule says when; only an image that takes the panic hook past the gate stays mapped.
 - **Load time.** The loader reads only the object members of an rlib, parses each object once
   for the gate and the link, and reads the relocations of reached sections only. Measured on
   Linux, process time, medians of five alternating pairs: the wgpu bundle (283 objects) 293 ms
@@ -616,6 +615,9 @@ Loader and nodes:
 - **The hold rule, not tested.** A tokio runtime with more than one thread that the node shuts
   down in its `Drop`; a destructor that panics; a thread start that fails (one hold stays: the
   image stays mapped). The race check (ThreadSanitizer) is an agent report, Linux x64 only.
+  Under a Windows shadow stack the rule is not measured: the x64 runner of the policy run of
+  the merge gave no shadow stack (its process policy printed `0x100`), and the script did not
+  say so. Next: the script marks such a stage as not measured, and the hold cases run in it.
 - **Costs of the hold rule with no cause yet.** The first load of the wgpu bundle on Linux x64
   reads 1.01 to 1.04 of the load before (control 0.99 to 1.00), with more page faults. The
   load of a small node on the Macs reads 1.02 to 1.07 (0.01 ms in the protect phase).
