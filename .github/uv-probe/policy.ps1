@@ -18,7 +18,10 @@ param(
     [Parameter(Mandatory = $true)][string]$Bins,
     [Parameter(Mandatory = $true)][string]$Key,
     [Parameter(Mandatory = $true)][string]$Uv,
-    [Parameter(Mandatory = $true)][string]$Tag
+    [Parameter(Mandatory = $true)][string]$Tag,
+    # The interpreter request for the tool environment (Windows on Arm: uv downloads an x64
+    # interpreter by default, and the tool environment then takes no win_arm64 wheel).
+    [string]$PyReq = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -200,10 +203,11 @@ switch ($Stage) {
     $http = Start-Process -FilePath python -ArgumentList '-m', 'http.server', '--bind', '127.0.0.1', '--directory', "$out\www", "$port" -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 2
     try {
+        $req = @('--managed-python') + $(if ($PyReq) { @('--python', $PyReq) } else { @() })
         $env:UV_TOOL_DIR = $tA; $env:UV_TOOL_BIN_DIR = $bA
-        Try-Run 'uv tool install, the scripts form' { & $Uv tool install goofi --no-index --find-links "$out\wh" --managed-python }
+        Try-Run 'uv tool install, the scripts form' { & $Uv tool install goofi --no-index --find-links "$out\wh" @req }
         $env:UV_TOOL_DIR = $tB; $env:UV_TOOL_BIN_DIR = $bB
-        Try-Run 'uv tool install, BROKEN: the entry point' { & $Uv tool install goofi --no-index --find-links "$out\ep" --managed-python }
+        Try-Run 'uv tool install, BROKEN: the entry point' { & $Uv tool install goofi --no-index --find-links "$out\ep" @req }
         Remove-Item Env:\UV_TOOL_DIR, Env:\UV_TOOL_BIN_DIR
         Try-Run 'first run: goofi update status (places version 1.0.0)' { & "$bA\goofi.exe" update status }
     } finally {

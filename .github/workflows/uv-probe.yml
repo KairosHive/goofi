@@ -45,13 +45,14 @@ jobs:
           - { os: macos-latest, triple: aarch64-apple-darwin, py: python3, exe: '' }
           - { os: macos-15-intel, triple: x86_64-apple-darwin, py: python3, exe: '' }
           - { os: windows-2025, triple: x86_64-pc-windows-msvc, py: python, exe: .exe }
-          - { os: windows-11-arm, triple: aarch64-pc-windows-msvc, py: python, exe: .exe }
+          - { os: windows-11-arm, triple: aarch64-pc-windows-msvc, py: python, exe: .exe, pyreq: cpython-3.14-windows-aarch64-none }
     name: door (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       PY: ${{ matrix.py }}
       EXE: ${{ matrix.exe }}
+      PYREQ: ${{ matrix.pyreq }}
     steps:
       - uses: actions/checkout@v7
       - name: The prototype with round 14 and the uv door patch, built as a release
@@ -92,17 +93,22 @@ jobs:
       - name: Task 1, what each installer puts where (five rounds of each form)
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/facts" --tag "$(cat ../tag)"
+          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/facts" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+      - name: Task 1, with the interpreter that uv picks when nothing asks for one (Windows on Arm)
+        if: always() && matrix.pyreq
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/facts-default" --tag "$(cat ../tag)"
       - name: Task 2, the door cycle, five times
         if: always()
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part cycle --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle" --tag "$(cat ../tag)"
+          "$PY" -I .github/uv-probe/door.py --part cycle --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
       - name: Task 2, BROKEN control, the install root inside the tool environment, five times
         if: always()
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part cycle --broken --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-broken" --tag "$(cat ../tag)"
+          "$PY" -I .github/uv-probe/door.py --part cycle --broken --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-broken" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
       - name: Task 1, the C library that the wheel tag names, in containers (five rounds each)
         if: always() && runner.os == 'Linux'
         run: |
@@ -116,7 +122,7 @@ jobs:
         shell: pwsh
         run: |
           $target = (Resolve-Path $env:CARGO_TARGET_DIR).Path
-          $pa = @('-Bins', "$target\release", '-Key', (Resolve-Path ..\update-copy\keys\release.key).Path, '-Uv', $env:UV, '-Tag', (Get-Content ..\tag))
+          $pa = @('-Bins', "$target\release", '-Key', (Resolve-Path ..\update-copy\keys\release.key).Path, '-Uv', $env:UV, '-Tag', (Get-Content ..\tag)) + $(if ($env:PYREQ) { @('-PyReq', $env:PYREQ) } else { @() })
           Set-Content "$env:RUNNER_TEMP\policy-args.txt" ($pa -join "`n")
           powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage prepare @pa
       - name: Task 4, install both forms with no policy; signature status

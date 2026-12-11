@@ -2,9 +2,8 @@
 
     python tag.py LAUNCHER        prints the tag on the last line, the evidence before it
 
-Linux: the newest GLIBC version among the symbols that the launcher binds strongly (a weak symbol,
-such as pidfd_spawnp, does not stop the load where it is absent). macOS: the minimum system
-version of LC_BUILD_VERSION. Windows: the processor.
+Linux: the newest GLIBC version need of the launcher without the weak flag. macOS: the minimum
+system version of the file. Windows: the processor.
 """
 
 import platform
@@ -21,23 +20,22 @@ def machine():
 def main():
     launcher = sys.argv[1]
     if sys.platform.startswith('linux'):
-        out = subprocess.run(['objdump', '-T', launcher], capture_output=True, text=True, check=True).stdout
-        strong, weak = set(), set()
-        for line in out.splitlines():
-            found = re.search(r'\(GLIBC_(\d+)\.(\d+)(?:\.\d+)?\)\s+(\S+)', line)
-            if found:
-                version = (int(found.group(1)), int(found.group(2)))
-                (weak if ' w ' in line[:20] else strong).add((version, found.group(3)))
-        top = max(v for v, _ in strong)
-        print(f'strong GLIBC symbols of the newest version {top}: {sorted(s for v, s in strong if v == top)}')
-        if weak:
-            print(f'weak GLIBC symbols: {sorted(f"{s}@{v[0]}.{v[1]}" for v, s in weak)}')
+        # The version needs of the file: a need with the WEAK flag (0x02) does not stop the load
+        # where the C library lacks it; any other need does. The binding of a symbol does not
+        # decide this (round 15, run 48813591609: the same weak symbols, a need of GLIBC_2.39
+        # without the flag on the Arm build, and the launcher did not start on glibc 2.35).
+        out = subprocess.run(['objdump', '-p', launcher], capture_output=True, text=True, check=True).stdout
+        needs = re.findall(r'^\s+0x[0-9a-f]+ (0x[0-9a-f]+) \d+ GLIBC_(\d+)\.(\d+)', out, re.M)
+        hard = [(int(a), int(b)) for flags, a, b in needs if not int(flags, 16) & 0x2]
+        weak = sorted({f'{a}.{b}' for flags, a, b in needs if int(flags, 16) & 0x2})
+        top = max(hard)
+        print(f'GLIBC version needs without the weak flag, the newest: {top[0]}.{top[1]}; with the weak flag: {weak or "none"}')
         print(f'manylinux_{top[0]}_{top[1]}_{machine()}')
     elif sys.platform == 'darwin':
         out = subprocess.run(['otool', '-l', launcher], capture_output=True, text=True, check=True).stdout
-        minos = re.search(r'cmd LC_BUILD_VERSION.*?minos (\d+)\.(\d+)', out, re.S)
-        major, minor = minos.group(1), minos.group(2)
-        print(f'LC_BUILD_VERSION minos {major}.{minor}')
+        found = re.search(r'cmd LC_BUILD_VERSION\n.*?minos (\d+)\.(\d+)', out, re.S) or re.search(r'cmd LC_VERSION_MIN_MACOSX\n.*?version (\d+)\.(\d+)', out, re.S)
+        major, minor = found.group(1), found.group(2)
+        print(f'minimum macOS of the file (LC_BUILD_VERSION or LC_VERSION_MIN_MACOSX): {major}.{minor}')
         arch = 'arm64' if machine() == 'aarch64' else 'x86_64'
         print(f'macosx_{major}_{minor}_{arch}')
     else:

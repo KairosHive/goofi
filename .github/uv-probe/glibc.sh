@@ -16,7 +16,7 @@ python3 -I "$wheel" --launcher "$launcher" --version 1.0.0 --tag "$tag" --out "$
 python3 -I "$wheel" --launcher "$launcher" --version 1.0.0 --tag "manylinux_2_17_$arch" --out "$work/broken" >/dev/null
 echo "wheels: $(ls "$work/good") and, BROKEN, $(ls "$work/broken")"
 bad=0
-for image in ubuntu:22.04 debian:bullseye alpine:3.20; do
+for image in ubuntu:24.04 ubuntu:22.04 debian:bullseye alpine:3.20; do
 	name=uvp-$(echo "$image" | tr -c 'a-z0-9\n' '-')
 	docker rm -f "$name" >/dev/null 2>&1
 	if ! docker run -d --name "$name" --network host -v "$work:/w:ro" "$image" sleep 900 >/dev/null 2>"$work/docker.err"; then

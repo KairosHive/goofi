@@ -144,10 +144,23 @@ class World:
         self.env['PATH'] = self.bin + os.pathsep + self.env.get('PATH', '')
         self.server = serve(os.path.join(self.work, 'www'))
         self.tag = args.tag
+        # The interpreter of the tool environment: what uv downloads for a user with no Python,
+        # or the one that --python asks for.
+        self.python = ['--managed-python'] + (['--python', args.python] if args.python else [])
         self.release('v1', '1.0.0')
         self.release('v2', '2.0.0')
         # wheels/ holds the launcher wheels of two releases; wh/ is the folder that uv reads, and
         # holds only 1.0.0 until a round adds 1.1.0.
+        # The launcher of release 1.1.0: the same program with 16 bytes after its end, so that a
+        # reading can tell which release uv put in place (re-signed ad hoc on macOS).
+        self.launcher_new = os.path.join(self.work, 'launcher-1.1.0', 'goofi' + EXE)
+        os.makedirs(os.path.dirname(self.launcher_new))
+        shutil.copy2(self.launcher, self.launcher_new)
+        with open(self.launcher_new, 'ab') as f:
+            f.write(b'goofi-1.1.0-mark')
+        if MAC:
+            run(['codesign', '--force', '-s', '-', self.launcher_new])
+        self.launcher_new_sha = sha(self.launcher_new)
         for version in ['1.0.0', '1.1.0']:
             self.wheel(version, 'wheels')
         self.wheel('1.0.0', 'ep', '--entry-point')
@@ -181,7 +194,8 @@ class World:
                 shutil.copy2(os.path.join(self.work, 'rel', name, f), dist)
 
     def wheel(self, version, out, *flags):
-        code, text = run([sys.executable, '-I', self.args.wheel_tool, '--launcher', self.launcher, '--version', version, '--tag', self.tag, '--out', os.path.join(self.work, out), *flags])
+        launcher = self.launcher_new if version == '1.1.0' else self.launcher
+        code, text = run([sys.executable, '-I', self.args.wheel_tool, '--launcher', launcher, '--version', version, '--tag', self.tag, '--out', os.path.join(self.work, out), *flags])
         if code != 0:
             raise SystemExit(f'wheel {version} {flags}: {text}')
         if version == '1.0.0' and not flags:
@@ -192,7 +206,7 @@ class World:
 
     def install(self, source='wh', version=None, *extra):
         """`uv tool install goofi` from a folder; with a version, pinned to it."""
-        return self.uv_('tool', 'install', f'goofi=={version}' if version else 'goofi', '--no-index', '--find-links', os.path.join(self.work, source), '--managed-python', *extra)
+        return self.uv_('tool', 'install', f'goofi=={version}' if version else 'goofi', '--no-index', '--find-links', os.path.join(self.work, source), *self.python, *extra)
 
     def clean(self):
         for d in [self.tools, self.bin]:
@@ -210,6 +224,13 @@ class World:
         st = os.stat(path)
         return f'file (links={st.st_nlink})'
 
+    def release_of(self, path):
+        """Which launcher the file is: the one of release 1.0.0 or of 1.1.0."""
+        if not os.path.exists(path):
+            return 'absent'
+        have = sha(path)
+        return '1.0.0' if have == self.launcher_sha else '1.1.0' if have == self.launcher_new_sha else 'other'
+
     def entry_facts(self, path):
         if not os.path.lexists(path):
             return 'no entry'
@@ -222,6 +243,9 @@ class World:
     # ---- one goofi that serves ----
 
     def start(self, env=None):
+        if not os.path.exists(self.entry):
+            self.goofi = None
+            return
         log = open(os.path.join(self.work, 'log', 'goofi.log'), 'ab')
         flags = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {'start_new_session': True}
         self.goofi = subprocess.Popen([self.entry, '--port', str(GPORT)], env=env or self.env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, **flags)
@@ -233,7 +257,9 @@ class World:
             seen = api('GET', '/api/version').get('version')
             if seen == version and record(root, 'current') == version and not os.path.exists(os.path.join(root, 'next.json')):
                 return version
-            if self.goofi is not None and self.goofi.poll() is not None:
+            if self.goofi is None:
+                return 'no entry to start'
+            if self.goofi.poll() is not None:
                 return f'ended({self.goofi.returncode})'
             time.sleep(0.25)
         return f'{seen}(current={record(root, "current")})'
@@ -315,6 +341,8 @@ def facts(w):
             line = f'install exit={code}; entry: {w.entry_facts(w.entry)}'
             if i == 1:
                 say(f'      | {last(out, 3)}')
+                envpy = os.path.join(w.tools, 'goofi', 'Scripts' if WINDOWS else 'bin', 'python' + EXE)
+                say(f'      | the tool env\'s interpreter: {last(run([envpy, "-c", "import sys, sysconfig; print(sysconfig.get_platform(), sys.version.split()[0])"])[1])}')
                 envbin = os.path.join(w.tools, 'goofi', 'Scripts' if WINDOWS else 'bin')
                 say(f'      | tool env scripts: {sorted(os.listdir(envbin)) if os.path.isdir(envbin) else "absent"}')
                 if MAC:
@@ -349,7 +377,7 @@ def facts(w):
     def uvx(i):
         cache = w.env['UV_CACHE_DIR']
         shutil.rmtree(cache, ignore_errors=True)
-        code, out = w.uv_('tool', 'run', '--no-index', '--find-links', os.path.join(w.work, 'wh'), '--managed-python', '--from', 'goofi==1.0.0', 'goofi', '--launcher-version')
+        code, out = w.uv_('tool', 'run', '--no-index', '--find-links', os.path.join(w.work, 'wh'), *w.python, '--from', 'goofi==1.0.0', 'goofi', '--launcher-version')
         found = [os.path.join(b, f) for b, _, fs in os.walk(cache) for f in fs if f == 'goofi' + EXE and os.path.basename(b) in ('bin', 'Scripts')]
         same = sorted({'equal' if sha(p) == w.launcher_sha else 'differs' for p in found})
         return f'uvx exit={code} said {last(out)}; files named goofi in a bin folder of the cache: {len(found)}, sha256 {same}'
@@ -377,7 +405,9 @@ def facts(w):
             home = os.path.join(w.work, 'pipx')
             shutil.rmtree(home, ignore_errors=True)
             env = dict(w.env, PIPX_HOME=os.path.join(home, 'home'), PIPX_BIN_DIR=os.path.join(home, 'bin'))
-            code, out = run([pipx, 'install', '--pip-args=--no-index --find-links=' + os.path.join(w.work, 'wh'), 'goofi==1.0.0'], env=env)
+            # pipx updates its shared pip from the index first, so the wheel goes by its path.
+            wheel = [os.path.join(w.work, 'wh', f) for f in os.listdir(os.path.join(w.work, 'wh'))][0]
+            code, out = run([pipx, 'install', wheel], env=env)
             entry = os.path.join(home, 'bin', 'goofi' + EXE)
             line = f'pipx install exit={code}; entry: {w.entry_facts(entry)}'
             if code != 0 and i == 1:
@@ -453,10 +483,13 @@ def cycle(w, broken):
         code, out = w.uv_('tool', 'upgrade', 'goofi')
         if i == 1:
             say(f'      | uv tool upgrade while goofi serves: exit={code} {last(out, 3)}')
-        whole = 'whole' if os.path.exists(w.entry) and sha(w.entry) == w.launcher_sha else 'NOT whole'
+        envexe = os.path.join(w.tools, 'goofi', 'Scripts' if WINDOWS else 'bin', 'goofi' + EXE)
         alive = api('GET', '/api/version').get('version')
-        c.append(f'upgrade while serving exit={code} tool={tool_version()} entry {whole}, still serves {alive}')
+        c.append(f'upgrade while serving exit={code} tool={tool_version()} entry of {w.release_of(w.entry)} env file of {w.release_of(envexe)}, still serves {alive}')
         c.append(w.quit())
+        if w.release_of(w.entry) != '1.1.0':
+            code, out = w.uv_('tool', 'upgrade', 'goofi')
+            c.append(f'upgrade again after quit exit={code} said {last(out)!r}; entry of {w.release_of(w.entry)}')
         c.append(f'after the upgrade {held()}, offline start serves {offline_start()}')
         # A forced install makes the tool environment again.
         code, out = w.install('wh', None, '--force')
@@ -476,10 +509,11 @@ def cycle(w, broken):
         c.append(w.quit())
         if os.path.lexists(w.entry) or os.path.isdir(envdir):
             code, out = w.uv_('tool', 'uninstall', 'goofi')
-            c.append(f'uninstall after quit exit={code}; entry {w.kind(w.entry)}')
+            c.append(f'uninstall after quit exit={code} said {last(out)!r}; entry {w.kind(w.entry)}')
         c.append(f'left after uv uninstall: root {"present" if os.path.isdir(root) else "absent"} {held()} {tree_size(root)} bytes')
         # goofi's uninstall op first, then uv's.
-        w.install()
+        code, out = w.install()
+        c.append(f'install exit={code}' + ('' if code == 0 else f' said {last(out)!r}'))
         code, out = run([w.entry, '--uninstall'], env=env)
         c.append(f'goofi --uninstall exit={code} {last(out)!r}')
         code, out = w.uv_('tool', 'uninstall', 'goofi')
@@ -487,7 +521,7 @@ def cycle(w, broken):
         # Install again: the first run places the version of the server.
         code, out = w.install()
         w.start(env)
-        c.append(f'install again exit={code}, first run serves {w.serves("2.0.0", root)}')
+        c.append(f'install again exit={code}' + ('' if code == 0 else f' said {last(out)!r}') + f', first run serves {w.serves("2.0.0", root)}')
         c.append(w.quit())
         run([w.entry, '--uninstall'], env=env)
         w.uv_('tool', 'uninstall', 'goofi')
@@ -500,7 +534,7 @@ def cycle(w, broken):
     else:
         five(label, round_, must=[
             'install exit=0 tool=v1.0.0', 'first run serves 1.0.0', 'button check=available apply=True, serves 2.0.0',
-            'upgrade while serving exit=0 tool=v1.1.0 entry whole, still serves 2.0.0',
+            'upgrade while serving exit=0 tool=v1.1.0 entry of 1.1.0 env file of 1.1.0, still serves 2.0.0',
             'after the upgrade current=2.0.0 versions=1.0.0,2.0.0, offline start serves 2.0.0',
             'install --force exit=0; current=2.0.0 versions=1.0.0,2.0.0, offline start serves 2.0.0',
             'upgrade --reinstall exit=0; current=2.0.0 versions=1.0.0,2.0.0, offline start serves 2.0.0',
@@ -519,6 +553,7 @@ def main():
     parser.add_argument('--work', required=True)
     parser.add_argument('--tag', required=True)
     parser.add_argument('--broken', action='store_true')
+    parser.add_argument('--python', help='the interpreter request for the tool environment, as uv spells it')
     args = parser.parse_args()
     w = World(args)
     try:
