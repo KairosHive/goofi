@@ -1556,13 +1556,14 @@ index 9ea7c81..25d454f 100644
      match answer {
 diff --git a/win/node/Edge.rs b/win/node/Edge.rs
 new file mode 100644
-index 0000000..d883b44
+index 0000000..eb85e7d
 --- /dev/null
 +++ b/win/node/Edge.rs
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +//! r15/L: two edges of the holds of the runtime library. The first input value selects:
-+//! - 0: a thread start that the system refuses (a stack of 64 TiB): the start took its hold
-+//!   before std asked the system, and no thread comes to take it over;
++//! - 0: a thread start that the system refuses (a stack of 4 EiB, more than the address space
++//!   of any system): the start took its hold before std asked the system, and no thread comes
++//!   to take it over;
 +//! - 1: a value of a `thread_local!` whose destructor panics, made on the calling thread.
 +use probe_sdk::Node;
 +use std::cell::RefCell;
@@ -1586,7 +1587,7 @@ index 0000000..d883b44
 +    fn process(&mut self, input: &[f32]) -> Vec<f32> {
 +        match input.first().copied().unwrap_or(0.0) as u32 {
 +            0 => {
-+                let started = std::thread::Builder::new().stack_size(1 << 46).spawn(|| 7u32);
++                let started = std::thread::Builder::new().stack_size(1 << 62).spawn(|| 7u32);
 +                vec![started.is_ok() as u32 as f32]
 +            }
 +            _ => {
