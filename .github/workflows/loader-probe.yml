@@ -21,11 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # r15/L part 2, second push: the `first` part on Windows alone, with 2000 images in the
-        # fill rows. The other parts and runners of part 2 are run 48829138613; macOS of that
-        # run was still queued, so this push adds no macOS job.
-        os: [windows-2025, windows-11-arm]
-        part: [first]
+        # r15/L part 2: the other parts and runners are run 48829138613 (Windows `first`: run
+        # 48838823976). This push: the fill rows alone (`fill`) on macOS, whose `first` jobs
+        # ended at their 50 minutes before those rows ended.
+        os: [macos-latest, macos-15-intel]
+        part: [fill]
     runs-on: ${{ matrix.os }}
     # The parts `reload` and `broken` load the GPU bundle 1500 times, five runs; `long` 10000 times.
     timeout-minutes: 50

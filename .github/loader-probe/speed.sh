@@ -123,10 +123,15 @@ if [ "$part" = first ]; then
     echo "speed: runtime library of old ${oldrt:-$rt}"
     speed_runs "$w" FILLOLD "${oldrt:-$rt}" "fillold,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
     speed_runs "$w" FILLSTDOLD "${oldrt:-$rt}" "fillold,std thread-local,$d/probetls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
+fi
+
+if [ "$part" = first ] || [ "$part" = fill ]; then
     # r15/L part 2: images that stay with the host's rule of a full arena (FILLCALL) and without
     # it (FILLNORULE), until a refusal or 2000 images; then how many images of the bundles of
     # tokio and of the GPU node the arena of 16 KiB holds (FITS). Run 48829138613: 30000 images
-    # took 556-758 s a run on Windows, and the job ended at its 50 minutes after 3-4 runs.
+    # took 556-758 s a run on Windows, and the `first` jobs of Windows and macOS ended at their
+    # 50 minutes before these rows ended. The part `fill` runs these rows alone.
+    [ "$part" = fill ] && speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     speed_runs "$w" FILLCALL "$rt" "fillcall,thread-local,$d/tls,all,0,${SPEED_FILLCALL:-2000},${SPEED_ROUNDS:-15}"
     speed_runs "$w" FILLNORULE "$rt" "fillnorule,thread-local,$d/tls,all,0,${SPEED_FILLCALL:-2000},${SPEED_ROUNDS:-15}"
     speed_runs "$w" FITS "$rt" "fillnorule,tokio,$d/reach-tokio,all@$libs,-,3000,1" "fillnorule,gpu,$d/gpu-node,$grant@$libs,-,3000,1"
