@@ -23,10 +23,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
-        part: [parity, speed, first, reload, broken, long]
+        # r15/L: the parts of this push. `cost` compares the loaders of rounds 13 and 14;
+        # `arena` is the thread-local arena of Windows at four sizes. The parts `speed`,
+        # `reload`, `broken` and `long` are not in this push.
+        part: [parity, first, cost]
         include:
-          - {os: windows-2025, part: speed-2}
-          - {os: windows-2025, part: speed-3}
+          - {os: windows-2025, part: arena}
+          - {os: windows-11-arm, part: arena}
     runs-on: ${{ matrix.os }}
     # The parts `reload` and `broken` load the GPU bundle 1500 times, five runs; `long` 10000 times.
     timeout-minutes: 50

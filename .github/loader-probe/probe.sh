@@ -20,7 +20,7 @@
 # An answer holds no address, size, time or path, so the logs of two runners compare line by
 # line as well. The parts `speed`, `steps`, `t1` and `first` time two loaders in one process: see
 # speed.sh for their lines and speed/ for the program. The parts `reload`, `broken` and `long` are
-# the edits of rounds 14 and 15.
+# the edits of rounds 14 and 15; `cost` and `arena` are Task 3 and Task 2 of round 15.
 set -u
 # `speed-2` is the part `speed` once more, on one more machine of the label.
 part="${1:-parity}"
@@ -98,12 +98,19 @@ sources() {
 
 if [ "$part" = parity ]; then
     prepare old
+elif [ "$part" = cost ]; then
+    # r15/L, Task 3: the three costs of round 14 against round 13. `old` is the loader of round
+    # 13 (round13.patch takes the tree back to it), `new` is the tree as it is.
+    sources old round13.patch
 else
     # A timed part builds the copy `new` alone; it takes the loader's sources of `old`.
     sources old
 fi
 have_new=0
-if [ -s "$here/loader.patch" ]; then
+if [ "$part" = cost ]; then
+    have_new=1
+    prepare new
+elif [ -s "$here/loader.patch" ]; then
     have_new=1
     prepare new loader.patch
 fi
@@ -135,6 +142,17 @@ if [ "$part" = parity ]; then
                     "$host" reloads "$rtlib" "$w/new-w/$node" 20 $flag >"$w/holds.out" 2>&1
                     echo "HOLDS $variant reloads.$node run $n: exit=$? | $(tail -1 "$w/holds.out" | cut -c1-300)"
                 done
+            done
+        done
+        # r15/L: a node whose `Drop` shuts its runtime of tokio down in the background: its
+        # worker threads run code of the image after the node is gone. `broken` unmaps the
+        # image at its drop.
+        for variant in fixed broken; do
+            flag=""
+            [ $variant = broken ] && flag=broken
+            for n in 1 2 3 4 5; do
+                "$host" pool "$rtlib" "$w/new-w/pool-background" 50 $flag >"$w/holds.out" 2>&1
+                echo "HOLDS $variant pool-background run $n: exit=$? | $(tail -1 "$w/holds.out" | cut -c1-300)"
             done
         done
         # Windows: the work directory of a runner is on a volume without a change journal (see

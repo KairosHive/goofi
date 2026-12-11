@@ -24,6 +24,10 @@
 #   RELOADKEEP, RELOADOLD      r15/L: the GPU edits with every retired range kept (part broken)
 #   LONG, STAY                 r15/L: 10000 GPU edits with the memory of the process; GPU
 #                              images that all stay, until the refusal (part long)
+#   ARENA                      r15/L: a thread that never runs a node, with the arena of the
+#                              runtime library at 16, 64, 256 and 1024 KiB (part arena)
+#   COST       r13, r14        r15/L: the first loads and the first access, the loader of round
+#                              13 (`old`) against the one of round 14 (`new`) (part cost)
 
 # directory, the copy of arm old, the copy of arm new, the features of the program (`a_walk`,
 # `b_walk`: that arm's loader has `archive::read_files`).
@@ -67,7 +71,8 @@ speed_runs() {
 
 # The rows hold `;` and `,`: the shell of Windows must hand them on as they are.
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-if [ -z "${SPEED_NODES_BUILT:-}" ]; then speed_nodes; fi
+# The part `arena` loads no node.
+if [ -z "${SPEED_NODES_BUILT:-}" ] && [ "$part" != arena ]; then speed_nodes; fi
 rt="$(ls "$w"/new-t/release/libprobe_rt.so "$w"/new-t/release/libprobe_rt.dylib "$w"/new-t/release/probe_rt.dll 2>/dev/null | head -1)"
 libs="$(sed -n 's/^NOTE gpu libraries //p' "$w/nodes.log" | tr ',' '+')"
 grant="$(sed -n 's/^NOTE gpu grant //p' "$w/nodes.log" | tr ',' '+')"
@@ -92,7 +97,7 @@ firsts=(
 reach="first,reach,$d/reach-tokio,all,$libs,${SPEED_REACH:-20}"
 
 if [ "$part" = speed ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     speed_runs "$w" SPEED "$rt" "${loads[@]}" \
         "call,probe,$d/probe,all,0;0.5;2,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
         "call,thread-local,$d/tls,all,0,${SPEED_CALLS:-2000000},${SPEED_ROUNDS:-15}" \
@@ -103,7 +108,7 @@ if [ "$part" = speed ]; then
 fi
 
 if [ "$part" = first ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     speed_runs "$w" FIRST "$rt" "${firsts[@]}"
     speed_runs "$w" FIRST "$rt" "$reach"
     # A fill row can fill the place of a loader for good: a process for each.
@@ -123,7 +128,7 @@ fi
 # them). A row ends with where the images lay and the memory of the process (see main.rs).
 n="${SPEED_RELOADS:-1500}"
 if [ "$part" = reload ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     # The loader `new`: 1500 edits of each node.
     speed_runs "$w" RELOAD "$rt" "reload,thread-local,$d/tls,all,0,$n,1"
     speed_runs "$w" RELOAD "$rt" "reload,hold,$d/hold,all,0;1,$n,1"
@@ -132,16 +137,44 @@ if [ "$part" = reload ]; then
     speed_runs "$w" RELOAD "$rt" "reload,gpu,$d/gpu-node,$grant@$libs,-,$n,1"
 fi
 if [ "$part" = broken ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     # r15/L: the broken variant of the bound of the retired ranges: the loader `new` with every
     # range kept (RELOADKEEP), and the loader `old`, which keeps every range (RELOADOLD).
     speed_runs "$w" RELOADKEEP "$rt" "reloadkeep,gpu,$d/gpu-node,$grant@$libs,-,$n,1"
     speed_runs "$w" RELOADOLD "$rt" "reloadold,gpu,$d/gpu-node,$grant@$libs,-,$n,1"
 fi
 if [ "$part" = long ]; then
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     # r15/L: 10000 edits of the GPU bundle in one process, one run: the memory at each 1000th.
     "$w/speed-t/release/speed" "$rt" "reload,gpu,$d/gpu-node,$grant@$libs,-,${SPEED_LONG:-10000},1" 2>&1 | sed "s/^SPEED /LONG run 1 | /" | cut -c1-3000
     # The GPU bundle loaded again and again, every image staying: how many fit, and the end.
     speed_runs "$w" STAY "$rt" "stay,gpu,$d/gpu-node,$grant@$libs,-,${SPEED_STAY:-3000},1"
+fi
+if [ "$part" = cost ]; then
+    # r15/L, Task 3: `old` is the loader of round 13, `new` the one of round 14 (probe.sh). The
+    # first loads with the phases of each load, then the first access on a new thread.
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    speed_runs "$w" COST "$rt" "${firsts[@]}" \
+        "firstaccess,thread-local,$d/tls,all,0,${SPEED_THREADS:-300},1" \
+        "firstaccess,hold,$d/hold,all,0,${SPEED_THREADS:-300},1"
+fi
+if [ "$part" = arena ]; then
+    # r15/L, Task 2: the runtime library of `new` with the thread-local arena at 16 KiB (as it is),
+    # 64 KiB, 256 KiB and 1 MiB, then what a thread costs that never runs a node: five runs, the
+    # four sizes in turn in each run.
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
+    for kib in 16 64 256 1024; do
+        rm -rf "$w/a$kib"
+        cp -R "$w/new" "$w/a$kib"
+        sed -i.bak "s/^pub const ARENA: usize = 16 \* 1024;/pub const ARENA: usize = $kib * 1024;/" "$w/a$kib/win/rt/src/os/arena.rs"
+        echo "arena $kib KiB: $(grep -c "^pub const ARENA: usize = $kib \* 1024;" "$w/a$kib/win/rt/src/os/arena.rs") line set"
+        CARGO_TARGET_DIR="$w/a$kib-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/a$kib/win/Cargo.toml" >"$w/a$kib-build.log" 2>&1
+        echo "build: the runtime library with the arena at $kib KiB: cargo exit=$?"
+    done
+    for n in 1 2 3 4 5; do
+        for kib in 16 64 256 1024; do
+            lib="$(ls "$w/a$kib-t"/release/libprobe_rt.so "$w/a$kib-t"/release/libprobe_rt.dylib "$w/a$kib-t"/release/probe_rt.dll 2>/dev/null | head -1)"
+            "$w/speed-t/release/speed" "$lib" "threads,arena $kib KiB,${SPEED_THREADS:-2000}" 2>&1 | sed "s/^SPEED /ARENA run $n | /" | cut -c1-400
+        done
+    done
 fi

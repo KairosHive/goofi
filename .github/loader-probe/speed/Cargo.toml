@@ -24,3 +24,5 @@ a_walk = []
 b_walk = []
 # r14/A: the loader of arm `new` reads the objects and the import records in one call.
 b_call = []
+# r15/L: the loader of arm `new` has the bound of its retired ranges (`image::retired`).
+b_bound = []

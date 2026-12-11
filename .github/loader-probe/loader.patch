@@ -1,3 +1,162 @@
+diff --git a/deps/reach/Cargo.toml b/deps/reach/Cargo.toml
+index 39ca01b..df91f95 100644
+--- a/deps/reach/Cargo.toml
++++ b/deps/reach/Cargo.toml
+@@ -32,7 +32,7 @@ half = "2"
+ once_cell = "1"
+ ahash = "0.8"
+ memchr = "2"
+-tokio = { version = "1", features = ["rt"] }
++tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+ 
+ [target.'cfg(unix)'.dependencies]
+ nix = { version = "0.30", features = ["signal"] }
+diff --git a/deps/reach/Pool.rs b/deps/reach/Pool.rs
+new file mode 100644
+index 0000000..2a215be
+--- /dev/null
++++ b/deps/reach/Pool.rs
+@@ -0,0 +1,37 @@
++//! r15/L: a node that owns a multi-thread runtime of tokio and shuts it down in its `Drop`: the
++//! runtime's worker threads are threads the image started, so the image is held until they
++//! end. `--cfg pool_background`: the `Drop` does not wait for the workers
++//! (`shutdown_background`), so they run code of the image after the node is gone.
++use probe_sdk::Node;
++
++pub struct Pool {
++    rt: Option<tokio::runtime::Runtime>,
++}
++
++impl Default for Pool {
++    fn default() -> Self {
++        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().expect("a runtime of tokio");
++        Pool { rt: Some(rt) }
++    }
++}
++
++impl Node for Pool {
++    fn process(&mut self, input: &[f32]) -> Vec<f32> {
++        let x = input.first().copied().unwrap_or(0.0);
++        let rt = self.rt.as_ref().expect("the runtime");
++        // A task on a worker thread, and its answer.
++        let v = rt.block_on(async move { tokio::spawn(async move { x + 1.0 }).await.expect("the task") });
++        vec![v, rt.metrics().num_workers() as f32]
++    }
++}
++
++impl Drop for Pool {
++    fn drop(&mut self) {
++        if let Some(rt) = self.rt.take() {
++            #[cfg(not(pool_background))]
++            rt.shutdown_timeout(std::time::Duration::from_secs(30));
++            #[cfg(pool_background)]
++            rt.shutdown_background();
++        }
++    }
++}
+diff --git a/deps/reach/pool_wrap.rs b/deps/reach/pool_wrap.rs
+new file mode 100644
+index 0000000..a6dd386
+--- /dev/null
++++ b/deps/reach/pool_wrap.rs
+@@ -0,0 +1,12 @@
++// What goofi-build writes around a node file: the node is safe Rust, the entry is the SDK's macro.
++#[forbid(unsafe_code)]
++#[path = "Pool.rs"]
++mod node;
++probe_sdk::export!(node::Pool);
++
++extern "C" {
++    #[link_name = "probe_rt_tag_BUILD"]
++    static RT_TAG: u8;
++}
++#[used]
++static RT_TAG_REF: &u8 = unsafe { &RT_TAG };
+diff --git a/objload/src/holds.rs b/objload/src/holds.rs
+index a260f28..f3a4fa2 100644
+--- a/objload/src/holds.rs
++++ b/objload/src/holds.rs
+@@ -63,12 +63,37 @@ impl Taken {
+     }
+ }
+ 
++/// The runtime library's functions of the holds, looked up by name once, when the runtime
++/// library opens: a lookup costs microseconds on macOS, and a load needs two to four.
++#[derive(Clone, Copy, Default)]
++pub(crate) struct Hooks {
++    add: Option<extern "C" fn(usize, usize, usize, usize) -> usize>,
++    drop: Option<unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool>,
++    forward: Option<extern "C" fn(usize, usize) -> usize>,
++    drain: Option<extern "C" fn()>,
++    held: Option<extern "C" fn() -> usize>,
++}
++
++impl Hooks {
++    /// The functions of `symbol`, a lookup in the runtime library.
++    pub(crate) fn of(symbol: &dyn Fn(&str) -> Option<*const u8>) -> Hooks {
++        // SAFETY: the runtime's functions of `hook::holds`, with these C signatures.
++        unsafe {
++            Hooks {
++                add: symbol("goofi_rt_image_add").map(|f| std::mem::transmute::<*const u8, extern "C" fn(usize, usize, usize, usize) -> usize>(f)),
++                drop: symbol("goofi_rt_image_drop").map(|f| std::mem::transmute::<*const u8, unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool>(f)),
++                forward: symbol("goofi_rt_forward").map(|f| std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> usize>(f)),
++                drain: symbol("goofi_rt_drain").map(|f| std::mem::transmute::<*const u8, extern "C" fn()>(f)),
++                held: symbol("goofi_rt_images_held").map(|f| std::mem::transmute::<*const u8, extern "C" fn() -> usize>(f)),
++            }
++        }
++    }
++}
++
+ /// Point the runtime's forward `which` at std's own function `real`: the address the image
+ /// then binds, or None when the runtime has no forwards or knows another `real`.
+ pub(crate) fn forward(rt: &Runtime, which: usize, real: u64) -> Option<u64> {
+-    let f = rt.symbol("goofi_rt_forward")?;
+-    // SAFETY: the runtime's `goofi_rt_forward(which, real) -> forward or 0`.
+-    let at = unsafe { std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> usize>(f)(which, real as usize) };
++    let at = (rt.hooks().forward?)(which, real as usize);
+     (at != 0).then_some(at as u64)
+ }
+ 
+@@ -82,12 +107,9 @@ impl Held {
+     /// The image's code is `code`, its writable data `data` (start, length). None: the runtime
+     /// has no records of images.
+     pub(crate) fn add(rt: &Runtime, code: (usize, usize), data: (usize, usize)) -> Option<Held> {
+-        let (add, drop) = (rt.symbol("goofi_rt_image_add")?, rt.symbol("goofi_rt_image_drop")?);
+-        // SAFETY: the runtime's functions of `hook::holds`, with these C signatures.
+-        unsafe {
+-            let add = std::mem::transmute::<*const u8, extern "C" fn(usize, usize, usize, usize) -> usize>(add);
+-            Some(Held { record: add(code.0, code.1, data.0, data.1), drop: std::mem::transmute::<*const u8, unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool>(drop) })
+-        }
++        let hooks = rt.hooks();
++        let (add, drop) = (hooks.add?, hooks.drop?);
++        Some(Held { record: add(code.0, code.1, data.0, data.1), drop })
+     }
+ 
+     /// The image is dropped: `gone` goes now when nothing holds the image, else when the last
+@@ -110,20 +132,15 @@ impl Held {
+ /// calls it on its own threads where no code of a node is on the stack (an engine thread after
+ /// a settle). A thread that ends runs them by itself.
+ pub fn drain(rt: &Runtime) {
+-    if let Some(f) = rt.symbol("goofi_rt_drain") {
+-        // SAFETY: the runtime's `goofi_rt_drain()`.
+-        unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(f)() };
++    if let Some(f) = rt.hooks().drain {
++        f();
+     }
+ }
+ 
+ /// The dropped images that something still holds (`goofi_rt_images_held`): a thread they
+ /// started that runs, or a value of theirs on a thread that has not drained or ended.
+ pub fn held(rt: &Runtime) -> usize {
+-    match rt.symbol("goofi_rt_images_held") {
+-        // SAFETY: the runtime's `goofi_rt_images_held() -> count`.
+-        Some(f) => unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> usize>(f)() },
+-        None => 0,
+-    }
++    rt.hooks().held.map_or(0, |f| f())
+ }
+ 
+ #[cfg(test)]
 diff --git a/objload/src/image.rs b/objload/src/image.rs
 index 843a940..8ac720f 100644
 --- a/objload/src/image.rs
@@ -121,10 +280,34 @@ index 843a940..8ac720f 100644
      /// if it did not take them.
      pub fn eh_targets(&self) -> (usize, Option<u32>) {
 diff --git a/objload/src/os/linux/mod.rs b/objload/src/os/linux/mod.rs
-index 8c255c5..81d877f 100644
+index 8c255c5..b45f0f0 100644
 --- a/objload/src/os/linux/mod.rs
 +++ b/objload/src/os/linux/mod.rs
-@@ -241,7 +241,7 @@ fn map_near(rt: &Runtime, len: usize) -> Result<usize, String> {
+@@ -36,6 +36,7 @@ extern "C" {
+ pub struct Runtime {
+     /// Each library's handle and the range its image occupies.
+     libraries: Vec<(*mut c_void, usize, usize)>,
++    hooks: crate::holds::Hooks,
+ }
+ 
+ // The handles are process-wide and never closed.
+@@ -57,7 +58,14 @@ impl Runtime {
+             let (lo, hi) = extent(handle).ok_or_else(|| format!("{}: no program headers", path.display()))?;
+             libraries.push((handle, lo, hi));
+         }
+-        Ok(Runtime { libraries })
++        let mut rt = Runtime { libraries, hooks: Default::default() };
++        rt.hooks = crate::holds::Hooks::of(&|name| rt.symbol(name));
++        Ok(rt)
++    }
++
++    /// The runtime library's functions of the holds.
++    pub(crate) fn hooks(&self) -> &crate::holds::Hooks {
++        &self.hooks
+     }
+ 
+     /// An export of the runtime libraries, by its exact name.
+@@ -241,7 +249,7 @@ fn map_near(rt: &Runtime, len: usize) -> Result<usize, String> {
          }
          unsafe { libc::munmap(at, len) };
      }
@@ -133,7 +316,7 @@ index 8c255c5..81d877f 100644
  }
  
  /// The instruction cache of AArch64 does not see what the data side wrote: clean the data
-@@ -302,6 +302,11 @@ impl Space {
+@@ -302,6 +310,11 @@ impl Space {
          self.range()
      }
  
@@ -145,7 +328,7 @@ index 8c255c5..81d877f 100644
      /// Seal: code is never writable and executable at once.
      pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
          let base = self.base;
-@@ -320,9 +325,10 @@ impl Space {
+@@ -320,9 +333,10 @@ impl Space {
          Ok(())
      }
  
@@ -159,10 +342,34 @@ index 8c255c5..81d877f 100644
      }
  
 diff --git a/objload/src/os/macos/mod.rs b/objload/src/os/macos/mod.rs
-index f16a7e4..23d471d 100644
+index f16a7e4..e34c084 100644
 --- a/objload/src/os/macos/mod.rs
 +++ b/objload/src/os/macos/mod.rs
-@@ -224,7 +224,7 @@ impl Space {
+@@ -45,6 +45,7 @@ extern "C" {
+ /// The libraries a node object is linked against: files goofi ships, signed with it.
+ pub struct Runtime {
+     libraries: Vec<(*mut c_void, usize)>,
++    hooks: crate::holds::Hooks,
+ }
+ 
+ unsafe impl Send for Runtime {}
+@@ -90,7 +91,14 @@ impl Runtime {
+             }
+             libraries.push((handle, image_base(probe)));
+         }
+-        Ok(Runtime { libraries })
++        let mut rt = Runtime { libraries, hooks: Default::default() };
++        rt.hooks = crate::holds::Hooks::of(&|name| rt.symbol(name));
++        Ok(rt)
++    }
++
++    /// The runtime library's functions of the holds.
++    pub(crate) fn hooks(&self) -> &crate::holds::Hooks {
++        &self.hooks
+     }
+ 
+     pub fn symbol(&self, name: &str) -> Option<*const u8> {
+@@ -224,7 +232,7 @@ impl Space {
              let data = libc::mmap(hint as *mut c_void, data_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0);
              if data == libc::MAP_FAILED {
                  libc::munmap(text as *mut c_void, text_len);
@@ -171,7 +378,7 @@ index f16a7e4..23d471d 100644
              }
              Ok(Space { text: (text, text_len), data: (data as usize, data_len), split, staged: vec![0u8; size] })
          }
-@@ -240,6 +240,11 @@ impl Space {
+@@ -240,6 +248,11 @@ impl Space {
          self.data
      }
  
@@ -183,7 +390,7 @@ index f16a7e4..23d471d 100644
      /// Copy the linked bytes in: the code while this thread's view of `MAP_JIT` memory is
      /// writable, then the data, and the constants to read only.
      pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
-@@ -261,22 +266,26 @@ impl Space {
+@@ -261,22 +274,26 @@ impl Space {
          Ok(())
      }
  
@@ -229,10 +436,43 @@ index 7e45236..435a31b 100644
  //!   `.eh_frame`; libunwind (macOS) takes one FDE at a time; Windows takes a sorted function
  //!   table (`RtlAddFunctionTable`) and, with shadow stacks, the addresses where a `catch`
 diff --git a/objload/src/os/windows/mod.rs b/objload/src/os/windows/mod.rs
-index 75fc70a..c0e802d 100644
+index 75fc70a..7e93748 100644
 --- a/objload/src/os/windows/mod.rs
 +++ b/objload/src/os/windows/mod.rs
-@@ -256,7 +256,8 @@ impl Runtime {
+@@ -153,6 +153,7 @@ pub struct Runtime {
+     arena: Option<tls::Arena>,
+     /// `vcruntime140.dll`, when the memory functions come from it (`open_memory`).
+     memory: usize,
++    hooks: crate::holds::Hooks,
+ }
+ 
+ /// The names `open_memory` takes from the C runtime library of Visual C++.
+@@ -167,7 +168,7 @@ impl Runtime {
+             // SAFETY: a NUL-terminated name, searched in System32 alone.
+             unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
+         });
+-        let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None, memory: 0 };
++        let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None, memory: 0, hooks: Default::default() };
+         for path in paths {
+             let full = std::path::absolute(path.as_ref()).map_err(|e| e.to_string())?;
+             let wide: Vec<u16> = full.as_os_str().encode_wide().chain(Some(0)).collect();
+@@ -191,9 +192,15 @@ impl Runtime {
+                 }
+             }
+         }
++        rt.hooks = crate::holds::Hooks::of(&|name| rt.symbol(name));
+         Ok(rt)
+     }
+ 
++    /// The runtime library's functions of the holds.
++    pub(crate) fn hooks(&self) -> &crate::holds::Hooks {
++        &self.hooks
++    }
++
+     /// `open`, with the memory functions (`memcpy`, `memmove`, `memset`, `memcmp`) taken from
+     /// `vcruntime140.dll` of System32 and not from the copies the runtime library lends. A
+     /// node built as a DLL with the dynamic C runtime calls these; run 24 shows that the
+@@ -256,7 +263,8 @@ impl Runtime {
  
  /// Committed, zeroed, writable memory as near the runtime libraries as `image::windows`
  /// allows, nearest window first, so that code calls the runtime directly and names its data
@@ -242,7 +482,7 @@ index 75fc70a..c0e802d 100644
  fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
      let arch = crate::image::here();
      let windows = crate::image::windows(arch, far);
-@@ -272,13 +273,7 @@ fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
+@@ -272,13 +280,7 @@ fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
              return Ok(p);
          }
      }
@@ -257,7 +497,7 @@ index 75fc70a..c0e802d 100644
  }
  
  /// PROCESS_DYNAMIC_EH_CONTINUATION_TARGET: flag 1 adds the address, flag 0 removes it.
-@@ -343,6 +338,11 @@ impl Space {
+@@ -343,6 +345,11 @@ impl Space {
          self.range()
      }
  
@@ -269,7 +509,7 @@ index 75fc70a..c0e802d 100644
      /// Seal: code is never writable and executable at once.
      pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
          if memfd {
-@@ -361,9 +361,9 @@ impl Space {
+@@ -361,9 +368,9 @@ impl Space {
          Ok(())
      }
  
@@ -281,3 +521,259 @@ index 75fc70a..c0e802d 100644
          unsafe { VirtualFree(self.base as *mut c_void, 0, MEM_RELEASE) };
      }
  
+diff --git a/win/host/src/gate.rs b/win/host/src/gate.rs
+index 0e34456..e069a20 100644
+--- a/win/host/src/gate.rs
++++ b/win/host/src/gate.rs
+@@ -28,6 +28,13 @@
+ //!   objhost held <runtime> <node> [broken]      r14/A: a thread of the node outlives its call and
+ //!                                               the drop of the image; the image is mapped until
+ //!                                               the thread has answered and ended
++//!   objhost pool <runtime> <node> <n> [broken]  r15/L: n edits of a node whose `Drop` shuts down a
++//!                                               multi-thread runtime of tokio; the images held
++//!                                               right after each drop, and at the end
++//!   objhost edge <runtime> <node> start         r15/L: a thread start the system refuses: the
++//!                                               images mapped and held after the drop
++//!   objhost edge <runtime> <node> exit|drain    r15/L: a thread-local destructor that panics, at
++//!                                               a thread's exit or at a drain, in a child process
+ //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
+ //!   objhost sys <libraries> <classes> <runtime> <node> [input]
+ //!                                               r6/C: link a node that brings its own device code
+@@ -70,6 +77,12 @@ pub fn run(args: &[&str]) -> Result<String, String> {
+         ["reloads", rt, node, n, "broken"] => reloads(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, false),
+         ["held", rt, node] => held(rt, node, true),
+         ["held", rt, node, "broken"] => held(rt, node, false),
++        // r15/L
++        ["pool", rt, node, n] => pool(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, true),
++        ["pool", rt, node, n, "broken"] => pool(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, false),
++        ["edge", rt, node, "start"] => edge_start(rt, node),
++        ["edge", rt, node, at @ ("exit" | "drain")] => edge_panic(rt, node, at),
++        ["edge-run", rt, node, at @ ("exit" | "drain")] => edge_run(rt, node, at),
+         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
+         ["memfd", rt, node] => memfd(rt, node),
+         ["sys", libs, grant, rt, node] => sys(libs, grant, rt, node, "0"),
+@@ -362,6 +375,98 @@ fn held(rt: &str, node: &str, holds: bool) -> Result<String, String> {
+     Ok(said)
+ }
+ 
++/// Wait up to 60 seconds for `done`; its answer then.
++fn until(done: &dyn Fn() -> bool) -> bool {
++    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
++    while !done() && std::time::Instant::now() < end {
++        std::thread::sleep(std::time::Duration::from_millis(1));
++    }
++    done()
++}
++
++/// r15/L: `n` edits of a node that owns a multi-thread runtime of tokio: link, make the node
++/// (its runtime starts two worker threads), call it, drop it (its `Drop` shuts the runtime down),
++/// drop the image, drain. After each drop: the images held. At the end: the images still mapped.
++fn pool(rt: &str, node: &str, n: usize, holds: bool) -> Result<String, String> {
++    let rt = runtime(rt)?;
++    rt_call(&rt, "probe_rt_quiet");
++    let files = read(node)?;
++    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
++    let (mut answers, mut most, mut loaded) = (Vec::<String>::new(), 0, 0);
++    for _ in 0..n {
++        let image = link_all(&slices, &rt, holds)?;
++        let said = call_once(&image, &[1.0])?;
++        drop(image);
++        objload::drain(&rt);
++        most = most.max(objload::held(&rt));
++        loaded += 1;
++        if !answers.contains(&said) {
++            answers.push(said);
++        }
++    }
++    let gone = until(&|| objload::held(&rt) == 0);
++    Ok(format!(
++        "{loaded} of {n} loads; answers: {} ({} different); an image held right after a drop: {}; then the last hold went ({gone}): images still mapped {}, held {}",
++        answers.first().cloned().unwrap_or_default(),
++        answers.len(),
++        most > 0,
++        objload::trace::images(),
++        objload::held(&rt)
++    ))
++}
++
++/// r15/L: a thread start that the system refuses. The node's start took a hold before std asked
++/// the system; no thread comes to give it back, so the image stays mapped.
++fn edge_start(rt: &str, node: &str) -> Result<String, String> {
++    let rt = runtime(rt)?;
++    rt_call(&rt, "probe_rt_quiet");
++    let files = read(node)?;
++    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
++    let image = link_all(&slices, &rt, true)?;
++    let said = call_once(&image, &[0.0])?;
++    drop(image);
++    objload::drain(&rt);
++    Ok(format!("call [0] (1: the thread started) -> {said}; dropped: images still mapped {}, held {}", objload::trace::images(), objload::held(&rt)))
++}
++
++/// r15/L: a thread-local destructor of a node that panics, at the thread's exit (`exit`) or at a
++/// drain of the host after the drop (`drain`). In a child process (`edge-run`): what the parent
++/// reads is how the child ended and what it wrote.
++fn edge_panic(rt: &str, node: &str, at: &str) -> Result<String, String> {
++    let me = std::env::current_exe().map_err(|e| e.to_string())?;
++    let out = std::process::Command::new(me).args(["edge-run", rt, node, at]).output().map_err(|e| e.to_string())?;
++    let (said, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
++    Ok(format!(
++        "the process ended with success: {}; it wrote before the end: {}; its standard error names `thread local panicked on drop`: {}",
++        out.status.success(),
++        said.lines().last().unwrap_or("nothing"),
++        err.contains("thread local panicked on drop")
++    ))
++}
++
++fn edge_run(rt: &str, node: &str, at: &str) -> Result<String, String> {
++    use std::io::Write;
++    let rt = runtime(rt)?;
++    rt_call(&rt, "probe_rt_quiet");
++    let files = read(node)?;
++    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
++    let image = link_all(&slices, &rt, true)?;
++    let mut out = std::io::stdout();
++    if at == "exit" {
++        let said = std::thread::scope(|s| s.spawn(|| call_once(&image, &[1.0])).join()).map_err(|_| "the thread panicked".to_string())??;
++        let _ = writeln!(out, "the thread's call [1] -> {said}; the thread ended");
++    } else {
++        let said = call_once(&image, &[1.0])?;
++        drop(image);
++        let _ = writeln!(out, "call [1] -> {said}; the image dropped, held {}; the drain next", objload::held(&rt));
++        let _ = out.flush();
++        objload::drain(&rt);
++        let _ = writeln!(out, "the drain returned");
++    }
++    let _ = out.flush();
++    Ok("the end of the process".into())
++}
++
+ #[cfg(target_os = "linux")]
+ fn memfd(rt: &str, node: &str) -> Result<String, String> {
+     let rt = runtime(rt)?;
+diff --git a/win/host/src/main.rs b/win/host/src/main.rs
+index 9ea7c81..25d454f 100644
+--- a/win/host/src/main.rs
++++ b/win/host/src/main.rs
+@@ -89,7 +89,7 @@ fn main() {
+         ["bench-child", ref rest @ ..] => bench::child(rest),
+         ["wrap", ..] => wrap::run(&args[1..]),
+         ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+-        ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "reloads" | "held" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "binds-after" | "twice" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
++        ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "reloads" | "held" | "pool" | "edge" | "edge-run" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "binds-after" | "twice" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
+     };
+     match answer {
+diff --git a/win/node/Edge.rs b/win/node/Edge.rs
+new file mode 100644
+index 0000000..d883b44
+--- /dev/null
++++ b/win/node/Edge.rs
+@@ -0,0 +1,36 @@
++//! r15/L: two edges of the holds of the runtime library. The first input value selects:
++//! - 0: a thread start that the system refuses (a stack of 64 TiB): the start took its hold
++//!   before std asked the system, and no thread comes to take it over;
++//! - 1: a value of a `thread_local!` whose destructor panics, made on the calling thread.
++use probe_sdk::Node;
++use std::cell::RefCell;
++
++struct Panics;
++
++impl Drop for Panics {
++    fn drop(&mut self) {
++        panic!("a destructor of the node panics");
++    }
++}
++
++thread_local! {
++    static PANICS: RefCell<Option<Panics>> = const { RefCell::new(None) };
++}
++
++#[derive(Default)]
++pub struct Edge;
++
++impl Node for Edge {
++    fn process(&mut self, input: &[f32]) -> Vec<f32> {
++        match input.first().copied().unwrap_or(0.0) as u32 {
++            0 => {
++                let started = std::thread::Builder::new().stack_size(1 << 46).spawn(|| 7u32);
++                vec![started.is_ok() as u32 as f32]
++            }
++            _ => {
++                PANICS.with(|p| *p.borrow_mut() = Some(Panics));
++                vec![1.0]
++            }
++        }
++    }
++}
+diff --git a/win/node/edge_wrap.rs b/win/node/edge_wrap.rs
+new file mode 100644
+index 0000000..67366ce
+--- /dev/null
++++ b/win/node/edge_wrap.rs
+@@ -0,0 +1,13 @@
++#[forbid(unsafe_code)]
++#[path = "Edge.rs"]
++mod node;
++probe_sdk::export!(node::Edge);
++
++// The build tag of the runtime library this object was compiled for (see probe_rt): a link
++// against another build is refused by name, before any code of the object runs.
++extern "C" {
++    #[link_name = "probe_rt_tag_BUILD"]
++    static RT_TAG: u8;
++}
++#[used]
++static RT_TAG_REF: &u8 = unsafe { &RT_TAG };
+diff --git a/win/parity/src/main.rs b/win/parity/src/main.rs
+index 7581e0c..b39fe98 100644
+--- a/win/parity/src/main.rs
++++ b/win/parity/src/main.rs
+@@ -515,7 +515,7 @@ impl Parity {
+         let libs = system_library();
+ 
+         // ---- The nodes with no crate of their own ----
+-        let plain: [(&str, &str, &str, &[&str]); 12] = [
++        let plain: [(&str, &str, &str, &[&str]); 13] = [
+             ("probe", "win/node/probe_wrap.rs", "probe", &[]),
+             ("probestale", "win/node/probestale_wrap.rs", "probestale", &[]),
+             ("probestatic", "win/node/probestatic_wrap.rs", "probestatic", &[]),
+@@ -528,6 +528,7 @@ impl Parity {
+             ("edit-a", "win/node/edit_wrap.rs", "edit", &[]),
+             ("hold", "win/node/hold_wrap.rs", "hold", &[]),
+             ("hold-emu", "win/node/hold_wrap.rs", "hold", &["-Z", "tls-model=emulated"]),
++            ("edge", "win/node/edge_wrap.rs", "edge", &[]),
+         ];
+         for (name, wrapper, krate, more) in plain {
+             self.node(name, wrapper, krate, more);
+@@ -561,6 +562,12 @@ impl Parity {
+         }
+         self.case("holds.thread an image stays while a thread it started runs", Kind::Plain, &["held", rt, &self.dir("hold")]);
+         self.case("holds.thread-emu", Kind::Plain, &["held", rt, &self.dir("hold-emu")]);
++        // r15/L: a thread start that the system refuses keeps the hold its start took; a
++        // thread-local destructor that panics ends the process as std ends it, at a thread's exit
++        // and at a drain.
++        self.case("holds.start-fails a thread start the system refuses", Kind::Plain, &["edge", rt, &self.dir("edge"), "start"]);
++        self.case("holds.panic-exit a thread-local destructor that panics at the thread's exit", Kind::Plain, &["edge", rt, &self.dir("edge"), "exit"]);
++        self.case("holds.panic-drain a thread-local destructor that panics at a drain", Kind::Plain, &["edge", rt, &self.dir("edge"), "drain"]);
+         self.case("reload.edit", Kind::Plain, &["reload", rt, &self.dir("edit-a"), &self.dir("edit-b")]);
+         self.case("reload.same-12", Kind::Rss, &["rss", rt, &self.dir("edit-a"), "12"]);
+         self.case("reload.thread-12", Kind::Rss, &["rss", rt, &self.dir("probe"), "12"]);
+@@ -672,6 +679,17 @@ impl Parity {
+                     self.case(&format!("crate.{case}.grant-less BROKEN"), Kind::Sys, &["sys", libs, &short, rt, &node, "1"]);
+                 }
+             }
++            // r15/L: a node whose `Drop` shuts down a multi-thread runtime of tokio: no image is
++            // held after a drop. In the background: the image is held until the workers end.
++            let args: Vec<&str> = more.iter().map(String::as_str).collect();
++            for (name, cfg) in [("pool", "pool_wait"), ("pool-background", "pool_background")] {
++                let mut args = args.clone();
++                args.extend(["--cfg", cfg]);
++                let answer = self.rustc_obj(name, &self.tree.join("deps/reach/pool_wrap.rs"), "pool", &args).and_then(|said| self.with_rlibs("reach", name).map(|n| format!("{said}, {n} rlibs beside them")));
++                if self.built(name, answer.map(|_| "objects and the rlibs of the bundle".into())) {
++                    self.case(&format!("holds.{name} a multi-thread runtime of tokio shut down in the node's Drop, 50 edits"), Kind::Plain, &["pool", rt, &self.dir(name), "50"]);
++                }
++            }
+         }
+ 
+         // ---- The memo: a second use of an image in one process ----

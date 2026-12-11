@@ -1,0 +1,2229 @@
+diff --git a/bench/bench.sh b/bench/bench.sh
+index 8b7584d..2876fbd 100644
+--- a/bench/bench.sh
++++ b/bench/bench.sh
+@@ -102,22 +102,16 @@ bench_prepare() {
+     local ext rt t0
+     ext="$(bench_lib_ext)"
+     t0=$(date +%s)
+-    mkdir -p "$BENCH_WORK"/{rt,sdk,lib,obj,crates}
++    mkdir -p "$BENCH_WORK"/{rt/src,sdk,lib,obj,crates}
+     # The runtime library: std, the SDK closure and the allowlist as ONE Rust dylib, built as the
+-    # Windows fragment builds goofi_rt.dll (the probe runtime's source with goofi's crates). The
+-    # manifest alone: the sources of win/rt are built where they are, so every file they take by
+-    # a path is found (round 13 lost `places.rs` in a copy of them).
+-    local rtsrc
+-    rtsrc="$(cd "$bench_dir/../win/rt" && pwd)"
++    # Windows fragment builds goofi_rt.dll (the probe runtime's source with goofi's crates).
+     cat >"$BENCH_WORK/rt/Cargo.toml" <<EOF
+ [package]
+ name = "goofi_rt"
+ version = "0.0.0"
+ edition = "2021"
+-build = "$rtsrc/build.rs"
+ [lib]
+ crate-type = ["dylib"]
+-path = "$rtsrc/src/lib.rs"
+ [dependencies]
+ goofi-sdk = { path = "$bench_repo/backend/goofi-sdk" }
+ goofi-core = { path = "$bench_repo/backend/goofi-core" }
+@@ -125,15 +119,22 @@ rustfft = "6.4.1"
+ realfft = "3"
+ libm = "0.2"
+ [features]
+-default = ["goofi"]
+-goofi = []
+-c-glue = []
++counted-threads = []
+ [profile.release]
+ opt-level = 3
+ debug = false
+ panic = "unwind"
+ [workspace]
+ EOF
++    cp "$bench_dir/../win/rt/src/emutls.rs" "$bench_dir/../win/rt/src/hook.rs" "$BENCH_WORK/rt/src/"
++    cp -R "$bench_dir/../win/rt/src/os" "$BENCH_WORK/rt/src/"
++    # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
++    # copy takes the file with it.
++    cp "$bench_dir/../objload/src/places.rs" "$BENCH_WORK/rt/src/os/places.rs"
++    sed 's|"../../../../objload/src/places.rs"|"places.rs"|' "$bench_dir/../win/rt/src/os/windows.rs" >"$BENCH_WORK/rt/src/os/windows.rs"
++    cp "$bench_dir/../win/rt/build.rs" "$BENCH_WORK/rt/"
++    sed 's/^pub extern crate probe_sdk;$/pub extern crate goofi_core;\npub extern crate goofi_sdk;\npub extern crate libm;\npub extern crate realfft;\npub extern crate rustfft;/' \
++        "$bench_dir/../win/rt/src/lib.rs" >"$BENCH_WORK/rt/src/lib.rs"
+     [ -f "$BENCH_WORK/rt/Cargo.lock" ] || cp "$bench_repo/Cargo.lock" "$BENCH_WORK/rt/Cargo.lock"
+     CARGO_TARGET_DIR="$BENCH_WORK/trt" cargo build --release --manifest-path "$BENCH_WORK/rt/Cargo.toml" >"$BENCH_WORK/rt.log" 2>&1
+     echo "bench: cargo build of goofi_rt: exit=$?"
+diff --git a/objload/src/holds.rs b/objload/src/holds.rs
+deleted file mode 100644
+index a260f28..0000000
+--- a/objload/src/holds.rs
++++ /dev/null
+@@ -1,152 +0,0 @@
+-//! The names of std that the runtime library takes over for an image (`probe_rt::hook::holds`),
+-//! so that the image stays mapped exactly as long as code of it can run, and no longer.
+-//!
+-//! Code of a dropped image can still run for three reasons, each a name the image binds:
+-//! - a thread the image started has not ended: std's `Thread::new` of the system's thread
+-//!   module, called on the starting thread, and `ChildSpawnHooks::inherit_and_run`, the first
+-//!   call of the new thread into std ([`Taken::Start`], [`Taken::Enter`]);
+-//! - a thread holds a value of the image's `thread_local!` whose destructor is code of the
+-//!   image: std's `destructors::register` ([`Taken::Register`]);
+-//! - the panic hook (or a spawn hook) is a closure of the image: the gate refuses the names
+-//!   (class `hooks`), and an image loaded without the gate is pinned (`crate::outlives`).
+-//!
+-//! Each name of the first two binds to a function of the runtime library in place of std's. The
+-//! runtime counts a hold for each such thread and value, runs a value's destructor on its own
+-//! thread (at the thread's exit, or at a drain of the host where no node code is on the stack),
+-//! and calls the loader's release when the image is dropped and holds nothing more. One rule on
+-//! every system; the names differ by system only in the module of std that defines them.
+-
+-use crate::os::Runtime;
+-
+-/// A name of std that the runtime library takes over.
+-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+-pub(crate) enum Taken {
+-    /// `std::sys::thread::<system>::Thread::new`: std starts a thread.
+-    Start,
+-    /// `std::thread::spawnhook::ChildSpawnHooks::inherit_and_run`: a thread's first call.
+-    Enter,
+-    /// `std::sys::thread_local::destructors::<system>::register`.
+-    Register,
+-}
+-
+-impl Taken {
+-    /// The name of std that `name` (a C name, v0 mangling) is, when it is one of them.
+-    pub(crate) fn of(name: &str) -> Option<Taken> {
+-        // v0 spells each identifier of a path with its length; the crate is `std`.
+-        if name.ends_with("6Thread3new") && name.contains("_3std3sys6thread") {
+-            Some(Taken::Start)
+-        } else if name.ends_with("15inherit_and_run") && name.contains("_3std6thread9spawnhook") {
+-            Some(Taken::Enter)
+-        } else if name.ends_with("8register") && name.contains("_3std3sys12thread_local11destructors") {
+-            Some(Taken::Register)
+-        } else {
+-            None
+-        }
+-    }
+-
+-    /// The runtime library's function of the same signature.
+-    pub(crate) fn runtime(self) -> &'static str {
+-        match self {
+-            Taken::Start => "goofi_rt_thread_start",
+-            Taken::Enter => "goofi_rt_thread_enter",
+-            Taken::Register => "goofi_rt_tls_register",
+-        }
+-    }
+-
+-    /// A forward of the runtime calls std's own function after its hold: its number there.
+-    pub(crate) fn forwards(self) -> Option<usize> {
+-        match self {
+-            Taken::Start => Some(0),
+-            Taken::Enter => Some(1),
+-            Taken::Register => None,
+-        }
+-    }
+-}
+-
+-/// Point the runtime's forward `which` at std's own function `real`: the address the image
+-/// then binds, or None when the runtime has no forwards or knows another `real`.
+-pub(crate) fn forward(rt: &Runtime, which: usize, real: u64) -> Option<u64> {
+-    let f = rt.symbol("goofi_rt_forward")?;
+-    // SAFETY: the runtime's `goofi_rt_forward(which, real) -> forward or 0`.
+-    let at = unsafe { std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> usize>(f)(which, real as usize) };
+-    (at != 0).then_some(at as u64)
+-}
+-
+-/// The runtime library's record of one image (`goofi_rt_image_add`).
+-pub(crate) struct Held {
+-    record: usize,
+-    drop: unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool,
+-}
+-
+-impl Held {
+-    /// The image's code is `code`, its writable data `data` (start, length). None: the runtime
+-    /// has no records of images.
+-    pub(crate) fn add(rt: &Runtime, code: (usize, usize), data: (usize, usize)) -> Option<Held> {
+-        let (add, drop) = (rt.symbol("goofi_rt_image_add")?, rt.symbol("goofi_rt_image_drop")?);
+-        // SAFETY: the runtime's functions of `hook::holds`, with these C signatures.
+-        unsafe {
+-            let add = std::mem::transmute::<*const u8, extern "C" fn(usize, usize, usize, usize) -> usize>(add);
+-            Some(Held { record: add(code.0, code.1, data.0, data.1), drop: std::mem::transmute::<*const u8, unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool>(drop) })
+-        }
+-    }
+-
+-    /// The image is dropped: `gone` goes now when nothing holds the image, else when the last
+-    /// hold goes, on that hold's thread.
+-    pub(crate) fn drop_with<T: Send>(self, gone: Box<T>) {
+-        unsafe extern "C" fn release<T>(ctx: usize) {
+-            // SAFETY: the box `drop_with` gave, released once.
+-            drop(unsafe { Box::from_raw(ctx as *mut T) });
+-        }
+-        let ctx = Box::into_raw(gone);
+-        // SAFETY: the record `add` made, given once; `release::<T>` takes back `ctx` once.
+-        if unsafe { (self.drop)(self.record, release::<T>, ctx as usize) } {
+-            // SAFETY: nothing holds the image: the runtime does not call `release`.
+-            drop(unsafe { Box::from_raw(ctx) });
+-        }
+-    }
+-}
+-
+-/// Run the calling thread's destructors of values of dropped images (`goofi_rt_drain`). The host
+-/// calls it on its own threads where no code of a node is on the stack (an engine thread after
+-/// a settle). A thread that ends runs them by itself.
+-pub fn drain(rt: &Runtime) {
+-    if let Some(f) = rt.symbol("goofi_rt_drain") {
+-        // SAFETY: the runtime's `goofi_rt_drain()`.
+-        unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(f)() };
+-    }
+-}
+-
+-/// The dropped images that something still holds (`goofi_rt_images_held`): a thread they
+-/// started that runs, or a value of theirs on a thread that has not drained or ended.
+-pub fn held(rt: &Runtime) -> usize {
+-    match rt.symbol("goofi_rt_images_held") {
+-        // SAFETY: the runtime's `goofi_rt_images_held() -> count`.
+-        Some(f) => unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> usize>(f)() },
+-        None => 0,
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::Taken;
+-
+-    /// The names of std 1.100 that an image binds for a thread and a thread-local destructor,
+-    /// on each system, and names beside them that are not taken.
+-    #[test]
+-    fn the_taken_names() {
+-        let cases = [
+-            ("_RNvMs0_NtNtNtCs6dJFaLZZr4u_3std3sys6thread4unixNtB5_6Thread3new", Some(Taken::Start)),
+-            ("_RNvMs0_NtNtNtCs6dJFaLZZr4u_3std3sys6thread7windowsNtB5_6Thread3new", Some(Taken::Start)),
+-            ("_RNvMs_NtNtCs6dJFaLZZr4u_3std6thread9spawnhookNtB4_15ChildSpawnHooks15inherit_and_run", Some(Taken::Enter)),
+-            ("_RNvNtNtNtNtCs6dJFaLZZr4u_3std3sys12thread_local11destructors10linux_like8register", Some(Taken::Register)),
+-            ("_RNvNtNtNtNtCs6dJFaLZZr4u_3std3sys12thread_local11destructors4list8register", Some(Taken::Register)),
+-            // The handle of a thread, made by every spawn, is not its start.
+-            ("_RNvMs_NtNtCs6dJFaLZZr4u_3std6thread6threadNtB4_6Thread3new", None),
+-            ("_RNvNtNtCs6dJFaLZZr4u_3std6thread9spawnhook15run_spawn_hooks", None),
+-            ("_RNvMs0_NtNtNtCs6dJFaLZZr4u_3std3sys6thread4unixNtB5_6Thread4join", None),
+-        ];
+-        for (name, taken) in cases {
+-            assert_eq!(Taken::of(name), taken, "{name}");
+-        }
+-    }
+-}
+diff --git a/objload/src/image.rs b/objload/src/image.rs
+index 843a940..160da9b 100644
+--- a/objload/src/image.rs
++++ b/objload/src/image.rs
+@@ -1,12 +1,10 @@
+ //! One image and one load, on every system: check the processor, map, link, seal, register the
+ //! unwind tables. The system's part of each step is in `crate::os`.
+ 
+-use crate::holds::Held;
+ use crate::os::{self, Place, Runtime, Space, Unwind};
+ use crate::plan::Plan;
+ use crate::{Arch, Stats};
+ use std::collections::HashMap;
+-use std::mem::ManuallyDrop;
+ 
+ /// What a link gives the system's unwinder: each system reads the form its unwinder takes.
+ #[derive(Default)]
+@@ -49,14 +47,11 @@ pub struct Options<'a> {
+     pub far: bool,
+     /// The grant's libraries: the system names come from them and from no other place.
+     pub libraries: Option<&'a crate::Libraries>,
+-    /// Keep the image mapped while the runtime holds it (`holds`). False is the broken variant
+-    /// of the hold fixtures: the image goes at its drop, whatever of it can still run.
+-    pub holds: bool,
+ }
+ 
+ impl Default for Options<'_> {
+     fn default() -> Self {
+-        Options { unwind: true, memfd: false, far: false, libraries: None, holds: true }
++        Options { unwind: true, memfd: false, far: false, libraries: None }
+     }
+ }
+ 
+@@ -112,36 +107,38 @@ pub fn reserve_within(
+     None
+ }
+ 
+-/// One crate's objects, linked and mapped. Dropping it takes the memory away when no code of
+-/// it can run any more (`holds`), unless it is pinned.
+-pub struct Image {
+-    mapping: ManuallyDrop<Mapping>,
+-    exports: HashMap<String, u64>,
+-    stats: Stats,
+-    /// The runtime's record of the image, which counts its holds.
+-    held: Option<Held>,
+-    holds: bool,
+-    /// False until the load is whole: a failed load gives its memory back.
+-    whole: bool,
++/// The runtime's count of the threads an image started (feature `counted-threads` of the
++/// runtime): its id, and the runtime's `goofi_rt_image_live` and `_remove`.
++type Counted = (u64, extern "C" fn(u64) -> usize, extern "C" fn(u64));
++
++/// An image whose one reason to stay mapped is a thread it may start, counted by the runtime
++/// (`goofi_rt_image_add`) when the runtime counts threads: then it is unmapped once its
++/// threads have ended, instead of never.
++fn counted(plan: &Plan, rt: &Runtime, base: usize, len: usize) -> Option<Counted> {
++    let mut reasons = plan.undefined().filter_map(crate::outlives);
++    if plan.tls_size() > 0 || !reasons.all(|r| r.starts_with("it can start a thread")) {
++        return None;
++    }
++    let (add, live, remove) = (rt.symbol("goofi_rt_image_add")?, rt.symbol("goofi_rt_image_live")?, rt.symbol("goofi_rt_image_remove")?);
++    // SAFETY: the runtime's three functions of `hook::threads`, with these C signatures.
++    unsafe {
++        let add = std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> u64>(add);
++        Some((add(base, len), std::mem::transmute::<*const u8, extern "C" fn(u64) -> usize>(live), std::mem::transmute::<*const u8, extern "C" fn(u64)>(remove)))
++    }
+ }
+ 
+-/// What an image has of the system: its memory, its unwind tables, its thread-local place.
+-struct Mapping {
++/// One crate's objects, linked and mapped. Dropping it takes the memory away, unless it is
++/// pinned.
++pub struct Image {
+     space: Space,
+     unwind: Unwind,
++    exports: HashMap<String, u64>,
++    stats: Stats,
++    counted: Option<Counted>,
+     /// The storage of the image's own thread-locals, when it declares some.
+     tls: Option<Place>,
+-}
+-
+-/// The image goes: its thread-local place first (a thread made later copies no template of
+-/// it), then its names of frames, its unwind tables and its memory.
+-impl Drop for Mapping {
+-    fn drop(&mut self) {
+-        self.tls = None;
+-        crate::trace::unregister(self.space.range().0);
+-        self.unwind.remove();
+-        self.space.retire();
+-    }
++    /// False until the load is whole: a failed load gives its memory back.
++    whole: bool,
+ }
+ 
+ // SAFETY: the image is immutable after `load`; what runs in it is the caller's contract.
+@@ -189,33 +186,31 @@ impl Image {
+         let space = Space::map(rt, plan.text, plan.size(), options.far)?;
+         crate::profile::lap("map");
+         // From here a failure drops `image`, which gives the memory back.
+-        let mapping = ManuallyDrop::new(Mapping { space, unwind: Unwind::default(), tls: None });
+-        let mut image = Image { mapping, exports: HashMap::new(), stats: Stats::default(), held: None, holds: options.holds, whole: false };
+-        let m = &mut *image.mapping;
+-        let (linked, place) = os::link(&plan, &mut m.space, rt, options.libraries)?;
++        let mut image = Image { space, unwind: Unwind::default(), exports: HashMap::new(), stats: Stats::default(), counted: None, tls: None, whole: false };
++        let (linked, place) = os::link(&plan, &mut image.space, rt, options.libraries)?;
+         crate::profile::lap("relocate");
+-        m.tls = place;
++        image.tls = place;
+         image.exports = linked.exports;
+         image.stats = linked.stats;
+         if options.unwind && image.stats.no_dwarf > 0 {
+             return Err(format!("{} function(s) have no unwind information this loader can register: a panic through one could not be caught", image.stats.no_dwarf));
+         }
+-        m.space.seal(plan.text, plan.ro, options.memfd)?;
+-        if let Some(place) = &mut m.tls {
+-            place.publish(&m.space, &plan);
++        image.space.seal(plan.text, plan.ro, options.memfd)?;
++        if let Some(place) = &mut image.tls {
++            place.publish(&image.space, &plan);
+         }
+         if options.unwind {
+-            m.unwind = Unwind::register(&m.space, linked.tables)?;
++            image.unwind = Unwind::register(&image.space, linked.tables)?;
+         }
+-        let (base, len) = m.space.range();
++        let (base, len) = image.space.range();
+         crate::trace::register(base, len, linked.functions);
+-        if image.stats.pinned.is_some() {
+-            // Code of this node can run that no hold counts: the image stays, and its storage.
+-            if let Some(place) = &mut m.tls {
+-                place.keep();
+-            }
+-        } else {
+-            image.held = Held::add(rt, (base, len), m.space.data());
++        image.counted = image.stats.pinned.as_ref().and_then(|_| counted(&plan, rt, base, len));
++        if image.counted.is_some() {
++            image.stats.pinned = None;
++        }
++        if let (Some(place), Some(_)) = (&mut image.tls, &image.stats.pinned) {
++            // A thread may run a destructor of this node at its exit: the storage stays.
++            place.keep();
+         }
+         image.whole = true;
+         crate::profile::lap("protect");
+@@ -231,7 +226,7 @@ impl Image {
+     /// that existed before `load` (the loading thread and every thread made later are ready
+     /// already), before node code runs on it. One comparison when it is ready.
+     pub fn enter(&self) {
+-        if let Some(p) = &self.mapping.tls {
++        if let Some(p) = &self.tls {
+             p.enter();
+         }
+     }
+@@ -239,7 +234,7 @@ impl Image {
+     /// Does the image reach its own thread-locals at a fixed offset from the thread pointer
+     /// (the local-exec form of ELF), rather than through a call.
+     pub fn tls_static(&self) -> bool {
+-        self.mapping.tls.as_ref().is_some_and(Place::is_static)
++        self.tls.as_ref().is_some_and(Place::is_static)
+     }
+ 
+     pub fn stats(&self) -> &Stats {
+@@ -248,39 +243,46 @@ impl Image {
+ 
+     /// The mapping (on macOS the code mapping): where it starts and how long it is.
+     pub fn range(&self) -> (usize, usize) {
+-        self.mapping.space.range()
++        self.space.range()
+     }
+ 
+     /// How many `catch` continuation addresses the objects name, and the error code of Windows
+     /// if it did not take them.
+     pub fn eh_targets(&self) -> (usize, Option<u32>) {
+-        self.mapping.unwind.eh_targets()
++        self.unwind.eh_targets()
+     }
+ 
+     /// The `catch` continuation addresses themselves, for a registration by another process.
+     pub fn eh_addresses(&self) -> &[u64] {
+-        self.mapping.unwind.eh_addresses()
++        self.unwind.eh_addresses()
+     }
+ }
+ 
+ impl Drop for Image {
+     fn drop(&mut self) {
+-        let m = &mut *self.mapping;
+         if !self.whole {
+-            m.tls = None;
+-            m.unwind.remove();
+-            m.space.release();
++            self.unwind.remove();
++            self.space.release();
+             return;
+         }
+         if self.stats.pinned.is_some() {
+-            m.unwind.leak();
++            self.unwind.leak();
+             return;
+         }
+-        // SAFETY: taken once, here, and not used after.
+-        let mapping = unsafe { ManuallyDrop::take(&mut self.mapping) };
+-        match self.held.take() {
+-            Some(held) if self.holds => held.drop_with(Box::new(mapping)),
+-            _ => drop(mapping),
++        if let Some((id, live, remove)) = self.counted {
++            // A thread the image started still runs: the image stays, as a pinned one does.
++            if live(id) > 0 {
++                // Its thread-local place stays as well: that thread can read it.
++                if let Some(place) = &mut self.tls {
++                    place.keep();
++                }
++                self.unwind.leak();
++                return;
++            }
++            remove(id);
+         }
++        crate::trace::unregister(self.space.range().0);
++        self.unwind.remove();
++        self.space.retire();
+     }
+ }
+diff --git a/objload/src/lib.rs b/objload/src/lib.rs
+index ccff998..c9885a1 100644
+--- a/objload/src/lib.rs
++++ b/objload/src/lib.rs
+@@ -22,7 +22,6 @@ mod coff;
+ mod directives;
+ mod elf;
+ mod frames;
+-pub mod holds;
+ pub mod image;
+ pub mod link;
+ mod macho;
+@@ -38,7 +37,6 @@ mod os;
+ #[cfg(any(target_os = "linux", test))]
+ mod places;
+ 
+-pub use holds::{drain, held};
+ pub use image::{Image, Options};
+ pub use os::Runtime;
+ 
+@@ -326,26 +324,19 @@ fn outline_atomic(name: &str) -> bool {
+     ops.contains(&op) && ["1", "2", "4", "8", "16"].contains(&size) && ["relax", "acq", "rel", "acq_rel"].contains(&order)
+ }
+ 
+-/// Why an image that takes `name` from the runtime can leave code running after its node is
+-/// gone where no hold of the runtime counts it (`holds`): such an image stays mapped for the life
+-/// of the process. The gate refuses the hooks (class `hooks`); the other two are generic code of
+-/// std that the runtime library itself would hold, which a release build of it does not export.
++/// Why an image that takes `name` from the runtime can leave code running, or a pointer into
++/// itself, after its node is gone: such an image stays mapped for the life of the process.
+ pub(crate) fn outlives(name: &str) -> Option<&'static str> {
+     // v0 mangling spells a path as length-prefixed identifiers.
+     let has = |parts: &[&str]| parts.iter().all(|p| name.contains(&format!("{}{p}", p.len())));
+-    if has(&["std", "panicking"]) && (name.contains("set_hook") || name.contains("take_hook")) {
+-        return Some("it sets the panic hook");
+-    }
+-    if has(&["std", "thread", "spawnhook", "SPAWN_HOOKS"]) {
+-        return Some("it adds a spawn hook");
++    if has(&["std", "thread"]) && (name.contains("spawn") || name.contains("Builder") || name.contains("6Thread3new")) {
++        return Some("it can start a thread, which may run its code after the node is dropped");
+     }
+-    // A generic function of std (`_RI`) that the runtime library defines: its call of
+-    // `Thread::new` or of `register` is the runtime's own, which no forward sees.
+-    if name.starts_with("_RI") && has(&["std", "thread"]) && name.contains("spawn") {
+-        return Some("it starts a thread through generic code of the runtime library");
++    if has(&["std", "thread_local"]) || name == "__cxa_thread_atexit_impl" {
++        return Some("it registers a thread-local destructor");
+     }
+-    if name.starts_with("_RI") && has(&["std", "thread_local"]) {
+-        return Some("it registers a thread-local destructor through generic code of the runtime library");
++    if has(&["std", "panicking"]) && (name.contains("set_hook") || name.contains("take_hook")) {
++        return Some("it sets the panic hook");
+     }
+     None
+ }
+diff --git a/objload/src/link.rs b/objload/src/link.rs
+index f52af51..57beb5b 100644
+--- a/objload/src/link.rs
++++ b/objload/src/link.rs
+@@ -34,12 +34,6 @@ pub trait Host {
+     fn selector(&mut self, _name: &str) -> Option<u64> {
+         None
+     }
+-    /// The address an image binds in place of std's own function at `real`: `ours`, the
+-    /// runtime's forward `which` (`holds::Taken::forwards`), once the runtime knows `real`.
+-    /// The dry run of a test has no runtime to tell.
+-    fn forward(&mut self, _which: usize, _real: u64, ours: u64) -> Option<u64> {
+-        Some(ours)
+-    }
+ }
+ 
+ /// Where the system keeps an image's own thread-local block: the one fact of its thread-local
+@@ -94,9 +88,6 @@ pub(crate) fn missing(name: &str) -> String {
+ /// reference allows. `Err`: the name has an address that a node may not use, or the grant's
+ /// libraries refuse it (a weak reference allows that as well).
+ pub(crate) fn outside(name: &str, weak: bool, system: System, host: &mut dyn Host, stats: &mut Stats) -> Result<Option<u64>, String> {
+-    if let Some(taken) = crate::holds::Taken::of(name) {
+-        return taken_by_runtime(name, taken, host, stats).map(Some);
+-    }
+     if let Some(found) = host.granted(name) {
+         stats.from_system += 1;
+         return match found {
+@@ -119,21 +110,6 @@ pub(crate) fn outside(name: &str, weak: bool, system: System, host: &mut dyn Hos
+     }
+ }
+ 
+-/// A name of std that the runtime takes over (`holds`): the runtime's function, which forwards
+-/// to std's own where it must.
+-fn taken_by_runtime(name: &str, taken: crate::holds::Taken, host: &mut dyn Host, stats: &mut Stats) -> Result<u64, String> {
+-    let ours = match host.find(taken.runtime()) {
+-        Some((addr, true)) => addr,
+-        _ => return Err(format!("`{name}` is taken over by the runtime library, which has no `{}`", taken.runtime())),
+-    };
+-    stats.from_runtime += 1;
+-    let Some(which) = taken.forwards() else { return Ok(ours) };
+-    match host.find(name) {
+-        Some((real, true)) => host.forward(which, real, ours).ok_or_else(|| format!("the runtime library did not take `{name}`")),
+-        _ => Err(missing(name)),
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/objload/src/os/linux/mod.rs b/objload/src/os/linux/mod.rs
+index 8c255c5..3522e9e 100644
+--- a/objload/src/os/linux/mod.rs
++++ b/objload/src/os/linux/mod.rs
+@@ -202,9 +202,6 @@ impl Host for Live<'_> {
+     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+         self.0.find(name).map(|(a, r)| (a as u64, r))
+     }
+-    fn forward(&mut self, which: usize, real: u64, _ours: u64) -> Option<u64> {
+-        crate::holds::forward(self.0, which, real)
+-    }
+     fn thread_local(&mut self, name: &str) -> Option<Var> {
+         let (addr, _) = self.0.find(name)?;
+         tls::locate(addr).map(|(m, o)| Var::Pair(m as u64, o as u64))
+@@ -297,11 +294,6 @@ impl Space {
+         (self.base, self.len)
+     }
+ 
+-    /// The writable data: in the one mapping.
+-    pub(crate) fn data(&self) -> (usize, usize) {
+-        self.range()
+-    }
+-
+     /// Seal: code is never writable and executable at once.
+     pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
+         let base = self.base;
+diff --git a/objload/src/os/macos/mod.rs b/objload/src/os/macos/mod.rs
+index f16a7e4..e0fe653 100644
+--- a/objload/src/os/macos/mod.rs
++++ b/objload/src/os/macos/mod.rs
+@@ -170,9 +170,6 @@ impl Host for Live<'_> {
+     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+         self.0.find(name).map(|(a, r)| (a as u64, r))
+     }
+-    fn forward(&mut self, which: usize, real: u64, _ours: u64) -> Option<u64> {
+-        crate::holds::forward(self.0, which, real)
+-    }
+     fn thread_local(&mut self, name: &str) -> Option<Var> {
+         self.0.tlv(name).map(|a| Var::Descriptor(a as u64))
+     }
+@@ -235,11 +232,6 @@ impl Space {
+         self.text
+     }
+ 
+-    /// The writable data: a mapping of its own.
+-    pub(crate) fn data(&self) -> (usize, usize) {
+-        self.data
+-    }
+-
+     /// Copy the linked bytes in: the code while this thread's view of `MAP_JIT` memory is
+     /// writable, then the data, and the constants to read only.
+     pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
+diff --git a/objload/src/os/windows/bounded.rs b/objload/src/os/windows/bounded.rs
+index 537b2e4..fedcfc9 100644
+--- a/objload/src/os/windows/bounded.rs
++++ b/objload/src/os/windows/bounded.rs
+@@ -57,10 +57,7 @@ pub unsafe extern "system" fn get_proc_address(module: *mut c_void, name: *const
+             return GetProcAddress(module, name);
+         }
+     }
+-    // The module by its file name: an address differs from one process to the next.
+-    let file = super::libraries::file_of(module);
+-    let file = file.rsplit(['\\', '/']).next().filter(|f| !f.is_empty()).map_or("a module that is not loaded".to_string(), |f| format!("`{}`", f.to_ascii_lowercase()));
+-    refused(format!("the export `{text}` of the module {file}"))
++    refused(format!("the export `{text}` of the module at {module:p}"))
+ }
+ 
+ /// The address of goofi's checked version of the bounded name `name`.
+diff --git a/objload/src/os/windows/libraries.rs b/objload/src/os/windows/libraries.rs
+index 596091e..a0977c1 100644
+--- a/objload/src/os/windows/libraries.rs
++++ b/objload/src/os/windows/libraries.rs
+@@ -29,7 +29,7 @@ fn system_dir() -> String {
+ }
+ 
+ /// The full path of the file of a loaded module.
+-pub(super) fn file_of(module: *mut c_void) -> String {
++fn file_of(module: *mut c_void) -> String {
+     let mut buf = [0u16; 1024];
+     // SAFETY: the buffer and its length.
+     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+diff --git a/objload/src/os/windows/mod.rs b/objload/src/os/windows/mod.rs
+index 75fc70a..86ffa14 100644
+--- a/objload/src/os/windows/mod.rs
++++ b/objload/src/os/windows/mod.rs
+@@ -338,11 +338,6 @@ impl Space {
+         (self.base, self.len)
+     }
+ 
+-    /// The writable data: in the one mapping.
+-    pub(crate) fn data(&self) -> (usize, usize) {
+-        self.range()
+-    }
+-
+     /// Seal: code is never writable and executable at once.
+     pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
+         if memfd {
+@@ -424,9 +419,6 @@ impl crate::link::Host for Live<'_> {
+     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+         self.0.find(name)
+     }
+-    fn forward(&mut self, which: usize, real: u64, _ours: u64) -> Option<u64> {
+-        crate::holds::forward(self.0, which, real)
+-    }
+     /// The node's own thread-locals: a place in the runtime's arena.
+     fn tls_block(&mut self, template: &[u8], _at: u64, align: usize) -> Result<Block, String> {
+         if align > TLS_ALIGN {
+diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
+index aedb15e..68b0d8a 100644
+--- a/win/host/src/cdeps.rs
++++ b/win/host/src/cdeps.rs
+@@ -11,7 +11,7 @@
+ //!       same bits), ROUNDING (the largest difference is at most <bound> times the largest
+ //!       magnitude, default 1e-5), or DIFFERENT. See `compare` for what equality can mean.
+ 
+-use crate::probe::{give, VTable};
++use crate::probe::{give, read, VTable};
+ use objload::caps::{Caps, Class};
+ use std::ffi::c_void;
+ 
+@@ -53,16 +53,16 @@ unsafe fn calls(table: *const VTable, inputs: &[Vec<f32>]) -> Result<Vec<String>
+ /// The node's objects linked under `grant`, its `system` names bound from `libs`: the gate's rule.
+ fn link(rt: &objload::Runtime, libs: &str, grant: &str, node: &str) -> Result<(objload::Image, String), String> {
+     let grant = Caps::parse_grant(grant)?;
+-    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
+-    let slices: Vec<&[u8]> = bundle.objects.iter().map(|f| &**f).collect();
++    let files = read(node)?;
++    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+     let (image, report) = if grant.has(Class::System) {
+-        objload::load_granted(&slices, rt, grant, &crate::gate::libraries(libs, &bundle.imports)?)
++        objload::load_granted(&slices, rt, grant, &crate::gate::libraries(libs, node)?)
+     } else {
+         objload::load(&slices, rt, grant)
+     }
+     .map_err(|e| format!("REFUSED: {e}"))?;
+     let s = image.stats();
+-    let facts = format!("linked {} object(s) asking `{}` under `{grant}`: {} relocations, {} symbols of the runtime, {} C symbols", bundle.objects.len(), report.caps(), s.relocations, s.from_runtime, s.from_system);
++    let facts = format!("linked {} object(s) asking `{}` under `{grant}`: {} relocations, {} symbols of the runtime, {} C symbols", files.len(), report.caps(), s.relocations, s.from_runtime, s.from_system);
+     Ok((image, facts))
+ }
+ 
+diff --git a/win/host/src/gate.rs b/win/host/src/gate.rs
+index 0e34456..a07191c 100644
+--- a/win/host/src/gate.rs
++++ b/win/host/src/gate.rs
+@@ -18,16 +18,6 @@
+ //!                                               its thread-locals still runs, then a second image
+ //!                                               of the same objects on that thread, a new one and
+ //!                                               this one
+-//!   objhost reloads <runtime> <node> <n> [broken]
+-//!                                               r14/A: n edits of one node in one process: link,
+-//!                                               call [0, 1] on this thread and on a second thread
+-//!                                               that drains after its call, drop, drain here; then
+-//!                                               the second thread ends. The answers, the SDK's
+-//!                                               counters, the images still mapped and held.
+-//!                                               `broken`: the image goes at its drop (no holds)
+-//!   objhost held <runtime> <node> [broken]      r14/A: a thread of the node outlives its call and
+-//!                                               the drop of the image; the image is mapped until
+-//!                                               the thread has answered and ended
+ //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
+ //!   objhost sys <libraries> <classes> <runtime> <node> [input]
+ //!                                               r6/C: link a node that brings its own device code
+@@ -65,11 +55,6 @@ pub fn run(args: &[&str]) -> Result<String, String> {
+         ["script", grant, rt, objects, ref args @ ..] => script(grant, rt, objects, args),
+         ["reload", rt, first, second] => reload(rt, first, second),
+         ["again", rt, node] => again(rt, node),
+-        // r14/A
+-        ["reloads", rt, node, n] => reloads(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, true),
+-        ["reloads", rt, node, n, "broken"] => reloads(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, false),
+-        ["held", rt, node] => held(rt, node, true),
+-        ["held", rt, node, "broken"] => held(rt, node, false),
+         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
+         ["memfd", rt, node] => memfd(rt, node),
+         ["sys", libs, grant, rt, node] => sys(libs, grant, rt, node, "0"),
+@@ -249,117 +234,7 @@ fn again(rt: &str, node: &str) -> Result<String, String> {
+     said += &format!("; second: this thread {}, the older thread {}, a new thread {}, dropped, images still mapped {}", replies[0], replies[1], replies[2], objload::trace::images());
+     drop(ask);
+     older.join().map_err(|_| "the older thread panicked")?;
+-    objload::drain(&rt);
+-    Ok(format!("{said}; the older thread ended, this thread drained: images still mapped {}, held {}", objload::trace::images(), objload::held(&rt)))
+-}
+-
+-/// Link `node` under the grant `all`: with the holds of the runtime, or (`holds` false, the
+-/// broken variant) an image that goes at its drop.
+-fn link_all(slices: &[&[u8]], rt: &objload::Runtime, holds: bool) -> Result<objload::Image, String> {
+-    objload::caps::check(slices, rt, Caps::grantable())?;
+-    objload::Image::load_options(slices, rt, objload::Options { holds, ..Default::default() })
+-}
+-
+-/// The SDK's counter `i` (`probe_sdk::tally`), and an add to it.
+-fn tally(rt: &objload::Runtime, i: usize) -> u64 {
+-    rt.symbol("probe_sdk_tally").map_or(0, |f| {
+-        // SAFETY: the SDK's `probe_sdk_tally(i) -> u64`.
+-        unsafe { std::mem::transmute::<*const u8, extern "C" fn(usize) -> u64>(f)(i) }
+-    })
+-}
+-
+-fn tally_add(rt: &objload::Runtime, i: usize, n: u64) {
+-    if let Some(f) = rt.symbol("probe_sdk_tally_add") {
+-        // SAFETY: the SDK's `probe_sdk_tally_add(i, n)`.
+-        unsafe { std::mem::transmute::<*const u8, extern "C" fn(usize, u64)>(f)(i, n) };
+-    }
+-}
+-
+-/// r14/A: the claim of the holds for one node: `n` edits in one process, each called on this
+-/// thread and on a second thread that lives through all of them, as an engine thread does,
+-/// and drains after its call. Every image goes; every destructor runs once, on its own thread.
+-fn reloads(rt: &str, node: &str, n: usize, holds: bool) -> Result<String, String> {
+-    let rt = runtime(rt)?;
+-    rt_call(&rt, "probe_rt_quiet");
+-    let files = read(node)?;
+-    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+-    let (ask, asked) = std::sync::mpsc::channel::<usize>();
+-    let (answer, answers) = std::sync::mpsc::channel::<Result<String, String>>();
+-    let call = |image: &objload::Image| {
+-        image.enter();
+-        call_once(image, &[0.0, 1.0])
+-    };
+-    let (mut here, mut there) = (Vec::<String>::new(), Vec::<String>::new());
+-    let mut loaded = 0;
+-    std::thread::scope(|s| -> Result<(), String> {
+-        let rt = &rt;
+-        let second = s.spawn(move || {
+-            for image in asked {
+-                // SAFETY: the sender keeps the image at this address until it has the answer.
+-                let said = call(unsafe { &*(image as *const objload::Image) });
+-                objload::drain(rt);
+-                let _ = answer.send(said);
+-            }
+-        });
+-        for _ in 0..n {
+-            let image = link_all(&slices, rt, holds)?;
+-            let mine = call(&image)?;
+-            ask.send(&image as *const objload::Image as usize).map_err(|e| e.to_string())?;
+-            let theirs = answers.recv().map_err(|e| e.to_string())??;
+-            drop(image);
+-            objload::drain(rt);
+-            loaded += 1;
+-            for (said, seen) in [(mine, &mut here), (theirs, &mut there)] {
+-                if !seen.contains(&said) {
+-                    seen.push(said);
+-                }
+-            }
+-        }
+-        drop(ask);
+-        // A join waits for the end of the thread, its destructors included (the end of a scope
+-        // does not: it waits for the thread's closure alone).
+-        second.join().map_err(|_| "the second thread panicked".to_string())
+-    })?;
+-    let first = |seen: &[String]| seen.first().cloned().unwrap_or_default();
+-    Ok(format!(
+-        "{loaded} of {n} loads; answers: this thread {} ({} different), the second thread {} ({} different); after the second thread ended: images still mapped {}, held {}; destructors on their own thread {}, on another {}, made in a destructor {}",
+-        first(&here),
+-        here.len(),
+-        first(&there),
+-        there.len(),
+-        objload::trace::images(),
+-        objload::held(&rt),
+-        tally(&rt, 0),
+-        tally(&rt, 1),
+-        tally(&rt, 2)
+-    ))
+-}
+-
+-/// r14/A: an image is not unmapped while a thread it started runs. The node's thread waits for
+-/// the host; the host drops the image, then lets the thread go, and the thread answers from the
+-/// image's code and data. The image goes when the thread has ended.
+-fn held(rt: &str, node: &str, holds: bool) -> Result<String, String> {
+-    let rt = runtime(rt)?;
+-    rt_call(&rt, "probe_rt_quiet");
+-    let files = read(node)?;
+-    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+-    let image = link_all(&slices, &rt, holds)?;
+-    let started = call_once(&image, &[1.0])?;
+-    drop(image);
+-    let mut said = format!("call [1] -> {started}; dropped while its thread waits: images still mapped {}, held {}", objload::trace::images(), objload::held(&rt));
+-    tally_add(&rt, 5, 1);
+-    let until = |done: &dyn Fn() -> bool| {
+-        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+-        while !done() && std::time::Instant::now() < end {
+-            std::thread::sleep(std::time::Duration::from_millis(1));
+-        }
+-        done()
+-    };
+-    let answered = until(&|| tally(&rt, 3) != 0);
+-    said += &format!("; the thread answered {} ({answered})", tally(&rt, 3));
+-    let gone = until(&|| objload::held(&rt) == 0);
+-    said += &format!("; it ended ({gone}): images still mapped {}, held {}, its destructor ran on its own thread {}, on another {}", objload::trace::images(), objload::held(&rt), tally(&rt, 0), tally(&rt, 1));
+-    Ok(said)
++    Ok(format!("{said}; the older thread ended"))
+ }
+ 
+ #[cfg(target_os = "linux")]
+@@ -392,8 +267,8 @@ fn memfd(_rt: &str, _node: &str) -> Result<String, String> {
+ /// executable file is made: rustc wrote objects, and this program is the one Windows judges.
+ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<String, String> {
+     let rt = runtime(rt)?;
+-    let files = crate::probe::bundle(objects, grant == "program")?;
+-    let slices: Vec<&[u8]> = files.objects.iter().map(|f| &**f).collect();
++    let files = read(objects)?;
++    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+     let (image, _) = match grant {
+         // `program`: what a process of its own may do to itself, as a build script does today: every
+         // grantable class; the hooks, the environment and the exit of THIS process, which serves this
+@@ -403,7 +278,7 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
+         // node, and the checked loaders stay: it opens no library made on the machine.
+         "program" => {
+             let grant = Caps::grantable().with(Class::Hooks).with(Class::Global).with(Class::Exit).with(Class::System);
+-            let libs = program_libraries(&files.imports).map_err(|e| format!("REFUSED: {e}"))?;
++            let libs = program_libraries(objects).map_err(|e| format!("REFUSED: {e}"))?;
+             objload::load_granted(&slices, &rt, grant, &libs)
+         }
+         other => objload::load(&slices, &rt, Caps::parse_grant(other)?),
+@@ -423,16 +298,17 @@ pub fn script(grant: &str, rt: &str, objects: &str, args: &[&str]) -> Result<Str
+ /// The libraries of the system a program (a build script) may call: the C library of the system,
+ /// and on Windows the DLLs of the import records of its archives and the Win32 API's base DLLs.
+ /// Each is opened by the rule of the system grant (`objload::system`).
+-fn program_libraries(records: &[objload::archive::Import]) -> Result<objload::Libraries, String> {
++fn program_libraries(objects: &str) -> Result<objload::Libraries, String> {
++    let records = import_records(objects)?;
+     let mut names: Vec<String> = objload::HERE.program_libraries().iter().map(|d| d.to_string()).collect();
+-    for r in records {
++    for r in &records {
+         let dll = r.dll.to_ascii_lowercase();
+         if !names.contains(&dll) {
+             names.push(dll);
+         }
+     }
+     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+-    objload::Libraries::open(&names, records).map_err(|e| format!("the program's libraries: {e}"))
++    objload::Libraries::open(&names, &records).map_err(|e| format!("the program's libraries: {e}"))
+ }
+ // ---- r5/Z end ----
+ 
+@@ -441,11 +317,34 @@ fn inputs(text: &str) -> Result<Vec<f32>, String> {
+     text.split(',').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect()
+ }
+ 
+-/// The libraries of a grant's list, with the import records of the node's archives: where
+-/// Windows takes each symbol of a `raw-dylib` crate or of an import library.
+-pub(crate) fn libraries(list: &str, records: &[objload::archive::Import]) -> Result<objload::Libraries, String> {
++/// The import records of the archives (`.rlib`, `.lib`) at `node`: where Windows takes each
++/// symbol of a `raw-dylib` crate or of an import library. None on a system whose libraries do
++/// not bind by them.
++fn import_records(node: &str) -> Result<Vec<objload::archive::Import>, String> {
++    let path = std::path::Path::new(node);
++    let mut out = Vec::new();
++    if objload::HERE.import_records() && path.is_dir() {
++        let mut files = Vec::new();
++        for entry in std::fs::read_dir(path).map_err(|e| e.to_string())? {
++            let p = entry.map_err(|e| e.to_string())?.path();
++            if p.extension().is_some_and(|x| x == "list") {
++                // `deps.list` of the wrapper: the rlibs of a program's or a node's closure.
++                let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
++                files.extend(text.lines().filter(|l| !l.is_empty()).map(std::path::PathBuf::from));
++            } else {
++                files.push(p);
++            }
++        }
++        // r13/W: the records alone, not the objects and not the metadata.
++        files.retain(|p| p.extension().is_some_and(|x| x == "rlib" || x == "lib"));
++        out = objload::archive::read_files(&files, false, true)?.imports;
++    }
++    Ok(out)
++}
++
++pub(crate) fn libraries(list: &str, node: &str) -> Result<objload::Libraries, String> {
+     let names: Vec<&str> = if list == "-" { Vec::new() } else { list.split(',').collect() };
+-    objload::Libraries::open(&names, records).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
++    objload::Libraries::open(&names, &import_records(node)?).map_err(|e| format!("REFUSED: the grant's libraries: {e}"))
+ }
+ 
+ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<String, String> {
+@@ -453,13 +352,12 @@ fn sys(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Result<Str
+     let input = inputs(input)?;
+     let rt = runtime(rt)?;
+     rt_call(&rt, "probe_rt_quiet");
+-    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
+-    let files = bundle.objects;
++    let files = read(node)?;
+     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+     // r7/G: the libraries live as long as the call: the checked loaders open only what they name.
+     let granted;
+     let loaded = if grant.has(Class::System) {
+-        granted = match libraries(libs, &bundle.imports) {
++        granted = match libraries(libs, node) {
+             Ok(libs) => libs,
+             Err(why) => return Ok(why),
+         };
+@@ -486,11 +384,10 @@ fn loadtime(libs: &str, grant: &str, rt: &str, node: &str, input: &str) -> Resul
+     let rt = runtime(rt)?;
+     rt_call(&rt, "probe_rt_quiet");
+     objload::profile::start();
+-    let bundle = crate::probe::bundle(node, grant.has(Class::System))?;
+-    objload::profile::lap("read");
+-    let granted = if grant.has(Class::System) { Some(libraries(libs, &bundle.imports)?) } else { None };
++    let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
+     objload::profile::lap("libraries");
+-    let files = bundle.objects;
++    let files = crate::probe::read(node)?;
++    objload::profile::lap("read");
+     let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+     let loaded = match &granted {
+         Some(libraries) => objload::load_granted(&slices, &rt, grant, libraries),
+@@ -536,11 +433,9 @@ fn loadtwice(libs: &str, grant: &str, rt: &str, node: &str, input: &str, rt2: &s
+         let rt = if round == 1 { second.as_ref().unwrap_or(&first) } else { &first };
+         let cpu = thread_cpu();
+         objload::profile::start();
+-        let paths = crate::probe::inputs(node)?;
+-        // A memo that is used reads no object: the import records alone, for the libraries.
+-        let records = if grant.has(Class::System) && objload::HERE.import_records() { objload::archive::read_files(&paths, false, true)?.imports } else { Vec::new() };
+-        let granted = if grant.has(Class::System) { Some(libraries(libs, &records)?) } else { None };
++        let granted = if grant.has(Class::System) { Some(libraries(libs, node)?) } else { None };
+         objload::profile::lap("libraries");
++        let paths = crate::probe::inputs(node)?;
+         let key = objload::cache::Memo::key(&paths, rt, grant, libs, std::time::SystemTime::now())?;
+         objload::profile::lap("key");
+         let (linked, said) = match key.as_deref().and_then(|k| memo.get(k, grant)) {
+@@ -743,7 +638,7 @@ fn cdylib(file: &str, input: &str) -> Result<String, String> {
+ 
+ // ---- r8/J begin: what binds is what the grant names; every allowed name has an address ----
+ fn binds(list: &str, names: &str) -> Result<String, String> {
+-    let libs = match libraries(list, &[]) {
++    let libs = match libraries(list, "-") {
+         Ok(libs) => libs,
+         Err(why) => return Ok(why),
+     };
+@@ -754,7 +649,7 @@ fn binds(list: &str, names: &str) -> Result<String, String> {
+ /// while that grant lives. The process keeps each library it opened in one table; a grant
+ /// still binds from the libraries it names alone.
+ fn binds_after(first: &str, list: &str, names: &str) -> Result<String, String> {
+-    let _other = match libraries(first, &[]) {
++    let _other = match libraries(first, "-") {
+         Ok(libs) => libs,
+         Err(why) => return Ok(why),
+     };
+@@ -771,7 +666,7 @@ fn twice(node: &str) -> Result<String, String> {
+     impl objload::link::Host for Made {
+         fn find(&mut self, name: &str) -> Option<(u64, bool)> {
+             self.0 += 64;
+-            Some((self.0, objload::rust_symbol(name) || name == objload::plan::BRIDGE_FN || name.starts_with("goofi_rt_")))
++            Some((self.0, objload::rust_symbol(name) || name == objload::plan::BRIDGE_FN))
+         }
+         fn tls_entry(&mut self) -> Option<u64> {
+             self.0 += 64;
+diff --git a/win/host/src/main.rs b/win/host/src/main.rs
+index 9ea7c81..3c31d37 100644
+--- a/win/host/src/main.rs
++++ b/win/host/src/main.rs
+@@ -89,7 +89,7 @@ fn main() {
+         ["bench-child", ref rest @ ..] => bench::child(rest),
+         ["wrap", ..] => wrap::run(&args[1..]),
+         ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+-        ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "reloads" | "held" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "binds-after" | "twice" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
++        ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "binds-after" | "twice" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
+     };
+     match answer {
+@@ -183,12 +183,6 @@ mod probe {
+         Ok(objload::archive::read_files(files, true, false)?.objects)
+     }
+ 
+-    /// r14/A: the objects of the node at `path` and, where the system binds by them and `records`
+-    /// asks for them, the import records of its archives, in one walk of each archive.
+-    pub(crate) fn bundle(path: &str, records: bool) -> Result<objload::archive::Bundle, String> {
+-        objload::archive::read_files(&inputs(path)?, true, records && objload::HERE.import_records())
+-    }
+-
+     fn link(rt: &str, node: &str, unwind: bool) -> Result<(objload::Runtime, objload::Image, String), String> {
+         let rt = objload::Runtime::open(&[rt]).map_err(|e| format!("the runtime library: {e}"))?;
+         let files = read(node)?;
+diff --git a/win/node/Hold.rs b/win/node/Hold.rs
+deleted file mode 100644
+index f0981c9..0000000
+--- a/win/node/Hold.rs
++++ /dev/null
+@@ -1,75 +0,0 @@
+-//! r14/A: a node for the holds of the runtime library. Its thread-local values have destructors
+-//! that count into the SDK's counters, which outlive the image:
+-//! - counter 0: a destructor ran on the thread that owns its value; counter 1: on another one;
+-//! - counter 2: the destructor of a value made inside another destructor of this image;
+-//! - counter 3: what a thread of the image says after the host let it go (42: its code and its
+-//!   data are still mapped); counter 5: the host lets the thread go.
+-//! The first input value selects what one call does.
+-use probe_sdk::{tally, Node};
+-use std::cell::{Cell, RefCell};
+-use std::thread::ThreadId;
+-
+-/// A value that knows its thread.
+-struct Owned {
+-    owner: ThreadId,
+-    /// Touch `LATE` in the destructor: a value of this image made inside a destructor.
+-    late: bool,
+-}
+-
+-impl Drop for Owned {
+-    fn drop(&mut self) {
+-        tally::add(if std::thread::current().id() == self.owner { 0 } else { 1 }, 1);
+-        if self.late {
+-            LATE.with(|l| l.0.set(l.0.get() + 1));
+-        }
+-    }
+-}
+-
+-struct Late(Cell<u32>, ThreadId);
+-
+-impl Drop for Late {
+-    fn drop(&mut self) {
+-        tally::add(if std::thread::current().id() == self.1 { 2 } else { 1 }, 1);
+-    }
+-}
+-
+-thread_local! {
+-    static OWNED: RefCell<Option<Owned>> = const { RefCell::new(None) };
+-    static LATE: Late = Late(Cell::new(0), std::thread::current().id());
+-}
+-
+-/// Data of the image that the thread reads after the host let it go.
+-static ANSWER: [u64; 3] = [40, 1, 1];
+-
+-fn own(late: bool) {
+-    OWNED.with(|o| *o.borrow_mut() = Some(Owned { owner: std::thread::current().id(), late }));
+-}
+-
+-#[derive(Default)]
+-pub struct Hold;
+-
+-impl Node for Hold {
+-    fn process(&mut self, input: &[f32]) -> Vec<f32> {
+-        match input.first().copied().unwrap_or(0.0) as u32 {
+-            // A value of this thread, with a destructor; with input [0, 1] its destructor makes
+-            // a value of `LATE`.
+-            0 => {
+-                own(input.get(1).is_some_and(|l| *l == 1.0));
+-                vec![tally::get(0) as f32, tally::get(1) as f32, tally::get(2) as f32]
+-            }
+-            // A thread that outlives the call: it waits for the host, then owns a value and
+-            // answers from the image's code and data.
+-            1 => {
+-                std::thread::spawn(|| {
+-                    while tally::get(5) == 0 {
+-                        std::thread::sleep(std::time::Duration::from_millis(1));
+-                    }
+-                    own(true);
+-                    tally::add(3, ANSWER.iter().sum());
+-                });
+-                vec![]
+-            }
+-            _ => vec![tally::get(0) as f32, tally::get(1) as f32, tally::get(2) as f32, tally::get(3) as f32],
+-        }
+-    }
+-}
+diff --git a/win/node/hold_wrap.rs b/win/node/hold_wrap.rs
+deleted file mode 100644
+index b92270f..0000000
+--- a/win/node/hold_wrap.rs
++++ /dev/null
+@@ -1,13 +0,0 @@
+-#[forbid(unsafe_code)]
+-#[path = "Hold.rs"]
+-mod node;
+-probe_sdk::export!(node::Hold);
+-
+-// The build tag of the runtime library this object was compiled for (see probe_rt): a link
+-// against another build is refused by name, before any code of the object runs.
+-extern "C" {
+-    #[link_name = "probe_rt_tag_BUILD"]
+-    static RT_TAG: u8;
+-}
+-#[used]
+-static RT_TAG_REF: &u8 = unsafe { &RT_TAG };
+diff --git a/win/parity/src/main.rs b/win/parity/src/main.rs
+index 7581e0c..ec752de 100644
+--- a/win/parity/src/main.rs
++++ b/win/parity/src/main.rs
+@@ -515,7 +515,7 @@ impl Parity {
+         let libs = system_library();
+ 
+         // ---- The nodes with no crate of their own ----
+-        let plain: [(&str, &str, &str, &[&str]); 12] = [
++        let plain: [(&str, &str, &str, &[&str]); 10] = [
+             ("probe", "win/node/probe_wrap.rs", "probe", &[]),
+             ("probestale", "win/node/probestale_wrap.rs", "probestale", &[]),
+             ("probestatic", "win/node/probestatic_wrap.rs", "probestatic", &[]),
+@@ -526,8 +526,6 @@ impl Parity {
+             ("tls", "win/node/probetlsnative_wrap.rs", "probetlsnative", &[]),
+             ("tls-emu", "win/node/probetlsnative_wrap.rs", "probetlsnative", &["-Z", "tls-model=emulated"]),
+             ("edit-a", "win/node/edit_wrap.rs", "edit", &[]),
+-            ("hold", "win/node/hold_wrap.rs", "hold", &[]),
+-            ("hold-emu", "win/node/hold_wrap.rs", "hold", &["-Z", "tls-model=emulated"]),
+         ];
+         for (name, wrapper, krate, more) in plain {
+             self.node(name, wrapper, krate, more);
+@@ -552,15 +550,6 @@ impl Parity {
+         // node's own): that image must stay for the exit of a thread that used it.
+         self.case("again.plain an image dropped under a thread that used its thread-local", Kind::Plain, &["again", rt, &self.dir("probetls")]);
+         self.case("again.destructor an image with a thread-local destructor stays", Kind::Plain, &["again", rt, &self.dir("probetls-drop")]);
+-        // r14/A: the holds of the runtime. An image goes when no code of it can run: 1500 edits of
+-        // a node with a thread-local destructor, called on this thread and on a thread that lives
+-        // through them, leave no image; each destructor ran once, on its own thread, and a value
+-        // made in a destructor was destroyed too. A thread of the node keeps its image mapped.
+-        for (name, node) in [("tls", "tls"), ("tls-emu", "tls-emu"), ("hold", "hold"), ("hold-emu", "hold-emu")] {
+-            self.case(&format!("holds.reloads.{name} 1500 edits"), Kind::Plain, &["reloads", rt, &self.dir(node), "1500"]);
+-        }
+-        self.case("holds.thread an image stays while a thread it started runs", Kind::Plain, &["held", rt, &self.dir("hold")]);
+-        self.case("holds.thread-emu", Kind::Plain, &["held", rt, &self.dir("hold-emu")]);
+         self.case("reload.edit", Kind::Plain, &["reload", rt, &self.dir("edit-a"), &self.dir("edit-b")]);
+         self.case("reload.same-12", Kind::Rss, &["rss", rt, &self.dir("edit-a"), "12"]);
+         self.case("reload.thread-12", Kind::Rss, &["rss", rt, &self.dir("probe"), "12"]);
+diff --git a/win/rt/Cargo.toml b/win/rt/Cargo.toml
+index d608847..dca79b3 100644
+--- a/win/rt/Cargo.toml
++++ b/win/rt/Cargo.toml
+@@ -11,10 +11,8 @@ crate-type = ["dylib"]
+ probe_sdk = { path = "../sdk" }
+ 
+ [features]
++# Count the threads each image starts (std's spawn hook, unstable: build with RUSTC_BOOTSTRAP=1).
++counted-threads = []
+ # The stdio functions C objects of the MinGW ABI name on Windows (`fprintf`): C-variadic
+ # functions, unstable: build with RUSTC_BOOTSTRAP=1.
+ c-glue = []
+-# The runtime library with goofi's SDK in place of the probe's: only the manifest that
+-# `win/sac-fragment.ps1` and `bench/bench.sh` write turns it on, with goofi's crates as its
+-# dependencies.
+-goofi = []
+diff --git a/win/rt/src/emutls.rs b/win/rt/src/emutls.rs
+index c6cdae4..4ca5a6f 100644
+--- a/win/rt/src/emutls.rs
++++ b/win/rt/src/emutls.rs
+@@ -3,17 +3,16 @@
+ //! in the object's writable data; its storage for one thread is made at the first use on that
+ //! thread and freed when that thread ends.
+ //!
+-//! Order at thread exit. A thread's blocks are kept in its record of `hook::holds`, and its guard
+-//! frees them after it ran every destructor of a node value of the thread, so every node
+-//! variable's destructor runs while its block is still alive.
++//! Order at thread exit. A `thread_local!` of a node with a destructor registers that destructor
++//! with this library's std at its first use, AFTER it asked here for its address. The list of
++//! this thread's blocks is itself a thread-local of this library with a destructor, registered
++//! at the thread's first call here, so before any node variable's. std runs a thread's
++//! destructors last-registered first (`sys::thread_local::destructors::list::run` pops; glibc's
++//! `__call_tls_dtors` walks its list from the newest), so every node variable's destructor runs
++//! while its block is still alive, and the blocks are freed after the last of them.
+ //!
+-//! A first use after the guard ran (a destructor run later by another mechanism) gets a block
+-//! that is never freed: at most one for each (thread, variable) so used.
+-//!
+-//! A slot goes back when the image of its variable goes (`hook::holds`): then every destructor
+-//! of the image's values has run, and the block a thread still keeps for the slot is dead. The
+-//! slot word in the control record holds the slot and the round in which the slot was given; a
+-//! thread's block of an earlier round is freed and made again from the new image's bytes.
++//! A first use after this thread's list is gone (a destructor run later by another mechanism)
++//! gets a block that is never freed: at most one for each (thread, variable) so used.
+ //!
+ //! A bridge. On ELF and Mach-O an emulated-TLS object also names std's own thread-locals as
+ //! control records (`__emutls_v.<std symbol>`), and this library's std uses native TLS. The node
+@@ -23,10 +22,10 @@
+ //! TLV descriptor on Mach-O, whose thunk has that form.
+ 
+ use std::alloc::{alloc, alloc_zeroed, dealloc, handle_alloc_error, Layout};
++use std::cell::RefCell;
+ use std::sync::atomic::{AtomicUsize, Ordering};
+-use std::sync::Mutex;
+ 
+-/// `__emutls_control` of LLVM: size, alignment, a slot word (0 until the first use), and the
++/// `__emutls_control` of LLVM: size, alignment, a slot number (0 until the first use), and the
+ /// initial bytes (null for zeroes).
+ #[repr(C)]
+ pub struct Control {
+@@ -39,33 +38,25 @@ pub struct Control {
+ /// What a bridge record starts with: a function given the record.
+ type Bridge = unsafe extern "C" fn(*const u8) -> *mut u8;
+ 
+-/// A slot word: the slot, counted from 1, in the low half; the round in the high half.
+-const ROUND: u32 = usize::BITS / 2;
+-
+-/// The slots: how many were ever made, and the free ones with their next round.
+-struct Slots {
+-    made: usize,
+-    free: Vec<usize>,
+-}
++/// Slot numbers are never reused: a thread may still hold the block of an unloaded node.
++static SLOTS: AtomicUsize = AtomicUsize::new(0);
+ 
+-static SLOTS: Mutex<Slots> = Mutex::new(Slots { made: 0, free: Vec::new() });
++/// This thread's blocks, by slot number, with the layout each was made with.
++struct Blocks(Vec<(*mut u8, Layout)>);
+ 
+-/// A slot word for a variable, a new slot or a free one in its next round.
+-fn take_slot() -> usize {
+-    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+-    match slots.free.pop() {
+-        Some(word) => word,
+-        None => {
+-            slots.made += 1;
+-            slots.made
++impl Drop for Blocks {
++    fn drop(&mut self) {
++        for (block, layout) in self.0.drain(..) {
++            if !block.is_null() {
++                // SAFETY: made by `make` with this layout, and no node destructor runs after this.
++                unsafe { dealloc(block, layout) };
++            }
+         }
+     }
+ }
+ 
+-/// The slots of an image that went: each comes back in its next round.
+-pub(crate) fn give_back(words: &[usize]) {
+-    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+-    slots.free.extend(words.iter().map(|w| w.wrapping_add(1 << ROUND)));
++thread_local! {
++    static BLOCKS: RefCell<Blocks> = const { RefCell::new(Blocks(Vec::new())) };
+ }
+ 
+ /// A block for `control`, filled from its initial bytes.
+@@ -81,33 +72,6 @@ unsafe fn make(control: &Control) -> (*mut u8, Layout) {
+     (block, layout)
+ }
+ 
+-/// The slot word of `control`, given at its first use on any thread. A variable of an image
+-/// takes the image's slots, which go back with it.
+-fn slot(control: &Control) -> usize {
+-    let word = control.slot.load(Ordering::Acquire);
+-    if word != 0 {
+-        return word;
+-    }
+-    let fresh = take_slot();
+-    match control.slot.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
+-        Ok(_) => {
+-            if let Some(image) = crate::hook::holds::find_data(control as *const Control as usize) {
+-                image.slots.lock().unwrap_or_else(|e| e.into_inner()).push(fresh);
+-            }
+-            fresh
+-        }
+-        Err(taken) => {
+-            give_back_now(fresh);
+-            taken
+-        }
+-    }
+-}
+-
+-/// A slot word that lost the race to another thread: free again in the same round.
+-fn give_back_now(word: usize) {
+-    SLOTS.lock().unwrap_or_else(|e| e.into_inner()).free.push(word);
+-}
+-
+ /// # Safety
+ /// `control` is the control record LLVM made for one thread-local variable.
+ #[no_mangle]
+@@ -117,22 +81,25 @@ pub unsafe extern "C" fn __emutls_get_address(control: *const Control) -> *mut u
+         let record = control.initial;
+         return (*(record as *const Bridge))(record);
+     }
+-    let word = slot(control);
+-    let at = (word & ((1 << ROUND) - 1)) - 1;
+-    // The guard ran: this thread is past its last destructor.
+-    let Some(here) = crate::hook::here() else { return make(control).0 };
+-    let blocks = &mut (*here).blocks;
+-    if blocks.len() <= at {
+-        blocks.resize(at + 1, (std::ptr::null_mut(), Layout::new::<u8>(), 0));
++    let mut slot = control.slot.load(Ordering::Acquire);
++    if slot == 0 {
++        let fresh = SLOTS.fetch_add(1, Ordering::Relaxed) + 1;
++        slot = match control.slot.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
++            Ok(_) => fresh,
++            Err(taken) => taken,
++        };
+     }
+-    let (block, layout, made_for) = &mut blocks[at];
+-    if *made_for != word || block.is_null() {
+-        if !block.is_null() {
+-            // SAFETY: a block of an image that went, made with this layout.
+-            dealloc(*block, *layout);
++    let found = BLOCKS.try_with(|blocks| {
++        let mut blocks = blocks.borrow_mut();
++        let list = &mut blocks.0;
++        if list.len() < slot {
++            list.resize(slot, (std::ptr::null_mut(), Layout::new::<u8>()));
+         }
+-        (*block, *layout) = make(control);
+-        *made_for = word;
+-    }
+-    *block
++        if list[slot - 1].0.is_null() {
++            list[slot - 1] = make(control);
++        }
++        list[slot - 1].0
++    });
++    // The list is gone: this thread is past its last destructor.
++    found.unwrap_or_else(|_| make(control).0)
+ }
+diff --git a/win/rt/src/hook.rs b/win/rt/src/hook.rs
+index 08e08f7..c064345 100644
+--- a/win/rt/src/hook.rs
++++ b/win/rt/src/hook.rs
+@@ -5,15 +5,14 @@
+ //!   `set_hook` (class `hooks`, which no grant holds); this module installs the one hook. Quiet:
+ //!   a node's panic is the answer of its call. Traced: the message and every frame, the frames of
+ //!   node code named by the host's symbolizer (`objload::trace`), which knows the images.
+-//! - The holds on each image ([`holds`]): the ways code of an image can still run after the
+-//!   loader dropped it, and the one moment the image goes.
++//! - The threads of each image (feature `counted-threads`): a spawn hook finds the image whose
++//!   code asked for the thread and counts the thread until it has ended, so the loader can unmap
++//!   an image whose threads were all joined instead of keeping it for the life of the process.
+ 
+ use std::panic::PanicHookInfo;
+ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::Once;
+ 
+-pub use holds::here;
+-
+ /// Names an instruction address of node code: writes at most `cap` bytes, answers the length.
+ pub type Symbolizer = unsafe extern "C" fn(ip: usize, buf: *mut u8, cap: usize) -> usize;
+ 
+@@ -74,500 +73,78 @@ fn name(ip: usize) -> String {
+     crate::os::system_name(ip).unwrap_or_else(|| "<unknown>".into())
+ }
+ 
++/// The images whose threads are counted, and the spawn hook that counts them.
++#[cfg(feature = "counted-threads")]
++mod threads {
++    use std::cell::RefCell;
++    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++    use std::sync::{Arc, Mutex, Once};
+ 
+-/// The holds on the images of node code: an image is unmapped when no code of it can run.
+-///
+-/// Code of an image runs after the loader dropped the image for three reasons alone, each a
+-/// name of std the image binds (`objload::holds` binds it to this module in place of std's):
+-/// - a thread the image started has not ended: `std::sys::thread::<system>::Thread::new` on the
+-///   starting thread ([`goofi_rt_thread_start`]), `ChildSpawnHooks::inherit_and_run` as the
+-///   first call of the new thread ([`goofi_rt_thread_enter`]);
+-/// - a thread holds a value of the image's `thread_local!` whose destructor is code of the image:
+-///   `std::sys::thread_local::destructors::<system>::register` ([`goofi_rt_tls_register`]);
+-/// - the panic hook is a closure of the image: the gate refuses `set_hook` (class `hooks`), and
+-///   an image loaded past the gate is pinned for it (`objload::outlives`).
+-///
+-/// A thread runs the destructors of its own values here, never another thread's: at its exit
+-/// (the one guard of this module, a thread-local of this library), and at [`goofi_rt_drain`],
+-/// which the host calls on its thread where no code of a node is on the stack. A drain runs the
+-/// values of dropped images alone.
+-pub mod holds {
+-    use std::alloc::Layout;
+-    use std::cell::Cell;
+-    use std::sync::atomic::{AtomicUsize, Ordering};
+-    use std::sync::{Arc, Mutex, RwLock};
+-
+-    /// What the loader runs when the last hold on a dropped image goes: it unmaps the image.
+-    pub type Release = unsafe extern "C" fn(ctx: usize);
+-
+-    /// The destructor std registers for a value of a `thread_local!`.
+-    pub type Dtor = unsafe extern "C" fn(*mut u8);
+-
+-    /// One image of node code.
+-    pub struct Image {
++    struct Image {
++        id: u64,
+         base: usize,
+-        end: usize,
+-        /// The image's writable data, where an emulated-TLS control record lies (the code's
+-        /// mapping on every system but macOS, where the data is a mapping of its own).
+-        data: (usize, usize),
+-        /// INVARIANT: two for each hold, plus one when the loader dropped the image. A hold is a
+-        /// thread the image started that has not run its last destructor, or a value of the
+-        /// image's thread-locals on some thread whose destructor has not run. Only code of the
+-        /// image takes a hold, so a hold is taken while the image is mapped. The image is
+-        /// unmapped once, when this word goes to one: by [`goofi_rt_image_drop`] when no hold
+-        /// is left, else by the hold that goes last. Then no thread it started runs and every
+-        /// destructor of its values has run, and no code of it can run any more.
+-        word: AtomicUsize,
+-        release: Mutex<Option<(Release, usize)>>,
+-        /// The emulated-TLS slots of the image's variables (`crate::emutls`): free again when the
+-        /// image goes.
+-        pub(crate) slots: Mutex<Vec<usize>>,
+-    }
+-
+-    impl Image {
+-        fn hold(&self) {
+-            self.word.fetch_add(2, Ordering::Relaxed);
+-        }
+-
+-        fn put(self: &Arc<Image>) {
+-            if self.word.fetch_sub(2, Ordering::AcqRel) == 3 {
+-                self.end();
+-            }
+-        }
+-
+-        fn dropped(&self) -> bool {
+-            self.word.load(Ordering::Acquire) & 1 == 1
+-        }
+-
+-        /// The image goes: out of the table first, so that no later lookup finds an address
+-        /// that another image may get, then its slots, then the loader's release.
+-        fn end(&self) {
+-            IMAGES.write().unwrap_or_else(|e| e.into_inner()).retain(|i| i.base != self.base);
+-            crate::emutls::give_back(&std::mem::take(&mut *self.slots.lock().unwrap_or_else(|e| e.into_inner())));
+-            let release = self.release.lock().unwrap_or_else(|e| e.into_inner()).take();
+-            if let Some((release, ctx)) = release {
+-                // SAFETY: the loader's release of this image, given with the drop.
+-                unsafe { release(ctx) };
+-            }
+-        }
+-    }
+-
+-    /// The images not yet ended, by their base.
+-    static IMAGES: RwLock<Vec<Arc<Image>>> = RwLock::new(Vec::new());
+-
+-    /// The image whose code is at `addr`.
+-    pub(crate) fn find(addr: usize) -> Option<Arc<Image>> {
+-        let images = IMAGES.read().unwrap_or_else(|e| e.into_inner());
+-        let i = images.partition_point(|i| i.base <= addr);
+-        images[..i].last().filter(|i| addr < i.end).cloned()
+-    }
+-
+-    /// The image whose writable data holds `addr`.
+-    pub(crate) fn find_data(addr: usize) -> Option<Arc<Image>> {
+-        IMAGES.read().unwrap_or_else(|e| e.into_inner()).iter().find(|i| addr >= i.data.0 && addr - i.data.0 < i.data.1).cloned()
+-    }
+-
+-    /// A new image: its code at `base..base + len`, its writable data at `data..data + data_len`.
+-    /// The answer is the loader's handle of it, for [`goofi_rt_image_drop`].
+-    #[no_mangle]
+-    pub extern "C" fn goofi_rt_image_add(base: usize, len: usize, data: usize, data_len: usize) -> *const Image {
+-        let image = Arc::new(Image { base, end: base + len, data: (data, data_len), word: AtomicUsize::new(0), release: Mutex::new(None), slots: Mutex::new(Vec::new()) });
+-        let mut images = IMAGES.write().unwrap_or_else(|e| e.into_inner());
+-        let at = images.partition_point(|i| i.base < base);
+-        images.insert(at, image.clone());
+-        Arc::into_raw(image)
+-    }
+-
+-    /// The loader dropped the image. True: no hold is left, and the caller unmaps it now. False:
+-    /// the hold that goes last calls `release(ctx)`, on its own thread.
+-    ///
+-    /// # Safety
+-    /// `image` is a handle of [`goofi_rt_image_add`], given here once.
+-    #[no_mangle]
+-    pub unsafe extern "C" fn goofi_rt_image_drop(image: *const Image, release: Release, ctx: usize) -> bool {
+-        let image = Arc::from_raw(image);
+-        *image.release.lock().unwrap_or_else(|e| e.into_inner()) = Some((release, ctx));
+-        if image.word.fetch_or(1, Ordering::AcqRel) != 0 {
+-            return false;
+-        }
+-        image.release.lock().unwrap_or_else(|e| e.into_inner()).take();
+-        image.end();
+-        true
+-    }
+-
+-    /// The holds on an image now.
+-    ///
+-    /// # Safety
+-    /// `image` is a handle of [`goofi_rt_image_add`] not yet given to [`goofi_rt_image_drop`].
+-    #[no_mangle]
+-    pub unsafe extern "C" fn goofi_rt_image_holds(image: *const Image) -> usize {
+-        (*image).word.load(Ordering::Acquire) >> 1
+-    }
+-
+-    /// The dropped images that something still holds: a thread they started that runs, or a
+-    /// value of theirs on a thread that has not drained or ended.
+-    #[no_mangle]
+-    pub extern "C" fn goofi_rt_images_held() -> usize {
+-        IMAGES.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|i| i.dropped()).count()
+-    }
+-
+-    /// One thing of one thread that holds an image: a value and its destructor, or (none) the
+-    /// thread itself, which the image started.
+-    struct Entry {
+-        image: Arc<Image>,
+-        value: Option<(*mut u8, Dtor)>,
++        len: usize,
++        live: Arc<AtomicUsize>,
+     }
+ 
+-    /// What a thread keeps here: its holds, newest last, and its emulated-TLS blocks.
+-    #[derive(Default)]
+-    pub struct Here {
+-        entries: Vec<Entry>,
+-        /// By slot: the block, its layout, and the slot word it was made for.
+-        pub(crate) blocks: Vec<(*mut u8, Layout, usize)>,
+-    }
+-
+-    /// The thread ran its guard: what it registers from now on is not destroyed (std leaks a
+-    /// value registered so late too).
+-    const GONE: *mut Here = std::ptr::dangling_mut();
+-
+-    std::thread_local! {
+-        /// A plain pointer, with no destructor of its own: the guard frees it.
+-        static HERE: Cell<*mut Here> = const { Cell::new(std::ptr::null_mut()) };
+-        static GUARD: Guard = const { Guard };
+-    }
++    static IMAGES: Mutex<Vec<Image>> = Mutex::new(Vec::new());
++    static NEXT: AtomicU64 = AtomicU64::new(1);
+ 
+-    struct Guard;
++    /// A thread of an image: counted from its spawn until its thread-locals are destroyed, the
++    /// last thing a thread does (this guard is registered before any of the node's own).
++    struct Guard(Arc<AtomicUsize>);
+ 
+     impl Drop for Guard {
+         fn drop(&mut self) {
+-            let here = HERE.get();
+-            if here.is_null() || here == GONE {
+-                return;
+-            }
+-            // Newest first. A destructor may register a value (of its image or another): it
+-            // joins the list and runs in turn.
+-            // SAFETY: this thread's record; no reference to it lives across a destructor.
+-            while let Some(entry) = unsafe { (*here).entries.pop() } {
+-                run(entry);
+-            }
+-            HERE.set(GONE);
+-            // SAFETY: made by `here`, and no destructor runs after this.
+-            let here = unsafe { Box::from_raw(here) };
+-            for (block, layout, _) in &here.blocks {
+-                if !block.is_null() {
+-                    // SAFETY: made by `emutls` with this layout.
+-                    unsafe { std::alloc::dealloc(*block, *layout) };
+-                }
+-            }
++            self.0.fetch_sub(1, Ordering::SeqCst);
+         }
+     }
+ 
+-    fn run(entry: Entry) {
+-        if let Some((value, dtor)) = entry.value {
+-            // SAFETY: std's destructor of a value of this thread, registered once, run once,
+-            // while its image holds. It cannot unwind: std aborts on a destructor that panics.
+-            unsafe { dtor(value) };
+-        }
+-        entry.image.put();
++    thread_local! {
++        static GUARDS: RefCell<Vec<Guard>> = const { RefCell::new(Vec::new()) };
+     }
+ 
+-    /// The calling thread's record, made at its first use with the guard that ends it. None
+-    /// after the guard ran.
+-    pub fn here() -> Option<*mut Here> {
+-        let here = HERE.get();
+-        if here == GONE {
+-            return None;
+-        }
+-        if !here.is_null() {
+-            return Some(here);
+-        }
+-        GUARD.try_with(|_| ()).ok()?;
+-        let here = Box::into_raw(Box::<Here>::default());
+-        HERE.set(here);
+-        Some(here)
++    /// The image whose code is on the spawning thread's stack, with its count raised.
++    fn owner() -> Option<Arc<AtomicUsize>> {
++        let images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
++        let mut found = None;
++        crate::os::frames(&mut |ip| {
++            found = images.iter().find(|i| ip >= i.base && ip < i.base + i.len).map(|i| i.live.clone());
++            found.is_none()
++        });
++        found.inspect(|live| {
++            live.fetch_add(1, Ordering::SeqCst);
++        })
+     }
+ 
+-    /// What a node's `thread_local!` calls in place of std's `destructors::register`: the same
+-    /// signature, so the same ABI. The value is this thread's, and so is the run of `dtor`.
+-    ///
+-    /// # Safety
+-    /// std's contract of `register`.
++    /// Count the threads that code in `base..base+len` starts. The spawn hook is std's, and it is
++    /// inherited: it covers threads spawned by the thread that first calls this and by theirs.
+     #[no_mangle]
+-    pub unsafe fn goofi_rt_tls_register(value: *mut u8, dtor: Dtor) {
+-        let Some(image) = find(dtor as usize) else {
+-            eprintln!("goofi: a thread-local destructor at {:#x} is in no image", dtor as usize);
+-            std::process::abort();
+-        };
+-        if let Some(here) = here() {
+-            image.hold();
+-            (*here).entries.push(Entry { image, value: Some((value, dtor)) });
+-        }
++    pub extern "C" fn goofi_rt_image_add(base: usize, len: usize) -> u64 {
++        static HOOK: Once = Once::new();
++        HOOK.call_once(|| {
++            std::thread::add_spawn_hook(|_| {
++                let owner = owner();
++                move || {
++                    if let Some(live) = owner {
++                        GUARDS.with(|g| g.borrow_mut().push(Guard(live)));
++                    }
++                }
++            })
++        });
++        let id = NEXT.fetch_add(1, Ordering::SeqCst);
++        IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(Image { id, base, len, live: Arc::new(AtomicUsize::new(0)) });
++        id
+     }
+ 
+-    /// Run the calling thread's destructors of dropped images, newest first. The host calls it
+-    /// where no code of a node is on this thread's stack.
++    /// The threads of image `id` that have not ended.
+     #[no_mangle]
+-    pub extern "C" fn goofi_rt_drain() {
+-        let here = HERE.get();
+-        if here.is_null() || here == GONE {
+-            return;
+-        }
+-        loop {
+-            // SAFETY: this thread's record; the borrow ends before the destructor runs.
+-            let entries = unsafe { &mut (*here).entries };
+-            let Some(i) = entries.iter().rposition(|e| e.value.is_some() && e.image.dropped()) else { break };
+-            let entry = entries.remove(i);
+-            run(entry);
+-        }
++    pub extern "C" fn goofi_rt_image_live(id: u64) -> usize {
++        IMAGES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|i| i.id == id).map_or(0, |i| i.live.load(Ordering::SeqCst))
+     }
+ 
+-    /// std's own `Thread::new` and `inherit_and_run`, which the forwards call after their hold.
+-    static REAL: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+-
+-    /// `which`: 0 the start, 1 the enter. The loader gives std's own function `real` that an
+-    /// image names, and binds the image to the answer: this module's forward. 0: `real` is not
+-    /// the function given before.
+     #[no_mangle]
+-    pub extern "C" fn goofi_rt_forward(which: usize, real: usize) -> usize {
+-        let Some(slot) = REAL.get(which) else { return 0 };
+-        match slot.compare_exchange(0, real, Ordering::AcqRel, Ordering::Acquire) {
+-            Ok(_) => {}
+-            Err(was) if was == real => {}
+-            Err(_) => return 0,
+-        }
+-        [goofi_rt_thread_start as *const () as usize, goofi_rt_thread_enter as *const () as usize][which]
+-    }
+-
+-    fn real(which: usize) -> usize {
+-        match REAL[which].load(Ordering::Acquire) {
+-            0 => std::process::abort(),
+-            f => f,
+-        }
+-    }
+-
+-    /// The image whose code called, or an abort: a forward is bound for images alone.
+-    fn caller(back: usize) -> Arc<Image> {
+-        find(back).unwrap_or_else(|| {
+-            eprintln!("goofi: a thread start from {back:#x}, in no image");
+-            std::process::abort()
+-        })
+-    }
+-
+-    /// Before std starts a thread for an image: the image holds one more, which the new thread
+-    /// takes over at its enter.
+-    pub(crate) extern "C" fn on_start(back: usize) -> usize {
+-        caller(back).hold();
+-        real(0)
+-    }
+-
+-    /// The new thread's first call into std: it keeps the hold of its start until its guard ran
+-    /// every destructor of this thread.
+-    pub(crate) extern "C" fn on_enter(back: usize) -> usize {
+-        let image = caller(back);
+-        // A new thread has its record: no guard ran on it yet.
+-        if let Some(here) = here() {
+-            // SAFETY: this thread's record.
+-            unsafe { (*here).entries.push(Entry { image, value: None }) };
+-        }
+-        real(1)
+-    }
+-
+-    pub use crate::os::{goofi_rt_thread_enter, goofi_rt_thread_start};
+-
+-    #[cfg(test)]
+-    mod tests {
+-        use super::*;
+-        use std::sync::atomic::AtomicBool;
+-        use std::sync::mpsc;
+-
+-        /// What the fixtures' destructors saw: (runs on the owning thread, runs on another).
+-        static RUNS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+-        /// The tests share the counters: one at a time.
+-        static ONE: Mutex<()> = Mutex::new(());
+-
+-        /// A value of a thread: the thread it was made on, and whether its destructor makes
+-        /// another value of the same image.
+-        struct Value {
+-            owner: std::thread::ThreadId,
+-            again: bool,
+-            image: usize,
+-        }
+-
+-        /// The destructor of a fixture's value: counts, and makes a value inside itself when
+-        /// asked. The "image" is this function's first byte.
+-        unsafe extern "C" fn dtor(p: *mut u8) {
+-            let v = Box::from_raw(p as *mut Value);
+-            let i = usize::from(std::thread::current().id() != v.owner);
+-            RUNS[i].fetch_add(1, Ordering::SeqCst);
+-            if v.again {
+-                value(false, v.image);
+-            }
+-        }
+-
+-        fn value(again: bool, image: usize) {
+-            let v = Box::into_raw(Box::new(Value { owner: std::thread::current().id(), again, image }));
+-            // SAFETY: a value of this thread with its destructor.
+-            unsafe { goofi_rt_tls_register(v.cast(), dtor) };
+-        }
+-
+-        /// The release of a fixture's image: the counts it saw, once.
+-        static RELEASED: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+-
+-        unsafe extern "C" fn release(_ctx: usize) {
+-            RELEASED.lock().unwrap().push((RUNS[0].load(Ordering::SeqCst), RUNS[1].load(Ordering::SeqCst)));
+-        }
+-
+-        fn reset() -> std::sync::MutexGuard<'static, ()> {
+-            let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+-            RUNS.iter().for_each(|r| r.store(0, Ordering::SeqCst));
+-            RELEASED.lock().unwrap().clear();
+-            one
+-        }
+-
+-        fn image() -> *const Image {
+-            goofi_rt_image_add(dtor as *const () as usize, 1, 0, 0)
+-        }
+-
+-        /// Threads that hold values of an image end while the image is dropped, in every order:
+-        /// each destructor runs once, on its own thread, every one before the release, and the
+-        /// release comes once. A value made inside a destructor runs too.
+-        #[test]
+-        fn a_thread_ends_while_its_image_is_dropped() {
+-            let _one = reset();
+-            for round in 0..200 {
+-                let before = RUNS[0].load(Ordering::SeqCst);
+-                let image = image();
+-                let go = Arc::new(AtomicBool::new(false));
+-                let (made, wait) = mpsc::channel();
+-                let threads: Vec<_> = (0..4)
+-                    .map(|_| {
+-                        let (go, made) = (go.clone(), made.clone());
+-                        std::thread::spawn(move || {
+-                            value(true, 0);
+-                            value(false, 0);
+-                            made.send(()).unwrap();
+-                            while !go.load(Ordering::SeqCst) {
+-                                std::hint::spin_loop();
+-                            }
+-                        })
+-                    })
+-                    .collect();
+-                // Only code of the image registers, so every value is made before the drop.
+-                (0..4).for_each(|_| wait.recv().unwrap());
+-                // Half the rounds drop first, half let the threads go first.
+-                if round % 2 == 0 {
+-                    // SAFETY: the handle of `image`, once.
+-                    assert!(!unsafe { goofi_rt_image_drop(image, release, 0) });
+-                    go.store(true, Ordering::SeqCst);
+-                } else {
+-                    go.store(true, Ordering::SeqCst);
+-                    // SAFETY: as above.
+-                    unsafe { goofi_rt_image_drop(image, release, 0) };
+-                }
+-                threads.into_iter().for_each(|t| t.join().unwrap());
+-                assert_eq!(RUNS[0].load(Ordering::SeqCst) - before, 12, "round {round}");
+-                assert_eq!(RUNS[1].load(Ordering::SeqCst), 0);
+-                assert!(find(dtor as *const () as usize).is_none(), "round {round}: the image is still in the table");
+-            }
+-            // A drop that found no hold releases nothing: the caller unmaps. Every other drop
+-            // was released once, after the twelve destructors of its round.
+-            let released = RELEASED.lock().unwrap();
+-            assert!(released.len() >= 100 && released.iter().all(|(own, other)| own % 12 == 0 && *other == 0), "{released:?}");
+-        }
+-
+-        /// Two threads drain at the same time: each runs its own values of the dropped image
+-        /// and no other's, and the image goes once, after the last.
+-        #[test]
+-        fn two_threads_drain_at_the_same_time() {
+-            let _one = reset();
+-            for round in 0..200 {
+-                let image = image();
+-                let (made, wait) = mpsc::channel();
+-                let (drain, drains) = (Arc::new(std::sync::Barrier::new(3)), Arc::new(std::sync::Barrier::new(3)));
+-                let threads: Vec<_> = (0..2)
+-                    .map(|_| {
+-                        let (made, drain, drains) = (made.clone(), drain.clone(), drains.clone());
+-                        std::thread::spawn(move || {
+-                            value(true, 0);
+-                            made.send(()).unwrap();
+-                            drain.wait();
+-                            goofi_rt_drain();
+-                            let after = RUNS[0].load(Ordering::SeqCst);
+-                            drains.wait();
+-                            after
+-                        })
+-                    })
+-                    .collect();
+-                wait.recv().unwrap();
+-                wait.recv().unwrap();
+-                // SAFETY: the handle of `image`, once.
+-                assert!(!unsafe { goofi_rt_image_drop(image, release, 0) });
+-                drain.wait();
+-                drains.wait();
+-                for t in threads {
+-                    t.join().unwrap();
+-                }
+-                assert_eq!(RUNS[0].load(Ordering::SeqCst), 4 * (round + 1));
+-                assert_eq!(RELEASED.lock().unwrap().len(), round + 1);
+-                assert_eq!(*RELEASED.lock().unwrap().last().unwrap(), (4 * (round + 1), 0));
+-            }
+-        }
+-
+-        /// A drain runs the values of dropped images alone; a value of an image not dropped
+-        /// waits for the thread's end.
+-        #[test]
+-        fn a_drain_runs_dropped_images_alone() {
+-            let _one = reset();
+-            let kept = goofi_rt_image_add(value as *const () as usize, 1, 0, 0);
+-            let image = image() as usize;
+-            std::thread::spawn(move || {
+-                value(false, 0);
+-                // SAFETY: the handle of `image`, once.
+-                assert!(!unsafe { goofi_rt_image_drop(image as *const Image, release, 0) });
+-                goofi_rt_drain();
+-                assert_eq!(RUNS[0].load(Ordering::SeqCst), 1);
+-                assert_eq!(RELEASED.lock().unwrap().len(), 1);
+-                assert_eq!(goofi_rt_images_held(), 0);
+-            })
+-            .join()
+-            .unwrap();
+-            // SAFETY: the handle of `kept`, once; nothing holds it.
+-            assert!(unsafe { goofi_rt_image_drop(kept, release, 0) });
+-        }
+-
+-        /// The forward keeps every argument register and the result: std's function gets what
+-        /// the image passed, and the image gets what std answered. The image holds one more
+-        /// until a thread takes the hold over.
+-        #[test]
+-        fn a_forward_keeps_the_arguments() {
+-            let _one = reset();
+-            #[allow(clippy::too_many_arguments)]
+-            extern "C" fn real(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, x: f64, y: f64, z: f64, w: f64) -> Four {
+-                Four(a + b + c + d, e + f + g + h, (x + y) as usize, (z * w) as usize)
+-            }
+-            /// A result in memory: its address is an argument of its own (rdi, rcx or x8).
+-            #[repr(C)]
+-            #[derive(PartialEq, Debug)]
+-            struct Four(usize, usize, usize, usize);
+-            type Real = extern "C" fn(usize, usize, usize, usize, usize, usize, usize, usize, f64, f64, f64, f64) -> Four;
+-            #[inline(never)]
+-            fn call(f: Real) -> Four {
+-                f(1, 2, 3, 4, 5, 6, 7, 8, 1.5, 2.5, 3.0, 4.0)
+-            }
+-            // The "image" is the code of `call`.
+-            let image = goofi_rt_image_add(call as *const () as usize, 4096, 0, 0);
+-            let forward = goofi_rt_forward(0, real as *const () as usize);
+-            assert_eq!(forward, goofi_rt_thread_start as *const () as usize);
+-            // SAFETY: the forward stands for `real`, with its signature.
+-            let got = call(unsafe { std::mem::transmute::<usize, Real>(forward) });
+-            assert_eq!(got, Four(10, 26, 4, 12));
+-            // SAFETY: a handle of `goofi_rt_image_add`.
+-            assert_eq!(unsafe { goofi_rt_image_holds(image) }, 1);
+-            // A second std function at the same forward is refused.
+-            assert_eq!(goofi_rt_forward(0, dtor as *const () as usize), 0);
+-            find(call as *const () as usize).unwrap().put();
+-            // SAFETY: the handle of `image`, once; nothing holds it.
+-            assert!(unsafe { goofi_rt_image_drop(image, release, 0) });
+-        }
++    pub extern "C" fn goofi_rt_image_remove(id: u64) {
++        IMAGES.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| i.id != id);
+     }
+ }
+diff --git a/win/rt/src/lib.rs b/win/rt/src/lib.rs
+index d3dd7ee..62e6bed 100644
+--- a/win/rt/src/lib.rs
++++ b/win/rt/src/lib.rs
+@@ -3,28 +3,15 @@
+ //! and the few C symbols rustc emits calls to from `goofi_rt_c_symbol`: the copies this library
+ //! itself links, so a panic is thrown and its frames are handled by one C runtime.
+ 
++#![cfg_attr(feature = "counted-threads", feature(thread_spawn_hook))]
+ #![cfg_attr(all(feature = "c-glue", target_env = "msvc"), feature(c_variadic))]
+ 
+-// The SDK this library exports: the probe's, or with the feature `goofi` (the manifest that
+-// `win/sac-fragment.ps1` and `bench/bench.sh` write, which builds these sources in place) goofi's
+-// SDK and the crates its nodes call.
+-#[cfg(not(feature = "goofi"))]
+ pub extern crate probe_sdk;
+-#[cfg(feature = "goofi")]
+-pub extern crate goofi_core;
+-#[cfg(feature = "goofi")]
+-pub extern crate goofi_sdk;
+-#[cfg(feature = "goofi")]
+-pub extern crate libm;
+-#[cfg(feature = "goofi")]
+-pub extern crate realfft;
+-#[cfg(feature = "goofi")]
+-pub extern crate rustfft;
+ 
+ pub mod emutls;
+ 
+-/// The one panic hook of the std all nodes share, its backtrace names, and the holds that keep
+-/// an image mapped while its code can run.
++/// The one panic hook of the std all nodes share, its backtrace names, and the threads each
++/// image started.
+ pub mod hook;
+ 
+ /// What one system gives this library and another does not.
+diff --git a/win/rt/src/os/mod.rs b/win/rt/src/os/mod.rs
+index ca7a49e..54a78c7 100644
+--- a/win/rt/src/os/mod.rs
++++ b/win/rt/src/os/mod.rs
+@@ -1,8 +1,7 @@
+ //! What one system gives this library and another does not: the C names it lends to a node
+ //! beside those of every system (`lend`), the walk of a stack (`frames`), the name of a system
+-//! function (`system_name`), what its thread-locals need, and the calling convention of a
+-//! forward (`forward!`). One file for Windows and one for the Unix systems, with the same names
+-//! in each; no other file of this library names a system.
++//! function (`system_name`), and what its thread-locals need. One file for Windows and one for
++//! the Unix systems, with the same names in each; no other file of this library names a system.
+ 
+ /// Symbols this library links from the compiler builtins and does not export, and `lend`: the
+ /// address of one by its name, or null.
+@@ -21,65 +20,7 @@ macro_rules! lend {
+     };
+ }
+ 
+-/// A forward: a function that an image calls in place of one of std, with std's arguments. It
+-/// calls `$on` with its own return address (a place in the image that called), then jumps to the
+-/// address `$on` answers with every argument register as it found it. So it holds for any
+-/// signature of the function it stands for, and it is never on the stack while that function
+-/// runs. `$on` is `extern "C"`: it cannot unwind.
+-///
+-/// AArch64, every system: x0 to x8 (x8 the address of a result) and v0 to v7 carry arguments;
+-/// x16 is the scratch register a veneer may use.
+-#[cfg(target_arch = "aarch64")]
+-macro_rules! forward {
+-    ($name:ident, $on:path) => {
+-        /// A forward of a std function the loader binds here: it gives the caller to the hold code, then jumps to std.
+-        ///
+-        /// # Safety
+-        ///
+-        /// Only an image the loader linked calls it, with the arguments of the std function.
+-        #[unsafe(naked)]
+-        #[no_mangle]
+-        pub unsafe extern "C" fn $name() {
+-            core::arch::naked_asm!(
+-                "stp x29, x30, [sp, #-16]!",
+-                "mov x29, sp",
+-                "sub sp, sp, #208",
+-                "stp x0, x1, [sp, #0]",
+-                "stp x2, x3, [sp, #16]",
+-                "stp x4, x5, [sp, #32]",
+-                "stp x6, x7, [sp, #48]",
+-                "str x8, [sp, #64]",
+-                "stp q0, q1, [sp, #80]",
+-                "stp q2, q3, [sp, #112]",
+-                "stp q4, q5, [sp, #144]",
+-                "stp q6, q7, [sp, #176]",
+-                "mov x0, x30",
+-                "bl {on}",
+-                "mov x16, x0",
+-                "ldp q6, q7, [sp, #176]",
+-                "ldp q4, q5, [sp, #144]",
+-                "ldp q2, q3, [sp, #112]",
+-                "ldp q0, q1, [sp, #80]",
+-                "ldr x8, [sp, #64]",
+-                "ldp x6, x7, [sp, #48]",
+-                "ldp x4, x5, [sp, #32]",
+-                "ldp x2, x3, [sp, #16]",
+-                "ldp x0, x1, [sp, #0]",
+-                "add sp, sp, #208",
+-                "ldp x29, x30, [sp], #16",
+-                "br x16",
+-                on = sym $on,
+-            )
+-        }
+-    };
+-}
+-
+-#[macro_use]
+ #[cfg_attr(unix, path = "unix.rs")]
+ #[cfg_attr(windows, path = "windows.rs")]
+ mod system;
+ pub use system::*;
+-
+-// The two names of std by which an image starts a thread (see `hook::holds`).
+-forward!(goofi_rt_thread_start, crate::hook::holds::on_start);
+-forward!(goofi_rt_thread_enter, crate::hook::holds::on_enter);
+diff --git a/win/rt/src/os/unix.rs b/win/rt/src/os/unix.rs
+index 09fe33a..bdd2b91 100644
+--- a/win/rt/src/os/unix.rs
++++ b/win/rt/src/os/unix.rs
+@@ -1,60 +1,6 @@
+ //! Linux and macOS.
+ use std::ffi::c_void;
+ 
+-/// A forward (see `os::forward!`), x86-64 of the System V convention: rdi, rsi, rdx, rcx, r8,
+-/// r9 and xmm0 to xmm7 carry arguments (rdi the address of a result); r11 is scratch.
+-#[cfg(target_arch = "x86_64")]
+-macro_rules! forward {
+-    ($name:ident, $on:path) => {
+-        /// A forward of a std function the loader binds here: it gives the caller to the hold code, then jumps to std.
+-        ///
+-        /// # Safety
+-        ///
+-        /// Only an image the loader linked calls it, with the arguments of the std function.
+-        #[unsafe(naked)]
+-        #[no_mangle]
+-        pub unsafe extern "C" fn $name() {
+-            core::arch::naked_asm!(
+-                "push rdi",
+-                "push rsi",
+-                "push rdx",
+-                "push rcx",
+-                "push r8",
+-                "push r9",
+-                "sub rsp, 136",
+-                "movdqu [rsp], xmm0",
+-                "movdqu [rsp + 16], xmm1",
+-                "movdqu [rsp + 32], xmm2",
+-                "movdqu [rsp + 48], xmm3",
+-                "movdqu [rsp + 64], xmm4",
+-                "movdqu [rsp + 80], xmm5",
+-                "movdqu [rsp + 96], xmm6",
+-                "movdqu [rsp + 112], xmm7",
+-                "mov rdi, [rsp + 184]",
+-                "call {on}",
+-                "mov r11, rax",
+-                "movdqu xmm7, [rsp + 112]",
+-                "movdqu xmm6, [rsp + 96]",
+-                "movdqu xmm5, [rsp + 80]",
+-                "movdqu xmm4, [rsp + 64]",
+-                "movdqu xmm3, [rsp + 48]",
+-                "movdqu xmm2, [rsp + 32]",
+-                "movdqu xmm1, [rsp + 16]",
+-                "movdqu xmm0, [rsp]",
+-                "add rsp, 136",
+-                "pop r9",
+-                "pop r8",
+-                "pop rcx",
+-                "pop rdx",
+-                "pop rsi",
+-                "pop rdi",
+-                "jmp r11",
+-                on = sym $on,
+-            )
+-        }
+-    };
+-}
+-
+ /// Linux: the C math library, which a node object calls (`sinf`, `powf`) and this library's own
+ /// code does not. One use keeps it a dependency of this library (the linker drops a library
+ /// nothing uses), so its symbols are found through this library's handle.
+diff --git a/win/rt/src/os/windows.rs b/win/rt/src/os/windows.rs
+index 705b9ef..0253b7c 100644
+--- a/win/rt/src/os/windows.rs
++++ b/win/rt/src/os/windows.rs
+@@ -1,48 +1,6 @@
+ //! Windows: the MSVC ABI, and the names of the MinGW ABI (goofi's C front).
+ use std::ffi::c_void;
+ 
+-/// A forward (see `os::forward!`), x86-64 of Windows: rcx, rdx, r8, r9 and xmm0 to xmm3 carry
+-/// arguments (rcx the address of a result); a call takes 32 bytes of home space; r11 is scratch.
+-#[cfg(target_arch = "x86_64")]
+-macro_rules! forward {
+-    ($name:ident, $on:path) => {
+-        /// A forward of a std function the loader binds here: it gives the caller to the hold code, then jumps to std.
+-        ///
+-        /// # Safety
+-        ///
+-        /// Only an image the loader linked calls it, with the arguments of the std function.
+-        #[unsafe(naked)]
+-        #[no_mangle]
+-        pub unsafe extern "C" fn $name() {
+-            core::arch::naked_asm!(
+-                "push rcx",
+-                "push rdx",
+-                "push r8",
+-                "push r9",
+-                "sub rsp, 104",
+-                "movdqu [rsp + 32], xmm0",
+-                "movdqu [rsp + 48], xmm1",
+-                "movdqu [rsp + 64], xmm2",
+-                "movdqu [rsp + 80], xmm3",
+-                "mov rcx, [rsp + 136]",
+-                "call {on}",
+-                "mov r11, rax",
+-                "movdqu xmm3, [rsp + 80]",
+-                "movdqu xmm2, [rsp + 64]",
+-                "movdqu xmm1, [rsp + 48]",
+-                "movdqu xmm0, [rsp + 32]",
+-                "add rsp, 104",
+-                "pop r9",
+-                "pop r8",
+-                "pop rdx",
+-                "pop rcx",
+-                "jmp r11",
+-                on = sym $on,
+-            )
+-        }
+-    };
+-}
+-
+ /// MSVC: the place in this library's own thread-local block for node objects that declare
+ /// thread-locals of their own.
+ #[cfg(target_env = "msvc")]
+diff --git a/win/sac-fragment.ps1 b/win/sac-fragment.ps1
+index 3a285d8..d8e40c6 100644
+--- a/win/sac-fragment.ps1
++++ b/win/sac-fragment.ps1
+@@ -298,19 +298,14 @@ function ObjNode-Prepare {
+     # touch the probe above; the lines say which step failed.
+     Try-Run 'objnode: goofi runtime DLL (std, goofi-sdk, rustfft, realfft, libm as one dylib)' {
+         $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
+-        New-Item -ItemType Directory -Force "$objnode\goofi-rt", "$objnode\goofi-sdk" | Out-Null
+-        # The manifest alone: the library builds the sources of win/rt where they are, so every
+-        # file they take by a path is found (round 13 lost `places.rs` in a copy of them).
+-        $rtSrc = (Resolve-Path "$objnodeSrc\rt").Path -replace '\\', '/'
++        New-Item -ItemType Directory -Force "$objnode\goofi-rt\src", "$objnode\goofi-sdk" | Out-Null
+         Set-Content "$objnode\goofi-rt\Cargo.toml" @"
+ [package]
+ name = "goofi_rt"
+ version = "0.0.0"
+ edition = "2021"
+-build = "$rtSrc/build.rs"
+ [lib]
+ crate-type = ["dylib"]
+-path = "$rtSrc/src/lib.rs"
+ [dependencies]
+ goofi-sdk = { path = "$repo/backend/goofi-sdk" }
+ goofi-core = { path = "$repo/backend/goofi-core" }
+@@ -318,15 +313,21 @@ rustfft = "6.4.1"
+ realfft = "3"
+ libm = "0.2"
+ [features]
+-default = ["goofi"]
+-goofi = []
+-c-glue = []
++counted-threads = []
+ [profile.release]
+ opt-level = 3
+ debug = false
+ panic = "unwind"
+ [workspace]
+ "@
++        Copy-Item "$objnodeSrc\rt\src\emutls.rs", "$objnodeSrc\rt\src\hook.rs" "$objnode\goofi-rt\src" -Force
++        Copy-Item "$objnodeSrc\rt\src\os" "$objnode\goofi-rt\src" -Recurse -Force
++        # The runtime takes one file of the loader by a path from its own place (`places.rs`); the
++        # copy takes the file with it.
++        Copy-Item "$here\objnode\objload\src\places.rs" "$objnode\goofi-rt\src\os" -Force
++        (Get-Content "$objnode\goofi-rt\src\os\windows.rs") -replace '"\.\./\.\./\.\./\.\./objload/src/places\.rs"', '"places.rs"' | Set-Content "$objnode\goofi-rt\src\os\windows.rs"
++        Copy-Item "$objnodeSrc\rt\build.rs" "$objnode\goofi-rt" -Force
++        (Get-Content "$objnodeSrc\rt\src\lib.rs") -replace 'pub extern crate probe_sdk;', "pub extern crate goofi_core;`npub extern crate goofi_sdk;`npub extern crate libm;`npub extern crate realfft;`npub extern crate rustfft;" | Set-Content "$objnode\goofi-rt\src\lib.rs"
+         $env:RUSTFLAGS = '-C target-feature=+crt-static'
+         $env:CARGO_TARGET_DIR = "$objnode\tg"
+         & cargo build --release --manifest-path "$objnode\goofi-rt\Cargo.toml" 2>"$objnode\goofi-build.err" | Out-Null
+diff --git a/win/sdk/src/lib.rs b/win/sdk/src/lib.rs
+index aca9a31..a4651e7 100644
+--- a/win/sdk/src/lib.rs
++++ b/win/sdk/src/lib.rs
+@@ -159,31 +159,3 @@ macro_rules! export {
+         }
+     };
+ }
+-
+-/// r14/A: counters that a node adds to and the host reads, for the fixtures of the holds of the
+-/// runtime library: what a node's destructor or thread did, also after its image was dropped.
+-pub mod tally {
+-    use std::sync::atomic::{AtomicU64, Ordering};
+-
+-    static TALLY: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+-
+-    pub fn add(i: usize, n: u64) {
+-        TALLY[i % 8].fetch_add(n, Ordering::SeqCst);
+-    }
+-
+-    pub fn get(i: usize) -> u64 {
+-        TALLY[i % 8].load(Ordering::SeqCst)
+-    }
+-
+-    /// The host's read of counter `i`.
+-    #[no_mangle]
+-    pub extern "C" fn probe_sdk_tally(i: usize) -> u64 {
+-        get(i)
+-    }
+-
+-    /// The host's add to counter `i`.
+-    #[no_mangle]
+-    pub extern "C" fn probe_sdk_tally_add(i: usize, n: u64) {
+-        add(i, n)
+-    }
+-}
