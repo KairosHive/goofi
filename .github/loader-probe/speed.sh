@@ -24,11 +24,13 @@
 #   RELOADKEEP, RELOADOLD      r15/L: the GPU edits with every retired range kept (part broken)
 #   LONG, STAY                 r15/L: 10000 GPU edits with the memory of the process; GPU
 #                              images that all stay, until the refusal (part long)
-#   ARENA                      r15/L: a thread that never runs a node, with the arena of the
-#                              runtime library at 16, 64, 256 and 1024 KiB (part arena)
-#   COST, COSTRELEASE          r15/L: the first loads and the first access, the loader of round
-#                              13 (`old`) against the proposed one (`new`); then with every
-#                              retired range of `new` released at once (part cost)
+#   ARENA                      r15/L: a thread that never runs a node, and the first call of a
+#                              node on a new thread, with the arena at 16, 64, 256 and 1024 KiB
+#                              (part arena)
+#   FILLCALL, FILLNORULE, FITS r15/L part 2: images that stay with the host's rule of a full
+#                              arena and without it; the images of each bundle the arena holds
+#   COST                       r15/L: the first loads and the first access, the loader of round
+#                              15 part 1 (`old`) against the proposed one (`new`) (part cost)
 
 # directory, the copy of arm old, the copy of arm new, the features of the program (`a_walk`,
 # `b_walk`: that arm's loader has `archive::read_files`).
@@ -72,8 +74,7 @@ speed_runs() {
 
 # The rows hold `;` and `,`: the shell of Windows must hand them on as they are.
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-# The part `arena` loads no node.
-if [ -z "${SPEED_NODES_BUILT:-}" ] && [ "$part" != arena ]; then speed_nodes; fi
+if [ -z "${SPEED_NODES_BUILT:-}" ]; then speed_nodes; fi
 rt="$(ls "$w"/new-t/release/libprobe_rt.so "$w"/new-t/release/libprobe_rt.dylib "$w"/new-t/release/probe_rt.dll 2>/dev/null | head -1)"
 libs="$(sed -n 's/^NOTE gpu libraries //p' "$w/nodes.log" | tr ',' '+')"
 grant="$(sed -n 's/^NOTE gpu grant //p' "$w/nodes.log" | tr ',' '+')"
@@ -122,6 +123,12 @@ if [ "$part" = first ]; then
     echo "speed: runtime library of old ${oldrt:-$rt}"
     speed_runs "$w" FILLOLD "${oldrt:-$rt}" "fillold,thread-local,$d/tls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
     speed_runs "$w" FILLSTDOLD "${oldrt:-$rt}" "fillold,std thread-local,$d/probetls,all,0,${SPEED_FILL:-200000},${SPEED_ROUNDS:-15}"
+    # r15/L part 2: images that stay with the host's rule of a full arena (FILLCALL) and without
+    # it (FILLNORULE), until a refusal or 30000 images; then how many images of the bundles of
+    # tokio and of the GPU node the arena of 16 KiB holds (FITS).
+    speed_runs "$w" FILLCALL "$rt" "fillcall,thread-local,$d/tls,all,0,${SPEED_FILLCALL:-30000},${SPEED_ROUNDS:-15}"
+    speed_runs "$w" FILLNORULE "$rt" "fillnorule,thread-local,$d/tls,all,0,${SPEED_FILLCALL:-30000},${SPEED_ROUNDS:-15}"
+    speed_runs "$w" FITS "$rt" "fillnorule,tokio,$d/reach-tokio,all@$libs,-,3000,1" "fillnorule,gpu,$d/gpu-node,$grant@$libs,-,3000,1"
 fi
 
 # r14/A, r15/L: edits of a node, each row in a process of its own. Every arm uses the runtime
@@ -152,33 +159,37 @@ if [ "$part" = long ]; then
     speed_runs "$w" STAY "$rt" "stay,gpu,$d/gpu-node,$grant@$libs,-,${SPEED_STAY:-3000},1"
 fi
 if [ "$part" = cost ]; then
-    # r15/L, Task 3: `old` is the loader of round 13, `new` the proposed one (probe.sh). The
-    # first loads with the phases of each load and the first access on a new thread (COST);
-    # then the same with every retired range of `new` released at once, as round 13 unmapped
-    # an image at its drop (COSTRELEASE).
+    # r15/L: `old` is the loader of round 15 part 1, `new` the proposed one (probe.sh). The first
+    # loads with the phases of each load and the first access on a new thread.
     speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     speed_runs "$w" COST "$rt" "${firsts[@]}" \
         "firstaccess,thread-local,$d/tls,all,0,${SPEED_THREADS:-300},1" \
         "firstaccess,hold,$d/hold,all,0,${SPEED_THREADS:-300},1"
-    SPEED_RELEASE_AT_ONCE=1 speed_runs "$w" COSTRELEASE "$rt" "${firsts[@]}"
 fi
 if [ "$part" = arena ]; then
-    # r15/L, Task 2: the runtime library of `new` with the thread-local arena at 16 KiB (as it is),
-    # 64 KiB, 256 KiB and 1 MiB, then what a thread costs that never runs a node: five runs, the
-    # four sizes in turn in each run.
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
+    # r15/L: the thread-local arena at 16 KiB (as it is), 64 KiB, 256 KiB and 1 MiB: a copy of
+    # `new` with `places::ARENA` set, and the program built with it (Linux, macOS: the arena is
+    # the host's, in the loader) and its runtime library (Windows: the arena is the library's).
+    # Then, five runs, the four sizes in turn: what a thread costs that never runs a node, and
+    # (Linux, macOS, where the runtime library is the one the nodes are built for) the first
+    # call of a node on a new thread.
     for kib in 16 64 256 1024; do
         rm -rf "$w/a$kib"
         cp -R "$w/new" "$w/a$kib"
-        sed -i.bak "s/^pub const ARENA: usize = 16 \* 1024;/pub const ARENA: usize = $kib * 1024;/" "$w/a$kib/win/rt/src/os/arena.rs"
-        echo "arena $kib KiB: $(grep -c "^pub const ARENA: usize = $kib \* 1024;" "$w/a$kib/win/rt/src/os/arena.rs") line set"
+        sed -i.bak "s/^pub(crate) const ARENA: usize = 16 \* 1024;/pub(crate) const ARENA: usize = $kib * 1024;/" "$w/a$kib/objload/src/places.rs"
+        echo "arena $kib KiB: $(grep -c "^pub(crate) const ARENA: usize = $kib \* 1024;" "$w/a$kib/objload/src/places.rs") line set"
+        speed_build "$w/s$kib" "$w/old" "$w/a$kib" a_walk,b_walk,b_call,b_bound
         CARGO_TARGET_DIR="$w/a$kib-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/a$kib/win/Cargo.toml" >"$w/a$kib-build.log" 2>&1
         echo "build: the runtime library with the arena at $kib KiB: cargo exit=$?"
     done
     for n in 1 2 3 4 5; do
         for kib in 16 64 256 1024; do
-            lib="$(ls "$w/a$kib-t"/release/libprobe_rt.so "$w/a$kib-t"/release/libprobe_rt.dylib "$w/a$kib-t"/release/probe_rt.dll 2>/dev/null | head -1)"
-            "$w/speed-t/release/speed" "$lib" "threads,arena $kib KiB,${SPEED_THREADS:-2000}" 2>&1 | sed "s/^SPEED /ARENA run $n | /" | cut -c1-400
+            case "$(uname -s)" in
+                MINGW* | MSYS* | CYGWIN*) lib="$w/a$kib-t/release/probe_rt.dll"; rows=("threads,arena $kib KiB,${SPEED_THREADS:-2000}") ;;
+                *) lib="$rt"; rows=("threads,arena $kib KiB,${SPEED_THREADS:-2000}" "firstaccess,arena $kib KiB,$d/tls,all,0,${SPEED_THREADS:-300},1") ;;
+            esac
+            "$w/s$kib/speed-t/release/speed" "$lib" "${rows[@]}" 2>&1 | sed "s/^SPEED /ARENA run $n | /" | cut -c1-400
         done
     done
 fi
+

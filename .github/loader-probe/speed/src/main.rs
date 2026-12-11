@@ -931,6 +931,122 @@ fn fill_row(call: &Call, old_first: bool, old: &mut Old, new: &mut New) -> Resul
     fill_arm(&row, call, old, &slices)
 }
 
+/// r15/L part 2: images of a node that all stay, with the loader `new` alone. `fillcall`: the
+/// host's rule of a full arena (`objload::image::load_or_call_model`): a load the arena has no
+/// place for gets the node built again with the call model (`-Z tls-model=emulated`), once for
+/// this build of the node, with the command of its first build (`<dir>.rustc`, the parity
+/// driver writes it). `fillnorule`: the host without the rule. The line: how many images stay
+/// in the arena and with the call model, the first refusal, why the call model, the time of the
+/// second build; then the time of a call of an image of each kind, in turn.
+fn fill_call_row(call: &Call, rule: bool, new: &mut New) -> Result<(), String> {
+    let row = format!("fill {}", call.label);
+    let arm = if rule { "new, the host's rule of a full arena" } else { "new, a host without the rule" };
+    // Input `-`: the node is not called (a bundle whose call needs a device).
+    let input: Vec<f32> = call.input.split(';').filter(|v| *v != "-").map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{v}` is not a number"))).collect::<Result<_, _>>()?;
+    let files = inputs(Path::new(call.dir))?;
+    let objects = new.read(&files)?;
+    let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
+    new.libraries(call.libs, &files)?;
+    new.forget();
+    let grant = call.grant;
+    let mut built: Option<Vec<Vec<u8>>> = None;
+    let mut build_time = None;
+    let command = format!("{}.rustc", call.dir);
+    let mut emulated = |_: &objload::image::NoPlace| -> Result<Vec<Vec<u8>>, String> {
+        if let Some(objects) = &built {
+            return Ok(objects.clone());
+        }
+        let start = Instant::now();
+        let objects = build_call_model(&command)?;
+        build_time = Some(start.elapsed());
+        built = Some(objects.clone());
+        Ok(objects)
+    };
+    let (mut arena, mut called, mut why, mut end) = (Vec::new(), Vec::new(), None, None);
+    let start = Instant::now();
+    for n in 0..call.calls {
+        let loaded = if rule {
+            objload::image::load_or_call_model(&slices, |o| new.keep(o, grant), &mut emulated)
+        } else {
+            new.keep(&slices, grant).map(|k| (k, None))
+        };
+        match loaded {
+            Ok(((true, entry), _)) => arena.push(entry),
+            Ok(((false, entry), said)) => {
+                called.push(entry);
+                why = why.or(said);
+            }
+            Err(e) => {
+                end = Some(format!("image {} is refused: {e}", n + 1));
+                break;
+            }
+        }
+        if (n + 1) % 1000 == 0 && memory().0 > 4 << 30 {
+            end = Some(format!("the process is resident in more than 4 GiB after image {}", n + 1));
+            break;
+        }
+    }
+    let took = start.elapsed();
+    println!(
+        "SPEED {row} | {arm} | {} images stay: {} with their thread-locals in the arena, {} with the call model; the end: {} | {:.3} s | why the call model: {} | the second build: {}",
+        arena.len() + called.len(),
+        arena.len(),
+        called.len(),
+        end.unwrap_or(format!("none of {}", call.calls)),
+        took.as_secs_f64(),
+        why.unwrap_or("-".into()),
+        build_time.map_or("none".into(), |t| format!("{:.3} s", t.as_secs_f64()))
+    );
+    let entries: Vec<(&str, usize)> = [("in the arena", arena.first()), ("with the call model", called.first())].into_iter().filter_map(|(k, e)| e.map(|e| (k, *e))).filter(|_| call.input != "-").collect();
+    let mut nodes = Vec::new();
+    for (_, entry) in &entries {
+        // SAFETY: the `probe_node` of an image that stays until `forget`.
+        nodes.push(unsafe { make_node(*entry)? });
+    }
+    let mut samples: Vec<Vec<f64>> = vec![Vec::new(); nodes.len()];
+    let mut status = 0;
+    for round in 0..call.rounds + 1 {
+        for (k, (table, node)) in nodes.iter().enumerate() {
+            let start = Instant::now();
+            for _ in 0..200_000 {
+                // SAFETY: a node of an image that stays.
+                status = unsafe { call_node(*table, *node, &input) };
+            }
+            if round > 0 {
+                samples[k].push(start.elapsed().as_secs_f64() * 1e9 / 200_000.0);
+            }
+        }
+    }
+    for ((kind, _), samples) in entries.iter().zip(&samples) {
+        line(&row, &format!("{arm}, an image {kind}"), samples, "ns for each call", &format!(" | status {status}"));
+    }
+    for (table, node) in nodes {
+        // SAFETY: the node `create` made.
+        unsafe { ((*(table as *const VTable)).destroy)(node as *mut c_void) };
+    }
+    new.forget();
+    Ok(())
+}
+
+/// The objects of a node built again with the call model of thread-locals: its first build's
+/// command (`<dir>.rustc`, one argument a line), into the directory `<dir>-call`.
+fn build_call_model(command: &str) -> Result<Vec<Vec<u8>>, String> {
+    let text = std::fs::read_to_string(command).map_err(|e| format!("{command}: {e}"))?;
+    let mut args: Vec<String> = text.lines().map(str::to_string).collect();
+    let program = args.remove(0);
+    let at = args.iter().position(|a| a == "--out-dir").ok_or("the command has no `--out-dir`")? + 1;
+    let out = format!("{}-call", args[at]);
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    args[at] = out.clone();
+    args.extend(["-Z".to_string(), "tls-model=emulated".to_string()]);
+    let done = std::process::Command::new(program).args(&args).env("RUSTC_BOOTSTRAP", "1").output().map_err(|e| e.to_string())?;
+    if !done.status.success() {
+        return Err(format!("rustc: {}", String::from_utf8_lossy(&done.stderr).lines().find(|l| l.starts_with("error")).unwrap_or("failed")));
+    }
+    inputs(Path::new(&out))?.iter().map(|f| std::fs::read(f).map_err(|e| e.to_string())).collect()
+}
+
 /// r14/A: a reload row, for one loader: run it in a process of its own (`reload` the loader
 /// `new`, `reloadold` the loader `old`), for the loader before round 14 keeps the place of an
 /// image that registered a thread-local destructor.
@@ -1154,7 +1270,7 @@ fn main() {
                 Ok(rounds) if rounds > 0 => first_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, &mut old, &mut new),
                 _ => Err(format!("`{rounds}` is not a count")),
             },
-            [kind @ ("call" | "fill" | "fillold" | "reload" | "reloadold" | "reloadkeep" | "stay" | "firstaccess"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
+            [kind @ ("call" | "fill" | "fillold" | "fillcall" | "fillnorule" | "reload" | "reloadold" | "reloadkeep" | "stay" | "firstaccess"), label, dir, grant, input, calls, rounds] => match (calls.parse::<usize>(), rounds.parse::<usize>()) {
                 (Ok(calls), Ok(rounds)) if calls > 0 && rounds > 0 => {
                     // A fill row names the grant's libraries behind `@`.
                     let (grant, libs) = grant.split_once('@').unwrap_or((grant, "-"));
@@ -1163,6 +1279,7 @@ fn main() {
                         "call" => call_row(&call, &mut old, &mut new),
                         "reload" | "reloadold" | "reloadkeep" | "stay" => reload_row(&call, kind, &mut old, &mut new),
                         "firstaccess" => first_access_row(&call, rt, &mut old, &mut new),
+                        "fillcall" | "fillnorule" => fill_call_row(&call, kind == "fillcall", &mut new),
                         _ => fill_row(&call, kind == "fillold", &mut old, &mut new),
                     }
                 }

@@ -22,9 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
-        # r15/L: this push changes one parity case (a thread start that fails); the other parts
-        # ran in the push before.
-        part: [parity]
+        # r15/L part 2: the thread start that fails (parity), the host's rule of a full arena
+        # (first), the first call on a new thread against part 1 (cost), the arena sizes (arena).
+        part: [parity, first, cost, arena]
     runs-on: ${{ matrix.os }}
     # The parts `reload` and `broken` load the GPU bundle 1500 times, five runs; `long` 10000 times.
     timeout-minutes: 50

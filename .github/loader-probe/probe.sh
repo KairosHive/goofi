@@ -14,6 +14,9 @@
 #   NEW PARITY ...                                      the same case of the proposed loader
 #   PARITY-DIFF ...                                     a line of one log that the other does not have
 #   PARITY-SAME <n> lines equal, <m> differ             the verdict of this runner
+#   STARTFAIL <variant> <how> run <n>: exit=<code> | <answer>   r15/L: thread starts the system
+#                                                       refuses, the runtime of `new` (`fixed`)
+#                                                       and of part 1 (`broken`)
 #   HOLDS <variant> <case> run <n>: exit=<code> | <answer>   r14/A: the node `hold` with the holds
 #                                                       (`fixed`) and with the image unmapped at
 #                                                       its drop (`broken`), five runs each
@@ -99,9 +102,9 @@ sources() {
 if [ "$part" = parity ]; then
     prepare old
 elif [ "$part" = cost ]; then
-    # r15/L, Task 3: the three costs of round 14, against round 13. `old` is the loader of round
-    # 13 (round13.patch takes the tree back to it), `new` the proposed one.
-    sources old round13.patch
+    # r15/L part 2: `old` is the loader of round 15 part 1 (part1.patch), `new` the proposed one:
+    # the first call of a node on a new thread with the start that gives its hold back.
+    sources old part1.patch
 else
     # A timed part builds the copy `new` alone; it takes the loader's sources of `old`.
     sources old
@@ -150,6 +153,24 @@ if [ "$part" = parity ]; then
             for n in 1 2 3 4 5; do
                 "$host" pool "$rtlib" "$w/new-w/pool-background" 50 $flag >"$w/holds.out" 2>&1
                 echo "HOLDS $variant pool-background run $n: exit=$? | $(tail -1 "$w/holds.out" | cut -c1-300)"
+            done
+        done
+        # r15/L part 2: thread starts that the system refuses. `fixed`: the runtime library of
+        # `new`; `broken`: the one of round 15 part 1 (part1.patch), whose start keeps its hold
+        # when no thread comes of it. 1000 refused starts, then the drop; one refused start while
+        # a thread of the image runs, then the drop, then that thread's end.
+        sources p1 part1.patch
+        CARGO_TARGET_DIR="$w/p1-t" RUSTFLAGS="$hostflags" cargo build --release -p probe_rt --manifest-path "$w/p1/win/Cargo.toml" >"$w/p1-rt.log" 2>&1
+        echo "build: the runtime library of part 1: cargo exit=$?"
+        p1rt="$(ls "$w"/p1-t/release/libprobe_rt.so "$w"/p1-t/release/libprobe_rt.dylib "$w"/p1-t/release/probe_rt.dll 2>/dev/null | head -1)"
+        for variant in fixed broken; do
+            lib="$rtlib"
+            [ $variant = broken ] && lib="$p1rt"
+            for how in 1000 running; do
+                for n in 1 2 3 4 5; do
+                    "$host" edge "$lib" "$w/new-w/edge" start $how >"$w/holds.out" 2>&1
+                    echo "STARTFAIL $variant $how run $n: exit=$? | $(tail -1 "$w/holds.out" | cut -c1-300)"
+                done
             done
         done
         # Windows: the work directory of a runner is on a volume without a change journal (see
