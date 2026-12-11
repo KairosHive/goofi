@@ -589,6 +589,24 @@ The design keeps that.
 
 ## Remaining
 
+Paused on 2026-12-11, on the user's word. Round 15 is not merged, and its rows are agent
+reports that the lead has not read from the job logs. `.github/study-pause/` holds the state:
+
+- `loader-r15.patch`, then `loader-r15-task5.patch`, against `.github/sac-probe/objnode`:
+  retired ranges with a bound, one thread-local arena on every system, a failed thread start
+  that gives its hold back, the host's second build for a full arena, and a script that marks
+  a shadow stack stage with no shadow stack as not measured. `loader-r15-report.md` starts
+  with the state at the pause. Next: read the rows from the job logs, run the lead check,
+  merge, read the policy run. Open in it: the macOS rows of the full arena, and the first
+  call on a new thread on macOS (1.45 to 2.37 times round 14, cause not shown).
+- The install round is `.github/doors-probe/update-r14.patch` against
+  `.github/sac-probe/update`; `install-r15-report.md` holds its state. Open in it: one macOS
+  row of round 13 held 4 of 5, and the macOS result of run 48845111120 is not read.
+- The uv door is `.github/uv-probe/uv-door.patch`; it follows the install patch, and only
+  after a yes to the door.
+- `.github/workflows/loader-probe.yml` runs one part on macOS only. Put the full matrix back
+  before the next full run.
+
 Loader and nodes:
 - **One case list under the policy.** One driver runs the same 91 cases on every OS on plain
   runners. The policy stages run the driver beside the three script sets, signed as the other
