@@ -328,6 +328,9 @@ if [ "${DOORS_CONTAINERS:-}" = 1 ]; then
 		*)
 			# What xdg-open needs here: the image has it or not, and the package that holds it.
 			say "    [$image] xdg-open in the image: $(docker exec "$name" sh -c 'command -v xdg-open || echo absent'); the package: $(docker exec "$name" sh -c 'if command -v apt-cache >/dev/null; then apt-cache policy xdg-utils 2>/dev/null | sed -n 3p; elif command -v dnf >/dev/null; then dnf -q info xdg-utils 2>/dev/null | grep -E "^(Name|Version|Repository)" | tr -s " " | tr "\n" " "; elif command -v pacman >/dev/null; then pacman -Si xdg-utils 2>/dev/null | grep -E "^(Repository|Version)" | tr -s " " | tr "\n" " "; elif command -v zypper >/dev/null; then zypper -q info xdg-utils 2>/dev/null | grep -E "^(Repository|Version)" | tr -s " " | tr "\n" " "; fi' 2>&1 | head -c 200)"
+			# What the tell needs here: gdbus (of GLib), and the package that holds it, with what
+			# the package manager says of it.
+			say "    [$image] gdbus in the image: $(docker exec "$name" sh -c 'command -v gdbus || echo absent'); the package: $(docker exec "$name" sh -c 'if command -v apt-cache >/dev/null; then apt-cache show libglib2.0-bin 2>/dev/null | grep -E "^(Package|Version|Priority)" | head -3 | tr "\n" " "; elif command -v dnf >/dev/null; then dnf -q repoquery --whatprovides /usr/bin/gdbus 2>/dev/null | head -1; elif command -v pacman >/dev/null; then pacman -Si glib2 2>/dev/null | grep -E "^(Name|Version)" | tr -s " " | tr "\n" " "; elif command -v zypper >/dev/null; then zypper -q search --provides --match-exact /usr/bin/gdbus 2>/dev/null | tail -1 | tr -s " "; fi' 2>&1 | head -c 200)"
 			for i in 1 2 3 4 5; do
 				docker exec -u "$uid" -e HOME=/home/gu -e PATH=/usr/local/bin:/usr/bin:/bin "$name" sh /probe/container-open.sh "$base" "$((gport + 20))" "$dl"
 			done | sort | uniq -c | sed "s|^ *|    [$image] goofi open: x|" | tee "$work/log/container-open.out"
@@ -364,8 +367,8 @@ if [ "$runas" = sudo ]; then
 	sudo -u gu mkdir -p "$uhome/probe" "$uhome/.local/share/applications"
 	sudo -u gu tee "$uhome/probe/browser" >/dev/null <<'BROWSER'
 #!/bin/sh
-curl -s -m 10 -A probe-browser "$1" >/dev/null
-echo "$1" >>"$HOME/probe/browser.log"
+title=$(curl -s -m 10 -A probe-browser "$1" | sed -n 's:.*<title>\(.*\)</title>.*:\1:p' | head -1)
+echo "$1 $title" >>"$HOME/probe/browser.log"
 BROWSER
 	sudo chmod 755 "$uhome/probe/browser"
 	printf '[Desktop Entry]\nType=Application\nName=Probe browser\nExec=%s %%u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\nNoDisplay=true\n' "$uhome/probe/browser" | sudo -u gu tee "$uhome/.local/share/applications/probe-browser.desktop" >/dev/null
@@ -374,6 +377,37 @@ BROWSER
 	# A PATH with no xdg-open: the tools the tell needs, and no more.
 	sudo -u gu mkdir -p "$uhome/probe/no-opener"
 	sudo -u gu ln -sf "$(command -v gdbus)" "$uhome/probe/no-opener/gdbus"
+	# A PATH with neither xdg-open nor gdbus: a desktop where the tell reaches no server.
+	sudo -u gu mkdir -p "$uhome/probe/no-tell"
+	# The notices of goofi that the browser read (the title of the page of page::notice).
+	notices() { local n; n=$(grep -c ' goofi did not start$' "$uhome/probe/browser.log" 2>/dev/null); echo "${n:-0}"; }
+	# Another program holds port 8700 until `release`.
+	mkdir -p "$work/empty"
+	hold() {
+		python3 -m http.server --bind 127.0.0.1 --directory "$work/empty" 8700 >/dev/null 2>&1 &
+		holder=$!
+		for _ in $(seq 1 100); do curl -s -m 1 -o /dev/null "$base8700" && break; sleep 0.1; done
+	}
+	release() { kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; }
+	# A click while another program holds the port: the notices that the browser read, and
+	# whether a goofi of the user still runs once the notice was read or 60 s passed.
+	refused_click() {
+		local before n
+		before=$(notices)
+		hold
+		click
+		# goofi waits 10 s for the port. With no notice after 20 s and no goofi left, none comes.
+		for i in $(seq 1 120); do
+			if [ -z "$(ours goofi)$(ours goofi-app)" ]; then
+				[ "$(notices)" -gt "$before" ] && break
+				[ "$i" -ge 40 ] && break
+			fi
+			sleep 0.5
+		done
+		n=$(($(notices) - before))
+		echo "notice read $n, goofi left $([ -z "$(ours goofi)$(ours goofi-app)" ] && echo none || echo "goofi=$(ours goofi) goofi-app=$(ours goofi-app)")"
+		release
+	}
 	reads() { api GET /api/seen | python3 -c 'import json,sys
 try: print(sum(1 for a in json.load(sys.stdin)["seen"] if a.startswith("probe-browser")))
 except Exception: print(0)'; }
@@ -429,13 +463,14 @@ named=[n for n in all if "Open http://127.0.0.1:8700/ in your browser" in n.get(
 print("notices in the history %d, of them name the URL %d" % (len(all), len(named)))')"
 		[ "$1" = 1 ] && sed 's/^/      goofi said: /' "$uhome/probe/gio.log" | tail -4 >&2
 		c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
+		c="$c; click while another program holds the port: $(refused_click)"
 		as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
 		c="$c; uninstall exit=$? entry=$([ -e "$entry" ] && echo present || echo absent) icon=$([ -e "$uhome/.local/lib/goofi/goofi.svg" ] && echo present || echo absent)"
 		sweep
 		echo "$c"
 	}
 	five 'the icon of the application list: validate, click, a second click, update and back, Quit, goofi quit, no browser' icon
-	must 'install exit=0 validate: exit=0 1 Exec line, 1 Terminal=false, icon=file; click: serves 1\.0\.0 console=none page read 1; second click: page read 2, launchers 1; button: check=available apply=True, serves 2\.0\.0; rollback=True, serves 1\.0\.0; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; goofi quit: True, gone; click with no xdg-open: serves 1\.0\.0, notices on the screen 1, notices in the history 1, of them name the URL 1; Quit: True, gone; uninstall exit=0 entry=absent icon=absent$'
+	must 'install exit=0 validate: exit=0 1 Exec line, 1 Terminal=false, icon=file; click: serves 1\.0\.0 console=none page read 1; second click: page read 2, launchers 1; button: check=available apply=True, serves 2\.0\.0; rollback=True, serves 1\.0\.0; Quit from the page: True, gone; click: serves 1\.0\.0 page read 1; goofi quit: True, gone; click with no xdg-open: serves 1\.0\.0, notices on the screen 1, notices in the history 1, of them name the URL 1; Quit: True, gone; click while another program holds the port: notice read 1, goofi left none; uninstall exit=0 entry=absent icon=absent$'
 	# BROKEN: an entry that names a terminal value the specification does not know and a quote
 	# that is not closed; an entry whose Exec has no `open` serves, but no page opens.
 	bad_entry() {
@@ -455,12 +490,64 @@ print("notices in the history %d, of them name the URL %d" % (len(all), len(name
 		c="BROKEN Exec with no open: serves $(serves 1.0.0)"
 		c="$c page read $(read_times 1)"
 		c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
+		c="$c; click while another program holds the port: $(refused_click)"
 		as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
 		sweep
 		echo "$c"
 	}
 	five 'BROKEN: the entry runs `goofi` with no `open`' no_open
-	must 'serves 1\.0\.0 page read 0; Quit: True, gone$'
+	must 'serves 1\.0\.0 page read 0; Quit: True, gone; click while another program holds the port: notice read 0, goofi left none$'
+	# BROKEN: a desktop where the tell reaches no notification server (no gdbus on the PATH,
+	# and no xdg-open). goofi serves, and the user sees no notice: what such a desktop shows.
+	no_tell() {
+		local c
+		sweep
+		publish v1
+		as "$plain" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+		asd /usr/bin:/bin 'dunstctl history-clear'
+		: | sudo -u gu tee "$uhome/probe/gio.log" >/dev/null
+		click "$uhome/probe/no-tell"
+		c="BROKEN no gdbus: serves $(serves 1.0.0)"
+		for _ in $(seq 1 40); do grep -q 'the message to the user' "$uhome/probe/gio.log" && break; sleep 0.25; done
+		c="$c, goofi said: $(grep -o 'the message to the user: gdbus Notify: [^(]*' "$uhome/probe/gio.log" | head -1)"
+		c="$c, notices on the screen $(asd /usr/bin:/bin 'dunstctl count displayed')"
+		c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
+		as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
+		sweep
+		echo "$c"
+	}
+	five 'BROKEN: a desktop with no gdbus and no xdg-open' no_tell
+	must 'serves 1\.0\.0, goofi said: the message to the user: gdbus Notify: No such file or directory , notices on the screen 0; Quit: True, gone$'
+	# One real browser (an observation): Google Chrome of the runner image as the handler of
+	# http, under the same X server. The page is read when its server saw a reader whose
+	# User-Agent names Chrome.
+	if [ -f /usr/share/applications/google-chrome.desktop ]; then
+		chrome_pids() { ps -u gu -o pid=,comm= | awk '$2 ~ /^chrome/ { print $1 }'; }
+		real() {
+			local c n
+			sweep
+			publish v1
+			as "$plain" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+			asd /usr/bin:/bin 'xdg-mime default google-chrome.desktop x-scheme-handler/http x-scheme-handler/https'
+			click
+			c="real browser $(asd /usr/bin:/bin 'xdg-mime query default x-scheme-handler/http'): serves $(serves 1.0.0)"
+			n=0
+			for _ in $(seq 1 120); do n=$(api GET /api/seen | python3 -c 'import json,sys
+try: print(sum(1 for a in json.load(sys.stdin)["seen"] if "Chrome/" in a))
+except Exception: print(0)'); [ "$n" -ge 1 ] && break; sleep 0.5; done
+			c="$c, readers that name Chrome: $n"
+			[ "$n" -ge 1 ] || c="$c (the last lines of goofi: $(tail -3 "$uhome/probe/gio.log" | tr '\n' ' ' | cut -c1-300))"
+			c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
+			for p in $(chrome_pids); do sudo kill -KILL "$p" 2>/dev/null; done
+			asd /usr/bin:/bin 'xdg-mime default probe-browser.desktop x-scheme-handler/http x-scheme-handler/https'
+			as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
+			sweep
+			echo "$c"
+		}
+		five 'an observation: Google Chrome as the browser of the desktop' real
+	else
+		say "an observation: Google Chrome: not in this runner image"
+	fi
 	sudo rm -rf "$uhome/probe" "$uhome/dunst.pid" "$uhome/dunst.log"
 fi
 exit "$bad"

@@ -16,11 +16,16 @@ name: Doors probe
 # .github/doors-probe/update-r14.patch is the round 14 change against the tree; copy.sh applies
 # it to update-copy, after the rounds that the tree does not hold.
 #
-# The tree holds the round 12 change (merged at 752c9fa); .github/doors-probe/update-r12.patch
-# is its record. .github/doors-probe/update-r13.patch is the round 13 change against that tree.
-# copy.sh makes three copies beside the checkout: update-copy (the tree with update-r13.patch,
-# the tested one), update-base (the round 11 protocol: update-r12.patch taken out) and
-# update-head (before round 11: update.patch taken out after it).
+# Round 15 adds to the round 14 doors: on the Linux desktop a click while another program holds
+# the port (the browser reads the notice), a desktop with no gdbus, Google Chrome as the browser
+# (an observation), and what each container image holds of gdbus. trial.ps1 stages goofi-open.exe
+# and fails when a cycle does not install.
+#
+# The tree holds the round 12 change (merged at 752c9fa) and the round 13 change (merged at
+# 4134ffe); update-r12.patch and update-r13.patch are their records. copy.sh makes three copies
+# beside the checkout: update-copy (the tree with update-r14.patch, the tested one),
+# update-base (the round 11 protocol: the round 13 and 12 patches taken out) and update-head
+# (before round 11: update.patch taken out after them).
 #
 #   cycles    the update trial 40 times as a standard account on windows-2025 (round 11); the
 #             stop of the harness is a kill, so the harness answers "Try again" when the page asks

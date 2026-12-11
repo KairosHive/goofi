@@ -10,7 +10,8 @@
 #     CARGO_TARGET_DIR  holds the built prototype (release)
 #     UPDATE_SRC        the source of the prototype that was built (keys, windows\goofi.iss)
 #     TRIAL_CYCLES      the number of cycles (40)
-#     TRIAL_EXPECT      `kept`: the script ends with 1 when a cycle loses the update
+#     TRIAL_EXPECT      `kept`: the script ends with 1 when a cycle does not keep the update
+#                       (it lost it, or the setup did not install)
 #     TRIAL_STOP        `all` (the stop of windows.ps1), or `launcher`: the condition that the
 #                       stop of windows.ps1 makes by chance, made in every cycle: the stop waits
 #                       for the process of the new version and stops the launcher alone
@@ -58,10 +59,13 @@ function Publish([string]$name) { Remove-Item "$w\www\dist\*" -Force -ErrorActio
 $stage = "$w\stage-1.0.0"
 New-Item -ItemType Directory -Force "$stage\versions\1.0.0" | Out-Null
 Copy-Item "$target\release\goofi.exe" "$stage\goofi.exe" -Force
+# The icon entry of round 14: goofi.iss installs it, so the stage holds it.
+Copy-Item "$target\release\goofi-open.exe" "$stage\goofi-open.exe" -Force
 & tar.exe -xzf "$w\rel\v1.0.0\goofi-1.0.0-$platform.tar.gz" -C "$stage\versions\1.0.0"
 Set-Content "$stage\install.json" "{`"manager`": `"self`", `"channel`": `"stable`", `"manifest_url`": `"$base/dist/manifest.json`", `"arp_key`": `"goofi_is1`"}"
 & $iscc /Q '/DVersion=1.0.0' "/DStage=$stage" "/DOut=$w\www\setup" "$proto\windows\goofi.iss"
 Say "iscc 1.0.0: exit=$LASTEXITCODE"
+if ($LASTEXITCODE -ne 0) { Say 'refused: the setup was not built; no cycle can run'; exit 1 }
 Copy-Item "$w\www\setup\*.exe" "$w\run\" -Force
 
 $http = Start-Process python -ArgumentList '-m', 'http.server', '--bind', '127.0.0.1', '--directory', "$w\www", "$port" -PassThru -WindowStyle Hidden -RedirectStandardError "$w\http.err" -RedirectStandardOutput "$w\http.out"
@@ -232,5 +236,6 @@ Say "[cycles] $cycles cycles: kept $kept, LOST $lost (cycles: $($lostAt -join ',
 Stop-Std | Out-Null
 & net.exe user $user /delete | Out-Null
 Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
-if ($env:TRIAL_EXPECT -eq 'kept' -and $lost -gt 0) { exit 1 }
+# A cycle that did not install kept no update: with `kept`, every cycle must keep it.
+if ($env:TRIAL_EXPECT -eq 'kept' -and $kept -ne $cycles) { exit 1 }
 exit 0

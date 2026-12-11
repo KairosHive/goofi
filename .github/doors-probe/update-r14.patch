@@ -246,7 +246,7 @@ index 0000000..7f39151
 +    }
 +}
 diff --git a/.github/sac-probe/update/crates/matrix/src/lib.rs b/.github/sac-probe/update/crates/matrix/src/lib.rs
-index 63ddd59..db16930 100644
+index 63ddd59..1906205 100644
 --- a/.github/sac-probe/update/crates/matrix/src/lib.rs
 +++ b/.github/sac-probe/update/crates/matrix/src/lib.rs
 @@ -15,7 +15,10 @@
@@ -442,7 +442,7 @@ index 63ddd59..db16930 100644
      /// The version that answers on the port now.
      fn serves(&mut self) -> Option<String> {
          let version = self.json("GET", "/api/version")["version"].as_str()?.to_string();
-@@ -1402,6 +1505,179 @@ fn icon_refused(run: &mut Run, what: Refused) -> Result<String, String> {
+@@ -1402,6 +1505,184 @@ fn icon_refused(run: &mut Run, what: Refused) -> Result<String, String> {
      run.settled(V1, V1, V2)
  }
  
@@ -591,10 +591,15 @@ index 63ddd59..db16930 100644
 +    let mut shell = os::Shell::start(&run.environment("v2"))?;
 +    run.wait("the shell shows its prompt", |_| shell.screen().contains(os::PROMPT))?;
 +    let typed = format!("{} --port {}", os::quoted(&program), run.port);
-+    shell.line(&typed)?;
-+    run.wait("goofi serves, or the prompt comes back", |run| run.serves().is_some() || after(&shell.screen(), &typed).contains(os::PROMPT))?;
-+    let screen = after(&shell.screen(), &typed);
 +    let says = format!("serves {}", run.page());
++    shell.line(&typed)?;
++    // What the terminal shows, not the server: the text reaches the screen after the port
++    // answers, through every process between the version and the terminal.
++    run.wait("the terminal says that goofi serves, or the prompt comes back", |_| {
++        let screen = after(&shell.screen(), &typed);
++        screen.contains(&says) || screen.contains(os::PROMPT)
++    })?;
++    let screen = after(&shell.screen(), &typed);
 +    if screen.contains(os::PROMPT) || !screen.contains(&says) {
 +        return Err(format!("`goofi`: the terminal must show `{says}` and no prompt while goofi serves; it shows `{screen}`"));
 +    }
@@ -622,7 +627,7 @@ index 63ddd59..db16930 100644
  /// The uninstaller runs while a version waits for its trial: every record of the install goes,
  /// the pending one and the tree of the version that waited too. Nothing of the install is left.
  fn uninstall_while_waiting(run: &mut Run) -> Result<String, String> {
-@@ -1663,7 +1939,13 @@ pub fn cases() -> Vec<Case> {
+@@ -1663,7 +1944,13 @@ pub fn cases() -> Vec<Case> {
              let needs = name.starts_with("the close of the terminal").then_some(Stop::Close);
              // Where a stop request interrupts the one thread of the launcher, the launcher
              // cannot see the end of its version before its handler ran.
@@ -637,7 +642,7 @@ index 63ddd59..db16930 100644
              all.push(Case { group, name: name.to_string(), breaks, base: if breaks.is_none() { base } else { Base::No }, needs, tells, body: Box::new(body) });
          }
      };
-@@ -1735,6 +2017,14 @@ pub fn cases() -> Vec<Case> {
+@@ -1735,6 +2022,14 @@ pub fn cases() -> Vec<Case> {
      add("icon", "another program holds the port at a start from an icon", Base::No, &["silent-refusal"], |run| icon_refused(run, Refused::Port));
      add("icon", "current is damaged at a start from an icon", Base::No, &["silent-refusal"], |run| icon_refused(run, Refused::Record));
      add("icon", "no version can start at a start from an icon", Base::No, &[], |run| icon_refused(run, Refused::Trees));
@@ -652,7 +657,7 @@ index 63ddd59..db16930 100644
      // The installer and the uninstaller beside an update.
      add("install", "the uninstaller while a version waits for its trial", Base::No, &["uninstall-short"], uninstall_while_waiting);
      add("install", "the uninstaller and the installer while a version is on trial", Base::No, &["nolock"], installers_during_a_trial);
-@@ -1893,6 +2183,9 @@ pub fn opener(world: &World) -> Vec<String> {
+@@ -1893,6 +2188,9 @@ pub fn opener(world: &World) -> Vec<String> {
  /// The program that stands for the default browser (`--opened <url>`): read the page at `url`
  /// and write the URL and what was read as one line of the file that `GOOFI_OPEN_LOG` names.
  pub fn opened(url: &str) -> u8 {
