@@ -26,8 +26,9 @@
 #                              images that all stay, until the refusal (part long)
 #   ARENA                      r15/L: a thread that never runs a node, with the arena of the
 #                              runtime library at 16, 64, 256 and 1024 KiB (part arena)
-#   COST       r13, r14        r15/L: the first loads and the first access, the loader of round
-#                              13 (`old`) against the one of round 14 (`new`) (part cost)
+#   COST, COSTRELEASE          r15/L: the first loads and the first access, the loader of round
+#                              13 (`old`) against the proposed one (`new`); then with every
+#                              retired range of `new` released at once (part cost)
 
 # directory, the copy of arm old, the copy of arm new, the features of the program (`a_walk`,
 # `b_walk`: that arm's loader has `archive::read_files`).
@@ -151,12 +152,15 @@ if [ "$part" = long ]; then
     speed_runs "$w" STAY "$rt" "stay,gpu,$d/gpu-node,$grant@$libs,-,${SPEED_STAY:-3000},1"
 fi
 if [ "$part" = cost ]; then
-    # r15/L, Task 3: `old` is the loader of round 13, `new` the one of round 14 (probe.sh). The
-    # first loads with the phases of each load, then the first access on a new thread.
-    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call
+    # r15/L, Task 3: `old` is the loader of round 13, `new` the proposed one (probe.sh). The
+    # first loads with the phases of each load and the first access on a new thread (COST);
+    # then the same with every retired range of `new` released at once, as round 13 unmapped
+    # an image at its drop (COSTRELEASE).
+    speed_build "$w" "$w/old" "$w/new" a_walk,b_walk,b_call,b_bound
     speed_runs "$w" COST "$rt" "${firsts[@]}" \
         "firstaccess,thread-local,$d/tls,all,0,${SPEED_THREADS:-300},1" \
         "firstaccess,hold,$d/hold,all,0,${SPEED_THREADS:-300},1"
+    SPEED_RELEASE_AT_ONCE=1 speed_runs "$w" COSTRELEASE "$rt" "${firsts[@]}"
 fi
 if [ "$part" = arena ]; then
     # r15/L, Task 2: the runtime library of `new` with the thread-local arena at 16 KiB (as it is),

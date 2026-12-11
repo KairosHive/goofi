@@ -99,18 +99,15 @@ sources() {
 if [ "$part" = parity ]; then
     prepare old
 elif [ "$part" = cost ]; then
-    # r15/L, Task 3: the three costs of round 14 against round 13. `old` is the loader of round
-    # 13 (round13.patch takes the tree back to it), `new` is the tree as it is.
+    # r15/L, Task 3: the three costs of round 14, against round 13. `old` is the loader of round
+    # 13 (round13.patch takes the tree back to it), `new` the proposed one.
     sources old round13.patch
 else
     # A timed part builds the copy `new` alone; it takes the loader's sources of `old`.
     sources old
 fi
 have_new=0
-if [ "$part" = cost ]; then
-    have_new=1
-    prepare new
-elif [ -s "$here/loader.patch" ]; then
+if [ -s "$here/loader.patch" ]; then
     have_new=1
     prepare new loader.patch
 fi

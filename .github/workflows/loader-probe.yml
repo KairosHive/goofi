@@ -3,8 +3,7 @@ name: Loader probe
 # A study, not a gate (r11/U, r12/V, r13/W, r14/A, r15/L): the node cases of the object loader, the same list
 # and the same lines on every system, for today's loader and for the proposed one. It builds
 # .github/sac-probe/objnode as it is and with the patch of .github/loader-probe applied to a
-# copy. The label `windows-2025` gives more than one kind of machine: the speed part runs there
-# three times. Removed when the study ends; its findings are in roadmap/distribution.md.
+# copy. Removed when the study ends; its findings are in roadmap/distribution.md.
 on:
   push:
     branches: ['claude/affectionate-albattani-giwcir']
@@ -23,13 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
-        # r15/L: the parts of this push. `cost` compares the loaders of rounds 13 and 14;
-        # `arena` is the thread-local arena of Windows at four sizes. The parts `speed`,
-        # `reload`, `broken` and `long` are not in this push.
-        part: [parity, first, cost]
-        include:
-          - {os: windows-2025, part: arena}
-          - {os: windows-11-arm, part: arena}
+        # r15/L: `cost` compares the loader of round 13 with the proposed one; `arena` (the
+        # thread-local arena of Windows at four sizes) ran in an earlier push.
+        part: [parity, speed, first, reload, broken, long, cost]
     runs-on: ${{ matrix.os }}
     # The parts `reload` and `broken` load the GPU bundle 1500 times, five runs; `long` 10000 times.
     timeout-minutes: 50

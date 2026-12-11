@@ -218,8 +218,9 @@ trait Loader {
     /// r15/L: images of a node that all stay, until a load is refused, `cap` stay or the process
     /// is resident in more than 4 GiB. The line of the row.
     fn stay(&mut self, objects: &[&[u8]], grant: &str, cap: usize) -> Result<String, String>;
-    /// r15/L: keep the range of every unmapped image (the rule before round 15) or bound them.
-    fn keep_every_range(&mut self, keep: bool) -> Result<(), String>;
+    /// r15/L: the bound of the retired ranges in bytes: the loader's own (None) or this one
+    /// (`usize::MAX`: every range is kept, the rule before round 15).
+    fn retired_bound(&mut self, bound: Option<usize>) -> Result<(), String>;
     /// r14/A: the first call of the node on a new thread and the second one, in ns. The image
     /// and its node are made at the first use and stay until `forget`.
     fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String>;
@@ -466,8 +467,8 @@ macro_rules! loader {
                 self.forget();
                 Ok(said)
             }
-            fn keep_every_range(&mut self, keep: bool) -> Result<(), String> {
-                (more_bound::<$krate::Image>($more))(keep)
+            fn retired_bound(&mut self, bound: Option<usize>) -> Result<(), String> {
+                (more_bound::<$krate::Image>($more))(bound)
             }
             fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String> {
                 if self.node.is_none() {
@@ -527,10 +528,11 @@ macro_rules! loader {
 struct More<I> {
     data: fn(&I) -> Option<(usize, usize)>,
     retired: fn() -> Option<(usize, usize)>,
-    bound: fn(bool) -> Result<(), String>,
+    /// The bound of the retired ranges in bytes: the loader's own (None) or this one.
+    bound: fn(Option<usize>) -> Result<(), String>,
 }
 
-fn more_bound<I>(more: More<I>) -> fn(bool) -> Result<(), String> {
+fn more_bound<I>(more: More<I>) -> fn(Option<usize>) -> Result<(), String> {
     more.bound
 }
 
@@ -661,13 +663,13 @@ macro_rules! one_call {
 // of round 15 (the feature `b_bound` for arm `new`) has them.
 macro_rules! no_bound {
     ($name:literal) => {
-        More { data: |_| None, retired: || None, bound: |keep| if keep { Ok(()) } else { Err(concat!("the loader `", $name, "` has no bound of its retired ranges").into()) } }
+        More { data: |_| None, retired: || None, bound: |bound| if bound == Some(usize::MAX) { Ok(()) } else { Err(concat!("the loader `", $name, "` has no bound of its retired ranges").into()) } }
     };
 }
 #[cfg(feature = "b_bound")]
 macro_rules! new_more {
     () => {
-        More { data: |i: &objload::Image| Some(i.data()), retired: || Some(objload::image::retired()), bound: |keep| { objload::image::set_retired_bound(if keep { usize::MAX } else { objload::image::RETIRED }); Ok(()) } }
+        More { data: |i: &objload::Image| Some(i.data()), retired: || Some(objload::image::retired()), bound: |bound| { objload::image::set_retired_bound(bound.unwrap_or(objload::image::RETIRED)); Ok(()) } }
     };
 }
 #[cfg(not(feature = "b_bound"))]
@@ -943,7 +945,7 @@ fn reload_row(call: &Call, kind: &str, old: &mut Old, new: &mut New) -> Result<(
     loader.libraries(call.libs, &files)?;
     // r15/L: `reloadkeep` is the loader `new` with every retired range kept, as before round
     // 15: the broken variant of the bound. `stay`: every image stays.
-    loader.keep_every_range(kind == "reloadkeep" || old_arm)?;
+    loader.retired_bound((kind == "reloadkeep" || old_arm).then_some(usize::MAX))?;
     let arm = if kind == "reloadkeep" { "new, every retired range kept" } else { loader.name() };
     let said = match kind {
         "stay" => loader.stay(&slices, call.grant, call.calls)?,
@@ -1127,6 +1129,15 @@ fn main() {
         }
     };
     println!("SPEED loaders: {} and {}", old.name(), new.name());
+    // r15/L, Task 3: the loader `new` releases each range at once, as the loader of round 13
+    // unmapped an image at its drop.
+    if std::env::var_os("SPEED_RELEASE_AT_ONCE").is_some() {
+        if let Err(e) = new.retired_bound(Some(0)) {
+            println!("SPEED setup | FAILED: {e}");
+            std::process::exit(1);
+        }
+        println!("SPEED the loader `new` releases every retired range at once");
+    }
     let mut failed = false;
     for row in &args[1..] {
         let parts: Vec<&str> = row.split(',').collect();
