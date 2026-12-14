@@ -703,7 +703,17 @@ Loader and nodes:
   wrapped cargo, the device and GPU bundles, the bench. The driver does not run in the audit
   stages. When the loader moves into `goofi_build`, the situations of `goofi-tests` take its
   cases.
-- **The thread-local arena, round 16** (merged; the policy run of the merge is to read).
+- **The thread-local arena, round 16** (merged). The policy run of the merge (49350949429),
+  read by the lead on Windows x64 and Windows on Arm: no tag and no exit code changed but
+  the two defects below; the driver runs 97 of 97 cases with no policy.
+  - A defect of the merge: the policy script signs no proc macro of the driver's bundles (a
+    wildcard path finds nothing: "proc macros signed: 0"), so the policy refuses the proc
+    macro of the `rand` bundle and the driver runs 93 cases under the policy (5 of 5 each).
+    The fix is in work; it must show 97 of 97 under the policy.
+  - A defect of the integration commit: the SDK macro `cdylib!` became `entries!` and the
+    probe's readers were not changed, so the rows that build four shipped nodes with one
+    `rustc` call fail to compile (`cannot find cdylib`). The fix is in work.
+  - The hardened job got no macOS runner and was cancelled, a second time.
   - macOS copied the whole arena at a thread's first access. It now copies the bytes of the
     places in use. Agent report: the first call on a new thread reads 0.83 to 0.88 (Intel Mac)
     and 0.64 to 0.77 (Arm Mac) of round 15, and 0.97 to 1.22 of the form before the arena,
@@ -726,9 +736,7 @@ Loader and nodes:
   in strict mode) three hold cases pass 5 of 5 in each shadow stack stage: a thread that
   outlives the drop, 20 edits called on a second thread, 1000 refused thread starts. The
   hosted x64 runner gives a shadow stack in some runs only; the script marks a stage with
-  none as not measured (seen on Windows on Arm, which has none). A defect of the merge: the
-  policy script does not make the pool bundle, so the driver runs 95 of its 97 cases under
-  the policy on Windows (5 of 5 each, equal with and without the policy).
+  none as not measured (seen on Windows on Arm, which has none).
   On the Intel Mac a thread start that succeeds reads 1.06 to 1.11 of the form before the
   failed-start rule, with no code change on that path (agent report; cause not found).
 - **Costs of the hold rule with no cause yet.** The first load of the wgpu bundle on Linux x64
