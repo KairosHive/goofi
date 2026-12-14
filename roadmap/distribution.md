@@ -619,7 +619,8 @@ here one agent works at a time. State:
   loader; no library of a node is made; the SDK macro is `entries!` and the build tag
   replaces `goofi_version`. Read by the lead in the job logs:
   - The situation that builds, links and describes all 85 shipped Rust nodes is ok on Linux
-    x64 and on Windows x64 (CI, rustc 1.100.1).
+    x64, on Windows x64 and on the Arm Mac (CI, rustc 1.100.1). On the Arm Mac the head's
+    situations job passed (64 situations of its selection, and the other test binaries).
   - Linux situations of the head: 195 passed, 1 failed
     (`python::inproc::an_object_freed_away_from_its_thread_...`). The same test fails on the
     tree before the change in 1 of 5 runs of the situation binary, so the object path is not
@@ -647,7 +648,8 @@ here one agent works at a time. State:
     cargo's compiler probe (no cause, no fixture); goofi keeps every image for the life of
     the process, as it kept every node library; `objload` and `buildstep` are still a path
     dependency into the study tree, and the runtime exists twice (`backend/goofi-rt` and
-    the probe's `win/rt`); no debugger view of a node; macOS has no result (no runner);
+    the probe's `win/rt`); no debugger view of a node; the speed rows of the hosted Arm Mac
+    spread by 30 % and show nothing (an edit to its first output: 0.60 and 0.66);
     goofi-init of main fails on Windows on Arm and on the Intel Mac, so no gate ran there.
 - The real goofi program in release form, round 16 (probe `.github/release-probe/`, report
   `.github/study-pause/release-form-r16-report.md`). Every result is of the commit BEFORE
