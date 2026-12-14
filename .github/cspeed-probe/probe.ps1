@@ -23,6 +23,9 @@
 #                another path, goofi-cc with the index alone; a miss is refused; the process
 #                audit counts the compilers and linkers that start (0). Linked in memory.
 #   obj-zig      the rule of round 11 for contrast: goofi-cc with no index, the bundled zig
+#   obj-zig-cpu  obj-zig with `-mcpu=native`: a setting of zig, the processor of this machine
+#   *-4, *-2     the same form with four of the six libraries (no oniguruma, no zlib), or two
+#                (zstd and soxr): on Windows the node of six asks names with no class
 #   obj-mixed    the index without its soxr-sys package, a miss goes to zig: soxr from zig (the
 #                MinGW ABI) and the other libraries from cl.exe (the MSVC ABI) in one node
 #   miss-*       what answers a call that the index does not hold (CFLAGS=-DGOOFI_PROBE=1 makes
@@ -127,7 +130,8 @@ function Started([datetime]$since) {
 
 # Wrapped cargo with goofi-cc, goofi-c++ and goofi-ar: nothing links, the node's objects go to
 # `$w\$name-node`. `$vars`: more variables of the build. `$path`: the PATH of the build.
-function Wrapped([string]$name, [string]$cargoHome, [hashtable]$vars, [string]$path = '', [switch]$Keep) {
+# `$features`: `more` is the six libraries, `more2` is four (no oniguruma, no zlib), `-` is two.
+function Wrapped([string]$name, [string]$cargoHome, [hashtable]$vars, [string]$path = '', [switch]$Keep, [string]$features = 'more') {
     $t = Get-Date
     # -Keep: a build after another in the same directory.
     if (-not $Keep) {
@@ -151,7 +155,8 @@ function Wrapped([string]$name, [string]$cargoHome, [hashtable]$vars, [string]$p
     foreach ($k in $vars.Keys) { Set-Item "Env:\$k" $vars[$k] }
     $old = $env:PATH
     if ($path) { $env:PATH = $path }
-    & "$sysroot\bin\cargo.exe" build --release --offline --locked --features more --keep-going --manifest-path "$on\deps\cbundle\Cargo.toml" 2>"$w\$name.log" | Out-Null
+    $with = if ($features -eq '-') { @() } else { @('--features', $features) }
+    & "$sysroot\bin\cargo.exe" build --release --offline --locked @with --keep-going --manifest-path "$on\deps\cbundle\Cargo.toml" 2>"$w\$name.log" | Out-Null
     $code = $LASTEXITCODE
     $env:PATH = $old
     Clear-Build
@@ -178,16 +183,28 @@ function Refusal([string]$name, [int]$count = 3) {
         Select-Object -Unique | Select-Object -First $count | ForEach-Object { Say "    goofi cc: the index of this release does not hold this call of $_" }
 }
 
-function Xbench([string]$row, [string]$in, [string]$control) {
+# `$needs`: how many of the libraries the row's test needs (2: zstd and soxr; 4: with libdeflate
+# and lz4; 6: all). A node with fewer libraries has no answer for the row and is not in it.
+function Xbench([string]$row, [string]$in, [string]$control, [int]$needs) {
     $list = @("lib=lib:$w\lib\release\probe_cbundle.dll", "control=lib:$w\lib\release\probe_cbundle.dll@$control", "lib2=lib:$w\lib2.dll")
     if (Test-Path "$w\lib-link2\release\probe_cbundle.dll") { $list += "lib-link2=lib:$w\lib-link2\release\probe_cbundle.dll" }
-    foreach ($f in @('obj-index', "$w\away\obj-index-node"), @('obj-zig', "$w\obj-zig-node"), @('obj-mixed', "$w\away\obj-mixed-node")) {
-        if (Test-Path "$($f[1])\deps.list") { $list += "$($f[0])=obj:$($f[1])" }
+    $forms = @(@('obj-index', "$w\away\obj-index-node", 6), @('obj-zig', "$w\obj-zig-node", 6), @('obj-mixed', "$w\away\obj-mixed-node", 6),
+        @('obj-index-4', "$w\away\obj-index-4-node", 4), @('obj-zig-4', "$w\obj-zig-4-node", 4), @('obj-zig-cpu-4', "$w\obj-zig-cpu-4-node", 4), @('obj-mixed-4', "$w\away\obj-mixed-4-node", 4))
+    # The node of two libraries is a row only when the node of four does not load.
+    if (-not $script:four) { $forms += , @('obj-index-2', "$w\away\obj-index-2-node", 2) }
+    foreach ($f in $forms) {
+        if ($f[2] -ge $needs -and (Test-Path "$($f[1])\deps.list")) { $list += "$($f[0])=obj:$($f[1])" }
     }
     foreach ($i in 1..5) {
         $out = & "$bin\objhost.exe" xbench - $grant "$bin\probe_rt.dll" $in 11 @list 2>&1
         Say "[xbench $row run $i] exit=$LASTEXITCODE :: $out"
     }
+}
+
+# Every outside name of a node that is not pure, with the chain to it (a refusal shows three).
+function Asks([string]$label, [string]$dir) {
+    Say "[$label] the names that are not pure, each with its chain:"
+    & $h asks $dir 2>&1 | ForEach-Object { Say "    $_" }
 }
 
 # Five runs of `$body`: each distinct answer with its count.
@@ -249,6 +266,28 @@ foreach ($t in 0, 1, 3) {
     Five "obj-index: grant $grant, test $t" { & $h sys - $grant $rt $node $t }
 }
 Five 'obj-index: BROKEN grant time,stdio' { & $h sys - 'time,stdio' $rt $node 0 }
+Asks 'obj-index' $node
+
+# On Windows every global C function of an object is an entry of the node (COFF has no hidden
+# visibility), so the file functions of zlib's gz API and the message functions of oniguruma
+# stay in the node, and the names they ask have no class without the system grant (run 2). The
+# same index, the same build, with four of the six libraries, and with two:
+Say '==== the user: the same index, a node with four of the six libraries, and with two ===='
+Wrapped 'away\obj-index-4' "$w\away\home" @{ OBJHOST_CC_INDEX = "$w\away\index" } $nocpath -features 'more2'
+Say "[obj-index-4] hits by package: $(@(Get-Content "$w\away\obj-index-4.cc.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^hit ' } | ForEach-Object { ($_ -split ' ')[2] } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
+foreach ($t in 0, 1, 3) {
+    Five "obj-index-4: grant $grant, test $t" { & $h sys - $grant $rt "$w\away\obj-index-4-node" $t }
+}
+Asks 'obj-index-4' "$w\away\obj-index-4-node"
+$script:four = "$(& $h sys - $grant $rt "$w\away\obj-index-4-node" 0 2>&1)" -match '^LOADED'
+Wrapped 'away\obj-index-2' "$w\away\home" @{ OBJHOST_CC_INDEX = "$w\away\index" } $nocpath -features '-'
+Say "[obj-index-2] hits by package: $(@(Get-Content "$w\away\obj-index-2.cc.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^hit ' } | ForEach-Object { ($_ -split ' ')[2] } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
+foreach ($t in 0, 1, 3) {
+    Five "obj-index-2: grant $grant, test $t" { & $h sys - $grant $rt "$w\away\obj-index-2-node" $t }
+}
+# The node that loads is the node of the answers below.
+$node = if ($script:four) { "$w\away\obj-index-4-node" } else { "$w\away\obj-index-2-node" }
+Say "[answers] the node: $(Split-Path $node -Leaf)"
 
 Say '==== the answers: the index objects against the DLL of MSVC ===='
 $lib = "$w\lib\release\probe_cbundle.dll"
@@ -287,7 +326,11 @@ function Ask([string]$place, [string]$define, [hashtable]$vars = @{}) {
 }
 $out = (Ask 'release' '-DMODE=1' @{ OBJHOST_CC_RECORD = '1' } | Out-String).Trim() -replace '\s*\r?\n\s*', ' '
 Say "[key] record: $out exit=$LASTEXITCODE"
-foreach ($v in 'same', 'define', 'header', 'source', 'shadow') {
+# A response file: the arguments it holds are a part of the question.
+[IO.File]::WriteAllText("$key\release\crate\k.rsp", "-DMODE=1`n")
+$out = (Ask 'release' '@k.rsp' @{ OBJHOST_CC_RECORD = '1' } | Out-String).Trim() -replace '\s*\r?\n\s*', ' '
+Say "[key] record with a response file: $out exit=$LASTEXITCODE"
+foreach ($v in 'same', 'define', 'header', 'source', 'shadow', 'rsp') {
     New-Item -ItemType Directory -Force "$key\$v\out" | Out-Null
     Copy-Item "$key\release\crate" "$key\$v\crate" -Recurse -Force
 }
@@ -295,12 +338,15 @@ foreach ($v in 'same', 'define', 'header', 'source', 'shadow') {
 [IO.File]::AppendAllText("$key\source\crate\src\k.c", "`n")
 # A quoted include looks beside the file that includes first: this file is before include\k.h.
 [IO.File]::WriteAllText("$key\shadow\crate\src\k.h", "#define K_MUL 5`n")
+[IO.File]::WriteAllText("$key\rsp\crate\k.rsp", "-DMODE=2`n")
 Five 'key: the same call in another directory (a hit)' { Ask 'same' '-DMODE=1' }
 Five 'key: BROKEN one define changed' { Ask 'define' '-DMODE=2' }
 Five 'key: BROKEN one byte of a header changed' { Ask 'header' '-DMODE=1' }
 Five 'key: BROKEN one byte of the source changed' { Ask 'source' '-DMODE=1' }
 Five 'key: BROKEN a new header before one that the call read' { Ask 'shadow' '-DMODE=1' }
 Five 'key: BROKEN a variable through which the compiler takes flags' { Ask 'same' '-DMODE=1' @{ CL = '/DGOOFI_PROBE=1' } }
+Five 'key: the same call with a response file (a hit)' { Ask 'same' '@k.rsp' }
+Five 'key: BROKEN one byte of a response file changed' { Ask 'rsp' '@k.rsp' }
 Say "[key] log: $(@(Get-Content "$w\key.cc.log" -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split ' ')[0] } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
 
 Say '==== a call that the index does not hold ===='
@@ -330,19 +376,37 @@ Say "[obj-mixed] zig calls: $(@($mixed | Where-Object { $_ -match '^zig ' }).Cou
 foreach ($t in 0, 1, 3) {
     Five "obj-mixed: two C runtimes' objects in one node, test $t" { & $h sys - $grant $rt "$w\away\obj-mixed-node" $t }
 }
+Wrapped 'away\obj-mixed-4' "$w\away\home" (@{ OBJHOST_CC_INDEX = "$w\away\index-nosoxr"; OBJHOST_CC_MISS = 'zig' } + $frontzig) $nocpath -features 'more2'
+$mixed = @(Get-Content "$w\away\obj-mixed-4.cc.log" -ErrorAction SilentlyContinue)
+Say "[obj-mixed-4] zig calls: $(@($mixed | Where-Object { $_ -match '^zig ' }).Count); hits by package: $(@($mixed | Where-Object { $_ -match '^hit ' } | ForEach-Object { ($_ -split ' ')[2] } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
+foreach ($t in 0, 1, 3) {
+    Five "obj-mixed-4: two C runtimes' objects in one node, test $t" { & $h sys - $grant $rt "$w\away\obj-mixed-4-node" $t }
+}
+Asks 'obj-mixed-4' "$w\away\obj-mixed-4-node"
 
 Say '==== the rule of round 11 for contrast: the bundled zig alone ===='
 Wrapped 'obj-zig' "$w\home" (@{ OBJHOST_CC_MISS = 'zig' } + $frontzig) $nocpath
 foreach ($t in 0, 1) {
     Five "obj-zig: test $t" { & $h sys - $grant $rt "$w\obj-zig-node" $t }
 }
+Asks 'obj-zig' "$w\obj-zig-node"
+Wrapped 'obj-zig-4' "$w\home" (@{ OBJHOST_CC_MISS = 'zig' } + $frontzig) $nocpath -features 'more2'
+foreach ($t in 0, 1) {
+    Five "obj-zig-4: test $t" { & $h sys - $grant $rt "$w\obj-zig-4-node" $t }
+}
+# A setting of zig, for the question "can zig be configured to be faster": the processor of
+# this machine in place of the baseline of the target. The objects are for this machine only.
+Wrapped 'obj-zig-cpu-4' "$w\home" (@{ OBJHOST_CC_MISS = 'zig'; CFLAGS = '-mcpu=native' } + $frontzig) $nocpath -features 'more2'
+foreach ($t in 0, 1) {
+    Five "obj-zig-cpu-4: test $t" { & $h sys - $grant $rt "$w\obj-zig-cpu-4-node" $t }
+}
 
 Say '==== the rows ===='
-Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21'
-Xbench 'soxr 5,20 (control 5,21)' '5,20' '5,21'
-Xbench 'libdeflate checksums 9,20 (control 9,21)' '9,20' '9,21'
-Xbench 'libdeflate 10,20 (control 10,21)' '10,20' '10,21'
-Xbench 'lz4 small blocks 11,20 (control 11,21)' '11,20' '11,21'
-Xbench 'oniguruma 12,20 (control 12,21)' '12,20' '12,21'
-Xbench 'zlib 13,20 (control 13,21)' '13,20' '13,21'
+Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' 2
+Xbench 'soxr 5,20 (control 5,21)' '5,20' '5,21' 2
+Xbench 'libdeflate checksums 9,20 (control 9,21)' '9,20' '9,21' 4
+Xbench 'libdeflate 10,20 (control 10,21)' '10,20' '10,21' 4
+Xbench 'lz4 small blocks 11,20 (control 11,21)' '11,20' '11,21' 4
+Xbench 'oniguruma 12,20 (control 12,21)' '12,20' '12,21' 6
+Xbench 'zlib 13,20 (control 13,21)' '13,20' '13,21' 6
 Say 'probe: done'

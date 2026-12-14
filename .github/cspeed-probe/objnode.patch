@@ -198,23 +198,25 @@ index bb36e1d..80f289e 100644
  name = "pkg-config"
  version = "0.3.34"
 diff --git a/deps/cbundle/Cargo.toml b/deps/cbundle/Cargo.toml
-index 8bfbe8a..97db1ba 100644
+index 8bfbe8a..b4d538e 100644
 --- a/deps/cbundle/Cargo.toml
 +++ b/deps/cbundle/Cargo.toml
-@@ -21,6 +21,8 @@ csys = { path = "csys" }
+@@ -21,6 +21,10 @@ csys = { path = "csys" }
  default = []
  # libusb: a device library (sockets, threads, ioctl, mmap): the node then needs the system grant.
  usb = ["csys/usb"]
 +# r17/C: libdeflate, lz4, oniguruma and zlib (tests 9 to 13 of the node).
 +more = ["csys/more"]
++# r17/C: libdeflate and lz4 alone (tests 9 to 11): the two that name no stdio or file function.
++more2 = ["csys/more2"]
  
  [profile.release]
  opt-level = 3
 diff --git a/deps/cbundle/csys/Cargo.toml b/deps/cbundle/csys/Cargo.toml
-index a6e3a8e..681fa8f 100644
+index a6e3a8e..258fe31 100644
 --- a/deps/cbundle/csys/Cargo.toml
 +++ b/deps/cbundle/csys/Cargo.toml
-@@ -12,7 +12,13 @@ path = "lib.rs"
+@@ -12,7 +12,14 @@ path = "lib.rs"
  [dependencies]
  zstd-sys = { version = "2.0", default-features = false, features = ["legacy", "zdict_builder"] }
  soxr-sys = "0.1"
@@ -227,32 +229,34 @@ index a6e3a8e..681fa8f 100644
  
  [features]
  usb = ["dep:libusb1-sys"]
-+more = ["dep:libdeflate-sys", "dep:lz4-sys", "dep:onig_sys", "dep:libz-sys"]
++more2 = ["dep:libdeflate-sys", "dep:lz4-sys"]
++more = ["more2", "dep:onig_sys", "dep:libz-sys"]
 diff --git a/deps/cbundle/csys/lib.rs b/deps/cbundle/csys/lib.rs
-index 0df71e0..caaa651 100644
+index 0df71e0..ca9613e 100644
 --- a/deps/cbundle/csys/lib.rs
 +++ b/deps/cbundle/csys/lib.rs
-@@ -1,6 +1,8 @@
+@@ -1,6 +1,9 @@
 -//! Safe functions over three `-sys` crates whose C code the `cc` crate compiles in their
 -//! build scripts: zstd (compression), libsoxr (a resampler) and libusb (USB devices). A node file
 +//! Safe functions over `-sys` crates whose C code the `cc` crate compiles in their build
 +//! scripts: zstd (compression), libsoxr (a resampler) and libusb (USB devices). A node file
  //! is safe Rust, so it reaches C only through a crate like this one.
 +//!
-+//! r17/C: with the feature `more`, four more C libraries of other kinds (`more.rs`).
++//! r17/C: with the feature `more`, four more C libraries of other kinds (`more.rs`); with
++//! `more2`, libdeflate and lz4 of them.
  use std::ffi::c_void;
  
  /// The zstd library version as a number (10600 for 1.6.0).
-@@ -22,6 +24,31 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
+@@ -22,6 +25,37 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
      }
  }
  
-+#[cfg(feature = "more")]
++#[cfg(feature = "more2")]
 +#[path = "more.rs"]
 +mod more;
-+/// Without the feature `more` the bundle has no code of the four libraries, and their functions
++/// Without the feature `more2` the bundle has no code of the four libraries, and their functions
 +/// answer nothing.
-+#[cfg(not(feature = "more"))]
++#[cfg(not(feature = "more2"))]
 +mod more {
 +    pub fn deflate_sums(_src: &[u8]) -> [u32; 2] {
 +        [0; 2]
@@ -263,6 +267,10 @@ index 0df71e0..caaa651 100644
 +    pub fn lz4_blocks(_src: &[u8], _block: usize) -> Vec<u8> {
 +        Vec::new()
 +    }
++}
++/// Without the feature `more` the bundle has no code of oniguruma and zlib.
++#[cfg(not(feature = "more"))]
++mod most {
 +    pub fn onig_matches(_pattern: &str, _text: &[u8]) -> [u32; 2] {
 +        [0; 2]
 +    }
@@ -270,6 +278,8 @@ index 0df71e0..caaa651 100644
 +        Vec::new()
 +    }
 +}
++#[cfg(not(feature = "more"))]
++pub use most::*;
 +pub use more::*;
 +
  /// One zstd frame decompressed into at most `cap` bytes.
@@ -277,10 +287,10 @@ index 0df71e0..caaa651 100644
      // SAFETY: as above.
 diff --git a/deps/cbundle/csys/more.rs b/deps/cbundle/csys/more.rs
 new file mode 100644
-index 0000000..ae533bb
+index 0000000..936abd4
 --- /dev/null
 +++ b/deps/cbundle/csys/more.rs
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,100 @@
 +//! r17/C: safe functions over four more `-sys` crates, each of another kind of C code:
 +//! - libdeflate: hand-written SIMD (intrinsics in functions with a target attribute, chosen by a
 +//!   check of the processor at run time);
@@ -336,6 +346,7 @@ index 0000000..ae533bb
 +
 +/// the matches of `pattern` (Ruby syntax, UTF-8, no case) in `text` with oniguruma:
 +/// how many, and the sum of where they start (wrapping).
++#[cfg(feature = "more")]
 +pub fn onig_matches(pattern: &str, text: &[u8]) -> [u32; 2] {
 +    // SAFETY: the pattern and the text are given by their two ends; the regex and the region are
 +    // made and freed here; `OnigEncodingUTF8` and `OnigSyntaxRuby` are statics of the library.
@@ -366,6 +377,7 @@ index 0000000..ae533bb
 +}
 +
 +/// `src` as one zlib stream at `level`; the stream decompresses to `src` again.
++#[cfg(feature = "more")]
 +pub fn zlib_round(src: &[u8], level: i32) -> Vec<u8> {
 +    // SAFETY: each buffer has the length given beside it.
 +    unsafe {
@@ -889,7 +901,7 @@ index dc5a79e..fbe5ddf 100644
  # goofi's SDK beside it; this package declares the name so its own build knows it.
  [lints.rust]
 diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
-index aedb15e..76498b1 100644
+index aedb15e..761d6e1 100644
 --- a/win/host/src/cdeps.rs
 +++ b/win/host/src/cdeps.rs
 @@ -10,6 +10,11 @@
@@ -904,17 +916,44 @@ index aedb15e..76498b1 100644
  
  use crate::probe::{give, VTable};
  use objload::caps::{Caps, Class};
-@@ -20,7 +25,8 @@ pub fn run(args: &[&str]) -> Result<String, String> {
+@@ -20,10 +25,35 @@ pub fn run(args: &[&str]) -> Result<String, String> {
          ["cbench", libs, grant, rt, node, lib, input, rounds] => cbench(libs, grant, rt, node, lib, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?),
          ["ccompare", libs, grant, rt, node, lib, input] => ccompare(libs, grant, rt, node, lib, input, "1e-5"),
          ["ccompare", libs, grant, rt, node, lib, input, bound] => ccompare(libs, grant, rt, node, lib, input, bound),
 -        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound]".into()),
 +        ["xbench", libs, grant, rt, input, rounds, ref forms @ ..] => xbench(libs, grant, rt, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?, forms),
-+        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound] | objhost xbench <libraries> <classes> <rt> <input> <rounds> <form>...".into()),
++        // r17/C
++        ["asks", node] => asks(node),
++        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound] | objhost xbench <libraries> <classes> <rt> <input> <rounds> <form>... | objhost asks <dir>".into()),
      }
  }
  
-@@ -173,6 +179,98 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
++/// r17/C: every outside name of a node's objects that is not pure: its classes, and the
++/// shortest chain from an entry of the node to it. A refusal shows three names of a class and
++/// the chain of the first; this is the whole list, one line for each name. Nothing is mapped.
++fn asks(node: &str) -> Result<String, String> {
++    let bundle = crate::probe::bundle(node, false)?;
++    let slices: Vec<&[u8]> = bundle.objects.iter().map(|f| &**f).collect();
++    let (system, names) = objload::caps::imports(&slices)?;
++    let why = objload::caps::why(&slices)?;
++    let mut lines: Vec<String> = names
++        .iter()
++        .filter_map(|name| {
++            let bare = objload::caps::undecorate(name, system);
++            let needs = objload::caps::classify(bare, system);
++            // The build tag of the runtime is the loader's own check, not a need of the node.
++            (!needs.is_empty() && objload::caps::tag_of(bare).is_none()).then(|| format!("{needs}: {}", why.chain(bare).map_or_else(|| format!("`{bare}` (no kept section names it)"), |chain| chain.line())))
++        })
++        .collect();
++    lines.sort();
++    lines.dedup();
++    Ok(format!("{} of {} outside names are not pure\n{}", lines.len(), names.len(), lines.join("\n")))
++}
++
+ fn input(text: &str) -> Result<Vec<f32>, String> {
+     text.split(',').map(|v| v.trim().parse::<f32>().map_err(|_| format!("`{text}` is not a list of numbers"))).collect()
+ }
+@@ -173,6 +203,98 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
      Ok(format!("{facts} :: {rounds} rounds of {input_text}, {what} :: {} :: {} :: obj/lib median {:.3}{noisy} :: answer {}", line(0), line(1), median(&times[0]) / median(&times[1]), answers[0]))
  }
  
@@ -1014,7 +1053,7 @@ index aedb15e..76498b1 100644
  /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
  fn numbers(reply: &str) -> Result<Vec<f32>, String> {
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 885350b..a6d6023 100644
+index 885350b..09d9cbe 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
 @@ -1,19 +1,45 @@
@@ -1124,7 +1163,7 @@ index 885350b..a6d6023 100644
  ];
  
  /// A processor in a compiler triple, and zig's name for it.
-@@ -53,24 +111,622 @@ const ARCHS: &[(&str, &str)] = &[("x86_64", "x86_64"), ("aarch64", "aarch64"), (
+@@ -53,24 +111,626 @@ const ARCHS: &[(&str, &str)] = &[("x86_64", "x86_64"), ("aarch64", "aarch64"), (
  ///   win, and a COFF object still names a temporary file whose path differs in each build.
  const FLAGS: &[&str] = &["-Wno-error=date-time", "-fno-sanitize=undefined", "-fno-stack-protector", "-s"];
  
@@ -1349,6 +1388,10 @@ index 885350b..a6d6023 100644
 +            } else if let Some(path) = a.strip_prefix("-Fo").or_else(|| a.strip_prefix("/Fo")).filter(|path| !path.is_empty()) {
 +                output = Some(PathBuf::from(path.trim_start_matches(':')));
 +                lines.push("output".to_string());
++            } else if let Some(list) = a.strip_prefix('@').filter(|list| Path::new(list).is_file()) {
++                // A response file holds arguments: its bytes are a part of the question.
++                let bytes = std::fs::read(list).map_err(|e| format!("goofi cc: {list}: {e}"))?;
++                lines.push(format!("arguments {}", sha256(&bytes)));
 +            } else if Path::new(a).is_file() {
 +                // A file is its bytes and its kind; the `cc` crate gives a probe file a new name
 +                // in each call.
@@ -1752,7 +1795,7 @@ index 885350b..a6d6023 100644
      let mut argv = vec![driver.to_string()];
      argv.extend(zig_args(rest)?);
      let status = Command::new(&zig).args(&argv).status().map_err(|e| format!("goofi cc: {zig}: {e}"))?;
-@@ -80,28 +736,19 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -80,28 +740,19 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
  /// The arguments for zig: `FLAGS`, one target, then the caller's arguments. zig always gets a
  /// target: with none it looks for a system `cc` to find the native C library.
  fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
@@ -1788,7 +1831,7 @@ index 885350b..a6d6023 100644
      Ok(out)
  }
  
-@@ -109,11 +756,29 @@ fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
+@@ -109,11 +760,29 @@ fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
  struct Target<'a> {
      arch: &'static str,
      system: &'static System,
@@ -1819,7 +1862,7 @@ index 885350b..a6d6023 100644
      /// A compiler triple: `arm64-apple-macosx11.0`, `x86_64-pc-windows-msvc`.
      fn parse(triple: &'a str) -> Option<Target<'a>> {
          let (arch, rest) = triple.split_once('-')?;
-@@ -145,6 +810,11 @@ impl<'a> Target<'a> {
+@@ -145,6 +814,11 @@ impl<'a> Target<'a> {
              None => format!("{}-{}", self.arch, self.system.zig),
          }
      }
@@ -1831,7 +1874,7 @@ index 885350b..a6d6023 100644
  }
  
  /// `version` when it is digits in parts with dots between: `11.0`.
-@@ -152,16 +822,205 @@ fn numbered(version: &str) -> Option<&str> {
+@@ -152,16 +826,205 @@ fn numbered(version: &str) -> Option<&str> {
      version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then_some(version)
  }
  
@@ -2039,7 +2082,7 @@ index 885350b..a6d6023 100644
 +    }
 +}
 diff --git a/win/host/src/main.rs b/win/host/src/main.rs
-index 062d36d..f3203a3 100644
+index 062d36d..6f4be4f 100644
 --- a/win/host/src/main.rs
 +++ b/win/host/src/main.rs
 @@ -22,9 +22,12 @@
@@ -2062,7 +2105,7 @@ index 062d36d..f3203a3 100644
          ["bench-child", ref rest @ ..] => bench::child(rest),
          ["wrap", ..] => wrap::run(&args[1..]),
 -        ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
-+        ["cbench" | "ccompare" | "xbench", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
++        ["cbench" | "ccompare" | "xbench" | "asks", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
          ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "reloads" | "held" | "pool" | "edge" | "edge-run" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "binds-after" | "twice" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
          _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
      };

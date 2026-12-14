@@ -26,6 +26,7 @@
 #                another path, goofi-cc with the index alone: no C compiler, linker or archiver
 #                on PATH, a miss is refused. The objects are linked in memory.
 #   obj-zig      the rule of round 11 for contrast: goofi-cc with no index, the bundled zig
+#   obj-zig-cpu  obj-zig with `-mcpu=native`: a setting of zig, the processor of this machine
 #   obj-mixed    the index without its soxr-sys package, a miss goes to zig: soxr from zig and
 #                the other libraries from the index in one node
 #   miss-*       what answers a call that the index does not hold (CFLAGS=-DGOOFI_PROBE=1 makes
@@ -188,6 +189,7 @@ xbench() {
     [ -f "$w/lib-pin/release/libprobe_cbundle.$ext" ] && list+=("lib-pin=lib:$w/lib-pin/release/libprobe_cbundle.$ext")
     [ -f "$w/away/obj-index-node/deps.list" ] && list+=("obj-index=obj:$w/away/obj-index-node")
     [ -f "$w/obj-zig-node/deps.list" ] && list+=("obj-zig=obj:$w/obj-zig-node")
+    [ -f "$w/obj-zig-cpu-node/deps.list" ] && list+=("obj-zig-cpu=obj:$w/obj-zig-cpu-node")
     [ -f "$w/away/obj-mixed-node/deps.list" ] && list+=("obj-mixed=obj:$w/away/obj-mixed-node")
     for i in $(seq 1 "$runs"); do
         out="$("$h" xbench - "$grant" "$rt" "$in" "$rounds" "${list[@]}" 2>&1)"
@@ -278,7 +280,10 @@ ask() {
         exit "$code")
 }
 say "[key] record: $(ask release -DMODE=1 PATH="$syspath" OBJHOST_CC_RECORD=1) exit=$?"
-for v in same define header source shadow; do
+# A response file: the arguments it holds are a part of the question.
+printf -- '-DMODE=1\n' >"$key/release/crate/k.rsp"
+say "[key] record with a response file: $(ask release @k.rsp PATH="$syspath" OBJHOST_CC_RECORD=1) exit=$?"
+for v in same define header source shadow rsp; do
     mkdir -p "$key/$v"
     cp -R "$key/release/crate" "$key/$v/crate"
     mkdir -p "$key/$v/out"
@@ -287,12 +292,15 @@ printf '#define K_MUL 4\n' >"$key/header/crate/include/k.h"
 printf '\n' >>"$key/source/crate/src/k.c"
 # A quoted include looks beside the file that includes first: this file is before include/k.h.
 printf '#define K_MUL 5\n' >"$key/shadow/crate/src/k.h"
+printf -- '-DMODE=2\n' >"$key/rsp/crate/k.rsp"
 five 'key: the same call in another directory (a hit)' ask same -DMODE=1
 five 'key: BROKEN one define changed' ask define -DMODE=2
 five 'key: BROKEN one byte of a header changed' ask header -DMODE=1
 five 'key: BROKEN one byte of the source changed' ask source -DMODE=1
 five 'key: BROKEN a new header before one that the call read' ask shadow -DMODE=1
 five 'key: BROKEN a variable through which the compiler takes a search path' ask same -DMODE=1 CPATH=/tmp
+five 'key: the same call with a response file (a hit)' ask same @k.rsp
+five 'key: BROKEN one byte of a response file changed' ask rsp @k.rsp
 say "[key] log: $(cut -d' ' -f1 "$w/key.cc.log" | sort | uniq -c | tr -s ' ' | tr '\n' ',')"
 
 say '==== a call that the index does not hold ===='
@@ -328,6 +336,12 @@ say '==== the rule of round 11 for contrast: the bundled zig alone ===='
 wrapped obj-zig "$w/home" "$nocpath" ${hide[@]+"${hide[@]}"} OBJHOST_CC_MISS=zig "${frontzig[@]}"
 for t in 0 1; do
     five "obj-zig: test $t" "$h" sys - "$grant" "$rt" "$w/obj-zig-node" "$t"
+done
+# A setting of zig, for the question "can zig be configured to be faster": the processor of
+# this machine in place of the baseline of the target. The objects are for this machine only.
+wrapped obj-zig-cpu "$w/home" "$nocpath" ${hide[@]+"${hide[@]}"} OBJHOST_CC_MISS=zig "${frontzig[@]}" CFLAGS=-mcpu=native
+for t in 0 1; do
+    five "obj-zig-cpu: test $t" "$h" sys - "$grant" "$rt" "$w/obj-zig-cpu-node" "$t"
 done
 
 say '==== the rows ===='
