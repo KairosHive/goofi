@@ -6,8 +6,6 @@
 set -euo pipefail
 root=$PWD
 runtime() { if [ "$1" = base ]; then echo "$root/target/goofi-runtime-base"; else echo "$GOOFI_RUNTIME"; fi; }
-exe=""
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
 mkdir -p "$root/speed"
 rustc -vV | sed "s/^/toolchain /"
 echo "head $(git rev-parse HEAD), base $(git -C base rev-parse HEAD)"
@@ -20,8 +18,10 @@ for run in 1 2 3 4 5; do
         dir=$root; [ "$variant" = base ] && dir=$root/base
         home=$(mktemp -d)
         log="$root/speed/$variant-$run.log"
+        # Through cargo: it puts the library directories of the build on PATH, as for the
+        # situations (Windows found no DLL when the example was started directly).
         ( cd "$dir" && GOOFI_HOME="$home" GOOFI_RUNTIME="$(runtime $variant)" \
-            "target/release/examples/node_speed$exe" ) > "$log" 2>&1 || echo "$variant $run exit $?"
+            cargo run -q --release -p goofi-tests --example node_speed ) > "$log" 2>&1 || echo "$variant $run exit $?"
         # A run that prints no row says why: the end of what it wrote.
         grep '^\[speed\]' "$log" | sed "s/^/$variant $run /" || tail -40 "$log" | sed "s/^/$variant $run log: /"
         rm -rf "$home"
