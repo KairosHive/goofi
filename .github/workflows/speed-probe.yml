@@ -29,8 +29,8 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
-      # The fixture arm of the build profile (see probe.sh).
-      SPEED_ARMS: ${{ matrix.part == 'rows' && 'inc' || '' }}
+      # The fixture arms of the build profile and of the C runtime (see probe.sh).
+      SPEED_ARMS: ${{ matrix.part == 'rows' && 'inc same' || '' }}
     steps:
       - uses: actions/checkout@v7
       - name: The compiler of the study, the same on every runner

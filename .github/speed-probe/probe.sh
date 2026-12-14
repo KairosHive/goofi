@@ -20,6 +20,10 @@ part="${1:-rows}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="${SPEED_ROOT:-$(cd "$here/../.." && pwd)}"
 tree="${SPEED_TREE:-$root/.github/sac-probe/objnode}"
+# Windows: cargo reads the paths of a manifest as Windows paths.
+here="$(cygpath -m "$here" 2>/dev/null || echo "$here")"
+root="$(cygpath -m "$root" 2>/dev/null || echo "$root")"
+tree="$(cygpath -m "$tree" 2>/dev/null || echo "$tree")"
 w="${2:-${RUNNER_TEMP:?give a work dir}/sp}"
 w="$(cygpath -m "$w" 2>/dev/null || echo "$w")"
 rm -rf "$w"
@@ -43,8 +47,13 @@ echo "machine: $(uname -sm); $(rustc -V); cpus: $(getconf _NPROCESSORS_ONLN 2>/d
 # of the cause of a row). `fix`: the tree with objnode.patch applied.
 # arm: copy the loader tree, apply the patch (arm `fix`), build the runtime library and the SDK.
 arm_prepare() {
-    local arm="$1" start profile=''
-    [ "$arm" = inc ] && profile='incremental = true'
+    local arm="$1" start profile='' rtcrt="$crt"
+    case "$arm" in
+        inc) profile='incremental = true
+codegen-units = 16' ;;
+        same) profile='incremental = true
+codegen-units = 16' rtcrt='' ;;
+    esac
     cp -R "$tree" "$w/$arm"
     rm -rf "$w/$arm/win/target" "$w/$arm/bench/target"
     if [ "$arm" = fix ]; then
@@ -81,7 +90,7 @@ $profile
 EOF
     cp "$root/Cargo.lock" "$w/$arm-rt/Cargo.lock"
     start=$(date +%s)
-    CARGO_TARGET_DIR="$w/$arm-trt" RUSTFLAGS="$crt" cargo build --release --manifest-path "$w/$arm-rt/Cargo.toml" >"$w/$arm-rt.log" 2>&1
+    CARGO_TARGET_DIR="$w/$arm-trt" RUSTFLAGS="$rtcrt" cargo build --release --manifest-path "$w/$arm-rt/Cargo.toml" >"$w/$arm-rt.log" 2>&1
     echo "build: goofi_rt ($arm): cargo exit=$? in $(($(date +%s) - start)) s"
     grep -E '^(warning|error)' -A5 "$w/$arm-rt.log" | head -20 | sed 's/^/    /'
     cp "$w/$arm-trt/release/${pre}goofi_rt.$ext" "$w/$arm-${pre}goofi_rt.$ext"
@@ -89,8 +98,8 @@ EOF
     # The proc-macro libraries beside them: rustc loads those to read the SDK.
     find "$w/$arm-trt" \( -name '*.rlib' -o -name "*.$ext" \) -type f ! -name "${pre}goofi_rt.$ext" -exec cp {} "$w/$arm-sdk/" \;
     echo "build: runtime $(wc -c <"$w/$arm-${pre}goofi_rt.$ext") bytes; SDK $(ls "$w/$arm-sdk" | wc -l | tr -d ' ') rlibs"
-    # The bench program against this arm's loader: the arm `inc` has the loader of `base`.
-    if [ "$arm" = inc ]; then
+    # The bench program against this arm's loader: `inc` and `same` have the loader of `base`.
+    if [ "$arm" = inc ] || [ "$arm" = same ]; then
         return
     fi
     cp -R "$here/bench" "$w/$arm-bench"
@@ -171,18 +180,20 @@ obj_build() {
         ext_args+=(--extern "$crate=$(ls "$sdk"/lib$crate-*.rlib | head -1)")
     done
     [ $os = macos ] && mac=(-C llvm-args=--emit-dwarf-unwind=always)
+    local objcrt="$crt"
+    [ "$arm" = same ] && objcrt=''
     rm -rf "$out" "$w/inc/$arm-$(basename "$out")"
     mkdir -p "$out"
     # shellcheck disable=SC2086
     RUSTC_BOOTSTRAP=1 "$sysroot/bin/rustc" --edition 2021 --crate-name "$name" --crate-type cdylib --emit=obj \
-        -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C "incremental=$w/inc/$arm-$(basename "$out")" $crt \
+        -C opt-level=3 -C codegen-units=16 -C panic=unwind -C debuginfo=0 -C "incremental=$w/inc/$arm-$(basename "$out")" $objcrt \
         ${mac[@]+"${mac[@]}"} "$@" "${ext_args[@]}" -L "dependency=$sdk" --out-dir "$out" "$wrapper" >"$out.log" 2>&1
     local code=$?
     echo "build: objects $arm/$(basename "$out"): rustc exit=$code, $(ls "$out" | grep -c '\.o$') objects"
     [ $code = 0 ] || tail -5 "$out.log" | sed 's/^/    /'
 }
 
-# SPEED_ARMS: more arms beside `base` (`inc`).
+# SPEED_ARMS: more arms beside `base` (`inc`, `same`).
 arms=(base ${SPEED_ARMS:-})
 for arm in "${arms[@]}"; do arm_prepare "$arm"; done
 for arm in "${arms[@]}"; do
@@ -209,7 +220,7 @@ echo "build: libraries and objects in $(($(date +%s) - start)) s"
 
 bench() {
     local arm="$1"
-    [ "$arm" = inc ] && arm=base
+    case "$arm" in inc | same) arm=base ;; esac
     "$w/$arm-tb/release/speedbench" "${@:2}"
 }
 
