@@ -139,7 +139,9 @@ esac
 say "ft sysconfig LIBDIR: $("$ftpy" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))'); base_prefix: $("$ftpy" -c 'import sys; print(sys.base_prefix)')"
 if [ "$plat" != win ]; then
     # pyo3 takes the link directory from that sysconfig: the tree's own lib directory is added.
-    export RUSTFLAGS="-L native=$root/components/python-ft-$FT/lib"
+    # Encoded: the macOS root has a space (`Application Support`), which RUSTFLAGS splits at.
+    CARGO_ENCODED_RUSTFLAGS="$(printf -- '-L\037native=%s' "$root/components/python-ft-$FT/lib")"
+    export CARGO_ENCODED_RUSTFLAGS
 fi
 features=()
 if [ "$plat" = win ] && [ -z "${CPAL_ASIO_DIR:-}" ]; then
