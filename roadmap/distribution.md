@@ -609,22 +609,56 @@ The design keeps that.
 ## Remaining
 
 Round 16 (from 2026-12-14) serves the owner's words "make sure the path we're following truly
-works, for all features of goofi without any runtime performance impact":
+works, for all features of goofi without any runtime performance impact". The rounds 15 of the
+loader and of the install are merged. In work:
 
-- goofi itself builds every shipped Rust node as objects and runs it through the loader; the
-  repository's own gates judge it on every system; the speed in the real engines is measured
-  against main. Until this is read, the node path is shown in probe hosts only.
-- Every feature of goofi at HEAD against the design, line by line, with its evidence, its
-  run-time path and its gap.
-- The round 15 loader is merged; read its policy run. The install round
-  (`.github/doors-probe/update-r14.patch` against `.github/sac-probe/update`) is read from
-  the job logs (132 cases with none wrong on Linux, Windows x64, Windows on Arm and macOS; 40
-  of 40 update cycles kept in each cycles job) and merges after the lead check. Open in it:
-  the row "the system refuses to run the version on trial" held 4 of 5 in one macOS run and
-  5 of 5 in the next; the cause is a hypothesis.
-- The uv door is `.github/uv-probe/uv-door.patch`; it follows the install patch.
-- `.github/workflows/loader-probe.yml` runs one part on macOS only. Put the full matrix back
-  before the next full run.
+- goofi itself builds every shipped Rust node (85) as objects and runs it through the loader;
+  the repository's own gates judge it on every system; the speed in the real engines is
+  measured against main. Until this is read, the node path is shown in probe hosts only.
+- The real goofi program in release form, in the installed layout with a clean PATH, under
+  the enforced stand-in and the hardened runtime: the start, the frontend, shaders, both
+  Python tiers, a recording, the `browser` clock; the needed libraries on Linux.
+- A linked node costs nothing at run time: a bench that sees 1 % on six runners, and the
+  cause of the steady 1.03 to 1.04 of the audio call on Windows on Arm.
+- The thread-local arena on macOS; the open macOS update row; the uv door made whole on
+  Windows.
+
+Every feature against the design. An inventory of HEAD (`.github/study-pause/features-r16.md`,
+an agent report from the code; the lead checked its node counts: 85 `.rs`, 85 `.py`, 52
+`.wgsl` in 15 bundles) has 44 lines; 11 have a measured row. Only a Rust node gets other
+machine code or another call shape than on main; everything else is the signed program, the
+same Python bytes or vendor code (an inference, not a measurement). Gaps that can fail the
+design, in order:
+
+- The embedded free-threaded Python and extension modules from PyPI in a macOS program with
+  the hardened runtime: which entitlement each load needs. Then a Mac with SIP on (owner).
+- How the signed program loads `libpython` from the interpreter component. Today: an absolute
+  rpath and a DLL copy beside the program.
+- The real goofi program under the enforced stand-in. Only probe programs ran there.
+- The speed rule. "Inside 5 %" is not the owner's rule; the Windows on Arm audio rows are
+  steady at 1.03 to 1.04, and Linux and macOS have no steady row.
+- The 85 shipped nodes through the path with equal bytes, and the boot time of 85 images.
+- The needed libraries of a Linux release program (ALSA, JACK) on the five distributions.
+- macOS (owner, a Mac with SIP on): a third-party VST3 plug-in in the hardened host; camera,
+  microphone, Bluetooth and local network permission for the processes of `Goofi.app`.
+
+Gaps that narrow a feature or are only work:
+
+- Python packages with no wheel for a target (python-rtmidi, opencv, torch, cyndilib, aiortc,
+  antropy and pins): build them in CI or list the absent bundles. goofi's own wheel (both
+  tiers) is a release artifact and is signed with the index. HEAD has no pinned lock; the
+  design needs one.
+- ffmpeg: the encoder list of `goofi-record` (nvenc, amf, qsv, vaapi, libx264) and the
+  encoders of the component (`h264_mf`, `h264_videotoolbox`) must agree in one commit.
+- A plugin backend with a native wheel from PyPI is blocked on Windows under SAC: state it,
+  or let `plugin trust` add its lock to the signed index. CUDA torch on Windows is not in the
+  index (FluxRT).
+- A graphics-engine Rust node: none ships and none is benchmarked.
+- CI runs no situations on Windows today, so "the same as today" has no tested baseline there.
+- Decide the hosted child (keep or drop) and the scope of the trust gate (workspace `.wgsl`
+  files, shipped Python nodes, plugin backends).
+- The firewall rule path of a Python child that listens on the LAN changes with the
+  interpreter version.
 
 Loader and nodes:
 - **One case list under the policy.** One driver runs the same 91 cases on every OS on plain
