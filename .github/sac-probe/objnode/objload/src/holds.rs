@@ -63,12 +63,37 @@ impl Taken {
     }
 }
 
+/// The runtime library's functions of the holds, looked up by name once, when the runtime
+/// library opens: a lookup costs microseconds on macOS, and a load needs two to four.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Hooks {
+    add: Option<extern "C" fn(usize, usize, usize, usize) -> usize>,
+    drop: Option<unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool>,
+    forward: Option<extern "C" fn(usize, usize) -> usize>,
+    drain: Option<extern "C" fn()>,
+    held: Option<extern "C" fn() -> usize>,
+}
+
+impl Hooks {
+    /// The functions of `symbol`, a lookup in the runtime library.
+    pub(crate) fn of(symbol: &dyn Fn(&str) -> Option<*const u8>) -> Hooks {
+        // SAFETY: the runtime's functions of `hook::holds`, with these C signatures.
+        unsafe {
+            Hooks {
+                add: symbol("goofi_rt_image_add").map(|f| std::mem::transmute::<*const u8, extern "C" fn(usize, usize, usize, usize) -> usize>(f)),
+                drop: symbol("goofi_rt_image_drop").map(|f| std::mem::transmute::<*const u8, unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool>(f)),
+                forward: symbol("goofi_rt_forward").map(|f| std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> usize>(f)),
+                drain: symbol("goofi_rt_drain").map(|f| std::mem::transmute::<*const u8, extern "C" fn()>(f)),
+                held: symbol("goofi_rt_images_held").map(|f| std::mem::transmute::<*const u8, extern "C" fn() -> usize>(f)),
+            }
+        }
+    }
+}
+
 /// Point the runtime's forward `which` at std's own function `real`: the address the image
 /// then binds, or None when the runtime has no forwards or knows another `real`.
 pub(crate) fn forward(rt: &Runtime, which: usize, real: u64) -> Option<u64> {
-    let f = rt.symbol("goofi_rt_forward")?;
-    // SAFETY: the runtime's `goofi_rt_forward(which, real) -> forward or 0`.
-    let at = unsafe { std::mem::transmute::<*const u8, extern "C" fn(usize, usize) -> usize>(f)(which, real as usize) };
+    let at = (rt.hooks().forward?)(which, real as usize);
     (at != 0).then_some(at as u64)
 }
 
@@ -82,12 +107,9 @@ impl Held {
     /// The image's code is `code`, its writable data `data` (start, length). None: the runtime
     /// has no records of images.
     pub(crate) fn add(rt: &Runtime, code: (usize, usize), data: (usize, usize)) -> Option<Held> {
-        let (add, drop) = (rt.symbol("goofi_rt_image_add")?, rt.symbol("goofi_rt_image_drop")?);
-        // SAFETY: the runtime's functions of `hook::holds`, with these C signatures.
-        unsafe {
-            let add = std::mem::transmute::<*const u8, extern "C" fn(usize, usize, usize, usize) -> usize>(add);
-            Some(Held { record: add(code.0, code.1, data.0, data.1), drop: std::mem::transmute::<*const u8, unsafe extern "C" fn(usize, unsafe extern "C" fn(usize), usize) -> bool>(drop) })
-        }
+        let hooks = rt.hooks();
+        let (add, drop) = (hooks.add?, hooks.drop?);
+        Some(Held { record: add(code.0, code.1, data.0, data.1), drop })
     }
 
     /// The image is dropped: `gone` goes now when nothing holds the image, else when the last
@@ -110,20 +132,15 @@ impl Held {
 /// calls it on its own threads where no code of a node is on the stack (an engine thread after
 /// a settle). A thread that ends runs them by itself.
 pub fn drain(rt: &Runtime) {
-    if let Some(f) = rt.symbol("goofi_rt_drain") {
-        // SAFETY: the runtime's `goofi_rt_drain()`.
-        unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(f)() };
+    if let Some(f) = rt.hooks().drain {
+        f();
     }
 }
 
 /// The dropped images that something still holds (`goofi_rt_images_held`): a thread they
 /// started that runs, or a value of theirs on a thread that has not drained or ended.
 pub fn held(rt: &Runtime) -> usize {
-    match rt.symbol("goofi_rt_images_held") {
-        // SAFETY: the runtime's `goofi_rt_images_held() -> count`.
-        Some(f) => unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> usize>(f)() },
-        None => 0,
-    }
+    rt.hooks().held.map_or(0, |f| f())
 }
 
 #[cfg(test)]

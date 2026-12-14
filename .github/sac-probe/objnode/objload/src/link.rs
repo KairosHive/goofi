@@ -18,7 +18,7 @@ pub trait Host {
     /// A place for the image's own thread-local block in every thread. `template` is the
     /// block's initial bytes, whole, in the image at address `at`.
     fn tls_block(&mut self, _template: &[u8], _at: u64, _align: usize) -> Result<Block, String> {
-        Ok(Block::Module(0))
+        Ok(Block::Fixed(0))
     }
     /// The system's handle of a thread-local variable of the runtime library (std's own).
     fn thread_local(&mut self, _name: &str) -> Option<Var> {
@@ -49,15 +49,13 @@ pub enum Block {
     /// ELF: at this offset from the thread pointer in every thread. An access is rewritten to
     /// the local-exec form.
     Fixed(i64),
-    /// ELF: wherever the thread-local entry puts it for this module word. An access keeps its
-    /// call.
-    Module(u64),
     /// Windows: in the runtime library's per-thread block: that library's TLS index, and the
     /// offset of the image's block in it. The node's own access sequence (`_tls_index`, the
     /// TEB's thread-local array, a section-relative offset) then reads it unchanged.
     Index(u32, u64),
-    /// macOS: behind a key: the thunk and the key that every descriptor of the image gets.
-    Key(u64, u64),
+    /// macOS: behind a key: the thunk and the key that every descriptor of the image gets,
+    /// and the offset of the image's block in what the key holds.
+    Key(u64, u64, u64),
 }
 
 /// The system's handle of a thread-local variable of the runtime library.

@@ -88,9 +88,9 @@ impl objload::link::Host for Fake {
     /// A made-up block of each system: what the system's own `tls_block` answers.
     fn tls_block(&mut self, _template: &[u8], _at: u64, _align: usize) -> Result<Block, String> {
         Ok(match self.system {
-            objload::System::Linux => Block::Module(1 << 63),
+            objload::System::Linux => Block::Fixed(-0x1000),
             objload::System::Windows => Block::Index(7, 0x40),
-            objload::System::Macos => Block::Key(self.base + 0x8000_0000, 7),
+            objload::System::Macos => Block::Key(self.base + 0x8000_0000, 7, 0x40),
         })
     }
     fn thread_local(&mut self, name: &str) -> Option<Var> {

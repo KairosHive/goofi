@@ -1,6 +1,6 @@
 //! A node with a `thread_local!` of its own: the case the Windows loader does not link yet.
 //! With `--cfg probetls_drop` a second one has a destructor, and the node starts no thread: the
-//! fixture of the pin rule (the destructor runs at the exit of a thread, in the node's code).
+//! image is held until the destructor ran at the exit of a thread, in the node's code.
 use probe_sdk::Node;
 use std::cell::Cell;
 

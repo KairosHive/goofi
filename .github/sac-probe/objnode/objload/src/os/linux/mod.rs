@@ -1,5 +1,5 @@
 //! Linux: ELF objects, `mmap` near the runtime library, libgcc's frame registry, the static
-//! thread-local arena or the emulated form. See `crate::os` for what each item is.
+//! thread-local arena. See `crate::os` for what each item is.
 
 use crate::link::{Block, Host, Var};
 use crate::model::Format;
@@ -36,6 +36,7 @@ extern "C" {
 pub struct Runtime {
     /// Each library's handle and the range its image occupies.
     libraries: Vec<(*mut c_void, usize, usize)>,
+    hooks: crate::holds::Hooks,
 }
 
 // The handles are process-wide and never closed.
@@ -57,7 +58,14 @@ impl Runtime {
             let (lo, hi) = extent(handle).ok_or_else(|| format!("{}: no program headers", path.display()))?;
             libraries.push((handle, lo, hi));
         }
-        Ok(Runtime { libraries })
+        let mut rt = Runtime { libraries, hooks: Default::default() };
+        rt.hooks = crate::holds::Hooks::of(&|name| rt.symbol(name));
+        Ok(rt)
+    }
+
+    /// The runtime library's functions of the holds.
+    pub(crate) fn hooks(&self) -> &crate::holds::Hooks {
+        &self.hooks
     }
 
     /// An export of the runtime libraries, by its exact name.
@@ -188,16 +196,11 @@ impl Host for Live<'_> {
         }
         crate::caps::system_import(crate::caps::undecorate(name, system), system).then(|| libs.find(name).ok_or_else(|| libs.refusal(name)))
     }
-    /// The static arena when it has room: the template at one offset from the thread pointer
-    /// in every thread. Else the template is kept for `__tls_get_addr`.
+    /// The static arena: the template at one offset from the thread pointer in every thread.
     fn tls_block(&mut self, template: &[u8], _at: u64, align: usize) -> Result<Block, String> {
-        Ok(match tls::arena::place(template, align) {
-            Some((place, offset)) => {
-                self.1 = Some(place);
-                Block::Fixed(offset as i64)
-            }
-            None => Block::Module((tls::EMULATED | tls::register(tls::Template { bytes: template.to_vec(), align })) as u64),
-        })
+        let (place, offset) = tls::arena::place(template, align)?;
+        self.1 = Some(place);
+        Ok(Block::Fixed(offset as i64))
     }
     fn find(&mut self, name: &str) -> Option<(u64, bool)> {
         self.0.find(name).map(|(a, r)| (a as u64, r))
@@ -241,7 +244,7 @@ fn map_near(rt: &Runtime, len: usize) -> Result<usize, String> {
         }
         unsafe { libc::munmap(at, len) };
     }
-    Err(format!("mmap of {len} bytes failed: {}", std::io::Error::last_os_error()))
+    Err(format!("{} (mmap: {})", crate::image::no_room(len), std::io::Error::last_os_error()))
 }
 
 /// The instruction cache of AArch64 does not see what the data side wrote: clean the data
@@ -302,6 +305,11 @@ impl Space {
         self.range()
     }
 
+    /// The bytes of address space the image takes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.len
+    }
+
     /// Seal: code is never writable and executable at once.
     pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
         let base = self.base;
@@ -320,9 +328,10 @@ impl Space {
         Ok(())
     }
 
-    /// A load that failed: the memory goes back.
+    /// The memory goes back: a load that failed, or a retired range.
     pub(crate) fn release(&mut self) {
-        // SAFETY: the range is the mapping `map` made, and no pointer into it has left the load.
+        // SAFETY: the range is the mapping `map` made, and no pointer into it has left the load
+        // or is used.
         unsafe { libc::munmap(self.base as *mut c_void, self.len) };
     }
 
@@ -340,11 +349,6 @@ pub(crate) struct Place(tls::arena::Place);
 impl Place {
     pub(crate) fn enter(&self) {
         self.0.enter();
-    }
-
-    /// The image reaches its thread-locals at a fixed offset from the thread pointer.
-    pub(crate) fn is_static(&self) -> bool {
-        true
     }
 
     /// The template is in the arena already: nothing to do.

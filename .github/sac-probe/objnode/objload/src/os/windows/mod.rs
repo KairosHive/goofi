@@ -153,6 +153,7 @@ pub struct Runtime {
     arena: Option<tls::Arena>,
     /// `vcruntime140.dll`, when the memory functions come from it (`open_memory`).
     memory: usize,
+    hooks: crate::holds::Hooks,
 }
 
 /// The names `open_memory` takes from the C runtime library of Visual C++.
@@ -167,7 +168,7 @@ impl Runtime {
             // SAFETY: a NUL-terminated name, searched in System32 alone.
             unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize }
         });
-        let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None, memory: 0 };
+        let mut rt = Runtime { modules: Vec::new(), lookup: None, system: system.filter(|m| *m != 0).collect(), arena: None, memory: 0, hooks: Default::default() };
         for path in paths {
             let full = std::path::absolute(path.as_ref()).map_err(|e| e.to_string())?;
             let wide: Vec<u16> = full.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -191,7 +192,13 @@ impl Runtime {
                 }
             }
         }
+        rt.hooks = crate::holds::Hooks::of(&|name| rt.symbol(name));
         Ok(rt)
+    }
+
+    /// The runtime library's functions of the holds.
+    pub(crate) fn hooks(&self) -> &crate::holds::Hooks {
+        &self.hooks
     }
 
     /// `open`, with the memory functions (`memcpy`, `memmove`, `memset`, `memcmp`) taken from
@@ -256,7 +263,8 @@ impl Runtime {
 
 /// Committed, zeroed, writable memory as near the runtime libraries as `image::windows`
 /// allows, nearest window first, so that code calls the runtime directly and names its data
-/// by a relative address. Anywhere, when no window has a hole.
+/// by a relative address. No window has a hole: the refusal of `image::no_room` (code of the
+/// image names the runtime's data by a 32-bit relative address, which no other place reaches).
 fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
     let arch = crate::image::here();
     let windows = crate::image::windows(arch, far);
@@ -272,13 +280,7 @@ fn reserve(rt: &Runtime, len: usize, far: bool) -> Result<usize, String> {
             return Ok(p);
         }
     }
-    // SAFETY: as above.
-    let p = unsafe { VirtualAlloc(null_mut(), len, MEM_COMMIT_RESERVE, PAGE_READWRITE) };
-    if p.is_null() {
-        // SAFETY: no other call in between.
-        return Err(format!("VirtualAlloc of {len} bytes: os error {}", unsafe { GetLastError() }));
-    }
-    Ok(p as usize)
+    Err(crate::image::no_room(len))
 }
 
 /// PROCESS_DYNAMIC_EH_CONTINUATION_TARGET: flag 1 adds the address, flag 0 removes it.
@@ -343,6 +345,11 @@ impl Space {
         self.range()
     }
 
+    /// The bytes of address space the image takes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.len
+    }
+
     /// Seal: code is never writable and executable at once.
     pub(crate) fn seal(&mut self, text: usize, ro: usize, memfd: bool) -> Result<(), String> {
         if memfd {
@@ -361,9 +368,9 @@ impl Space {
         Ok(())
     }
 
-    /// A load that failed: the memory goes back.
+    /// The memory goes back: a load that failed, or a retired range.
     pub(crate) fn release(&mut self) {
-        // SAFETY: the reservation `map` made, and no pointer into it has left the load.
+        // SAFETY: the reservation `map` made, and no pointer into it has left the load or is used.
         unsafe { VirtualFree(self.base as *mut c_void, 0, MEM_RELEASE) };
     }
 
@@ -382,10 +389,6 @@ pub(crate) struct Place(tls::Place);
 impl Place {
     pub(crate) fn enter(&self) {
         self.0.enter();
-    }
-
-    pub(crate) fn is_static(&self) -> bool {
-        false
     }
 
     /// Every thread made from now on starts with the template; this one gets it now.

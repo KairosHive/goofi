@@ -93,7 +93,8 @@ fn name(ip: usize) -> String {
 /// values of dropped images alone.
 pub mod holds {
     use std::alloc::Layout;
-    use std::cell::Cell;
+    use std::cell::{Cell, UnsafeCell};
+    use std::mem::ManuallyDrop;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, RwLock};
 
@@ -219,41 +220,50 @@ pub mod holds {
     }
 
     /// What a thread keeps here: its holds, newest last, and its emulated-TLS blocks.
-    #[derive(Default)]
     pub struct Here {
         entries: Vec<Entry>,
         /// By slot: the block, its layout, and the slot word it was made for.
         pub(crate) blocks: Vec<(*mut u8, Layout, usize)>,
     }
 
-    /// The thread ran its guard: what it registers from now on is not destroyed (std leaks a
-    /// value registered so late too).
-    const GONE: *mut Here = std::ptr::dangling_mut();
+    /// The states of a thread's record: not used yet, in use (its guard is registered), and
+    /// gone (the guard ran: what the thread registers from now on is not destroyed, as std
+    /// leaks a value registered so late too).
+    const NEW: u8 = 0;
+    const LIVE: u8 = 1;
+    const GONE: u8 = 2;
 
     std::thread_local! {
-        /// A plain pointer, with no destructor of its own: the guard frees it.
-        static HERE: Cell<*mut Here> = const { Cell::new(std::ptr::null_mut()) };
+        /// The record in this library's own thread-local block, with no destructor of its
+        /// own (the guard empties it): its first use allocates nothing.
+        static HERE: UnsafeCell<ManuallyDrop<Here>> = const { UnsafeCell::new(ManuallyDrop::new(Here { entries: Vec::new(), blocks: Vec::new() })) };
+        static STATE: Cell<u8> = const { Cell::new(NEW) };
         static GUARD: Guard = const { Guard };
+    }
+
+    fn record() -> *mut Here {
+        HERE.with(|h| h.get().cast::<Here>())
     }
 
     struct Guard;
 
     impl Drop for Guard {
         fn drop(&mut self) {
-            let here = HERE.get();
-            if here.is_null() || here == GONE {
+            if STATE.get() != LIVE {
                 return;
             }
+            let here = record();
             // Newest first. A destructor may register a value (of its image or another): it
             // joins the list and runs in turn.
             // SAFETY: this thread's record; no reference to it lives across a destructor.
             while let Some(entry) = unsafe { (*here).entries.pop() } {
                 run(entry);
             }
-            HERE.set(GONE);
-            // SAFETY: made by `here`, and no destructor runs after this.
-            let here = unsafe { Box::from_raw(here) };
-            for (block, layout, _) in &here.blocks {
+            STATE.set(GONE);
+            // SAFETY: this thread's record, and no destructor runs after this.
+            let Here { entries, blocks } = unsafe { std::mem::replace(&mut *here, Here { entries: Vec::new(), blocks: Vec::new() }) };
+            drop(entries);
+            for (block, layout, _) in &blocks {
                 if !block.is_null() {
                     // SAFETY: made by `emutls` with this layout.
                     unsafe { std::alloc::dealloc(*block, *layout) };
@@ -271,20 +281,18 @@ pub mod holds {
         entry.image.put();
     }
 
-    /// The calling thread's record, made at its first use with the guard that ends it. None
-    /// after the guard ran.
+    /// The calling thread's record; its first use registers the guard that ends it. None after
+    /// the guard ran.
     pub fn here() -> Option<*mut Here> {
-        let here = HERE.get();
-        if here == GONE {
-            return None;
+        match STATE.get() {
+            LIVE => {}
+            GONE => return None,
+            _ => {
+                GUARD.try_with(|_| ()).ok()?;
+                STATE.set(LIVE);
+            }
         }
-        if !here.is_null() {
-            return Some(here);
-        }
-        GUARD.try_with(|_| ()).ok()?;
-        let here = Box::into_raw(Box::<Here>::default());
-        HERE.set(here);
-        Some(here)
+        Some(record())
     }
 
     /// What a node's `thread_local!` calls in place of std's `destructors::register`: the same
@@ -308,10 +316,10 @@ pub mod holds {
     /// where no code of a node is on this thread's stack.
     #[no_mangle]
     pub extern "C" fn goofi_rt_drain() {
-        let here = HERE.get();
-        if here.is_null() || here == GONE {
+        if STATE.get() != LIVE {
             return;
         }
+        let here = record();
         loop {
             // SAFETY: this thread's record; the borrow ends before the destructor runs.
             let entries = unsafe { &mut (*here).entries };
@@ -353,11 +361,41 @@ pub mod holds {
         })
     }
 
+    std::thread_local! {
+        /// The image of the start in progress on this thread, from [`on_start`] to [`start`]
+        /// (`Arc::into_raw`): nothing runs between the two.
+        static STARTING: Cell<*const Image> = const { Cell::new(std::ptr::null()) };
+    }
+
     /// Before std starts a thread for an image: the image holds one more, which the new thread
-    /// takes over at its enter.
+    /// takes over at its enter. The forward goes on to [`start`].
     pub(crate) extern "C" fn on_start(back: usize) -> usize {
-        caller(back).hold();
-        real(0)
+        let image = caller(back);
+        image.hold();
+        STARTING.set(Arc::into_raw(image));
+        start as *const () as usize
+    }
+
+    /// std's `Thread::new(stack, init: Box<ThreadInit>) -> io::Result<Thread>`. `Thread` is one
+    /// word with no niche on every system (a `pthread_t` or a handle), so the result has the
+    /// layout and the convention of `io::Result<usize>`; the box is one pointer.
+    type ThreadNew = unsafe fn(usize, *mut u8) -> std::io::Result<usize>;
+
+    /// The start, with the arguments and the return address of the image's call: std's own
+    /// `Thread::new`, and the hold of the start back when no thread came of it. A thread that
+    /// started takes the hold over at its enter. The hold cannot be the image's last: the caller
+    /// is code of the image, which runs under a hold of its own or before the loader's drop.
+    ///
+    /// # Safety
+    /// The contract of std's `Thread::new`; [`on_start`] ran just before on this thread.
+    unsafe fn start(stack: usize, init: *mut u8) -> std::io::Result<usize> {
+        let image = Arc::from_raw(STARTING.replace(std::ptr::null()));
+        // SAFETY: std's `Thread::new` (`goofi_rt_forward`), with its own arguments.
+        let started = std::mem::transmute::<usize, ThreadNew>(real(0))(stack, init);
+        if started.is_err() {
+            image.put();
+        }
+        started
     }
 
     /// The new thread's first call into std: it keeps the hold of its start until its guard ran

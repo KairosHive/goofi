@@ -14,23 +14,19 @@
 //!   it runs node code on such a thread. A place whose generation word is the image's own is
 //!   ready and is not touched again.
 //!
-//! A node's thread-local destructor is registered with this library's std and runs in std's own
-//! TLS callback at the thread's exit, while the block still exists. An image that registers one
-//! is never unloaded, so its place is never given back; a place is given back (`release`) only
-//! by an image with no destructor, and given again by the one rule of `places` (a file of the
-//! loader, a module of this library too): a later image's generation tells stale data apart,
-//! and no generation word lies where an image had data.
+//! A node's thread-local destructor is registered with this library (`hook::holds`) and runs at
+//! the thread's exit or at a drain, while the block still exists; the image holds until it ran.
+//! A place is given back (`release`) when its image goes, and given again by the one rule of
+//! `places` (a file of the loader, a module of this library too): a later image's generation
+//! tells stale data apart, and no generation word lies where an image had data.
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-/// Bytes of the arena in each thread's block. Windows copies the whole block for every new
-/// thread, so this is its cost per thread.
-pub const ARENA: usize = 16 * 1024;
-
-/// Bytes in front of each place: the generation word, kept 16-aligned.
-const HEAD: usize = 16;
+/// Bytes of the arena in each thread's block (the size of every system, `places::ARENA`).
+/// Windows copies the whole block for every new thread, so this is its cost per thread.
+pub const ARENA: usize = super::places::ARENA;
 
 #[repr(C, align(16))]
 pub struct Block(UnsafeCell<[u8; ARENA]>);
@@ -87,18 +83,16 @@ pub extern "C" fn goofi_rt_tls_arena_size() -> usize {
     ARENA
 }
 
-/// A place for `size` bytes with alignment `align` (at most 16): the offset of its data in the
-/// arena, or -1 when no room is left. `gen` receives the place's generation.
+/// A place for `size` bytes with alignment `align`, by the rule of every system
+/// (`places::Places::take`): the offset of its data in the arena, or -1 when no place has the
+/// room. `gen` receives the place's generation.
 ///
 /// # Safety
 /// `gen` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn goofi_rt_tls_reserve(size: usize, align: usize, gen: *mut u64) -> isize {
-    if align > 16 || size > ARENA {
-        return -1;
-    }
     let mut p = places();
-    let Some((at, g)) = p.all.take(size, 16, HEAD, ARENA) else { return -1 };
+    let Some((at, g)) = p.all.take(size, align) else { return -1 };
     p.taken.push(Place { at, size, gen: g, template: 0 });
     *gen = g;
     at as isize

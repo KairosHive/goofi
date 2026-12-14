@@ -1,23 +1,14 @@
 //! Thread-local storage for an ELF object that declares its own (`.tdata`, `.tbss`): [`arena`],
 //! a place at a fixed offset from the thread pointer, reached by the local-exec sequence the
-//! linker writes in place of the call. Where no place is free: one allocation for each (thread,
-//! object), made at the first access and filled from the object's template, reached through the
-//! call the object makes for any thread-local: on x86-64 `__tls_get_addr`, which the linker points
-//! at [`get_addr`]; on AArch64 a TLS descriptor, whose resolver is [`entry`].
+//! linker writes in place of the call. A pair the linker cannot rewrite reaches the place
+//! through the call the object makes for any thread-local: on x86-64 `__tls_get_addr`, which
+//! the linker points at [`get_addr`]; on AArch64 a TLS descriptor, whose resolver is [`entry`].
+//! An image whose thread-locals have no place is refused (`crate::image::no_place`), as on every
+//! system.
 
-use std::alloc::Layout;
-use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 
-/// The initial image of one object's thread-local block.
-pub(crate) struct Template {
-    pub bytes: Vec<u8>,
-    pub align: usize,
-}
-
-/// Marks a `module` word as one of ours; glibc's own module ids are small counts.
-pub(crate) const EMULATED: usize = 1 << 63;
 /// Marks a `module` word whose offset is from the thread pointer: a place of [`arena`].
 pub(crate) const STATIC: usize = 1 << 62;
 
@@ -26,72 +17,6 @@ pub(crate) const STATIC: usize = 1 << 62;
 pub(crate) struct Index {
     pub module: usize,
     pub offset: usize,
-}
-
-/// Every template ever registered, by key. A key is never reused: a thread that still holds a
-/// block of an unloaded object holds it under a key no new object gets.
-static TEMPLATES: Mutex<Vec<Arc<Template>>> = Mutex::new(Vec::new());
-
-pub(crate) fn register(template: Template) -> usize {
-    let mut all = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
-    all.push(Arc::new(template));
-    all.len() - 1
-}
-
-struct Blocks(Vec<(*mut u8, Layout)>);
-
-thread_local! {
-    /// This thread's blocks. A plain pointer with no destructor: the blocks are freed by the
-    /// pthread key below, which glibc runs AFTER every Rust thread-local destructor, so a node's
-    /// destructor still finds its value.
-    static BLOCKS: Cell<*mut Blocks> = const { Cell::new(std::ptr::null_mut()) };
-}
-
-unsafe extern "C" fn free_blocks(p: *mut c_void) {
-    let blocks = Box::from_raw(p as *mut Blocks);
-    for (ptr, layout) in &blocks.0 {
-        if !ptr.is_null() {
-            std::alloc::dealloc(*ptr, *layout);
-        }
-    }
-}
-
-fn cleanup_key() -> libc::pthread_key_t {
-    static KEY: OnceLock<libc::pthread_key_t> = OnceLock::new();
-    *KEY.get_or_init(|| {
-        let mut key = 0;
-        // SAFETY: a plain key with a destructor that takes back the box `block` stored.
-        unsafe { libc::pthread_key_create(&mut key, Some(free_blocks)) };
-        key
-    })
-}
-
-#[cold]
-unsafe fn make(blocks: &mut Blocks, key: usize) -> *mut u8 {
-    let template = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner())[key].clone();
-    let layout = Layout::from_size_align(template.bytes.len().max(1), template.align.max(16)).expect("a thread-local layout");
-    let ptr = std::alloc::alloc(layout);
-    assert!(!ptr.is_null(), "out of memory for a node's thread-local block");
-    std::ptr::copy_nonoverlapping(template.bytes.as_ptr(), ptr, template.bytes.len());
-    if blocks.0.len() <= key {
-        blocks.0.resize(key + 1, (std::ptr::null_mut(), layout));
-    }
-    blocks.0[key] = (ptr, layout);
-    ptr
-}
-
-unsafe fn block(key: usize) -> *mut u8 {
-    let mut blocks = BLOCKS.get();
-    if blocks.is_null() {
-        blocks = Box::into_raw(Box::new(Blocks(Vec::new())));
-        BLOCKS.set(blocks);
-        libc::pthread_setspecific(cleanup_key(), blocks as *const c_void);
-    }
-    let blocks = &mut *blocks;
-    match blocks.0.get(key) {
-        Some((ptr, _)) if !ptr.is_null() => *ptr,
-        _ => make(blocks, key),
-    }
 }
 
 type GetAddr = unsafe extern "C" fn(*const Index) -> *mut u8;
@@ -104,8 +29,8 @@ fn real() -> GetAddr {
     unsafe { std::mem::transmute::<usize, GetAddr>(addr) }
 }
 
-/// What a node object's `__tls_get_addr` resolves to: glibc's own for a thread-local of a real
-/// library (the runtime's std), the emulated block for one the object declares.
+/// What a node object's `__tls_get_addr` resolves to: the place of [`arena`] for a thread-local
+/// the object declares, glibc's own for one of a real library (the runtime's std).
 ///
 /// # Safety
 /// `ti` is a pair the linker wrote.
@@ -114,10 +39,7 @@ pub(crate) unsafe extern "C" fn get_addr(ti: *const Index) -> *mut u8 {
     if index.module & STATIC != 0 {
         return (arena::tp() as isize).wrapping_add(index.offset as isize) as *mut u8;
     }
-    if index.module & EMULATED == 0 {
-        return real()(ti);
-    }
-    block(index.module & !EMULATED).add(index.offset)
+    real()(ti)
 }
 
 /// The function a thread-local access of a node object calls.
@@ -259,27 +181,25 @@ pub(crate) fn locate(addr: usize) -> Option<(usize, usize)> {
 ///   generation word, before node code runs on it.
 ///
 /// A place holds no pointer into the image, so the image can be unmapped (a thread-local with
-/// a destructor pins it by the name that registers the destructor, as on every system). The
-/// place of an image that is dropped and not pinned goes back, and a later image takes it by
+/// a destructor holds it until the destructor ran, as on every system: `holds`). The place of
+/// an image that went goes back, and a later image takes it by
 /// the one rule of [`crate::places`]: a thread that saw the first image holds its bytes there
-/// under a generation no other image has. A template that does not fit, an alignment above
-/// [`ALIGN`], or an executable whose arena is not where this module expects: no place, and the
-/// image keeps the emulated blocks above.
+/// under a generation no other image has. A template that does not fit (`image::NoPlace`, which
+/// the host answers with the call model), or an executable whose arena is not where this module
+/// expects: no place, and the load is refused.
 pub(crate) mod arena {
     use std::cell::UnsafeCell;
     use std::ffi::c_void;
     use std::sync::{Mutex, OnceLock};
 
-    /// Bytes of the arena in each thread.
-    pub const SIZE: usize = 16 * 1024;
-    /// The largest alignment a place gets.
-    pub const ALIGN: usize = 64;
+    use crate::places::ARENA as SIZE;
+
     /// The generation word before each place: the place's number with this mark. The arena's
     /// first image is `FILL` bytes, so a thread that never saw the place reads no generation.
     const MARK: u64 = 0x6f62_6a6c_0000_0000;
     const FILL: u8 = 0x5a;
 
-    #[repr(C, align(64))]
+    #[repr(C, align(16))]
     struct Block(UnsafeCell<[u8; SIZE]>);
 
     thread_local! {
@@ -318,8 +238,8 @@ pub(crate) mod arena {
         ARENA_INFO.get_or_init(open).as_ref()
     }
 
-    /// Find the arena's init image and check that its offset is fixed; None leaves the
-    /// emulated form.
+    /// Find the arena's init image and check that its offset is fixed; None: no node with
+    /// thread-locals of its own loads.
     fn open() -> Option<Arena> {
         let at = here() as usize;
         let offset = at.wrapping_sub(tp()) as isize;
@@ -372,12 +292,9 @@ pub(crate) mod arena {
     /// A place of `template.len()` bytes for an image, with `template` published: in the init
     /// image (every later thread) and in the calling thread. The answer's offset from the thread
     /// pointer is the same in every thread.
-    pub(crate) fn place(template: &[u8], align: usize) -> Option<(Place, isize)> {
-        let arena = arena()?;
-        if align > ALIGN || template.is_empty() {
-            return None;
-        }
-        let (at, generation) = arena.places.lock().unwrap_or_else(|e| e.into_inner()).take(template.len(), align.max(8), 8, SIZE)?;
+    pub(crate) fn place(template: &[u8], align: usize) -> Result<(Place, isize), String> {
+        let arena = arena().ok_or("the host executable has no thread-local arena at a fixed offset from the thread pointer")?;
+        let (at, generation) = arena.places.lock().unwrap_or_else(|e| e.into_inner()).take(template.len(), align).ok_or_else(|| crate::image::no_place(template.len(), align, SIZE))?;
         let place = Place { at, size: template.len(), generation: MARK | generation, kept: false };
         // SAFETY: the bytes of a place no other live image has, in the init image made writable.
         unsafe {
@@ -390,7 +307,7 @@ pub(crate) mod arena {
             (image.add(at - 8) as *mut u64).write_unaligned(place.generation);
         }
         place.enter();
-        Some((place, arena.offset + at as isize))
+        Ok((place, arena.offset + at as isize))
     }
 
     impl Place {

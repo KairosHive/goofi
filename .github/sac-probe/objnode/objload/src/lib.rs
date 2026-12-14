@@ -35,7 +35,8 @@ pub mod system;
 pub mod trace;
 
 mod os;
-#[cfg(any(target_os = "linux", test))]
+// Windows: the runtime library has the places of its arena (`probe_rt::os::arena`).
+#[cfg(any(not(windows), test))]
 mod places;
 
 pub use holds::{drain, held};
@@ -378,5 +379,31 @@ mod tests {
         assert_eq!(a64::lo12(0x9100_0000, 0x123), Some(0x9104_8c00));
         // ldr q0, [x0]: scale 16.
         assert_eq!(a64::lo12(0x3dc0_0000, 0x20), Some(0x3dc0_0800));
+    }
+
+    /// r15/L: a host knows a full arena from every other refusal, and answers it with the call
+    /// model; another refusal stays a refusal, and a node that fits is loaded as built.
+    #[test]
+    fn full_arena_call_model() {
+        use image::{load_or_call_model, no_place, no_room, NoPlace};
+        let full = NoPlace { size: 52, align: 8, arena: 16384 };
+        assert_eq!(NoPlace::read(&no_place(52, 8, 16384)), Some(full));
+        assert_eq!(NoPlace::read(&format!("{full}, and more")), None);
+        assert_eq!(NoPlace::read(&no_room(10)), None);
+        let (native, emulated): (&[u8], &[u8]) = (b"native", b"emulated");
+        let mut builds = 0;
+        let mut arena = |objects: &[&[u8]]| if objects[0] == native { Err(no_place(52, 8, 16384)) } else { Ok(objects[0].to_vec()) };
+        let mut build = |n: &NoPlace| {
+            builds += 1;
+            assert_eq!(*n, full);
+            Ok(vec![emulated.to_vec()])
+        };
+        let (loaded, why) = load_or_call_model(&[native], &mut arena, &mut build).unwrap();
+        assert_eq!((loaded.as_slice(), builds), (emulated, 1));
+        assert_eq!(why.as_deref(), Some("the node uses the call model of thread-locals: the thread-local arena (16384 bytes) has no room for its 52 bytes with alignment 8"));
+        let mut refuse = |_: &[&[u8]]| Err::<Vec<u8>, _>("no room".to_string());
+        assert_eq!(load_or_call_model(&[native], &mut refuse, |_| Ok(vec![])).err().as_deref(), Some("no room"));
+        let mut fits = |o: &[&[u8]]| Ok::<_, String>(o[0].to_vec());
+        assert_eq!(load_or_call_model(&[native], &mut fits, |_| Err("not asked".into())).unwrap(), (native.to_vec(), None));
     }
 }

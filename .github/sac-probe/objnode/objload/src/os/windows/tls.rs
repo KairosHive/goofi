@@ -102,7 +102,7 @@ impl Arena {
         // SAFETY: the runtime's allocator of arena places.
         let at = unsafe { (self.reserve)(size, align, &mut gen) };
         if at < 0 {
-            return Err(format!("the runtime library's thread-local arena ({} bytes) has no room for the node's {size} bytes; compile the node with `-Z tls-model=emulated`", self.size));
+            return Err(crate::image::no_place(size, align, self.size));
         }
         Ok(Place { arena: *self, at: at as usize, size, gen, template: 0, kept: false })
     }

@@ -19,7 +19,8 @@
 //!   macOS: the bytes are copied in while the thread's view of `MAP_JIT` memory is writable
 //!   (`pthread_jit_write_protect_np`), then `sys_icache_invalidate`.
 //! - `Space::retire`: no access, and the range stays taken (`mmap(PROT_NONE)` over it;
-//!   `VirtualFree(MEM_DECOMMIT)`).
+//!   `VirtualFree(MEM_DECOMMIT)`). `Space::release` gives it back (`munmap`;
+//!   `VirtualFree(MEM_RELEASE)`), `Space::bytes` counts it: the bound of `image::RETIRED`.
 //! - `Unwind::register`, `remove`: the unwinder of the system. libgcc (Linux) takes a whole
 //!   `.eh_frame`; libunwind (macOS) takes one FDE at a time; Windows takes a sorted function
 //!   table (`RtlAddFunctionTable`) and, with shadow stacks, the addresses where a `catch`
@@ -28,7 +29,10 @@
 //!   the way of its format: ELF through `__tls_get_addr` or an offset from the thread pointer,
 //!   COFF through the module's slot in the thread's array (`_tls_index`), Mach-O through a
 //!   descriptor's function. Each needs its own storage from the system, which the system's
-//!   host gives the link as one fact (`link::Block`).
+//!   host gives the link as one fact (`link::Block`). The room is one arena in each thread, of
+//!   the same size on each system, with places by one rule (`crate::places`): the host
+//!   executable's static block (Linux), the runtime library's block (Windows), a block behind
+//!   one pthread key (macOS).
 //! - `HERE`: the system whose C names an object may use.
 //! - `Libraries`: the libraries of the system that a grant names, and a C name in them. Linux
 //!   and macOS share the code (`libraries.rs`: `dlopen`, `dlsym`, `dladdr`) and differ in what a

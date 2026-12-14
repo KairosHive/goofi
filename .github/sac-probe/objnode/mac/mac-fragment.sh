@@ -128,25 +128,23 @@ for name in linker hardened jit uem jit-dlv forced forced-jit forced-uem; do
     five "objnode $name: BROKEN the node as a dylib built on this machine" "$h" dll "$objdir/probe-node.dylib" probe_version
 done
 h="$objdir/objhost-jit"
-five 'objnode jit: BROKEN no unwind registration (a panic cannot be caught)' "$h" obj-no-unwind "$objrt" "$objdir/probe"
-five 'objnode jit: BROKEN object of another build of the runtime (refused by its tag)' "$h" obj "$objrt" "$objdir/probestale"
-five 'objnode jit: own thread_local, native TLS (r4/S: linked; before r4 a REFUSAL)' "$h" obj "$objrt" "$objdir/probetls"
-five 'objnode jit: own thread_local, emulated TLS' "$h" obj "$objrt" "$objdir/probetls-emu"
+# r15/L task 5: the parity driver links and calls these objects under the jit and the forced-jit
+# host (`probe.no-unwind`, `broken.stale`, `probetls.obj`, `probetls-emu.obj`, `tls.obj`,
+# `tls-emu.obj`, `probestatic.obj`, `uses.<class>.grant-*`); this part keeps the builds and the
+# cases of the other signatures.
 # The capability gate (objload::caps): one control node for each class. Without its grant the
 # node is refused before any memory is mapped; with it the node runs. No grant holds `hooks`,
 # `global` or `exit`: those three are refused under `all` too.
 for objuse in files:files network:network processes:processes environment:environment threads:threads,environment,stdio time:time stdio:stdio hooks:all global:all exit:all; do
     objclass="${objuse%%:*}"
     five "objnode: one rustc call: the control that uses $objclass" objbuild "$objsrc/node/uses_wrap.rs" uses "$objdir/uses-$objclass" --cfg "uses_$objclass"
-    five "objnode jit: grant none, the control that uses $objclass" "$h" grant none "$objrt" "$objdir/uses-$objclass"
-    five "objnode jit: grant ${objuse#*:}, the control that uses $objclass" "$h" grant "${objuse#*:}" "$objrt" "$objdir/uses-$objclass"
 done
 # ---- r4/S begin: a node's own thread_local in the native model; a panic through compact-only frames ----
 # ProbeTlsNative has a const, a lazy and a destructor thread_local!; the host makes two instances,
 # and an input of 1 runs `touch` on a new thread. Each `__thread_vars` descriptor gets the loader's
 # thunk (dyld's fast path: the key's slot in the thread's TSD, then the offset) and a pthread key
-# of the image's own; a thread's block is made at its first access. EXPECTED, the same in both
-# models, x5 exit=0 (the line before it, ProbeTls in the native model, answers as the emulated one):
+# of the image's own; a thread's block is made at its first access. The parity cases `tls.obj` and
+# `tls-emu.obj` link and call it. EXPECTED, the same in both models, x5 exit=0:
 #   ... :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [1001.0, 4.0]; a[1.0] -> [1001.0, 4.0, 7.0];
 #   a[0.0, 0.5, 1.0, 2.0] -> [1002.0, 5.0]; a[2.0] -> [1002.0, 7.0]; a[3.0] -> [1002.0, 7.0];
 #   a[3.0] -> [1002.0, 7.0]; b[0.0, 3.0] -> [1003.0, 6.0]; b[1.0] -> [1001.0, 4.0, 14.0] :: unloaded
@@ -171,9 +169,7 @@ objbuild_compact() {
     printf '%s object files, %s other files\n' "$(ls "$dir"/*.o | wc -l | tr -d ' ')" "$(ls "$dir" | grep -cv '\.o$')"
 }
 five 'objnode: one rustc call: own thread_local, native model, three forms' objbuild "$objsrc/node/probetlsnative_wrap.rs" probetlsnative "$objdir/probetlsnative"
-five 'objnode jit: own thread_local, native model: two instances, a new thread, destructors' "$h" obj "$objrt" "$objdir/probetlsnative"
 five 'objnode: one rustc call: own thread_local, three forms, emulated TLS' objbuild "$objsrc/node/probetlsnative_wrap.rs" probetlsnative "$objdir/probetlsnative-emu" -Z tls-model=emulated
-five 'objnode jit: own thread_local, emulated model: two instances, a new thread, destructors' "$h" obj "$objrt" "$objdir/probetlsnative-emu"
 # ProbeCompact: `relay` keeps a frame record and saves nothing else, so on arm64 it has compact
 # unwind (0x04000000) and no FDE; the panic in `boom` crosses it. The dry link (r4/S scheck) gives
 # 1 synthetic FDE on arm64 and 0 on x86-64, whose compiler writes FDEs for all of this node.
@@ -238,6 +234,9 @@ for objtls in native emulated; do
     cp "$r/libzdep-local.rlib" "$d/"
     cp -R "$d" "$d-twice"
     cp "$r/libzdep-local.rlib" "$d-twice/libzdep-again.rlib"
+    # r15/L task 5: the parity cases `dep.obj`, `dep.no-rlib`, `dep.rlib-twice` and
+    # `dep.grant-none` link the native model under the jit and the forced-jit host.
+    [ "$objtls" = native ] && continue
     five "objdep jit: node objects + zdep rlib, $objtls TLS" "$h" obj "$objrt" "$d"
     five "objdep forced-jit: node objects + zdep rlib, $objtls TLS" "$objdir/objhost-forced-jit" obj "$objrt" "$d"
     five "objdep jit: BROKEN the node objects without the rlib, $objtls TLS" "$h" obj "$objrt" "$d-norlib"
@@ -912,9 +911,7 @@ fi
 # ---- r8/J end ----
 # Writable data beside read-only data. Run 16: a 4 KiB layout on the 16 KiB pages of Apple
 # silicon made the writable zone read-only, and the first write ended the process (exit 138).
-five 'objnode jit: a node with writable statics' "$h" obj "$objrt" "$objdir/probestatic"
-five 'objnode forced-jit: a node with writable statics' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probestatic"
-five 'objnode forced-jit: own thread_local, emulated TLS' "$objdir/objhost-forced-jit" obj "$objrt" "$objdir/probetls-emu"
+# r15/L task 5: the parity case `probestatic.obj` runs it under the jit and the forced-jit host.
 
 # ---- r5/Y begin: the confined child tier ----
 # The same signed host as a child that calls `sandbox_init` with a deny-default profile (system

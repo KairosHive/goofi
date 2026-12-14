@@ -28,6 +28,13 @@
 //!   objhost held <runtime> <node> [broken]      r14/A: a thread of the node outlives its call and
 //!                                               the drop of the image; the image is mapped until
 //!                                               the thread has answered and ended
+//!   objhost pool <runtime> <node> <n> [broken]  r15/L: n edits of a node whose `Drop` shuts down a
+//!                                               multi-thread runtime of tokio; the images held
+//!                                               right after each drop, and at the end
+//!   objhost edge <runtime> <node> start         r15/L: a thread start the system refuses: the
+//!                                               images mapped and held after the drop
+//!   objhost edge <runtime> <node> exit|drain    r15/L: a thread-local destructor that panics, at
+//!                                               a thread's exit or at a drain, in a child process
 //!   objhost memfd <runtime> <node>              Linux: the text backed by a memfd, and its mapping
 //!   objhost sys <libraries> <classes> <runtime> <node> [input]
 //!                                               r6/C: link a node that brings its own device code
@@ -70,6 +77,12 @@ pub fn run(args: &[&str]) -> Result<String, String> {
         ["reloads", rt, node, n, "broken"] => reloads(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, false),
         ["held", rt, node] => held(rt, node, true),
         ["held", rt, node, "broken"] => held(rt, node, false),
+        // r15/L
+        ["pool", rt, node, n] => pool(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, true),
+        ["pool", rt, node, n, "broken"] => pool(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?, false),
+        ["edge", rt, node, "start", how] => edge_start(rt, node, how),
+        ["edge", rt, node, at @ ("exit" | "drain")] => edge_panic(rt, node, at),
+        ["edge-run", rt, node, at @ ("exit" | "drain")] => edge_run(rt, node, at),
         ["rss", rt, node, n] => rss(rt, node, n.parse().map_err(|_| format!("`{n}` is not a count"))?),
         ["memfd", rt, node] => memfd(rt, node),
         ["sys", libs, grant, rt, node] => sys(libs, grant, rt, node, "0"),
@@ -211,11 +224,10 @@ fn reload(rt: &str, first: &str, second: &str) -> Result<String, String> {
     Ok(said.join("; "))
 }
 
-/// r12/V: the fixture of the pin rule (the names an image takes, on every system). A thread
-/// that used the thread-locals of an image still runs when the image is dropped; a second image
-/// of the same objects then starts from the initial values on that thread, on a new thread and
-/// on this one, and the older thread ends after both drops (a destructor of the first image
-/// runs then, if it registered one: such an image is pinned and still mapped).
+/// r12/V: a thread that used the thread-locals of an image still runs when the image is
+/// dropped; a second image of the same objects then starts from the initial values on that
+/// thread, on a new thread and on this one, and the older thread ends after both drops (a
+/// destructor of the first image runs then, if it registered one: the image is held until then).
 fn again(rt: &str, node: &str) -> Result<String, String> {
     let rt = runtime(rt)?;
     rt_call(&rt, "probe_rt_quiet");
@@ -360,6 +372,111 @@ fn held(rt: &str, node: &str, holds: bool) -> Result<String, String> {
     let gone = until(&|| objload::held(&rt) == 0);
     said += &format!("; it ended ({gone}): images still mapped {}, held {}, its destructor ran on its own thread {}, on another {}", objload::trace::images(), objload::held(&rt), tally(&rt, 0), tally(&rt, 1));
     Ok(said)
+}
+
+/// Wait up to 60 seconds for `done`; its answer then.
+fn until(done: &dyn Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    done()
+}
+
+/// r15/L: `n` edits of a node that owns a multi-thread runtime of tokio: link, make the node
+/// (its runtime starts two worker threads), call it, drop it (its `Drop` shuts the runtime down),
+/// drop the image, drain. After each drop: the images held. At the end: the images still mapped.
+fn pool(rt: &str, node: &str, n: usize, holds: bool) -> Result<String, String> {
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let (mut answers, mut most, mut loaded) = (Vec::<String>::new(), 0, 0);
+    for _ in 0..n {
+        let image = link_all(&slices, &rt, holds)?;
+        let said = call_once(&image, &[1.0])?;
+        drop(image);
+        objload::drain(&rt);
+        most = most.max(objload::held(&rt));
+        loaded += 1;
+        if !answers.contains(&said) {
+            answers.push(said);
+        }
+    }
+    let gone = until(&|| objload::held(&rt) == 0);
+    Ok(format!(
+        "{loaded} of {n} loads; answers: {} ({} different); an image held right after a drop: {}; then the last hold went ({gone}): images still mapped {}, held {}",
+        answers.first().cloned().unwrap_or_default(),
+        answers.len(),
+        most > 0,
+        objload::trace::images(),
+        objload::held(&rt)
+    ))
+}
+
+/// r15/L: thread starts that the system refuses. Each start takes a hold before std asks the
+/// system; a start that fails gives it back. `start N`: N refused starts in one call, then the
+/// drop. `running`: a thread of the image runs while one start fails; the image goes when that
+/// thread ends.
+fn edge_start(rt: &str, node: &str, how: &str) -> Result<String, String> {
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let image = link_all(&slices, &rt, true)?;
+    if how == "running" {
+        let said = call_once(&image, &[2.0])?;
+        drop(image);
+        objload::drain(&rt);
+        let mut said = format!("call [2] (refused starts, a thread that runs) -> {said}; dropped while that thread runs: images still mapped {}, held {}", objload::trace::images(), objload::held(&rt));
+        tally_add(&rt, 5, 1);
+        let answered = until(&|| tally(&rt, 3) != 0);
+        let gone = until(&|| objload::held(&rt) == 0);
+        said += &format!("; the thread answered {} ({answered}); it ended ({gone}): images still mapped {}, held {}", tally(&rt, 3), objload::trace::images(), objload::held(&rt));
+        return Ok(said);
+    }
+    let said = call_once(&image, &[0.0, how.parse::<f32>().map_err(|_| format!("`{how}` is not a count"))?])?;
+    drop(image);
+    objload::drain(&rt);
+    Ok(format!("call [0, {how}] (refused starts) -> {said}; dropped: images still mapped {}, held {}", objload::trace::images(), objload::held(&rt)))
+}
+
+/// r15/L: a thread-local destructor of a node that panics, at the thread's exit (`exit`) or at a
+/// drain of the host after the drop (`drain`). In a child process (`edge-run`): what the parent
+/// reads is how the child ended and what it wrote.
+fn edge_panic(rt: &str, node: &str, at: &str) -> Result<String, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = std::process::Command::new(me).args(["edge-run", rt, node, at]).output().map_err(|e| e.to_string())?;
+    let (said, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Ok(format!(
+        "the process ended with success: {}; it wrote before the end: {}; its standard error names `thread local panicked on drop`: {}",
+        out.status.success(),
+        said.lines().last().unwrap_or("nothing"),
+        err.contains("thread local panicked on drop")
+    ))
+}
+
+fn edge_run(rt: &str, node: &str, at: &str) -> Result<String, String> {
+    use std::io::Write;
+    let rt = runtime(rt)?;
+    rt_call(&rt, "probe_rt_quiet");
+    let files = read(node)?;
+    let slices: Vec<&[u8]> = files.iter().map(|f| &**f).collect();
+    let image = link_all(&slices, &rt, true)?;
+    let mut out = std::io::stdout();
+    if at == "exit" {
+        let said = std::thread::scope(|s| s.spawn(|| call_once(&image, &[1.0])).join()).map_err(|_| "the thread panicked".to_string())??;
+        let _ = writeln!(out, "the thread's call [1] -> {said}; the thread ended");
+    } else {
+        let said = call_once(&image, &[1.0])?;
+        drop(image);
+        let _ = writeln!(out, "call [1] -> {said}; the image dropped, held {}; the drain next", objload::held(&rt));
+        let _ = out.flush();
+        objload::drain(&rt);
+        let _ = writeln!(out, "the drain returned");
+    }
+    let _ = out.flush();
+    Ok("the end of the process".into())
 }
 
 #[cfg(target_os = "linux")]
@@ -781,9 +898,9 @@ fn twice(node: &str) -> Result<String, String> {
         fn tls_block(&mut self, _template: &[u8], _at: u64, _align: usize) -> Result<objload::link::Block, String> {
             use objload::link::Block;
             Ok(match objload::HERE {
-                objload::System::Linux => Block::Module(1 << 63),
+                objload::System::Linux => Block::Fixed(-0x1000),
                 objload::System::Windows => Block::Index(7, 0x40),
-                objload::System::Macos => Block::Key(0x7ffa_0000_0000, 7),
+                objload::System::Macos => Block::Key(0x7ffa_0000_0000, 7, 0x40),
             })
         }
         fn thread_local(&mut self, name: &str) -> Option<objload::link::Var> {

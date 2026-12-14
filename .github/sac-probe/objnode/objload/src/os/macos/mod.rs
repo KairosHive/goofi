@@ -45,6 +45,7 @@ extern "C" {
 /// The libraries a node object is linked against: files goofi ships, signed with it.
 pub struct Runtime {
     libraries: Vec<(*mut c_void, usize)>,
+    hooks: crate::holds::Hooks,
 }
 
 unsafe impl Send for Runtime {}
@@ -90,7 +91,14 @@ impl Runtime {
             }
             libraries.push((handle, image_base(probe)));
         }
-        Ok(Runtime { libraries })
+        let mut rt = Runtime { libraries, hooks: Default::default() };
+        rt.hooks = crate::holds::Hooks::of(&|name| rt.symbol(name));
+        Ok(rt)
+    }
+
+    /// The runtime library's functions of the holds.
+    pub(crate) fn hooks(&self) -> &crate::holds::Hooks {
+        &self.hooks
     }
 
     pub fn symbol(&self, name: &str) -> Option<*const u8> {
@@ -176,12 +184,12 @@ impl Host for Live<'_> {
     fn thread_local(&mut self, name: &str) -> Option<Var> {
         self.0.tlv(name).map(|a| Var::Descriptor(a as u64))
     }
-    /// The node's own thread-locals: a key for the image, and the loader's thunk in every
+    /// The node's own thread-locals: a place in the arena, the loader's key and thunk in every
     /// descriptor. The template is at `at` once the data is copied in.
     fn tls_block(&mut self, template: &[u8], at: u64, align: usize) -> Result<Block, String> {
-        let key = tls::Key::new(at as usize, template.len(), align)?;
-        let block = Block::Key(key.thunk() as u64, key.key() as u64);
-        self.2 = Some(Place(key));
+        let (place, thunk, key) = tls::place(at as usize, template.len(), align)?;
+        let block = Block::Key(thunk as u64, key as u64, place.offset() as u64);
+        self.2 = Some(Place(place));
         Ok(block)
     }
 }
@@ -224,7 +232,7 @@ impl Space {
             let data = libc::mmap(hint as *mut c_void, data_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0);
             if data == libc::MAP_FAILED {
                 libc::munmap(text as *mut c_void, text_len);
-                return Err(format!("mmap of {data_len} bytes: {}", std::io::Error::last_os_error()));
+                return Err(format!("{} (mmap: {})", crate::image::no_room(text_len + data_len), std::io::Error::last_os_error()));
             }
             Ok(Space { text: (text, text_len), data: (data as usize, data_len), split, staged: vec![0u8; size] })
         }
@@ -238,6 +246,11 @@ impl Space {
     /// The writable data: a mapping of its own.
     pub(crate) fn data(&self) -> (usize, usize) {
         self.data
+    }
+
+    /// The bytes of address space the image takes: both mappings.
+    pub(crate) fn bytes(&self) -> usize {
+        self.text.1 + self.data.1
     }
 
     /// Copy the linked bytes in: the code while this thread's view of `MAP_JIT` memory is
@@ -261,41 +274,45 @@ impl Space {
         Ok(())
     }
 
-    /// A load that failed: the memory goes back.
+    /// The memory goes back: a load that failed, or a retired range.
     pub(crate) fn release(&mut self) {
-        // SAFETY: the mappings `map` made, and no pointer into them has left the load.
+        // SAFETY: the mappings `map` made, and no pointer into them has left the load or is used.
         unsafe {
-            libc::munmap(self.text.0 as *mut c_void, self.text.1);
+            if self.text.1 > 0 {
+                libc::munmap(self.text.0 as *mut c_void, self.text.1);
+            }
             libc::munmap(self.data.0 as *mut c_void, self.data.1);
         }
     }
 
     /// The code range keeps no access, so a stale pointer into it faults; the data range is
-    /// replaced by an inaccessible one.
+    /// replaced by an inaccessible one. A code range the system does not let go of its access
+    /// is given back at once, and then is no range of this image.
     pub(crate) fn retire(&mut self) {
         // SAFETY: the mappings are what `map` made.
         unsafe {
             if libc::mprotect(self.text.0 as *mut c_void, self.text.1, libc::PROT_NONE) != 0 {
                 libc::munmap(self.text.0 as *mut c_void, self.text.1);
+                self.text.1 = 0;
             }
             libc::mmap(self.data.0 as *mut c_void, self.data.1, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED, -1, 0);
         }
     }
 }
 
-/// The image's thread-local key. It goes back when the image is dropped, unless it is kept.
-pub(crate) struct Place(tls::Key);
+/// The image's place in the thread-local arena. It goes back when the image is dropped, unless
+/// it is kept.
+pub(crate) struct Place(tls::Place);
 
 impl Place {
-    /// A thread's block is made at its first access: nothing to do.
-    pub(crate) fn enter(&self) {}
-
-    pub(crate) fn is_static(&self) -> bool {
-        false
+    pub(crate) fn enter(&self) {
+        self.0.enter();
     }
 
-    /// The descriptors hold the key already: nothing to do.
-    pub(crate) fn publish(&mut self, _space: &Space, _plan: &Plan) {}
+    /// Every thread's arena made from now on starts with the template; this one gets it now.
+    pub(crate) fn publish(&mut self, _space: &Space, _plan: &Plan) {
+        self.0.publish();
+    }
 
     pub(crate) fn keep(&mut self) {
         self.0.keep();

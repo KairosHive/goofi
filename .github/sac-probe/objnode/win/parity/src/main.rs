@@ -308,6 +308,11 @@ impl Parity {
         cmd.args(target_flags()).args(more);
         cmd.arg("--extern").arg(format!("probe_sdk={}", text(&self.sdk))).arg("-L").arg(format!("dependency={}", text(self.sdk.parent().unwrap())));
         cmd.arg("--out-dir").arg(&out).arg(&wrap).env("RUSTC_BOOTSTRAP", "1");
+        // r15/L: the command of this build, one argument a line, for a host that builds the
+        // node again with the call model of thread-locals (`objload::image::load_or_call_model`).
+        let line = |a: &std::ffi::OsStr| a.to_string_lossy().into_owned();
+        let command: Vec<String> = std::iter::once(line(cmd.get_program())).chain(cmd.get_args().map(line)).collect();
+        std::fs::write(self.work.join(format!("{name}.rustc")), command.join("\n")).map_err(|e| e.to_string())?;
         let (code, _, err) = run(&mut cmd)?;
         if code != "0" {
             return Err(format!("rustc exit={code}: {}", err.lines().filter(|l| l.starts_with("error")).take(3).collect::<Vec<_>>().join(" // ")));
@@ -515,7 +520,7 @@ impl Parity {
         let libs = system_library();
 
         // ---- The nodes with no crate of their own ----
-        let plain: [(&str, &str, &str, &[&str]); 12] = [
+        let plain: [(&str, &str, &str, &[&str]); 13] = [
             ("probe", "win/node/probe_wrap.rs", "probe", &[]),
             ("probestale", "win/node/probestale_wrap.rs", "probestale", &[]),
             ("probestatic", "win/node/probestatic_wrap.rs", "probestatic", &[]),
@@ -528,6 +533,7 @@ impl Parity {
             ("edit-a", "win/node/edit_wrap.rs", "edit", &[]),
             ("hold", "win/node/hold_wrap.rs", "hold", &[]),
             ("hold-emu", "win/node/hold_wrap.rs", "hold", &["-Z", "tls-model=emulated"]),
+            ("edge", "win/node/edge_wrap.rs", "edge", &[]),
         ];
         for (name, wrapper, krate, more) in plain {
             self.node(name, wrapper, krate, more);
@@ -548,8 +554,8 @@ impl Parity {
         self.case("probetls.obj", Kind::Obj, &["obj", rt, &self.dir("probetls")]);
         self.case("probetls-emu.obj", Kind::Obj, &["obj", rt, &self.dir("probetls-emu")]);
         // Reload: a build is unmapped and the next build of the same node file is loaded.
-        // The pin rule: a thread-local without a destructor, and one with (and no thread of the
-        // node's own): that image must stay for the exit of a thread that used it.
+        // A thread-local without a destructor, and one with (and no thread of the node's own):
+        // that image is held until the exit of a thread that used it.
         self.case("again.plain an image dropped under a thread that used its thread-local", Kind::Plain, &["again", rt, &self.dir("probetls")]);
         self.case("again.destructor an image with a thread-local destructor stays", Kind::Plain, &["again", rt, &self.dir("probetls-drop")]);
         // r14/A: the holds of the runtime. An image goes when no code of it can run: 1500 edits of
@@ -561,6 +567,13 @@ impl Parity {
         }
         self.case("holds.thread an image stays while a thread it started runs", Kind::Plain, &["held", rt, &self.dir("hold")]);
         self.case("holds.thread-emu", Kind::Plain, &["held", rt, &self.dir("hold-emu")]);
+        // r15/L: a thread start that the system refuses gives back the hold its start took, also
+        // while another thread of the image runs; a thread-local destructor that panics ends the
+        // process as std ends it, at a thread's exit and at a drain.
+        self.case("holds.start-fails 1000 thread starts the system refuses", Kind::Plain, &["edge", rt, &self.dir("edge"), "start", "1000"]);
+        self.case("holds.start-fails-running a thread start the system refuses while a thread of the image runs", Kind::Plain, &["edge", rt, &self.dir("edge"), "start", "running"]);
+        self.case("holds.panic-exit a thread-local destructor that panics at the thread's exit", Kind::Plain, &["edge", rt, &self.dir("edge"), "exit"]);
+        self.case("holds.panic-drain a thread-local destructor that panics at a drain", Kind::Plain, &["edge", rt, &self.dir("edge"), "drain"]);
         self.case("reload.edit", Kind::Plain, &["reload", rt, &self.dir("edit-a"), &self.dir("edit-b")]);
         self.case("reload.same-12", Kind::Rss, &["rss", rt, &self.dir("edit-a"), "12"]);
         self.case("reload.thread-12", Kind::Rss, &["rss", rt, &self.dir("probe"), "12"]);
@@ -670,6 +683,28 @@ impl Parity {
                         None => "none".to_string(),
                     };
                     self.case(&format!("crate.{case}.grant-less BROKEN"), Kind::Sys, &["sys", libs, &short, rt, &node, "1"]);
+                }
+            }
+        }
+
+        // r15/L: a node whose `Drop` shuts down a multi-thread runtime of tokio (`deps/pool`):
+        // no image is held after a drop. In the background: the image is held until the workers
+        // end.
+        let externs = self.bundle("pool-bundle", &self.tree.join("deps/pool/Cargo.toml"), &[&["tokio"]], &["tokio"]);
+        let mut more: Vec<String> = Vec::new();
+        if let Ok(externs) = &externs {
+            for e in externs {
+                more.extend(["--extern".into(), e.clone()]);
+            }
+            more.extend(["-L".into(), format!("dependency={}/rlibs", self.dir("pool-bundle"))]);
+        }
+        if self.built("pool bundle", externs.map(|e| format!("{} direct crates", e.len()))) {
+            for (name, cfg) in [("pool", "pool_wait"), ("pool-background", "pool_background")] {
+                let mut args: Vec<&str> = more.iter().map(String::as_str).collect();
+                args.extend(["--cfg", cfg]);
+                let answer = self.rustc_obj(name, &self.tree.join("deps/pool/pool_wrap.rs"), "pool", &args).and_then(|said| self.with_rlibs("pool-bundle", name).map(|n| format!("{said}, {n} rlibs beside them")));
+                if self.built(name, answer.map(|_| "objects and the rlibs of the bundle".into())) {
+                    self.case(&format!("holds.{name} a multi-thread runtime of tokio shut down in the node's Drop, 50 edits"), Kind::Plain, &["pool", rt, &self.dir(name), "50"]);
                 }
             }
         }

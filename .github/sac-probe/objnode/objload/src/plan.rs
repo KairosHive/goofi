@@ -1008,7 +1008,7 @@ impl<'a> Link<'_, 'a, '_> {
             self.buf.w32(at, index)?;
         }
         for (_, s) in plan.sections().filter(|(_, s)| s.kind == Kind::Vars) {
-            let Some(Block::Key(thunk, key)) = self.block else { return Err(self.no_block()) };
+            let Some(Block::Key(thunk, key, _)) = self.block else { return Err(self.no_block()) };
             for d in (0..s.size).step_by(VAR) {
                 self.buf.w64(s.at + d, thunk)?;
                 self.buf.w64(s.at + d + 8, key)?;
@@ -1027,9 +1027,8 @@ impl<'a> Link<'_, 'a, '_> {
     fn own(&self) -> Result<(u64, i64), String> {
         match self.block {
             Some(Block::Fixed(offset)) => Ok((TLS_STATIC, offset)),
-            Some(Block::Module(module)) => Ok((module, 0)),
             Some(Block::Index(_, offset)) => Ok((0, offset as i64)),
-            Some(Block::Key(..)) => Ok((0, 0)),
+            Some(Block::Key(_, _, offset)) => Ok((0, offset as i64)),
             None => Err(self.no_block()),
         }
     }

@@ -389,24 +389,23 @@ function ObjNode-Run([string]$when) {
         return
     }
     Say "==== ${when}: a node as native objects, linked in memory by the signed host ===="
+    # r15/L task 5: the parity driver links and calls these objects in the same stage (`probe.obj`,
+    # `probe.no-unwind`, `broken.stale`, `probetls.obj`, `probetls-emu.obj`, `tls.obj`,
+    # `tls-emu.obj`, `probeguard.obj`, `probestatic.obj`, `uses.<class>.grant-*`). This part keeps
+    # the builds, the cases that have no parity case, and the shadow stack stages (`$cases`).
     Five 'objnode: one rustc call, no linker: the probe node to objects' { ObjNode-Build "$objnodeSrc\node\probe_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probe" }
-    Five 'objnode: signed host links the objects in memory and calls the node' { & $hostExe obj $rt "$objnode\$when-probe" }
-    Five 'objnode: BROKEN no unwind table (a panic cannot be caught)' { & $hostExe obj-no-unwind $rt "$objnode\$when-probe" }
     Five 'objnode: BROKEN the node as a DLL built on this machine' { & $hostExe dll "$objnode\probe-node.dll" victim_answer }
     Five 'objnode: BROKEN runtime DLL unsigned' { & $hostExe obj "$objnode\bin-unsigned\probe_rt.dll" "$objnode\$when-probe" }
     Five 'objnode: one rustc call: an object for another build of the runtime' { ObjNode-Build "$objnodeSrc\node\probestale_wrap.rs" 'probestale' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probestale" }
-    Five 'objnode: BROKEN object of another build of the runtime (refused by its tag)' { & $hostExe obj $rt "$objnode\$when-probestale" }
     Five 'objnode: one rustc call: a node with its own thread_local' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls" }
-    Five 'objnode: own thread_local, native TLS (r4/S: linked; before r4 a REFUSAL)' { & $hostExe obj $rt "$objnode\$when-probetls" }
     # The same node with the emulated TLS model: no `.tls$` section, one call into the runtime.
     Five 'objnode: one rustc call: own thread_local, emulated TLS' { ObjNode-Build "$objnodeSrc\node\probetls_wrap.rs" 'probetls' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetls-emu" @('-Z', 'tls-model=emulated') }
-    Five 'objnode: own thread_local, emulated TLS' { & $hostExe obj $rt "$objnode\$when-probetls-emu" }
     # ---- r4/S begin: a node's own thread_local in the native model ----
     # ProbeTlsNative has a const, a lazy and a destructor thread_local!; the host makes two
     # instances, and an input of 1 runs `touch` on a new thread. The access is the compiler's own
     # inline sequence (`_tls_index`, the TEB's array, a SECREL offset); `_tls_index` holds the
-    # runtime DLL's index and the offsets point into its arena (`goofi_rt_tls_arena`). EXPECTED,
-    # the same in both models, x5 exit=0:
+    # runtime DLL's index and the offsets point into its arena (`goofi_rt_tls_arena`). The parity
+    # cases `tls.obj` and `tls-emu.obj` link and call it. EXPECTED, the same in both models, x5 exit=0:
     #   ... :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [1001.0, 4.0]; a[1.0] -> [1001.0, 4.0, 7.0];
     #   a[0.0, 0.5, 1.0, 2.0] -> [1002.0, 5.0]; a[2.0] -> [1002.0, 7.0]; a[3.0] -> [1002.0, 7.0];
     #   a[3.0] -> [1002.0, 7.0]; b[0.0, 3.0] -> [1003.0, 6.0]; b[1.0] -> [1001.0, 4.0, 14.0] :: unloaded
@@ -417,23 +416,19 @@ function ObjNode-Run([string]$when) {
     #   "... is not inside its thread-local block"             the DLL's TLS directory is not as read
     #   exit=-1073741819 at `a[1.0]`: the new thread's block was not filled (the `.CRT$XLC` callback)
     Five 'objnode: one rustc call: own thread_local, native model, three forms' { ObjNode-Build "$objnodeSrc\node\probetlsnative_wrap.rs" 'probetlsnative' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetlsnative" }
-    Five 'objnode: own thread_local, native model: two instances, a new thread, destructors' { & $hostExe obj $rt "$objnode\$when-probetlsnative" }
     Five 'objnode: one rustc call: own thread_local, three forms, emulated TLS' { ObjNode-Build "$objnodeSrc\node\probetlsnative_wrap.rs" 'probetlsnative' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probetlsnative-emu" @('-Z', 'tls-model=emulated') }
-    Five 'objnode: own thread_local, emulated model: two instances, a new thread, destructors' { & $hostExe obj $rt "$objnode\$when-probetlsnative-emu" }
     # The probe node with `export_guarded!`: the SDK's `catch` is `probe_sdk::guard`, code of
     # probe_rt.dll, so a caught panic continues in a signed image. The dry link (r4/S scheck, with
     # `-Z ehcont-guard`) counts the objects' catch continuations: the probe node 4 (the SDK's 2, and
     # 2 of std's thread spawn, which the node instantiates), the same node guarded 2 (std's), a
-    # node with no thread 1 and guarded 0. EXPECTED x5 exit=0, the answer of the plain probe node;
+    # node with no thread 1 and guarded 0. The parity case `probeguard.obj` answers as `probe.obj`;
     # under shadow stacks see `$cases`. If that line ends with -1073740791 too, build probe_rt.dll
     # with `-Z ehcont-guard`, so that its own continuation is in its table.
     Five 'objnode: one rustc call: the probe node, catch in the runtime library' { ObjNode-Build "$objnodeSrc\node\probeguard_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probeguard" }
-    Five 'objnode: the probe node, catch in the runtime library' { & $hostExe obj $rt "$objnode\$when-probeguard" }
     # ---- r4/S end ----
 
     # A node with writable statics: data the loader maps writable beside the read-only data.
     Five 'objnode: one rustc call: a node with writable statics' { ObjNode-Build "$objnodeSrc\node\probestatic_wrap.rs" 'probestatic' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probestatic" }
-    Five 'objnode: a node with writable statics' { & $hostExe obj $rt "$objnode\$when-probestatic" }
     # The probe node with the table of its `catch` continuation addresses (`.gehcont$y`): the
     # loader gives them to Windows, which a process with shadow stacks needs to catch a panic.
     Five 'objnode: one rustc call: the probe node with the catch continuation table' { ObjNode-Build "$objnodeSrc\node\probe_wrap.rs" 'probe' "$objnode\sdk" @('probe_sdk') "$objnode\$when-probe-ehcont" @('-Z', 'ehcont-guard') }
@@ -441,12 +436,11 @@ function ObjNode-Run([string]$when) {
 
     # The capability gate (objload::caps): one control node for each class. Without its grant the
     # node is refused before any memory is mapped; with it the node runs. No grant holds `hooks`,
-    # `global` or `exit`: those three are refused under `all` too.
+    # `global` or `exit`: those three are refused under `all` too. The parity cases
+    # `uses.<class>.grant-none` and `uses.<class>.grant-<grant>` link them; these are the builds.
     $own = [ordered]@{ files = 'files'; network = 'network'; processes = 'processes'; environment = 'environment'; threads = 'threads,environment,stdio'; time = 'time'; stdio = 'stdio'; hooks = 'all'; global = 'all'; exit = 'all' }
     foreach ($class in $own.Keys) {
         Five "objnode: one rustc call: the control that uses $class" { ObjNode-Build "$objnodeSrc\node\uses_wrap.rs" 'uses' "$objnode\sdk" @('probe_sdk') "$objnode\$when-uses-$class" @('--cfg', "uses_$class") }
-        Five "objnode: grant none, the control that uses $class" { & $hostExe grant none $rt "$objnode\$when-uses-$class" }
-        Five "objnode: grant $($own[$class]), the control that uses $class" { & $hostExe grant $own[$class] $rt "$objnode\$when-uses-$class" }
     }
 
     # ---- r5/Y begin: the confined child tier (confine-fragment.ps1) ----
@@ -460,8 +454,32 @@ function ObjNode-Run([string]$when) {
     if (Test-Path "$objnode\bin\objhost-cfg.exe") {
         Five 'objnode: host built with Control Flow Guard links and calls the node' { & "$objnode\bin\objhost-cfg.exe" obj $rt "$objnode\$when-probe" }
     }
+    # r15/L: the holds of the runtime under each stage. `held`: a thread of the node starts
+    # through the forward of `Thread::new`, enters through the forward of its entry, outlives
+    # the drop of the image, and a thread-local destructor of the image runs at its exit.
+    # `reloads`: 20 edits, each called on a second thread that drains. `edge ... start`: 1000
+    # thread starts the system refuses give their holds back. EXPECTED in every stage, x5 exit=0:
+    #   held:    ... dropped while its thread waits: images still mapped 1, held 1; the thread
+    #            answered 42 (true); it ended (true): images still mapped 0, held 0, ...
+    #   reloads: 20 of 20 loads; ... after the second thread ended: images still mapped 0, held 0; ...
+    #   edge:    call [0, 1000] (refused starts) -> [1000.0]; dropped: images still mapped 0, held 0
+    # Under a shadow stack these rows count only where the stage's policy line holds
+    # `EnableUserShadowStack`.
+    Five 'objnode: one rustc call: the hold node' { ObjNode-Build "$objnodeSrc\node\hold_wrap.rs" 'hold' "$objnode\sdk" @('probe_sdk') "$objnode\$when-hold" }
+    Five 'objnode: one rustc call: the edge node' { ObjNode-Build "$objnodeSrc\node\edge_wrap.rs" 'edge' "$objnode\sdk" @('probe_sdk') "$objnode\$when-edge" }
+    # A stage that asks for a shadow stack (the /CETCOMPAT host, the UserShadowStack mitigations)
+    # measures it only when the policy of the process holds `EnableUserShadowStack`. Run 54: the
+    # policy of windows-2025 was 0x100, and Windows on Arm answers no policy. Then one line with
+    # the fixed tag NOT MEASURED, and every row of the stage carries `(NOT MEASURED)` in its tag.
     $cases = {
         param([string]$exe, [string]$tag)
+        if ($tag -match 'CETCOMPAT|UserShadowStack') {
+            $policy = (& $exe shadow 2>&1 | Out-String).Trim()
+            if ($policy -notmatch 'EnableUserShadowStack') {
+                Say "[objnode: ${tag}: NOT MEASURED] the stage asks for a shadow stack and the process policy has no EnableUserShadowStack :: $policy"
+                $tag = "$tag (NOT MEASURED)"
+            }
+        }
         Five "objnode: ${tag}: the control: the host catches its own panic" { & $exe catch }
         Five "objnode: ${tag}: a node that catches no panic" { & $exe obj $rt "$objnode\$when-probestatic" }
         Five "objnode: ${tag}: BROKEN objects without the catch continuation table" { & $exe obj $rt "$objnode\$when-probe" }
@@ -471,6 +489,9 @@ function ObjNode-Run([string]$when) {
         Five "objnode: ${tag}: the shadow stack policy of the process" { & $exe shadow }
         Five "objnode: ${tag}: objects with the table, registered by a second process" { & $exe obj-helper $rt "$objnode\$when-probe-ehcont" }
         Five "objnode: ${tag}: the catch in the runtime library (r4/S)" { & $exe obj $rt "$objnode\$when-probeguard" }
+        Five "objnode: ${tag}: holds: a thread of the node outlives the drop, its destructor at its exit" { & $exe held $rt "$objnode\$when-hold" }
+        Five "objnode: ${tag}: holds: 20 edits, each called on a second thread" { & $exe reloads $rt "$objnode\$when-hold" 20 }
+        Five "objnode: ${tag}: holds: 1000 thread starts the system refuses" { & $exe edge $rt "$objnode\$when-edge" start 1000 }
     }
     & $cases $hostExe 'no mitigation'
     if (Test-Path "$objnode\bin\objhost-cet.exe") {

@@ -1,0 +1,22 @@
+# r15/L: the bundle of the node `Pool`: tokio with its multi-thread runtime. A bundle of its own,
+# so that the crates of `deps/reach` keep their features.
+[package]
+name = "probe-pool"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+
+[profile.release]
+opt-level = 3
+debug = false
+codegen-units = 16
+panic = "unwind"
+incremental = false
+
+[workspace]

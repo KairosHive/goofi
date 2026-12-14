@@ -7,11 +7,12 @@
 # what a node file may not: `unsafe`, writable statics, a lock, a thread-local, panics in its own
 # code. The node is objnode\deps\local\Local.rs.
 #
-# EXPECTED under the enforced policy and with no policy, each line x5:
+# EXPECTED under the enforced policy and with no policy, each line x5 (the native model's four
+# link lines are the parity cases `dep.*`; the script runs them for the emulated model):
 #   [objdep: one rustc call: zdep to an rlib ...] exit=0 :: 1 rlib (N bytes), 0 PE files
 #   [objdep: one rustc call: the node against the rlib ...] exit=0 :: 5 object files (N bytes), 0 PE files
 #   [objdep: node objects + zdep rlib, linked in memory ...] exit=0 :: linked 18 object(s): ... pinned
-#       Some("it can start a thread, ...") :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
+#       None :: version 7; a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
 #       a[1.0] -> Err("panic: zdep: negative input -1"); a[0.0, 0.5, 1.0, 2.0] -> [3.5, 4.0];
 #       a[2.0] -> [1.0]; a[3.0] -> [-1.0, 1.0, 2.0, 1.0, 1.0]; a[3.0] -> [3.0, 2.0, 3.0, 2.0, 2.0];
 #       b[0.0, 3.0] -> [3.0, 4.0]; b[1.0] -> Err("panic: zdep: negative input -1") :: unloaded
@@ -80,6 +81,9 @@ function ObjDep-Run([string]$when, [string]$hostExe, [string]$rt) {
         Copy-Item "$rlib\libzdep-local.rlib" $dir -Force
         Copy-Item "$dir\*" "$dir-twice" -Force
         Copy-Item "$rlib\libzdep-local.rlib" "$dir-twice\libzdep-again.rlib" -Force
+        # r15/L task 5: the parity cases `dep.obj`, `dep.no-rlib`, `dep.grant-none` and
+        # `dep.rlib-twice` link the native model in the same stage.
+        if ($label -eq 'native TLS') { continue }
         Five "objdep: node objects + zdep rlib, linked in memory, $label" { & $hostExe obj $rt $dir }
         Five "objdep: BROKEN the node objects without the rlib, $label" { & $hostExe obj $rt "$dir-norlib" }
         Five "objdep: grant none, the node with zdep, $label" { & $hostExe grant none $rt $dir }
