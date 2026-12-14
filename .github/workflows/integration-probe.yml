@@ -1,0 +1,115 @@
+name: Integration probe
+
+# A study, not a gate (r16/I): goofi's own situations and its node speed probe, for the commit
+# before the object path (base, the SHA in .github/integration-probe/base) and for the object
+# path (head), on every system. Removed when the study ends; its findings are in
+# roadmap/distribution.md.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/integration-probe/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_INCREMENTAL: 'false'
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: 'true'
+  GOOFI_RUNTIME: ${{ github.workspace }}/target/goofi-runtime
+
+jobs:
+  # The situations of ci.yml, the same commands, on every system, for base and for head. Windows
+  # runs them too: ci.yml only boots there, so base answers what main says on Windows today.
+  situations:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
+        variant: [base, head]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - if: matrix.variant == 'base'
+        run: git checkout -q --detach "$(cat .github/integration-probe/base)" && git log -1 --format='base %H %s'
+      - if: runner.os == 'Windows'
+        run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+      - id: setup
+        uses: ./.github/actions/setup
+      - name: Zero warnings (clippy)
+        if: runner.os == 'Linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Situations (Linux, all of ci.yml)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
+        run: >
+          cargo test --workspace --no-fail-fast
+          --test all --test agent --test audio --test cli --test probe --test shipped --test python_gil_tripwire
+          -- --test-threads=4 2>&1 | tee situations.log
+      - name: Situations (the platform set of ci.yml)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os != 'Linux' }}
+        run: >
+          cargo test --workspace --no-fail-fast --test all -- --test-threads=4
+          children:: nodes:: plugins:: python:: session:: transport:: 2>&1 | tee situations.log
+      - name: Situations in binaries of their own
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os != 'Linux' }}
+        run: cargo test --workspace --no-fail-fast --test agent --test audio --test shipped 2>&1 | tee -a situations.log
+      - if: failure()
+        uses: ./.github/actions/report
+
+  # The browser suite of ci.yml on the object path.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: npm run check && npm run test && npm run build
+        working-directory: frontend
+      - run: npm install && npx playwright install chromium
+        working-directory: tests/e2e
+      - name: Browser suite
+        run: npm run check && npx playwright test && npx playwright test --config playwright.plugins.config.ts
+        working-directory: tests/e2e
+        env:
+          GOOFI_E2E_WORKERS: 4
+
+  # The node speed probe, base and head built in release on ONE runner and run alternately.
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The base tree, with the probe of head
+        run: |
+          git clone -q --no-checkout . base
+          git -C base checkout -q --detach "$(cat .github/integration-probe/base)"
+          cp backend/goofi-tests/examples/node_speed.rs base/backend/goofi-tests/examples/
+          git -C base log -1 --format='base %H %s'
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          targets: --bins
+      - name: Provision the base tree
+        run: cd base && GOOFI_RUNTIME="$GITHUB_WORKSPACE/target/goofi-runtime-base" cargo run -p goofi-init
+      - name: Speed
+        run: bash .github/integration-probe/speed.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: speed-${{ matrix.os }}
+          path: speed/
