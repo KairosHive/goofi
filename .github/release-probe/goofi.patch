@@ -1,7 +1,18 @@
 diff -ruN a/backend/goofi-cli/src/main.rs b/backend/goofi-cli/src/main.rs
---- a/backend/goofi-cli/src/main.rs	2026-12-14 15:54:35.448987285 +0000
-+++ b/backend/goofi-cli/src/main.rs	2026-12-14 15:55:03.033601336 +0000
-@@ -659,8 +659,11 @@
+--- a/backend/goofi-cli/src/main.rs
++++ b/backend/goofi-cli/src/main.rs
+@@ -649,7 +649,9 @@
+                 say(&format!("    {shown} lacks {}", missing.join(", ")));
+                 lacking.push((py, reqs.clone()));
+             }
+-            Err(e) => return Err(format!("could not check {shown}: {e}")),
++            // A check that cannot run (no network, no git for a git requirement) does not stop
++            // the start: the scan names each node whose imports fail.
++            Err(e) => say(&format!("    could not check {shown}: {e}")),
+         }
+     }
+     if lacking.is_empty() {
+@@ -659,8 +661,11 @@
      for path in &gil_only {
          say(&format!("      {}", path.display()));
      }
@@ -15,8 +26,8 @@ diff -ruN a/backend/goofi-cli/src/main.rs b/backend/goofi-cli/src/main.rs
      let mut answer = String::new();
      goofi_init::screen::suspend(|| {
 diff -ruN a/backend/goofi-init/src/python.rs b/backend/goofi-init/src/python.rs
---- a/backend/goofi-init/src/python.rs	2026-12-14 15:54:35.476987286 +0000
-+++ b/backend/goofi-init/src/python.rs	2026-12-14 15:55:03.029492689 +0000
+--- a/backend/goofi-init/src/python.rs
++++ b/backend/goofi-init/src/python.rs
 @@ -8,11 +8,8 @@
  use goofi_supervisor::progress;
  use sha2::{Digest, Sha256};
@@ -32,8 +43,8 @@ diff -ruN a/backend/goofi-init/src/python.rs b/backend/goofi-init/src/python.rs
  /// `uv` with the runtime's own cache and Python installs, before the caller's arguments. The
  /// listing a dry run parses must be plain, so colour is off; the caller's config is not read.
 diff -ruN a/backend/goofi-supervisor/src/layout.rs b/backend/goofi-supervisor/src/layout.rs
---- a/backend/goofi-supervisor/src/layout.rs	2026-12-14 15:54:35.420987284 +0000
-+++ b/backend/goofi-supervisor/src/layout.rs	2026-12-14 15:54:52.552987897 +0000
+--- a/backend/goofi-supervisor/src/layout.rs
++++ b/backend/goofi-supervisor/src/layout.rs
 @@ -114,6 +114,29 @@
      }
  }

@@ -24,6 +24,13 @@ done
 echo TIMEOUT
 exit 2'
 missing='ldd /opt/goofi/versions/*/goofi | grep "not found" || echo "ldd: every library found"'
+# A package with native code on each tier, imported by the tree's own interpreter.
+imports='export HOME=/h PATH=/usr/bin:/bin
+for pair in "python-ft:import numpy, scipy" "python-gil:import numpy, cv2, torch"; do
+    py=$(ls -d /opt/goofi/components/${pair%%:*}-*/bin/python | head -1)
+    if out=$($py -c "${pair#*:}" 2>&1); then echo "IMPORT ${pair%%:*} (${pair#*:}): ok"
+    else echo "IMPORT ${pair%%:*} (${pair#*:}): FAIL :: $(echo "$out" | tail -1)"; fi
+done'
 for pair in \
     'ubuntu:24.04|apt-get update -qq && apt-get install -y -qq libasound2t64 libjack-jackd2-0 >/dev/null' \
     'debian:12|apt-get update -qq && apt-get install -y -qq libasound2 libjack-jackd2-0 >/dev/null' \
@@ -42,6 +49,7 @@ for pair in \
         [ "$form" = audio-libs ] && prep="$libs"
         echo "==== $image, $form ===="
         docker run --rm -v "$root":/opt/goofi -v "$h":/h "$image" sh -c "$prep; head -1 /etc/os-release; $missing"
+        docker run --rm -v "$root":/opt/goofi -v "$h":/h "$image" sh -c "$prep; $imports" 2>&1 | sed "s|^IMPORT|DISTRO-IMPORT $image $form|"
         for run in 1 2 3 4 5; do
             said="$(docker run --rm -v "$root":/opt/goofi -v "$h":/h "$image" sh -c "$prep; $inner" 2>&1 | tail -1)"
             echo "DISTRO $image $form run=$run :: $said"
