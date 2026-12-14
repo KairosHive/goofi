@@ -25,6 +25,9 @@ name: Doors probe
 # held while goofi runs), the screen of the terminal rows on macOS, and Google Chrome on the
 # Linux desktop with its controls.
 #
+# Run 49334082367 holds the round 16 results of every job but mac, which a queue cancelled
+# before it ran; the jobs with `if: false` wait while the mac job runs again.
+#
 # The tree holds rounds 11 to 15 (merged at 752c9fa, 4134ffe and 2f5a049); update.patch,
 # update-r12.patch and update-r13.patch are records of the older rounds. copy.sh makes four
 # copies beside the checkout: update-copy (the tree with update-r16.patch, the tested one),
@@ -67,6 +70,7 @@ defaults:
 
 jobs:
   cycles:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -91,6 +95,7 @@ jobs:
         run: pwsh -NoProfile -File .github/doors-probe/trial.ps1
 
   controls:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -121,6 +126,7 @@ jobs:
         run: bash .github/doors-probe/left.sh
 
   lock:
+    if: false
     name: lock (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -148,6 +154,7 @@ jobs:
         run: bash .github/doors-probe/left.sh
 
   matrix:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -182,6 +189,7 @@ jobs:
         run: bash .github/doors-probe/left.sh
 
   door-linux:
+    if: false
     name: door (install.sh, ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -269,6 +277,7 @@ jobs:
         run: MAC_PART=cask bash .github/doors-probe/mac.sh
 
   door-windows:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -290,6 +299,7 @@ jobs:
         run: pwsh -NoProfile -File .github/doors-probe/windows.ps1
 
   door-windows-icon:
+    if: false
     strategy:
       fail-fast: false
       matrix:
