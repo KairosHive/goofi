@@ -231,7 +231,9 @@ async function engineSteps(run, port, pid) {
 			const { r } = await snapshot(port, `${b.name}/out`, (r) => Array.isArray(r.shape) && r.shape.length === 3 && r.range && r.range.max > r.range.min);
 			result(run, 'shader', true, `Gradient -> Blur: shape ${JSON.stringify(r.shape)} range ${JSON.stringify(r.range)}`);
 		} catch (e) {
-			result(run, 'shader', false, e.message);
+			// What the graph says of its nodes: the errors of `session status`.
+			const errors = await must(port, 'session status').then((st) => JSON.stringify(st.errors ?? null).slice(0, 600)).catch((x) => `(session status: ${x.message})`);
+			result(run, 'shader', false, `${e.message} :: errors ${errors}`);
 		}
 	}
 	let ft = null;
@@ -319,7 +321,10 @@ async function browserSteps(run, port) {
 				});
 				result(run, 'audio', true, `browser clock: ${JSON.stringify(heard.l)}`);
 			} catch (e) {
-				result(run, 'audio', false, e.message);
+				// What stands over the page: the text of each open dialog.
+				const dialogs = await page.locator('dialog[open]').allInnerTexts().catch(() => []);
+				const pressed = await page.getByTestId('topbar-listen').getAttribute('aria-pressed').catch(() => '?');
+				result(run, 'audio', false, `${e.message.split('\n')[0]} :: listen aria-pressed=${pressed}; open dialogs: ${JSON.stringify(dialogs.map((d) => d.replace(/\s+/g, ' ').slice(0, 300)))}`);
 			}
 		}
 	} finally {

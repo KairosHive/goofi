@@ -72,7 +72,8 @@ function Deploy([bool]$audit, [string]$version) {
 }
 
 function Chain([string]$file) {
-    if (-not (Test-Path $file)) { return 'absent now' }
+    if (-not $file) { return 'no file name in the event' }
+    if (-not (Test-Path -LiteralPath $file)) { return 'absent now' }
     $s = Get-AuthenticodeSignature $file
     if (-not $s.SignerCertificate) { return [string]$s.Status }
     $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
@@ -82,8 +83,23 @@ function Chain([string]$file) {
     "$($s.Status): $($names -join ' <- ')"
 }
 
+# `\Device\HarddiskVolumeN\...` of an event as a drive path: each drive's device, asked of Windows.
+Add-Type -Namespace RP -Name Dos -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint QueryDosDevice(string name, System.Text.StringBuilder target, int max);'
+$devices = @{}
+foreach ($d in [System.IO.DriveInfo]::GetDrives()) {
+    $letter = $d.Name.Substring(0, 2)
+    $sb = New-Object System.Text.StringBuilder 1024
+    if ([RP.Dos]::QueryDosDevice($letter, $sb, 1024) -gt 0) { $devices[$sb.ToString()] = $letter }
+}
+function Drive-Path([string]$file) {
+    foreach ($dev in $devices.Keys) {
+        if ($file.StartsWith("$dev\", [StringComparison]::OrdinalIgnoreCase)) { return $devices[$dev] + $file.Substring($dev.Length) }
+    }
+    $file
+}
+
 # Every CodeIntegrity event of a file since `$since`: the event, how often, the file, its signer
-# state now, the process that loaded it.
+# state now, the process that loaded it. First a summary by folder, a hash folder named <key>.
 function Show-Events([datetime]$since, [string]$label) {
     Start-Sleep -Seconds 3
     $found = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3076, 3077, 3033, 3034; StartTime = $since } -ErrorAction SilentlyContinue
@@ -94,11 +110,20 @@ function Show-Events([datetime]$since, [string]$label) {
     }
     $rows = @($rows | Where-Object { $_.Policy -eq $policyName -or -not $_.Policy })
     Say "---- CodeIntegrity events ($label): $($rows.Count) ----"
-    $rows | Group-Object Id, File, Process | Sort-Object Name | ForEach-Object {
+    foreach ($r in $rows) {
+        $r | Add-Member -NotePropertyName Path -NotePropertyValue (Drive-Path $r.File)
+        $r | Add-Member -NotePropertyName By -NotePropertyValue $(if ($r.Process) { Split-Path -Leaf $r.Process } else { '?' })
+        $folder = if ($r.Path) { (Split-Path -Parent $r.Path) -replace '\\[0-9a-f]{16}$', '\<key>' } else { '(no file name)' }
+        $r | Add-Member -NotePropertyName Folder -NotePropertyValue $folder
+    }
+    $rows | Group-Object Id, Folder, By | Sort-Object Count -Descending | ForEach-Object {
         $r = $_.Group[0]
-        $file = $r.File -replace '^\\Device\\HarddiskVolume\d+', $env:SystemDrive
-        $by = if ($r.Process) { Split-Path -Leaf $r.Process } else { '?' }
-        Say ("BLOCKED-FILE {0} x{1} | {2} | {3} | by {4}" -f $r.Id, $_.Count, $file, (Chain $file), $by)
+        $files = @($_.Group | Select-Object -ExpandProperty Path -Unique)
+        Say ("BLOCKED-FOLDER {0} x{1} | {2} | {3} files | by {4}" -f $r.Id, $_.Count, $r.Folder, $files.Count, $r.By)
+    }
+    $rows | Group-Object Id, Path, By | Sort-Object Name | ForEach-Object {
+        $r = $_.Group[0]
+        Say ("BLOCKED-FILE {0} x{1} | {2} | {3} | by {4}" -f $r.Id, $_.Count, $r.Path, (Chain $r.Path), $r.By)
     }
 }
 
