@@ -172,9 +172,11 @@ panic = "unwind"
 EOF
     printf '#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\ngoofi_sdk::%s::cdylib!(node, "%s", "bench");\n' "$file" "$engine" "$engine" >"$dir/src/lib.rs"
     cp "$root/Cargo.lock" "$dir/Cargo.lock"
-    CARGO_TARGET_DIR="$w/tn" cargo build --release --manifest-path "$dir/Cargo.toml" >"$w/lib-$name.log" 2>&1
+    # One target dir per engine: the two engines' crates resolve their dependencies apart, and so
+    # build two different SDKs.
+    CARGO_TARGET_DIR="$w/tn-$engine" cargo build --release --manifest-path "$dir/Cargo.toml" >"$w/lib-$name.log" 2>&1
     local code=$?
-    cp "$w/tn/release/${pre}$name.$ext" "$w/lib/${pre}$name.$ext" && cp "$w/lib/${pre}$name.$ext" "$w/lib/${pre}${name}_aa.$ext"
+    cp "$w/tn-$engine/release/${pre}$name.$ext" "$w/lib/${pre}$name.$ext" && cp "$w/lib/${pre}$name.$ext" "$w/lib/${pre}${name}_aa.$ext"
     echo "build: today's library $name: cargo exit=$code"
     [ $code = 0 ] || tail -5 "$w/lib-$name.log" | sed 's/^/    /'
 }
@@ -182,6 +184,7 @@ EOF
 # The node's objects: ONE rustc call, the flags of today's profile, no linker.
 obj_build() {
     local arm="$1" engine="$2" file="$3" name="$4" out="$5" sdk="$w/$1-sdk" ext_args=() mac=() crate
+    [ "$arm" = libsdk ] && sdk="$w/libsdk-$engine-sdk"
     shift 5
     mkdir -p "$w/wrap" "$w/inc"
     local wrapper="$w/wrap/$name.rs"
@@ -231,17 +234,21 @@ while IFS='|' read -r engine file row opts; do
     done
 done < <(rows)
 echo "build: libraries and objects in $(($(date +%s) - start)) s"
-# Which SDK each form was compiled against: today's libraries (cargo, the target dir tn) and the
+# Which SDK each form was compiled against: today's libraries (cargo, a target dir per engine) and the
 # runtime library of each arm. The file name holds cargo's hash of the crate and its flags.
 for arm in "${arms[@]}"; do
     echo "sdk: $arm: $(cd "$w/$arm-sdk" && ls libgoofi_sdk-*.rlib libgoofi_core-*.rlib | tr '\n' ' ')"
 done
-echo "sdk: today's libraries: $(find "$w/tn" -name 'libgoofi_sdk-*.rlib' -o -name 'libgoofi_core-*.rlib' | sed 's#.*/##' | sort -u | tr '\n' ' ')"
+for engine in audio signal; do
+    echo "sdk: today's $engine libraries: $(find "$w/tn-$engine" -name 'libgoofi_sdk-*.rlib' -o -name 'libgoofi_core-*.rlib' | sed 's#.*/##' | sort -u | tr '\n' ' ')"
+done
 if [ "$part" = code ]; then
     # The arm `libsdk` (code only, never timed): the objects compiled against the SDK of today's
     # libraries, to see whether the SDK alone makes the node's code differ.
-    mkdir -p "$w/libsdk-sdk"
-    find "$w/tn" \( -name '*.rlib' -o -name "*.$ext" \) -type f -exec cp {} "$w/libsdk-sdk/" \;
+    for engine in audio signal; do
+        mkdir -p "$w/libsdk-$engine-sdk"
+        find "$w/tn-$engine" \( -name '*.rlib' -o -name "*.$ext" \) -type f -exec cp {} "$w/libsdk-$engine-sdk/" \;
+    done
     while IFS='|' read -r engine file row opts; do
         name="$(name_of "$engine" "$file")"
         obj_build libsdk "$engine" "$file" "$name" "$w/libsdk-obj/$name"
