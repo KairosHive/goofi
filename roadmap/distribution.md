@@ -640,7 +640,21 @@ loader and of the install are merged. In work:
     runtime library. Next: the object build gives the node the same machine code as today's
     library, checked instruction by instruction; then the rows again; then what remains is
     the loader's.
-- The open macOS update row; the uv door made whole on Windows.
+- Install, round 16 (`.github/doors-probe/update-r16.patch`, not merged: its macOS rows wait
+  for a runner; report `.github/study-pause/install-r16-report.md`). Read by the lead in the
+  job logs, on Linux, Windows x64 and Windows on Arm:
+  - The update lock. The launcher keeps the trial lock from a refused start to the next
+    decision; a serve start that finds the lock busy while an update waits says "goofi did
+    not check the update that waits" and serves the current version. Both rows hold 5 of 5,
+    the two broken variants fail 5 of 5; every matrix part has 0 cases not as they must be.
+    On Linux the plain row holds 200 of 200 before and after the change. The cause of the one
+    macOS failure of round 15 is a hypothesis: no macOS row of round 16 is measured.
+  - The macOS terminal row that timed out: the agent reads the cause from the screen text
+    (the shell's line editor scrolls a long line on an 80 column terminal). The fix (a wide
+    terminal in the matrix) is not tested on macOS.
+  - Chrome on Linux did not show the page because a new profile shows Chrome's first-run
+    dialog (0 of 5). With the first run done, and with a start by the user, it shows the page
+    (5 of 5 each). A real user sees that dialog once.
 
 Every feature against the design. An inventory of HEAD (`.github/study-pause/features-r16.md`,
 an agent report from the code; the lead checked its node counts: 85 `.rs`, 85 `.py`, 52
@@ -902,7 +916,7 @@ Owner decisions. A recommendation is given where the study has one.
 - **macOS**: the app as the unit of update, or version trees. The `allow-jit` entitlement.
 - **Windows on Arm**: which bundles are absent or emulated.
 - **Which Python build ships** (python.org or python-build-standalone, signed by goofi).
-- **A uv tool door (`uv tool install goofi`).** Not decided. It is one more door for the same
+- **A uv tool door (`uv tool install goofi`).** It is one more door for the same
   signed launcher, not a second way to run goofi: a wheel for each platform holds the launcher
   as a script file (`goofi-<v>.data/scripts/goofi[.exe]`, about 0.5 MB), with no entry point
   and no Python file. The first start installs the version into the home root of the script
@@ -916,26 +930,38 @@ Owner decisions. A recommendation is given where the study has one.
   - Linux and macOS: install, first start, button update, `uv tool upgrade` while goofi
     serves, `--force`, `--reinstall`, uninstall and install again keep the newest version.
     Control: with the root inside the tool environment `--force` and `--reinstall` lose it.
-  - Windows: `uv tool upgrade` and `uv tool uninstall` while goofi runs fail on the locked
-    `goofi.exe` and leave a half state that uv does not repair (upgrade: new environment, old
-    file, then "Nothing to upgrade"; uninstall: no environment, the file stays, then "not
-    installed" and "Executable already exists"). The goofi version is not touched.
-  - Windows on Arm: uv takes an x64 Python by default and refuses the Arm wheel; the install
-    needs `--python` with an Arm Python.
+  - Windows, before round 16: `uv tool upgrade` and `uv tool uninstall` while goofi runs fail
+    on the locked `goofi.exe` and leave a half state that uv does not repair (upgrade: new
+    environment, old file, then "Nothing to upgrade"; uninstall: no environment, the file
+    stays, then "not installed" and "Executable already exists"). The goofi version is not
+    touched.
+  - Windows, round 16 (patch not merged): a launcher that a package manager placed alone
+    moves its running file into `<root>\run` and puts an equal copy at uv's path; it stays
+    one process and one code path. On Windows x64 upgrade and uninstall while goofi serves
+    then work 5 of 5, and the form before fails 5 of 5. Limit, measured: with uv's folder on
+    another drive than the root the file stays held (a rename does not cross a drive).
+  - Windows on Arm, round 16: the launcher asks the system for the machine's processor, so an
+    x64 wheel with no flag installs and starts the Arm version; only the launcher runs
+    emulated (47 to 94 ms of processor time in 30 s of serving; the version is the stand-in).
+    Not reached: 5 equal rounds of the whole cycle. One fixture defect (a byte count in the
+    line), and one defect with no cause: `uv tool uninstall` refused right after a command
+    of the x64 launcher ended, 1 round in 5 in two steps.
+  - Not measured for this path: Ctrl-C and the console of a launcher that uv placed; the
+    cost of the copy at each start; the uv door on the Arm Mac in round 16.
   - `uv.exe`, the Python that uv manages and the environment's `python.exe` carry no
     signature. The stand-in policy refuses each; only the launcher runs. Where a policy stops
     uv, this door does not exist.
   - The Linux wheel tag must come from the launcher's glibc needs: a tag that is too low
     installs and then fails at start. musl is refused. The script door and uv both use
     `~/.local/bin/goofi`; uv refuses when the other is there.
-  - The launcher needs 37 more lines (the home root for each system, the first-start install,
-    the manifest address built in). The patch is not merged.
+  - The launcher's part (the home root for each system, the first-start install, the
+    manifest address built in) is in the round 16 patch.
   - PyPI, from the source of its documentation: 100 MB for a file and 10 GB for a project by
     default; a deleted file name cannot be used again.
   The door saves no signing and no notarization: every door carries the same launcher. It has
   no icon. Recommended: an extra door for users who have uv, not in place of the native
-  doors. A yes needs the PyPI name (owner), a rule for the Windows half state (the door's text
-  says "quit goofi first", or the launcher refuses), and an answer for Windows on Arm.
+  doors. The owner calls the door useful (2026-12-14). It needs the PyPI name (owner) and the
+  open rows above.
   Not measured: a real index, real Smart App Control, a notarized file on a Mac.
 
 - **A paid installer with an account** (the owner's idea, 2026-12-14). Not decided. The source
