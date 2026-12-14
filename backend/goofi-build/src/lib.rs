@@ -155,8 +155,9 @@ pub struct Built {
     pub library: PathBuf,
     /// Each crate a node may name, with its rlib.
     externs: Vec<(String, PathBuf)>,
-    /// The directory of every rlib of the SDK closure (`-L dependency=`).
-    deps: PathBuf,
+    /// The directories of the SDK closure's crates (`-L dependency=`): one `deps` directory in
+    /// cargo's older layout, a directory for each crate in its newer one.
+    deps: Vec<PathBuf>,
 }
 
 /// The runtime library's file name on this system.
@@ -251,11 +252,18 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    let (mut tag, mut library, mut externs) = (None, None, Vec::new());
+    let (mut tag, mut library, mut externs, mut deps) = (None, None, Vec::new(), Vec::new());
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let target = message["target"]["name"].as_str().unwrap_or_default().replace('-', "_");
-        let files = message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(PathBuf::from);
+        let files: Vec<PathBuf> = message["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(PathBuf::from).collect();
+        if message["reason"] == "compiler-artifact" {
+            for dir in files.iter().filter_map(|f| f.parent()) {
+                if !deps.iter().any(|d: &PathBuf| d == dir) {
+                    deps.push(dir.to_path_buf());
+                }
+            }
+        }
         match message["reason"].as_str() {
             Some("build-script-executed") if message["package_id"].as_str().is_some_and(|id| id.contains("goofi-rt")) => {
                 let out = PathBuf::from(message["out_dir"].as_str().unwrap_or_default());
@@ -278,7 +286,7 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
     std::fs::read(&built)
         .and_then(|bytes| place(&library, &bytes))
         .map_err(|e| format!("built the runtime library, but could not place {}: {e}", library.display()))?;
-    Ok(Built { tag, library, externs, deps: base.join("target").join("release").join("deps") })
+    Ok(Built { tag, library, externs, deps })
 }
 
 /// The wrapper goofi writes around a node file: the node as a module that may not use `unsafe`,
@@ -325,8 +333,10 @@ fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, ob
         args.push("--extern".into());
         args.push(format!("{name}={}", rlib.display()).into());
     }
-    args.push("-L".into());
-    args.push(format!("dependency={}", runtime.deps.display()).into());
+    for dir in &runtime.deps {
+        args.push("-L".into());
+        args.push(format!("dependency={}", dir.display()).into());
+    }
     args.push("--out-dir".into());
     args.push(part.clone().into());
     args.push(wrap.clone().into());

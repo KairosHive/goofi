@@ -121,12 +121,14 @@ fn main() {
         println!("[speed] signal {ty} median_us {median:.3} frames {}", took.len());
     }
 
-    // An edit to the first output: a signal node and an audio node written after boot.
+    // An edit to the first output: a signal node and an audio node written after boot. Each file
+    // ends with a line new for this run, so no earlier run's build answers it.
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let mount = g.state.mount();
     std::fs::create_dir_all(mount.join("nodes_signal")).unwrap();
     std::fs::create_dir_all(mount.join("nodes_audio")).unwrap();
     let t = Instant::now();
-    std::fs::write(mount.join("nodes_signal").join("Fresh.rs"), spin_signal("Fresh", 7)).unwrap();
+    std::fs::write(mount.join("nodes_signal").join("Fresh.rs"), format!("{}// run {nonce}\n", spin_signal("Fresh", 7))).unwrap();
     g.call("library refresh", j!({}));
     let fresh = g.add("signal:Fresh");
     g.link(noise, "out", fresh, "input");
@@ -134,7 +136,7 @@ fn main() {
     g.until("the fresh signal node to emit", |_| probe.latest());
     println!("[speed] edit signal first_frame_ms {:.1}", t.elapsed().as_secs_f64() * 1e3);
     let t = Instant::now();
-    std::fs::write(mount.join("nodes_audio").join("Loud.rs"), spin_audio("Loud", 7)).unwrap();
+    std::fs::write(mount.join("nodes_audio").join("Loud.rs"), format!("{}// run {nonce}\n", spin_audio("Loud", 7))).unwrap();
     g.call("library refresh", j!({}));
     let loud = g.add("audio:Loud");
     g.link(osc, "out", loud, "input");
