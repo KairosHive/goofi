@@ -118,8 +118,9 @@ jobs:
               sdk="$(cygpath -w "$(cd "$(dirname "$(dirname "$header")")" && pwd)")"
               echo "CPAL_ASIO_DIR=$sdk" >> "$GITHUB_ENV"
               # This SDK's host/asiodrivers.h includes `host/pc/asiolist.h`, from the SDK's root,
-              # which asio-sys does not pass to the compiler.
+              # which asio-sys passes neither to the compiler nor to bindgen.
               echo "CXXFLAGS=-I$sdk" >> "$GITHUB_ENV"
+              echo "BINDGEN_EXTRA_CLANG_ARGS=-I$sdk" >> "$GITHUB_ENV"
               ls "$(dirname "$(dirname "$header")")" "$(dirname "$(dirname "$header")")/host"
             fi
           else

@@ -127,9 +127,19 @@ async function must(port, op, payload) {
 }
 
 function start(profile, args, log) {
-	const fd = fs.openSync(log, 'w');
-	const child = spawn(prog, args, { env: cleanEnv(profile), cwd: profile, stdio: ['ignore', fd, fd] });
-	fs.closeSync(fd);
+	// Each line of the log carries the seconds since the spawn.
+	const out = fs.createWriteStream(log);
+	const t0 = Date.now();
+	const child = spawn(prog, args, { env: cleanEnv(profile), cwd: profile, stdio: ['ignore', 'pipe', 'pipe'] });
+	for (const stream of [child.stdout, child.stderr]) {
+		let rest = '';
+		stream.setEncoding('utf8');
+		stream.on('data', (chunk) => {
+			const lines = (rest + chunk).split('\n');
+			rest = lines.pop();
+			for (const line of lines) out.write(`[+${((Date.now() - t0) / 1000).toFixed(1)} s] ${line}\n`);
+		});
+	}
 	// A start that the system refuses emits `error` and no `exit`: it ends there.
 	child.ended = new Promise((r) => {
 		child.once('exit', (code, signal) => r(`exit=${code} signal=${signal}`));
@@ -328,7 +338,8 @@ async function one(run) {
 	}
 	if (up) await engineSteps(run, hp, headless.pid);
 	await stop(headless);
-	if (!up) console.log(`---- log of run ${run} (headless) ----\n${tail(log, 40)}`);
+	// The first run's whole start, as the user sees it: what a start of 75 s and more spends.
+	if (!up || run === 1) console.log(`---- log of run ${run} (headless) ----\n${tail(log, 80)}`);
 	if (steps.has('frontend') || steps.has('audio')) {
 		const fp = 8640 + run;
 		const flog = path.join(work, `goofi-${label}-${run}-app.log`);
