@@ -4,9 +4,9 @@
 #
 # The probe copies .github/sac-probe/objnode, applies objnode.patch (the proposed change: the C
 # front that answers a compile call from an index, the loader and runtime parts that the objects
-# of gcc and cl.exe need, `objhost xbench`, four more C libraries in the C bundle) to the copy,
+# of gcc and cl.exe need, `objhost xbench`, five more C libraries in the C bundle) to the copy,
 # builds the host and the runtime, and builds the C bundle (deps/cbundle: zstd, soxr, libdeflate,
-# lz4, oniguruma, zlib) in several forms. `objhost xbench` times the forms in one process, one
+# lz4, bzip2, oniguruma, zlib) in several forms. `objhost xbench` times the forms in one process, one
 # call of each per round, the order rotated each round, against the first form: today's library.
 # A control form is the same library with 5 % more work (input n+1 of n = 20): a ratio is believed
 # only when the control reads 1.04 to 1.06 in the same run. lib2 is a copy of the library file
@@ -242,7 +242,7 @@ wrapped away/obj-index "$w/away/home" "$nocpath" ${hide[@]+"${hide[@]}"} OBJHOST
 [ -f "$w/away/obj-index-node/deps.list" ] || { tail -30 "$w/away/obj-index.log"; refusal away/obj-index 10; }
 say "[obj-index] hits by package: $(grep '^hit ' "$w/away/obj-index.cc.log" | cut -d' ' -f3 | sort | uniq -c | tr -s ' ' | tr '\n' ',')"
 say "[obj-index] programs on its PATH: $(ls "$nocpath" | tr '\n' ' ')"
-for t in 0 1 3; do
+for t in 0 1 3 14; do
     five "obj-index: grant $grant, test $t" "$h" sys - "$grant" "$rt" "$w/away/obj-index-node" "$t"
 done
 five 'obj-index: BROKEN grant time,stdio' "$h" sys - time,stdio "$rt" "$w/away/obj-index-node" 0
@@ -352,4 +352,5 @@ xbench 'libdeflate 10,20 (control 10,21)' 10,20 10,21
 xbench 'lz4 small blocks 11,20 (control 11,21)' 11,20 11,21
 xbench 'oniguruma 12,20 (control 12,21)' 12,20 12,21
 xbench 'zlib 13,20 (control 13,21)' 13,20 13,21
+xbench 'bzip2 14,20 (control 14,21)' 14,20 14,21
 say 'probe: done'

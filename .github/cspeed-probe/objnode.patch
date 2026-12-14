@@ -38,10 +38,10 @@ index 90caef5..ae01c13 100644
  opt-level = 3
  debug = false
 diff --git a/deps/cbundle/CNode.rs b/deps/cbundle/CNode.rs
-index 9019dc7..c80bb43 100644
+index 9019dc7..71f396e 100644
 --- a/deps/cbundle/CNode.rs
 +++ b/deps/cbundle/CNode.rs
-@@ -6,6 +6,14 @@
+@@ -6,6 +6,15 @@
  //!   3: a panic in the bundle's Rust code after a C call (garbage given to zstd)
  //!   4, n: n zstd compressions of 1 MiB at level 3 (the speed row); 5, n: n resamples of 1 s
  //!   6: (r8/J) the whole libsoxr output of test 1, for `objhost ccompare`
@@ -53,10 +53,11 @@ index 9019dc7..c80bb43 100644
 +//!   11, n: lz4 on 1 MiB in blocks of 64 bytes, each there and back
 +//!   12, n: oniguruma, a pattern with no case on 256 KiB
 +//!   13, n: zlib at level 6 on 256 KiB, there and back
++//!   14, n: bzip2 with blocks of 900 kB on 128 KiB, there and back
  use probe_sdk::Node;
  
  #[derive(Default)]
-@@ -24,7 +32,7 @@ fn corpus(len: usize) -> Vec<u8> {
+@@ -24,7 +33,7 @@ fn corpus(len: usize) -> Vec<u8> {
      while out.len() < len {
          x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
          out.extend_from_slice(WORDS[(x >> 16) as usize % WORDS.len()].as_bytes());
@@ -65,7 +66,7 @@ index 9019dc7..c80bb43 100644
              out.extend_from_slice(format!("{} ", x % 1000).as_bytes());
          }
      }
-@@ -32,6 +40,21 @@ fn corpus(len: usize) -> Vec<u8> {
+@@ -32,6 +41,21 @@ fn corpus(len: usize) -> Vec<u8> {
      out
  }
  
@@ -87,7 +88,7 @@ index 9019dc7..c80bb43 100644
  fn sine(n: usize) -> Vec<f32> {
      (0..n).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5).collect()
  }
-@@ -57,13 +80,35 @@ impl Node for CNode {
+@@ -57,13 +81,36 @@ impl Node for CNode {
              3 => csys::zstd_decompress(b"not a zstd frame", 64).iter().map(|b| *b as f32).collect(),
              4 => {
                  let src = corpus(1024 * 1024);
@@ -123,17 +124,36 @@ index 9019dc7..c80bb43 100644
 +                vec![found[0] as f32, hi, lo]
 +            }
 +            13 => timed(rounds, &corpus(256 * 1024), |src| csys::zlib_round(src, 6)),
++            14 => timed(rounds, &corpus(128 * 1024), |src| csys::bzip2_round(src, 9)),
              _ => {
                  let src = sine(48000);
                  let mut n = 0;
 diff --git a/deps/cbundle/Cargo.lock b/deps/cbundle/Cargo.lock
-index bb36e1d..80f289e 100644
+index bb36e1d..7748b24 100644
 --- a/deps/cbundle/Cargo.lock
 +++ b/deps/cbundle/Cargo.lock
-@@ -24,7 +24,11 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+@@ -2,6 +2,16 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
++[[package]]
++name = "bzip2-sys"
++version = "0.1.13+1.0.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "225bff33b2141874fe80d71e07d6eec4f85c5c216453dd96388240f96e1acc14"
++dependencies = [
++ "cc",
++ "pkg-config",
++]
++
+ [[package]]
+ name = "cc"
+ version = "1.13.0"
+@@ -24,7 +34,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
  name = "csys"
  version = "0.1.0"
  dependencies = [
++ "bzip2-sys",
 + "libdeflate-sys",
   "libusb1-sys",
 + "libz-sys",
@@ -142,7 +162,7 @@ index bb36e1d..80f289e 100644
   "soxr-sys",
   "zstd-sys",
  ]
-@@ -62,6 +66,15 @@ version = "0.2.191"
+@@ -62,6 +77,15 @@ version = "0.2.191"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
  
@@ -158,7 +178,7 @@ index bb36e1d..80f289e 100644
  [[package]]
  name = "libusb1-sys"
  version = "0.7.0"
-@@ -74,6 +87,38 @@ dependencies = [
+@@ -74,6 +98,38 @@ dependencies = [
   "vcpkg",
  ]
  
@@ -198,31 +218,34 @@ index bb36e1d..80f289e 100644
  name = "pkg-config"
  version = "0.3.34"
 diff --git a/deps/cbundle/Cargo.toml b/deps/cbundle/Cargo.toml
-index 8bfbe8a..b4d538e 100644
+index 8bfbe8a..5596666 100644
 --- a/deps/cbundle/Cargo.toml
 +++ b/deps/cbundle/Cargo.toml
-@@ -21,6 +21,10 @@ csys = { path = "csys" }
+@@ -21,6 +21,12 @@ csys = { path = "csys" }
  default = []
  # libusb: a device library (sockets, threads, ioctl, mmap): the node then needs the system grant.
  usb = ["csys/usb"]
-+# r17/C: libdeflate, lz4, oniguruma and zlib (tests 9 to 13 of the node).
++# r17/C: libdeflate, lz4, bzip2, oniguruma and zlib (tests 9 to 14 of the node).
 +more = ["csys/more"]
-+# r17/C: libdeflate and lz4 alone (tests 9 to 11): the two that name no stdio or file function.
++# r17/C: libdeflate and lz4 alone (tests 9 to 11), and with bzip2 (test 14): the three that
++# name no stdio or file function.
 +more2 = ["csys/more2"]
++more3 = ["csys/more3"]
  
  [profile.release]
  opt-level = 3
 diff --git a/deps/cbundle/csys/Cargo.toml b/deps/cbundle/csys/Cargo.toml
-index a6e3a8e..258fe31 100644
+index a6e3a8e..d0be886 100644
 --- a/deps/cbundle/csys/Cargo.toml
 +++ b/deps/cbundle/csys/Cargo.toml
-@@ -12,7 +12,14 @@ path = "lib.rs"
+@@ -12,7 +12,16 @@ path = "lib.rs"
  [dependencies]
  zstd-sys = { version = "2.0", default-features = false, features = ["legacy", "zdict_builder"] }
  soxr-sys = "0.1"
-+# r17/C: four more C libraries of other kinds (see `more.rs`).
++# r17/C: five more C libraries of other kinds (see `more.rs`).
 +libdeflate-sys = { version = "1", optional = true }
 +lz4-sys = { version = "1", optional = true }
++bzip2-sys = { version = "0.1.13", features = ["static"], optional = true }
 +onig_sys = { version = "69", default-features = false, optional = true }
 +libz-sys = { version = "1", default-features = false, features = ["static", "libc"], optional = true }
  libusb1-sys = { version = "0.7", features = ["vendored"], optional = true }
@@ -230,9 +253,10 @@ index a6e3a8e..258fe31 100644
  [features]
  usb = ["dep:libusb1-sys"]
 +more2 = ["dep:libdeflate-sys", "dep:lz4-sys"]
-+more = ["more2", "dep:onig_sys", "dep:libz-sys"]
++more3 = ["more2", "dep:bzip2-sys"]
++more = ["more3", "dep:onig_sys", "dep:libz-sys"]
 diff --git a/deps/cbundle/csys/lib.rs b/deps/cbundle/csys/lib.rs
-index 0df71e0..ca9613e 100644
+index 0df71e0..5fb2f08 100644
 --- a/deps/cbundle/csys/lib.rs
 +++ b/deps/cbundle/csys/lib.rs
 @@ -1,6 +1,9 @@
@@ -242,12 +266,12 @@ index 0df71e0..ca9613e 100644
 +//! scripts: zstd (compression), libsoxr (a resampler) and libusb (USB devices). A node file
  //! is safe Rust, so it reaches C only through a crate like this one.
 +//!
-+//! r17/C: with the feature `more`, four more C libraries of other kinds (`more.rs`); with
-+//! `more2`, libdeflate and lz4 of them.
++//! r17/C: with the feature `more`, five more C libraries of other kinds (`more.rs`); with
++//! `more2`, libdeflate and lz4 of them; with `more3`, bzip2 also.
  use std::ffi::c_void;
  
  /// The zstd library version as a number (10600 for 1.6.0).
-@@ -22,6 +25,37 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
+@@ -22,6 +25,46 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
      }
  }
  
@@ -268,6 +292,15 @@ index 0df71e0..ca9613e 100644
 +        Vec::new()
 +    }
 +}
++/// Without the feature `more3` the bundle has no code of bzip2.
++#[cfg(not(feature = "more3"))]
++mod mid {
++    pub fn bzip2_round(_src: &[u8], _level: i32) -> Vec<u8> {
++        Vec::new()
++    }
++}
++#[cfg(not(feature = "more3"))]
++pub use mid::*;
 +/// Without the feature `more` the bundle has no code of oniguruma and zlib.
 +#[cfg(not(feature = "more"))]
 +mod most {
@@ -287,16 +320,18 @@ index 0df71e0..ca9613e 100644
      // SAFETY: as above.
 diff --git a/deps/cbundle/csys/more.rs b/deps/cbundle/csys/more.rs
 new file mode 100644
-index 0000000..936abd4
+index 0000000..688490b
 --- /dev/null
 +++ b/deps/cbundle/csys/more.rs
-@@ -0,0 +1,100 @@
-+//! r17/C: safe functions over four more `-sys` crates, each of another kind of C code:
+@@ -0,0 +1,133 @@
++//! r17/C: safe functions over five more `-sys` crates, each of another kind of C code:
 +//! - libdeflate: hand-written SIMD (intrinsics in functions with a target attribute, chosen by a
 +//!   check of the processor at run time);
 +//! - oniguruma: large tables (the Unicode properties and case folds) and a bytecode interpreter;
 +//! - lz4 on blocks of 64 bytes: many small calls from Rust into C;
 +//! - zlib: table-driven C of 1995, the C library that most crates carry.
++//! - bzip2: a block sort (Burrows and Wheeler): a sort of a large block with branches that
++//!   follow the data, where the place of the code and the cache decide the time.
 +
 +/// The CRC-32 and the Adler-32 of `src`, by libdeflate.
 +pub fn deflate_sums(src: &[u8]) -> [u32; 2] {
@@ -388,6 +423,37 @@ index 0000000..936abd4
 +        let mut back = vec![0u8; src.len()];
 +        let mut got = back.len() as _;
 +        assert!(libz_sys::uncompress(back.as_mut_ptr(), &mut got, stream.as_ptr(), stream.len() as _) == 0 && got as usize == src.len() && back == src, "zlib: no round trip");
++        stream
++    }
++}
++
++/// `src` as one bzip2 stream with blocks of `level` times 100 kB; the stream decompresses to
++/// `src` again.
++#[cfg(feature = "more3")]
++pub fn bzip2_round(src: &[u8], level: i32) -> Vec<u8> {
++    use bzip2_sys::*;
++    // SAFETY: each buffer has the length given beside it; a zeroed `bz_stream` is the state the
++    // library asks for before its start; the two states are made and ended here.
++    unsafe {
++        let mut stream = vec![0u8; src.len() + src.len() / 100 + 600];
++        let mut c = std::mem::zeroed::<bz_stream>();
++        assert!(BZ2_bzCompressInit(&mut c, level, 0, 0) == BZ_OK, "bzip2: no start");
++        (c.next_in, c.avail_in) = (src.as_ptr() as *mut _, src.len() as u32);
++        (c.next_out, c.avail_out) = (stream.as_mut_ptr().cast(), stream.len() as u32);
++        let code = BZ2_bzCompress(&mut c, BZ_FINISH);
++        let n = stream.len() - c.avail_out as usize;
++        BZ2_bzCompressEnd(&mut c);
++        assert!(code == BZ_STREAM_END, "bzip2: compress failed: {code}");
++        stream.truncate(n);
++        let mut back = vec![0u8; src.len()];
++        let mut d = std::mem::zeroed::<bz_stream>();
++        assert!(BZ2_bzDecompressInit(&mut d, 0, 0) == BZ_OK, "bzip2: no start");
++        (d.next_in, d.avail_in) = (stream.as_ptr() as *mut _, n as u32);
++        (d.next_out, d.avail_out) = (back.as_mut_ptr().cast(), back.len() as u32);
++        let code = BZ2_bzDecompress(&mut d);
++        let got = back.len() - d.avail_out as usize;
++        BZ2_bzDecompressEnd(&mut d);
++        assert!(code == BZ_STREAM_END && got == src.len() && back == src, "bzip2: no round trip");
 +        stream
 +    }
 +}
@@ -717,8 +783,25 @@ index 28b3c1e..665f070 100644
      #[test]
      fn benign() {
          for format in ["elf", "elf-a64", "coff", "coff-a64", "macho", "macho-x64"] {
+diff --git a/objload/src/macho.rs b/objload/src/macho.rs
+index bb52434..f41657c 100644
+--- a/objload/src/macho.rs
++++ b/objload/src/macho.rs
+@@ -326,7 +326,11 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
+                 let to = match (external, minus) {
+                     (true, _) => symbol(content)?,
+                     (false, false) => place(content as u64, 0)?,
+-                    (false, true) => return Err("a difference whose minuend is a section".into()),
++                    // r17/C: the minuend is a place with no symbol (a string literal in a table of
++                    // distances that Apple clang makes for a switch): the record names its section,
++                    // and the field holds its address in the object, less the distance of the
++                    // subtrahend from the symbol that the `SUBTRACTOR` names.
++                    (false, true) => place(content as u64, 0)?,
+                 };
+                 // A difference from a place in the field's own section is a distance from the
+                 // field: it holds wherever the field goes (a call frame record that moves).
 diff --git a/objload/src/plan.rs b/objload/src/plan.rs
-index 3631f94..7d48ed0 100644
+index 3631f94..fd7587c 100644
 --- a/objload/src/plan.rs
 +++ b/objload/src/plan.rs
 @@ -887,12 +887,15 @@ enum Value {
@@ -774,7 +857,35 @@ index 3631f94..7d48ed0 100644
                      // The system wants it relative to the image base: a far jump in the image.
                      value @ Value::Outside(..) if r.far => self.far(o, r.target, value)?,
                      Value::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", name(self), section.title())),
-@@ -1965,6 +1979,85 @@ mod tests {
+@@ -1723,6 +1737,27 @@ mod tests {
+         }
+     }
+ 
++    /// r17/C: a table of 32-bit distances from the table to string literals, as Apple clang 17
++    /// makes for a switch that answers strings on x86-64. A literal has no symbol: the record of
++    /// the minuend names its section, and the field holds its address in the object. The fixture
++    /// is that form written in assembly (`name(0)` is "zero", `name(1)` is "one").
++    #[test]
++    fn a_difference_whose_minuend_has_no_symbol() {
++        let object = fixture("reltable-macho-x64.o");
++        let plan = Plan::new(&[&object]).unwrap();
++        let base = 0x1_0000_0000u64;
++        let mut image = vec![0u8; plan.size()];
++        let linked = plan.write(base, base + plan.text as u64, &mut image, &mut Fake(Vec::new(), true)).unwrap();
++        // `leaq l_table(%rip), %rcx` is the 7 bytes at 7 of `name`.
++        let lea = (linked.exports["name"] - base) as usize + 7;
++        assert_eq!(image[lea..lea + 3], [0x48, 0x8d, 0x0d]);
++        let table = lea + 7 + i32::from_le_bytes(image[lea + 3..lea + 7].try_into().unwrap()) as usize;
++        for (k, text) in [&b"zero\0"[..], b"one\0"].iter().enumerate() {
++            let to = (table as i64 + i32::from_le_bytes(image[table + 4 * k..][..4].try_into().unwrap()) as i64) as usize;
++            assert_eq!(&image[to..to + text.len()], *text, "entry {k} of the table");
++        }
++    }
++
+     /// rustc 1.97 for aarch64-apple-darwin, objc2 0.6 with `unstable-static-sel` and
+     /// `unstable-static-class`: `class!(CBCentralManager)`, `sel!(new)`, `sel!(state)`,
+     /// `sel!(description)` in one function. The object has `__objc_selrefs`, `__objc_classrefs`
+@@ -1965,6 +2000,85 @@ mod tests {
          assert!(err.contains("not a call target"), "{err}");
      }
  
@@ -860,6 +971,51 @@ index 3631f94..7d48ed0 100644
      /// r16/L: a name of the runtime that the image's place does not reach is refused with the
      /// one text of no room in reach, on both processors: x86-64 `lea` (2 GiB) and ARM64 `adrp`
      /// (4 GiB). The broken variant, the relocation's own text, is what macOS and Linux answered
+diff --git a/objload/tests/directives/reltable-macho-x64.o.hex b/objload/tests/directives/reltable-macho-x64.o.hex
+new file mode 100644
+index 0000000..6c782a8
+--- /dev/null
++++ b/objload/tests/directives/reltable-macho-x64.o.hex
+@@ -0,0 +1,39 @@
++cffaedfe07000001030000000100000004000000f80200000020000000000000
++1900000078020000000000000000000000000000000000000000000000000000
++2a0100000000000018030000000000002a010000000000000700000007000000
++07000000000000005f5f74657874000000000000000000005f5f544558540000
++000000000000000000000000000000001e000000000000001803000004000000
++4804000002000000000400800000000000000000000000005f5f636f6e737400
++00000000000000005f5f54455854000000000000000000002000000000000000
++0800000000000000380300000200000058040000040000000000000000000000
++00000000000000005f5f63737472696e67000000000000005f5f544558540000
++000000000000000028000000000000000e000000000000004003000000000000
++0000000000000000020000000000000000000000000000005f5f64656275675f
++696e666f000000005f5f44574152460000000000000000003600000000000000
++65000000000000004e0300000000000078040000030000000000000200000000
++00000000000000005f5f64656275675f61626272657600005f5f445741524600
++00000000000000009b000000000000002100000000000000b303000000000000
++0000000000000000000000020000000000000000000000005f5f64656275675f
++6172616e676573005f5f4457415246000000000000000000bc00000000000000
++3000000000000000d40300000000000090040000010000000000000200000000
++00000000000000005f5f64656275675f6c696e65000000005f5f445741524600
++0000000000000000ec000000000000003e000000000000000404000000000000
++9804000001000000000000020000000000000000000000003200000018000000
++0100000000000b0000000000000000000200000018000000a004000002000000
++c0040000100000000b0000005000000000000000010000000100000001000000
++0200000000000000000000000000000000000000000000000000000000000000
++00000000000000000000000000000000000000000000000083ff01771189f848
++8d0d00000000486304814801c8c3488d0514000000c30000280000002d000000
++7a65726f006f6e65006d616e7900610000000400000000000801000000000000
++0000000000001e00000000000000642e73002f6465762f73686d2f7231372d63
++2f72656c00636c616e672076657273696f6e2032322e312e38000180026e616d
++6500010000000b00000000000000000000000001110110171101120103081b08
++250813050000020a0003083a063b0611010000002c0000000200000000000800
++0000000000000000000000001e00000000000000000000000000000000000000
++000000003a00000004001b000000010101fb0e0d000101010100000001000001
++00642e7300000000000009020000000000000000163d2f2f754b3d2275020100
++010100000000000019000000030000150a0000000000001d040000000000005c
++0400000003000004000000000000005c00000000030000045c00000001000006
++1800000001000006100000000100000610000000010000062800000001000006
++070000000e0200002000000000000000010000000f0100000000000000000000
++005f6e616d65006c5f7461626c650000
 diff --git a/win/Cargo.lock b/win/Cargo.lock
 index 8674423..02f56f6 100644
 --- a/win/Cargo.lock

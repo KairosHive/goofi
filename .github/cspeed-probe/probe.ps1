@@ -3,9 +3,9 @@
 #
 # The probe copies .github/sac-probe/objnode, applies objnode.patch (the proposed change: the C
 # front that answers a compile call from an index, the loader and runtime parts that the objects
-# of gcc and cl.exe need, `objhost xbench`, four more C libraries in the C bundle) to the copy,
+# of gcc and cl.exe need, `objhost xbench`, five more C libraries in the C bundle) to the copy,
 # builds the host and the runtime with c-glue, and builds the C bundle (deps/cbundle: zstd, soxr,
-# libdeflate, lz4, oniguruma, zlib) in several forms. `objhost xbench` times the forms in one
+# libdeflate, lz4, bzip2, oniguruma, zlib) in several forms. `objhost xbench` times the forms in one
 # process, one call of each per round, the order rotated each round, against the first form:
 # today's DLL. A control form is the same DLL with 5 % more work (input n+1 of n = 20): a ratio is
 # believed only when the control reads 1.04 to 1.06 in the same run. lib2 is a copy of the DLL
@@ -24,8 +24,9 @@
 #                audit counts the compilers and linkers that start (0). Linked in memory.
 #   obj-zig      the rule of round 11 for contrast: goofi-cc with no index, the bundled zig
 #   obj-zig-cpu  obj-zig with `-mcpu=native`: a setting of zig, the processor of this machine
-#   *-4, *-2     the same form with four of the six libraries (no oniguruma, no zlib), or two
-#                (zstd and soxr): on Windows the node of six asks names with no class
+#   *-5, *-4, *-2  the same form with five of the seven libraries (no oniguruma, no zlib), with
+#                four (no bzip2 also), or two (zstd and soxr): on Windows the node of seven asks
+#                names with no class
 #   obj-mixed    the index without its soxr-sys package, a miss goes to zig: soxr from zig (the
 #                MinGW ABI) and the other libraries from cl.exe (the MSVC ABI) in one node
 #   miss-*       what answers a call that the index does not hold (CFLAGS=-DGOOFI_PROBE=1 makes
@@ -130,7 +131,8 @@ function Started([datetime]$since) {
 
 # Wrapped cargo with goofi-cc, goofi-c++ and goofi-ar: nothing links, the node's objects go to
 # `$w\$name-node`. `$vars`: more variables of the build. `$path`: the PATH of the build.
-# `$features`: `more` is the six libraries, `more2` is four (no oniguruma, no zlib), `-` is two.
+# `$features`: `more` is the seven libraries, `more3` is five (no oniguruma, no zlib), `more2`
+# is four (no bzip2 also), `-` is two.
 function Wrapped([string]$name, [string]$cargoHome, [hashtable]$vars, [string]$path = '', [switch]$Keep, [string]$features = 'more') {
     $t = Get-Date
     # -Keep: a build after another in the same directory.
@@ -184,7 +186,8 @@ function Refusal([string]$name, [int]$count = 3) {
 }
 
 # `$needs`: how many of the libraries the row's test needs (2: zstd and soxr; 4: with libdeflate
-# and lz4; 6: all). A node with fewer libraries has no answer for the row and is not in it.
+# and lz4; 5: with bzip2; 6: all). A node with fewer libraries has no answer for the row and is
+# not in it.
 function Xbench([string]$row, [string]$in, [string]$control, [int]$needs) {
     $list = @("lib=lib:$w\lib\release\probe_cbundle.dll", "control=lib:$w\lib\release\probe_cbundle.dll@$control", "lib2=lib:$w\lib2.dll")
     if (Test-Path "$w\lib-link2\release\probe_cbundle.dll") { $list += "lib-link2=lib:$w\lib-link2\release\probe_cbundle.dll" }
@@ -192,6 +195,8 @@ function Xbench([string]$row, [string]$in, [string]$control, [int]$needs) {
         @('obj-index-4', "$w\away\obj-index-4-node", 4), @('obj-zig-4', "$w\obj-zig-4-node", 4), @('obj-zig-cpu-4', "$w\obj-zig-cpu-4-node", 4), @('obj-mixed-4', "$w\away\obj-mixed-4-node", 4))
     # The node of two libraries is a row only when the node of four does not load.
     if (-not $script:four) { $forms += , @('obj-index-2', "$w\away\obj-index-2-node", 2) }
+    # The nodes of five libraries (with bzip2) are forms of the row of bzip2 only.
+    if ($needs -eq 5) { $forms += @(@('obj-index-5', "$w\away\obj-index-5-node", 5), @('obj-zig-5', "$w\obj-zig-5-node", 5)) }
     foreach ($f in $forms) {
         if ($f[2] -ge $needs -and (Test-Path "$($f[1])\deps.list")) { $list += "$($f[0])=obj:$($f[1])" }
     }
@@ -271,8 +276,8 @@ Asks 'obj-index' $node
 # On Windows every global C function of an object is an entry of the node (COFF has no hidden
 # visibility), so the file functions of zlib's gz API and the message functions of oniguruma
 # stay in the node, and the names they ask have no class without the system grant (run 2). The
-# same index, the same build, with four of the six libraries, and with two:
-Say '==== the user: the same index, a node with four of the six libraries, and with two ===='
+# same index, the same build, with four of the seven libraries, and with two:
+Say '==== the user: the same index, a node with four of the seven libraries, and with two ===='
 Wrapped 'away\obj-index-4' "$w\away\home" @{ OBJHOST_CC_INDEX = "$w\away\index" } $nocpath -features 'more2'
 Say "[obj-index-4] hits by package: $(@(Get-Content "$w\away\obj-index-4.cc.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^hit ' } | ForEach-Object { ($_ -split ' ')[2] } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
 foreach ($t in 0, 1, 3) {
@@ -280,6 +285,12 @@ foreach ($t in 0, 1, 3) {
 }
 Asks 'obj-index-4' "$w\away\obj-index-4-node"
 $script:four = "$(& $h sys - $grant $rt "$w\away\obj-index-4-node" 0 2>&1)" -match '^LOADED'
+# The same with five of the libraries: bzip2 with the four.
+Wrapped 'away\obj-index-5' "$w\away\home" @{ OBJHOST_CC_INDEX = "$w\away\index" } $nocpath -features 'more3'
+foreach ($t in 0, 14) {
+    Five "obj-index-5: grant $grant, test $t" { & $h sys - $grant $rt "$w\away\obj-index-5-node" $t }
+}
+Asks 'obj-index-5' "$w\away\obj-index-5-node"
 Wrapped 'away\obj-index-2' "$w\away\home" @{ OBJHOST_CC_INDEX = "$w\away\index" } $nocpath -features '-'
 Say "[obj-index-2] hits by package: $(@(Get-Content "$w\away\obj-index-2.cc.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match '^hit ' } | ForEach-Object { ($_ -split ' ')[2] } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')"
 foreach ($t in 0, 1, 3) {
@@ -394,6 +405,8 @@ Wrapped 'obj-zig-4' "$w\home" (@{ OBJHOST_CC_MISS = 'zig' } + $frontzig) $nocpat
 foreach ($t in 0, 1) {
     Five "obj-zig-4: test $t" { & $h sys - $grant $rt "$w\obj-zig-4-node" $t }
 }
+Wrapped 'obj-zig-5' "$w\home" (@{ OBJHOST_CC_MISS = 'zig' } + $frontzig) $nocpath -features 'more3'
+Five 'obj-zig-5: test 14' { & $h sys - $grant $rt "$w\obj-zig-5-node" 14 }
 # A setting of zig, for the question "can zig be configured to be faster": the processor of
 # this machine in place of the baseline of the target. The objects are for this machine only.
 Wrapped 'obj-zig-cpu-4' "$w\home" (@{ OBJHOST_CC_MISS = 'zig'; CFLAGS = '-mcpu=native' } + $frontzig) $nocpath -features 'more2'
@@ -409,4 +422,5 @@ Xbench 'libdeflate 10,20 (control 10,21)' '10,20' '10,21' 4
 Xbench 'lz4 small blocks 11,20 (control 11,21)' '11,20' '11,21' 4
 Xbench 'oniguruma 12,20 (control 12,21)' '12,20' '12,21' 6
 Xbench 'zlib 13,20 (control 13,21)' '13,20' '13,21' 6
+Xbench 'bzip2 14,20 (control 14,21)' '14,20' '14,21' 5
 Say 'probe: done'
