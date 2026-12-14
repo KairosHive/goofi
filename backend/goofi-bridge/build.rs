@@ -48,6 +48,10 @@ fn prebuild_nodes(started: SystemTime) {
     println!("cargo:rerun-if-env-changed={}", goofi_supervisor::layout::RUNTIME_ENV);
     let base = goofi_supervisor::layout::runtime().build();
     let runtime = goofi_build::runtime(&base).unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
+    // Watched as the objects are, and dated as this run's product when this run placed it.
+    if std::fs::metadata(&runtime.library).and_then(|m| m.modified()).is_ok_and(|placed| placed > started) {
+        date_tree(&runtime.library, started);
+    }
     println!("cargo:rerun-if-changed={}", runtime.library.display());
     let (mut sources, mut objects) = (String::new(), String::new());
     let mut key: Vec<Vec<u8>> = Vec::new();
