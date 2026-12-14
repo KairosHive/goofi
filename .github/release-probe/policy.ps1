@@ -106,7 +106,10 @@ function Show-Events([datetime]$since, [string]$label) {
     $rows = foreach ($e in $found) {
         $data = @{}
         foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { $data[$d.Name] = $d.'#text' }
-        [pscustomobject]@{ Id = $e.Id; File = [string]$data['File Name']; Process = [string]$data['Process Name']; Policy = [string]$data['PolicyName'] }
+        # 3076/3077 name the file `File Name`; 3033/3034 name it `FileNameBuffer`.
+        $file = if ($data['File Name']) { $data['File Name'] } else { $data['FileNameBuffer'] }
+        $proc = if ($data['Process Name']) { $data['Process Name'] } else { $data['ProcessNameBuffer'] }
+        [pscustomobject]@{ Id = $e.Id; File = [string]$file; Process = [string]$proc; Policy = [string]$data['PolicyName'] }
     }
     $rows = @($rows | Where-Object { $_.Policy -eq $policyName -or -not $_.Policy })
     Say "---- CodeIntegrity events ($label): $($rows.Count) ----"

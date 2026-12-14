@@ -222,7 +222,7 @@ async function snapshot(port, output, want, ms = 180_000) {
 	});
 }
 
-async function engineSteps(run, port, pid) {
+async function engineSteps(run, port, pid, log) {
 	if (steps.has('shader')) {
 		try {
 			const g = await must(port, 'node add', { type: 'graphics:Gradient' });
@@ -234,6 +234,10 @@ async function engineSteps(run, port, pid) {
 			// What the graph says of its nodes: the errors of `session status`.
 			const errors = await must(port, 'session status').then((st) => JSON.stringify(st.errors ?? null).slice(0, 600)).catch((x) => `(session status: ${x.message})`);
 			result(run, 'shader', false, `${e.message} :: errors ${errors}`);
+			// What goofi said meanwhile: its lines of the graphics engine, then its last lines.
+			const lines = tail(log, 100000).split('\n');
+			const gfx = lines.filter((l) => /graphic|adapter|wgpu|gpu|shader|pipeline|render|texture/i.test(l)).slice(-20);
+			console.log(`---- run ${run}: goofi's graphics lines ----\n${gfx.join('\n')}\n---- its last lines ----\n${lines.slice(-15).join('\n')}`);
 		}
 	}
 	let ft = null;
@@ -302,7 +306,12 @@ async function browserSteps(run, port) {
 			await page.goto(url);
 			await page.waitForFunction(() => ((window).goofi?.query.nodeTypes()?.length ?? 0) > 0, null, { timeout: 120_000 });
 			const types = await page.evaluate(() => (window).goofi.query.nodeTypes().length);
-			ok = result(run, 'frontend', true, `${browser.version()} at ${url}: ${types} node types`);
+			// A headless run that the probe stopped hard (Windows has no SIGTERM: a kill is a crash)
+			// leaves its patch for recovery; the app offers it, and the probe skips as a user can.
+			const skip = page.getByTestId('recover-skip');
+			const recover = await skip.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+			if (recover) await skip.click();
+			ok = result(run, 'frontend', true, `${browser.version()} at ${url}: ${types} node types; recover dialog: ${recover ? 'shown, skipped' : 'none'}`);
 		} catch (e) {
 			result(run, 'frontend', false, e.message);
 			if (steps.has('audio')) result(run, 'audio', false, 'the frontend did not load');
@@ -350,7 +359,7 @@ async function one(run) {
 	} catch (e) {
 		result(run, 'headless', false, `${e.message} :: ${tail(log, 12)}`);
 	}
-	if (up) await engineSteps(run, hp, headless.pid);
+	if (up) await engineSteps(run, hp, headless.pid, log);
 	await stop(headless);
 	// The first run's whole start, as the user sees it: what a start of 75 s and more spends.
 	if (!up || run === 1) console.log(`---- log of run ${run} (headless) ----\n${tail(log, 80)}`);
