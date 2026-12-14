@@ -11,7 +11,7 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
 mkdir -p "$root/speed"
 for variant in base head; do
     dir=$root; [ "$variant" = base ] && dir=$root/base
-    ( cd "$dir" && GOOFI_RUNTIME="$(runtime $variant)" cargo build --release -p goofi-tests --example node_speed 2>&1 | tail -3 )
+    ( cd "$dir" && GOOFI_RUNTIME="$(runtime $variant)" cargo build --release -p goofi-tests --example node_speed --bin vst3scan 2>&1 | tail -3 )
 done
 for run in 1 2 3 4 5; do
     for variant in base head; do
