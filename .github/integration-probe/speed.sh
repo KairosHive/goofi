@@ -19,8 +19,11 @@ for run in 1 2 3 4 5; do
     for variant in base head; do
         dir=$root; [ "$variant" = base ] && dir=$root/base
         home=$(mktemp -d)
+        log="$root/speed/$variant-$run.log"
         ( cd "$dir" && GOOFI_HOME="$home" GOOFI_RUNTIME="$(runtime $variant)" \
-            "target/release/examples/node_speed$exe" ) 2>&1 | tee "$root/speed/$variant-$run.log" | grep '^\[speed\]' | sed "s/^/$variant $run /"
+            "target/release/examples/node_speed$exe" ) > "$log" 2>&1 || echo "$variant $run exit $?"
+        # A run that prints no row says why: the end of what it wrote.
+        grep '^\[speed\]' "$log" | sed "s/^/$variant $run /" || tail -40 "$log" | sed "s/^/$variant $run log: /"
         rm -rf "$home"
     done
 done
