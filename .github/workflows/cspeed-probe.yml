@@ -1,8 +1,11 @@
 name: C speed probe
 
-# A study, not a gate (r11/W): the C code of a node's dependencies with ONE rule on every OS, the
-# bundled zig, against today's library that cargo and the runner's own C compiler build (MSVC on
-# Windows, gcc on Linux, Apple clang on macOS): the speed rows, the answers, the study bundles.
+# A study, not a gate (r17/C): the C code of a node's dependencies with ONE rule on every OS. The
+# release compiles it with each system's own compiler (MSVC on Windows, gcc on Linux, Apple clang
+# on macOS) through goofi's C front, which records each answer in an index. On the user's PC the
+# same front answers each compile call from the index, with no compiler. The probe measures the
+# index objects against today's library: the speed rows, the answers, the key, and what answers a
+# call that the index does not hold.
 # It builds .github/sac-probe/objnode with .github/cspeed-probe/objnode.patch applied to a copy.
 # Removed when the study ends.
 on:
@@ -23,7 +26,7 @@ jobs:
           - { os: windows-2025, part: b }
           - { os: windows-11-arm, part: arm }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: powershell
@@ -44,8 +47,9 @@ jobs:
           # Two hosted Macs: the timing of one is not steady from run to run.
           - { os: macos-latest, part: a }
           - { os: macos-latest, part: b }
+          - { os: macos-15-intel, part: a }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash

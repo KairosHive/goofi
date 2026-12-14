@@ -1,240 +1,2070 @@
-diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 10ef12b..885350b 100644
---- a/win/host/src/cfront.rs
-+++ b/win/host/src/cfront.rs
-@@ -4,25 +4,55 @@
- //! `-E`, `-S` and the version probes); a step that links is refused, because the loader links
- //! objects in memory.
- //!
--//! Which compiler (`OBJHOST_CC_MODE`):
--//!   auto    (default) the machine's own `cc` (`c++`) when PATH has one, on Linux and macOS: today's
--//!           library on that machine is built by that compiler, so the objects get the same code;
--//!           else the bundled zig. On Windows always zig: `cl.exe` takes other flags. On macOS
--//!           only when `xcode-select -p` names a developer directory: without the developer
--//!           tools `/usr/bin/cc` is a stub that asks the user to install them.
--//!   zig     the bundled zig (`zig cc`: clang with its own headers), always
--//!   system  the machine's `cc`; an error when PATH has none
--//! `OBJHOST_CC_ZIG`: the zig program. `OBJHOST_CC_LOG`: a file that gets one line per call.
-+//! One rule on every OS: the bundled zig (`zig cc`: clang with the headers of every target it
-+//! carries). The front reads no compiler of the machine, so the code and the bits of a node do
-+//! not depend on what the user has installed. `OBJHOST_CC_ZIG`: the zig program.
-+//! `OBJHOST_CC_LOG`: a file that gets one line per call.
- //!
--//! zig reads `--target` as its own target query and refuses the LLVM triple that the `cc` crate
--//! gives, so the front maps each Rust target to zig's triple. On Windows zig ships the MinGW-w64
--//! headers and no Microsoft headers: the default is the MinGW triple (gnu ABI). The two ABIs differ
--//! only in `long double` on x86-64. `OBJHOST_CC_WINABI=msvc` takes the msvc triple with the
--//! MinGW-w64 headers on their GCC path (`_MSC_VER` off, `__GNUC__` on).
-+//! zig reads `-target` as its own target query and refuses the LLVM triple that the `cc` crate
-+//! gives, so the front maps the triple (`SYSTEMS`, `ARCHS`: data, the one thing that differs by
-+//! target). The flags are one list for every target (`FLAGS`).
+diff --git a/bench/Cargo.lock b/bench/Cargo.lock
+index 6db21fc..1277d9e 100644
+--- a/bench/Cargo.lock
++++ b/bench/Cargo.lock
+@@ -43,6 +43,12 @@ dependencies = [
+  "winapi",
+ ]
  
--use std::path::{Path, PathBuf};
-+use std::path::PathBuf;
- use std::process::Command;
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
++
+ [[package]]
+ name = "getrandom"
+ version = "0.4.4"
+@@ -161,6 +167,7 @@ dependencies = [
+ name = "objhost-bench"
+ version = "0.0.0"
+ dependencies = [
++ "find-msvc-tools",
+  "goofi-codec",
+  "goofi-core",
+  "goofi-sdk",
+diff --git a/bench/Cargo.toml b/bench/Cargo.toml
+index 90caef5..ae01c13 100644
+--- a/bench/Cargo.toml
++++ b/bench/Cargo.toml
+@@ -25,6 +25,9 @@ goofi-codec = { path = "../../../../backend/goofi-codec" }
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
  
-+/// One system of the node path. zig's name selects the header set that zig carries for it.
-+struct System {
-+    /// `std::env::consts::OS` of a host on this system.
-+    os: &'static str,
-+    /// The system part of a compiler triple, as rustc spells it.
-+    triple: &'static str,
-+    /// How a caller names the oldest OS the code runs on: a system part that the version
-+    /// follows (the `cc` crate's `arm64-apple-macosx11.0`), and a flag. zig reads that version
-+    /// from its target alone and ignores the flag without a word.
-+    oldest: Option<(&'static str, &'static str)>,
-+    /// zig's name. Linux: glibc. macOS: Apple's SDK headers. Windows: zig carries the MinGW-w64
-+    /// headers and no Microsoft headers, so the objects have the gnu ABI, which differs from
-+    /// the MSVC ABI only in `long double` on x86-64.
-+    zig: &'static str,
-+}
++[target.'cfg(windows)'.dependencies]
++find-msvc-tools = "0.1"
 +
-+const SYSTEMS: &[System] = &[
-+    System { os: "linux", triple: "unknown-linux-gnu", oldest: None, zig: "linux-gnu" },
-+    System { os: "macos", triple: "apple-darwin", oldest: Some(("apple-macosx", "-mmacosx-version-min=")), zig: "macos" },
-+    System { os: "windows", triple: "pc-windows-msvc", oldest: None, zig: "windows-gnu" },
-+];
-+
-+/// A processor in a compiler triple, and zig's name for it.
-+const ARCHS: &[(&str, &str)] = &[("x86_64", "x86_64"), ("aarch64", "aarch64"), ("arm64", "aarch64")];
-+
-+/// What zig gets before the caller's arguments, for every target: a flag of the caller wins.
-+/// - zig makes `__DATE__` and `__TIME__` an error (reproducible builds); gcc, clang and cl warn
-+///   at most, and a C library that prints its build date compiles with them (libmimalloc-sys).
-+/// - zig compiles a file with `-O0` or no `-O` in its Debug mode: with the undefined-behaviour
-+///   sanitizer and the stack protector. No library of the node path has the sanitizer's handlers
-+///   (`__ubsan_handle_*`), and none of Windows has the canary (`__stack_chk_*`).
-+/// - zig adds debug information to every object unless its strip option is set (`-s`); gcc,
-+///   clang and cl add it when the caller asks (`-g`). It is 6 to 15 times the code in a file of
-+///   zstd, and it names paths of the machine. Not `-g0`: after it a `-g` of the caller does not
-+///   win, and a COFF object still names a temporary file whose path differs in each build.
-+const FLAGS: &[&str] = &["-Wno-error=date-time", "-fno-sanitize=undefined", "-fno-stack-protector", "-s"];
-+
- /// The driver (`cc` or `c++`) when this program was started as the C front.
- pub fn called_as() -> Option<&'static str> {
-     let first = PathBuf::from(std::env::args_os().next()?);
-@@ -39,96 +69,87 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
-     if !compiles {
-         return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
-     }
--    let mode = env("OBJHOST_CC_MODE").unwrap_or_else(|| "auto".into());
--    let system = match mode.as_str() {
--        "zig" => None,
--        "auto" if cfg!(windows) || (cfg!(target_os = "macos") && !developer_tools()) => None,
--        "auto" | "system" => on_path(driver),
--        other => return Err(format!("goofi cc: OBJHOST_CC_MODE={other}: not auto, zig or system")),
--    };
--    if mode == "system" && system.is_none() {
--        return Err(format!("goofi cc: OBJHOST_CC_MODE=system and PATH has no {driver}"));
--    }
--    let (program, argv) = match system {
--        Some(program) => {
--            log(&format!("system {}", program.display()));
--            (program, rest.to_vec())
--        }
--        None => {
--            let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
--            log(&format!("zig {zig}"));
--            let mut argv = vec![driver.to_string()];
--            argv.extend(zig_args(&zig, rest)?);
--            (PathBuf::from(zig), argv)
--        }
--    };
--    let status = Command::new(&program).args(&argv).status().map_err(|e| format!("goofi cc: {}: {e}", program.display()))?;
-+    let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
-+    log(&format!("zig {zig}"));
-+    let mut argv = vec![driver.to_string()];
-+    argv.extend(zig_args(rest)?);
-+    let status = Command::new(&zig).args(&argv).status().map_err(|e| format!("goofi cc: {zig}: {e}"))?;
-     Ok(status.code().unwrap_or(1))
- }
+ [profile.release]
+ opt-level = 3
+ debug = false
+diff --git a/deps/cbundle/CNode.rs b/deps/cbundle/CNode.rs
+index 9019dc7..c80bb43 100644
+--- a/deps/cbundle/CNode.rs
++++ b/deps/cbundle/CNode.rs
+@@ -6,6 +6,14 @@
+ //!   3: a panic in the bundle's Rust code after a C call (garbage given to zstd)
+ //!   4, n: n zstd compressions of 1 MiB at level 3 (the speed row); 5, n: n resamples of 1 s
+ //!   6: (r8/J) the whole libsoxr output of test 1, for `objhost ccompare`
++//!   (r10/Q) test 4 answers [frame bytes, fnv hi, fnv lo] of the last frame
++//!   r17/C, with the feature `more`, each n times, each answers [bytes or count, fnv hi, fnv lo]
++//!   of the last result:
++//!   9, n: libdeflate's CRC-32 and Adler-32 of 1 MiB, 64 times
++//!   10, n: libdeflate at level 6 on 1 MiB, there and back
++//!   11, n: lz4 on 1 MiB in blocks of 64 bytes, each there and back
++//!   12, n: oniguruma, a pattern with no case on 256 KiB
++//!   13, n: zlib at level 6 on 256 KiB, there and back
+ use probe_sdk::Node;
  
--/// The arguments for zig: the `cc` crate's `--target` as zig's triple, always one target. With
--/// none, zig looks for a system `cc` to find the native C library.
--fn zig_args(zig: &str, rest: &[String]) -> Result<Vec<String>, String> {
--    let msvc = env("OBJHOST_CC_WINABI").as_deref() == Some("msvc");
--    let mingw = Path::new(zig).parent().unwrap_or(Path::new(".")).join("lib/libc/include/any-windows-any");
--    let windows = |arch: &str| -> Vec<String> {
--        if msvc {
--            let mut v = vec!["-target".into(), format!("{arch}-windows-msvc"), "-isystem".into(), mingw.display().to_string()];
--            v.extend(["-U_MSC_VER", "-D__GNUC__=4", "-fgnu89-inline"].map(String::from));
--            v
--        } else {
--            vec!["-target".into(), format!("{arch}-windows-gnu")]
--        }
--    };
--    // zig makes `__DATE__` and `__TIME__` an error (reproducible builds); gcc and clang warn at
--    // most, and a C library that prints its build date compiles with them (libmimalloc-sys).
--    // zig compiles a file with `-O0` or no `-O` in its Debug mode: with the undefined-behaviour
--    // sanitizer and the stack protector, which gcc, clang and cl do not add. No library of the
--    // node path has the sanitizer's handlers (`__ubsan_handle_*`), and none of Windows has the
--    // canary (`__stack_chk_*`). Both flags are first: a flag of the build script wins.
--    let mut out = vec!["-Wno-error=date-time".to_string(), "-fno-sanitize=undefined".to_string()];
--    let mut target = false;
--    let mut for_windows = false;
-+/// The arguments for zig: `FLAGS`, one target, then the caller's arguments. zig always gets a
-+/// target: with none it looks for a system `cc` to find the native C library.
-+fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
-+    let mut target = Target::host()?;
-+    let mut oldest = None;
-+    let mut args = Vec::new();
-     for a in rest {
--        let Some(triple) = a.strip_prefix("--target=") else {
-+        if let Some(triple) = a.strip_prefix("--target=") {
-+            target = Target::parse(triple).ok_or_else(|| format!("goofi cc: no header set for --target={triple}"))?;
-+        } else if let Some(version) = SYSTEMS.iter().filter_map(|system| system.oldest).find_map(|(_, flag)| a.strip_prefix(flag)) {
-+            oldest = Some(version);
-+        } else if a == "/source-charset:utf-8" {
-             // A cl.exe flag that build scripts add for MSVC targets, in clang's spelling.
--            out.push(if a == "/source-charset:utf-8" { "-finput-charset=UTF-8".into() } else { a.clone() });
--            continue;
--        };
--        target = true;
--        for_windows = triple.contains("windows");
--        match triple {
--            "x86_64-unknown-linux-gnu" => out.extend(["-target", "x86_64-linux-gnu"].map(String::from)),
--            "aarch64-unknown-linux-gnu" => out.extend(["-target", "aarch64-linux-gnu"].map(String::from)),
--            "x86_64-pc-windows-msvc" => out.extend(windows("x86_64")),
--            "aarch64-pc-windows-msvc" => out.extend(windows("aarch64")),
--            t if t.starts_with("arm64-apple-macosx") || t == "aarch64-apple-darwin" => out.extend(["-target", "aarch64-macos"].map(String::from)),
--            t if t.starts_with("x86_64-apple-macosx") || t == "x86_64-apple-darwin" => out.extend(["-target", "x86_64-macos"].map(String::from)),
--            t => return Err(format!("goofi cc: no header set for --target={t}")),
-+            args.push("-finput-charset=UTF-8".to_string());
-+        } else {
-+            args.push(a.clone());
+ #[derive(Default)]
+@@ -24,7 +32,7 @@ fn corpus(len: usize) -> Vec<u8> {
+     while out.len() < len {
+         x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+         out.extend_from_slice(WORDS[(x >> 16) as usize % WORDS.len()].as_bytes());
+-        if (x >> 8) % 17 == 0 {
++        if (x >> 8).is_multiple_of(17) {
+             out.extend_from_slice(format!("{} ", x % 1000).as_bytes());
          }
      }
--    if !target {
--        let host = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
--        let os = if cfg!(windows) { "windows-gnu" } else if cfg!(target_os = "macos") { "macos" } else { "linux-gnu" };
--        out.splice(2..2, ["-target".to_string(), format!("{host}-{os}")]);
--        for_windows = cfg!(windows);
--    }
--    if for_windows {
--        out.insert(2, "-fno-stack-protector".to_string());
-+    // A version in the triple wins over the flag, as in clang.
-+    if let (None, Some(_), Some(version)) = (target.version, target.system.oldest, oldest) {
-+        target.version = Some(numbered(version).ok_or_else(|| format!("goofi cc: `{version}` is not an OS version"))?);
+@@ -32,6 +40,21 @@ fn corpus(len: usize) -> Vec<u8> {
+     out
+ }
+ 
++/// `[bytes, fnv hi, fnv lo]` of a result.
++fn hashed(bytes: &[u8]) -> Vec<f32> {
++    let [hi, lo] = fnv(bytes);
++    vec![bytes.len() as f32, hi, lo]
++}
++
++/// `work` on `src`, `rounds` times: the last result, hashed.
++fn timed(rounds: usize, src: &[u8], work: impl Fn(&[u8]) -> Vec<u8>) -> Vec<f32> {
++    let mut last = Vec::new();
++    for _ in 0..rounds {
++        last = work(std::hint::black_box(src));
++    }
++    hashed(&last)
++}
++
+ fn sine(n: usize) -> Vec<f32> {
+     (0..n).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48000.0).sin() * 0.5).collect()
+ }
+@@ -57,13 +80,35 @@ impl Node for CNode {
+             3 => csys::zstd_decompress(b"not a zstd frame", 64).iter().map(|b| *b as f32).collect(),
+             4 => {
+                 let src = corpus(1024 * 1024);
+-                let mut n = 0;
++                let mut frame = Vec::new();
+                 for _ in 0..rounds {
+-                    n = csys::zstd_compress(std::hint::black_box(&src), 3).len();
++                    frame = csys::zstd_compress(std::hint::black_box(&src), 3);
+                 }
+-                vec![n as f32]
++                hashed(&frame)
+             }
+             6 => csys::soxr_resample(&sine(4800), 48000.0, 44100.0),
++            9 => {
++                let src = corpus(1024 * 1024);
++                let mut sums = [0u32; 2];
++                for _ in 0..rounds * 64 {
++                    sums = csys::deflate_sums(std::hint::black_box(&src));
++                }
++                let bytes: Vec<u8> = sums.iter().flat_map(|v| v.to_le_bytes()).collect();
++                hashed(&bytes)
++            }
++            10 => timed(rounds, &corpus(1024 * 1024), |src| csys::deflate_round(src, 6)),
++            11 => timed(rounds, &corpus(1024 * 1024), |src| csys::lz4_blocks(src, 64)),
++            12 => {
++                let src = corpus(256 * 1024);
++                let mut found = [0u32; 2];
++                for _ in 0..rounds {
++                    found = csys::onig_matches(r"\b(SIG|AUD)\w+\s+(\d+|the)\b", std::hint::black_box(&src));
++                }
++                let bytes: Vec<u8> = found.iter().flat_map(|v| v.to_le_bytes()).collect();
++                let [hi, lo] = fnv(&bytes);
++                vec![found[0] as f32, hi, lo]
++            }
++            13 => timed(rounds, &corpus(256 * 1024), |src| csys::zlib_round(src, 6)),
+             _ => {
+                 let src = sine(48000);
+                 let mut n = 0;
+diff --git a/deps/cbundle/Cargo.lock b/deps/cbundle/Cargo.lock
+index bb36e1d..80f289e 100644
+--- a/deps/cbundle/Cargo.lock
++++ b/deps/cbundle/Cargo.lock
+@@ -24,7 +24,11 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+ name = "csys"
+ version = "0.1.0"
+ dependencies = [
++ "libdeflate-sys",
+  "libusb1-sys",
++ "libz-sys",
++ "lz4-sys",
++ "onig_sys",
+  "soxr-sys",
+  "zstd-sys",
+ ]
+@@ -62,6 +66,15 @@ version = "0.2.191"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+ 
++[[package]]
++name = "libdeflate-sys"
++version = "1.27.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1be553e65dd566bc924b53a099b6ada959e724965b3599d4414f8e472ef393a0"
++dependencies = [
++ "cc",
++]
++
+ [[package]]
+ name = "libusb1-sys"
+ version = "0.7.0"
+@@ -74,6 +87,38 @@ dependencies = [
+  "vcpkg",
+ ]
+ 
++[[package]]
++name = "libz-sys"
++version = "1.1.33"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
++dependencies = [
++ "cc",
++ "libc",
++ "pkg-config",
++ "vcpkg",
++]
++
++[[package]]
++name = "lz4-sys"
++version = "1.11.1+lz4-1.10.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6bd8c0d6c6ed0cd30b3652886bb8711dc4bb01d637a68105a3d5158039b418e6"
++dependencies = [
++ "cc",
++ "libc",
++]
++
++[[package]]
++name = "onig_sys"
++version = "69.9.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7"
++dependencies = [
++ "cc",
++ "pkg-config",
++]
++
+ [[package]]
+ name = "pkg-config"
+ version = "0.3.34"
+diff --git a/deps/cbundle/Cargo.toml b/deps/cbundle/Cargo.toml
+index 8bfbe8a..97db1ba 100644
+--- a/deps/cbundle/Cargo.toml
++++ b/deps/cbundle/Cargo.toml
+@@ -21,6 +21,8 @@ csys = { path = "csys" }
+ default = []
+ # libusb: a device library (sockets, threads, ioctl, mmap): the node then needs the system grant.
+ usb = ["csys/usb"]
++# r17/C: libdeflate, lz4, oniguruma and zlib (tests 9 to 13 of the node).
++more = ["csys/more"]
+ 
+ [profile.release]
+ opt-level = 3
+diff --git a/deps/cbundle/csys/Cargo.toml b/deps/cbundle/csys/Cargo.toml
+index a6e3a8e..681fa8f 100644
+--- a/deps/cbundle/csys/Cargo.toml
++++ b/deps/cbundle/csys/Cargo.toml
+@@ -12,7 +12,13 @@ path = "lib.rs"
+ [dependencies]
+ zstd-sys = { version = "2.0", default-features = false, features = ["legacy", "zdict_builder"] }
+ soxr-sys = "0.1"
++# r17/C: four more C libraries of other kinds (see `more.rs`).
++libdeflate-sys = { version = "1", optional = true }
++lz4-sys = { version = "1", optional = true }
++onig_sys = { version = "69", default-features = false, optional = true }
++libz-sys = { version = "1", default-features = false, features = ["static", "libc"], optional = true }
+ libusb1-sys = { version = "0.7", features = ["vendored"], optional = true }
+ 
+ [features]
+ usb = ["dep:libusb1-sys"]
++more = ["dep:libdeflate-sys", "dep:lz4-sys", "dep:onig_sys", "dep:libz-sys"]
+diff --git a/deps/cbundle/csys/lib.rs b/deps/cbundle/csys/lib.rs
+index 0df71e0..caaa651 100644
+--- a/deps/cbundle/csys/lib.rs
++++ b/deps/cbundle/csys/lib.rs
+@@ -1,6 +1,8 @@
+-//! Safe functions over three `-sys` crates whose C code the `cc` crate compiles in their
+-//! build scripts: zstd (compression), libsoxr (a resampler) and libusb (USB devices). A node file
++//! Safe functions over `-sys` crates whose C code the `cc` crate compiles in their build
++//! scripts: zstd (compression), libsoxr (a resampler) and libusb (USB devices). A node file
+ //! is safe Rust, so it reaches C only through a crate like this one.
++//!
++//! r17/C: with the feature `more`, four more C libraries of other kinds (`more.rs`).
+ use std::ffi::c_void;
+ 
+ /// The zstd library version as a number (10600 for 1.6.0).
+@@ -22,6 +24,31 @@ pub fn zstd_compress(src: &[u8], level: i32) -> Vec<u8> {
      }
+ }
+ 
++#[cfg(feature = "more")]
++#[path = "more.rs"]
++mod more;
++/// Without the feature `more` the bundle has no code of the four libraries, and their functions
++/// answer nothing.
++#[cfg(not(feature = "more"))]
++mod more {
++    pub fn deflate_sums(_src: &[u8]) -> [u32; 2] {
++        [0; 2]
++    }
++    pub fn deflate_round(_src: &[u8], _level: i32) -> Vec<u8> {
++        Vec::new()
++    }
++    pub fn lz4_blocks(_src: &[u8], _block: usize) -> Vec<u8> {
++        Vec::new()
++    }
++    pub fn onig_matches(_pattern: &str, _text: &[u8]) -> [u32; 2] {
++        [0; 2]
++    }
++    pub fn zlib_round(_src: &[u8], _level: i32) -> Vec<u8> {
++        Vec::new()
++    }
++}
++pub use more::*;
++
+ /// One zstd frame decompressed into at most `cap` bytes.
+ pub fn zstd_decompress(src: &[u8], cap: usize) -> Vec<u8> {
+     // SAFETY: as above.
+diff --git a/deps/cbundle/csys/more.rs b/deps/cbundle/csys/more.rs
+new file mode 100644
+index 0000000..ae533bb
+--- /dev/null
++++ b/deps/cbundle/csys/more.rs
+@@ -0,0 +1,98 @@
++//! r17/C: safe functions over four more `-sys` crates, each of another kind of C code:
++//! - libdeflate: hand-written SIMD (intrinsics in functions with a target attribute, chosen by a
++//!   check of the processor at run time);
++//! - oniguruma: large tables (the Unicode properties and case folds) and a bytecode interpreter;
++//! - lz4 on blocks of 64 bytes: many small calls from Rust into C;
++//! - zlib: table-driven C of 1995, the C library that most crates carry.
++
++/// The CRC-32 and the Adler-32 of `src`, by libdeflate.
++pub fn deflate_sums(src: &[u8]) -> [u32; 2] {
++    // SAFETY: `src` has `src.len()` bytes; both are pure functions of them.
++    unsafe { [libdeflate_sys::libdeflate_crc32(0, src.as_ptr().cast(), src.len()), libdeflate_sys::libdeflate_adler32(1, src.as_ptr().cast(), src.len())] }
++}
++
++/// `src` as one raw DEFLATE stream of libdeflate at `level`; the stream decompresses to
++/// `src` again.
++pub fn deflate_round(src: &[u8], level: i32) -> Vec<u8> {
++    // SAFETY: each buffer has the length given; the two contexts are made and freed here.
++    unsafe {
++        let c = libdeflate_sys::libdeflate_alloc_compressor(level);
++        let d = libdeflate_sys::libdeflate_alloc_decompressor();
++        assert!(!c.is_null() && !d.is_null(), "libdeflate: no context");
++        let mut stream = vec![0u8; libdeflate_sys::libdeflate_deflate_compress_bound(c, src.len())];
++        let n = libdeflate_sys::libdeflate_deflate_compress(c, src.as_ptr().cast(), src.len(), stream.as_mut_ptr().cast(), stream.len());
++        stream.truncate(n);
++        let mut back = vec![0u8; src.len()];
++        let mut got = 0usize;
++        let code = libdeflate_sys::libdeflate_deflate_decompress(d, stream.as_ptr().cast(), stream.len(), back.as_mut_ptr().cast(), back.len(), &mut got);
++        libdeflate_sys::libdeflate_free_compressor(c);
++        libdeflate_sys::libdeflate_free_decompressor(d);
++        assert!(n > 0 && code == 0 && got == src.len() && back == src, "libdeflate: no round trip");
++        stream
++    }
++}
++
++/// `src` in blocks of `block` bytes, each an lz4 block of its own: the compressed blocks
++/// one after the other. Each block decompresses to its bytes again.
++pub fn lz4_blocks(src: &[u8], block: usize) -> Vec<u8> {
++    let mut out = Vec::with_capacity(src.len() + src.len() / 8);
++    let mut one = vec![0u8; block + block / 2 + 32];
++    let mut back = vec![0u8; block];
++    for part in src.chunks(block) {
++        // SAFETY: each buffer has the length given.
++        unsafe {
++            let n = lz4_sys::LZ4_compress_default(part.as_ptr().cast(), one.as_mut_ptr().cast(), part.len() as i32, one.len() as i32);
++            assert!(n > 0, "lz4: compress failed");
++            let m = lz4_sys::LZ4_decompress_safe(one.as_ptr().cast(), back.as_mut_ptr().cast(), n, back.len() as i32);
++            assert!(m as usize == part.len() && back[..part.len()] == *part, "lz4: no round trip");
++            out.extend_from_slice(&one[..n as usize]);
++        }
++    }
++    out
++}
++
++/// the matches of `pattern` (Ruby syntax, UTF-8, no case) in `text` with oniguruma:
++/// how many, and the sum of where they start (wrapping).
++pub fn onig_matches(pattern: &str, text: &[u8]) -> [u32; 2] {
++    // SAFETY: the pattern and the text are given by their two ends; the regex and the region are
++    // made and freed here; `OnigEncodingUTF8` and `OnigSyntaxRuby` are statics of the library.
++    unsafe {
++        let mut encoding = std::ptr::addr_of_mut!(onig_sys::OnigEncodingUTF8);
++        assert!(onig_sys::onig_initialize(&mut encoding, 1) == 0, "onig: no start");
++        let mut regex: onig_sys::OnigRegex = std::ptr::null_mut();
++        let mut info = std::mem::zeroed::<onig_sys::OnigErrorInfo>();
++        let code = onig_sys::onig_new(&mut regex, pattern.as_ptr(), pattern.as_ptr().add(pattern.len()), onig_sys::ONIG_OPTION_IGNORECASE, encoding, std::ptr::addr_of_mut!(onig_sys::OnigSyntaxRuby), &mut info);
++        assert!(code == 0, "onig: the pattern does not compile: {code}");
++        let region = onig_sys::onig_region_new();
++        let (start, end) = (text.as_ptr(), text.as_ptr().add(text.len()));
++        let (mut at, mut count, mut sum) = (0usize, 0u32, 0u32);
++        while at < text.len() {
++            let found = onig_sys::onig_search(regex, start, end, start.add(at), end, region, onig_sys::ONIG_OPTION_NONE);
++            if found < 0 {
++                assert!(found == onig_sys::ONIG_MISMATCH, "onig: search failed: {found}");
++                break;
++            }
++            count += 1;
++            sum = sum.wrapping_add(found as u32);
++            at = (*(*region).end as usize).max(found as usize + 1);
++        }
++        onig_sys::onig_region_free(region, 1);
++        onig_sys::onig_free(regex);
++        [count, sum]
++    }
++}
++
++/// `src` as one zlib stream at `level`; the stream decompresses to `src` again.
++pub fn zlib_round(src: &[u8], level: i32) -> Vec<u8> {
++    // SAFETY: each buffer has the length given beside it.
++    unsafe {
++        let mut n = libz_sys::compressBound(src.len() as _);
++        let mut stream = vec![0u8; n as usize];
++        assert!(libz_sys::compress2(stream.as_mut_ptr(), &mut n, src.as_ptr(), src.len() as _, level) == 0, "zlib: compress failed");
++        stream.truncate(n as usize);
++        let mut back = vec![0u8; src.len()];
++        let mut got = back.len() as _;
++        assert!(libz_sys::uncompress(back.as_mut_ptr(), &mut got, stream.as_ptr(), stream.len() as _) == 0 && got as usize == src.len() && back == src, "zlib: no round trip");
++        stream
++    }
++}
+diff --git a/deps/objc-fragment.ps1 b/deps/objc-fragment.ps1
+index b1b981a..8eb2a6f 100644
+--- a/deps/objc-fragment.ps1
++++ b/deps/objc-fragment.ps1
+@@ -175,6 +175,8 @@ function ObjC-Prepare {
+ # The environment of the C front for one call or one cargo run, on a PATH of Windows alone.
+ function ObjC-FrontEnv([string]$zig, [string]$cache, [string]$log) {
+     $env:PATH = "$env:SystemRoot\System32"
++    # r17/C: this part has no index: every call goes to the bundled zig.
++    $env:OBJHOST_CC_MISS = 'zig'
+     $env:OBJHOST_CC_ZIG = $zig
+     $env:OBJHOST_CC_LOG = $log
+     $env:ZIG_GLOBAL_CACHE_DIR = $cache
+@@ -182,7 +184,7 @@ function ObjC-FrontEnv([string]$zig, [string]$cache, [string]$log) {
+ }
+ 
+ function ObjC-FrontClear {
+-    Remove-Item Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
++    Remove-Item Env:\OBJHOST_CC_MISS, Env:\OBJHOST_CC_ZIG, Env:\OBJHOST_CC_LOG, Env:\ZIG_GLOBAL_CACHE_DIR, Env:\ZIG_LOCAL_CACHE_DIR -ErrorAction SilentlyContinue
+ }
+ 
+ # ONE goofi-cc call: the C kernel to one object in `$dir` (a fresh zig cache), with `$zig`.
+diff --git a/deps/objindex-fragment.ps1 b/deps/objindex-fragment.ps1
+new file mode 100644
+index 0000000..1e28607
+--- /dev/null
++++ b/deps/objindex-fragment.ps1
+@@ -0,0 +1,133 @@
++# ---- r17/C begin: C code of a dependency, answered from the release's index of cl.exe objects ----
++# The release compiles the C code of the known libraries with the system's own compiler (cl.exe)
++# through goofi's C front in its record mode (OBJHOST_CC_RECORD), and ships the answers as data:
++# the index. On the user's machine the same front (the signed host by the names goofi-cc.exe,
++# goofi-c++.exe and goofi-ar.exe: hard links, one signature) answers each compile call of cargo's
++# `cc` crate from the index. No compiler starts, no PE file is made, and the signed host links
++# the objects in memory. A file of the index is data: the policy has no rule for it, and each
++# object passes the loader's gate as an object made on the machine does.
++#
++# The prepare stage (no policy) is the release machine: it records the C bundle (zstd-sys and
++# soxr-sys) with the runner's cl.exe. This part uses the host, the runtime and the registry copy
++# that the objc part made (the c-glue build).
++#
++# EXPECTED with no policy (baseline) and under the enforced policy (enforced). All lines are
++# INFERENCE from the cspeed probe (the same builds with no policy) until the policy run:
++#   [objindex: the release records the C bundle with cl.exe] exit=0 :: cargo exit=0; goofi-cc calls:
++#       N ar, N hit, N record; ...
++#   [objindex: wrapped cargo, every compile call answered from the index] exit=0 :: cargo exit=0;
++#       goofi-cc calls: N ar, N hit; PE files made: N (objhost by link or copy N, other 0);
++#       programs started: ... (no cl.exe, link.exe or zig.exe among them)
++#   [objindex: grant environment,time,stdio: zstd and soxr from the index, linked in memory] x5 exit=0
++#       :: LOADED ... :: call [0.0] -> [10600.0, 262144.0, 52942.0, 1.0, 59008.0, 27056.0]
++#   [objindex: the same, test 1 (soxr)] x5 exit=0 :: LOADED ... :: call [1.0] -> [4410.0, ...]
++#   [objindex: the same, test 3 (a panic in Rust over a C error)] x5 exit=0 :: ... Err("panic: zstd: decompress failed")
++#   [objindex: BROKEN grant time,stdio] x5 exit=1 :: FAILED: REFUSED: the node asks for environment (getenv) ...
++#   [objindex: BROKEN one define more than the release's call] exit=1 :: cargo exit=101; goofi-cc
++#       calls: N hit, N miss; ...; first error: ... goofi cc: the index of this release does not hold this call ...
++#   [objindex: soxr-sys not in the index: the signed zig compiles it] exit=0 :: cargo exit=0;
++#       goofi-cc calls: N ar, N hit, N zig; ... other 0
++#   [objindex: cl.exe objects and zig objects in one node, test 0] x5 exit=0 :: LOADED ... (as above)
++#   [objindex: the same, test 1 (soxr from zig)] x5 exit=0 :: LOADED ... :: call [1.0] -> [4410.0, ...]
++#     (the soxr numbers of zig differ from those of cl.exe by rounding: r11/W)
++#   Other answers name the step: "objindex: no c-glue host" (the objc prepare part failed),
++#   "objindex: no index" (the record build failed; its first error follows).
++$objix = "$objnode\objindex"
++
++# ONE wrapped cargo run of the C bundle in `$target` with the C front and `$vars`: the signed
++# cargo and rustc, objhost as RUSTC_WRAPPER, goofi-cc as CC, goofi-ar as AR; offline, on a PATH
++# of Windows alone.
++function ObjIndex-Cargo([string]$target, [hashtable]$vars) {
++    Remove-Item $target, "$target-node", "$target-zc" -Recurse -Force -ErrorAction SilentlyContinue
++    New-Item -ItemType Directory -Force $target | Out-Null
++    $log = "$target.log"
++    $flog = "$target.cc.log"
++    Remove-Item $log, $flog, "$target.wrap.log" -Force -ErrorAction SilentlyContinue
++    $cargo = "$objnode\mini\bin\cargo.exe"
++    if (-not (Test-Path $cargo)) { $cargo = "$tc\bin\cargo.exe" }
++    $set = @{
++        CARGO_HOME = "$objc\home"; CARGO_TARGET_DIR = $target; RUSTFLAGS = '-C target-feature=+crt-static'
++        RUSTC = "$objnode\mini\bin\rustc.exe"; RUSTC_WRAPPER = "$objc\bin\objhost.exe"; OBJHOST_WRAP_RT = "$objc\bin\probe_rt.dll"
++        OBJHOST_WRAP_SDK = (Get-ChildItem "$objc\sdk" -Filter 'libprobe_sdk-*.rlib' | Select-Object -First 1).FullName
++        OBJHOST_WRAP_PM = "$objc\pm"; OBJHOST_WRAP_NODE = "$target-node"; OBJHOST_WRAP_LOG = "$target.wrap.log"
++        CC = "$objc\bin\goofi-cc.exe"; CXX = "$objc\bin\goofi-c++.exe"; AR = "$objc\bin\goofi-ar.exe"; OBJHOST_CC_LOG = $flog
++    } + $vars
++    $saved = $env:PATH
++    $env:PATH = "$env:SystemRoot\System32"
++    foreach ($k in $set.Keys) { Set-Item "Env:\$k" $set[$k] }
++    $t = Get-Date
++    try {
++        & $cargo build --release --offline --locked --manifest-path "$objcSrc\cbundle\Cargo.toml" 2>$log | Out-Null
++        $code = $LASTEXITCODE
++    } finally {
++        $env:PATH = $saved
++        foreach ($k in $set.Keys) { Remove-Item "Env:\$k" -ErrorAction SilentlyContinue }
++    }
++    $secs = [math]::Round(((Get-Date) - $t).TotalSeconds)
++    $calls = @(Get-Content $flog -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split ' ')[0] } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '
++    $me = (Get-FileHash "$objc\bin\objhost.exe").Hash
++    $pe = @(Get-ChildItem $target, "$target-zc" -Recurse -File -Include *.exe, *.dll -ErrorAction SilentlyContinue)
++    $mine = @($pe | Where-Object { (Get-FileHash $_.FullName).Hash -eq $me }).Count
++    $text = "cargo exit=$code in $secs s; goofi-cc calls: $(if ($calls) { $calls } else { 'none' }); PE files made: $($pe.Count) (objhost by link or copy $mine, other $($pe.Count - $mine))"
++    if (Get-Command ObjBuild-Started -ErrorAction SilentlyContinue) { $text += "; $(ObjBuild-Started $t)" }
++    $err = Get-Content $log -ErrorAction SilentlyContinue | Where-Object { $_ -cmatch 'goofi cc: |refused|REFUSED|error(\[|:)|os error \d+' } | Select-Object -First 1
++    if ($err) { $text += "; first error: $(($err -replace '[0-9a-f]{16}', '*').Trim())" }
++    $global:LASTEXITCODE = [int]($code -ne 0)
++    $text
++}
++
++# The release machine's part: the archiver link, and the index recorded with cl.exe.
++function ObjIndex-Prepare {
++    if (-not (Test-Path "$objc\bin\goofi-cc.exe")) {
++        Say 'objindex: no c-glue host (see the objc prepare part); this part is skipped'
++        return
++    }
++    New-Item -ItemType Directory -Force $objix | Out-Null
++    Remove-Item "$objc\bin\goofi-ar.exe" -Force -ErrorAction SilentlyContinue
++    New-Item -ItemType HardLink -Path "$objc\bin\goofi-ar.exe" -Target "$objc\bin\objhost.exe" | Out-Null
++    Say "objindex: goofi-ar.exe: $((Get-AuthenticodeSignature "$objc\bin\goofi-ar.exe").Status)"
++    Remove-Item "$objix\index", "$objix\index-nosoxr" -Recurse -Force -ErrorAction SilentlyContinue
++    Try-Run 'objindex: the release records the C bundle with cl.exe' { ObjIndex-Cargo "$objix\record" @{ OBJHOST_CC_INDEX = "$objix\index"; OBJHOST_CC_RECORD = '1' } }
++    $files = @(Get-ChildItem "$objix\index" -Recurse -File -ErrorAction SilentlyContinue)
++    Say "objindex: the index: $($files.Count) files, $(($files | Measure-Object Length -Sum).Sum) bytes, PE files $(@($files | Where-Object { $_.Extension -in '.exe', '.dll' }).Count); packages: $((Get-ChildItem "$objix\index\*\packages" -File -ErrorAction SilentlyContinue | ForEach-Object Name) -join ' ')"
++    if ($files.Count) {
++        # An index that does not know soxr-sys: its calls go to the bundled zig.
++        Copy-Item "$objix\index" "$objix\index-nosoxr" -Recurse -Force
++        Remove-Item "$objix\index-nosoxr\*\packages\soxr-sys-*" -Force -ErrorAction SilentlyContinue
++    }
++}
++
++# The user's machine: every compile call from the index, the objects linked in memory.
++function ObjIndex-Run([string]$when) {
++    Say "==== ${when}: dependencies with C code: the release's index of cl.exe objects, linked in memory ===="
++    if (-not (Test-Path "$objix\index")) {
++        Say 'objindex: no index (see the prepare stage); this part is skipped'
++        return
++    }
++    $h = "$objc\bin\objhost.exe"
++    $crt = "$objc\bin\probe_rt.dll"
++    $g = 'environment,time,stdio'
++    $target = "$objix\$when-hit"
++    Try-Run 'objindex: wrapped cargo, every compile call answered from the index' { ObjIndex-Cargo $target @{ OBJHOST_CC_INDEX = "$objix\index" } }
++    $node = "$target-node"
++    if (Test-Path "$node\deps.list") {
++        Five "objindex: grant ${g}: zstd and soxr from the index, linked in memory" { & $h sys - $g $crt $node 0 }
++        Five 'objindex: the same, test 1 (soxr)' { & $h sys - $g $crt $node 1 }
++        Five 'objindex: the same, test 3 (a panic in Rust over a C error)' { & $h sys - $g $crt $node 3 }
++        Five 'objindex: BROKEN grant time,stdio' { & $h sys - 'time,stdio' $crt $node 0 }
++    } else {
++        Say 'objindex: the index build made no node objects; its link lines are skipped'
++    }
++    Try-Run "objindex: BROKEN one define more than the release's call" { ObjIndex-Cargo "$objix\$when-miss" @{ OBJHOST_CC_INDEX = "$objix\index"; CFLAGS = '-DGOOFI_PROBE=1' } }
++    $target = "$objix\$when-mixed"
++    Try-Run 'objindex: soxr-sys not in the index: the signed zig compiles it' { ObjIndex-Cargo $target @{ OBJHOST_CC_INDEX = "$objix\index-nosoxr"; OBJHOST_CC_MISS = 'zig'; OBJHOST_CC_ZIG = $objcZig; ZIG_GLOBAL_CACHE_DIR = "$target-zc"; ZIG_LOCAL_CACHE_DIR = "$target-zc" } }
++    $node = "$target-node"
++    if (Test-Path "$node\deps.list") {
++        Five 'objindex: cl.exe objects and zig objects in one node, test 0' { & $h sys - $g $crt $node 0 }
++        Five 'objindex: the same, test 1 (soxr from zig)' { & $h sys - $g $crt $node 1 }
++        Five 'objindex: the same, test 3 (a panic in Rust over a C error)' { & $h sys - $g $crt $node 3 }
++    } else {
++        Say 'objindex: the mixed build made no node objects; its link lines are skipped'
++    }
++}
++# ---- r17/C end ----
+diff --git a/mac/mac-fragment.sh b/mac/mac-fragment.sh
+index 2b0e52e..2446119 100644
+--- a/mac/mac-fragment.sh
++++ b/mac/mac-fragment.sh
+@@ -812,7 +812,7 @@ if [ "$objcgot" = "$objcsha" ] && unzip -q -o "$objc/zig.whl" -d "$objc/zigtree"
+             CARGO_HOME="$objb/home" CARGO_TARGET_DIR="$target" RUSTC_WRAPPER="$objbhost" \
+             OBJHOST_WRAP_PM="$objb/pm" OBJHOST_WRAP_RT="$objrt" OBJHOST_WRAP_SDK="$objsdk" OBJHOST_WRAP_NODE="$target-node" \
+             OBJHOST_WRAP_LOG="$target.wrap.log" CC="$objc/goofi-cc" CXX="$objc/goofi-c++" AR="$objczig ar" \
+-            OBJHOST_CC_ZIG="$objczig" OBJHOST_CC_LOG="$target.cc.log" ZIG_GLOBAL_CACHE_DIR="$target-zc" ZIG_LOCAL_CACHE_DIR="$target-zc" \
++            OBJHOST_CC_MISS=zig OBJHOST_CC_ZIG="$objczig" OBJHOST_CC_LOG="$target.cc.log" ZIG_GLOBAL_CACHE_DIR="$target-zc" ZIG_LOCAL_CACHE_DIR="$target-zc" \
+             "$objsysroot/bin/cargo" build --release --offline --locked --manifest-path "$objbsrc/cbundle/Cargo.toml" >"$target.log" 2>&1
+         code=$?
+         printf 'cargo exit=%s; goofi-cc calls: %s; launchers: %s' "$code" "$(cut -d' ' -f1 "$target.cc.log" 2>/dev/null | sort | uniq -c | tr -s ' ' | tr '\n' ',')" \
+@@ -829,7 +829,7 @@ if [ "$objcgot" = "$objcsha" ] && unzip -q -o "$objc/zig.whl" -d "$objc/zigtree"
+     cp "$objc"/cb-node/*.o "$objc/cb-node-nozstd/"
+     grep -v zstd_sys "$objc/cb-node/deps.list" >"$objc/cb-node-nozstd/deps.list"
+     five "objc jit: BROKEN the node without zstd-sys's archive" "$objbhost" sys - environment,time,stdio "$objrt" "$objc/cb-node-nozstd" 0
+-    five 'objc: BROKEN goofi-cc asked to link' env OBJHOST_CC_ZIG="$objczig" "$objc/goofi-cc" -o "$objc/linked" "$objbsrc/ckernel/ckernel.c"
++    five 'objc: BROKEN goofi-cc asked to link' env OBJHOST_CC_MISS=zig OBJHOST_CC_ZIG="$objczig" "$objc/goofi-cc" -o "$objc/linked" "$objbsrc/ckernel/ckernel.c"
+ else
+     say 'objc: no zig (the download failed or its SHA-256 differs); this part is skipped'
+ fi
+diff --git a/objload/src/caps.rs b/objload/src/caps.rs
+index 195da91..ec776a9 100644
+--- a/objload/src/caps.rs
++++ b/objload/src/caps.rs
+@@ -604,6 +604,20 @@ const WINDOWS_PURE: &[&str] = &[
+     "_hypot", "_hypotf",
+     // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
+     "GetSystemInfo",
++    // r9/Q: the stack cookie of MSVC objects (`cl.exe` compiles with `/GS` by default): the
++    // cookie a prologue reads, the check an epilogue calls, and the unwind handler that checks
++    // the cookie of a frame an exception passes. They read and write the caller's own frame; a
++    // wrong cookie ends the process (`__fastfail`), as a stack overflow can. The runtime library
++    // lends its own (the static C runtime it links), so one cookie serves the process's nodes.
++    // `__report_rangecheckfailure` is the end a `/GS` bounds check of an array index calls: it
++    // ends the process (`__fastfail`) and returns nothing.
++    "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
++    // r9/Q: the processor's instruction set level that `cl.exe` reads before a loop it vectorizes
++    // for AVX2 (x86-64): one integer the runtime library's C runtime set at its load.
++    "__isa_available",
++    // r9/Q: the stack cookie of `cl.exe`'s Arm64 code: a prologue pushes the cookie of its frame
++    // and an epilogue pops and checks it, as `__security_check_cookie` does on x86-64.
++    "__security_push_cookie", "__security_pop_cookie",
+ ];
+ // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
+ // pattern fill LLVM emits for a repeated 16-byte store.
+@@ -634,7 +648,9 @@ const C_PURE: &[&str] = &[
+ const LINUX_C_PURE: &[&str] =
+     &["sysconf", "getrandom", "__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
+ const MACOS_C_PURE: &[&str] = &["sysconf", "__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
+-const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf"];
++// r9/Q: `qsort_s`, the sort with a context of the C runtime of Windows (`qsort_r` elsewhere):
++// zstd's dictionary builder calls it where `_MSC_VER` is defined (cl.exe).
++const WINDOWS_C_PURE: &[&str] = &["_errno", "__stdio_common_vsprintf", "qsort_s"];
+ 
+ /// The C names any code may need: the loader's base list.
+ fn pure_c(name: &str, system: System) -> bool {
+@@ -734,6 +750,8 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
+         (&[Windows], &[Aarch64], &["__CxxFrameHandler4"], "rustc's MSVC targets name `__CxxFrameHandler3`"),
+         (&[Windows], &[X86_64], &["_fltused"], "MSVC objects name it, but no relocation does, and the loader binds only the names a loaded section uses"),
+         (&[Windows], &[Aarch64], &["_fltused"], "rustc names it on x86 alone"),
++        (&[Windows], &[Aarch64], &["__isa_available"], "cl.exe checks the instruction set level only for x86 and x86-64 code"),
++        (&[Windows], &[X86_64], &["__security_push_cookie", "__security_pop_cookie"], "cl.exe pushes and pops the stack cookie by call only in Arm64 code"),
+         (
+             &[Windows],
+             ALL,
+diff --git a/objload/src/directives.rs b/objload/src/directives.rs
+index 28b3c1e..55e32a2 100644
+--- a/objload/src/directives.rs
++++ b/objload/src/directives.rs
+@@ -76,7 +76,13 @@ fn coff(b: Bytes) -> Result<Option<String>, String> {
+         };
+         if name == ".drectve" {
+             let (size, file) = (b.u32(h + 16)? as usize, b.u32(h + 20)? as usize);
+-            return Ok(Some(format!("`{}` in section `.drectve`", shown(b.at(file, size)?))));
++            let text = b.at(file, size)?;
++            let words = text.split(|c| *c == b' ' || *c == 0).filter(|w| !w.is_empty());
++            let fallback = |w: &[u8]| w.len() > 15 && (w[0] == b'/' || w[0] == b'-') && w[1..15].eq_ignore_ascii_case(b"alternatename:");
++            match words.into_iter().find(|w| !fallback(w)) {
++                None => continue,
++                Some(_) => return Ok(Some(format!("`{}` in section `.drectve`", shown(text)))),
++            }
+         }
+     }
+     Ok(None)
+@@ -121,6 +127,32 @@ mod tests {
+         }
+     }
+ 
++    /// r9/Q: a COFF object for x86-64 with one section `.drectve` that holds `text`.
++    fn drectve(text: &[u8]) -> Vec<u8> {
++        let mut o = vec![0u8; 20 + 40];
++        o[..2].copy_from_slice(&0x8664u16.to_le_bytes());
++        o[2..4].copy_from_slice(&1u16.to_le_bytes());
++        o[8..12].copy_from_slice(&((60 + text.len()) as u32).to_le_bytes());
++        o[20..28].copy_from_slice(b".drectve");
++        o[36..40].copy_from_slice(&(text.len() as u32).to_le_bytes());
++        o[40..44].copy_from_slice(&60u32.to_le_bytes());
++        o[56..60].copy_from_slice(&0x0010_0a00u32.to_le_bytes());
++        o.extend_from_slice(text);
++        o.extend_from_slice(&4u32.to_le_bytes());
++        o
++    }
++
++    #[test]
++    fn a_blank_drectve_or_a_fallback_name_asks_for_nothing() {
++        assert_eq!(super::check(&[&drectve(b"   ")]), Ok(()));
++        assert_eq!(super::check(&[&drectve(b"  \0")]), Ok(()));
++        let why = super::check(&[&drectve(b"   /DEFAULTLIB:\"LIBCMT\" ")]).unwrap_err();
++        assert!(why.contains("LIBCMT"), "{why}");
++        assert_eq!(super::check(&[&drectve(b"   /alternatename:__isa_available=__isa_available_default ")]), Ok(()));
++        let why = super::check(&[&drectve(b" /alternatename:a=b /DEFAULTLIB:OLDNAMES ")]).unwrap_err();
++        assert!(why.contains("OLDNAMES"), "{why}");
++    }
++
+     #[test]
+     fn benign() {
+         for format in ["elf", "elf-a64", "coff", "coff-a64", "macho", "macho-x64"] {
+diff --git a/objload/src/plan.rs b/objload/src/plan.rs
+index 3631f94..7d48ed0 100644
+--- a/objload/src/plan.rs
++++ b/objload/src/plan.rs
+@@ -887,12 +887,15 @@ enum Value {
+     Inside(u64),
+     /// The outside name, and its address.
+     Outside(u32, u64),
++    /// An outside name that nothing has, and every reference to it is weak: its address is null.
++    Null(u32),
+ }
+ 
+ impl Value {
+     fn addr(self) -> u64 {
+         match self {
+             Value::Inside(a) | Value::Outside(_, a) => a,
++            Value::Null(_) => 0,
+         }
+     }
+ }
+@@ -999,7 +1002,7 @@ impl<'a> Link<'_, 'a, '_> {
+                             bound = plan.bound(o, target);
+                             continue;
+                         }
+-                        Ok(None) if plan.outside[n as usize].weak => Value::Inside(0),
++                        Ok(None) if plan.outside[n as usize].weak => Value::Null(n),
+                         Ok(None) => return Err(crate::link::missing(plan.c_of(plan.outside[n as usize].name))),
+                         Err(why) => return Err(why),
+                     }
+@@ -1172,8 +1175,18 @@ impl<'a> Link<'_, 'a, '_> {
+     }
+ 
+     /// The far jump to outside name `n` at `addr`: written once.
++    ///
++    /// r17/C: a name that is null (an optional hook that nothing has) takes a far jump to null.
++    /// gcc writes a direct call of such a hook after the test of its address (zstd's
++    /// `ZSTD_trace_*`: `R_X86_64_PLT32`, `R_AARCH64_CALL26`), where clang calls through the
++    /// pointer slot. The call never runs; if it did, it would be the call of a null pointer
++    /// that the source spells.
+     fn far(&mut self, o: usize, target: Target, value: Value) -> Result<u64, String> {
+-        let Value::Outside(n, addr) = value else { return Err(format!("`{}` is out of reach inside the image", self.name(o, target))) };
++        let (n, addr) = match value {
++            Value::Outside(n, addr) => (n, addr),
++            Value::Null(n) => (n, 0),
++            Value::Inside(_) => return Err(format!("`{}` is out of reach inside the image", self.name(o, target))),
++        };
+         if let Some(at) = self.stubs.get(&n) {
+             return Ok(*at);
+         }
+@@ -1243,6 +1256,7 @@ impl<'a> Link<'_, 'a, '_> {
+             Fix::Image32 => {
+                 let s = match self.value(o, r.target, bound)? {
+                     Value::Inside(s) => s,
++                    Value::Null(_) => 0,
+                     // The system wants it relative to the image base: a far jump in the image.
+                     value @ Value::Outside(..) if r.far => self.far(o, r.target, value)?,
+                     Value::Outside(..) => return Err(format!("`{}` is outside the image and section `{}` wants a 32-bit address of it", name(self), section.title())),
+@@ -1965,6 +1979,85 @@ mod tests {
+         assert!(err.contains("not a call target"), "{err}");
+     }
+ 
++    /// One ELF object: `.text` is `code` with one relocation of type `kind` and `addend` at
++    /// `at` against the undefined name `hook`, weak or not; `entry` is the start of `.text`.
++    fn elf_hook_call(machine: u16, code: &[u8], at: u64, kind: u32, addend: i64, hook: &str, weak: bool) -> Vec<u8> {
++        let strings = format!("\0entry\0{hook}\0").into_bytes();
++        let names = b"\0.text\0.rela.text\0.symtab\0.strtab\0.shstrtab\0";
++        let symbol = |name: u32, info: u8, section: u16| [&name.to_le_bytes()[..], &[info, 0], &section.to_le_bytes(), &[0; 16]].concat();
++        // The null symbol, `entry` (global function in section 1), the hook (undefined).
++        let symbols = [symbol(0, 0, 0), symbol(1, 0x12, 1), symbol(7, if weak { 0x20 } else { 0x10 }, 0)].concat();
++        let rela = [at.to_le_bytes(), ((2u64 << 32) | kind as u64).to_le_bytes(), addend.to_le_bytes()].concat();
++        let mut body = Vec::new();
++        let mut heads = vec![0u8; 64];
++        // One section after the null one: `[name, type, link, info]`, its flags, its bytes and
++        // the size of an entry.
++        let mut section = |[name, kind, link, info]: [u32; 4], flags: u64, bytes: &[u8], entry: u64| {
++            heads.extend(name.to_le_bytes());
++            heads.extend(kind.to_le_bytes());
++            for v in [flags, 0, 64 + body.len() as u64, bytes.len() as u64] {
++                heads.extend(v.to_le_bytes());
++            }
++            heads.extend(link.to_le_bytes());
++            heads.extend(info.to_le_bytes());
++            heads.extend(4u64.to_le_bytes());
++            heads.extend(entry.to_le_bytes());
++            body.extend(bytes);
++            body.resize(body.len().next_multiple_of(8), 0);
++        };
++        section([1, 1, 0, 0], 6, code, 0);
++        section([7, 4, 3, 1], 0, &rela, 24);
++        section([18, 2, 4, 1], 0, &symbols, 24);
++        section([26, 3, 0, 0], 0, &strings, 0);
++        section([34, 3, 0, 0], 0, names, 0);
++        let mut o = b"\x7fELF\x02\x01\x01".to_vec();
++        o.resize(16, 0);
++        o.extend(1u16.to_le_bytes());
++        o.extend(machine.to_le_bytes());
++        o.extend(1u32.to_le_bytes());
++        for v in [0u64, 0, 64 + body.len() as u64] {
++            o.extend(v.to_le_bytes());
++        }
++        o.extend(0u32.to_le_bytes());
++        for v in [64u16, 0, 0, 64, 6, 5] {
++            o.extend(v.to_le_bytes());
++        }
++        o.extend(body);
++        o.extend(heads);
++        o
++    }
++
++    /// r17/C: gcc calls an optional hook by a direct call after the test of its address (zstd's
++    /// `ZSTD_trace_compress_end`; clang calls through the pointer slot). Nothing has the hook, so
++    /// it is null, and the call goes through a far jump to null. The broken variant: the loader
++    /// before this round refused the image (`is out of reach inside the image`), so no node with
++    /// gcc's zstd objects loaded.
++    #[test]
++    fn a_direct_call_of_an_absent_hook_links() {
++        let base = 0x7ff8_1000_0000u64;
++        let hook = "ZSTD_trace_compress_end";
++        // call hook; ret (R_X86_64_PLT32), and bl hook; ret (R_AARCH64_CALL26).
++        let x64 = elf_hook_call(62, &[0xe8, 0, 0, 0, 0, 0xc3], 1, 4, -4, hook, true);
++        let a64 = elf_hook_call(183, &[0x00, 0x00, 0x00, 0x94, 0xc0, 0x03, 0x5f, 0xd6], 0, 283, 0, hook, true);
++        for (object, arch) in [(x64, Arch::X86_64), (a64, Arch::Aarch64)] {
++            let (linked, image) = link_at(&object, base, &mut finds(|_| None));
++            let linked = linked.unwrap_or_else(|why| panic!("{arch:?}: {why}"));
++            assert_eq!(linked.stats.stubs, 1, "{arch:?}");
++            let entry = (linked.exports["entry"] - base) as usize;
++            let word = u32::from_le_bytes(image[entry + (arch == Arch::X86_64) as usize..][..4].try_into().unwrap());
++            let reached = match arch {
++                Arch::X86_64 => entry as i64 + 5 + word as i32 as i64,
++                Arch::Aarch64 => entry as i64 + ((((word & 0x03ff_ffff) << 6) as i32 >> 6) as i64) * 4,
++            } as usize;
++            assert_eq!(&image[reached..reached + 8], crate::far_jump(arch), "{arch:?}: the call lands on a far jump");
++            assert_eq!(image[reached + 8..reached + 16], [0; 8], "{arch:?}: the far jump goes to null");
++        }
++        // The same call with a reference that is not weak: the name must exist.
++        let (linked, _) = link_at(&elf_hook_call(62, &[0xe8, 0, 0, 0, 0, 0xc3], 1, 4, -4, hook, false), base, &mut finds(|_| None));
++        let why = linked.map(|_| ()).unwrap_err();
++        assert!(why.contains(hook) && !why.contains("out of reach"), "{why}");
++    }
++
+     /// r16/L: a name of the runtime that the image's place does not reach is refused with the
+     /// one text of no room in reach, on both processors: x86-64 `lea` (2 GiB) and ARM64 `adrp`
+     /// (4 GiB). The broken variant, the relocation's own text, is what macOS and Linux answered
+diff --git a/win/Cargo.lock b/win/Cargo.lock
+index 8674423..02f56f6 100644
+--- a/win/Cargo.lock
++++ b/win/Cargo.lock
+@@ -2,6 +2,12 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
++[[package]]
++name = "find-msvc-tools"
++version = "0.1.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
++
+ [[package]]
+ name = "libc"
+ version = "0.2.191"
+@@ -12,6 +18,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+ name = "objhost"
+ version = "0.0.0"
+ dependencies = [
++ "find-msvc-tools",
+  "libc",
+  "objload",
+ ]
+diff --git a/win/host/Cargo.toml b/win/host/Cargo.toml
+index dc5a79e..fbe5ddf 100644
+--- a/win/host/Cargo.toml
++++ b/win/host/Cargo.toml
+@@ -10,6 +10,10 @@ objload = { path = "../../objload" }
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++# r17/C: the C front finds `cl.exe` and its environment as cargo's `cc` crate does.
++[target.'cfg(windows)'.dependencies]
++find-msvc-tools = "0.1"
++
+ # `feature = "bench"` is set only by the workspace `../../bench`, which builds this source with
+ # goofi's SDK beside it; this package declares the name so its own build knows it.
+ [lints.rust]
+diff --git a/win/host/src/cdeps.rs b/win/host/src/cdeps.rs
+index aedb15e..76498b1 100644
+--- a/win/host/src/cdeps.rs
++++ b/win/host/src/cdeps.rs
+@@ -10,6 +10,11 @@
+ //!       (r8/J) one call of each form, and how their numbers compare: BITS (every value has the
+ //!       same bits), ROUNDING (the largest difference is at most <bound> times the largest
+ //!       magnitude, default 1e-5), or DIFFERENT. See `compare` for what equality can mean.
++//!   objhost xbench <libraries> <classes> <runtime> <input> <rounds> <form>...
++//!       (r9/Q) one call of each form per round, the order rotated each round; each form's median
++//!       and its ratio to the first form. A form is `label=obj:<dir>` (objects linked in memory)
++//!       or `label=lib:<file>` (a library the system loads), with `@<input>` after it for an
++//!       input of its own (a control with more work). Forms with one input must answer the same.
+ 
+ use crate::probe::{give, VTable};
+ use objload::caps::{Caps, Class};
+@@ -20,7 +25,8 @@ pub fn run(args: &[&str]) -> Result<String, String> {
+         ["cbench", libs, grant, rt, node, lib, input, rounds] => cbench(libs, grant, rt, node, lib, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?),
+         ["ccompare", libs, grant, rt, node, lib, input] => ccompare(libs, grant, rt, node, lib, input, "1e-5"),
+         ["ccompare", libs, grant, rt, node, lib, input, bound] => ccompare(libs, grant, rt, node, lib, input, bound),
+-        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound]".into()),
++        ["xbench", libs, grant, rt, input, rounds, ref forms @ ..] => xbench(libs, grant, rt, input, rounds.parse().map_err(|_| format!("`{rounds}` is not a count"))?, forms),
++        _ => Err("usage: objhost cbench|ccompare <libraries> <classes> <rt> <dir> <library> <input> <rounds>|[bound] | objhost xbench <libraries> <classes> <rt> <input> <rounds> <form>...".into()),
+     }
+ }
+ 
+@@ -173,6 +179,98 @@ fn cbench(libs: &str, grant: &str, rt: &str, node: &str, lib: &str, input_text:
+     Ok(format!("{facts} :: {rounds} rounds of {input_text}, {what} :: {} :: {} :: obj/lib median {:.3}{noisy} :: answer {}", line(0), line(1), median(&times[0]) / median(&times[1]), answers[0]))
+ }
+ 
++// ---- r9/Q begin: many forms of one node in one process ----
++/// One call of each form per round, the order rotated each round: each form's median, minimum,
++/// maximum and spread, and the ratio of its median (and of its minimum) to the first form's.
++fn xbench(libs: &str, grant: &str, rt_path: &str, input_text: &str, rounds: usize, specs: &[&str]) -> Result<String, String> {
++    if rounds < 1 || specs.is_empty() {
++        return Err("at least one round and one form".into());
++    }
++    let rt = objload::Runtime::open(&[rt_path]).map_err(|e| format!("the runtime library: {e}"))?;
++    if let Some(quiet) = rt.symbol("probe_rt_quiet") {
++        // SAFETY: the runtime's `probe_rt_quiet` takes and answers nothing.
++        unsafe { std::mem::transmute::<*const u8, extern "C" fn()>(quiet)() };
++    }
++    let mut images = Vec::new();
++    let mut forms: Vec<(String, *const VTable, Vec<f32>, String)> = Vec::new();
++    let mut refused = Vec::new();
++    for spec in specs {
++        let (label, rest) = spec.split_once('=').ok_or_else(|| format!("`{spec}`: not label=kind:path"))?;
++        let (rest, own) = match rest.rsplit_once('@') {
++            Some((r, i)) => (r, input(i)?),
++            None => (rest, input(input_text)?),
++        };
++        let (kind, path) = rest.split_once(':').ok_or_else(|| format!("`{spec}`: not label=kind:path"))?;
++        let (table, facts) = match kind {
++            "obj" => {
++                let image = match link(&rt, libs, grant, path) {
++                    Ok((image, _)) => image,
++                    Err(e) => {
++                        refused.push(format!("{label}: {e}"));
++                        continue;
++                    }
++                };
++                let s = image.stats();
++                let facts = format!("{} relocations, {} stubs, {} runtime and {} C symbols", s.relocations, s.stubs, s.from_runtime, s.from_system);
++                let table = vtable(&image)?;
++                images.push(image);
++                (table, facts)
++            }
++            "lib" => (system_library(path)?, "a library the system loads".to_string()),
++            other => return Err(format!("`{spec}`: kind `{other}` is not obj or lib")),
++        };
++        forms.push((label.to_string(), table, own, facts));
++    }
++    let n = forms.len();
++    if n == 0 {
++        return Err(format!("no form: REFUSED {}", refused.join(" | ")));
++    }
++    let mut times = vec![Vec::new(); n];
++    let mut answers = vec![String::new(); n];
++    for round in 0..rounds {
++        for j in 0..n {
++            let k = (round + j) % n;
++            let start = clock();
++            // SAFETY: the tables of the images and the libraries above.
++            let reply = unsafe { calls(forms[k].1, std::slice::from_ref(&forms[k].2))? };
++            times[k].push(clock() - start);
++            answers[k] = reply.join("");
++        }
++    }
++    for k in 1..n {
++        if forms[k].2 == forms[0].2 && answers[k] != answers[0] {
++            return Err(format!("the forms answer differently: {} {} against {} {}", forms[0].0, answers[0], forms[k].0, answers[k]));
++        }
++    }
++    let min = |v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min);
++    let max = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
++    let what = if cfg!(unix) { "thread processor time" } else { "wall time" };
++    let mut out = format!("{rounds} rounds of {input_text}, order rotating, {what}");
++    for k in 0..n {
++        let spread = (max(&times[k]) - min(&times[k])) / median(&times[k]) * 100.0;
++        out += &format!(
++            " :: {} ({}{}): median {:.3} ms min {:.3} max {:.3} spread {:.1}% ratio {:.3} (of minimums {:.3}, paired {:.3})",
++            forms[k].0,
++            forms[k].3,
++            if forms[k].2 == forms[0].2 { String::new() } else { format!(", input {:?}", forms[k].2) },
++            median(&times[k]),
++            min(&times[k]),
++            max(&times[k]),
++            spread,
++            median(&times[k]) / median(&times[0]),
++            min(&times[k]) / min(&times[0]),
++            // Each round calls every form once: the median over the rounds of this form's time
++            // over the first form's time in the same round (a slow drift of the machine cancels).
++            median(&times[k].iter().zip(&times[0]).map(|(t, first)| t / first).collect::<Vec<_>>()),
++        );
++    }
++    if !refused.is_empty() {
++        out += &format!(" :: REFUSED {}", refused.join(" | "));
++    }
++    Ok(format!("{out} :: answer {}", answers[0]))
++}
++// ---- r9/Q end ----
++
+ // ---- r8/J begin: the C objects against the C library form, by what equality can mean ----
+ /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
+ fn numbers(reply: &str) -> Result<Vec<f32>, String> {
+diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
+index 885350b..37a92cf 100644
+--- a/win/host/src/cfront.rs
++++ b/win/host/src/cfront.rs
+@@ -1,19 +1,44 @@
+-//! goofi's C front: this program by the file name `goofi-cc` or `goofi-c++` (a hard link of the
+-//! signed host), which cargo's `cc` crate starts as CC and CXX. A name and not an argument: the
+-//! `cc` crate starts CC's program alone to learn the compiler family. It only compiles (`-c`,
+-//! `-E`, `-S` and the version probes); a step that links is refused, because the loader links
+-//! objects in memory.
++//! goofi's C front: this program by the file name `goofi-cc`, `goofi-c++` or `goofi-ar` (a hard
++//! link of the signed host), which cargo's `cc` crate starts as CC, CXX and AR. A name and not an
++//! argument: the `cc` crate starts CC's program alone to learn the compiler family. It only
++//! compiles (`-c`, `-E`, `-S` and the probes of a compiler); a step that links is refused,
++//! because the loader links objects in memory.
+ //!
+-//! One rule on every OS: the bundled zig (`zig cc`: clang with the headers of every target it
+-//! carries). The front reads no compiler of the machine, so the code and the bits of a node do
+-//! not depend on what the user has installed. `OBJHOST_CC_ZIG`: the zig program.
+-//! `OBJHOST_CC_LOG`: a file that gets one line per call.
++//! r17/C: one rule on every OS: the front answers a call from the INDEX of the release
++//! (`OBJHOST_CC_INDEX`). The release made each answer with the system's own C compiler (`cl.exe`
++//! on Windows, `cc` on Linux and macOS: what `main` compiles C code with today), through this
++//! same front with `OBJHOST_CC_RECORD` set. An answer is what the compiler gave: its exit code,
++//! its two streams and the file it wrote. So the C objects of a node are the objects of the
++//! system's compiler, and the user's PC needs no compiler for them. The front has no dialect: a
++//! call is its arguments, and the probes with which the `cc` crate learns the compiler family are
++//! calls of the index like any other.
++//!
++//! The key of a call (`Call`): the target, the driver, the working directory, every argument and
++//! the variables through which a compiler takes flags (`KEYED`), with the bytes of each file that
++//! an argument names in place of its path. The paths of the machine are replaced by the roots
++//! cargo gives (`Roots`): the package directory and `OUT_DIR`. The file an argument names as the
++//! output is not in the key. Behind a key the index holds, for each answer, what the compile
++//! read (`Seen`): each file of the roots with its hash, and each place before it on the search
++//! path where no file was. An answer is given only when every one of them is the same on this
++//! machine. A file the compile read outside the roots is a file of the release's compiler; a
++//! call that read any other file is not stored.
+ //!
+-//! zig reads `-target` as its own target query and refuses the LLVM triple that the `cc` crate
+-//! gives, so the front maps the triple (`SYSTEMS`, `ARCHS`: data, the one thing that differs by
+-//! target). The flags are one list for every target (`FLAGS`).
++//! A call the index does not hold (`OBJHOST_CC_MISS`):
++//!   refuse  (default) the build ends with a text that names the package and the cause
++//!   system  the system's own compiler of this machine compiles it, when the machine has one
++//!   zig     the bundled zig (`OBJHOST_CC_ZIG`), for a whole package: every call of it goes to
++//!           zig, the family probes too, so its calls have zig's form. That is a package the
++//!           index does not know. A package the index knows makes its calls in the form of the
++//!           system's compiler, which zig does not take (gcc's `-march=x86-64`, every flag of
++//!           `cl.exe`): a miss in it is refused, and with `OBJHOST_CC_RETRY` (a directory) the
++//!           front writes the package's name there. The caller builds again, and a package
++//!           named there goes to zig from its first call.
++//! `OBJHOST_CC_LOG`: a file that gets one line per call.
+ 
+-use std::path::PathBuf;
++use std::collections::BTreeSet;
++use std::ffi::OsString;
++use std::io::Write;
++use std::path::{Component, Path, PathBuf};
+ use std::process::Command;
+ 
+ /// One system of the node path. zig's name selects the header set that zig carries for it.
+@@ -30,12 +55,44 @@ struct System {
+     /// headers and no Microsoft headers, so the objects have the gnu ABI, which differs from
+     /// the MSVC ABI only in `long double` on x86-64.
+     zig: &'static str,
++    /// The system's own C compiler.
++    own: Own,
++}
++
++/// The system's own C compiler: how the front asks it which files a compile read, and what it
++/// always gets.
++struct Own {
++    /// The flags that make it write the files a compile read; the file's path follows.
++    seen: &'static [&'static str],
++    /// The reader of that file: the paths in it.
++    read: fn(&str) -> Vec<String>,
++    /// What it gets before the caller's arguments.
++    /// `cl.exe`: `/Zl`, because its objects name their C runtime libraries for a linker
++    /// (`/DEFAULTLIB:LIBCMT`), and the loader refuses a linker directive; the C names of the
++    /// object bind from the runtime library. `/D_NO_CRT_STDIO_INLINE`, because the `printf`
++    /// family of the Windows SDK is inline code over a static of an inline function, a name no
++    /// object defines for the loader; with the define they are calls by name.
++    always: &'static [&'static str],
++    /// Its command lines have GNU's form (`-c` writes `name.o`, `-v` prints the search list).
++    gnu: bool,
+ }
+ 
+ const SYSTEMS: &[System] = &[
+-    System { os: "linux", triple: "unknown-linux-gnu", oldest: None, zig: "linux-gnu" },
+-    System { os: "macos", triple: "apple-darwin", oldest: Some(("apple-macosx", "-mmacosx-version-min=")), zig: "macos" },
+-    System { os: "windows", triple: "pc-windows-msvc", oldest: None, zig: "windows-gnu" },
++    System { os: "linux", triple: "unknown-linux-gnu", oldest: None, zig: "linux-gnu", own: Own { seen: &["-MD", "-MF"], read: make_rule, always: &[], gnu: true } },
++    System {
++        os: "macos",
++        triple: "apple-darwin",
++        oldest: Some(("apple-macosx", "-mmacosx-version-min=")),
++        zig: "macos",
++        own: Own { seen: &["-MD", "-MF"], read: make_rule, always: &[], gnu: true },
++    },
++    System {
++        os: "windows",
++        triple: "pc-windows-msvc",
++        oldest: None,
++        zig: "windows-gnu",
++        own: Own { seen: &["/sourceDependencies"], read: json_includes, always: &["/Zl", "/D_NO_CRT_STDIO_INLINE"], gnu: false },
++    },
+ ];
+ 
+ /// A processor in a compiler triple, and zig's name for it.
+@@ -53,24 +110,591 @@ const ARCHS: &[(&str, &str)] = &[("x86_64", "x86_64"), ("aarch64", "aarch64"), (
+ ///   win, and a COFF object still names a temporary file whose path differs in each build.
+ const FLAGS: &[&str] = &["-Wno-error=date-time", "-fno-sanitize=undefined", "-fno-stack-protector", "-s"];
+ 
+-/// The driver (`cc` or `c++`) when this program was started as the C front.
++/// The variables through which a compiler takes flags or search paths that no argument shows.
++/// Their values are in the key of a call.
++const KEYED: &[&str] = &["CL", "_CL_", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "MACOSX_DEPLOYMENT_TARGET", "SOURCE_DATE_EPOCH"];
++
++/// The arguments that make a call a compile step or a probe: no link.
++const NO_LINK: &[&str] = &["-c", "/c", "-E", "/E", "-EP", "/EP", "-P", "/P", "-S", "--version", "-v", "-dumpversion", "-dumpmachine", "-###", "-?", "/?", "-M", "-MM"];
++
++/// The role (`cc`, `c++` or `ar`) when this program was started as the C front.
+ pub fn called_as() -> Option<&'static str> {
+     let first = PathBuf::from(std::env::args_os().next()?);
+     match first.file_stem()?.to_str()? {
+         "goofi-cc" => Some("cc"),
+         "goofi-c++" => Some("c++"),
++        "goofi-ar" => Some("ar"),
+         _ => None,
+     }
+ }
+ 
+-/// Run one compile step. The answer is the compiler's exit code.
++/// Run one step. The answer is the exit code.
+ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+-    let compiles = rest.iter().any(|a| matches!(a.as_str(), "-c" | "-E" | "-S" | "--version" | "-v" | "-dumpversion" | "-dumpmachine" | "-###"));
+-    if !compiles {
++    if driver == "ar" {
++        return archive(rest);
++    }
++    if !rest.iter().any(|a| NO_LINK.contains(&a.as_str())) {
+         return Err(format!("goofi cc: refused: a step that links ({}); the loader links objects in memory", rest.join(" ")));
+     }
++    let target = Target::of(rest)?;
++    let package = package();
++    let miss = env("OBJHOST_CC_MISS").unwrap_or_else(|| "refuse".into());
++    if !matches!(miss.as_str(), "refuse" | "system" | "zig") {
++        return Err(format!("goofi cc: OBJHOST_CC_MISS={miss}: not refuse, system or zig"));
++    }
++    let Some(index) = env("OBJHOST_CC_INDEX").map(|dir| Index { dir: PathBuf::from(dir).join(target.name()) }) else {
++        // No index: the miss rule answers every call.
++        return match miss.as_str() {
++            "zig" => zig(driver, rest, "no index"),
++            "system" => compile(driver, rest, &target, None).map(|answer| answer.give(None)),
++            _ => Err("goofi cc: OBJHOST_CC_INDEX names no index".into()),
++        };
++    };
++    let record = env("OBJHOST_CC_RECORD").is_some();
++    let known = index.dir.join("packages").join(&package).is_file();
++    let again = env("OBJHOST_CC_RETRY").map(|dir| PathBuf::from(dir).join(&package));
++    if !record && miss == "zig" && (!known || again.as_ref().is_some_and(|mark| mark.is_file())) {
++        // The family probes go to zig too, so that the calls of this package have zig's form.
++        return zig(driver, rest, &format!("the index does not hold {package}"));
++    }
++    let call = Call::read(driver, rest, &target)?;
++    let why = match index.find(&call) {
++        Ok(answer) => {
++            log(&format!("hit {} {package} {}", call.key, call.shown()));
++            return Ok(answer.give(call.output.as_deref()));
++        }
++        Err(why) => why,
++    };
++    if record {
++        let answer = compile(driver, rest, &target, Some((&call, &index)))?;
++        if !known {
++            index.put(&index.dir.join("packages").join(&package), package.as_bytes())?;
++        }
++        return Ok(answer.give(None));
++    }
++    let text = format!("goofi cc: the index of this release does not hold this call of {package} ({}): {why}", call.shown());
++    log(&format!("miss {} {package} {} :: {why}", call.key, call.shown()));
++    if let Some(path) = env("OBJHOST_CC_LOG") {
++        // What the key is made of, so that a person can compare it with the release's call.
++        let _ = std::fs::write(format!("{path}.{}.miss", call.key), &call.text);
++    }
++    match miss.as_str() {
++        "system" => compile(driver, rest, &target, None).map(|answer| answer.give(None)).map_err(|e| format!("{text}; {e}")),
++        // The calls of this package have the form of the system's compiler, which zig does not
++        // take: the package goes to zig from its first call, in a build after this one.
++        "zig" => match again {
++            Some(mark) => {
++                std::fs::create_dir_all(mark.parent().unwrap_or(Path::new("."))).and_then(|()| std::fs::write(&mark, &text)).map_err(|e| format!("goofi cc: {}: {e}", mark.display()))?;
++                Err(format!("{text}; the next build compiles {package} with the bundled compiler"))
++            }
++            None => Err(format!("{text}; the bundled compiler takes a package from its first call only")),
++        },
++        _ => Err(text),
++    }
++}
++
++/// The package whose build script made the call, as the index names it: `zstd-sys-2.2.0`.
++fn package() -> String {
++    format!("{}-{}", env("CARGO_PKG_NAME").unwrap_or_else(|| "no-package".into()), env("CARGO_PKG_VERSION").unwrap_or_default())
++}
++
++// ---- the call and its key ----
++
++/// The paths of the machine that a call may name, and the names that replace them in a key:
++/// cargo gives both to a build script, and the front runs in its environment.
++struct Roots(Vec<(String, &'static str)>);
++
++impl Roots {
++    fn of_environment() -> Roots {
++        let mut roots = Vec::new();
++        for (var, name) in [("OUT_DIR", "{out}"), ("CARGO_MANIFEST_DIR", "{crate}")] {
++            if let Some(dir) = env(var) {
++                roots.push((clean(Path::new(&dir)), name));
++            }
++        }
++        // The directory of the packages beside this one (the registry's source directory): what
++        // a package names of another one.
++        if let Some(beside) = env("CARGO_MANIFEST_DIR").and_then(|dir| Path::new(&dir).parent().map(clean)) {
++            roots.push((beside, "{crates}"));
++        }
++        Roots(roots)
++    }
++
++    /// `text` with each root's path replaced by its name.
++    fn normal(&self, text: &str) -> String {
++        let mut text = text.to_string();
++        for (path, name) in &self.0 {
++            let mut out = String::new();
++            let mut rest = text.as_str();
++            while let Some(at) = find(rest, path) {
++                out.push_str(&rest[..at]);
++                out.push_str(name);
++                rest = &rest[at + path.len()..];
++            }
++            out.push_str(rest);
++            text = out;
++        }
++        text
++    }
++
++    /// The name of a path below a root, or none: a path outside the roots.
++    fn inside(&self, path: &str) -> Option<String> {
++        self.0.iter().find(|(root, _)| below(path, root)).map(|(root, name)| format!("{name}{}", &path[root.len()..]))
++    }
++
++    /// The path of this machine for a name.
++    fn local(&self, named: &str) -> Option<PathBuf> {
++        self.0.iter().find_map(|(root, name)| named.strip_prefix(name).map(|rest| PathBuf::from(format!("{root}{rest}"))))
++    }
++}
++
++/// Whether two paths are one path: Windows compares no case and both separators.
++fn same(a: &str, b: &str) -> bool {
++    if cfg!(windows) {
++        let fold = |c: u8| if c == b'/' { b'\\' } else { c.to_ascii_lowercase() };
++        a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| fold(x) == fold(y))
++    } else {
++        a == b
++    }
++}
++
++/// Whether `path` is below the directory `dir`.
++fn below(path: &str, dir: &str) -> bool {
++    path.get(..dir.len()).is_some_and(|head| same(head, dir)) && path[dir.len()..].starts_with(['/', '\\'])
++}
++
++/// Where `path` starts in `text`.
++fn find(text: &str, path: &str) -> Option<usize> {
++    if path.is_empty() || text.len() < path.len() {
++        return None;
++    }
++    (0..=text.len() - path.len()).find(|at| text.get(*at..at + path.len()).is_some_and(|part| same(part, path)))
++}
++
++/// An absolute path with no `.` and `..`, as text. No link is followed.
++fn clean(path: &Path) -> String {
++    let path = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(path) };
++    let mut out = PathBuf::new();
++    for part in path.components() {
++        match part {
++            Component::CurDir => {}
++            Component::ParentDir => {
++                out.pop();
++            }
++            other => out.push(other),
++        }
++    }
++    out.to_string_lossy().into_owned()
++}
++
++/// One call of the compiler.
++struct Call {
++    roots: Roots,
++    /// What the key is the hash of: one line for each part.
++    text: String,
++    key: String,
++    /// The file the compiler writes.
++    output: Option<PathBuf>,
++    /// The files the arguments name: the sources.
++    sources: Vec<String>,
++    /// The directories the arguments add to the search path.
++    dirs: Vec<String>,
++    /// A step that reads a source (`-c`, `-E`): the compiler says which files it read.
++    reads: bool,
++}
++
++impl Call {
++    fn read(driver: &str, rest: &[String], target: &Target) -> Result<Call, String> {
++        let roots = Roots::of_environment();
++        let mut text = format!("goofi-cc index 1\ntarget {}\ndriver {driver}\ncwd {}\n", target.name(), roots.normal(&clean(Path::new("."))));
++        let (mut output, mut sources, mut dirs) = (None, Vec::new(), Vec::new());
++        let mut it = rest.iter();
++        while let Some(a) = it.next() {
++            // The output is where the answer goes, not a part of the question.
++            if a == "-o" {
++                output = it.next().map(PathBuf::from);
++                text.push_str("output\n");
++            } else if let Some(path) = a.strip_prefix("-Fo").or_else(|| a.strip_prefix("/Fo")).filter(|path| !path.is_empty()) {
++                output = Some(PathBuf::from(path.trim_start_matches(':')));
++                text.push_str("output\n");
++            } else if Path::new(a).is_file() {
++                // A file is its bytes and its kind; the `cc` crate gives a probe file a new name
++                // in each call.
++                let bytes = std::fs::read(a).map_err(|e| format!("goofi cc: {a}: {e}"))?;
++                let kind = Path::new(a).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
++                text.push_str(&format!("file {kind} {}\n", sha256(&bytes)));
++                sources.push(clean(Path::new(a)));
++            } else {
++                if matches!(a.as_str(), "-I" | "/I" | "-isystem" | "-iquote" | "-idirafter") {
++                    dirs.extend(it.clone().next().map(|dir| clean(Path::new(dir))));
++                } else if let Some(dir) = a.strip_prefix("-I").or_else(|| a.strip_prefix("/I")) {
++                    dirs.push(clean(Path::new(dir)));
++                }
++                text.push_str(&format!("arg {}\n", roots.normal(a)));
++            }
++        }
++        for var in KEYED {
++            if let Some(value) = env(var) {
++                text.push_str(&format!("env {var} {}\n", roots.normal(&value)));
++            }
++        }
++        if output.is_none() && rest.iter().any(|a| a == "-c" || a == "/c") {
++            // With no output named a compiler writes the source's name with its own ending.
++            let ending = if target.system.own.gnu { "o" } else { "obj" };
++            output = sources.first().and_then(|s| Path::new(s).file_stem().map(|stem| PathBuf::from(stem).with_extension(ending)));
++        }
++        let reads = !sources.is_empty() && rest.iter().any(|a| matches!(a.as_str(), "-c" | "/c" | "-E" | "/E"));
++        Ok(Call { key: sha256(text.as_bytes()), roots, text, output, sources, dirs, reads })
++    }
++
++    /// The call for a person: the names of its sources, or its arguments.
++    fn shown(&self) -> String {
++        let names: Vec<String> = self.sources.iter().filter_map(|s| Path::new(s).file_name().map(|n| n.to_string_lossy().into_owned())).collect();
++        if names.is_empty() {
++            self.text.lines().filter_map(|l| l.strip_prefix("arg ")).collect::<Vec<_>>().join(" ")
++        } else {
++            names.join(" ")
++        }
++    }
++
++    /// What decides the files a compile reads besides its sources, from the list `read` that
++    /// the compiler gave: each file below a root with its hash, and each place where a file of
++    /// that list would be found before the one that was read, with what is there. A file
++    /// outside the roots must be a file of the compiler (`own`: its directories), else the call
++    /// has no portable answer.
++    fn seen(&self, read: &[String], own: &[String]) -> Result<BTreeSet<Seen>, String> {
++        let mut seen = BTreeSet::new();
++        // Where a quoted include looks first: beside the file that includes. Then the
++        // directories of the arguments. Only a directory of the roots can get a new file.
++        let mut search: Vec<String> = self.sources.iter().chain(read).filter_map(|file| Path::new(file).parent().map(|dir| dir.to_string_lossy().into_owned())).collect();
++        search.extend(self.dirs.iter().cloned());
++        search.retain(|dir| self.roots.inside(&format!("{dir}/")).is_some());
++        search.sort();
++        search.dedup();
++        for file in read {
++            let mine = self.roots.inside(file);
++            // The spellings by which the file can be asked for: its path from each directory
++            // that holds it, of the search or of the compiler.
++            let holders: Vec<&String> = match &mine {
++                Some(named) => {
++                    if !self.sources.iter().any(|s| same(s, file)) {
++                        seen.insert(Seen::File(named.clone(), sha256(&std::fs::read(file).map_err(|e| format!("{file}: {e}"))?)));
++                    }
++                    search.iter().filter(|dir| below(file, dir)).collect()
++                }
++                None => {
++                    let holders: Vec<&String> = own.iter().filter(|dir| below(file, dir)).collect();
++                    if holders.is_empty() {
++                        return Err(format!("it read `{file}`, which is no file of the package and none of the compiler"));
++                    }
++                    holders
++                }
++            };
++            let parts: Vec<String> = Path::new(file).components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
++            for holder in holders {
++                let spelling = &parts[Path::new(holder).components().count().min(parts.len())..];
++                for dir in &search {
++                    let mut at = PathBuf::from(dir);
++                    for (depth, part) in spelling.iter().enumerate() {
++                        at.push(part);
++                        let text = at.to_string_lossy().into_owned();
++                        if same(&text, file) {
++                            break;
++                        }
++                        let Some(named) = self.roots.inside(&text) else { break };
++                        if !at.exists() {
++                            seen.insert(Seen::None(named));
++                            break;
++                        }
++                        if depth + 1 == spelling.len() && at.is_file() {
++                            seen.insert(Seen::File(named, sha256(&std::fs::read(&at).map_err(|e| format!("{text}: {e}"))?)));
++                        }
++                    }
++                }
++            }
++        }
++        Ok(seen)
++    }
++}
++
++/// One fact about the files of the package that an answer depends on.
++#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
++enum Seen {
++    /// The file with this name below a root has this hash.
++    File(String, String),
++    /// No file or directory has this name.
++    None(String),
++}
++
++impl Seen {
++    /// Why the fact does not hold on this machine, or none.
++    fn differs(&self, roots: &Roots) -> Option<String> {
++        match self {
++            Seen::File(named, hash) => match roots.local(named).map(std::fs::read) {
++                Some(Ok(bytes)) if sha256(&bytes) == *hash => None,
++                Some(Ok(_)) => Some(format!("`{named}` is not the file of the release's call")),
++                _ => Some(format!("`{named}`, a file of the release's call, is not here")),
++            },
++            Seen::None(named) => roots.local(named).is_none_or(|path| path.exists()).then(|| format!("`{named}` is new: it is before a file of the release's call on the search path")),
++        }
++    }
++}
++
++// ---- the index ----
++
++/// The index of one target: `calls/<key>` (text: for each answer what the compile read, and
++/// the answer's name), `answers/<name>` (an `Answer`, named by its hash), `packages/<name>`.
++struct Index {
++    dir: PathBuf,
++}
++
++/// What a compiler gave to one call.
++struct Answer {
++    code: i32,
++    stdout: Vec<u8>,
++    stderr: Vec<u8>,
++    /// The file it wrote.
++    output: Option<Vec<u8>>,
++}
++
++impl Answer {
++    /// Give the answer to the caller of this program: the streams, the output file at `output`.
++    /// The exit code is the answer of this function.
++    fn give(&self, output: Option<&Path>) -> i32 {
++        let _ = std::io::stdout().write_all(&self.stdout);
++        let _ = std::io::stderr().write_all(&self.stderr);
++        if let (Some(path), Some(bytes)) = (output, &self.output) {
++            if let Err(e) = std::fs::write(path, bytes) {
++                eprintln!("goofi cc: {}: {e}", path.display());
++                return 1;
++            }
++        }
++        self.code
++    }
++
++    fn bytes(&self) -> Vec<u8> {
++        let output = self.output.as_deref();
++        let mut out = format!("goofi-cc answer 1\n{} {} {} {}\n", self.code, self.stdout.len(), self.stderr.len(), output.map_or(-1, |o| o.len() as i64)).into_bytes();
++        out.extend_from_slice(&self.stdout);
++        out.extend_from_slice(&self.stderr);
++        out.extend_from_slice(output.unwrap_or_default());
++        out
++    }
++
++    fn parse(bytes: &[u8]) -> Option<Answer> {
++        let rest = bytes.strip_prefix(b"goofi-cc answer 1\n")?;
++        let end = rest.iter().position(|b| *b == b'\n')?;
++        let head: Vec<i64> = std::str::from_utf8(&rest[..end]).ok()?.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?;
++        let [code, out, err, file] = head[..] else { return None };
++        let body = &rest[end + 1..];
++        let (out, err) = (usize::try_from(out).ok()?, usize::try_from(err).ok()?);
++        let stdout = body.get(..out)?.to_vec();
++        let stderr = body.get(out..out + err)?.to_vec();
++        let output = match file {
++            -1 => None,
++            n => Some(body.get(out + err..out + err + usize::try_from(n).ok()?)?.to_vec()),
++        };
++        Some(Answer { code: i32::try_from(code).ok()?, stdout, stderr, output })
++    }
++}
++
++impl Index {
++    /// The answer to `call`, or why the index gives none.
++    fn find(&self, call: &Call) -> Result<Answer, String> {
++        let Ok(text) = std::fs::read_to_string(self.dir.join("calls").join(&call.key)) else {
++            return Err("no call of the release has this source, these flags and these defines".into());
++        };
++        let mut why = String::from("the call has no answer");
++        let mut lines = text.lines().filter(|line| !line.starts_with('#')).peekable();
++        while let Some(line) = lines.next() {
++            let name = line.strip_prefix("answer ").ok_or_else(|| format!("the index is damaged at `{line}`"))?;
++            let mut differs = None;
++            while let Some(line) = lines.next_if(|line| !line.starts_with("answer ")) {
++                let fact = match line.split_once('\t') {
++                    Some(("file", rest)) => rest.split_once('\t').map(|(named, hash)| Seen::File(named.to_string(), hash.to_string())),
++                    Some(("none", named)) => Some(Seen::None(named.to_string())),
++                    _ => None,
++                };
++                let fact = fact.ok_or_else(|| format!("the index is damaged at `{line}`"))?;
++                if differs.is_none() {
++                    differs = fact.differs(&call.roots);
++                }
++            }
++            if let Some(differs) = differs {
++                why = differs;
++                continue;
++            }
++            let bytes = std::fs::read(self.dir.join("answers").join(name)).map_err(|e| format!("the index has no answer {name}: {e}"))?;
++            // An answer is named by its hash: a file that changed is not given.
++            if sha256(&bytes) != name {
++                return Err(format!("the answer {name} of the index is damaged"));
++            }
++            return Answer::parse(&bytes).ok_or_else(|| format!("the answer {name} of the index is damaged"));
++        }
++        Err(why)
++    }
++
++    /// Write a file of the index whole: beside its place, then renamed in.
++    fn put(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
++        let dir = path.parent().ok_or("goofi cc: an index path with no directory")?;
++        std::fs::create_dir_all(dir).map_err(|e| format!("goofi cc: {}: {e}", dir.display()))?;
++        let beside = dir.join(format!(".{}.{}", std::process::id(), path.file_name().unwrap_or_default().to_string_lossy()));
++        std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, path)).map_err(|e| format!("goofi cc: {}: {e}", path.display()))
++    }
++
++    /// Add an answer of the system's compiler to `call`.
++    fn store(&self, call: &Call, seen: &BTreeSet<Seen>, answer: &Answer) -> Result<(), String> {
++        let bytes = answer.bytes();
++        let name = sha256(&bytes);
++        self.put(&self.dir.join("answers").join(&name), &bytes)?;
++        let path = self.dir.join("calls").join(&call.key);
++        let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| call.text.lines().map(|l| format!("# {l}\n")).collect());
++        text.push_str(&format!("answer {name}\n"));
++        for fact in seen {
++            match fact {
++                Seen::File(named, hash) => text.push_str(&format!("file\t{named}\t{hash}\n")),
++                Seen::None(named) => text.push_str(&format!("none\t{named}\n")),
++            }
++        }
++        self.put(&path, text.as_bytes())
++    }
++}
++
++// ---- the system's own compiler ----
++
++/// The system's own compiler for `driver`, and the environment it needs.
++#[cfg(windows)]
++fn own_program(_driver: &str, target: &Target) -> Option<(PathBuf, Vec<(OsString, OsString)>)> {
++    // As cargo's `cc` crate finds it: the developer prompt, else the newest Visual Studio.
++    let tool = find_msvc_tools::find_tool(&target.name(), "cl.exe")?;
++    Some((tool.path().to_path_buf(), tool.env().into_iter().cloned().collect()))
++}
++
++#[cfg(not(windows))]
++fn own_program(driver: &str, _target: &Target) -> Option<(PathBuf, Vec<(OsString, OsString)>)> {
++    // macOS without the developer tools: `/usr/bin/cc` is a stub that asks the user to install.
++    if cfg!(target_os = "macos") && !Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success() && Path::new(String::from_utf8_lossy(&o.stdout).trim()).is_dir()) {
++        return None;
++    }
++    let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
++    let program = std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(driver)).find(|p| p.is_file() && p.canonicalize().ok() != me)?;
++    Some((program, Vec::new()))
++}
++
++/// The directories of the compiler's own files: its headers and those of the system.
++fn own_dirs(program: &Path, vars: &[(OsString, OsString)], target: &Target) -> Vec<String> {
++    if !target.system.own.gnu {
++        return vars.iter().filter(|(name, _)| name.eq_ignore_ascii_case("INCLUDE")).flat_map(|(_, value)| std::env::split_paths(value).collect::<Vec<_>>()).map(|dir| clean(&dir)).collect();
++    }
++    // gcc and clang print their search list with `-v`.
++    let empty = if cfg!(windows) { "NUL" } else { "/dev/null" };
++    let Ok(out) = Command::new(program).envs(vars.iter().cloned()).args(["-x", "c", "-E", "-v", empty]).output() else { return Vec::new() };
++    let text = String::from_utf8_lossy(&out.stderr);
++    let list = text.split("search starts here:").skip(1).flat_map(|part| part.split("End of search list.").next().unwrap_or_default().lines());
++    list.map(|line| line.trim().trim_end_matches(" (framework directory)")).filter(|line| line.starts_with('/')).map(|dir| clean(Path::new(dir))).collect()
++}
++
++/// Compile with the system's own compiler. With `record`, the answer goes into the index.
++fn compile(driver: &str, rest: &[String], target: &Target, record: Option<(&Call, &Index)>) -> Result<Answer, String> {
++    let (program, vars) = own_program(driver, target).ok_or_else(|| format!("this machine has no C compiler of its system for {}", target.name()))?;
++    let own = &target.system.own;
++    let mut command = Command::new(&program);
++    command.envs(vars.iter().cloned()).args(own.always);
++    let list = record.filter(|(call, _)| call.reads).map(|(call, _)| std::env::temp_dir().join(format!("goofi-cc-{}-{}.seen", std::process::id(), &call.key[..16])));
++    if let Some(list) = &list {
++        command.args(own.seen).arg(list);
++    }
++    let out = command.args(rest).output().map_err(|e| format!("goofi cc: {}: {e}", program.display()))?;
++    let mut answer = Answer { code: out.status.code().unwrap_or(1), stdout: out.stdout, stderr: out.stderr, output: None };
++    let Some((call, index)) = record else {
++        log(&format!("system {}", program.display()));
++        return Ok(answer);
++    };
++    // The caller has the file where it asked for it; the index gets its bytes.
++    answer.output = call.output.as_ref().filter(|_| answer.code == 0).and_then(|path| std::fs::read(path).ok());
++    let read: Vec<String> = match &list {
++        Some(list) => {
++            let text = std::fs::read_to_string(list).unwrap_or_default();
++            let _ = std::fs::remove_file(list);
++            (own.read)(&text).iter().map(|file| clean(Path::new(file))).collect()
++        }
++        None => Vec::new(),
++    };
++    // A compile that worked and named no file it read: only a source that includes nothing
++    // needs no list.
++    let silent = call.reads && answer.code == 0 && read.is_empty();
++    let includes = || call.sources.iter().any(|s| std::fs::read(s).is_ok_and(|bytes| bytes.windows(7).any(|w| w == b"include")));
++    let seen = if silent && includes() { Err("the compiler did not say which files it read".to_string()) } else { call.seen(&read, &own_dirs(&program, &vars, target)) };
++    match seen {
++        Ok(seen) => {
++            index.store(call, &seen, &answer)?;
++            if !index.dir.join("compiler").is_file() {
++                index.put(&index.dir.join("compiler"), format!("{}\n{}\n", program.display(), own.always.join(" ")).as_bytes())?;
++            }
++            let (files, none) = (seen.iter().filter(|s| matches!(s, Seen::File(..))).count(), seen.iter().filter(|s| matches!(s, Seen::None(_))).count());
++            log(&format!("record {} {} {} :: {files} files of the package, {none} places with none, {} bytes", call.key, package(), call.shown(), answer.output.as_ref().map_or(0, Vec::len)));
++        }
++        Err(why) => log(&format!("unportable {} {} {} :: {why}", call.key, package(), call.shown())),
++    }
++    Ok(answer)
++}
++
++/// The paths of a rule that gcc and clang write with `-MD`: `target: file file \` and so on.
++fn make_rule(text: &str) -> Vec<String> {
++    let mut words = Vec::new();
++    let mut word = String::new();
++    let mut chars = text.chars().peekable();
++    while let Some(c) = chars.next() {
++        match c {
++            // A space or a `#` in a name has a `\` before it; a `\` at a line's end joins lines.
++            '\\' if chars.peek().is_some_and(|n| matches!(n, ' ' | '#' | '\\')) => word.extend(chars.next()),
++            '\\' if chars.peek().is_some_and(|n| matches!(n, '\n' | '\r')) => {}
++            '$' if chars.peek() == Some(&'$') => word.extend(chars.next()),
++            c if c.is_whitespace() => words.extend((!word.is_empty()).then(|| std::mem::take(&mut word))),
++            c => word.push(c),
++        }
++    }
++    words.extend((!word.is_empty()).then_some(word));
++    // The first word is the target (`name.o:`).
++    words.into_iter().skip_while(|w| !w.ends_with(':')).skip(1).collect()
++}
++
++/// The paths of the list `Includes` in the file that `cl.exe` writes with `/sourceDependencies`.
++fn json_includes(text: &str) -> Vec<String> {
++    let Some(list) = text.split("\"Includes\"").nth(1).and_then(|rest| rest.split_once('[')).map(|(_, rest)| rest) else { return Vec::new() };
++    let mut out = Vec::new();
++    let mut chars = list.chars();
++    while let Some(c) = chars.next() {
++        match c {
++            ']' => break,
++            '"' => {
++                let mut word = String::new();
++                while let Some(c) = chars.next() {
++                    match c {
++                        '"' => break,
++                        '\\' => match chars.next() {
++                            Some('u') => word.extend(u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok().and_then(char::from_u32)),
++                            Some('n') => word.push('\n'),
++                            Some('t') => word.push('\t'),
++                            other => word.extend(other),
++                        },
++                        c => word.push(c),
++                    }
++                }
++                out.push(word);
++            }
++            _ => {}
++        }
++    }
++    out
++}
++
++// ---- zig ----
++
++/// Compile with the bundled zig: its exit code.
++fn zig(driver: &str, rest: &[String], why: &str) -> Result<i32, String> {
+     let zig = env("OBJHOST_CC_ZIG").ok_or("goofi cc: OBJHOST_CC_ZIG names no zig program")?;
+-    log(&format!("zig {zig}"));
++    log(&format!("zig {zig} :: {why}"));
+     let mut argv = vec![driver.to_string()];
+     argv.extend(zig_args(rest)?);
+     let status = Command::new(&zig).args(&argv).status().map_err(|e| format!("goofi cc: {zig}: {e}"))?;
+@@ -80,28 +704,19 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+ /// The arguments for zig: `FLAGS`, one target, then the caller's arguments. zig always gets a
+ /// target: with none it looks for a system `cc` to find the native C library.
+ fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
+-    let mut target = Target::host()?;
+-    let mut oldest = None;
+-    let mut args = Vec::new();
++    let target = Target::of(rest)?;
 +    let mut out: Vec<String> = FLAGS.iter().map(|f| f.to_string()).collect();
 +    out.extend(["-target".to_string(), target.zig()]);
-+    out.extend(args);
+     for a in rest {
+-        if let Some(triple) = a.strip_prefix("--target=") {
+-            target = Target::parse(triple).ok_or_else(|| format!("goofi cc: no header set for --target={triple}"))?;
+-        } else if let Some(version) = SYSTEMS.iter().filter_map(|system| system.oldest).find_map(|(_, flag)| a.strip_prefix(flag)) {
+-            oldest = Some(version);
++        if a.starts_with("--target=") || SYSTEMS.iter().filter_map(|system| system.oldest).any(|(_, flag)| a.starts_with(flag)) {
++            // In zig's target.
+         } else if a == "/source-charset:utf-8" {
+             // A cl.exe flag that build scripts add for MSVC targets, in clang's spelling.
+-            args.push("-finput-charset=UTF-8".to_string());
++            out.push("-finput-charset=UTF-8".to_string());
+         } else {
+-            args.push(a.clone());
++            out.push(a.clone());
+         }
+     }
+-    // A version in the triple wins over the flag, as in clang.
+-    if let (None, Some(_), Some(version)) = (target.version, target.system.oldest, oldest) {
+-        target.version = Some(numbered(version).ok_or_else(|| format!("goofi cc: `{version}` is not an OS version"))?);
+-    }
+-    let mut out: Vec<String> = FLAGS.iter().map(|f| f.to_string()).collect();
+-    out.extend(["-target".to_string(), target.zig()]);
+-    out.extend(args);
      Ok(out)
  }
  
--/// Whether macOS has its developer tools: `xcode-select -p` names a directory that exists.
--fn developer_tools() -> bool {
--    Command::new("/usr/bin/xcode-select").arg("-p").output().is_ok_and(|o| o.status.success() && Path::new(String::from_utf8_lossy(&o.stdout).trim()).is_dir())
-+/// What one call compiles for.
-+struct Target<'a> {
-+    arch: &'static str,
-+    system: &'static System,
-+    /// The oldest OS the code runs on; with none, zig's own choice.
-+    version: Option<&'a str>,
+@@ -109,11 +724,29 @@ fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
+ struct Target<'a> {
+     arch: &'static str,
+     system: &'static System,
+-    /// The oldest OS the code runs on; with none, zig's own choice.
++    /// The oldest OS the code runs on; with none, the compiler's own choice.
+     version: Option<&'a str>,
+ }
+ 
+ impl<'a> Target<'a> {
++    /// The target of a call: its `--target`, else the machine this program runs on, with the
++    /// oldest OS that a flag names. A version in the triple wins over the flag, as in clang.
++    fn of(rest: &'a [String]) -> Result<Target<'a>, String> {
++        let mut target = Target::host()?;
++        let mut oldest = None;
++        for a in rest {
++            if let Some(triple) = a.strip_prefix("--target=") {
++                target = Target::parse(triple).ok_or_else(|| format!("goofi cc: no header set for --target={triple}"))?;
++            } else if let Some(version) = SYSTEMS.iter().filter_map(|system| system.oldest).find_map(|(_, flag)| a.strip_prefix(flag)) {
++                oldest = Some(version);
++            }
++        }
++        if let (None, Some(_), Some(version)) = (target.version, target.system.oldest, oldest) {
++            target.version = Some(numbered(version).ok_or_else(|| format!("goofi cc: `{version}` is not an OS version"))?);
++        }
++        Ok(target)
++    }
++
+     /// A compiler triple: `arm64-apple-macosx11.0`, `x86_64-pc-windows-msvc`.
+     fn parse(triple: &'a str) -> Option<Target<'a>> {
+         let (arch, rest) = triple.split_once('-')?;
+@@ -145,6 +778,11 @@ impl<'a> Target<'a> {
+             None => format!("{}-{}", self.arch, self.system.zig),
+         }
+     }
++
++    /// The name of the target's part of an index: `x86_64-pc-windows-msvc`.
++    fn name(&self) -> String {
++        format!("{}-{}", self.arch, self.system.triple)
++    }
+ }
+ 
+ /// `version` when it is digits in parts with dots between: `11.0`.
+@@ -152,16 +790,192 @@ fn numbered(version: &str) -> Option<&str> {
+     version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then_some(version)
+ }
+ 
++// ---- the archiver ----
++
++/// `goofi-ar`: put object files into an archive, as `ar cq <archive> <file>...` and as
++/// `lib -out:<archive> <file>...` ask. rustc reads the members out of the archive into the rlib,
++/// so the archive needs no symbol table (`ar s` does nothing).
++fn archive(rest: &[String]) -> Result<i32, String> {
++    let named = rest.iter().find_map(|a| ["-out:", "/out:", "-OUT:", "/OUT:"].iter().find_map(|flag| a.strip_prefix(flag)));
++    let (to, files): (&str, Vec<&String>) = match named {
++        // `lib`: every argument that is no flag is a file.
++        Some(to) => (to, rest.iter().filter(|a| !a.starts_with('-') && (!a.starts_with('/') || Path::new(a).is_file())).collect()),
++        None => {
++            let (mode, rest) = rest.split_first().ok_or("goofi ar: no arguments")?;
++            if !mode.contains(['q', 'r']) {
++                return Ok(0);
++            }
++            let (to, files) = rest.split_first().ok_or("goofi ar: no archive named")?;
++            (to.as_str(), files.iter().collect())
++        }
++    };
++    let mut members: Vec<(String, Vec<u8>)> = match std::fs::read(to) {
++        Ok(bytes) => members(&bytes).ok_or_else(|| format!("goofi ar: {to} is not an archive"))?,
++        Err(_) => Vec::new(),
++    };
++    for file in files {
++        if Path::new(file) == Path::new(to) {
++            // `lib` names the archive it adds to among its inputs.
++            continue;
++        }
++        let name = Path::new(file).file_name().ok_or_else(|| format!("goofi ar: {file} has no name"))?.to_string_lossy().into_owned();
++        members.push((name, std::fs::read(file).map_err(|e| format!("goofi ar: {file}: {e}"))?));
++    }
++    std::fs::write(to, archived(&members)).map_err(|e| format!("goofi ar: {to}: {e}"))?;
++    log(&format!("ar {to} :: {} members", members.len()));
++    Ok(0)
 +}
 +
-+impl<'a> Target<'a> {
-+    /// A compiler triple: `arm64-apple-macosx11.0`, `x86_64-pc-windows-msvc`.
-+    fn parse(triple: &'a str) -> Option<Target<'a>> {
-+        let (arch, rest) = triple.split_once('-')?;
-+        let arch = ARCHS.iter().find(|(name, _)| *name == arch)?.1;
-+        SYSTEMS.iter().find_map(|system| {
-+            let version = match system.oldest.and_then(|(part, _)| rest.strip_prefix(part)) {
-+                Some("") => None,
-+                Some(version) => Some(numbered(version)?),
-+                None if rest == system.triple => None,
-+                None => return None,
-+            };
-+            Some(Target { arch, system, version })
++/// An archive in the GNU form: a table of the long names, then each member.
++fn archived(members: &[(String, Vec<u8>)]) -> Vec<u8> {
++    fn member(out: &mut Vec<u8>, name: &str, bytes: &[u8]) {
++        out.extend_from_slice(format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 644, bytes.len()).as_bytes());
++        out.extend_from_slice(bytes);
++        if bytes.len() % 2 == 1 {
++            out.push(b'\n');
++        }
++    }
++    let mut long = String::new();
++    let names: Vec<String> = members
++        .iter()
++        .map(|(name, _)| {
++            if name.len() < 16 && !name.contains(' ') {
++                format!("{name}/")
++            } else {
++                long.push_str(&format!("{name}/\n"));
++                format!("/{}", long.len() - name.len() - 2)
++            }
 +        })
++        .collect();
++    let mut out = b"!<arch>\n".to_vec();
++    if !long.is_empty() {
++        member(&mut out, "//", long.as_bytes());
 +    }
++    for (name, (_, bytes)) in names.iter().zip(members) {
++        member(&mut out, name, bytes);
++    }
++    out
++}
 +
-+    /// The machine this program runs on: what a call with no `--target` compiles for.
-+    fn host() -> Result<Target<'a>, String> {
-+        let (arch, os) = (std::env::consts::ARCH, std::env::consts::OS);
-+        match (ARCHS.iter().find(|(name, _)| *name == arch), SYSTEMS.iter().find(|system| system.os == os)) {
-+            (Some((_, arch)), Some(system)) => Ok(Target { arch, system, version: None }),
-+            _ => Err(format!("goofi cc: no header set for this machine ({arch}-{os})")),
++/// The members of an archive in the GNU form; a symbol table is no member.
++fn members(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
++    let mut rest = bytes.strip_prefix(b"!<arch>\n")?;
++    let (mut long, mut out) = (String::new(), Vec::new());
++    while !rest.is_empty() {
++        let head = std::str::from_utf8(rest.get(..60)?).ok()?;
++        let size: usize = head[48..58].trim().parse().ok()?;
++        let body = rest.get(60..60 + size)?;
++        let name = head[..16].trim_end();
++        if name == "//" {
++            long = String::from_utf8(body.to_vec()).ok()?;
++        } else if let Some(at) = name.strip_prefix('/').and_then(|at| at.parse::<usize>().ok()) {
++            out.push((long.get(at..)?.split("/\n").next()?.to_string(), body.to_vec()));
++        } else if !matches!(name, "/" | "/SYM64/") {
++            out.push((name.strip_suffix('/')?.to_string(), body.to_vec()));
 +        }
++        rest = rest.get(60 + size + size % 2..).unwrap_or_default();
 +    }
++    Some(out)
++}
 +
-+    /// zig's target query: `aarch64-macos.11.0`, `x86_64-windows-gnu`.
-+    fn zig(&self) -> String {
-+        match self.version {
-+            Some(version) => format!("{}-{}.{version}", self.arch, self.system.zig),
-+            None => format!("{}-{}", self.arch, self.system.zig),
-+        }
-+    }
- }
- 
--/// The first `name` program on PATH that is not this program.
--fn on_path(name: &str) -> Option<PathBuf> {
--    let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
--    let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
--    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&file)).find(|p| p.is_file() && p.canonicalize().ok() != me)
-+/// `version` when it is digits in parts with dots between: `11.0`.
-+fn numbered(version: &str) -> Option<&str> {
-+    version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then_some(version)
- }
- 
++// ---- small things ----
++
  fn env(name: &str) -> Option<String> {
+     std::env::var(name).ok().filter(|v| !v.is_empty())
+ }
+ 
+ fn log(line: &str) {
+     if let Some(path) = env("OBJHOST_CC_LOG") {
+-        use std::io::Write;
+         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+             // One write for the line: calls of parallel builds append to one file.
+             let _ = f.write_all(format!("{line}\n").as_bytes());
+         }
+     }
+ }
++
++/// SHA-256 of `bytes`, in hexadecimal (FIPS 180-4).
++fn sha256(bytes: &[u8]) -> String {
++    const K: [u32; 64] = [
++        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++    ];
++    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
++    // The message, one `1` bit, zeros up to 8 bytes before a block's end, the length in bits.
++    let mut padded = bytes.to_vec();
++    padded.push(0x80);
++    padded.resize((padded.len() + 8).div_ceil(64) * 64 - 8, 0);
++    padded.extend_from_slice(&(bytes.len() as u64 * 8).to_be_bytes());
++    for block in padded.chunks_exact(64) {
++        let mut w = [0u32; 64];
++        for (word, four) in w.iter_mut().zip(block.chunks_exact(4)) {
++            *word = u32::from_be_bytes(four.try_into().unwrap());
++        }
++        for i in 16..64 {
++            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
++            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
++            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
++        }
++        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
++        for (k, w) in K.iter().zip(w) {
++            let t1 = hh.wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)).wrapping_add((e & f) ^ (!e & g)).wrapping_add(*k).wrapping_add(w);
++            let t2 = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)).wrapping_add((a & b) ^ (a & c) ^ (b & c));
++            (hh, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(t1), c, b, a, t1.wrapping_add(t2));
++        }
++        for (state, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
++            *state = state.wrapping_add(add);
++        }
++    }
++    h.iter().map(|word| format!("{word:08x}")).collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn sha256_of_the_standard_vectors() {
++        assert_eq!(sha256(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
++        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
++        assert_eq!(sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
++        assert_eq!(sha256(&vec![b'a'; 1_000_000]), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
++    }
++
++    #[test]
++    fn the_readers_of_what_a_compile_read() {
++        assert_eq!(make_rule("a.o: /src/a.c /src/a\\ b.h \\\n  /usr/include/stdio.h\n"), ["/src/a.c", "/src/a b.h", "/usr/include/stdio.h"]);
++        let json = r#"{ "Version": "1.2", "Data": { "Source": "c:\\s\\a.c", "Includes": [ "c:\\s\\a.h", "c:\\program files\\vc\\stdio.h" ], "ImportedModules": [] } }"#;
++        assert_eq!(json_includes(json), ["c:\\s\\a.h", "c:\\program files\\vc\\stdio.h"]);
++        assert_eq!(json_includes("{}"), Vec::<String>::new());
++    }
++
++    #[test]
++    fn an_archive_keeps_its_members() {
++        let members = vec![("a.o".to_string(), vec![1, 2, 3]), ("a-name-of-more-than-sixteen.o".to_string(), vec![4; 10]), ("b.o".to_string(), Vec::new())];
++        let bytes = archived(&members);
++        assert_eq!(super::members(&bytes), Some(members));
++        assert_eq!(super::members(b"not an archive"), None);
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn a_root_replaces_a_path_of_the_machine() {
++        let roots = Roots(vec![("/home/a/out".to_string(), "{out}"), ("/home/a/reg/zstd-sys-2".to_string(), "{crate}")]);
++        assert_eq!(roots.normal("-I/home/a/reg/zstd-sys-2/zstd/lib"), "-I{crate}/zstd/lib");
++        assert_eq!(roots.inside("/home/a/out/x.h").as_deref(), Some("{out}/x.h"));
++        assert_eq!(roots.inside("/home/a/outside/x.h"), None);
++        assert_eq!(roots.inside("/usr/include/stdio.h"), None);
++        assert_eq!(roots.local("{crate}/zstd/lib/zstd.h"), Some(PathBuf::from("/home/a/reg/zstd-sys-2/zstd/lib/zstd.h")));
++    }
++
++    #[test]
++    fn an_answer_is_its_bytes() {
++        for output in [None, Some(vec![7u8; 9])] {
++            let answer = Answer { code: 3, stdout: b"out".to_vec(), stderr: b"warning\n".to_vec(), output };
++            let back = Answer::parse(&answer.bytes()).unwrap();
++            assert_eq!((back.code, back.stdout, back.stderr, back.output), (answer.code, answer.stdout, answer.stderr, answer.output));
++        }
++        assert!(Answer::parse(b"goofi-cc answer 1\n0 5 0 -1\nab").is_none());
++    }
++}
+diff --git a/win/host/src/main.rs b/win/host/src/main.rs
+index 062d36d..f3203a3 100644
+--- a/win/host/src/main.rs
++++ b/win/host/src/main.rs
+@@ -22,9 +22,12 @@
+ //!                                                      dependencies: objects against today's library (cdeps.rs)
+ //!   objhost ccompare <libs> <classes> <rt> <dir> <lib> <input> [bound]  r8/J: how the two forms' numbers
+ //!                                                      compare: BITS, ROUNDING or DIFFERENT (cdeps.rs)
++//!   objhost xbench <libs> <classes> <rt> <input> <rounds> <form>...  r9/Q: many forms of one node,
++//!                                                      their medians and ratios to the first (cdeps.rs)
+ //!   objhost [wrap] <rustc> <args...>                   cargo's RUSTC_WRAPPER: no linker runs (see wrap.rs)
+-//!   goofi-cc|goofi-c++ <compiler arguments>           this program by that file name (a hard link): cargo's
+-//!                                                      CC and CXX, compile only, no link step (cfront.rs)
++//!   goofi-cc|goofi-c++|goofi-ar <arguments>           this program by that file name (a hard link): cargo's
++//!                                                      CC, CXX and AR: an answer of the release's index,
++//!                                                      compile only, no link step (cfront.rs)
+ //!   <a launcher of this program> [args]                a build script: its directory's `goofi-script`
+ //!                                                      names the runtime and the objects (see wrap.rs)
+ //!
+@@ -88,7 +91,7 @@ fn main() {
+         #[cfg(feature = "bench")]
+         ["bench-child", ref rest @ ..] => bench::child(rest),
+         ["wrap", ..] => wrap::run(&args[1..]),
+-        ["cbench" | "ccompare", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
++        ["cbench" | "ccompare" | "xbench", ..] => cdeps::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         ["tag" | "grant" | "trace" | "rss" | "reload" | "again" | "reloads" | "held" | "pool" | "edge" | "edge-run" | "memfd" | "script" | "sys" | "cdylib" | "binds" | "binds-after" | "twice" | "names" | "loadtime" | "libtime" | "loadtwice", ..] => gate::run(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+         _ => Err("usage: objhost obj|goofi <runtime.dll> <node.o|dir> | objhost dll <file.dll> <symbol>".into()),
+     };
+diff --git a/win/rt/src/os/windows.rs b/win/rt/src/os/windows.rs
+index 705b9ef..7e0c6e0 100644
+--- a/win/rt/src/os/windows.rs
++++ b/win/rt/src/os/windows.rs
+@@ -60,6 +60,22 @@ mod c {
+         pub fn __chkstk();
+         #[link_name = "\x01??_7type_info@@6B@"]
+         pub static TYPE_INFO_VTABLE: *const u8;
++        // r9/Q: the stack cookie of MSVC C objects (`/GS`), from the static C runtime.
++        pub static __security_cookie: usize;
++        pub fn __security_check_cookie();
++        pub fn __GSHandlerCheck();
++        pub fn __report_rangecheckfailure();
++    }
++    // r9/Q: the instruction set level that `cl.exe`'s vectorized loops read (x86-64).
++    #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
++    extern "C" {
++        pub static __isa_available: i32;
++    }
++    // r9/Q: the stack cookie calls of `cl.exe`'s Arm64 code, from the static C runtime.
++    #[cfg(all(target_env = "msvc", target_arch = "aarch64"))]
++    extern "C" {
++        pub fn __security_push_cookie();
++        pub fn __security_pop_cookie();
+     }
+     // MinGW: the unwinder of libgcc and its stack probe.
+     #[cfg(target_env = "gnu")]
+@@ -78,6 +94,22 @@ pub fn lend(name: &[u8]) -> *const c_void {
+         b"__chkstk" => c::__chkstk as *const c_void,
+         #[cfg(target_env = "msvc")]
+         b"??_7type_info@@6B@" => std::ptr::addr_of!(c::TYPE_INFO_VTABLE).cast(),
++        // r9/Q: C objects of `cl.exe` (the index of goofi's C front): the cookie this library's C
++        // runtime set at its load, and the check and handler that read it.
++        #[cfg(target_env = "msvc")]
++        b"__security_cookie" => std::ptr::addr_of!(c::__security_cookie).cast(),
++        #[cfg(target_env = "msvc")]
++        b"__security_check_cookie" => c::__security_check_cookie as *const c_void,
++        #[cfg(target_env = "msvc")]
++        b"__GSHandlerCheck" => c::__GSHandlerCheck as *const c_void,
++        #[cfg(target_env = "msvc")]
++        b"__report_rangecheckfailure" => c::__report_rangecheckfailure as *const c_void,
++        #[cfg(all(target_env = "msvc", target_arch = "x86_64"))]
++        b"__isa_available" => std::ptr::addr_of!(c::__isa_available).cast(),
++        #[cfg(all(target_env = "msvc", target_arch = "aarch64"))]
++        b"__security_push_cookie" => c::__security_push_cookie as *const c_void,
++        #[cfg(all(target_env = "msvc", target_arch = "aarch64"))]
++        b"__security_pop_cookie" => c::__security_pop_cookie as *const c_void,
+         // C objects of the MinGW ABI (goofi's C front on Windows): their stack probe. On x86-64
+         // LLVM emits the same call for `___chkstk_ms` as for MSVC's `__chkstk` (RAX the size, the
+         // caller moves RSP; measured: one code for both triples), and `__chkstk` changes only R10,
+diff --git a/win/sac-fragment.ps1 b/win/sac-fragment.ps1
+index df84530..693c505 100644
+--- a/win/sac-fragment.ps1
++++ b/win/sac-fragment.ps1
+@@ -193,6 +193,18 @@ try {
+ }
+ # ---- r7/F end ----
+ 
++# ---- r17/C begin ----
++# Dependencies with C code from the release's index of cl.exe objects (r17/C): `ObjIndex-Prepare`
++# and `ObjIndex-Run`, loaded the same way. After the objc part: its host, runtime and crates.
++try {
++    . "$here\objnode\deps\objindex-fragment.ps1"
++} catch {
++    Say "objindex: the fragment was not loaded: $($_ | Out-String)"
++    function ObjIndex-Prepare { }
++    function ObjIndex-Run { }
++}
++# ---- r17/C end ----
++
+ # ---- r8/J begin ----
+ # What binds is what the grant names, every allowed name has an address, and the C controls
+ # (r8/J): `ObjBind-Prepare` and `ObjBind-Run`, loaded the same way.
+@@ -368,6 +380,9 @@ panic = "unwind"
+     # ---- r7/F begin ----
+     try { ObjC-Prepare } catch { Say "objc: the prepare part FAILED :: $($_ | Out-String)" }
+     # ---- r7/F end ----
++    # ---- r17/C begin ----
++    try { ObjIndex-Prepare } catch { Say "objindex: the prepare part FAILED :: $($_ | Out-String)" }
++    # ---- r17/C end ----
+     # ---- r8/J begin ----
+     try { ObjBind-Prepare } catch { Say "objbind: the prepare part FAILED :: $($_ | Out-String)" }
+     # ---- r8/J end ----
+@@ -555,6 +570,9 @@ function ObjNode-Run([string]$when) {
+     # ---- r7/F begin ----
+     try { ObjC-Run $when $hostExe $rt } catch { Say "objc: the run part FAILED :: $($_ | Out-String)" }
+     # ---- r7/F end ----
++    # ---- r17/C begin ----
++    try { ObjIndex-Run $when } catch { Say "objindex: the run part FAILED :: $($_ | Out-String)" }
++    # ---- r17/C end ----
+     # ---- r8/J begin ----
+     try { ObjBind-Run $when $hostExe $rt } catch { Say "objbind: the run part FAILED :: $($_ | Out-String)" }
+     # ---- r8/J end ----
