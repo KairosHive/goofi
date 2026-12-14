@@ -649,7 +649,8 @@ here one agent works at a time. State:
     the process, as it kept every node library; `objload` and `buildstep` are still a path
     dependency into the study tree, and the runtime exists twice (`backend/goofi-rt` and
     the probe's `win/rt`); no debugger view of a node; the speed rows of the hosted Arm Mac
-    spread by 30 % and show nothing (an edit to its first output: 0.60 and 0.66);
+    spread by 30 % and show nothing in two runs (an edit to its first output: 0.60 and 0.66,
+    then 0.64 and 0.60);
     goofi-init of main fails on Windows on Arm and on the Intel Mac, so no gate ran there.
 - The real goofi program in release form, round 16 (probe `.github/release-probe/`, report
   `.github/study-pause/release-form-r16-report.md`). Every result is of the commit BEFORE
@@ -802,7 +803,10 @@ Loader and nodes:
     shown by a build: how many shipped nodes take a place at all (the agent found none).
   - Seen once, a defect until shown otherwise: `holds.start-fails-running` on Linux x64 read
     "mapped 1, held 0" in 1 of 5 runs. Hypothesis: the case reads the count before the unmap.
-  - Not read: the Arm Mac jobs of the round (queued for hours).
+  - The Arm Mac jobs of the round: `first` and `cost` ended with success (logs not read);
+    `parity`, `arena` and `fill` got no runner. The parity cases pass 97 of 97 under the
+    hardened runtime on the Arm Mac in the policy run above; `arena` and `fill` are measured
+    on the Intel Mac only.
 - **The hold rule, not tested.** The race check (ThreadSanitizer) is an agent report, Linux x64
   only. Under a Windows shadow stack on x64 (the process policy printed `0x105`, and `0x115`
   in strict mode) three hold cases pass 5 of 5 in each shadow stack stage: a thread that
