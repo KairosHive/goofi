@@ -618,8 +618,28 @@ loader and of the install are merged. In work:
 - The real goofi program in release form, in the installed layout with a clean PATH, under
   the enforced stand-in and the hardened runtime: the start, the frontend, shaders, both
   Python tiers, a recording, the `browser` clock; the needed libraries on Linux.
-- A linked node costs nothing at run time: a bench that sees 1 % on six runners, and the
-  cause of the steady 1.03 to 1.04 of the audio call on Windows on Arm.
+- A linked node costs nothing at run time. A bench that sees 1 % now exists
+  (`.github/speed-probe/`): one process holds today's library, a copy of it, two linked
+  images and a control with 5 % more work; a row counts when both copy rows are inside 1 %.
+  It reaches that on Linux and Windows, on the Intel Mac for some rows, on the Arm Mac
+  mostly not. Read by the lead, one job for each runner, 5 runs, objects over library:
+  - Windows on Arm: the audio call alone 1.03 to 1.04, Gain 1.03, a 16 KiB copy 1.09. Cause,
+    shown by a fixture: the runtime library of the probe carries the `memcpy` of the static
+    C runtime. With the C runtime DLL that today's library uses: 1.00, 1.00 and 1.00. On
+    Windows x64 the copy row goes from 1.04 to 1.06 down to 0.99 to 1.00 the same way. This is
+    the decision "goofi's binaries use the dynamic C runtime", now for the runtime library.
+  - The machine code of the SDK audio entry is equal in both forms, instruction by
+    instruction, but for the target of its `memcpy` calls (agent report).
+  - Still above 1.00: Reverb 1.02 on both Windows runners; Math 1.09 on Linux x64; the audio
+    call 1.02 to 1.03 and Gain 1.01 to 1.03 on Linux x64; Gain 1.01 and the signal call 1.01
+    to 1.02 on Linux Arm. Rows below 1.00: Fft 0.87 to 0.88 on Windows x64 and Linux x64,
+    Math 0.90 on Windows on Arm, Reverb 0.95 and the thread-local access 0.43 on Linux x64.
+  - The agent's finding for those rows: the node's own code is not the same code in the two
+    forms (the probe's `rustc` call and cargo's call differ), so a row can be slower or
+    faster. On Linux x64 the audio call differs only by the place of the entry in the
+    runtime library. Next: the object build gives the node the same machine code as today's
+    library, checked instruction by instruction; then the rows again; then what remains is
+    the loader's.
 - The thread-local arena on macOS; the open macOS update row; the uv door made whole on
   Windows.
 
