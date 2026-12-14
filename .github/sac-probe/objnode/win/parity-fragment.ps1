@@ -52,9 +52,12 @@ function ObjParity-Prepare {
     Try-Run 'objparity: the crate bundles of the list (cargo and the linker of this machine)' {
         & "$objparity\bin\parity.exe" "$here\objnode" "$objparity\w" bundles
     }
-    $pm = @(Get-ChildItem "$objparity\w\*\pm" -Filter *.dll -ErrorAction SilentlyContinue)
+    # Each bundle's directory walked by name: a wildcard in the middle of a path reads two ways.
+    $inBundles = { param([string]$sub, [string]$filter) @(Get-ChildItem "$objparity\w" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem (Join-Path $_.FullName $sub) -Filter $filter -ErrorAction SilentlyContinue }) }
+    $pm = @(& $inBundles 'pm' '*.dll')
+    $rlibs = @(& $inBundles 'rlibs' '*.rlib')
     foreach ($f in $pm) { Set-AuthenticodeSignature -FilePath $f.FullName -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
-    Say "objparity: the bundles in $([int]((Get-Date) - $start).TotalSeconds) s: $(@(Get-ChildItem "$objparity\w\*\rlibs" -Filter *.rlib -ErrorAction SilentlyContinue).Count) rlibs, proc macros signed: $($pm.Count)"
+    Say "objparity: the bundles in $([int]((Get-Date) - $start).TotalSeconds) s: $($rlibs.Count) rlibs, proc macros signed: $($pm.Count)"
 }
 
 function ObjParity-Run([string]$when) {

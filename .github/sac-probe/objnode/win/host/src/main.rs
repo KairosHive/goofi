@@ -265,7 +265,7 @@ mod probe {
 
     pub fn goofi(rt: &str, node: &str) -> Result<String, String> {
         let (_rt, image, facts) = link(rt, node, true)?;
-        // SAFETY: the symbols are the entries goofi's `cdylib!` defines. Both vtables of goofi
+        // SAFETY: the symbols are the entries goofi's `entries!` defines. Both vtables of goofi
         // begin with `create` and `destroy`.
         unsafe {
             let text = |name: &str| -> Result<String, String> {
@@ -275,7 +275,7 @@ mod probe {
                 }
                 Ok(CStr::from_ptr(ptr).to_string_lossy().into_owned())
             };
-            let (version, describe) = (text("goofi_version")?, text("goofi_describe")?);
+            let describe = text("goofi_describe")?;
             let table = entry::<extern "C" fn() -> *const [unsafe extern "C" fn() -> *mut c_void; 2]>(&image, "goofi_host_node").or_else(|_| entry(&image, "goofi_audio_node"))?();
             let create = (*table)[0];
             let destroy = std::mem::transmute::<unsafe extern "C" fn() -> *mut c_void, unsafe extern "C" fn(*mut c_void)>((*table)[1]);
@@ -285,7 +285,7 @@ mod probe {
             }
             destroy(node);
             let head: String = describe.chars().take(160).collect();
-            Ok(format!("{facts} :: version {version} :: describe {} bytes: {head} :: one instance made and dropped", describe.len()))
+            Ok(format!("{facts} :: describe {} bytes: {head} :: one instance made and dropped", describe.len()))
         }
     }
 

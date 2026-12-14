@@ -1,5 +1,5 @@
 // The audio SDK's C entries with `process` compiled INTO the node's own crate (r5/W): a bench
-// variant of `goofi_sdk::audio::cdylib!`, included by a wrapper after its `mod node;`. Today's
+// variant of `goofi_sdk::audio::entries!`, included by a wrapper after its `mod node;`. Today's
 // DLL links the SDK's own `process` from its static copy of the SDK; the objects call the one in
 // goofi_rt. With this wrapper the objects carry their own copy, as the DLL does. The body is
 // `goofi_sdk::audio::abi::process` and `with`, word for word; every other entry is the SDK's.
@@ -7,14 +7,11 @@
 
 use goofi_sdk::audio::abi as gabi;
 
-#[no_mangle]
-pub extern "C" fn goofi_version() -> *const ::std::ffi::c_char {
-    gabi::version("bench")
-}
+static __GOOFI_DESCRIBED: ::std::sync::OnceLock<::std::ffi::CString> = ::std::sync::OnceLock::new();
 
 #[no_mangle]
 pub extern "C" fn goofi_describe() -> *const ::std::ffi::c_char {
-    gabi::describe_c("audio", node::__GOOFI_MANIFEST)
+    gabi::describe_c(&__GOOFI_DESCRIBED, "audio", node::__GOOFI_MANIFEST)
 }
 
 unsafe extern "C" fn __goofi_create_raw() -> *mut ::std::ffi::c_void {

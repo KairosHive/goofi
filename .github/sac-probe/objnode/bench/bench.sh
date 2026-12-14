@@ -51,7 +51,7 @@ panic = "unwind"
 
 [workspace]
 EOF
-    printf '//! Generated as goofi-build does, around %s.\n#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\ngoofi_sdk::%s::cdylib!(node, "%s", "bench");\n' \
+    printf '//! Generated as goofi-build does, around %s.\n#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\ngoofi_sdk::%s::entries!(node, "%s");\n' \
         "$file" "$file" "$engine" "$engine" >"$dir/src/lib.rs"
     [ -f "$dir/Cargo.lock" ] || cp "$bench_repo/Cargo.lock" "$dir/Cargo.lock"
 }
@@ -82,7 +82,7 @@ bench_obj() {
     shift 4
     local wrapper="$BENCH_WORK/wrap/$name.rs" sdk="$BENCH_WORK/sdk" ext=()
     mkdir -p "$BENCH_WORK/wrap"
-    printf '#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\ngoofi_sdk::%s::cdylib!(node, "%s", "bench");\n' "$file" "$engine" "$engine" >"$wrapper"
+    printf '#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\ngoofi_sdk::%s::entries!(node, "%s");\n' "$file" "$engine" "$engine" >"$wrapper"
     for crate in goofi_sdk goofi_core rustfft realfft libm; do
         ext+=(--extern "$crate=$(ls "$sdk"/lib$crate-*.rlib | head -1)")
     done
@@ -211,7 +211,7 @@ bench_w_nodes() {
     printf '%s\n' Calls Copy Chain
 }
 
-# The objects of one node file with the wrapper tail given (the SDK's cdylib! or entry.rs) and
+# The objects of one node file with the wrapper tail given (the SDK's entries! or entry.rs) and
 # extra variables in the compiler's empty environment.
 bench_w_obj() {
     local file="$1" name="$2" out="$3" tail="$4"
@@ -232,7 +232,7 @@ bench_w_obj() {
 }
 
 bench_w_prepare() {
-    local ext node name file cdylib='goofi_sdk::audio::cdylib!(node, "audio", "bench");'
+    local ext node name file entries='goofi_sdk::audio::entries!(node, "audio");'
     ext="$(bench_lib_ext)"
     for node in $(bench_w_nodes); do
         file="$bench_dir/nodes/$node.rs"
@@ -241,10 +241,10 @@ bench_w_prepare() {
         CARGO_TARGET_DIR="$BENCH_WORK/tn" cargo build --release --manifest-path "$BENCH_WORK/crates/$name/Cargo.toml" >"$BENCH_WORK/lib-$name.log" 2>&1
         echo "bench: cargo build of today's library $name: exit=$?"
         cp "$(find "$BENCH_WORK/tn" -name "lib$name.$ext" -type f | head -1)" "$BENCH_WORK/lib/" || echo "bench: no lib$name.$ext under $BENCH_WORK/tn"
-        bench_w_obj "$file" "$name" "$BENCH_WORK/obj/$name" "$cdylib" 2>"$BENCH_WORK/obj-$name.log"
+        bench_w_obj "$file" "$name" "$BENCH_WORK/obj/$name" "$entries" 2>"$BENCH_WORK/obj-$name.log"
         echo "bench: rustc --emit=obj $name: exit=$? $(ls "$BENCH_WORK/obj/$name" | grep -c '\.o$') objects"
     done
-    bench_w_obj "$bench_dir/nodes/Chain.rs" audio_chain "$BENCH_WORK/obj/audio_chain-more" "$cdylib" GOOFI_BENCH_MORE=1 2>"$BENCH_WORK/obj-chain-more.log"
+    bench_w_obj "$bench_dir/nodes/Chain.rs" audio_chain "$BENCH_WORK/obj/audio_chain-more" "$entries" GOOFI_BENCH_MORE=1 2>"$BENCH_WORK/obj-chain-more.log"
     echo "bench: CONTROL Chain, 5 % longer: exit=$?"
     for node in Null Gain; do
         name="audio_$(echo "$node" | tr 'A-Z' 'a-z')"

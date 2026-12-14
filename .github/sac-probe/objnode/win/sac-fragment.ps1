@@ -524,7 +524,7 @@ function ObjNode-Run([string]$when) {
             $name = "$($node[0])_$($node[1])".ToLower()
             $wrapper = "$objnode\wrap-$name.rs"
             $path = "$repo\node-bundles\$($node[0])\$($node[1]).rs" -replace '\\', '/'
-            Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::$($node[0])::cdylib!(node, `"$($node[0])`", `"probe-sdk-hash`");`nextern `"C`" {`n    #[link_name = `"probe_rt_tag_BUILD`"]`n    static RT_TAG: u8;`n}`n#[used]`nstatic RT_TAG_REF: &u8 = unsafe { &RT_TAG };"
+            Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::$($node[0])::entries!(node, `"$($node[0])`");`nextern `"C`" {`n    #[link_name = `"probe_rt_tag_BUILD`"]`n    static RT_TAG: u8;`n}`n#[used]`nstatic RT_TAG_REF: &u8 = unsafe { &RT_TAG };"
             Five "objnode: one rustc call, $name" { ObjNode-Build $wrapper $name "$objnode\goofi-sdk" @('goofi_sdk', 'goofi_core', 'rustfft', 'realfft', 'libm') "$objnode\$when-$name" }
             Five "objnode: signed host links and calls $name" { & $hostExe goofi "$objnode\bin\goofi_rt.dll" "$objnode\$when-$name" }
         }
@@ -614,7 +614,7 @@ function ObjBench-Obj($row, [string]$dir, [string[]]$more = @()) {
     $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
     $name = ObjBench-Name $row
     $wrapper = "$objBench\wrap-$name.rs"
-    Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$repo/$($row[1])`"]`nmod node;`ngoofi_sdk::$($row[0])::cdylib!(node, `"$($row[0])`", `"bench`");"
+    Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$repo/$($row[1])`"]`nmod node;`ngoofi_sdk::$($row[0])::entries!(node, `"$($row[0])`");"
     $inc = "$objBench\inc\$(Split-Path $dir -Leaf)"
     Remove-Item $inc -Recurse -Force -ErrorAction SilentlyContinue
     ObjNode-Build $wrapper $name "$objnode\goofi-sdk" @('goofi_sdk', 'goofi_core', 'rustfft', 'realfft', 'libm') $dir (@('-C', "incremental=$inc") + $more)
@@ -639,7 +639,7 @@ function ObjBench-Prepare {
         New-Item -ItemType Directory -Force "$crate\src" | Out-Null
         $deps = if ($row[0] -eq 'signal') { "rustfft = `"6.4.1`"`nrealfft = `"3`"`nlibm = `"0.2`"" } else { 'libm = "0.2"' }
         Set-Content "$crate\Cargo.toml" "[package]`nname = `"$name`"`nversion = `"0.0.0`"`nedition = `"2021`"`npublish = false`n`n[lib]`ncrate-type = [`"cdylib`"]`n`n[dependencies]`ngoofi-sdk = { path = `"$repo/backend/goofi-sdk`" }`ngoofi-core = { path = `"$repo/backend/goofi-core`" }`n$deps`n`n[profile.release]`nopt-level = 3`ndebug = false`nincremental = true`ncodegen-units = 16`npanic = `"unwind`"`n`n[workspace]"
-        Set-Content "$crate\src\lib.rs" "#[forbid(unsafe_code)]`n#[path = `"$repo/$($row[1])`"]`nmod node;`ngoofi_sdk::$($row[0])::cdylib!(node, `"$($row[0])`", `"bench`");"
+        Set-Content "$crate\src\lib.rs" "#[forbid(unsafe_code)]`n#[path = `"$repo/$($row[1])`"]`nmod node;`ngoofi_sdk::$($row[0])::entries!(node, `"$($row[0])`");"
         if (-not (Test-Path "$crate\Cargo.lock")) { Copy-Item "$repo/Cargo.lock" "$crate\Cargo.lock" }
         $env:CARGO_TARGET_DIR = "$objBench\tn"
         & cargo build --release --manifest-path "$crate\Cargo.toml" 2>"$objBench\dll-$name.err" | Out-Null
@@ -742,7 +742,7 @@ function ObjBenchW-Dll([string]$name, [string]$file, [string]$target, [string]$f
     $crate = "$objBench\crates\$name"
     New-Item -ItemType Directory -Force "$crate\src", $out | Out-Null
     Set-Content "$crate\Cargo.toml" "[package]`nname = `"$name`"`nversion = `"0.0.0`"`nedition = `"2021`"`npublish = false`n`n[lib]`ncrate-type = [`"cdylib`"]`n`n[dependencies]`ngoofi-sdk = { path = `"$repo/backend/goofi-sdk`" }`ngoofi-core = { path = `"$repo/backend/goofi-core`" }`nlibm = `"0.2`"`n`n[profile.release]`nopt-level = 3`ndebug = false`nincremental = true`ncodegen-units = 16`npanic = `"unwind`"`n`n[workspace]"
-    Set-Content "$crate\src\lib.rs" "#[forbid(unsafe_code)]`n#[path = `"$repo/$file`"]`nmod node;`ngoofi_sdk::audio::cdylib!(node, `"audio`", `"bench`");"
+    Set-Content "$crate\src\lib.rs" "#[forbid(unsafe_code)]`n#[path = `"$repo/$file`"]`nmod node;`ngoofi_sdk::audio::entries!(node, `"audio`");"
     if (-not (Test-Path "$crate\Cargo.lock")) { Copy-Item "$repo/Cargo.lock" "$crate\Cargo.lock" }
     if ($flags) { $env:RUSTFLAGS = $flags } else { Remove-Item Env:\RUSTFLAGS -ErrorAction SilentlyContinue }
     $env:CARGO_TARGET_DIR = $target
@@ -770,12 +770,12 @@ function ObjBenchW-Prepare {
     if (-not (Test-Path "$objnode\bin\goofi_rt.dll")) { return }
     $t0 = Get-Date
     $repo = (Resolve-Path "$here\..\..").Path -replace '\\', '/'
-    $cdylib = 'goofi_sdk::audio::cdylib!(node, "audio", "bench");'
+    $entries = 'goofi_sdk::audio::entries!(node, "audio");'
     foreach ($node in $objBenchW) {
         $name = "audio_$($node[0].ToLower())"
         if ($node[1] -like '.github/*') {
             Say "objnode bench r5/W: today's DLL ${name}.dll: $(ObjBenchW-Dll $name $node[1] "$objBench\tn" '' "$objBench\dll")"
-            Say "objnode bench r5/W: objects of ${name}: $(ObjBenchW-Obj $name $node[1] "$objBench\obj\$name" $cdylib 2>&1)"
+            Say "objnode bench r5/W: objects of ${name}: $(ObjBenchW-Obj $name $node[1] "$objBench\obj\$name" $entries 2>&1)"
         }
         if ($node[0] -ne 'Calls' -and $node[0] -ne 'Chain') {
             Say "objnode bench r5/W: today's DLL ${name}.dll with the static C runtime: $(ObjBenchW-Dll $name $node[1] "$objBench\tns" '-C target-feature=+crt-static' "$objBench\dll-static")"
@@ -783,7 +783,7 @@ function ObjBenchW-Prepare {
     }
     $env:GOOFI_BENCH_MORE = '1'
     try {
-        Say "objnode bench r5/W: CONTROL objects of audio_chain, 5 % longer: $(ObjBenchW-Obj 'audio_chain' $objBenchW[6][1] "$objBench\obj\audio_chain-more" $cdylib 2>&1)"
+        Say "objnode bench r5/W: CONTROL objects of audio_chain, 5 % longer: $(ObjBenchW-Obj 'audio_chain' $objBenchW[6][1] "$objBench\obj\audio_chain-more" $entries 2>&1)"
     } finally {
         Remove-Item Env:\GOOFI_BENCH_MORE -ErrorAction SilentlyContinue
     }

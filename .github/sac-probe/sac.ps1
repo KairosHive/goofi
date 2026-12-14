@@ -95,7 +95,7 @@ function Node-Build([string]$engine, [string]$file, [string]$macros, [string]$wa
     New-Item -ItemType Directory -Force "$out\wrap" | Out-Null
     $wrapper = "$out\wrap\${engine}_$stem.rs"
     $path = $file -replace '\\', '/'
-    Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::${engine}::cdylib!(node, `"$engine`", `"probe-sdk-hash`");"
+    Set-Content $wrapper "#[forbid(unsafe_code)]`n#[path = `"$path`"]`nmod node;`ngoofi_sdk::${engine}::entries!(node, `"$engine`");"
     $ext = { param($name) (Get-ChildItem "$out\sdk\wasm" -Filter "lib$name-*.rlib" | Select-Object -First 1).FullName }
     $saved = $env:PATH
     $env:PATH = "$env:SystemRoot\System32"

@@ -157,7 +157,7 @@ node_build() {
     stem="$(basename "$2" .rs)"
     mkdir -p "$out/wrap"
     wrapper="$out/wrap/$1_$stem.rs"
-    printf '#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\ngoofi_sdk::%s::cdylib!(node, "%s", "probe-sdk-hash");\n' "$2" "$1" "$1" >"$wrapper"
+    printf '#[forbid(unsafe_code)]\n#[path = "%s"]\nmod node;\ngoofi_sdk::%s::entries!(node, "%s");\n' "$2" "$1" "$1" >"$wrapper"
     env -i "$mini/bin/rustc" --edition 2021 --crate-name "$1_$(echo "$stem" | tr 'A-Z' 'a-z')" --crate-type cdylib --target wasm32-wasip1 \
         -C opt-level=3 -C debuginfo=0 -C strip=debuginfo \
         --extern "goofi_sdk=$(rlib goofi_sdk)" --extern "goofi_core=$(rlib goofi_core)" --extern "rustfft=$(rlib rustfft)" \

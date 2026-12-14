@@ -1055,7 +1055,7 @@ pub fn child(args: &[&str]) -> Result<String, String> {
         // SAFETY: `goofi_describe` is `extern "C" fn() -> *const c_char` in every goofi node.
         let describe = unsafe { CStr::from_ptr(std::mem::transmute::<*const u8, extern "C" fn() -> *const c_char>(describe)()) }.to_string_lossy().into_owned();
         let held = match *engine {
-            // SAFETY: the entries `cdylib!` defines.
+            // SAFETY: the entries `entries!` defines.
             "signal" => Held::Signal(unsafe { Signal::new(image.symbol("goofi_host_node").ok_or("no `goofi_host_node`")?)? }),
             _ => Held::Audio(unsafe { Audio::new(image.symbol("goofi_audio_node").ok_or("no `goofi_audio_node`")?)? }),
         };

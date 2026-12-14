@@ -323,10 +323,9 @@ fn node(path: &str) -> Result<String, String> {
         let at = f.call(&mut store, ()).map_err(wrap)?;
         text(&store, &memory, at)
     };
-    let version = ask("goofi_version")?;
     let manifest = ask("goofi_describe")?;
     let head: String = manifest.chars().take(120).collect();
-    Ok(format!("version {version}; manifest of {} bytes: {head}; {} imports: {}", manifest.len(), imports.len(), imports.join(" ")))
+    Ok(format!("manifest of {} bytes: {head}; {} imports: {}", manifest.len(), imports.len(), imports.join(" ")))
 }
 
 // mov eax, 1234 ; ret
