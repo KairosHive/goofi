@@ -114,14 +114,33 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
   Steady calls are inside the control. The price: the first call of a node on a new thread,
   once for each thread and image, takes less than 1 µs more on each runner (Linux x64: 1.0 to
   1.2 µs, before 0.5 to 0.6 µs). An image that takes the panic hook past the gate stays mapped
-  (the gate refuses the hook). Not covered: a callback that a node gives to a system library
-  under the `system` grant; that stays the contract of the node's `Drop`.
-- **One thread-local place rule.** Linux and Windows give a place again by one rule: every
-  image takes a new generation, a place goes back only when its image is dropped and none of
-  its code can run, and it is given again whole at its own offset, never split. macOS deletes
-  the image's key. Measured on the six runners: a node with a plain thread-local loads 1500 of
-  1500 times with each image dropped before the next (1024 on Linux before the rule). Without
-  the generation a thread reads the other image's value (5 of 5, shown on Linux only).
+  (the gate refuses the hook). A thread start that fails gives its hold back (measured on the
+  six runners, 5 of 5: 1000 failed starts leave no image mapped; without the rule one stays).
+  Not covered: a callback that a node gives to a system library under the `system` grant;
+  that stays the contract of the node's `Drop`.
+- **One thread-local arena.** Every thread has one arena of 16 KiB for the thread-locals of
+  node images, on every system. Every image takes a new generation; a place goes back only
+  when its image is dropped and none of its code can run, and it is given again whole, never
+  split. Measured on the six runners, 5 of 5: a node with a plain thread-local loads 1500 of
+  1500 times with each image dropped before the next; 256 images of a small node stay at once,
+  170 of a node that uses tokio. Without the generation a thread reads the other image's value
+  (5 of 5, shown on Linux only).
+- **A full arena is not a refusal.** The loader answers a full arena with a typed answer, and
+  the host builds that node again with the call model of thread-locals
+  (`-Z tls-model=emulated`) and loads it; the `why` chain says so. Measured on the six runners,
+  5 of 5: 30000 images stay at once on Linux, 2000 on Windows and macOS, none refused; without
+  the host's rule image 257 is refused. The price is only for an image past the arena: a call
+  of the test node takes 34 against 13 ns on Linux x64, 33 against 18 on Linux Arm, 55 against
+  45 on Windows x64, 50 to 64 against 37 to 47 on Windows Arm, 150 against 77 on the Intel
+  Mac, 35 to 61 against 24 to 39 on the Arm Mac. The second build takes 0.12 to 0.32 s (agent
+  report).
+- **One bound on retired ranges.** The addresses of a dropped image stay reserved with no
+  access, so that a stale call faults. The loader keeps at most 256 MiB of such ranges and
+  releases the oldest first, on every system. Measured, 5 of 5: the wgpu bundle, loaded and
+  dropped, reaches 1500 of 1500 on the six runners and 10000 of 10000 on both Macs with flat
+  resident memory. With every range kept Windows x64 stops at 710 and Windows Arm at 820
+  ("no room in reach"), because the kept ranges fill the window that the runtime library can
+  reach. The trade: a stale call into a range released past the bound is not a sure fault.
 - **A grant binds from its own libraries.** A library of a grant is opened once for the
   process, and a grant still binds a name only from the libraries it names (measured on the
   six runners: the same name is refused after another grant of the process opened its library).
@@ -168,7 +187,7 @@ A run-time-authored Rust node is native code that is never a file the OS loads.
 - **A node's own `thread_local!`** uses the native model on the three formats (measured: two
   instances, a new thread and destructors). Cost of an access over today's library: 1.00 on
   Windows on Arm (steady), 1.01 to 1.03 on macOS (noisy), under 1.00 on ELF. The emulated model
-  costs 1.8 to 2.8 and is not used.
+  costs 1.8 to 2.8 for an access; only an image past a full arena uses it.
 - **The shipped nodes** take the same path: their objects are built by the release and lie in
   the signed version tree. One path for every Rust node.
 - **Reload.** An image can be unmapped, so a new build replaces the old one in process. The
@@ -589,21 +608,21 @@ The design keeps that.
 
 ## Remaining
 
-Paused on 2026-12-11, on the user's word. Round 15 is not merged, and its rows are agent
-reports that the lead has not read from the job logs. `.github/study-pause/` holds the state:
+Round 16 (from 2026-12-14) serves the owner's words "make sure the path we're following truly
+works, for all features of goofi without any runtime performance impact":
 
-- `loader-r15.patch`, then `loader-r15-task5.patch`, against `.github/sac-probe/objnode`:
-  retired ranges with a bound, one thread-local arena on every system, a failed thread start
-  that gives its hold back, the host's second build for a full arena, and a script that marks
-  a shadow stack stage with no shadow stack as not measured. `loader-r15-report.md` starts
-  with the state at the pause. Next: read the rows from the job logs, run the lead check,
-  merge, read the policy run. Open in it: the macOS rows of the full arena, and the first
-  call on a new thread on macOS (1.45 to 2.37 times round 14, cause not shown).
-- The install round is `.github/doors-probe/update-r14.patch` against
-  `.github/sac-probe/update`; `install-r15-report.md` holds its state. Open in it: one macOS
-  row of round 13 held 4 of 5, and the macOS result of run 48845111120 is not read.
-- The uv door is `.github/uv-probe/uv-door.patch`; it follows the install patch, and only
-  after a yes to the door.
+- goofi itself builds every shipped Rust node as objects and runs it through the loader; the
+  repository's own gates judge it on every system; the speed in the real engines is measured
+  against main. Until this is read, the node path is shown in probe hosts only.
+- Every feature of goofi at HEAD against the design, line by line, with its evidence, its
+  run-time path and its gap.
+- The round 15 loader is merged; read its policy run. The install round
+  (`.github/doors-probe/update-r14.patch` against `.github/sac-probe/update`) is read from
+  the job logs (132 cases with none wrong on Linux, Windows x64, Windows on Arm and macOS; 40
+  of 40 update cycles kept in each cycles job) and merges after the lead check. Open in it:
+  the row "the system refuses to run the version on trial" held 4 of 5 in one macOS run and
+  5 of 5 in the next; the cause is a hypothesis.
+- The uv door is `.github/uv-probe/uv-door.patch`; it follows the install patch.
 - `.github/workflows/loader-probe.yml` runs one part on macOS only. Put the full matrix back
   before the next full run.
 
@@ -617,25 +636,23 @@ Loader and nodes:
   wrapped cargo, the device and GPU bundles, the bench. The driver does not run in the audit
   stages. When the loader moves into `goofi_build`, the situations of `goofi-tests` take its
   cases.
-- **A large bundle has a limit of edits in one process on Windows and on Arm Macs.** Measured,
-  5 runs: the wgpu bundle, loaded and dropped, reaches 1500 of 1500 on Linux x64, Linux Arm and
-  the Intel Mac. Windows x64 stops at 709 and Windows Arm at 820 with the readable refusal
-  (out of reach of the runtime library); the Arm Mac stops at 496 in 2 of 5 runs. Before the
-  hold rule Windows stopped at 204. Inferred, not shown by a fixture: the addresses of an
-  unmapped image stay reserved, and the reserved ranges fill the window that the runtime
-  library can reach. Next: show the cause, then bound the reserved ranges by one number of
-  bytes for every system, the oldest released first.
-- **A full thread-local place answers differently by system.** For images that stay at the
-  same time, measured 5 of 5: a node with a thread-local destructor takes 256 fast places on
-  Linux, then each access is a call (13 against 16 ns for a call on x86-64, 18 against 68 ns
-  on Arm64); Windows refuses the load after 204 and macOS after 508; a node that uses tokio
-  170, 146 and 508. Next: one number of fast places and one form past it on every system.
-- **The hold rule, not tested.** A tokio runtime with more than one thread that the node shuts
-  down in its `Drop`; a destructor that panics; a thread start that fails (one hold stays: the
-  image stays mapped). The race check (ThreadSanitizer) is an agent report, Linux x64 only.
-  Under a Windows shadow stack the rule is not measured: the x64 runner of the policy run of
-  the merge gave no shadow stack (its process policy printed `0x100`), and the script did not
-  say so. Next: the script marks such a stage as not measured, and the hold cases run in it.
+- **The thread-local arena on macOS.** The first call of a node on a new thread costs 1.45 to
+  2.37 times the form before the arena, and grows with the arena size (agent report; cause
+  not shown). The GPU bundle fills the arena with one image in one test and with 49 in
+  another (read, 5 of 5 each; not explained), where Linux and Windows hold 170. An image out
+  of reach gets the relocation text and not the one no-room text. Next: the cause of each by
+  a fixture, then one number and one text on every system.
+- **The call model past a full arena is a run-time cost** (the numbers are under "A full arena
+  is not a refusal"). Next: say how many shipped nodes take a place and how many node kinds
+  must stay at once to meet it; then a form of the fast places that no realistic patch
+  exhausts, or the proof that none exists.
+- **The hold rule, not tested.** The race check (ThreadSanitizer) is an agent report, Linux x64
+  only. Under a Windows shadow stack the rule is not measured: the hosted x64 runner gives a
+  shadow stack in some runs only (its process policy prints `0x105` with one and `0x100`
+  without). The policy script now marks a stage with no shadow stack as not measured and runs
+  three hold cases in each shadow stack stage; read them in a run that prints `0x105`.
+  On the Intel Mac a thread start that succeeds reads 1.06 to 1.11 of the form before the
+  failed-start rule, with no code change on that path (agent report; cause not found).
 - **Costs of the hold rule with no cause yet.** The first load of the wgpu bundle on Linux x64
   reads 1.01 to 1.04 of the load before (control 0.99 to 1.00), with more page faults. The
   load of a small node on the Macs reads 1.02 to 1.07 (0.01 ms in the protect phase).
@@ -781,6 +798,12 @@ Owner decisions. A recommendation is given where the study has one.
   compiler where one is installed (a second path; a node's speed and bits depend on the PC),
   or C objects of common libraries prebuilt by the release with each system's compiler (a
   second source of objects; not built).
+  Scope: only C code inside a crate that a user's bundle brings, compiled on the user's PC. It
+  runs at run time, so the differences above are run-time speed of that C code. goofi, the
+  runtime library with the SDK crates, the shipped nodes and every Rust node are not touched.
+  The owner accepts zig if it costs no run-time speed (2026-12-14); for such C code it does on
+  some libraries, so this stays open. An option inside the one path, not built: the runtime
+  library holds the common C libraries, built by the release with each system's compiler.
 - **A node's own GPU device.** Allow a second device beside the engine's, or keep run-time GPU
   code to `.wgsl` shaders.
 
@@ -850,6 +873,29 @@ Owner decisions. A recommendation is given where the study has one.
   doors. A yes needs the PyPI name (owner), a rule for the Windows half state (the door's text
   says "quit goofi first", or the launcher refuses), and an answer for Windows on Arm.
   Not measured: a real index, real Smart App Control, a notarized file on a Mac.
+
+- **A paid installer with an account** (the owner's idea, 2026-12-14). Not decided. The source
+  stays free to build with every feature; the signed installer and its updates are the paid
+  goods. The licence is perpetual and covers the versions released in a period.
+  - A licence check needs no secret in the source. The server signs a licence record with a
+    private key and the program holds the public key. To publish the check and the public key
+    shows nothing about how records are made. A private repository protects no secret here:
+    the secrets are keys (code signing, the update roots, the licence key), and they live in
+    the release CI and on the licence server.
+  - No check in a program on the user's machine holds against a build from the source, and
+    the owner allows that build. A changed signed binary loses its signature. So the checks
+    hold for the users who do not build, which is the group that pays.
+  - The repository is `AGPL-3.0-only`. Only the holder of all copyright may ship a build under
+    other terms, so contributions need a grant. Any person may build and publish a full build
+    under the AGPL; the name and the signature are what such a build cannot have.
+  - Recommended: one public source with the check in it. A build with no licence key built in
+    is the full build. The record (account, `updates_until`) comes once at login and is
+    checked offline. A version runs in full when its release date is not after
+    `updates_until`, else in the free tier. Downloads stay public: every door works as
+    designed and the update server needs no gate; the page says before an update that the
+    next version is outside the licence.
+  - The free tier (a node count, a rate) is one rule in the manager. A trial clock needs the
+    account: a clock on the machine alone can be reset.
 
 ## Not verified
 
