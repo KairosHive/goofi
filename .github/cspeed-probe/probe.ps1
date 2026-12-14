@@ -201,7 +201,7 @@ function Xbench([string]$row, [string]$in, [string]$control, [int]$needs) {
         if ($f[2] -ge $needs -and (Test-Path "$($f[1])\deps.list")) { $list += "$($f[0])=obj:$($f[1])" }
     }
     foreach ($i in 1..5) {
-        $out = & "$bin\objhost.exe" xbench - $grant "$bin\probe_rt.dll" $in 11 @list 2>&1
+        $out = & "$bin\objhost.exe" xbench - $grant "$bin\probe_rt.dll" $in 21 @list 2>&1
         Say "[xbench $row run $i] exit=$LASTEXITCODE :: $out"
     }
 }
@@ -415,9 +415,13 @@ foreach ($t in 0, 1) {
 }
 
 Say '==== the rows ===='
-Xbench 'zstd 4,20 (control 4,21)' '4,20' '4,21' 2
-Xbench 'soxr 5,20 (control 5,21)' '5,20' '5,21' 2
-Xbench 'libdeflate checksums 9,20 (control 9,21)' '9,20' '9,21' 4
+# Three rows are short with n = 20 on Windows (zstd 59 ms, soxr 24 ms, the checksums 40 ms), and
+# the hosted runners then give a spread of 10 to 110 % and a control outside 1.04 to 1.06 (runs
+# 2 to 4): three, eight and three times the work here, and 21 rounds for each row in place of
+# 11. The control stays 5 % more work.
+Xbench 'zstd 4,60 (control 4,63)' '4,60' '4,63' 2
+Xbench 'soxr 5,160 (control 5,168)' '5,160' '5,168' 2
+Xbench 'libdeflate checksums 9,60 (control 9,63)' '9,60' '9,63' 4
 Xbench 'libdeflate 10,20 (control 10,21)' '10,20' '10,21' 4
 Xbench 'lz4 small blocks 11,20 (control 11,21)' '11,20' '11,21' 4
 Xbench 'oniguruma 12,20 (control 12,21)' '12,20' '12,21' 6
