@@ -615,9 +615,44 @@ loader and of the install are merged. In work:
 - goofi itself builds every shipped Rust node (85) as objects and runs it through the loader;
   the repository's own gates judge it on every system; the speed in the real engines is
   measured against main. Until this is read, the node path is shown in probe hosts only.
-- The real goofi program in release form, in the installed layout with a clean PATH, under
-  the enforced stand-in and the hardened runtime: the start, the frontend, shaders, both
-  Python tiers, a recording, the `browser` clock; the needed libraries on Linux.
+- The real goofi program in release form, round 16 (probe `.github/release-probe/`, report
+  `.github/study-pause/release-form-r16-report.md`). Every result is of the commit BEFORE
+  nodes became objects (`5e913f4^`): at `5e913f4` the release build stopped in the build
+  script of goofi-bridge ("can't find crate for goofi_sdk", two runners). So the new node
+  path in release form under the policy is not shown yet; that is the next step. Read by the
+  lead in the job logs, the program in `<root>/versions/3.0.0/` with a clean PATH and a new
+  profile, five runs:
+  - Linux x64: headless start, shader frame, Python FT tier in goofi's process, Python GIL
+    tier as a child, a recording, the frontend (236 node types), audio on the `browser`
+    clock: 5 of 5 each. `tests/e2e`: 79 passed, 7 skipped, 0 failed.
+  - Windows x64 and Windows on Arm under the enforced stand-in, every PE file signed by the
+    test signer: the same lines 5 of 5 but the shader frame (3 of 5 and 2 of 5). The unsigned
+    control is blocked 5 of 5. The policy blocked the 85 node DLLs that goofi writes at boot
+    (events 3077 and 3033, not signed, loaded by goofi.exe) in every profile, and nothing
+    else of goofi. This is the old node path; it shows why a node cannot be a library file.
+  - The shader frame on Windows fails with no policy too (agent: x64 13 of 21, Arm 5 of 21
+    over three jobs; Linux 20 of 20). No error is reported. A defect, not traced.
+  - Linux in five distributions (Ubuntu 24.04, Debian 12, Fedora 42, Arch, openSUSE): a bare
+    image ends at the start, 5 of 5: `libasound.so.2` is a needed library. With the audio
+    packages (agent report) all start 5 of 5. A build on Ubuntu 24.04 needs glibc 2.38 and
+    does not start on Debian 12; a build on 22.04 needs 2.35.
+  - Agent report, not read by the lead: nine places where goofi reads a tool or a path that
+    the installed layout must give through `goofi_supervisor::layout` (uv, the two
+    interpreters, `PYTHONHOME`; a start-time package check that needs the network and git and
+    stops the start; `sweep_runtime` removes `versions/` and `components/` when the install
+    root is the runtime root); the first start takes 64 to 105 s in "Preparing native
+    nodes" (one run each); `cv2` of the GIL tier does not import without libxcb and libGL;
+    signtool refuses 7 (x64) or 9 (Arm) Tcl/Tk and zlib DLLs of the Python trees; asio-sys
+    does not build on the hosted Windows runners; Windows e2e: 7 failed (3 need `sh`, 4 not
+    traced); wheels that do not exist: python-rtmidi for the free-threaded tier on every
+    target, torch for Windows on Arm and the Intel Mac, llvmlite and numba for the
+    free-threaded tier on Windows on Arm and the Intel Mac.
+  - Not measured: anything on macOS (no macOS job got a runner past the build), so the
+    embedded Python under the hardened runtime is still open; the Intel Mac; Linux Arm;
+    ffmpeg as a component.
+  - A consequence for the object path: `5e913f4` places the runtime library at boot. A file
+    that goofi writes and then loads is what the policy blocked here. The runtime library
+    must be a signed file of the version tree, loaded from there.
 - A linked node costs nothing at run time. A bench that sees 1 % now exists
   (`.github/speed-probe/`): one process holds today's library, a copy of it, two linked
   images and a control with 5 % more work; a row counts when both copy rows are inside 1 %.
