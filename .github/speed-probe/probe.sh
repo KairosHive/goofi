@@ -11,7 +11,8 @@
 # counts only when its line ends with COUNTS.
 #
 # `code` prints the machine code of the hot function of the audio call in both forms
-# (`CODE <form> | <instruction>`), from the files, at the places the bench reads in the process.
+# (`CODE <form> | <instruction>`), from the files, at the places the bench reads in the process,
+# and compares each node's functions in each arm with today's library (`NODECODE`, cmpcode.py).
 #
 # The arm `fix` (when objnode.patch of this directory is not empty) is the tree with that patch
 # applied: its objects, its runtime library and its loader, timed against the same libraries.
@@ -209,8 +210,6 @@ fi
 start=$(date +%s)
 while IFS='|' read -r engine file row opts; do
     name="$(name_of "$engine" "$file")"
-    # The part `code` reads the audio call alone.
-    [ "$part" = code ] && [ "$name" != audio_null ] && continue
     [ -f "$w/lib/${pre}$name.$ext" ] || lib_build "$engine" "$file" "$name"
     for arm in "${arms[@]}"; do
         [ -d "$w/$arm-obj/$name" ] || obj_build "$arm" "$engine" "$file" "$name" "$w/$arm-obj/$name"
@@ -249,24 +248,40 @@ if [ "$part" = code ]; then
     rustup component add llvm-tools >/dev/null 2>&1
     dump="$(ls "$sysroot"/lib/rustlib/*/bin/llvm-objdump* 2>/dev/null | head -1)"
     echo "code: llvm-objdump: ${dump:-none}"
-    null="$root/node-bundles/audio/Null.rs"
-    where="$(bench base where "$w/base-${pre}goofi_rt.$ext" audio Null --lib "$w/lib/${pre}audio_null.$ext" --obj "$w/base-obj/audio_null" 2>&1)"
-    echo "$where"
     # The hot function is at <offset> from the base of the library that holds it: the file's own
-    # address of it is that offset, plus the image base of a PE file.
-    for form in lib obj; do
-        line="$(echo "$where" | grep "^WHERE .* $form: ")"
-        off="$(echo "$line" | sed -n 's/.*offset \(0x[0-9a-f]*\).*/\1/p' | head -1)"
-        case "$form" in
-            lib) file="$w/lib/${pre}audio_null.$ext" ;;
-            obj) file="$w/base-${pre}goofi_rt.$ext" ;;
-        esac
-        # PE: the image base; ELF and Mach-O libraries: 0.
-        base=0
-        [ $os = windows ] && base="$("$dump" -p "$file" | awk '/ImageBase/ {print "0x"$2; exit}')"
-        [ -z "$base" ] && base=0
-        at=$((base + off))
-        echo "code: $form: $file at $(printf '%#x' $at)"
-        "$dump" -d --no-show-raw-insn --start-address=$at --stop-address=$((at + 768)) "$file" 2>&1 | grep -E '^ +[0-9a-f]+:' | sed "s/^/CODE $form | /" | head -200
+    # address of it is that offset, plus the image base of a PE file. `obj-<arm>`: the copy of the
+    # runtime library of that arm.
+    for arm in "${arms[@]}"; do
+        where="$(bench base where "$w/$arm-${pre}goofi_rt.$ext" audio Null --lib "$w/lib/${pre}audio_null.$ext" --obj "$w/$arm-obj/audio_null" 2>&1)"
+        echo "$where" | sed "s/^/$arm: /"
+        for form in lib obj; do
+            [ $form = lib ] && [ $arm != base ] && continue
+            line="$(echo "$where" | grep "^WHERE .* $form: ")"
+            off="$(echo "$line" | sed -n 's/.*offset \(0x[0-9a-f]*\).*/\1/p' | head -1)"
+            case "$form" in
+                lib) file="$w/lib/${pre}audio_null.$ext" label=lib ;;
+                obj) file="$w/$arm-${pre}goofi_rt.$ext" label="obj-$arm" ;;
+            esac
+            # PE: the image base; ELF and Mach-O libraries: 0.
+            base=0
+            [ $os = windows ] && base="$("$dump" -p "$file" | awk '/ImageBase/ {print "0x"$2; exit}')"
+            [ -z "$base" ] && base=0
+            at=$((base + off))
+            echo "code: $label: $file at $(printf '%#x' $at)"
+            "$dump" -d --no-show-raw-insn --start-address=$at --stop-address=$((at + 768)) "$file" 2>&1 | grep -E '^ +[0-9a-f]+:' | sed "s/^/CODE $label | /" | head -200
+        done
     done
+    # The node's own machine code in each arm against today's library, function by function. A
+    # library of Windows names no function (its symbols are in a PDB file): not compared there.
+    if [ $os = windows ]; then
+        echo "NODECODE: not compared: a DLL names no function"
+    else
+        py="$(command -v python3 || command -v python)"
+        while IFS='|' read -r engine file label opts; do
+            name="$(name_of "$engine" "$file")"
+            for arm in "${arms[@]}"; do
+                "$py" "$here/cmpcode.py" "$dump" "$w/lib/${pre}$name.$ext" "$w/$arm-obj/$name" -v 2>&1 | sed "s/^/NODECODE $arm $name | /"
+            done
+        done < <(rows)
+    fi
 fi
