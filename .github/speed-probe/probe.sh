@@ -268,7 +268,13 @@ if [ "$part" = code ]; then
             [ -z "$base" ] && base=0
             at=$((base + off))
             echo "code: $label: $file at $(printf '%#x' $at)"
-            "$dump" -d --no-show-raw-insn --start-address=$at --stop-address=$((at + 768)) "$file" 2>&1 | grep -E '^ +[0-9a-f]+:' | sed "s/^/CODE $label | /" | head -200
+            out="$("$dump" -d --no-show-raw-insn --start-address="$(printf '%#x' $at)" --stop-address="$(printf '%#x' $((at + 768)))" "$file" 2>&1 | tr -d '\r')"
+            if echo "$out" | grep -qE '^ *[0-9a-f]+:'; then
+                echo "$out" | grep -E '^ *[0-9a-f]+:' | sed "s/^/CODE $label | /" | head -200
+            else
+                echo "code: $label: no instruction in the output of llvm-objdump:"
+                echo "$out" | head -8 | sed 's/^/    /'
+            fi
         done
     done
     # The node's own machine code in each arm against today's library, function by function. A
