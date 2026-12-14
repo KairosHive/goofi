@@ -113,7 +113,12 @@ jobs:
             7z x -y asio_sdk.zip > /dev/null
             header=$(find . -type f -name asio.h -path '*common*' | head -1)
             if [ -n "$header" ]; then
-              echo "CPAL_ASIO_DIR=$(cygpath -w "$(cd "$(dirname "$(dirname "$header")")" && pwd)")" >> "$GITHUB_ENV"
+              sdk="$(cygpath -w "$(cd "$(dirname "$(dirname "$header")")" && pwd)")"
+              echo "CPAL_ASIO_DIR=$sdk" >> "$GITHUB_ENV"
+              # This SDK's host/asiodrivers.h includes `host/pc/asiolist.h`, from the SDK's root,
+              # which asio-sys does not pass to the compiler.
+              echo "CFLAGS=-I$sdk" >> "$GITHUB_ENV"
+              ls "$(dirname "$(dirname "$header")")" "$(dirname "$(dirname "$header")")/host"
             fi
           else
             echo 'no libclang on this runner'

@@ -140,7 +140,8 @@ if [ "$plat" = win ] && [ -z "${CPAL_ASIO_DIR:-}" ]; then
 fi
 # `${a[@]+"${a[@]}"}`: an empty array under `set -u` in the bash 3 of macOS.
 if ! cargo rustc --release -p goofi-cli --bin goofi ${features[@]+"${features[@]}"} -- ${link[@]+"${link[@]}"} >"$work/build.log" 2>&1; then
-    tail -80 "$work/build.log"
+    grep -nE '^error|error(\[|:)|fatal error|panicked' "$work/build.log" | head -30
+    tail -40 "$work/build.log"
     exit 1
 fi
 grep -vE '^\s+(Compiling|Downloaded|Downloading|Fresh) ' "$work/build.log" | tail -20
