@@ -24,6 +24,11 @@ use crate::{a64, up, Arch, Buf, Map, Stats};
 /// x16; .quad target`. A call out of reach, or an unwind handler of the runtime, goes through
 /// one.
 const STUB: usize = 16;
+
+/// The words of a refusal of a name of the runtime that the image's place does not reach: a
+/// fact of where the system put the image, not of its objects. `image::load_plan` answers it
+/// with the one refusal of no room in reach (`image::no_room`), on every system.
+pub(crate) const UNREACHED: &str = "of the runtime is out of reach of the image";
 /// The prefix of an emulated-TLS control record (`-Z tls-model=emulated`).
 pub const EMUTLS: &str = "__emutls_v.";
 /// A control record the image makes for a runtime thread-local an emulated-TLS object names:
@@ -792,6 +797,22 @@ impl<'a> Plan<'a> {
         self.tls.size
     }
 
+    /// r16/L: what the thread-local template holds: each kept thread-local section, as the
+    /// name of a symbol at its start (else its title), and its bytes. A name of a section or of
+    /// a mapping (`.tls$`, `$d`) names no variable.
+    pub fn tls_parts(&self) -> Vec<(String, usize)> {
+        self.kept
+            .iter()
+            .map(|&(o, i)| (&self.objects[o as usize], i))
+            .filter(|(object, i)| object.sections[*i as usize].kind == Kind::Tls)
+            .map(|(object, i)| {
+                let s = &object.sections[i as usize];
+                let name = object.symbols.iter().find(|y| y.def() == Def::At(i, 0) && !y.name.is_empty() && !y.name.starts_with(['.', '$'])).map_or_else(|| s.title(), |y| y.name.to_string());
+                (name, s.size)
+            })
+            .collect()
+    }
+
     /// Bytes of the whole image.
     pub fn size(&self) -> usize {
         (self.text + self.ro + self.rw).max(self.format.grain(self.arch))
@@ -1238,7 +1259,7 @@ impl<'a> Link<'_, 'a, '_> {
                 let value = self.value(o, r.target, bound)?;
                 let v = value.addr() as i64 + a - pc;
                 if let (Value::Outside(..), Err(_)) = (value, i32::try_from(v)) {
-                    return Err(format!("`{}` of the runtime is more than 2 GiB from the image and is not a call target", name(self)));
+                    return Err(format!("`{}` {UNREACHED}: more than 2 GiB away, and not a call target", name(self)));
                 }
                 self.buf.w32(site, fits!(v, "pc-relative"))?;
             }
@@ -1265,8 +1286,12 @@ impl<'a> Link<'_, 'a, '_> {
                 insn!(|i| a64::branch26(i, s + a - pc), "branch");
             }
             Fix::Page21 => {
-                let s = (self.value(o, r.target, bound)?.addr() as i64 + a) as u64;
-                insn!(|i| a64::adrp(i, s, p), "page address: the runtime is more than 4 GiB away");
+                let value = self.value(o, r.target, bound)?;
+                let s = (value.addr() as i64 + a) as u64;
+                if let (Value::Outside(..), None) = (value, a64::adrp(0, s, p)) {
+                    return Err(format!("`{}` {UNREACHED}: more than 4 GiB away", name(self)));
+                }
+                insn!(|i| a64::adrp(i, s, p), "page address");
             }
             Fix::Adr21 => {
                 let s = self.value(o, r.target, bound)?.addr() as i64 + a;
@@ -1938,6 +1963,27 @@ mod tests {
         // lea rax, [rip + free]: an address of data must be in reach.
         let err = link(&[0x48, 0x8d, 0x05, 0, 0, 0, 0], &[3]).map(|_| ()).unwrap_err();
         assert!(err.contains("not a call target"), "{err}");
+    }
+
+    /// r16/L: a name of the runtime that the image's place does not reach is refused with the
+    /// one text of no room in reach, on both processors: x86-64 `lea` (2 GiB) and ARM64 `adrp`
+    /// (4 GiB). The broken variant, the relocation's own text, is what macOS and Linux answered
+    /// before (run 48820517852: `ltmp2` is out of reach of the instruction).
+    #[test]
+    fn a_runtime_name_out_of_reach_is_no_room() {
+        let far = 0x1000_0000u64;
+        let base = 0x7ff8_1000_0000u64;
+        let x64 = object(MACHINE_AMD64, &[Sec(".text", TEXT, &[0x48, 0x8d, 0x05, 0, 0, 0, 0], &[(3, 1, X64[2])])], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
+        // adrp x0, free
+        let a64 = object(MACHINE_ARM64, &[Sec(".text", TEXT, &0x9000_0000u32.to_le_bytes(), &[(0, 1, 4)])], &[("entry", 1, CLASS_EXTERNAL), ("free", 0, CLASS_EXTERNAL)]);
+        for object in [x64, a64] {
+            let (linked, _) = link_at(&object, base, &mut finds(|name| (name == "free").then_some((far, false))));
+            let why = linked.map(|_| ()).unwrap_err();
+            assert!(why.contains(UNREACHED), "{why}");
+            assert_eq!(crate::image::reached(why, 4096), crate::image::no_room(4096));
+        }
+        // Any other refusal of a link stays as it is.
+        assert_eq!(crate::image::reached("`x` is out of reach inside the image".into(), 4096), "`x` is out of reach inside the image");
     }
 
     /// r9/Q: `cl.exe` names the image's base for a table it indexes (`lea rcx, __ImageBase`). The

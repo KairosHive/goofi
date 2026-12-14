@@ -21,7 +21,7 @@
 //! library and of a library of the system, and the compiler flags that the target needs.
 //!
 //! The two other forms part the work in two, for the stages of `.github/sac-probe`. `bundles`
-//! is the release machine's part: `cargo` builds the crate bundle of the list (cargo runs the
+//! is the release machine's part: `cargo` builds every crate bundle of the list (cargo runs the
 //! build scripts and loads the proc macros that the machine's linker made) and the program
 //! ends. `built` is the user's machine: the same cases and the same lines, with that bundle as
 //! it stands; the program starts `rustc` once for each node and `objhost` for each case, and
@@ -54,9 +54,13 @@ fn main() {
         }
     };
     if part == "bundles" {
-        let made = p.reach_bundle();
-        let made = p.built("reach bundle", made.map(|e| format!("{} direct crates", e.len())));
-        std::process::exit(if made { 0 } else { 1 });
+        // Every crate bundle of the list: a bundle that `built` reads and this part does not make
+        // is a build error under the stages.
+        let reach = p.reach_bundle();
+        let reach = p.built("reach bundle", reach.map(|e| format!("{} direct crates", e.len())));
+        let pool = p.pool_bundle();
+        let pool = p.built("pool bundle", pool.map(|e| format!("{} direct crates", e.len())));
+        std::process::exit(if reach && pool { 0 } else { 1 });
     }
     p.all();
     if p.only.as_deref() == Some("loadtime.gpu") {
@@ -494,6 +498,11 @@ impl Parity {
         self.bundle("reach", &self.tree.join("deps/reach/Cargo.toml"), &[&["parking_lot", "dashmap", "rand", "tokio"], &["reachdep"]], &["parking_lot", "dashmap", "rand", "tokio", "reachdep"])
     }
 
+    /// The crate bundle of the pool nodes: `deps/pool`, the `--extern` of tokio.
+    fn pool_bundle(&self) -> Result<Vec<String>, String> {
+        self.bundle("pool-bundle", &self.tree.join("deps/pool/Cargo.toml"), &[&["tokio"]], &["tokio"])
+    }
+
     /// Copy every rlib of the bundle `name` beside the objects of the node `node`.
     fn with_rlibs(&self, name: &str, node: &str) -> Result<usize, String> {
         let mut n = 0;
@@ -690,7 +699,7 @@ impl Parity {
         // r15/L: a node whose `Drop` shuts down a multi-thread runtime of tokio (`deps/pool`):
         // no image is held after a drop. In the background: the image is held until the workers
         // end.
-        let externs = self.bundle("pool-bundle", &self.tree.join("deps/pool/Cargo.toml"), &[&["tokio"]], &["tokio"]);
+        let externs = self.pool_bundle();
         let mut more: Vec<String> = Vec::new();
         if let Ok(externs) = &externs {
             for e in externs {

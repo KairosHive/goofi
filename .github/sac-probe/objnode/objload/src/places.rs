@@ -19,10 +19,10 @@
 //! - A place goes back when its image goes: the loader dropped it and no code of the image can
 //!   run any more (`holds`: no thread it started runs, and every destructor of its values ran).
 //! - A place is given again whole, at its own offset, to an image whose template fits its room.
-//!   Free places side by side join into one, and the last one grows into the room no image
-//!   used yet; a place is never split and never starts later. So the offset of a generation
-//!   word is never an offset where an image had data, and what a thread still holds of an
-//!   image that is gone never reads as a generation.
+//!   Free places side by side join into one, the fewest that hold the image, and the last one
+//!   grows into the room no image used yet; a place is never split and never starts later.
+//!   So the offset of a generation word is never an offset where an image had data, and what
+//!   a thread still holds of an image that is gone never reads as a generation.
 
 /// Bytes of the arena in each thread.
 pub(crate) const ARENA: usize = 16 * 1024;
@@ -68,7 +68,10 @@ impl Places {
         let i = if let Some(i) = best(&self.slots, 2 * size + 64) {
             i
         } else if let Some(i) = self.last_free(align).filter(|&i| self.slots[i].at + size <= arena) {
-            self.join(i, self.slots.len());
+            // The fewest places of the free run at the end that hold `size`; the whole run, grown
+            // into the room no image used yet, when they all do not.
+            let to = (i + 1..=self.slots.len()).find(|&to| self.slots[to - 1].at + self.slots[to - 1].room - self.slots[i].at >= size).unwrap_or(self.slots.len());
+            self.join(i, to);
             self.slots[i].room = self.slots[i].room.max(size);
             i
         } else if (end + head).next_multiple_of(align) + size <= arena {
@@ -201,5 +204,43 @@ mod tests {
             count += 1;
         }
         assert!(count > 900, "{count}");
+    }
+
+    /// r16/L: the row `FITS` of the probe, as places: 170 images of 88 bytes stay and go, then
+    /// images of 320 bytes stay (macOS: the GPU bundle). A free run at the end gives the fewest
+    /// of its places that hold an image, so 42 stay (the 88-byte places joined four at a time);
+    /// the broken variant joined the whole run into one place, and 1 stayed.
+    #[test]
+    fn a_free_run_gives_the_fewest_places() {
+        let mut places = Places::new();
+        let small: Vec<usize> = (0..170).map(|_| places.take(88, 8).expect("170 fit").0).collect();
+        assert!(places.take(88, 8).is_none());
+        for at in small {
+            places.give(at);
+        }
+        let mut count = 0;
+        while places.take(320, 8).is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 42);
+        // Linux: the GPU bundle's 48 bytes take one 88-byte place each, and one more fits at the
+        // end: 171, as the row reads there.
+        let mut linux = Places::new();
+        let small: Vec<usize> = (0..170).map(|_| linux.take(88, 8).expect("170 fit").0).collect();
+        for at in small {
+            linux.give(at);
+        }
+        let mut count = 0;
+        while linux.take(48, 8).is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 171);
+        // In an arena no image used: 49.
+        let mut fresh = Places::new();
+        let mut count = 0;
+        while fresh.take(320, 8).is_some() {
+            count += 1;
+        }
+        assert_eq!(count, 49);
     }
 }

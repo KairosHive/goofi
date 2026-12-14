@@ -13,7 +13,13 @@
 //! arena's init image, which holds every published template. So a node's thread-local costs
 //! what a library's costs. A thread that existed before an image is loaded gets the image's
 //! place at [`Place::enter`], before node code runs on it, and a thread's arena is freed when
-//! the thread ends. The TSD read is checked against `pthread_getspecific` when the key is made;
+//! the thread ends.
+//!
+//! A new arena gets the bytes of the init image up to the end of the last place any image
+//! took, and no more: the rest of the arena is never written until a place there is entered.
+//! The word in front of the arena counts the bytes that are ready ([`READY`]). So the first
+//! access on a thread copies the places that exist, not the arena, and a page of the arena
+//! that no place reaches is never touched. The TSD read is checked against `pthread_getspecific` when the key is made;
 //! if they ever differ, the descriptors get the thunk that always asks `pthread_getspecific`.
 //!
 //! Order at thread exit: a node's thread-local destructor runs in std's list, which dyld's
@@ -44,13 +50,27 @@ extern "C" {
 struct Init {
     bytes: Box<[u8]>,
     places: Places,
+    /// The end of the last place any image took: a new arena copies the bytes before it.
+    end: usize,
 }
 
 static INIT: Mutex<Option<Init>> = Mutex::new(None);
 
 fn init<R>(f: impl FnOnce(&mut Init) -> R) -> R {
     let mut init = INIT.lock().unwrap_or_else(|e| e.into_inner());
-    f(init.get_or_insert_with(|| Init { bytes: vec![0; ARENA].into_boxed_slice(), places: Places::new() }))
+    f(init.get_or_insert_with(|| Init { bytes: vec![0; ARENA].into_boxed_slice(), places: Places::new(), end: 0 }))
+}
+
+/// The bytes in front of a thread's arena: the first word counts the bytes of the arena that
+/// are ready, from its start. The rest keeps the arena aligned to [`crate::places::ALIGN`].
+const READY: usize = crate::places::ALIGN;
+
+/// The count of ready bytes of the arena at `block`.
+///
+/// # Safety
+/// `block` is a thread's arena that [`objload_tlv_slow`] made.
+unsafe fn ready(block: *mut u8) -> *mut usize {
+    block.sub(READY) as *mut usize
 }
 
 /// The one key, and the thunk of every descriptor.
@@ -98,11 +118,14 @@ unsafe extern "C" fn objload_tlv_slow(desc: *const Desc) -> *mut u8 {
     let mut block = arena(key);
     if block.is_null() {
         let mut base: *mut c_void = std::ptr::null_mut();
-        if libc::posix_memalign(&mut base, crate::places::ALIGN, ARENA) != 0 {
+        if libc::posix_memalign(&mut base, crate::places::ALIGN, READY + ARENA) != 0 {
             std::process::abort();
         }
-        block = base as *mut u8;
-        init(|i| std::ptr::copy_nonoverlapping(i.bytes.as_ptr(), block, ARENA));
+        block = (base as *mut u8).add(READY);
+        init(|i| {
+            std::ptr::copy_nonoverlapping(i.bytes.as_ptr(), block, i.end);
+            ready(block).write(i.end);
+        });
         libc::pthread_setspecific(key, block as *const c_void);
     }
     block.add(desc.offset)
@@ -110,7 +133,7 @@ unsafe extern "C" fn objload_tlv_slow(desc: *const Desc) -> *mut u8 {
 
 /// The key's destructor: the thread ends, its arena goes.
 unsafe extern "C" fn destroy(block: *mut c_void) {
-    libc::free(block);
+    libc::free((block as *mut u8).sub(READY) as *mut c_void);
 }
 
 /// One image's place in the arena. Dropping it gives the place back, unless it is kept.
@@ -127,7 +150,12 @@ pub(crate) struct Place {
 /// is copied in), with alignment `align`; the thunk and the key of its descriptors.
 pub(crate) fn place(template: usize, size: usize, align: usize) -> Result<(Place, usize, usize), String> {
     let key = key()?;
-    let (at, generation) = init(|i| i.places.take(size, align)).ok_or_else(|| crate::image::no_place(size, align, ARENA))?;
+    let (at, generation) = init(|i| {
+        let (at, generation) = i.places.take(size, align)?;
+        i.end = i.end.max(at + size);
+        Some((at, generation))
+    })
+    .ok_or_else(|| crate::image::no_place(size, align, ARENA))?;
     Ok((Place { at, size, generation, template, kept: false }, key.thunk, key.key as usize))
 }
 
@@ -161,15 +189,25 @@ impl Place {
     }
 
     /// Make the calling thread's place ready, when the thread has an arena and the place is
-    /// not ready: one comparison when it is.
+    /// not ready: two comparisons when it is. A place past the ready bytes gets the init
+    /// image's bytes up to its end, as a new arena would.
     pub(crate) fn enter(&self) {
         let Ok(key) = key() else { return };
         let block = arena(key.key);
         if block.is_null() {
             return;
         }
-        // SAFETY: this thread's arena, and the same place of the init image.
+        // SAFETY: this thread's arena, and the same bytes of the init image.
         unsafe {
+            let ready = ready(block);
+            let end = self.at + self.size;
+            if ready.read() < end {
+                init(|i| {
+                    let from = ready.read();
+                    std::ptr::copy_nonoverlapping(i.bytes.as_ptr().add(from), block.add(from), end - from);
+                    ready.write(end);
+                });
+            }
             if (block.add(self.at - 8) as *const u64).read() != self.generation {
                 init(|i| fill(block, &i.bytes, self));
             }

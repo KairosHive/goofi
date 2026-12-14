@@ -238,6 +238,13 @@ pub(crate) fn no_room(bytes: usize) -> String {
     format!("no room in reach for an image of {bytes} bytes: {} images are mapped, {} bytes of ranges are retired", crate::trace::images(), retired().1)
 }
 
+/// A link's refusal, with a name of the runtime that the system's place for the image does not
+/// reach answered as [`no_room`] for its `bytes`: one text on every system, whether the loader
+/// chose the place (Windows) or the system did (Linux past its hints, macOS).
+pub(crate) fn reached(why: String, bytes: usize) -> String {
+    if why.contains(crate::plan::UNREACHED) { no_room(bytes) } else { why }
+}
+
 /// The retired ranges now: how many, and their bytes.
 pub fn retired() -> (usize, usize) {
     let r = retired_ranges();
@@ -312,7 +319,7 @@ impl Image {
         let mapping = ManuallyDrop::new(Mapping { space: ManuallyDrop::new(space), unwind: Unwind::default(), tls: None });
         let mut image = Image { mapping, exports: HashMap::new(), stats: Stats::default(), held: None, holds: options.holds, whole: false };
         let m = &mut *image.mapping;
-        let (linked, place) = os::link(&plan, &mut m.space, rt, options.libraries)?;
+        let (linked, place) = os::link(&plan, &mut m.space, rt, options.libraries).map_err(|why| reached(why, plan.size()))?;
         crate::profile::lap("relocate");
         m.tls = place;
         image.exports = linked.exports;
