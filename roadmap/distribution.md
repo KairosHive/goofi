@@ -610,11 +610,45 @@ The design keeps that.
 
 Round 16 (from 2026-12-14) serves the owner's words "make sure the path we're following truly
 works, for all features of goofi without any runtime performance impact". The rounds 15 of the
-loader and of the install are merged. In work:
+loader and of the install are merged. The five agents of round 16 have handed back; from
+here one agent works at a time. State:
 
-- goofi itself builds every shipped Rust node (85) as objects and runs it through the loader;
-  the repository's own gates judge it on every system; the speed in the real engines is
-  measured against main. Until this is read, the node path is shown in probe hosts only.
+- goofi itself builds a Rust node as objects (commits `5e913f4`, `3c99593`, `2bca807`,
+  `1747d7f`; report `.github/study-pause/integration-r16-report.md`): one `rustc --emit=obj`
+  call against the rlibs of one runtime library (`backend/goofi-rt`), linked in memory by the
+  loader; no library of a node is made; the SDK macro is `entries!` and the build tag
+  replaces `goofi_version`. Read by the lead in the job logs:
+  - The situation that builds, links and describes all 85 shipped Rust nodes is ok on Linux
+    x64 and on Windows x64 (CI, rustc 1.100.1).
+  - Linux situations of the head: 195 passed, 1 failed
+    (`python::inproc::an_object_freed_away_from_its_thread_...`). The same test fails on the
+    tree before the change in 1 of 5 runs of the situation binary, so the object path is not
+    its cause. It is a defect of the Python in-process tier with no cause shown.
+  - Windows x64 situations stop at 600 s in a Python harness test, with the change and
+    without it (agent: the same 41 tests pass before the stop in both).
+  - The policy run with the probe readers changed to `entries!` (49367816051): every tag and
+    exit code equals the run before the rename, and the driver runs 97 of 97 cases under the
+    policy on Windows x64 and Arm and under the hardened runtime.
+  - Speed in the real engines against the commit before (release, 5 runs each way; this
+    bench resolves about 5 %, not 1 %). Windows x64, one job: every run row within 3 %
+    (Reverb 1.02). Agent report for Linux, three jobs: signal Math, Filter and Psd 0.86 to
+    0.93, audio rows within 7 % in either direction. An edit of a node file to its first
+    output takes 0.55 to 0.71 of the time before on both systems. "No run-time cost" at 1 %
+    is still the task of the speed bench (below).
+  - A runtime library that goofi wrote at boot and then loaded was the class the policy
+    blocks. `1747d7f`: when `rt/<tag>/` is beside the program goofi loads that file and
+    writes none (situation `release`, agent: 5 of 5, two broken variants fail 5 of 5). The
+    release job must place and sign it; a release layout with it is not run yet.
+  - Agent report, not checked: all 85 nodes take 0 bytes of the thread-local arena; 79 ask
+    no capability class; a release build of HEAD finishes 5 of 5 on Linux; the runtime
+    library is built with the static C runtime on Windows (the speed bench showed that this
+    costs a copy 3 to 9 % there: to change).
+  - Open: a first build of the runtime library on a new machine stopped 2 times in 4 in
+    cargo's compiler probe (no cause, no fixture); goofi keeps every image for the life of
+    the process, as it kept every node library; `objload` and `buildstep` are still a path
+    dependency into the study tree, and the runtime exists twice (`backend/goofi-rt` and
+    the probe's `win/rt`); no debugger view of a node; macOS has no result (no runner);
+    goofi-init of main fails on Windows on Arm and on the Intel Mac, so no gate ran there.
 - The real goofi program in release form, round 16 (probe `.github/release-probe/`, report
   `.github/study-pause/release-form-r16-report.md`). Every result is of the commit BEFORE
   nodes became objects (`5e913f4^`): at `5e913f4` the release build stopped in the build
@@ -741,14 +775,11 @@ Loader and nodes:
 - **The thread-local arena, round 16** (merged). The policy run of the merge (49350949429),
   read by the lead on Windows x64 and Windows on Arm: no tag and no exit code changed but
   the two defects below; the driver runs 97 of 97 cases with no policy.
-  - A defect of the merge: the policy script signs no proc macro of the driver's bundles (a
-    wildcard path finds nothing: "proc macros signed: 0"), so the policy refuses the proc
-    macro of the `rand` bundle and the driver runs 93 cases under the policy (5 of 5 each).
-    The fix is in work; it must show 97 of 97 under the policy.
-  - A defect of the integration commit: the SDK macro `cdylib!` became `entries!` and the
-    probe's readers were not changed, so the rows that build four shipped nodes with one
-    `rustc` call fail to compile (`cannot find cdylib`). The fix is in work.
-  - The hardened job got no macOS runner and was cancelled, a second time.
+  - Two defects of that run are fixed in `5c7c947` (the policy script signed no proc macro
+    of the driver's bundles; the probe's readers still spelled the SDK macro `cdylib!`). The
+    next policy run (49367816051), read by the lead: 97 of 97 cases under the policy on
+    Windows x64 and Arm and under the hardened runtime, each equal to the run with no
+    policy; every other tag and exit code as before.
   - macOS copied the whole arena at a thread's first access. It now copies the bytes of the
     places in use. Agent report: the first call on a new thread reads 0.83 to 0.88 (Intel Mac)
     and 0.64 to 0.77 (Arm Mac) of round 15, and 0.97 to 1.22 of the form before the arena,
