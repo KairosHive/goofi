@@ -243,11 +243,11 @@ jobs:
         run: |
           target="$(cd "$CARGO_TARGET_DIR" && pwd)"
           "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key
-      - name: Does a refused start leave the update lock held? (1000 rounds, two controls)
+      - name: Does a refused start leave the update lock held? (five times 1000 rounds, two controls)
         if: always()
         run: |
           rustc -O --edition 2021 -o ../spawnlock .github/doors-probe/spawnlock.rs
-          ../spawnlock "$RUNNER_TEMP/spawnlock" 1000
+          for i in 1 2 3 4 5; do ../spawnlock "$RUNNER_TEMP/spawnlock-$i" 1000; done
       - name: The row of the refused start, 200 times, the tree as it is (an observation)
         if: always()
         run: |
