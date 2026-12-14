@@ -539,7 +539,7 @@ def cycle(w, broken):
         code, out = run([w.entry, '--uninstall'], env=env)
         c.append(f'goofi --uninstall exit={code} {last(out)!r}')
         code, out = w.uv_('tool', 'uninstall', 'goofi')
-        c.append(f'then uv uninstall exit={code}' + ('' if code == 0 else f' said {last(out)!r}') + ': root {"present" if os.path.isdir(root) else "absent"}, entry {w.kind(w.entry)}, tool env {"present" if os.path.isdir(envdir) else "absent"}')
+        c.append(f'then uv uninstall exit={code}' + ('' if code == 0 else f' said {last(out)!r}') + f': root {"present" if os.path.isdir(root) else "absent"}, entry {w.kind(w.entry)}, tool env {"present" if os.path.isdir(envdir) else "absent"}')
         # Install again: the first run places the version of the server.
         code, out = w.install()
         w.start(env)
