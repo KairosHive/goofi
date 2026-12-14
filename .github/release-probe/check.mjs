@@ -130,16 +130,24 @@ function start(profile, args, log) {
 	const fd = fs.openSync(log, 'w');
 	const child = spawn(prog, args, { env: cleanEnv(profile), cwd: profile, stdio: ['ignore', fd, fd] });
 	fs.closeSync(fd);
-	child.ended = new Promise((r) => child.once('exit', (code, signal) => r(`exit=${code} signal=${signal}`)));
-	child.on('error', (e) => console.log(`spawn error: ${e.message}`));
+	// A start that the system refuses emits `error` and no `exit`: it ends there.
+	child.ended = new Promise((r) => {
+		child.once('exit', (code, signal) => r(`exit=${code} signal=${signal}`));
+		child.once('error', (e) => {
+			child.refused = `the start was refused: ${e.message}`;
+			r(child.refused);
+		});
+	});
 	return child;
 }
 
+const gone = (child) => child.exitCode !== null || child.signalCode !== null || child.refused !== undefined;
+
 async function stop(child) {
-	if (child.exitCode !== null || child.signalCode !== null) return;
+	if (gone(child)) return;
 	child.kill('SIGTERM');
-	const gone = await Promise.race([child.ended, sleep(30_000).then(() => null)]);
-	if (gone === null) child.kill('SIGKILL');
+	const left = await Promise.race([child.ended, sleep(30_000).then(() => null)]);
+	if (left === null) child.kill('SIGKILL');
 	await child.ended;
 }
 
@@ -311,7 +319,7 @@ async function one(run) {
 	let up = false;
 	try {
 		const answer = await until('session status', WAIT, async () => {
-			if (headless.exitCode !== null || headless.signalCode !== null) return { fatal: `goofi ended before it answered (${await headless.ended})` };
+			if (gone(headless)) return { fatal: `goofi ended before it answered (${await headless.ended})` };
 			return cliStatus(profile);
 		});
 		up = result(run, 'headless', true, `answered after ${Math.round((Date.now() - t0) / 1000)} s: ${answer.text.slice(0, 200)}`);
@@ -327,7 +335,7 @@ async function one(run) {
 		const app = start(profile, ['--port', String(fp)], flog);
 		try {
 			await until('the app answers', WAIT, async () => {
-				if (app.exitCode !== null || app.signalCode !== null) return { fatal: `goofi ended (${await app.ended})` };
+				if (gone(app)) return { fatal: `goofi ended (${await app.ended})` };
 				const res = await fetch(`http://127.0.0.1:${fp}/`);
 				return { ok: res.status === 200, why: `HTTP ${res.status}` };
 			});

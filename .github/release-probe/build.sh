@@ -92,7 +92,11 @@ done
 rm -rf "$UV_PYTHON_INSTALL_DIR"
 py() {
     local dir="$root/components/$1"
-    if [ "$plat" = win ]; then ls "$dir"/python.exe "$dir"/python3*.exe 2>/dev/null | head -1; else echo "$dir/bin/python"; fi
+    if [ "$plat" != win ]; then echo "$dir/bin/python"; return; fi
+    local f
+    for f in "$dir"/python.exe "$dir"/python3*.exe; do
+        if [ -f "$f" ]; then echo "$f"; return; fi
+    done
 }
 ftpy="$(py "python-ft-$FT")"
 gilpy="$(py "python-gil-$GIL")"

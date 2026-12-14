@@ -118,10 +118,15 @@ function Checks([string]$label, [int]$runs) {
     $env:RP_RUNS = "$runs"
     $env:RP_BROWSER = 'msedge'
     & node "$here\check.mjs" 2>&1 | ForEach-Object { Write-Host $_ }
-    Say "check.mjs exit=$LASTEXITCODE"
+    $code = $LASTEXITCODE
+    Say "check.mjs exit=$code"
+    if ($code -ne 0) { $script:status = 1 }
 }
 
-$program = Get-ChildItem "$Root\versions" -Recurse -Filter goofi.exe | Select-Object -First 1 -ExpandProperty FullName
+$status = 0
+
+$program = Get-ChildItem "$Root\versions" -Recurse -Filter goofi.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+if (-not $program) { Say "no goofi.exe under $Root\versions"; exit 1 }
 $control = Join-Path (Split-Path -Parent $program) 'goofi-control.exe'
 
 switch ($Stage) {
@@ -148,6 +153,15 @@ switch ($Stage) {
         $chunk = $vendor[$i..([Math]::Min($i + 99, $vendor.Count - 1))]
         $text = (& $signtool sign /q /as /fd SHA256 /sha1 $cert.Thumbprint @chunk 2>&1 | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) { $failed++; Say "signtool (/as beside a vendor) exit=$LASTEXITCODE :: $($text.Substring(0, [Math]::Min(400, $text.Length)))" }
+    }
+    # A batch stops at its first refusal: each file that is still unsigned is signed alone, and a
+    # file that signtool refuses is named with its answer.
+    foreach ($f in $bare) {
+        if ((Get-AuthenticodeSignature $f).Status -ne 'NotSigned') { continue }
+        $text = (& $signtool sign /q /fd SHA256 /sha1 $cert.Thumbprint $f 2>&1 | Out-String).Trim()
+        $code = $LASTEXITCODE
+        $text = $text -replace '\s+', ' '
+        if ($code -ne 0) { $failed++; Say "UNSIGNED $f :: exit=$code :: $($text.Substring(0, [Math]::Min(300, $text.Length)))" }
     }
     $after = $files | ForEach-Object { [string](Get-AuthenticodeSignature $_.FullName).Status } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
     Say "signed: $($bare.Count) with no signature before, $($vendor.Count) beside a vendor's; failed signtool calls: $failed; now: $($after -join ', '); time $([int]((Get-Date) - $t0).TotalSeconds) s"
@@ -195,3 +209,4 @@ switch ($Stage) {
     }
 }
 }
+exit $status

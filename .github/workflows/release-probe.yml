@@ -54,6 +54,7 @@ jobs:
           echo "CARGO_TARGET_DIR=/mnt/rp/target" >> "$GITHUB_ENV"
           echo "RP_ROOT=/mnt/rp/u/.local/lib/goofi" >> "$GITHUB_ENV"
       - name: Build the release form and place it in the installed layout
+        id: build
         run: bash .github/release-probe/build.sh "$RP_ROOT" /mnt/rp/work
       - name: The probe's own packages (the browser is the runner's)
         run: npm install --no-fund --no-audit --loglevel=error
@@ -65,10 +66,10 @@ jobs:
           RP_BROWSER: chrome
           RP_WORK: /mnt/rp/check
       - name: Does a start remove folders beside the version tree in the runtime root? (five runs)
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         run: bash .github/release-probe/sweep.sh "$RP_ROOT" /mnt/rp/sweep
       - name: goofi's browser suite against the installed program, PATH without the build tools
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         run: |
           cd tests/e2e
           npm install --no-fund --no-audit --loglevel=error
@@ -81,7 +82,7 @@ jobs:
           PATH=/mnt/rp/nodeonly:/usr/bin:/bin GOOFI_E2E_BIN="$prog" node node_modules/@playwright/test/cli.js test --config playwright.plugins.config.ts --reporter=list || echo "plugin suite exit=$?"
           exit $status
       - name: Five distributions, no development package
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         run: bash .github/release-probe/distros.sh "$RP_ROOT" /mnt/rp/distros
 
   windows:
@@ -118,6 +119,7 @@ jobs:
             echo 'no libclang on this runner'
           fi
       - name: Build the release form and place it in the installed layout
+        id: build
         run: bash .github/release-probe/build.sh "$RP_ROOT" "$RUNNER_TEMP/rp-work"
       - name: The probe's own packages (the browser is the runner's)
         run: npm install --no-fund --no-audit --loglevel=error
@@ -129,7 +131,7 @@ jobs:
           RP_RUNS: 1
           RP_BROWSER: msedge
       - name: goofi's browser suite against the installed program, PATH without the build tools
-        if: always() && matrix.os == 'windows-2025'
+        if: always() && steps.build.outcome == 'success' && matrix.os == 'windows-2025'
         run: |
           cd tests/e2e
           npm install --no-fund --no-audit --loglevel=error
@@ -142,19 +144,19 @@ jobs:
           PATH="$(cygpath -u "$RUNNER_TEMP")/nodeonly:/c/Windows/System32:/c/Windows" GOOFI_E2E_BIN="$prog" node node_modules/@playwright/test/cli.js test --config playwright.plugins.config.ts --reporter=list || echo "plugin suite exit=$?"
           exit $status
       - name: Sign every file with the test signer
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage sign -Root $env:RP_ROOT
       - name: The stand-in policy
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage prepare -Root $env:RP_ROOT
       - name: Audit, one run of the pass lines
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage audit -Root $env:RP_ROOT
       - name: Enforced, five runs of the pass lines
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage enforce -Root $env:RP_ROOT
 
@@ -196,6 +198,7 @@ jobs:
           echo "RP_ROOT=$RUNNER_TEMP/u/Library/Application Support/goofi-install" >> "$GITHUB_ENV"
           df -h / | tail -1
       - name: Build the release form and place it in the installed layout
+        id: build
         run: bash .github/release-probe/build.sh "$RP_ROOT" "$RUNNER_TEMP/rp-work"
       - name: The probe's own packages (the browser is the runner's)
         run: npm install --no-fund --no-audit --loglevel=error
@@ -203,5 +206,5 @@ jobs:
       - name: Does a start remove folders beside the version tree in the runtime root? (five runs)
         run: bash .github/release-probe/sweep.sh "$RP_ROOT" "$RUNNER_TEMP/rp-sweep"
       - name: The hardened runtime, per entitlement; pass lines, five runs each
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         run: bash .github/release-probe/mac.sh "$RP_ROOT"
