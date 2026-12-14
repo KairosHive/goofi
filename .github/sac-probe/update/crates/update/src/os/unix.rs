@@ -73,15 +73,80 @@ pub fn shown_version(_key: &str, _version: &str) -> Option<String> {
 
 pub fn running_mark() {}
 
-/// The program that opens a URL with the application of the user's choice. Its end is not
-/// waited for: on a desktop with no rule for the URL, `xdg-open` runs the browser itself.
+/// The program that opens a URL with the application of the user's choice. On a desktop with
+/// no rule for the URL, `xdg-open` runs the browser itself, and its end is the browser's end:
+/// [`super::opener_answer`] waits for it only so long.
 const OPENER: &str = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
 
 pub fn open(url: &str) -> io::Result<()> {
-    let mut opener = Command::new(OPENER).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    std::thread::spawn(move || opener.wait());
-    Ok(())
+    let opener = Command::new(OPENER).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    super::opener_answer(opener)
 }
+
+/// A new session has no controlling terminal. After the fork and before the exec, `setsid` is
+/// the one call: it is async-signal-safe.
+pub fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.stdin(Stdio::null());
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+}
+
+/// The controlling terminal of the process, if it has one, opens as `/dev/tty`.
+pub fn console() -> &'static str {
+    match File::open("/dev/tty") {
+        Ok(_) => "window",
+        Err(_) => "none",
+    }
+}
+
+/// `CFUserNotificationDisplayAlert`: an alert that the system shows for a process with no
+/// window of its own, and that answers when the user closed it or the time ended.
+#[cfg(target_os = "macos")]
+pub fn tell(text: &str, seconds: f64) -> String {
+    use std::ffi::c_void;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(allocator: *const c_void, bytes: *const u8, length: isize, encoding: u32, external: u8) -> *const c_void;
+        fn CFRelease(object: *const c_void);
+        #[allow(clippy::too_many_arguments)]
+        fn CFUserNotificationDisplayAlert(timeout: f64, flags: usize, icon: *const c_void, sound: *const c_void, localization: *const c_void, header: *const c_void, message: *const c_void, default_button: *const c_void, alternate_button: *const c_void, other_button: *const c_void, response: *mut usize) -> i32;
+    }
+    const UTF8: u32 = 0x0800_0100;
+    const STOP_ALERT: usize = 0;
+    let string = |text: &str| unsafe { CFStringCreateWithBytes(std::ptr::null(), text.as_ptr(), text.len() as isize, UTF8, 0) };
+    let (header, message) = (string("goofi"), string(text));
+    if header.is_null() || message.is_null() {
+        return "CFStringCreateWithBytes refused the text".into();
+    }
+    let mut response = 0usize;
+    let null = std::ptr::null();
+    let answer = unsafe { CFUserNotificationDisplayAlert(seconds, STOP_ALERT, null, null, null, header, message, null, null, null, &mut response) };
+    unsafe {
+        CFRelease(header);
+        CFRelease(message);
+    }
+    format!("CFUserNotificationDisplayAlert answered {answer}, response {response}")
+}
+
+/// A notification of the freedesktop specification, through the session bus. It stays until
+/// the user closes it (`expire_timeout` 0); the call does not wait for that.
+#[cfg(not(target_os = "macos"))]
+pub fn tell(text: &str, _seconds: f64) -> String {
+    let quoted = |text: &str| format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"));
+    let method = ["call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify"];
+    let words = [quoted("goofi"), "uint32 0".into(), quoted("dialog-error"), quoted("goofi"), quoted(text), "@as []".into(), "@a{sv} {}".into(), "int32 0".into()];
+    match Command::new("gdbus").args(method).args(&words).stdin(Stdio::null()).output() {
+        Ok(done) => format!("gdbus Notify: {}: {}", done.status, String::from_utf8_lossy(if done.status.success() { &done.stdout } else { &done.stderr }).trim()),
+        Err(e) => format!("gdbus Notify: {e}"),
+    }
+}
+
+pub fn attach_parent() {}
 
 pub fn exit_code(status: ExitStatus) -> i32 {
     match status.signal() {

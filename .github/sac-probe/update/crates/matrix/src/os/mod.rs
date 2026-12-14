@@ -76,10 +76,109 @@ pub fn terminal(program: &Path, takes: Stop) -> Command {
     system::terminal(program, takes)
 }
 
-/// A command that starts `program` as an icon does: in a session of its own with no terminal
-/// on Unix, with no console on Windows. The caller gives it no output stream.
+/// A command that starts `program` as the icon entry starts the launcher
+/// (`goofi_update::os::detach`): in a session of its own with no terminal on Unix, with a
+/// console that has no window on Windows. The caller gives it no output stream.
 pub fn detached(program: &Path) -> Command {
-    system::detached(program)
+    let mut command = Command::new(program);
+    goofi_update::os::detach(&mut command);
+    command
+}
+
+/// Whether the icon of this system starts the entry `goofi-open` (Windows: the Start menu
+/// shortcut; macOS: the main program of the bundle), or `goofi open` itself (the desktop entry
+/// of Linux).
+pub fn icon_is_the_entry() -> bool {
+    system::icon_is_the_entry()
+}
+
+/// Whether the system gives a program a console window of its own (the console subsystem of
+/// Windows). On Unix a program has a terminal only by its session.
+pub fn console_windows() -> bool {
+    system::console_windows()
+}
+
+/// Every visible top-level window on the screen of this session, one line each, where the
+/// system lists them (Windows); none elsewhere.
+pub fn windows() -> Vec<String> {
+    system::windows()
+}
+
+/// Whether this test can see a native message of goofi ([`close_message`]).
+pub fn sees_messages() -> bool {
+    system::sees_messages()
+}
+
+/// Close the native message box titled `title`, if one shows, and answer its texts.
+pub fn close_message(title: &str) -> Option<String> {
+    system::close_message(title)
+}
+
+/// `path` as a word of the shell of this system.
+pub fn quoted(path: &Path) -> String {
+    system::quoted(path)
+}
+
+/// The prompt of the shell that [`Shell`] starts.
+pub const PROMPT: &str = "GOOFI>";
+
+/// The interactive shell of this system on a terminal of its own (`sh -i` on a pseudo-terminal
+/// on Unix, `cmd.exe` on a pseudoconsole on Windows), with its prompt [`PROMPT`] and the
+/// environment `env` added. What the terminal shows is kept, as text.
+pub struct Shell(system::Shell);
+
+impl Shell {
+    pub fn start(env: &[(String, String)]) -> Result<Shell, String> {
+        system::Shell::start(env).map(Shell)
+    }
+
+    /// Type `text` and the key that ends a line.
+    pub fn line(&mut self, text: &str) -> Result<(), String> {
+        self.0.write(&format!("{text}{}", system::ENTER))
+    }
+
+    /// Type the interrupt key.
+    pub fn interrupt(&mut self) -> Result<(), String> {
+        self.0.write("\x03")
+    }
+
+    /// What the terminal showed until now, with no control sequences.
+    pub fn screen(&self) -> String {
+        plain(&self.0.shown())
+    }
+}
+
+/// `bytes` with the control sequences of a terminal and the carriage returns removed.
+fn plain(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // A control sequence ends with a byte from `@` to `~`.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // An operating system command ends with BEL or with ESC `\`.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Whether the handler of a stop request runs in a thread of its own, so that the main thread

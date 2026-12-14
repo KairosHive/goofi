@@ -157,10 +157,38 @@ pub fn port_wait(wait: std::time::Duration) -> std::time::Duration {
 pub fn opened(url: &str) -> Option<std::io::Result<()>> {
     let with = std::env::var_os("GOOFI_OPEN_WITH")?;
     let started = std::process::Command::new(with).arg("--opened").arg(url).stdin(std::process::Stdio::null()).spawn();
-    Some(started.map(|mut browser| drop(std::thread::spawn(move || browser.wait()))))
+    Some(started.and_then(crate::os::opener_answer))
 }
 
 #[cfg(not(feature = "faults"))]
 pub fn opened(_url: &str) -> Option<std::io::Result<()>> {
     None
+}
+
+/// One line to the file that `GOOFI_TELL_LOG` names: the text that goofi told the user in the
+/// native way, and what the system answered. A test reads it on every system, also where it
+/// cannot see the message itself.
+#[cfg(feature = "faults")]
+pub fn told(text: &str, answer: &str) {
+    use std::io::Write;
+    let Some(log) = std::env::var_os("GOOFI_TELL_LOG") else { return };
+    let line = serde_json::json!({ "text": text, "answer": answer }).to_string();
+    if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(log) {
+        let _ = file.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn told(_text: &str, _answer: &str) {}
+
+/// After how many seconds a native message closes by itself where the system can do that
+/// (`GOOFI_TELL_SECONDS`, a test); 0 waits for the user.
+#[cfg(feature = "faults")]
+pub fn tell_seconds() -> f64 {
+    std::env::var("GOOFI_TELL_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0)
+}
+
+#[cfg(not(feature = "faults"))]
+pub fn tell_seconds() -> f64 {
+    0.0
 }

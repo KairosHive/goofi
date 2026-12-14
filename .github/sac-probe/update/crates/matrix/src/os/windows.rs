@@ -84,14 +84,18 @@ unsafe extern "system" {
     fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     fn ReadFile(file: Handle, buffer: *mut u8, size: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
+    fn WriteFile(file: Handle, buffer: *const u8, size: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+    fn TerminateProcess(process: Handle, code: u32) -> i32;
     fn GetStdHandle(which: u32) -> Handle;
     fn CloseHandle(handle: Handle) -> i32;
 }
 
-const DETACHED_PROCESS: u32 = 0x8;
+const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 const STARTF_USESTDHANDLES: u32 = 0x100;
+/// `INVALID_HANDLE_VALUE`.
+const INVALID_HANDLE: Handle = -1isize as Handle;
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
 const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
 const STD_ERROR_HANDLE: u32 = -12i32 as u32;
@@ -135,12 +139,172 @@ pub fn unrunnable(path: &Path) -> std::io::Result<()> {
     std::fs::write(path, [0u8; 64])
 }
 
-/// `DETACHED_PROCESS`: the process has no console, as a program that the shell starts from an
-/// icon with no console window.
-pub fn detached(program: &Path) -> Command {
-    let mut command = Command::new(program);
-    command.creation_flags(DETACHED_PROCESS).stdin(Stdio::null());
-    command
+/// The Start menu shortcut names the entry `goofi-open.exe`.
+pub fn icon_is_the_entry() -> bool {
+    true
+}
+
+pub fn console_windows() -> bool {
+    true
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnumWindows(callback: unsafe extern "system" fn(Handle, isize) -> i32, data: isize) -> i32;
+    fn EnumChildWindows(parent: Handle, callback: unsafe extern "system" fn(Handle, isize) -> i32, data: isize) -> i32;
+    fn GetWindowTextW(window: Handle, text: *mut u16, size: i32) -> i32;
+    fn GetClassNameW(window: Handle, text: *mut u16, size: i32) -> i32;
+    fn GetWindowThreadProcessId(window: Handle, pid: *mut u32) -> u32;
+    fn IsWindowVisible(window: Handle) -> i32;
+    fn PostMessageW(window: Handle, message: u32, w: usize, l: isize) -> i32;
+}
+
+const WM_CLOSE: u32 = 0x10;
+
+unsafe extern "system" fn collect(window: Handle, data: isize) -> i32 {
+    (*(data as *mut Vec<usize>)).push(window as usize);
+    1
+}
+
+fn text_of(window: Handle, read: unsafe extern "system" fn(Handle, *mut u16, i32) -> i32) -> String {
+    let mut buffer = [0u16; 512];
+    let n = unsafe { read(window, buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..n.max(0) as usize])
+}
+
+/// The visible top-level windows, by handle.
+fn visible() -> Vec<Handle> {
+    let mut all: Vec<usize> = Vec::new();
+    unsafe { EnumWindows(collect, &mut all as *mut Vec<usize> as isize) };
+    all.into_iter().map(|w| w as Handle).filter(|w| unsafe { IsWindowVisible(*w) } != 0).collect()
+}
+
+/// `EnumWindows`: each visible top-level window, with the process that owns it, its class and
+/// its title.
+pub fn windows() -> Vec<String> {
+    visible()
+        .into_iter()
+        .map(|window| {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(window, &mut pid) };
+            format!("{:#x} pid {pid} class {} title `{}`", window as usize, text_of(window, GetClassNameW), text_of(window, GetWindowTextW))
+        })
+        .collect()
+}
+
+pub fn sees_messages() -> bool {
+    true
+}
+
+/// A message box is a window of the class `#32770` with the caption as its title; its text is
+/// a child window. `WM_CLOSE` closes a box with one button, as the Esc key does.
+pub fn close_message(title: &str) -> Option<String> {
+    let window = visible().into_iter().find(|w| text_of(*w, GetClassNameW) == "#32770" && text_of(*w, GetWindowTextW) == title)?;
+    let mut children: Vec<usize> = Vec::new();
+    unsafe { EnumChildWindows(window, collect, &mut children as *mut Vec<usize> as isize) };
+    let texts: Vec<String> = children.into_iter().map(|c| text_of(c as Handle, GetWindowTextW)).filter(|t| !t.is_empty()).collect();
+    let closed = unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0;
+    Some(format!("{} (closed: {closed})", texts.join(" | ")))
+}
+
+pub fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.display())
+}
+
+pub const ENTER: &str = "\r";
+
+/// `cmd.exe` on a pseudoconsole of this process.
+pub struct Shell {
+    console: usize,
+    process: usize,
+    input: usize,
+    shown: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
+impl Shell {
+    pub fn start(env: &[(String, String)]) -> Result<Shell, String> {
+        let failed = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
+        // The environment block: this process's, with `env` over it, sorted by name.
+        let mut all: std::collections::BTreeMap<String, (String, String)> = std::env::vars().map(|(k, v)| (k.to_uppercase(), (k, v))).collect();
+        all.extend(env.iter().map(|(k, v)| (k.to_uppercase(), (k.clone(), v.clone()))));
+        let mut block: Vec<u16> = all.values().flat_map(|(k, v)| format!("{k}={v}\0").encode_utf16().collect::<Vec<u16>>()).collect();
+        block.push(0);
+        let mut line: Vec<u16> = format!("cmd.exe /D /Q /K prompt {}$S", super::PROMPT.replace('>', "$G")).encode_utf16().chain([0]).collect();
+        unsafe {
+            let (mut input, mut input_end, mut output_end, mut output): (Handle, Handle, Handle, Handle) = (null_mut(), null_mut(), null_mut(), null_mut());
+            if CreatePipe(&mut input, &mut input_end, null(), 0) == 0 || CreatePipe(&mut output_end, &mut output, null(), 0) == 0 {
+                return Err(failed("CreatePipe"));
+            }
+            let mut console: Handle = null_mut();
+            // Wide enough that no line of a test is broken.
+            let result = CreatePseudoConsole(Coord { x: 1000, y: 50 }, input, output, 0, &mut console);
+            if result != 0 {
+                return Err(format!("CreatePseudoConsole: {result:#x}"));
+            }
+            CloseHandle(input);
+            CloseHandle(output);
+            let mut size = 0usize;
+            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+            let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
+            if InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), 1, 0, &mut size) == 0 {
+                return Err(failed("InitializeProcThreadAttributeList"));
+            }
+            if UpdateProcThreadAttribute(list.as_mut_ptr().cast(), 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console, size_of::<Handle>(), null_mut(), null_mut()) == 0 {
+                return Err(failed("UpdateProcThreadAttribute"));
+            }
+            let mut startup: StartupInfoEx = zeroed();
+            startup.startup.size = size_of::<StartupInfoEx>() as u32;
+            // With no handles named, a console program gets the standard handles of this process
+            // where they are not a console (a pipe on a CI runner), and the shell writes there
+            // and not to the pseudoconsole. Invalid handles leave the pseudoconsole's in place.
+            startup.startup.flags = STARTF_USESTDHANDLES;
+            startup.startup.input = INVALID_HANDLE;
+            startup.startup.output = INVALID_HANDLE;
+            startup.startup.error = INVALID_HANDLE;
+            startup.attributes = list.as_mut_ptr().cast();
+            let mut started: ProcessInformation = zeroed();
+            if CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, block.as_ptr().cast(), null(), &startup.startup, &mut started) == 0 {
+                return Err(failed("CreateProcessW cmd.exe"));
+            }
+            CloseHandle(started.thread);
+            let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (kept, from) = (shown.clone(), output_end as usize);
+            std::thread::spawn(move || {
+                let (mut buffer, mut read) = ([0u8; 4096], 0u32);
+                while ReadFile(from as Handle, buffer.as_mut_ptr(), buffer.len() as u32, &mut read, null_mut()) != 0 && read > 0 {
+                    kept.lock().expect("the screen").extend_from_slice(&buffer[..read as usize]);
+                }
+            });
+            Ok(Shell { console: console as usize, process: started.process as usize, input: input_end as usize, shown })
+        }
+    }
+
+    pub fn write(&mut self, text: &str) -> Result<(), String> {
+        let mut written = 0u32;
+        match unsafe { WriteFile(self.input as Handle, text.as_ptr(), text.len() as u32, &mut written, null_mut()) } {
+            0 => Err(format!("type on the pseudoconsole: {}", std::io::Error::last_os_error())),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn shown(&self) -> Vec<u8> {
+        self.shown.lock().expect("the screen").clone()
+    }
+}
+
+/// The close of the pseudoconsole ends the shell and every program on it, as the close of a
+/// tab of a terminal does.
+impl Drop for Shell {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.input as Handle);
+            ClosePseudoConsole(self.console as Handle);
+            if WaitForSingleObject(self.process as Handle, 10_000) != 0 {
+                TerminateProcess(self.process as Handle, 1);
+            }
+            CloseHandle(self.process as Handle);
+        }
+    }
 }
 
 /// The system calls a console handler in a new thread of the process.

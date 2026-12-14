@@ -3,7 +3,9 @@
 ;   ISCC /Q /DVersion=1.0.0 /DStage=<dir> /DOut=<dir> /DSigned "/Stsign=<sign command> $f" goofi.iss
 ;
 ; <Stage> holds exactly what is installed:
-;   goofi.exe                      the launcher (PE, signed before ISCC runs)
+;   goofi.exe                      the launcher (PE, signed before ISCC runs), for a terminal
+;   goofi-open.exe                 the icon entry (PE of the GUI subsystem, signed before ISCC
+;                                  runs): it starts `goofi open` with no console window
 ;   install.json                   the receipt: who updates this install, from where
 ;   versions\<Version>\...         one version tree, as its release archive unpacks
 ;   components\<name>-<v>\...      optional, the components that version names
@@ -40,9 +42,15 @@ SignTool=tsign
 
 [Files]
 Source: "{#Stage}\goofi.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\goofi-open.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\install.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\versions\{#Version}\*"; DestDir: "{app}\versions\{#Version}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Stage}\components\*"; DestDir: "{app}\components"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+
+[Icons]
+; The Start menu entry of this user. It starts the icon entry, which starts `goofi open` with no
+; console window: goofi serves if it does not, and the default browser shows its page.
+Name: "{userprograms}\goofi"; Filename: "{app}\goofi-open.exe"; WorkingDir: "{app}"; Comment: "Start goofi and open it in the browser"
 
 [Run]
 ; The pointers belong to the update module, not to the installer. First install: this version

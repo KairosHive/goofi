@@ -16,6 +16,9 @@
 //! | [`shown_version`] | Windows lists the installed programs from the registry; the other systems read no record that goofi writes. |
 //! | [`running_mark`] | The Windows installer asks a named mutex whether goofi runs; the other doors ask the launcher. |
 //! | [`open`] | The default browser opens through the program `xdg-open` on the Linux desktops, the program `open` on macOS, and the call `ShellExecuteW` on Windows. |
+//! | [`detach`] | A program that an icon starts has no terminal and no console window. A Windows program of the console subsystem gets a console window from the system when its parent has no console, unless the parent asks for none (`CREATE_NO_WINDOW`). A Unix program has a terminal only by its session: a new session (`setsid`) has none. |
+//! | [`console`] | What this process has to show text in: on Windows a console, with or without a window; on Unix a controlling terminal. |
+//! | [`tell`] | A message to a user who has no terminal and no page: a message box of `user32` on Windows, an alert of CoreFoundation (`CFUserNotificationDisplayAlert`) on macOS, and on Linux, which has no such call on every desktop, a notification of the freedesktop specification through the program `gdbus`. |
 //! | [`stop`] | A stop request is a signal on Unix and a console control event on Windows. |
 //! | [`exit_code`] | A Unix process that a signal ended has no exit code. |
 //! | [`die`] | (test hook) The end that a kill from outside makes: `SIGKILL` on Unix, `TerminateProcess` on Windows. |
@@ -29,7 +32,13 @@ mod system;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+/// How long a start waits for a program that opens a URL to end. One that ends in this time
+/// with a failure did not open the page. One that runs longer runs the browser itself
+/// (`xdg-open` on a desktop with no rule for the URL): that is the browser, and the page opens.
+pub const OPENER_WAIT: Duration = Duration::from_secs(5);
 
 /// Give `from` the name `to`, in place of what has that name. With `durable`, the new name is on
 /// the disk when this returns: a power loss after it leaves `to` with the content of `from`.
@@ -96,6 +105,48 @@ pub fn running_mark() {
 /// browser, for a page. Answers when the system took the request.
 pub fn open(url: &str) -> io::Result<()> {
     system::open(url)
+}
+
+/// What the program `opener`, which was asked to open a URL, answers, by the rule of
+/// [`OPENER_WAIT`]. A program that still runs then is left to run.
+pub fn opener_answer(mut opener: Child) -> io::Result<()> {
+    let deadline = Instant::now() + OPENER_WAIT;
+    loop {
+        match opener.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(io::Error::other(format!("the program that opens the page ended with {status}"))),
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                std::thread::spawn(move || opener.wait());
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Make `command` start its program as an icon does: with no terminal and no console window,
+/// and with no standard input.
+pub fn detach(command: &mut Command) {
+    system::detach(command)
+}
+
+/// What this process has to show text in: `window` (a console window, or a terminal),
+/// `hidden` (a console with no window that a user sees), or `none`.
+pub fn console() -> &'static str {
+    system::console()
+}
+
+/// Show `text` to the user in the native way of this system, and wait until the user closed
+/// it where the system lets a program know that. `seconds` above zero closes it after that
+/// time (a test); zero waits for the user. Answers what the system said, for the log.
+pub fn tell(text: &str, seconds: f64) -> String {
+    system::tell(text, seconds)
+}
+
+/// Take the console of the parent process, as a program of the Windows GUI subsystem must do
+/// to write to the terminal that started it. Only the defect `one-program` calls it.
+pub fn attach_parent() {
+    system::attach_parent()
 }
 
 /// The exit code that stands for `status`.

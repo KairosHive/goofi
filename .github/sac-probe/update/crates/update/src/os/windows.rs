@@ -13,10 +13,19 @@ unsafe extern "system" {
     fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     fn CreateMutexW(attributes: *const core::ffi::c_void, owner: i32, name: *const u16) -> *mut core::ffi::c_void;
     fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    fn GetConsoleWindow() -> *mut core::ffi::c_void;
+    fn GetConsoleCP() -> u32;
+    fn AttachConsole(process: u32) -> i32;
     #[cfg(feature = "faults")]
     fn GetCurrentProcess() -> *mut core::ffi::c_void;
     #[cfg(feature = "faults")]
     fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn MessageBoxW(window: *mut core::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    fn IsWindowVisible(window: *mut core::ffi::c_void) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -25,6 +34,10 @@ unsafe extern "system" {
 }
 
 const SW_SHOWNORMAL: i32 = 1;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MB_ICONERROR: u32 = 0x10;
+const MB_SETFOREGROUND: u32 = 0x1_0000;
+const MB_TOPMOST: u32 = 0x4_0000;
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
 const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 /// Access denied, sharing violation, lock violation: what a program that holds the file gives.
@@ -122,6 +135,42 @@ pub fn open(url: &str) -> io::Result<()> {
         done if done > 32 => Ok(()),
         done => Err(io::Error::other(format!("ShellExecuteW answered {done}"))),
     }
+}
+
+/// `CREATE_NO_WINDOW`: the program gets a console that has no window. Its children of the
+/// console subsystem share that console, so none of them gets a window either.
+pub fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
+}
+
+/// `GetConsoleCP` answers 0 for a process with no console; `GetConsoleWindow` names the window
+/// of the console, if it has one.
+pub fn console() -> &'static str {
+    unsafe {
+        if GetConsoleCP() == 0 {
+            return "none";
+        }
+        let window = GetConsoleWindow();
+        match !window.is_null() && IsWindowVisible(window) != 0 {
+            true => "window",
+            false => "hidden",
+        }
+    }
+}
+
+/// A message box of `user32`: it answers when the user closed it. Windows has no documented
+/// time limit for it: a test closes it.
+pub fn tell(text: &str, _seconds: f64) -> String {
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(text), wide("goofi"));
+    let answer = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST) };
+    format!("MessageBoxW answered {answer}")
+}
+
+/// `AttachConsole(ATTACH_PARENT_PROCESS)`.
+pub fn attach_parent() {
+    unsafe { AttachConsole(u32::MAX) };
 }
 
 pub fn exit_code(status: ExitStatus) -> i32 {

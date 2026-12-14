@@ -8,6 +8,12 @@ license.workspace = true
 name = "goofi"
 path = "src/main.rs"
 
+# The entry that an icon starts: the Start menu shortcut on Windows, the main program of the
+# macOS bundle. It starts `goofi open` with no console window and no terminal, and ends.
+[[bin]]
+name = "goofi-open"
+path = "src/open.rs"
+
 [dependencies]
 goofi-update = { path = "../update" }
 

@@ -1,8 +1,11 @@
 //! What a user sees who started goofi from an icon and has no terminal: the default browser.
-//! It shows the page of the goofi that serves, and it is the one place where such a user reads
-//! why goofi did not start. A start from an icon needs the browser for the page, so a notice
-//! there relies on nothing that the good start does not rely on, and it is one path on every
-//! system: no dialog call of one system, and no file that a confined browser cannot read.
+//! It shows the page of the goofi that serves, and it is the place where such a user reads why
+//! goofi did not start. A start from an icon needs the browser for the page, so a notice there
+//! relies on nothing that the good start does not rely on, and it is one path on every system.
+//!
+//! When the browser does not open (the system has no program for the URL, or the program ended
+//! with a failure), the user reads the text in the native way of the system ([`tell`]), and the
+//! text names the URL of the page.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -37,6 +40,29 @@ pub fn open(url: &str) -> std::io::Result<()> {
     }
 }
 
+/// Open the page `url` of the goofi that serves. When the browser does not open, tell the user
+/// the URL in the native way of the system, and answer why.
+pub fn show(url: &str) -> std::io::Result<()> {
+    let opened = open(url);
+    if let Err(e) = &opened {
+        let text = format!("goofi runs, but the browser did not open ({e}). Open {url} in your browser.");
+        eprintln!("goofi: {text}");
+        // The defect `untold`: the reason goes to the standard error alone.
+        if !fault::broken("untold") {
+            tell(&text);
+        }
+    }
+    opened
+}
+
+/// Say `text` to the user in the native way of this system ([`os::tell`]), and wait until the
+/// user closed it where the system says so. The caller says the same text on the standard error.
+pub fn tell(text: &str) {
+    let answer = os::tell(text, fault::tell_seconds());
+    fault::told(text, &answer);
+    eprintln!("goofi: the message to the user: {answer}");
+}
+
 fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -53,6 +79,9 @@ pub fn notice(text: &str) -> bool {
     let Ok(address) = listener.local_addr() else { return false };
     if let Err(e) = open(&url(address.port())) {
         eprintln!("goofi: the browser did not open for this text: {e}");
+        if !fault::broken("untold") {
+            tell(text);
+        }
         return false;
     }
     let body = format!("<!doctype html><meta charset=\"utf-8\"><title>goofi did not start</title>\n<h1>goofi did not start</h1><p id=\"why\">{}</p>\n", escaped(text));

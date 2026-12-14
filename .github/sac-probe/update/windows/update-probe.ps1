@@ -12,6 +12,7 @@
 #   goofi-<v>-setup.exe            signed by Inno through SignTool (and its copy in %TEMP%)
 #   <app>\unins000.exe             signed by Inno through SignTool
 #   <app>\goofi.exe                the launcher, signed before ISCC runs
+#   <app>\goofi-open.exe           the icon entry (the Start menu shortcut), signed before ISCC runs
 #   <app>\versions\<v>\goofi-app.exe   the program of a version, signed before it is packed;
 #                                  an update writes it to <app>\staging\goofi-<v>.<pid>.tmp\
 #                                  first, then renames that folder to <app>\versions\<v>
@@ -57,10 +58,11 @@ function Update-Prepare {
     $platform = (& $mk platform | Out-String).Trim()
 
     Copy-Item "$u\target\release\goofi.exe" "$u\goofi.exe" -Force
+    Copy-Item "$u\target\release\goofi-open.exe" "$u\goofi-open.exe" -Force
     Copy-Item "$u\target\release\goofi-app.exe" "$u\app-signed.exe" -Force
     Copy-Item "$u\target\release\goofi-app.exe" "$u\app-unsigned.exe" -Force
-    foreach ($f in "$u\goofi.exe", "$u\app-signed.exe") { Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
-    Say "update: launcher $((Get-AuthenticodeSignature "$u\goofi.exe").Status), program $((Get-AuthenticodeSignature "$u\app-signed.exe").Status), program for the unsigned release $((Get-AuthenticodeSignature "$u\app-unsigned.exe").Status)"
+    foreach ($f in "$u\goofi.exe", "$u\goofi-open.exe", "$u\app-signed.exe") { Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256 | Out-Null }
+    Say "update: launcher $((Get-AuthenticodeSignature "$u\goofi.exe").Status), icon entry $((Get-AuthenticodeSignature "$u\goofi-open.exe").Status), program $((Get-AuthenticodeSignature "$u\app-signed.exe").Status), program for the unsigned release $((Get-AuthenticodeSignature "$u\app-unsigned.exe").Status)"
 
     $key = "$src\keys\release.key"
     Upd-Release 'v1' '1.0.0' (Upd-Tree 'v1' '1.0.0' "$u\app-signed.exe" '') $key
@@ -83,6 +85,7 @@ function Update-Prepare {
     $stage = "$u\stage"
     New-Item -ItemType Directory -Force "$stage\versions\1.0.0" | Out-Null
     Copy-Item "$u\goofi.exe" "$stage\goofi.exe" -Force
+    Copy-Item "$u\goofi-open.exe" "$stage\goofi-open.exe" -Force
     Try-Run 'update: unpack the tree of 1.0.0' { & tar.exe -xzf "$u\rel\v1\goofi-1.0.0-$platform.tar.gz" -C "$stage\versions\1.0.0" }
     $url = 'file:///' + ("$u\dist\manifest.json" -replace '\\', '/')
     Set-Content "$stage\install.json" "{`"manager`": `"self`", `"channel`": `"stable`", `"manifest_url`": `"$url`", `"arp_key`": `"goofi_is1`"}"

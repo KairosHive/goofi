@@ -7,7 +7,12 @@
 //!
 //! `goofi-app open` is the start from an icon: when a goofi of this install serves on the port,
 //! it opens that page and ends with success; else it serves and opens its own page; and a
-//! refusal is a notice in the browser.
+//! refusal is a notice in the browser. When the browser does not open, the user reads the URL
+//! in the native way of the system.
+//!
+//! Quit is one op: the page's button (`/api/quit`) and `goofi quit` end every goofi of this
+//! install that serves, and the launcher with it. While a recording runs it is refused unless
+//! the user confirms (`force=1`, `goofi quit --force`).
 //!
 //! One program file stands for every version in the tests: it reads its version from the
 //! `tree.json` beside it, and a `behaviour.json` beside it can make it a version that fails.
@@ -55,7 +60,7 @@ fn answer<T: serde::Serialize>(result: Result<T, Refusal>) -> Value {
 
 const PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>goofi stand-in</title>
 <h1>goofi stand-in</h1><p>version <b id="version">@VERSION@</b></p>
-<button id="update">Check for updates</button> <span id="say"></span>
+<button id="update">Check for updates</button> <button id="quit">Quit goofi</button> <span id="say"></span>
 <p id="question" hidden><span id="asks"></span>. <button id="retry">Try again</button> <button id="discard">Discard the update</button></p>
 <script>
 const say = t => document.getElementById('say').textContent = t;
@@ -77,6 +82,11 @@ document.getElementById('discard').onclick = async () => {
 	const a = await post('/api/update/cancel');
 	document.getElementById('question').hidden = a.ok;
 	say(a.ok ? 'The update was discarded' : a.message);
+};
+document.getElementById('quit').onclick = async () => {
+	let a = await post('/api/quit');
+	if (!a.ok && a.refused === 'recording' && confirm(a.message + '. Quit now?')) a = await post('/api/quit?force=1');
+	say(a.ok ? 'goofi ended. You can close this page.' : a.message);
 };
 document.getElementById('update').onclick = async () => {
 	const c = await post('/api/update/check');
@@ -138,7 +148,7 @@ fn handle(app: &App, mut stream: TcpStream) {
             respond(&mut stream, "200 OK", "text/html; charset=utf-8", &PAGE.replace("@VERSION@", &app.version))
         }
         ("GET", "/api/seen") => json_out(&mut stream, &json!({ "seen": *app.seen.lock().expect("the list of readers") })),
-        ("GET", "/api/version") => json_out(&mut stream, &json!({ "version": app.version, "pid": std::process::id() })),
+        ("GET", "/api/version") => json_out(&mut stream, &json!({ "version": app.version, "pid": std::process::id(), "console": os::console() })),
         // Read from the version tree at request time, as goofi reads shipped nodes and Python
         // files: a tree that is removed under a running session breaks this.
         ("GET", "/asset") => match std::fs::read_to_string(app.here.join("asset.txt")) {
@@ -158,10 +168,16 @@ fn handle(app: &App, mut stream: TcpStream) {
             status["recording"] = json!(app.recording.load(Ordering::Relaxed));
             json_out(&mut stream, &status)
         }
-        // The stop from the page: the user closes goofi.
+        // Quit: the user ends goofi. It is a stop request: the launcher ends with the version
+        // and judges nothing. The defect `quit-records`: a recording is cut with no question.
         ("POST", "/api/quit") => {
+            if app.recording.load(Ordering::Relaxed) && !query.contains("force=1") && !fault::broken("quit-records") {
+                let e = Refusal::new("recording", "a recording is running; Quit would end it. Stop the recording, or confirm Quit");
+                return json_out(&mut stream, &refused(&e));
+            }
             json_out(&mut stream, &json!({ "ok": true }));
-            leave(app, &mut stream, 0);
+            // The defect `quit-restarts`: the version asks its launcher for a new start.
+            leave(app, &mut stream, if fault::broken("quit-restarts") { RESTART } else { 0 });
         }
         ("POST", "/api/update/cancel") => json_out(&mut stream, &answer(update::cancel(&app.root))),
         ("POST", "/api/update/check") => {
@@ -204,18 +220,20 @@ fn handle(app: &App, mut stream: TcpStream) {
     }
 }
 
+/// One request to the goofi on `port` of this machine, and its answer.
+fn ask(port: u16, method: &str, path: &str, wait: Duration) -> Option<Value> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(wait)).ok()?;
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
+    let mut text = String::new();
+    let _ = stream.read_to_string(&mut text);
+    serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()
+}
+
 /// Who holds `port`, for the user: a goofi answers with its version.
 fn holder(port: u16) -> String {
-    let ask = || -> Option<String> {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-        write!(stream, "GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
-        let mut text = String::new();
-        let _ = stream.read_to_string(&mut text);
-        let body: Value = serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()?;
-        Some(body["version"].as_str()?.to_string())
-    };
-    match ask() {
+    let version = ask(port, "GET", "/api/version", Duration::from_secs(2)).and_then(|body| Some(body["version"].as_str()?.to_string()));
+    match version {
         Some(version) => format!("goofi {version} already runs there: open http://127.0.0.1:{port}/, or close that goofi first"),
         None => format!("another program uses it: close that program, or start goofi with another port (`goofi --port {}`)", port.wrapping_add(1)),
     }
@@ -279,11 +297,15 @@ fn serve(app: App, port: u16, behaviour: &Value, opens: bool) -> i32 {
     }
     fault::trace("serves");
     eprintln!("goofi-app {} serves http://127.0.0.1:{port}/ (pid {})", app.version, std::process::id());
-    // The page of a version that the launcher started again is open already.
+    // The page of a version that the launcher started again is open already. The server does
+    // not wait for the browser.
     if opens && std::env::var_os(page::SHOWN_ENV).is_none() {
-        if let Err(e) = page::open(&page::url(port)) {
-            eprintln!("goofi {}: the browser did not open ({e}); the page is {}", app.version, page::url(port));
-        }
+        let (url, version) = (page::url(port), app.version.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = page::show(&url) {
+                eprintln!("goofi {version}: the browser did not open ({e}); the page is {url}");
+            }
+        });
     }
     let app = Arc::new(app);
     for stream in listener.incoming().flatten() {
@@ -292,6 +314,46 @@ fn serve(app: App, port: u16, behaviour: &Value, opens: bool) -> i32 {
     }
     0
 }
+
+/// How long `goofi quit` waits for the goofi that it ended to let its port and records go.
+const QUIT_WAIT: Duration = Duration::from_secs(30);
+
+/// `goofi quit`: the op of the page's Quit, for a terminal. Every goofi of this install that
+/// serves ends; this answers when their records and ports are free, or why not.
+fn quit(root: &Root, force: bool) -> Value {
+    let sessions = match root.sessions() {
+        Ok(sessions) => sessions,
+        Err(e) => return json!({ "ok": false, "refused": "record", "message": e.message() }),
+    };
+    let path = if force { "/api/quit?force=1" } else { "/api/quit" };
+    for session in &sessions {
+        match ask(session.port, "POST", path, Duration::from_secs(10)) {
+            Some(answer) if answer["ok"] == json!(true) => {}
+            Some(answer) => return answer,
+            None => return json!({ "ok": false, "refused": "silent", "message": format!("goofi {} on port {} did not answer", session.version, session.port) }),
+        }
+    }
+    let deadline = Instant::now() + QUIT_WAIT;
+    let ended = |root: &Root| {
+        let held = root.sessions().unwrap_or_default();
+        sessions.iter().all(|s| !held.iter().any(|h| h.pid == s.pid) && TcpListener::bind(("127.0.0.1", s.port)).is_ok())
+    };
+    while !ended(root) {
+        if Instant::now() > deadline {
+            return json!({ "ok": false, "refused": "silent", "message": format!("goofi did not end in {} s", QUIT_WAIT.as_secs()) });
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    json!({ "ok": true, "ended": sessions.iter().map(|s| s.version.clone()).collect::<Vec<_>>() })
+}
+
+/// What `goofi help` says.
+const USAGE: &str = "goofi, the stand-in of the update prototype
+  goofi [--port P]        serve, and say the URL of the page
+  goofi open [--port P]   serve if no goofi serves, and open the page in the browser
+  goofi quit [--force]    end the goofi that serves (--force: also while it records)
+  goofi update STEP       check, apply, rollback, retry, cancel, status, verify
+  goofi help              this text";
 
 /// `goofi update <step>`: the same steps as the button, for a terminal and for tests.
 fn command(root: &Root, step: &str) -> i32 {
@@ -342,6 +404,19 @@ fn main() {
             0
         }
         Some("update") => command(&root, args.get(1).map_or("status", String::as_str)),
+        Some("help") => {
+            println!("{USAGE}");
+            0
+        }
+        Some("quit") => {
+            // The defect `no-quit`: goofi has no such command.
+            let value = match fault::broken("no-quit") {
+                true => json!({ "ok": false, "refused": "usage", "message": "unknown command `quit`" }),
+                false => quit(&root, args.iter().any(|a| a == "--force")),
+            };
+            println!("{value}");
+            i32::from(value["ok"] != json!(true))
+        }
         word => {
             let port = args.iter().position(|a| a == "--port").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()).unwrap_or(8700);
             let app = App { root, version, here, recording: AtomicBool::new(false), session: Mutex::new(None), seen: Mutex::new(Vec::new()) };
