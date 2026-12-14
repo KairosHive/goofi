@@ -1,12 +1,14 @@
 #!/bin/bash
-# r11/U, r12/V, r13/W, r14/A, r15/L: the loader probe. A study, not a gate: the node cases of the
-# object loader, the same list and the same lines on Linux, Windows and macOS, for today's loader
-# and for the proposed one (round 15: an edit never runs out of room; one answer when the
-# thread-local place is full).
+# r11/U, r12/V, r13/W, r14/A, r15/L, r16/L: the loader probe. A study, not a gate: the node cases
+# of the object loader, the same list and the same lines on Linux, Windows and macOS, for today's
+# loader and for the proposed one (round 16: the first call on a new thread on macOS copies the
+# places that exist, not the arena; a free run of places gives the fewest that hold an image; a
+# name of the runtime out of reach is the one no-room text).
 #
-# The script copies .github/sac-probe/objnode twice. `old` is the copy as it is (round 15: the
-# tree with the round 14 change merged). `new` gets loader.patch (the proposed loader, a diff
-# against that tree), when that file exists. Each copy is built with one cargo
+# The script copies .github/sac-probe/objnode twice. `old` is the copy as it is (round 16: the
+# tree with the round 15 change merged). `new` gets loader.patch (the proposed loader, a diff
+# against that tree), when that file exists. round14.patch and part1.patch turn the copy into the
+# loader of round 14 and of round 15 part 1. Each copy is built with one cargo
 # call and its `parity` (objnode/win/parity) runs every case five times.
 #
 # How to read the output:
@@ -102,9 +104,11 @@ sources() {
 if [ "$part" = parity ]; then
     prepare old
 elif [ "$part" = cost ]; then
-    # r15/L part 2: `old` is the loader of round 15 part 1 (part1.patch), `new` the proposed one:
-    # the first call of a node on a new thread with the start that gives its hold back.
-    sources old part1.patch
+    # r16/L: `old` is the checkout (round 15), `r14` the loader of round 14, `p1` the one of
+    # round 15 part 1: speed.sh times each against another.
+    sources old
+    sources r14 round14.patch
+    sources p1 part1.patch
 else
     # A timed part builds the copy `new` alone; it takes the loader's sources of `old`.
     sources old

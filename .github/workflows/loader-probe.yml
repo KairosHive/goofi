@@ -1,6 +1,6 @@
 name: Loader probe
 
-# A study, not a gate (r11/U, r12/V, r13/W, r14/A, r15/L): the node cases of the object loader, the same list
+# A study, not a gate (r11/U, r12/V, r13/W, r14/A, r15/L, r16/L): the node cases of the object loader, the same list
 # and the same lines on every system, for today's loader and for the proposed one. It builds
 # .github/sac-probe/objnode as it is and with the patch of .github/loader-probe applied to a
 # copy. Removed when the study ends; its findings are in roadmap/distribution.md.
@@ -21,11 +21,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # r15/L part 2: the other parts and runners are run 48829138613 (Windows `first`: run
-        # 48838823976). This push: the fill rows alone (`fill`) on macOS, whose `first` jobs
-        # ended at their 50 minutes before those rows ended.
-        os: [macos-latest, macos-15-intel]
-        part: [fill]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-latest, macos-15-intel]
+        # r16/L: the parity cases and the loader's tests (parity), the first loads (first), the
+        # images that stay and the parts of a template (fill), the first call on a new thread of
+        # four pairs of loaders (cost), the arena sizes (arena).
+        part: [parity, first, fill, cost, arena]
     runs-on: ${{ matrix.os }}
     # The parts `reload` and `broken` load the GPU bundle 1500 times, five runs; `long` 10000 times.
     timeout-minutes: 50

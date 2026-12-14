@@ -23,6 +23,10 @@
 //!       1000th load and at the end.
 //!   `firstaccess,<label>,<node directory>,<grant>,<input>,<threads>,1` (r14/A) the first call of
 //!       a node on a new thread (its thread-locals made, a destructor registered) and the second.
+//!       r16/L: with the arm `old, 5 % longer`, the loader `old` whose first call waits 5 % of
+//!       its own time more: the control of what this runner resolves.
+//!   `tls,<label>,<node directory>` (r16/L) what the thread-local template of the node's image
+//!       holds, the loader `new`'s plan of the objects: each part and its bytes.
 //! (`+` for the comma of a grant or of a list of libraries). One round more runs first and is
 //! not counted.
 //!
@@ -223,7 +227,24 @@ trait Loader {
     fn retired_bound(&mut self, bound: Option<usize>) -> Result<(), String>;
     /// r14/A: the first call of the node on a new thread and the second one, in ns. The image
     /// and its node are made at the first use and stay until `forget`.
-    fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String>;
+    fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32], stretch: f64) -> Result<[f64; 2], String>;
+}
+
+/// r16/L: wait about `ns` nanoseconds with no clock read: a count of loop steps, measured once.
+/// A clock read costs some tens of nanoseconds, more than 5 % of a first call.
+fn spin(ns: f64) {
+    static STEP: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let step = *STEP.get_or_init(|| {
+        let n = 10_000_000u64;
+        let start = Instant::now();
+        for i in 0..n {
+            std::hint::black_box(i);
+        }
+        start.elapsed().as_secs_f64() * 1e9 / n as f64
+    });
+    for i in 0..(ns / step) as u64 {
+        std::hint::black_box(i);
+    }
 }
 
 /// One call of a node: its status.
@@ -470,7 +491,7 @@ macro_rules! loader {
             fn retired_bound(&mut self, bound: Option<usize>) -> Result<(), String> {
                 (more_bound::<$krate::Image>($more))(bound)
             }
-            fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32]) -> Result<[f64; 2], String> {
+            fn first_access(&mut self, objects: &[&[u8]], grant: &str, input: &[f32], stretch: f64) -> Result<[f64; 2], String> {
                 if self.node.is_none() {
                     let grant = $krate::caps::Caps::parse_grant(grant)?;
                     let image = self.load_one(objects, grant)?;
@@ -487,6 +508,9 @@ macro_rules! loader {
                         let start = Instant::now();
                         // SAFETY: the node of an image that stays; one thread calls it at a time.
                         let first = unsafe { call_node(table, node, input) };
+                        // r16/L: the control arm waits `stretch` of its own time more; every
+                        // arm reads the clock here, so the arms differ by the wait alone.
+                        spin(start.elapsed().as_secs_f64() * 1e9 * stretch);
                         let middle = Instant::now();
                         // SAFETY: as above.
                         let second = unsafe { call_node(table, node, input) };
@@ -709,6 +733,7 @@ fn verdict(row: &str, arms: &[(&str, Vec<f64>)]) {
         return;
     }
     let more = of("old, 5 % more calls").map(|m| format!(" | old, 5 % more calls/old {:.3}", m / old)).unwrap_or_default();
+    let more = of("old, 5 % longer").map(|m| format!("{more} | old, 5 % longer/old {:.3}", m / old)).unwrap_or(more);
     let more = of("new again").map(|m| format!("{more} | new again/new {:.3}", m / new)).unwrap_or(more);
     println!("SPEED {row} | new/old {:.3} | old again/old {:.3}{more}", new / old, again / old);
 }
@@ -1083,18 +1108,21 @@ fn first_access_row(call: &Call, rt: &str, old: &mut Old, new: &mut New) -> Resu
     new.libraries("-", &files)?;
     old.forget();
     new.forget();
-    // The arm `old again` is the loader `old` once more, with an image of its own.
+    // The arm `old again` is the loader `old` once more, with an image of its own; the arm
+    // `old, 5 % longer` too, its first call made 5 % longer.
     let mut again = Old::new(rt)?;
-    let names = ["old", "new", "old again"];
-    let mut first: Vec<Vec<f64>> = vec![Vec::new(); 3];
-    let mut second: Vec<Vec<f64>> = vec![Vec::new(); 3];
+    let mut longer = Old::new(rt)?;
+    let names = ["old", "new", "old again", "old, 5 % longer"];
+    let mut first: Vec<Vec<f64>> = vec![Vec::new(); names.len()];
+    let mut second: Vec<Vec<f64>> = vec![Vec::new(); names.len()];
     for round in 0..call.calls + 1 {
         for k in 0..names.len() {
             let a = (k + round) % names.len();
             let [one, two] = match a {
-                0 => old.first_access(&slices, call.grant, &input)?,
-                1 => new.first_access(&slices, call.grant, &input)?,
-                _ => again.first_access(&slices, call.grant, &input)?,
+                0 => old.first_access(&slices, call.grant, &input, 0.0)?,
+                1 => new.first_access(&slices, call.grant, &input, 0.0)?,
+                2 => again.first_access(&slices, call.grant, &input, 0.0)?,
+                _ => longer.first_access(&slices, call.grant, &input, 0.05)?,
             };
             if round > 0 {
                 first[a].push(one);
@@ -1110,6 +1138,25 @@ fn first_access_row(call: &Call, rt: &str, old: &mut Old, new: &mut New) -> Resu
     old.forget();
     new.forget();
     again.forget();
+    longer.forget();
+    Ok(())
+}
+
+/// r16/L: the parts of a node's thread-local template, by the plan of the loader `new`: the
+/// largest first.
+#[cfg(feature = "b_parts")]
+fn tls_row(label: &str, dir: &str, new: &mut New) -> Result<(), String> {
+    let files = inputs(Path::new(dir))?;
+    let objects = new.read(&files)?;
+    let slices: Vec<&[u8]> = objects.iter().map(|o| &**o).collect();
+    let plan = objload::plan::Plan::new(&slices)?;
+    let mut parts = plan.tls_parts();
+    parts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let template = plan.tls();
+    println!("SPEED tls {label} | template {} bytes, alignment {} | {} parts, {} bytes", template.size, template.align, parts.len(), parts.iter().map(|p| p.1).sum::<usize>());
+    for (name, size) in parts {
+        println!("SPEED tls {label} | {size} | {name}");
+    }
     Ok(())
 }
 
@@ -1262,6 +1309,8 @@ fn main() {
                 Ok(rounds) if rounds > 0 => load_row(label, dir, &grant.replace('+', ","), &libs.replace('+', ","), rounds, kind == "load", &mut old, &mut new),
                 _ => Err(format!("`{rounds}` is not a count")),
             },
+            #[cfg(feature = "b_parts")]
+            ["tls", label, dir] => tls_row(label, dir, &mut new),
             ["threads", label, n] => match n.parse::<usize>() {
                 Ok(n) if n > 0 => threads_row(label, n),
                 _ => Err(format!("`{n}` is not a count")),

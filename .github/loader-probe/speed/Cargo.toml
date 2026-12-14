@@ -26,3 +26,5 @@ b_walk = []
 b_call = []
 # r15/L: the loader of arm `new` has the bound of its retired ranges (`image::retired`).
 b_bound = []
+# r16/L: the loader of arm `new` lists the parts of a thread-local template (`Plan::tls_parts`).
+b_parts = []
