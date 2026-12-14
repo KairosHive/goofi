@@ -117,7 +117,7 @@ jobs:
               echo "CPAL_ASIO_DIR=$sdk" >> "$GITHUB_ENV"
               # This SDK's host/asiodrivers.h includes `host/pc/asiolist.h`, from the SDK's root,
               # which asio-sys does not pass to the compiler.
-              echo "CFLAGS=-I$sdk" >> "$GITHUB_ENV"
+              echo "CXXFLAGS=-I$sdk" >> "$GITHUB_ENV"
               ls "$(dirname "$(dirname "$header")")" "$(dirname "$(dirname "$header")")/host"
             fi
           else
