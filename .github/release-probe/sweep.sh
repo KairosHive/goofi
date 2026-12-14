@@ -17,19 +17,29 @@ case "$(uname -s)" in
     *) rt="$profile/.local/share/goofi" ; path=/usr/bin:/bin ;;
 esac
 user() { env -i HOME="$profile" PATH="$path" TMPDIR="$profile/tmp" LANG=C.UTF-8 "$@"; }
+# An answer counts when it names an instance that no earlier run named: a session of an earlier
+# run that still answers is said as such (`stale`), not taken for this start.
+seen=' '
 for run in 1 2 3 4 5; do
     mkdir -p "$rt/versions/probe" "$rt/components/probe"
     user "$prog" --headless --port 8690 >"$work/sweep-$run.log" 2>&1 &
     pid=$!
     answered=no
+    stale=0
     for _ in $(seq 1 1200); do
-        if user "$prog" session status >/dev/null 2>&1; then answered=yes; break; fi
+        if out="$(user "$prog" session status 2>/dev/null)"; then
+            id="$(printf '%s' "$out" | sed -n 's/.*"instance_id": *"\([^"]*\)".*/\1/p' | head -1)"
+            case "$seen" in
+                *" $id "*) stale=$((stale + 1)) ;;
+                *) if [ -n "$id" ]; then answered=yes; seen="$seen$id "; break; fi ;;
+            esac
+        fi
         kill -0 "$pid" 2>/dev/null || break
         sleep 1
     done
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
-    printf 'SWEEP run=%s answered=%s versions/probe=%s components/probe=%s runtime root holds: %s\n' "$run" "$answered" \
+    printf 'SWEEP run=%s answered=%s stale-answers=%s versions/probe=%s components/probe=%s runtime root holds: %s\n' "$run" "$answered" "$stale" \
         "$([ -d "$rt/versions/probe" ] && echo kept || echo REMOVED)" "$([ -d "$rt/components/probe" ] && echo kept || echo REMOVED)" \
         "$(ls "$rt" | tr '\n' ' ')"
 done

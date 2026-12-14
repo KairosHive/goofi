@@ -169,10 +169,19 @@ function tail(log, n = 30) {
 	}
 }
 
+/** The instances that answered so far: an answer that names one of them is a session of an
+ * earlier run, not this start. */
+const seen = new Set();
+
 /** `goofi session status`, the CLI client of the one binary, in the user's environment. */
 function cliStatus(profile) {
 	const out = spawnSync(prog, ['session', 'status'], { env: cleanEnv(profile), cwd: profile, encoding: 'utf8', timeout: 60_000 });
-	return { ok: out.status === 0, text: `${out.stdout ?? ''}${out.stderr ?? ''}`.trim(), why: `exit=${out.status} ${String(out.stderr ?? out.error ?? '').slice(0, 300)}` };
+	const text = `${out.stdout ?? ''}${out.stderr ?? ''}`.trim();
+	const id = /"instance_id":\s*"([^"]+)"/.exec(text)?.[1];
+	if (out.status === 0 && id && seen.has(id)) return { ok: false, text, why: `a stale answer: instance ${id} of an earlier run` };
+	const ok = out.status === 0 && id !== undefined;
+	if (ok) seen.add(id);
+	return { ok, text, why: `exit=${out.status} ${String(out.stderr ?? out.error ?? '').slice(0, 300)}` };
 }
 
 const FT_NODE = `import os

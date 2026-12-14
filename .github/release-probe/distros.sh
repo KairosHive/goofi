@@ -15,8 +15,16 @@ P=$(ls -d /opt/goofi/versions/*/goofi | head -1)
 $P --headless --port 8790 >/h/log 2>&1 &
 pid=$!
 n=0
+stale=0
 while [ $n -lt 1200 ]; do
-    if $P session status >/h/status 2>&1; then echo "ANSWERED after $n s"; kill $pid; wait $pid; exit 0; fi
+    if $P session status >/h/status 2>&1; then
+        id=$(sed -n "s/.*\"instance_id\": *\"\([^\"]*\)\".*/\1/p" /h/status | head -1)
+        if [ -n "$id" ] && ! grep -qx "$id" /h/ids 2>/dev/null; then
+            echo "$id" >>/h/ids
+            echo "ANSWERED after $n s (a new instance; stale answers before it: $stale)"; kill $pid; wait $pid; exit 0
+        fi
+        stale=$((stale + 1))
+    fi
     if ! kill -0 $pid 2>/dev/null; then echo "ENDED: $(tail -4 /h/log | tr "\n" " ")"; exit 1; fi
     sleep 1
     n=$((n + 1))
