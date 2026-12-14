@@ -529,14 +529,17 @@ def cycle(w, broken):
         if os.path.lexists(w.entry) or os.path.isdir(envdir):
             code, out = w.uv_('tool', 'uninstall', 'goofi')
             c.append(f'uninstall after quit exit={code} said {last(out)!r}; entry {w.kind(w.entry)}')
-        c.append(f'left after uv uninstall: root {"present" if os.path.isdir(root) else "absent"} {held()} {tree_size(root)} bytes')
+        # The size of the root that stays changes by a few bytes with its log, so it is said
+        # beside the line, not in it.
+        say(f'      | round {i}: the root that stays holds {tree_size(root)} bytes')
+        c.append(f'left after uv uninstall: root {"present" if os.path.isdir(root) else "absent"} {held()}')
         # goofi's uninstall op first, then uv's.
         code, out = w.install()
         c.append(f'install exit={code}' + ('' if code == 0 else f' said {last(out)!r}'))
         code, out = run([w.entry, '--uninstall'], env=env)
         c.append(f'goofi --uninstall exit={code} {last(out)!r}')
         code, out = w.uv_('tool', 'uninstall', 'goofi')
-        c.append(f'then uv uninstall exit={code}: root {"present" if os.path.isdir(root) else "absent"}, entry {w.kind(w.entry)}, tool env {"present" if os.path.isdir(envdir) else "absent"}')
+        c.append(f'then uv uninstall exit={code}' + ('' if code == 0 else f' said {last(out)!r}') + ': root {"present" if os.path.isdir(root) else "absent"}, entry {w.kind(w.entry)}, tool env {"present" if os.path.isdir(envdir) else "absent"}')
         # Install again: the first run places the version of the server.
         code, out = w.install()
         w.start(env)
@@ -574,6 +577,42 @@ def cycle(w, broken):
 
 
 # ---------------------------------------------------------------- round 16, task 3
+
+def held_after_exit(w):
+    """How long uv's file stays held after the launcher in it ended: `goofi --launcher-version`
+    from uv's bin, then at once `uv tool uninstall`, again every 0.25 s for up to 30 s."""
+    inventory(w)
+    say(f'==== round 16: uv uninstall right after the launcher ended ({pe_machine(w.launcher) if WINDOWS else platform.machine()} launcher) ====')
+    rounds = 40
+    refused = []
+    for i in range(1, rounds + 1):
+        w.kill()
+        w.clean()
+        code, out = w.install()
+        if code != 0:
+            say(f'    round {i}: install exit={code} {last(out)}')
+            refused.append(-1.0)
+            continue
+        code, out = run([w.entry, '--launcher-version'], env=w.env)
+        t0 = time.monotonic()
+        code, out = w.uv_('tool', 'uninstall', 'goofi')
+        if code == 0 and not os.path.lexists(w.entry):
+            continue
+        first = last(out)
+        while time.monotonic() - t0 < 30:
+            time.sleep(0.25)
+            code, out = w.uv_('tool', 'uninstall', 'goofi')
+            if not os.path.lexists(w.entry):
+                break
+        took = time.monotonic() - t0
+        refused.append(took)
+        say(f'    round {i}: the first uv uninstall said {first!r}; the file was free after {took:.2f} s' if not os.path.lexists(w.entry) else f'    round {i}: the first uv uninstall said {first!r}; the file is still there after 30 s')
+    held = [t for t in refused if t >= 0]
+    say(f'    uv uninstall refused at once in {len(held)} of {rounds} rounds' + (f'; free again after {min(held):.2f} to {max(held):.2f} s' if held else '') + (f'; install refused in {len(refused) - len(held)}' if len(refused) > len(held) else ''))
+    if WINDOWS:
+        code, out = run(['sc', 'query', 'XtaCache'])
+        say(f'    the service XtaCache: {last(out, 4) if code == 0 else "not present (exit " + str(code) + ")"}')
+
 
 MACHINES = {0x8664: 'x64', 0xAA64: 'arm64', 0x14C: 'x86', 0: 'unknown'}
 
@@ -658,7 +697,7 @@ def emulation(w):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--part', required=True, choices=['facts', 'cycle', 'emulation'])
+    parser.add_argument('--part', required=True, choices=['facts', 'cycle', 'emulation', 'held'])
     parser.add_argument('--bins', required=True)
     parser.add_argument('--key', required=True)
     parser.add_argument('--wheel-tool', required=True)
@@ -677,6 +716,8 @@ def main():
             facts(w)
         elif args.part == 'emulation':
             emulation(w)
+        elif args.part == 'held':
+            held_after_exit(w)
         else:
             cycle(w, args.broken)
     finally:

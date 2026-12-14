@@ -30,7 +30,8 @@ permissions:
 
 concurrency:
   group: uv-probe-${{ github.ref }}
-  cancel-in-progress: true
+  # A new run waits for the run before it: a queued macOS job is not cancelled.
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: never
@@ -149,6 +150,16 @@ jobs:
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
           "$PY" -I .github/uv-probe/door.py --part emulation --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/emulation" --tag win_amd64
+      - name: uv uninstall right after the launcher of this build ended, 40 rounds (Windows)
+        if: always() && runner.os == 'Windows'
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part held --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/held" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+      - name: uv uninstall right after the x64 launcher ended on Windows on Arm, 40 rounds
+        if: always() && matrix.pyreq
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part held --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/held-x64" --tag win_amd64
       - name: Task 2, BROKEN control, the install root inside the tool environment, five times
         if: always()
         run: |
