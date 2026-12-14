@@ -563,13 +563,26 @@ index 2b0e52e..2446119 100644
      say 'objc: no zig (the download failed or its SHA-256 differs); this part is skipped'
  fi
 diff --git a/objload/src/caps.rs b/objload/src/caps.rs
-index 195da91..ec776a9 100644
+index 195da91..2f52e17 100644
 --- a/objload/src/caps.rs
 +++ b/objload/src/caps.rs
-@@ -604,6 +604,20 @@ const WINDOWS_PURE: &[&str] = &[
+@@ -498,6 +498,9 @@ const LINUX: &[(&str, &[Class])] = &[
+     // Each reaches what std's own file, socket and pipe code reaches under the same class.
+     ("open", &[F]),
+     ("read", &[F, N, P]),
++    // r17/C: the fortified `read` (glibc, `_FORTIFY_SOURCE`): gcc's objects of libdeflate name it
++    // on AArch64, where the library reads the processor's features from `/proc/self/auxv`.
++    ("__read_chk", &[F, N, P]),
+     ("poll", &[F, N]),
+     // r8/K: is a descriptor a terminal: what a logger asks of the standard error (env_logger).
+     ("isatty", &[S]),
+@@ -604,6 +607,23 @@ const WINDOWS_PURE: &[&str] = &[
      "_hypot", "_hypotf",
      // r8/K: the processor count and page size, as `sysconf` on Linux (num_cpus asks it).
      "GetSystemInfo",
++    // r17/C: whether the processor has one feature. A C library asks it on Arm64, where no
++    // instruction of user mode reads the features (libdeflate, for its CRC-32 and NEON code).
++    "IsProcessorFeaturePresent",
 +    // r9/Q: the stack cookie of MSVC objects (`cl.exe` compiles with `/GS` by default): the
 +    // cookie a prologue reads, the check an epilogue calls, and the unwind handler that checks
 +    // the cookie of a frame an exception passes. They read and write the caller's own frame; a
@@ -587,7 +600,7 @@ index 195da91..ec776a9 100644
  ];
  // macOS: the stack probe, the math library's paired sine and cosine, `bzero`, and the
  // pattern fill LLVM emits for a repeated 16-byte store.
-@@ -634,7 +648,9 @@ const C_PURE: &[&str] = &[
+@@ -634,7 +654,9 @@ const C_PURE: &[&str] = &[
  const LINUX_C_PURE: &[&str] =
      &["sysconf", "getrandom", "__errno_location", "__snprintf_chk", "__vsnprintf_chk", "__isoc23_strtol", "__isoc23_strtoul", "__isoc23_strtoll", "__isoc23_strtoull", "__memcpy_chk", "__memset_chk", "__memmove_chk", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc"];
  const MACOS_C_PURE: &[&str] = &["sysconf", "__error", "__memcpy_chk", "__memset_chk", "__memmove_chk"];
@@ -598,7 +611,7 @@ index 195da91..ec776a9 100644
  
  /// The C names any code may need: the loader's base list.
  fn pure_c(name: &str, system: System) -> bool {
-@@ -734,6 +750,8 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
+@@ -734,6 +756,8 @@ pub fn absent(name: &str, system: System, arch: crate::Arch) -> Option<&'static
          (&[Windows], &[Aarch64], &["__CxxFrameHandler4"], "rustc's MSVC targets name `__CxxFrameHandler3`"),
          (&[Windows], &[X86_64], &["_fltused"], "MSVC objects name it, but no relocation does, and the loader binds only the names a loaded section uses"),
          (&[Windows], &[Aarch64], &["_fltused"], "rustc names it on x86 alone"),
@@ -607,26 +620,52 @@ index 195da91..ec776a9 100644
          (
              &[Windows],
              ALL,
+@@ -930,8 +954,12 @@ mod tests {
+         assert_eq!(classify("sysconf", System::Linux), Caps::NONE);
+         assert_eq!(classify("isatty", System::Linux), Caps::of(Class::Stdio));
+         assert_eq!(classify("open", System::Linux), Caps::of(Class::Files));
++        assert_eq!(classify("__read_chk", System::Linux), classify("read", System::Linux));
++        assert_eq!(classify("__read_chk", System::Macos), Caps::of(Class::System));
+         assert_eq!(classify("poll", System::Linux), Caps::of(Class::Files).with(Class::Network));
+         assert_eq!(classify("GetSystemInfo", System::Windows), Caps::NONE);
++        assert_eq!(classify("IsProcessorFeaturePresent", System::Windows), Caps::NONE);
++        assert_eq!(classify("IsProcessorFeaturePresent", System::Linux), Caps::of(Class::System));
+     }
+ 
+     #[test]
 diff --git a/objload/src/directives.rs b/objload/src/directives.rs
-index 28b3c1e..55e32a2 100644
+index 28b3c1e..665f070 100644
 --- a/objload/src/directives.rs
 +++ b/objload/src/directives.rs
-@@ -76,7 +76,13 @@ fn coff(b: Bytes) -> Result<Option<String>, String> {
+@@ -76,7 +76,26 @@ fn coff(b: Bytes) -> Result<Option<String>, String> {
          };
          if name == ".drectve" {
              let (size, file) = (b.u32(h + 16)? as usize, b.u32(h + 20)? as usize);
 -            return Ok(Some(format!("`{}` in section `.drectve`", shown(b.at(file, size)?))));
 +            let text = b.at(file, size)?;
 +            let words = text.split(|c| *c == b' ' || *c == 0).filter(|w| !w.is_empty());
-+            let fallback = |w: &[u8]| w.len() > 15 && (w[0] == b'/' || w[0] == b'-') && w[1..15].eq_ignore_ascii_case(b"alternatename:");
-+            match words.into_iter().find(|w| !fallback(w)) {
++            // r17/C: three words of `cl.exe` objects ask this loader for nothing. A fallback name
++            // (`/alternatename:a=b`) is not read: a name with no definition binds from the lists
++            // or the link fails. An export (`/EXPORT:name`, from `__declspec(dllexport)` in a C
++            // library's header) is a row in the export table of a PE file, and the loader writes
++            // no PE file. `/DEFAULTLIB:"uuid.lib"` comes from a header of the Windows SDK, not
++            // from the C library's source (seen in an Arm64 object of libdeflate that includes
++            // `windows.h`: run 49399167548, job 152043904496). That library holds GUID
++            // constants; the loader opens no library for the word, and a name the library
++            // defines binds from nothing here, so an object that needs one fails by that name.
++            let nothing = |w: &[u8]| {
++                let flags: [&[u8]; 2] = [b"alternatename:", b"export:"];
++                let dash = w[0] == b'/' || w[0] == b'-';
++                dash && (flags.iter().any(|flag| w.len() > flag.len() + 1 && w[1..=flag.len()].eq_ignore_ascii_case(flag)) || [&b"defaultlib:\"uuid.lib\""[..], b"defaultlib:uuid.lib"].iter().any(|lib| w[1..].eq_ignore_ascii_case(lib)))
++            };
++            match words.into_iter().find(|w| !nothing(w)) {
 +                None => continue,
 +                Some(_) => return Ok(Some(format!("`{}` in section `.drectve`", shown(text)))),
 +            }
          }
      }
      Ok(None)
-@@ -121,6 +127,32 @@ mod tests {
+@@ -121,6 +140,39 @@ mod tests {
          }
      }
  
@@ -646,7 +685,7 @@ index 28b3c1e..55e32a2 100644
 +    }
 +
 +    #[test]
-+    fn a_blank_drectve_or_a_fallback_name_asks_for_nothing() {
++    fn a_drectve_of_words_that_ask_for_nothing() {
 +        assert_eq!(super::check(&[&drectve(b"   ")]), Ok(()));
 +        assert_eq!(super::check(&[&drectve(b"  \0")]), Ok(()));
 +        let why = super::check(&[&drectve(b"   /DEFAULTLIB:\"LIBCMT\" ")]).unwrap_err();
@@ -654,6 +693,13 @@ index 28b3c1e..55e32a2 100644
 +        assert_eq!(super::check(&[&drectve(b"   /alternatename:__isa_available=__isa_available_default ")]), Ok(()));
 +        let why = super::check(&[&drectve(b" /alternatename:a=b /DEFAULTLIB:OLDNAMES ")]).unwrap_err();
 +        assert!(why.contains("OLDNAMES"), "{why}");
++        // r17/C: `__declspec(dllexport)` in a header of a C library (oniguruma).
++        assert_eq!(super::check(&[&drectve(b"   /EXPORT:onig_scan /EXPORT:onig_search -export:onig_data,DATA ")]), Ok(()));
++        // r17/C: the Windows SDK's own request in an object that includes `windows.h`.
++        assert_eq!(super::check(&[&drectve(b"   /DEFAULTLIB:\"uuid.lib\" /DEFAULTLIB:\"uuid.lib\" -defaultlib:UUID.LIB ")]), Ok(()));
++        for other in [&b" /DEFAULTLIB:\"uuid.lib\" /DEFAULTLIB:\"user32.lib\" "[..], b" /DEFAULTLIB:uuid.libx ", b" /DEFAULTLIB:\"c:\\uuid.lib\" ", b" /EXPORT:a /INCLUDE:b ", b" /EXPORT: ", b" /EXPORTS:a ", b" /SECTION:.text,RWE ", b" /ENTRY:a "] {
++            assert!(super::check(&[&drectve(other)]).is_err(), "{}", String::from_utf8_lossy(other));
++        }
 +    }
 +
      #[test]
@@ -968,10 +1014,10 @@ index aedb15e..76498b1 100644
  /// The numbers of one reply (`[input] -> [v, ...]`), or the reply when it holds no list.
  fn numbers(reply: &str) -> Result<Vec<f32>, String> {
 diff --git a/win/host/src/cfront.rs b/win/host/src/cfront.rs
-index 885350b..37a92cf 100644
+index 885350b..a6d6023 100644
 --- a/win/host/src/cfront.rs
 +++ b/win/host/src/cfront.rs
-@@ -1,19 +1,44 @@
+@@ -1,19 +1,45 @@
 -//! goofi's C front: this program by the file name `goofi-cc` or `goofi-c++` (a hard link of the
 -//! signed host), which cargo's `cc` crate starts as CC and CXX. A name and not an argument: the
 -//! `cc` crate starts CC's program alone to learn the compiler family. It only compiles (`-c`,
@@ -999,7 +1045,8 @@ index 885350b..37a92cf 100644
 +//! The key of a call (`Call`): the target, the driver, the working directory, every argument and
 +//! the variables through which a compiler takes flags (`KEYED`), with the bytes of each file that
 +//! an argument names in place of its path. The paths of the machine are replaced by the roots
-+//! cargo gives (`Roots`): the package directory and `OUT_DIR`. The file an argument names as the
++//! cargo gives (`Roots`): the package directory, `OUT_DIR`, and a directory that a dependency
++//! gave (`DEP_Z_INCLUDE`). A run of defines has one order. The file an argument names as the
 +//! output is not in the key. Behind a key the index holds, for each answer, what the compile
 +//! read (`Seen`): each file of the roots with its hash, and each place before it on the search
 +//! path where no file was. An answer is given only when every one of them is the same on this
@@ -1029,7 +1076,7 @@ index 885350b..37a92cf 100644
  use std::process::Command;
  
  /// One system of the node path. zig's name selects the header set that zig carries for it.
-@@ -30,12 +55,44 @@ struct System {
+@@ -30,12 +56,44 @@ struct System {
      /// headers and no Microsoft headers, so the objects have the gnu ABI, which differs from
      /// the MSVC ABI only in `long double` on x86-64.
      zig: &'static str,
@@ -1077,7 +1124,7 @@ index 885350b..37a92cf 100644
  ];
  
  /// A processor in a compiler triple, and zig's name for it.
-@@ -53,24 +110,591 @@ const ARCHS: &[(&str, &str)] = &[("x86_64", "x86_64"), ("aarch64", "aarch64"), (
+@@ -53,24 +111,622 @@ const ARCHS: &[(&str, &str)] = &[("x86_64", "x86_64"), ("aarch64", "aarch64"), (
  ///   win, and a COFF object still names a temporary file whose path differs in each build.
  const FLAGS: &[&str] = &["-Wno-error=date-time", "-fno-sanitize=undefined", "-fno-stack-protector", "-s"];
  
@@ -1177,20 +1224,30 @@ index 885350b..37a92cf 100644
 +
 +/// The paths of the machine that a call may name, and the names that replace them in a key:
 +/// cargo gives both to a build script, and the front runs in its environment.
-+struct Roots(Vec<(String, &'static str)>);
++struct Roots(Vec<(String, String)>);
 +
 +impl Roots {
 +    fn of_environment() -> Roots {
 +        let mut roots = Vec::new();
 +        for (var, name) in [("OUT_DIR", "{out}"), ("CARGO_MANIFEST_DIR", "{crate}")] {
 +            if let Some(dir) = env(var) {
-+                roots.push((clean(Path::new(&dir)), name));
++                roots.push((clean(Path::new(&dir)), name.to_string()));
 +            }
 +        }
++        // What a package that this one depends on told cargo (`cargo:include=<its OUT_DIR>/include`
++        // comes as `DEP_Z_INCLUDE`): a directory there is a root with the variable's name. The
++        // longest path first, so that a directory below another one keeps its own name.
++        let mut given: Vec<(String, String)> = std::env::vars_os()
++            .filter_map(|(var, value)| Some((var.into_string().ok()?, value.into_string().ok()?)))
++            .filter(|(var, value)| var.starts_with("DEP_") && Path::new(value).is_absolute() && Path::new(value).is_dir())
++            .map(|(var, value)| (clean(Path::new(&value)), format!("{{{var}}}")))
++            .collect();
++        given.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.1.cmp(&b.1)));
++        roots.extend(given);
 +        // The directory of the packages beside this one (the registry's source directory): what
 +        // a package names of another one.
 +        if let Some(beside) = env("CARGO_MANIFEST_DIR").and_then(|dir| Path::new(&dir).parent().map(clean)) {
-+            roots.push((beside, "{crates}"));
++            roots.push((beside, "{crates}".to_string()));
 +        }
 +        Roots(roots)
 +    }
@@ -1219,7 +1276,7 @@ index 885350b..37a92cf 100644
 +
 +    /// The path of this machine for a name.
 +    fn local(&self, named: &str) -> Option<PathBuf> {
-+        self.0.iter().find_map(|(root, name)| named.strip_prefix(name).map(|rest| PathBuf::from(format!("{root}{rest}"))))
++        self.0.iter().find_map(|(root, name)| named.strip_prefix(name.as_str()).map(|rest| PathBuf::from(format!("{root}{rest}"))))
 +    }
 +}
 +
@@ -1281,23 +1338,23 @@ index 885350b..37a92cf 100644
 +impl Call {
 +    fn read(driver: &str, rest: &[String], target: &Target) -> Result<Call, String> {
 +        let roots = Roots::of_environment();
-+        let mut text = format!("goofi-cc index 1\ntarget {}\ndriver {driver}\ncwd {}\n", target.name(), roots.normal(&clean(Path::new("."))));
++        let mut lines = vec!["goofi-cc index 1".to_string(), format!("target {}", target.name()), format!("driver {driver}"), format!("cwd {}", roots.normal(&clean(Path::new("."))))];
 +        let (mut output, mut sources, mut dirs) = (None, Vec::new(), Vec::new());
 +        let mut it = rest.iter();
 +        while let Some(a) = it.next() {
 +            // The output is where the answer goes, not a part of the question.
 +            if a == "-o" {
 +                output = it.next().map(PathBuf::from);
-+                text.push_str("output\n");
++                lines.push("output".to_string());
 +            } else if let Some(path) = a.strip_prefix("-Fo").or_else(|| a.strip_prefix("/Fo")).filter(|path| !path.is_empty()) {
 +                output = Some(PathBuf::from(path.trim_start_matches(':')));
-+                text.push_str("output\n");
++                lines.push("output".to_string());
 +            } else if Path::new(a).is_file() {
 +                // A file is its bytes and its kind; the `cc` crate gives a probe file a new name
 +                // in each call.
 +                let bytes = std::fs::read(a).map_err(|e| format!("goofi cc: {a}: {e}"))?;
 +                let kind = Path::new(a).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-+                text.push_str(&format!("file {kind} {}\n", sha256(&bytes)));
++                lines.push(format!("file {kind} {}", sha256(&bytes)));
 +                sources.push(clean(Path::new(a)));
 +            } else {
 +                if matches!(a.as_str(), "-I" | "/I" | "-isystem" | "-iquote" | "-idirafter") {
@@ -1305,12 +1362,12 @@ index 885350b..37a92cf 100644
 +                } else if let Some(dir) = a.strip_prefix("-I").or_else(|| a.strip_prefix("/I")) {
 +                    dirs.push(clean(Path::new(dir)));
 +                }
-+                text.push_str(&format!("arg {}\n", roots.normal(a)));
++                lines.push(format!("arg {}", roots.normal(a)));
 +            }
 +        }
 +        for var in KEYED {
 +            if let Some(value) = env(var) {
-+                text.push_str(&format!("env {var} {}\n", roots.normal(&value)));
++                lines.push(format!("env {var} {}", roots.normal(&value)));
 +            }
 +        }
 +        if output.is_none() && rest.iter().any(|a| a == "-c" || a == "/c") {
@@ -1319,6 +1376,7 @@ index 885350b..37a92cf 100644
 +            output = sources.first().and_then(|s| Path::new(s).file_stem().map(|stem| PathBuf::from(stem).with_extension(ending)));
 +        }
 +        let reads = !sources.is_empty() && rest.iter().any(|a| matches!(a.as_str(), "-c" | "/c" | "-E" | "/E"));
++        let text: String = ordered(lines).iter().map(|line| format!("{line}\n")).collect();
 +        Ok(Call { key: sha256(text.as_bytes()), roots, text, output, sources, dirs, reads })
 +    }
 +
@@ -1390,6 +1448,26 @@ index 885350b..37a92cf 100644
 +        }
 +        Ok(seen)
 +    }
++}
++
++/// The lines of a key with each run of defines in one order. Defines of different macros
++/// commute, and a build script may give them in the order of a hash map, which differs in each
++/// run (libdbus-sys). A run that names one macro twice keeps its order: the last one wins.
++fn ordered(mut lines: Vec<String>) -> Vec<String> {
++    fn name(line: &str) -> Option<&str> {
++        let define = line.strip_prefix("arg -D").or_else(|| line.strip_prefix("arg /D"))?;
++        define.split(['=', '(']).next().filter(|name| !name.is_empty())
++    }
++    let mut at = 0;
++    while at < lines.len() {
++        let end = at + lines[at..].iter().take_while(|line| name(line).is_some()).count();
++        let names: BTreeSet<&str> = lines[at..end].iter().filter_map(|line| name(line)).collect();
++        if names.len() == end - at {
++            lines[at..end].sort();
++        }
++        at = end.max(at + 1);
++    }
++    lines
 +}
 +
 +/// One fact about the files of the package that an answer depends on.
@@ -1674,7 +1752,7 @@ index 885350b..37a92cf 100644
      let mut argv = vec![driver.to_string()];
      argv.extend(zig_args(rest)?);
      let status = Command::new(&zig).args(&argv).status().map_err(|e| format!("goofi cc: {zig}: {e}"))?;
-@@ -80,28 +704,19 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
+@@ -80,28 +736,19 @@ pub fn run(driver: &str, rest: &[String]) -> Result<i32, String> {
  /// The arguments for zig: `FLAGS`, one target, then the caller's arguments. zig always gets a
  /// target: with none it looks for a system `cc` to find the native C library.
  fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
@@ -1710,7 +1788,7 @@ index 885350b..37a92cf 100644
      Ok(out)
  }
  
-@@ -109,11 +724,29 @@ fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
+@@ -109,11 +756,29 @@ fn zig_args(rest: &[String]) -> Result<Vec<String>, String> {
  struct Target<'a> {
      arch: &'static str,
      system: &'static System,
@@ -1741,7 +1819,7 @@ index 885350b..37a92cf 100644
      /// A compiler triple: `arm64-apple-macosx11.0`, `x86_64-pc-windows-msvc`.
      fn parse(triple: &'a str) -> Option<Target<'a>> {
          let (arch, rest) = triple.split_once('-')?;
-@@ -145,6 +778,11 @@ impl<'a> Target<'a> {
+@@ -145,6 +810,11 @@ impl<'a> Target<'a> {
              None => format!("{}-{}", self.arch, self.system.zig),
          }
      }
@@ -1753,7 +1831,7 @@ index 885350b..37a92cf 100644
  }
  
  /// `version` when it is digits in parts with dots between: `11.0`.
-@@ -152,16 +790,192 @@ fn numbered(version: &str) -> Option<&str> {
+@@ -152,16 +822,205 @@ fn numbered(version: &str) -> Option<&str> {
      version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then_some(version)
  }
  
@@ -1929,12 +2007,25 @@ index 885350b..37a92cf 100644
 +    #[cfg(unix)]
 +    #[test]
 +    fn a_root_replaces_a_path_of_the_machine() {
-+        let roots = Roots(vec![("/home/a/out".to_string(), "{out}"), ("/home/a/reg/zstd-sys-2".to_string(), "{crate}")]);
++        let roots = Roots(vec![("/home/a/out".to_string(), "{out}".to_string()), ("/home/a/reg/zstd-sys-2".to_string(), "{crate}".to_string())]);
 +        assert_eq!(roots.normal("-I/home/a/reg/zstd-sys-2/zstd/lib"), "-I{crate}/zstd/lib");
 +        assert_eq!(roots.inside("/home/a/out/x.h").as_deref(), Some("{out}/x.h"));
 +        assert_eq!(roots.inside("/home/a/outside/x.h"), None);
 +        assert_eq!(roots.inside("/usr/include/stdio.h"), None);
 +        assert_eq!(roots.local("{crate}/zstd/lib/zstd.h"), Some(PathBuf::from("/home/a/reg/zstd-sys-2/zstd/lib/zstd.h")));
++    }
++
++    #[test]
++    fn the_defines_of_a_key_have_one_order() {
++        let lines = |args: &[&str]| args.iter().map(|a| format!("arg {a}")).collect::<Vec<_>>();
++        // Two orders of one set of defines are one key; the other arguments keep their places.
++        assert_eq!(ordered(lines(&["-O2", "-DB=1", "-DA", "-Iinc", "/DD", "-DC"])), lines(&["-O2", "-DA", "-DB=1", "-Iinc", "-DC", "/DD"]));
++        assert_eq!(ordered(lines(&["-DA", "-DB=1"])), ordered(lines(&["-DB=1", "-DA"])));
++        // One macro twice: the last one wins, so the order is a part of the question.
++        assert_eq!(ordered(lines(&["-DB=2", "-DA", "-DB=1"])), lines(&["-DB=2", "-DA", "-DB=1"]));
++        assert_eq!(ordered(lines(&["-DF(x)=x", "-DA", "-DF=1"])), lines(&["-DF(x)=x", "-DA", "-DF=1"]));
++        // An undefine between two defines ends the run.
++        assert_eq!(ordered(lines(&["-DB", "-UB", "-DA"])), lines(&["-DB", "-UB", "-DA"]));
 +    }
 +
 +    #[test]

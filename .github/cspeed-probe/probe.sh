@@ -15,6 +15,10 @@
 # Forms:
 #   lib          today's form: plain cargo, the runner's own C compiler (`cc`) and linker
 #   lib2         a copy of the same library file
+#   lib-link2    today's form, linked a second way by the same system linker (rustc's
+#                `-C link-dead-code`: no section is dropped). The C objects are the same bytes
+#                (members.py); the places of the functions in the library differ. It shows how
+#                much the place of the same code alone moves a row on this machine.
 #   lib-pin      macOS: today's form with the oldest macOS that the index is recorded for
 #   record       THE RELEASE: wrapped cargo, goofi-cc with OBJHOST_CC_RECORD: each compile call
 #                goes to the runner's `cc`, and its answer goes into the index
@@ -40,6 +44,9 @@ runs="${CS_RUNS:-5}"
 # The hosted Mac is a noisy virtual machine: more rounds there, and the ratio of minimums.
 case "$(uname -s)" in Darwin) rounds="${CS_ROUNDS:-21}" ;; *) rounds="${CS_ROUNDS:-11}" ;; esac
 grant=environment,time,stdio
+# libdeflate reads the processor's features from `/proc/self/auxv` on AArch64 Linux (`open`,
+# `read`, `close`): the C bundle asks for `files` there, whichever compiler made its objects.
+[ "$(uname -s)-$(uname -m)" = Linux-aarch64 ] && grant=environment,time,stdio,files
 
 say() { printf '%s\n' "$*"; }
 
@@ -170,13 +177,14 @@ build_lib() {
 
 # What the front said to the person whose build was refused: the first lines, each once.
 refusal() {
-    grep -o 'goofi cc: .*' "$w/$1.log" | sed -e "s|$w|<work>|g" | awk '!seen[$0]++' | head -"${2:-3}" | sed 's/^/    /'
+    grep -o 'goofi cc: .*' "$w/$1.log" | sed -e "s|$w|<work>|g" | awk -v n="${2:-3}" '!seen[$0]++ && c++ < n { print "    " $0 }'
 }
 
 # xbench <row> <input> <control input>: the forms that exist, five runs.
 xbench() {
     local row="$1" in="$2" control="$3" list i out code
     list=("lib=lib:$w/lib/release/libprobe_cbundle.$ext" "control=lib:$w/lib/release/libprobe_cbundle.$ext@$control" "lib2=lib:$w/lib2.$ext")
+    [ -f "$w/lib-link2/release/libprobe_cbundle.$ext" ] && list+=("lib-link2=lib:$w/lib-link2/release/libprobe_cbundle.$ext")
     [ -f "$w/lib-pin/release/libprobe_cbundle.$ext" ] && list+=("lib-pin=lib:$w/lib-pin/release/libprobe_cbundle.$ext")
     [ -f "$w/away/obj-index-node/deps.list" ] && list+=("obj-index=obj:$w/away/obj-index-node")
     [ -f "$w/obj-zig-node/deps.list" ] && list+=("obj-zig=obj:$w/obj-zig-node")
@@ -202,6 +210,11 @@ five() {
 prep
 build_lib lib
 cp "$w/lib/release/libprobe_cbundle.$ext" "$w/lib2.$ext"
+build_lib lib-link2 RUSTFLAGS='-C link-dead-code'
+for a in $(find "$w/lib-link2/release/build" -name 'lib*.a' | sort); do
+    b="$(find "$w/lib/release/build" -name "$(basename "$a")" | head -1)"
+    [ -n "$b" ] && say "[objects $(basename "$a")] lib-link2 against lib: $(python3 -I "$here/members.py" "$a" "$b")"
+done
 [ "$ext" = dylib ] && build_lib lib-pin "${pin[@]}"
 
 say '==== the release: record with the system compiler ===='

@@ -14,6 +14,9 @@
 # Forms:
 #   lib          today's form: plain cargo, MSVC cl.exe and link.exe, +crt-static
 #   lib2         a copy of the same DLL file
+#   lib-link2    today's form, linked a second way by link.exe (rustc's `-C link-dead-code`: no
+#                section is dropped): the same C objects at other places in the DLL. It shows
+#                how much the place of the same code alone moves a row on this machine.
 #   record       THE RELEASE: wrapped cargo, goofi-cc with OBJHOST_CC_RECORD: each compile call
 #                goes to cl.exe, and its answer goes into the index
 #   obj-index    THE USER'S PC: wrapped cargo in another directory, a copy of the registry at
@@ -157,24 +160,27 @@ function Wrapped([string]$name, [string]$cargoHome, [hashtable]$vars, [string]$p
 }
 
 # Plain cargo, cl.exe and link.exe: a DLL (`$w\$name\release\probe_cbundle.dll`).
-function Build-Lib([string]$name) {
+function Build-Lib([string]$name, [string]$more = '') {
     $t = Get-Date
     $env:CARGO_HOME = "$w\home"
     $env:CARGO_TARGET_DIR = "$w\$name"
-    $env:RUSTFLAGS = '-C target-feature=+crt-static'
+    $env:RUSTFLAGS = "-C target-feature=+crt-static $more".Trim()
     & cargo build --release --offline --locked --features more --manifest-path "$on\deps\cbundle\Cargo.toml" 2>"$w\$name.log" | Out-Null
     $code = $LASTEXITCODE
     Clear-Build
     Report-Build $name $code $t
 }
 
-# What the front said to the person whose build was refused: the first lines, each once.
+# What the front said about the calls it refused: the first lines of its log, each once.
+# (Windows PowerShell breaks a long line of cargo's error stream, so the log is the source.)
 function Refusal([string]$name, [int]$count = 3) {
-    Get-Content "$w\$name.log" -ErrorAction SilentlyContinue | ForEach-Object { if ($_ -match '(goofi cc: .*)$') { $Matches[1] } } | Select-Object -Unique | Select-Object -First $count | ForEach-Object { Say "    $_" }
+    Get-Content "$w\$name.cc.log" -ErrorAction SilentlyContinue | ForEach-Object { if ($_ -match '^miss \S+ (\S+) (.*?) :: (.*)$') { "$($Matches[1]) ($($Matches[2])): $($Matches[3])" } } |
+        Select-Object -Unique | Select-Object -First $count | ForEach-Object { Say "    goofi cc: the index of this release does not hold this call of $_" }
 }
 
 function Xbench([string]$row, [string]$in, [string]$control) {
     $list = @("lib=lib:$w\lib\release\probe_cbundle.dll", "control=lib:$w\lib\release\probe_cbundle.dll@$control", "lib2=lib:$w\lib2.dll")
+    if (Test-Path "$w\lib-link2\release\probe_cbundle.dll") { $list += "lib-link2=lib:$w\lib-link2\release\probe_cbundle.dll" }
     foreach ($f in @('obj-index', "$w\away\obj-index-node"), @('obj-zig', "$w\obj-zig-node"), @('obj-mixed', "$w\away\obj-mixed-node")) {
         if (Test-Path "$($f[1])\deps.list") { $list += "$($f[0])=obj:$($f[1])" }
     }
@@ -205,6 +211,7 @@ $rt = "$bin\probe_rt.dll"
 $nocpath = "$env:SystemRoot\System32;$env:SystemRoot"
 Build-Lib 'lib'
 Copy-Item "$w\lib\release\probe_cbundle.dll" "$w\lib2.dll" -Force
+Build-Lib 'lib-link2' '-C link-dead-code'
 
 Say '==== the release: record with the system compiler ===='
 Wrapped 'record' "$w\home" @{ OBJHOST_CC_INDEX = "$w\index"; OBJHOST_CC_RECORD = '1' }
@@ -247,6 +254,13 @@ Say '==== the answers: the index objects against the DLL of MSVC ===='
 $lib = "$w\lib\release\probe_cbundle.dll"
 Five 'ccompare: test 6 (the whole soxr output), bound 0' { & $h ccompare - $grant $rt $node $lib 6 0 }
 Five 'ccompare: test 0 (zstd: integers), bound 0' { & $h ccompare - $grant $rt $node $lib 0 0 }
+# The code itself: the code sections of each member of each C archive of the DLL's build against
+# those of the index build. The members differ outside the code: each object of cl.exe names its
+# own path, and the front adds two flags.
+foreach ($a in Get-ChildItem "$w\away\obj-index\release\build" -Recurse -Filter '*.lib' -ErrorAction SilentlyContinue | Sort-Object Name) {
+    $b = Get-ChildItem "$w\lib\release\build" -Recurse -Filter $a.Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($b) { Say "[objects $($a.Name)] index build against lib: $(& python -I "$PSScriptRoot\members.py" --code $a.FullName $b.FullName 2>&1)" }
+}
 
 Say '==== the key: one compile call, asked again with one thing changed ===='
 # One package as cargo gives it to a build script: its directory and OUT_DIR. `Ask <place>
