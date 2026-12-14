@@ -963,6 +963,7 @@ fn fill_row(call: &Call, old_first: bool, old: &mut Old, new: &mut New) -> Resul
 /// driver writes it). `fillnorule`: the host without the rule. The line: how many images stay
 /// in the arena and with the call model, the first refusal, why the call model, the time of the
 /// second build; then the time of a call of an image of each kind, in turn.
+#[cfg(not(feature = "b_norule"))]
 fn fill_call_row(call: &Call, rule: bool, new: &mut New) -> Result<(), String> {
     let row = format!("fill {}", call.label);
     let arm = if rule { "new, the host's rule of a full arena" } else { "new, a host without the rule" };
@@ -1055,6 +1056,7 @@ fn fill_call_row(call: &Call, rule: bool, new: &mut New) -> Result<(), String> {
 
 /// The objects of a node built again with the call model of thread-locals: its first build's
 /// command (`<dir>.rustc`, one argument a line), into the directory `<dir>-call`.
+#[cfg(not(feature = "b_norule"))]
 fn build_call_model(command: &str) -> Result<Vec<Vec<u8>>, String> {
     let text = std::fs::read_to_string(command).map_err(|e| format!("{command}: {e}"))?;
     let mut args: Vec<String> = text.lines().map(str::to_string).collect();
@@ -1328,6 +1330,7 @@ fn main() {
                         "call" => call_row(&call, &mut old, &mut new),
                         "reload" | "reloadold" | "reloadkeep" | "stay" => reload_row(&call, kind, &mut old, &mut new),
                         "firstaccess" => first_access_row(&call, rt, &mut old, &mut new),
+                        #[cfg(not(feature = "b_norule"))]
                         "fillcall" | "fillnorule" => fill_call_row(&call, kind == "fillcall", &mut new),
                         _ => fill_row(&call, kind == "fillold", &mut old, &mut new),
                     }

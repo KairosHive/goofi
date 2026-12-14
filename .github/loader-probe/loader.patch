@@ -217,7 +217,7 @@ index 18755f4..a907e55 100644
 +    }
  }
 diff --git a/objload/src/plan.rs b/objload/src/plan.rs
-index 13f3bdd..33f40d3 100644
+index 13f3bdd..3631f94 100644
 --- a/objload/src/plan.rs
 +++ b/objload/src/plan.rs
 @@ -24,6 +24,11 @@ use crate::{a64, up, Arch, Buf, Map, Stats};
@@ -232,12 +232,13 @@ index 13f3bdd..33f40d3 100644
  /// The prefix of an emulated-TLS control record (`-Z tls-model=emulated`).
  pub const EMUTLS: &str = "__emutls_v.";
  /// A control record the image makes for a runtime thread-local an emulated-TLS object names:
-@@ -792,6 +797,21 @@ impl<'a> Plan<'a> {
+@@ -792,6 +797,22 @@ impl<'a> Plan<'a> {
          self.tls.size
      }
  
 +    /// r16/L: what the thread-local template holds: each kept thread-local section, as the
-+    /// name of a symbol at its start (else its title), and its bytes.
++    /// name of a symbol at its start (else its title), and its bytes. A name of a section or of
++    /// a mapping (`.tls$`, `$d`) names no variable.
 +    pub fn tls_parts(&self) -> Vec<(String, usize)> {
 +        self.kept
 +            .iter()
@@ -245,7 +246,7 @@ index 13f3bdd..33f40d3 100644
 +            .filter(|(object, i)| object.sections[*i as usize].kind == Kind::Tls)
 +            .map(|(object, i)| {
 +                let s = &object.sections[i as usize];
-+                let name = object.symbols.iter().find(|y| y.def() == Def::At(i, 0) && !y.name.is_empty()).map_or_else(|| s.title(), |y| y.name.to_string());
++                let name = object.symbols.iter().find(|y| y.def() == Def::At(i, 0) && !y.name.is_empty() && !y.name.starts_with(['.', '$'])).map_or_else(|| s.title(), |y| y.name.to_string());
 +                (name, s.size)
 +            })
 +            .collect()
@@ -254,7 +255,7 @@ index 13f3bdd..33f40d3 100644
      /// Bytes of the whole image.
      pub fn size(&self) -> usize {
          (self.text + self.ro + self.rw).max(self.format.grain(self.arch))
-@@ -1238,7 +1258,7 @@ impl<'a> Link<'_, 'a, '_> {
+@@ -1238,7 +1259,7 @@ impl<'a> Link<'_, 'a, '_> {
                  let value = self.value(o, r.target, bound)?;
                  let v = value.addr() as i64 + a - pc;
                  if let (Value::Outside(..), Err(_)) = (value, i32::try_from(v)) {
@@ -263,7 +264,7 @@ index 13f3bdd..33f40d3 100644
                  }
                  self.buf.w32(site, fits!(v, "pc-relative"))?;
              }
-@@ -1265,8 +1285,12 @@ impl<'a> Link<'_, 'a, '_> {
+@@ -1265,8 +1286,12 @@ impl<'a> Link<'_, 'a, '_> {
                  insn!(|i| a64::branch26(i, s + a - pc), "branch");
              }
              Fix::Page21 => {
@@ -278,7 +279,7 @@ index 13f3bdd..33f40d3 100644
              }
              Fix::Adr21 => {
                  let s = self.value(o, r.target, bound)?.addr() as i64 + a;
-@@ -1940,6 +1964,27 @@ mod tests {
+@@ -1940,6 +1965,27 @@ mod tests {
          assert!(err.contains("not a call target"), "{err}");
      }
  

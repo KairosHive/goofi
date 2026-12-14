@@ -32,6 +32,7 @@
 #   COST, COST14               r16/L: the first loads and the first access, the loader of the
 #                              checkout (round 15, COST) or of round 14 (COST14) as `old`
 #                              against the proposed one (part cost)
+#   COST14S                    r16/L: COST14 with the two loaders in the other places
 #   AA, P1                     r16/L: the first access, the checkout against itself (two builds
 #                              of the same sources, AA) and round 15 part 1 against the
 #                              checkout (P1) (part cost)
@@ -190,6 +191,11 @@ if [ "$part" = cost ]; then
     speed_runs "$w" COST "$rt" "${firsts[@]}" "${access[@]}"
     speed_build "$w/c14" "$w/r14" "$w/new" a_walk,b_walk,b_call,b_bound
     speed_runs "$w/c14" COST14 "$rt" "${firsts[@]}" "${access[@]}"
+    # The same two loaders in the other places of the program: the proposed one as `old`, round
+    # 14 as `new` (run 49329298548: AA, one source in both places, read up to 1.06 on Intel Mac
+    # and 1.13 to 1.39 on Arm Mac).
+    speed_build "$w/c14s" "$w/new" "$w/r14" a_walk,b_walk,b_call,b_norule
+    speed_runs "$w/c14s" COST14S "$rt" "${access[@]}"
     speed_build "$w/caa" "$w/old" "$w/old" a_walk,b_walk,b_call,b_bound
     speed_runs "$w/caa" AA "$rt" "${access[@]}"
     speed_build "$w/cp1" "$w/p1" "$w/old" a_walk,b_walk,b_call,b_bound

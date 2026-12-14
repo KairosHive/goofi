@@ -28,3 +28,5 @@ b_call = []
 b_bound = []
 # r16/L: the loader of arm `new` lists the parts of a thread-local template (`Plan::tls_parts`).
 b_parts = []
+# r16/L: the loader of arm `new` has no host rule of a full arena (round 14): no fill rows of it.
+b_norule = []
