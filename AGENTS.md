@@ -106,7 +106,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   `goofi_build` compiles a node to objects with one `rustc` call against the SDK rlibs, and links
   them in memory (`objload`) against one runtime library (`goofi_rt`: std, the SDK and the
   crates a node may use), which cargo builds once per toolchain. No library of a node is made.
-  A signal node built after the boot scan runs hosted in `goofi host`, over the exchange the
+  A release lays the runtime library beside the program (`rt/<tag>/`), and goofi loads it from
+  there and writes none (`layout::beside_program`). A signal node built after the boot scan runs hosted in `goofi host`, over the exchange the
   Python subprocess tier uses; audio links its objects in-process. The graphics engine runs
   `.wgsl` shaders, and Python or Rust nodes: the render thread calls such a node at its place in
   the tick and waits.
