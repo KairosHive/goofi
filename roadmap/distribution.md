@@ -681,10 +681,13 @@ Loader and nodes:
   must stay at once to meet it; then a form of the fast places that no realistic patch
   exhausts, or the proof that none exists.
 - **The hold rule, not tested.** The race check (ThreadSanitizer) is an agent report, Linux x64
-  only. Under a Windows shadow stack the rule is not measured: the hosted x64 runner gives a
-  shadow stack in some runs only (its process policy prints `0x105` with one and `0x100`
-  without). The policy script now marks a stage with no shadow stack as not measured and runs
-  three hold cases in each shadow stack stage; read them in a run that prints `0x105`.
+  only. Under a Windows shadow stack on x64 (the process policy printed `0x105`, and `0x115`
+  in strict mode) three hold cases pass 5 of 5 in each shadow stack stage: a thread that
+  outlives the drop, 20 edits called on a second thread, 1000 refused thread starts. The
+  hosted x64 runner gives a shadow stack in some runs only; the script marks a stage with
+  none as not measured (seen on Windows on Arm, which has none). A defect of the merge: the
+  policy script does not make the pool bundle, so the driver runs 95 of its 97 cases under
+  the policy on Windows (5 of 5 each, equal with and without the policy).
   On the Intel Mac a thread start that succeeds reads 1.06 to 1.11 of the form before the
   failed-start rule, with no code change on that path (agent report; cause not found).
 - **Costs of the hold rule with no cause yet.** The first load of the wgpu bundle on Linux x64
