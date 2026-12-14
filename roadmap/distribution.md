@@ -711,21 +711,25 @@ here one agent works at a time. State:
     runtime library. Next: the object build gives the node the same machine code as today's
     library, checked instruction by instruction; then the rows again; then what remains is
     the loader's.
-- Install, round 16 (`.github/doors-probe/update-r16.patch`, not merged: its macOS rows wait
-  for a runner; report `.github/study-pause/install-r16-report.md`). Read by the lead in the
-  job logs, on Linux, Windows x64 and Windows on Arm:
+- Install, round 16, is merged into the update prototype (`87e8360`; report
+  `.github/study-pause/install-r16-report.md`). Read by the lead in the job logs, on Linux,
+  Windows x64, Windows on Arm and the Arm Mac:
   - The update lock. The launcher keeps the trial lock from a refused start to the next
     decision; a serve start that finds the lock busy while an update waits says "goofi did
     not check the update that waits" and serves the current version. Both rows hold 5 of 5,
-    the two broken variants fail 5 of 5; every matrix part has 0 cases not as they must be.
-    On Linux the plain row holds 200 of 200 before and after the change. The cause of the one
-    macOS failure of round 15 is a hypothesis: no macOS row of round 16 is measured.
-  - The macOS terminal row that timed out: the agent reads the cause from the screen text
-    (the shell's line editor scrolls a long line on an 80 column terminal). The fix (a wide
-    terminal in the matrix) is not tested on macOS.
+    the two broken variants fail 5 of 5; every matrix part has 0 cases not as they must be
+    (the Arm Mac: 136 cases).
+  - The cause of the macOS failure of round 15, measured on the Arm Mac: when the launcher
+    lets the lock go after a refused start and asks again at once, the lock is still busy in
+    538 to 878 of 1000 rounds (five rows, longest 108 us; the two controls count 0 and 1000).
+    On Linux that count is 0 of 1000. The plain row of the tree before the change held 199,
+    197 and 200 of 200 in three macOS runs; with the change 200 of 200 in each.
+  - The macOS terminal row: with a wide terminal in the matrix it holds 5 of 5, and the
+    broken variant fails 5 of 5. The tree before the change holds 0 of 5.
   - Chrome on Linux did not show the page because a new profile shows Chrome's first-run
     dialog (0 of 5). With the first run done, and with a start by the user, it shows the page
     (5 of 5 each). A real user sees that dialog once.
+  - Not read yet: the doors run of the merged tree on every system (run 49401939656).
 
 Every feature against the design. An inventory of HEAD (`.github/study-pause/features-r16.md`,
 an agent report from the code; the lead checked its node counts: 85 `.rs`, 85 `.py`, 52
@@ -1020,19 +1024,25 @@ Owner decisions. A recommendation is given where the study has one.
     environment, old file, then "Nothing to upgrade"; uninstall: no environment, the file
     stays, then "not installed" and "Executable already exists"). The goofi version is not
     touched.
-  - Windows, round 16 (patch not merged): a launcher that a package manager placed alone
-    moves its running file into `<root>\run` and puts an equal copy at uv's path; it stays
-    one process and one code path. On Windows x64 upgrade and uninstall while goofi serves
-    then work 5 of 5, and the form before fails 5 of 5. Limit, measured: with uv's folder on
-    another drive than the root the file stays held (a rename does not cross a drive).
-  - Windows on Arm, round 16: the launcher asks the system for the machine's processor, so an
-    x64 wheel with no flag installs and starts the Arm version; only the launcher runs
-    emulated (47 to 94 ms of processor time in 30 s of serving; the version is the stand-in).
-    Not reached: 5 equal rounds of the whole cycle. One fixture defect (a byte count in the
-    line), and one defect with no cause: `uv tool uninstall` refused right after a command
-    of the x64 launcher ended, 1 round in 5 in two steps.
+  - Windows, round 16: a launcher that a package manager placed alone moves its running
+    file into `<root>\run` and puts an equal copy at uv's path; it stays one process and one
+    code path. On Windows x64 upgrade and uninstall while goofi serves then work 5 of 5, and
+    the form before fails 5 of 5. Limit, measured: with uv's folder on another drive than the
+    root the file stays held (a rename does not cross a drive).
+  - Windows on Arm, round 16: with no flag that names a Python, uv refuses the Arm wheel (5
+    of 5) and installs the x64 wheel. The launcher asks the system for the machine's
+    processor, so that x64 launcher installs and starts the Arm version; only the launcher
+    runs emulated (47 to 94 ms of processor time in 30 s of serving; the version is the
+    stand-in).
+  - Windows on Arm, open: the whole cycle with the x64 launcher is right in 4 of 5 rounds in
+    each of two steps (run 49377053795). In the other round `uv tool uninstall`, called at
+    once after a goofi command ended, cannot remove the file. The step that repeats only that
+    call counts 0 of 40 for each launcher in this run and 1 of 40 for the x64 launcher in the
+    run before. No cause is shown. On Windows x64, Linux (x64 and Arm) and the Intel Mac
+    the cycle is 5 of 5 in that run.
   - Not measured for this path: Ctrl-C and the console of a launcher that uv placed; the
-    cost of the copy at each start; the uv door on the Arm Mac in round 16.
+    cost of the copy at each start; the uv door on the Arm Mac in round 16 (the job of run
+    49377053795 was cancelled with no runner; the Intel Mac job passed).
   - `uv.exe`, the Python that uv manages and the environment's `python.exe` carry no
     signature. The stand-in policy refuses each; only the launcher runs. Where a policy stops
     uv, this door does not exist.
