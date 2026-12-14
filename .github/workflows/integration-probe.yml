@@ -28,6 +28,7 @@ jobs:
   # The situations of ci.yml, the same commands, on every system, for base and for head. Windows
   # runs them too: ci.yml only boots there, so base answers what main says on Windows today.
   situations:
+    if: ${{ !contains(github.event.head_commit.message, '[repeat only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,6 +70,7 @@ jobs:
 
   # The browser suite of ci.yml on the object path.
   browser:
+    if: ${{ !contains(github.event.head_commit.message, '[repeat only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -86,6 +88,7 @@ jobs:
 
   # The node speed probe, base and head built in release on ONE runner and run alternately.
   speed:
+    if: ${{ !contains(github.event.head_commit.message, '[repeat only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -115,3 +118,24 @@ jobs:
         with:
           name: speed-${{ matrix.os }}
           path: speed/
+
+  # One situation that failed on the object path once (run 49353340143, job 151880318805) and
+  # passed on base once: the whole situation binary of ci.yml five times on each, on Linux, so
+  # the cause is a fixture and not one run. A commit that says `[repeat only]` runs this alone.
+  repeat:
+    if: ${{ contains(github.event.head_commit.message, '[repeat') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, head]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - if: matrix.variant == 'base'
+        run: git checkout -q --detach "$(cat .github/integration-probe/base)" && git log -1 --format='base %H %s'
+      - uses: ./.github/actions/setup
+      - name: The situation binary, five times
+        run: bash .github/integration-probe/repeat.sh
