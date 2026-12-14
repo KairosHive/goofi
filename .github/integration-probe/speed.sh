@@ -10,6 +10,7 @@ exe=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
 mkdir -p "$root/speed"
 rustc -vV | sed "s/^/toolchain /"
+echo "head $(git rev-parse HEAD), base $(git -C base rev-parse HEAD)"
 for variant in base head; do
     dir=$root; [ "$variant" = base ] && dir=$root/base
     ( cd "$dir" && GOOFI_RUNTIME="$(runtime $variant)" cargo build --release -p goofi-tests --example node_speed --bin vst3scan 2>&1 | tail -3 )
