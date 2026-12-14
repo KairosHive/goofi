@@ -1,0 +1,23 @@
+# r16/S: the speed bench of the speed probe. It builds in place against the loader of the tree;
+# probe.sh copies it and points `objload` at a copy of the loader with a patch applied.
+[package]
+name = "speedbench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+objload = { path = "../../sac-probe/objnode/objload" }
+goofi-sdk = { path = "../../../backend/goofi-sdk" }
+goofi-core = { path = "../../../backend/goofi-core" }
+goofi-codec = { path = "../../../backend/goofi-codec" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "unwind"
+
+[workspace]

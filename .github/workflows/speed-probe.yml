@@ -1,0 +1,39 @@
+name: Speed probe
+
+# A study, not a gate (r16/S): does a node linked in memory cost anything at run time against
+# today's library, on every system? One bench program times both forms in one process, each with
+# an A/A pair and a control row (see .github/speed-probe/probe.sh). It builds
+# .github/sac-probe/objnode as it is, and with .github/speed-probe/objnode.patch applied to a
+# copy when that file is not empty. Removed when the study ends; its findings go to
+# roadmap/distribution.md.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/speed-probe/**', '.github/workflows/speed-probe.yml']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm, macos-15-intel, macos-latest]
+        part: [rows, code]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      # The fixture arm of the build profile (see probe.sh).
+      SPEED_ARMS: ${{ matrix.part == 'rows' && 'inc' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The compiler of the study, the same on every runner
+        run: rustup toolchain install 1.100.1 --profile minimal --no-self-update && rustup default 1.100.1 && rustc -vV
+      - name: ${{ matrix.part }}
+        run: bash .github/speed-probe/probe.sh ${{ matrix.part }}
