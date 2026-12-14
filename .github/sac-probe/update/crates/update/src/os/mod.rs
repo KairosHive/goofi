@@ -12,6 +12,9 @@
 //! | [`read`] | On Windows another program can hold a file so that no one else may open it (a sharing violation); the hold is short. Unix has no such refusal. |
 //! | [`free_space`] | `statvfs` on Unix, `GetDiskFreeSpaceExW` on Windows; the standard library has no call. |
 //! | [`program`] | On Unix the launcher on the PATH is a symbolic link, and the system can name the link as the running program. |
+//! | [`home_root`] | Each system has its own folder for the programs of one user. |
+//! | [`machine`] | Windows on Arm runs an x64 program emulated, and the program asks the system for the processor; the other systems are measured with the build's own processor. |
+//! | [`free_program`] | Windows does not replace or remove the file of a running program, but renames it. Unix replaces it. |
 //! | [`file_url_path`] | A `file://` URL of a Windows path has a slash before the drive letter. |
 //! | [`shown_version`] | Windows lists the installed programs from the registry; the other systems read no record that goofi writes. |
 //! | [`running_mark`] | The Windows installer asks a named mutex whether goofi runs; the other doors ask the launcher. |
@@ -83,6 +86,23 @@ pub fn free_space(dir: &Path) -> Option<u64> {
 /// The file of the running program, with no link in its path.
 pub fn program() -> io::Result<PathBuf> {
     system::program()
+}
+
+/// The install root of this user when no door put the launcher in it.
+pub fn home_root() -> Option<PathBuf> {
+    system::home_root()
+}
+
+/// The processor of the machine, as `std::env::consts::ARCH` spells it: the version that goofi
+/// installs runs on it natively, whatever processor the launcher was built for.
+pub fn machine() -> &'static str {
+    system::machine()
+}
+
+/// A launcher whose file another program owns (uv's bin folder) lets that program replace or
+/// remove the file while goofi runs. `dir` is a folder of the install root on the same drive.
+pub fn free_program(dir: &Path) -> io::Result<()> {
+    system::free_program(dir)
 }
 
 /// The path that a `file://` URL names: `rest` is the URL after `file://`.

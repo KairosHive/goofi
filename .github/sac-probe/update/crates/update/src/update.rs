@@ -493,7 +493,9 @@ pub fn postpone(root: &Root, lock: &Lock) -> Result<Settled, Refusal> {
 pub enum Start {
     /// The version that last reported ready. `unfinished`: a version waits whose trial ended with
     /// no record of its end; it is not tried, and the page of this version asks the user.
-    Plain { version: String, unfinished: Option<Pending> },
+    /// `unchecked`: a version waits, and this start did not check it because the update lock was
+    /// not free; the launcher says so.
+    Plain { version: String, unfinished: Option<Pending>, unchecked: Option<Refusal> },
     /// A version on trial: it becomes current when it reports ready. If the launcher sees it
     /// fail before that, `from` starts again. The lock is held for the whole trial, so one
     /// launcher tries at a time.
@@ -619,39 +621,45 @@ pub fn settle(root: &Root, lock: &Lock) -> Result<Settled, Refusal> {
 /// Decide what to start. Only a serve start (`serve`) tries a pending version: a short command
 /// that ends at once says nothing about whether a version comes up. A short command reads
 /// `current` alone, so `goofi update cancel` starts when a record of the update is damaged.
-pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
+/// `kept`: the lock of the launcher's last decision, kept to this one, so that no other process
+/// decides between the two.
+pub fn plan(root: &Root, serve: bool, kept: Option<Lock>) -> Result<Start, Refusal> {
     let mut unfinished = None;
+    let mut unchecked = None;
     if serve {
-        if let Ok(lock) = root.try_lock() {
-            // The defect `mark-second`: the record that the trial began is read before the mark.
-            if let Some(pending) = root.pending()?.filter(|p| p.begun && fault::broken("mark-second")) {
-                let version = installed(root)?;
-                return Ok(Start::Plain { version, unfinished: Some(pending) });
-            }
-            match settle(root, &lock)? {
-                Settled::Clean | Settled::GivenUp(_) => {}
-                Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version, unfinished: None }),
-                Settled::Untried(pending) => {
-                    if fault::broken("norollback") {
-                        // The defect: switch at once, with no trial and no way back.
-                        let _ = root.set_current(&pending.version);
-                        let _ = root.clear_pending();
-                    } else if !root.version(&pending.version).is_dir() {
-                        drop_trial(root, &pending.version, "its files are missing").map_err(Refusal::io("forget the version whose files are missing"))?;
-                    } else if fault::count_start(root) >= 2 {
-                        // The defect `count-starts`: a start is taken for a failure of the version.
-                        drop_trial(root, &pending.version, "it did not come up in 2 starts").map_err(Refusal::io("forget the version"))?;
-                    } else if pending.begun && !fault::broken("try-unfinished") {
-                        // A trial of this version began and nothing lived to say how it ended.
-                        // It is not tried again and not removed: the version before starts,
-                        // and the user decides.
-                        unfinished = Some(pending);
-                    } else {
-                        return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
+        match kept.map_or_else(|| root.try_lock(), Ok) {
+            Err(refusal) => unchecked = root.pending().ok().flatten().filter(|_| !fault::broken("busy-silent")).map(|_| refusal),
+            Ok(lock) => {
+                // The defect `mark-second`: the record that the trial began is read before the mark.
+                if let Some(pending) = root.pending()?.filter(|p| p.begun && fault::broken("mark-second")) {
+                    let version = installed(root)?;
+                    return Ok(Start::Plain { version, unfinished: Some(pending), unchecked: None });
+                }
+                match settle(root, &lock)? {
+                    Settled::Clean | Settled::GivenUp(_) => {}
+                    Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version, unfinished: None, unchecked: None }),
+                    Settled::Untried(pending) => {
+                        if fault::broken("norollback") {
+                            // The defect: switch at once, with no trial and no way back.
+                            let _ = root.set_current(&pending.version);
+                            let _ = root.clear_pending();
+                        } else if !root.version(&pending.version).is_dir() {
+                            drop_trial(root, &pending.version, "its files are missing").map_err(Refusal::io("forget the version whose files are missing"))?;
+                        } else if fault::count_start(root) >= 2 {
+                            // The defect `count-starts`: a start is taken for a failure of the version.
+                            drop_trial(root, &pending.version, "it did not come up in 2 starts").map_err(Refusal::io("forget the version"))?;
+                        } else if pending.begun && !fault::broken("try-unfinished") {
+                            // A trial of this version began and nothing lived to say how it ended.
+                            // It is not tried again and not removed: the version before starts,
+                            // and the user decides.
+                            unfinished = Some(pending);
+                        } else {
+                            return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
+                        }
                     }
                 }
+                sweep(root, &lock)?;
             }
-            sweep(root, &lock)?;
         }
     }
     // The version that is not tried is not the one to fall back to.
@@ -664,7 +672,7 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
             None => newest_tree(root).filter(usable),
         },
     };
-    version.map(|version| Start::Plain { version, unfinished }).ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
+    version.map(|version| Start::Plain { version, unfinished, unchecked }).ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
 }
 
 /// Make the version on trial the current one. Each step is one whole write that is on the disk

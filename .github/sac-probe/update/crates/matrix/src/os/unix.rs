@@ -95,6 +95,13 @@ impl Shell {
                 if terminal < 0 || libc::ioctl(terminal, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // A wide screen: the line editor of the shell on macOS (bash) shows a line longer
+                // than the screen scrolled, and then the screen never holds the typed line whole.
+                // macOS refuses the size on the other end before this end is open.
+                let size = libc::winsize { ws_row: 50, ws_col: 1000, ws_xpixel: 0, ws_ypixel: 0 };
+                if libc::ioctl(terminal, libc::TIOCSWINSZ, &size) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
                 for stream in 0..3 {
                     libc::dup2(terminal, stream);
                 }

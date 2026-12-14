@@ -16,8 +16,8 @@ unsafe extern "system" {
     fn GetConsoleWindow() -> *mut core::ffi::c_void;
     fn GetConsoleCP() -> u32;
     fn AttachConsole(process: u32) -> i32;
-    #[cfg(feature = "faults")]
     fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    fn IsWow64Process2(process: *mut core::ffi::c_void, process_machine: *mut u16, native_machine: *mut u16) -> i32;
     #[cfg(feature = "faults")]
     fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
 }
@@ -106,6 +106,58 @@ pub fn free_space(dir: &Path) -> Option<u64> {
 
 pub fn program() -> io::Result<PathBuf> {
     std::env::current_exe()
+}
+
+/// The root of the per-user setup.
+pub fn home_root() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?).join("Programs").join("goofi"))
+}
+
+/// `IsWow64Process2` names the processor of the machine also to an x64 program that Windows on
+/// Arm emulates.
+pub fn machine() -> &'static str {
+    const AMD64: u16 = 0x8664;
+    const ARM64: u16 = 0xAA64;
+    let (mut process, mut native) = (0u16, 0u16);
+    match unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) } {
+        0 => std::env::consts::ARCH,
+        _ if native == ARM64 => "aarch64",
+        _ if native == AMD64 => "x86_64",
+        _ => std::env::consts::ARCH,
+    }
+}
+
+/// The running file moves into `dir`, and a copy with the same bytes takes its name: the copy
+/// is not held, so its owner can replace or remove it. A move to another drive is refused (the
+/// rename has no copy), and then the file stays held. The files of launchers that ended are
+/// removed here; the file of one that runs is held, and stays.
+pub fn free_program(dir: &Path) -> io::Result<()> {
+    let program = std::env::current_exe()?;
+    fs::create_dir_all(dir)?;
+    for entry in fs::read_dir(dir)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("launcher-") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let pid = std::process::id();
+    let (copy, away) = (dir.join(format!("launcher-{pid}.copy")), dir.join(format!("launcher-{pid}.exe")));
+    fs::copy(&program, &copy)?;
+    let moved = move_file(&program, &away).and_then(|()| match move_file(&copy, &program) {
+        Err(e) => move_file(&away, &program).and(Err(e)),
+        done => done,
+    });
+    if moved.is_err() {
+        let _ = fs::remove_file(&copy);
+    }
+    moved
+}
+
+/// A rename with no wait and no copy: a running program can be renamed, but not on another drive.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    match unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }
 
 /// `file:///C:/x` names `C:/x`.

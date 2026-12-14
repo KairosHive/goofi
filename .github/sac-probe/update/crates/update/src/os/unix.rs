@@ -63,6 +63,21 @@ pub fn program() -> io::Result<PathBuf> {
     Ok(fs::canonicalize(&exe).unwrap_or(exe))
 }
 
+/// The root of install.sh on Linux, the root of the app on macOS.
+pub fn home_root() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+    Some(home.join(if cfg!(target_os = "macos") { "Library/Application Support/goofi" } else { ".local/lib/goofi" }))
+}
+
+pub fn machine() -> &'static str {
+    std::env::consts::ARCH
+}
+
+/// A file that a running program was started from can be replaced and removed.
+pub fn free_program(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 pub fn file_url_path(rest: &str) -> &str {
     rest
 }

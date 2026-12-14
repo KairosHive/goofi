@@ -646,6 +646,11 @@ impl<'a> Run<'a> {
     /// the user, and the launcher says the same. Answers the number of the launcher.
     fn asks(&mut self, version: &str, old: &str, faults: &[(&str, &str)]) -> Result<usize, String> {
         let launcher = self.serve("v2", faults)?;
+        self.asked(launcher, version, old)
+    }
+
+    /// [`Run::asks`] for a launcher that the case started.
+    fn asked(&mut self, launcher: usize, version: &str, old: &str) -> Result<usize, String> {
         self.wait("the launcher ends, or a version serves", |run| run.ended(launcher) || run.serves().is_some())?;
         let serves = self.serves();
         let status = self.json("GET", "/api/update/status");
@@ -993,6 +998,57 @@ fn spawn_refused(run: &mut Run) -> Result<String, String> {
     }
     run.failure(V2, "cancelled")?;
     run.settled(V1, V1, V2)
+}
+
+/// The launcher keeps the update lock from the refused start to its next decision. The case
+/// asks for the lock between the two, as another process can: on macOS the child that the
+/// system made for the refused start held it there, and the launcher started the version before
+/// with no question (1 of 5 in run 48823339368). The lock must not be free there, and the start
+/// must ask.
+fn spawn_refused_lock_asked(run: &mut Run) -> Result<String, String> {
+    run.install()?;
+    run.apply(V1, "v2")?;
+    let program = run.root.version(V2).join(exe(PROGRAM));
+    os::unrunnable(&program).map_err(|e| format!("change the program of {V2}: {e}"))?;
+    let hold = Hold::new(run, "hold-launcher");
+    let launcher = run.serve("v2", &hold.faults("start-again"))?;
+    hold.reached(run, "start-again")?;
+    let taken = run.root.try_lock().ok();
+    hold.release()?;
+    // The other process lets the lock go only when the launcher decided.
+    let decided = run.wait("the launcher ends, or a version serves", |run| run.ended(launcher) || run.serves().is_some());
+    let free = taken.is_some();
+    drop(taken);
+    decided?;
+    if free {
+        return Err(format!("the update lock was free between the refused start and the next decision; launcher said: {}; {}", run.log(launcher), run.evidence()));
+    }
+    run.asked(launcher, V2, V1)?;
+    let answer = run.json("POST", "/api/update/cancel");
+    if answer["ok"] != Value::Bool(true) || answer["version"] != V2 || run.something_waits() {
+        return Err(format!("the page did not discard the update: {answer}; {}", run.evidence()));
+    }
+    run.failure(V2, "cancelled")?;
+    run.settled(V1, V1, V2)
+}
+
+/// A serve start while another process holds the update lock and a version waits: the start
+/// serves the current version and says that it did not check the version that waits. Nothing
+/// is decided about that version, and the next start tries it.
+fn busy_start(run: &mut Run) -> Result<String, String> {
+    run.install()?;
+    run.apply(V1, "v2")?;
+    let lock = run.root.try_lock().map_err(|e| format!("take the update lock: {}", e.message))?;
+    let launcher = run.serve("v2", &[])?;
+    let served = run.wait_serves(V1);
+    let said = run.log(launcher);
+    let untouched = run.waits(V2) && !run.begun() && run.current().as_deref() == Some(V1);
+    drop(lock);
+    served?;
+    if !said.contains("did not check the update that waits") || !untouched {
+        return Err(format!("the start must serve {V1}, say that it did not check the update and leave {V2} waiting; launcher said: {said}; {}", run.evidence()));
+    }
+    run.settled(V2, V1, V2)
 }
 
 /// The measured defect. The button applies 2.0.0; the launcher dies right after it started the
@@ -1972,6 +2028,8 @@ pub fn cases() -> Vec<Case> {
     add("trial", "kill the launcher at trial-begun, twice, each with `goofi update retry`", Base::No, &["count-starts"], killed_twice);
     add("trial", "refuse the write of the record that the trial began", Base::No, &["begun-unchecked"], begin_refused);
     add("trial", "the system refuses to run the version on trial", Base::No, &["spawn-is-verdict"], spawn_refused);
+    add("trial", "a refused start of the version on trial, and another process asks for the update lock before the next decision", Base::No, &["relock"], spawn_refused_lock_asked);
+    add("trial", "a serve start while another process holds the update lock", Base::No, &["busy-silent"], busy_start);
     add("trial", "kill the launcher at trial-spawned", Base::No, &[], |run| trial_kill(run, "trial-spawned", Some(V2), V2));
     add("trial", "a version that outlived its launcher makes itself current", Base::No, &["no-self-settle"], outlived);
     add("trial", "the version and its launcher die after the ready mark", Base::No, &["mark-second"], died_after_the_mark);

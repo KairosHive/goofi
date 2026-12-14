@@ -125,7 +125,8 @@ pub struct Receipt {
     pub manager: String,
     #[serde(default = "Receipt::stable")]
     pub channel: String,
-    /// Where the signed manifest of this channel and platform is published.
+    /// Where the signed manifest of this channel and platform is published. With no receipt: the
+    /// URL that the release build compiled in (`GOOFI_MANIFEST_URL`).
     #[serde(default)]
     pub manifest_url: String,
     /// The command a user of a package manager runs to update: shown, never run.
@@ -149,7 +150,7 @@ impl Receipt {
 
 impl Default for Receipt {
     fn default() -> Receipt {
-        Receipt { manager: Receipt::own(), channel: Receipt::stable(), manifest_url: String::new(), upgrade_command: String::new(), arp_key: String::new() }
+        Receipt { manager: Receipt::own(), channel: Receipt::stable(), manifest_url: option_env!("GOOFI_MANIFEST_URL").unwrap_or_default().into(), upgrade_command: String::new(), arp_key: String::new() }
     }
 }
 
@@ -222,7 +223,9 @@ impl Root {
     }
 
     /// The root this program belongs to: `$GOOFI_INSTALL_ROOT`, else the launcher's directory,
-    /// else (for a version started by hand) two levels above `versions/<v>/<program>`.
+    /// else (for a version started by hand) two levels above `versions/<v>/<program>`. A
+    /// launcher that a package manager placed alone (uv's bin folder) has none of these: its
+    /// root is the user's root of the system, the same as the other doors'.
     pub fn discover() -> io::Result<Root> {
         if let Some(dir) = std::env::var_os(ROOT_ENV).filter(|v| !v.is_empty()) {
             return Ok(Root(PathBuf::from(dir)));
@@ -235,7 +238,9 @@ impl Root {
         }
         match here.parent().and_then(Path::parent) {
             Some(up) if up.join("versions").is_dir() => Ok(Root(up.to_path_buf())),
-            _ => Ok(Root(here)),
+            // install.sh writes the receipt beside the launcher before the first install.
+            _ if here.join("install.json").is_file() => Ok(Root(here)),
+            _ => Ok(Root(os::home_root().unwrap_or(here))),
         }
     }
 

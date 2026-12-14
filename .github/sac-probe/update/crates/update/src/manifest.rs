@@ -87,9 +87,11 @@ pub struct TreeFile {
     pub sha256: String,
 }
 
-/// `<os>-<arch>` of this program.
+/// `<os>-<arch>` of the machine: an x64 launcher on Windows on Arm installs the Arm version.
 pub fn platform() -> String {
-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+    // The defect `build-platform`: the platform of the launcher's build.
+    let arch = if fault::broken("build-platform") { std::env::consts::ARCH } else { crate::os::machine() };
+    format!("{}-{arch}", std::env::consts::OS)
 }
 
 /// Check the detached signature of `bytes` with the compiled-in key, then parse. Nothing of an

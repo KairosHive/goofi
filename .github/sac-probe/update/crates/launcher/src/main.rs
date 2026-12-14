@@ -20,15 +20,16 @@ use std::time::{Duration, Instant};
 
 use goofi_update::layout::{exe, Lock, ROOT_ENV};
 use goofi_update::update::{abandon, adopt, begin, install, judge, plan, postpone, settle, uninstall, Judgement, Settled, Start, PROGRAM};
-use goofi_update::{fault, os, page, Root, LAUNCHER, REFUSED, RESTART};
+use goofi_update::{fault, os, page, Refusal, Root, LAUNCHER, REFUSED, RESTART};
 
 /// How long a trial waits for the ready file, in seconds: this variable, else 60.
 const TRIAL_ENV: &str = "GOOFI_TRIAL_SECONDS";
 
 enum Outcome {
     /// Decide again and start again: the version asked for it, or a trial failed. With the exit
-    /// code of the version that ended.
-    Again(i32),
+    /// code of the version that ended, and the lock of a trial: the launcher keeps it to its next
+    /// decision, so that no other process decides between the two.
+    Again(i32, Option<Lock>),
     Exit(i32),
 }
 
@@ -66,7 +67,7 @@ impl Run<'_> {
 
 fn finish(mut child: Child) -> Outcome {
     match child.wait() {
-        Ok(status) if status.code() == Some(RESTART) => Outcome::Again(RESTART),
+        Ok(status) if status.code() == Some(RESTART) => Outcome::Again(RESTART, None),
         Ok(status) => Outcome::Exit(os::exit_code(status)),
         Err(e) => {
             eprintln!("goofi: lost the running version: {e}");
@@ -91,10 +92,10 @@ impl Trial<'_> {
         match abandon(run.root, version, reason, &lock) {
             Ok(true) => {
                 eprintln!("goofi: version {version} did not start: {reason}. goofi went back to version {from}.");
-                Outcome::Again(code)
+                Outcome::Again(code, Some(lock))
             }
             // The defect `judge-stopped`: a version that reported ready and ended is started again.
-            Ok(false) if fault::broken("judge-stopped") => Outcome::Again(code),
+            Ok(false) if fault::broken("judge-stopped") => Outcome::Again(code, Some(lock)),
             // It reported ready before it ended: it is the current version, and this is its end.
             Ok(false) => Outcome::Exit(code),
             Err(e) => {
@@ -154,7 +155,7 @@ fn trial(run: &Run, version: &str, from: &str, lock: Lock) -> Outcome {
         // asks the user.
         Err(e) => {
             eprintln!("goofi: the system refused to run version {version} ({e}). goofi does not try it again by itself.");
-            return Outcome::Again(70);
+            return Outcome::Again(70, Some(trial.lock));
         }
         Ok(child) => child,
     };
@@ -262,12 +263,36 @@ fn main() {
     let icon = args.first().is_some_and(|a| a == page::OPEN);
     let serve = icon || args.first().is_none_or(|a| a.to_string_lossy().starts_with('-'));
     let mut run = Run { root: &root, args: &args, icon, shown: false };
+    // A door that places the launcher alone places no version: the first start installs one.
+    if matches!(root.current(), Ok(None)) && !root.versions().is_dir() {
+        let placed = std::fs::create_dir_all(root.dir()).map_err(Refusal::io("make the install folder")).and_then(|()| install(&root, None));
+        match placed {
+            Ok(applied) => eprintln!("goofi: goofi {} is installed in {}", applied.version, root.dir().display()),
+            Err(e) => {
+                run.refuse(&e.message);
+                std::process::exit(70);
+            }
+        }
+    }
+    // A launcher that a package manager placed alone (uv's bin folder): its file belongs to that
+    // program, which replaces or removes it while goofi runs. The defect `program-held`: the
+    // running launcher holds that file.
+    let alone = std::env::var_os(ROOT_ENV).is_none() && os::program().is_ok_and(|p| p.parent() != Some(root.dir()));
+    if alone && !fault::broken("program-held") {
+        if let Err(e) = os::free_program(&root.run()) {
+            root.log(&format!("the file of the launcher stays held while it runs: {e}"));
+        }
+    }
     os::stop::watch();
+    let mut kept = None;
     loop {
-        let outcome = match plan(&root, serve) {
-            Ok(Start::Plain { version, unfinished }) => {
+        let outcome = match plan(&root, serve, kept.take()) {
+            Ok(Start::Plain { version, unfinished, unchecked }) => {
                 if let Some(pending) = unfinished {
                     eprintln!("goofi: {}: `goofi update retry`, or `goofi update cancel`.", pending.question());
+                }
+                if let Some(busy) = unchecked {
+                    eprintln!("goofi: goofi did not check the update that waits: {}. The next start checks it.", busy.message);
                 }
                 match run.spawn(&version) {
                     Ok(child) => finish(child),
@@ -285,10 +310,14 @@ fn main() {
         };
         match outcome {
             Outcome::Exit(code) => std::process::exit(code),
-            Outcome::Again(code) => {
+            Outcome::Again(code, lock) => {
                 // A version that asks for a new start served its page, and the page waits for
                 // the next version.
                 run.shown |= code == RESTART;
+                // The defect `relock`: the launcher lets the lock go and asks for it again, so
+                // another process can hold it in between (on macOS one row found it busy there
+                // once; which process held it is not shown).
+                kept = lock.filter(|_| !fault::broken("relock"));
                 fault::hold_point("start-again");
                 // The request came while no version ran, so no version took it: a start now
                 // would be a goofi that runs after the user ended it.
