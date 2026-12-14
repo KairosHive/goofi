@@ -9,6 +9,7 @@ runtime() { if [ "$1" = base ]; then echo "$root/target/goofi-runtime-base"; els
 exe=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
 mkdir -p "$root/speed"
+rustc -vV | sed "s/^/toolchain /"
 for variant in base head; do
     dir=$root; [ "$variant" = base ] && dir=$root/base
     ( cd "$dir" && GOOFI_RUNTIME="$(runtime $variant)" cargo build --release -p goofi-tests --example node_speed --bin vst3scan 2>&1 | tail -3 )
