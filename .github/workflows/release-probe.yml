@@ -25,6 +25,9 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+  # The backend before native nodes became objects (5e913f4): at 5e913f4 a release build stops in
+  # goofi-bridge's build script (the shipped node BandFilter.rs: no crate goofi_sdk).
+  RP_SOURCE: 5e913f4^
 
 defaults:
   run:
@@ -38,6 +41,8 @@ jobs:
     timeout-minutes: 200
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -96,6 +101,8 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -195,6 +202,8 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'

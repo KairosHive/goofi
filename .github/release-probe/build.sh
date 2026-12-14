@@ -41,6 +41,14 @@ begin() {
 }
 end() { say "time $phase: $((SECONDS - start)) s"; }
 
+# RP_SOURCE: the commit whose backend and workspace manifests are built, in this runner's checkout
+# only (the job's own clone; never a shared one).
+if [ -n "${RP_SOURCE:-}" ]; then
+    rm -rf "$repo/backend"
+    git -C "$repo" archive "$RP_SOURCE" backend Cargo.toml Cargo.lock | tar -x -C "$repo"
+    say "source: backend and manifests of $(git -C "$repo" rev-parse --short "$RP_SOURCE")"
+fi
+
 begin 'goofi.patch'
 git -C "$repo" apply -p1 "$here/goofi.patch"
 git -C "$repo" diff --stat
