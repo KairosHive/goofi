@@ -31,8 +31,12 @@ jobs:
       CARGO_TERM_COLOR: never
       # The fixture arms of the build profile and of the C runtime (see probe.sh).
       SPEED_ARMS: inc same ntdll
+      # Today's library: the backend before node objects were merged (5e913f4).
+      SPEED_SOURCE: 5e913f4^
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: The compiler of the study, the same on every runner
         run: rustup toolchain install 1.100.1 --profile minimal --no-self-update && rustup default 1.100.1 && rustc -vV
       - name: ${{ matrix.part }}

@@ -29,6 +29,15 @@ w="${2:-${RUNNER_TEMP:?give a work dir}/sp}"
 w="$(cygpath -m "$w" 2>/dev/null || echo "$w")"
 rm -rf "$w"
 mkdir -p "$w"
+# SPEED_SOURCE: the commit whose backend and nodes both forms are built from. Today's library is
+# the form before the commit that made a node objects (5e913f4), so the study keeps that source.
+if [ -n "${SPEED_SOURCE:-}" ]; then
+    mkdir -p "$w/source"
+    git -C "$root" archive "$SPEED_SOURCE" backend node-bundles Cargo.lock Cargo.toml | tar -x -C "$w/source"
+    code=$?
+    echo "source: backend and nodes of $(git -C "$root" rev-parse --short "$SPEED_SOURCE"): tar exit=$code"
+    root="$w/source"
+fi
 runs="${SPEED_RUNS:-5}"
 rounds="${SPEED_ROUNDS:-101}"
 
@@ -178,7 +187,7 @@ EOF
     local code=$?
     cp "$w/tn-$engine/release/${pre}$name.$ext" "$w/lib/${pre}$name.$ext" && cp "$w/lib/${pre}$name.$ext" "$w/lib/${pre}${name}_aa.$ext"
     echo "build: today's library $name: cargo exit=$code"
-    [ $code = 0 ] || tail -5 "$w/lib-$name.log" | sed 's/^/    /'
+    [ $code = 0 ] || grep -E "^error" -A8 "$w/lib-$name.log" | head -20 | sed 's/^/    /'
 }
 
 # The node's objects: ONE rustc call, the flags of today's profile, no linker.
