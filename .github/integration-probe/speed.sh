@@ -13,6 +13,16 @@ for variant in base head; do
     dir=$root; [ "$variant" = base ] && dir=$root/base
     ( cd "$dir" && GOOFI_RUNTIME="$(runtime $variant)" cargo build --release -p goofi-tests --example node_speed --bin vst3scan 2>&1 | tail -3 )
 done
+# Windows started no program in the run loop (exit 127, "error while loading shared libraries"),
+# while the builds above ran: each difference of the run loop alone, to name the one that fails.
+try() { local name="$1"; shift; local out; out=$("$@" 2>&1) && echo "try $name: ok" || echo "try $name: exit $? ${out:0:200}"; }
+probe_home=$(mktemp -d)
+try plain cargo --version
+try goofi-home env GOOFI_HOME="$probe_home" cargo --version
+try to-file bash -c 'cargo --version > "$1" 2>&1' _ "$root/speed/try.log"
+try subshell-cd bash -c 'cd "$1" && cargo --version' _ "$root/base"
+try mktemp-run bash -c 'h=$(mktemp -d) && GOOFI_HOME="$h" cargo --version > "$2" 2>&1; e=$?; cat "$2"; rm -rf "$h"; exit $e' _ x "$root/speed/try2.log"
+rm -rf "$probe_home"
 for run in 1 2 3 4 5; do
     for variant in base head; do
         dir=$root; [ "$variant" = base ] && dir=$root/base
