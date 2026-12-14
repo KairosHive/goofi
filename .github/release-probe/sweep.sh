@@ -17,12 +17,15 @@ case "$(uname -s)" in
     *) rt="$profile/.local/share/goofi" ; path=/usr/bin:/bin ;;
 esac
 user() { env -i HOME="$profile" PATH="$path" TMPDIR="$profile/tmp" LANG=C.UTF-8 "$@"; }
+# Started by `env` itself, not by the function: `$!` of a function is its subshell, and a kill of
+# that left the program running (seen in run 49369016875, job 151936458602).
+userenv=(env -i HOME="$profile" PATH="$path" TMPDIR="$profile/tmp" LANG=C.UTF-8)
 # An answer counts when it names an instance that no earlier run named: a session of an earlier
 # run that still answers is said as such (`stale`), not taken for this start.
 seen=' '
 for run in 1 2 3 4 5; do
     mkdir -p "$rt/versions/probe" "$rt/components/probe"
-    user "$prog" --headless --port 8690 >"$work/sweep-$run.log" 2>&1 &
+    "${userenv[@]}" "$prog" --headless --port 8690 >"$work/sweep-$run.log" 2>&1 &
     pid=$!
     answered=no
     stale=0
