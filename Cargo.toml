@@ -13,6 +13,7 @@ members = [
     "backend/goofi-runtime",
     "backend/goofi-window",
     "backend/goofi-build",
+    "backend/goofi-rt",
     "backend/goofi-graph",
     "backend/goofi-record",
     "backend/engines/goofi-audio",
@@ -23,6 +24,9 @@ members = [
     "backend/goofi-cli",
     "backend/goofi-tests",
 ]
+# The loader and the build step of native nodes are path dependencies of `goofi-build` that keep
+# their own workspace in the study tree until they move into it.
+exclude = [".github/sac-probe/objnode/objload", ".github/sac-probe/objnode/buildstep"]
 
 [workspace.package]
 # THE version of goofi, stated nowhere else: crates, the Python wheel (`dynamic`) and the SDKs

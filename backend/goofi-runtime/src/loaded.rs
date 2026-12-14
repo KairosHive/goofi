@@ -2,6 +2,9 @@
 //! process, or a child that holds one — behind the same [`Node`] the engine runs everything as.
 
 use std::ffi::c_void;
+use std::sync::Arc;
+
+use goofi_build::Opened;
 
 use goofi_codec::rpc::{self, Output, ProcessOutput, Response};
 use goofi_core::Data;
@@ -10,17 +13,19 @@ use goofi_core::node::{NodeManifest, ParamKey, Params};
 use goofi_sdk::node::abi::{collect, Bytes, Ctx, Segments, VTable};
 use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeError, NodeResult, Outputs};
 
-/// One loaded node type: its vtable.
+/// One loaded node type: its image and the vtable in it.
 pub struct Loaded {
+    image: Arc<Opened>,
     vtable: &'static VTable,
 }
 
 impl Loaded {
     /// # Safety
-    /// `library` was built by [`goofi_sdk::node::cdylib!`] at this SDK's version — its `goofi_version`
-    /// was read and matched before this is called.
-    pub unsafe fn open(library: &'static libloading::Library) -> Result<Loaded, String> {
-        Ok(Loaded { vtable: goofi_build::vtable::<VTable>(library, c"goofi_host_node")? })
+    /// `image` was built with [`goofi_sdk::node::entries!`] against the runtime library this
+    /// process runs: the loader matched its build tag.
+    pub unsafe fn open(image: Arc<Opened>) -> Result<Loaded, String> {
+        let vtable = image.vtable::<VTable>("goofi_host_node")?;
+        Ok(Loaded { image, vtable })
     }
 
     /// A fresh instance of the type `manifest` declares.
@@ -31,14 +36,16 @@ impl Loaded {
     /// A fresh instance, request bytes in and reply bytes out — what a hosted child forwards
     /// across its exchange.
     pub fn raw(&self) -> Raw {
-        Raw { node: unsafe { (self.vtable.create)() }, vtable: self.vtable }
+        self.image.enter();
+        Raw { node: unsafe { (self.vtable.create)() }, vtable: self.vtable, image: self.image.clone() }
     }
 }
 
-/// One instance behind the vtable, spoken to in codec bytes.
+/// One instance behind the vtable, spoken to in codec bytes. It holds the image its code is in.
 pub struct Raw {
     node: *mut c_void,
     vtable: &'static VTable,
+    image: Arc<Opened>,
 }
 
 // The instance is used from the one thread that runs it, as every node is.
@@ -62,6 +69,7 @@ impl Call for Raw {
         }
         let runs: Vec<Bytes> = request.iter().map(|r| Bytes::of(r)).collect();
         let mut reply: Vec<u8> = Vec::new();
+        self.image.enter();
         // SAFETY: the entry is the node's own, `request` and the sink live for the call.
         unsafe { (self.vtable.call)(self.node, Ctx { now }, Segments::of(&runs), &mut reply as *mut Vec<u8> as *mut c_void, collect) };
         Ok(reply)
@@ -70,6 +78,7 @@ impl Call for Raw {
 
 impl Drop for Raw {
     fn drop(&mut self) {
+        self.image.enter();
         unsafe { (self.vtable.destroy)(self.node) }
     }
 }

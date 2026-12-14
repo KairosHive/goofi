@@ -5,13 +5,19 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// The crates a node crate reaches by path, in the layout the repo keeps them in.
+/// The crates a node compiles against and the runtime library that holds them, in the layout the
+/// repo keeps them in.
 const CRATES: &[&str] = &[
     "backend/goofi-supervisor",
     "backend/goofi-core",
     "backend/goofi-codec",
     "backend/goofi-sdk",
+    "backend/goofi-rt",
 ];
+
+/// Files the runtime library's build reads beside its crate's `src`: its build script, and the
+/// loader's rule of thread-local places, which the library's arena takes on Windows.
+const FILES: &[&str] = &["backend/goofi-rt/build.rs", ".github/sac-probe/objnode/objload/src/places.rs"];
 
 fn main() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -21,6 +27,10 @@ fn main() {
         println!("cargo:rerun-if-changed={}", crate_dir.join("Cargo.toml").display());
         files.push((format!("{dir}/Cargo.toml"), crate_dir.join("Cargo.toml")));
         walk(&crate_dir.join("src"), &format!("{dir}/src"), &mut files);
+    }
+    for rel in FILES {
+        println!("cargo:rerun-if-changed={}", root.join(rel).display());
+        files.push((rel.to_string(), root.join(rel)));
     }
     for name in ["Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", root.join(name).display());

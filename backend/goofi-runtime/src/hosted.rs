@@ -1,4 +1,4 @@
-//! The hosted native tier, for every engine: a Rust node built after boot runs its library in a
+//! The hosted native tier, for every engine: a Rust node built after boot runs its image in a
 //! child of goofi's own binary, over the Python subprocess tier's exchange, so its newest build runs.
 
 use std::io::Write;
@@ -13,8 +13,9 @@ use crate::loaded::{in_slots, Call, CodecNode};
 use goofi_supervisor::child::Child;
 use goofi_transport::{Exchange, Hub, Served};
 
-/// The factory of a native host type and its tier: a library this process opened runs in it,
-/// and one built after boot runs in a child of `host`, so a re-authored node's newest build runs.
+/// The factory of a native host type and its tier: a node whose objects this process linked runs
+/// in it, and one built after boot runs in a child of `host`, so a re-authored node's newest
+/// build runs.
 pub fn factory(
     hub: Arc<Hub>,
     artifact: PathBuf,
@@ -24,7 +25,7 @@ pub fn factory(
     Ok(match host {
         Some(host) => (Box::new(move |_| Box::new(node(hub.clone(), host.clone(), artifact.clone(), manifest))), &goofi_core::node::HOSTED),
         None => {
-            let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::open(&artifact)?.library) }?;
+            let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(&artifact)?) }?;
             (Box::new(move |_| loaded.instantiate(manifest)), &goofi_core::node::NATIVE)
         }
     })
@@ -33,7 +34,7 @@ pub fn factory(
 /// How long the stop waits for the child to release what it holds before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A node whose library runs in a child of `host`, so this process never loads it.
+/// A node whose image runs in a child of `host`, so this process never links it.
 fn node(hub: Arc<Hub>, host: PathBuf, artifact: PathBuf, manifest: &'static NodeManifest) -> CodecNode<Spawned> {
     let type_name = manifest.type_name;
     let command = move || {
@@ -116,14 +117,14 @@ fn end((mut child, mut exchange): (Child, Exchange), now: f64) {
     let _ = child.wait_within(STOP_TIMEOUT);
 }
 
-/// The child side, `goofi host …`: `describe <artifact>` prints what the library says it is;
-/// `serve <artifact> <type>` answers the parent's requests until the parent is gone. The type
+/// The child side, `goofi host …`: `describe <objects>` prints what the node says it is;
+/// `serve <objects> <type>` answers the parent's requests until the parent is gone. The type
 /// only names the process: a user, and a test, find a node's child by it.
 pub fn host_main(args: &[String]) -> i32 {
     let ran = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["describe", artifact] => goofi_build::open(Path::new(artifact)).map(|opened| println!("{}", opened.describe)),
+        ["describe", artifact] => goofi_build::load(Path::new(artifact)).map(|opened| println!("{}", opened.describe)),
         ["serve", artifact, _type] => serve(Path::new(artifact)),
-        _ => Err("usage: goofi host describe <artifact> | serve <artifact> <type>".into()),
+        _ => Err("usage: goofi host describe <objects> | serve <objects> <type>".into()),
     };
     match ran {
         Ok(()) => 0,
@@ -135,10 +136,10 @@ pub fn host_main(args: &[String]) -> i32 {
 }
 
 fn serve(artifact: &Path) -> Result<(), String> {
-    // FIRST, before the library loads, so a child orphaned during a slow load still stops.
+    // FIRST, before the objects load, so a child orphaned during a slow load still stops.
     goofi_supervisor::child::watch_parent().map_err(|e| format!("parent-liveness watcher: {e}"))?;
-    // SAFETY: `open` matched the library's version before handing it out.
-    let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::open(artifact)?.library) }?;
+    // SAFETY: `load` matched the objects' build tag against the runtime library before handing it out.
+    let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(artifact)?) }?;
     let mut raw = loaded.raw();
     let mut served = Served::open_from_env()?;
     loop {

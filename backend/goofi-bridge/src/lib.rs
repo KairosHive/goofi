@@ -921,7 +921,8 @@ pub fn seed_skills(mount: &std::path::Path) {
 }
 
 /// The shipped bundles, written once into the runtime, keyed by the embed's content, beside the
-/// artifacts goofi's build made, so a shipped node loads with no toolchain.
+/// runtime library and the objects goofi's build made, so a shipped node loads with no toolchain.
+/// The shipped runtime library is the one this process runs.
 fn materialise_shipped() -> Vec<PathBuf> {
     let runtime = goofi_supervisor::layout::runtime();
     let tree = runtime.shipped().join(SHIPPED_KEY);
@@ -934,8 +935,13 @@ fn materialise_shipped() -> Vec<PathBuf> {
         }
     }
     let base = runtime.build();
-    for (key, file, bytes) in SHIPPED_ARTIFACTS {
-        let _ = goofi_build::place(&base.join("out").join(key).join(file), bytes);
+    let (tag, library) = SHIPPED_RUNTIME;
+    let _ = goofi_build::place(&goofi_build::library_path(&base, tag), library);
+    goofi_build::use_runtime(tag);
+    // One node's files are neighbours in the table: the build script lists them dir by dir.
+    for node in SHIPPED_OBJECTS.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        let files: Vec<(&str, &[u8])> = node.iter().map(|&(_, _, file, bytes)| (file, bytes)).collect();
+        let _ = goofi_build::place_dir(&base.join("out").join(node[0].0).join(node[0].1), &files);
     }
     roots
 }

@@ -97,11 +97,11 @@ pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 }
 
 /// Sweep the runtime: every part named by a dead session under the build and shipped trees, and
-/// every other version's tree no live session runs on. Cargo's own `target`, `crates` and `sdk`
-/// are not walked.
+/// every other version's tree no live session runs on. Cargo's own `target`, `crates` and `sdk`,
+/// and rustc's `incremental`, are not walked.
 pub fn sweep_runtime() {
     let runtime = layout::runtime();
-    sweep_dead_parts(&runtime.build(), &["target", "crates", "sdk"], 5);
+    sweep_dead_parts(&runtime.build(), &["target", "crates", "sdk", "incremental"], 5);
     sweep_dead_parts(&runtime.shipped(), &[], 5);
     let Ok(entries) = fs::read_dir(runtime.root()) else { return };
     let used: Vec<String> = sessions().into_iter().map(|s| s.version).collect();

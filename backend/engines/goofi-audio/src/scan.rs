@@ -1,5 +1,5 @@
 //! What the audio engine registers from a node file: a Rust node built against
-//! `goofi_sdk::audio`, loaded behind its version symbol. A `.vst3` bundle in a folder is `vst3`'s.
+//! `goofi_sdk::audio`, its objects linked against the runtime library of the process. A `.vst3` bundle in a folder is `vst3`'s.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ impl AudioEngine {
 
     fn load_rust(&mut self, artifact: &Path, file: &NodeFile, read: &Read) -> Result<bool, String> {
         let manifest = goofi_core::node::manifest_of(&file.type_name, &read.intro)?;
-        let loaded = unsafe { Loaded::open(goofi_build::open(artifact)?.library) }?;
+        let loaded = unsafe { Loaded::open(goofi_build::load(artifact)?) }?;
         let class = Class { manifest, make: Arc::new(move |_| loaded.instantiate()), plugin: None };
         Ok(self.classes.insert(manifest.type_name, class).is_some())
     }

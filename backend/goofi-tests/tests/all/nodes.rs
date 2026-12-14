@@ -711,3 +711,40 @@ fn the_shipped_audio_in_takes_a_frame_with_no_lanes_without_a_panic() {
     let (result, _) = goofi_tests::run_once(&mut *node, &[("input", Some(empty))], &Default::default(), &params);
     assert!(result.is_ok(), "a frame with no lanes holds no samples to frame: {result:?}");
 }
+
+/// Every shipped Rust node is objects that one rustc call made, linked in this process by the
+/// loader against the one runtime library: no node is a library the system loads. Each image
+/// answers its OWN declaration, though every node takes the SDK from the one runtime library,
+/// and the grant holds what each asks. One line for each node: the objects, their bytes, the
+/// classes it asks and the bytes of the thread-local arena it takes.
+#[test]
+fn every_shipped_rust_node_is_objects_the_loader_links_and_each_describes_itself() {
+    let g = Goofi::new();
+    let base = goofi_supervisor::layout::runtime().build();
+    let mut described = std::collections::BTreeMap::new();
+    let mut lines = Vec::new();
+    for root in &g.state.roots {
+        for (path, type_name, _) in goofi_core::node::node_files(root) {
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let sdk = goofi_build::sdk_of(&source).unwrap_or_else(|| panic!("{} names an SDK", path.display()));
+            let objects = goofi_build::built(sdk, &path, &base).unwrap_or_else(|why| panic!("{} was built: {why}", path.display()));
+            let files: Vec<std::path::PathBuf> = std::fs::read_dir(&objects).unwrap().flatten().map(|e| e.path()).collect();
+            let (objs, bytes) = files.iter().filter(|f| f.extension().is_some_and(|x| x == "o")).fold((0, 0), |(n, b), f| (n + 1, b + f.metadata().unwrap().len()));
+            assert!(objs > 0 && files.iter().all(|f| f.extension().is_none_or(|x| x != std::env::consts::DLL_EXTENSION)), "{}: objects and no library: {files:?}", path.display());
+            let image = goofi_build::load(&objects).unwrap_or_else(|why| panic!("{} loads: {why}", path.display()));
+            let intro = goofi_core::node::parse_introspection(&image.describe).unwrap();
+            assert_eq!(intro.engine, sdk.engine, "{}", path.display());
+            let first = intro.doc.lines().next().unwrap_or_default().to_string();
+            assert!(!first.is_empty() && source.contains(first.trim_end_matches('\\')), "{} describes its own manifest, not another node's: {first:?}", path.display());
+            let ty = format!("{}:{type_name}", sdk.engine);
+            assert!(described.insert(image.describe.clone(), ty.clone()).is_none(), "{ty} answers the declaration of {}", described[&image.describe]);
+            lines.push(format!("{ty} objects={objs} bytes={bytes} classes={} tls={}", image.report.caps(), image.tls()));
+        }
+    }
+    let shipped = g.state.roots.iter().flat_map(|r| goofi_core::node::node_files(r)).filter(|(p, ..)| p.extension().is_some_and(|e| e == "rs")).count();
+    assert_eq!(lines.len(), shipped);
+    println!("{} shipped Rust nodes:\n{}", lines.len(), lines.join("\n"));
+}

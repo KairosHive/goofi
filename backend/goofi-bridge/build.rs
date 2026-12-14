@@ -36,18 +36,20 @@ fn date_tree(path: &Path, at: SystemTime) {
     }
 }
 
-/// Build every `node-bundles/<bundle>/*.rs` through the one pipeline a scan runs,
-/// into the runtime's build dir, and emit `$OUT_DIR/shipped.rs`: every file of every
-/// bundle, every artifact under the cache key a scan will look it up by, and a key over the
-/// files themselves. A shipped node that does not compile fails THIS build, so a binary never
-/// ships a node it cannot load.
+/// Build the runtime library and every `node-bundles/<bundle>/*.rs` through the one pipeline a
+/// scan runs, into the runtime's build dir, and emit `$OUT_DIR/shipped.rs`: every file of every
+/// bundle, the runtime library under its build tag, every node's objects under the cache key a
+/// scan will look them up by, and a key over the files themselves. A shipped node that does not
+/// compile fails THIS build, so a binary never ships a node it cannot load.
 fn prebuild_nodes(started: SystemTime) {
     let bundles = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../node-bundles");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     // The runtime a goofi from this build loads from, so a boot finds what this step built.
     println!("cargo:rerun-if-env-changed={}", goofi_supervisor::layout::RUNTIME_ENV);
     let base = goofi_supervisor::layout::runtime().build();
-    let (mut sources, mut artifacts) = (String::new(), String::new());
+    let runtime = goofi_build::runtime(&base).unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
+    println!("cargo:rerun-if-changed={}", runtime.library.display());
+    let (mut sources, mut objects) = (String::new(), String::new());
     let mut key: Vec<Vec<u8>> = Vec::new();
     for (name, path) in tree(&bundles) {
         sources += &row(&name, &path);
@@ -55,24 +57,29 @@ fn prebuild_nodes(started: SystemTime) {
         key.push(std::fs::read(&path).expect("a bundle file reads"));
         let Some(sdk) = sdk_of(&path) else { continue };
         let held = goofi_build::built(sdk, &path, &base).is_ok();
-        let artifact = goofi_build::ensure(sdk, &path, &base)
+        let dir = goofi_build::ensure(sdk, &path, &base)
             .unwrap_or_else(|why| panic!("the shipped node {} does not build:\n{why}", path.display()));
-        // Watched, so an artifact removed or replaced by hand re-runs this script; one built
-        // here is dated as this run's product, so a build after reads it as current.
+        // Watched, so objects removed or replaced by hand re-run this script; those built here
+        // are dated as this run's product, so a build after reads them as current.
         if !held {
-            date_tree(&artifact, started);
+            date_tree(&dir, started);
         }
-        println!("cargo:rerun-if-changed={}", artifact.display());
-        let key = artifact.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
-        let file = artifact.file_name().unwrap().to_string_lossy().into_owned();
-        artifacts += &format!("    ({key:?}, {file:?}, include_bytes!({:?})),\n", artifact.display().to_string());
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let key = dir.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        let stem = dir.file_name().unwrap().to_string_lossy().into_owned();
+        for (file, path) in files_under(&dir) {
+            objects += &format!("    ({key:?}, {stem:?}, {file:?}, include_bytes!({:?})),\n", path.display().to_string());
+        }
     }
     std::fs::write(
         out.join("shipped.rs"),
         format!(
             "pub static SHIPPED_SOURCES: &[(&str, &[u8])] = &[\n{sources}];\n\
-             pub static SHIPPED_ARTIFACTS: &[(&str, &str, &[u8])] = &[\n{artifacts}];\n\
+             pub static SHIPPED_RUNTIME: (&str, &[u8]) = ({:?}, include_bytes!({:?}));\n\
+             pub static SHIPPED_OBJECTS: &[(&str, &str, &str, &[u8])] = &[\n{objects}];\n\
              pub static SHIPPED_KEY: &str = {:?};\n",
+            runtime.tag,
+            runtime.library.display().to_string(),
             goofi_build::digest(key.iter().map(Vec::as_slice))
         ),
     )

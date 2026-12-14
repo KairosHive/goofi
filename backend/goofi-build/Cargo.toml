@@ -10,5 +10,12 @@ sha2 = "0.10"
 
 [dependencies]
 goofi-supervisor = { path = "../goofi-supervisor" }
+# A plug-in of another vendor (VST3) is a library the system loads; a node never is.
 libloading = "0.8"
 sha2 = "0.10"
+# cargo's messages of the runtime library's build: its tag, its file and the rlibs of the SDK.
+serde_json = "1"
+# The loader that links a node's objects in memory, and the check of what a node's compile read.
+# Both stay in the study tree until they move into this crate (`roadmap/distribution.md`).
+objload = { path = "../../.github/sac-probe/objnode/objload" }
+buildstep = { path = "../../.github/sac-probe/objnode/buildstep" }

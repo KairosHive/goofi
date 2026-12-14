@@ -9,7 +9,7 @@ pub mod abi;
 pub mod timing;
 
 #[doc(inline)]
-pub use crate::{__audio_cdylib as cdylib, __audio_export as export, __audio_params as params};
+pub use crate::{__audio_entries as entries, __audio_export as export, __audio_params as params};
 
 /// Every block is exactly this many frames; the engine carries any surplus to the next callback.
 pub const BLOCK: usize = 64;
