@@ -975,6 +975,27 @@ Owner decisions. A recommendation is given where the study has one.
   them into an index, and the one front (`goofi-cc`) answers a compile call from that index;
   the loader already links `cl.exe` objects in memory (zstd 0.97 to 1.03 of the MSVC
   library). To decide with numbers: what answers a call the index does not hold.
+  Round 17, paused on 2026-12-14 before it was complete (report
+  `.github/study-pause/c-objects-r17-report.md`, patch `.github/cspeed-probe/objnode.patch`,
+  not merged). All of this is the agent's report; the lead read no job log of it:
+  - The prototype records the answers of `cl.exe`, gcc and Apple clang into an index, and
+    `goofi-cc` answers a compile call from it. Seven C libraries build from the index alone
+    on Linux and Windows (x64 and Arm), six on the two Macs; no compiler starts on the user's
+    Windows PC. A changed define, header, source, response file or flag is a miss (5 of 5).
+  - Linux and macOS: every object is the same bytes as the system compiler's build. Speed on
+    Linux Arm: every row at or below 1.004. Linux x64: two of eight rows are outside 1 %
+    (1.007 to 1.024) with byte-equal objects; the agent reads the place of the code as the
+    cause, with no fixture. So "never slower" is not shown on every row.
+  - A setting of zig for the machine's own processor does not remove the slow rows.
+  - Not measured or not read: the Windows rows (runs too noisy; run 49415219128 has longer
+    rows), the Intel Mac load with the fix of the Mach-O reader (run 49412561542), the Arm
+    Mac rows, the hit under the enforced stand-in (the fragment never ran).
+  - Open defects it found: on Windows a node with zlib or oniguruma is refused with any
+    compiler (its reading: every global function of an object counts as an entry, so
+    functions that nothing reaches ask the `system` class); another version of the `cc`
+    crate in a lock file misses every call.
+  - Its proposal for a miss, for the owner: the machine's own compiler when one is present;
+    with none, a refusal that names the package; zig only on request for a named package.
 - **A node's own GPU device.** Allow a second device beside the engine's, or keep run-time GPU
   code to `.wgsl` shaders.
 
