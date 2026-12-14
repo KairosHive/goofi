@@ -922,9 +922,18 @@ Owner decisions. A recommendation is given where the study has one.
   Scope: only C code inside a crate that a user's bundle brings, compiled on the user's PC. It
   runs at run time, so the differences above are run-time speed of that C code. goofi, the
   runtime library with the SDK crates, the shipped nodes and every Rust node are not touched.
-  The owner accepts zig if it costs no run-time speed (2026-12-14); for such C code it does on
-  some libraries, so this stays open. An option inside the one path, not built: the runtime
-  library holds the common C libraries, built by the release with each system's compiler.
+  The owner does not accept a C compiler whose code is up to 1.25 times slower (2026-12-14):
+  zig as the one source of C objects is rejected. No setting of zig removes the two slow
+  rows: zstd on Windows x64 is a line of zstd's source that no flag reaches (the `-O` level,
+  the triple, alignment and the LLVM version were measured, agent report; a define of
+  `__LP64__` states a false data model), and for soxr on Linux no flag of clang gives gcc's
+  loop. No one compiler is the fastest on every library and every system (MSVC loses soxr to
+  zig by 6 to 18 %), so only the objects of each system's own compiler are never slower than
+  that compiler. Next, to build and measure (round 17): the release makes the C objects of
+  the C libraries it knows with each system's own compiler (`cl.exe`, gcc, Apple clang), signs
+  them into an index, and the one front (`goofi-cc`) answers a compile call from that index;
+  the loader already links `cl.exe` objects in memory (zstd 0.97 to 1.03 of the MSVC
+  library). To decide with numbers: what answers a call the index does not hold.
 - **A node's own GPU device.** Allow a second device beside the engine's, or keep run-time GPU
   code to `.wgsl` shaders.
 
@@ -1007,9 +1016,12 @@ Owner decisions. A recommendation is given where the study has one.
   open rows above.
   Not measured: a real index, real Smart App Control, a notarized file on a Mac.
 
-- **A paid installer with an account** (the owner's idea, 2026-12-14). Not decided. The source
-  stays free to build with every feature; the signed installer and its updates are the paid
-  goods. The licence is perpetual and covers the versions released in a period.
+- **A paid installer with an account** (the owner's idea, 2026-12-14). The source stays free
+  to build with every feature; the signed installer and its updates are the paid goods. The
+  licence is perpetual and covers the versions released in a period. Decided by the owner
+  (2026-12-14): downloads stay public. The lead reads that as a yes to the rule below (a
+  version runs in full when its release date is not after `updates_until`); not said in
+  those words.
   - A licence check needs no secret in the source. The server signs a licence record with a
     private key and the program holds the public key. To publish the check and the public key
     shows nothing about how records are made. A private repository protects no secret here:
@@ -1021,14 +1033,33 @@ Owner decisions. A recommendation is given where the study has one.
   - The repository is `AGPL-3.0-only`. Only the holder of all copyright may ship a build under
     other terms, so contributions need a grant. Any person may build and publish a full build
     under the AGPL; the name and the signature are what such a build cannot have.
-  - Recommended: one public source with the check in it. A build with no licence key built in
-    is the full build. The record (account, `updates_until`) comes once at login and is
-    checked offline. A version runs in full when its release date is not after
-    `updates_until`, else in the free tier. Downloads stay public: every door works as
-    designed and the update server needs no gate; the page says before an update that the
-    next version is outside the licence.
+  - One public source with the check in it. A build with no licence key built in is the full
+    build. The record (account, `updates_until`) comes once at login and is checked offline.
+    A version runs in full when its release date is not after `updates_until`, else in the
+    free tier. Every door works as designed and the update server needs no gate; the page
+    says before an install that a version is outside the licence.
   - The free tier (a node count, a rate) is one rule in the manager. A trial clock needs the
     account: a clock on the machine alone can be reset.
+- **Any version, from goofi itself** (the owner, 2026-12-14). A user installs any released
+  version through goofi's CLI or its page. A settings dialog (the component of the load
+  patch dialog) holds the account login, the licence and its expiry, the versions, and the
+  install of another version. Not built. What it changes in the update design:
+  - The prototype's manifest names one version and refuses an older one ("downgrade"). The
+    server must publish a signed list of releases: for each version its release date, its
+    trees and their hashes for each platform, the launcher it needs, and a mark for a
+    withdrawn version. The release date is in the signed list, because the licence rule
+    reads it.
+  - Two rules that must not mix. The list itself never goes back (a number that only grows,
+    and an expiry), so a server cannot replay an old list. Inside the newest list the user
+    may choose any version; an update with no choice still takes only a newer one.
+  - The version trees, the trial start and the way back serve a chosen version as they serve
+    an update: one code path. An op for the list and an op for the install, the same for the
+    page, the CLI and MCP.
+  - Behind every door: a package manager places the launcher; the versions are goofi's own.
+    A manager's own version flag changes the launcher only.
+  - To decide: what an older version does with a patch or a home that a newer version wrote
+    (pre-launch there is no rule); how many versions stay on disk; whether a withdrawn
+    version can still be installed.
 
 ## Not verified
 
