@@ -1,9 +1,13 @@
 """The uv door of the update prototype, measured on one runner. Python standard library only.
 
-    python door.py --part facts|cycle --bins DIR --key KEY --wheel-tool WHEEL_PY --uv UV --work DIR
+    python door.py --part facts|cycle|emulation --bins DIR --key KEY --wheel-tool WHEEL_PY --uv UV --work DIR
+                   [--launcher FILE] [--break DEFECT]
 
 --bins holds the launcher (`goofi`), the version program (`goofi-app`) and `mkrelease`, built from
-the prototype with uv-door.patch and GOOFI_MANIFEST_URL=http://127.0.0.1:<port>/dist/manifest.json.
+the prototype with the round 16 change (doors-probe/update-r16.patch), the `faults` feature and
+GOOFI_MANIFEST_URL=http://127.0.0.1:<port>/dist/manifest.json. --launcher packs another launcher
+in the wheel (the x64 launcher on Windows on Arm). --break switches a defect on in every goofi
+that the script starts (`GOOFI_UPDATE_BREAK`): the form before round 16.
 
 facts  Task 1: what each installer puts where, from the wheel of the launcher: `uv tool install`,
        `uvx --from`, `pip install`, `pipx install`; and the BROKEN form, the launcher behind a
@@ -12,6 +16,9 @@ cycle  Task 2: the door cycle, five times: install, first run, update by the but
        upgrade` while goofi serves, a start after it, `uv tool install --force`, `uv tool
        uninstall` while goofi serves, what stays, goofi's uninstall op and then uv's, install
        again. --broken puts the install root inside the tool environment (the BROKEN control).
+emulation  Task 3 of round 16: with the x64 launcher on Windows on Arm, which processor each
+       program file and process has, how much processor time the launcher takes while goofi
+       serves, and how long a start of each launcher takes. Five rounds.
 
 Each round prints one line; the lines of five rounds are counted. A `must` names what the five
 lines must be; the script ends with 1 when one is not. Every process that this script starts is
@@ -118,7 +125,7 @@ class World:
         self.args = args
         self.work = os.path.abspath(args.work)
         self.bins = os.path.abspath(args.bins)
-        self.launcher = os.path.join(self.bins, 'goofi' + EXE)
+        self.launcher = os.path.abspath(args.launcher) if args.launcher else os.path.join(self.bins, 'goofi' + EXE)
         self.launcher_sha = sha(self.launcher)
         self.uv = os.path.abspath(args.uv)
         shutil.rmtree(self.work, ignore_errors=True)
@@ -142,6 +149,8 @@ class World:
             'NO_COLOR': '1',
         })
         self.env['PATH'] = self.bin + os.pathsep + self.env.get('PATH', '')
+        if args.defect:
+            self.env['GOOFI_UPDATE_BREAK'] = args.defect
         self.server = serve(os.path.join(self.work, 'www'))
         self.tag = args.tag
         # The interpreter of the tool environment: what uv downloads for a user with no Python,
@@ -531,6 +540,12 @@ def cycle(w, broken):
         # The BROKEN control must show what the claim excludes: a uv step that makes the tool
         # environment again takes the version trees with it.
         five(label, round_, must=['after the upgrade current=2.0.0', 'install --force exit=0; current=absent', 'upgrade --reinstall exit=0; current=absent'])
+    elif w.args.defect == 'program-held':
+        # The form before round 16 on Windows: the running launcher holds the file in uv's bin.
+        five(f'{label}, BROKEN(program-held)', round_, must=['upgrade while serving exit=1', 'uninstall while serving exit=2'])
+    elif w.args.defect == 'build-platform':
+        # The form before round 16 on Windows on Arm: the x64 launcher asks for the x64 release.
+        five(f'{label}, BROKEN(build-platform)', round_, must=['install exit=0 tool=v1.0.0', 'first run serves ended(70)'])
     else:
         five(label, round_, must=[
             'install exit=0 tool=v1.0.0', 'first run serves 1.0.0', 'button check=available apply=True, serves 2.0.0',
@@ -538,14 +553,98 @@ def cycle(w, broken):
             'after the upgrade current=2.0.0 versions=1.0.0,2.0.0, offline start serves 2.0.0',
             'install --force exit=0; current=2.0.0 versions=1.0.0,2.0.0, offline start serves 2.0.0',
             'upgrade --reinstall exit=0; current=2.0.0 versions=1.0.0,2.0.0, offline start serves 2.0.0',
+            'uninstall while serving exit=0', 'entry absent, tool env absent, still serves 2.0.0',
             'then uv uninstall exit=0: root absent, entry absent, tool env absent',
             'install again exit=0, first run serves 2.0.0'])
     w.kill()
 
 
+# ---------------------------------------------------------------- round 16, task 3
+
+MACHINES = {0x8664: 'x64', 0xAA64: 'arm64', 0x14C: 'x86', 0: 'unknown'}
+
+
+def pe_machine(path):
+    """The processor that a PE file is made for, from its header."""
+    with open(path, 'rb') as f:
+        head = f.read(4096)
+    at = int.from_bytes(head[0x3C:0x40], 'little')
+    return MACHINES.get(int.from_bytes(head[at + 4:at + 6], 'little'), 'other')
+
+
+def process_facts(pid):
+    """The processor that a running process has, and its processor time in ms (Windows)."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.GetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return 'not open', -1.0
+    info = (ctypes.c_ushort * 4)()
+    machine = 'unknown'
+    # ProcessMachineTypeInfo (9): PROCESS_MACHINE_INFORMATION, Windows 11.
+    if k.GetProcessInformation(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        machine = MACHINES.get(info[0], hex(info[0]))
+    t = [wintypes.FILETIME() for _ in range(4)]
+    cpu = -1.0
+    if k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+        ticks = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+        cpu = (ticks(t[2]) + ticks(t[3])) / 10000.0
+    k.CloseHandle(h)
+    return machine, cpu
+
+
+def emulation(w):
+    inventory(w)
+    say('==== round 16, task 3: what runs emulated, and for how long ====')
+    root = home_root()
+    native = os.path.join(w.bins, 'goofi' + EXE)
+    say(f'the launcher in the wheel: {pe_machine(w.launcher)}; the launcher of the build: {pe_machine(native)}; goofi-app of the build: {pe_machine(os.path.join(w.bins, "goofi-app" + EXE))}')
+
+    def round_(i):
+        w.kill()
+        w.clean()
+        shutil.rmtree(root, ignore_errors=True)
+        w.publish('v1')
+        w.offer('1.0.0')
+        code, out = w.install()
+        w.start()
+        seen = w.serves('1.0.0', root)
+        app = os.path.join(root, 'versions', '1.0.0', 'goofi-app' + EXE)
+        line = f'install exit={code}; first run serves {seen}; uv\'s file {pe_machine(w.entry) if os.path.exists(w.entry) else "absent"}, the installed version {pe_machine(app) if os.path.exists(app) else "absent"}'
+        if w.goofi is not None and seen == '1.0.0':
+            time.sleep(30)
+            lm, lcpu = process_facts(w.goofi.pid)
+            vm, vcpu = process_facts(api('GET', '/api/version').get('pid') or 0)
+            say(f'    round {i}: in 30 s of serving, the launcher (process {lm}) took {lcpu:.0f} ms of processor time, the version (process {vm}) {vcpu:.0f} ms')
+            line += f'; processes: launcher {lm}, version {vm}'
+        line += f'; {w.quit()}'
+        run([w.entry, '--uninstall'], env=w.env)
+        w.uv_('tool', 'uninstall', 'goofi')
+        return line
+    five('the x64 launcher from uv on Windows on Arm', round_, must=['install exit=0', 'first run serves 1.0.0', "uv's file x64, the installed version arm64", 'processes: launcher x64, version arm64'])
+
+    def timed(path):
+        took = []
+        for _ in range(5):
+            t0 = time.perf_counter()
+            code, out = run([path, '--launcher-version'])
+            took.append((time.perf_counter() - t0) * 1000)
+            if code != 0:
+                return f'exit={code} {last(out)}'
+        took.sort()
+        return f'{", ".join(f"{t:.0f}" for t in took)} ms (median {took[2]:.0f})'
+    say(f'`goofi --launcher-version`, five starts each: x64 launcher {timed(w.launcher)}; arm64 launcher {timed(native)}')
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--part', required=True, choices=['facts', 'cycle'])
+    parser.add_argument('--part', required=True, choices=['facts', 'cycle', 'emulation'])
     parser.add_argument('--bins', required=True)
     parser.add_argument('--key', required=True)
     parser.add_argument('--wheel-tool', required=True)
@@ -554,11 +653,15 @@ def main():
     parser.add_argument('--tag', required=True)
     parser.add_argument('--broken', action='store_true')
     parser.add_argument('--python', help='the interpreter request for the tool environment, as uv spells it')
+    parser.add_argument('--launcher', help='the launcher to pack in the wheel, if not the one in --bins')
+    parser.add_argument('--break', dest='defect', help='a defect to switch on in every goofi that this script starts')
     args = parser.parse_args()
     w = World(args)
     try:
         if args.part == 'facts':
             facts(w)
+        elif args.part == 'emulation':
+            emulation(w)
         else:
             cycle(w, args.broken)
     finally:

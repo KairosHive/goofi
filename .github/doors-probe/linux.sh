@@ -518,25 +518,40 @@ print("notices in the history %d, of them name the URL %d" % (len(all), len(name
 	}
 	five 'BROKEN: a desktop with no gdbus and no xdg-open' no_tell
 	must 'serves 1\.0\.0, goofi said: the message to the user: gdbus Notify: No such file or directory , notices on the screen 0; Quit: True, gone$'
-	# One real browser (an observation): Google Chrome of the runner image as the handler of
-	# http, under the same X server. The page is read when its server saw a reader whose
-	# User-Agent names Chrome.
+	# One real browser: Google Chrome of the runner image as the handler of http, under the same
+	# X server. The page is read when its server saw a reader whose User-Agent names Chrome.
+	# Round 15 saw no read in 10 of 10 with a new profile. Round 16 shows the cause with two
+	# controls: the same click with a profile whose first run is done (the file `First Run` in
+	# Chrome's folder, as Chrome writes it after its first start), and Chrome that the user
+	# starts with the page and `--no-first-run`. The names of the X windows tell what Chrome shows.
 	if [ -f /usr/share/applications/google-chrome.desktop ]; then
 		chrome_pids() { ps -u gu -o pid=,comm= | awk '$2 ~ /^chrome/ { print $1 }'; }
-		real() {
+		chrome_seen() {
+			local n=0
+			for _ in $(seq 1 120); do n=$(api GET /api/seen | python3 -c 'import json,sys
+try: print(sum(1 for a in json.load(sys.stdin)["seen"] if "Chrome/" in a))
+except Exception: print(0)'); [ "$n" -ge 1 ] && break; sleep 0.5; done
+			echo "$n"
+		}
+		# The names of the windows on the X screen, each once (to the log, not to the line).
+		windows() { asd /usr/bin:/bin 'xwininfo -root -tree' 2>&1 | grep -o '"[^"]*"' | sort -u | tr '\n' ' ' | cut -c1-400; }
+		profile() { # new | done
+			asd /usr/bin:/bin 'rm -rf "$HOME/.config/google-chrome"'
+			[ "$1" = done ] && asd /usr/bin:/bin 'mkdir -p "$HOME/.config/google-chrome" && : >"$HOME/.config/google-chrome/First Run"'
+			return 0
+		}
+		real() { # new | done
 			local c n
 			sweep
 			publish v1
 			as "$plain" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+			profile "$2"
 			asd /usr/bin:/bin 'xdg-mime default google-chrome.desktop x-scheme-handler/http x-scheme-handler/https'
 			click
-			c="real browser $(asd /usr/bin:/bin 'xdg-mime query default x-scheme-handler/http'): serves $(serves 1.0.0)"
-			n=0
-			for _ in $(seq 1 120); do n=$(api GET /api/seen | python3 -c 'import json,sys
-try: print(sum(1 for a in json.load(sys.stdin)["seen"] if "Chrome/" in a))
-except Exception: print(0)'); [ "$n" -ge 1 ] && break; sleep 0.5; done
-			c="$c, readers that name Chrome: $n"
-			[ "$n" -ge 1 ] || c="$c (the last lines of goofi: $(tail -3 "$uhome/probe/gio.log" | tr '\n' ' ' | cut -c1-300))"
+			c="$(asd /usr/bin:/bin 'xdg-mime query default x-scheme-handler/http'), profile $2: serves $(serves 1.0.0)"
+			n=$(chrome_seen)
+			c="$c, readers that name Chrome: $([ "$n" -ge 1 ] && echo some || echo 0)"
+			echo "      round $1 ($2): readers $n; Chrome processes $(chrome_pids | wc -l); windows: $(windows)" >&2
 			c="$c; Quit: $(api POST /api/quit | field ok), $(gone)"
 			for p in $(chrome_pids); do sudo kill -KILL "$p" 2>/dev/null; done
 			asd /usr/bin:/bin 'xdg-mime default probe-browser.desktop x-scheme-handler/http x-scheme-handler/https'
@@ -544,9 +559,33 @@ except Exception: print(0)'); [ "$n" -ge 1 ] && break; sleep 0.5; done
 			sweep
 			echo "$c"
 		}
-		five 'an observation: Google Chrome as the browser of the desktop' real
-		# What Chrome says when the user starts it on this display with a page, for 20 s.
-		say "      Chrome started by the user for 20 s: $(asd /usr/bin:/bin 'out=$(timeout 20 google-chrome-stable --no-first-run --user-data-dir="$HOME/probe/chrome" about:blank 2>&1); code=$?; printf "exit=%s (124: it still ran) said: %s" "$code" "$(printf "%s\n" "$out" | grep -v "^$" | tail -3 | tr "\n" " " | cut -c1-400)"')"
+		real_new() { real "$1" new; }
+		real_done() { real "$1" done; }
+		five 'Google Chrome as the browser of the desktop, a new profile' real_new
+		must 'google-chrome.desktop, profile new: serves 1\.0\.0, readers that name Chrome: 0; Quit: True, gone$'
+		five 'CONTROL: Google Chrome as the browser of the desktop, its first run done' real_done
+		must 'google-chrome.desktop, profile done: serves 1\.0\.0, readers that name Chrome: some; Quit: True, gone$'
+		# Chrome with no goofi in between: the user starts it with the page, a new profile and
+		# `--no-first-run`. The page of the probe server stands for any page.
+		direct() {
+			local n
+			sweep
+			publish v1
+			as "$plain" "curl -fsSL $base/install.sh | sh" >/dev/null 2>&1
+			(as_exec "$withbin" "exec goofi --port 8700") >>"$work/log/goofi.log" 2>&1 &
+			serves 1.0.0 >/dev/null
+			profile new
+			asd /usr/bin:/bin 'setsid google-chrome-stable --no-first-run http://127.0.0.1:8700/ </dev/null >>"$HOME/probe/chrome.log" 2>&1 &'
+			n=$(chrome_seen)
+			echo "      round $1 (user start): readers $n; windows: $(windows)" >&2
+			echo "Chrome started by the user with the page: readers that name Chrome: $([ "$n" -ge 1 ] && echo some || echo 0); Quit: $(api POST /api/quit | field ok), $(gone)"
+			for p in $(chrome_pids); do sudo kill -KILL "$p" 2>/dev/null; done
+			as "$plain" "curl -fsSL $base/install.sh | sh -s -- --uninstall" >/dev/null 2>&1
+			sweep
+		}
+		five 'CONTROL: Google Chrome started by the user with the page and --no-first-run' direct
+		must 'readers that name Chrome: some; Quit: True, gone$'
+		say "      Chrome's own output in the last control: $(tail -3 "$uhome/probe/chrome.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
 		for p in $(chrome_pids); do sudo kill -KILL "$p" 2>/dev/null; done
 	else
 		say "an observation: Google Chrome: not in this runner image"

@@ -1,0 +1,509 @@
+diff --git a/.github/sac-probe/update/crates/launcher/src/main.rs b/.github/sac-probe/update/crates/launcher/src/main.rs
+index 2020f6b..e5084e3 100644
+--- a/.github/sac-probe/update/crates/launcher/src/main.rs
++++ b/.github/sac-probe/update/crates/launcher/src/main.rs
+@@ -20,15 +20,16 @@ use std::time::{Duration, Instant};
+ 
+ use goofi_update::layout::{exe, Lock, ROOT_ENV};
+ use goofi_update::update::{abandon, adopt, begin, install, judge, plan, postpone, settle, uninstall, Judgement, Settled, Start, PROGRAM};
+-use goofi_update::{fault, os, page, Root, LAUNCHER, REFUSED, RESTART};
++use goofi_update::{fault, os, page, Refusal, Root, LAUNCHER, REFUSED, RESTART};
+ 
+ /// How long a trial waits for the ready file, in seconds: this variable, else 60.
+ const TRIAL_ENV: &str = "GOOFI_TRIAL_SECONDS";
+ 
+ enum Outcome {
+     /// Decide again and start again: the version asked for it, or a trial failed. With the exit
+-    /// code of the version that ended.
+-    Again(i32),
++    /// code of the version that ended, and the lock of a trial: the launcher keeps it to its next
++    /// decision, so that no other process decides between the two.
++    Again(i32, Option<Lock>),
+     Exit(i32),
+ }
+ 
+@@ -66,7 +67,7 @@ impl Run<'_> {
+ 
+ fn finish(mut child: Child) -> Outcome {
+     match child.wait() {
+-        Ok(status) if status.code() == Some(RESTART) => Outcome::Again(RESTART),
++        Ok(status) if status.code() == Some(RESTART) => Outcome::Again(RESTART, None),
+         Ok(status) => Outcome::Exit(os::exit_code(status)),
+         Err(e) => {
+             eprintln!("goofi: lost the running version: {e}");
+@@ -91,10 +92,10 @@ impl Trial<'_> {
+         match abandon(run.root, version, reason, &lock) {
+             Ok(true) => {
+                 eprintln!("goofi: version {version} did not start: {reason}. goofi went back to version {from}.");
+-                Outcome::Again(code)
++                Outcome::Again(code, Some(lock))
+             }
+             // The defect `judge-stopped`: a version that reported ready and ended is started again.
+-            Ok(false) if fault::broken("judge-stopped") => Outcome::Again(code),
++            Ok(false) if fault::broken("judge-stopped") => Outcome::Again(code, Some(lock)),
+             // It reported ready before it ended: it is the current version, and this is its end.
+             Ok(false) => Outcome::Exit(code),
+             Err(e) => {
+@@ -154,7 +155,7 @@ fn trial(run: &Run, version: &str, from: &str, lock: Lock) -> Outcome {
+         // asks the user.
+         Err(e) => {
+             eprintln!("goofi: the system refused to run version {version} ({e}). goofi does not try it again by itself.");
+-            return Outcome::Again(70);
++            return Outcome::Again(70, Some(trial.lock));
+         }
+         Ok(child) => child,
+     };
+@@ -262,13 +263,37 @@ fn main() {
+     let icon = args.first().is_some_and(|a| a == page::OPEN);
+     let serve = icon || args.first().is_none_or(|a| a.to_string_lossy().starts_with('-'));
+     let mut run = Run { root: &root, args: &args, icon, shown: false };
++    // A door that places the launcher alone places no version: the first start installs one.
++    if matches!(root.current(), Ok(None)) && !root.versions().is_dir() {
++        let placed = std::fs::create_dir_all(root.dir()).map_err(Refusal::io("make the install folder")).and_then(|()| install(&root, None));
++        match placed {
++            Ok(applied) => eprintln!("goofi: goofi {} is installed in {}", applied.version, root.dir().display()),
++            Err(e) => {
++                run.refuse(&e.message);
++                std::process::exit(70);
++            }
++        }
++    }
++    // A launcher that a package manager placed alone (uv's bin folder): its file belongs to that
++    // program, which replaces or removes it while goofi runs. The defect `program-held`: the
++    // running launcher holds that file.
++    let alone = std::env::var_os(ROOT_ENV).is_none() && os::program().is_ok_and(|p| p.parent() != Some(root.dir()));
++    if alone && !fault::broken("program-held") {
++        if let Err(e) = os::free_program(&root.run()) {
++            root.log(&format!("the file of the launcher stays held while it runs: {e}"));
++        }
++    }
+     os::stop::watch();
++    let mut kept = None;
+     loop {
+-        let outcome = match plan(&root, serve) {
+-            Ok(Start::Plain { version, unfinished }) => {
++        let outcome = match plan(&root, serve, kept.take()) {
++            Ok(Start::Plain { version, unfinished, unchecked }) => {
+                 if let Some(pending) = unfinished {
+                     eprintln!("goofi: {}: `goofi update retry`, or `goofi update cancel`.", pending.question());
+                 }
++                if let Some(busy) = unchecked {
++                    eprintln!("goofi: goofi did not check the update that waits: {}. The next start checks it.", busy.message);
++                }
+                 match run.spawn(&version) {
+                     Ok(child) => finish(child),
+                     Err(e) => {
+@@ -285,10 +310,14 @@ fn main() {
+         };
+         match outcome {
+             Outcome::Exit(code) => std::process::exit(code),
+-            Outcome::Again(code) => {
++            Outcome::Again(code, lock) => {
+                 // A version that asks for a new start served its page, and the page waits for
+                 // the next version.
+                 run.shown |= code == RESTART;
++                // The defect `relock`: the launcher lets the lock go and asks for it again, so
++                // another process can hold it in between. On macOS the child that the system
++                // made for a refused start held it there.
++                kept = lock.filter(|_| !fault::broken("relock"));
+                 fault::hold_point("start-again");
+                 // The request came while no version ran, so no version took it: a start now
+                 // would be a goofi that runs after the user ended it.
+diff --git a/.github/sac-probe/update/crates/matrix/src/lib.rs b/.github/sac-probe/update/crates/matrix/src/lib.rs
+index dc39175..a22ee36 100644
+--- a/.github/sac-probe/update/crates/matrix/src/lib.rs
++++ b/.github/sac-probe/update/crates/matrix/src/lib.rs
+@@ -646,6 +646,11 @@ impl<'a> Run<'a> {
+     /// the user, and the launcher says the same. Answers the number of the launcher.
+     fn asks(&mut self, version: &str, old: &str, faults: &[(&str, &str)]) -> Result<usize, String> {
+         let launcher = self.serve("v2", faults)?;
++        self.asked(launcher, version, old)
++    }
++
++    /// [`Run::asks`] for a launcher that the case started.
++    fn asked(&mut self, launcher: usize, version: &str, old: &str) -> Result<usize, String> {
+         self.wait("the launcher ends, or a version serves", |run| run.ended(launcher) || run.serves().is_some())?;
+         let serves = self.serves();
+         let status = self.json("GET", "/api/update/status");
+@@ -995,6 +1000,57 @@ fn spawn_refused(run: &mut Run) -> Result<String, String> {
+     run.settled(V1, V1, V2)
+ }
+ 
++/// The launcher keeps the update lock from the refused start to its next decision. The case
++/// asks for the lock between the two, as another process can: on macOS the child that the
++/// system made for the refused start held it there, and the launcher started the version before
++/// with no question (1 of 5 in run 48823339368). The lock must not be free there, and the start
++/// must ask.
++fn spawn_refused_lock_asked(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let program = run.root.version(V2).join(exe(PROGRAM));
++    os::unrunnable(&program).map_err(|e| format!("change the program of {V2}: {e}"))?;
++    let hold = Hold::new(run, "hold-launcher");
++    let launcher = run.serve("v2", &hold.faults("start-again"))?;
++    hold.reached(run, "start-again")?;
++    let taken = run.root.try_lock().ok();
++    hold.release()?;
++    // The other process lets the lock go only when the launcher decided.
++    let decided = run.wait("the launcher ends, or a version serves", |run| run.ended(launcher) || run.serves().is_some());
++    let free = taken.is_some();
++    drop(taken);
++    decided?;
++    if free {
++        return Err(format!("the update lock was free between the refused start and the next decision; launcher said: {}; {}", run.log(launcher), run.evidence()));
++    }
++    run.asked(launcher, V2, V1)?;
++    let answer = run.json("POST", "/api/update/cancel");
++    if answer["ok"] != Value::Bool(true) || answer["version"] != V2 || run.something_waits() {
++        return Err(format!("the page did not discard the update: {answer}; {}", run.evidence()));
++    }
++    run.failure(V2, "cancelled")?;
++    run.settled(V1, V1, V2)
++}
++
++/// A serve start while another process holds the update lock and a version waits: the start
++/// serves the current version and says that it did not check the version that waits. Nothing
++/// is decided about that version, and the next start tries it.
++fn busy_start(run: &mut Run) -> Result<String, String> {
++    run.install()?;
++    run.apply(V1, "v2")?;
++    let lock = run.root.try_lock().map_err(|e| format!("take the update lock: {}", e.message))?;
++    let launcher = run.serve("v2", &[])?;
++    let served = run.wait_serves(V1);
++    let said = run.log(launcher);
++    let untouched = run.waits(V2) && !run.begun() && run.current().as_deref() == Some(V1);
++    drop(lock);
++    served?;
++    if !said.contains("did not check the update that waits") || !untouched {
++        return Err(format!("the start must serve {V1}, say that it did not check the update and leave {V2} waiting; launcher said: {said}; {}", run.evidence()));
++    }
++    run.settled(V2, V1, V2)
++}
++
+ /// The measured defect. The button applies 2.0.0; the launcher dies right after it started the
+ /// version, which lives on, serves and holds the port. A second launcher starts on that port.
+ fn second_start(run: &mut Run) -> Result<String, String> {
+@@ -1972,6 +2028,8 @@ pub fn cases() -> Vec<Case> {
+     add("trial", "kill the launcher at trial-begun, twice, each with `goofi update retry`", Base::No, &["count-starts"], killed_twice);
+     add("trial", "refuse the write of the record that the trial began", Base::No, &["begun-unchecked"], begin_refused);
+     add("trial", "the system refuses to run the version on trial", Base::No, &["spawn-is-verdict"], spawn_refused);
++    add("trial", "a refused start of the version on trial, and another process asks for the update lock before the next decision", Base::No, &["relock"], spawn_refused_lock_asked);
++    add("trial", "a serve start while another process holds the update lock", Base::No, &["busy-silent"], busy_start);
+     add("trial", "kill the launcher at trial-spawned", Base::No, &[], |run| trial_kill(run, "trial-spawned", Some(V2), V2));
+     add("trial", "a version that outlived its launcher makes itself current", Base::No, &["no-self-settle"], outlived);
+     add("trial", "the version and its launcher die after the ready mark", Base::No, &["mark-second"], died_after_the_mark);
+diff --git a/.github/sac-probe/update/crates/matrix/src/os/unix.rs b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
+index c7e4fb3..50d0bee 100644
+--- a/.github/sac-probe/update/crates/matrix/src/os/unix.rs
++++ b/.github/sac-probe/update/crates/matrix/src/os/unix.rs
+@@ -76,6 +76,12 @@ impl Shell {
+         if unsafe { libc::grantpt(fd) } != 0 || unsafe { libc::unlockpt(fd) } != 0 {
+             return Err(failed("grantpt"));
+         }
++        // A wide screen: the line editor of the shell on macOS (bash) shows a line longer than
++        // the screen scrolled, and then the screen never holds the typed line whole.
++        let size = libc::winsize { ws_row: 50, ws_col: 1000, ws_xpixel: 0, ws_ypixel: 0 };
++        if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &size) } != 0 {
++            return Err(failed("the size of the pseudo-terminal"));
++        }
+         let name = unsafe { libc::ptsname(fd) };
+         if name.is_null() {
+             return Err(failed("ptsname"));
+diff --git a/.github/sac-probe/update/crates/update/src/layout.rs b/.github/sac-probe/update/crates/update/src/layout.rs
+index 9e44cfb..99d2c8a 100644
+--- a/.github/sac-probe/update/crates/update/src/layout.rs
++++ b/.github/sac-probe/update/crates/update/src/layout.rs
+@@ -125,7 +125,8 @@ pub struct Receipt {
+     pub manager: String,
+     #[serde(default = "Receipt::stable")]
+     pub channel: String,
+-    /// Where the signed manifest of this channel and platform is published.
++    /// Where the signed manifest of this channel and platform is published. With no receipt: the
++    /// URL that the release build compiled in (`GOOFI_MANIFEST_URL`).
+     #[serde(default)]
+     pub manifest_url: String,
+     /// The command a user of a package manager runs to update: shown, never run.
+@@ -149,7 +150,7 @@ impl Receipt {
+ 
+ impl Default for Receipt {
+     fn default() -> Receipt {
+-        Receipt { manager: Receipt::own(), channel: Receipt::stable(), manifest_url: String::new(), upgrade_command: String::new(), arp_key: String::new() }
++        Receipt { manager: Receipt::own(), channel: Receipt::stable(), manifest_url: option_env!("GOOFI_MANIFEST_URL").unwrap_or_default().into(), upgrade_command: String::new(), arp_key: String::new() }
+     }
+ }
+ 
+@@ -222,7 +223,9 @@ impl Root {
+     }
+ 
+     /// The root this program belongs to: `$GOOFI_INSTALL_ROOT`, else the launcher's directory,
+-    /// else (for a version started by hand) two levels above `versions/<v>/<program>`.
++    /// else (for a version started by hand) two levels above `versions/<v>/<program>`. A
++    /// launcher that a package manager placed alone (uv's bin folder) has none of these: its
++    /// root is the user's root of the system, the same as the other doors'.
+     pub fn discover() -> io::Result<Root> {
+         if let Some(dir) = std::env::var_os(ROOT_ENV).filter(|v| !v.is_empty()) {
+             return Ok(Root(PathBuf::from(dir)));
+@@ -235,7 +238,9 @@ impl Root {
+         }
+         match here.parent().and_then(Path::parent) {
+             Some(up) if up.join("versions").is_dir() => Ok(Root(up.to_path_buf())),
+-            _ => Ok(Root(here)),
++            // install.sh writes the receipt beside the launcher before the first install.
++            _ if here.join("install.json").is_file() => Ok(Root(here)),
++            _ => Ok(Root(os::home_root().unwrap_or(here))),
+         }
+     }
+ 
+diff --git a/.github/sac-probe/update/crates/update/src/manifest.rs b/.github/sac-probe/update/crates/update/src/manifest.rs
+index ee1474d..9ed3976 100644
+--- a/.github/sac-probe/update/crates/update/src/manifest.rs
++++ b/.github/sac-probe/update/crates/update/src/manifest.rs
+@@ -87,9 +87,11 @@ pub struct TreeFile {
+     pub sha256: String,
+ }
+ 
+-/// `<os>-<arch>` of this program.
++/// `<os>-<arch>` of the machine: an x64 launcher on Windows on Arm installs the Arm version.
+ pub fn platform() -> String {
+-    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
++    // The defect `build-platform`: the platform of the launcher's build.
++    let arch = if fault::broken("build-platform") { std::env::consts::ARCH } else { crate::os::machine() };
++    format!("{}-{arch}", std::env::consts::OS)
+ }
+ 
+ /// Check the detached signature of `bytes` with the compiled-in key, then parse. Nothing of an
+diff --git a/.github/sac-probe/update/crates/update/src/os/mod.rs b/.github/sac-probe/update/crates/update/src/os/mod.rs
+index 524fbd0..f94bf73 100644
+--- a/.github/sac-probe/update/crates/update/src/os/mod.rs
++++ b/.github/sac-probe/update/crates/update/src/os/mod.rs
+@@ -12,6 +12,9 @@
+ //! | [`read`] | On Windows another program can hold a file so that no one else may open it (a sharing violation); the hold is short. Unix has no such refusal. |
+ //! | [`free_space`] | `statvfs` on Unix, `GetDiskFreeSpaceExW` on Windows; the standard library has no call. |
+ //! | [`program`] | On Unix the launcher on the PATH is a symbolic link, and the system can name the link as the running program. |
++//! | [`home_root`] | Each system has its own folder for the programs of one user. |
++//! | [`machine`] | Windows on Arm runs an x64 program emulated, and the program asks the system for the processor; the other systems are measured with the build's own processor. |
++//! | [`free_program`] | Windows does not replace or remove the file of a running program, but renames it. Unix replaces it. |
+ //! | [`file_url_path`] | A `file://` URL of a Windows path has a slash before the drive letter. |
+ //! | [`shown_version`] | Windows lists the installed programs from the registry; the other systems read no record that goofi writes. |
+ //! | [`running_mark`] | The Windows installer asks a named mutex whether goofi runs; the other doors ask the launcher. |
+@@ -85,6 +88,23 @@ pub fn program() -> io::Result<PathBuf> {
+     system::program()
+ }
+ 
++/// The install root of this user when no door put the launcher in it.
++pub fn home_root() -> Option<PathBuf> {
++    system::home_root()
++}
++
++/// The processor of the machine, as `std::env::consts::ARCH` spells it: the version that goofi
++/// installs runs on it natively, whatever processor the launcher was built for.
++pub fn machine() -> &'static str {
++    system::machine()
++}
++
++/// A launcher whose file another program owns (uv's bin folder) lets that program replace or
++/// remove the file while goofi runs. `dir` is a folder of the install root on the same drive.
++pub fn free_program(dir: &Path) -> io::Result<()> {
++    system::free_program(dir)
++}
++
+ /// The path that a `file://` URL names: `rest` is the URL after `file://`.
+ pub fn file_url_path(rest: &str) -> &str {
+     system::file_url_path(rest)
+diff --git a/.github/sac-probe/update/crates/update/src/os/unix.rs b/.github/sac-probe/update/crates/update/src/os/unix.rs
+index da73591..7137953 100644
+--- a/.github/sac-probe/update/crates/update/src/os/unix.rs
++++ b/.github/sac-probe/update/crates/update/src/os/unix.rs
+@@ -63,6 +63,21 @@ pub fn program() -> io::Result<PathBuf> {
+     Ok(fs::canonicalize(&exe).unwrap_or(exe))
+ }
+ 
++/// The root of install.sh on Linux, the root of the app on macOS.
++pub fn home_root() -> Option<PathBuf> {
++    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
++    Some(home.join(if cfg!(target_os = "macos") { "Library/Application Support/goofi" } else { ".local/lib/goofi" }))
++}
++
++pub fn machine() -> &'static str {
++    std::env::consts::ARCH
++}
++
++/// A file that a running program was started from can be replaced and removed.
++pub fn free_program(_dir: &Path) -> io::Result<()> {
++    Ok(())
++}
++
+ pub fn file_url_path(rest: &str) -> &str {
+     rest
+ }
+diff --git a/.github/sac-probe/update/crates/update/src/os/windows.rs b/.github/sac-probe/update/crates/update/src/os/windows.rs
+index 3d18f1f..89a2acf 100644
+--- a/.github/sac-probe/update/crates/update/src/os/windows.rs
++++ b/.github/sac-probe/update/crates/update/src/os/windows.rs
+@@ -16,8 +16,8 @@ unsafe extern "system" {
+     fn GetConsoleWindow() -> *mut core::ffi::c_void;
+     fn GetConsoleCP() -> u32;
+     fn AttachConsole(process: u32) -> i32;
+-    #[cfg(feature = "faults")]
+     fn GetCurrentProcess() -> *mut core::ffi::c_void;
++    fn IsWow64Process2(process: *mut core::ffi::c_void, process_machine: *mut u16, native_machine: *mut u16) -> i32;
+     #[cfg(feature = "faults")]
+     fn TerminateProcess(process: *mut core::ffi::c_void, code: u32) -> i32;
+ }
+@@ -108,6 +108,58 @@ pub fn program() -> io::Result<PathBuf> {
+     std::env::current_exe()
+ }
+ 
++/// The root of the per-user setup.
++pub fn home_root() -> Option<PathBuf> {
++    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty())?).join("Programs").join("goofi"))
++}
++
++/// `IsWow64Process2` names the processor of the machine also to an x64 program that Windows on
++/// Arm emulates.
++pub fn machine() -> &'static str {
++    const AMD64: u16 = 0x8664;
++    const ARM64: u16 = 0xAA64;
++    let (mut process, mut native) = (0u16, 0u16);
++    match unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) } {
++        0 => std::env::consts::ARCH,
++        _ if native == ARM64 => "aarch64",
++        _ if native == AMD64 => "x86_64",
++        _ => std::env::consts::ARCH,
++    }
++}
++
++/// The running file moves into `dir`, and a copy with the same bytes takes its name: the copy
++/// is not held, so its owner can replace or remove it. A move to another drive is refused (the
++/// rename has no copy), and then the file stays held. The files of launchers that ended are
++/// removed here; the file of one that runs is held, and stays.
++pub fn free_program(dir: &Path) -> io::Result<()> {
++    let program = std::env::current_exe()?;
++    fs::create_dir_all(dir)?;
++    for entry in fs::read_dir(dir)?.flatten() {
++        if entry.file_name().to_string_lossy().starts_with("launcher-") {
++            let _ = fs::remove_file(entry.path());
++        }
++    }
++    let pid = std::process::id();
++    let (copy, away) = (dir.join(format!("launcher-{pid}.copy")), dir.join(format!("launcher-{pid}.exe")));
++    fs::copy(&program, &copy)?;
++    let moved = move_file(&program, &away).and_then(|()| match move_file(&copy, &program) {
++        Err(e) => move_file(&away, &program).and(Err(e)),
++        done => done,
++    });
++    if moved.is_err() {
++        let _ = fs::remove_file(&copy);
++    }
++    moved
++}
++
++/// A rename with no wait and no copy: a running program can be renamed, but not on another drive.
++fn move_file(from: &Path, to: &Path) -> io::Result<()> {
++    match unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } {
++        0 => Err(io::Error::last_os_error()),
++        _ => Ok(()),
++    }
++}
++
+ /// `file:///C:/x` names `C:/x`.
+ pub fn file_url_path(rest: &str) -> &str {
+     rest.trim_start_matches('/')
+diff --git a/.github/sac-probe/update/crates/update/src/update.rs b/.github/sac-probe/update/crates/update/src/update.rs
+index 6d91216..c2a7e54 100644
+--- a/.github/sac-probe/update/crates/update/src/update.rs
++++ b/.github/sac-probe/update/crates/update/src/update.rs
+@@ -493,7 +493,9 @@ pub fn postpone(root: &Root, lock: &Lock) -> Result<Settled, Refusal> {
+ pub enum Start {
+     /// The version that last reported ready. `unfinished`: a version waits whose trial ended with
+     /// no record of its end; it is not tried, and the page of this version asks the user.
+-    Plain { version: String, unfinished: Option<Pending> },
++    /// `unchecked`: a version waits, and this start did not check it because the update lock was
++    /// not free; the launcher says so.
++    Plain { version: String, unfinished: Option<Pending>, unchecked: Option<Refusal> },
+     /// A version on trial: it becomes current when it reports ready. If the launcher sees it
+     /// fail before that, `from` starts again. The lock is held for the whole trial, so one
+     /// launcher tries at a time.
+@@ -619,39 +621,45 @@ pub fn settle(root: &Root, lock: &Lock) -> Result<Settled, Refusal> {
+ /// Decide what to start. Only a serve start (`serve`) tries a pending version: a short command
+ /// that ends at once says nothing about whether a version comes up. A short command reads
+ /// `current` alone, so `goofi update cancel` starts when a record of the update is damaged.
+-pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
++/// `kept`: the lock of the launcher's last decision, kept to this one, so that no other process
++/// decides between the two.
++pub fn plan(root: &Root, serve: bool, kept: Option<Lock>) -> Result<Start, Refusal> {
+     let mut unfinished = None;
++    let mut unchecked = None;
+     if serve {
+-        if let Ok(lock) = root.try_lock() {
+-            // The defect `mark-second`: the record that the trial began is read before the mark.
+-            if let Some(pending) = root.pending()?.filter(|p| p.begun && fault::broken("mark-second")) {
+-                let version = installed(root)?;
+-                return Ok(Start::Plain { version, unfinished: Some(pending) });
+-            }
+-            match settle(root, &lock)? {
+-                Settled::Clean | Settled::GivenUp(_) => {}
+-                Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version, unfinished: None }),
+-                Settled::Untried(pending) => {
+-                    if fault::broken("norollback") {
+-                        // The defect: switch at once, with no trial and no way back.
+-                        let _ = root.set_current(&pending.version);
+-                        let _ = root.clear_pending();
+-                    } else if !root.version(&pending.version).is_dir() {
+-                        drop_trial(root, &pending.version, "its files are missing").map_err(Refusal::io("forget the version whose files are missing"))?;
+-                    } else if fault::count_start(root) >= 2 {
+-                        // The defect `count-starts`: a start is taken for a failure of the version.
+-                        drop_trial(root, &pending.version, "it did not come up in 2 starts").map_err(Refusal::io("forget the version"))?;
+-                    } else if pending.begun && !fault::broken("try-unfinished") {
+-                        // A trial of this version began and nothing lived to say how it ended.
+-                        // It is not tried again and not removed: the version before starts,
+-                        // and the user decides.
+-                        unfinished = Some(pending);
+-                    } else {
+-                        return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
++        match kept.map_or_else(|| root.try_lock(), Ok) {
++            Err(refusal) => unchecked = root.pending().ok().flatten().filter(|_| !fault::broken("busy-silent")).map(|_| refusal),
++            Ok(lock) => {
++                // The defect `mark-second`: the record that the trial began is read before the mark.
++                if let Some(pending) = root.pending()?.filter(|p| p.begun && fault::broken("mark-second")) {
++                    let version = installed(root)?;
++                    return Ok(Start::Plain { version, unfinished: Some(pending), unchecked: None });
++                }
++                match settle(root, &lock)? {
++                    Settled::Clean | Settled::GivenUp(_) => {}
++                    Settled::Unwritten { pending, .. } => return Ok(Start::Plain { version: pending.version, unfinished: None, unchecked: None }),
++                    Settled::Untried(pending) => {
++                        if fault::broken("norollback") {
++                            // The defect: switch at once, with no trial and no way back.
++                            let _ = root.set_current(&pending.version);
++                            let _ = root.clear_pending();
++                        } else if !root.version(&pending.version).is_dir() {
++                            drop_trial(root, &pending.version, "its files are missing").map_err(Refusal::io("forget the version whose files are missing"))?;
++                        } else if fault::count_start(root) >= 2 {
++                            // The defect `count-starts`: a start is taken for a failure of the version.
++                            drop_trial(root, &pending.version, "it did not come up in 2 starts").map_err(Refusal::io("forget the version"))?;
++                        } else if pending.begun && !fault::broken("try-unfinished") {
++                            // A trial of this version began and nothing lived to say how it ended.
++                            // It is not tried again and not removed: the version before starts,
++                            // and the user decides.
++                            unfinished = Some(pending);
++                        } else {
++                            return Ok(Start::Trial { version: pending.version, from: pending.from, lock });
++                        }
+                     }
+                 }
++                sweep(root, &lock)?;
+             }
+-            sweep(root, &lock)?;
+         }
+     }
+     // The version that is not tried is not the one to fall back to.
+@@ -664,7 +672,7 @@ pub fn plan(root: &Root, serve: bool) -> Result<Start, Refusal> {
+             None => newest_tree(root).filter(usable),
+         },
+     };
+-    version.map(|version| Start::Plain { version, unfinished }).ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
++    version.map(|version| Start::Plain { version, unfinished, unchecked }).ok_or_else(|| Refusal::new("install", format!("{} holds no goofi version that can start; run the goofi installer", root.dir().display())))
+ }
+ 
+ /// Make the version on trial the current one. Each step is one whole write that is on the disk

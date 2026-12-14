@@ -13,29 +13,33 @@ name: Doors probe
 # Start menu entry runs goofi-open.exe, a GUI program, with no console window; the .desktop file
 # of install.sh; Contents/MacOS/goofi-open as the main executable of the app), one Quit op from
 # the page and from the command line, and a native message when the browser does not open.
-# .github/doors-probe/update-r14.patch is the round 14 change against the tree; copy.sh applies
-# it to update-copy, after the rounds that the tree does not hold.
 #
 # Round 15 adds to the round 14 doors: on the Linux desktop a click while another program holds
 # the port (the browser reads the notice), a desktop with no gdbus, Google Chrome as the browser
 # (an observation), and what each container image holds of gdbus. trial.ps1 stages goofi-open.exe
 # and fails when a cycle does not install.
 #
-# The tree holds the round 12 change (merged at 752c9fa) and the round 13 change (merged at
-# 4134ffe); update-r12.patch and update-r13.patch are their records. copy.sh makes three copies
-# beside the checkout: update-copy (the tree with update-r14.patch, the tested one),
-# update-base (the round 11 protocol: the round 13 and 12 patches taken out) and update-head
-# (before round 11: update.patch taken out after them).
+# Round 16: the update lock from a refused start to the next decision (a macOS row held 4 of 5
+# once), a serve start that finds the lock busy says so, the uv door (a home root, the first
+# start installs, the processor of the machine, the file of a launcher that uv placed is not
+# held while goofi runs), the screen of the terminal rows on macOS, and Google Chrome on the
+# Linux desktop with its controls.
+#
+# The tree holds rounds 11 to 15 (merged at 752c9fa, 4134ffe and 2f5a049); update.patch,
+# update-r12.patch and update-r13.patch are records of the older rounds. copy.sh makes four
+# copies beside the checkout: update-copy (the tree with update-r16.patch, the tested one),
+# update-tree (the tree as it is), update-base (the round 11 protocol, the tree of commit
+# f37fee5) and update-head (before round 11, the tree of commit d861065).
 #
 #   cycles    the update trial 40 times as a standard account on windows-2025 (round 11); the
 #             stop of the harness is a kill, so the harness answers "Try again" when the page asks
 #   controls  on each OS: the case of the lost update against update-head and the cases that
 #             need no new hook against update-base (each must fail 5 of 5), and what the opener
 #             of the system does with the page of a start from an icon (an observation)
-#   cost      on each OS: a durable apply of 20000 files of real sizes, five times in each form
-#             of the flush. On Windows the form of round 12 takes 2 to 5 minutes for one apply
-#             and the low priority of a thread as long: run 48374564842 measured both, with the
-#             call that leaves the cache of the drive alone; they are not run again
+#   lock      on Linux (and in the mac job): whether a start that the system refuses leaves the
+#             update lock held (spawnlock.rs), and the row of the refused start 200 times on the
+#             tree as it is and with the change. The cost rows of rounds 12 and 13 (a durable
+#             apply of 20000 files) do not run in round 16.
 #   matrix    every case of the kill-point matrix against update-copy, five times, on each OS;
 #             five jobs on Windows, where a case takes longer
 #   mac       all of the above and the door of macOS, in one job
@@ -116,27 +120,29 @@ jobs:
         if: always()
         run: bash .github/doors-probe/left.sh
 
-  cost:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, forms: 'round12,after-1,after-8,split-1,split-8,split-32,none' }
-          - { os: windows-2025, forms: 'split-1,split-8,split-32,none' }
-          - { os: windows-11-arm, forms: 'split-1,split-8,split-32,none' }
-    name: cost (${{ matrix.os }}, ${{ matrix.forms }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+  lock:
+    name: lock (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - name: Copy and build the update prototype with the faults feature
+      - name: Copy and build the update prototype with the faults feature, and the tree as it is
         run: |
           bash .github/doors-probe/copy.sh
-          bash .github/doors-probe/build.sh faults
-      - name: What a durable apply of 20000 files costs, five times in each form
+          bash .github/doors-probe/build.sh tree
+      - name: Does a refused start leave the update lock held? (1000 rounds, two controls)
+        run: |
+          rustc -O --edition 2021 -o ../spawnlock .github/doors-probe/spawnlock.rs
+          ../spawnlock "$RUNNER_TEMP/spawnlock" 1000
+      - name: The row of the refused start, 200 times, the tree as it is (an observation)
         run: |
           target="$(cd "$CARGO_TARGET_DIR" && pwd)"
-          "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key --cost --forms ${{ matrix.forms }}
+          "$target/tree/release/update-matrix" --bins "$target/tree/release" --key ../update-copy/keys/release.key --only 'the system refuses to run the version on trial' --runs 200 || echo "[lock] the tree as it is: exit=$?"
+      - name: The row of the refused start, 200 times, with the change
+        if: always()
+        run: |
+          target="$(cd "$CARGO_TARGET_DIR" && pwd)"
+          "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key --only 'the system refuses to run the version on trial' --runs 200
       - name: No process of the prototype is left on the runner
         if: always()
         run: bash .github/doors-probe/left.sh
@@ -184,7 +190,7 @@ jobs:
       - name: The desktop of the test (an X server, a notification server, the entry checker, xdg-utils)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q xvfb dunst desktop-file-utils xdg-utils libglib2.0-bin dbus
+          sudo apt-get install -y -q xvfb dunst desktop-file-utils xdg-utils libglib2.0-bin dbus x11-utils
       - name: Copy and build the update prototype
         run: |
           bash .github/doors-probe/copy.sh
@@ -199,17 +205,17 @@ jobs:
   # One job for macOS: the hosted macOS runners take one job of this repository at a time, and a
   # job that waits too long is cancelled ("not acquired by Runner": run 48360266874, twice).
   mac:
-    name: macos-latest (controls, matrix, cost, door)
+    name: macos-latest (controls, matrix, lock, door)
     runs-on: macos-latest
     timeout-minutes: 120
     env:
       MAC_SECTIONS: update
     steps:
       - uses: actions/checkout@v7
-      - name: Copy and build the update prototype with the faults feature, and the two builds before it
+      - name: Copy and build the update prototype with the faults feature, the two builds before it and the tree as it is
         run: |
           bash .github/doors-probe/copy.sh
-          bash .github/doors-probe/build.sh controls
+          bash .github/doors-probe/build.sh controls tree
       - name: The prototype before round 11 loses the update (the case must fail 5 of 5)
         run: |
           target="$(cd "$CARGO_TARGET_DIR" && pwd)"
@@ -229,11 +235,26 @@ jobs:
         run: |
           target="$(cd "$CARGO_TARGET_DIR" && pwd)"
           "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key
-      - name: What a durable apply of 20000 files costs, five times in each form
+      - name: Does a refused start leave the update lock held? (1000 rounds, two controls)
+        if: always()
+        run: |
+          rustc -O --edition 2021 -o ../spawnlock .github/doors-probe/spawnlock.rs
+          ../spawnlock "$RUNNER_TEMP/spawnlock" 1000
+      - name: The row of the refused start, 200 times, the tree as it is (an observation)
         if: always()
         run: |
           target="$(cd "$CARGO_TARGET_DIR" && pwd)"
-          "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key --cost
+          "$target/tree/release/update-matrix" --bins "$target/tree/release" --key ../update-copy/keys/release.key --only 'the system refuses to run the version on trial' --runs 200 || echo "[lock] the tree as it is: exit=$?"
+      - name: The row of the refused start, 200 times, with the change
+        if: always()
+        run: |
+          target="$(cd "$CARGO_TARGET_DIR" && pwd)"
+          "$target/release/update-matrix" --bins "$target/release" --key ../update-copy/keys/release.key --only 'the system refuses to run the version on trial' --runs 200
+      - name: The terminal rows with the matrix of the tree as it is (its screen is narrow; an observation)
+        if: always()
+        run: |
+          target="$(cd "$CARGO_TARGET_DIR" && pwd)"
+          "$target/tree/release/update-matrix" --bins "$target/tree/release" --key ../update-copy/keys/release.key --only 'in the shell of the system' || echo "[terminal] the tree as it is: exit=$?"
       - name: No process of the prototype is left on the runner
         if: always()
         run: bash .github/doors-probe/left.sh

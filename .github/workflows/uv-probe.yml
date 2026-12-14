@@ -1,9 +1,16 @@
 name: uv probe
 
-# A study, not a gate: goofi as a uv tool, one more door for the same launcher (round 15).
-# The update prototype of .github/sac-probe/update with the round 14 change (copy.sh of the doors
-# probe, read only) and .github/uv-probe/uv-door.patch: a launcher that a package manager places
-# alone finds the user's install root of the system and installs a version at its first start.
+# A study, not a gate: goofi as a uv tool, one more door for the same launcher (rounds 15, 16).
+# The update prototype of .github/sac-probe/update with the round 16 change (update-copy of the
+# doors probe's copy.sh, with update-r16.patch): a launcher that a package manager places alone
+# finds the user's install root of the system and installs a version at its first start, takes
+# the release of the machine's processor, and on Windows does not hold uv's file while it runs.
+#
+# Round 16: the door cycle on Windows with uv's upgrade and uninstall while goofi serves, and its
+# BROKEN control (the form before round 16, the defect `program-held`); on Windows on Arm the x64
+# wheel with the interpreter that uv picks, its BROKEN control (`build-platform`) and what runs
+# emulated. The steps of round 15 that need no new run (the C library, the Python tier, the
+# policies) are switched off by ROUND15_STEPS.
 #
 #   door    on each system: the wheel and what each installer puts where (door.py facts), the
 #           door cycle five times (door.py cycle) and its BROKEN control (the install root inside
@@ -15,7 +22,7 @@ name: uv probe
 on:
   push:
     branches: ['claude/affectionate-albattani-giwcir']
-    paths: ['.github/uv-probe/**']
+    paths: ['.github/uv-probe/**', '.github/workflows/uv-probe.yml', '.github/doors-probe/update-r16.patch', '.github/doors-probe/copy.sh']
 
 permissions:
   contents: read
@@ -29,6 +36,7 @@ env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/../uvp-target
   UV_VERSION: '0.11.32'
   GOOFI_MANIFEST_URL: http://127.0.0.1:28911/dist/manifest.json
+  ROUND15_STEPS: '0'
 
 defaults:
   run:
@@ -55,16 +63,22 @@ jobs:
       PYREQ: ${{ matrix.pyreq }}
     steps:
       - uses: actions/checkout@v7
-      - name: The prototype with round 14 and the uv door patch, built as a release
+      - name: The prototype with the round 16 change, built as a release with the faults feature
         run: |
           bash .github/doors-probe/copy.sh
-          (cd ../update-copy && git apply -p4 "$GITHUB_WORKSPACE/.github/uv-probe/uv-door.patch")
-          echo "uv-door.patch applied: $(grep -c '^+[^+]' .github/uv-probe/uv-door.patch) added lines"
           cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p mkrelease
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
           "$target/release/mkrelease" keygen ../update-copy/keys release
-          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p goofi-launcher -p goofi-app
+          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p goofi-launcher -p goofi-app --features goofi-launcher/faults,goofi-app/faults
           ls -l "$target/release/" | grep -E ' (goofi|goofi-app|mkrelease)(\.exe)?$'
+      - name: Windows on Arm, the x64 launcher of the same source
+        if: matrix.pyreq
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo build -q --release --manifest-path ../update-copy/Cargo.toml -p goofi-launcher --features goofi-launcher/faults --target x86_64-pc-windows-msvc
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          ls -l "$target/x86_64-pc-windows-msvc/release/goofi.exe"
+          echo "X64=$target/x86_64-pc-windows-msvc/release/goofi.exe" >>"$GITHUB_ENV"
       - name: uv ${{ env.UV_VERSION }}, the release of Astral, checked against its published SHA-256
         run: |
           echo "uv on the image: $(command -v uv || echo none) $(uv --version 2>/dev/null || true)"
@@ -104,21 +118,41 @@ jobs:
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
           "$PY" -I .github/uv-probe/door.py --part cycle --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+      - name: Task 2, BROKEN control, the form before round 16 (the running launcher holds uv's file), five times
+        if: always() && runner.os == 'Windows'
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part cycle --break program-held --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-held" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+      - name: Task 3, Windows on Arm, the x64 wheel and the interpreter that uv picks, the door cycle five times
+        if: always() && matrix.pyreq
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part cycle --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-x64" --tag win_amd64
+      - name: Task 3, BROKEN control, the x64 launcher asks for the release of its own build, five times
+        if: always() && matrix.pyreq
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part cycle --break build-platform --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-x64-held" --tag win_amd64
+      - name: Task 3, what runs emulated, and for how long
+        if: always() && matrix.pyreq
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part emulation --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/emulation" --tag win_amd64
       - name: Task 2, BROKEN control, the install root inside the tool environment, five times
         if: always()
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
           "$PY" -I .github/uv-probe/door.py --part cycle --broken --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-broken" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
       - name: Task 1, the C library that the wheel tag names, in containers (five rounds each)
-        if: always() && runner.os == 'Linux'
+        if: always() && env.ROUND15_STEPS == '1' && runner.os == 'Linux'
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
           bash .github/uv-probe/glibc.sh "$RUNNER_TEMP/glibc" "$target/release/goofi" "$(cat ../tag)" "$(cd ../uv && pwd)/${{ matrix.static }}/uv" .github/uv-probe/wheel.py
       - name: Task 6, the Python tier with a uv of each minor line (five rounds each)
-        if: always() && matrix.os == 'ubuntu-latest'
+        if: always() && env.ROUND15_STEPS == '1' && matrix.os == 'ubuntu-latest'
         run: bash .github/uv-probe/pytier.sh "$RUNNER_TEMP/pytier" "$UV"
       - name: Task 4, prepare the stand-in policy, the signed launcher and the wheels
-        if: always() && runner.os == 'Windows'
+        if: always() && env.ROUND15_STEPS == '1' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $target = (Resolve-Path $env:CARGO_TARGET_DIR).Path
@@ -126,25 +160,25 @@ jobs:
           Set-Content "$env:RUNNER_TEMP\policy-args.txt" ($pa -join "`n")
           powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage prepare @pa
       - name: Task 4, install both forms with no policy; signature status
-        if: always() && runner.os == 'Windows'
+        if: always() && env.ROUND15_STEPS == '1' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"
           powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage install @pa
       - name: Task 4, the stand-in in audit mode
-        if: always() && runner.os == 'Windows'
+        if: always() && env.ROUND15_STEPS == '1' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"
           powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage audit @pa
       - name: Task 4, the stand-in enforced, five runs of each start
-        if: always() && runner.os == 'Windows'
+        if: always() && env.ROUND15_STEPS == '1' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"
           powershell -ExecutionPolicy Bypass -File .github/uv-probe/policy.ps1 -Stage enforce @pa
       - name: Task 4, Microsoft's Smart App Control audit policy
-        if: always() && runner.os == 'Windows'
+        if: always() && env.ROUND15_STEPS == '1' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $pa = Get-Content "$env:RUNNER_TEMP\policy-args.txt"

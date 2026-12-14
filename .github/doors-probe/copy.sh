@@ -1,51 +1,43 @@
 #!/usr/bin/env bash
-# The update prototype for one job, as three copies beside the checkout:
+# The update prototype for one job, as four copies beside the checkout:
 #
-#   ../update-copy   the prototype with the round 14 change (update-r14.patch): the tested one
-#   ../update-base   the prototype before round 12: the round 11 protocol
-#   ../update-head   the prototype before round 11 (update.patch taken out)
+#   ../update-copy   the tree with the round 16 change (update-r16.patch): the tested one
+#   ../update-tree   the tree as it is: the code before round 16, for the rows of its defects
+#   ../update-base   the prototype before round 12: the round 11 protocol (commit f37fee5)
+#   ../update-head   the prototype before round 11 (commit d861065)
 #
-# A round patch is a change against the tree with the rounds before it in it. When the tree
-# already holds it (the lead merged it), it is taken out of the two older copies first, the
-# newest first, and it is not applied; if not, it goes on update-copy alone, the oldest first.
-# update-r14.patch: round 14 (the icon entry, Quit, the native message). update-r13.patch:
-# round 13. update-r12.patch: round 12. update.patch: round 11.
+# The tree holds rounds 11 to 15 (merged at 752c9fa, 4134ffe and 2f5a049). The two older forms
+# are the tree as it was at those commits, read from the history of the repository. When the
+# tree already holds update-r16.patch (the lead merged it), update-copy is the tree as it is.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 src=$here/../sac-probe/update
-for name in copy base head; do
+repo=$(cd "$here/../.." && pwd)
+for name in copy tree; do
 	rm -rf "../update-$name"
 	cp -R "$src" "../update-$name"
 	rm -rf "../update-$name/target" "../update-$name/keys"
 done
-# Take the patch of round $1 out of the two older copies if the tree holds it. The check runs
-# on update-base, which is the tree without the newer rounds at this point. Answers yes or no.
-held() {
-	local patch=$here/update-r$1.patch
-	if [ -f "$patch" ] && (cd ../update-base && git apply --check -R -p4 "$patch" 2>/dev/null); then
-		(cd ../update-base && git apply -R -p4 "$patch")
-		(cd ../update-head && git apply -R -p4 "$patch")
-		echo "round $1 patch: the tree holds it; taken out of update-base and update-head" >&2
-		echo yes
-	else
-		echo no
-	fi
-}
-held14=$(held 14)
-held13=$(held 13)
-held12=$(held 12)
-(cd ../update-head && git apply -R -p4 "$here/update.patch")
-echo "update-head: the round 11 patch is taken out"
-# The rounds that the tree does not hold go on update-copy, the oldest first.
-for round in 12 13 14; do
-	eval "held=\$held$round"
-	patch=$here/update-r$round.patch
-	[ "$held" = no ] && [ -f "$patch" ] || continue
-	if (cd ../update-copy && git apply --check -p4 "$patch" 2>/dev/null); then
-		(cd ../update-copy && git apply -p4 "$patch")
-		echo "round $round patch: applied to update-copy"
-	else
-		echo "round $round patch: it does not apply to the tree and the tree does not hold it" >&2
-		exit 1
-	fi
+base=f37fee58aa53f53fba18b79c617887b6974084ef
+head=d86106564646c195e38e87b025d0bef4786bd2d1
+git -C "$repo" cat-file -e "$base^{commit}" 2>/dev/null && git -C "$repo" cat-file -e "$head^{commit}" 2>/dev/null ||
+	git -C "$repo" fetch -q --depth=1 origin "$base" "$head"
+for pair in "base $base" "head $head"; do
+	set -- $pair
+	rm -rf "../update-$1" "../update-$1.x"
+	mkdir -p "../update-$1.x"
+	git -C "$repo" archive "$2" .github/sac-probe/update | tar -x -C "../update-$1.x"
+	mv "../update-$1.x/.github/sac-probe/update" "../update-$1"
+	rm -rf "../update-$1.x"
+	echo "update-$1: the tree of commit ${2:0:7}"
 done
+patch=$here/update-r16.patch
+if (cd ../update-copy && git apply --check -R -p4 "$patch" 2>/dev/null); then
+	echo "round 16 patch: the tree holds it; update-copy is the tree as it is"
+elif (cd ../update-copy && git apply --check -p4 "$patch" 2>/dev/null); then
+	(cd ../update-copy && git apply -p4 "$patch")
+	echo "round 16 patch: applied to update-copy"
+else
+	echo "round 16 patch: it does not apply to the tree and the tree does not hold it" >&2
+	exit 1
+fi
