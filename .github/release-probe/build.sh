@@ -127,6 +127,12 @@ case "$plat" in
     mac) link=(-C "link-arg=-Wl,-rpath,@executable_path/../../components/python-ft-$FT/lib") ;;
     win) link=() ;;
 esac
+# uv rewrites a tree's sysconfig for the place it installs it to; the tree was moved after that.
+say "ft sysconfig LIBDIR: $("$ftpy" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))'); base_prefix: $("$ftpy" -c 'import sys; print(sys.base_prefix)')"
+if [ "$plat" != win ]; then
+    # pyo3 takes the link directory from that sysconfig: the tree's own lib directory is added.
+    export RUSTFLAGS="-L native=$root/components/python-ft-$FT/lib"
+fi
 features=()
 if [ "$plat" = win ] && [ -z "${CPAL_ASIO_DIR:-}" ]; then
     features=(--no-default-features --features python)
