@@ -24,6 +24,21 @@ for dir in "$root" "$root/base"; do
         cp "$dir/target/release/"*.dll "$examples/" 2>/dev/null || true
     fi
 done
+# Job 151966577519: `python314t.dll => not found` for both, and no interpreter DLL staged in the
+# release profile directory. The interpreter's own DLL, from the Python installs (the tree's
+# runtime, uv's install directory), beside each example.
+for variant in base head; do
+    dir=$root; [ "$variant" = base ] && dir=$root/base
+    examples="$dir/target/release/examples"
+    [ -f "$examples/node_speed.exe" ] || continue
+    places=("$(runtime $variant)")
+    [ -n "${UV_PYTHON_INSTALL_DIR:-}" ] && places+=("$(cygpath -u "$UV_PYTHON_INSTALL_DIR" 2>/dev/null || echo "$UV_PYTHON_INSTALL_DIR")")
+    dlls=$(find "${places[@]}" -iname 'python3*t.dll' 2>/dev/null || true)
+    echo "$dlls" | head -3 | sed "s|^|interpreter $variant: |"
+    dll=$(echo "$dlls" | head -1)
+    [ -n "$dll" ] && cp "$dll" "$examples/"
+    ldd "$examples/node_speed.exe" 2>&1 | grep 'not found' | sed "s|^|still $variant: |" || true
+done
 for run in 1 2 3 4 5; do
     for variant in base head; do
         dir=$root; [ "$variant" = base ] && dir=$root/base
