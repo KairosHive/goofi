@@ -231,6 +231,22 @@ while IFS='|' read -r engine file row opts; do
     done
 done < <(rows)
 echo "build: libraries and objects in $(($(date +%s) - start)) s"
+# Which SDK each form was compiled against: today's libraries (cargo, the target dir tn) and the
+# runtime library of each arm. The file name holds cargo's hash of the crate and its flags.
+for arm in "${arms[@]}"; do
+    echo "sdk: $arm: $(cd "$w/$arm-sdk" && ls libgoofi_sdk-*.rlib libgoofi_core-*.rlib | tr '\n' ' ')"
+done
+echo "sdk: today's libraries: $(find "$w/tn" -name 'libgoofi_sdk-*.rlib' -o -name 'libgoofi_core-*.rlib' | sed 's#.*/##' | sort -u | tr '\n' ' ')"
+if [ "$part" = code ]; then
+    # The arm `libsdk` (code only, never timed): the objects compiled against the SDK of today's
+    # libraries, to see whether the SDK alone makes the node's code differ.
+    mkdir -p "$w/libsdk-sdk"
+    find "$w/tn" \( -name '*.rlib' -o -name "*.$ext" \) -type f -exec cp {} "$w/libsdk-sdk/" \;
+    while IFS='|' read -r engine file row opts; do
+        name="$(name_of "$engine" "$file")"
+        obj_build libsdk "$engine" "$file" "$name" "$w/libsdk-obj/$name"
+    done < <(rows)
+fi
 
 bench() {
     local arm="$1"
@@ -298,7 +314,7 @@ if [ "$part" = code ]; then
         py="$(command -v python3 || command -v python)"
         while IFS='|' read -r engine file label opts; do
             name="$(name_of "$engine" "$file")"
-            for arm in "${arms[@]}"; do
+            for arm in "${arms[@]}" libsdk; do
                 "$py" "$here/cmpcode.py" "$dump" "$w/lib/${pre}$name.$ext" "$w/$arm-obj/$name" -v 2>&1 | sed "s/^/NODECODE $arm $name | /"
             done
         done < <(rows)
