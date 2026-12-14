@@ -30,7 +30,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       # The fixture arms of the build profile and of the C runtime (see probe.sh).
-      SPEED_ARMS: inc same
+      SPEED_ARMS: inc same ntdll
     steps:
       - uses: actions/checkout@v7
       - name: The compiler of the study, the same on every runner

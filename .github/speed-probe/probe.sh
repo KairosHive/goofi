@@ -43,9 +43,11 @@ sysroot="$(rustc --print sysroot)"
 sysroot="$(cygpath -u "$sysroot" 2>/dev/null || echo "$sysroot")"
 echo "machine: $(uname -sm); $(rustc -V); cpus: $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-?}"); cpu: $( (grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2; sysctl -n machdep.cpu.brand_string 2>/dev/null; echo "${PROCESSOR_IDENTIFIER:-}") | head -1 | xargs)"
 
-# The arms. `base`: the tree as it is. `inc`: the same, with the runtime library and its SDK
-# built with `incremental = true`, the profile cargo gives the SDK in today's library (a fixture
-# of the cause of a row). `fix`: the tree with objnode.patch applied.
+# The arms, each a fixture of one cause. `base`: the tree as it is. `inc`: the runtime library
+# and its SDK built with `incremental = true` and 16 codegen units, the profile cargo gives the
+# SDK in today's library. `same`: `inc`, and on Windows the C runtime of today's library (the
+# DLL, not the static one) for the runtime library and the objects. `ntdll`: `base`, with the
+# memory functions of the runtime library from ntdll.dll. `fix`: the tree with objnode.patch.
 # arm: copy the loader tree, apply the patch (arm `fix`), build the runtime library and the SDK.
 arm_prepare() {
     local arm="$1" start profile='' rtcrt="$crt"
@@ -54,6 +56,9 @@ arm_prepare() {
 codegen-units = 16' ;;
         same) profile='incremental = true
 codegen-units = 16' rtcrt='' ;;
+        # Windows: the static C runtime, but memcpy, memmove and memset from ntdll.dll, a part of
+        # the system. LINK searches a library of its command line before the default libraries.
+        ntdll) rtcrt="$crt -C link-arg=ntdll.lib" ;;
     esac
     cp -R "$tree" "$w/$arm"
     rm -rf "$w/$arm/win/target" "$w/$arm/bench/target"
@@ -99,8 +104,12 @@ EOF
     # The proc-macro libraries beside them: rustc loads those to read the SDK.
     find "$w/$arm-trt" \( -name '*.rlib' -o -name "*.$ext" \) -type f ! -name "${pre}goofi_rt.$ext" -exec cp {} "$w/$arm-sdk/" \;
     echo "build: runtime $(wc -c <"$w/$arm-${pre}goofi_rt.$ext") bytes; SDK $(ls "$w/$arm-sdk" | wc -l | tr -d ' ') rlibs"
+    if [ $os = windows ]; then
+        # Which DLL gives the runtime library its memory functions.
+        "$dump" -p "$w/$arm-${pre}goofi_rt.$ext" 2>/dev/null | tr -d '\r' | awk '/DLL Name:/ {d=$3} /(^|[ \t])(memcpy|memmove|memset)$/ {print "build: runtime imports " $NF " from " d}'
+    fi
     # The bench program against this arm's loader: `inc` and `same` have the loader of `base`.
-    if [ "$arm" = inc ] || [ "$arm" = same ]; then
+    if [ "$arm" != base ] && [ "$arm" != fix ]; then
         return
     fi
     cp -R "$here/bench" "$w/$arm-bench"
@@ -194,8 +203,14 @@ obj_build() {
     [ $code = 0 ] || tail -5 "$out.log" | sed 's/^/    /'
 }
 
-# SPEED_ARMS: more arms beside `base` (`inc`, `same`).
-arms=(base ${SPEED_ARMS:-})
+rustup component add llvm-tools >/dev/null 2>&1
+dump="$(ls "$sysroot"/lib/rustlib/*/bin/llvm-objdump* 2>/dev/null | head -1)"
+# SPEED_ARMS: more arms beside `base` (`inc`, `same`, `ntdll`; `ntdll` on Windows only).
+arms=(base)
+for arm in ${SPEED_ARMS:-}; do
+    [ "$arm" = ntdll ] && [ $os != windows ] && continue
+    arms+=("$arm")
+done
 for arm in "${arms[@]}"; do arm_prepare "$arm"; done
 for arm in "${arms[@]}"; do
     if [ ! -s "$w/$arm-${pre}goofi_rt.$ext" ] || [ ! -x "$w/base-tb/release/speedbench" ]; then
@@ -219,7 +234,7 @@ echo "build: libraries and objects in $(($(date +%s) - start)) s"
 
 bench() {
     local arm="$1"
-    case "$arm" in inc | same) arm=base ;; esac
+    case "$arm" in inc | same | ntdll) arm=base ;; esac
     "$w/$arm-tb/release/speedbench" "${@:2}"
 }
 
@@ -245,8 +260,6 @@ if [ "$part" = rows ]; then
 fi
 
 if [ "$part" = code ]; then
-    rustup component add llvm-tools >/dev/null 2>&1
-    dump="$(ls "$sysroot"/lib/rustlib/*/bin/llvm-objdump* 2>/dev/null | head -1)"
     echo "code: llvm-objdump: ${dump:-none}"
     # The hot function is at <offset> from the base of the library that holds it: the file's own
     # address of it is that offset, plus the image base of a PE file. `obj-<arm>`: the copy of the
