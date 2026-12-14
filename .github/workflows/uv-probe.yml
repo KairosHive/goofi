@@ -9,7 +9,8 @@ name: uv probe
 # Round 16: the door cycle on Windows with uv's upgrade and uninstall while goofi serves, and its
 # BROKEN control (the form before round 16, the defect `program-held`); on Windows on Arm the x64
 # wheel with the interpreter that uv picks, its BROKEN control (`build-platform`) and what runs
-# emulated. The steps of round 15 that need no new run (the C library, the Python tier, the
+# emulated. On Windows the work folder is on the drive of the user's profile, as uv's default bin
+# folder is; one control step puts uv's bin on the runner's other drive. The steps of round 15 that need no new run (the C library, the Python tier, the
 # policies) are switched off by ROUND15_STEPS.
 #
 #   door    on each system: the wheel and what each installer puts where (door.py facts), the
@@ -104,45 +105,55 @@ jobs:
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
           "$PY" -I .github/uv-probe/tag.py "$target/release/goofi$EXE" | tee ../tag.txt
           tail -1 ../tag.txt >../tag
+      - name: The work folder, on Windows on the drive of the user's profile (the drive of the root)
+        run: |
+          case "$RUNNER_OS" in Windows) work="$USERPROFILE\\uvp" ;; *) work="$RUNNER_TEMP" ;; esac
+          echo "WORK=$work" >>"$GITHUB_ENV"
+          echo "work: $work; runner temp: $RUNNER_TEMP"
       - name: Task 1, what each installer puts where (five rounds of each form)
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/facts" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/facts" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
       - name: Task 1, with the interpreter that uv picks when nothing asks for one (Windows on Arm)
         if: always() && matrix.pyreq
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/facts-default" --tag "$(cat ../tag)"
+          "$PY" -I .github/uv-probe/door.py --part facts --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/facts-default" --tag "$(cat ../tag)"
       - name: Task 2, the door cycle, five times
         if: always()
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part cycle --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+          "$PY" -I .github/uv-probe/door.py --part cycle --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/cycle" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+      - name: Task 2, control, the same cycle with uv's bin on the runner's other drive, five times
+        if: always() && runner.os == 'Windows'
+        run: |
+          target=$(cd "$CARGO_TARGET_DIR" && pwd)
+          "$PY" -I .github/uv-probe/door.py --part cycle --other-drive --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-other-drive" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
       - name: Task 2, BROKEN control, the form before round 16 (the running launcher holds uv's file), five times
         if: always() && runner.os == 'Windows'
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part cycle --break program-held --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-held" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+          "$PY" -I .github/uv-probe/door.py --part cycle --break program-held --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/cycle-held" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
       - name: Task 3, Windows on Arm, the x64 wheel and the interpreter that uv picks, the door cycle five times
         if: always() && matrix.pyreq
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part cycle --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-x64" --tag win_amd64
+          "$PY" -I .github/uv-probe/door.py --part cycle --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/cycle-x64" --tag win_amd64
       - name: Task 3, BROKEN control, the x64 launcher asks for the release of its own build, five times
         if: always() && matrix.pyreq
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part cycle --break build-platform --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-x64-held" --tag win_amd64
+          "$PY" -I .github/uv-probe/door.py --part cycle --break build-platform --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/cycle-x64-held" --tag win_amd64
       - name: Task 3, what runs emulated, and for how long
         if: always() && matrix.pyreq
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part emulation --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/emulation" --tag win_amd64
+          "$PY" -I .github/uv-probe/door.py --part emulation --launcher "$X64" --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/emulation" --tag win_amd64
       - name: Task 2, BROKEN control, the install root inside the tool environment, five times
         if: always()
         run: |
           target=$(cd "$CARGO_TARGET_DIR" && pwd)
-          "$PY" -I .github/uv-probe/door.py --part cycle --broken --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$RUNNER_TEMP/cycle-broken" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
+          "$PY" -I .github/uv-probe/door.py --part cycle --broken --bins "$target/release" --key ../update-copy/keys/release.key --wheel-tool .github/uv-probe/wheel.py --uv "$UV" --work "$WORK/cycle-broken" --tag "$(cat ../tag)" ${PYREQ:+--python "$PYREQ"}
       - name: Task 1, the C library that the wheel tag names, in containers (five rounds each)
         if: always() && env.ROUND15_STEPS == '1' && runner.os == 'Linux'
         run: |

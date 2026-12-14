@@ -218,8 +218,16 @@ class World:
         return self.uv_('tool', 'install', f'goofi=={version}' if version else 'goofi', '--no-index', '--find-links', os.path.join(self.work, source), *self.python, *extra)
 
     def clean(self):
+        """Remove uv's tool and bin folders. A file of a process that just ended can stay held
+        for a moment on Windows, so try again for up to 20 s and say if a folder stays."""
         for d in [self.tools, self.bin]:
+            until = time.monotonic() + 20
             shutil.rmtree(d, ignore_errors=True)
+            while os.path.lexists(d) and time.monotonic() < until:
+                time.sleep(0.5)
+                shutil.rmtree(d, ignore_errors=True)
+            if os.path.lexists(d):
+                say(f'      | {d} stays after 20 s: {sorted(os.listdir(d))}')
 
     # ---- the file uv put in its bin folder ----
 
@@ -451,6 +459,8 @@ def cycle(w, broken):
     root = os.path.join(w.tools, 'goofi', 'goofi-root') if broken else home_root()
     env = dict(w.env, GOOFI_INSTALL_ROOT=root) if broken else w.env
     say(f'install root: {root}')
+    if WINDOWS:
+        say(f"drive of uv's bin folder: {os.path.splitdrive(w.bin)[0]}; drive of the install root: {os.path.splitdrive(root)[0]}")
 
     def held():
         versions = os.path.join(root, 'versions')
@@ -543,6 +553,10 @@ def cycle(w, broken):
     elif w.args.defect == 'program-held':
         # The form before round 16 on Windows: the running launcher holds the file in uv's bin.
         five(f'{label}, BROKEN(program-held)', round_, must=['upgrade while serving exit=1', 'uninstall while serving exit=2'])
+    elif w.args.other_drive:
+        # The measured limit of the round 16 form: a file moves on its own drive only, so with
+        # uv's bin on another drive than the install root the running launcher holds uv's file.
+        five(f"{label}, uv's bin on another drive than the root", round_, must=['upgrade while serving exit=1', 'uninstall while serving exit=2'])
     elif w.args.defect == 'build-platform':
         # The form before round 16 on Windows on Arm: the x64 launcher asks for the x64 release.
         five(f'{label}, BROKEN(build-platform)', round_, must=['install exit=0 tool=v1.0.0', 'first run serves ended(70)'])
@@ -654,6 +668,7 @@ def main():
     parser.add_argument('--broken', action='store_true')
     parser.add_argument('--python', help='the interpreter request for the tool environment, as uv spells it')
     parser.add_argument('--launcher', help='the launcher to pack in the wheel, if not the one in --bins')
+    parser.add_argument('--other-drive', action='store_true', help="the cycle expects the limit of uv's bin on another drive than the root (Windows)")
     parser.add_argument('--break', dest='defect', help='a defect to switch on in every goofi that this script starts')
     args = parser.parse_args()
     w = World(args)
