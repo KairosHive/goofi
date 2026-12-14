@@ -640,8 +640,7 @@ loader and of the install are merged. In work:
     runtime library. Next: the object build gives the node the same machine code as today's
     library, checked instruction by instruction; then the rows again; then what remains is
     the loader's.
-- The thread-local arena on macOS; the open macOS update row; the uv door made whole on
-  Windows.
+- The open macOS update row; the uv door made whole on Windows.
 
 Every feature against the design. An inventory of HEAD (`.github/study-pause/features-r16.md`,
 an agent report from the code; the lead checked its node counts: 85 `.rs`, 85 `.py`, 52
@@ -690,16 +689,24 @@ Loader and nodes:
   wrapped cargo, the device and GPU bundles, the bench. The driver does not run in the audit
   stages. When the loader moves into `goofi_build`, the situations of `goofi-tests` take its
   cases.
-- **The thread-local arena on macOS.** The first call of a node on a new thread costs 1.45 to
-  2.37 times the form before the arena, and grows with the arena size (agent report; cause
-  not shown). The GPU bundle fills the arena with one image in one test and with 49 in
-  another (read, 5 of 5 each; not explained), where Linux and Windows hold 170. An image out
-  of reach gets the relocation text and not the one no-room text. Next: the cause of each by
-  a fixture, then one number and one text on every system.
-- **The call model past a full arena is a run-time cost** (the numbers are under "A full arena
-  is not a refusal"). Next: say how many shipped nodes take a place and how many node kinds
-  must stay at once to meet it; then a form of the fast places that no realistic patch
-  exhausts, or the proof that none exists.
+- **The thread-local arena, round 16** (merged; the policy run of the merge is to read).
+  - macOS copied the whole arena at a thread's first access. It now copies the bytes of the
+    places in use. Agent report: the first call on a new thread reads 0.83 to 0.88 (Intel Mac)
+    and 0.64 to 0.77 (Arm Mac) of round 15, and 0.97 to 1.22 of the form before the arena,
+    inside the noise of the hosted Macs; 1 to 3 % is not excluded.
+  - A free run at the end of the arena was joined whole, so one GPU image could fill it. It
+    is now joined as far as the image needs (read by the lead: the Intel Mac keeps 42 GPU
+    images after 170 tokio images returned, 5 of 5; 1 before). A GPU image takes 320 bytes on
+    macOS and 48 on Linux, by the thread parker of `parking_lot_core` (agent, from source).
+  - One no-room text on every system, also for a runtime name out of reach.
+  - The call model past a full arena stays a run-time cost for such an image. The agent's
+    argument that no form avoids every trade: Linux and Windows give no step between a
+    thread's start and its first access but a call in the access, and a larger arena costs
+    every thread its size (Linux x64: 42 KiB resident at 16 KiB, 1045 KiB at 1 MiB). Not
+    shown by a build: how many shipped nodes take a place at all (the agent found none).
+  - Seen once, a defect until shown otherwise: `holds.start-fails-running` on Linux x64 read
+    "mapped 1, held 0" in 1 of 5 runs. Hypothesis: the case reads the count before the unmap.
+  - Not read: the Arm Mac jobs of the round (queued for hours).
 - **The hold rule, not tested.** The race check (ThreadSanitizer) is an agent report, Linux x64
   only. Under a Windows shadow stack on x64 (the process policy printed `0x105`, and `0x115`
   in strict mode) three hold cases pass 5 of 5 in each shadow stack stage: a thread that
