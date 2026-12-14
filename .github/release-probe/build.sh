@@ -147,10 +147,20 @@ if [ "$plat" = win ] && [ -z "${CPAL_ASIO_DIR:-}" ]; then
     say "no ASIO SDK on this runner: the program is built without the asio feature"
 fi
 # `${a[@]+"${a[@]}"}`: an empty array under `set -u` in the bash 3 of macOS.
-if ! cargo rustc --release -p goofi-cli --bin goofi ${features[@]+"${features[@]}"} -- ${link[@]+"${link[@]}"} >"$work/build.log" 2>&1; then
-    grep -nE '^error|error(\[|:)|fatal error|panicked' "$work/build.log" | head -30
-    tail -40 "$work/build.log"
-    exit 1
+build() { cargo rustc --release -p goofi-cli --bin goofi ${features[@]+"${features[@]}"} -- ${link[@]+"${link[@]}"} >"$work/build.log" 2>&1; }
+failed() { grep -nE '^error|error(\[|:)|fatal error|panicked' "$work/build.log" | head -30; }
+if ! build; then
+    failed
+    # asio-sys alone: the program is built again without the asio feature, and says so.
+    if [ "$plat" = win ] && [ ${#features[@]} -eq 0 ] && grep -q 'custom build command for `asio-sys' "$work/build.log" \
+        && ! grep -q 'custom build command for `goofi-' "$work/build.log"; then
+        say "ASIO: asio-sys does not build on this runner (above); the program is built without the asio feature"
+        features=(--no-default-features --features python)
+        if ! build; then failed; tail -40 "$work/build.log"; exit 1; fi
+    else
+        tail -40 "$work/build.log"
+        exit 1
+    fi
 fi
 grep -vE '^\s+(Compiling|Downloaded|Downloading|Fresh) ' "$work/build.log" | tail -20
 if grep -n '^warning' "$work/build.log"; then say 'the release build has warnings'; fi
