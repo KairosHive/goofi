@@ -189,7 +189,7 @@ switch ($Stage) {
         $text = (& $signtool sign /q /fd SHA256 /sha1 $cert.Thumbprint $f 2>&1 | Out-String).Trim()
         $code = $LASTEXITCODE
         $text = $text -replace '\s+', ' '
-        if ($code -ne 0) { $failed++; Say "UNSIGNED $f :: exit=$code :: $($text.Substring(0, [Math]::Min(300, $text.Length)))" }
+        if ($code -ne 0) { $failed++; Say "UNSIGNED $f :: exit=$code :: $($text.Substring(0, [Math]::Min(900, $text.Length)))" }
     }
     $after = $files | ForEach-Object { [string](Get-AuthenticodeSignature $_.FullName).Status } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
     Say "signed: $($bare.Count) with no signature before, $($vendor.Count) beside a vendor's; failed signtool calls: $failed; now: $($after -join ', '); time $([int]((Get-Date) - $t0).TotalSeconds) s"

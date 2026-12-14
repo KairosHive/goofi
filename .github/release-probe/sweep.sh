@@ -39,6 +39,11 @@ for run in 1 2 3 4 5; do
     done
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
+    # What of the install still runs once the program has ended, and whether the session answers.
+    left="$(ps -eo pid=,ppid=,args= | grep -F "$root" | grep -v grep | cut -c1-200)"
+    after="$(user "$prog" session status 2>&1 | sed -n 's/.*"instance_id": *"\([^"]*\)".*/\1/p' | head -1)"
+    printf 'SWEEP-AFTER run=%s program ended; session status names: %s; processes of the install left: %s\n' "$run" "${after:-none}" "$(printf '%s' "${left:-none}" | tr '\n' ';')"
+    if [ "$answered" = no ]; then printf 'SWEEP-LOG run=%s :: %s\n' "$run" "$(tail -6 "$work/sweep-$run.log" | tr '\n' ' ')"; fi
     printf 'SWEEP run=%s answered=%s stale-answers=%s versions/probe=%s components/probe=%s runtime root holds: %s\n' "$run" "$answered" "$stale" \
         "$([ -d "$rt/versions/probe" ] && echo kept || echo REMOVED)" "$([ -d "$rt/components/probe" ] && echo kept || echo REMOVED)" \
         "$(ls "$rt" | tr '\n' ' ')"
