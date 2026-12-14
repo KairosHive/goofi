@@ -1,0 +1,207 @@
+name: Release probe
+
+# A study, not a gate: the real goofi in the form a release has. CI builds it, with the frontend
+# embedded and its component trees (uv, the two interpreters with the bundles' packages), and
+# places it in the installed layout (`versions/<v>`, `components/<name>-<v>`). Then it starts it
+# as a user who never ran goofi: a new profile, a PATH that holds the system alone. Pass lines,
+# five runs each (check.mjs): a headless start that answers `session status`, shader nodes that
+# render a frame, a node on each Python tier with a package that has native code, a recording,
+# the frontend in the runner's browser, the audio engine on the `browser` clock. Windows runs them
+# under the Smart App Control stand-in of .github/sac-probe (every file signed by its test
+# signer); macOS with the hardened runtime, per entitlement. Linux also starts the program in five
+# distributions, and runs goofi's browser suite against the installed program.
+#
+# goofi.patch is the change of goofi's code that the layout needs; it is applied in the job only.
+# Removed when the study ends; its findings go into roadmap/distribution.md.
+on:
+  push:
+    branches: ['claude/affectionate-albattani-giwcir']
+    paths: ['.github/release-probe/**', '.github/workflows/release-probe.yml']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Room on the disk, the build's system packages, the GPU driver of the runs
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/rp && sudo chown "$(id -u):$(id -g)" /mnt/rp
+          df -h / /mnt | tail -2
+          # Build only: the audio hosts link these. The runs below need lavapipe, a CPU Vulkan
+          # driver, as a machine needs a GPU driver.
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libasound2-dev libjack-jackd2-dev mesa-vulkan-drivers
+          echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+          echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=/mnt/rp/target" >> "$GITHUB_ENV"
+          echo "RP_ROOT=/mnt/rp/u/.local/lib/goofi" >> "$GITHUB_ENV"
+      - name: Build the release form and place it in the installed layout
+        run: bash .github/release-probe/build.sh "$RP_ROOT" /mnt/rp/work
+      - name: The probe's own packages (the browser is the runner's)
+        run: npm install --no-fund --no-audit --loglevel=error
+        working-directory: .github/release-probe
+      - name: Pass lines, five runs, a new profile each
+        run: node .github/release-probe/check.mjs
+        env:
+          RP_LABEL: linux
+          RP_BROWSER: chrome
+          RP_WORK: /mnt/rp/check
+      - name: Does a start remove folders beside the version tree in the runtime root? (five runs)
+        if: always()
+        run: bash .github/release-probe/sweep.sh "$RP_ROOT" /mnt/rp/sweep
+      - name: goofi's browser suite against the installed program, PATH without the build tools
+        if: always()
+        run: |
+          cd tests/e2e
+          npm install --no-fund --no-audit --loglevel=error
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= npx playwright install chromium
+          mkdir -p /mnt/rp/nodeonly && ln -sf "$(command -v node)" /mnt/rp/nodeonly/node
+          prog="$(ls -d "$RP_ROOT"/versions/*/goofi)"
+          status=0
+          PATH=/mnt/rp/nodeonly:/usr/bin:/bin GOOFI_E2E_BIN="$prog" GOOFI_E2E_WORKERS=4 node node_modules/@playwright/test/cli.js test --reporter=list || status=$?
+          echo "browser suite exit=$status"
+          PATH=/mnt/rp/nodeonly:/usr/bin:/bin GOOFI_E2E_BIN="$prog" node node_modules/@playwright/test/cli.js test --config playwright.plugins.config.ts --reporter=list || echo "plugin suite exit=$?"
+          exit $status
+      - name: Five distributions, no development package
+        if: always()
+        run: bash .github/release-probe/distros.sh "$RP_ROOT" /mnt/rp/distros
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - if: matrix.os == 'windows-2025'
+        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: The cache of compiled crates, the ASIO SDK where libclang is
+        run: |
+          if [ "${{ matrix.os }}" = windows-2025 ]; then
+            echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+            echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
+          fi
+          echo "RP_ROOT=$(cygpath -m "$RUNNER_TEMP")/u/AppData/Local/Programs/goofi" >> "$GITHUB_ENV"
+          if [ -f 'C:/Program Files/LLVM/bin/libclang.dll' ]; then
+            echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+            mkdir -p "$RUNNER_TEMP/asio" && cd "$RUNNER_TEMP/asio"
+            curl -sSL -A 'Mozilla/5.0' -o asio_sdk.zip https://www.steinberg.net/asiosdk
+            7z x -y asio_sdk.zip > /dev/null
+            header=$(find . -type f -name asio.h -path '*common*' | head -1)
+            if [ -n "$header" ]; then
+              echo "CPAL_ASIO_DIR=$(cygpath -w "$(cd "$(dirname "$(dirname "$header")")" && pwd)")" >> "$GITHUB_ENV"
+            fi
+          else
+            echo 'no libclang on this runner'
+          fi
+      - name: Build the release form and place it in the installed layout
+        run: bash .github/release-probe/build.sh "$RP_ROOT" "$RUNNER_TEMP/rp-work"
+      - name: The probe's own packages (the browser is the runner's)
+        run: npm install --no-fund --no-audit --loglevel=error
+        working-directory: .github/release-probe
+      - name: Pass lines with no policy, one run
+        run: node .github/release-probe/check.mjs
+        env:
+          RP_LABEL: no-policy
+          RP_RUNS: 1
+          RP_BROWSER: msedge
+      - name: goofi's browser suite against the installed program, PATH without the build tools
+        if: always() && matrix.os == 'windows-2025'
+        run: |
+          cd tests/e2e
+          npm install --no-fund --no-audit --loglevel=error
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= npx playwright install chromium
+          mkdir -p "$RUNNER_TEMP/nodeonly" && cp "$(command -v node)" "$RUNNER_TEMP/nodeonly/"
+          prog="$(ls -d "$RP_ROOT"/versions/*/goofi.exe)"
+          status=0
+          PATH="$(cygpath -u "$RUNNER_TEMP")/nodeonly:/c/Windows/System32:/c/Windows" GOOFI_E2E_BIN="$prog" GOOFI_E2E_WORKERS=4 node node_modules/@playwright/test/cli.js test --reporter=list || status=$?
+          echo "browser suite exit=$status"
+          PATH="$(cygpath -u "$RUNNER_TEMP")/nodeonly:/c/Windows/System32:/c/Windows" GOOFI_E2E_BIN="$prog" node node_modules/@playwright/test/cli.js test --config playwright.plugins.config.ts --reporter=list || echo "plugin suite exit=$?"
+          exit $status
+      - name: Sign every file with the test signer
+        if: always()
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage sign -Root $env:RP_ROOT
+      - name: The stand-in policy
+        if: always()
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage prepare -Root $env:RP_ROOT
+      - name: Audit, one run of the pass lines
+        if: always()
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage audit -Root $env:RP_ROOT
+      - name: Enforced, five runs of the pass lines
+        if: always()
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .github/release-probe/policy.ps1 -Stage enforce -Root $env:RP_ROOT
+
+  # A macOS job that waits beside the CI's macOS job of the same push gets no runner (sac-probe,
+  # runs 7 to 9). This job ends when the CI run of this commit has ended.
+  mac-turn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the CI run of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 30
+          for _ in $(seq 1 160); do
+            left=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=${{ github.sha }}&per_page=30" --jq '[.workflow_runs[] | select(.name == "CI" and .status != "completed")] | length')
+            echo "CI runs of this commit not yet ended: $left"
+            if [ "$left" = 0 ]; then exit 0; fi
+            sleep 15
+          done
+
+  mac:
+    needs: mac-turn
+    if: always()
+    runs-on: macos-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: The cache of compiled crates
+        run: |
+          echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
+          echo 'SCCACHE_GHA_ENABLED=true' >> "$GITHUB_ENV"
+          echo "RP_ROOT=$RUNNER_TEMP/u/Library/Application Support/goofi-install" >> "$GITHUB_ENV"
+          df -h / | tail -1
+      - name: Build the release form and place it in the installed layout
+        run: bash .github/release-probe/build.sh "$RP_ROOT" "$RUNNER_TEMP/rp-work"
+      - name: The probe's own packages (the browser is the runner's)
+        run: npm install --no-fund --no-audit --loglevel=error
+        working-directory: .github/release-probe
+      - name: Does a start remove folders beside the version tree in the runtime root? (five runs)
+        run: bash .github/release-probe/sweep.sh "$RP_ROOT" "$RUNNER_TEMP/rp-sweep"
+      - name: The hardened runtime, per entitlement; pass lines, five runs each
+        if: always()
+        run: bash .github/release-probe/mac.sh "$RP_ROOT"

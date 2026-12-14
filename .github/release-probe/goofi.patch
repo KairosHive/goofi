@@ -1,0 +1,135 @@
+diff -ruN a/backend/goofi-cli/src/main.rs b/backend/goofi-cli/src/main.rs
+--- a/backend/goofi-cli/src/main.rs	2026-12-14 15:54:35.448987285 +0000
++++ b/backend/goofi-cli/src/main.rs	2026-12-14 15:55:03.033601336 +0000
+@@ -659,8 +659,11 @@
+     for path in &gil_only {
+         say(&format!("      {}", path.display()));
+     }
++    // With no terminal to approve an install, the start goes on: the scan names each node whose
++    // imports fail, and the rest of the library runs.
+     if !std::io::stdin().is_terminal() {
+-        return Err(format!("required Python packages are missing and no terminal can approve installation; {}", goofi_init::RUN_ME));
++        say("    No terminal can approve an install: the nodes that need these packages stay unavailable.");
++        return Ok(());
+     }
+     let mut answer = String::new();
+     goofi_init::screen::suspend(|| {
+diff -ruN a/backend/goofi-init/src/python.rs b/backend/goofi-init/src/python.rs
+--- a/backend/goofi-init/src/python.rs	2026-12-14 15:54:35.476987286 +0000
++++ b/backend/goofi-init/src/python.rs	2026-12-14 15:55:03.029492689 +0000
+@@ -8,11 +8,8 @@
+ use goofi_supervisor::progress;
+ use sha2::{Digest, Sha256};
+ 
+-/// The free-threaded interpreter, in uv's spelling: the embedded one, and the in-process tier.
+-pub const PYTHON_FT: &str = "3.14.6t";
+-
+-/// The GIL interpreter the subprocess tier runs on, for packages with no free-threaded wheel.
+-pub const PYTHON_GIL: &str = "3.12.13";
++/// The pinned interpreters: the layout names them, for a release's components as for these venvs.
++pub use goofi_supervisor::layout::{PYTHON_FT, PYTHON_GIL};
+ 
+ /// `uv` with the runtime's own cache and Python installs, before the caller's arguments. The
+ /// listing a dry run parses must be plain, so colour is off; the caller's config is not read.
+diff -ruN a/backend/goofi-supervisor/src/layout.rs b/backend/goofi-supervisor/src/layout.rs
+--- a/backend/goofi-supervisor/src/layout.rs	2026-12-14 15:54:35.420987284 +0000
++++ b/backend/goofi-supervisor/src/layout.rs	2026-12-14 15:54:52.552987897 +0000
+@@ -114,6 +114,29 @@
+     }
+ }
+ 
++/// The free-threaded interpreter, in uv's spelling: the embedded one, and the in-process tier.
++pub const PYTHON_FT: &str = "3.14.6t";
++
++/// The GIL interpreter the subprocess tier runs on, for packages with no free-threaded wheel.
++pub const PYTHON_GIL: &str = "3.12.13";
++
++/// The uv a release ships as its component.
++pub const UV: &str = "0.11.32";
++
++/// The install root of a released goofi, which runs from `<root>/versions/<version>/`; none for
++/// a development build.
++pub fn install_root() -> Option<PathBuf> {
++    let exe = std::env::current_exe().ok()?;
++    let versions = exe.parent()?.parent()?;
++    (versions.file_name()? == "versions").then(|| versions.parent().map(Path::to_path_buf))?
++}
++
++/// A component of the install, `<root>/components/<name>-<version>`, where it is present.
++pub fn component(name: &str, version: &str) -> Option<PathBuf> {
++    let dir = install_root()?.join("components").join(format!("{name}-{version}"));
++    dir.is_dir().then_some(dir)
++}
++
+ /// The runtime this process uses: `$GOOFI_RUNTIME`, else the platform's data directory.
+ pub fn runtime() -> Runtime {
+     let root = env_path(RUNTIME_ENV).unwrap_or_else(|| data_dir().join("goofi"));
+@@ -122,7 +145,8 @@
+     Runtime { root: std::path::absolute(&root).unwrap_or(root) }
+ }
+ 
+-/// A program goofi runs, found on PATH: a development build asks the machine for its tools.
++/// A program goofi runs: a component of the install, else found on PATH, as a development build
++/// asks the machine for its tools.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Tool {
+     Cargo,
+@@ -139,7 +163,7 @@
+         // bare name on PATH may not resolve to.
+         Tool::Cargo => std::env::var_os("CARGO").map(PathBuf::from).unwrap_or_else(|| "cargo".into()),
+         Tool::Rustc => "rustc".into(),
+-        Tool::Uv => "uv".into(),
++        Tool::Uv => component("uv", UV).map(|dir| dir.join(format!("uv{}", std::env::consts::EXE_SUFFIX))).unwrap_or_else(|| "uv".into()),
+         Tool::Npm if cfg!(windows) => "npm.cmd".into(),
+         Tool::Npm => "npm".into(),
+         Tool::Ffmpeg => "ffmpeg".into(),
+@@ -168,14 +192,16 @@
+         self.root.join(VERSION)
+     }
+ 
+-    /// The free-threaded venv the embedded interpreter is linked against, and the probe runs on.
++    /// The free-threaded environment the embedded interpreter is linked against, and the probe
++    /// runs on: the install's interpreter component, else this version's venv.
+     pub fn python_ft(&self) -> PathBuf {
+-        self.versioned().join("python").join("ft")
++        component("python-ft", PYTHON_FT).unwrap_or_else(|| self.versioned().join("python").join("ft"))
+     }
+ 
+-    /// The GIL venv the subprocess tier runs on: for packages that are not free-threading-safe.
++    /// The GIL environment the subprocess tier runs on: for packages that are not
++    /// free-threading-safe. The install's interpreter component, else this version's venv.
+     pub fn python_gil(&self) -> PathBuf {
+-        self.versioned().join("python").join("gil")
++        component("python-gil", PYTHON_GIL).unwrap_or_else(|| self.versioned().join("python").join("gil"))
+     }
+ 
+     /// The extracted SDK, the generated crates, one shared cargo target, every artifact, the
+@@ -201,10 +227,11 @@
+     }
+ }
+ 
+-/// Where a venv keeps its interpreter, asked by presence rather than by platform. UNRESOLVED:
+-/// on unix that symlink points at the base install, which has no `goofi` wheel.
++/// Where an environment keeps its interpreter, asked by presence rather than by platform: a
++/// venv's, or an interpreter tree's own, which on Windows is at its root. UNRESOLVED: on unix a
++/// venv's symlink points at the base install, which has no `goofi` wheel.
+ pub fn venv_python(venv: &Path) -> Option<PathBuf> {
+-    ["bin/python", "Scripts/python.exe"].into_iter().map(|rel| venv.join(rel)).find(|p| p.is_file())
++    ["bin/python", "Scripts/python.exe", "python.exe"].into_iter().map(|rel| venv.join(rel)).find(|p| p.is_file())
+ }
+ 
+ /// A venv's `site-packages`, which the embedded interpreter must be handed. The Python version is
+@@ -226,9 +253,11 @@
+ }
+ 
+ /// The home of the embedded interpreter: `PYTHONHOME` where the user set it, else the base
+-/// install of the free-threaded venv.
++/// install of the free-threaded venv, else the install's interpreter component itself.
+ pub fn python_home() -> Option<PathBuf> {
+-    env_path("PYTHONHOME").or_else(|| venv_prefix(&runtime().python_ft()))
++    env_path("PYTHONHOME")
++        .or_else(|| venv_prefix(&runtime().python_ft()))
++        .or_else(|| component("python-ft", PYTHON_FT))
+ }
+ 
+ /// The base install a venv runs from — its `PYTHONHOME` — read from `pyvenv.cfg`, whose `home`

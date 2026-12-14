@@ -1,0 +1,9 @@
+{
+	"name": "goofi-release-probe",
+	"private": true,
+	"description": "The pass lines of the release form of goofi; the browser is the runner's own.",
+	"type": "module",
+	"dependencies": {
+		"playwright": "^1.62.1"
+	}
+}
