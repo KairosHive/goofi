@@ -1,6 +1,6 @@
 <!-- A state's box on the machine canvas: its name, a flag per playhead that starts in it, what it
      sets, and its facts as icons. Its settings are the score's. Its rim is the one connection handle, an even band laid over the
-     content: a drag from it draws a transition, a drag from the name moves the box. The pointer on it lights its
+     content and a lip past the border: a drag from it draws a transition, a drag from the name moves the box. The pointer on it lights its
      column in the score, and the score's column lights it. Its menu wires a selected group. -->
 <script lang="ts">
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
@@ -118,36 +118,49 @@
 		border-radius: var(--radius-md);
 		font-size: var(--fs-small);
 	}
-	/* The handle is the card's rim, over the content: a frame `--band` deep on every side, cut out
-	   of a box that covers the card and its border. It fades inward and ends where the band ends. */
+	/* The handle is the card's rim, over the content: a frame `--band` deep inside every side and
+	   `--out` past the border, cut out of a box that covers both. `--reach` is its whole depth. */
 	.card {
-		--band: var(--space-6);
+		--band: var(--space-7);
+		--out: var(--space-3);
+		--reach: calc(var(--band) + var(--out) + 1px);
 		--rim: color-mix(in srgb, var(--text) 9%, transparent);
+		--lip: transparent;
 	}
 	.card :global(.port) {
 		position: absolute;
 		z-index: 2;
-		inset: -1px;
+		inset: calc(-1px - var(--out));
 		width: auto;
 		height: auto;
 		min-width: 0;
 		min-height: 0;
 		transform: none;
 		border: none;
-		border-radius: var(--radius-md);
+		border-radius: calc(var(--radius-md) + var(--out));
 		background: transparent;
 		cursor: crosshair;
-		clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, var(--band) var(--band), var(--band) calc(100% - var(--band)), calc(100% - var(--band)) calc(100% - var(--band)), calc(100% - var(--band)) var(--band), var(--band) var(--band));
-		/* A raised edge: light from above, shade below, and the fade over the band. */
+		clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, var(--reach) var(--reach), var(--reach) calc(100% - var(--reach)), calc(100% - var(--reach)) calc(100% - var(--reach)), calc(100% - var(--reach)) var(--reach), var(--reach) var(--reach));
+	}
+	/* A raised edge on the card's own border: light from above, shade below, the fade over the
+	   band, and the lip past the border. */
+	.card :global(.port::before) {
+		content: '';
+		position: absolute;
+		inset: var(--out);
+		border-radius: var(--radius-md);
+		pointer-events: none;
 		box-shadow:
 			inset 0 1px 0 color-mix(in srgb, var(--text) 14%, transparent),
 			inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-			inset 0 0 calc(var(--band) / 2) calc(var(--band) / 2) var(--rim);
+			inset 0 0 calc(var(--band) / 2) calc(var(--band) / 2) var(--rim),
+			0 0 0 var(--out) var(--lip);
 		transition: box-shadow var(--dur-slow) var(--ease);
 	}
-	/* The pointer in the band lights the whole of it. */
+	/* The pointer in the rim lights the whole of it, the lip past the border included. */
 	.card :global(.port:hover) {
 		--rim: var(--accent-muted);
+		--lip: color-mix(in srgb, var(--accent-muted) 55%, transparent);
 	}
 	/* While a cable is in flight every box is a target, whole: the pointer on a box IS its handle,
 	   so the box lights exactly where the cable snaps. */
@@ -242,10 +255,11 @@
 	.muted {
 		color: var(--text-muted);
 	}
-	/* A finger needs a wider band to start a transition from. */
+	/* A finger needs a wider rim to start a transition from. */
 	@media (hover: none) and (pointer: coarse) {
 		.card {
-			--band: var(--space-7);
+			--band: calc(var(--space-7) + var(--space-2));
+			--out: var(--space-4);
 		}
 		.body {
 			margin: var(--space-7);

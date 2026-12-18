@@ -1,7 +1,7 @@
 /** The machine as the panel and the inspector read it: a state's decision and the transitions out
  * of it in the order the manager picks among them, the shares of a `random` draw linked so they
  * sum to one, a transition's label, and an edit of several states as one step. */
-import type { Decision, State } from '$lib/api/generated';
+import type { Decision, Edge, State } from '$lib/api/generated';
 import type { MachineView } from '$lib/crdt/graphDoc';
 import type { IconName } from '$lib/ui/icons';
 import { graph, type MachineOp } from '$lib/stores/graph.svelte';
@@ -9,6 +9,7 @@ import { history } from '$lib/stores/history.svelte';
 import { notify } from '$lib/stores/notify.svelte';
 import { variableFrame, variableValue } from '$lib/stores/variableValues.svelte';
 import { CARD_H, dotColor } from './layout';
+import { boundsOf, seconds } from './span';
 
 /** What the canvas hands the score: the selected states, lit as columns, and the selected
  * transitions. The settings of each, and of every transition of a selected state, are open under the score's rows. */
@@ -20,16 +21,26 @@ export const DECISIONS: { id: Decision; label: string; icon: IconName; title: st
 	{ id: 'expression', label: 'expr', icon: 'square-function', title: 'Each interval, the index an expression gives; a negative one waits' }
 ];
 
+/** When a condition takes its transition, as the transition's form offers it. */
+export const EDGES: { id: Edge; label: string; title: string }[] = [
+	{ id: 'rising', label: 'rise', title: 'Taken at the instant the condition turns true' },
+	{ id: 'falling', label: 'fall', title: 'Taken at the instant the condition turns false' },
+	{ id: 'change', label: 'change', title: 'Taken at the instant the condition turns, either way' },
+	{ id: 'level', label: 'while', title: 'Taken at every instant the machine settles while the condition is true, the arrival included' }
+];
+
 /** How often a state decides, in the fewest words: its interval, or what stands in for one. */
 export function beat(s: State): string {
-	return s.interval_expression ? 'ƒ' : s.interval < 0 ? 'never' : s.interval === 0 ? 'once' : `${s.interval.toFixed(2)}s`;
+	const [lo, hi] = boundsOf(s.interval);
+	return s.interval_expression ? 'ƒ' : lo < 0 ? 'never' : hi === 0 ? 'once' : seconds(s.interval, (v) => v.toFixed(2));
 }
 
-/** The ids of the transitions out of `state`, in authored order: `*` ones included. */
+/** The ids of the transitions out of `state`, `*` ones included, in the order a decision counts
+ * them: the state's own `order` first, then every other as it was made. */
 export function outgoing(m: MachineView, state: string): string[] {
-	return Object.entries(m.transitions)
-		.filter(([, t]) => t.from === state || t.from === '*')
-		.map(([id]) => id);
+	const leaves = (id: string): boolean => m.transitions[id]?.from === state || m.transitions[id]?.from === '*';
+	const first = (m.states[state]?.order ?? []).filter(leaves);
+	return [...first, ...Object.keys(m.transitions).filter((id) => leaves(id) && !first.includes(id))];
 }
 
 /** The draw's shares, the wait first then each transition out: the weights over their total, all
@@ -83,7 +94,7 @@ export function summary(m: MachineView, id: string): string {
 	const out = outgoing(m, t.from);
 	const k = out.indexOf(id);
 	const part = !s ? '' : s.mode === 'sequence' ? `#${k + 1}` : s.mode === 'expression' ? `[${k}]` : `${Math.round(shares(s, out)[k + 1] * 100)}%`;
-	return part + (t.duration > 0 ? ` ${t.duration}s` : '');
+	return part + (boundsOf(t.duration)[1] > 0 ? ` ${seconds(t.duration)}` : '');
 }
 
 /** `patch` into each of the states `ids`, as ONE undo step. */
@@ -197,8 +208,8 @@ export function fragmentOf(m: MachineView, states: string[]): Fragment {
 	const named = <T>(by: Record<string, T> = {}): Record<string, T> => Object.fromEntries(Object.entries(by).map(([a, v]) => [m.attributes[a]?.name ?? a, v]));
 	return {
 		kind: 'goofi-machine',
-		states: Object.fromEntries(states.map((s) => [s, { ...m.states[s], values: named(m.states[s].values), envelopes: named(m.states[s].envelopes) }])),
-		transitions: Object.values(m.transitions).filter((t) => set.has(t.from) && set.has(t.to))
+		states: Object.fromEntries(states.map((s) => [s, { ...m.states[s], values: named(m.states[s].values), envelopes: named(m.states[s].envelopes), exit_values: named(m.states[s].exit_values) }])),
+		transitions: Object.values(m.transitions).filter((t) => set.has(t.from) && set.has(t.to)).map((t) => ({ ...t, values: named(t.values) }))
 	};
 }
 
@@ -213,18 +224,18 @@ export function parseFragment(text: string): Fragment | null {
 
 /** The fragment into `machine` as ONE step, each state `offset` from where it was copied, named
  * by the manager and set on this machine's attributes of the same names, the transitions among
- * them rewired to the new ids; the shares of a draw are left to its new transitions. Answers the new ids. */
+ * them rewired to the new ids; a draw's shares and order are left to its new transitions. Answers the new ids. */
 export async function pasteFragment(machine: string, f: Fragment, offset: [number, number]): Promise<string[]> {
 	const g = graph();
 	const renamed = new Map<string, string>();
 	await history().attempt('Paste states', async (step) => {
 		for (const [old, s] of Object.entries(f.states)) {
-			const r = await g.op<{ id: string }>('machine state add', { machine, pos: [s.pos[0] + offset[0], s.pos[1] + offset[1]], values: s.values ?? {}, envelopes: s.envelopes ?? {} }, step);
+			const r = await g.op<{ id: string }>('machine state add', { machine, pos: [s.pos[0] + offset[0], s.pos[1] + offset[1]], values: s.values ?? {}, envelopes: s.envelopes ?? {}, exit_values: s.exit_values ?? {} }, step);
 			renamed.set(old, r.id);
 			await g.op('machine state edit', { machine, name: r.id, interval: s.interval, interval_expression: s.interval_expression ?? '', mode: s.mode, noop: s.noop, expression: s.expression }, step);
 		}
 		for (const t of f.transitions) {
-			await g.op('machine transition add', { machine, from: renamed.get(t.from), to: renamed.get(t.to), condition: t.condition ?? '', duration: t.duration }, step);
+			await g.op('machine transition add', { machine, from: renamed.get(t.from), to: renamed.get(t.to), condition: t.condition ?? '', edge: t.edge, duration: t.duration, values: t.values ?? {}, internal: t.internal }, step);
 		}
 	}, 'Paste');
 	return [...renamed.values()];

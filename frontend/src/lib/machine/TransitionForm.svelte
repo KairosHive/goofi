@@ -1,7 +1,8 @@
 <!-- One transition's settings, a column of the score's transition settings: the states it joins,
-     the buttons that fire it by hand and delete it, the condition that takes it on its own, how
-     long the move takes, and its share of its state's draw. Each attribute eases by its own
-     curve. It is four rows on the grid the forms share. The pointer on it lights the transition. -->
+     the buttons that fire it by hand and delete it, the condition that takes it on its own and
+     the turn it waits for, how long the move takes, what it sets, and its share of its state's
+     draw. Each attribute eases by its own curve. It is five rows on the grid the forms share. The
+     pointer on it lights the transition. -->
 <script lang="ts">
 	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { type MenuItem } from 'panelty';
@@ -9,10 +10,13 @@
 	import type { MachineOp } from '$lib/stores/graph.svelte';
 	import { watchVariables } from '$lib/stores/variableValues.svelte';
 	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
-	import { Button, Field, Icon, under, ContextMenu } from '$lib/ui';
+	import type { Edge } from '$lib/api/generated';
+	import { Button, Field, Icon, Segmented, Toggle, under, ContextMenu } from '$lib/ui';
 	import { numberDescriptor } from './attributes';
 	import { machineHover } from './hover.svelte';
-	import { machineOp, moveShare, outgoing, playheadVariable, shares, stateOf, summary } from './model';
+	import { EDGES, machineOp, moveShare, outgoing, playheadVariable, shares, stateOf, summary } from './model';
+	import SpanField from './SpanField.svelte';
+	import ValuesField from './ValuesField.svelte';
 
 	let { name, m, id }: { name: string; m: MachineView; id: string } = $props();
 
@@ -23,6 +27,7 @@
 
 	const call = (op: MachineOp, patch: Record<string, unknown>): void => void machineOp(name, op, { id, ...patch });
 	const edit = (patch: Record<string, unknown>): void => call('machine transition edit', patch);
+	const EDGE_SEGMENTS = EDGES.map((e) => ({ ...e, testid: `transition-edge-${e.id}` }));
 	// ---- firing by hand: the playheads resting in `from` (anywhere, for `*`); one goes at once, several ask.
 	const candidates = $derived(playheads.filter((p) => t && (t.from === '*' || stateOf(m, p) === t.from)));
 	let picker = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -51,11 +56,29 @@
 				data-testid="transition-fire" onclick={fire}><Icon name="play" />fire</Button>
 			<Button variant="danger" size="sm" title="Delete the transition" data-testid="transition-remove" onclick={() => call('machine transition remove', {})}>delete</Button>
 		</div>
-		<Field label="condition" doc="Taken the instant this turns true, for each playhead resting here; empty, the decision and the fire button alone take it">
-			<ExprEditor machine={name} label="condition" value={t.condition ?? ''} testid="transition-condition" onCommit={(condition) => edit({ condition })} />
-		</Field>
-		<ParamField paramName="duration" descriptor={numberDescriptor(t.duration, 0, 10, 0)} viewKey={`${name}/${id}/duration`}
-			data-testid="transition-duration" onCommit={(v) => edit({ duration: Math.max(0, Number(v)) })} />
+		<div class="row">
+			<Field label="condition" doc="Taken the instant this turns as the edge says, for each playhead resting here; empty, the decision and the fire button alone take it">
+				<ExprEditor machine={name} label="condition" value={t.condition ?? ''} testid="transition-condition" onCommit={(condition) => edit({ condition })} />
+			</Field>
+			{#if t.condition}
+				<Field label="edge" doc={EDGES.find((e) => e.id === t.edge)?.title} row>
+					<Segmented value={t.edge} segments={EDGE_SEGMENTS} onChange={(edge) => edit({ edge: edge as Edge })} aria-label="edge" data-testid="transition-edge" fill />
+				</Field>
+			{/if}
+		</div>
+		<!-- A transition back into its own state can be internal: it sets its values and takes no time. -->
+		<div class="row">
+			{#if t.from === t.to}
+				<Field label="internal" doc="Set the values below and nothing else: no exit, no entry, and the state's beat and conditions go on" row>
+					<Toggle value={t.internal} aria-label="internal" data-testid="transition-internal" onChange={(internal) => edit(internal ? { internal, duration: 0 } : { internal })} />
+				</Field>
+			{/if}
+			{#if !t.internal}
+				<SpanField label="duration" value={t.duration} viewKey={`${name}/${id}/duration`} testid="transition-duration" onCommit={(duration) => edit({ duration })} />
+			{/if}
+		</div>
+		<ValuesField {m} values={t.values ?? {}} label="sets" doc="What a playhead taking the transition is set to as it leaves, after its state's exit values; the flight eases from there"
+			viewKey={`${name}/${id}/values`} testid="transition-values" onSet={(a, v) => edit({ values: { [a]: v } })} />
 		<!-- The row is there for every transition, empty where its state does not draw. -->
 		<div class="row">
 			{#if from?.mode === 'random' && k >= 0}
@@ -67,12 +90,12 @@
 {/if}
 
 <style>
-	/* Four rows on the grid the forms share. */
+	/* Five rows on the grid the forms share. */
 	.form {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: subgrid;
-		grid-row: span 4;
+		grid-row: span 5;
 		align-content: start;
 		min-width: 0;
 	}

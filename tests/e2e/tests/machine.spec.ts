@@ -41,7 +41,7 @@ async function paint(page: Page, hasTouch: boolean, cell: Locator, fraction: num
 }
 
 /** The manager's machine named `name`, keyed the way the test spells it: its states and attributes
- * by name, a state's values and envelopes by attribute name, a transition's ends by state name. The
+ * by name, what a state or a transition sets by attribute name, a transition's ends by state name. The
  * document keys each by an id the manager mints; the machine's own is `id` here. */
 async function machineNamed(page: Page, name: string): Promise<any> {
 	const [id, m] = Object.entries<any>((await backendDoc(page)).machines).find(([, m]) => m.name === name)!;
@@ -53,8 +53,8 @@ async function machineNamed(page: Page, name: string): Promise<any> {
 		...m,
 		id,
 		attributes: by(m.attributes, attr),
-		states: by(m.states, state, (s) => ({ ...s, values: by(s.values, attr), envelopes: by(s.envelopes, attr) })),
-		transitions: by(m.transitions, (t) => t, (t) => ({ ...t, from: state(t.from), to: state(t.to) }))
+		states: by(m.states, state, (s) => ({ ...s, values: by(s.values, attr), envelopes: by(s.envelopes, attr), exit_values: by(s.exit_values, attr) })),
+		transitions: by(m.transitions, (t) => t, (t) => ({ ...t, from: state(t.from), to: state(t.to), values: by(t.values, attr) }))
 	};
 }
 
@@ -118,9 +118,12 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 			const onRim = (p: { x: number; y: number }): Promise<boolean> =>
 				page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('svelte-flow__handle') ?? false, p);
 			for (const p of inside(4)) expect(await onRim(p), 'the rim is 4 px inside every edge').toBe(true);
-			for (const p of inside(16)) expect(await onRim(p), 'the rim has ended 16 px inside every edge').toBe(false);
+			for (const p of inside(13)) expect(await onRim(p), 'the rim is 13 px inside every edge').toBe(true);
+			for (const p of inside(20)) expect(await onRim(p), 'the rim has ended 20 px inside every edge').toBe(false);
+			for (const p of inside(-4)) expect(await onRim(p), 'the rim reaches 4 px past every edge').toBe(true);
+			for (const p of inside(-10)) expect(await onRim(p), 'the rim has ended 10 px past every edge').toBe(false);
 			const port1 = card1.locator('.port');
-			const shade = (): Promise<string> => port1.evaluate((el) => getComputedStyle(el).boxShadow);
+			const shade = (): Promise<string> => port1.evaluate((el) => getComputedStyle(el, '::before').boxShadow);
 			await page.mouse.move(0, 0);
 			const idle = await shade();
 			await page.mouse.move(inside(4)[1].x, inside(4)[1].y);
@@ -221,6 +224,9 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(formT1.getByTestId('transition-title')).toHaveText('state0 → state1');
 		await expect(score.getByTestId('state-form')).toHaveCount(0);
 		await press(formT1.getByTestId('transition-fire'));
+		// The move takes a second: the dot is in flight on the transition's line, then at rest.
+		await expect(dot).toHaveAttribute('data-flying', 'true');
+		await expect(dot).toHaveAttribute('data-flying', 'false');
 		await expect(dot).toHaveAttribute('data-state', 'state1');
 		await expect(listed.getByTestId('playhead-state')).toHaveText('state1');
 		await expect(start).toHaveText('state0');
@@ -350,6 +356,52 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await dragPoints(page, hasTouch, { x: edge.x + edge.width / 2, y: edge.y + edge.height / 2 }, { x: edge.x + edge.width / 2 + 40, y: edge.y + edge.height / 2 });
 		await expect.poll(async () => (await decision()).interval).toBeGreaterThan(was);
 		await expect.poll(async () => (await column0.boundingBox())!.width).toBeGreaterThan(before.width);
+
+		// A state's own settings: the order of its transitions out, a range for its interval, and
+		// what it sets on exit. A transition's: the turn its condition waits for and what it sets;
+		// one back into its own state can be internal, and then takes no time.
+		await rawCall(page, 'machine transition add', { machine: 'machine0', from: 'state0', to: 'state0' });
+		const formT2 = transitions.locator('[data-testid="machine-transition"][data-transition="t2"]');
+		const order = form0.getByTestId('state-order');
+		await order.scrollIntoViewIfNeeded();
+		await expect(order.locator('li')).toHaveCount(2);
+		await press(order.getByTestId('order-down').first());
+		await expect.poll(async () => (await decision() as any).order).toEqual(['t2', 't1']);
+		await expect(order.locator('li').first()).toHaveAttribute('data-transition', 't2');
+		await press(form0.getByTestId('state-interval-range'));
+		const longest = form0.getByTestId('state-interval-max').getByTestId('param-number');
+		await longest.fill('3');
+		await longest.press('Enter');
+		await expect.poll(async () => ((await decision()).interval as any).max).toBe(3);
+		await expect(card0.locator('[data-fact="interval"]')).toContainText('–3.00s');
+		await press(form0.getByTestId('state-interval-range'));
+		await expect.poll(async () => typeof (await decision()).interval).toBe('number');
+		await press(form0.getByTestId('state-exit-add'));
+		await press(page.getByRole('menuitem', { name: 'gain' }));
+		await expect.poll(async () => (await machineState()).states.state0.exit_values?.gain).toBe(0);
+		await press(form0.getByTestId('state-exit-clear'));
+		await expect.poll(async () => (await machineState()).states.state0.exit_values).toBeUndefined();
+		const wired = async (id: string): Promise<any> => (await machineState()).transitions[id];
+		await formT2.scrollIntoViewIfNeeded();
+		await expect(formT1.getByTestId('transition-internal')).toHaveCount(0);
+		await press(formT2.getByTestId('transition-internal'));
+		await expect.poll(async () => [(await wired('t2')).internal, (await wired('t2')).duration]).toEqual([true, 0]);
+		await expect(formT2.getByTestId('transition-duration')).toHaveCount(0);
+		await press(formT2.getByTestId('transition-values-add'));
+		await press(page.getByRole('menuitem', { name: 'gain' }));
+		await expect.poll(async () => (await wired('t2')).values?.gain).toBe(0);
+		await expect(formT2.getByTestId('transition-edge')).toHaveCount(0);
+		await press(formT2.getByTestId('transition-condition'));
+		await page.keyboard.type('t > 5');
+		await page.keyboard.press('Enter');
+		await expect.poll(async () => (await wired('t2')).condition).toBe('t > 5');
+		// Escape closes the editor's window, which stands over the row below it.
+		await page.keyboard.press('Escape');
+		await expect(page.locator('[data-testid="expr-window"]:visible')).toHaveCount(0);
+		await press(formT2.getByTestId('transition-edge-falling'));
+		await expect.poll(async () => (await wired('t2')).edge).toBe('falling');
+		await rawCall(page, 'machine transition remove', { machine: 'machine0', id: 't2' });
+		await expect.poll(async () => (await decision() as any).order).toEqual(['t1']);
 
 		// A transition back the other way: picked by its label, the Delete key takes it.
 		await rawCall(page, 'machine transition add', { machine: 'machine0', from: 'state1', to: 'state0' });

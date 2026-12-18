@@ -13,6 +13,7 @@ export const ICONS = {
 	'app-window':
 		'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>',
 	'arrow-down': '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+	'arrow-up': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
 	'arrow-up-right': '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
 	bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
 	'chart-column': '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',

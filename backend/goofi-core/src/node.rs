@@ -387,10 +387,10 @@ pub trait ExprEvaluator: Send + Sync {
     fn run(&self, code: &[u8], ctx: &EvalCtx<'_>) -> Result<Data, ExprError>;
 }
 
-/// A functional frame's value at `t`, and any other frame as it is.
+/// A functional frame's value at `t`, under the frame's own metadata, and any other frame as it is.
 pub fn at(ev: &dyn ExprEvaluator, frame: &Data, t: f64, range: (f64, f64)) -> Result<Data, ExprError> {
     match frame.as_functional() {
-        Some(code) => ev.run(code, &EvalCtx { locals: &[], t, range, state: None }),
+        Some(code) => ev.run(code, &EvalCtx { locals: &[], t, range, state: None }).map(|v| v.with_meta(frame.meta().clone())),
         None => Ok(frame.clone()),
     }
 }

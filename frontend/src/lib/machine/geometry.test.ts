@@ -10,9 +10,9 @@ function off(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: n
 describe('laneOf', () => {
 	it('puts a playhead in flight on the line its transition is drawn on, either way', () => {
 		const m: MachineView = { name: 'machine0', attributes: {}, states: {}, transitions: {}, playheads: {} };
-		for (const s of ['A', 'B']) m.states[s] = { name: s.toLowerCase(), pos: [0, 0], interval: 1, mode: 'random', noop: 0, weights: {}, expression: '' };
-		m.transitions.ab = { from: 'A', to: 'B', duration: 1 };
-		m.transitions.ba = { from: 'B', to: 'A', duration: 1 };
+		for (const s of ['A', 'B']) m.states[s] = { name: s.toLowerCase(), pos: [0, 0], interval: 1, mode: 'random', noop: 0, weights: {}, expression: '', order: [] };
+		m.transitions.ab = { from: 'A', to: 'B', edge: 'rising', duration: 1, internal: false };
+		m.transitions.ba = { from: 'B', to: 'A', edge: 'rising', duration: 1, internal: false };
 		const box: Record<string, Box> = { A: { x: 0, y: 0, w: 100, h: 50 }, B: { x: 300, y: 120, w: 100, h: 50 } };
 		/** The line an edge draws, as its two ends. */
 		const line = (id: string) => {

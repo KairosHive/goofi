@@ -9,7 +9,7 @@ use crate::machines::Msg;
 use crate::{AppState, Caller, Txn};
 use goofi_core::ease::Curve;
 use goofi_core::Data;
-use goofi_graph::machine::{self, Attribute, AttributeKind, Decision, Machine, Named, Playhead, State, Transition};
+use goofi_graph::machine::{self, Attribute, AttributeKind, Decision, Edge, Machine, Named, Playhead, Span, State, Transition};
 use goofi_graph::Graph;
 use goofi_core::indexmap::IndexMap;
 
@@ -76,8 +76,9 @@ op!(StateAdd, "machine state add", 2, StateAddArgs {
     pub pos: Option<[f64; 2]>,
     pub values: Option<Value>,
     pub envelopes: Option<Value>,
+    pub exit_values: Option<Value>,
 },
-    "Add a state. Without a name, use the first free state0/state1/... name. A playhead with no start, in a machine that had no state, starts in it. `pos` is where its card sits on the canvas, in flow px on its 24 px grid; leave it out and the card goes to the clear cells nearest the machine's others. `values` is `{attribute: literal}`, each a number, a list of numbers (nested for a wider array), a bool or a string; an attribute a state leaves out is kept by a playhead entering it. `envelopes` is `{attribute: [attack, decay, sustain, release]}` over number attributes the state sets: on a playhead's arrival the attribute plays the envelope times the value — up from 0 over `attack` seconds, down over `decay` seconds to `sustain` (0..1), then down to 0 over `release` seconds; a release of -1 holds the sustain. A transition out eases the attribute from wherever the envelope stands to the next state's value, or to 0 where that state's own envelope plays on it.",
+    "Add a state. Without a name, use the first free state0/state1/... name. A playhead with no start, in a machine that had no state, starts in it. `pos` is where its card sits on the canvas, in flow px on its 24 px grid; leave it out and the card goes to the clear cells nearest the machine's others. `values` is `{attribute: literal}`, each a number, a list of numbers (nested for a wider array), a bool or a string; an attribute a state leaves out is kept by a playhead entering it. `envelopes` is `{attribute: [attack, decay, sustain, release]}` over number attributes the state sets: on a playhead's arrival the attribute plays the envelope times the value — up from 0 over `attack` seconds, down over `decay` seconds to `sustain` (0..1), then down to 0 over `release` seconds; a release of -1 holds the sustain. A transition out eases the attribute from wherever the envelope stands to the next state's value, or to 0 where that state's own envelope plays on it. `exit_values` is `{attribute: literal}` as `values` is: what a playhead is set to at the instant it leaves the state, by a transition or a jump, before the transition's own `values` and the flight; a reset sets none.",
     "{id, name} — the state as stored");
 
 op!(StateEdit, "machine state edit", 2, StateEditArgs {
@@ -87,15 +88,18 @@ op!(StateEdit, "machine state edit", 2, StateEditArgs {
     pub pos: Option<[f64; 2]>,
     pub values: Option<Value>,
     pub envelopes: Option<Value>,
-    pub interval: Option<f64>,
+    pub exit_values: Option<Value>,
+    #[schemars(with = "Option<Value>")]
+    pub interval: Option<Span>,
     pub interval_expression: Option<String>,
     #[schemars(with = "Option<String>")]
     pub mode: Option<Decision>,
     pub noop: Option<f64>,
     pub weights: Option<std::collections::BTreeMap<String, f64>>,
     pub expression: Option<String>,
+    pub order: Option<Vec<String>>,
 },
-    "Change a state's name, its place, what it sets, and how it decides. `to` renames it and rewrites every `sm('<name>')` of the machine that reads it; a playhead resting in it or flying to it goes on as it was. `values` keys set an attribute each, and a key set to `null` clears that attribute from the state, so a playhead entering it keeps what it holds; an attribute no state sets any more leaves the machine. `envelopes` keys give an attribute an envelope each (see `machine state add`), and a key set to `null` takes it away; clearing a value clears its envelope. A playhead resting in a state decides every `interval` seconds from its arrival (0: once, on arrival; -1: never) — or every `interval_expression` seconds, an expression read for the playhead as each beat is armed, a negative value being never; empty, `interval` holds — which transition out of it to take, by `mode`: `sequence` takes the next transition out in authored order, each playhead remembering its place per state across visits; `random` draws by weight among `noop` (wait one more interval) and `weights` `{transition id: weight}`, which replaces the whole map and in which a transition left out weighs 1; `expression` evaluates `expression` to the index of the transition out to take, a negative index waiting (see `machine transition add` for what an expression reads). A new state draws evenly among its transitions out: `random` with `noop` 0 and no weights, every second. A state with no transition out lands its values again and plays its envelopes every `interval` seconds instead. Previewable: a card drag sends `pos` as a preview.",
+    "Change a state's name, its place, what it sets, and how it decides. `to` renames it and rewrites every `sm('<name>')` of the machine that reads it; a playhead resting in it or flying to it goes on as it was. `values` keys set an attribute each, and a key set to `null` clears that attribute from the state, so a playhead entering it keeps what it holds; an attribute no state sets any more leaves the machine. `envelopes` keys give an attribute an envelope each (see `machine state add`), and a key set to `null` takes it away; clearing a value clears its envelope. A playhead resting in a state decides every `interval` seconds from its arrival (0: once, on arrival; -1: never) — or every `interval_expression` seconds, an expression read for the playhead as each beat is armed, a negative value being never; empty, `interval` holds — which transition out of it to take, by `mode`: `sequence` takes the next transition out in authored order, each playhead remembering its place per state across visits; `random` draws by weight among `noop` (wait one more interval) and `weights` `{transition id: weight}`, which replaces the whole map and in which a transition left out weighs 1; `expression` evaluates `expression` to the index of the transition out to take, a negative index waiting (see `machine transition add` for what an expression reads). A new state draws evenly among its transitions out: `random` with `noop` 0 and no weights, every second. A state with no transition out lands its values again and plays its envelopes every `interval` seconds instead. `interval` is seconds or a range `{min, max}` of seconds: a range is drawn from the machine's seed each time a beat is armed, on arrival and at each beat. `order` is the transition ids that go first, in that order, and replaces the whole list; a transition out that it leaves out follows in the order it was made. `sequence` steps through that order, an `expression` indexes it, and conditions that turn at one instant fall to the first in it. `exit_values` keys set what a playhead leaving the state is set to (see `machine state add`), and a key set to `null` clears one. Previewable: a card drag sends `pos` as a preview.",
     "{name}");
 
 op!(Arrange, "machine arrange", 1, ArrangeArgs {
@@ -116,9 +120,14 @@ op!(TransitionAdd, "machine transition add", 1, TransitionAddArgs {
     pub from: String,
     pub to: String,
     pub condition: Option<String>,
-    pub duration: Option<f64>,
+    #[schemars(with = "Option<String>")]
+    pub edge: Option<Edge>,
+    #[schemars(with = "Option<Value>")]
+    pub duration: Option<Span>,
+    pub values: Option<Value>,
+    pub internal: Option<bool>,
 },
-    "Add a transition from one state to another (`from` may be `*`, any state; `to` may equal `from`, a re-entry that restarts the state's decisions). A playhead takes it when its `from` state's decision picks it (see `machine state edit`), when `machine fire` or the inspector's fire button fires it, or the instant its `condition` turns true: the condition is read for each playhead resting in `from` as it arrives and at every instant the machine settles after — a write to a variable it reads, a playhead's landing, a decision's due — and fires on the turn from false to true, so one already true on arrival waits for the next turn. Several conditions turning true at one instant take the first in authored order; a condition goes before a decision due at the same instant. `sm('A').residents >= 2` fires every resident as a second playhead arrives, `… and me.name == sm('A').playheads[0]` the longest resident alone, `… [-1]` the newest; `sm('A').residents == 1 and sm('A').departures > 0` fires the one left behind as the other leaves. `duration` is seconds (1 is the default; 0 is instant): each attribute the entering state sets eases over it by the attribute's own `curve` (see `machine attribute add`), from what the playhead holds now so a redirection is continuous, arrays of one shape elementwise, anything else switching on arrival; an attribute the entering state shapes with an envelope, or one the leaving state's envelope has at rest, moves by that envelope instead (see `machine state add`). An expression is the one Python a param's expression is, over `vars.<group>.<element>`, `nd('<node>')` (its output, `.out.<slot>` or `.params.<group>.<param>`, read as a param reads it; a frame it emits settles the machine), `t` (patch seconds), `np`, `math` and `lfo()`, `nse()` and `qtz()`; a machine's also reads `me` — the playhead it is read for: `me.name`, `me.state`, `me.arrived` and `me.<attribute>` — and `sm('<name>')`: a state's `.residents` (how many playheads rest there), `.playheads` (their names, longest resident first), `.arrivals` and `.departures` (how many arrived there and left it at this instant), or another playhead's record, as `me` is",
+    "Add a transition from one state to another (`from` may be `*`, any state; `to` may equal `from`, a re-entry that restarts the state's decisions). A playhead takes it when its `from` state's decision picks it (see `machine state edit`), when `machine fire` or the inspector's fire button fires it, or the instant its `condition` turns true: the condition is read for each playhead resting in `from` as it arrives and at every instant the machine settles after — a write to a variable it reads, a playhead's landing, a decision's due — and fires on the turn from false to true, so one already true on arrival waits for the next turn. Several conditions turning true at one instant take the first in authored order; a condition goes before a decision due at the same instant. `sm('A').residents >= 2` fires every resident as a second playhead arrives, `… and me.name == sm('A').playheads[0]` the longest resident alone, `… [-1]` the newest; `sm('A').residents == 1 and sm('A').departures > 0` fires the one left behind as the other leaves. `duration` is seconds (1 is the default; 0 is instant): each attribute the entering state sets eases over it by the attribute's own `curve` (see `machine attribute add`), from what the playhead holds now so a redirection is continuous, arrays of one shape elementwise, anything else switching on arrival; an attribute the entering state shapes with an envelope, or one the leaving state's envelope has at rest, moves by that envelope instead (see `machine state add`). An expression is the one Python a param's expression is, over `vars.<group>.<element>`, `nd('<node>')` (its output, `.out.<slot>` or `.params.<group>.<param>`, read as a param reads it; a frame it emits settles the machine), `t` (patch seconds), `np`, `math` and `lfo()`, `nse()` and `qtz()`; a machine's also reads `me` — the playhead it is read for: `me.name`, `me.state`, `me.arrived` and `me.<attribute>` — and `sm('<name>')`: a state's `.residents` (how many playheads rest there), `.playheads` (their names, longest resident first), `.arrivals` and `.departures` (how many arrived there and left it at this instant), or another playhead's record, as `me` is. `edge` is when the condition takes the transition: `rising` (the default), on its turn to true; `falling`, on its turn to false; `change`, on either turn; `level`, at every instant the machine settles while it is true, the arrival included. A condition that cannot be read takes nothing. `duration` is also a range `{min, max}` of seconds, drawn from the machine's seed each time the transition is taken. `values` is `{attribute: literal}`: what a playhead taking the transition is set to as it leaves, after its state's `exit_values`; each attribute the entering state sets then eases from there. `internal` (false by default) makes a transition from a state to itself set its `values` and nothing else: no exit, no entry, and the state's beat and conditions go on; it takes no time",
     "{id} — the transition's id, `t1`, `t2`, …, which every later op addresses it by");
 
 op!(TransitionEdit, "machine transition edit", 2, TransitionEditArgs {
@@ -127,9 +136,14 @@ op!(TransitionEdit, "machine transition edit", 2, TransitionEditArgs {
     pub from: Option<String>,
     pub to: Option<String>,
     pub condition: Option<String>,
-    pub duration: Option<f64>,
+    #[schemars(with = "Option<String>")]
+    pub edge: Option<Edge>,
+    #[schemars(with = "Option<Value>")]
+    pub duration: Option<Span>,
+    pub values: Option<Value>,
+    pub internal: Option<bool>,
 },
-    "Change a transition: any of the fields `machine transition add` takes, the rest kept; an empty `condition` leaves it to its state's decision and the fire button.",
+    "Change a transition: any of the fields `machine transition add` takes, the rest kept; an empty `condition` leaves it to its state's decision and the fire button. A `values` key set to `null` clears that attribute from the transition.",
     "{id}");
 
 op!(TransitionRemove, "machine transition remove", 2, TransitionRemoveArgs {
@@ -384,6 +398,12 @@ impl WriteOp for AttributeEdit {
                 if !matches!(kind, AttributeKind::Num { .. }) {
                     s.envelopes.shift_remove(&aid);
                 }
+                if let Some(v) = s.exit_values.get_mut(&aid) {
+                    *v = kind.read(v, &default);
+                }
+            }
+            for v in m.transitions.values_mut().filter_map(|t| t.values.get_mut(&aid)) {
+                *v = kind.read(v, &default);
             }
         }
         let out = json!({ "name": m.attributes[&aid].name });
@@ -418,9 +438,10 @@ impl WriteOp for StateAdd {
         let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("state", 0, |n| m.states.values().any(|s| s.name == n)));
         let values = values_of(&m, a.values)?.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
         let envelopes = envelopes_of(&m, a.envelopes)?.into_iter().filter_map(|(k, e)| Some((k, e?))).collect();
+        let exit_values = values_of(&m, a.exit_values)?.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
         let pos = a.pos.unwrap_or_else(|| goofi_graph::canvas::place_state(&m));
         let state = tx.g.mint_id("s");
-        m.states.insert(state.clone(), State { name: name.clone(), pos, values, envelopes, ..State::default() });
+        m.states.insert(state.clone(), State { name: name.clone(), pos, values, envelopes, exit_values, ..State::default() });
         // The first state made is where a playhead with no start starts.
         for p in m.playheads.values_mut().filter(|p| p.start.is_empty()) {
             p.start = state.clone();
@@ -430,17 +451,36 @@ impl WriteOp for StateAdd {
     }
 }
 
+impl StateEditArgs {
+    /// Whether the edit names anything beside the state's name, place and values.
+    fn decides(&self) -> bool {
+        self.envelopes.is_some()
+            || self.exit_values.is_some()
+            || self.interval.is_some()
+            || self.interval_expression.is_some()
+            || self.mode.is_some()
+            || self.noop.is_some()
+            || self.weights.is_some()
+            || self.expression.is_some()
+            || self.order.is_some()
+    }
+}
+
 impl WriteOp for StateEdit {
     fn run(tx: &mut Txn, a: StateEditArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let sid = id_of("state", &m.states, &a.name)?;
-        if a.to.is_none() && a.pos.is_none() && a.values.is_none() && a.envelopes.is_none() && a.interval.is_none() && a.interval_expression.is_none() && a.mode.is_none() && a.noop.is_none() && a.weights.is_none() && a.expression.is_none() {
-            return Err("nothing to change — give a name, a pos, values, envelopes, interval, interval_expression, mode, noop, weights or expression".into());
+        if a.to.is_none() && a.pos.is_none() && a.values.is_none() && !a.decides() {
+            return Err("nothing to change — give a name, a pos, values, envelopes, exit_values, interval, interval_expression, mode, noop, weights, expression or order".into());
         }
         let values = values_of(&m, a.values)?;
         let envelopes = envelopes_of(&m, a.envelopes)?;
+        let exit_values = values_of(&m, a.exit_values)?;
         if let Some(t) = a.weights.iter().flat_map(|w| w.keys()).find(|t| !m.outgoing(&sid).any(|o| o == *t)) {
             return Err(format!("state `{}` weighs `{t}`, which is no transition out of it", m.states[&sid].name));
+        }
+        if let Some(t) = a.order.iter().flatten().find(|t| !m.outgoing(&sid).any(|o| o == *t)) {
+            return Err(format!("state `{}` orders `{t}`, which is no transition out of it", m.states[&sid].name));
         }
         let s = &mut m.states[&sid];
         s.name = a.to.unwrap_or(std::mem::take(&mut s.name));
@@ -455,6 +495,13 @@ impl WriteOp for StateEdit {
             s.weights = w.into_iter().collect();
         }
         s.expression = a.expression.unwrap_or(std::mem::take(&mut s.expression));
+        s.order = a.order.unwrap_or(std::mem::take(&mut s.order));
+        for (attr, v) in exit_values {
+            match v {
+                Some(v) => s.exit_values.insert(attr, v),
+                None => s.exit_values.shift_remove(&attr),
+            };
+        }
         let mut cleared = Vec::new();
         for (attr, v) in values {
             match v {
@@ -486,7 +533,7 @@ impl WriteOp for StateEdit {
 
     fn label(a: &StateEditArgs, o: &Value) -> String {
         match (&a.pos, &a.values) {
-            (Some(_), None) if a.to.is_none() && a.envelopes.is_none() && a.interval.is_none() && a.interval_expression.is_none() && a.mode.is_none() && a.noop.is_none() && a.weights.is_none() && a.expression.is_none() => format!("Move state {}", named(o)),
+            (Some(_), None) if a.to.is_none() && !a.decides() => format!("Move state {}", named(o)),
             _ => edited("state", &a.to, o),
         }
     }
@@ -532,11 +579,16 @@ impl WriteOp for TransitionAdd {
     fn run(tx: &mut Txn, a: TransitionAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let transition = goofi_core::fresh_name("t", 1, |n| m.transitions.contains_key(n));
+        let internal = a.internal.unwrap_or(false);
         let t = Transition {
             from: end_of(&m, &a.from, true)?,
             to: end_of(&m, &a.to, false)?,
             condition: a.condition.unwrap_or_default(),
-            duration: a.duration.unwrap_or(1.0),
+            edge: a.edge.unwrap_or_default(),
+            // An internal transition takes no time, so it is born with none.
+            duration: a.duration.unwrap_or(Span::Fixed(if internal { 0.0 } else { 1.0 })),
+            values: values_of(&m, a.values)?.into_iter().filter_map(|(k, v)| Some((k, v?))).collect(),
+            internal,
         };
         m.transitions.insert(transition.clone(), t);
         set(tx, &id, m)?;
@@ -550,6 +602,7 @@ impl WriteOp for TransitionEdit {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let from = a.from.map(|s| end_of(&m, &s, true)).transpose()?;
         let to = a.to.map(|s| end_of(&m, &s, false)).transpose()?;
+        let values = values_of(&m, a.values)?;
         let t = m.transitions.get_mut(&a.id).ok_or_else(|| format!("no transition `{}`", a.id))?;
         if let Some(from) = from {
             t.from = from;
@@ -562,6 +615,14 @@ impl WriteOp for TransitionEdit {
         }
         if let Some(duration) = a.duration {
             t.duration = duration;
+        }
+        t.edge = a.edge.unwrap_or(t.edge);
+        t.internal = a.internal.unwrap_or(t.internal);
+        for (attr, v) in values {
+            match v {
+                Some(v) => t.values.insert(attr, v),
+                None => t.values.shift_remove(&attr),
+            };
         }
         set(tx, &id, m)?;
         Ok(json!({ "id": a.id }))

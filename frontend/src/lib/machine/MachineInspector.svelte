@@ -5,7 +5,7 @@
      lights its columns, and a paint in one of them lands in all. Under the rows, a section each:
      the settings of the selected states, those of their transitions, and the playheads. -->
 <script lang="ts">
-	import type { Attribute, Literal } from '$lib/api/generated';
+	import type { Attribute, Literal, Span } from '$lib/api/generated';
 	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { beginDrag } from 'panelty';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
@@ -22,6 +22,7 @@
 	import { machineHover } from './hover.svelte';
 	import { SCORE, dotColor } from './layout';
 	import { beat, editEach, machineOp, playheadsOf, playheadVariables, type Subject } from './model';
+	import { scaled } from './span';
 	import { columnOrder, duration, joined, widths } from './order';
 	import StateForm from './StateForm.svelte';
 	import TransitionForm from './TransitionForm.svelte';
@@ -108,24 +109,26 @@
 		}, 'Paint');
 	}
 
-	// ---- a column's edge: dragged, it is the state's interval; a state with no beat takes one.
+	// ---- a column's edge: dragged, it is the state's interval, a range keeping its ratio; a state
+	// with no beat takes one.
 	function resizeDown(e: PointerEvent, i: number): void {
 		const state = order[i];
 		const w0 = cols[i];
 		const d0 = duration(m, state);
 		const sum = order.reduce((a, s) => a + duration(m, s), 0);
 		const perSecond = sum > 0 ? total / sum : 100;
-		let interval = d0;
+		const held = m.states[state].interval;
+		let interval: Span = held;
 		e.preventDefault();
 		e.stopPropagation();
 		beginDrag(e.currentTarget as HTMLElement, e.pointerId, {
 			move: (p) => {
 				const w = Math.max(SCORE.minColumn, w0 + (p.clientX - e.clientX));
-				interval = Number((d0 > 0 ? (d0 * w) / w0 : w / perSecond).toFixed(2));
+				interval = d0 > 0 ? scaled(held, w / w0) : Number((w / perSecond).toFixed(2));
 				g.previewState(name, state, { interval });
 			},
 			commit: () => void machineOp(name, 'machine state edit', { name: state, interval }, 'Edit state'),
-			cancel: () => g.previewState(name, state, { interval: m.states[state].interval })
+			cancel: () => g.previewState(name, state, { interval: held })
 		});
 	}
 
@@ -146,7 +149,8 @@
 	const sweep = (h: (typeof heads)[number]): { left: number; run: number; seconds: number } | null => {
 		const s = m.states[h.state];
 		const i = order.indexOf(h.state);
-		if (h.flying || !s || !(s.interval > 0) || i < 0) return null;
+		// A range is drawn by the machine, so the beat it gives is not known here: no sweep.
+		if (h.flying || !s || typeof s.interval !== 'number' || !(s.interval > 0) || i < 0) return null;
 		return { left: lefts[i], run: cols[i], seconds: s.interval };
 	};
 
@@ -309,14 +313,14 @@
 			<!-- The settings of the selection, a section each: a form per selected state, then a form
 			     per transition that is selected or joins one of those states. -->
 			{#if settled.length > 0}
-				<section class="settings thin-scrollbar" style={`width: ${scoreW}px; --rows: 5`} data-testid="machine-states">
+				<section class="settings thin-scrollbar" style={`width: ${scoreW}px; --rows: 7`} data-testid="machine-states">
 					{#each settled as id (id)}
 						<StateForm {name} {m} {id} />
 					{/each}
 				</section>
 			{/if}
 			{#if opened.length > 0}
-				<section class="settings thin-scrollbar" style={`width: ${scoreW}px; --rows: 4`} data-testid="machine-transitions">
+				<section class="settings thin-scrollbar" style={`width: ${scoreW}px; --rows: 5`} data-testid="machine-transitions">
 					{#each opened as id (id)}
 						<TransitionForm {name} {m} {id} />
 					{/each}

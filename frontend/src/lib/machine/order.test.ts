@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { MachineView } from '$lib/crdt/graphDoc';
-import { columnOrder, joined, widths } from './order';
+import { outgoing } from './model';
+import { columnOrder, duration, joined, widths } from './order';
+import { scaled, seconds } from './span';
 
 /** A machine of `states`, wired by `edges` written `A>B`. */
 function machine(states: string[], edges: string[], start?: string): MachineView {
 	const m: MachineView = { name: 'machine0', attributes: {}, states: {}, transitions: {}, playheads: {} };
-	for (const s of states) m.states[s] = { name: s.toLowerCase(), pos: [0, 0], interval: 1, mode: 'random', noop: 0, weights: {}, expression: '' };
+	for (const s of states) m.states[s] = { name: s.toLowerCase(), pos: [0, 0], interval: 1, mode: 'random', noop: 0, weights: {}, expression: '', order: [] };
 	edges.forEach((e, i) => {
 		const [from, to] = e.split('>');
-		m.transitions[`t${i + 1}`] = { from, to, duration: 0 };
+		m.transitions[`t${i + 1}`] = { from, to, edge: 'rising', duration: 0, internal: false };
 	});
 	if (start) m.playheads.p = { name: 'playhead0', color: '', start };
 	return m;
@@ -38,6 +40,26 @@ describe('columnOrder', () => {
 		expect(joined(m, 'B', 'C')).toBe(true);
 		expect(joined(m, 'C', 'A')).toBe(true);
 		expect(joined(machine(['A', 'B'], []), 'A', 'B')).toBe(false);
+	});
+});
+
+describe('outgoing', () => {
+	it('counts the transitions out in the order of the state, then the rest as made', () => {
+		const m = machine(['A', 'B', 'C'], ['A>B', 'A>C', '*>A', 'B>A']);
+		expect(outgoing(m, 'A')).toEqual(['t1', 't2', 't3']);
+		// One that does not leave the state, or is gone, has no place.
+		m.states.A.order = ['t3', 't9', 't4', 't1'];
+		expect(outgoing(m, 'A')).toEqual(['t3', 't1', 't2']);
+	});
+});
+
+describe('a span', () => {
+	it('is one count or the two bounds of a range', () => {
+		expect([seconds(1), seconds({ min: 0.5, max: 2 }), seconds({ min: 1, max: 1 })]).toEqual(['1s', '0.5–2s', '1s']);
+		expect(scaled({ min: 1, max: 3 }, 1.5)).toEqual({ min: 1.5, max: 4.5 });
+		const m = machine(['A'], []);
+		m.states.A.interval = { min: 1, max: 3 };
+		expect(duration(m, 'A')).toBe(2);
 	});
 });
 

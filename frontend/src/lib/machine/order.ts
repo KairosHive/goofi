@@ -3,6 +3,7 @@
  * state in no loop follows the state that leads to it; so a melody reads left to right along
  * the way a playhead most often goes. */
 import type { MachineView } from '$lib/crdt/graphDoc';
+import { boundsOf } from './span';
 
 /** How many simple cycles are enumerated before the search stops: a machine wired all-to-all has
  * more than anyone would read, and the longest are found first. */
@@ -96,11 +97,13 @@ export function joined(m: MachineView, a: string, b: string): boolean {
 	return Object.values(m.transitions).some((t) => ((t.from === a || t.from === '*') && t.to === b) || ((t.from === b || t.from === '*') && t.to === a));
 }
 
-/** Each state's share of the score's width: its interval in seconds, nothing for a state that
- * decides once or never. */
+/** Each state's share of the score's width: its interval in seconds, the middle of a range,
+ * nothing for a state that decides once or never. */
 export function duration(m: MachineView, state: string): number {
 	const s = m.states[state];
-	return s && s.interval > 0 ? s.interval : 0;
+	if (!s) return 0;
+	const [lo, hi] = boundsOf(s.interval);
+	return hi > 0 ? (lo + hi) / 2 : 0;
 }
 
 /** The columns' widths in px over `total`: proportional to their durations, none under `min`,

@@ -377,7 +377,7 @@ pub fn typescript() -> String {
     use goofi_core::record::{RecordedOutput, VideoQuality};
     use goofi_core::variables::{Control, ControlKind, Group, Lock, Owner};
     use goofi_graph::doc::{Archive, Link, NodeRecord, ParamEntry, PatchDoc, VariableRecord};
-    use goofi_graph::machine::{Attribute, AttributeKind, Decision, Machine, Playhead, State, Transition};
+    use goofi_graph::machine::{Attribute, AttributeKind, Decision, Edge, Machine, Playhead, Span, State, Transition};
     use goofi_graph::timeline::{Key, Lanes, Note, Track};
     use goofi_core::ease::Curve;
     let cfg = ts_rs::Config::new().with_large_int("number");
@@ -402,8 +402,10 @@ pub fn typescript() -> String {
         AttributeKind::decl(&cfg),
         Attribute::decl(&cfg),
         Decision::decl(&cfg),
+        Span::decl(&cfg),
         State::decl(&cfg),
         Curve::decl(&cfg),
+        Edge::decl(&cfg),
         Transition::decl(&cfg),
         Playhead::decl(&cfg),
         Machine::decl(&cfg),

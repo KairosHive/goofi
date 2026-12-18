@@ -38,8 +38,8 @@ fn at_rest_in(g: &Goofi, playhead: &str, state: &str) {
 }
 
 /// The machines as the document holds them, read by NAME: every record under its name, and every
-/// id a record spells (an attribute's in `values` and `envelopes`, a state's in `from`, `to` and
-/// `start`) as the name it keys. The document itself keys by id.
+/// id a record spells (an attribute's in `values`, `envelopes` and `exit_values`, a state's in
+/// `from`, `to` and `start`) as the name it keys. The document itself keys by id.
 fn named(g: &Goofi) -> Value {
     fn rekey(map: &Value, names: &dyn Fn(&str) -> String, each: &dyn Fn(&Value) -> Value) -> Value {
         Value::Object(map.as_object().into_iter().flatten().map(|(id, v)| (names(id), each(v))).collect())
@@ -52,13 +52,14 @@ fn named(g: &Goofi) -> Value {
         out["attributes"] = rekey(&m["attributes"], &attr, &Value::clone);
         out["states"] = rekey(&m["states"], &state, &|s| {
             let mut s = s.clone();
-            for key in ["values", "envelopes"] {
+            for key in ["values", "envelopes", "exit_values"] {
                 s[key] = rekey(&s[key], &attr, &Value::clone);
             }
             s
         });
         out["transitions"] = rekey(&m["transitions"], &str::to_string, &|t| {
             let mut t = t.clone();
+            t["values"] = rekey(&t["values"], &attr, &Value::clone);
             for end in ["from", "to"] {
                 t[end] = j!(state(t[end].as_str().unwrap_or_default()));
             }
@@ -320,6 +321,51 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     at_rest_in(&g, "line.late", "again");
     assert!(g.call("undo", j!({}))["changed"] == true && g.call("undo", j!({}))["changed"] == true);
     assert_eq!(start(&g), j!("far"), "an undo brings the state back, and the start with it");
+
+    // A state orders its transitions out, and holds what it sets on exit; a transition holds its
+    // edge, its own values and a range of seconds. What names nothing there is refused.
+    write("machine add", j!({ "name": "ord" }));
+    write("machine attribute add", j!({ "machine": "ord", "name": "tag", "value": "none" }));
+    for name in ["h", "x", "y"] {
+        write("machine state add", j!({ "machine": "ord", "name": name, "values": { "tag": name } }));
+    }
+    let hx = write("machine transition add", j!({ "machine": "ord", "from": "h", "to": "x" }))["id"].clone();
+    let hy = write("machine transition add", j!({ "machine": "ord", "from": "h", "to": "y" }))["id"].clone();
+    let xy = write("machine transition add", j!({ "machine": "ord", "from": "x", "to": "y" }))["id"].clone();
+    let h = |g: &Goofi| named(g)["ord"]["states"]["h"].clone();
+    write("machine state edit", j!({ "machine": "ord", "name": "h", "order": [hy], "interval": { "min": 0.5, "max": 2.0 }, "exit_values": { "tag": "left" } }));
+    assert_eq!((h(&g)["order"].clone(), h(&g)["interval"].clone(), h(&g)["exit_values"].clone()), (j!([hy]), j!({ "min": 0.5, "max": 2.0 }), j!({ "tag": "left" })));
+    for (edit, why) in [
+        (j!({ "order": [hy, hy] }), "there twice"),
+        (j!({ "order": [xy] }), "no transition out of it"),
+        (j!({ "interval": { "min": 2.0, "max": 1.0 } }), "in order"),
+        (j!({ "interval": { "min": -1.0, "max": 1.0 } }), "interval is 0"),
+        (j!({ "exit_values": { "nope": 1.0 } }), "no attribute"),
+    ] {
+        let mut payload = j!({ "machine": "ord", "name": "h" });
+        payload.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+        let refusal = g.refuse("machine state edit", payload);
+        assert!(refusal.contains(why), "{edit}: {refusal}");
+    }
+    write("machine transition edit", j!({ "machine": "ord", "id": hx, "condition": "t > 1e9", "edge": "falling", "duration": { "min": 0.1, "max": 0.2 }, "values": { "tag": "via" } }));
+    let stored = named(&g)["ord"]["transitions"][hx.as_str().unwrap()].clone();
+    assert_eq!((stored["edge"].clone(), stored["duration"].clone(), stored["values"].clone()), (j!("falling"), j!({ "min": 0.1, "max": 0.2 }), j!({ "tag": "via" })), "{stored}");
+    let why = g.refuse("machine transition edit", j!({ "machine": "ord", "id": hx, "duration": -1.0 }));
+    assert!(why.contains("duration is 0"), "{why}");
+    let why = g.refuse("machine transition add", j!({ "machine": "ord", "from": "h", "to": "x", "internal": true }));
+    assert!(why.contains("internal"), "{why}");
+    let why = g.refuse("machine transition add", j!({ "machine": "ord", "from": "h", "to": "h", "internal": true, "duration": 1.0 }));
+    assert!(why.contains("takes no time"), "{why}");
+    let hh = write("machine transition add", j!({ "machine": "ord", "from": "h", "to": "h", "internal": true, "values": { "tag": "tick" } }))["id"].clone();
+    assert_eq!(named(&g)["ord"]["transitions"][hh.as_str().unwrap()]["duration"], j!(0.0), "an internal transition is born with no time");
+    // An attribute that goes leaves every value of it; a transition that goes leaves the order.
+    write("machine transition remove", j!({ "machine": "ord", "id": hy }));
+    assert_eq!(h(&g)["order"], j!([]), "{}", h(&g));
+    assert!(g.call("undo", j!({}))["changed"] == true);
+    assert_eq!(h(&g)["order"], j!([hy]), "an undo brings the transition back, and its place");
+    write("machine attribute remove", j!({ "machine": "ord", "name": "tag" }));
+    let m = named(&g)["ord"].clone();
+    assert_eq!((&m["states"]["h"]["exit_values"], &m["transitions"][hx.as_str().unwrap()]["values"], &m["transitions"][hh.as_str().unwrap()]["values"]), (&j!({}), &j!({}), &j!({})), "{m}");
 }
 
 /// A stepper's model written by hand: each record's key is its name too.
@@ -491,6 +537,8 @@ fn a_state_decides_in_sequence_by_weight_or_by_expression_once_per_interval() {
     };
     let none = |t: &Target| Err(format!("{t:?} is not readable here"));
     assert_eq!(walk(j!({ "mode": "sequence" }), &none).0, "XYZXYZ", "the next spoke in authored order, round the ring");
+    assert_eq!(walk(j!({ "mode": "sequence", "order": ["hz", "hx"] }), &none).0, "ZXYZXY", "the state's order first, the rest as made");
+    assert_eq!(walk(j!({ "mode": "expression", "expression": "0", "order": ["hy"] }), &none).0, "YYYYYY", "an index counts in the state's order");
     assert_eq!(walk(j!({ "mode": "sequence", "interval": -1.0 }), &none).0, "------", "an interval of -1 never decides by time");
     assert_eq!(walk(j!({ "mode": "sequence", "interval_expression": "len(me.name) + 1" }), &none), ("-X-Y-Z".to_string(), Vec::new()), "an interval expression is read as each beat is armed");
     let (path, _) = walk(j!({}), &none);
@@ -510,4 +558,142 @@ fn a_state_decides_in_sequence_by_weight_or_by_expression_once_per_interval() {
     let (path, errors) = walk(j!({ "mode": "expression", "expression": "vars.desk.go * 5" }), &go);
     assert_eq!(path, "------");
     assert!(errors.iter().any(|e| e.contains("past the last of 3")), "{errors:?}");
+}
+
+#[test]
+fn a_transition_is_taken_on_its_edge_sets_its_values_and_draws_its_time_from_the_seed() {
+    let ev = Arc::new(PyExprEvaluator::new().unwrap());
+    let none = |t: &Target| Err(format!("{t:?} is not readable here"));
+
+    // A condition over one variable, read at the arrival and once per instant after: the index of
+    // the instant its transition is taken at. NaN stands for a variable that cannot be read.
+    let gate = std::cell::Cell::new(0.0_f64);
+    let desk = |t: &Target| match t {
+        Target::Variable { key } if key == "desk.gate" && !gate.get().is_nan() => Ok(Local::Frame(Data::number(gate.get()))),
+        t => Err(format!("{t:?} is not readable here")),
+    };
+    let taken = |edge: &str, order: Value, gates: &[f64]| -> Option<(usize, String)> {
+        let model = stepped(j!({ "m": {
+            "states": { "H": { "interval": -1.0, "order": order }, "X": { "interval": -1.0 }, "Y": { "interval": -1.0 } },
+            "transitions": {
+                "hx": { "from": "H", "to": "X", "condition": "vars.desk.gate > 0", "edge": edge },
+                "hy": { "from": "H", "to": "Y", "condition": "vars.desk.gate > 0", "edge": edge }
+            },
+            "playheads": { "p": { "start": "H" } }
+        } }));
+        let mut m = Machines::default();
+        m.configure(model, Default::default(), Some(ev.clone()));
+        gates.iter().enumerate().find_map(|(k, v)| {
+            gate.set(*v);
+            let w = m.advance(k as f64, &desk);
+            Some(written(&w, "m.p_state").as_str().unwrap().to_string()).filter(|s| s != "H").map(|s| (k, s))
+        })
+    };
+    let at = |edge: &str, gates: &[f64]| taken(edge, j!([]), gates).map(|(k, _)| k);
+    assert_eq!(at("rising", &[1.0, 1.0, 0.0, 1.0]), Some(3), "true on arrival waits for the next turn to true");
+    assert_eq!(at("falling", &[0.0, 1.0, 1.0, 0.0]), Some(3), "the turn to false");
+    assert_eq!(at("falling", &[0.0, 0.0, 0.0]), None, "false on arrival is no turn");
+    assert_eq!(at("falling", &[1.0, f64::NAN, 1.0, 0.0]), Some(3), "a condition that cannot be read is no turn");
+    assert_eq!(at("change", &[1.0, 1.0, 0.0]), Some(2), "either turn");
+    assert_eq!(at("change", &[0.0, 0.0, 1.0]), Some(2));
+    assert_eq!(at("level", &[1.0]), Some(0), "true on arrival is taken there");
+    assert_eq!(at("level", &[0.0, 0.0, 1.0]), Some(2));
+    // Two conditions that turn at one instant fall to the first in the state's order.
+    assert_eq!(taken("rising", j!([]), &[0.0, 1.0]), Some((1, "X".to_string())));
+    assert_eq!(taken("rising", j!(["hy"]), &[0.0, 1.0]), Some((1, "Y".to_string())));
+
+    // A playhead leaving a state takes its exit values, then the transition's own, and eases from
+    // there. An internal transition sets its values alone: the state's beat goes on as armed.
+    let model = stepped(j!({ "m": {
+        "attributes": {
+            "gain": { "default": 0.0, "kind": { "type": "num", "vmin": 0.0, "vmax": 1.0 }, "curve": "linear" },
+            "tag": { "default": "none", "kind": { "type": "string" } }
+        },
+        "states": {
+            "A": { "values": { "gain": 0.2 }, "exit_values": { "gain": 0.8, "tag": "left" }, "interval": 2.0, "mode": "expression", "expression": "0" },
+            "B": { "values": { "gain": 1.0 }, "exit_values": { "tag": "left b" }, "interval": -1.0 },
+            "C": { "interval": -1.0 }
+        },
+        "transitions": {
+            "ab": { "from": "A", "to": "B", "duration": 1.0, "values": { "tag": "via" } },
+            "tick": { "from": "A", "to": "A", "internal": true, "values": { "tag": "tick", "gain": 0.5 } },
+            "again": { "from": "A", "to": "A", "duration": 0.0 },
+            "level": { "from": "C", "to": "C", "internal": true, "condition": "True", "edge": "level", "values": { "tag": "held" } }
+        },
+        "playheads": { "p": { "start": "A" } }
+    } }));
+    let text = |w: &[(String, Data)], name: &str| written(w, name).as_str().unwrap().to_string();
+    let mut m = Machines::default();
+    m.configure(model.clone(), Default::default(), Some(ev.clone()));
+    let w = m.advance(0.0, &none);
+    assert_eq!((text(&w, "m.p_tag"), value_at(&ev, written(&w, "m.p_gain"), 0.0)), ("none".to_string(), 0.2));
+    m.fire(1.5, "m", "p", "tick");
+    let w = m.advance(1.5, &none);
+    assert_eq!((text(&w, "m.p_state"), text(&w, "m.p_tag"), value_at(&ev, written(&w, "m.p_gain"), 1.5)), ("A".to_string(), "tick".to_string(), 0.5), "no exit value, no entry value");
+    assert_eq!(arrived_of(written(&w, "m.p_state")), 0.0, "an internal transition is no arrival");
+    assert_eq!(m.next_deadline(), Some(2.0), "and the beat is due as it was armed");
+    let w = m.advance(2.0, &none);
+    assert_eq!((text(&w, "m.p_state"), prev_of(written(&w, "m.p_state")), text(&w, "m.p_tag")), ("B".to_string(), "A".to_string(), "via".to_string()), "the transition's value lands after the exit value");
+    // The flight's progress is a functional: read at an instant, it still says where it left from.
+    let halfway = goofi_core::node::at(&*ev, written(&w, "m.p_progress"), 2.5, (0.0, 1.0)).unwrap();
+    assert_eq!((goofi_core::control::number_of(&halfway), prev_of(&halfway)), (0.5, "A".to_string()), "a reader of the flight keeps its metadata");
+    let gain = written(&w, "m.p_gain");
+    for (t, want) in [(2.0, 0.8), (2.5, 0.9), (3.0, 1.0)] {
+        let got = value_at(&ev, gain, t);
+        assert!((got - want).abs() < 1e-6, "the flight eases from the exit value: at {t} {got}, wanted {want}");
+    }
+    // A re-entry is an arrival: the exit values land, and the beat is armed again.
+    let mut m = Machines::default();
+    m.configure(model.clone(), Default::default(), Some(ev.clone()));
+    m.advance(0.0, &none);
+    m.fire(1.5, "m", "p", "again");
+    let w = m.advance(1.5, &none);
+    assert_eq!((text(&w, "m.p_tag"), value_at(&ev, written(&w, "m.p_gain"), 1.5), arrived_of(written(&w, "m.p_state"))), ("left".to_string(), 0.2, 1.5));
+    assert_eq!(m.next_deadline(), Some(3.5));
+    // A jump leaves by the exit values; a reset sets none. A level condition on an internal
+    // transition sets its values once at each instant, with no chain to cut.
+    m.jump(1.6, "m", "p", "B");
+    m.advance(1.6, &none);
+    m.jump(1.7, "m", "p", "C");
+    let w = m.advance(1.7, &none);
+    assert_eq!((text(&w, "m.p_state"), text(&w, "m.p_tag")), ("C".to_string(), "held".to_string()));
+    m.reset(1.8, None);
+    let w = m.advance(1.8, &none);
+    assert_eq!((text(&w, "m.p_state"), text(&w, "m.p_tag")), ("A".to_string(), "held".to_string()), "a reset takes no exit value");
+    m.jump(1.9, "m", "p", "B");
+    m.jump(1.95, "m", "p", "A");
+    let w = m.advance(1.95, &none);
+    assert_eq!(text(&w, "m.p_tag"), "left b", "a jump leaves by the exit values");
+    assert_eq!(m.take_errors(), Vec::<String>::new());
+
+    // A range is drawn from the machine's seed: once as a beat is armed, once as a transition is
+    // taken. One seed gives one run; equal bounds are a count and take no draw.
+    let ranged = |seed: u64, interval: Value, pos: f64| {
+        stepped(j!({ "m": {
+            "seed": seed,
+            "states": { "H": { "interval": interval, "mode": "sequence" }, "X": { "interval": -1.0, "pos": [pos, 0.0] } },
+            "transitions": { "hx": { "from": "H", "to": "X", "duration": { "min": 0.2, "max": 0.4 } } },
+            "playheads": { "p": { "start": "H" } }
+        } }))
+    };
+    let run = |seed: u64, interval: Value| -> (f64, f64) {
+        let mut m = Machines::default();
+        m.configure(ranged(seed, interval.clone(), 0.0), Default::default(), Some(ev.clone()));
+        m.advance(0.0, &none);
+        let beat = m.next_deadline().unwrap();
+        // A model edit that leaves the interval alone leaves the beat as it was drawn.
+        m.configure(ranged(seed, interval, 240.0), Default::default(), Some(ev.clone()));
+        m.advance(beat / 2.0, &none);
+        assert_eq!(m.next_deadline(), Some(beat), "an edit elsewhere draws nothing");
+        m.advance(beat, &none);
+        (beat, m.next_deadline().unwrap() - beat)
+    };
+    let range = j!({ "min": 0.5, "max": 1.5 });
+    let (beat, flight) = run(7, range.clone());
+    assert!(beat > 0.5 && beat < 1.5 && flight > 0.2 && flight < 0.4, "{beat} {flight}");
+    assert_eq!(run(7, range.clone()), (beat, flight), "one seed, one run");
+    assert_ne!(run(8, range), (beat, flight), "another seed, another run");
+    let (fixed, even) = (run(7, j!(1.0)), run(7, j!({ "min": 1.0, "max": 1.0 })));
+    assert_eq!((fixed.0, even.0), (1.0, 1.0));
+    assert!((fixed.1 - even.1).abs() < 1e-12, "equal bounds take no draw: {fixed:?} {even:?}");
 }
