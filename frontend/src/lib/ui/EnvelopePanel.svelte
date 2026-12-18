@@ -1,12 +1,14 @@
 <!-- EnvelopePanel — an ADSR's surface: the shape it makes over four knobs, each with its number
-     typed under it: attack, decay and release in seconds up to `max`, sustain in 0..1. A turn
-     previews through `onInput`; its release commits. With `hold`, the release's cap is a switch
-     to ∞: a release of -1, which holds the sustain. EnvelopePicker hangs it under a bar; a control
-     panel lays it inside a cell of its own. -->
+     typed under it, or all four typed as one list (`fields`): attack, decay and release in
+     seconds up to `max`, sustain in 0..1. A turn previews through `onInput`; its release commits.
+     With `hold`, the release's cap is a switch to ∞: a release of -1, which holds the sustain.
+     A param row and a control panel's cell each lay it out whole. -->
 <script lang="ts">
 	import type { HTMLAttributes } from 'svelte/elements';
 	import Knob from './Knob.svelte';
 	import NumberInput from './NumberInput.svelte';
+	import TextInput from './TextInput.svelte';
+	import { numbersOf } from './math';
 	import EnvelopeShape from './EnvelopeShape.svelte';
 	import { ADSR, ADSR_SHORT, HOLD, readout, withStage } from './envelope';
 
@@ -16,6 +18,7 @@
 		onInput,
 		max = 10,
 		hold = false,
+		fields = 'entries',
 		disabled = false,
 		label,
 		class: klass = '',
@@ -30,6 +33,8 @@
 		max?: number;
 		/** Whether the release may hold the sustain for ever. */
 		hold?: boolean;
+		/** The numbers under the knobs: one field per stage, or the four typed as one list. */
+		fields?: 'entries' | 'list';
 		disabled?: boolean;
 		label?: string;
 	} = $props();
@@ -62,7 +67,7 @@
 					onInput={(v) => turn(i, v)} onChange={(v) => land(i, v)} />
 				{#if hold && i === 3 && held}
 					<button type="button" class="ui-envelope-hold" aria-pressed="true" {disabled} title="Let the release go" onclick={toggleHold}>∞</button>
-				{:else}
+				{:else if fields === 'entries'}
 					<NumberInput value={i === 2 ? Math.round(adsr[i] * 100) / 100 : adsr[i]} min={0} max={i === 2 ? 1 : max} step={0.01} {disabled}
 						aria-label={`${stage} value`} title={readout(i, adsr[i])} data-testid={`envelope-${stage}`} onChange={(v) => land(i, v)} />
 				{/if}
@@ -72,6 +77,17 @@
 			</div>
 		{/each}
 	</div>
+	{#if fields === 'list'}
+		<TextInput class="ui-envelope-list" value={`[${adsr.map((v) => Number(v.toFixed(4))).join(', ')}]`} {disabled} spellcheck={false}
+			aria-label={label ? `${label} as a list` : 'envelope as a list'} data-testid="envelope-list"
+			onChange={(text) => {
+				const list = numbersOf(text, 4);
+				if (list) {
+					draft = null;
+					onChange(list);
+				}
+			}} />
+	{/if}
 </div>
 
 <style>
@@ -117,6 +133,10 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		text-align: center;
+	}
+	.ui-envelope > :global(.ui-envelope-list) {
+		width: 100%;
+		font-family: var(--font-mono);
 	}
 	.ui-envelope-hold {
 		height: var(--chrome-control-h);

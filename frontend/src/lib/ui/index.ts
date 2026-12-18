@@ -22,7 +22,7 @@ export { default as Popover } from './Popover.svelte';
 export { default as ContextMenu } from './ContextMenu.svelte';
 export { default as QuickPick, type PickOption } from './QuickPick.svelte';
 export { under } from './under';
-export { clamp, fixed } from './math';
+export { clamp, fixed, numbersOf } from './math';
 export { default as Dialog } from './Dialog.svelte';
 export { default as ConfirmDialog } from './ConfirmDialog.svelte';
 
@@ -41,7 +41,6 @@ export { default as PaintPad } from './PaintPad.svelte';
 export { default as ColorPicker } from './ColorPicker.svelte';
 export { default as ColorPanel } from './ColorPanel.svelte';
 export { css as colorCss } from './color';
-export { default as EnvelopePicker } from './EnvelopePicker.svelte';
 export { default as EnvelopePanel } from './EnvelopePanel.svelte';
 export { default as EnvelopeShape } from './EnvelopeShape.svelte';
 export { ADSR, ADSR_SHORT, ENVELOPE_BORN } from './envelope';

@@ -10,7 +10,7 @@
 		Field,
 		Slider,
 		ColorPicker,
-		EnvelopePicker,
+		EnvelopePanel,
 		NumberInput,
 		Toggle,
 		Select,
@@ -30,6 +30,7 @@
 	import { stepOf } from '$lib/ui/knob';
 	import { elementName as nameOf, isList, isNumeric, rowPlan, type RowPlan } from './controlKind';
 	import { numValue, numValues } from '$lib/api/types';
+	import { numbersOf } from '$lib/ui';
 	import { modeSegments, sourceForMode } from './paramSeed';
 	import ExprEditor from './expr/ExprEditor.svelte';
 	import MidiLearn from './MidiLearn.svelte';
@@ -104,7 +105,7 @@
 	}
 
 	/** A row with nothing of its own to show. */
-	const NONE: Omit<RowPlan, 'face'> & { face: null } = { face: null, viewSwitch: false, disabled: false, list: false, elements: false, source: false, foot: false };
+	const NONE: Omit<RowPlan, 'face'> & { face: null } = { face: null, viewSwitch: false, individual: false, disabled: false, list: false, elements: false, source: false, foot: false };
 	/** Every part the row shows, from the descriptor and the reader's view; see `rowPlan`. */
 	const plan = $derived(descriptor ? rowPlan(descriptor, { individual: uiStore.paramView[viewKey] === 'individual', sources: onSetSource !== undefined, entrySources: onSetElementSource !== undefined }) : NONE);
 	/** The form the row takes a dropped value in: a text, one number, or a list for a whole vector. */
@@ -138,12 +139,6 @@
 		if (!el || mode === el.mode) return;
 		const seed = { ...descriptor, value: numValues(num!)[i], expression: el.expression } as ParamDescriptor;
 		onSetElementSource?.(i, sourceForMode(seed, mode));
-	}
-	/** A typed `[a, b, c, d]`, or bare numbers apart; short lists fill with zero, long ones are cut. */
-	function parseList(text: string): number[] | null {
-		const parts = text.replace(/[[\]]/g, '').split(/[,\s]+/).filter(Boolean).map(Number);
-		if (parts.length === 0 || parts.some((n) => !Number.isFinite(n))) return null;
-		return Array.from({ length: dims }, (_, i) => parts[i] ?? 0);
 	}
 
 	// `step` uses the declared bounds, so the arrow keys move in rungs that fit the range.
@@ -276,14 +271,15 @@
 	}}
 >
 	<!-- Which face a vector wears, L or I: one list with one source (a colour's picker over it), or
-	     one row per entry with a source each. It sits at the row's end in both, so it stays put. -->
+	     one row per entry with a source each; an envelope's numbers, as one list or a field per
+	     stage under its knobs. It sits at the row's end in both, so it stays put. -->
 	{#snippet viewSwitch()}
 		<Segmented
 			class="pf-view"
-			value={plan.elements ? 'individual' : 'list'}
+			value={plan.individual ? 'individual' : 'list'}
 			segments={[
-				{ id: 'list', label: 'L', name: 'List', title: 'List — the values as one list, with one source for all', testid: 'param-view-list' },
-				{ id: 'individual', label: 'I', name: 'Individual', title: 'Individual — one row per entry, each with a source of its own', testid: 'param-view-individual' }
+				{ id: 'list', label: 'L', name: 'List', title: 'List — the values as one list', testid: 'param-view-list' },
+				{ id: 'individual', label: 'I', name: 'Individual', title: 'Individual — one field per entry', testid: 'param-view-individual' }
 			]}
 			onChange={(v) => {
 				if (v === 'individual') uiStore.paramView[viewKey] = 'individual';
@@ -315,13 +311,15 @@
 					data-param-edit
 					data-testid="param-color"
 				/>
-				{@render viewSwitch()}
+				{#if plan.viewSwitch}{@render viewSwitch()}{/if}
 			{:else if num && plan.face === 'envelope'}
-				<!-- A range that admits -1 lets the release hold. -->
-				<EnvelopePicker
+				<!-- The whole editor, on the row: a range that admits -1 lets the release hold. -->
+				<EnvelopePanel
+					class="pf-envelope"
 					value={numValues(num)}
 					max={num.vmax}
 					hold={num.vmin < 0}
+					fields={plan.individual ? 'entries' : 'list'}
 					onChange={onCommit}
 					onInput={onPreview}
 					disabled={plan.disabled}
@@ -483,7 +481,7 @@
 					class="pf-list"
 					value={`[${numValues(num).map((v) => Number(v.toFixed(4))).join(', ')}]`}
 					onChange={(text) => {
-						const list = parseList(text);
+						const list = numbersOf(text, dims);
 						if (list) onCommit(list);
 					}}
 					disabled={plan.disabled}
@@ -632,6 +630,16 @@
 	}
 	.pf-value :global(.pf-view) {
 		flex: 0 0 auto;
+	}
+	/* An envelope takes the room the row has, at the height its shape and knobs need. */
+	.pf-value :global(.pf-envelope) {
+		flex: 1 1 12rem;
+		width: auto;
+		height: auto;
+		pointer-events: auto;
+	}
+	.pf-value :global(.pf-envelope > .ui-envelope-shape) {
+		flex: 0 0 2.5rem;
 	}
 	.pf-vector {
 		flex: 1 1 auto;

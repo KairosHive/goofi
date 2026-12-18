@@ -261,6 +261,27 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(popover).toHaveAttribute('data-kind', 'cell');
 		await popover.getByTestId('param-slider').locator('input').fill('0.5');
 		await expect.poll(async () => (await machineState()).states.state1.values?.gain).toBeCloseTo(0.5);
+		// A cell its state does not set is an empty box; a set one reads its value.
+		await expect(gain0.getByTestId('cell-readout')).toHaveCount(0);
+		await expect(gain1.getByTestId('cell-readout')).toHaveText('0.50');
+		// The envelope a value plays on arrival is edited where it is switched on: its knobs, and
+		// its numbers under them as one list (L) or a field per stage (I).
+		const envelope = async (): Promise<number[] | undefined> => (await machineState()).states.state1.envelopes?.gain;
+		await press(popover.getByTestId('state-envelope'));
+		await expect.poll(async () => (await envelope())?.length).toBe(4);
+		const shape = popover.getByTestId('state-attribute-envelope');
+		await expect(shape.locator('.ui-knob')).toHaveCount(4);
+		await shape.getByTestId('envelope-list').fill('[0.1, 0.2, 0.5, 0.4]');
+		await shape.getByTestId('envelope-list').press('Enter');
+		await expect.poll(envelope).toEqual([0.1, 0.2, 0.5, 0.4]);
+		await press(shape.getByTestId('param-view-individual'));
+		await expect(shape.getByTestId('envelope-list')).toHaveCount(0);
+		await expect(shape.locator('.ui-knob')).toHaveCount(4);
+		await shape.getByTestId('envelope-attack').fill('0.3');
+		await shape.getByTestId('envelope-attack').press('Enter');
+		await expect.poll(envelope).toEqual([0.3, 0.2, 0.5, 0.4]);
+		await press(shape.getByTestId('param-view-list'));
+		await expect(shape.getByTestId('envelope-list')).toHaveValue('[0.3, 0.2, 0.5, 0.4]');
 		await press(popover.getByTestId('cell-unset'));
 		await expect(row).toHaveCount(0);
 		await expect(popover).toHaveCount(0);

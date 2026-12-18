@@ -60,7 +60,8 @@
 	const bold = (i: number): boolean => i < order.length - 1 && !joined(m, order[i], order[i + 1]);
 	const MODE = { sequence: 'seq', random: 'rand', expression: 'expr' } as const;
 
-	// ---- the cells: a state's value of an attribute, or the default it shows unset.
+	// ---- the cells: a state's value of an attribute; unset, an empty box, and the default is
+	// where a paint or its widget starts from.
 	const valueOf = (state: string, attr: string): Literal => m.states[state]?.values?.[attr] ?? m.attributes[attr].default;
 	const isSet = (state: string, attr: string): boolean => m.states[state]?.values?.[attr] !== undefined;
 	const dims = (attr: string): number => {
@@ -214,8 +215,11 @@
 	{@const env = envelopeOf(state, attr)}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class={`cell face-${face}`} class:unset={!set} class:paintable={paintable(a)} bind:this={cells[key(attr, state)]} data-anchor
-		data-testid={`cell-${a.name}-${m.states[state].name}`} data-set={set} data-envelope={env !== null} title={`${m.states[state].name}.${a.name} = ${brief(v)}`}
+		data-testid={`cell-${a.name}-${m.states[state].name}`} data-set={set} data-envelope={env !== null}
+		title={set ? `${m.states[state].name}.${a.name} = ${brief(v)}` : `${m.states[state].name} does not set ${a.name}: a playhead entering keeps what it holds`}
 		onpointerdown={(e) => paintDown(e, attr)} onpointermove={paintAt} onpointerup={paintUp} onpointercancel={paintUp}>
+		<!-- A state that does not set the attribute shows an empty box. -->
+		{#if set}
 		{#if face === 'number' || face === 'toggle' || face === 'select'}
 			<div class="fill" style={`height: ${(fractionOf(a, v) ?? 0) * 100}%`}></div>
 		{:else if face === 'vector'}
@@ -233,6 +237,7 @@
 			<div class="text" data-testid="cell-text">{String(v)}</div>
 		{:else}
 			<span class="readout" data-testid="cell-readout">{brief(v)}</span>
+		{/if}
 		{/if}
 		{#if env}
 			<span class="env" title="Plays an envelope on arrival">adsr</span>

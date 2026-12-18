@@ -1,5 +1,5 @@
 <!-- Picker — a value drawn across its row as one button, the `face`, which opens its editor, the
-     `panel`, in a popover. ColorPicker, EnvelopePicker and CurvePicker are each this. -->
+     `panel`, in a popover. ColorPicker and CurvePicker are each this. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import Popover from './Popover.svelte';
