@@ -4,20 +4,17 @@ The timing work shipped: a machine settles every instant it is owed, a flight is
 of the patch time read by whoever consumes it, and the thread wakes for deadlines, requests and
 watched writes alone. Read `goofi_graph::machine`, `goofi_bridge::machines` and the
 `machine::` situation for what the code says. The `state-machine` branch is deleted, unmerged;
-its last commit `89e1bfba` held the specification of the features below in its
+its last commit `89e1bfba` held the specification of the triggers below in its
 `roadmap/state-machine.md`.
 
 ## Remaining work
 
-Each as its own small change against the shipped model, in this order of value:
-
-1. An authored order of the transitions out of a state, editable on its card: `sequence` and an
-   `expression`'s index read it. Today it is the transitions' authored order.
-2. `event {name}` and `always` triggers with a `machine event` op; a transition's `condition`
-   is the guard of each.
-3. Condition edge modes beyond the turn to true (`falling`, `change`, `level`).
-4. `exit_values` on a state and `values` on a transition; `internal` self-transitions.
-5. A random range `{min, max}` as a duration or an interval, sampled once from the machine's seed.
+- `event {name}` and `always` triggers with a `machine event` op; a transition's `condition`
+  is the guard of each.
+- The settings of a ranged duration: beside the range toggle, the `min` and `max` labels wrap
+  above their sliders.
+- A self-loop's label on the canvas overlaps the label of another transition that leaves the
+  same side of the state.
 
 ## Open
 
@@ -37,7 +34,14 @@ Each as its own small change against the shipped model, in this order of value:
   presentation delay fixes the onset at the price of latency. Build it only if a patch asks.
 - **A condition over a functional** is observed at events: the write, an arrival, a due, a frame
   of a node it reads. A crossing mid-flight is seen at that flight's end. Root finding per curve is
-  not planned. The same holds for `t` in a condition: the thread does not poll.
+  not planned. The same holds for `t` in a condition, and for a state's value expression, which
+  is read at a landing and when a variable or a node it reads moves: the thread does not poll.
+- **Expressions on what a playhead takes as it leaves.** A state's `values` take an expression
+  each (`value_expressions`). Its `exit_values` and a transition's `values` hold constants.
+  Decide whether they take one too; it would be read once, at the instant it lands.
+- **An expression that cannot be read shows nowhere in the panel.** A condition, a decision or a
+  value expression that fails is logged by the `machines` component. The score cell and the
+  settings forms show no error.
 
 ## Not to be done
 
