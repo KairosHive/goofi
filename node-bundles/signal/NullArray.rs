@@ -1,13 +1,13 @@
-//! Null — an array passed through whole. A fixed point to name: expressions reference it with
+//! NullArray — an array passed through whole. A fixed point to name: expressions reference it with
 //! `nd()`, and the chain behind it can be rebuilt without touching the mappings.
 
 use goofi_core::SlotType;
 use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, Params, SlotDecl, Tag};
 
 #[derive(Default)]
-struct Null;
+struct NullArray;
 
-impl Node for Null {
+impl Node for NullArray {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
         let d = inp.get("input").ok_or("`input` is required")?;
         out.set("out", d.clone());
@@ -29,4 +29,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_sdk::signal::export!(Null, MANIFEST);
+goofi_sdk::signal::export!(NullArray, MANIFEST);

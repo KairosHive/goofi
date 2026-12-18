@@ -115,7 +115,7 @@ test('cables are inserted into, replaced, swapped and unplugged by drags', async
 		await page.evaluate(() => (window as any).goofi.commands.clearSelection());
 
 		const c = await born('c', 'signal:Constant', [0, 600]);
-		const n = await born('n', 'signal:Null', [720, 480]);
+		const n = await born('n', 'signal:NullArray', [720, 480]);
 		await addLink(page, s, 'out', n, 'input');
 		await expect.poll(links).toEqual(['a.out>s.b', 's.out>m.input', 's.out>n.input']);
 		await fit();
