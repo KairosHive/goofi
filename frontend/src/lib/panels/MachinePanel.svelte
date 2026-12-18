@@ -184,8 +184,8 @@
 	}
 
 	// ---- a connection drawn from one box's band onto any part of another is a transition, taken by
-	// its state's decision until it is edited. Flow measures its radius from a box's centre, so the
-	// radius reaches the corners and the line snaps only while the pointer is over the box itself.
+	// its state's decision until it is edited. Flow takes the handle under the pointer and, with no
+	// radius, no other: a box in flight is all handle, so the line snaps where the box lights.
 	// The document is the one owner of edges: `false` keeps Flow from drawing a provisional one.
 	// Out of a selected group the line fans out to the target, or asks for all-to-all when the
 	// target is one of the group; into a selected group it fans in from the source. With the chain
@@ -203,7 +203,6 @@
 		const q = screenToFlow?.(p);
 		return flowNodes.find((n) => inBox(n.id, q))?.id ?? null;
 	}
-	const overTarget = (c: Connection | Edge): boolean => inBox(c.target ?? '', screenToFlow?.(pointer));
 	function onConnect(c: Connection): false {
 		const path = crossed;
 		crossed = null;
@@ -447,8 +446,7 @@
 			{edgeTypes}
 			connectionMode={ConnectionMode.Loose}
 			connectionLineType={ConnectionLineType.Straight}
-			connectionRadius={CARD_W / 2 + 20}
-			isValidConnection={overTarget}
+			connectionRadius={0}
 			onbeforeconnect={onConnect}
 			onconnectstart={(_, p) => (crossed = p.nodeId ? [p.nodeId] : null)}
 			onconnectend={() => void tick().then(() => (crossed = null))}

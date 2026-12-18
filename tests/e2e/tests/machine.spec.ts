@@ -103,6 +103,53 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await rawCall(page, 'machine state edit', { machine: 'machine0', name: 'state0', noop: 1, weights: { t1: 0 } });
 		await expect(label).toHaveText('0%');
 
+		// The rim a transition is drawn from is as deep on every side and lights under the pointer;
+		// a line in flight snaps to a box exactly where the box lights, and nowhere else.
+		if (!hasTouch) {
+			const [b0, b1] = [(await card0.boundingBox())!, (await card1.boundingBox())!];
+			const k = b1.width / 240;
+			const mid = { x: b1.x + b1.width / 2, y: b1.y + b1.height / 2 };
+			const inside = (d: number): { x: number; y: number }[] => [
+				{ x: mid.x, y: b1.y + d * k },
+				{ x: mid.x, y: b1.y + b1.height - d * k },
+				{ x: b1.x + d * k, y: mid.y },
+				{ x: b1.x + b1.width - d * k, y: mid.y }
+			];
+			const onRim = (p: { x: number; y: number }): Promise<boolean> =>
+				page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.classList.contains('svelte-flow__handle') ?? false, p);
+			for (const p of inside(4)) expect(await onRim(p), 'the rim is 4 px inside every edge').toBe(true);
+			for (const p of inside(16)) expect(await onRim(p), 'the rim has ended 16 px inside every edge').toBe(false);
+			const port1 = card1.locator('.port');
+			const shade = (): Promise<string> => port1.evaluate((el) => getComputedStyle(el).boxShadow);
+			await page.mouse.move(0, 0);
+			const idle = await shade();
+			await page.mouse.move(inside(4)[1].x, inside(4)[1].y);
+			await expect.poll(shade, { message: 'the pointer in the rim lights it' }).not.toBe(idle);
+
+			await page.mouse.move(0, 0);
+			const look = (): Promise<{ ring: string; snapped: boolean }> =>
+				card1.evaluate((el) => ({ ring: getComputedStyle(el).borderTopColor, snapped: el.querySelector('.port')!.classList.contains('valid') }));
+			const plain = (await look()).ring;
+			const from = { x: b0.x + b0.width - 3, y: b0.y + b0.height / 2 };
+			await page.mouse.move(from.x, from.y);
+			await page.mouse.down();
+			for (const [at, on] of [
+				[{ x: mid.x, y: b1.y - 30 * k }, false],
+				[{ x: b1.x + b1.width + 6 * k, y: mid.y }, false],
+				[{ x: b1.x + b1.width - 3 * k, y: b1.y + b1.height - 3 * k }, true],
+				[mid, true],
+				[{ x: mid.x, y: b1.y + b1.height + 30 * k }, false]
+			] as const) {
+				await page.mouse.move(at.x, at.y, { steps: 4 });
+				await expect
+					.poll(async () => { const l = await look(); return { lit: l.ring !== plain, snapped: l.snapped }; }, { message: `the box lights and the line snaps together at ${Math.round(at.x)},${Math.round(at.y)}` })
+					.toEqual({ lit: on, snapped: on });
+			}
+			// Let go on bare canvas: no transition.
+			await page.mouse.up();
+			await expect(page.getByTestId('transition-t2')).toHaveCount(0);
+		}
+
 		// A box's name selects it: its column lights in the score, and its settings open under the rows.
 		const name0 = card0.getByTestId('state-card-name');
 		const name1 = card1.getByTestId('state-card-name');
