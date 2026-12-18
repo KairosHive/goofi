@@ -1,5 +1,5 @@
 <!-- ChoiceGrid — the icon-over-label tile grid an empty surface offers its choices with. It fills
-     the box it is given and shows every tile whole: it picks the columns that keep the tiles
+     the box it is given and shows every tile whole: it picks the even rows that keep the tiles
      largest, shaped like the box, and shrinks the tiles when the box holds no arrangement. -->
 <script module lang="ts">
 	/** One tile; `id` keys the list. */
@@ -16,17 +16,20 @@
 	/** A tile's box and the gap between two, in rem. The gap is the margin round the grid too. */
 	const TILE = { w: 7.5, h: 5.5, gap: 0.625 } as const;
 
-	/** The columns and the tile scale that show `n` tiles whole in `w` by `h` rem: the largest
-	 * tiles, and among arrangements of one size the one shaped most like the box. */
+	/** The columns and the tile scale that show `n` tiles whole in `w` by `h` rem. Each count of
+	 * rows takes its fewest columns, so the rows are even: then the largest tiles, the fullest
+	 * last row, and the shape most like the box, in that order. */
 	function fitTiles(n: number, w: number, h: number): { cols: number; scale: number } {
-		let best = { cols: 1, scale: n === 0 ? 1 : 0, skew: Infinity };
-		for (let cols = 1; cols <= n; cols++) {
-			const rows = Math.ceil(n / cols);
+		let best = { cols: 1, scale: n === 0 ? 1 : 0, holes: Infinity, skew: Infinity };
+		for (let rows = 1; rows <= n; rows++) {
+			const cols = Math.ceil(n / rows);
 			const gw = cols * TILE.w + (cols - 1) * TILE.gap;
 			const gh = rows * TILE.h + (rows - 1) * TILE.gap;
 			const scale = Math.max(0, Math.min(1, w / gw, h / gh));
+			const holes = Math.ceil(n / cols) * cols - n;
 			const skew = w > 0 && h > 0 ? Math.abs(Math.log(gw / gh / (w / h))) : 0;
-			if (scale > best.scale + 1e-6 || (Math.abs(scale - best.scale) <= 1e-6 && skew < best.skew)) best = { cols, scale, skew };
+			const same = Math.abs(scale - best.scale) <= 1e-6;
+			if (scale > best.scale + 1e-6 || (same && (holes < best.holes || (holes === best.holes && skew < best.skew)))) best = { cols, scale, holes, skew };
 		}
 		return best;
 	}

@@ -94,14 +94,20 @@ test('a patch under construction holds together at every stage', async ({ page }
 				const count = await launcher.getByRole('button').count();
 				expect(count, 'the launcher offers the panel types').toBeGreaterThan(1);
 				const size = page.viewportSize()!;
+				const shape = (): Promise<{ whole: number; holes: number }> => launcher.evaluate((el) => {
+					const o = el.getBoundingClientRect();
+					const whole = (r: DOMRect): boolean => r.width > 0 && r.left >= o.left - 1 && r.right <= o.right + 1 && r.top >= o.top - 1 && r.bottom <= o.bottom + 1;
+					const tiles = Array.from(el.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+					const cells = new Set(tiles.map((r) => Math.round(r.top))).size * new Set(tiles.map((r) => Math.round(r.left))).size;
+					return { whole: tiles.filter(whole).length, holes: cells - tiles.length };
+				});
+				// A window with room for two columns: the rows are even, one tile short at most for an odd count.
+				await page.setViewportSize({ width: 1280, height: 720 });
+				await expect.poll(async () => (await shape()).holes, { message: 'the tiles stand in even rows' }).toBeLessThanOrEqual(count % 2);
 				for (const box of [{ width: size.width, height: 240 }, { width: 520, height: size.height }, { width: 420, height: 230 }]) {
 					await page.setViewportSize(box);
 					await expect
-						.poll(() => launcher.evaluate((el) => {
-							const o = el.getBoundingClientRect();
-							const whole = (r: DOMRect): boolean => r.width > 0 && r.left >= o.left - 1 && r.right <= o.right + 1 && r.top >= o.top - 1 && r.bottom <= o.bottom + 1;
-							return Array.from(el.querySelectorAll('button')).filter((b) => whole(b.getBoundingClientRect())).length;
-						}), { message: `every tile is whole in a ${box.width}x${box.height} window` })
+						.poll(async () => (await shape()).whole, { message: `every tile is whole in a ${box.width}x${box.height} window` })
 						.toBe(count);
 				}
 				await page.setViewportSize(size);
