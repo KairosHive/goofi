@@ -11,7 +11,7 @@
 	import { cardBox } from './layout';
 
 	let { id, source, target, selected, data }: EdgeProps = $props();
-	const d = $derived(data as { machine: string; summary: string; offset: number; labelled: boolean; onPick: (e: MouseEvent) => void });
+	const d = $derived(data as { machine: string; summary: string; offset: number; labelled: boolean; preview?: boolean; onPick: (e: MouseEvent) => void });
 	const hover = machineHover();
 	const lit = $derived(hover.litTransition(d.machine, id));
 
@@ -26,7 +26,11 @@
 </script>
 
 {#if geometry}
-	<BaseEdge {id} path={geometry.d} class={lit ? 'transition lit' : 'transition'} interactionWidth={24} />
+	{#if d.preview}
+		<BaseEdge {id} path={geometry.d} class="transition preview" interactionWidth={0} />
+	{:else}
+		<BaseEdge {id} path={geometry.d} class={lit ? 'transition lit' : 'transition'} interactionWidth={24} />
+	{/if}
 	{#if d.labelled}
 		<EdgeLabel x={geometry.label.x} y={geometry.label.y} transparent>
 			<button
@@ -55,6 +59,12 @@
 		stroke-width: 2;
 		stroke-linecap: round;
 		stroke-linejoin: round;
+	}
+	/* A transition a chain in flight will add: not there yet, and nothing to press. */
+	:global(.svelte-flow__edge-path.transition.preview) {
+		stroke: var(--accent);
+		stroke-dasharray: 6 6;
+		pointer-events: none;
 	}
 	:global(.svelte-flow__edge-path.transition.lit) {
 		stroke: var(--accent-muted);

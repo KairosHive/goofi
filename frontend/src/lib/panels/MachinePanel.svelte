@@ -2,7 +2,7 @@
      its playheads as dots that move as the manager moves them — with the score beside it, the
      inspector that shows the whole machine as columns and rows; the seed rides the tab bar. A box
      dragged onto a param row maps the row to one of its attributes. A connection dragged out of a
-     selected group fans out, into one fans in, and with the chain tool it wires every box it
+     selected group fans out, into one fans in, and with Alt held it wires every box it
      crosses in turn. Every change is a `machine` op, so the manager owns the model and this panel
      the drawing and the gesture. -->
 <script lang="ts">
@@ -19,13 +19,13 @@
 	import RenameField from '$lib/inspector/RenameField.svelte';
 	import MachineInspector from '$lib/machine/MachineInspector.svelte';
 	import PlayheadDots from '$lib/machine/PlayheadDots.svelte';
-	import { laneOf } from '$lib/machine/geometry';
+	import { course, laneOf } from '$lib/machine/geometry';
 	import StateCard from '$lib/machine/StateCard.svelte';
 	import TransitionEdge from '$lib/machine/TransitionEdge.svelte';
 	import { GRID } from '$lib/editor/nodeMetrics';
 	import { machineHover } from '$lib/machine/hover.svelte';
 	import { CARD_W, TITLE_Y, cardBox } from '$lib/machine/layout';
-	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, type Subject } from '$lib/machine/model';
+	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, unwired, type Subject } from '$lib/machine/model';
 	import { copyText } from '$lib/clipboard';
 	import { centroid } from '$lib/editor/clipboard';
 	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
@@ -111,7 +111,14 @@
 		const boxes = sel.nodes(panelId);
 		// A `*` transition has no box to leave from; it is listed under every state and fired there.
 		const drawn = Object.entries(m.transitions).filter(([, t]) => t.from in m.states && t.to in m.states);
-		flowEdges = drawn.map(([id, t]) => {
+		// A chain in flight draws what its release adds, on the lanes those transitions will take.
+		const ahead = Object.fromEntries(chainAhead.map(([from, to], i) => [`ahead:${i}`, { from, to }]));
+		const planned = { states: m.states, transitions: { ...m.transitions, ...ahead } };
+		const previews = Object.entries(ahead).map(([id, t]): Edge => ({
+			id, source: t.from, target: t.to, type: 'transition', zIndex: 1001, selectable: false, focusable: false,
+			data: { machine: name, summary: '', offset: laneOf(planned, id), labelled: false, preview: true }
+		}));
+		flowEdges = [...previews, ...drawn.map(([id, t]) => {
 			return {
 				id,
 				source: t.from,
@@ -123,7 +130,7 @@
 				data: {
 					machine: name,
 					summary: summary(m, id),
-					offset: laneOf(m, id),
+					offset: laneOf(planned, id),
 					// The label shows while the transition or either of its boxes is selected.
 					labelled: selected.has(id) || boxes.has(t.from) || boxes.has(t.to),
 					onPick: (e: MouseEvent) => {
@@ -132,7 +139,7 @@
 					}
 				}
 			};
-		});
+		})];
 	});
 	/** Flow's own `selected` flags, written back from the store after Flow has had its say. */
 	function reassertSelection(): void {
@@ -191,13 +198,35 @@
 	// radius, no other: a box in flight is all handle, so the line snaps where the box lights.
 	// The document is the one owner of edges: `false` keeps Flow from drawing a provisional one.
 	// Out of a selected group the line fans out to the target, or asks for all-to-all when the
-	// target is one of the group; into a selected group it fans in from the source. With the chain
-	// tool, or Alt held, the line wires every box it crossed, in the order it crossed them.
+	// target is one of the group; into a selected group it fans in from the source. With Alt held
+	// the line is a chain: it wires every box it crossed, in the order it crossed them, wherever
+	// it is let go. Escape drops the line in flight and all it would add.
 	let pointer = { x: 0, y: 0 };
-	let chainTool = $state(false);
-	let alt = false;
+	let alt = $state(false);
 	/** The boxes a connection in flight has crossed, the source first, each once in a row. */
-	let crossed: string[] | null = null;
+	let crossed = $state<string[] | null>(null);
+	/** The pointer of a connection in flight, in flow units. */
+	let tip = $state<{ x: number; y: number } | null>(null);
+	let dropped = false;
+	const chaining = $derived(alt && crossed !== null);
+	/** What the chain in flight adds when it is let go. */
+	const chainAhead = $derived(chaining && machine ? unwired(machine, chained(crossed!)) : []);
+	/** The chain's loose end: from the last box it crossed to the pointer, once the pointer is out of it. */
+	const chainTail = $derived.by(() => {
+		const last = chaining ? cardBox(flowNodes, crossed![crossed!.length - 1]) : null;
+		if (!last || !tip || inBox(crossed![crossed!.length - 1], tip)) return null;
+		return course(last, { ...tip, w: 0, h: 0 }).d;
+	});
+	/** End Flow's own gesture: it listens for the release on the document, and has no other way out. */
+	function dropConnection(): void {
+		dropped = true;
+		document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: pointer.x, clientY: pointer.y }));
+	}
+	function onConnectEnd(): void {
+		const path = crossed;
+		if (!dropped && alt && machine && path && path.length > 1) void connect(name, machine, chained(path), 'Chain states');
+		crossed = tip = null;
+	}
 	function inBox(id: string, q: { x: number; y: number } | undefined): boolean {
 		const b = cardBox(flowNodes, id);
 		return !!b && !!q && q.x >= b.x && q.x <= b.x + b.w && q.y >= b.y && q.y <= b.y + b.h;
@@ -207,16 +236,12 @@
 		return flowNodes.find((n) => inBox(n.id, q))?.id ?? null;
 	}
 	function onConnect(c: Connection): false {
-		const path = crossed;
-		crossed = null;
-		if (!c.source || !c.target || !machine) return false;
+		// A chain is wired where the gesture ends, on a box or off one.
+		if (dropped || alt || !c.source || !c.target || !machine) return false;
 		const m = machine;
 		const picked = selectedStates();
 		const group = picked.length > 1;
-		if ((chainTool || alt) && path && path.length > 1) {
-			const chain = path[path.length - 1] === c.target ? path : [...path, c.target];
-			void connect(name, m, chained(chain), 'Chain states');
-		} else if (group && picked.includes(c.source) && picked.includes(c.target)) {
+		if (group && picked.includes(c.source) && picked.includes(c.target)) {
 			void askAllToAll(c.source, c.target, picked);
 		} else if (group && picked.includes(c.source)) {
 			void connect(name, m, picked.map((s): [string, string] => [s, c.target!]), `Connect ${picked.length} states to ${m.states[c.target].name}`);
@@ -420,10 +445,18 @@
 				pointer = { x: e.clientX, y: e.clientY };
 				alt = e.altKey;
 				if (crossed) {
+					tip = screenToFlow?.(pointer) ?? null;
 					const over = boxAt(pointer);
-					if (over && crossed[crossed.length - 1] !== over) crossed.push(over);
+					if (over && crossed[crossed.length - 1] !== over) crossed = [...crossed, over];
 				}
 			}),
+			// Before Flow's own keys: to the focused box, Escape is a selection key.
+			on(document, 'keydown', (e: KeyboardEvent) => {
+				if (e.key !== 'Escape' || !crossed) return;
+				e.preventDefault();
+				e.stopPropagation();
+				dropConnection();
+			}, { capture: true }),
 			on(document, 'keydown', onKeydown),
 			on(document, 'keyup', (e: KeyboardEvent) => (alt = e.altKey)),
 			on(document, 'paste', onPaste)
@@ -433,7 +466,7 @@
 </script>
 
 
-<div class="wrap" data-testid="machine-panel" data-machine={machine?.name ?? ''}>
+<div class="wrap" class:chaining data-testid="machine-panel" data-machine={machine?.name ?? ''}>
 	<InstanceBar testid="machine-tabs" items={tabs} active={name} onSelect={choose} onAdd={() => void create()} onRename={rename}
 		onClose={(m) => void remove(m)} />
 	{#if machine}
@@ -451,8 +484,11 @@
 			connectionLineType={ConnectionLineType.Straight}
 			connectionRadius={0}
 			onbeforeconnect={onConnect}
-			onconnectstart={(_, p) => (crossed = p.nodeId ? [p.nodeId] : null)}
-			onconnectend={() => void tick().then(() => (crossed = null))}
+			onconnectstart={(_, p) => {
+				dropped = false;
+				crossed = p.nodeId ? [p.nodeId] : null;
+			}}
+			onconnectend={onConnectEnd}
 			onnodedragstart={onNodeDragStart}
 			onnodedrag={onNodeDrag}
 			onnodedragstop={onNodeDragStop}
@@ -476,10 +512,6 @@
 				<ControlButton title="Arrange the states on a ring" aria-label="Arrange" data-testid="arrange" onclick={() => void call('machine arrange', {})}>
 					<Icon name="workflow" />
 				</ControlButton>
-				<ControlButton title="Chain: a connection wires every box it crosses, in turn (or hold Alt)" aria-label="Chain tool" aria-pressed={chainTool} class={chainTool ? 'on' : ''}
-					data-testid="chain-tool" onclick={() => (chainTool = !chainTool)}>
-					<Icon name="link" />
-				</ControlButton>
 				<span bind:this={addAnchor}>
 					<ControlButton title="Add several states at once" aria-label="Add states" data-testid="add-states" onclick={() => (adding = !adding)}>
 						<Icon name="plus" />
@@ -489,6 +521,9 @@
 			{#snippet inside()}
 				<ViewportPortal target="front">
 					<PlayheadDots m={machine} nodes={flowNodes} />
+					{#if chainTail}
+						<svg class="chain-tail" width="1" height="1" data-testid="chain-tail"><path d={chainTail} /></svg>
+					{/if}
 				</ViewportPortal>
 				<!-- The canvas's corner: the seed of the random draws, a label until it is pressed, and the reset. -->
 				<Panel position="top-right" class="corner">
@@ -565,10 +600,23 @@
 	.seed :global(.rename) {
 		width: 6em;
 	}
-	/* The chain tool, while it is on. */
-	.wrap :global(.svelte-flow__controls-button.on) {
-		color: var(--accent);
-		box-shadow: inset 0 0 0 1px var(--accent);
+	/* A chain's loose end stands in for Flow's own line, which runs from the first box. */
+	.wrap.chaining :global(.svelte-flow__connection) {
+		display: none;
+	}
+	.chain-tail {
+		position: absolute;
+		left: 0;
+		top: 0;
+		overflow: visible;
+		pointer-events: none;
+	}
+	.chain-tail path {
+		fill: none;
+		stroke: var(--accent);
+		stroke-width: 2;
+		stroke-linecap: round;
+		stroke-dasharray: 6 6;
 	}
 	.add-go {
 		grid-column: 2;

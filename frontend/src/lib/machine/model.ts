@@ -136,10 +136,15 @@ export function machineOp(machine: string, op: MachineOp, payload: Record<string
 	return graph().op(op, { machine, ...payload }).catch((e) => notify().failure(verb, e));
 }
 
+/** The `pairs` a connection adds: each `[from, to]` that is no loop and not wired yet. */
+export function unwired(m: MachineView, pairs: [string, string][]): [string, string][] {
+	const wired = new Set(Object.values(m.transitions).map((t) => `${t.from}>${t.to}`));
+	return pairs.filter(([from, to]) => from !== to && !wired.has(`${from}>${to}`));
+}
+
 /** Transitions `pairs` as ONE step, each `[from, to]`; a pair already wired is left alone. */
 export async function connect(machine: string, m: MachineView, pairs: [string, string][], label = 'Connect states'): Promise<void> {
-	const wired = new Set(Object.values(m.transitions).map((t) => `${t.from}>${t.to}`));
-	const fresh = pairs.filter(([from, to]) => from !== to && !wired.has(`${from}>${to}`));
+	const fresh = unwired(m, pairs);
 	if (fresh.length === 0) return;
 	const g = graph();
 	await history().attempt(label, async (step) => {

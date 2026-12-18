@@ -73,7 +73,7 @@ export const LANE_GAP = 44;
  * the centre line its course runs, in the pair's one frame so the two directions take opposite
  * sides. Its edge is drawn on it, and a playhead in flight on it flies along it; one not drawn,
  * a `*` transition, has none. */
-export function laneOf(m: Pick<MachineView, 'states' | 'transitions'>, id: string): number {
+export function laneOf(m: { states: MachineView['states']; transitions: Record<string, { from: string; to: string }> }, id: string): number {
 	const t = m.transitions[id];
 	if (!t) return 0;
 	const pair = (u: { from: string; to: string }): string => [u.from, u.to].sort().join('|');

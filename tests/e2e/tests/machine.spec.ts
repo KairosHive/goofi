@@ -5,7 +5,7 @@
 // settings of the selected states and transitions side by side under the rows, the playheads
 // listed under those — and the dot that crosses when a transition is fired. Runs on the desktop
 // and the phone, and sweeps the scene. A second test, desktop only, wires groups: a fan out of a
-// selection, a fan into one, all to all, a chain across boxes, several states at once, and a
+// selection, a fan into one, all to all, a chain across boxes with Alt, several states at once, and a
 // copy pasted. A third drops a box on a node's param row to map it, completes an expression with
 // Tab in a param's editor, and sends the Delete key to the active panel alone.
 
@@ -427,23 +427,42 @@ test('a selection is wired as a group, chained across boxes, added by the handfu
 		await expect.poll(wires).toContain('state1>state0');
 		await expect(ask).toHaveCount(0);
 
-		// The chain tool: a line dragged across boxes wires each to the next it crosses.
+		// A chain: with Alt held, a line dragged across boxes wires each to the next it crosses. What
+		// it will add is drawn while it flies; Escape drops all of it, and the release adds nothing.
 		await rawCall(page, 'session new');
 		await setPanelType(page, 'machine');
 		await expect(panel).toHaveAttribute('data-machine', 'machine0');
 		for (const [s, x] of [['a', 0], ['b', 360], ['c', 720]] as const) await rawCall(page, 'machine state add', { machine: 'machine0', name: s, pos: [x, 0] });
 		await fit();
 		await panel.locator('.svelte-flow__pane').hover();
-		await page.getByTestId('chain-tool').click();
-		await expect(page.getByTestId('chain-tool')).toHaveAttribute('aria-pressed', 'true');
+		await expect(page.getByTestId('chain-tool')).toHaveCount(0);
 		const [a, b, c] = await Promise.all([card('a').boundingBox(), card('b').boundingBox(), card('c').boundingBox()]);
-		await page.mouse.move(a!.x + a!.width - 3, a!.y + a!.height / 2);
-		await page.mouse.down();
-		await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 10 });
-		await page.mouse.move(c!.x + c!.width * 0.3, c!.y + c!.height * 0.4, { steps: 10 });
+		const ahead = panel.locator('.svelte-flow__edge-path.preview');
+		const across = async (): Promise<void> => {
+			await page.mouse.move(a!.x + a!.width - 3, a!.y + a!.height / 2);
+			await page.mouse.down();
+			await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 10 });
+			await expect(ahead).toHaveCount(1);
+			await page.mouse.move(c!.x + c!.width * 0.3, c!.y + c!.height * 0.4, { steps: 10 });
+			await expect(ahead).toHaveCount(2);
+		};
+		await page.keyboard.down('Alt');
+		await across();
+		expect(await wires(), 'a line in flight has added nothing').toEqual([]);
+		await page.keyboard.press('Escape');
+		await expect(ahead).toHaveCount(0);
+		await expect(panel.locator('.svelte-flow__connection')).toHaveCount(0);
+		await expect(panel.locator('.svelte-flow__node.selected'), 'Escape is the line\'s, not a selection key of the box').toHaveCount(0);
 		await page.mouse.up();
+		// Past the chain off the boxes' end, the loose end follows the pointer and the release still wires.
+		await across();
+		await page.mouse.move(c!.x + c!.width / 2, c!.y + c!.height + 80, { steps: 6 });
+		await expect(page.getByTestId('chain-tail')).toHaveCount(1);
+		await expect(ahead).toHaveCount(2);
+		await page.mouse.up();
+		await page.keyboard.up('Alt');
 		await expect.poll(wires).toEqual(['a>b', 'b>c']);
-		await page.getByTestId('chain-tool').click();
+		await expect(ahead).toHaveCount(0);
 
 		// A copy of two boxes and the wire between them, pasted on the canvas: the copies are selected.
 		await name('a').click();
