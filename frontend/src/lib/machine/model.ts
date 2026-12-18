@@ -26,6 +26,11 @@ export function outgoing(m: MachineView, state: string): string[] {
 		.map(([id]) => id);
 }
 
+/** Whether transition `t` leaves or enters one of `states`; a `*` one leaves each of them. */
+export function touches(t: { from: string; to: string }, states: ReadonlySet<string>): boolean {
+	return states.has(t.from) || states.has(t.to) || (t.from === '*' && states.size > 0);
+}
+
 /** The draw's shares, the wait first then each transition out: the weights over their total, all
  * on the wait when nothing weighs. A transition with no weight weighs 1, as the manager draws it. */
 export function shares(s: State, out: string[]): number[] {

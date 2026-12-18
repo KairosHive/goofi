@@ -1,32 +1,34 @@
-<!-- The score's transition lane: every transition as an arc from the column it leaves to the one
-     it enters, a loop over its own column, and a chip near its end that sums it up — its share or
-     turn, then its duration — so the chips of arcs into different columns stand apart. A `*`
-     transition hangs over the column it enters. An arc lights while the pointer rests on its chip,
-     and a click on the chip selects the transition, on the canvas too. -->
+<!-- The score's transition lane: an arc and a summary chip for each transition of what is selected
+     or under the pointer, and nothing else. A click on a chip selects its transition. -->
 <script lang="ts">
 	import type { MachineView } from '$lib/crdt/graphDoc';
-	import { summary } from './model';
+	import { machineHover } from './hover.svelte';
+	import { summary, touches } from './model';
 	import { SCORE } from './layout';
 
 	let {
+		name,
 		m,
 		order,
 		centres,
 		width,
-		selected,
+		picked,
+		states,
 		onPick
 	}: {
+		name: string;
 		m: MachineView;
 		order: string[];
 		/** Each column's centre in px, in column order. */
 		centres: number[];
 		width: number;
-		selected: Set<string>;
+		/** The selected transitions, and the selected states. */
+		picked: ReadonlySet<string>;
+		states: ReadonlySet<string>;
 		onPick: (id: string, e: MouseEvent) => void;
 	} = $props();
 
-	/** The transition whose chip the pointer rests on. */
-	let lit = $state<string | null>(null);
+	const hover = machineHover();
 	const LANE_H = SCORE.lane;
 	const BASE = LANE_H - 4;
 	const at = (state: string): number => centres[order.indexOf(state)] ?? -1;
@@ -66,18 +68,31 @@
 		}
 		return out;
 	});
+
+	/** How an arc shows: `picked` itself, `selected` by a state it touches, or `hovered`, the
+	 * faintest, by the pointer on it or on such a state. One with none of these is not drawn. */
+	const tierOf = (id: string): 'picked' | 'selected' | 'hovered' | null => {
+		const t = m.transitions[id];
+		if (picked.has(id)) return 'picked';
+		if (touches(t, states)) return 'selected';
+		const over = hover.stateIn(name);
+		return hover.litTransition(name, id) || (over !== null && touches(t, new Set([over]))) ? 'hovered' : null;
+	};
+	const shown = $derived(arcs.flatMap((a) => {
+		const tier = tierOf(a.id);
+		return tier ? [{ ...a, tier }] : [];
+	}));
 </script>
 
 <div class="lane" style={`width: ${width}px; height: ${LANE_H}px`} data-testid="transition-lane">
 	<svg {width} height={LANE_H} aria-hidden="true">
-		{#each arcs as a (a.id)}
-			<path class="arc" class:picked={selected.has(a.id)} class:lit={lit === a.id} d={a.d} />
+		{#each shown as a (a.id)}
+			<path class={`arc ${a.tier}`} d={a.d} />
 		{/each}
 	</svg>
-	{#each arcs as a (a.id)}
-		<button type="button" class="chip" class:picked={selected.has(a.id)} class:lit={lit === a.id} class:any={a.any}
-			style={`left: ${a.x}px; top: ${a.y}px`} title={`${m.states[m.transitions[a.id].from]?.name ?? '*'} → ${m.states[m.transitions[a.id].to]?.name}: its settings`} data-testid={`arc-${a.id}`}
-			onpointerenter={() => (lit = a.id)} onpointerleave={() => (lit = null)}
+	{#each shown as a (a.id)}
+		<button type="button" class={`chip ${a.tier}`} class:any={a.any}
+			style={`left: ${a.x}px; top: ${a.y}px`} title={`${m.states[m.transitions[a.id].from]?.name ?? '*'} → ${m.states[m.transitions[a.id].to]?.name}: its settings`} data-testid={`arc-${a.id}`} data-tier={a.tier}
 			onclick={(e) => onPick(a.id, e)}>{a.any ? 'any' : summary(m, a.id)}</button>
 	{/each}
 </div>
@@ -93,13 +108,14 @@
 	}
 	.arc {
 		fill: none;
-		stroke: var(--text-muted);
+		stroke: var(--text);
 		stroke-width: 1.5;
 		stroke-linecap: round;
 		stroke-linejoin: round;
 	}
-	.arc.lit {
-		stroke: var(--accent-muted);
+	.arc.hovered {
+		stroke: var(--text-muted);
+		opacity: 0.6;
 	}
 	.arc.picked {
 		stroke: var(--accent);
@@ -123,11 +139,11 @@
 		text-overflow: ellipsis;
 		cursor: pointer;
 	}
-	.chip.any {
+	.chip.any,
+	.chip.hovered {
 		color: var(--text-muted);
 	}
 	.chip:hover,
-	.chip.lit,
 	.chip.picked {
 		border-color: var(--accent);
 	}

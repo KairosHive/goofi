@@ -110,6 +110,8 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		const name1 = card1.getByTestId('state-card-name');
 		await press(name0);
 		await expect(column0).toHaveAttribute('data-selected', 'true');
+		// The lane draws the arcs of what is selected: this one leaves the selected state.
+		await expect(arc).toHaveAttribute('data-tier', 'selected');
 		const popover = page.getByTestId('score-popover');
 		await press(column0.getByTestId('column-settings'));
 		await expect(popover).toHaveAttribute('data-kind', 'state');
@@ -128,6 +130,7 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await press(arc);
 		await expect(popover).toHaveAttribute('data-kind', 'transition');
 		await expect(score).toHaveAttribute('data-open', 't1');
+		await expect(arc).toHaveAttribute('data-tier', 'picked');
 		await press(popover.getByTestId('transition-fire'));
 		await expect(dot).toHaveAttribute('data-state', 'state1');
 		await page.keyboard.press('Escape');
@@ -247,6 +250,26 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(page.locator('.svelte-flow__edge.selected')).toHaveAttribute('data-id', /t2/);
 		await page.keyboard.press('Delete');
 		await expect(back).toHaveCount(0);
+		// Nothing is selected now, so the lane is empty. The pointer on a column, a box or a
+		// transition's line draws its arcs faintly, until it leaves.
+		const drawn = score.locator('[data-tier]');
+		if (!hasTouch) await page.mouse.move(0, 0);
+		await expect(drawn).toHaveCount(0);
+		if (!hasTouch) {
+			for (const under of [column0, card1, panel.locator('.svelte-flow__edge')]) {
+				await under.hover();
+				await expect(arc).toHaveAttribute('data-tier', 'hovered');
+				await page.mouse.move(0, 0);
+				await expect(drawn).toHaveCount(0);
+			}
+		}
+
+		// The seed in the canvas's corner is a label until it is pressed: a number typed is the machine's.
+		await press(panel.getByTestId('machine-seed'));
+		await panel.getByTestId('machine-seed-input').fill('7');
+		await panel.getByTestId('machine-seed-input').press('Enter');
+		await expect.poll(async () => (await machineState()).seed).toBe(7);
+		await expect(panel.getByTestId('machine-seed')).toHaveText('7');
 
 		// The tabs' ＋ starts a second machine and shows it; its ✕ removes it and the first comes back.
 		// The last tab's ✕ leaves a fresh empty machine, as a new panel on a new patch gets one.

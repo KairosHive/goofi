@@ -1,6 +1,7 @@
 <!-- The score: the machine's states as columns, in loop order and as wide as their intervals, its
      attributes as rows, and every cell a vertical slider — so a melody is dragged across the
-     columns, and read off them. The lane above the columns draws the transitions as arcs. A
+     columns, and read off them. The lane above the columns draws the transitions of what is
+     selected or under the pointer as arcs. A
      column's cog opens the state's settings, a row's the attribute's, a cell's the value with the
      classic widget; a drag on a column's edge sets its interval. The canvas's selection lights its
      columns, a paint in one of them lands in all, and the pointer on either lights the other. -->
@@ -25,7 +26,7 @@
 	import TransitionForm from './TransitionForm.svelte';
 	import TransitionLane from './TransitionLane.svelte';
 
-	let { name, m, subject, panelId, onClose }: { name: string; m: MachineView; subject: Subject; panelId: string; onClose: () => void } = $props();
+	let { name, m, subject, panelId }: { name: string; m: MachineView; subject: Subject; panelId: string } = $props();
 
 	const g = graph();
 	const sel = selection();
@@ -37,6 +38,7 @@
 	const attrs = $derived(Object.keys(m.attributes));
 	const selected = $derived(subject.selected.filter((s) => s in m.states));
 	const picked = $derived(new Set(subject.open));
+	const chosen = $derived(new Set(selected));
 	let scoreW = $state(0);
 	// The columns fill the pane when it is wide enough, and keep their proportion past it.
 	const cols = $derived.by(() => {
@@ -247,12 +249,10 @@
 		</div>
 	{:else}
 		<div class="sheet" style={`width: ${SCORE.gutter + total + SCORE.add}px; --gutter: ${SCORE.gutter}px; --add: ${SCORE.add}px`}>
-			<!-- The lane: the transitions as arcs over the columns, its gutter holding the ✕. -->
+			<!-- The lane: arcs over the columns for what is selected or hovered. -->
 			<div class="line lane-line" style={`height: ${SCORE.lane}px`}>
-				<div class="gutter lane-gutter">
-					<IconButton variant="ghost" size="sm" label="Close inspector" title="Close the inspector" data-testid="inspector-close" onclick={onClose}><Icon name="x" /></IconButton>
-				</div>
-				<TransitionLane {m} {order} {centres} width={total} selected={picked} onPick={pickTransition} />
+				<div class="gutter"></div>
+				<TransitionLane {name} {m} {order} {centres} width={total} {picked} states={chosen} onPick={pickTransition} />
 			</div>
 			<!-- The head: each state's name, beat and decision, its dots, its cog, and its edge. -->
 			<div class="line head-line" style={`height: ${SCORE.head}px`}>
@@ -420,9 +420,6 @@
 		padding: 0 var(--space-3);
 		background: var(--surface-1);
 		border-right: 1px solid var(--border);
-	}
-	.lane-gutter {
-		justify-content: flex-end;
 	}
 	.head-line,
 	.row-line {

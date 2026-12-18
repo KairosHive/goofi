@@ -6,7 +6,7 @@
      crosses in turn. Every change is a `machine` op, so the manager owns the model and this panel
      the drawing and the gesture. -->
 <script lang="ts">
-	import { ConnectionLineType, ConnectionMode, ControlButton, ViewportPortal, type Connection, type Edge, type Node } from '@xyflow/svelte';
+	import { ConnectionLineType, ConnectionMode, ControlButton, Panel, ViewportPortal, type Connection, type Edge, type Node } from '@xyflow/svelte';
 	import { asStateObject, workspace, type PanelProps } from 'panelty';
 	import { tick, untrack } from 'svelte';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
@@ -16,14 +16,16 @@
 	import { formOf } from '$lib/machine/attributes';
 	import { quickPick } from '$lib/stores/quickPick.svelte';
 	import FlowCanvas from '$lib/editor/FlowCanvas.svelte';
+	import RenameField from '$lib/inspector/RenameField.svelte';
 	import MachineInspector from '$lib/machine/MachineInspector.svelte';
 	import PlayheadDots from '$lib/machine/PlayheadDots.svelte';
 	import { laneOf } from '$lib/machine/geometry';
+	import { machineHover } from '$lib/machine/hover.svelte';
 	import StateCard from '$lib/machine/StateCard.svelte';
 	import TransitionEdge from '$lib/machine/TransitionEdge.svelte';
 	import { GRID } from '$lib/editor/nodeMetrics';
 	import { CARD_W, TITLE_Y, cardBox } from '$lib/machine/layout';
-	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, type Subject } from '$lib/machine/model';
+	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, touches, type Subject } from '$lib/machine/model';
 	import { copyText } from '$lib/clipboard';
 	import { centroid } from '$lib/editor/clipboard';
 	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
@@ -43,6 +45,7 @@
 	const sel = selection();
 	const ws = workspace();
 	const engine = drag();
+	const hover = machineHover();
 
 	const name = $derived((asStateObject(panelState) as MachineState).machine ?? '');
 	const machine = $derived(name ? g.machines[name] : undefined);
@@ -121,7 +124,7 @@
 					summary: summary(m, id),
 					offset: laneOf(m, id),
 					// The label shows while the transition or either of its boxes is selected.
-					labelled: selected.has(id) || boxes.has(t.from) || boxes.has(t.to),
+					labelled: selected.has(id) || touches(t, boxes),
 					onPick: (e: MouseEvent) => {
 						sel.clickEdge(panelId, id, modifier(e));
 						void tick().then(reassertSelection);
@@ -432,18 +435,7 @@
 
 <div class="wrap" data-testid="machine-panel" data-machine={machine?.name ?? ''}>
 	<InstanceBar testid="machine-tabs" items={tabs} active={name} onSelect={choose} onAdd={() => void create()} onRename={rename}
-		onClose={(m) => void remove(m)}>
-		{#snippet end()}
-			{#if machine}
-				<span class="seed" title="Starts the random draws, so a run repeats">
-					<NumberInput value={machine.seed ?? 0} min={0} step={1} aria-label="seed" data-testid="machine-seed"
-						onChange={(v) => void call('machine edit', { seed: Math.max(0, Math.round(v)) })} />
-				</span>
-			{/if}
-			<IconButton variant="ghost" size="sm" label="Reset the playheads" title="Put every playhead back in its start state" data-testid="machine-reset"
-				onclick={() => void call('machine reset', {})}><Icon name="refresh-cw" /></IconButton>
-		{/snippet}
-	</InstanceBar>
+		onClose={(m) => void remove(m)} />
 	{#if machine}
 		<FlowCanvas
 			{panelId}
@@ -475,6 +467,8 @@
 				sel.clickEdge(panelId, edge.id, modifier(event));
 				void tick().then(reassertSelection);
 			}}
+			onedgepointerenter={({ edge }) => hover.overTransition(name, edge.id)}
+			onedgepointerleave={() => hover.clear()}
 			onselectionend={() => sel.setSelection(panelId, flowNodes.filter((n) => n.selected).map((n) => n.id), flowEdges.filter((e) => e.selected).map((e) => e.id))}
 			onpaneclick={onPaneClick}
 		>
@@ -497,6 +491,16 @@
 				<ViewportPortal target="front">
 					<PlayheadDots m={machine} nodes={flowNodes} />
 				</ViewportPortal>
+				<!-- The canvas's corner: the seed of the random draws, a label until it is pressed, and the reset. -->
+				<Panel position="top-right" class="corner">
+					<span class="seed" title="Starts the random draws, so a run repeats">
+						<span class="seed-label">seed</span>
+						<RenameField value={String(machine.seed ?? 0)} valid={(text) => /^\d+$/.test(text) && Number.isSafeInteger(Number(text))}
+							onRename={(text) => void call('machine edit', { seed: Number(text) })} label="seed" testid="machine-seed" />
+					</span>
+					<IconButton variant="ghost" size="sm" label="Reset the playheads" title="Put every playhead back in its start state" data-testid="machine-reset"
+						onclick={() => void call('machine reset', {})}><Icon name="refresh-cw" /></IconButton>
+				</Panel>
 			{/snippet}
 			{#snippet empty()}
 				<EmptyState>
@@ -516,8 +520,8 @@
 				</FieldGrid>
 			</Popover>
 			<SidePane {subject} {panelId}>
-				{#snippet children(shown, dismiss)}
-					<MachineInspector {name} m={machine} subject={shown} {panelId} onClose={dismiss} />
+				{#snippet children(shown)}
+					<MachineInspector {name} m={machine} subject={shown} {panelId} />
 				{/snippet}
 			</SidePane>
 		</FlowCanvas>
@@ -531,10 +535,36 @@
 		grid-template-rows: auto minmax(0, 1fr);
 		height: 100%;
 	}
+	/* The corner, ghosted over the canvas as the inspector's switch is, and left of that switch
+	   while it shows. `margin: 0`: Flow's own panel margin would stack on these offsets. */
+	.wrap :global(.svelte-flow__panel.corner) {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		margin: 0;
+		top: 10px;
+		right: 10px;
+		min-height: var(--hit);
+		opacity: 0.5;
+		transition: opacity var(--dur-fast) var(--ease);
+	}
+	.wrap :global(.svelte-flow__panel.corner:hover),
+	.wrap :global(.svelte-flow__panel.corner:focus-within) {
+		opacity: 1;
+	}
+	.wrap :global(.flow-canvas:has(> .inspector-toggle) .svelte-flow__panel.corner) {
+		right: calc(10px + var(--hit) + var(--space-2));
+	}
 	.seed {
 		display: inline-flex;
-		width: 4.5em;
-		--number-width: 100%;
+		align-items: baseline;
+		gap: var(--space-2);
+	}
+	.seed-label {
+		color: var(--text-muted);
+	}
+	.seed :global(.rename) {
+		width: 6em;
 	}
 	/* The chain tool, while it is on. */
 	.wrap :global(.svelte-flow__controls-button.on) {
