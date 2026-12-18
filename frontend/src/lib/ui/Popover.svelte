@@ -73,14 +73,17 @@
 		return new DOMRect(left, top, 0, 0);
 	}
 
+	/** Whether `t` is in this surface or in one opened over it — a picker's popover, a menu.
+	 * Surfaces are portalled as they open, so those stand after it; the one it hangs from does not. */
+	function holds(t: Element): boolean {
+		const surface = t.closest('.ui-popover, .context-menu');
+		return !!surface && !!menuEl && (surface === menuEl || (menuEl.compareDocumentPosition(surface) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+	}
 	function onWindowPointerDown(e: PointerEvent): void {
 		const t = e.target as Element | null;
 		// The anchor is not "outside": its own onclick toggles, so a dismiss here would reopen.
-		if (t && menuEl?.contains(t)) return;
 		if (t && anchor instanceof Element && anchor.contains(t)) return;
-		// Nor is a surface opened from this one — a picker's popover, a menu — which is portalled
-		// beside it rather than inside it.
-		if (t?.closest('.ui-popover, .context-menu')) return;
+		if (t && holds(t)) return;
 		onDismiss();
 	}
 	function onWindowKeydown(e: KeyboardEvent): void {
@@ -102,8 +105,9 @@
 	}
 </script>
 
+<!-- Both at capture: no element under the press, or under the key, can keep it from the surface. -->
 <svelte:window
-	onpointerdown={open ? onWindowPointerDown : undefined}
+	onpointerdowncapture={open ? onWindowPointerDown : undefined}
 	onkeydowncapture={open ? onWindowKeydown : undefined}
 />
 

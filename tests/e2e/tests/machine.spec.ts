@@ -271,8 +271,20 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(page.getByTestId('curve-point')).toHaveCount(3);
 		await press(page.getByTestId('curve-remove'));
 		await expect.poll(async () => (await curveOf()).custom.length).toBe(2);
-		await page.keyboard.press('Escape');
+		// A press on the settings the editor was opened from is outside the editor: it closes, and
+		// the settings stay.
+		const beside = await popover.evaluate((el) => {
+			for (const c of el.querySelectorAll('[data-testid="attribute-name"], .form-name')) {
+				const r = c.getBoundingClientRect();
+				const at = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+				if (el.contains(document.elementFromPoint(at.x, at.y))) return at;
+			}
+			return null;
+		});
+		expect(beside, 'a part of the settings shows beside the curve editor').not.toBeNull();
+		await (hasTouch ? page.touchscreen.tap(beside!.x, beside!.y) : page.mouse.click(beside!.x, beside!.y));
 		await expect(page.getByTestId('curve-preset')).toHaveCount(0);
+		await expect(popover).toBeVisible();
 		await page.keyboard.press('Escape');
 		await expect(popover).toHaveCount(0);
 		await multi();
