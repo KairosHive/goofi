@@ -150,16 +150,49 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 			await expect(page.getByTestId('transition-t2')).toHaveCount(0);
 		}
 
-		// A box's name selects it: its column lights in the score, and its settings open under the rows.
+		// A box's name selects it: its column lights in the score, and its settings open under the
+		// rows, as wide as the score. Under them, a section of its own, the transitions that join it.
 		const name0 = card0.getByTestId('state-card-name');
 		const name1 = card1.getByTestId('state-card-name');
-		const settings = score.getByTestId('machine-settings');
-		const form0 = settings.locator('[data-testid="state-form"][data-state="state0"]');
-		const form1 = settings.locator('[data-testid="state-form"][data-state="state1"]');
+		const states = score.getByTestId('machine-states');
+		const transitions = score.getByTestId('machine-transitions');
+		const form0 = states.locator('[data-testid="state-form"][data-state="state0"]');
+		const form1 = states.locator('[data-testid="state-form"][data-state="state1"]');
+		const formT1 = transitions.locator('[data-testid="machine-transition"][data-transition="t1"]');
 		await press(name0);
 		await expect(column0).toHaveAttribute('data-selected', 'true');
 		await expect(form0).toBeVisible();
-		await expect(settings.getByTestId('state-form')).toHaveCount(1);
+		await expect(states.getByTestId('state-form')).toHaveCount(1);
+		await expect(formT1.getByTestId('transition-title')).toHaveText('state0 → state1');
+		await expect(form0.getByTestId('machine-transition'), 'a state form holds no transition').toHaveCount(0);
+		const [wide, room] = [(await form0.boundingBox())!, (await states.boundingBox())!];
+		expect(wide.width, 'one form fills its section').toBeGreaterThan(room.width - 2);
+		expect((await transitions.boundingBox())!.y, 'the transitions are a section under the states').toBeGreaterThanOrEqual(room.y + room.height - 1);
+		// The pointer on a box, a line, a column or a form is one hover: each lights the others.
+		if (!hasTouch) {
+			await form0.hover();
+			await expect(card0).toHaveClass(/\blit\b/);
+			await expect(column0).toHaveClass(/\blit\b/);
+			await card0.getByTestId('state-card-name').hover();
+			await expect(form0).toHaveClass(/\blit\b/);
+			await formT1.hover();
+			await expect(label).toHaveClass(/\blit\b/);
+			await expect(form0).not.toHaveClass(/\blit\b/);
+			await label.hover();
+			await expect(formT1).toHaveClass(/\blit\b/);
+			await column0.hover();
+			await expect(formT1).not.toHaveClass(/\blit\b/);
+			// The line itself, a fifth of the way along, clear of its label.
+			const on = await page.locator('.svelte-flow__edge[data-id="t1"] .svelte-flow__edge-path').evaluate((el) => {
+				const path = el as SVGPathElement;
+				const p = path.getPointAtLength(path.getTotalLength() * 0.2).matrixTransform(path.getScreenCTM()!);
+				return { x: p.x, y: p.y };
+			});
+			await page.mouse.move(on.x, on.y);
+			await expect(formT1).toHaveClass(/\blit\b/);
+			await expect(label).toHaveClass(/\blit\b/);
+			await page.mouse.move(0, 0);
+		}
 		// The box says its facts: how it decides, how often, what it sets and its ways out.
 		await expect(card0.locator('[data-fact="mode"]')).toHaveText('rand');
 		await expect(card0.locator('[data-fact="out"]')).toHaveText('1');
@@ -176,13 +209,12 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(listed.getByTestId('playhead-state')).toHaveText('state0');
 		await expect(start).toHaveText('state0');
 
-		// A transition picked on the canvas opens its settings in the state's place. Its fire button
-		// moves the playhead: the dot rests in the target state, and the list follows it.
+		// A transition picked on the canvas shows its settings alone. Its fire button moves the
+		// playhead: the dot rests in the target state, and the list follows it.
 		await press(label);
 		await expect(score).toHaveAttribute('data-open', 't1');
-		const formT1 = settings.locator('[data-testid="machine-transition"][data-transition="t1"]');
 		await expect(formT1.getByTestId('transition-title')).toHaveText('state0 → state1');
-		await expect(settings.getByTestId('state-form')).toHaveCount(0);
+		await expect(score.getByTestId('state-form')).toHaveCount(0);
 		await press(formT1.getByTestId('transition-fire'));
 		await expect(dot).toHaveAttribute('data-state', 'state1');
 		await expect(listed.getByTestId('playhead-state')).toHaveText('state1');
@@ -291,11 +323,11 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await press(name0);
 		await expect(score).toHaveAttribute('data-count', '1');
 
-		// A box decides each interval, set in its settings: a share typed on a transition's row moves
+		// A box decides each interval, set in its settings: a share typed in a transition's form moves
 		// the wait with it so they sum to one.
 		const decision = async (): Promise<{ noop: number; weights: Record<string, number>; interval: number; mode: string }> =>
 			(await machineState()).states.state0;
-		const shareT1 = form0.getByTestId('transition-row-t1').getByTestId('param-number');
+		const shareT1 = formT1.getByTestId('transition-share').getByTestId('param-number');
 		await shareT1.fill('0.6');
 		await shareT1.press('Enter');
 		await expect.poll(async () => (await decision()).weights.t1).toBeCloseTo(0.6);

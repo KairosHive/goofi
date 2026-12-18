@@ -2,8 +2,8 @@
      attributes as rows, and every cell a vertical slider — so a melody is dragged across the
      columns, and read off them. A row's head opens the attribute's settings, a cell's cog the value
      with the classic widget; a drag on a column's edge sets its interval. The canvas's selection
-     lights its columns, and a paint in one of them lands in all. Under the rows, the settings of
-     each selected state and transition, side by side, and then the playheads. -->
+     lights its columns, and a paint in one of them lands in all. Under the rows, a section each:
+     the settings of the selected states, those of their transitions, and the playheads. -->
 <script lang="ts">
 	import type { Attribute, Literal } from '$lib/api/generated';
 	import type { MachineView } from '$lib/crdt/graphDoc';
@@ -37,9 +37,14 @@
 	const order = $derived(columnOrder(m));
 	const attrs = $derived(Object.keys(m.attributes));
 	const selected = $derived(subject.selected.filter((s) => s in m.states));
-	// What the settings show: the selected states in column order, then the selected transitions.
+	// What the settings show: the selected states in column order; and, in authored order, every
+	// transition that is selected or joins a selected state, a `*` one leaving them all.
 	const settled = $derived(order.filter((s) => selected.includes(s)));
-	const opened = $derived(subject.open.filter((t) => t in m.transitions));
+	const opened = $derived(
+		Object.entries(m.transitions)
+			.filter(([id, t]) => subject.open.includes(id) || selected.includes(t.to) || (t.from === '*' ? selected.length > 0 : selected.includes(t.from)))
+			.map(([id]) => id)
+	);
 	let scoreW = $state(0);
 	// The columns fill the pane when it is wide enough, and keep their proportion past it.
 	const cols = $derived.by(() => {
@@ -301,14 +306,19 @@
 						data-testid="attribute-create" onclick={() => void createAttribute()}><Icon name="plus" /></IconButton>
 				</div>
 			</div>
-			<!-- The settings of the selection: a form per state and per transition, on one grid of rows. -->
-			{#if settled.length + opened.length > 0}
-				<section class="settings thin-scrollbar" style={`width: ${scoreW}px`} data-testid="machine-settings">
+			<!-- The settings of the selection, a section each: a form per selected state, then a form
+			     per transition that is selected or joins one of those states. -->
+			{#if settled.length > 0}
+				<section class="settings thin-scrollbar" style={`width: ${scoreW}px; --rows: 5`} data-testid="machine-states">
 					{#each settled as id (id)}
 						<StateForm {name} {m} {id} />
 					{/each}
+				</section>
+			{/if}
+			{#if opened.length > 0}
+				<section class="settings thin-scrollbar" style={`width: ${scoreW}px; --rows: 4`} data-testid="machine-transitions">
 					{#each opened as id (id)}
-						<div class="transition"><TransitionForm {name} {m} {id} titled /></div>
+						<TransitionForm {name} {m} {id} />
 					{/each}
 				</section>
 			{/if}
@@ -696,21 +706,20 @@
 		line-height: 1.4;
 		pointer-events: none;
 	}
-	/* The settings: a column per form, as wide as the pane, scrolling on their own. A state's form
-	   takes the six rows as a subgrid, so one setting is level across the columns. */
+	/* A settings section: a column per form. The forms share the pane's width and shrink to a
+	   least width, past which the section scrolls. A form takes the rows as a subgrid. */
 	.settings {
 		position: sticky;
 		left: 0;
 		box-sizing: border-box;
 		display: grid;
 		grid-auto-flow: column;
-		grid-auto-columns: minmax(23rem, 26rem);
-		grid-template-rows: repeat(6, auto);
-		justify-content: start;
+		grid-auto-columns: minmax(23rem, 1fr);
+		grid-template-rows: repeat(var(--rows), auto);
 		gap: var(--space-3) 0;
 		padding: var(--space-3) 0;
 		overflow-x: auto;
-		border-top: 1px solid var(--border);
+		border-top: 1px solid var(--border-strong);
 		user-select: text;
 	}
 	.settings > :global(*) {
@@ -720,9 +729,10 @@
 	.settings > :global(* + *) {
 		border-left: 1px solid var(--border);
 	}
-	.transition {
-		grid-row: 1 / -1;
-		min-width: 0;
+	/* The form of what the pointer rests on, here or on the canvas, as its column is lit. */
+	.settings > :global(.lit) {
+		background: var(--hover-fill);
+		box-shadow: inset 0 2px 0 var(--accent-muted);
 	}
 	.playheads {
 		position: sticky;
@@ -732,7 +742,7 @@
 		flex-direction: column;
 		gap: var(--space-1);
 		padding: var(--space-2) var(--space-3);
-		border-top: 1px solid var(--border);
+		border-top: 1px solid var(--border-strong);
 	}
 	.playheads header {
 		display: flex;

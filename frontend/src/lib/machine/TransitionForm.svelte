@@ -1,6 +1,7 @@
-<!-- One transition's settings, open inside its state's transition list or, selected, as a column
-     of the score's settings: the buttons that fire it by hand and delete it, the condition that
-     takes it on its own, and how long the move takes; each attribute eases by its own curve. -->
+<!-- One transition's settings, a column of the score's transition settings: the states it joins,
+     the buttons that fire it by hand and delete it, the condition that takes it on its own, how
+     long the move takes, and its share of its state's draw. Each attribute eases by its own
+     curve. It is four rows on the grid the forms share. The pointer on it lights the transition. -->
 <script lang="ts">
 	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { type MenuItem } from 'panelty';
@@ -10,11 +11,12 @@
 	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
 	import { Button, Field, Icon, under, ContextMenu } from '$lib/ui';
 	import { numberDescriptor } from './attributes';
-	import { machineOp, stateOf } from './model';
+	import { machineHover } from './hover.svelte';
+	import { machineOp, moveShare, outgoing, shares, stateOf, summary } from './model';
 
-	/** `titled`: the form stands alone, so its head names the states it joins. */
-	let { name, m, id, titled = false }: { name: string; m: MachineView; id: string; titled?: boolean } = $props();
+	let { name, m, id }: { name: string; m: MachineView; id: string } = $props();
 
+	const hover = machineHover();
 	const t = $derived(m.transitions[id]);
 	const playheads = $derived(Object.keys(m.playheads));
 	watchVariables(() => playheads.map((p) => `${m.playheads[p].name}.state`));
@@ -29,17 +31,21 @@
 		if (candidates.length === 1) return go(candidates[0]);
 		picker = { ...under(e), items: candidates.map((p) => ({ label: m.playheads[p].name, icon: 'circle-dot', action: () => go(p) })) };
 	}
+	// ---- its share of the draw of the state it leaves, where that state draws: a `*` one has no one state.
+	const from = $derived(t ? m.states[t.from] : undefined);
+	const out = $derived(t && from ? outgoing(m, t.from) : []);
+	const k = $derived(out.indexOf(id));
 </script>
 
 <ContextMenu bind:menu={picker} />
 
 {#if t}
-	<div class="form" data-testid="machine-transition" data-transition={id}>
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="form" class:lit={hover.litTransition(name, id)} data-testid="machine-transition" data-transition={id}
+		onpointerenter={() => hover.overTransition(name, id)} onpointerleave={() => hover.clear()}>
 		<div class="head">
-			{#if titled}
-				<span class="title" data-testid="transition-title">{t.from === '*' ? 'any' : m.states[t.from]?.name} → {m.states[t.to]?.name}</span>
-			{/if}
-			<span class="id">{id}</span>
+			<span class="title" data-testid="transition-title">{t.from === '*' ? 'any' : from?.name} → {m.states[t.to]?.name}</span>
+			<span class="id" title={`${id}: its part in its state's decision, and its duration`}>{summary(m, id)}</span>
 			<Button variant="ghost" size="sm" disabled={candidates.length === 0}
 				title={candidates.length === 0 ? 'No playhead is in its from state' : candidates.length === 1 ? `Fire it for ${m.playheads[candidates[0]].name}` : 'Fire it for one of the playheads there'}
 				data-testid="transition-fire" onclick={fire}><Icon name="play" />fire</Button>
@@ -50,20 +56,31 @@
 		</Field>
 		<ParamField paramName="duration" descriptor={numberDescriptor(t.duration, 0, 10, 0)} viewKey={`${name}/${id}/duration`}
 			data-testid="transition-duration" onCommit={(v) => edit({ duration: Math.max(0, Number(v)) })} />
+		<!-- The row is there for every transition, empty where its state does not draw. -->
+		<div class="row">
+			{#if from?.mode === 'random' && k >= 0}
+				<ParamField paramName="share" descriptor={numberDescriptor(shares(from, out)[k + 1], 0, 1)} viewKey={`${name}/${id}/share`} data-testid="transition-share"
+					onPreview={(v) => moveShare(name, m, t.from, k + 1, Number(v), false)} onCommit={(v) => moveShare(name, m, t.from, k + 1, Number(v), true)} />
+			{/if}
+		</div>
 	</div>
 {/if}
 
 <style>
+	/* Four rows on the grid the forms share. */
 	.form {
-		display: flex;
-		flex-direction: column;
-		gap: var(--space-3);
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: subgrid;
+		grid-row: span 4;
+		align-content: start;
 		min-width: 0;
 	}
 	.head {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
+		min-height: var(--chrome-control-h);
 	}
 	.title {
 		min-width: 0;
@@ -78,5 +95,9 @@
 		color: var(--text-muted);
 		font-family: var(--font-mono);
 		font-size: var(--fs-small);
+		white-space: nowrap;
+	}
+	.row {
+		min-width: 0;
 	}
 </style>

@@ -23,6 +23,7 @@
 	import StateCard from '$lib/machine/StateCard.svelte';
 	import TransitionEdge from '$lib/machine/TransitionEdge.svelte';
 	import { GRID } from '$lib/editor/nodeMetrics';
+	import { machineHover } from '$lib/machine/hover.svelte';
 	import { CARD_W, TITLE_Y, cardBox } from '$lib/machine/layout';
 	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, type Subject } from '$lib/machine/model';
 	import { copyText } from '$lib/clipboard';
@@ -41,6 +42,7 @@
 
 	let { panelId, state: panelState, setState }: PanelProps = $props();
 	const g = graph();
+	const hover = machineHover();
 	const sel = selection();
 	const ws = workspace();
 	const engine = drag();
@@ -119,6 +121,7 @@
 				zIndex: 1001,
 				selected: selected.has(id),
 				data: {
+					machine: name,
 					summary: summary(m, id),
 					offset: laneOf(m, id),
 					// The label shows while the transition or either of its boxes is selected.
@@ -459,6 +462,8 @@
 				else sel.setSelection(panelId, [node.id], []);
 				void tick().then(reassertSelection);
 			}}
+			onedgepointerenter={({ edge }) => hover.overTransition(name, edge.id)}
+			onedgepointerleave={() => hover.clear()}
 			onedgeclick={({ edge, event }) => {
 				sel.clickEdge(panelId, edge.id, modifier(event));
 				void tick().then(reassertSelection);

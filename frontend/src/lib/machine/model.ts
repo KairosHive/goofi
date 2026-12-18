@@ -11,7 +11,7 @@ import { variableFrame, variableValue } from '$lib/stores/variableValues.svelte'
 import { CARD_H, dotColor } from './layout';
 
 /** What the canvas hands the score: the selected states, lit as columns, and the selected
- * transitions. The settings of each are open under the score's rows. */
+ * transitions. The settings of each, and of every transition of a selected state, are open under the score's rows. */
 export type Subject = { selected: string[]; open: string[] };
 
 export const DECISIONS: { id: Decision; label: string; icon: IconName; title: string }[] = [
@@ -52,6 +52,26 @@ export function relink(p: number[], i: number, v: number): number[] {
 /** Shares as the `machine state edit` fields that hold them. */
 export function weightsOf(p: number[], out: string[]): { noop: number; weights: Record<string, number> } {
 	return { noop: p[0], weights: Object.fromEntries(out.map((id, k) => [id, p[k + 1]])) };
+}
+
+/** The shares each draw in the hand started on, by machine and state: a drag reads from them, so
+ * nothing drifts while its previews move the document. */
+const grips = new Map<string, number[]>();
+
+/** Move share `k` of `state`'s draw to `v`, 0 the wait and then each transition out, the others
+ * keeping their ratio. A preview until `land`, which writes all of them as one edit. */
+export function moveShare(machine: string, m: MachineView, state: string, k: number, v: number, land: boolean): void {
+	const out = outgoing(m, state);
+	const key = `${machine}/${state}`;
+	const base = grips.get(key) ?? shares(m.states[state], out);
+	const next = weightsOf(relink(base, k, v), out);
+	if (land) {
+		grips.delete(key);
+		void machineOp(machine, 'machine state edit', { name: state, ...next });
+	} else {
+		grips.set(key, base);
+		graph().previewState(machine, state, next);
+	}
 }
 
 /** A transition's label: its part in its state's decision (its share of the draw, its turn in the
