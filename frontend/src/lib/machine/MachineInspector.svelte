@@ -17,6 +17,7 @@
 	import { variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
 	import { Button, ColorPicker, ENVELOPE_BORN, EmptyState, EnvelopeShape, Field, FieldGrid, Icon, IconButton, Popover, Select, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
 	import { hexOf, parseHex } from '$lib/ui/color';
+	import { HOLD, withStage } from '$lib/ui/envelope';
 	import AttributeForm from './AttributeForm.svelte';
 	import { FACES, brief, descriptorFor, envelopeDescriptor, faceOf, fractionOf, literalOf, valueAt } from './attributes';
 	import { machineHover } from './hover.svelte';
@@ -218,7 +219,10 @@
 		{:else if face === 'color'}
 			<div class="ink" style={`background: ${colorCss(v as number[])}`}></div>
 		{:else if face === 'envelope'}
-			<EnvelopeShape class="shape" value={v as number[]} />
+			<!-- As the playhead plays it: over the state's interval, or held where there is none. -->
+			{@const s = m.states[state]}
+			{@const timed = s.interval > 0 || s.interval_expression !== undefined && s.interval_expression !== ''}
+			<EnvelopeShape class="shape" value={timed ? (v as number[]) : withStage(v as number[], 3, HOLD)} span={s.interval > 0 && !s.interval_expression ? s.interval : undefined} />
 		{/if}
 		{#if face === 'text'}
 			<div class="text" data-testid="cell-text">{String(v)}</div>
@@ -368,7 +372,7 @@
 				<ParamField paramName={a.name} descriptor={descriptorFor(a, v)} viewKey={`${name}/cell/${w.attr}`}
 					onCommit={(x) => editCell(w.state, w.attr, { values: { [w.attr]: literalOf(x) } })}
 					onPreview={(x) => targets.forEach((t) => g.previewState(name, t, { values: { [w.attr]: x } }))} />
-				{#if a.kind.type === 'num'}
+				{#if a.kind.type === 'num' && a.kind.face !== 'envelope'}
 					<FieldGrid>
 						<Field label="envelope" doc="On arrival the value plays an attack, decay, sustain and release" row>
 							<Toggle value={env !== null} disabled={!isSet(w.state, w.attr)} aria-label="envelope" data-testid="state-envelope"

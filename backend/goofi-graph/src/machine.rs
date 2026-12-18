@@ -187,7 +187,8 @@ impl AttributeKind {
         };
         let (kind, range, options) = match self {
             AttributeKind::Num { face: Face::Color, .. } => (ControlKind::Color, None, Vec::new()),
-            AttributeKind::Num { face: Face::Envelope, vmin, vmax, .. } => (ControlKind::Envelope, Some((*vmin, *vmax, 0.01)), Vec::new()),
+            // A playhead carries an envelope's level, not its four numbers.
+            AttributeKind::Num { face: Face::Envelope, .. } => (ControlKind::Knob, Some((0.0, 1.0, 0.01)), Vec::new()),
             AttributeKind::Num { vmin, vmax, int, .. } => {
                 let range = Some((*vmin, *vmax, if *int { 1.0 } else { 0.01 }));
                 (if dims > 1 { ControlKind::Vector } else { ControlKind::Knob }, range, Vec::new())
@@ -222,6 +223,19 @@ pub struct Attribute {
     pub kind: AttributeKind,
     #[serde(default)]
     pub curve: Curve,
+}
+
+impl Attribute {
+    /// Whether a state's value of it is an ADSR the playhead plays: the playhead then carries the
+    /// envelope's level in 0..1, never the four numbers.
+    pub fn plays(&self) -> bool {
+        matches!(self.kind, AttributeKind::Num { face: Face::Envelope, .. })
+    }
+
+    /// What a playhead carries of it before a state has set it: the default, or an envelope's silence.
+    pub fn carried(&self) -> Data {
+        if self.plays() { Data::number(0.0) } else { self.default.clone() }
+    }
 }
 
 /// A state: where its card sits, the attributes it sets, by id (one left out is kept on entry), and
@@ -380,6 +394,9 @@ impl Machine {
                 if !matches!(self.attributes.get(attr).map(|a| &a.kind), Some(AttributeKind::Num { .. })) {
                     return Err(format!("state `{name}`: `{spelled}` is no number; an envelope shapes numbers alone"));
                 }
+                if self.attributes.get(attr).is_some_and(Attribute::plays) {
+                    return Err(format!("state `{name}`: `{spelled}` is an envelope itself; its value there is the shape it plays"));
+                }
                 if e[..3].iter().any(|v| !(v.is_finite() && *v >= 0.0)) || e[2] > 1.0 || !(e[3].is_finite() && (e[3] >= 0.0 || e[3] == -1.0)) {
                     return Err(format!("state `{name}`: `{spelled}`'s envelope is an attack and a decay of at least 0, a sustain in 0..1 and a release of at least 0, or -1 to hold"));
                 }
@@ -429,7 +446,7 @@ impl Machine {
         let Some(p) = self.playheads.get(id) else { return Vec::new() };
         let start = self.states.get(&p.start);
         let own = [Data::text(name_of(&self.states, &p.start)), Data::number(1.0)];
-        let held = |a: &str, attr: &Attribute| start.and_then(|s| s.values.get(a)).unwrap_or(&attr.default).clone();
+        let held = |a: &str, attr: &Attribute| start.and_then(|s| s.values.get(a)).filter(|_| !attr.plays()).cloned().unwrap_or_else(|| attr.carried());
         OWN.iter()
             .zip(own)
             .map(|(e, v)| (e.to_string(), (format!("{}.{e}", p.name), v, None)))
@@ -976,6 +993,38 @@ fn adsr(now: f64, target: &Data, [a, d, s, r]: [f64; 4]) -> Option<Motion> {
     Some(Motion { legs, rest: if r < 0.0 { sustain } else { zero } })
 }
 
+/// The level of an ADSR played from `at`: the release lands on the beat's `end`, and the times
+/// shrink together in a beat shorter than their sum. No `end`, or a release of -1, holds the sustain.
+fn envelope(at: f64, end: Option<f64>, adsr: &Data) -> Motion {
+    let mut n = control::numbers(adsr);
+    let (a, d, s, r) = (n.next().unwrap_or(0.0).max(0.0), n.next().unwrap_or(0.0).max(0.0), n.next().unwrap_or(1.0).clamp(0.0, 1.0), n.next().unwrap_or(-1.0));
+    let span = end.map(|e| e - at).filter(|span| *span > 0.0);
+    let release = span.filter(|_| r >= 0.0).map(|_| r);
+    let times = a + d + release.unwrap_or(0.0);
+    let k = span.filter(|span| times > *span).map_or(1.0, |span| span / times);
+    let (zero, one, sustain) = (Data::number(0.0), Data::number(1.0), Data::number(s));
+    let mut legs = Vec::new();
+    let mut t = at;
+    for (len, from, to) in [(a * k, &zero, &one), (d * k, &one, &sustain)] {
+        if len > 0.0 {
+            legs.push(Leg { start: t, end: t + len, from: from.clone(), to: to.clone(), curve: Curve::Linear });
+            t += len;
+        }
+    }
+    match (span, release) {
+        (Some(span), Some(r)) => {
+            if r > 0.0 {
+                legs.push(Leg { start: at + span - r * k, end: at + span, from: sustain, to: zero.clone(), curve: Curve::Linear });
+            } else if at + span > t {
+                // No time to fall in: the sustain holds to the beat's end and is gone at it.
+                legs.push(Leg { start: t, end: at + span, from: sustain.clone(), to: sustain, curve: Curve::Linear });
+            }
+            Motion { legs, rest: zero }
+        }
+        _ => Motion { legs, rest: sustain },
+    }
+}
+
 /// Settle the head's motions to `now`: a leg that ended is behind it.
 fn fold(head: &mut Head, now: f64) {
     for m in head.attrs.values_mut() {
@@ -1125,7 +1174,7 @@ fn leaves(t: &Transition, state: &str) -> bool {
 fn born(machine: &Machine, id: &str, state: &str, ctx: &Ctx) -> Head {
     let mut head = Head {
         id: id.to_string(),
-        attrs: machine.attributes.iter().map(|(a, attr)| (a.clone(), Motion::still(attr.default.clone()))).collect(),
+        attrs: machine.attributes.iter().map(|(a, attr)| (a.clone(), Motion::still(attr.carried()))).collect(),
         ..Head::default()
     };
     place(&mut head, machine, state);
@@ -1133,11 +1182,12 @@ fn born(machine: &Machine, id: &str, state: &str, ctx: &Ctx) -> Head {
     head
 }
 
-/// `state`'s values land at once, no easing: what a birth, a jump and a reset do.
+/// `state`'s values land at once, no easing: what a birth, a jump and a reset do. An envelope is
+/// no value to land: [`play`] starts it.
 fn place(head: &mut Head, machine: &Machine, state: &str) {
     if let Some(s) = machine.states.get(state) {
         for (a, v) in &s.values {
-            if head.attrs.contains_key(a) {
+            if head.attrs.contains_key(a) && !machine.attributes.get(a).is_some_and(Attribute::plays) {
                 head.attrs.insert(a.clone(), Motion::still(v.clone()));
             }
         }
@@ -1149,16 +1199,31 @@ fn arrive(head: &mut Head, machine: &Machine, state: &str, at: f64, ctx: &Ctx) {
     head.state = state.to_string();
     head.flight = None;
     head.arrived = at;
-    play(head, machine, state, at);
+    play(head, machine, state, at, None);
     arm(head, machine, ctx, true);
+    // The beat is known once armed: an envelope attribute plays again, shaped to the beat's end.
+    if let Some(end) = beat_end(head) {
+        play(head, machine, state, at, Some(end));
+    }
 }
 
-/// Every envelope of `state` plays from `at` on the value it scales.
-fn play(head: &mut Head, machine: &Machine, state: &str, at: f64) {
+/// When the beat the head rests in ends; none where the state has no interval to last.
+fn beat_end(head: &Head) -> Option<f64> {
+    head.due.filter(|d| d.interval > 0.0 && d.at.is_finite()).map(|d| d.at)
+}
+
+/// Every envelope of `state` plays from `at`: one over a value scales it, and an envelope
+/// attribute the state sets plays its own level, to the beat's `end` where one is known.
+fn play(head: &mut Head, machine: &Machine, state: &str, at: f64, end: Option<f64>) {
     let Some(s) = machine.states.get(state) else { return };
     for (a, e) in &s.envelopes {
         if let Some(m) = s.values.get(a).filter(|_| head.attrs.contains_key(a)).and_then(|v| adsr(at, v, *e)) {
             head.attrs.insert(a.clone(), m);
+        }
+    }
+    for (a, v) in &s.values {
+        if head.attrs.contains_key(a) && machine.attributes.get(a).is_some_and(Attribute::plays) {
+            head.attrs.insert(a.clone(), envelope(at, end, v));
         }
     }
 }
@@ -1233,7 +1298,11 @@ fn reconcile(machine: &Machine, run: &mut Run, ctx: &Ctx) {
             Some(head) => {
                 head.attrs.retain(|a, _| machine.attributes.contains_key(a));
                 for (a, attr) in &machine.attributes {
-                    head.attrs.entry(a.clone()).or_insert_with(|| Motion::still(attr.default.clone()));
+                    let m = head.attrs.entry(a.clone()).or_insert_with(|| Motion::still(attr.carried()));
+                    // An attribute made an envelope by an edit: the head holds its old value, not a level.
+                    if attr.plays() && control::numbers(&m.at(ctx.now)).count() != 1 {
+                        *m = Motion::still(attr.carried());
+                    }
                 }
                 if machine.states.contains_key(&head.state) {
                     arm(head, machine, ctx, false);
@@ -1248,8 +1317,8 @@ fn reconcile(machine: &Machine, run: &mut Run, ctx: &Ctx) {
 
 /// Take `t` out of the head's state at `ctx.now` — or out of its flight, which it redirects. Each
 /// attribute the next state sets eases from where it stands now, mid-envelope or not, over the
-/// transition's duration by its own curve: to the value, or to nothing where the state's envelope
-/// plays on it from arrival. One the next state leaves out goes on untouched.
+/// transition's duration by its own curve: to the value, or to nothing where an envelope plays on
+/// it, or as it, from arrival. One the next state leaves out goes on untouched.
 fn depart(head: &mut Head, machine: &Machine, id: &str, ctx: &Ctx) {
     let t = &machine.transitions[id];
     let from = head.state.clone();
@@ -1262,11 +1331,13 @@ fn depart(head: &mut Head, machine: &Machine, id: &str, ctx: &Ctx) {
     for a in attrs {
         let Some(target) = entering.and_then(|s| s.values.get(&a)) else { continue };
         let cur = head.attrs[&a].at(ctx.now);
+        let attr = machine.attributes.get(&a);
         let level = match entering.and_then(|s| s.envelopes.get(&a)) {
+            _ if attr.is_some_and(Attribute::plays) => Data::number(0.0),
             Some(_) => scale(target, 0.0).unwrap_or_else(|| target.clone()),
             None => target.clone(),
         };
-        let curve = machine.attributes.get(&a).map_or(Curve::default(), |attr| attr.curve.clone());
+        let curve = attr.map_or(Curve::default(), |attr| attr.curve.clone());
         head.attrs.insert(a, ramp(ctx.now, t.duration, &cur, &level, curve));
     }
     if t.duration <= 0.0 {
@@ -1335,7 +1406,7 @@ fn step(id: &str, machine: &Machine, run: &mut Run, ctx: &Ctx, requests: &[Reque
                     if machine.outgoing(&head.state).next().is_none() {
                         let state = head.state.clone();
                         place(head, machine, &state);
-                        play(head, machine, &state, ctx.now);
+                        play(head, machine, &state, ctx.now, beat_end(head));
                         None
                     } else {
                         decide(machine, head, ctx, &mut run.rng)

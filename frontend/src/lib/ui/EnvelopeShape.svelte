@@ -8,14 +8,17 @@
 	let {
 		value,
 		h = 40,
+		span,
 		...rest
 	}: SVGAttributes<SVGSVGElement> & {
 		/** Attack, decay, sustain and release. */
 		value: number[];
 		h?: number;
+		/** The seconds the box is, where the envelope plays in a span of its own. */
+		span?: number;
 	} = $props();
 
-	const line = $derived(envelopePath(value, 100, h));
+	const line = $derived(envelopePath(value, 100, h, span));
 </script>
 
 <svg {...rest} viewBox={`0 0 100 ${h}`} preserveAspectRatio="none" aria-hidden="true">

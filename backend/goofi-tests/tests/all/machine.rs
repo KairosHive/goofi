@@ -393,6 +393,39 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     near(written(&m.advance(1.5, &none), "p.gain"), 1.5, 0.375);
     assert_eq!(written(&m.advance(2.0, &none), "p.gain"), &Data::number(0.0), "a played-out envelope leaves nothing of the value");
     assert!(m.take_errors().is_empty());
+
+    // An envelope attribute is played, not carried: its variable is the level of the ADSR a state
+    // sets. The release lands on the interval's end; a state with no interval holds the sustain.
+    let played = stepped(j!({ "m": {
+        "attributes": { "amp": { "default": [0.01, 0.1, 1.0, 0.3], "kind": { "type": "num", "vmin": 0.0, "vmax": 10.0, "face": "envelope" } } },
+        "states": {
+            "off": { "interval": -1.0 },
+            "note": { "values": { "amp": [0.2, 0.2, 0.5, 0.4] }, "interval": 2.0, "mode": "expression", "expression": "-1" },
+            "short": { "values": { "amp": [0.2, 0.2, 0.5, 0.4] }, "interval": 0.4, "mode": "expression", "expression": "-1" },
+            "held": { "values": { "amp": [0.2, 0.2, 0.5, 0.4] }, "interval": -1.0 },
+            "loop": { "values": { "amp": [0.2, 0.2, 0.5, 0.4] }, "interval": 1.0 }
+        },
+        "transitions": { "a": { "from": "off", "to": "note" }, "b": { "from": "note", "to": "short" }, "c": { "from": "short", "to": "held" }, "d": { "from": "held", "to": "loop" } },
+        "playheads": { "p": { "start": "off" } }
+    } }));
+    let mut m = Machines::default();
+    m.configure(played, Default::default(), Some(ev.clone()));
+    assert_eq!(written(&m.advance(0.0, &none), "p.amp"), &Data::number(0.0), "no state has set it: the level is 0, never the four numbers");
+    let mut plays = |at: f64, transition: &str, levels: &[(f64, f64)]| {
+        m.fire(at, "m", "p", transition);
+        let amp = written(&m.advance(at, &none), "p.amp").clone();
+        levels.iter().for_each(|(t, want)| near(&amp, *t, *want));
+    };
+    plays(1.0, "a", &[(1.0, 0.0), (1.1, 0.5), (1.2, 1.0), (1.3, 0.75), (1.4, 0.5), (2.0, 0.5), (2.6, 0.5), (2.8, 0.25), (3.0, 0.0), (3.5, 0.0)]);
+    plays(4.0, "b", &[(4.0, 0.0), (4.05, 0.5), (4.1, 1.0), (4.15, 0.75), (4.2, 0.5), (4.3, 0.25), (4.4, 0.0)]);
+    plays(5.0, "c", &[(5.0, 0.0), (5.2, 1.0), (5.4, 0.5), (9.0, 0.5)]);
+    plays(10.0, "d", &[(10.0, 0.0), (10.2, 1.0), (10.4, 0.5), (10.6, 0.5), (10.8, 0.25), (11.0, 0.0)]);
+    // With no way out, each beat plays the envelope again, to the end of the beat it opens.
+    let again = written(&m.advance(11.0, &none), "p.amp").clone();
+    for (t, want) in [(11.0, 0.0), (11.2, 1.0), (11.6, 0.5), (11.8, 0.25), (12.0, 0.0)] {
+        near(&again, t, want);
+    }
+    assert!(m.take_errors().is_empty());
 }
 
 #[test]
