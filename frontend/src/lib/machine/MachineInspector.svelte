@@ -1,6 +1,6 @@
 <!-- The score: the machine's states as columns, in loop order and as wide as their intervals, its
      attributes as rows, and every cell a vertical slider — so a melody is dragged across the
-     columns, and read off them. A row's cog opens the attribute's settings, a cell's the value
+     columns, and read off them. A row's head opens the attribute's settings, a cell's cog the value
      with the classic widget; a drag on a column's edge sets its interval. The canvas's selection
      lights its columns, and a paint in one of them lands in all. Under the rows, the settings of
      each selected state and transition, side by side, and then the playheads. -->
@@ -18,7 +18,7 @@
 	import { Button, ColorPicker, ENVELOPE_BORN, EmptyState, EnvelopeShape, Field, FieldGrid, Icon, IconButton, Popover, Select, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
 	import { hexOf, parseHex } from '$lib/ui/color';
 	import AttributeForm from './AttributeForm.svelte';
-	import { FACES, brief, descriptorFor, envelopeDescriptor, faceOf, fractionOf, literalOf, valueAt } from './attributes';
+	import { FACES, brief, descriptorFor, envelopeDescriptor, faceIcon, faceOf, fractionOf, literalOf, valueAt } from './attributes';
 	import { machineHover } from './hover.svelte';
 	import { SCORE, dotColor } from './layout';
 	import { beat, editEach, machineOp, playheadsOf, playheadVariables, type Subject } from './model';
@@ -276,14 +276,13 @@
 			{#each attrs as attr (attr)}
 				{@const a = m.attributes[attr]}
 				<div class="line row-line" style={`height: ${SCORE.row}px`} data-testid={`row-${a.name}`}>
-					<div class="gutter row-gutter" data-anchor>
-						<span class="row-name" title={a.name}>{a.name}</span>
+					<!-- The row's head is one button: the attribute's kind, name and curve, and its settings. -->
+					<button type="button" class="gutter row-gutter" data-anchor aria-label={`${a.name} definition`} title={`${a.name}, a ${faceOf(a)}: its name, kind, range, default and curve, for every state`}
+						data-testid="row-settings" data-face={faceOf(a)} onclick={(e) => show({ kind: 'attribute', attr }, e)}>
+						<span class="row-kind"><Icon name={faceIcon(faceOf(a))} /></span>
+						<span class="row-name">{a.name}</span>
 						<svg class="curve-glyph" viewBox="-1 -1 26 18" aria-hidden="true"><path d={curvePath(a.curve, 24, 16, 24)} vector-effect="non-scaling-stroke" /></svg>
-						<span class="cog">
-							<button type="button" class="cog-btn" aria-label={`${a.name} definition`} title="Its name, kind, range, default and curve, for every state" data-testid="row-settings"
-								onclick={(e) => show({ kind: 'attribute', attr }, e)}><Icon name="settings" /></button>
-						</span>
-					</div>
+					</button>
 					{#each order as state, i (state)}
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<div class="col" class:selected={selected.includes(state)} class:lit={lit(state)} class:bold={bold(i)} style={`width: ${cols[i]}px`}
@@ -560,7 +559,6 @@
 		outline: var(--focus-width) solid var(--focus-ink);
 	}
 	.cell:hover .cog,
-	.row-gutter:hover .cog,
 	.cog:focus-within {
 		opacity: 1;
 	}
@@ -581,7 +579,24 @@
 		justify-content: center;
 	}
 	.row-gutter {
-		position: relative;
+		appearance: none;
+		border-width: 0 1px 0 0;
+		font: inherit;
+		color: inherit;
+		text-align: start;
+		cursor: pointer;
+	}
+	.row-gutter:hover {
+		background: var(--surface-2);
+	}
+	.row-gutter:focus-visible {
+		outline: var(--focus-width) solid var(--focus-ink);
+		outline-offset: calc(-1 * var(--focus-width));
+	}
+	.row-kind {
+		flex: 0 0 auto;
+		display: flex;
+		color: var(--text-muted);
 	}
 	.row-name {
 		flex: 1 1 auto;

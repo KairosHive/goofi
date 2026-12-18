@@ -3,22 +3,25 @@
 import type { Attribute, AttributeKind, Control, Literal } from '$lib/api/generated';
 import { PARAM_BASE, type ParamDescriptor } from '$lib/api/types';
 import { KIND, bornValue } from '$lib/panels/controlLayout';
+import type { IconName } from '$lib/ui/icons';
 
 export type Face = 'number' | 'vector' | 'color' | 'envelope' | 'toggle' | 'text' | 'select';
 
 const num = (face: 'plain' | 'color' | 'envelope', vmax = 1): AttributeKind => ({ type: 'num', vmin: 0, vmax, int: false, face });
 
-/** Every face, with the kind and the default an attribute is born with when it takes it: the
- * defaults are the control panel's, so a widget placed anywhere starts the same. */
-export const FACES: { id: Face; kind: AttributeKind; born: Literal }[] = [
-	{ id: 'number', kind: num('plain'), born: bornValue(KIND.knob) },
-	{ id: 'vector', kind: num('plain'), born: bornValue(KIND.vector) },
-	{ id: 'color', kind: num('color'), born: bornValue(KIND.color) },
-	{ id: 'envelope', kind: num('envelope', 10), born: bornValue(KIND.envelope) },
-	{ id: 'toggle', kind: { type: 'bool' }, born: bornValue(KIND.toggle) },
-	{ id: 'text', kind: { type: 'string' }, born: bornValue(KIND.text) },
-	{ id: 'select', kind: { type: 'string', options: ['a', 'b'] }, born: 'a' }
+/** Every face, with its icon and the kind and the default an attribute is born with when it takes
+ * it: the defaults are the control panel's, so a widget placed anywhere starts the same. */
+export const FACES: { id: Face; icon: IconName; kind: AttributeKind; born: Literal }[] = [
+	{ id: 'number', icon: 'hash', kind: num('plain'), born: bornValue(KIND.knob) },
+	{ id: 'vector', icon: 'chart-column', kind: num('plain'), born: bornValue(KIND.vector) },
+	{ id: 'color', icon: 'palette', kind: num('color'), born: bornValue(KIND.color) },
+	{ id: 'envelope', icon: 'activity', kind: num('envelope', 10), born: bornValue(KIND.envelope) },
+	{ id: 'toggle', icon: 'toggle-left', kind: { type: 'bool' }, born: bornValue(KIND.toggle) },
+	{ id: 'text', icon: 'type', kind: { type: 'string' }, born: bornValue(KIND.text) },
+	{ id: 'select', icon: 'list', kind: { type: 'string', options: ['a', 'b'] }, born: 'a' }
 ];
+/** The icon of the face `id`. */
+export const faceIcon = (id: Face): IconName => FACES.find((f) => f.id === id)!.icon;
 
 /** The face an attribute wears, from its kind and the shape of its default. */
 export function faceOf(a: Attribute): Face {

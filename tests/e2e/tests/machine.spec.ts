@@ -246,9 +246,13 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect.poll(async () => Object.values((await machineState()).states).map((s: any) => Math.round(s.values?.gain * 10))).toEqual([3, 3]);
 		await press(page.getByTestId('topbar-undo'));
 		await expect.poll(async () => Object.values((await machineState()).states).map((s: any) => s.values?.gain)).toEqual([undefined, 0]);
-		// The curve is the attribute's, set from the row's cog: a preset picked from the strip, or a
-		// curve of its own points. A press on the square adds a point, and the ✕ takes it out again.
-		await press(row.getByTestId('row-settings'));
+		// The row's head is one button: it shows the attribute's kind and name, and opens its settings.
+		// The curve is set there: a preset picked from the strip, or a curve of its own points. A
+		// press on the square adds a point, and the ✕ takes it out again.
+		const rowHead = row.getByTestId('row-settings');
+		await expect(rowHead).toHaveAttribute('data-face', 'number');
+		await expect(rowHead).toContainText('gain');
+		await press(rowHead);
 		await expect(popover).toHaveAttribute('data-kind', 'attribute');
 		await press(popover.getByTestId('attribute-curve').locator('button'));
 		const curveOf = async (): Promise<any> => (await machineState()).attributes.gain.curve;

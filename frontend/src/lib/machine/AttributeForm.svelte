@@ -1,5 +1,5 @@
 <!-- An attribute of the machine, for every state: its name, kind, range or options, default, the
-     curve it eases by on a transition, and its removal. Opened from its row's cog in the score. -->
+     curve it eases by on a transition, and its removal. Opened from its row's head in the score. -->
 <script lang="ts">
 	import type { Attribute } from '$lib/api/generated';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
