@@ -1,7 +1,7 @@
 <!-- The settings of one state, or of several edited as one: its name, how it decides and how
-     often, the playheads that start in it, and the transitions out of and into it, each row
-     opening on its own settings and each row out carrying its share of the state's draw. Opened
-     from a column's cog in the score; the attributes are the score's own rows. -->
+     often, and the transitions out of and into it, each row opening on its own settings and each
+     row out carrying its share of the state's draw. Opened from a column's cog in the score; the
+     attributes are the score's own rows, and the playheads its own list. -->
 <script lang="ts">
 	import type { Decision } from '$lib/api/generated';
 	import type { MachineView } from '$lib/crdt/graphDoc';
@@ -12,10 +12,8 @@
 	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
 	import { watchVariables } from '$lib/stores/variableValues.svelte';
 	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
-	import { Badge, Button, ColorPicker, Field, FieldGrid, Icon, IconButton, Segmented, Select, under, ContextMenu } from '$lib/ui';
-	import { hexOf, parseHex } from '$lib/ui/color';
+	import { Badge, Button, Field, FieldGrid, Icon, IconButton, Segmented, under, ContextMenu } from '$lib/ui';
 	import { numberDescriptor } from './attributes';
-	import { dotColor } from './layout';
 	import { DECISIONS, editEach, machineOp, outgoing as outgoingOf, relink, removeStates, shares, stateOf, summary as transitionSummary, weightsOf } from './model';
 	import TransitionForm from './TransitionForm.svelte';
 
@@ -60,9 +58,8 @@
 	}
 	let opens = $derived<Record<string, boolean>>(Object.fromEntries(open.map((id) => [id, true])));
 
-	// ---- the playheads: those that start in the one state, and those resting in it now.
+	// ---- the playheads resting in the one state now.
 	const playheads = $derived(Object.keys(m.playheads));
-	const here = $derived(one ? playheads.filter((p) => m.playheads[p].start === one) : []);
 	watchVariables(() => playheads.map((p) => `${m.playheads[p].name}.state`));
 	const resting = $derived(one ? playheads.filter((p) => stateOf(m, p) === one).map((p) => m.playheads[p].name) : []);
 
@@ -140,26 +137,6 @@
 			onSetSource={(src) => editStates({ interval_expression: src.expression ?? (src.mode === 'constant' ? '' : states[0].interval_expression ?? '') })} />
 	</section>
 	{#if one}
-		<section class="section" data-testid="state-playheads">
-			<header>
-				<span>Playheads</span>
-				<IconButton variant="ghost" size="sm" label="Add a playhead here" title="Add a playhead that starts in this state" data-testid="machine-add-playhead"
-					onclick={() => call('machine playhead add', { start: one, color: dotColor('', playheads.length) })}><Icon name="plus" /></IconButton>
-			</header>
-			{#each here as p (p)}
-				{@const ph = m.playheads[p]}
-				<div class="row" data-testid={`playhead-${ph.name}`}>
-					<span class="swatch"><ColorPicker value={parseHex(dotColor(ph.color, playheads.indexOf(p))) ?? [0, 0, 0, 1]} aria-label={`${ph.name} colour`} onChange={(rgba) => call('machine playhead edit', { name: p, color: hexOf(rgba.slice(0, 3)) })} /></span>
-					<span class="mono"><RenameField value={ph.name} valid={isValidIdentifier} label="Playhead name" testid="playhead-name" onRename={(to) => call('machine playhead edit', { name: p, to })} /></span>
-					<span class="hint" title="Where it is now">in <span class="mono" data-testid="playhead-state">{m.states[stateOf(m, p)]?.name}</span></span>
-					<span class="hint" title="Where a reset and a load put it">starts</span>
-					<Select data-testid="playhead-start" aria-label="start state" density="chrome" value={ph.start} options={Object.keys(m.states)} labels={Object.fromEntries(Object.entries(m.states).map(([id, s]) => [id, s.name]))} onChange={(v) => call('machine playhead edit', { name: p, start: v })} />
-					<span class="tools">
-						<IconButton variant="ghost" size="sm" label={`Remove ${ph.name}`} title="Remove the playhead and its variables" data-testid="playhead-remove" onclick={() => call('machine playhead remove', { name: p })}><Icon name="x" /></IconButton>
-					</span>
-				</div>
-			{/each}
-		</section>
 		{@render transitionList('Transitions Out', outgoing, 'transitions-out', true)}
 		{@render transitionList('Transitions In', incoming, 'transitions-in', false)}
 	{/if}
@@ -200,8 +177,7 @@
 		font-weight: 600;
 		white-space: nowrap;
 	}
-	.empty,
-	.hint {
+	.empty {
 		color: var(--text-muted);
 		font-size: var(--fs-small);
 	}
@@ -211,34 +187,5 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	.tools {
-		display: inline-flex;
-		align-items: center;
-		flex: 0 0 auto;
-		gap: var(--space-1);
-	}
-	.row {
-		display: flex;
-		align-items: center;
-		gap: var(--space-3);
-		min-height: var(--hit);
-		padding: 0 var(--space-3);
-		margin-inline: calc(0px - var(--space-3));
-		border-radius: var(--radius-sm);
-	}
-	.row:hover,
-	.row:focus-within {
-		background: var(--surface-3);
-	}
-	.swatch + .mono {
-		flex: 1 1 auto;
-	}
-	.hint .mono {
-		color: var(--text);
-	}
-	.swatch {
-		display: inline-flex;
-		width: var(--chrome-control-h);
 	}
 </style>

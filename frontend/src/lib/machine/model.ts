@@ -10,7 +10,7 @@ import { variableFrame, variableValue } from '$lib/stores/variableValues.svelte'
 import { CARD_H, dotColor } from './layout';
 
 /** What the canvas hands the score: the selected states, lit as columns and edited together, and
- * the selected transitions, lit as arcs. */
+ * the selected transitions, open as rows in their state's settings. */
 export type Subject = { selected: string[]; open: string[] };
 
 export const DECISIONS: { id: Decision; label: string; title: string }[] = [
@@ -24,11 +24,6 @@ export function outgoing(m: MachineView, state: string): string[] {
 	return Object.entries(m.transitions)
 		.filter(([, t]) => t.from === state || t.from === '*')
 		.map(([id]) => id);
-}
-
-/** Whether transition `t` leaves or enters one of `states`; a `*` one leaves each of them. */
-export function touches(t: { from: string; to: string }, states: ReadonlySet<string>): boolean {
-	return states.has(t.from) || states.has(t.to) || (t.from === '*' && states.size > 0);
 }
 
 /** The draw's shares, the wait first then each transition out: the weights over their total, all

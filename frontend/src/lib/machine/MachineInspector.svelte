@@ -1,30 +1,30 @@
 <!-- The score: the machine's states as columns, in loop order and as wide as their intervals, its
      attributes as rows, and every cell a vertical slider — so a melody is dragged across the
-     columns, and read off them. The lane above the columns draws the transitions of what is
-     selected or under the pointer as arcs. A
+     columns, and read off them. A
      column's cog opens the state's settings, a row's the attribute's, a cell's the value with the
      classic widget; a drag on a column's edge sets its interval. The canvas's selection lights its
-     columns, a paint in one of them lands in all, and the pointer on either lights the other. -->
+     columns, a paint in one of them lands in all, and the pointer on either lights the other.
+     Under the rows, the playheads: each one's colour, name, place and start. -->
 <script lang="ts">
 	import type { Attribute, Literal } from '$lib/api/generated';
 	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { beginDrag } from 'panelty';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
 	import ParamField from '$lib/inspector/ParamField.svelte';
-	import { graph } from '$lib/stores/graph.svelte';
+	import RenameField from '$lib/inspector/RenameField.svelte';
+	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
 	import { history } from '$lib/stores/history.svelte';
 	import { selection } from '$lib/stores/selection.svelte';
 	import { variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
-	import { Button, ENVELOPE_BORN, EmptyState, EnvelopeShape, Field, FieldGrid, Icon, IconButton, Popover, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
+	import { Button, ColorPicker, ENVELOPE_BORN, EmptyState, EnvelopeShape, Field, FieldGrid, Icon, IconButton, Popover, Select, TextInput, Toggle, colorCss, curvePath } from '$lib/ui';
+	import { hexOf, parseHex } from '$lib/ui/color';
 	import AttributeForm from './AttributeForm.svelte';
 	import { FACES, brief, descriptorFor, envelopeDescriptor, faceOf, fractionOf, literalOf, valueAt } from './attributes';
 	import { machineHover } from './hover.svelte';
-	import { SCORE } from './layout';
+	import { SCORE, dotColor } from './layout';
 	import { editEach, machineOp, playheadsOf, playheadVariables, type Subject } from './model';
 	import { columnOrder, duration, joined, widths } from './order';
 	import StateForm from './StateForm.svelte';
-	import TransitionForm from './TransitionForm.svelte';
-	import TransitionLane from './TransitionLane.svelte';
 
 	let { name, m, subject, panelId }: { name: string; m: MachineView; subject: Subject; panelId: string } = $props();
 
@@ -37,8 +37,6 @@
 	const order = $derived(columnOrder(m));
 	const attrs = $derived(Object.keys(m.attributes));
 	const selected = $derived(subject.selected.filter((s) => s in m.states));
-	const picked = $derived(new Set(subject.open));
-	const chosen = $derived(new Set(selected));
 	let scoreW = $state(0);
 	// The columns fill the pane when it is wide enough, and keep their proportion past it.
 	const cols = $derived.by(() => {
@@ -48,7 +46,6 @@
 		return widths(d, Math.max(room, sum * SCORE.second), SCORE.minColumn);
 	});
 	const lefts = $derived(cols.reduce<number[]>((acc, w, i) => [...acc, (acc[i - 1] ?? 0) + (cols[i - 1] ?? 0)], []));
-	const centres = $derived(cols.map((w, i) => lefts[i] + w / 2));
 	const total = $derived(cols.reduce((a, b) => a + b, 0));
 	/** A thick edge after column `i` where no transition joins it to the next. */
 	const bold = (i: number): boolean => i < order.length - 1 && !joined(m, order[i], order[i + 1]);
@@ -146,8 +143,8 @@
 		return { left: lefts[i], run: cols[i], seconds: s.interval };
 	};
 
-	// ---- the popovers: a cell's value, a row's attribute, a column's state, an arc's transition.
-	type Pick = { kind: 'cell'; attr: string; state: string } | { kind: 'attribute'; attr: string } | { kind: 'state'; ids: string[] } | { kind: 'transition'; id: string };
+	// ---- the popovers: a cell's value, a row's attribute, a column's state.
+	type Pick = { kind: 'cell'; attr: string; state: string } | { kind: 'attribute'; attr: string } | { kind: 'state'; ids: string[] };
 	let pick = $state<{ what: Pick; anchor: HTMLElement } | null>(null);
 	const show = (what: Pick, e: Event): void => {
 		pick = { what, anchor: (e.currentTarget as HTMLElement).closest('[data-anchor]') ?? (e.currentTarget as HTMLElement) };
@@ -164,8 +161,7 @@
 		const gone =
 			(w.kind === 'cell' && (!(w.state in m.states) || !(w.attr in m.attributes))) ||
 			(w.kind === 'attribute' && !(w.attr in m.attributes)) ||
-			(w.kind === 'state' && !w.ids.every((id) => id in m.states)) ||
-			(w.kind === 'transition' && !(w.id in m.transitions));
+			(w.kind === 'state' && !w.ids.every((id) => id in m.states));
 		return gone ? null : pick;
 	});
 	// And it stays gone: a thing of the same name born later does not bring the popover back.
@@ -194,10 +190,10 @@
 			sel.setSelection(panelId, [r.id], []);
 		});
 	}
-	function pickTransition(id: string, e: MouseEvent): void {
-		sel.clickEdge(panelId, id, modifier(e));
-		show({ kind: 'transition', id }, e);
-	}
+
+	// ---- the playheads: listed under the rows; a new one starts in the selected state, or the first.
+	const call = (op: MachineOp, payload: Record<string, unknown>): void => void machineOp(name, op, payload);
+	const stateNames = $derived(Object.fromEntries(order.map((id) => [id, m.states[id].name])));
 </script>
 
 {#snippet cell(attr: string, state: string)}
@@ -249,11 +245,6 @@
 		</div>
 	{:else}
 		<div class="sheet" style={`width: ${SCORE.gutter + total + SCORE.add}px; --gutter: ${SCORE.gutter}px; --add: ${SCORE.add}px`}>
-			<!-- The lane: arcs over the columns for what is selected or hovered. -->
-			<div class="line lane-line" style={`height: ${SCORE.lane}px`}>
-				<div class="gutter"></div>
-				<TransitionLane {name} {m} {order} {centres} width={total} {picked} states={chosen} onPick={pickTransition} />
-			</div>
 			<!-- The head: each state's name, beat and decision, its dots, its cog, and its edge. -->
 			<div class="line head-line" style={`height: ${SCORE.head}px`}>
 				<div class="gutter head-gutter"><span class="muted">states</span></div>
@@ -273,7 +264,7 @@
 							{/each}
 						</span>
 						<span class="cog head-cog">
-							<button type="button" class="cog-btn" aria-label={`${s.name} settings`} title="How it decides and how often, its playheads and transitions" data-testid="column-settings"
+							<button type="button" class="cog-btn" aria-label={`${s.name} settings`} title="How it decides and how often, and its transitions" data-testid="column-settings"
 								onclick={(e) => show({ kind: 'state', ids: cellTargets(state) }, e)}><Icon name="settings" /></button>
 						</span>
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -314,8 +305,28 @@
 						data-testid="attribute-create" onclick={() => void createAttribute()}><Icon name="plus" /></IconButton>
 				</div>
 			</div>
+			<!-- The playheads: as wide as the pane, and held in place while the columns scroll. -->
+			<section class="playheads" style={`width: ${scoreW}px`} data-testid="machine-playheads">
+				<header>
+					<span class="muted">playheads</span>
+					<IconButton variant="ghost" size="sm" label="Add a playhead" title="Add a playhead: it starts in the selected state, or in the first column" data-testid="machine-add-playhead"
+						onclick={() => call('machine playhead add', { start: selected[0] ?? order[0], color: dotColor('', heads.length) })}><Icon name="plus" /></IconButton>
+				</header>
+				{#each heads as h (h.id)}
+					<div class="playhead" data-testid={`playhead-${h.p}`}>
+						<span class="swatch"><ColorPicker value={parseHex(h.color) ?? [0, 0, 0, 1]} aria-label={`${h.p} colour`} onChange={(rgba) => call('machine playhead edit', { name: h.id, color: hexOf(rgba.slice(0, 3)) })} /></span>
+						<span class="playhead-name"><RenameField value={h.p} valid={isValidIdentifier} label="Playhead name" testid="playhead-name" onRename={(to) => call('machine playhead edit', { name: h.id, to })} /></span>
+						<span class="muted" title="Where it is now, or is moving to">{h.flying ? 'to' : 'in'} <span class="mono now" data-testid="playhead-state" data-flying={h.flying}>{m.states[h.state]?.name}</span></span>
+						<span class="muted" title="Where a reset and a load put it">starts</span>
+						<Select data-testid="playhead-start" aria-label="start state" density="chrome" value={m.playheads[h.id].start} options={order} labels={stateNames} onChange={(v) => call('machine playhead edit', { name: h.id, start: v })} />
+						<IconButton variant="ghost" size="sm" label={`Remove ${h.p}`} title="Remove the playhead and its variables" data-testid="playhead-remove" onclick={() => call('machine playhead remove', { name: h.id })}><Icon name="x" /></IconButton>
+					</div>
+				{:else}
+					<div class="muted">None: add one to play the machine.</div>
+				{/each}
+			</section>
 			<!-- The sweeps: a line per resting playhead, over the rows of its column. -->
-			<div class="sweeps" style={`left: ${SCORE.gutter}px; top: ${SCORE.lane + SCORE.head}px; height: ${attrs.length * SCORE.row}px`}>
+			<div class="sweeps" style={`left: ${SCORE.gutter}px; top: ${SCORE.head}px; height: ${attrs.length * SCORE.row}px`}>
 				{#each heads as h (h.id)}
 					{@const s = sweep(h)}
 					{#if s}
@@ -365,14 +376,8 @@
 				{/if}
 			{:else if w.kind === 'attribute'}
 				<AttributeForm {name} attr={w.attr} a={m.attributes[w.attr]} />
-			{:else if w.kind === 'state'}
-				<StateForm {name} {m} ids={w.ids} open={subject.open} />
 			{:else}
-				{@const t = m.transitions[w.id]}
-				<div class="pop-head">
-					<span class="mono">{t.from === '*' ? 'any' : m.states[t.from]?.name} → {m.states[t.to]?.name}</span>
-				</div>
-				<TransitionForm {name} {m} id={w.id} />
+				<StateForm {name} {m} ids={w.ids} open={subject.open} />
 			{/if}
 		</div>
 	</Popover>
@@ -672,6 +677,40 @@
 		font-size: var(--fs-micro);
 		line-height: 1.4;
 		pointer-events: none;
+	}
+	.playheads {
+		position: sticky;
+		left: 0;
+		box-sizing: border-box;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		padding: var(--space-2) var(--space-3);
+		border-top: 1px solid var(--border);
+	}
+	.playheads header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		min-height: var(--chrome-control-h);
+	}
+	.playhead {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+		min-height: var(--hit);
+	}
+	.swatch {
+		display: inline-flex;
+		width: var(--chrome-control-h);
+	}
+	.playhead-name {
+		flex: 1 1 4rem;
+		min-width: 0;
+	}
+	.now {
+		color: var(--text);
 	}
 	.sweeps {
 		position: absolute;

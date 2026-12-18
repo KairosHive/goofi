@@ -20,12 +20,11 @@
 	import MachineInspector from '$lib/machine/MachineInspector.svelte';
 	import PlayheadDots from '$lib/machine/PlayheadDots.svelte';
 	import { laneOf } from '$lib/machine/geometry';
-	import { machineHover } from '$lib/machine/hover.svelte';
 	import StateCard from '$lib/machine/StateCard.svelte';
 	import TransitionEdge from '$lib/machine/TransitionEdge.svelte';
 	import { GRID } from '$lib/editor/nodeMetrics';
 	import { CARD_W, TITLE_Y, cardBox } from '$lib/machine/layout';
-	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, touches, type Subject } from '$lib/machine/model';
+	import { addStates, allToAll, chained, connect, fragmentOf, machineOp, parseFragment, pasteFragment, summary, type Subject } from '$lib/machine/model';
 	import { copyText } from '$lib/clipboard';
 	import { centroid } from '$lib/editor/clipboard';
 	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
@@ -45,7 +44,6 @@
 	const sel = selection();
 	const ws = workspace();
 	const engine = drag();
-	const hover = machineHover();
 
 	const name = $derived((asStateObject(panelState) as MachineState).machine ?? '');
 	const machine = $derived(name ? g.machines[name] : undefined);
@@ -75,7 +73,7 @@
 	}
 
 	// ---- the selection and the score: the editor's store, so a dismissed pane re-arms the same way.
-	// The score shows the whole machine always; the selection lights its columns and arcs.
+	// The score shows the whole machine always; the selection lights its columns.
 	const subject = $derived.by<Subject | null>(() => {
 		const m = machine;
 		if (!m) return null;
@@ -124,7 +122,7 @@
 					summary: summary(m, id),
 					offset: laneOf(m, id),
 					// The label shows while the transition or either of its boxes is selected.
-					labelled: selected.has(id) || touches(t, boxes),
+					labelled: selected.has(id) || boxes.has(t.from) || boxes.has(t.to),
 					onPick: (e: MouseEvent) => {
 						sel.clickEdge(panelId, id, modifier(e));
 						void tick().then(reassertSelection);
@@ -467,8 +465,6 @@
 				sel.clickEdge(panelId, edge.id, modifier(event));
 				void tick().then(reassertSelection);
 			}}
-			onedgepointerenter={({ edge }) => hover.overTransition(name, edge.id)}
-			onedgepointerleave={() => hover.clear()}
 			onselectionend={() => sel.setSelection(panelId, flowNodes.filter((n) => n.selected).map((n) => n.id), flowEdges.filter((e) => e.selected).map((e) => e.id))}
 			onpaneclick={onPaneClick}
 		>
