@@ -21,12 +21,12 @@ export function readout(i: number, v: number): string {
 }
 
 /** The outline in a `w × h` box as one SVG polyline path: up over the attack, down to the sustain
- * over the decay, then down over the release; a hold runs at the sustain to the edge. With a
- * `span` the box is that many seconds: the release lands on the edge, as a machine plays it. */
-export function envelopePath([a, d, s, r]: number[], w: number, h: number, span?: number): string {
+ * over the decay, then down over the release; a hold runs at the sustain to the edge. The times
+ * share the width. */
+export function envelopePath([a, d, s, r]: number[], w: number, h: number): string {
 	const held = r < 0;
 	const times = Math.max(a + d + (held ? 0 : r), 1e-6);
-	const hold = span !== undefined ? Math.max(0, span - times) : held ? times : times / 3;
+	const hold = held ? times : times / 3;
 	const k = w / (times + hold);
 	const level = (x: number): number => h - Math.min(1, Math.max(0, x)) * h;
 	const tail: [number, number][] = held ? [[w, level(s)], [w, h]] : [[(a + d + hold) * k, level(s)], [w, h]];
