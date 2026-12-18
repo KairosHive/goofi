@@ -96,12 +96,15 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(column1).toBeVisible();
 
 		// A transition dragged from one box's edge into the other shows its label on the canvas.
+		// A new box draws evenly among its transitions out, every second, and the machine's playhead
+		// rests in this one: the position stands still until the box holds, so only a fire moves it.
+		await rawCall(page, 'clock set', { playing: false });
 		await drag(page, hasTouch, card0, card1);
 		const label = page.getByTestId('transition-t1');
-		// A new box draws evenly among its transitions out; this one holds, so only a fire moves it.
 		await expect(label).toHaveText('100% 1s');
 		await rawCall(page, 'machine state edit', { machine: 'machine0', name: 'state0', noop: 1, weights: { t1: 0 } });
 		await expect(label).toHaveText('0% 1s');
+		await rawCall(page, 'clock set', { playing: true });
 
 		// The rim a transition is drawn from is as deep on every side and lights under the pointer;
 		// a line in flight snaps to a box exactly where the box lights, and nowhere else.
