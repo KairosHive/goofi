@@ -5,7 +5,6 @@ use serde_json::{json, Value};
 use super::{op, EffectOp, PanelType, ReadOp, WriteOp};
 use crate::{inspect, vocab, AppState, Caller, Txn};
 use goofi_graph::layout::Side;
-use goofi_graph::machine::Machine;
 use goofi_graph::{Graph, Uid};
 
 /// What a panel is born over, made in the same step: a control panel's own group, or the
@@ -204,7 +203,8 @@ impl WriteOp for PanelEdit {
         match born {
             Some(Born::Group(group)) => tx.g.add_variable_group(&group)?,
             Some(Born::Machine(id)) => {
-                tx.g.set_machine(&id, Some(Machine { name: "machine0".into(), ..Machine::default() }))?;
+                let born = super::machine::fresh(&mut tx.g, "machine0".into());
+                tx.g.set_machine(&id, Some(born))?;
             }
             None => {}
         }

@@ -334,8 +334,11 @@
 						<span class="swatch"><ColorPicker value={parseHex(h.color) ?? [0, 0, 0, 1]} aria-label={`${h.p} colour`} onChange={(rgba) => call('machine playhead edit', { name: h.id, color: hexOf(rgba.slice(0, 3)) })} /></span>
 						<span class="playhead-name"><RenameField value={h.p} valid={isValidIdentifier} label="Playhead name" testid="playhead-name" onRename={(to) => call('machine playhead edit', { name: h.id, to })} /></span>
 						<span class="muted" title="Where it is now, or is moving to">{h.flying ? 'to' : 'in'} <span class="mono now" data-testid="playhead-state" data-flying={h.flying}>{m.states[h.state]?.name}</span></span>
-						<span class="muted" title="Where a reset and a load put it">starts</span>
-						<Select data-testid="playhead-start" aria-label="start state" density="chrome" value={m.playheads[h.id].start} options={order} labels={stateNames} onChange={(v) => call('machine playhead edit', { name: h.id, start: v })} />
+						<!-- With no state there is no start: the first state made is it. -->
+						{#if order.length > 0}
+							<span class="muted" title="Where a reset and a load put it">starts</span>
+							<Select data-testid="playhead-start" aria-label="start state" density="chrome" value={m.playheads[h.id].start} options={order} labels={stateNames} onChange={(v) => call('machine playhead edit', { name: h.id, start: v })} />
+						{/if}
 						<IconButton variant="ghost" size="sm" label={`Remove ${h.p}`} title="Remove the playhead and its variables" data-testid="playhead-remove" onclick={() => call('machine playhead remove', { name: h.id })}><Icon name="x" /></IconButton>
 					</div>
 				{:else}

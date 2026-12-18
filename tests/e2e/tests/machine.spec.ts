@@ -99,9 +99,9 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await drag(page, hasTouch, card0, card1);
 		const label = page.getByTestId('transition-t1');
 		// A new box draws evenly among its transitions out; this one holds, so only a fire moves it.
-		await expect(label).toHaveText('100%');
+		await expect(label).toHaveText('100% 1s');
 		await rawCall(page, 'machine state edit', { machine: 'machine0', name: 'state0', noop: 1, weights: { t1: 0 } });
-		await expect(label).toHaveText('0%');
+		await expect(label).toHaveText('0% 1s');
 
 		// The rim a transition is drawn from is as deep on every side and lights under the pointer;
 		// a line in flight snaps to a box exactly where the box lights, and nowhere else.
@@ -197,9 +197,8 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(card0.locator('[data-fact="mode"]')).toHaveText('rand');
 		await expect(card0.locator('[data-fact="out"]')).toHaveText('1');
 
-		// A playhead is born from the list under the rows, in the selected state: the list says its
-		// name, where it is and where it starts.
-		await press(score.getByTestId('machine-add-playhead'));
+		// The machine was born with a playhead, and the first state made is where it starts: the
+		// list under the rows says its name, where it is and where it starts.
 		const dot = page.getByTestId('playhead-dot');
 		await expect(dot).toHaveAttribute('data-state', 'state0');
 		await expect(card0.getByTestId('state-card-start')).toHaveAttribute('data-playhead', 'playhead0');
@@ -208,6 +207,12 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect(listed.getByTestId('playhead-name')).toHaveText('playhead0');
 		await expect(listed.getByTestId('playhead-state')).toHaveText('state0');
 		await expect(start).toHaveText('state0');
+		// Another is born from the list, in the selected state, and leaves by its own button.
+		await press(score.getByTestId('machine-add-playhead'));
+		const second = score.getByTestId('playhead-playhead1');
+		await expect(second.getByTestId('playhead-start').locator('option:checked')).toHaveText('state0');
+		await press(second.getByTestId('playhead-remove'));
+		await expect(second).toHaveCount(0);
 
 		// A transition picked on the canvas shows its settings alone. Its fire button moves the
 		// playhead: the dot rests in the target state, and the list follows it.
@@ -469,8 +474,8 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 	test.skip(hasTouch, 'a box onto a row is a mouse drag between two panels; the phone has one');
 	await openApp(page);
 	try {
-		// The editor on the left, a machine on the right: one state that sets two numbers, and a
-		// playhead born in it, whose variables a param can read.
+		// The editor on the left, a machine on the right: one state that sets two numbers, and the
+		// machine's playhead, which starts in it and whose variables a param can read.
 		await splitRight(page);
 		await setPanelType(page, 'machine', { last: true });
 		const panel = page.getByTestId('machine-panel');
@@ -479,7 +484,7 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		await rawCall(page, 'machine attribute add', { machine: 'machine0', name: 'gain', value: 0.5, kind: num });
 		await rawCall(page, 'machine attribute add', { machine: 'machine0', name: 'rate', value: 2, kind: { ...num, vmax: 10 } });
 		await rawCall(page, 'machine state add', { machine: 'machine0', name: 'state0', values: { gain: 0.5, rate: 2 } });
-		await rawCall(page, 'machine playhead add', { machine: 'machine0', name: 'beat', start: 'state0' });
+		expect((await rawCall(page, 'machine playhead edit', { machine: 'machine0', name: 'playhead0', to: 'beat' })).error).toBeUndefined();
 		const card = page.getByTestId('state-card-state0');
 		await expect(card).toBeVisible();
 		const placed = async (): Promise<number[]> => (await machineNamed(page, 'machine0')).states.state0.pos;
@@ -523,15 +528,15 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 
 		// Delete goes to the active panel alone: with the box selected in the machine panel it takes
 		// the box and leaves the node selected in the editor; with the editor active, the reverse.
-		// The playhead moves first: a state it starts in refuses to go.
+		// The playhead starts in the box that goes: its start moves to the one left.
 		await rawCall(page, 'machine state add', { machine: 'machine0', name: 'state1' });
-		expect((await rawCall(page, 'machine playhead edit', { machine: 'machine0', name: 'beat', start: 'state1' })).error).toBeUndefined();
 		const card1 = page.getByTestId('state-card-state1');
 		await expect(card1).toBeVisible();
 		await name.click();
 		await expect(page.getByTestId('machine-inspector').getByTestId('column-state0')).toHaveAttribute('data-selected', 'true');
 		await page.keyboard.press('Delete');
 		await expect(card).toHaveCount(0);
+		await expect(card1.getByTestId('state-card-start')).toHaveAttribute('data-playhead', 'beat');
 		expect((await nodes(page)).some((n) => n.uid === osc)).toBe(true);
 		await card1.getByTestId('state-card-name').click();
 		await selectNode(page, osc);

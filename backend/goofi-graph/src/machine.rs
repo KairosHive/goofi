@@ -350,6 +350,20 @@ impl Machine {
         self.transitions.iter().filter(move |(_, t)| leaves(t, state)).map(|(id, _)| id)
     }
 
+    /// The state that takes the starts of `gone` as it leaves: the next in line, the first a
+    /// transition out of it enters; else one that enters it; else the nearest box. None, the last.
+    pub fn heir(&self, gone: &str) -> Option<&String> {
+        let other = |s: &&String| *s != gone && *s != "*";
+        let next = self.transitions.values().filter(|t| leaves(t, gone)).map(|t| &t.to).find(other);
+        let before = || self.transitions.values().filter(|t| t.to == gone).map(|t| &t.from).find(other);
+        let near = || {
+            let [x, y] = self.states.get(gone)?.pos;
+            let far = |s: &State| (s.pos[0] - x).hypot(s.pos[1] - y);
+            self.states.iter().filter(|(id, _)| *id != gone).min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(id, _)| id)
+        };
+        next.or_else(before).or_else(near)
+    }
+
     /// Drop every state's weight for a transition that no longer leaves it.
     pub fn prune(&mut self) {
         let outgoing: Vec<HashSet<String>> = self.states.keys().map(|s| self.outgoing(s).cloned().collect()).collect();
@@ -416,7 +430,8 @@ impl Machine {
             if self.states.values().any(|s| s.name == *name) {
                 return Err(format!("`{name}` is a state of the machine; `sm()` names states and playheads alike, so a playhead cannot take it"));
             }
-            if !self.states.contains_key(&p.start) {
+            // A machine with no state has nowhere to start: the start is empty until one is made.
+            if !(self.states.contains_key(&p.start) || p.start.is_empty() && self.states.is_empty()) {
                 return Err(format!("playhead `{name}` starts in `{}`, which is no state of the machine", p.start));
             }
         }

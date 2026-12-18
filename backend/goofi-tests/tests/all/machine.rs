@@ -97,6 +97,9 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
 
     assert_eq!(write("machine add", j!({ "name": "seq" }))["name"], "seq");
     assert!(named(&g)["seq"].is_object(), "the machine is a document root: {}", g.doc()["machines"]);
+    // It is born with a playhead, which has nowhere to start yet.
+    assert_eq!(named(&g)["seq"]["playheads"]["playhead0"]["start"], j!(""), "{}", g.doc()["machines"]);
+    at_rest_in(&g, "playhead0", "");
     // An attribute is a value every state may set.
     let num = j!({ "type": "num", "vmin": 0.0, "vmax": 1.0 });
     write("machine attribute add", j!({ "machine": "seq", "name": "gain", "value": 0.0, "kind": num }));
@@ -110,9 +113,10 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
         write("machine state edit", j!({ "machine": "seq", "name": name, "mode": "expression", "expression": "-1" }));
     }
 
-    // A playhead is a variable group: the machine's two elements and one entry per attribute,
-    // born at the start state's values, locked whole against every hand but the machine's.
-    write("machine playhead add", j!({ "machine": "seq", "name": "head", "color": "#f00", "start": "A" }));
+    // The first state made is where the machine's playhead starts. A playhead is a variable group:
+    // the machine's two elements and one entry per attribute, born at the start state's values.
+    assert_eq!(named(&g)["seq"]["playheads"]["playhead0"]["start"], j!("A"));
+    write("machine playhead edit", j!({ "machine": "seq", "name": "playhead0", "to": "head", "color": "#f00" }));
     at_rest_in(&g, "head", "A");
     assert_eq!(number(&g, "head.gain"), 0.2);
     assert_eq!(g.variable("head.label"), j!("a"));
@@ -124,7 +128,7 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     g.until("the reader to emit the start value", |_| probe.latest().filter(|d| f32s(d) == [0.2]));
 
     // A fired transition: instant, the entering state's values land, an unset attribute is kept.
-    let t1 = write("machine transition add", j!({ "machine": "seq", "from": "A", "to": "B" }))["id"].clone();
+    let t1 = write("machine transition add", j!({ "machine": "seq", "from": "A", "to": "B", "duration": 0.0 }))["id"].clone();
     assert_eq!(t1, "t1", "the manager mints the id");
     let why = g.refuse("machine fire", j!({ "machine": "seq", "playhead": "head", "transition": "t9" }));
     assert!(why.contains("no transition `t9`"), "{why}");
@@ -164,6 +168,7 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     let why = g.refuse("machine transition add", j!({ "machine": "seq", "from": "C", "to": "A", "condition": "sm('Z').residents" }));
     assert!(why.contains("no state or playhead"), "{why}");
     let t4 = write("machine transition add", j!({ "machine": "seq", "from": "C", "to": "A", "condition": "vars.desk.gate > 0" }))["id"].clone();
+    assert_eq!(named(&g)["seq"]["transitions"][t4.as_str().unwrap()]["duration"], j!(1.0), "a transition takes a second unless it says");
     g.call("machine jump", j!({ "machine": "seq", "playhead": "head", "state": "C" }));
     at_rest_in(&g, "head", "C");
     g.call("variable entry edit", j!({ "name": "desk.gate", "value": 1.0 }));
@@ -254,6 +259,31 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     assert_eq!(number(&g, "lead.level"), 0.2, "the attribute is the start state's value, not the flight's");
     bound(&g, "loaded over itself", computed, 1.4);
     bound(&g, "loaded over itself", shared, 0.0);
+
+    // A state a playhead starts in can go. The start moves to the next state in line, else to one
+    // that led into it, else to the nearest card; the last state leaves it empty for the next made.
+    write("machine add", j!({ "name": "line" }));
+    let start = |g: &Goofi| named(g)["line"]["playheads"]["playhead0"]["start"].clone();
+    for (name, x) in [("a", 0.0), ("b", 200.0), ("c", 400.0), ("far", 5000.0), ("near", 600.0)] {
+        write("machine state add", j!({ "machine": "line", "name": name, "pos": [x, 0.0] }));
+        write("machine state edit", j!({ "machine": "line", "name": name, "interval": -1.0 }));
+    }
+    write("machine transition add", j!({ "machine": "line", "from": "a", "to": "c" }));
+    write("machine transition add", j!({ "machine": "line", "from": "b", "to": "c" }));
+    write("machine playhead add", j!({ "machine": "line", "name": "late" }));
+    assert_eq!(named(&g)["line"]["playheads"]["late"]["start"], j!("a"), "a playhead that names no start takes the first state");
+    for (gone, heir, why) in [("a", "c", "the next in line"), ("c", "b", "the one that led into it"), ("b", "near", "the nearest card"), ("near", "far", "the one left"), ("far", "", "none")] {
+        write("machine state remove", j!({ "machine": "line", "name": gone }));
+        assert_eq!(start(&g), j!(heir), "without {gone}: {why}");
+        at_rest_in(&g, "playhead0", heir);
+        at_rest_in(&g, "late", heir);
+    }
+    assert!(named(&g)["line"]["states"].as_object().is_none_or(|s| s.is_empty()), "{}", named(&g)["line"]);
+    write("machine state add", j!({ "machine": "line", "name": "again" }));
+    assert_eq!(start(&g), j!("again"), "the next state made is the start");
+    at_rest_in(&g, "late", "again");
+    assert!(g.call("undo", j!({}))["changed"] == true && g.call("undo", j!({}))["changed"] == true);
+    assert_eq!(start(&g), j!("far"), "an undo brings the state back, and the start with it");
 }
 
 /// A stepper's model written by hand: each record's key is its name too.
