@@ -89,6 +89,22 @@ test('a patch under construction holds together at every stage', async ({ page }
 				await expect(page.getByTestId('auto-side-panel')).not.toHaveClass(/open/);
 				await splitRight(page);
 				await expectIntact(page, 'a split workspace');
+				// The new panel offers its types as tiles: every one whole, in whatever box the panel has.
+				const launcher = page.getByTestId('empty-panel');
+				const count = await launcher.getByRole('button').count();
+				expect(count, 'the launcher offers the panel types').toBeGreaterThan(1);
+				const size = page.viewportSize()!;
+				for (const box of [{ width: size.width, height: 240 }, { width: 520, height: size.height }, { width: 420, height: 230 }]) {
+					await page.setViewportSize(box);
+					await expect
+						.poll(() => launcher.evaluate((el) => {
+							const o = el.getBoundingClientRect();
+							const whole = (r: DOMRect): boolean => r.width > 0 && r.left >= o.left - 1 && r.right <= o.right + 1 && r.top >= o.top - 1 && r.bottom <= o.bottom + 1;
+							return Array.from(el.querySelectorAll('button')).filter((b) => whole(b.getBoundingClientRect())).length;
+						}), { message: `every tile is whole in a ${box.width}x${box.height} window` })
+						.toBe(count);
+				}
+				await page.setViewportSize(size);
 				await closeSplit(page);
 			});
 		}

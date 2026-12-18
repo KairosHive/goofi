@@ -392,8 +392,10 @@
 	</section>
 
 	<section>
-		<h2>ChoiceGrid (icon-over-label tiles)</h2>
-		<ChoiceGrid {choices} />
+		<h2>ChoiceGrid (icon-over-label tiles, fitted to the box)</h2>
+		<div class="empty-frame">
+			<ChoiceGrid {choices} />
+		</div>
 	</section>
 
 	<section>

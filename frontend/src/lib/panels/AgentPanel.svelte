@@ -94,17 +94,20 @@
 		<div class="host" bind:this={host} data-testid="agent-terminal"></div>
 	{:else}
 		<div class="launcher" data-testid="agent-launcher">
-			<EmptyState>
-				{#snippet title()}No agent running here{/snippet}
-				{#snippet hint()}
-					{hs.configError
-						? hs.configError
-						: hs.agents.length === 0
-							? 'The config lists no agents — add [[agents]] entries to config.toml in your goofi home.'
-							: 'It runs in this patch workspace, editing the patch with you.'}
+			<ChoiceGrid {choices}>
+				{#snippet head()}
+					<EmptyState>
+						{#snippet title()}No agent running here{/snippet}
+						{#snippet hint()}
+							{hs.configError
+								? hs.configError
+								: hs.agents.length === 0
+									? 'The config lists no agents — add [[agents]] entries to config.toml in your goofi home.'
+									: 'It runs in this patch workspace, editing the patch with you.'}
+						{/snippet}
+					</EmptyState>
 				{/snippet}
-				<ChoiceGrid {choices} />
-			</EmptyState>
+			</ChoiceGrid>
 		</div>
 	{/if}
 </div>
