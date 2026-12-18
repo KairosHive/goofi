@@ -1,10 +1,9 @@
 //! The expression rewrite: `nd('lfo').out.sig.mean() * vars.desk.gain` becomes
 //! `__v0.mean() * __v1` plus the variable map the graph resolves. Slots live behind `.out`,
 //! params behind `.params`, a bare `nd('x')` is the single output, `me` is this node and
-//! `sm('machine').ph.x` a playhead's element. A machine's expression is rewritten by
-//! [`rewrite_machine`] instead: there `me` is the playhead and `sm('A')` a state or a playhead of
-//! the machine, each a record Python reads by attribute. A group that holds records, a machine's,
-//! names a variable `vars.<group>.<record>.<field>`: `records` says which groups do.
+//! `sm('machine').x` an entry of the machine's group. A machine's expression is rewritten by
+//! [`rewrite_machine`] instead: there `me` is the playhead and `sm('A')` a state or a playhead of it, each a record Python
+//! reads by attribute.
 
 use goofi_core::node::expr::is_ident;
 use goofi_core::node::ExprError;
@@ -28,9 +27,9 @@ pub enum Target {
     /// `me.params.group.param` — this node's own param.
     MeParam { group: String, param: String },
     Variable { key: String },
-    /// A node's `sm('machine').playhead.element`: one element of a playhead in the machine's
-    /// group, read as the variable it is published as.
-    PlayheadField { machine: String, playhead: String, field: String },
+    /// A node's `sm('machine').entry`: one entry of the machine's group, `<playhead>_<element>`, read as the
+    /// variable it is published as.
+    MachineField { machine: String, field: String },
     /// A machine's bare `me`: the playhead, a record of its name, state, arrival and attributes.
     Playhead,
     /// A machine's `sm('name')`: a state, a record of who rests in it and who moved this instant,
@@ -103,52 +102,39 @@ fn node_terms(source: &str, terms: &mut Vec<Term>) -> Result<(), ExprError> {
     Ok(())
 }
 
-/// One `sm(..)` call and, where they follow, the two names after it, each with where it ends.
-type MachineCall<'a> = (goofi_core::node::expr::Call<'a>, Option<[(&'a str, usize); 2]>);
+/// One `sm(..)` call and, where one follows, the element after it with where it ends.
+type MachineCall<'a> = (goofi_core::node::expr::Call<'a>, Option<(&'a str, usize)>);
 
-/// Every `sm(..)` call of `source` with its name and, where they follow, the two names after it.
+/// Every `sm(..)` call of `source` with its name and, where one follows, the element after it.
 fn machine_calls(source: &str) -> Result<Vec<MachineCall<'_>>, ExprError> {
     let mut out = Vec::new();
     for call in goofi_core::node::expr::scan_calls(source, "sm") {
         if call.name.is_empty() {
             return Err(ExprError("sm() needs a machine's name, or in a machine a state's or a playhead's".to_string()));
         }
-        let path = call.end.and_then(|end| {
-            let playhead = ident_after(source, end)?;
-            Some([playhead, ident_after(source, playhead.1)?])
-        });
-        out.push((call, path));
+        let field = call.end.and_then(|end| ident_after(source, end));
+        out.push((call, field));
     }
     Ok(out)
 }
 
-/// Every `vars.*` read of `source` as a variable: a record's field where `records` holds the group.
-fn variable_terms(source: &str, records: &dyn Fn(&str) -> bool, terms: &mut Vec<Term>) {
-    for read in goofi_core::node::expr::scan_variables(source) {
-        let group = read.name.split_once('.').map_or(read.name, |(g, _)| g);
-        let (end, key) = read.deep.filter(|_| records(group)).unwrap_or((read.end, read.name));
-        terms.push(Term { start: read.start, end, target: Target::Variable { key: key.to_string() } });
-    }
-}
-
 /// Rewrite every `nd(..)`, `sm(..)`, `me` and `vars.*` term into a generated variable, answering
 /// the rewritten source and the variables it names, in first-seen order.
-pub fn rewrite(source: &str, records: &dyn Fn(&str) -> bool) -> Result<(String, Vec<VarRef>), ExprError> {
+pub fn rewrite(source: &str) -> Result<(String, Vec<VarRef>), ExprError> {
     refuse_generated(source)?;
     let mut terms: Vec<Term> = Vec::new();
     node_terms(source, &mut terms)?;
-    for (call, path) in machine_calls(source)? {
+    for (call, field) in machine_calls(source)? {
         if call.end.is_none() {
             continue;
         }
-        let Some([(playhead, _), (field, at)]) = path else {
+        let Some((field, at)) = field else {
             return Err(ExprError(format!(
-                "sm('{}') needs a playhead and an element here: `.<playhead>.state`, `.<playhead>.progress` or `.<playhead>.<attribute>`",
+                "sm('{}') needs an entry here: `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`",
                 call.name
             )));
         };
-        let target = Target::PlayheadField { machine: call.name.to_string(), playhead: playhead.to_string(), field: field.to_string() };
-        terms.push(Term { start: call.start, end: at, target });
+        terms.push(Term { start: call.start, end: at, target: Target::MachineField { machine: call.name.to_string(), field: field.to_string() } });
     }
     for (start, end) in goofi_core::node::expr::scan_me(source) {
         let target = match path_after(source, end, "me")? {
@@ -158,13 +144,19 @@ pub fn rewrite(source: &str, records: &dyn Fn(&str) -> bool) -> Result<(String, 
         };
         terms.push(Term { start, end: target.0, target: target.1 });
     }
-    variable_terms(source, records, &mut terms);
+    for read in goofi_core::node::expr::scan_variables(source) {
+        terms.push(Term {
+            start: read.start,
+            end: read.end,
+            target: Target::Variable { key: read.name.to_string() },
+        });
+    }
     Ok(generate(source, terms))
 }
 
 /// Rewrite a machine's expression: every `nd(..)`, `vars.*`, bare `me` and `sm('name')` term into
 /// a generated variable, answering the rewritten source and what each names, in first-seen order.
-pub fn rewrite_machine(source: &str, records: &dyn Fn(&str) -> bool) -> Result<(String, Vec<VarRef>), ExprError> {
+pub fn rewrite_machine(source: &str) -> Result<(String, Vec<VarRef>), ExprError> {
     refuse_generated(source)?;
     let mut terms: Vec<Term> = Vec::new();
     node_terms(source, &mut terms)?;
@@ -175,7 +167,9 @@ pub fn rewrite_machine(source: &str, records: &dyn Fn(&str) -> bool) -> Result<(
     for (start, end) in goofi_core::node::expr::scan_me(source) {
         terms.push(Term { start, end, target: Target::Playhead });
     }
-    variable_terms(source, records, &mut terms);
+    for read in goofi_core::node::expr::scan_variables(source) {
+        terms.push(Term { start: read.start, end: read.end, target: Target::Variable { key: read.name.to_string() } });
+    }
     Ok(generate(source, terms))
 }
 
@@ -261,21 +255,19 @@ pub fn rename_refs(
 }
 
 /// Rewrite the variable reads `rename` answers for, leaving every other byte alone — spelled
-/// `vars.<group>.<element>`, a record's field with it, or `sm('<machine>').<playhead>.<element>`.
+/// `vars.<group>.<element>`, or `sm('<machine>').<entry>` where the machine's group is the one.
 pub fn rename_variables(source: &str, rename: impl Fn(&str) -> Option<String>) -> Option<String> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for read in goofi_core::node::expr::scan_variables(source) {
-        // The longer name first: a record's field is a variable, the record before it is none.
-        let named = |(end, name): (usize, &str)| Some((end - name.len(), end, rename(name)?));
-        edits.extend(read.deep.and_then(named).or_else(|| named((read.end, read.name))));
+        if let Some(to) = rename(read.name) {
+            edits.push((read.end - read.name.len(), read.end, to));
+        }
     }
-    for (call, path) in machine_calls(source).unwrap_or_default() {
-        let Some([(playhead, mid), (field, at)]) = path else { continue };
-        let Some(to) = rename(&format!("{}.{playhead}.{field}", call.name)) else { continue };
-        let mut parts = to.split('.');
-        let (Some(machine), Some(head), Some(element)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        edits.push((call.name_start, call.name_end, machine.to_string()));
-        edits.push((mid - playhead.len(), mid, head.to_string()));
+    for (call, field) in machine_calls(source).unwrap_or_default() {
+        let Some((field, at)) = field else { continue };
+        let Some(to) = rename(&format!("{}.{field}", call.name)) else { continue };
+        let Some((group, element)) = to.split_once('.') else { continue };
+        edits.push((call.name_start, call.name_end, group.to_string()));
         edits.push((at - field.len(), at, element.to_string()));
     }
     splice(source, edits)

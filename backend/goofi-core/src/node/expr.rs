@@ -141,9 +141,6 @@ pub struct VariableRead<'a> {
     pub start: usize,
     pub end: usize,
     pub name: &'a str,
-    /// The read with the identifier after it, where one follows, and where that ends: the name of
-    /// a record's field, `<group>.<record>.<field>`, where the group holds records.
-    pub deep: Option<(usize, &'a str)>,
 }
 
 /// Every `vars.<group>.<element>` read in `source`. Every variable is `group.element`, so one
@@ -159,11 +156,7 @@ pub fn scan_variables(source: &str) -> Vec<VariableRead<'_>> {
         let [Some(d1), Some(group), Some(d2), Some(element)] = path else { continue };
         let dot = |t: &Token| t.kind == Kind::Punct(b'.');
         if dot(d1) && group.kind == Kind::Ident && dot(d2) && element.kind == Kind::Ident {
-            // A call is the value's method, never a field's name.
-            let called = toks.get(i + 7).is_some_and(|c| c.kind == Kind::Punct(b'('));
-            let field = toks.get(i + 5).filter(|d| dot(d) && !called).and(toks.get(i + 6)).filter(|f| f.kind == Kind::Ident);
-            let deep = field.map(|f| (f.end, &source[group.start..f.end]));
-            out.push(VariableRead { start: t.start, end: element.end, name: &source[group.start..element.end], deep });
+            out.push(VariableRead { start: t.start, end: element.end, name: &source[group.start..element.end] });
         }
     }
     out
@@ -230,9 +223,9 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "nd", kind: "function", scope: "all", signature: "nd('node')", pick: Some("node"), args: &[
         Arg { name: "name", kind: "string", default: None, options: &[], keyword: false, doc: "the node's display name" },
     ], doc: "A node's output: bare for a node with one output, `.out.<slot>` for one of several, `.params.<group>.<param>` for a param's current value." },
-    Builtin { name: "sm", kind: "function", scope: "node", signature: "sm('machine').playhead.element", pick: Some("machine"), args: &[
+    Builtin { name: "sm", kind: "function", scope: "node", signature: "sm('machine').playhead_element", pick: Some("machine"), args: &[
         Arg { name: "name", kind: "string", default: None, options: &[], keyword: false, doc: "a machine's name" },
-    ], doc: "A playhead of a state machine: its `.state`, `.progress` or one of its attributes, as the machine publishes them." },
+    ], doc: "What a state machine publishes for a playhead: `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`." },
     Builtin { name: "sm", kind: "function", scope: "machine", signature: "sm('state' | 'playhead')", pick: Some("machine"), args: &[
         Arg { name: "name", kind: "string", default: None, options: &[], keyword: false, doc: "a state's or a playhead's name in this machine" },
     ], doc: "A state's census — `.residents`, `.playheads`, `.arrivals`, `.departures` — or another playhead's record, as `me` is." },

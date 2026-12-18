@@ -526,7 +526,7 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		await expect(pick.getByRole('option', { name: 'rate' })).toHaveAttribute('aria-selected', 'true');
 		await page.keyboard.press('Enter');
 		await expect(pick).toHaveCount(0);
-		await expect.poll(async () => (await nodeParams(page, osc)).lfo.frequency.expression).toBe("sm('machine0').beat.rate");
+		await expect.poll(async () => (await nodeParams(page, osc)).lfo.frequency.expression).toBe("sm('machine0').beat_rate");
 		expect(await placed()).toEqual(before);
 
 		// In the row's editor the completion window opens with the focus. Tab takes the option the
@@ -538,12 +538,12 @@ test('a box dropped on a param maps an attribute, Tab completes, and Delete take
 		const win = page.getByTestId('expr-window');
 		await expect(win).toBeVisible();
 		await page.keyboard.press('Control+a');
-		await page.keyboard.type('vars.machine0.beat.ga');
-		await expect(win.locator('.gx-win-list:not(.gx-win-stale) [role=option][aria-selected="true"] .gx-win-label')).toHaveText('gain');
+		await page.keyboard.type('vars.machine0.beat_ga');
+		await expect(win.locator('.gx-win-list:not(.gx-win-stale) [role=option][aria-selected="true"] .gx-win-label')).toHaveText('beat_gain');
 		await page.keyboard.press('Tab');
-		await expect(editor).toHaveText('vars.machine0.beat.gain');
+		await expect(editor).toHaveText('vars.machine0.beat_gain');
 		await page.keyboard.press('Enter');
-		await expect.poll(async () => (await nodeParams(page, osc)).lfo.frequency.expression).toBe('vars.machine0.beat.gain');
+		await expect.poll(async () => (await nodeParams(page, osc)).lfo.frequency.expression).toBe('vars.machine0.beat_gain');
 
 		// Delete goes to the active panel alone: with the box selected in the machine panel it takes
 		// the box and leaves the node selected in the editor; with the editor active, the reverse.

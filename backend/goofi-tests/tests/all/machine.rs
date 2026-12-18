@@ -24,11 +24,11 @@ fn text(g: &Goofi, name: &str) -> String {
 /// one behind the other answers a departure as a rest, so the store says it too: both frames
 /// read under its one lock, as the machines write a pass under it.
 fn resting_in(g: &Goofi, playhead: &str, state: &str) -> bool {
-    let snapshot = |name: &str| g.call("node snapshot", j!({ "output": format!("variables/{playhead}.{name}") }));
+    let snapshot = |name: &str| g.call("node snapshot", j!({ "output": format!("variables/{playhead}_{name}") }));
     let shown = snapshot("state")["value"] == j!(state) && snapshot("progress")["shape"].is_array();
     let graph = g.graph();
     let store = graph.variables();
-    let held = |name: &str| store.get(&format!("{playhead}.{name}")).cloned();
+    let held = |name: &str| store.get(&format!("{playhead}_{name}")).cloned();
     shown && held("state").is_some_and(|d| d.as_str() == Ok(state)) && held("progress").is_some_and(|d| d.as_functional().is_none())
 }
 
@@ -118,25 +118,28 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     assert_eq!(named(&g)["seq"]["playheads"]["playhead0"]["start"], j!("A"));
     write("machine playhead edit", j!({ "machine": "seq", "name": "playhead0", "to": "head", "color": "#f00" }));
     at_rest_in(&g, "seq.head", "A");
-    assert_eq!(number(&g, "seq.head.gain"), 0.2);
-    assert_eq!(g.variable("seq.head.label"), j!("a"));
+    assert_eq!(number(&g, "seq.head_gain"), 0.2);
+    assert_eq!(g.variable("seq.head_label"), j!("a"));
 
     // A param reads an attribute as it reads any variable, bare or inside a computation.
     let reader = g.add("_TestScalar");
-    g.call("node param edit", j!({ "node": hex(reader), "param": "control/value", "expression": "vars.seq.head.gain" }));
+    g.call("node param edit", j!({ "node": hex(reader), "param": "control/value", "expression": "vars.seq.head_gain" }));
     let probe = g.probe(reader, "out");
     g.until("the reader to emit the start value", |_| probe.latest().filter(|d| f32s(d) == [0.2]));
     // `sm()` names the machine, then the playhead and its element: the same variable.
     let via = g.add("_TestScalar");
     let spelled = |g: &Goofi| g.doc()["nodes"][hex(via)]["params"]["control"]["value"]["expression"].clone();
-    g.call("node param edit", j!({ "node": hex(via), "param": "control/value", "expression": "sm('seq').head.gain" }));
+    g.call("node param edit", j!({ "node": hex(via), "param": "control/value", "expression": "sm('seq').head_gain" }));
     let via_probe = g.probe(via, "out");
     g.until("the sm() read to emit the start value", |_| via_probe.latest().filter(|d| f32s(d) == [0.2]));
-    // The group is the machine's: its name is taken, and no hand names a record's field.
+    // The group is the machine's: its name is taken. An entry is `<playhead>_<element>`, so
+    // `head_x` with `gain` and `head` with `x_gain` cannot both be: they would be one name.
     let why = g.refuse("variable group add", j!({ "group": "seq" }));
     assert!(why.contains("already exists"), "{why}");
-    let why = g.refuse("variable entry add", j!({ "name": "desk.a.b", "value": 0.0 }));
-    assert!(why.contains("invalid variable name"), "{why}");
+    write("machine playhead add", j!({ "machine": "seq", "name": "head_x" }));
+    let why = g.refuse("machine attribute add", j!({ "machine": "seq", "name": "x_gain", "value": 0.0 }));
+    assert!(why.contains("`head_x_gain` would be two variables"), "{why}");
+    write("machine playhead remove", j!({ "machine": "seq", "name": "head_x" }));
 
     // A fired transition: instant, the entering state's values land, an unset attribute is kept.
     let t1 = write("machine transition add", j!({ "machine": "seq", "from": "A", "to": "B", "duration": 0.0 }))["id"].clone();
@@ -145,8 +148,8 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     assert!(why.contains("no transition `t9`"), "{why}");
     g.call("machine fire", j!({ "machine": "seq", "playhead": "head", "transition": "t1" }));
     at_rest_in(&g, "seq.head", "B");
-    assert_eq!(number(&g, "seq.head.gain"), 1.0);
-    assert_eq!(g.variable("seq.head.label"), j!("a"), "B leaves `label` alone, so the playhead keeps it");
+    assert_eq!(number(&g, "seq.head_gain"), 1.0);
+    assert_eq!(g.variable("seq.head_label"), j!("a"), "B leaves `label` alone, so the playhead keeps it");
     g.until("the reader to follow the move", |_| probe.latest().filter(|d| f32s(d) == [1.0]));
 
     // An eased transition is seen in flight. The curve is the attribute's.
@@ -159,9 +162,9 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     let mut samples: Vec<(f64, f64)> = Vec::new();
     let mut heard: Vec<f32> = Vec::new();
     let flying = |samples: &mut Vec<(f64, f64)>, heard: &mut Vec<f32>, g: &Goofi| {
-        let (state, progress) = (text(g, "seq.head.state"), number(g, "seq.head.progress"));
+        let (state, progress) = (text(g, "seq.head_state"), number(g, "seq.head_progress"));
         if state == "C" {
-            samples.push((progress, number(g, "seq.head.gain")));
+            samples.push((progress, number(g, "seq.head_gain")));
             heard.extend(probe.latest().map(|d| f32s(&d)[0]));
         }
     };
@@ -171,7 +174,7 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
         let seen = samples.iter().any(|(p, g)| *p > 0.0 && *p < 1.0 && *g > 0.0 && *g < 1.0);
         (seen && heard.iter().any(|v| *v > 0.0 && *v < 1.0)).then_some(())
     });
-    assert_eq!(g.variable("seq.head.label"), j!("a"), "a string waits for the arrival");
+    assert_eq!(g.variable("seq.head_label"), j!("a"), "a string waits for the arrival");
 
     // A condition reads a variable through the one expression language, and fires on the turn
     // from false to true. The playhead arrives after the condition is there, so it is read false.
@@ -188,38 +191,38 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
 
     // Renames reach what reads them: a playhead's group and an attribute's element both follow,
     // in a param's expression and in the machine's own.
-    let follows = write("machine transition add", j!({ "machine": "seq", "from": "C", "to": "A", "condition": "vars.seq.head.gain + me.gain > 9" }))["id"].clone();
+    let follows = write("machine transition add", j!({ "machine": "seq", "from": "C", "to": "A", "condition": "vars.seq.head_gain + me.gain > 9" }))["id"].clone();
     let condition = |g: &Goofi| named(g)["seq"]["transitions"][follows.as_str().unwrap()]["condition"].clone();
     // The playhead rests away from its start meanwhile: a rename moves nothing of its run.
     g.call("machine jump", j!({ "machine": "seq", "playhead": "head", "state": "B" }));
     at_rest_in(&g, "seq.head", "B");
     let arrived = |g: &Goofi, name: &str| g.call("node snapshot", j!({ "output": format!("variables/{name}") }))["meta"]["arrived"].clone();
-    let since = arrived(&g, "seq.head.state");
+    let since = arrived(&g, "seq.head_state");
     assert!(since.is_number(), "the arrival rides the frame: {since}");
     write("machine playhead edit", j!({ "machine": "seq", "name": "head", "to": "lead" }));
     at_rest_in(&g, "seq.lead", "B");
-    assert_eq!(g.doc()["nodes"][hex(reader)]["params"]["control"]["value"]["expression"], j!("vars.seq.lead.gain"));
-    assert_eq!(condition(&g), j!("vars.seq.lead.gain + me.gain > 9"));
-    assert_eq!(spelled(&g), j!("sm('seq').lead.gain"));
-    assert!(g.doc()["variables"]["seq.head.gain"].is_null() && g.doc()["variables"]["seq.lead.gain"].is_object());
+    assert_eq!(g.doc()["nodes"][hex(reader)]["params"]["control"]["value"]["expression"], j!("vars.seq.lead_gain"));
+    assert_eq!(condition(&g), j!("vars.seq.lead_gain + me.gain > 9"));
+    assert_eq!(spelled(&g), j!("sm('seq').lead_gain"));
+    assert!(g.doc()["variables"]["seq.head_gain"].is_null() && g.doc()["variables"]["seq.lead_gain"].is_object());
     write("machine attribute edit", j!({ "machine": "seq", "name": "gain", "to": "level" }));
-    g.until("the renamed attribute's variable", |g| (number(g, "seq.lead.level") == 1.0).then_some(()));
-    assert_eq!(g.doc()["nodes"][hex(reader)]["params"]["control"]["value"]["expression"], j!("vars.seq.lead.level"));
-    assert_eq!(condition(&g), j!("vars.seq.lead.level + me.level > 9"));
-    assert_eq!(spelled(&g), j!("sm('seq').lead.level"));
+    g.until("the renamed attribute's variable", |g| (number(g, "seq.lead_level") == 1.0).then_some(()));
+    assert_eq!(g.doc()["nodes"][hex(reader)]["params"]["control"]["value"]["expression"], j!("vars.seq.lead_level"));
+    assert_eq!(condition(&g), j!("vars.seq.lead_level + me.level > 9"));
+    assert_eq!(spelled(&g), j!("sm('seq').lead_level"));
     // A machine's rename moves its group: every read follows, and the run goes on.
     write("variable entry add", j!({ "name": "taken.x", "value": 0.0 }));
     let why = g.refuse("machine edit", j!({ "machine": "seq", "to": "taken" }));
     assert!(why.contains("is a variable group already"), "{why}");
     write("machine edit", j!({ "machine": "seq", "to": "song" }));
-    g.until("the renamed machine's variable", |g| (number(g, "song.lead.level") == 1.0).then_some(()));
-    assert_eq!(g.doc()["nodes"][hex(reader)]["params"]["control"]["value"]["expression"], j!("vars.song.lead.level"));
-    assert_eq!(spelled(&g), j!("sm('song').lead.level"));
-    assert_eq!(named(&g)["song"]["transitions"][follows.as_str().unwrap()]["condition"], j!("vars.song.lead.level + me.level > 9"));
-    assert!(g.doc()["variables"]["seq.lead.level"].is_null() && g.call("variable list", j!({}))["groups"].get("seq").is_none());
+    g.until("the renamed machine's variable", |g| (number(g, "song.lead_level") == 1.0).then_some(()));
+    assert_eq!(g.doc()["nodes"][hex(reader)]["params"]["control"]["value"]["expression"], j!("vars.song.lead_level"));
+    assert_eq!(spelled(&g), j!("sm('song').lead_level"));
+    assert_eq!(named(&g)["song"]["transitions"][follows.as_str().unwrap()]["condition"], j!("vars.song.lead_level + me.level > 9"));
+    assert!(g.doc()["variables"]["seq.lead_level"].is_null() && g.call("variable list", j!({}))["groups"].get("seq").is_none());
     write("machine edit", j!({ "machine": "song", "to": "seq" }));
-    assert_eq!(spelled(&g), j!("sm('seq').lead.level"));
-    g.until("no rename to be an arrival", |g| (arrived(g, "seq.lead.state") == since).then_some(()));
+    assert_eq!(spelled(&g), j!("sm('seq').lead_level"));
+    g.until("no rename to be an arrival", |g| (arrived(g, "seq.lead_state") == since).then_some(()));
     g.call("machine jump", j!({ "machine": "seq", "playhead": "lead", "state": "A" }));
     at_rest_in(&g, "seq.lead", "A");
     write("machine transition remove", j!({ "machine": "seq", "id": follows }));
@@ -237,10 +240,10 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     // Two computed reads of a playhead variable ride along: one of them spells the very text a
     // transition's condition compiles, so the evaluator holds one function for both.
     let computed = g.add("_TestScalar");
-    g.call("node param edit", j!({ "node": hex(computed), "param": "control/value", "expression": "vars.seq.lead.level * 2 + 1" }));
+    g.call("node param edit", j!({ "node": hex(computed), "param": "control/value", "expression": "vars.seq.lead_level * 2 + 1" }));
     let shared = g.add("_TestScalar");
-    g.call("node param edit", j!({ "node": hex(shared), "param": "control/value", "expression": "vars.seq.lead.level >= 5.0" }));
-    write("machine transition add", j!({ "machine": "seq", "from": "C", "to": "Start", "condition": "vars.seq.lead.level >= 5.0" }));
+    g.call("node param edit", j!({ "node": hex(shared), "param": "control/value", "expression": "vars.seq.lead_level >= 5.0" }));
+    write("machine transition add", j!({ "machine": "seq", "from": "C", "to": "Start", "condition": "vars.seq.lead_level >= 5.0" }));
     let bound = |g: &Goofi, step: &str, uid: goofi_tests::Uid, want: f32| {
         let state = g.call("node state", j!({ "node": hex(uid) }))["text"].as_str().unwrap_or_default().to_string();
         assert!(!state.contains("[error:"), "{step}: a computed read of a playhead variable stands: {state}");
@@ -253,14 +256,14 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     let path = dir.path().join("machine.gfi");
     g.call("session save", j!({ "path": path.to_string_lossy() }));
     let manifest = g.call("session manifest", j!({}))["yaml"].as_str().unwrap().to_string();
-    assert!(manifest.contains("machines:") && !manifest.contains("seq.lead.level:"), "the model rides, the playhead's variables are its to re-derive: {manifest}");
+    assert!(manifest.contains("machines:") && !manifest.contains("seq.lead_level:"), "the model rides, the playhead's variables are its to re-derive: {manifest}");
     let other = Goofi::new();
     other.graph().set_evaluator(Arc::new(PyExprEvaluator::new().unwrap()));
     other.call("session load", j!({ "path": path.to_string_lossy() }));
     assert_eq!(other.doc()["machines"], g.doc()["machines"]);
     at_rest_in(&other, "seq.lead", "Start");
     at_rest_in(&other, "seq.second", "C");
-    assert_eq!(number(&other, "seq.lead.level"), 0.2);
+    assert_eq!(number(&other, "seq.lead_level"), 0.2);
     assert!(other.doc()["machines"][other.call("variable list", j!({}))["groups"]["seq"]["owner"]["machine"].as_str().unwrap()].is_object());
     bound(&other, "loaded elsewhere", computed, 1.4);
     bound(&other, "loaded elsewhere", shared, 0.0);
@@ -268,7 +271,7 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     // Undo walks every edit back; the groups go with the playheads and the root is empty.
     while g.call("undo", j!({}))["changed"] == true {}
     assert_eq!(g.doc()["machines"], j!({}));
-    assert!(g.doc()["variables"]["seq.lead.level"].is_null() && g.doc()["variables"]["seq.second.state"].is_null());
+    assert!(g.doc()["variables"]["seq.lead_level"].is_null() && g.doc()["variables"]["seq.second_state"].is_null());
     assert!(g.call("variable list", j!({}))["groups"].get("seq").is_none());
     while g.call("redo", j!({}))["changed"] == true {}
     assert!(named(&g)["seq"]["playheads"]["lead"].is_object(), "{}", g.doc()["machines"]);
@@ -278,10 +281,10 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     g.call("machine jump", j!({ "machine": "seq", "playhead": "lead", "state": "B" }));
     at_rest_in(&g, "seq.lead", "B");
     g.call("machine fire", j!({ "machine": "seq", "playhead": "lead", "transition": t2 }));
-    g.until("the flight to be under way", |g| (number(g, "seq.lead.progress") != 1.0).then_some(()));
+    g.until("the flight to be under way", |g| (number(g, "seq.lead_progress") != 1.0).then_some(()));
     g.call("session load", j!({ "path": path.to_string_lossy() }));
     at_rest_in(&g, "seq.lead", "Start");
-    assert_eq!(number(&g, "seq.lead.level"), 0.2, "the attribute is the start state's value, not the flight's");
+    assert_eq!(number(&g, "seq.lead_level"), 0.2, "the attribute is the start state's value, not the flight's");
     bound(&g, "loaded over itself", computed, 1.4);
     bound(&g, "loaded over itself", shared, 0.0);
 
@@ -304,7 +307,7 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     let groups = g.call("variable list", j!({}))["groups"].clone();
     assert!(groups["line"]["owner"]["machine"].is_string() && groups.get("lead").is_none() && groups.get("late").is_none(), "{groups}");
     write("machine playhead remove", j!({ "machine": "line", "name": "lead" }));
-    assert!(g.doc()["variables"]["line.lead.state"].is_null() && g.doc()["variables"]["line.late.state"].is_object());
+    assert!(g.doc()["variables"]["line.lead_state"].is_null() && g.doc()["variables"]["line.late_state"].is_object());
     for (gone, heir, why) in [("a", "c", "the next in line"), ("c", "b", "the one that led into it"), ("b", "near", "the nearest card"), ("near", "far", "the one left"), ("far", "", "none")] {
         write("machine state remove", j!({ "machine": "line", "name": gone }));
         assert_eq!(start(&g), j!(heir), "without {gone}: {why}");
@@ -377,21 +380,21 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     // of the grid it was looked at on. The write rides the f32 carrier.
     let chained = (0..1000).fold(0.0f64, |t, _| t + period);
     let last = d.last().unwrap();
-    assert_eq!(arrived_of(written(last, "pp.p.state")), chained);
-    assert_eq!(written(last, "pp.p.state").as_str().unwrap(), "A");
+    assert_eq!(arrived_of(written(last, "pp.p_state")), chained);
+    assert_eq!(written(last, "pp.p_state").as_str().unwrap(), "A");
     // Mid-flight the attribute is a functional: the origin at departure, the target at the end,
     // the linear blend between, and clamped past either end. The write is one frame, not samples.
     let mid = &d[3]; // 1.5 periods in: dwelt one, now halfway through the flight to B
-    let gain = written(mid, "pp.p.gain");
+    let gain = written(mid, "pp.p_gain");
     assert!(gain.as_functional().is_some(), "{gain:?}");
     assert_eq!(value_at(&ev, gain, period), 0.0);
     assert!((value_at(&ev, gain, 1.5 * period) - 0.5).abs() < 1e-9);
     assert_eq!(value_at(&ev, gain, 2.0 * period), 1.0);
     assert_eq!(value_at(&ev, gain, 7.0), 1.0, "past the end the target holds");
     assert_eq!(value_at(&ev, gain, 0.0), 0.0, "before the start the origin holds");
-    let progress = written(mid, "pp.p.progress");
+    let progress = written(mid, "pp.p_progress");
     assert!((value_at(&ev, progress, 1.75 * period) - 0.75).abs() < 1e-9);
-    assert_eq!(d[2].iter().filter(|(n, _)| n == "pp.p.gain").count(), 1);
+    assert_eq!(d[2].iter().filter(|(n, _)| n == "pp.p_gain").count(), 1);
     // An attribute's own curve shapes its functional: a custom one easing out lies above the diagonal,
     // and the Python the reader runs answers what the Rust blend answers.
     let bezier = goofi_core::ease::Curve::Custom(vec![[0.0, 0.0, 0.0, 0.0, 0.1, 0.9], [1.0, 1.0, -0.7, 0.0, 0.0, 0.0]]);
@@ -401,7 +404,7 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     m.configure(eased, Default::default(), Some(ev.clone()));
     m.advance(0.0, &none);
     let w = m.advance(1.5 * period, &none);
-    let gain = written(&w, "pp.p.gain");
+    let gain = written(&w, "pp.p_gain");
     assert!(gain.as_functional().is_some(), "{gain:?}");
     for x in [0.25, 0.5, 0.8] {
         let (py, rs) = (value_at(&ev, gain, (1.0 + x) * period), bezier.at(x));
@@ -415,10 +418,10 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     m.advance(0.0, &none);
     m.jump(0.4 * period, "pp", "p", "B");
     let w = m.advance(1.3 * period, &none);
-    assert_eq!((written(&w, "pp.p.state").as_str().unwrap(), arrived_of(written(&w, "pp.p.state"))), ("B", 0.4 * period));
+    assert_eq!((written(&w, "pp.p_state").as_str().unwrap(), arrived_of(written(&w, "pp.p_state"))), ("B", 0.4 * period));
     let w = m.advance(1.9 * period, &none);
-    assert_eq!((written(&w, "pp.p.state").as_str().unwrap(), prev_of(written(&w, "pp.p.progress")).as_str()), ("A", "B"), "left B at 1.4 periods");
-    assert!((value_at(&ev, written(&w, "pp.p.progress"), 1.9 * period) - 0.5).abs() < 1e-9, "halfway through a one-period flight begun at 1.4");
+    assert_eq!((written(&w, "pp.p_state").as_str().unwrap(), prev_of(written(&w, "pp.p_progress")).as_str()), ("A", "B"), "left B at 1.4 periods");
+    assert!((value_at(&ev, written(&w, "pp.p_progress"), 1.9 * period) - 0.5).abs() < 1e-9, "halfway through a one-period flight begun at 1.4");
 
     // An envelope scales a state's value from the arrival: up over the attack, down to the sustain
     // over the decay, down to 0 over the release. One with no times is the value itself, at once.
@@ -444,17 +447,17 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     m.advance(0.0, &none);
     m.fire(1.0, "m", "p", "up");
     let w = m.advance(1.0, &none);
-    assert_eq!(written(&w, "m.p.state").as_str().unwrap(), "on");
-    assert_eq!(written(&w, "m.p.progress"), &Data::number(1.0), "the move itself was instant");
-    let gain = written(&w, "m.p.gain");
+    assert_eq!(written(&w, "m.p_state").as_str().unwrap(), "on");
+    assert_eq!(written(&w, "m.p_progress"), &Data::number(1.0), "the move itself was instant");
+    let gain = written(&w, "m.p_gain");
     assert!(gain.as_functional().is_some(), "{gain:?}");
     for (t, want) in [(1.0, 0.0), (1.1, 0.5), (1.2, 1.0), (1.3, 0.75), (1.4, 0.5), (1.6, 0.25), (1.8, 0.0), (2.0, 0.0)] {
         near(gain, t, want);
     }
-    assert_eq!(written(&w, "m.p.tint"), &Data::numbers([1.0, 0.0, 0.0, 1.0]));
+    assert_eq!(written(&w, "m.p_tint"), &Data::numbers([1.0, 0.0, 0.0, 1.0]));
     // Each stage's end is an instant owed; once the envelope is past, what it left is a plain frame.
-    near(written(&m.advance(1.5, &none), "m.p.gain"), 1.5, 0.375);
-    assert_eq!(written(&m.advance(2.0, &none), "m.p.gain"), &Data::number(0.0), "a played-out envelope leaves nothing of the value");
+    near(written(&m.advance(1.5, &none), "m.p_gain"), 1.5, 0.375);
+    assert_eq!(written(&m.advance(2.0, &none), "m.p_gain"), &Data::number(0.0), "a played-out envelope leaves nothing of the value");
     assert!(m.take_errors().is_empty());
 }
 
@@ -475,7 +478,7 @@ fn a_state_decides_in_sequence_by_weight_or_by_expression_once_per_interval() {
         let mut path = String::new();
         for k in 1..=6 {
             let w = m.advance(k as f64, read);
-            match written(&w, "m.p.state").as_str().unwrap() {
+            match written(&w, "m.p_state").as_str().unwrap() {
                 "H" => path.push('-'),
                 spoke => {
                     path.push_str(spoke);

@@ -64,7 +64,7 @@ export function renderScope(machine: boolean): HTMLElement {
 			'gx-doc-text',
 			machine
 				? 'Python over `me`, this playhead; `sm(\'name\')`, a state or a playhead; `nd(\'name\')`; `vars.<group>.<element>`; `t`; `lfo()`, `nse()`, `qtz()`; `np` and math.'
-				: 'Python over `nd(\'name\')`; `sm(\'machine\')`, its playheads; `me`, this node; `vars.<group>.<element>`; `t`; `lfo()`, `nse()`, `qtz()`; `np` and math.'
+				: 'Python over `nd(\'name\')`; `sm(\'machine\')`, what it publishes; `me`, this node; `vars.<group>.<element>`; `t`; `lfo()`, `nse()`, `qtz()`; `np` and math.'
 		)
 	);
 	return root;

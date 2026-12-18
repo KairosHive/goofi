@@ -368,21 +368,18 @@ pub fn is_valid_identifier(name: &str) -> bool {
 pub const NAME_RULE: &str =
     "a letter then letters or digits, and not a Python keyword — an expression reads a name as an attribute, and a reference spells `node.slot`";
 
-/// The group and the element of a variable's name, or `None` when it is not `group.element`. An
-/// element is an identifier, or a record's field, `<playhead>.<attribute>` in a machine's group.
+/// The group and the element of a variable's name, or `None` when it is not `group.element`.
 pub fn split_variable(name: &str) -> Option<(&str, &str)> {
     let (group, element) = name.split_once('.')?;
-    let parts = || element.split('.');
-    match is_valid_identifier(group) && parts().count() <= 2 && parts().all(is_valid_identifier) {
+    match is_valid_identifier(group) && is_valid_identifier(element) {
         true => Some((group, element)),
         false => None,
     }
 }
 
-/// A name a command may give a variable: a group and an element, each one identifier. A record's
-/// field is its owner's to name.
+/// A legal variable name: a group and an element, each an identifier. Every variable is in a group.
 pub fn is_valid_variable_name(name: &str) -> bool {
-    split_variable(name).is_some_and(|(_, element)| !element.contains('.'))
+    split_variable(name).is_some()
 }
 
 /// What a variable's name has to be, said once — it is the tail of every refusal about one.

@@ -316,7 +316,7 @@ impl Machine {
     /// A node it reads resolves at the settle, as a param's does.
     pub fn check_expression(&self, expression: &str) -> Result<(), String> {
         // What a variable read names is the graph's to resolve: the `sm()` names alone are held here.
-        let (_, refs) = expr_rewrite::rewrite_machine(expression, &|_| false).map_err(|e| e.0)?;
+        let (_, refs) = expr_rewrite::rewrite_machine(expression).map_err(|e| e.0)?;
         let missing = refs.iter().find_map(|r| match &r.target {
             Target::State { name } if !self.states.values().any(|s| s.name == *name) && !self.playheads.values().any(|p| p.name == *name) => Some(name),
             _ => None,
@@ -435,6 +435,13 @@ impl Machine {
                 return Err(format!("playhead `{name}` starts in `{}`, which is no state of the machine", p.start));
             }
         }
+        // An entry is `<playhead>_<element>`: `a_b` with `c` and `a` with `b_c` would be one name.
+        let elements = || OWN.iter().copied().chain(self.attributes.values().map(|a| a.name.as_str()));
+        let mut entries = HashSet::new();
+        let twice = self.playheads.values().flat_map(|p| elements().map(|e| format!("{}_{e}", p.name))).find(|entry| !entries.insert(entry.clone()));
+        if let Some(entry) = twice {
+            return Err(format!("`{entry}` would be two variables of the machine: a playhead's name, `_` and an element's name spell each one"));
+        }
         Ok(())
     }
 
@@ -443,14 +450,14 @@ impl Machine {
         self.playheads.keys().flat_map(|id| self.playhead_entries(id)).collect()
     }
 
-    /// The variables the machine's group holds for the playhead `id`, each `<playhead>.<element>`:
+    /// The variables the machine's group holds for the playhead `id`, each `<playhead>_<element>`:
     /// the machine's own two, then one per attribute, born as the start state has it.
     fn playhead_entries(&self, id: &str) -> Keyed {
         let Some(p) = self.playheads.get(id) else { return Vec::new() };
         let start = self.states.get(&p.start);
         let own = [Data::text(name_of(&self.states, &p.start)), Data::number(1.0)];
         let held = |a: &str, attr: &Attribute| start.and_then(|s| s.values.get(a)).unwrap_or(&attr.default).clone();
-        let named = |element: &str| format!("{}.{}.{element}", self.name, p.name);
+        let named = |element: &str| format!("{}.{}_{element}", self.name, p.name);
         OWN.iter()
             .zip(own)
             .map(|(e, v)| (format!("{id}.{e}"), (named(e), v, None)))
@@ -717,23 +724,16 @@ impl Machines {
             self.recording.retain(|id, _| self.timed.0.contains_key(id));
         }
         self.evaluator = evaluator;
-        // A machine's name is a group of records: a text compiled under other names reads otherwise.
-        let groups = |c: &IndexMap<String, Machine>| c.values().map(|m| m.name.clone()).collect::<HashSet<String>>();
-        let records = groups(&config);
-        if records != groups(&self.config) {
-            self.release_all();
-        }
-        let records = |group: &str| records.contains(group);
         if !(same_evaluator && same_config) {
             let wanted = config.values().flat_map(Machine::expressions).map(str::to_string).collect();
             let held = std::mem::take(&mut self.compiled);
-            self.compiled = self.compile_all(held, wanted, |text| expr_rewrite::rewrite_machine(text, &records));
+            self.compiled = self.compile_all(held, wanted, expr_rewrite::rewrite_machine);
             self.config = config;
             self.reconcile = true;
         }
         let wanted = self.timed.0.values().filter_map(Track::expression).map(str::to_string).collect();
         let held = std::mem::take(&mut self.heard);
-        self.heard = self.compile_all(held, wanted, |text| crate::timeline::input_refs(text, &records));
+        self.heard = self.compile_all(held, wanted, crate::timeline::input_refs);
         let variables = self.compiled.values().chain(self.heard.values()).flat_map(|e| e.refs.iter()).filter_map(|r| match &r.target {
             Target::Variable { key } => Some(key.clone()),
             _ => None,
@@ -892,18 +892,18 @@ impl Machines {
                 meta.set(META_PREV, MetaValue::Str(head.flight.as_ref().map_or(String::new(), |f| f.from.clone())));
                 meta.set(META_TRANSITION, MetaValue::Str(head.flight.as_ref().map_or(String::new(), |f| f.transition.clone())));
                 meta.set(META_ARRIVED, MetaValue::Float(head.arrived));
-                out.push((format!("{ph}.state"), Data::string(name_of(&machine.states, &head.state), meta.clone())));
+                out.push((format!("{ph}_state"), Data::string(name_of(&machine.states, &head.state), meta.clone())));
                 let progress = match &head.flight {
                     None => Data::array_f32(vec![1], 1.0f32.to_le_bytes().to_vec(), meta).expect("a flat array"),
                     Some(f) => functional(progress_source(f), meta),
                 };
-                out.push((format!("{ph}.progress"), progress));
+                out.push((format!("{ph}_progress"), progress));
                 for (a, m) in &head.attrs {
                     let value = match m.source() {
                         Some(source) => functional(source, Meta::default()),
                         None => m.at(now),
                     };
-                    out.push((format!("{ph}.{}", name_of(&machine.attributes, a)), value));
+                    out.push((format!("{ph}_{}", name_of(&machine.attributes, a)), value));
                 }
             }
         }

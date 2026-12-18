@@ -791,7 +791,7 @@ impl Graph {
                 out.extend(group_of(key));
             }
         }
-        for read in self.patch.stepped.tracks.values().filter_map(timeline::Track::expression).map(|e| timeline::input_refs(e, &|g| self.holds_records(g))) {
+        for read in self.patch.stepped.tracks.values().filter_map(timeline::Track::expression).map(timeline::input_refs) {
             out.extend(read.into_iter().flat_map(|(_, refs)| refs).filter_map(|r| match r.target {
                 expr_rewrite::Target::Variable { key } => group_of(&key),
                 _ => None,
@@ -830,7 +830,7 @@ impl Graph {
     /// Set the expression a variable is computed by; a blank one clears it. The text is held to the
     /// spelling a param's is; what it names is resolved at every settle.
     pub fn set_variable_expression(&mut self, name: &str, expression: String) -> Result<(), String> {
-        expr_rewrite::rewrite(&expression, &|g| self.holds_records(g)).map_err(|e| e.0)?;
+        expr_rewrite::rewrite(&expression).map_err(|e| e.0)?;
         self.variables().set_expression(name, expression)
     }
 
@@ -2796,7 +2796,7 @@ impl Graph {
     /// resolved, and why it cannot bind.
     fn derive(&self, uid: Uid, key: &ParamKey, state: &SourceState) -> Derived {
         let param = self.leaf(uid).and_then(|e| goofi_core::node::param_dim(&self.typed(e), &key.group, &key.name));
-        let scanned = (!state.expression.is_empty()).then(|| expr_rewrite::rewrite(&state.expression, &|g| self.holds_records(g)));
+        let scanned = (!state.expression.is_empty()).then(|| expr_rewrite::rewrite(&state.expression));
         let missing = |vars: &[BoundVar]| {
             vars.iter().find_map(|v| match v {
                 BoundVar::Missing { reason, .. } => Some(reason.clone()),
@@ -2906,32 +2906,25 @@ impl Graph {
                     value(var, self.param_value_of(consumer, "me", group, param))
                 }
                 // A playhead's element is the variable its machine publishes it as.
-                Target::PlayheadField { machine, playhead, field } => stream(var, &mut taken, self.playhead_field(machine, playhead, field)),
+                Target::MachineField { machine, field } => stream(var, &mut taken, self.machine_field(machine, field)),
                 // A node's rewrite never mints these; they are a machine's.
                 Target::Playhead | Target::State { .. } => BoundVar::Missing { var: var.to_string(), reason: "a machine's reference".to_string() },
             })
             .collect()
     }
 
-    /// The variable slot `sm('machine').playhead.field` reads, or why it reads none: the group
-    /// is the machine's, and the element is one it publishes for the playhead.
-    fn playhead_field(&self, machine: &str, playhead: &str, field: &str) -> Result<(Uid, &'static str), String> {
-        let Some(m) = self.patch.stepped.machines.values().find(|m| m.name == machine) else {
+    /// The variable slot `sm('machine').field` reads, or why it reads none: the group is the
+    /// machine's, and the entry is one it publishes for a playhead.
+    fn machine_field(&self, machine: &str, field: &str) -> Result<(Uid, &'static str), String> {
+        let store = self.variables();
+        if !matches!(store.owner(machine), Some(goofi_core::variables::Owner::Machine(_))) {
             return Err(format!("no machine named `{machine}`"));
-        };
-        if !m.playheads.values().any(|p| p.name == playhead) {
-            return Err(format!("machine `{machine}` has no playhead `{playhead}`"));
         }
-        let key = format!("{machine}.{playhead}.{field}");
-        if !self.variables().contains(&key) {
-            return Err(format!("playhead `{playhead}` has no `{field}`: `state`, `progress` or an attribute"));
+        let key = format!("{machine}.{field}");
+        if !store.contains(&key) {
+            return Err(format!("machine `{machine}` has no `{field}`: a playhead's `<playhead>_state`, `<playhead>_progress` or `<playhead>_<attribute>`"));
         }
         Ok((Uid::VARIABLES, goofi_core::variables::slot_name(&key)))
-    }
-
-    /// Whether `group` holds records: a machine's, whose entries are `<playhead>.<element>`.
-    pub fn holds_records(&self, group: &str) -> bool {
-        self.patch.stepped.machines.values().any(|m| m.name == group)
     }
 
     /// The param value an `nd('name').params.group.param` term reads, a machine's as a param's.
@@ -2944,9 +2937,8 @@ impl Graph {
     /// it: a machine's, then the input of each curve track, in the order the texts come.
     pub fn stepped_refs(&self) -> Vec<expr_rewrite::Target> {
         let stepped = &self.patch.stepped;
-        let records = |g: &str| self.holds_records(g);
-        let machines = stepped.machines.values().flat_map(machine::Machine::expressions).map(|e| expr_rewrite::rewrite_machine(e, &records));
-        let tracks = stepped.tracks.values().filter_map(timeline::Track::expression).map(|e| timeline::input_refs(e, &records));
+        let machines = stepped.machines.values().flat_map(machine::Machine::expressions).map(expr_rewrite::rewrite_machine);
+        let tracks = stepped.tracks.values().filter_map(timeline::Track::expression).map(timeline::input_refs);
         machines.chain(tracks).flatten().flat_map(|(_, refs)| refs).map(|r| r.target).collect()
     }
 

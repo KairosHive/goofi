@@ -110,7 +110,7 @@ export function stateOf(m: MachineView, p: string): string {
 }
 
 /** The variable `m` publishes an element of its playhead `p` as: an entry of the machine's group. */
-export const playheadVariable = (m: MachineView, p: string, element: string): string => `${m.name}.${p}.${element}`;
+export const playheadVariable = (m: MachineView, p: string, element: string): string => `${m.name}.${p}_${element}`;
 
 /** The variables a playhead's place is read from: its `state` and its `progress`. */
 export const playheadVariables = (m: MachineView): string[] => Object.values(m.playheads).flatMap(({ name: p }) => [playheadVariable(m, p, 'state'), playheadVariable(m, p, 'progress')]);

@@ -466,7 +466,7 @@ pub static TREE: &[Entry] = &[
         Leaf(write::<machine::Remove>()),
         Leaf(write::<machine::Edit>()),
         Leaf(write::<machine::Arrange>()),
-        Group("attribute", "one attribute — a value every state may set, carried by every playhead as `vars.<playhead>.<attribute>`", &[
+        Group("attribute", "one attribute — a value every state may set, carried by every playhead as `vars.<machine>.<playhead>_<attribute>`", &[
             Leaf(write::<machine::AttributeAdd>()),
             Leaf(write::<machine::AttributeEdit>()),
             Leaf(write::<machine::AttributeRemove>()),

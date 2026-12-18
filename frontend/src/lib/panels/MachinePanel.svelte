@@ -333,7 +333,7 @@
 		return {
 			key: state,
 			tags,
-			label: `sm('${machine?.name}').⟨playhead⟩…`,
+			label: `sm('${machine?.name}').⟨playhead⟩_…`,
 			home: rootEl?.querySelector('.svelte-flow') ?? rootEl,
 			expression: (tag, at) => offer(state, tag, at)
 		};
@@ -350,7 +350,7 @@
 			return null;
 		}
 		const choices = playheads.flatMap((ph) => attrs.map((a) => ({ ph, a })));
-		const name = (c: { ph: string; a: string }): string => `sm('${m.name}').${c.ph}.${c.a}`;
+		const name = (c: { ph: string; a: string }): string => `sm('${m.name}').${c.ph}_${c.a}`;
 		if (choices.length === 1) return name(choices[0]);
 		return quickPick().ask(at, choices.map((c) => ({ id: name(c), label: playheads.length > 1 ? `${c.ph}.${c.a}` : c.a })), `Attribute of ${m.states[state]?.name}`);
 	}

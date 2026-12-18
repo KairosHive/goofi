@@ -34,11 +34,10 @@ const CAT: ExprCatalogue = {
 		{ name: 'signal.default_ufreq', group: 'signal', element: 'default_ufreq', form: 'number' },
 		{ name: 'mixer.gain', group: 'mixer', element: 'gain', form: 'number' },
 		{ name: 'mixer.pan', group: 'mixer', element: 'pan', form: 'number' },
-		{ name: 'sweep.walker.state', group: 'sweep', element: 'walker.state', form: 'text' },
-		{ name: 'sweep.walker.gain', group: 'sweep', element: 'walker.gain', form: 'number' },
-		{ name: 'sweep.runner.gain', group: 'sweep', element: 'runner.gain', form: 'number' }
+		{ name: 'sweep.walker_state', group: 'sweep', element: 'walker_state', form: 'text' },
+		{ name: 'sweep.walker_gain', group: 'sweep', element: 'walker_gain', form: 'number' }
 	],
-	machines: [{ name: 'sweep', playheads: ['walker', 'runner'], fields: ['state', 'progress', 'gain'] }]
+	machines: [{ name: 'sweep', entries: ['walker_state', 'walker_progress', 'walker_gain'] }]
 };
 
 /** The parsed state the editor would have. `python()` is the same grammar the editor loads. */
@@ -141,27 +140,14 @@ describe('the reference paths: .out, .params, me and sm', () => {
 		expect(entriesFor(at('me.params.')!, { ...CAT, self: undefined }).map((o) => o.label)).toEqual([]);
 	});
 
-	// A param reads a playhead through `sm()`: the machine, its playhead, then the machine's own
-	// two elements and the attributes.
-	it('sm() names a machine in a param’s expression, then its playhead, then the elements', () => {
+	// A param reads a machine through `sm()`: the entries of its group, one per playhead and element.
+	it('sm() names a machine in a param’s expression, and its entries after the dot', () => {
 		expect(labels("sm('")).toEqual(['sweep']);
 		expect(byLabel("sm('").get('sweep')!.apply).toBe("sweep').");
-		expect(labels("sm('sweep').")).toEqual(['walker', 'runner']);
-		expect(byLabel("sm('sweep').").get('walker')!.apply).toBe('walker.');
-		expect(labels("sm('sweep').walker.")).toEqual(['state', 'progress', 'gain']);
+		expect(labels("sm('sweep').")).toEqual(['walker_state', 'walker_progress', 'walker_gain']);
 		expect(labels("sm('nope').")).toEqual([]);
-		expect(labels("sm('sweep').nope.")).toEqual([]);
-		expect(labels("sm('sweep').walker.state.")).toEqual([]);
-	});
-
-	// A machine's group names a playhead before the element: `vars.<machine>.<playhead>.<element>`.
-	it('vars offers a machine’s playheads, then the elements of the one written', () => {
-		expect(labels('vars.sweep.')).toEqual(['walker', 'runner']);
-		expect(byLabel('vars.sweep.').get('walker')!.apply).toBe('walker.');
-		expect(labels('vars.sweep.walker.')).toEqual(['state', 'gain']);
-		expect(labels('vars.sweep.runner.')).toEqual(['gain']);
-		expect(labels('vars.mixer.')).toEqual(['gain', 'pan']);
-		expect(labels('vars.mixer.gain.')).toEqual([]);
+		expect(labels("sm('sweep').walker_state.")).toEqual([]);
+		expect(labels('vars.sweep.')).toEqual(['walker_state', 'walker_gain']);
 	});
 });
 

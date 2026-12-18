@@ -151,8 +151,7 @@ impl Track {
             }
         };
         ok.then_some(()).ok_or_else(|| format!("track `{}`: {why}", self.name))?;
-        // What a variable read names is the graph's to resolve: the spelling alone is held here.
-        let heard = self.input.is_empty() || input_refs(&self.input, &|_| false).is_ok();
+        let heard = self.input.is_empty() || input_refs(&self.input).is_ok();
         heard.then_some(()).ok_or_else(|| format!("track `{}`: its `input` is an expression as a param's, without `me`", self.name))
     }
 
@@ -213,13 +212,13 @@ impl Track {
 }
 
 /// The variables a track's input reads: an expression as a param's, but with no node of its own,
-/// so no `me`. A playhead's element is the variable it is published as.
-pub fn input_refs(text: &str, records: &dyn Fn(&str) -> bool) -> Result<(String, Vec<crate::expr_rewrite::VarRef>), goofi_core::node::ExprError> {
-    let (rewritten, mut refs) = crate::expr_rewrite::rewrite(text, records)?;
+/// so no `me`. An entry of a machine's group is the variable it is published as.
+pub fn input_refs(text: &str) -> Result<(String, Vec<crate::expr_rewrite::VarRef>), goofi_core::node::ExprError> {
+    let (rewritten, mut refs) = crate::expr_rewrite::rewrite(text)?;
     for r in &mut refs {
         match &r.target {
             Target::MeOut { .. } | Target::MeParam { .. } => return Err(goofi_core::node::ExprError("a track has no `me`".into())),
-            Target::PlayheadField { machine, playhead, field } => r.target = Target::Variable { key: format!("{machine}.{playhead}.{field}") },
+            Target::MachineField { machine, field } => r.target = Target::Variable { key: format!("{machine}.{field}") },
             _ => {}
         }
     }

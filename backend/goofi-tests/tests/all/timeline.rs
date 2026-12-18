@@ -113,7 +113,7 @@ fn a_recording_goes_into_its_track() {
     assert!(g.refuse("timeline track record", j!({ "track": "take", "on": true })).contains("no `input`"));
     assert!(g.refuse("timeline track edit", j!({ "track": "take", "input": "me.out.gain" })).contains("without `me`"));
     assert!(g.refuse("timeline track edit", j!({ "track": "take", "rate": 0.0 })).contains("1..120"));
-    g.call("timeline track edit", j!({ "track": "take", "input": "sm('seq').head.gain" }));
+    g.call("timeline track edit", j!({ "track": "take", "input": "sm('seq').head_gain" }));
     let before = j!([{ "at": 0.1, "value": 3.0 }, { "at": 500.0, "value": 7.0 }]);
     g.call("timeline track edit", j!({ "track": "take", "input": "vars.desk.level", "rate": 20.0, "keys": before }));
     // The level is 0 while the clock plays from beat 0 to a beat `up`, where it is 10 and the

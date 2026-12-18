@@ -36,14 +36,11 @@ export type GoofiCompletion = Completion & { doc: string };
 export type ExprContext =
 	| NameContext
 	| { kind: 'path'; target: RefTarget; from: number; to: number }
-	/** After `sm('machine').<playhead>.` in a param's expression: the playhead's elements. */
-	| { kind: 'playhead'; machine: string; playhead: string; from: number; to: number }
 	| { kind: 'slot'; target: RefTarget; from: number; to: number }
 	| { kind: 'group'; target: RefTarget; from: number; to: number }
 	| { kind: 'param'; target: RefTarget; group: string; from: number; to: number }
 	| { kind: 'variables'; from: number; to: number }
-	/** After `vars.<group>.`, or `vars.<group>.<record>.` where the group's elements are a record's fields. */
-	| { kind: 'variableGroup'; group: string; record?: string; from: number; to: number }
+	| { kind: 'variableGroup'; group: string; from: number; to: number }
 	| { kind: 'numpy'; from: number; to: number }
 	/** At the start of an argument of a builtin call: its arguments not written yet, then the scope. */
 	| { kind: 'argument'; call: CallSite; written: string[]; from: number; to: number }
@@ -207,24 +204,18 @@ function memberContext(state: EditorState, node: SyntaxNode, pos: number, machin
 		if (name === 'vars') return { kind: 'variables', from, to };
 		if (name === 'np') return { kind: 'numpy', from, to };
 	}
-	// `vars.<group>.` — a variable's name has two halves, so the head here is itself a member;
-	// `vars.<group>.<record>.` — a machine's group names a playhead before the element.
-	const named = (n: SyntaxNode | null): { head: SyntaxNode; name: string } | null => {
-		const head = n?.name === 'MemberExpression' ? n.firstChild : null;
-		const prop = n?.getChild('PropertyName');
-		return head && prop ? { head, name: text(state, prop) } : null;
-	};
-	const isVars = (n: SyntaxNode): boolean => n.name === 'VariableName' && text(state, n) === 'vars';
-	const inner = named(obj);
-	if (inner && isVars(inner.head)) return { kind: 'variableGroup', group: inner.name, from, to };
-	const outer = inner && named(inner.head);
-	if (inner && outer && isVars(outer.head)) return { kind: 'variableGroup', group: outer.name, record: inner.name, from, to };
+	// `vars.<group>.` — a variable's name has two halves, so the head here is itself a member.
+	if (obj.name === 'MemberExpression') {
+		const head = obj.firstChild;
+		const group = head?.nextSibling?.nextSibling ?? null;
+		if (head && head.name === 'VariableName' && text(state, head) === 'vars' && group) {
+			return { kind: 'variableGroup', group: text(state, group), from, to };
+		}
+	}
 	const head = refHead(state, obj, machine);
 	if (!head) return null;
 	const { target, path } = head;
 	if (path.length === 0) return { kind: 'path', target, from, to };
-	// A param reads a machine's playhead, then its element: `sm('machine').<playhead>.<element>`.
-	if ('machine' in target && !machine && path.length === 1) return { kind: 'playhead', machine: target.machine, playhead: path[0], from, to };
 	// A machine's record and a playhead's are one level deep: past that is Python's own.
 	if ('machine' in target || (machine && 'self' in target)) return null;
 	if (path[0] === 'out' && path.length === 1) return { kind: 'slot', target, from, to };
@@ -361,7 +352,7 @@ function scopeEntries(cat: ExprCatalogue): Completion[] {
 	return [...own, ...math];
 }
 
-/** A playhead's fields, under `sm('machine').<playhead>.` in a param's expression, or a machine's playhead's. */
+/** A playhead's fields, under `me.` or `sm('playhead').` in a machine's expression. */
 function playheadFields(fields: string[]): Completion[] {
 	return fields.map((label) =>
 		entry({ label, type: 'property', detail: PLAYHEAD_FIELD_DOC[label] ? 'the machine’s own' : 'attribute' }, PLAYHEAD_FIELD_DOC[label] ?? 'An attribute the states set and the transitions ease.')
@@ -396,7 +387,7 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 					...cat.machine.playheads.map((label) => entry({ label, detail: 'playhead', type: 'variable', apply: apply(label) }, 'A playhead: its `.name`, `.state`, `.arrived` and one field per attribute.'))
 				];
 			}
-			return cat.machines.map((m) => entry({ label: m.name, detail: 'machine', type: 'variable', apply: apply(m.name) }, 'A state machine: a playhead of it, then `.state`, `.progress` or an attribute.'));
+			return cat.machines.map((m) => entry({ label: m.name, detail: 'machine', type: 'variable', apply: apply(m.name) }, 'A state machine: what it publishes for a playhead, `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`.'));
 		}
 		case 'path':
 			if ('machine' in ctx.target) {
@@ -407,8 +398,8 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 					}
 					return cat.machine.playheads.includes(name) ? playheadFields(cat.machine.fields) : [];
 				}
-				const held = cat.machines.find((m) => m.name === name)?.playheads ?? [];
-				return held.map((label) => entry({ label, detail: 'playhead', type: 'namespace', apply: `${label}.` }, 'A playhead: `.state`, `.progress` or an attribute.'));
+				const held = cat.machines.find((m) => m.name === name)?.entries ?? [];
+				return held.map((label) => entry({ label, detail: 'playhead', type: 'variable' }, 'What the machine publishes for a playhead: its state, its progress or an attribute.'));
 			}
 			if (cat.machine) {
 				return 'self' in ctx.target ? playheadFields(cat.machine.fields) : [];
@@ -417,10 +408,6 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 				entry({ label: 'out', type: 'namespace', detail: 'output slots — .out.<slot>', apply: 'out.' }, 'One output slot by name. A node with one output needs no slot.'),
 				entry({ label: 'params', type: 'namespace', detail: 'params — .params.<group>.<param>', apply: 'params.' }, 'A param’s current value, as the node holds it.')
 			];
-		case 'playhead': {
-			const m = cat.machines.find((m) => m.name === ctx.machine);
-			return m?.playheads.includes(ctx.playhead) ? playheadFields(m.fields) : [];
-		}
 		case 'slot':
 			return (nodeOf(cat, ctx.target)?.slots ?? []).map((s) => entry({ label: s.name, detail: s.dtype, type: 'property' }, `An output of dtype ${s.dtype}.`));
 		case 'group':
@@ -436,16 +423,8 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 			for (const v of cat.variables) counts.set(v.group, (counts.get(v.group) ?? 0) + 1);
 			return [...counts].map(([label, n]) => entry({ label, detail: `${n} variable${n === 1 ? '' : 's'}`, type: 'namespace', apply: `${label}.` }, `A group of ${n} variable${n === 1 ? '' : 's'}.`));
 		}
-		case 'variableGroup': {
-			// An element is a name, or a record's field: the records first, then the names under the one written.
-			const held = cat.variables.filter((v) => v.group === ctx.group).map((v) => ({ ...v, path: v.element.split('.') }));
-			const records = ctx.record ? [] : [...new Set(held.filter((v) => v.path.length > 1).map((v) => v.path[0]))];
-			const fields = held.filter((v) => (ctx.record ? v.path.length > 1 && v.path[0] === ctx.record : v.path.length === 1));
-			return [
-				...records.map((label) => entry({ label, detail: 'playhead', type: 'namespace', apply: `${label}.` }, 'A playhead: `.state`, `.progress` or an attribute.')),
-				...fields.map((v) => entry({ label: v.path[v.path.length - 1], detail: v.form ?? 'variable', type: 'variable' }, v.form ? `Holds a ${v.form} right now.` : 'A variable; its value arrives as a frame.'))
-			];
-		}
+		case 'variableGroup':
+			return cat.variables.filter((g) => g.group === ctx.group).map((g) => entry({ label: g.element, detail: g.form ?? 'variable', type: 'variable' }, g.form ? `Holds a ${g.form} right now.` : 'A variable; its value arrives as a frame.'));
 		case 'numpy':
 			return [
 				...NUMPY_NAMES.split(' ').map((label) => entry({ label, type: 'function' }, `numpy.${label}.`)),

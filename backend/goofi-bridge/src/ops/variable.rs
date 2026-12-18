@@ -261,7 +261,7 @@ impl WriteOp for GroupRemove {
     fn run(tx: &mut Txn, a: GroupRemoveArgs) -> Result<Value, String> {
         let members: Vec<String> = tx.g.variables()
             .entries()
-            .filter(|(n, _)| n.split_once('.').is_some_and(|(g, _)| g == a.group))
+            .filter(|(n, _)| n.rsplit_once('.').is_some_and(|(g, _)| g == a.group))
             .map(|(n, _)| n.to_string())
             .collect();
         let drawn = tx.g.arrangement().control_panels().iter().any(|(_, held)| *held == a.group);
