@@ -111,7 +111,7 @@ export const CONTROL_COLUMNS = 16;
 export const STATE_FIELDS = ['residents', 'playheads', 'arrivals', 'departures'] as const;
 /** What `me` answers a machine's expression before the playhead's attributes. */
 export const ME_FIELDS = ['name', 'state', 'arrived'] as const;
-/** What a playhead's group holds before its attributes: `sm('playhead').<x>` in a param's expression. */
+/** What a machine's group holds for a playhead before its attributes: `sm('machine').<playhead>.<x>` in a param's expression. */
 export const PLAYHEAD_FIELDS = ['state', 'progress'] as const;
 /** The variable groups goofi owns: each named for life, and no control panel draws one. */
 export const OWN_GROUPS = ['system', 'signal', 'graphics', 'audio', 'clock'] as const;
@@ -167,8 +167,8 @@ export const EXPR_BUILTINS: readonly ExprBuiltinInfo[] = [
 	{ name: 'nd', kind: 'function', scope: 'all', signature: "nd('node')", doc: "A node's output: bare for a node with one output, `.out.<slot>` for one of several, `.params.<group>.<param>` for a param's current value.", pick: 'node', args: [
 		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "the node's display name" },
 	] },
-	{ name: 'sm', kind: 'function', scope: 'node', signature: "sm('playhead').element", doc: "A playhead of a state machine: `.state`, `.progress` or one of its attributes, as the machine publishes them.", pick: 'machine', args: [
-		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "a playhead's name" },
+	{ name: 'sm', kind: 'function', scope: 'node', signature: "sm('machine').playhead.element", doc: "A playhead of a state machine: its `.state`, `.progress` or one of its attributes, as the machine publishes them.", pick: 'machine', args: [
+		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "a machine's name" },
 	] },
 	{ name: 'sm', kind: 'function', scope: 'machine', signature: "sm('state' | 'playhead')", doc: "A state's census — `.residents`, `.playheads`, `.arrivals`, `.departures` — or another playhead's record, as `me` is.", pick: 'machine', args: [
 		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "a state's or a playhead's name in this machine" },

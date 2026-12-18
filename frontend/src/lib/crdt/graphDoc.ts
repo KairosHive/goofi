@@ -114,8 +114,8 @@ function lockOf(raw: unknown): LockView {
 	return { config: l.config === true, value: l.value === true };
 }
 
-/** Explicit groups and their built-in flags, by name: an owned group — a device's, a machine's
- *  playhead, a track's — is locked whole. */
+/** Explicit groups and their built-in flags, by name: an owned group — a device's, a machine's,
+ *  a track's — is locked whole. */
 export function variableGroupLocks(doc: Doc): Record<string, LockView> {
 	const out: Record<string, LockView> = {};
 	for (const [group, rec] of Object.entries(obj(doc.variable_groups))) {
@@ -126,7 +126,7 @@ export function variableGroupLocks(doc: Doc): Record<string, LockView> {
 }
 
 /** Every group an owner of `kind` holds, by name, with what names the owner: a MIDI device's
- * port (the bus MIDI learn listens to), a machine's id (the group is a playhead's), a track's id. */
+ * port (the bus MIDI learn listens to), a machine's id (the group holds its playheads), a track's id. */
 export function ownedGroups(doc: Doc, kind: 'midi' | 'machine' | 'track'): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (const [group, rec] of Object.entries(obj(doc.variable_groups))) {
@@ -137,7 +137,7 @@ export function ownedGroups(doc: Doc, kind: 'midi' | 'machine' | 'track'): Recor
 }
 
 /** The groups a control panel may draw, in document order: every plain group — not a device's,
- * not a playhead's, not goofi's own — and every group a control panel names, held or not. */
+ * not a machine's, not goofi's own — and every group a control panel names, held or not. */
 export function controlGroups(doc: Doc): string[] {
 	const owned = new Set<string>([...OWN_GROUPS, ...Object.entries(obj(doc.variable_groups)).filter(([, r]) => obj(r).owner).map(([g]) => g)]);
 	const out = new Set<string>();

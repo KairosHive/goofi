@@ -14,7 +14,7 @@
 	import { Badge, Button, Field, FieldGrid, Segmented } from '$lib/ui';
 	import { numberDescriptor } from './attributes';
 	import { machineHover } from './hover.svelte';
-	import { DECISIONS, machineOp, moveShare, outgoing, removeStates, shares, stateOf } from './model';
+	import { DECISIONS, machineOp, moveShare, outgoing, playheadVariable, removeStates, shares, stateOf } from './model';
 
 	let { name, m, id }: { name: string; m: MachineView; id: string } = $props();
 
@@ -35,7 +35,7 @@
 
 	// ---- the playheads resting in the state now.
 	const playheads = $derived(Object.keys(m.playheads));
-	watchVariables(() => playheads.map((p) => `${m.playheads[p].name}.state`));
+	watchVariables(() => playheads.map((p) => playheadVariable(m, m.playheads[p].name, 'state')));
 	const resting = $derived(playheads.filter((p) => stateOf(m, p) === id).map((p) => m.playheads[p].name));
 </script>
 

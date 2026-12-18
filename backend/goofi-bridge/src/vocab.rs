@@ -342,7 +342,7 @@ pub fn typescript() -> String {
          export const STATE_FIELDS = [{state_fields}] as const;\n\
          /** What `me` answers a machine's expression before the playhead's attributes. */\n\
          export const ME_FIELDS = [{me_fields}] as const;\n\
-         /** What a playhead's group holds before its attributes: `sm('playhead').<x>` in a param's expression. */\n\
+         /** What a machine's group holds for a playhead before its attributes: `sm('machine').<playhead>.<x>` in a param's expression. */\n\
          export const PLAYHEAD_FIELDS = [{playhead_fields}] as const;\n\
          /** The variable groups goofi owns: each named for life, and no control panel draws one. */\n\
          export const OWN_GROUPS = [{own_groups}] as const;\n\

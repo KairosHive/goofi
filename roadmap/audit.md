@@ -112,7 +112,7 @@ B bindings, K plugin params.
 - Indexes kept on the snapshot's pointers, where a call walks today: `uid_by_name` and
   `name_taken`, `library_entries` (O(T²) per scan), the link scans in `stub_feed`, `port_inner`
   and `add_link`, `ports_of` and `scope_members`, the re-parse of every expression in a rename,
-  `has_group` and `claim` per playhead, `feed_decls`, the `retain` sweep in `Hub::entry`.
+  `has_group` and `claim` per machine, `feed_decls`, the `retain` sweep in `Hub::entry`.
 - `Graph::epoch` is one counter for the whole graph: a knob drag reads as "the graph moved" to
   every reducer and `/data` socket, and each takes the graph lock to re-derive its address. The
   settle knows which `(uid, slot)` re-homed.

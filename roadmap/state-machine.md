@@ -27,7 +27,7 @@ Each as its own small change against the shipped model, in this order of value:
   lands on the newborn read that functional instead (CI 2026-10-23, run 277, once; five local runs
   passed). Decide whether the fixture waits the flight out before it asserts, or reads through an
   evaluator that runs motions; the assertion itself must not widen.
-- **A rename reads a rewritten condition's gate again.** A state or playhead rename rewrites the
+- **A rename reads a rewritten condition's gate again.** A state, playhead or machine rename rewrites the
   conditions that spell it, and a gate is kept only while its text is the same. A condition
   that turns true in the wake that carries the rename is stored as true, and its edge is lost.
 

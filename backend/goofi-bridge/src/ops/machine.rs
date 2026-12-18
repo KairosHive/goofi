@@ -17,19 +17,19 @@ const VALUES: &str = "`values` is `{attribute: literal}`, each a number, a list 
 const ENVELOPES: &str = "`envelopes` is `{attribute: [attack, decay, sustain, release]}` over number attributes the state sets: on a playhead's arrival the attribute plays the envelope times the value — up from 0 over `attack` seconds, down over `decay` seconds to `sustain` (0..1), then down to 0 over `release` seconds; a release of -1 holds the sustain. A transition out eases the attribute from wherever the envelope stands to the next state's value, or to 0 where that state's own envelope plays on it";
 
 op!(List, "machine list", 0, NoArgs,
-    "Every state machine, whole, each record under its id: its name, attributes, states, transitions, playheads and seed. A state's `values` and `envelopes` are keyed by attribute id; a transition's `from` and `to` and a playhead's `start` are state ids. Every other `machine` op names a machine, a state, an attribute or a playhead by its id or by its name. Where a playhead IS right now is its variables: `vars.<playhead>.state` and `.progress`, read through `variable list` like its attributes.",
+    "Every state machine, whole, each record under its id: its name, attributes, states, transitions, playheads and seed. A state's `values` and `envelopes` are keyed by attribute id; a transition's `from` and `to` and a playhead's `start` are state ids. Every other `machine` op names a machine, a state, an attribute or a playhead by its id or by its name. Where a playhead IS right now is its variables: `vars.<machine>.<playhead>.state` and `.progress`, read through `variable list` like its attributes.",
     "{machines: {id: {name, attributes: {id: {name, default, kind, curve}}, states: {id: {name, pos, values, envelopes, interval, interval_expression?, mode, noop, weights, expression}}, transitions: {id: {from, to, condition?, duration}}, playheads: {id: {name, color, start}}, seed?}}}");
 
 op!(Add, "machine add", 1, AddArgs {
     pub name: Option<String>,
 },
-    "Create a state machine with no state and one playhead, which starts in the first state made. Without a name, use the first free machine0/machine1/... name. A machine is a set of states, the transitions between them, and the playheads that travel through them; a playhead writes the values its states hold into the variables `vars.<playhead>.<attribute>`, which any param reads as it reads a control panel's.",
+    "Create a state machine with no state and one playhead, which starts in the first state made. Its name is its variable group, so no other group has it; without a name, use the first free machine0/machine1/... name. A machine is a set of states, the transitions between them, and the playheads that travel through them; a playhead writes the values its states hold into the variables `vars.<machine>.<playhead>.<attribute>`, which any param reads as it reads a control panel's. Two machines may each have a playhead of one name.",
     "{id, name} — the machine as stored");
 
 op!(Remove, "machine remove", 1, RemoveArgs {
     pub machine: String,
 },
-    "Delete a machine, its playheads and their variable groups. A panel showing it shows the first machine left.",
+    "Delete a machine, its playheads and its variable group. A panel showing it shows the first machine left.",
     "{removed: true, name}");
 
 op!(Edit, "machine edit", 1, EditArgs {
@@ -37,7 +37,7 @@ op!(Edit, "machine edit", 1, EditArgs {
     pub to: Option<String>,
     pub seed: Option<u64>,
 },
-    "Change a machine's own settings: `to` renames it — the name is a label, so its id, its playheads and their runs stay as they are; `seed` starts its random draws — a `random` state's decisions — so a run repeats.",
+    "Change a machine's own settings: `to` renames it: its variable group moves with the values it holds and every expression that reads it is rewritten, and its id, its playheads and their runs stay as they are; `seed` starts its random draws — a `random` state's decisions — so a run repeats.",
     "{seed, name}");
 
 op!(AttributeAdd, "machine attribute add", 2, AttributeAddArgs {
@@ -48,7 +48,7 @@ op!(AttributeAdd, "machine attribute add", 2, AttributeAddArgs {
     pub kind: Option<AttributeKind>,
     pub curve: Option<Value>,
 },
-    "Add an attribute: a value every state may set and every playhead carries as `vars.<playhead>.<name>`, or `sm('<playhead>').<name>`. `value` is its default. `kind` is what the attribute is, as a node's param is: `{type: num, vmin, vmax, int?, face?}` holding a number or a list of them (`face` is `plain`, or `color` and `envelope` for four RGBA or ADSR numbers), `{type: bool}` holding 0 or 1, or `{type: string, options?}` holding a text; left out, a number is a `num` in 0..1 and a text a `string`. `curve` is how the attribute eases over a transition's duration: `step`, `linear` (the default), `easing` (slow at both ends), or `{custom: [[x, y, in_dx, in_dy, out_dx, out_dy], …]}`: anchor points from (0, 0) to (1, 1), each further along than the last and joined to the next by a cubic bezier, with its two handles as offsets from it, a handle's x inside the segment it shapes. The inspector draws each with that param's widget, and a playhead's variable wears the control-panel widget nearest it. `state` and `progress` are the machine's own and refused.",
+    "Add an attribute: a value every state may set and every playhead carries as `vars.<machine>.<playhead>.<name>`, or `sm('<machine>').<playhead>.<name>`. `value` is its default. `kind` is what the attribute is, as a node's param is: `{type: num, vmin, vmax, int?, face?}` holding a number or a list of them (`face` is `plain`, or `color` and `envelope` for four RGBA or ADSR numbers), `{type: bool}` holding 0 or 1, or `{type: string, options?}` holding a text; left out, a number is a `num` in 0..1 and a text a `string`. `curve` is how the attribute eases over a transition's duration: `step`, `linear` (the default), `easing` (slow at both ends), or `{custom: [[x, y, in_dx, in_dy, out_dx, out_dy], …]}`: anchor points from (0, 0) to (1, 1), each further along than the last and joined to the next by a cubic bezier, with its two handles as offsets from it, a handle's x inside the segment it shapes. The inspector draws each with that param's widget, and a playhead's variable wears the control-panel widget nearest it. `state` and `progress` are the machine's own and refused.",
     "{id, name, value} — the attribute and its default as stored");
 
 op!(AttributeEdit, "machine attribute edit", 2, AttributeEditArgs {
@@ -145,7 +145,7 @@ op!(PlayheadAdd, "machine playhead add", 2, PlayheadAddArgs {
     pub color: Option<String>,
     pub start: Option<String>,
 },
-    "Add a playhead, starting in state `start`; left out, in the machine's first state, and in none while the machine has no state: the first state made is then its start. Its name is its variable group: `vars.<name>.<attribute>`, or `sm('<name>').<attribute>` for every attribute, and the machine's own `vars.<name>.state` (the state it is in, or is moving to) and `.progress` (0..1 along the transition, 1 at rest); the state a flight left, the transition it takes and the second it arrived ride those frames as metadata, for the canvas, not as variables. The group is the machine's: locked whole, written by the machine alone, removed with the playhead. Without a name, use the first free playhead0/playhead1/... name. `color` is what the canvas draws it as.",
+    "Add a playhead, starting in state `start`; left out, in the machine's first state, and in none while the machine has no state: the first state made is then its start. Its name is its own in its machine, and names its entries in the machine's variable group: `vars.<machine>.<name>.<attribute>`, or `sm('<machine>').<name>.<attribute>` for every attribute, and the machine's own `vars.<machine>.<name>.state` (the state it is in, or is moving to) and `.progress` (0..1 along the transition, 1 at rest); the state a flight left, the transition it takes and the second it arrived ride those frames as metadata, for the canvas, not as variables. The group is the machine's: locked whole and written by the machine alone; a playhead's entries go with it. Without a name, use the first free playhead0/playhead1/... name. `color` is what the canvas draws it as.",
     "{id, name} — the playhead as stored");
 
 op!(PlayheadEdit, "machine playhead edit", 2, PlayheadEditArgs {
@@ -155,14 +155,14 @@ op!(PlayheadEdit, "machine playhead edit", 2, PlayheadEditArgs {
     pub color: Option<String>,
     pub start: Option<String>,
 },
-    "Change a playhead's name, colour and/or start state. `to` renames it: its variable group moves with the values it holds, every expression that reads it is rewritten, and its run goes on as it was. The start is where a reset and a load put it.",
+    "Change a playhead's name, colour and/or start state. `to` renames it: its variables move with the values they hold, every expression that reads them is rewritten, and its run goes on as it was. The start is where a reset and a load put it.",
     "{name}");
 
 op!(PlayheadRemove, "machine playhead remove", 2, PlayheadRemoveArgs {
     pub machine: String,
     pub name: String,
 },
-    "Delete a playhead and its variable group.",
+    "Delete a playhead and its variables.",
     "{removed: true, name}");
 
 op!(Fire, "machine fire", 1, FireArgs {
@@ -212,8 +212,10 @@ pub(super) fn id_of<V: Named>(kind: &str, map: &IndexMap<String, V>, given: &str
 /// Replace the machine `id` whole with `next`, as one undo step; a weight on a transition that
 /// no longer leaves its state goes with it. The graph follows every name that moved.
 /// A new machine: no state, and one playhead, which has no start until the first state is made.
-pub(super) fn fresh(g: &mut Graph, name: String) -> Machine {
-    let playhead = Playhead { name: goofi_core::fresh_name("playhead", 0, |n| g.group_taken(n)), color: String::new(), start: String::new() };
+/// Its name is its variable group: without one, the first machine0/machine1/... no group has.
+pub(super) fn fresh(g: &mut Graph, name: Option<String>) -> Machine {
+    let name = name.unwrap_or_else(|| goofi_core::fresh_name("machine", 0, |n| g.group_taken(n)));
+    let playhead = Playhead { name: "playhead0".into(), color: String::new(), start: String::new() };
     Machine { name, playheads: [(g.mint_id("p"), playhead)].into(), ..Machine::default() }
 }
 
@@ -299,9 +301,9 @@ fn parse_curve(v: Value) -> Result<Curve, String> {
 impl WriteOp for Add {
     const LABEL: &str = "Add machine {=name}";
     fn run(tx: &mut Txn, a: AddArgs) -> Result<Value, String> {
-        let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("machine", 0, |n| tx.g.machines().values().any(|m| m.name == n)));
         let id = tx.g.mint_id("m");
-        let born = fresh(&mut tx.g, name.clone());
+        let born = fresh(&mut tx.g, a.name);
+        let name = born.name.clone();
         set(tx, &id, born)?;
         Ok(json!({ "id": id, "name": name }))
     }
@@ -580,7 +582,7 @@ impl WriteOp for PlayheadAdd {
     const LABEL: &str = "Add playhead {=name}";
     fn run(tx: &mut Txn, a: PlayheadAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
-        let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("playhead", 0, |n| tx.g.group_taken(n)));
+        let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("playhead", 0, |n| m.playheads.values().any(|p| p.name == n) || m.states.values().any(|s| s.name == n)));
         let start = match a.start {
             Some(s) => id_of("state", &m.states, &s)?,
             None => m.states.keys().next().cloned().unwrap_or_default(),

@@ -339,7 +339,7 @@ describe('the expression catalogue — what nd() and sm() can name', () => {
 					playheads: { 'p-1': { name: 'walker', color: '', start: 's-1' } }
 				}
 			},
-			variable_groups: { walker: { lock: { config: true, value: true }, owner: { machine: 'm-1' } } }
+			variable_groups: { sweep: { lock: { config: true, value: true }, owner: { machine: 'm-1' } } }
 		});
 		const m = g.machines['m-1'];
 		expect(m.name).toBe('sweep');
@@ -348,10 +348,10 @@ describe('the expression catalogue — what nd() and sm() can name', () => {
 		expect([own.states, own.playheads]).toEqual([['rest', 'peak'], ['walker']]);
 		expect(own.fields).toContain('gain');
 		expect(own.fields).not.toContain('a-1');
-		const [walker] = liveCatalogue(g).playheads;
-		expect([walker.name, walker.machine]).toEqual(['walker', 'sweep']);
-		expect(walker.fields).toContain('gain');
-		expect(walker.fields).not.toContain('a-1');
+		const [sweep] = liveCatalogue(g).machines;
+		expect([sweep.name, sweep.playheads]).toEqual(['sweep', ['walker']]);
+		expect(sweep.fields).toContain('gain');
+		expect(sweep.fields).not.toContain('a-1');
 
 		// Before its `state` variable has a frame, a playhead is in the state it starts in.
 		expect(stateOf(m, 'p-1')).toBe('s-1');

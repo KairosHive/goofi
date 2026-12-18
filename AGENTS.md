@@ -88,8 +88,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - The state machines and the timeline are one snapshot root, stepped by one thread
   (`goofi-machines`) on the clock's position. A record there (a machine, a state, an attribute,
   a playhead, a track) is keyed by a minted id and its name is an attribute: an op takes either,
-  and a rename moves the name and nothing of the run. A playhead and a track each own a group of
-  variables. A track's times are beats. A curve track is one functional of `t`,
+  and a rename moves the name and nothing of the run. A machine and a track each own a group of
+  variables; a machine's holds `<playhead>.<element>` for each of its playheads, so a playhead's
+  name is its machine's alone. A track's times are beats. A curve track is one functional of `t`,
   `vars.<track>.value`; a note track holds
   the velocities at the position, and is a MIDI port of the audio `MidiIn`
   (`goofi_audio::TrackPorts`). A recording into a track is taken on that thread from the

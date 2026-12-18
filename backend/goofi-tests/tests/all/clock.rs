@@ -64,7 +64,7 @@ fn the_position_pauses_jumps_and_restarts_and_the_run_time_goes_on() {
     ] {
         g.call(op, payload);
     }
-    let state = |g: &Goofi| g.variable("p.state").as_str().unwrap_or_default().to_string();
+    let state = |g: &Goofi| g.variable("pulse.p.state").as_str().unwrap_or_default().to_string();
     g.until("the playhead to move", |g| (state(g) == "b").then_some(()));
     // Paused, no beat comes due: the playhead rests where it is for longer than its interval.
     g.call("clock set", j!({ "playing": false }));

@@ -203,7 +203,7 @@ impl WriteOp for PanelEdit {
         match born {
             Some(Born::Group(group)) => tx.g.add_variable_group(&group)?,
             Some(Born::Machine(id)) => {
-                let born = super::machine::fresh(&mut tx.g, "machine0".into());
+                let born = super::machine::fresh(&mut tx.g, None);
                 tx.g.set_machine(&id, Some(born))?;
             }
             None => {}

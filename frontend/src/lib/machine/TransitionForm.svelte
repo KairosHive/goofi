@@ -12,14 +12,14 @@
 	import { Button, Field, Icon, under, ContextMenu } from '$lib/ui';
 	import { numberDescriptor } from './attributes';
 	import { machineHover } from './hover.svelte';
-	import { machineOp, moveShare, outgoing, shares, stateOf, summary } from './model';
+	import { machineOp, moveShare, outgoing, playheadVariable, shares, stateOf, summary } from './model';
 
 	let { name, m, id }: { name: string; m: MachineView; id: string } = $props();
 
 	const hover = machineHover();
 	const t = $derived(m.transitions[id]);
 	const playheads = $derived(Object.keys(m.playheads));
-	watchVariables(() => playheads.map((p) => `${m.playheads[p].name}.state`));
+	watchVariables(() => playheads.map((p) => playheadVariable(m, m.playheads[p].name, 'state')));
 
 	const call = (op: MachineOp, patch: Record<string, unknown>): void => void machineOp(name, op, { id, ...patch });
 	const edit = (patch: Record<string, unknown>): void => call('machine transition edit', patch);

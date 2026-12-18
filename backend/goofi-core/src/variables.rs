@@ -183,8 +183,8 @@ impl Lock {
 }
 
 /// Who owns a group: a MIDI device, by the port the host lists — the session's fact, never a
-/// patch's, as the group exists while the device is open; a machine, by its id, whose playhead
-/// the group is; or a timeline track, by its id.
+/// patch's, as the group exists while the device is open; a machine, by its id, whose playheads
+/// the group holds; or a timeline track, by its id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum Owner {
@@ -214,7 +214,7 @@ impl Group {
     fn owner(&self) -> &'static str {
         match self.owner {
             Some(Owner::Midi(_)) => "a MIDI device's",
-            Some(Owner::Machine(_)) => "a machine's playhead",
+            Some(Owner::Machine(_)) => "a machine's",
             Some(Owner::Track(_)) => "a timeline track's",
             None => "nobody's",
         }
@@ -368,18 +368,21 @@ pub fn is_valid_identifier(name: &str) -> bool {
 pub const NAME_RULE: &str =
     "a letter then letters or digits, and not a Python keyword — an expression reads a name as an attribute, and a reference spells `node.slot`";
 
-/// The group and the element of a variable's name, or `None` when it is not `group.element`.
+/// The group and the element of a variable's name, or `None` when it is not `group.element`. An
+/// element is an identifier, or a record's field, `<playhead>.<attribute>` in a machine's group.
 pub fn split_variable(name: &str) -> Option<(&str, &str)> {
     let (group, element) = name.split_once('.')?;
-    match is_valid_identifier(group) && is_valid_identifier(element) {
+    let parts = || element.split('.');
+    match is_valid_identifier(group) && parts().count() <= 2 && parts().all(is_valid_identifier) {
         true => Some((group, element)),
         false => None,
     }
 }
 
-/// A legal variable name: a group and an element, each an identifier. Every variable is in a group.
+/// A name a command may give a variable: a group and an element, each one identifier. A record's
+/// field is its owner's to name.
 pub fn is_valid_variable_name(name: &str) -> bool {
-    split_variable(name).is_some()
+    split_variable(name).is_some_and(|(_, element)| !element.contains('.'))
 }
 
 /// What a variable's name has to be, said once — it is the tail of every refusal about one.

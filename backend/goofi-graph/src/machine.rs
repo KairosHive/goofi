@@ -16,9 +16,8 @@ use ts_rs::TS;
 use crate::expr_rewrite::{self, Target, VarRef};
 use crate::timeline::{Lanes, Recording, Take, Timeline, Track, RECORDING, TAKE};
 
-/// The elements of a playhead's group that are the machine's own, and no attribute's name: where
-/// it is, and how far along its transition. Where it came from and when it arrived are no
-/// variables: they ride both frames as metadata, for the canvas to draw by.
+/// What a machine's group holds for a playhead beside its attributes: where it is, and how far
+/// along its transition. Its origin and arrival ride both frames as metadata, for the canvas.
 pub const OWN: [&str; 2] = ["state", "progress"];
 /// The metadata keys on a playhead's `state` and `progress` frames: the id of the state its
 /// flight left and the id of the transition it takes (both empty at rest), and the patch second
@@ -316,7 +315,8 @@ impl Machine {
     /// Why an expression cannot drive this machine: its `sm()` names no state or playhead of it.
     /// A node it reads resolves at the settle, as a param's does.
     pub fn check_expression(&self, expression: &str) -> Result<(), String> {
-        let (_, refs) = expr_rewrite::rewrite_machine(expression).map_err(|e| e.0)?;
+        // What a variable read names is the graph's to resolve: the `sm()` names alone are held here.
+        let (_, refs) = expr_rewrite::rewrite_machine(expression, &|_| false).map_err(|e| e.0)?;
         let missing = refs.iter().find_map(|r| match &r.target {
             Target::State { name } if !self.states.values().any(|s| s.name == *name) && !self.playheads.values().any(|p| p.name == *name) => Some(name),
             _ => None,
@@ -438,17 +438,23 @@ impl Machine {
         Ok(())
     }
 
-    /// The variables the group of the playhead `id` holds: the machine's own two, then one per
-    /// attribute, each born as the start state has it — at rest there, before the machine has moved it.
-    pub fn playhead_entries(&self, id: &str) -> Keyed {
+    /// Every variable the machine's group holds, playhead by playhead.
+    pub fn entries(&self) -> Keyed {
+        self.playheads.keys().flat_map(|id| self.playhead_entries(id)).collect()
+    }
+
+    /// The variables the machine's group holds for the playhead `id`, each `<playhead>.<element>`:
+    /// the machine's own two, then one per attribute, born as the start state has it.
+    fn playhead_entries(&self, id: &str) -> Keyed {
         let Some(p) = self.playheads.get(id) else { return Vec::new() };
         let start = self.states.get(&p.start);
         let own = [Data::text(name_of(&self.states, &p.start)), Data::number(1.0)];
         let held = |a: &str, attr: &Attribute| start.and_then(|s| s.values.get(a)).unwrap_or(&attr.default).clone();
+        let named = |element: &str| format!("{}.{}.{element}", self.name, p.name);
         OWN.iter()
             .zip(own)
-            .map(|(e, v)| (e.to_string(), (format!("{}.{e}", p.name), v, None)))
-            .chain(self.attributes.iter().map(|(a, attr)| (a.clone(), (format!("{}.{}", p.name, attr.name), held(a, attr), Some(attr.kind.control(&attr.default))))))
+            .map(|(e, v)| (format!("{id}.{e}"), (named(e), v, None)))
+            .chain(self.attributes.iter().map(|(a, attr)| (format!("{id}.{a}"), (named(&attr.name), held(a, attr), Some(attr.kind.control(&attr.default))))))
             .collect()
     }
 }
@@ -711,16 +717,23 @@ impl Machines {
             self.recording.retain(|id, _| self.timed.0.contains_key(id));
         }
         self.evaluator = evaluator;
+        // A machine's name is a group of records: a text compiled under other names reads otherwise.
+        let groups = |c: &IndexMap<String, Machine>| c.values().map(|m| m.name.clone()).collect::<HashSet<String>>();
+        let records = groups(&config);
+        if records != groups(&self.config) {
+            self.release_all();
+        }
+        let records = |group: &str| records.contains(group);
         if !(same_evaluator && same_config) {
             let wanted = config.values().flat_map(Machine::expressions).map(str::to_string).collect();
             let held = std::mem::take(&mut self.compiled);
-            self.compiled = self.compile_all(held, wanted, expr_rewrite::rewrite_machine);
+            self.compiled = self.compile_all(held, wanted, |text| expr_rewrite::rewrite_machine(text, &records));
             self.config = config;
             self.reconcile = true;
         }
         let wanted = self.timed.0.values().filter_map(Track::expression).map(str::to_string).collect();
         let held = std::mem::take(&mut self.heard);
-        self.heard = self.compile_all(held, wanted, crate::timeline::input_refs);
+        self.heard = self.compile_all(held, wanted, |text| crate::timeline::input_refs(text, &records));
         let variables = self.compiled.values().chain(self.heard.values()).flat_map(|e| e.refs.iter()).filter_map(|r| match &r.target {
             Target::Variable { key } => Some(key.clone()),
             _ => None,
@@ -872,7 +885,7 @@ impl Machines {
         for (id, run) in &self.runs {
             let Some(machine) = self.config.get(id) else { continue };
             for head in run.heads.values() {
-                let ph = name_of(&machine.playheads, &head.id);
+                let ph = format!("{}.{}", machine.name, name_of(&machine.playheads, &head.id));
                 // On both frames: a store write equal in value wakes nobody, and a jump moves the
                 // state alone, a landing the progress alone.
                 let mut meta = Meta::default();
@@ -1010,7 +1023,7 @@ struct Ctx<'a> {
     now: f64,
     errors: std::cell::RefCell<Vec<String>>,
     census: std::cell::RefCell<Vec<Seen>>,
-    /// Every playhead's record by its name, what `sm('playhead')` answers, taken with the census.
+    /// Every playhead's record by its name, what a machine's `sm('playhead')` answers, taken with the census.
     records: std::cell::RefCell<HashMap<String, Vec<(String, Field)>>>,
 }
 

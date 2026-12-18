@@ -791,7 +791,7 @@ impl Graph {
                 out.extend(group_of(key));
             }
         }
-        for read in self.patch.stepped.tracks.values().filter_map(timeline::Track::expression).map(timeline::input_refs) {
+        for read in self.patch.stepped.tracks.values().filter_map(timeline::Track::expression).map(|e| timeline::input_refs(e, &|g| self.holds_records(g))) {
             out.extend(read.into_iter().flat_map(|(_, refs)| refs).filter_map(|r| match r.target {
                 expr_rewrite::Target::Variable { key } => group_of(&key),
                 _ => None,
@@ -830,7 +830,7 @@ impl Graph {
     /// Set the expression a variable is computed by; a blank one clears it. The text is held to the
     /// spelling a param's is; what it names is resolved at every settle.
     pub fn set_variable_expression(&mut self, name: &str, expression: String) -> Result<(), String> {
-        expr_rewrite::rewrite(&expression).map_err(|e| e.0)?;
+        expr_rewrite::rewrite(&expression, &|g| self.holds_records(g)).map_err(|e| e.0)?;
         self.variables().set_expression(name, expression)
     }
 
@@ -939,7 +939,7 @@ impl Graph {
     }
 
     /// Set, replace or remove (`None`) the machine `id` whole. A name that moved is read off the
-    /// two records, by id, and followed: a playhead's group moves with its values, and every
+    /// two records, by id, and followed: the machine's group moves with its values, and every
     /// expression that spells the old name is rewritten. Answers the nodes whose source text changed.
     pub fn set_machine(&mut self, id: &str, record: Option<machine::Machine>) -> Result<Vec<Uid>, String> {
         let Some(mut record) = record else {
@@ -958,19 +958,15 @@ impl Graph {
         let named: Vec<(String, String)> =
             renamed(old.map(|o| &o.states), &record.states).into_iter().chain(renamed(old.map(|o| &o.playheads), &record.playheads)).collect();
         let attributes = renamed(old.map(|o| &o.attributes), &record.attributes);
-        // Every variable of a playhead both records hold, where its name moved.
-        let held = old.iter().flat_map(|o| o.playheads.keys().filter(|ph| record.playheads.contains_key(*ph)).map(move |ph| (*o, ph)));
-        let moved: Vec<(String, String)> = held.flat_map(|(o, ph)| moved(&o.playhead_entries(ph), &record.playhead_entries(ph))).collect();
+        // Every variable both records hold, where its name moved: the machine's, a playhead's or an attribute's.
+        let moved = old.map_or(Vec::new(), |o| moved(&o.entries(), &record.entries()));
         // The variable reads first: they spell the playhead and the attribute as they were.
         record.rewrite_expressions(|e| expr_rewrite::rename_variables(e, |n| to(&moved, n)));
         record.rewrite_expressions(|e| expr_rewrite::rename_states(e, |n| to(&named, n)));
         record.rewrite_expressions(|e| expr_rewrite::rename_me_fields(e, |f| to(&attributes, f)));
         record.check()?;
-        for (ph, p) in &record.playheads {
-            let held = old.and_then(|o| o.playheads.get(ph)).is_some_and(|q| q.name == p.name);
-            if !held && self.group_taken(&p.name) {
-                return Err(format!("`{}` is a variable group already; a playhead's name is its group", p.name));
-            }
+        if old.is_none_or(|o| o.name != record.name) && self.group_taken(&record.name) {
+            return Err(format!("`{}` is a variable group already; a machine's name is its group", record.name));
         }
         self.variables().move_owned(&moved);
         self.machines_mut().insert(id.to_string(), record);
@@ -1010,16 +1006,16 @@ impl Graph {
         tracks.shift_insert(at, id.to_string(), track);
     }
 
-    /// Hold every owned group in step with what steps on the clock: one group per playhead, under
-    /// its name and owned by its machine, with the machine's two elements and one entry per
-    /// attribute; one per track, under its name, with what the track holds; nothing else.
+    /// Hold every owned group in step with what steps on the clock: one group per machine, under
+    /// its name, with the machine's two elements and one entry per attribute for each playhead;
+    /// one per track, under its name, with what the track holds; nothing else.
     fn sync_owned(&mut self) {
         use goofi_core::variables::{Group, Owner};
         let mut store = self.variables();
         let stepped = &self.patch.stepped;
-        let playheads = stepped.machines.iter().flat_map(|(m, record)| record.playheads.iter().map(move |(ph, p)| (p.name.clone(), Owner::Machine(m.clone()), record.playhead_entries(ph))));
+        let machines = stepped.machines.iter().map(|(id, record)| (record.name.clone(), Owner::Machine(id.clone()), record.entries()));
         let tracks = stepped.tracks.iter().map(|(id, track)| (track.name.clone(), Owner::Track(id.clone()), track.entries()));
-        let wanted: Vec<(String, Owner, machine::Keyed)> = playheads.chain(tracks).collect();
+        let wanted: Vec<(String, Owner, machine::Keyed)> = machines.chain(tracks).collect();
         let held = |g: &str, owner: &Owner| wanted.iter().any(|(name, o, _)| name == g && o == owner);
         let gone: Vec<String> =
             store.groups().filter(|(g, rec)| matches!(&rec.owner, Some(o) if !matches!(o, Owner::Midi(_)) && !held(g, o))).map(|(g, _)| g.to_string()).collect();
@@ -2800,7 +2796,7 @@ impl Graph {
     /// resolved, and why it cannot bind.
     fn derive(&self, uid: Uid, key: &ParamKey, state: &SourceState) -> Derived {
         let param = self.leaf(uid).and_then(|e| goofi_core::node::param_dim(&self.typed(e), &key.group, &key.name));
-        let scanned = (!state.expression.is_empty()).then(|| expr_rewrite::rewrite(&state.expression));
+        let scanned = (!state.expression.is_empty()).then(|| expr_rewrite::rewrite(&state.expression, &|g| self.holds_records(g)));
         let missing = |vars: &[BoundVar]| {
             vars.iter().find_map(|v| match v {
                 BoundVar::Missing { reason, .. } => Some(reason.clone()),
@@ -2910,25 +2906,32 @@ impl Graph {
                     value(var, self.param_value_of(consumer, "me", group, param))
                 }
                 // A playhead's element is the variable its machine publishes it as.
-                Target::PlayheadField { playhead, field } => stream(var, &mut taken, self.playhead_field(playhead, field)),
+                Target::PlayheadField { machine, playhead, field } => stream(var, &mut taken, self.playhead_field(machine, playhead, field)),
                 // A node's rewrite never mints these; they are a machine's.
                 Target::Playhead | Target::State { .. } => BoundVar::Missing { var: var.to_string(), reason: "a machine's reference".to_string() },
             })
             .collect()
     }
 
-    /// The variable slot `sm('playhead').field` reads, or why it reads none: the group is a
-    /// machine's, and the element is one it publishes.
-    fn playhead_field(&self, playhead: &str, field: &str) -> Result<(Uid, &'static str), String> {
-        let store = self.variables();
-        if !matches!(store.owner(playhead), Some(goofi_core::variables::Owner::Machine(_))) {
-            return Err(format!("no playhead named `{playhead}`"));
+    /// The variable slot `sm('machine').playhead.field` reads, or why it reads none: the group
+    /// is the machine's, and the element is one it publishes for the playhead.
+    fn playhead_field(&self, machine: &str, playhead: &str, field: &str) -> Result<(Uid, &'static str), String> {
+        let Some(m) = self.patch.stepped.machines.values().find(|m| m.name == machine) else {
+            return Err(format!("no machine named `{machine}`"));
+        };
+        if !m.playheads.values().any(|p| p.name == playhead) {
+            return Err(format!("machine `{machine}` has no playhead `{playhead}`"));
         }
-        let key = format!("{playhead}.{field}");
-        if !store.contains(&key) {
+        let key = format!("{machine}.{playhead}.{field}");
+        if !self.variables().contains(&key) {
             return Err(format!("playhead `{playhead}` has no `{field}`: `state`, `progress` or an attribute"));
         }
         Ok((Uid::VARIABLES, goofi_core::variables::slot_name(&key)))
+    }
+
+    /// Whether `group` holds records: a machine's, whose entries are `<playhead>.<element>`.
+    pub fn holds_records(&self, group: &str) -> bool {
+        self.patch.stepped.machines.values().any(|m| m.name == group)
     }
 
     /// The param value an `nd('name').params.group.param` term reads, a machine's as a param's.
@@ -2941,8 +2944,9 @@ impl Graph {
     /// it: a machine's, then the input of each curve track, in the order the texts come.
     pub fn stepped_refs(&self) -> Vec<expr_rewrite::Target> {
         let stepped = &self.patch.stepped;
-        let machines = stepped.machines.values().flat_map(machine::Machine::expressions).map(expr_rewrite::rewrite_machine);
-        let tracks = stepped.tracks.values().filter_map(timeline::Track::expression).map(timeline::input_refs);
+        let records = |g: &str| self.holds_records(g);
+        let machines = stepped.machines.values().flat_map(machine::Machine::expressions).map(|e| expr_rewrite::rewrite_machine(e, &records));
+        let tracks = stepped.tracks.values().filter_map(timeline::Track::expression).map(|e| timeline::input_refs(e, &records));
         machines.chain(tracks).flatten().flat_map(|(_, refs)| refs).map(|r| r.target).collect()
     }
 

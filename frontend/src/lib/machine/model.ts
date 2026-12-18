@@ -105,24 +105,28 @@ export async function removeStates(machine: string, ids: string[]): Promise<void
 /** The id of the state the playhead `p` is in, or is moving to: its `state` variable spells the
  * name; before its first frame, the state it starts in. */
 export function stateOf(m: MachineView, p: string): string {
-	const name = variableValue(`${m.playheads[p].name}.state`);
+	const name = variableValue(playheadVariable(m, m.playheads[p].name, 'state'));
 	return name === null ? m.playheads[p].start : (Object.keys(m.states).find((id) => m.states[id].name === name) ?? '');
 }
 
+/** The variable `m` publishes an element of its playhead `p` as: an entry of the machine's group. */
+export const playheadVariable = (m: MachineView, p: string, element: string): string => `${m.name}.${p}.${element}`;
+
 /** The variables a playhead's place is read from: its `state` and its `progress`. */
-export const playheadVariables = (m: MachineView): string[] => Object.values(m.playheads).flatMap(({ name: p }) => [`${p}.state`, `${p}.progress`]);
+export const playheadVariables = (m: MachineView): string[] => Object.values(m.playheads).flatMap(({ name: p }) => [playheadVariable(m, p, 'state'), playheadVariable(m, p, 'progress')]);
 
 /** Every playhead of `m` as its variables tell it: the state it rests in or flies to, the one it
  * left, how far it is, and when it arrived. Read in a reactive scope, it follows them. */
 export function playheadsOf(m: MachineView) {
 	return Object.entries(m.playheads).map(([id, { name: p, color }], i) => {
-		const progress = Number(variableValue(`${p}.progress`) ?? 1);
+		const [stateVar, progressVar] = [playheadVariable(m, p, 'state'), playheadVariable(m, p, 'progress')];
+		const progress = Number(variableValue(progressVar) ?? 1);
 		// The flight's own frame says where it left from; a jump moves the state frame alone and
 		// a landing the progress frame alone, so the later arrival of the two is the one that holds.
-		const flight = variableFrame(`${p}.progress`)?.meta ?? {};
+		const flight = variableFrame(progressVar)?.meta ?? {};
 		const prev = String(flight.prev ?? '');
 		const transition = String(flight.transition ?? '');
-		const arrived = Math.max(Number(flight.arrived ?? 0), Number(variableFrame(`${p}.state`)?.meta.arrived ?? 0));
+		const arrived = Math.max(Number(flight.arrived ?? 0), Number(variableFrame(stateVar)?.meta.arrived ?? 0));
 		return { id, p, color: dotColor(color, i), state: stateOf(m, id), prev, transition, progress, arrived, flying: prev !== '' && progress < 1 };
 	});
 }
