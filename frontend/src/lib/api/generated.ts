@@ -47,6 +47,11 @@ envelopes?: Record<string, [number, number, number, number]>,
  */
 exit_values?: Record<string, Literal>, 
 /**
+ * Per attribute id in `values`, the expression that is its source in the value's place: read
+ * as a playhead lands, and again when what it reads moves. Unreadable, the value stands.
+ */
+value_expressions?: Record<string, string>, 
+/**
  * Seconds between decisions, from arrival; 0 decides once, on arrival; -1 never. With no
  * transition out, each interval lands the values again and plays the envelopes.
  */

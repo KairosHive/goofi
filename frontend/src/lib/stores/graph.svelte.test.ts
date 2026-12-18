@@ -334,7 +334,7 @@ describe('the expression catalogue — what nd() and sm() can name', () => {
 				'm-1': {
 					name: 'sweep',
 					attributes: { 'a-1': { name: 'gain', default: 0.5, kind: { type: 'num', vmin: 0, vmax: 1, int: false, face: 'plain' }, curve: 'linear' } },
-					states: { 's-1': { ...state, name: 'rest', values: { 'a-1': 0.2 }, envelopes: { 'a-1': [0, 0.1, 1, 0.3] }, exit_values: { 'a-1': 0.9 } }, 's-2': { ...state, name: 'peak' } },
+					states: { 's-1': { ...state, name: 'rest', values: { 'a-1': 0.2 }, envelopes: { 'a-1': [0, 0.1, 1, 0.3] }, exit_values: { 'a-1': 0.9 }, value_expressions: { 'a-1': 'me.gain / 2' } }, 's-2': { ...state, name: 'peak' } },
 					transitions: { t1: { from: 's-1', to: 's-2', duration: 0, values: { 'a-1': 0.7 } } },
 					playheads: { 'p-1': { name: 'walker', color: '', start: 's-1' } }
 				}
@@ -360,6 +360,7 @@ describe('the expression catalogue — what nd() and sm() can name', () => {
 		expect(copy.states['s-1'].values).toEqual({ gain: 0.2 });
 		expect(copy.states['s-1'].envelopes).toEqual({ gain: [0, 0.1, 1, 0.3] });
 		expect(copy.states['s-1'].exit_values).toEqual({ gain: 0.9 });
+		expect(copy.states['s-1'].value_expressions).toEqual({ gain: 'me.gain / 2' });
 		expect(copy.transitions).toEqual([{ from: 's-1', to: 's-2', duration: 0, values: { gain: 0.7 } }]);
 	});
 });

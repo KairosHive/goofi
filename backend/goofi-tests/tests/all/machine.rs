@@ -52,7 +52,7 @@ fn named(g: &Goofi) -> Value {
         out["attributes"] = rekey(&m["attributes"], &attr, &Value::clone);
         out["states"] = rekey(&m["states"], &state, &|s| {
             let mut s = s.clone();
-            for key in ["values", "envelopes", "exit_values"] {
+            for key in ["values", "envelopes", "exit_values", "value_expressions"] {
                 s[key] = rekey(&s[key], &attr, &Value::clone);
             }
             s
@@ -358,6 +358,40 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     assert!(why.contains("takes no time"), "{why}");
     let hh = write("machine transition add", j!({ "machine": "ord", "from": "h", "to": "h", "internal": true, "values": { "tag": "tick" } }))["id"].clone();
     assert_eq!(named(&g)["ord"]["transitions"][hh.as_str().unwrap()]["duration"], j!(0.0), "an internal transition is born with no time");
+    // A value's source is the value or an expression in its place: held for a value the state
+    // sets, renamed with what it reads, gone with the value.
+    let sources = |g: &Goofi, state: &str| named(g)["ord"]["states"][state]["value_expressions"].clone();
+    write("machine state edit", j!({ "machine": "ord", "name": "x", "value_expressions": { "tag": "me.tag + '!'" } }));
+    assert_eq!(sources(&g, "x"), j!({ "tag": "me.tag + '!'" }));
+    write("machine state add", j!({ "machine": "ord", "name": "z" }));
+    for (edit, why) in [
+        (j!({ "name": "z", "value_expressions": { "tag": "'z'" } }), "does not set"),
+        (j!({ "name": "x", "value_expressions": { "tag": "sm('nope').residents" } }), "no state or playhead"),
+        (j!({ "name": "x", "value_expressions": { "nope": "1" } }), "no attribute"),
+    ] {
+        let mut payload = j!({ "machine": "ord" });
+        payload.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+        let refusal = g.refuse("machine state edit", payload);
+        assert!(refusal.contains(why), "{edit}: {refusal}");
+    }
+    write("machine attribute edit", j!({ "machine": "ord", "name": "tag", "to": "label" }));
+    assert_eq!(sources(&g, "x"), j!({ "label": "me.label + '!'" }), "a rename of the attribute follows into the text");
+    assert!(g.call("undo", j!({}))["changed"] == true);
+    assert_eq!(sources(&g, "x"), j!({ "tag": "me.tag + '!'" }));
+    write("machine state edit", j!({ "machine": "ord", "name": "z", "values": { "tag": "z" }, "value_expressions": { "tag": "'zz'" } }));
+    assert_eq!(sources(&g, "z"), j!({ "tag": "'zz'" }), "a value and its expression in one op");
+    write("machine state edit", j!({ "machine": "ord", "name": "z", "value_expressions": { "tag": "" } }));
+    write("machine state edit", j!({ "machine": "ord", "name": "x", "values": { "tag": null } }));
+    assert_eq!((sources(&g, "z"), sources(&g, "x")), (j!({}), j!({})), "an empty text takes it away, and so does the value's clearing");
+    // A playhead's attribute holds what the expression reads, and follows the variable it reads.
+    write("variable entry add", j!({ "name": "desk.level", "value": 0.25 }));
+    write("machine add", j!({ "name": "src" }));
+    write("machine attribute add", j!({ "machine": "src", "name": "gain", "value": 0.0, "kind": { "type": "num", "vmin": 0.0, "vmax": 1.0 } }));
+    write("machine state add", j!({ "machine": "src", "name": "only", "values": { "gain": 0.1 }, "value_expressions": { "gain": "vars.desk.level * 2" } }));
+    g.until("the attribute to hold what its expression reads", |g| (number(g, "src.playhead0_gain") == 0.5).then_some(()));
+    write("variable entry edit", j!({ "name": "desk.level", "value": 0.4 }));
+    g.until("the attribute to follow the variable", |g| ((number(g, "src.playhead0_gain") - 0.8).abs() < 1e-6).then_some(()));
+    write("machine remove", j!({ "machine": "src" }));
     // An attribute that goes leaves every value of it; a transition that goes leaves the order.
     write("machine transition remove", j!({ "machine": "ord", "id": hy }));
     assert_eq!(h(&g)["order"], j!([]), "{}", h(&g));
@@ -696,4 +730,88 @@ fn a_transition_is_taken_on_its_edge_sets_its_values_and_draws_its_time_from_the
     let (fixed, even) = (run(7, j!(1.0)), run(7, j!({ "min": 1.0, "max": 1.0 })));
     assert_eq!((fixed.0, even.0), (1.0, 1.0));
     assert!((fixed.1 - even.1).abs() < 1e-12, "equal bounds take no draw: {fixed:?} {even:?}");
+}
+
+#[test]
+fn a_state_sets_an_attribute_by_an_expression_read_as_the_playhead_lands_and_when_what_it_reads_moves() {
+    let ev = Arc::new(PyExprEvaluator::new().unwrap());
+    // NaN stands for a variable that cannot be read.
+    let knob = std::cell::Cell::new(0.25_f64);
+    let desk = |t: &Target| match t {
+        Target::Variable { key } if key == "desk.knob" && !knob.get().is_nan() => Ok(Local::Frame(Data::number(knob.get()))),
+        t => Err(format!("{t:?} is not readable here")),
+    };
+    let num = |max: f64| j!({ "default": 0.0, "kind": { "type": "num", "vmin": 0.0, "vmax": max }, "curve": "linear" });
+    let model = stepped(j!({ "m": {
+        "attributes": { "gain": num(1.0), "swell": num(1.0), "count": num(100.0) },
+        "states": {
+            "A": { "values": { "gain": 0.1 }, "interval": -1.0 },
+            "B": {
+                "values": { "gain": 0.7, "swell": 1.0, "count": 0.0 },
+                "value_expressions": { "gain": "vars.desk.knob * 2", "swell": "vars.desk.knob", "count": "me.count + 1" },
+                "envelopes": { "swell": [1.0, 0.0, 1.0, -1.0] },
+                "interval": -1.0
+            }
+        },
+        "transitions": { "ab": { "from": "A", "to": "B", "duration": 2.0 }, "bb": { "from": "B", "to": "B", "duration": 0.0 } },
+        "playheads": { "p": { "start": "A" } }
+    } }));
+    let mut m = Machines::default();
+    m.configure(model, Default::default(), Some(ev.clone()));
+    m.advance(0.0, &desk);
+    let near = |w: &[(String, Data)], name: &str, t: f64, want: f64, why: &str| {
+        let got = value_at(&ev, written(w, name), t);
+        assert!((got - want).abs() < 1e-6, "{why}: {name} at {t} is {got}, wanted {want}");
+    };
+
+    // The flight eases to what the expression reads as it begins, not to the value in its place.
+    m.fire(1.0, "m", "p", "ab");
+    let w = m.advance(1.0, &desk);
+    for (t, want) in [(1.0, 0.1), (2.0, 0.3), (3.0, 0.5)] {
+        near(&w, "m.p_gain", t, want, "the flight eases to the expression");
+    }
+    // What it reads moves mid-flight: the flight eases to the new reading from where it began.
+    knob.set(0.4);
+    let w = m.advance(2.0, &desk);
+    for (t, want) in [(2.0, 0.45), (3.0, 0.8)] {
+        near(&w, "m.p_gain", t, want, "the flight follows the expression");
+    }
+    // At rest the attribute is what the expression read; an envelope plays on that.
+    let w = m.advance(3.0, &desk);
+    near(&w, "m.p_gain", 3.0, 0.8, "at rest");
+    for (t, want) in [(3.5, 0.2), (4.0, 0.4)] {
+        near(&w, "m.p_swell", t, want, "the envelope plays on what the expression read");
+    }
+    near(&w, "m.p_count", 3.0, 1.0, "one landing, one reading");
+    // A pass in which nothing it reads moved reads nothing again.
+    let w = m.advance(3.2, &desk);
+    near(&w, "m.p_count", 3.2, 1.0, "an expression is not read at every pass");
+    // What it reads moves at rest: the attribute follows, the envelope plays on from its start.
+    knob.set(0.3);
+    let w = m.advance(3.5, &desk);
+    near(&w, "m.p_gain", 3.5, 0.6, "the attribute follows");
+    for (t, want) in [(3.5, 0.15), (4.0, 0.3)] {
+        near(&w, "m.p_swell", t, want, "the envelope plays on over the new reading");
+    }
+    near(&w, "m.p_count", 3.5, 1.0, "an expression that reads no variable is read at a landing alone");
+    assert_eq!(m.take_errors(), Vec::<String>::new());
+    // Unreadable, it is reported and the attribute stays; readable again, it follows again.
+    knob.set(f64::NAN);
+    let w = m.advance(4.5, &desk);
+    near(&w, "m.p_gain", 4.5, 0.6, "an unreadable expression moves nothing");
+    let errors = m.take_errors();
+    assert!(errors.iter().any(|e| e.contains("desk.knob")), "{errors:?}");
+    knob.set(0.45);
+    let w = m.advance(4.6, &desk);
+    near(&w, "m.p_gain", 4.6, 0.9, "readable again");
+    // A re-entry is a landing: every expression is read again.
+    m.fire(5.0, "m", "p", "bb");
+    let w = m.advance(5.0, &desk);
+    near(&w, "m.p_count", 5.0, 2.0, "a landing reads again");
+    near(&w, "m.p_gain", 5.0, 0.9, "and the attribute holds the reading");
+    // Unreadable at a landing, the value in its place stands.
+    knob.set(f64::NAN);
+    m.jump(6.0, "m", "p", "B");
+    let w = m.advance(6.0, &desk);
+    near(&w, "m.p_gain", 6.0, 0.7, "the value stands");
 }

@@ -53,7 +53,7 @@ async function machineNamed(page: Page, name: string): Promise<any> {
 		...m,
 		id,
 		attributes: by(m.attributes, attr),
-		states: by(m.states, state, (s) => ({ ...s, values: by(s.values, attr), envelopes: by(s.envelopes, attr), exit_values: by(s.exit_values, attr) })),
+		states: by(m.states, state, (s) => ({ ...s, values: by(s.values, attr), envelopes: by(s.envelopes, attr), exit_values: by(s.exit_values, attr), value_expressions: by(s.value_expressions, attr) })),
 		transitions: by(m.transitions, (t) => t, (t) => ({ ...t, from: state(t.from), to: state(t.to), values: by(t.values, attr) }))
 	};
 }
@@ -263,6 +263,34 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await expect.poll(async () => (await machineState()).states.state1.values?.gain).toBeCloseTo(0.5);
 		// A cell its state does not set is an empty box; a set one reads its value.
 		await expect(gain0.getByTestId('cell-readout')).toHaveCount(0);
+		await expect(gain1.getByTestId('cell-readout')).toHaveText('0.50');
+		// A cell's source is its value or an expression in its place: E seeds one from the value,
+		// the cell shows its text and takes no paint, and C gives the value back.
+		const source = async (): Promise<string | undefined> => (await machineState()).states.state1.value_expressions?.gain;
+		await press(popover.getByTestId('param-mode-expression'));
+		await expect.poll(source).toBe('0.5');
+		const editor = popover.getByTestId('param-expr-input');
+		await editor.click();
+		await page.keyboard.press('Control+a');
+		await page.keyboard.type('me.gain / 2');
+		await page.keyboard.press('Enter');
+		await expect.poll(source).toBe('me.gain / 2');
+		await expect(gain1).toHaveAttribute('data-source', 'expression');
+		await expect(gain1.getByTestId('cell-expression')).toHaveText('me.gain / 2');
+		await expect(gain1.getByTestId('cell-readout')).toHaveCount(0);
+		await page.keyboard.press('Escape');
+		await expect(page.locator('[data-testid="expr-window"]:visible')).toHaveCount(0);
+		await page.keyboard.press('Escape');
+		await expect(popover).toHaveCount(0);
+		await paint(page, hasTouch, gain1, 0.3, gain0);
+		await expect.poll(async () => Math.round((await machineState()).states.state0.values?.gain * 10)).toBe(3);
+		expect((await machineState()).states.state1.values.gain).toBeCloseTo(0.5);
+		await press(page.getByTestId('topbar-undo'));
+		await expect(gain0).toHaveAttribute('data-set', 'false');
+		await press(gain1.getByTestId('cell-settings'));
+		await press(popover.getByTestId('param-mode-constant'));
+		await expect.poll(source).toBeUndefined();
+		await expect(gain1).toHaveAttribute('data-source', 'constant');
 		await expect(gain1.getByTestId('cell-readout')).toHaveText('0.50');
 		// The envelope a value plays on arrival is edited where it is switched on: its knobs, and
 		// its numbers under them as one list (L) or a field per stage (I).

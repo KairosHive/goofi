@@ -6,6 +6,7 @@
      the settings of the selected states, those of their transitions, and the playheads. -->
 <script lang="ts">
 	import type { Attribute, Literal, Span } from '$lib/api/generated';
+	import type { SourcePatch } from '$lib/api/types';
 	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { beginDrag } from 'panelty';
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
@@ -64,6 +65,8 @@
 	// where a paint or its widget starts from.
 	const valueOf = (state: string, attr: string): Literal => m.states[state]?.values?.[attr] ?? m.attributes[attr].default;
 	const isSet = (state: string, attr: string): boolean => m.states[state]?.values?.[attr] !== undefined;
+	/** The expression in the place of the state's value of the attribute, where it holds one. */
+	const expressionOf = (state: string, attr: string): string | null => m.states[state]?.value_expressions?.[attr] ?? null;
 	const dims = (attr: string): number => {
 		const d = m.attributes[attr].default;
 		return Array.isArray(d) ? d.length : 1;
@@ -93,7 +96,8 @@
 			const fraction = 1 - (e.clientY - r.top) / Math.max(1, r.height);
 			const dim = Math.min(dims(paint.attr) - 1, Math.floor(((e.clientX - r.left) / Math.max(1, r.width)) * dims(paint.attr)));
 			for (const t of cellTargets(state)) {
-				const v = valueAt(a, fraction, valueOf(t, paint.attr), dim);
+				// A cell an expression drives takes no paint.
+				const v = expressionOf(t, paint.attr) === null ? valueAt(a, fraction, valueOf(t, paint.attr), dim) : null;
 				if (v === null) continue;
 				paint.touched.set(t, v);
 				g.previewState(name, t, { values: { [paint.attr]: v } });
@@ -165,6 +169,18 @@
 	const cellTargets = (state: string): string[] => (selected.includes(state) ? selected : [state]);
 	const editCell = (state: string, attr: string, patch: Record<string, unknown>): void => void editEach(name, cellTargets(state), patch);
 	const envelopeOf = (state: string, attr: string): number[] | null => m.states[state]?.envelopes?.[attr] ?? null;
+	/** A cell's source: an expression in the value's place, set with the value where the state
+	 * sets none; constant, the value alone again. */
+	function sourceCell(state: string, attr: string, source: SourcePatch): void {
+		const text = source.mode === 'constant' ? '' : source.expression;
+		if (text == null) return;
+		void history().attempt('machine state edit', async (step) => {
+			for (const t of cellTargets(state)) {
+				const values = text && !isSet(t, attr) ? { values: { [attr]: valueOf(t, attr) } } : {};
+				await g.op('machine state edit', { machine: name, name: t, ...values, value_expressions: { [attr]: text } }, step);
+			}
+		});
+	}
 	// The pick follows the document: a state or an attribute gone takes its popover with it, in
 	// the same render — a cell's popover reads its attribute's default.
 	const live = $derived.by(() => {
@@ -213,13 +229,16 @@
 	{@const v = valueOf(state, attr)}
 	{@const set = isSet(state, attr)}
 	{@const env = envelopeOf(state, attr)}
+	{@const expr = expressionOf(state, attr)}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class={`cell face-${face}`} class:unset={!set} class:paintable={paintable(a)} bind:this={cells[key(attr, state)]} data-anchor
-		data-testid={`cell-${a.name}-${m.states[state].name}`} data-set={set} data-envelope={env !== null}
-		title={set ? `${m.states[state].name}.${a.name} = ${brief(v)}` : `${m.states[state].name} does not set ${a.name}: a playhead entering keeps what it holds`}
+	<div class={`cell face-${face}`} class:unset={!set} class:paintable={paintable(a) && expr === null} bind:this={cells[key(attr, state)]} data-anchor
+		data-testid={`cell-${a.name}-${m.states[state].name}`} data-set={set} data-envelope={env !== null} data-source={expr === null ? 'constant' : 'expression'}
+		title={set ? `${m.states[state].name}.${a.name} = ${expr ?? brief(v)}` : `${m.states[state].name} does not set ${a.name}: a playhead entering keeps what it holds`}
 		onpointerdown={(e) => paintDown(e, attr)} onpointermove={paintAt} onpointerup={paintUp} onpointercancel={paintUp}>
-		<!-- A state that does not set the attribute shows an empty box. -->
-		{#if set}
+		<!-- A state that does not set the attribute shows an empty box; an expression shows its text. -->
+		{#if expr !== null}
+			<div class="text expr" data-testid="cell-expression">{expr}</div>
+		{:else if set}
 		{#if face === 'number' || face === 'toggle' || face === 'select'}
 			<div class="fill" style={`height: ${(fractionOf(a, v) ?? 0) * 100}%`}></div>
 		{:else if face === 'vector'}
@@ -386,7 +405,10 @@
 					<Button variant="ghost" size="sm" title="Unset: a playhead entering keeps what it holds" disabled={!isSet(w.state, w.attr)} data-testid="cell-unset"
 						onclick={() => editCell(w.state, w.attr, { values: { [w.attr]: null } })}>unset</Button>
 				</div>
-				<ParamField paramName={a.name} descriptor={descriptorFor(a, v)} viewKey={`${name}/cell/${w.attr}`}
+				{@const expr = expressionOf(w.state, w.attr)}
+				<ParamField paramName={a.name} machine={name} viewKey={`${name}/cell/${w.attr}`} open onToggle={() => {}}
+					descriptor={expr === null ? descriptorFor(a, v) : { ...descriptorFor(a, v), mode: 'expression', expression: expr }}
+					onSetSource={(source) => sourceCell(w.state, w.attr, source)}
 					onCommit={(x) => editCell(w.state, w.attr, { values: { [w.attr]: literalOf(x) } })}
 					onPreview={(x) => targets.forEach((t) => g.previewState(name, t, { values: { [w.attr]: x } }))} />
 				{#if a.kind.type === 'num'}
@@ -704,6 +726,11 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		user-select: text;
+	}
+	.text.expr {
+		color: var(--accent);
+		user-select: none;
+		pointer-events: none;
 	}
 	.env {
 		position: absolute;

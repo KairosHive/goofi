@@ -280,6 +280,11 @@ pub struct State {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     #[ts(type = "Record<string, Literal>")]
     pub exit_values: IndexMap<String, Data>,
+    /// Per attribute id in `values`, the expression that is its source in the value's place: read
+    /// as a playhead lands, and again when what it reads moves. Unreadable, the value stands.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(type = "Record<string, string>")]
+    pub value_expressions: IndexMap<String, String>,
     /// Seconds between decisions, from arrival; 0 decides once, on arrival; -1 never. With no
     /// transition out, each interval lands the values again and plays the envelopes.
     #[serde(default = "one")]
@@ -315,6 +320,7 @@ impl Default for State {
             values: IndexMap::new(),
             envelopes: IndexMap::new(),
             exit_values: IndexMap::new(),
+            value_expressions: IndexMap::new(),
             interval: one(),
             interval_expression: String::new(),
             mode: Decision::default(),
@@ -414,13 +420,15 @@ impl Machine {
         let conditions = self.transitions.values().map(|t| t.condition.as_str());
         let decisions = self.states.values().filter(|s| s.mode == Decision::Expression).map(|s| s.expression.as_str());
         let intervals = self.states.values().map(|s| s.interval_expression.as_str());
-        conditions.chain(decisions).chain(intervals).filter(|e| !e.is_empty())
+        let set = self.states.values().flat_map(|s| s.value_expressions.values().map(String::as_str));
+        conditions.chain(decisions).chain(intervals).chain(set).filter(|e| !e.is_empty())
     }
 
     /// Follow a rename into every expression the machine holds: `edit` answers the rewritten text.
     pub fn rewrite_expressions(&mut self, edit: impl Fn(&str) -> Option<String>) {
-        let texts = self.transitions.values_mut().map(|t| &mut t.condition).chain(self.states.values_mut().flat_map(|s| [&mut s.expression, &mut s.interval_expression]));
-        for text in texts {
+        let conditions = self.transitions.values_mut().map(|t| &mut t.condition);
+        let states = self.states.values_mut().flat_map(|s| [&mut s.expression, &mut s.interval_expression].into_iter().chain(s.value_expressions.values_mut()));
+        for text in conditions.chain(states) {
             if let Some(next) = edit(text) {
                 *text = next;
             }
@@ -457,6 +465,7 @@ impl Machine {
             s.weights.retain(|id, _| out.contains(id));
             s.order.retain(|id| out.contains(id));
             s.exit_values.retain(|a, _| self.attributes.contains_key(a));
+            s.value_expressions.retain(|a, _| s.values.contains_key(a));
         }
         for t in self.transitions.values_mut() {
             t.values.retain(|a, _| self.attributes.contains_key(a));
@@ -505,7 +514,10 @@ impl Machine {
             if let Some(t) = state.weights.keys().find(|t| !self.transitions.get(*t).is_some_and(|t| leaves(t, id))) {
                 return Err(format!("state `{name}` weighs `{t}`, which is no transition out of it"));
             }
-            for expression in [&state.expression, &state.interval_expression].into_iter().filter(|e| !e.is_empty()) {
+            if let Some(attr) = state.value_expressions.iter().find_map(|(a, text)| (text.is_empty() || !state.values.contains_key(a)).then_some(a)) {
+                return Err(format!("state `{name}` holds an expression for `{}`, which is empty or for a value the state does not set", name_of(&self.attributes, attr)));
+            }
+            for expression in [&state.expression, &state.interval_expression].into_iter().chain(state.value_expressions.values()).filter(|e| !e.is_empty()) {
                 self.check_expression(expression).map_err(|why| format!("state `{name}`: {why}"))?;
             }
         }
@@ -648,6 +660,14 @@ impl Motion {
     }
 }
 
+/// What a state's expression last read for a playhead: its text, what the variables and nodes
+/// it reads held then, and the value it gave the attribute.
+struct Read {
+    text: String,
+    inputs: Vec<Option<Data>>,
+    value: Option<Data>,
+}
+
 /// A decision armed: when it is due, the interval it was armed with, and the authored span that
 /// was drawn from, where no expression gave it.
 #[derive(Clone, Copy)]
@@ -665,6 +685,10 @@ struct Head {
     state: String,
     arrived: f64,
     attrs: IndexMap<String, Motion>,
+    /// Per attribute its state sets by an expression, what that last read.
+    reads: HashMap<String, Read>,
+    /// When its state's envelopes last began to play.
+    played: f64,
     flight: Option<Flight>,
     /// The state it last left, and when: what `sm().departures` counts at that instant.
     left: Option<(String, f64)>,
@@ -1203,6 +1227,17 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// What the variables, node outputs and node params `text` reads hold now.
+    fn inputs(&self, text: &str) -> Vec<Option<Data>> {
+        let refs = self.compiled.get(text).into_iter().flat_map(|e| &e.refs).filter(|r| !matches!(r.target, Target::Playhead | Target::State { .. }));
+        let held = |r: &VarRef| match (self.read)(&r.target) {
+            Ok(Local::Frame(frame)) => Some(frame),
+            Ok(Local::Value(param)) => control::data_of(&param),
+            _ => None,
+        };
+        refs.map(held).collect()
+    }
+
     /// What `text` reads now, for `me`; one that cannot be read is reported and reads none.
     fn reported(&self, text: &str, me: &Head, machine: &Machine) -> Option<Data> {
         self.eval(text, Some((me, machine))).map_err(|why| self.errors.borrow_mut().push(format!("`{text}`: {why}"))).ok()
@@ -1268,7 +1303,7 @@ fn born(machine: &Machine, id: &str, state: &str, ctx: &Ctx, rng: &mut u64) -> H
 }
 
 /// `values` land on the head at once, no easing, each on an attribute it carries.
-fn assign(head: &mut Head, values: &IndexMap<String, Data>) {
+fn assign<'a>(head: &mut Head, values: impl IntoIterator<Item = (&'a String, &'a Data)>) {
     for (a, v) in values {
         if head.attrs.contains_key(a) {
             head.attrs.insert(a.clone(), Motion::still(v.clone()));
@@ -1276,11 +1311,58 @@ fn assign(head: &mut Head, values: &IndexMap<String, Data>) {
     }
 }
 
-/// `state`'s values land at once, no easing: what a birth, a jump and a reset do.
+/// `state`'s values land at once, no easing: what a birth, a jump and a reset do. A value with
+/// an expression in its place is [`follow`]'s to land, which reads the head as it was.
 fn place(head: &mut Head, machine: &Machine, state: &str) {
+    head.reads.clear();
     if let Some(s) = machine.states.get(state) {
-        assign(head, &s.values);
+        assign(head, s.values.iter().filter(|(a, _)| !s.value_expressions.contains_key(*a)));
     }
+}
+
+/// What `s` sets on the head's attribute `a`: its value, or what the expression in its place gave.
+fn set_by<'a>(head: &'a Head, s: &'a State, a: &str) -> Option<&'a Data> {
+    match s.value_expressions.get(a) {
+        Some(text) => head.reads.get(a).filter(|r| r.text == *text).and_then(|r| r.value.as_ref()),
+        None => s.values.get(a),
+    }
+}
+
+/// What a flight eases to for a state that sets `value`: nothing, where an envelope plays on it.
+fn level(value: &Data, enveloped: bool) -> Data {
+    enveloped.then_some(value).and_then(|v| scale(v, 0.0)).unwrap_or_else(|| value.clone())
+}
+
+/// Each attribute the head's state sets by an expression takes what that reads: as the head
+/// lands, and again when a variable or a node it reads moved. Unreadable, it stays: at a landing
+/// the value in the expression's place lands.
+fn follow(head: &mut Head, machine: &Machine, ctx: &Ctx) {
+    let Some(s) = machine.states.get(&head.state) else { return };
+    for (a, text) in &s.value_expressions {
+        let (Some(attr), Some(held)) = (machine.attributes.get(a), s.values.get(a)) else { continue };
+        let inputs = ctx.inputs(text);
+        if head.reads.get(a).is_some_and(|r| r.text == *text && r.inputs == inputs) {
+            continue;
+        }
+        let last = head.reads.remove(a);
+        let read = ctx.reported(text, head, machine).map(|read| attr.kind.read(&read, held));
+        let value = read.or_else(|| last.is_none().then(|| held.clone()));
+        let enveloped = s.envelopes.get(a);
+        if let (Some(value), Some(m)) = (&value, head.attrs.get_mut(a)) {
+            // In flight the leg eases to it; at rest it is the value, under the envelope as it plays.
+            if head.flight.is_some() {
+                m.rest = level(value, enveloped.is_some());
+                if let Some(leg) = m.legs.last_mut() {
+                    leg.to = m.rest.clone();
+                }
+            } else {
+                *m = enveloped.and_then(|e| adsr(head.played, value, *e)).unwrap_or_else(|| Motion::still(value.clone()));
+            }
+        }
+        let value = value.or_else(|| last.and_then(|r| r.value));
+        head.reads.insert(a.clone(), Read { text: text.clone(), inputs, value });
+    }
+    fold(head, ctx.now);
 }
 
 /// Put `head` at rest in `state` at `at`: its envelopes play, its decisions and conditions arm.
@@ -1289,14 +1371,16 @@ fn arrive(head: &mut Head, machine: &Machine, state: &str, at: f64, ctx: &Ctx, r
     head.flight = None;
     head.arrived = at;
     play(head, machine, state, at);
+    follow(head, machine, ctx);
     arm(head, machine, ctx, rng, true);
 }
 
 /// Every envelope of `state` plays from `at` on the value it scales.
 fn play(head: &mut Head, machine: &Machine, state: &str, at: f64) {
+    head.played = at;
     let Some(s) = machine.states.get(state) else { return };
     for (a, e) in &s.envelopes {
-        if let Some(m) = s.values.get(a).filter(|_| head.attrs.contains_key(a)).and_then(|v| adsr(at, v, *e)) {
+        if let Some(m) = set_by(head, s, a).filter(|_| head.attrs.contains_key(a)).and_then(|v| adsr(at, v, *e)) {
             head.attrs.insert(a.clone(), m);
         }
     }
@@ -1416,16 +1500,18 @@ fn depart(head: &mut Head, machine: &Machine, id: &str, ctx: &Ctx, rng: &mut u64
         }
     }
     assign(head, &t.values);
+    head.reads.clear();
     let duration = t.duration.sample(rng);
     let entering = machine.states.get(&t.to);
     let attrs: Vec<String> = head.attrs.keys().cloned().collect();
     for a in attrs {
         let Some(target) = entering.and_then(|s| s.values.get(&a)) else { continue };
+        // With no flight, an expression in the value's place reads the head as it stands.
+        if duration <= 0.0 && entering.is_some_and(|s| s.value_expressions.contains_key(&a)) {
+            continue;
+        }
         let cur = head.attrs[&a].at(ctx.now);
-        let level = match entering.and_then(|s| s.envelopes.get(&a)) {
-            Some(_) => scale(target, 0.0).unwrap_or_else(|| target.clone()),
-            None => target.clone(),
-        };
+        let level = level(target, entering.is_some_and(|s| s.envelopes.contains_key(&a)));
         let curve = machine.attributes.get(&a).map_or(Curve::default(), |attr| attr.curve.clone());
         head.attrs.insert(a, ramp(ctx.now, duration, &cur, &level, curve));
     }
@@ -1436,6 +1522,7 @@ fn depart(head: &mut Head, machine: &Machine, id: &str, ctx: &Ctx, rng: &mut u64
     head.due = None;
     head.disarm();
     head.flight = Some(Flight { from, transition: id.to_string(), start: ctx.now, end: ctx.now + duration });
+    follow(head, machine, ctx);
 }
 
 /// Take the requests stamped by this instant, land the flights done by it, then let what fires
@@ -1473,6 +1560,7 @@ fn step(id: &str, machine: &Machine, run: &mut Run, ctx: &Ctx, requests: &[Reque
             let state = head.state.clone();
             arrive(head, machine, &state, end, ctx, &mut run.rng);
         }
+        follow(head, machine, ctx);
     }
     // A level condition takes its transition once for a playhead at one instant.
     let mut held: HashSet<(String, String)> = HashSet::new();
@@ -1498,6 +1586,7 @@ fn step(id: &str, machine: &Machine, run: &mut Run, ctx: &Ctx, requests: &[Reque
                         let state = head.state.clone();
                         place(head, machine, &state);
                         play(head, machine, &state, ctx.now);
+                        follow(head, machine, ctx);
                         None
                     } else {
                         decide(machine, head, ctx, &mut run.rng)

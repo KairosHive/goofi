@@ -208,7 +208,7 @@ export function fragmentOf(m: MachineView, states: string[]): Fragment {
 	const named = <T>(by: Record<string, T> = {}): Record<string, T> => Object.fromEntries(Object.entries(by).map(([a, v]) => [m.attributes[a]?.name ?? a, v]));
 	return {
 		kind: 'goofi-machine',
-		states: Object.fromEntries(states.map((s) => [s, { ...m.states[s], values: named(m.states[s].values), envelopes: named(m.states[s].envelopes), exit_values: named(m.states[s].exit_values) }])),
+		states: Object.fromEntries(states.map((s) => [s, { ...m.states[s], values: named(m.states[s].values), envelopes: named(m.states[s].envelopes), exit_values: named(m.states[s].exit_values), value_expressions: named(m.states[s].value_expressions) }])),
 		transitions: Object.values(m.transitions).filter((t) => set.has(t.from) && set.has(t.to)).map((t) => ({ ...t, values: named(t.values) }))
 	};
 }
@@ -230,7 +230,7 @@ export async function pasteFragment(machine: string, f: Fragment, offset: [numbe
 	const renamed = new Map<string, string>();
 	await history().attempt('Paste states', async (step) => {
 		for (const [old, s] of Object.entries(f.states)) {
-			const r = await g.op<{ id: string }>('machine state add', { machine, pos: [s.pos[0] + offset[0], s.pos[1] + offset[1]], values: s.values ?? {}, envelopes: s.envelopes ?? {}, exit_values: s.exit_values ?? {} }, step);
+			const r = await g.op<{ id: string }>('machine state add', { machine, pos: [s.pos[0] + offset[0], s.pos[1] + offset[1]], values: s.values ?? {}, envelopes: s.envelopes ?? {}, exit_values: s.exit_values ?? {}, value_expressions: s.value_expressions ?? {} }, step);
 			renamed.set(old, r.id);
 			await g.op('machine state edit', { machine, name: r.id, interval: s.interval, interval_expression: s.interval_expression ?? '', mode: s.mode, noop: s.noop, expression: s.expression }, step);
 		}
