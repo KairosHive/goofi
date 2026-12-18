@@ -1,6 +1,6 @@
-<!-- One transition's settings, open inside its state's transition list or in the arc's popover:
-     the buttons that fire it by hand and delete it, the condition that takes it on its own, and
-     how long the move takes; each attribute eases over it by its own curve. -->
+<!-- One transition's settings, open inside its state's transition list or, selected, as a column
+     of the score's settings: the buttons that fire it by hand and delete it, the condition that
+     takes it on its own, and how long the move takes; each attribute eases by its own curve. -->
 <script lang="ts">
 	import type { MachineView } from '$lib/crdt/graphDoc';
 	import { type MenuItem } from 'panelty';
@@ -12,7 +12,8 @@
 	import { numberDescriptor } from './attributes';
 	import { machineOp, stateOf } from './model';
 
-	let { name, m, id }: { name: string; m: MachineView; id: string } = $props();
+	/** `titled`: the form stands alone, so its head names the states it joins. */
+	let { name, m, id, titled = false }: { name: string; m: MachineView; id: string; titled?: boolean } = $props();
 
 	const t = $derived(m.transitions[id]);
 	const playheads = $derived(Object.keys(m.playheads));
@@ -33,8 +34,11 @@
 <ContextMenu bind:menu={picker} />
 
 {#if t}
-	<div class="form" data-testid="machine-transition">
+	<div class="form" data-testid="machine-transition" data-transition={id}>
 		<div class="head">
+			{#if titled}
+				<span class="title" data-testid="transition-title">{t.from === '*' ? 'any' : m.states[t.from]?.name} → {m.states[t.to]?.name}</span>
+			{/if}
 			<span class="id">{id}</span>
 			<Button variant="ghost" size="sm" disabled={candidates.length === 0}
 				title={candidates.length === 0 ? 'No playhead is in its from state' : candidates.length === 1 ? `Fire it for ${m.playheads[candidates[0]].name}` : 'Fire it for one of the playheads there'}
@@ -60,6 +64,14 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
+	}
+	.title {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-weight: 600;
 	}
 	.id {
 		flex: 1 1 auto;

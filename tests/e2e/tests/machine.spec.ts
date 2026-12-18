@@ -1,9 +1,9 @@
 // One state machine, built with the pointer the project gives: two boxes from a double-click or a
 // held finger, a transition dragged from one box's edge to the other, and everything else in the
 // score beside the canvas — the states as columns, the attributes as rows, every cell a slider a
-// drag paints across, a column's cog for its decision and transitions, a row's for the attribute's
-// curve, a cell's for the classic widget, the playheads listed under the rows — and the dot that
-// crosses when a transition is fired. Runs on the desktop
+// drag paints across, a row's cog for the attribute's curve, a cell's for the classic widget, the
+// settings of the selected states and transitions side by side under the rows, the playheads
+// listed under those — and the dot that crosses when a transition is fired. Runs on the desktop
 // and the phone, and sweeps the scene. A second test, desktop only, wires groups: a fan out of a
 // selection, a fan into one, all to all, a chain across boxes, several states at once, and a
 // copy pasted. A third drops a box on a node's param row to map it, completes an expression with
@@ -103,36 +103,44 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await rawCall(page, 'machine state edit', { machine: 'machine0', name: 'state0', noop: 1, weights: { t1: 0 } });
 		await expect(label).toHaveText('0%');
 
-		// A box's name selects it: its column lights in the score.
+		// A box's name selects it: its column lights in the score, and its settings open under the rows.
 		const name0 = card0.getByTestId('state-card-name');
 		const name1 = card1.getByTestId('state-card-name');
+		const settings = score.getByTestId('machine-settings');
+		const form0 = settings.locator('[data-testid="state-form"][data-state="state0"]');
+		const form1 = settings.locator('[data-testid="state-form"][data-state="state1"]');
 		await press(name0);
 		await expect(column0).toHaveAttribute('data-selected', 'true');
+		await expect(form0).toBeVisible();
+		await expect(settings.getByTestId('state-form')).toHaveCount(1);
+		// The box says its facts: how it decides, how often, what it sets and its ways out.
+		await expect(card0.locator('[data-fact="mode"]')).toHaveText('rand');
+		await expect(card0.locator('[data-fact="out"]')).toHaveText('1');
 
 		// A playhead is born from the list under the rows, in the selected state: the list says its
 		// name, where it is and where it starts.
 		await press(score.getByTestId('machine-add-playhead'));
 		const dot = page.getByTestId('playhead-dot');
 		await expect(dot).toHaveAttribute('data-state', 'state0');
+		await expect(card0.getByTestId('state-card-start')).toHaveAttribute('data-playhead', 'playhead0');
 		const listed = score.getByTestId('playhead-playhead0');
 		const start = listed.getByTestId('playhead-start').locator('option:checked');
 		await expect(listed.getByTestId('playhead-name')).toHaveText('playhead0');
 		await expect(listed.getByTestId('playhead-state')).toHaveText('state0');
 		await expect(start).toHaveText('state0');
 
-		// A transition picked on the canvas is open in its state's settings, whose fire button
+		// A transition picked on the canvas opens its settings in the state's place. Its fire button
 		// moves the playhead: the dot rests in the target state, and the list follows it.
 		await press(label);
 		await expect(score).toHaveAttribute('data-open', 't1');
-		const popover = page.getByTestId('score-popover');
-		await press(column0.getByTestId('column-settings'));
-		await expect(popover).toHaveAttribute('data-kind', 'state');
-		await press(popover.getByTestId('transition-fire'));
+		const formT1 = settings.locator('[data-testid="machine-transition"][data-transition="t1"]');
+		await expect(formT1.getByTestId('transition-title')).toHaveText('state0 → state1');
+		await expect(settings.getByTestId('state-form')).toHaveCount(0);
+		await press(formT1.getByTestId('transition-fire'));
 		await expect(dot).toHaveAttribute('data-state', 'state1');
 		await expect(listed.getByTestId('playhead-state')).toHaveText('state1');
 		await expect(start).toHaveText('state0');
-		await page.keyboard.press('Escape');
-		await expect(popover).toHaveCount(0);
+		const popover = page.getByTestId('score-popover');
 
 		// A name typed at the score's foot is a new attribute: a row, set in the selected state and
 		// unset in the other. A press on a cell sets its value where the pointer is; a drag across
@@ -181,6 +189,12 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await multi();
 		await pick(column0.getByTestId('column-pick'));
 		await expect(score).toHaveAttribute('data-count', '2');
+		// The settings of both stand side by side, in column order, and a setting is level across them.
+		await form1.scrollIntoViewIfNeeded();
+		const [mode0, mode1] = [(await form0.getByTestId('state-mode').boundingBox())!, (await form1.getByTestId('state-mode').boundingBox())!];
+		expect(mode1.x, 'the second form is beside the first').toBeGreaterThan(mode0.x + mode0.width);
+		expect(Math.abs(mode1.y - mode0.y), 'one setting, one row').toBeLessThan(1);
+		await gain1.scrollIntoViewIfNeeded();
 		await paint(page, hasTouch, gain1, 0.3);
 		await expect.poll(async () => Object.values((await machineState()).states).map((s: any) => Math.round(s.values?.gain * 10))).toEqual([3, 3]);
 		await press(page.getByTestId('topbar-undo'));
@@ -214,25 +228,22 @@ test('a machine is built by gesture, scored as columns and rows, and its playhea
 		await press(name0);
 		await expect(score).toHaveAttribute('data-count', '1');
 
-		// A box decides each interval, set in its column's settings: a share typed on a transition's
-		// row moves the wait with it so they sum to one.
+		// A box decides each interval, set in its settings: a share typed on a transition's row moves
+		// the wait with it so they sum to one.
 		const decision = async (): Promise<{ noop: number; weights: Record<string, number>; interval: number; mode: string }> =>
 			(await machineState()).states.state0;
-		await press(column0.getByTestId('column-settings'));
-		await expect(popover).toHaveAttribute('data-kind', 'state');
-		const shareT1 = popover.getByTestId('transition-row-t1').getByTestId('param-number');
+		const shareT1 = form0.getByTestId('transition-row-t1').getByTestId('param-number');
 		await shareT1.fill('0.6');
 		await shareT1.press('Enter');
 		await expect.poll(async () => (await decision()).weights.t1).toBeCloseTo(0.6);
 		expect((await decision()).noop).toBeCloseTo(0.4);
 		// The interval is typed: the column is then wider than the other, as the edge drag below needs.
-		const interval = popover.getByTestId('state-interval').getByTestId('param-number');
+		const interval = form0.getByTestId('state-interval').getByTestId('param-number');
 		await interval.fill('1.05');
 		await interval.press('Enter');
 		await expect.poll(async () => (await decision()).interval).toBeCloseTo(1.05);
-		await page.keyboard.press('Escape');
-		await expect(popover).toHaveCount(0);
 		// The column's edge, dragged right, lengthens the interval: the column grows with it.
+		await column0.scrollIntoViewIfNeeded();
 		const before = (await column0.boundingBox())!;
 		const edge = (await column0.getByTestId('column-edge').boundingBox())!;
 		const was = (await decision()).interval;

@@ -3,21 +3,27 @@
  * sum to one, a transition's label, and an edit of several states as one step. */
 import type { Decision, State } from '$lib/api/generated';
 import type { MachineView } from '$lib/crdt/graphDoc';
+import type { IconName } from '$lib/ui/icons';
 import { graph, type MachineOp } from '$lib/stores/graph.svelte';
 import { history } from '$lib/stores/history.svelte';
 import { notify } from '$lib/stores/notify.svelte';
 import { variableFrame, variableValue } from '$lib/stores/variableValues.svelte';
 import { CARD_H, dotColor } from './layout';
 
-/** What the canvas hands the score: the selected states, lit as columns and edited together, and
- * the selected transitions, open as rows in their state's settings. */
+/** What the canvas hands the score: the selected states, lit as columns, and the selected
+ * transitions. The settings of each are open under the score's rows. */
 export type Subject = { selected: string[]; open: string[] };
 
-export const DECISIONS: { id: Decision; label: string; title: string }[] = [
-	{ id: 'sequence', label: 'seq', title: 'Each interval, the next transition out, in order' },
-	{ id: 'random', label: 'rand', title: 'Each interval, a draw by the shares below; wait is no move' },
-	{ id: 'expression', label: 'expr', title: 'Each interval, the index an expression gives; a negative one waits' }
+export const DECISIONS: { id: Decision; label: string; icon: IconName; title: string }[] = [
+	{ id: 'sequence', label: 'seq', icon: 'list-ordered', title: 'Each interval, the next transition out, in order' },
+	{ id: 'random', label: 'rand', icon: 'dices', title: 'Each interval, a draw by the shares below; wait is no move' },
+	{ id: 'expression', label: 'expr', icon: 'square-function', title: 'Each interval, the index an expression gives; a negative one waits' }
 ];
+
+/** How often a state decides, in the fewest words: its interval, or what stands in for one. */
+export function beat(s: State): string {
+	return s.interval_expression ? 'ƒ' : s.interval < 0 ? 'never' : s.interval === 0 ? 'once' : `${s.interval.toFixed(2)}s`;
+}
 
 /** The ids of the transitions out of `state`, in authored order: `*` ones included. */
 export function outgoing(m: MachineView, state: string): string[] {

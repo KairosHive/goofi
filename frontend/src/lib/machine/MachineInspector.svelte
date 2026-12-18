@@ -1,10 +1,9 @@
 <!-- The score: the machine's states as columns, in loop order and as wide as their intervals, its
      attributes as rows, and every cell a vertical slider — so a melody is dragged across the
-     columns, and read off them. A
-     column's cog opens the state's settings, a row's the attribute's, a cell's the value with the
-     classic widget; a drag on a column's edge sets its interval. The canvas's selection lights its
-     columns, a paint in one of them lands in all, and the pointer on either lights the other.
-     Under the rows, the playheads: each one's colour, name, place and start. -->
+     columns, and read off them. A row's cog opens the attribute's settings, a cell's the value
+     with the classic widget; a drag on a column's edge sets its interval. The canvas's selection
+     lights its columns, and a paint in one of them lands in all. Under the rows, the settings of
+     each selected state and transition, side by side, and then the playheads. -->
 <script lang="ts">
 	import type { Attribute, Literal } from '$lib/api/generated';
 	import type { MachineView } from '$lib/crdt/graphDoc';
@@ -22,9 +21,10 @@
 	import { FACES, brief, descriptorFor, envelopeDescriptor, faceOf, fractionOf, literalOf, valueAt } from './attributes';
 	import { machineHover } from './hover.svelte';
 	import { SCORE, dotColor } from './layout';
-	import { editEach, machineOp, playheadsOf, playheadVariables, type Subject } from './model';
+	import { beat, editEach, machineOp, playheadsOf, playheadVariables, type Subject } from './model';
 	import { columnOrder, duration, joined, widths } from './order';
 	import StateForm from './StateForm.svelte';
+	import TransitionForm from './TransitionForm.svelte';
 
 	let { name, m, subject, panelId }: { name: string; m: MachineView; subject: Subject; panelId: string } = $props();
 
@@ -37,6 +37,9 @@
 	const order = $derived(columnOrder(m));
 	const attrs = $derived(Object.keys(m.attributes));
 	const selected = $derived(subject.selected.filter((s) => s in m.states));
+	// What the settings show: the selected states in column order, then the selected transitions.
+	const settled = $derived(order.filter((s) => selected.includes(s)));
+	const opened = $derived(subject.open.filter((t) => t in m.transitions));
 	let scoreW = $state(0);
 	// The columns fill the pane when it is wide enough, and keep their proportion past it.
 	const cols = $derived.by(() => {
@@ -49,7 +52,6 @@
 	const total = $derived(cols.reduce((a, b) => a + b, 0));
 	/** A thick edge after column `i` where no transition joins it to the next. */
 	const bold = (i: number): boolean => i < order.length - 1 && !joined(m, order[i], order[i + 1]);
-	const beat = (s: MachineView['states'][string]): string => (s.interval_expression ? 'ƒ' : s.interval < 0 ? 'never' : s.interval === 0 ? 'once' : `${s.interval.toFixed(2)}s`);
 	const MODE = { sequence: 'seq', random: 'rand', expression: 'expr' } as const;
 
 	// ---- the cells: a state's value of an attribute, or the default it shows unset.
@@ -143,8 +145,8 @@
 		return { left: lefts[i], run: cols[i], seconds: s.interval };
 	};
 
-	// ---- the popovers: a cell's value, a row's attribute, a column's state.
-	type Pick = { kind: 'cell'; attr: string; state: string } | { kind: 'attribute'; attr: string } | { kind: 'state'; ids: string[] };
+	// ---- the popovers: a cell's value, a row's attribute.
+	type Pick = { kind: 'cell'; attr: string; state: string } | { kind: 'attribute'; attr: string };
 	let pick = $state<{ what: Pick; anchor: HTMLElement } | null>(null);
 	const show = (what: Pick, e: Event): void => {
 		pick = { what, anchor: (e.currentTarget as HTMLElement).closest('[data-anchor]') ?? (e.currentTarget as HTMLElement) };
@@ -160,8 +162,7 @@
 		if (!w) return null;
 		const gone =
 			(w.kind === 'cell' && (!(w.state in m.states) || !(w.attr in m.attributes))) ||
-			(w.kind === 'attribute' && !(w.attr in m.attributes)) ||
-			(w.kind === 'state' && !w.ids.every((id) => id in m.states));
+			(w.kind === 'attribute' && !(w.attr in m.attributes));
 		return gone ? null : pick;
 	});
 	// And it stays gone: a thing of the same name born later does not bring the popover back.
@@ -245,7 +246,7 @@
 		</div>
 	{:else}
 		<div class="sheet" style={`width: ${SCORE.gutter + total + SCORE.add}px; --gutter: ${SCORE.gutter}px; --add: ${SCORE.add}px`}>
-			<!-- The head: each state's name, beat and decision, its dots, its cog, and its edge. -->
+			<!-- The head: each state's name, beat and decision, its dots, and its edge. -->
 			<div class="line head-line" style={`height: ${SCORE.head}px`}>
 				<div class="gutter head-gutter"><span class="muted">states</span></div>
 				{#each order as state, i (state)}
@@ -254,7 +255,7 @@
 					<div class="head" class:selected={selected.includes(state)} class:lit={lit(state)} class:bold={bold(i)} style={`width: ${cols[i]}px`} data-anchor
 						data-testid={`column-${s.name}`} data-selected={selected.includes(state)}
 						onpointerenter={() => hover.overState(name, state)} onpointerleave={() => hover.clear()}>
-						<button type="button" class="pick" title="Select the state; shift adds it to the selection" data-testid="column-pick" onclick={(e) => pickState(e, state)}>
+						<button type="button" class="pick" title="Select the state, which opens its settings; shift adds it to the selection" data-testid="column-pick" onclick={(e) => pickState(e, state)}>
 							<span class="name">{s.name}</span>
 							<span class="facts">{beat(s)} · {MODE[s.mode]}</span>
 						</button>
@@ -262,10 +263,6 @@
 							{#each heads.filter((h) => h.state === state) as h (h.id)}
 								<span class="dot" class:flying={h.flying} style={`background: ${h.color}`} title={h.p} data-testid="score-dot" data-playhead={h.p} data-flying={h.flying}></span>
 							{/each}
-						</span>
-						<span class="cog head-cog">
-							<button type="button" class="cog-btn" aria-label={`${s.name} settings`} title="How it decides and how often, and its transitions" data-testid="column-settings"
-								onclick={(e) => show({ kind: 'state', ids: cellTargets(state) }, e)}><Icon name="settings" /></button>
 						</span>
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<span class="edge" title="Drag: the state's interval" data-testid="column-edge" onpointerdown={(e) => resizeDown(e, i)}></span>
@@ -305,6 +302,17 @@
 						data-testid="attribute-create" onclick={() => void createAttribute()}><Icon name="plus" /></IconButton>
 				</div>
 			</div>
+			<!-- The settings of the selection: a form per state and per transition, on one grid of rows. -->
+			{#if settled.length + opened.length > 0}
+				<section class="settings thin-scrollbar" style={`width: ${scoreW}px`} data-testid="machine-settings">
+					{#each settled as id (id)}
+						<StateForm {name} {m} {id} />
+					{/each}
+					{#each opened as id (id)}
+						<div class="transition"><TransitionForm {name} {m} {id} titled /></div>
+					{/each}
+				</section>
+			{/if}
 			<!-- The playheads: as wide as the pane, and held in place while the columns scroll. -->
 			<section class="playheads" style={`width: ${scoreW}px`} data-testid="machine-playheads">
 				<header>
@@ -374,10 +382,8 @@
 							onPreview={(x) => targets.forEach((t) => g.previewState(name, t, { envelopes: { [w.attr]: x as number[] } }))} />
 					{/if}
 				{/if}
-			{:else if w.kind === 'attribute'}
-				<AttributeForm {name} attr={w.attr} a={m.attributes[w.attr]} />
 			{:else}
-				<StateForm {name} {m} ids={w.ids} open={subject.open} />
+				<AttributeForm {name} attr={w.attr} a={m.attributes[w.attr]} />
 			{/if}
 		</div>
 	</Popover>
@@ -447,8 +453,8 @@
 	.mono {
 		font-family: var(--font-mono);
 	}
-	/* A column's head: the name over its facts, the dots at its top edge, the cog under the pointer,
-	   and the edge that drags its interval. */
+	/* A column's head: the name over its facts, the dots at its top edge, and the edge that drags
+	   its interval. */
 	.head,
 	.col {
 		position: relative;
@@ -553,9 +559,6 @@
 	.cog-btn:focus-visible {
 		outline: var(--focus-width) solid var(--focus-ink);
 	}
-	/* A column's cog shows always: it is the door to the state's interval and playheads. */
-	.head-cog,
-	.head:hover .cog,
 	.cell:hover .cog,
 	.row-gutter:hover .cog,
 	.cog:focus-within {
@@ -677,6 +680,34 @@
 		font-size: var(--fs-micro);
 		line-height: 1.4;
 		pointer-events: none;
+	}
+	/* The settings: a column per form, as wide as the pane, scrolling on their own. A state's form
+	   takes the six rows as a subgrid, so one setting is level across the columns. */
+	.settings {
+		position: sticky;
+		left: 0;
+		box-sizing: border-box;
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(23rem, 26rem);
+		grid-template-rows: repeat(6, auto);
+		justify-content: start;
+		gap: var(--space-3) 0;
+		padding: var(--space-3) 0;
+		overflow-x: auto;
+		border-top: 1px solid var(--border);
+		user-select: text;
+	}
+	.settings > :global(*) {
+		box-sizing: border-box;
+		padding: 0 var(--space-4);
+	}
+	.settings > :global(* + *) {
+		border-left: 1px solid var(--border);
+	}
+	.transition {
+		grid-row: 1 / -1;
+		min-width: 0;
 	}
 	.playheads {
 		position: sticky;

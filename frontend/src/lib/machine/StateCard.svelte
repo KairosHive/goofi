@@ -1,15 +1,15 @@
-<!-- A state's box on the machine canvas: its name, and one line that sums up how it decides. Its
-     settings are the score's. Its border band is the one connection handle, so a drag from the
+<!-- A state's box on the machine canvas: its name, a flag per playhead that starts in it, what it
+     sets, and its facts as icons. Its settings are the score's. Its border band is the one connection handle, so a drag from the
      edge draws a transition and a drag from the name moves the box. The pointer on it lights its
      column in the score, and the score's column lights it. Its menu wires a selected group. -->
 <script lang="ts">
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { createLongPress, type MenuItem } from 'panelty';
-	import { ContextMenu } from '$lib/ui';
+	import { ContextMenu, Icon } from '$lib/ui';
 	import { graph } from '$lib/stores/graph.svelte';
 	import { selection } from '$lib/stores/selection.svelte';
 	import { machineHover } from './hover.svelte';
-	import { DECISIONS, allToAll, byPosition, chained, connect, machineOp, outgoing, removeStates } from './model';
+	import { DECISIONS, allToAll, beat, byPosition, chained, connect, machineOp, outgoing, removeStates } from './model';
 	import { CARD_H, CARD_W, dotColor } from './layout';
 
 	let { id, data }: NodeProps = $props();
@@ -21,9 +21,9 @@
 	const m = $derived(g.machines[machine]);
 	const s = $derived(m?.states[id]);
 	const out = $derived(m ? outgoing(m, id).length : 0);
-	const mode = $derived(DECISIONS.find((d) => d.id === s?.mode)?.label ?? '');
+	const mode = $derived(DECISIONS.find((d) => d.id === s?.mode));
+	const starts = $derived(Object.values(m?.playheads ?? {}).map((p, i) => ({ ...p, color: dotColor(p.color, i) })).filter((p) => p.start === id));
 	const set = $derived(Object.keys(s?.values ?? {}).map((a) => m.attributes[a]?.name ?? a));
-	const beat = $derived(s ? (s.interval_expression ? 'ƒ' : s.interval < 0 ? 'no beat' : `${s.interval.toFixed(2)}s`) : '');
 
 	let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
 	/** The menu: a selected group of two or more wires itself in a pattern; any box deletes. */
@@ -84,6 +84,9 @@
 		<div class="main">
 			<div class="title">
 				<span class="name" data-testid="state-card-name">{s?.name}</span>
+				{#each starts as p (p.name)}
+					<span class="start" style={`color: ${p.color}`} title={`${p.name} starts here`} data-testid="state-card-start" data-playhead={p.name}><Icon name="flag" /></span>
+				{/each}
 			</div>
 			<!-- What the state sets, by name, in the room under the name; the rest is an ellipsis. -->
 			{#if set.length > 0}
@@ -93,13 +96,12 @@
 			{/if}
 		</div>
 		{#if s}
-			<!-- The facts, stacked at the end: how it decides and how often, what it sets, the ways out.
-			     Shown under the pointer and on the selected box. -->
-			<div class="facts" data-testid="state-card-summary" title="How it decides, every interval; what it sets; the transitions out">
-				<span>{mode}</span>
-				<span>{beat}</span>
-				<span class="muted">{set.length} set</span>
-				<span class="muted">{out} out</span>
+			<!-- The facts, stacked at the end: how it decides and how often, what it sets, the ways out. -->
+			<div class="facts" data-testid="state-card-summary">
+				<span title={mode?.title} data-fact="mode"><Icon name={mode?.icon ?? 'square-dashed'} />{mode?.label}</span>
+				<span title="The interval between its decisions" data-fact="interval"><Icon name="timer" />{beat(s)}</span>
+				<span class="muted" title="The attributes it sets" data-fact="set"><Icon name="sliders-horizontal" />{set.length}</span>
+				<span class="muted" title="The transitions out of it" data-fact="out"><Icon name="arrow-up-right" />{out}</span>
 			</div>
 		{/if}
 	</div>
@@ -186,7 +188,7 @@
 	.attr + .attr::before {
 		content: ' ';
 	}
-	/* The facts stand at the end, centred, and show only under the pointer or on the selected box. */
+	/* The facts stand at the end, centred: an icon, then its value. */
 	.facts {
 		flex: 0 0 auto;
 		display: flex;
@@ -199,12 +201,15 @@
 		font-variant-numeric: tabular-nums;
 		line-height: 1.25;
 		white-space: nowrap;
-		opacity: 0;
-		transition: opacity var(--dur-fast) var(--ease);
 	}
-	.card:hover .facts,
-	:global(.svelte-flow__node.selected) .facts {
-		opacity: 1;
+	.facts > span {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+	.start {
+		display: flex;
+		flex: 0 0 auto;
 	}
 	.name {
 		flex: 1;
