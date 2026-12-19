@@ -1,7 +1,6 @@
 //! The audio engine under the external clock: one session, every action through the op
 //! vocabulary, every probe the interleaved output a device would receive.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goofi_tests::{drive, ep, f32s, hex, j, shape, FirstVar, Goofi, Uid};
@@ -394,38 +393,8 @@ fn a_patch_sounds_under_the_external_clock() {
 
     // Step: a `.vst3` bundle in the workspace is a node, scanned in a child process: its buses
     // are ports, its parameters and its event input are params, and it sounds.
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vst3");
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let nested = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").expect("the harness names the nested target"));
-    let built = |features: &str| -> PathBuf {
-        let mut cmd = std::process::Command::new(&cargo);
-        cmd.arg("build").arg("--manifest-path").arg(fixture.join("Cargo.toml"));
-        if !features.is_empty() {
-            cmd.arg("--features").arg(features);
-        }
-        let out = cmd.output().expect("cargo runs");
-        assert!(out.status.success(), "the fixture plugin builds: {}", String::from_utf8_lossy(&out.stderr));
-        let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
-        nested.join("debug").join(format!("{prefix}goofi_vst3_fixture{suffix}"))
-    };
     // The load above swapped the mount, so the live workspace is asked for again.
-    let dir = g.state.mount().join("nodes_audio");
-    let bundled = |name: &str, artifact: PathBuf| {
-        let arch = std::env::consts::ARCH;
-        let (folder, file) = if cfg!(target_os = "macos") {
-            ("MacOS".to_string(), name.to_string())
-        } else if cfg!(windows) {
-            (format!("{arch}-win"), format!("{name}.vst3"))
-        } else {
-            (format!("{arch}-linux"), format!("{name}.so"))
-        };
-        let into = dir.join(format!("{name}.vst3")).join("Contents").join(folder);
-        std::fs::create_dir_all(&into).unwrap();
-        let binary = into.join(file);
-        std::fs::copy(&artifact, &binary).unwrap();
-        binary
-    };
-    bundled("GoofiFixture", built(""));
+    goofi_tests::vst3_fixture(&g.state.mount().join("nodes_audio"));
     // Two audio classes in the one bundle: an effect, and a synth whose subcategories say so.
     assert_eq!(g.call("library refresh", j!({}))["added"], j!(["audio:GoofiFixture", "audio:GoofiSynth"]));
     let plug = g.add("GoofiFixture");

@@ -6,13 +6,13 @@ import EmptyPanel from './EmptyPanel.svelte';
 import NodeEditorPanel from './NodeEditorPanel.svelte';
 import InspectorPanel from './InspectorPanel.svelte';
 import ViewerPanel from './ViewerPanel.svelte';
-import ConsolePanel from './ConsolePanel.svelte';
+import ConsolePanel from './HostConsolePanel.svelte';
 import VariablesPanel from './VariablesPanel.svelte';
 import ControlPanel from './ControlPanel.svelte';
 import MachinePanel from './MachinePanel.svelte';
 import TimelinePanel from './TimelinePanel.svelte';
-import AgentPanel from './AgentPanel.svelte';
-import RecorderPanel from './RecorderPanel.svelte';
+import AgentPanel from './HostAgentPanel.svelte';
+import RecorderPanel from './HostRecorderPanel.svelte';
 
 const components: Record<PanelTypeId, Component<PanelProps>> = {
 	empty: EmptyPanel,

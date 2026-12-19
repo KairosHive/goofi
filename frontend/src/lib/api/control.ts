@@ -1,5 +1,6 @@
 /** Control-plane WebSocket client: typed RPC and event subscription over `/control`. */
 import type { LogBatch } from '$lib/stores/console.svelte';
+import { door, type GuestInfo } from '$lib/stores/door.svelte';
 import type { ParamDescriptor } from '$lib/api/types';
 import type { OpName } from '$lib/api/ops';
 import type { TAGS } from '$lib/api/vocab';
@@ -142,6 +143,8 @@ export interface GraphSnapshot {
 	viewpoint?: unknown;
 	/** The spawned agent harnesses and the installed ones. */
 	harnesses?: HarnessRoster;
+	/** Present on the guest door alone: who this tab is, and what it may send. */
+	guest?: GuestInfo;
 }
 
 /** One autosave a goofi that did not shut down cleanly left behind, as `session recoverable`
@@ -357,6 +360,9 @@ export class ControlClient implements Control {
 		}
 		if ('event' in obj && typeof obj.event === 'string') {
 			if (obj.event === 'hello') this._checkProtocol(obj.payload);
+			if (obj.event === 'hello' || obj.event === 'graph_replaced') {
+				door.adopt((obj.payload as { guest?: GuestInfo } | undefined)?.guest);
+			}
 			for (const h of this.handlers) {
 				try {
 					h(msg as ControlEvent);
@@ -413,6 +419,10 @@ export class ControlClient implements Control {
 	}
 
 	call<T = unknown>(op: OpName, payload: Record<string, unknown> = {}, step?: Step): Promise<T> {
+		// What the guest door would refuse is never sent: a viewer's gesture moves nothing anywhere.
+		if (!door.allows(op)) {
+			return Promise.reject(new Error(`\`${op}\` is the host's: this share lets you ${door.role === 'viewer' ? 'watch' : 'edit the patch'}`));
+		}
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
 			return Promise.reject(new Error('control socket not connected'));
 		}
@@ -427,6 +437,7 @@ export class ControlClient implements Control {
 		});
 	}
 	preview(key: string, op: OpName, payload: Record<string, unknown>): void {
+		if (!door.allows(op)) return;
 		this.previews.set(key, { op, payload });
 		if (this.previewFrame) return;
 		this.previewFrame = requestAnimationFrame(() => this.flushPreviews());

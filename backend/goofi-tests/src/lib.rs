@@ -167,6 +167,32 @@ pub fn walled_home() {
     });
 }
 
+/// Build the fixture VST3 plugin and lay it into `dir` as the bundle `GoofiFixture.vst3`: two
+/// audio classes, an effect `GoofiFixture` and a synth `GoofiSynth`. Answers the binary.
+pub fn vst3_fixture(dir: &Path) -> PathBuf {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vst3");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let nested = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").expect("the harness names the nested target"));
+    let out = std::process::Command::new(&cargo).arg("build").arg("--manifest-path").arg(fixture.join("Cargo.toml")).output().expect("cargo runs");
+    assert!(out.status.success(), "the fixture plugin builds: {}", String::from_utf8_lossy(&out.stderr));
+    let (prefix, suffix) = (std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    let artifact = nested.join("debug").join(format!("{prefix}goofi_vst3_fixture{suffix}"));
+    let name = "GoofiFixture";
+    let arch = std::env::consts::ARCH;
+    let (folder, file) = if cfg!(target_os = "macos") {
+        ("MacOS".to_string(), name.to_string())
+    } else if cfg!(windows) {
+        (format!("{arch}-win"), format!("{name}.vst3"))
+    } else {
+        (format!("{arch}-linux"), format!("{name}.so"))
+    };
+    let into = dir.join(format!("{name}.vst3")).join("Contents").join(folder);
+    std::fs::create_dir_all(&into).unwrap();
+    let binary = into.join(file);
+    std::fs::copy(&artifact, &binary).unwrap();
+    binary
+}
+
 /// Held by a situation that holds or counts SESSIONS of its own — a second record on the
 /// machine, a killed child's — so two of them never see each other's records: the mutex holds
 /// off this process's, the file's lock another test process's, as the sessions' base is the machine's.
@@ -428,10 +454,9 @@ impl Goofi {
         let addr = listener.local_addr().unwrap();
         // As the CLI does: `local_url` derives from the address actually bound.
         self.state.set_bound(addr);
-        let served = self.state.clone();
-        tokio::spawn(async move {
-            goofi_bridge::serve_app(listener, served, spa, dev_routes).await.unwrap()
-        });
+        // Called here and awaited there: what the call hands over is in place when this returns.
+        let served = goofi_bridge::serve_app(listener, self.state.clone(), spa, dev_routes);
+        tokio::spawn(async move { served.await.unwrap() });
         format!("ws://{addr}")
     }
 
@@ -691,6 +716,11 @@ impl Client {
 
     pub async fn connect_as(base: &str, actor: &str) -> (Client, Value) {
         let (ws, _) = tokio_tungstenite::connect_async(format!("{base}/control")).await.unwrap();
+        Client::over(ws, actor).await
+    }
+
+    /// A client over a socket already open — one a test opened with headers of its own.
+    pub async fn over(ws: Ws, actor: &str) -> (Client, Value) {
         let mut c = Client { ws, next_id: 1, actor: actor.into(), doc: Replica { state: json!({ "nodes": {} }), version: 0 }, skipped: Default::default() };
         let hello = c.text().await;
         (c, hello["payload"].clone())
@@ -969,6 +999,24 @@ pub async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
     while !f() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}; {}", said());
         tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Open a WebSocket at `url` with extra request headers — a guest's cookie, a browser's
+/// `Origin` — answering the socket, or the HTTP status the handshake was refused with.
+pub async fn ws_with(url: &str, headers: &[(&str, &str)]) -> Result<Ws, u16> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = url.into_client_request().expect("a websocket url");
+    for (k, v) in headers {
+        req.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()).expect("a header name"),
+            v.parse().expect("a header value"),
+        );
+    }
+    match timed(WAIT, tokio_tungstenite::connect_async(req)).await.expect("the handshake answered") {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(res)) => Err(res.status().as_u16()),
+        Err(e) => panic!("the handshake failed below HTTP: {e}"),
     }
 }
 

@@ -1365,6 +1365,10 @@ impl Engine for AudioEngine {
     }
 
     /// A plugin has one, where a window can be opened at all.
+    fn hosts_plugin(&self, type_name: &str) -> bool {
+        self.classes.get(type_name).is_some_and(|c| c.plugin.is_some())
+    }
+
     fn has_editor(&self, type_name: &str) -> bool {
         self.ui.is_some() && self.classes.get(type_name).is_some_and(|c| c.plugin.is_some())
     }

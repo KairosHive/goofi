@@ -81,21 +81,30 @@ impl ReadOp for OpComplete {
 
 impl EffectOp for Undo {
     fn run(state: &AppState, _: NoArgs, caller: &Caller) -> Result<Value, String> {
-        flip(state, caller, History::undo)
+        flip(state, caller, true)
     }
 }
 
 impl EffectOp for Redo {
     fn run(state: &AppState, _: NoArgs, caller: &Caller) -> Result<Value, String> {
-        flip(state, caller, History::redo)
+        flip(state, caller, false)
     }
 }
 
 /// A flip's reply and tail. Only a flip that CHANGED something raises the dot: an empty stack
 /// is not an edit. The reply carries the flipped entry's context and the labels now on top, and
 /// every client hears the labels.
-fn flip(state: &AppState, caller: &Caller, f: fn(&mut History, &mut Graph, &str) -> Flip) -> Result<Value, String> {
+fn flip(state: &AppState, caller: &Caller, back: bool) -> Result<Value, String> {
     let mut tx = Txn::begin(state, caller, false, false);
+    // One history, shared: a guest takes back or puts back its own step, never another's.
+    if caller.door.guest().is_some() {
+        if let Some(whose) = tx.history.next_actor(back).filter(|a| *a != caller.actor) {
+            let what = if back { "undo" } else { "redo" };
+            let whose = if whose.starts_with("guest-") { "another guest's" } else { "the host's" };
+            return Err(format!("a guest cannot {what} {whose} step: the next one on the shared history is theirs"));
+        }
+    }
+    let f: fn(&mut History, &mut Graph, &str) -> Flip = if back { History::undo } else { History::redo };
     let flip = f(&mut tx.history, &mut tx.g, &caller.actor);
     let (undo, redo) = tx.history.labels();
     let result = json!({ "changed": flip.changed, "context": flip.context, "undo": undo, "redo": redo });
@@ -118,6 +127,10 @@ impl EffectOp for Compound {
         for (i, step) in steps.iter().enumerate() {
             let name = step.get("op").and_then(|v| v.as_str()).unwrap_or_default();
             let op = state.find_op(name).ok_or_else(|| format!("step {i}: unknown op `{name}`"))?;
+            // A guest's batch is asked, step by step, what each op alone is asked.
+            if let Some(g) = caller.door.guest() {
+                crate::share::admit_op(name, g).map_err(|e| format!("step {i}: {e}"))?;
+            }
             if state.plugins.has_hooks(name) {
                 return Err(format!("`{name}` uses a plugin and must run alone"));
             }
@@ -139,6 +152,7 @@ impl EffectOp for Compound {
                 Err(e) => return Err(format!("step {i} `{}` was refused: {e}", op.name)),
             }
         }
+        tx.admit()?;
         tx.commit();
         // The steps' own replies, in order — a BARE list, the shape every batch door answers.
         Ok(Value::Array(results))

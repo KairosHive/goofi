@@ -16,7 +16,9 @@ mod drawing;
 mod fsbrowse;
 mod inspect;
 mod mcp;
-mod listen;
+pub(crate) mod listen;
+pub(crate) mod guest;
+pub mod reach;
 pub mod machines;
 pub mod midi;
 pub mod ops;
@@ -24,6 +26,7 @@ pub mod plugins;
 mod origin;
 mod patchfile;
 pub mod presence;
+pub mod share;
 mod record;
 pub mod reducer;
 pub mod schemas;
@@ -71,11 +74,19 @@ pub struct Caller {
     pub label: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
+    /// The door the call came through: the server's to set, from the listener that took it.
+    #[serde(skip)]
+    pub door: share::Door,
 }
 
 impl Caller {
     pub fn new(actor: &str) -> Caller {
         Caller { actor: actor.to_string(), ..Caller::default() }
+    }
+
+    /// A guest's call: the actor is the guest's own, whatever the request named.
+    pub fn guest(guest: share::Guest) -> Caller {
+        Caller { actor: guest.actor(), door: share::Door::Guest(guest), ..Caller::default() }
     }
 }
 
@@ -167,6 +178,8 @@ pub struct AppState {
     pub agents: Arc<goofi_agent::Agents>,
     /// The browsers in the patch right now, and where their pointers are.
     pub presence: Arc<Mutex<presence::Presence>>,
+    /// The guest door, when the host opened one.
+    pub share: share::Shared,
     /// The one recorder every engine's armed streams queue to. Whether it runs is RUNTIME —
     /// `record status` and the `record_changed` event carry it, never the document.
     pub recorder: Arc<goofi_record::Recorder>,
@@ -264,6 +277,7 @@ impl AppState {
             bound: Arc::new(Mutex::new(([127, 0, 0, 1], 8000).into())),
             agents: Arc::new(goofi_agent::Agents::of(hub.id())),
             presence: Arc::new(Mutex::new(presence::Presence::default())),
+            share: Arc::default(),
             recorder,
             stopping: Arc::new(goofi_transport::Halt::default()),
             scope: Arc::new(goofi_supervisor::scope::Scope::default()),
@@ -486,7 +500,7 @@ fn routes(state: AppState) -> Router {
         .route(
             "/control",
             any(|ws: WebSocketUpgrade, State(state): State<AppState>| async {
-                ws.on_upgrade(move |socket| handle_control(socket, state))
+                ws.on_upgrade(move |socket| handle_control(socket, state, share::Door::Host, share::Ending::never()))
             }),
         )
         // One node's evaluated params, at a readout's pace — opened by whatever is DISPLAYING them.
@@ -502,7 +516,7 @@ fn routes(state: AppState) -> Router {
         .route(
             "/presence",
             any(|ws: WebSocketUpgrade, State(state): State<AppState>| async {
-                ws.on_upgrade(move |socket| async move { presence::handle(socket, &state.presence).await })
+                ws.on_upgrade(move |socket| async move { presence::handle(socket, &state.presence, None, share::Ending::never()).await })
             }),
         )
         // The browser device's mix, as Opus or as PCM.
@@ -521,7 +535,7 @@ fn routes(state: AppState) -> Router {
             any(|Path((node, slot)): Path<(String, String)>,
                  ws: WebSocketUpgrade,
                  State(state): State<AppState>| async {
-                ws.on_upgrade(move |socket| handle_data(socket, state, node, slot))
+                ws.on_upgrade(move |socket| handle_data(socket, state, node, slot, share::Ending::never()))
             }),
         )
         .with_state(state.clone())
@@ -838,7 +852,7 @@ pub fn app(state: AppState, spa: Spa, dev_routes: bool) -> Router {
 
 /// One embedded file, or the page itself for anything else: the client router owns every route
 /// under `/`, so an unknown path is one of ITS routes and not a 404.
-async fn serve_spa_file(spa: Spa, uri: axum::http::Uri, headers: axum::http::HeaderMap, dev_routes: bool) -> Response {
+pub(crate) async fn serve_spa_file(spa: Spa, uri: axum::http::Uri, headers: axum::http::HeaderMap, dev_routes: bool) -> Response {
     use axum::http::{header, HeaderValue};
     // The client router owns unknown paths, so withholding a dev route means refusing it HERE —
     // handing back the page would let the router mount it anyway.
@@ -909,18 +923,54 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
-pub async fn serve_app(
+pub fn serve_app(
     listener: tokio::net::TcpListener,
     state: AppState,
     spa: Spa,
     dev_routes: bool,
-) -> std::io::Result<()> {
-    // Every reply and delta goes out at once: a frame held back for a delayed ACK is lag.
-    use axum::serve::ListenerExt;
-    let listener = listener.tap_io(|tcp| {
-        let _ = tcp.set_nodelay(true);
-    });
-    axum::serve(listener, app(state, spa, dev_routes)).await
+) -> impl std::future::Future<Output = std::io::Result<()>> {
+    // The guest door serves the same app, when the host opens one: handed over at the call, not at
+    // the first poll, so a share opened next cannot find it missing.
+    state.share.set_spa(spa);
+    async move {
+        // Every reply and delta goes out at once: a frame held back for a delayed ACK is lag.
+        use axum::serve::ListenerExt;
+        let listener = listener.tap_io(|tcp| {
+            let _ = tcp.set_nodelay(true);
+        });
+        axum::serve(listener, app(state, spa, dev_routes)).await
+    }
+}
+
+/// The content security policy a page is served under: scripts only from this origin and the
+/// app's own inline bootstrap, by hash; sockets only back to `origin`; never framed.
+pub(crate) fn csp(spa: Spa, origin: Option<&str>) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    let page = spa.iter().find(|(p, _, _)| *p == "index.html").map(|(_, body, _)| String::from_utf8_lossy(body)).unwrap_or_default();
+    let mut scripts = String::new();
+    let mut rest = &*page;
+    // Each inline `<script>` body, hashed as the browser hashes it: its exact text.
+    while let Some(open) = rest.find("<script>") {
+        let body = &rest[open + "<script>".len()..];
+        let Some(close) = body.find("</script>") else { break };
+        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&body.as_bytes()[..close]));
+        scripts.push_str(&format!(" 'sha256-{hash}'"));
+        rest = &body[close..];
+    }
+    let sockets = origin
+        .map(|o| match (o.strip_prefix("https://"), o.strip_prefix("http://")) {
+            (Some(host), _) => format!(" wss://{host}"),
+            (None, Some(host)) => format!(" ws://{host}"),
+            _ => String::new(),
+        })
+        .unwrap_or_default();
+    format!(
+        "default-src 'none'; script-src 'self'{scripts} 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; worker-src 'self' blob:; \
+         connect-src 'self'{sockets}; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; \
+         base-uri 'none'; form-action 'none'; object-src 'none'"
+    )
 }
 
 include!(concat!(env!("OUT_DIR"), "/shipped.rs"));
@@ -1182,7 +1232,7 @@ fn unfinished(e: tokio::task::JoinError) -> String {
 
 /// Seed (or re-seed) a control socket: the hello snapshot, then the whole document; false when a
 /// send fails. The filesystem reads happen BEFORE the graph lock, which the status drain waits on.
-async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, state: &AppState) -> bool {
+async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, state: &AppState, door: share::Door) -> bool {
     let unsaved = state.is_dirty();
     let saved_at = state.save_path();
     let roster = ops::host::roster(&state.agents, goofi_agent::Agents::offered());
@@ -1193,6 +1243,9 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
         snap["node_types"] = schemas::catalog_types(&g, schemas::Detail::Palette);
         // The history outlives every socket: a reload finds the undo where it left it.
         snap["history"] = state.history_labels();
+        if let Some(guest) = door.guest() {
+            guest::redact_hello(&mut snap, guest);
+        }
         Event::Hello(snap).text()
     };
     let doc = {
@@ -1208,16 +1261,18 @@ const LOG_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 /// The most requests one control socket holds behind the op in flight; one more is refused.
 const QUEUE: usize = 1024;
 
-async fn handle_control(socket: WebSocket, state: AppState) {
+pub(crate) async fn handle_control(socket: WebSocket, state: AppState, door: share::Door, mut ending: share::Ending) {
     let (mut tx, mut rx) = socket.split();
 
     // Subscribe BEFORE snapshotting the document: in the other order a peer's edit lands in
     // neither, and the replica desyncs silently. A re-delivery is read as stale and skipped.
     let mut events = state.events.subscribe();
 
-    if !seed(&mut tx, &state).await {
+    if !seed(&mut tx, &state, door).await {
         return;
     }
+    // The host's log is the host's: a guest is sent none of it.
+    let guest = door.guest();
 
     // The log so far, then a batch per push; nothing ticks for one.
     let mut logged = logged().subscribe();
@@ -1236,7 +1291,7 @@ async fn handle_control(socket: WebSocket, state: AppState) {
             }
         }
     };
-    if let Some(logs) = send_logs(&mut log_cursor) {
+    if let Some(logs) = send_logs(&mut log_cursor).filter(|_| guest.is_none()) {
         if tx.send(Message::Text(logs.into())).await.is_err() {
             return;
         }
@@ -1260,7 +1315,8 @@ async fn handle_control(socket: WebSocket, state: AppState) {
             }
         }
         tokio::select! {
-            pushed = logged.changed(), if !log_owed => {
+            _ = ending.wait() => break,
+            pushed = logged.changed(), if !log_owed && guest.is_none() => {
                 if pushed.is_err() {
                     break;
                 }
@@ -1295,6 +1351,19 @@ async fn handle_control(socket: WebSocket, state: AppState) {
                     // caller waits on the reply that carries its id.
                     let req = serde_json::from_str::<Request>(&t).map_err(|e| format!("not a request: {e}"));
                     let req = req.and_then(|r| if queue.len() < QUEUE { Ok(r) } else { Err(format!("`{}` is refused: {QUEUE} requests wait on this socket", r.op)) });
+                    // A guest's call is the guest's, whatever the request names: its door and its
+                    // actor are the server's to set.
+                    let req = req.and_then(|mut r| {
+                        if let Some(g) = guest {
+                            r.caller.actor = g.actor();
+                            r.caller.door = share::Door::Guest(g);
+                            guest::tidy_caller(&r.op, &r.caller)?;
+                            if !state.share.spend_op(g.id) {
+                                return Err(format!("`{}` is refused: a guest sends at most {} ops a second", r.op, share::GUEST_OPS));
+                            }
+                        }
+                        Ok(r)
+                    });
                     match req {
                         Ok(req) => {
                             if !req.caller.actor.is_empty() {
@@ -1322,14 +1391,21 @@ async fn handle_control(socket: WebSocket, state: AppState) {
             },
             broadcasted = events.recv() => match broadcasted {
                 Ok(e) => {
-                    if tx.send(Message::Text(e)).await.is_err() {
-                        break;
+                    // A guest is sent what the patch is, never what the host's machine is.
+                    let e = match guest {
+                        None => Some(e),
+                        Some(g) => guest::event_for(&state, g, e),
+                    };
+                    if let Some(e) = e {
+                        if tx.send(Message::Text(e)).await.is_err() {
+                            break;
+                        }
                     }
                 }
                 // Lagged past the shared ring, so both halves are re-seeded exactly as a fresh
                 // connection seeds them.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if !seed(&mut tx, &state).await {
+                    if !seed(&mut tx, &state, door).await {
                         break;
                     }
                 }
@@ -1428,6 +1504,11 @@ impl AppState {
         self.call_as(op, payload, &Caller::new(actor), true)
     }
 
+    /// Run one op as `caller`: a guest's call, as the guest door makes it.
+    pub fn call_with(&self, op: &str, payload: Value, caller: &Caller) -> Result<Value, String> {
+        self.call_as(op, payload, caller, false)
+    }
+
     /// What the next undo and redo would take back — what the hello carries.
     pub fn history_labels(&self) -> Value {
         let (undo, redo) = self.history.lock().labels();
@@ -1439,6 +1520,10 @@ impl AppState {
         let Some(spec) = self.find_op(op) else {
             return Err(format!("unknown op `{op}`"));
         };
+        // The guest door's first question, before a plugin or the op sees the payload.
+        if let Some(g) = caller.door.guest() {
+            share::admit_op(op, g)?;
+        }
         if preview && !spec.handler.is_write() {
             return Err(format!("`{op}` cannot be previewed: only an undoable write can"));
         }
@@ -1456,6 +1541,8 @@ impl AppState {
                 if preview && result.is_ok() && !tx.keyed() {
                     return Err(format!("`{op}` cannot be previewed: only a drag's write can"));
                 }
+                // A guest's write is held to what a guest may do before anything settles from it.
+                let result = result.and_then(|r| tx.admit().map(|()| r));
                 if result.is_ok() {
                     tx.commit();
                 }
@@ -1863,7 +1950,7 @@ impl PeerLiveness {
 
 /// `/params/{node}`: one node's evaluated params and errors, RESTATED each [`LIVE_PERIOD`], per
 /// connection. The control plane carries the same pairs, so a lost frame needs no recovery.
-async fn handle_params(socket: WebSocket, state: AppState, node: String) {
+pub(crate) async fn handle_params(socket: WebSocket, state: AppState, node: String) {
     let (mut tx, mut rx) = socket.split();
     let Some(uid) = Uid::from_hex(&node) else {
         farewell(tx, rx, 4004, "bad node uid").await;
@@ -1896,7 +1983,7 @@ async fn handle_params(socket: WebSocket, state: AppState, node: String) {
     farewell(tx, rx, 1000, "").await;
 }
 
-async fn handle_data(socket: WebSocket, state: AppState, node: String, slot: String) {
+pub(crate) async fn handle_data(socket: WebSocket, state: AppState, node: String, slot: String, mut ending: share::Ending) {
     let (mut tx, mut rx) = socket.split();
 
     // `variables` is the patch's own producer, its slots the variables by name.
@@ -1941,6 +2028,7 @@ async fn handle_data(socket: WebSocket, state: AppState, node: String, slot: Str
     loop {
         let mut recheck = false;
         tokio::select! {
+            _ = ending.wait() => break,
             frame = next_frame(&mut frames) => match frame {
                 Ok(bytes) => {
                     // Giving up on a frame is NOT a liveness signal in either direction: only the

@@ -431,6 +431,28 @@ fn param_change(
     Ok((value, Some(state)))
 }
 
+/// Where an expression text sits, which says how its references are spelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExprSite {
+    Param,
+    Variable,
+    Machine,
+    Track,
+}
+
+impl ExprSite {
+    /// The text with every reference it makes replaced by a numbered placeholder, in order: what
+    /// stays the same when a rename rewrites the names it reads. A text that does not parse is its
+    /// own skeleton.
+    pub fn skeleton(self, text: &str) -> String {
+        let rewritten = match self {
+            ExprSite::Machine => expr_rewrite::rewrite_machine(text),
+            _ => expr_rewrite::rewrite(text),
+        };
+        rewritten.map(|(r, _)| r).unwrap_or_else(|_| text.to_string())
+    }
+}
+
 /// The active source of a param's value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
@@ -1346,6 +1368,13 @@ impl Graph {
     }
 
     /// Whether a node of `engine`'s `type_name` has an editor window of its own.
+    /// Whether the qualified type `ty` hosts a plugin binary its engine found (see
+    /// [`goofi_core::node::Engine::hosts_plugin`]).
+    pub fn hosts_plugin(&self, ty: &str) -> bool {
+        let Some((engine, bare)) = ty.split_once(':') else { return false };
+        self.engine(engine).is_some_and(|e| e.hosts_plugin(ty) || e.hosts_plugin(bare))
+    }
+
     pub fn type_has_editor(&self, engine: &str, type_name: &str) -> bool {
         self.engine(engine).is_some_and(|e| e.has_editor(type_name))
     }
@@ -3008,6 +3037,28 @@ impl Graph {
         let key = ParamKey::new(group, name);
         let state = self.leaf(uid)?.sources.get(&key)?;
         Some(SourceInfo { state: state.clone(), error: self.source_error(uid, &key) })
+    }
+
+    /// Every expression text the patch holds, by where it sits: a param's, armed or only retained
+    /// (a constant mode keeps its text, and a mode flip arms it again), a variable's, every text a
+    /// machine holds whatever its decision mode, and a track's input. What the guest door counts.
+    pub fn expression_texts(&self) -> Vec<(ExprSite, String)> {
+        let mut out = Vec::new();
+        for (_, leaf) in self.leaves() {
+            out.extend(leaf.sources.values().map(|s| (ExprSite::Param, s.expression.clone())));
+        }
+        out.extend(self.variables().entries().filter_map(|(_, v)| v.expression.clone()).map(|e| (ExprSite::Variable, e)));
+        for m in self.machines().values() {
+            for st in m.states.values() {
+                out.push((ExprSite::Machine, st.expression.clone()));
+                out.push((ExprSite::Machine, st.interval_expression.clone()));
+                out.extend(st.value_expressions.values().map(|e| (ExprSite::Machine, e.clone())));
+            }
+            out.extend(m.transitions.values().map(|t| (ExprSite::Machine, t.condition.clone())));
+        }
+        out.extend(self.timeline().values().map(|t| (ExprSite::Track, t.input.clone())));
+        out.retain(|(_, e)| !e.trim().is_empty());
+        out
     }
 
     /// One param's error: the bind the graph refused, or the node's own last evaluation failure.

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { door } from '$lib/stores/door.svelte';
 	import { pluginHeaders, activateHeader, headerInert } from '$lib/plugins/runtime.svelte';
 	import { graph } from '$lib/stores/graph.svelte';
 	import { history } from '$lib/stores/history.svelte';
@@ -301,9 +302,9 @@
 			});
 		}
 		for (const s of steps) if (isSpilled(s.id)) items.push({ label: s.label, icon: s.icon, disabled: !s.can, action: s.run });
-		if (isSpilled('topbar-save')) items.push({ label: 'Save', icon: 'save', action: onSave });
-		if (isSpilled('topbar-save-caret')) items.push(...saveOptions());
-		if (isSpilled('topbar-load')) items.push({ label: 'Load…', icon: 'folder-open', action: onLoad });
+		if (!door.guest && isSpilled('topbar-save')) items.push({ label: 'Save', icon: 'save', action: onSave });
+		if (!door.guest && isSpilled('topbar-save-caret')) items.push(...saveOptions());
+		if (!door.guest && isSpilled('topbar-load')) items.push({ label: 'Load…', icon: 'folder-open', action: onLoad });
 		return items;
 	}
 
@@ -390,7 +391,7 @@
 				title="Paints per second: how often the page draws a new batch of frames, whatever the stream count. Streams served together paint together, so this reads the viewer cap at rest."
 				data-testid="topbar-hud">{p.rate.toFixed(0)} fps</span
 			>
-			{#if g.savePath || g.unsavedChanges}
+			{#if !door.guest && (g.savePath || g.unsavedChanges)}
 				<span
 					class="info path"
 					class:spilled={isSpilled('topbar-path')}
@@ -411,6 +412,8 @@
 					onclick={s.run}><Icon name={s.icon} /></IconButton
 				>
 			{/each}
+			<!-- Saving and loading write and read the host's disk: a guest of a share does neither. -->
+			{#if !door.guest}
 			<!-- `.no-caret` restores Save's right-hand corners once the caret has spilled. -->
 			<div class="split" class:spilled={isSpilled('topbar-save')} class:no-caret={isSpilled('topbar-save-caret')}>
 				<IconButton
@@ -435,6 +438,7 @@
 				label="Load…"
 				onclick={onLoad}><Icon name="folder-open" /></IconButton
 			>
+			{/if}
 		</div>
 		<!-- Resident at every width; its accent is multi-select mode's always-visible tell. -->
 		<IconButton

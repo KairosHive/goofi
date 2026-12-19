@@ -33,6 +33,15 @@ pub(crate) fn taken(state: &AppState, g: &mut goofi_graph::Graph, mount: &std::p
     Ok((g.serialize(), crate::bundled_custom(state, g)))
 }
 
+/// Pack the open patch into `path` as a save packs it, without making `path` the patch's home or
+/// touching its unsaved mark: a copy to go back to.
+pub(crate) fn pack_to(state: &AppState, path: &std::path::Path) -> Result<(), String> {
+    let held = state.hold_mount().ok_or("the session has no workspace")?;
+    let mount = held.path();
+    let (manifest, extra) = taken(state, &mut state.graph.lock(), &mount)?;
+    goofi_graph::archive::write_gfi(path, &manifest, &mount, &extra)
+}
+
 /// Pack the open patch, its mount held through the zip so a load meanwhile cannot delete it.
 fn pack(state: &AppState) -> Result<Vec<u8>, String> {
     let held = state.hold_mount().ok_or("the session has no workspace")?;

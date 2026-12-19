@@ -27,6 +27,8 @@ pub struct Txn<'a> {
     preview: bool,
     /// What the write steps say they did; the history entry names one, or counts several.
     labels: Vec<String>,
+    /// A guest's write: what it is held to when it ends.
+    guest: Option<crate::guest::Baseline>,
 }
 
 impl<'a> Txn<'a> {
@@ -36,7 +38,18 @@ impl<'a> Txn<'a> {
         let g = state.graph.lock();
         let history = state.history.lock();
         let before = write.then(|| g.snapshot());
-        Txn { state, caller, g, history, outbox: Vec::new(), echo: Vec::new(), before, key: None, touched: false, preview, labels: Vec::new() }
+        let guest = caller.door.guest().filter(|_| write).map(|guest| crate::guest::Baseline::take(state, &g, guest));
+        Txn { state, caller, g, history, outbox: Vec::new(), echo: Vec::new(), before, key: None, touched: false, preview, labels: Vec::new(), guest }
+    }
+
+    /// Whether what this transaction did may stand: always for the host; for a guest, what
+    /// [`crate::guest::Baseline::admit`] answers. A refusal is the caller's to return, and the
+    /// drop then takes the write back.
+    pub fn admit(&self) -> Result<(), String> {
+        match &self.guest {
+            Some(baseline) => baseline.admit(self.state, &self.g),
+            None => Ok(()),
+        }
     }
 
     /// Name a write step — what an undo button says it takes back.
@@ -101,6 +114,11 @@ impl<'a> Txn<'a> {
                         [one] => one.clone(),
                         many => format!("{} edits", many.len()),
                     });
+                    // A guest's step says whose it is, in the host's undo menu.
+                    let label = match self.caller.door.guest() {
+                        Some(g) => format!("{}: {label}", g.actor()),
+                        None => label,
+                    };
                     let step = goofi_graph::Step { label, context: self.caller.context.clone(), group: self.caller.group.clone() };
                     self.history.record(actor, key.as_deref(), before, &after, step);
                     outbox.push(crate::history_event(&self.history));
