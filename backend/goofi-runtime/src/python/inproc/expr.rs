@@ -23,6 +23,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyModule, PyString};
 /// `__goofi_stateful`; the dict rides the same thread local and goes back to the binding's cell.
 /// A result leaves as a string, or as the shape and bytes of an f32 array.
 const EVAL_SRC: &str = r#"
+import ast as __goofi_ast
 import functools
 import inspect
 import marshal
@@ -140,7 +141,13 @@ def qtz(v, scale="major", root="C", mode="voct"):
 
 def __goofi_compile(source, names):
     # The source on a line of its own, so a trailing comment ends before the closing parenthesis.
-    fn = eval(compile("lambda t" + "".join(", " + n for n in names) + ": (\n" + source + "\n)", "<goofi-expr>", "eval"))
+    text = "lambda t" + "".join(", " + n for n in names) + ": (\n" + source + "\n)"
+    # Building a lambda runs nothing, so the text must stay ONE lambda: a source that closes the
+    # parenthesis early would make the whole a tuple, and run whatever sat beside the lambda now.
+    tree = __goofi_ast.parse(text, "<goofi-expr>", "eval")
+    if not isinstance(tree.body, __goofi_ast.Lambda):
+        raise SyntaxError("an expression is one expression: a parenthesis it closes, it opened")
+    fn = eval(compile(tree, "<goofi-expr>", "eval"))
     return fn, marshal.dumps(fn.__code__)
 
 def __goofi_load(code):
