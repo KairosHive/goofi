@@ -24,6 +24,11 @@
 			"slug": "chladni-neurofeedback",
 			"label": "Chladni neurofeedback",
 			"blurb": "Complexity and alpha power of resting EEG, drawn as a Chladni figure."
+		},
+		{
+			"slug": "cardiac-biofeedback",
+			"label": "Cardiac biofeedback",
+			"blurb": "ECG and PPG read as relaxation and as the response to soft bells, drawn as calm, clear water."
 		}
 	]
 }
