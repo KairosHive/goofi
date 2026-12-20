@@ -51,6 +51,35 @@ pub struct Spawn<'a> {
     windowless: bool,
 }
 
+/// The command for `program`, a program that knows nothing of the liveness pipe, made to die with
+/// goofi all the same: a shell runs it beside a watcher that reads the pipe and stops it at EOF,
+/// which a crash delivers too. Add its arguments to what this returns.
+///
+/// The shell opens the pipe before it starts the program, so a guard it cannot arm starts
+/// nothing. It opens the pipe by its `/dev/fd` path: a shell redirects from at most fd 9 (dash),
+/// and the pipe's number is whatever the OS gave it. Windows has no such shell and needs none: a
+/// child's job ends with goofi's.
+pub fn guarded(program: &std::path::Path) -> Command {
+    #[cfg(unix)]
+    {
+        let mut cmd = Command::new("/bin/sh");
+        let script = format!(
+            r#"exec 3<"/dev/fd/${{{LIVENESS_ENV}}}" || exit 125
+"$0" "$@" 3<&- & c=$!
+( cat <&3 >/dev/null 2>&1; kill "$c" 2>/dev/null ) &
+w=$!
+exec 3<&-
+wait "$c"; s=$?
+kill "$w" 2>/dev/null
+exit $s"#
+        );
+        cmd.arg("-c").arg(script).arg(program);
+        cmd
+    }
+    #[cfg(not(unix))]
+    Command::new(program)
+}
+
 /// Describe `cmd` as `name` — the words a reader of the inventory sees. By default stdin is
 /// closed and both output streams go to the log under a source of that name.
 pub fn run(name: impl Into<String>, cmd: &mut Command) -> Spawn<'_> {
