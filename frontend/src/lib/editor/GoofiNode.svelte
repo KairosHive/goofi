@@ -15,6 +15,8 @@
 	import { formatNodeLoad } from './nodeStats';
 	import type { NodeInstanceInfo } from '$lib/api/control';
 	import { provideAnchor } from '$lib/viewers/plotHost';
+	import { HIDDEN_TYPE } from './hidden';
+	import { Icon } from '$lib/ui';
 
 	let { data, selected, positionAbsoluteX, positionAbsoluteY, zIndex }: NodeProps = $props();
 	// Where this card sits in flow units, for the viewers that draw on the editor's plot surface.
@@ -34,6 +36,8 @@
 		}
 	});
 	const node = $derived(data.node as NodeInstanceInfo);
+	// A guest's box for what the host keeps: nothing in it, nothing to wire.
+	const kept = $derived(node?.type === HIDDEN_TYPE);
 	const label = $derived((data.label as string | undefined) ?? node?.name);
 	const inputs = $derived(Object.keys(node?.input_slots ?? {}));
 	const outputs = $derived(Object.keys(node?.output_slots ?? {}));
@@ -108,8 +112,9 @@
 	class:booting={isBooting}
 	class:undo-flash={flashing}
 	class:ghost={data.ghost}
+	class:kept
 	style="min-height: calc(var(--node-header) + {minBody} * var(--node-u)); --engine: {familyColor(engineOf(node?.type ?? ''))};"
-	data-testid={data.ghost ? 'placement-ghost' : node?.subpatch ? 'subpatch-node' : undefined}
+	data-testid={data.ghost ? 'placement-ghost' : kept ? 'hidden-node' : node?.subpatch ? 'subpatch-node' : undefined}
 >
 	<!-- Clipped to the rounded node shape, so nothing inside it needs to round itself. -->
 	<div class="surface">
@@ -122,7 +127,10 @@
 				style="--status-dot-size: 8px"
 				data-testid="node-health"
 			/>
-			<span class="name">{label}</span>
+			<span class="name">{kept ? 'Hidden by the host' : label}</span>
+			{#if node?.hidden}
+				<span class="hidden-mark" title="Hidden from guests" data-testid="node-hidden-mark"><Icon name="lock" /></span>
+			{/if}
 			{#if isBooting}
 				<span class="boot-label" data-testid="boot-label">{health.title}</span>
 			{:else if rateLabel}
@@ -269,6 +277,18 @@
 			border-width: 2px;
 			box-shadow: none;
 		}
+	}
+	/* What the host keeps from guests: a closed box, in the muted tone and hatched. */
+	.goofi-node.kept .surface {
+		border-style: dashed;
+		color: var(--text-muted);
+		background: repeating-linear-gradient(135deg, var(--surface-2), var(--surface-2) 6px, var(--surface-1) 6px, var(--surface-1) 12px);
+	}
+	.hidden-mark {
+		flex: 0 0 auto;
+		display: inline-flex;
+		color: var(--text-muted);
+		font-size: var(--fs-micro);
 	}
 	.goofi-node.booting .surface {
 		opacity: 0.75;

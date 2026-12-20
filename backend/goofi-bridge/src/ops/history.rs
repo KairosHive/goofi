@@ -130,6 +130,8 @@ impl EffectOp for Compound {
             // A guest's batch is asked, step by step, what each op alone is asked.
             if let Some(g) = caller.door.guest() {
                 crate::share::admit_op(name, g).map_err(|e| format!("step {i}: {e}"))?;
+                let payload = step.get("payload").cloned().unwrap_or(serde_json::Value::Null);
+                crate::hide::guard_read(state, name, &payload).map_err(|e| format!("step {i}: {e}"))?;
             }
             if state.plugins.has_hooks(name) {
                 return Err(format!("`{name}` uses a plugin and must run alone"));

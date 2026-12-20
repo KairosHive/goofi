@@ -19,6 +19,7 @@ mod mcp;
 pub(crate) mod listen;
 pub(crate) mod guest;
 pub mod reach;
+pub mod hide;
 pub mod machines;
 pub mod midi;
 pub mod ops;
@@ -1266,13 +1267,20 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
         // The history outlives every socket: a reload finds the undo where it left it.
         snap["history"] = state.history_labels();
         if let Some(guest) = door.guest() {
-            guest::redact_hello(&mut snap, guest);
+            guest::redact_hello(state, &mut snap, guest);
         }
         Event::Hello(snap).text()
     };
-    let doc = {
-        let doc = state.doc.lock();
-        Event::DocState { v: doc.version(), doc: doc.to_json() }.text()
+    let doc = match door.guest() {
+        None => {
+            let doc = state.doc.lock();
+            Event::DocState { v: doc.version(), doc: doc.to_json() }.text()
+        }
+        // A guest is seeded with its own copy, every hidden node a box.
+        Some(_) => match state.share.guest_doc() {
+            Some((v, doc)) => Event::DocState { v, doc }.text(),
+            None => return false,
+        },
     };
     tx.send(Message::Text(hello.into())).await.is_ok() && tx.send(Message::Text(doc.into())).await.is_ok()
 }
@@ -1421,7 +1429,8 @@ pub(crate) async fn handle_control(socket: WebSocket, state: AppState, door: sha
                 Ok(e) => {
                     // A guest is sent what the patch is, never what the host's machine is.
                     let e = match guest {
-                        None => Some(e),
+                        // The guests' copy of a change is the guests' alone.
+                        None => (!e.as_str().starts_with("{\"event\":\"guest_")).then_some(e),
                         Some(g) => guest::event_for(&state, g, e),
                     };
                     if let Some(e) = e {
@@ -1539,8 +1548,10 @@ impl AppState {
 
     /// What the next undo and redo would take back — what the hello carries.
     pub fn history_labels(&self) -> Value {
-        let (undo, redo) = self.history.lock().labels();
-        json!({ "undo": undo, "redo": redo })
+        match history_event(&self.history.lock()) {
+            Event::History { undo, redo, guests } => json!({ "undo": undo, "redo": redo, "guests": guests }),
+            _ => unreachable!("a history event"),
+        }
     }
 
     fn call_as(&self, op: &str, payload: Value, caller: &Caller, preview: bool) -> Result<Value, String> {
@@ -1551,6 +1562,7 @@ impl AppState {
         // The guest door's first question, before a plugin or the op sees the payload.
         if let Some(g) = caller.door.guest() {
             share::admit_op(op, g)?;
+            hide::guard_read(self, op, &payload)?;
         }
         if preview && !spec.handler.is_write() {
             return Err(format!("`{op}` cannot be previewed: only an undoable write can"));
@@ -1579,7 +1591,10 @@ impl AppState {
             ops::Handler::Effect(f) => f(self, &payload, caller),
         };
         self.plugins.post_op(op, &payload, &result, actor);
-        result
+        match caller.door.guest() {
+            Some(_) => hide::redact(self, result),
+            None => result,
+        }
     }
 }
 
@@ -1622,7 +1637,9 @@ fn dispatch(state: &AppState, req: Request) -> Option<String> {
 /// The history's labels as the event every client takes them from.
 pub(crate) fn history_event(history: &goofi_graph::History) -> Event {
     let (undo, redo) = history.labels();
-    Event::History { undo, redo }
+    let (u, r) = history.authors();
+    let guest = |a: Option<&str>| a.is_some_and(|a| a.starts_with("guest-"));
+    Event::History { undo, redo, guests: Some([guest(u), guest(r)]) }
 }
 
 /// Settle the graph and project what moved, taking the document guard before the caller releases
@@ -1651,7 +1668,9 @@ pub(crate) fn reconcile_and_broadcast(state: &AppState, mut doc: MutexGuard<crat
     state.settled_now();
     let from = doc.version();
     if let Some(ops) = doc.apply_projection(projection) {
+        let guests = state.share.follow_doc(&doc, from, &ops);
         state.events.send(Event::DocPatch { from, v: doc.version(), ops });
+        state.events.send(guests);
     }
     for event in outbox {
         state.events.send(event);

@@ -167,6 +167,10 @@ fn workspace_shader(state: &AppState, ty: &str) -> bool {
 
 /// What the node at `uid` reaches. A facade or a port is pure: it holds no code of its own.
 pub fn reach_node(state: &AppState, g: &Graph, uid: Uid) -> Reach {
+    // What the host keeps from guests, a guest does not touch: not a knob, not a wire into it.
+    if g.hidden(uid) {
+        return Reach::HostOnly;
+    }
     match g.node_type(uid) {
         Some(ty) if g.is_leaf(uid) => reach_type(state, g, &ty),
         _ => Reach::Pure,

@@ -15,6 +15,13 @@ pub enum Op {
 
 /// The ops that take `before` to `after` under `path`, as deep as the maps go: a map whose kept keys
 /// stay in order is descended, so a moved literal rides alone; any other value is re-sent whole.
+/// The ops that take a whole document `before` to `after`.
+pub fn diff(before: &Value, after: &Value) -> Vec<Op> {
+    let mut ops = Vec::new();
+    diff_into(&mut ops, Vec::new(), before, after);
+    ops
+}
+
 fn diff_into(ops: &mut Vec<Op>, path: Vec<String>, before: &Value, after: &Value) {
     let at = |key: &str| path.iter().cloned().chain([key.to_string()]).collect::<Vec<_>>();
     match (before.as_object(), after.as_object()) {
@@ -96,6 +103,11 @@ impl GraphDoc {
 
     pub fn to_json(&self) -> Value {
         self.state.clone()
+    }
+
+    /// The document as it stands, unclone.
+    pub fn state(&self) -> &Value {
+        &self.state
     }
 
     pub fn version(&self) -> u64 {

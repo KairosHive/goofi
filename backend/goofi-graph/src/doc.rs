@@ -107,6 +107,10 @@ pub struct NodeRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional = nullable)]
     pub record: Vec<RecordedOutput>,
+    /// Kept from a share's guests. Absent is shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional = nullable)]
+    pub hidden: bool,
 }
 
 /// One param's literal and, when it has one, its source record inline.

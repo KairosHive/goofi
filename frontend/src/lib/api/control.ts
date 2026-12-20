@@ -76,6 +76,8 @@ export interface NodeInstanceInfo
 	stats?: NodeStats | null;
 	/** Set only on a sub-patch facade — the node that stands for a scope. */
 	subpatch?: SubpatchMeta;
+	/** The host keeps it from a share's guests. A guest is sent a box of type `hidden` instead. */
+	hidden?: boolean;
 }
 
 /** Marks a node record as the facade of a sub-patch scope. */

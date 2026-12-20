@@ -15,13 +15,31 @@ use crate::{AppState, EventText};
 
 /// The session frame as a guest receives it: the patch, never the host's machine. The save path,
 /// the agent harnesses and the recording folder are the host's.
-pub(crate) fn redact_hello(snap: &mut Value, guest: Guest) {
+pub(crate) fn redact_hello(state: &AppState, snap: &mut Value, guest: Guest) {
+    // What the host keeps from guests runs, and none of it is said.
+    if let Some(hidden) = state.share.hidden_uids().filter(|h| !h.is_empty()) {
+        for map in ["runtime", "param_values", "node_stats"] {
+            if let Some(m) = snap.get_mut(map).and_then(Value::as_object_mut) {
+                m.retain(|uid, _| !hidden.contains(uid));
+            }
+        }
+        relabel(&mut snap["history"]);
+    }
     snap["save_path"] = Value::Null;
     snap["harnesses"] = json!({ "instances": [], "agents": [], "config_error": null });
     snap["record"] = json!({ "running": false, "folder": null, "elapsed": null, "streams": [], "error": null });
     // The ops this guest may send, so its client sends nothing the door would refuse.
     let ops: Vec<&str> = crate::share::POLICY.iter().filter(|(op, _)| crate::share::admit_op(op, guest).is_ok()).map(|(op, _)| *op).collect();
     snap["guest"] = json!({ "id": guest.id, "role": guest.role.name(), "ops": ops });
+}
+
+/// The history's labels as a guest reads them while the host hides part of the patch.
+fn relabel(history: &mut Value) {
+    for (i, side) in ["undo", "redo"].into_iter().enumerate() {
+        let by_guest = history["guests"][i] == Value::Bool(true);
+        let shown = crate::hide::label(history[side].as_str(), by_guest);
+        history[side] = json!(shown);
+    }
 }
 
 /// The events a guest is sent as they are: the patch and what it does. Everything else is the
@@ -47,6 +65,20 @@ fn event_name(text: &str) -> Option<&str> {
 /// One broadcast event as a guest's socket sends it, or `None` where the guest is sent nothing.
 pub(crate) fn event_for(state: &AppState, guest: Guest, text: EventText) -> Option<EventText> {
     match event_name(text.as_str()) {
+        // A guest follows its own copy of the document, every hidden node a box.
+        Some("doc_patch") => None,
+        Some("guest_doc_patch") => Some(text.as_str().replacen("guest_doc_patch", "doc_patch", 1).into()),
+        Some(name @ ("state_update" | "node_stage" | "param_values" | "node_stats" | "history")) => {
+            let Some(hidden) = state.share.hidden_uids().filter(|h| !h.is_empty()) else { return Some(text) };
+            let mut e: Value = serde_json::from_str(text.as_str()).ok()?;
+            match name {
+                "history" => relabel(&mut e["payload"]),
+                "param_values" | "node_stats" => crate::hide::scrub(&mut e, &hidden),
+                _ if crate::hide::about_hidden(&e, &hidden) => return None,
+                _ => return Some(text),
+            }
+            Some(e.to_string().into())
+        }
         Some(name) if PASSED.contains(&name) => Some(text),
         // The host opened another patch: the guest gets the new session frame, redacted.
         Some("graph_replaced") => {
@@ -54,7 +86,7 @@ pub(crate) fn event_for(state: &AppState, guest: Guest, text: EventText) -> Opti
                 let g = state.graph();
                 crate::schemas::snapshot(&g, state, false, false, None, Value::Null)
             };
-            redact_hello(&mut snap, guest);
+            redact_hello(state, &mut snap, guest);
             Some(crate::Event::GraphReplaced(snap).text().into())
         }
         _ => None,
@@ -90,6 +122,8 @@ struct NodeView {
     reach: crate::reach::Reach,
     values: Option<goofi_graph::doc::Values>,
     recorded: Vec<goofi_core::record::RecordedOutput>,
+    hidden: bool,
+    pos: Option<[f64; 2]>,
 }
 
 fn view(state: &AppState, g: &Graph, uid: Uid) -> NodeView {
@@ -99,6 +133,8 @@ fn view(state: &AppState, g: &Graph, uid: Uid) -> NodeView {
         reach: crate::reach::reach_node(state, g, uid),
         values: g.values(uid),
         recorded: g.recorded(uid).map(<[_]>::to_vec).unwrap_or_default(),
+        hidden: g.hidden(uid),
+        pos: g.pos(uid),
     }
 }
 
@@ -145,6 +181,18 @@ impl Baseline {
             }
         }
         let after: HashSet<Uid> = g.all_uids().into_iter().collect();
+        // What the host keeps from guests stays as it is, and a refusal says nothing of it.
+        const KEPT: &str = "change a node the host keeps from guests";
+        for (uid, was) in &self.nodes {
+            if was.hidden && (!after.contains(uid) || view(state, g, *uid) != *was) {
+                return refuse(KEPT.into());
+            }
+        }
+        let touches = |w: &Wire| g.hidden(w.0) || g.hidden(w.2) || self.nodes.get(&w.0).is_some_and(|v| v.hidden) || self.nodes.get(&w.2).is_some_and(|v| v.hidden);
+        let links = wires(g);
+        if links.symmetric_difference(&self.links).any(touches) {
+            return refuse("wire to or from a node the host keeps from guests".into());
+        }
         for (uid, was) in &self.nodes {
             if !after.contains(uid) && was.reach != Reach::Pure {
                 return refuse(format!("remove `{}`: it reaches the host's machine", was.name.as_deref().unwrap_or("?")));
@@ -153,6 +201,9 @@ impl Baseline {
         for uid in &after {
             let now = view(state, g, *uid);
             let Some(was) = self.nodes.get(uid) else {
+                if now.hidden {
+                    return refuse("hide a node: what guests are kept from is the host's to choose".into());
+                }
                 if now.reach != Reach::Pure {
                     return refuse(format!("add a `{}`: it reaches the host's machine", now.ty.as_deref().unwrap_or("?")));
                 }
@@ -163,6 +214,9 @@ impl Baseline {
                 ranges(g, *uid, &now, None)?;
                 continue;
             };
+            if now.hidden != was.hidden {
+                return refuse("hide or show a node: what guests are kept from is the host's to choose".into());
+            }
             if now.recorded != was.recorded {
                 return refuse(format!("arm or disarm `{}`: what the host records is the host's", name(&now)));
             }
@@ -175,7 +229,6 @@ impl Baseline {
             sides(g, *uid, now.values.as_ref(), was.values.as_ref())?;
             ranges(g, *uid, &now, was.values.as_ref())?;
         }
-        let links = wires(g);
         for wire in links.difference(&self.links) {
             if !crate::reach::reach_node(state, g, wire.2).inputs() {
                 return refuse(format!("wire into `{}`: it reaches the host's machine", g.name(wire.2).unwrap_or("?")));

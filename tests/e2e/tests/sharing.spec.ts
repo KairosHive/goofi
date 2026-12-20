@@ -5,7 +5,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { appReady, openApp, restorePanelType, setPanelType } from '../lib/app';
-import { addReadyNode, nodes } from '../lib/goofi';
+import { addReadyNode, nodes, selectNode } from '../lib/goofi';
 import { rawCall } from '../lib/raw';
 
 /** The share panel, opened from the host's top bar. */
@@ -148,6 +148,49 @@ test.describe('sharing a patch', () => {
 			await restorePanelType(page);
 			await guestContext.close();
 			await rawCall(page, 'share stop');
+		}
+	});
+
+	test('a node the host hides is a closed box to a guest', async ({ page, browser }) => {
+		await openApp(page);
+		await rawCall(page, 'share stop');
+		const guestContext = await browser.newContext();
+		try {
+			const secret = await addReadyNode(page, 'LFO', [40, 40]);
+			await rawCall(page, 'node edit', { node: secret, name: 'canarysecret' });
+			// Hidden from the inspector's own head, and marked on the host's card.
+			await selectNode(page, secret);
+			const inspector = page.getByTestId('auto-side-panel');
+			await inspector.getByTestId('inspector-hide').click();
+			await expect(page.locator(`.svelte-flow__node[data-id="${secret}"]`).getByTestId('node-hidden-mark')).toBeVisible();
+			await expect(inspector.getByTestId('inspector-hide')).toHaveAttribute('aria-pressed', 'true');
+
+			await rawCall(page, 'share start', {});
+			const made = await rawCall(page, 'share invite', { role: 'editor' });
+			const guest = await guestContext.newPage();
+			await guest.goto(made.result.link);
+			await appReady(guest);
+			const box = guest.locator(`.svelte-flow__node[data-id="${secret}"]`);
+			await expect(box.getByTestId('hidden-node')).toBeVisible();
+			await expect(box).toContainText('Hidden by the host');
+			await expect(guest.locator('body')).not.toContainText('canarysecret');
+			expect(await guest.evaluate(() => document.documentElement.outerHTML)).not.toContain('canarysecret');
+			// Selected, it says only that it is the host's; and the guest is offered no way to hide.
+			await selectNode(guest, secret);
+			await expect(guest.getByTestId('param-hidden')).toBeVisible();
+			const mine = await addReadyNode(guest, 'LFO', [300, 40]);
+			await selectNode(guest, mine);
+			await expect(guest.getByTestId('auto-side-panel').getByTestId('node-name')).toBeVisible();
+			await expect(guest.getByTestId('inspector-hide')).toHaveCount(0);
+
+			// Shown again, the guest sees it whole.
+			await selectNode(page, secret);
+			await page.getByTestId('auto-side-panel').getByTestId('inspector-hide').click();
+			await expect(box).toContainText('canarysecret');
+			await expect(box.getByTestId('hidden-node')).toHaveCount(0);
+		} finally {
+			await rawCall(page, 'share stop');
+			await guestContext.close();
 		}
 	});
 

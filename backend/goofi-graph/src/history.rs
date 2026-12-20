@@ -272,4 +272,9 @@ impl History {
     pub fn labels(&self) -> (Option<String>, Option<String>) {
         (self.past.last().map(|e| e.step.label.clone()), self.future.last().map(|e| e.step.label.clone()))
     }
+
+    /// Who wrote the step the next undo and the next redo would take back.
+    pub fn authors(&self) -> (Option<&str>, Option<&str>) {
+        (self.past.last().map(|e| e.actor.as_str()), self.future.last().map(|e| e.actor.as_str()))
+    }
 }

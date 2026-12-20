@@ -339,6 +339,8 @@ pub struct Share {
     tunnel_program: Mutex<Option<(String, Duration)>>,
     /// How often a guest's quiet socket is pinged; [`GUEST_BEAT`] when never set.
     beat: Mutex<Option<Duration>>,
+    /// The guests' copy of the document while a share is open, each hidden node a box.
+    guest_doc: Mutex<Option<crate::hide::GuestDoc>>,
 }
 
 /// How often a guest's socket is pinged when nothing else crosses it. A tunnel closes a socket
@@ -387,6 +389,25 @@ impl Share {
     /// and thirty seconds when never set. What a test points at a stand-in.
     pub fn set_tunnel_program(&self, program: &str, wait: Duration) {
         *self.tunnel_program.lock() = Some((program.to_string(), wait));
+    }
+
+    /// The host's document moved by `ops` to version `v`: the event that takes the guests' copy
+    /// along, while a share is open.
+    pub fn follow_doc(&self, doc: &crate::doc::GraphDoc, from: u64, ops: &[crate::doc::Op]) -> Option<crate::event::Event> {
+        let mut held = self.guest_doc.lock();
+        let guest = held.as_mut()?;
+        let ops = guest.follow(doc.state(), doc.version(), ops);
+        Some(crate::event::Event::GuestDocPatch { from, v: doc.version(), ops })
+    }
+
+    /// The document as a guest is seeded with it, and its version; `None` once the share closed.
+    pub fn guest_doc(&self) -> Option<(u64, Value)> {
+        self.guest_doc.lock().as_ref().map(crate::hide::GuestDoc::state)
+    }
+
+    /// The nodes guests are kept from, while a share is open.
+    pub fn hidden_uids(&self) -> Option<std::collections::HashSet<String>> {
+        self.guest_doc.lock().as_ref().map(|d| d.hidden().clone())
     }
 
     /// Ping a guest's quiet socket every `every`: what a test shortens.
@@ -486,6 +507,11 @@ pub fn start(state: &AppState, port: u16, origin: Option<String>, tunnel: bool) 
     let known = crate::guest::shapes(&state.graph.lock());
     // The app the host's door serves; none for a server that serves the API alone.
     let spa = (*share.spa.lock()).unwrap_or(&[]);
+    // The guests' copy, from the document as it stands: each later change follows it.
+    {
+        let doc = state.doc.lock();
+        *share.guest_doc.lock() = Some(crate::hide::GuestDoc::of(doc.state(), doc.version()));
+    }
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "the share needs the server's runtime".to_string())?;
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("could not bind 127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -647,6 +673,7 @@ fn checkpoint(state: &AppState) -> Result<String, String> {
 /// `share stop`: every session revoked, every socket closed, the listener gone.
 pub fn stop(state: &AppState) -> Result<Value, String> {
     let closed = state.share.open.lock().take();
+    *state.share.guest_doc.lock() = None;
     let Some(open) = closed else { return Ok(json!({ "stopped": false })) };
     for s in &open.sessions {
         let _ = s.revoked.send(true);
@@ -856,6 +883,9 @@ async fn control(ws: WebSocketUpgrade, State(state): State<AppState>, Extension(
 }
 
 async fn params(ws: WebSocketUpgrade, Path(node): Path<String>, State(state): State<AppState>, Extension(a): Extension<Admitted>) -> Response {
+    if !crate::hide::may_stream(&state, &node) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let mut ending = a.ending;
     // A readout keeps nothing to clean: the socket simply ends with the session.
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| async move {
@@ -891,6 +921,9 @@ async fn audio(ws: WebSocketUpgrade, Query(q): Query<AudioQuery>, State(state): 
 }
 
 async fn data(ws: WebSocketUpgrade, Path((node, slot)): Path<(String, String)>, State(state): State<AppState>, Extension(a): Extension<Admitted>) -> Response {
+    if !crate::hide::may_stream(&state, &node) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| crate::handle_data(socket, state, node, slot, a.ending))
 }
 

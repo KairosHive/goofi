@@ -17,6 +17,8 @@
 	import { formatName } from '$lib/editor/categoryColor';
 	import { bareName } from '$lib/editor/typeId';
 	import { nodeHealth } from '$lib/editor/nodeHealth';
+	import { door } from '$lib/stores/door.svelte';
+	import { HIDDEN_TYPE } from '$lib/editor/hidden';
 	import type { DragSource } from '$lib/drag';
 	import ParamField from './ParamField.svelte';
 	import ColormapField from './ColormapField.svelte';
@@ -312,6 +314,11 @@
 				{#snippet title()}No node selected{/snippet}
 				{#snippet hint()}Select a node to edit its parameters.{/snippet}
 			</EmptyState>
+		{:else if node.type === HIDDEN_TYPE}
+			<EmptyState data-testid="param-hidden">
+				{#snippet title()}Hidden by the host{/snippet}
+				{#snippet hint()}The host keeps this node to themselves: what it is and does is not shared.{/snippet}
+			</EmptyState>
 		{:else}
 			{#key node.uid}
 				<IdentityBar type={formatName(bareName(node.type))} {onClose}>
@@ -320,6 +327,20 @@
 							onRename={(name) => send((uid) => g.renameNode(uid, name))} />
 					{/snippet}
 					{#snippet end()}
+						{#if !door.guest}
+							<IconButton
+								variant="ghost"
+								density="chrome"
+								label={node.hidden ? 'Show to guests' : 'Hide from guests'}
+								title={node.hidden
+									? 'Guests of a share see this node again'
+									: "Guests of a share see a closed box here: not its type, name, settings, wires or output"}
+								aria-pressed={node.hidden ?? false}
+								data-testid="inspector-hide"
+								onclick={() => { const to = !node.hidden; send((uid) => g.setHidden(uid, to)); }}
+								><Icon name="lock" /></IconButton
+							>
+						{/if}
 						{#if savable}
 							<IconButton
 								variant="ghost"

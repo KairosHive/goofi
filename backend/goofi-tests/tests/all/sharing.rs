@@ -981,3 +981,147 @@ async fn every_shipped_type_was_read_for_what_it_reaches() {
         assert_eq!(read, 1, "`{name}` is shipped: read its source, then list it as pure or as reaching out, once");
     }
 }
+
+/// Every frame on `ws` up to the first that holds `until`, as text.
+async fn frames_until(ws: &mut Ws, until: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        let m = tokio::time::timeout(WAIT, ws.next()).await.expect("a frame before the deadline").expect("open").expect("no error");
+        if let Message::Text(t) = m {
+            let done = t.as_str().contains(until);
+            out.push(t.to_string());
+            if done {
+                return out;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_hidden_node_leaks_nothing_to_a_guest() {
+    let g = Goofi::new();
+    let base = g.serve().await;
+    // What the host keeps: a named source with a written expression, wired into what it shows, and
+    // a sub-patch whose inside is the host's.
+    let secret = g.call("node add", j!({ "type": "signal:Constant", "name": "canaryhiddensource" }))["uid"].as_str().unwrap().to_string();
+    g.call("node param edit", j!({ "node": "canaryhiddensource", "param": "constant/value", "expression": "4242.123987" }));
+    let shown = g.call("node add", j!({ "type": "Smoothing", "name": "shown" }))["uid"].as_str().unwrap().to_string();
+    g.call("link add", j!({ "from": "canaryhiddensource/out", "to": "shown/input" }));
+    let inner = g.call("node add", j!({ "type": "LFO", "name": "canaryinnerlfo" }))["uid"].as_str().unwrap().to_string();
+    let group = g.call("nodes group", j!({ "nodes": [inner.clone()], "pos": [40.0, 10.0] }))["inst_id"].as_str().unwrap().to_string();
+    g.call("node edit", j!({ "node": "canaryhiddensource", "hidden": true }));
+    g.call("node edit", j!({ "node": group.clone(), "hidden": true }));
+    // The host's last step names what it hides: the hello's undo label must not.
+    g.call("node edit", j!({ "node": "canaryhiddensource", "pos": [10.0, 20.0] }));
+    // A type's name is in every guest's catalog; what the host's patch uses it for is not.
+    let canaries = ["canaryhiddensource", "4242.123987", "canaryinnerlfo"];
+
+    let addr = open(&g);
+    let cookie = session(&g, &addr, "editor").await;
+    let mut raw = guest_ws(&addr, "/control", &cookie).await.unwrap();
+    let (mut guest, hello) = guest_client(&addr, &cookie).await;
+    for c in canaries {
+        assert!(!hello.to_string().contains(c), "the hello named `{c}`: {hello}");
+    }
+    assert!(hello["runtime"].get(&secret).is_none() && hello["runtime"].get(&inner).is_none(), "the hello said how a hidden node runs");
+    guest.until_doc(|d| d.to_json()["nodes"].get(&shown).is_some()).await;
+    let doc = guest.doc().to_json();
+    assert_eq!(doc["nodes"][&secret], j!({ "type": "hidden", "name": "", "pos": doc["nodes"][&secret]["pos"] }), "a box where it sits: {doc}");
+    assert_eq!(doc["nodes"][&group]["type"], "hidden", "a hidden sub-patch is one box: {doc}");
+    assert!(doc["nodes"].get(&inner).is_none(), "and nothing of its inside: {doc}");
+    assert!(doc["links"].as_object().unwrap().is_empty(), "no wire from what is hidden: {doc}");
+    assert!(!doc["types"].as_object().unwrap().keys().any(|t| t.contains("Constant")), "no type only the hidden use: {doc}");
+    for c in canaries {
+        assert!(!doc.to_string().contains(c), "the guest's document named `{c}`: {doc}");
+    }
+
+    // A guest neither reads it, nor streams it, nor touches it.
+    for (op, payload) in [
+        ("node state", j!({ "node": secret.clone() })),
+        ("node state", j!({ "node": shown.clone() })),
+        ("nodes inspect", j!({})),
+        ("node snapshot", j!({ "output": format!("{secret}/out") })),
+        ("nodes copy", j!({ "nodes": [secret.clone()] })),
+        ("nodes copy", j!({ "nodes": [shown.clone()] })),
+        ("nodes copy", j!({ "nodes": [group.clone()] })),
+        ("node param edit", j!({ "node": secret.clone(), "param": "constant/value", "value": 1.0 })),
+        ("node edit", j!({ "node": secret.clone(), "hidden": false })),
+        ("node edit", j!({ "node": secret.clone(), "pos": [123.0, 45.0] })),
+        ("node remove", j!({ "node": secret.clone() })),
+        ("node remove", j!({ "node": group.clone() })),
+        ("compound", j!({ "ops": [{ "op": "nodes inspect", "payload": {} }] })),
+    ] {
+        let refused = guest.try_call(op, payload.clone()).await.expect_err(&format!("`{op}` {payload}"));
+        for c in canaries {
+            assert!(!refused.contains(c), "`{op}`'s refusal named `{c}`: {refused}");
+        }
+    }
+    let mine = guest.call("node add", j!({ "type": "LFO", "name": "mine" })).await["uid"].as_str().unwrap().to_string();
+    let refused = guest.try_call("node edit", j!({ "node": mine.clone(), "hidden": true })).await.expect_err("a guest hides nothing");
+    assert!(refused.contains("the host's to choose"), "{refused}");
+    guest.call("node add", j!({ "type": "Smoothing", "name": "listener" })).await;
+    let refused = guest.try_call("link add", j!({ "from": format!("{secret}/out"), "to": "listener/input" })).await.expect_err("no wire from what is hidden");
+    assert!(refused.contains("keeps from guests") && !refused.contains("canary"), "{refused}");
+    let refused = guest.try_call("link remove", j!({ "from": format!("{secret}/out"), "to": "shown/input" })).await.expect_err("nor away from it");
+    assert!(!refused.contains("canary"), "{refused}");
+    for path in [format!("/params/{secret}"), format!("/params/{inner}"), format!("/data/{secret}/out"), "/params/canaryhiddensource".to_string()] {
+        assert_eq!(guest_ws(&addr, &path, &cookie).await.err(), Some(404), "{path}");
+    }
+    assert!(guest_ws(&addr, &format!("/params/{shown}"), &cookie).await.is_ok(), "what is shown streams");
+
+    // The host renames what it hides and shows a node, then hides it again: every frame the guest
+    // was sent says nothing of what is hidden, and its copy is the host's with each box in place.
+    g.call("node edit", j!({ "node": "canaryhiddensource", "name": "canaryrenamed" }));
+    g.call("node edit", j!({ "node": "shown", "hidden": true }));
+    g.call("node edit", j!({ "node": "shown", "hidden": false }));
+    g.call("node edit", j!({ "node": "shown", "hidden": true }));
+    let sentinel = g.call("node add", j!({ "type": "LFO", "name": "sentinel" }))["uid"].as_str().unwrap().to_string();
+    let (mut said, mut own) = (0, false);
+    for t in frames_until(&mut raw, &sentinel).await {
+        for c in canaries.iter().chain(&["canaryrenamed"]) {
+            assert!(!t.contains(c), "a frame named `{c}`: {t}");
+        }
+        // The host's steps are the host's: a label may name what it hides.
+        if t.starts_with("{\"event\":\"history\"") {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            for side in ["undo", "redo"] {
+                let l = &v["payload"][side];
+                assert!(!l.as_str().is_some_and(|l| l.contains("Hide") || l.contains("Rename")), "{t}");
+            }
+            said += 1;
+            own |= v["payload"]["undo"].as_str().is_some_and(|l| l != "the host's step");
+        }
+    }
+    assert!(said > 0 && own, "the guest heard the history move, and its own steps by name");
+    guest.until_doc(|d| d.to_json()["nodes"].get(&sentinel).is_some()).await;
+    let host_doc = g.state.doc.lock().to_json();
+    let want = goofi_bridge::hide::view(&host_doc, &goofi_bridge::hide::hidden_in(&host_doc));
+    assert_eq!(guest.doc().to_json(), want, "the guest's copy follows the host's, each box in place");
+    assert_eq!(guest.doc().to_json()["nodes"][&shown]["type"], "hidden");
+
+    // Shown again, it is whole again, with its wire.
+    g.call("node edit", j!({ "node": "shown", "hidden": false }));
+    g.call("node edit", j!({ "node": "canaryrenamed", "hidden": false }));
+    guest.until_doc(|d| d.to_json()["links"].as_object().is_some_and(|l| !l.is_empty())).await;
+    assert_eq!(guest.doc().to_json()["nodes"][&secret]["name"], "canaryrenamed");
+    assert_eq!(guest.doc().to_json()["nodes"][&shown]["type"], g.state.doc.lock().to_json()["nodes"][&shown]["type"]);
+    let _ = base;
+}
+
+#[tokio::test]
+async fn what_is_hidden_is_saved_and_a_share_opens_with_it() {
+    let g = Goofi::new();
+    g.call("node add", j!({ "type": "LFO", "name": "kept" }));
+    g.call("node edit", j!({ "node": "kept", "hidden": true }));
+    let file = std::env::temp_dir().join(format!("goofi-hidden-{}.gfi", std::process::id()));
+    g.call("session save", j!({ "path": file.to_string_lossy() }));
+    g.call("node edit", j!({ "node": "kept", "hidden": false }));
+    g.call("session load", j!({ "path": file.to_string_lossy() }));
+    let _ = std::fs::remove_file(&file);
+    let doc = g.state.doc.lock().to_json();
+    let uid = doc["nodes"].as_object().unwrap().iter().find(|(_, r)| r["name"] == "kept").map(|(u, _)| u.clone()).unwrap();
+    assert_eq!(doc["nodes"][&uid]["hidden"], true, "the flag is saved with the patch: {doc}");
+    g.call("node edit", j!({ "node": "kept", "hidden": false }));
+    g.call("undo", j!({}));
+    assert_eq!(g.state.doc.lock().to_json()["nodes"][&uid]["hidden"], true, "and hiding is a step undo takes back");
+}

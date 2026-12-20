@@ -212,13 +212,16 @@ struct NodeEntry {
     baseline: serde_json::Value,
     /// The output slots armed for recording, in the order they were armed.
     record: Vec<RecordedOutput>,
+    /// Kept from the guests of a share: they are sent an opaque box in its place, and nothing of
+    /// what it is or holds. A hidden sub-patch hides everything inside it.
+    hidden: bool,
 }
 
 impl NodeEntry {
     /// A record at ROOT with nothing shown, counted from or armed; a restore sets those after.
     fn new(kind: Kind, name: String, pos: [f64; 2]) -> NodeEntry {
         let empty = serde_json::json!({});
-        NodeEntry { kind, name, pos, scope: None, viewers: empty.clone(), baseline: empty, record: Vec::new() }
+        NodeEntry { kind, name, pos, scope: None, viewers: empty.clone(), baseline: empty, record: Vec::new(), hidden: false }
     }
     fn leaf(&self) -> Option<&Leaf> {
         match &self.kind {
@@ -2104,6 +2107,32 @@ impl Graph {
         Ok(())
     }
 
+    /// Keep a node from a share's guests, or show it to them again.
+    pub fn set_node_hidden(&mut self, uid: Uid, hidden: bool) -> Result<(), String> {
+        let e = self.entry_mut(uid).ok_or_else(|| format!("no such node {uid}"))?;
+        e.hidden = hidden;
+        Ok(())
+    }
+
+    /// Whether a share's guests are kept from `uid`: it is hidden, or a sub-patch holding it is.
+    pub fn hidden(&self, uid: Uid) -> bool {
+        let mut at = Some(uid);
+        // Bounded by the depth of nesting; a cycle the patch never holds would end at the count.
+        for _ in 0..=self.patch.nodes.len() {
+            let Some(u) = at else { return false };
+            if self.patch.nodes.get(&u).is_some_and(|e| e.hidden) {
+                return true;
+            }
+            at = self.scope_of(u);
+        }
+        false
+    }
+
+    /// Whether any node is kept from guests: when none is, a guest is sent the patch as it is.
+    pub fn any_hidden(&self) -> bool {
+        self.patch.nodes.values().any(|e| e.hidden)
+    }
+
     /// Replace a node's opaque viewer view-state blob (persisted to `.gfi`, echoed in node
     /// info). The backend never interprets it — it is the editor's per-slot kind/settings.
     pub fn set_node_viewers(&mut self, uid: Uid, viewers: serde_json::Value) -> Result<(), String> {
@@ -3707,6 +3736,7 @@ impl Graph {
             viewers: blob(&e.viewers),
             baseline: blob(&e.baseline),
             record: e.record.clone(),
+            hidden: e.hidden,
         }
     }
 
@@ -3955,6 +3985,7 @@ impl Graph {
                 rec.baseline.clone(),
                 rec.record.clone(),
             );
+            let _ = self.set_node_hidden(uid, rec.hidden);
         }
         for old in &order {
             let inner = nodes[*old].scope.as_deref().and_then(|s| idmap.get(s)).copied();
@@ -4113,6 +4144,7 @@ impl Graph {
             let params = (!structural(&rec.type_id)).then(|| self.record_params(rec)).transpose()?;
             let uid = self.create_node(&rec.type_id, Some(idmap[old]), &rec.name, params, scope)?;
             self.restore_extras(uid, rec.pos, &sources_of(rec), rec.viewers.clone(), rec.baseline.clone(), rec.record.clone());
+            let _ = self.set_node_hidden(uid, rec.hidden);
         }
         // Membership, from each record's own `scope`, once every record that can hold one is in.
         for (old, rec) in &doc.nodes {
