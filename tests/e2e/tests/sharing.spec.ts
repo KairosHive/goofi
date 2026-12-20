@@ -16,6 +16,16 @@ async function sharePanel(page: Page) {
 	return panel;
 }
 
+/** Follow an invite as a friend would: the link's page asks, and the button lets them in. A
+ * preview of the link (a chat app's card) reads that page and spends nothing. */
+async function joinAs(guest: Page, link: string): Promise<void> {
+	await guest.goto(link);
+	await guest.getByRole('button', { name: 'Join' }).click();
+	await appReady(guest);
+	// A guest is sent none of the host's plugins, and is told of no failure for it.
+	await expect(guest.getByTestId('toast').filter({ hasText: 'Plugin' })).toHaveCount(0);
+}
+
 /** Close the share panel with the key a person would press. */
 async function closePanel(page: Page): Promise<void> {
 	await page.keyboard.press('Escape');
@@ -46,8 +56,7 @@ test.describe('sharing a patch', () => {
 
 			// The guest opens the link in a browser of its own: the app, as a guest.
 			const guest = await guestContext.newPage();
-			await guest.goto(link);
-			await appReady(guest);
+			await joinAs(guest, link);
 			await expect(guest.getByTestId('topbar-share'), 'a guest is never offered the share').toHaveCount(0);
 			await expect(guest.getByTestId('topbar-save'), 'nor saving to the host’s disk').toHaveCount(0);
 			await expect(guest.getByTestId('topbar-load')).toHaveCount(0);
@@ -106,8 +115,7 @@ test.describe('sharing a patch', () => {
 			await rawCall(page, 'share start', {});
 			const made = await rawCall(page, 'share invite', { role: 'editor' });
 			const guest = await guestContext.newPage();
-			await guest.goto(made.result.link);
-			await appReady(guest);
+			await joinAs(guest, made.result.link);
 
 			const PAYLOADS = [
 				'<img src=x onerror="window.__pwned=1">',
@@ -168,8 +176,7 @@ test.describe('sharing a patch', () => {
 			await rawCall(page, 'share start', {});
 			const made = await rawCall(page, 'share invite', { role: 'editor' });
 			const guest = await guestContext.newPage();
-			await guest.goto(made.result.link);
-			await appReady(guest);
+			await joinAs(guest, made.result.link);
 			const box = guest.locator(`.svelte-flow__node[data-id="${secret}"]`);
 			await expect(box.getByTestId('hidden-node')).toBeVisible();
 			await expect(box).toContainText('Hidden by the host');
@@ -202,8 +209,7 @@ test.describe('sharing a patch', () => {
 			await rawCall(page, 'share start', {});
 			const made = await rawCall(page, 'share invite', { role: 'viewer' });
 			const guest = await guestContext.newPage();
-			await guest.goto(made.result.link);
-			await appReady(guest);
+			await joinAs(guest, made.result.link);
 			const uid = await addReadyNode(page, 'LFO');
 			await expect.poll(async () => (await nodes(guest)).map((n) => n.uid)).toContain(uid);
 			const refused = await rawCall(guest, 'node add', { type: 'signal:Constant' });

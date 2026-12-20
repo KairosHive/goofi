@@ -24,7 +24,9 @@ fn invite(g: &Goofi, role: &str, more: Value) -> String {
 
 /// Follow an invite, answering the status and the session cookie it left, if any.
 async fn join(addr: &str, path: &str) -> (u16, Option<String>, String) {
-    let (status, head, _) = http(addr, "GET", path, "", b"").await;
+    // The page asks; the button posts the invite home.
+    let body = path.split_once("?k=").map_or(String::new(), |(_, k)| format!("k={k}"));
+    let (status, head, _) = http(addr, "POST", "/join", "Content-Type: application/x-www-form-urlencoded\r\n", body.as_bytes()).await;
     let cookie = head
         .lines()
         .find_map(|l| l.strip_prefix("set-cookie: ").or_else(|| l.strip_prefix("Set-Cookie: ")))
@@ -136,6 +138,22 @@ async fn an_invite_opens_one_session_once() {
     let addr = open(&g);
 
     let once = invite(&g, "viewer", j!({}));
+    // A link's preview — a chat app fetching it to draw a card — reads a page and spends nothing.
+    for _ in 0..3 {
+        let (status, head, page) = http(&addr, "GET", &once, "", b"").await;
+        let page = String::from_utf8_lossy(&page);
+        assert_eq!(status, 200, "{head}");
+        assert!(page.contains("method=\"post\"") && !head.to_ascii_lowercase().contains("set-cookie"), "{head}{page}");
+        assert!(head.to_ascii_lowercase().contains("form-action 'self'") && head.to_ascii_lowercase().contains("default-src 'none'"), "{head}");
+    }
+    // Spent only from the share's own page: another site's form posts nothing home.
+    let body = format!("k={}", once.split_once("?k=").unwrap().1);
+    for headers in ["Sec-Fetch-Site: cross-site\r\n", "Origin: https://evil.example\r\n", "Origin: null\r\n"] {
+        let (status, head, _) = http(&addr, "POST", "/join", &format!("Content-Type: application/x-www-form-urlencoded\r\n{headers}"), body.as_bytes()).await;
+        assert_eq!(status, 403, "{headers}: {head}");
+    }
+    let (status, head, _) = http(&addr, "GET", "/join?k=<script>alert(1)</script>", "", b"").await;
+    assert_eq!(status, 400, "an invite is a token, and nothing else is written into the page: {head}");
     let (status, cookie, head) = join(&addr, &once).await;
     assert_eq!(status, 303, "{head}");
     let lower = head.to_ascii_lowercase();
@@ -347,6 +365,49 @@ async fn a_kicked_guest_is_cut_from_every_socket() {
     // The other guest is untouched by it.
     other.call("nodes inspect", j!({})).await;
     assert!(g.try_call("share kick", j!({ "guest": id })).is_err(), "a guest is kicked once");
+
+    // A guest sent away is not let back by the link it came by, however many uses it had left.
+    let shared_link = invite(&g, "editor", j!({ "uses": 3 }));
+    let (status, cookie, _) = join(&addr, &shared_link).await;
+    assert_eq!(status, 303);
+    let cookie = cookie.unwrap().split(';').next().unwrap().to_string();
+    let (mut back, _) = guest_client(&addr, &cookie).await;
+    back.call("nodes inspect", j!({})).await;
+    let id = g.call("share status", j!({}))["guests"].as_array().unwrap().iter().map(|s| s["guest"].as_u64().unwrap()).max().unwrap();
+    g.call("share kick", j!({ "guest": id }));
+    assert_eq!(join(&addr, &shared_link).await.0, 410, "the link it came by is spent with it");
+}
+
+#[tokio::test]
+async fn a_guest_holds_a_bounded_number_of_sockets() {
+    let g = Goofi::new();
+    g.serve().await;
+    let addr = open(&g);
+    let cookie = session(&g, &addr, "viewer").await;
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        held.push(guest_ws(&addr, "/presence", &cookie).await.expect("a presence socket"));
+    }
+    assert_eq!(guest_ws(&addr, "/presence", &cookie).await.err(), Some(429), "a third presence socket fans out too much");
+    while held.len() < 32 {
+        held.push(guest_ws(&addr, "/control", &cookie).await.expect("a socket within the session's share"));
+    }
+    assert_eq!(guest_ws(&addr, "/control", &cookie).await.err(), Some(429), "past the session's share of sockets");
+    // A socket that closes gives its place back.
+    let mut last = held.pop().unwrap();
+    last.close(None).await.unwrap();
+    drop(last);
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        match guest_ws(&addr, "/control", &cookie).await {
+            Ok(ws) => break held.push(ws),
+            Err(429) if std::time::Instant::now() < deadline => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            Err(e) => panic!("the place never came back: {e}"),
+        }
+    }
+    // Another guest has its own share.
+    let other = session(&g, &addr, "viewer").await;
+    assert!(guest_ws(&addr, "/control", &other).await.is_ok());
 }
 
 #[tokio::test]

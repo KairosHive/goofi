@@ -268,7 +268,13 @@ struct Invite {
 struct Session {
     token: String,
     guest: Guest,
+    /// The invite it was redeemed from: a guest sent away does not come back by it.
+    invite: u64,
     since: SystemTime,
+    /// When it ends of itself.
+    expires: Instant,
+    /// The sockets it holds open now.
+    sockets: Arc<Sockets>,
     revoked: watch::Sender<bool>,
     /// The ops this guest may still send now, across every socket it opens.
     ops: Budget,
@@ -324,7 +330,8 @@ struct Open {
 
 impl Open {
     fn session(&self, token: &str) -> Option<&Session> {
-        self.sessions.iter().find(|s| same(&s.token, token))
+        let now = Instant::now();
+        self.sessions.iter().find(|s| same(&s.token, token) && s.expires > now)
     }
 }
 
@@ -466,10 +473,10 @@ impl Share {
     }
 
     /// The session a cookie's token names, if it is live.
-    fn guest(&self, token: &str) -> Option<(Guest, watch::Receiver<bool>)> {
+    fn guest(&self, token: &str) -> Option<(Guest, watch::Receiver<bool>, Arc<Sockets>)> {
         let open = self.open.lock();
         let s = open.as_ref()?.session(token)?;
-        Some((s.guest, s.revoked.subscribe()))
+        Some((s.guest, s.revoked.subscribe(), s.sockets.clone()))
     }
 
     /// The origin the open share is reached at, if one is open.
@@ -485,12 +492,23 @@ impl Share {
         open.invites.retain(|i| i.expires > now && i.uses > 0);
         let i = open.invites.iter_mut().find(|i| same(&i.token, invite)).ok_or("this link was used or has expired")?;
         i.uses -= 1;
-        let role = i.role;
+        let (role, invite) = (i.role, i.id);
         open.invites.retain(|i| i.uses > 0);
         let id = self.next_guest.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let guest = Guest { id, role };
         let token = token().map_err(|_| "no randomness")?;
-        open.sessions.push(Session { token: token.clone(), guest, since: SystemTime::now(), revoked: watch::channel(false).0, ops: Budget::new(GUEST_OPS) });
+        // A session gone by its own end is dropped as the next one is made.
+        open.sessions.retain(|s| s.expires > now);
+        open.sessions.push(Session {
+            token: token.clone(),
+            guest,
+            invite,
+            since: SystemTime::now(),
+            expires: now + SESSION_TTL,
+            sockets: Arc::default(),
+            revoked: watch::channel(false).0,
+            ops: Budget::new(GUEST_OPS),
+        });
         Ok((token, guest))
     }
 }
@@ -709,16 +727,20 @@ pub fn kick(state: &AppState, guest: u64) -> Result<Value, String> {
     let mut open = state.share.open.lock();
     let open = open.as_mut().ok_or("nothing is shared")?;
     let before = open.sessions.len();
+    let mut came_by = None;
     open.sessions.retain(|s| {
         let gone = s.guest.id == guest;
         if gone {
             let _ = s.revoked.send(true);
+            came_by = Some(s.invite);
         }
         !gone
     });
     if open.sessions.len() == before {
         return Err(format!("no guest {guest} is here"));
     }
+    // The link it came by is spent with it: a guest sent away is not let back by its own link.
+    open.invites.retain(|i| Some(i.id) != came_by);
     Ok(json!({ "kicked": guest }))
 }
 
@@ -752,13 +774,61 @@ pub fn status(state: &AppState) -> Value {
 pub(crate) struct Admitted {
     pub guest: Guest,
     pub ending: Ending,
+    /// The socket this request opens, held by the socket's task until it ends.
+    pub socket: Option<Arc<Socket>>,
+}
+
+/// How long a session lasts before its guest needs a new link.
+pub const SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
+
+/// The most sockets one session holds open, and of those, the most presence sockets: each
+/// presence socket fans every move out to every peer.
+pub const GUEST_SOCKETS: usize = 32;
+pub const GUEST_PRESENCE: usize = 2;
+
+/// The sockets a session holds open now.
+#[derive(Default)]
+pub struct Sockets {
+    all: std::sync::atomic::AtomicUsize,
+    presence: std::sync::atomic::AtomicUsize,
+}
+
+/// One socket a session holds: it gives its place back as it is dropped.
+pub struct Socket {
+    of: Arc<Sockets>,
+    presence: bool,
+}
+
+impl Socket {
+    fn take(of: &Arc<Sockets>, presence: bool) -> Option<Socket> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let up = |n: &std::sync::atomic::AtomicUsize, max: usize| n.try_update(SeqCst, SeqCst, |k| (k < max).then_some(k + 1)).is_ok();
+        if !up(&of.all, GUEST_SOCKETS) {
+            return None;
+        }
+        if presence && !up(&of.presence, GUEST_PRESENCE) {
+            of.all.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(Socket { of: of.clone(), presence })
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.of.all.fetch_sub(1, SeqCst);
+        if self.presence {
+            self.of.presence.fetch_sub(1, SeqCst);
+        }
+    }
 }
 
 /// The guest door's routes: an allowlist. `/exec`, `/term`, `/mcp` and `/patch.gfi` are not
 /// mounted, and a route goofi adds later is absent here until someone decides otherwise.
 fn guest_app(state: AppState, spa: Spa) -> Router {
     let routes = Router::new()
-        .route("/join", get(join))
+        .route("/join", get(join_page).post(join))
         .route("/control", any(control))
         .route("/params/{node}", any(params))
         .route("/presence", any(presence))
@@ -796,7 +866,9 @@ async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> R
     let csp = crate::csp(spa, origin.as_deref());
     let refused = |status: StatusCode, why: &'static str| hardened((status, [(header::CACHE_CONTROL, "no-store")], why).into_response(), &csp);
     // A page the guest merely visited reaching in: script cannot set `Sec-Fetch-Site`.
-    if matches!(get("sec-fetch-site"), Some("cross-site" | "same-site")) && req.uri().path() != "/join" {
+    // A link is followed from anywhere; the invite is spent only from the share's own page.
+    let preview = req.uri().path() == "/join" && req.method() == axum::http::Method::GET;
+    if matches!(get("sec-fetch-site"), Some("cross-site" | "same-site")) && !preview {
         return refused(StatusCode::FORBIDDEN, "goofi refuses requests from another site.\n");
     }
     let Some(origin) = origin.clone() else {
@@ -808,13 +880,24 @@ async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> R
         }
     }
     if req.uri().path() == "/join" {
-        return hardened(next.run(req).await, &csp);
+        let mut res = hardened(next.run(req).await, JOIN_CSP);
+        // The page's form posts home with its origin said, which the check above reads.
+        res.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+        return res;
     }
     let admitted = cookie(headers, COOKIE).and_then(|t| state.share.guest(t));
-    let Some((guest, revoked)) = admitted else {
+    let Some((guest, revoked, sockets)) = admitted else {
         return refused(StatusCode::UNAUTHORIZED, "this goofi is shared by invitation: ask the host for a link.\n");
     };
-    req.extensions_mut().insert(Admitted { guest, ending: Ending(Some(revoked)) });
+    // A socket is held for as long as it lives; past the session's share of them, refused.
+    let socket = match headers.get(header::UPGRADE).is_some() {
+        true => match Socket::take(&sockets, req.uri().path() == "/presence") {
+            Some(socket) => Some(Arc::new(socket)),
+            None => return refused(StatusCode::TOO_MANY_REQUESTS, "this guest holds as many sockets as one guest may.\n"),
+        },
+        false => None,
+    };
+    req.extensions_mut().insert(Admitted { guest, ending: Ending(Some(revoked)), socket });
     hardened(next.run(req).await, &csp)
 }
 
@@ -853,9 +936,26 @@ struct JoinQuery {
     k: Option<String>,
 }
 
-/// `/join?k=<invite>`: the invite traded for a session cookie, then the app, with the invite
-/// gone from the address bar.
-async fn join(State(state): State<AppState>, Query(q): Query<JoinQuery>) -> Response {
+/// The policy of the page `/join` answers: no script, nothing loaded, one form posted home.
+const JOIN_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// `GET /join?k=<invite>`: a page that asks before it spends the invite. A link's preview — a
+/// chat app fetching it to show a card — reads this page and spends nothing.
+async fn join_page(Query(q): Query<JoinQuery>) -> Response {
+    let Some(invite) = q.k.filter(|k| k.len() <= 128 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))) else {
+        return (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, "no-store")], "this link carries no invite.\n").into_response();
+    };
+    let page = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"robots\" content=\"noindex\"><title>Join a goofi patch</title>\
+         <style>body{{font:16px system-ui,sans-serif;background:#141414;color:#eee;display:grid;place-items:center;height:100vh;margin:0}}button{{font:inherit;padding:.6em 1.4em;border-radius:8px;border:0;background:#6aa9ff;color:#000;cursor:pointer}}</style></head>\
+         <body><form method=\"post\" action=\"/join\"><p>You were invited to a goofi patch.</p><input type=\"hidden\" name=\"k\" value=\"{invite}\"><button type=\"submit\" id=\"join\">Join</button></form></body></html>"
+    );
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], page).into_response()
+}
+
+/// `POST /join` with `k=<invite>`: the invite traded for a session cookie, then the app, with the
+/// invite gone from the address bar.
+async fn join(State(state): State<AppState>, axum::Form(q): axum::Form<JoinQuery>) -> Response {
     let Some(invite) = q.k else {
         return (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, "no-store")], "this link carries no invite.\n").into_response();
     };
@@ -879,7 +979,10 @@ async fn join(State(state): State<AppState>, Query(q): Query<JoinQuery>) -> Resp
 
 async fn control(ws: WebSocketUpgrade, State(state): State<AppState>, Extension(a): Extension<Admitted>) -> Response {
     ws.max_message_size(GUEST_FRAME)
-        .on_upgrade(move |socket| crate::handle_control(socket, state, Door::Guest(a.guest), a.ending))
+        .on_upgrade(move |socket| async move {
+            let _held = a.socket;
+            crate::handle_control(socket, state, Door::Guest(a.guest), a.ending).await
+        })
 }
 
 async fn params(ws: WebSocketUpgrade, Path(node): Path<String>, State(state): State<AppState>, Extension(a): Extension<Admitted>) -> Response {
@@ -888,7 +991,9 @@ async fn params(ws: WebSocketUpgrade, Path(node): Path<String>, State(state): St
     }
     let mut ending = a.ending;
     // A readout keeps nothing to clean: the socket simply ends with the session.
+    let held = a.socket;
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| async move {
+        let _held = held;
         tokio::select! {
             _ = crate::handle_params(socket, state.clone(), node, state.share.beat(Door::Guest(a.guest))) => {}
             _ = ending.wait() => {}
@@ -898,7 +1003,10 @@ async fn params(ws: WebSocketUpgrade, Path(node): Path<String>, State(state): St
 
 async fn presence(ws: WebSocketUpgrade, State(state): State<AppState>, Extension(a): Extension<Admitted>) -> Response {
     ws.max_message_size(crate::presence::FRAME)
-        .on_upgrade(move |socket| async move { crate::presence::handle(socket, &state.presence, Some(a.guest), a.ending, state.share.beat(Door::Guest(a.guest))).await })
+        .on_upgrade(move |socket| async move {
+            let _held = a.socket;
+            crate::presence::handle(socket, &state.presence, Some(a.guest), a.ending, state.share.beat(Door::Guest(a.guest))).await
+        })
 }
 
 #[derive(Deserialize)]
@@ -911,8 +1019,10 @@ async fn audio(ws: WebSocketUpgrade, Query(q): Query<AudioQuery>, State(state): 
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut ending = a.ending;
+    let held = a.socket;
     // The listener's own guard leaves the mix when the future goes.
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| async move {
+        let _held = held;
         tokio::select! {
             _ = state.listen.clone().handle(socket, codec) => {}
             _ = ending.wait() => {}
@@ -924,7 +1034,10 @@ async fn data(ws: WebSocketUpgrade, Path((node, slot)): Path<(String, String)>, 
     if !crate::hide::may_stream(&state, &node) || (node == "variables" && !crate::hide::may_stream_variable(&slot)) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| crate::handle_data(socket, state, node, slot, a.ending))
+    ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| async move {
+        let _held = a.socket;
+        crate::handle_data(socket, state, node, slot, a.ending).await
+    })
 }
 
 /// The share, held by the state.
