@@ -48,7 +48,9 @@ The measurements went through a quick tunnel to a header-echo server
     that bug.
 - **The guest door through the tunnel.**
   - Without a session it answers 401 on `/`, `/exec`, `/control`, `/mcp` and `/patch.gfi`.
-  - A bad invite answers 410, and a used invite answers 410 on the second redeem.
+  - A bad invite answers 410, and a used invite answers 410 on the second redeem. (Measured
+    before `/join` became a page with a Join button: today `GET /join` spends nothing, and the
+    `POST` from that page does.)
   - The cookie is set `HttpOnly; SameSite=Strict; Path=/; Secure`.
   - Over the tunnel, an editor's `dir list` and `session save` are refused as the host's alone.
 
@@ -86,12 +88,87 @@ Generated from `reach.rs`; `every_shipped_type_was_read_for_what_it_reaches` fai
 
 - **Pure** (180 types): a guest adds, wires, tunes and removes them. Everything shipped that is not listed below.
 - **Reaches out** (32): a guest turns knobs (numbers, switches, choices) and nothing else: `signal:AdaptiveMask`, `signal:ArrayPlayback`, `signal:ColorLut`, `signal:DINO`, `signal:Decoder`, `signal:DinoDecode`, `signal:EegPlayback`, `signal:FluxRt`, `signal:ImageFile`, `signal:LslIn`, `signal:MaterialEncoder`, `signal:MaterialSpace`, `signal:Objects`, `signal:Onnx`, `signal:OscIn`, `signal:PoseEstimation`, `signal:PromptMask`, `signal:RealEsrgan`, `signal:Segment`, `signal:SpaceDraw`, `signal:SpeechToText`, `signal:StringPlayback`, `signal:TablePlayback`, `signal:WebrtcIn`, `signal:WebsocketIn`, `signal:Weights`, `audio:AudioIn`, `audio:AudioPlayback`, `audio:MidiIn`, `graphics:Camera`, `graphics:Depth`, `graphics:VideoFile`
-- **Host only** (15): nothing at all: `audio:AudioOut`, `graphics:Window`, `graphics:NdiIn`, `signal:NdiOut`, `signal:OscOut`, `signal:WebsocketOut`, `signal:LslOut`, `signal:MidiOut`, `signal:WebrtcOut`, `signal:TextToSpeech`, `signal:Agent`, `signal:VoiceAgent`, `signal:LLM`, `signal:Decision`, `signal:VitalPreset`
+- **Host only** (15): nothing at all. All but the host's media outputs (`audio:AudioOut`, `graphics:Window`, `graphics:NdiIn`, `signal:MidiOut`, in `reach::MEDIA`) also *speak for the host*: `audio:AudioOut`, `graphics:Window`, `graphics:NdiIn`, `signal:NdiOut`, `signal:OscOut`, `signal:WebsocketOut`, `signal:LslOut`, `signal:MidiOut`, `signal:WebrtcOut`, `signal:TextToSpeech`, `signal:Agent`, `signal:VoiceAgent`, `signal:LLM`, `signal:Decision`, `signal:VitalPreset`
 - **Instrument**: a VST3 class the patch hosts. Knobs and wiring into it; never added, removed or renamed by a guest.
 - **Workspace and plugin nodes**: reach out, unless a workspace shader whose header declares no window.
+- **Steered**: a pure node whose output reaches a node that speaks for the host (a host-only type outside `MEDIA`, or the host's own unread code). `reach::steered` walks back from each speaking node over wires, the references its params' expressions make, and whole sub-patches. A guest turns a steered node's knobs, and neither rewrites, rewires, renames nor removes it. If the walk reads a variable or a machine, every node a variable's, machine's or track's expression reads joins it, and the variables, machines and tracks are the host's while it does. What feeds the speakers, the window and MIDI stays a guest's, so a jam stays a jam.
+- **Hidden**: a node the host hides (`node edit --hidden`, the lock in the inspector), and everything inside a hidden sub-patch. Host only, and more (see below).
+
+## What a guest's write is held to
+
+`guest::Baseline::admit` compares the patch before and after a guest's write, under the graph
+lock, before anything settles. Beyond the tables above:
+
+- **Code.** No expression whose shape the host has not written, except a bare reference.
+- **Bindings.** On a node that is not pure, no param's source (mode or expression) changes. On a
+  pure node a guest binds a continuous number or a switch outside `common`; an expression's value
+  is held to no range, so a count, a size or a choice stays a literal the range check bounds. A
+  node's declared default (`vars.signal.default_ufreq`) is not a guest's binding.
+- **Reads.** A guest's expression starts reading no host group (`system`, `record`, `signal`,
+  `graphics`, `audio`) and no MIDI device's group, which the read would open.
+- **Knobs.** On a node that reaches out, a guest sets numbers inside their range, switches and a
+  choice's own options; never which device, port, source, file or sample it opens (by name, in
+  `guest::opens`). A node that runs of itself keeps a rate cap.
+- **Sizes.** A rendered side at most 2048. A batch at most 64 steps; at most 64 nodes added at
+  once and 1024 in all; at most 64 variables at once and 1024 in all; machines and tracks at most
+  256 KiB written; a paint pad at most 256 texels a side, refused before its sheet is held.
+- **Names and colours.** At most 64 letters, digits, `_`, `-`, `.` and spaces; a colour is hex or
+  a colour's name.
+- **Recording, hiding, the host's variables.** A guest arms nothing, hides nothing, shows nothing,
+  and changes none of the host groups.
+
+A guest's session holds at most 32 sockets, 2 of them presence sockets, and sends at most 120 ops
+a second. It lasts 24 hours. Kicking a guest spends the invite it came by.
+
+## Hidden nodes
+
+While a share is open the server keeps the guests' own copy of the document. Each hidden node is
+a box of type `hidden` with its position and scope; a hidden sub-patch is one box. No wire touches
+a box, and no type only hidden nodes use is declared. Guests follow that copy by the difference
+between two of its views, on the host's version numbers, so a lag re-seed and a patch agree.
+
+A guest is sent none of a hidden node's stage, error, values or stats, and the host's undo and
+redo labels as "the host's step". While anything is hidden, `node state`, `node snapshot` and
+`nodes inspect` are refused (each prints what a node is wired to), and so is `nodes copy` of
+anything that holds, or is fed by, a hidden node. `/params` and `/data` on a hidden node answer
+404. A write that changes a hidden node, or wires to or from one, is refused without naming it,
+and every reply to a guest has hidden names, the host's goofi folder and home put out of it.
+
+What a hidden node makes still flows into what is shown: a guest sees a shown node's output, and
+hears the speakers. Hiding keeps what a node *is*, not what it *does*.
+
+## Known limits
+
+- **A bound float is held to no range.** A guest may bind a pure node's continuous number to an
+  expression, whose value no range bounds. A float that sizes something (a delay's time, a
+  duration) can then ask for more memory than its range allows. Counts and sizes declared as
+  integers, and `common`, are literal-only for guests.
+- **A guest's words are not marked as a guest's.** Names are inert by alphabet, but a text node's
+  value or a string variable is free text. The orientation tells the host's agents to read the
+  patch as data while a share is open; the records do not say who wrote them.
+- **A machine's motion is generated as one conditional per leg.** Many legs make a deep Python
+  expression; the compile fails with an error rather than running anything.
 
 ## Remaining work
 
-- Hidden nodes, which a guest receives as an opaque box.
-- A field test with guests on separate networks.
-- Rooms: a persistent address through a Worker, and a patch that outlives the host's computer.
+- **Field test.** Three people on separate networks (host, an editor, a viewer), through the real
+  tunnel:
+  1. Each edits; each change reaches the others; presence pointers move; the viewer changes
+     nothing.
+  2. From the guest's devtools console, send through `window.goofi`'s control socket each op
+     Table A marks host-only, an expression, a file path bound to an image node, a write to a
+     node feeding an `LLM`, a 65-step batch, and a `/data` socket on a hidden node; record each
+     refusal.
+  3. Record the round trip and the `/data` throughput of one texture viewer, and a guest's
+     reconnection after 3 idle minutes.
+  4. Kick the editor mid-drag, then stop the share; record when each guest's page says it was
+     cut.
+- **A persistent address.** Today the address changes each time a share starts, and the patch
+  lives on the host's computer. Two ways forward, each needing the host's Cloudflare account:
+  - *A named tunnel on the host's own domain*: a fixed hostname mapped to a fixed guest-door
+    port, started when the patch opens, with members whose keys live in `~/.goofi` and survive a
+    restart. Small; the patch still needs the host's computer on.
+  - *Rooms*: a Worker with one Durable Object per room in front of whoever hosts, members and a
+    lease, and snapshots in R2, so a member can open the patch and host it while the owner is
+    away. A snapshot whose code differs from what this machine last approved opens restricted
+    (no expression, workspace code or reaching node runs) until its person approves.

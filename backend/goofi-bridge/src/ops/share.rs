@@ -39,7 +39,7 @@ op!(Invite, "share invite", 0, InviteArgs {
     /// Seconds the link waits to be used.
     pub expires: Option<u64>,
 },
-    "Make an invite link to the open share: `viewer` (the default) watches, `editor` changes the patch within the guest policy (never code, never this machine). The link is good `uses` times (one by default) for `expires` seconds (900 by default); the browser that opens it keeps a session until `share kick` or `share stop`.",
+    "Make an invite link to the open share: `viewer` (the default) watches, `editor` changes the patch within the guest policy (never code, never this machine). The link is good `uses` times (one by default) for `expires` seconds (900 by default); the browser that opens it and presses Join keeps a session for a day, until `share kick` or `share stop`. Kicking a guest also spends the link it came by.",
     "{invite, link, role, uses, expires_in_s}");
 
 op!(Kick, "share kick", 1, KickArgs {

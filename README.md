@@ -120,6 +120,34 @@ goofi agent start claude
 
 See [Agents](https://goofi.kairos-hive.org/docs/agents/).
 
+### Share a patch
+
+Open the globe in the top bar, press **Start sharing**, then **Make link**, and send the link.
+Your friend opens it in a browser, presses **Join**, and edits the patch with you live.
+
+- By default the link works on this computer only (`127.0.0.1`). Turn on **Over the internet**
+  to reach people elsewhere through a Cloudflare quick tunnel; it needs
+  [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
+  on your `PATH`, and no account.
+- An **editor** builds with the nodes that only compute: oscillators, filters, shaders,
+  analysis. An editor writes no code, and turns only the knobs of anything that touches your
+  machine: files, devices, the network, your agents and models. A **viewer** watches.
+- Lock a node in the inspector to hide it: guests see a closed box in its place, and nothing of
+  what it is or does.
+- The share panel lists your guests; send one away, or stop sharing, and their connection ends.
+  Before the first guest arrives, goofi saves a checkpoint of the patch you can load back.
+
+```bash
+goofi share start --tunnel
+goofi share invite --role editor
+goofi share status
+goofi share stop
+```
+
+The address changes each time you share. A link works once unless you give it `--uses`, and
+lasts a day from the panel or 15 minutes from the command line unless you give it `--expires`. A
+guest who joined stays for up to a day, until you send them away or stop sharing.
+
 ### Write a node
 
 Put a file in the `nodes_signal/` folder of the patch workspace, or in `~/.goofi/custom/`.
