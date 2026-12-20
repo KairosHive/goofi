@@ -379,6 +379,24 @@ async fn a_kicked_guest_is_cut_from_every_socket() {
 }
 
 #[tokio::test]
+async fn a_session_ends_with_its_time_and_every_socket_with_it() {
+    let g = Goofi::new();
+    g.serve().await;
+    let addr = open(&g);
+    g.state.share.set_session_ttl(std::time::Duration::from_secs(2));
+    let cookie = session(&g, &addr, "editor").await;
+    let shown = g.call("node add", j!({ "type": "LFO", "name": "shown" }))["uid"].as_str().unwrap().to_string();
+    let mut held = Vec::new();
+    for path in ["/control".to_string(), "/presence".to_string(), format!("/params/{shown}"), format!("/data/{shown}/out")] {
+        held.push((path.clone(), guest_ws(&addr, &path, &cookie).await.unwrap_or_else(|s| panic!("{path}: {s}"))));
+    }
+    for (path, ws) in &mut held {
+        assert!(ends(ws).await, "{path} outlived its session");
+    }
+    assert_eq!(guest_ws(&addr, "/control", &cookie).await.err(), Some(401), "and the cookie opens nothing more");
+}
+
+#[tokio::test]
 async fn a_guest_holds_a_bounded_number_of_sockets() {
     let g = Goofi::new();
     g.serve().await;
@@ -1141,6 +1159,10 @@ async fn a_hidden_node_leaks_nothing_to_a_guest() {
         assert_eq!(guest_ws(&addr, &path, &cookie).await.err(), Some(404), "{path}");
     }
     assert!(guest_ws(&addr, &format!("/params/{shown}"), &cookie).await.is_ok(), "what is shown streams");
+    // Streams the guest opened on what the host hides next end with the hiding.
+    let mut held_params = guest_ws(&addr, &format!("/params/{shown}"), &cookie).await.unwrap();
+    let mut held_data = guest_ws(&addr, &format!("/data/{shown}/out"), &cookie).await.unwrap();
+    let mut held_named = guest_ws(&addr, "/params/shown", &cookie).await.unwrap();
 
     // The host renames what it hides and shows a node, then hides it again: every frame the guest
     // was sent says nothing of what is hidden, and its copy is the host's with each box in place.
@@ -1166,6 +1188,9 @@ async fn a_hidden_node_leaks_nothing_to_a_guest() {
         }
     }
     assert!(said > 0 && own, "the guest heard the history move, and its own steps by name");
+    for (what, ws) in [("/params", &mut held_params), ("/data", &mut held_data), ("/params by name", &mut held_named)] {
+        assert!(ends(ws).await, "{what} on a node the host hid ran on");
+    }
     guest.until_doc(|d| d.to_json()["nodes"].get(&sentinel).is_some()).await;
     let host_doc = g.state.doc.lock().to_json();
     let want = goofi_bridge::hide::view(&host_doc, &goofi_bridge::hide::hidden_in(&host_doc));

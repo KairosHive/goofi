@@ -108,7 +108,13 @@ lock, before anything settles. Beyond the tables above:
   `graphics`, `audio`) and no MIDI device's group, which the read would open.
 - **Knobs.** On a node that reaches out, a guest sets numbers inside their range, switches and a
   choice's own options; never which device, port, source, file or sample it opens (by name, in
-  `guest::opens`). A node that runs of itself keeps a rate cap.
+  `guest::opens`).
+- **Pace.** A node that runs of itself (a producer, or one set to trigger itself) runs at most 100
+  times a second, read as the runtime reads it: `max_frequency` through `frequency_mode`. A cap an
+  expression gives counts only as the engine's own default.
+- **The clock and the machines.** `clock set` and `machine fire`, `jump` and `reset` move no
+  record, so they are checked as they are sent: refused while what speaks for the host reads a
+  variable, a machine, a track or `t`.
 - **Sizes.** A rendered side at most 2048. A batch at most 64 steps; at most 64 nodes added at
   once and 1024 in all; at most 64 variables at once and 1024 in all; machines and tracks at most
   256 KiB written; a paint pad at most 256 texels a side, refused before its sheet is held.
@@ -116,9 +122,12 @@ lock, before anything settles. Beyond the tables above:
   a colour's name.
 - **Recording, hiding, the host's variables.** A guest arms nothing, hides nothing, shows nothing,
   and changes none of the host groups.
+- **Hidden nodes.** No guest expression reads a hidden node, whether the guest wrote it or copied
+  the host's.
 
 A guest's session holds at most 32 sockets, 2 of them presence sockets, and sends at most 120 ops
-a second. It lasts 24 hours. Kicking a guest spends the invite it came by.
+a second. It lasts 24 hours, and its sockets close when it does. Kicking a guest spends the invite
+it came by.
 
 ## Hidden nodes
 
@@ -127,15 +136,23 @@ a box of type `hidden` with its position and scope; a hidden sub-patch is one bo
 a box, and no type only hidden nodes use is declared. Guests follow that copy by the difference
 between two of its views, on the host's version numbers, so a lag re-seed and a patch agree.
 
-A guest is sent none of a hidden node's stage, error, values or stats, and the host's undo and
-redo labels as "the host's step". While anything is hidden, `node state`, `node snapshot` and
-`nodes inspect` are refused (each prints what a node is wired to), and so is `nodes copy` of
-anything that holds, or is fed by, a hidden node. `/params` and `/data` on a hidden node answer
-404. A write that changes a hidden node, or wires to or from one, is refused without naming it,
-and every reply to a guest has hidden names, the host's goofi folder and home put out of it.
+A guest is sent none of a hidden node's stage, error, values or stats. It always reads the host's
+undo and redo steps as "the host's step", hidden or not, since a label may name what was hidden
+then. While anything is hidden, `node state`, `node snapshot` and `nodes inspect` are refused
+(each prints what a node is wired to), and so is `nodes copy` of anything that holds, or is fed
+by, a hidden node. `op complete` offers the names in the guest's own copy. `/params` and `/data`
+on a hidden node answer 404, and a stream opened before the host hid it ends then. A write that
+changes a hidden node, or wires to or from one, is refused without naming it.
 
-What a hidden node makes still flows into what is shown: a guest sees a shown node's output, and
-hears the speakers. Hiding keeps what a node *is*, not what it *does*.
+The host's own expressions on shown nodes, variables, machines and tracks may name a hidden node:
+the guest's copy and every reply say `nd('(hidden)')` there. Nothing else in a reply is rewritten,
+for rewriting a guest's own text would tell it which of its guesses was right. A home folder in a
+reply is said as `/home/(someone)` by its shape, never by matching the host's, and the host
+machine's variables answer "(the host's)".
+
+What a hidden node makes still flows into what is shown: a guest sees a shown node's output (a
+shown sub-patch's port included), and hears the speakers. Hiding keeps what a node *is*, not what
+it *does*.
 
 ## Known limits
 
@@ -146,6 +163,15 @@ hears the speakers. Hiding keeps what a node *is*, not what it *does*.
 - **A guest's words are not marked as a guest's.** Names are inert by alphabet, but a text node's
   value or a string variable is free text. The orientation tells the host's agents to read the
   patch as data while a share is open; the records do not say who wrote them.
+- **One namespace for names.** A hidden node keeps its name, and names are unique. A guest who
+  names a node, or binds to `nd('<name>')`, learns from the refusal that a hidden node by that
+  name exists, one guess per op. An unnamed node of a type is numbered past the hidden ones of
+  that type (`psd1` when a hidden `psd0` exists). Giving guests a namespace of their own would
+  close it.
+- **What is hidden is re-projected whole.** While anything is hidden, each change to the patch
+  rebuilds the guests' copy and compares it with the last, under the document lock. A guest's
+  writes are bounded by its op rate; a very large patch with a hidden node costs the host more per
+  change.
 - **A machine's motion is generated as one conditional per leg.** Many legs make a deep Python
   expression; the compile fails with an error rather than running anything.
 

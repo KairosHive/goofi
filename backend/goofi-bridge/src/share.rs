@@ -230,26 +230,69 @@ pub fn admit_op(op: &str, guest: Guest) -> Result<(), String> {
 
 /// What ends a guest's socket: the session's revocation, or the share closing.
 #[derive(Clone, Default)]
-pub struct Ending(Option<watch::Receiver<bool>>);
+pub struct Ending {
+    revoked: Option<watch::Receiver<bool>>,
+    /// When the session runs out of itself, if it does.
+    until: Option<Instant>,
+}
 
 impl Ending {
-    /// The host's sockets: nothing ends them from here.
-    pub fn never() -> Ending {
-        Ending(None)
+    /// This ending, or the moment the host hides `node`, whichever comes first: a guest's stream
+    /// on a node it may no longer see ends with it.
+    pub fn or_hidden(mut self, state: &AppState, node: &str) -> Ending {
+        let (tx, rx) = watch::channel(false);
+        let (state, node) = (state.clone(), node.to_string());
+        let mut tick = state.share.hidden_tick.subscribe();
+        tokio::spawn(async move {
+            let hidden = async {
+                while crate::hide::may_stream(&state, &node) {
+                    if tick.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = self.wait() => {}
+                _ = hidden => {}
+                // The socket went first: nothing listens any more.
+                _ = tx.closed() => return,
+            }
+            let _ = tx.send(true);
+        });
+        Ending { revoked: Some(rx), until: None }
     }
 
-    /// Resolves once the session is revoked or gone. Safe to poll afresh in every `select!`.
+    /// The host's sockets: nothing ends them from here.
+    pub fn never() -> Ending {
+        Ending { revoked: None, until: None }
+    }
+
+    /// Resolves once the session is revoked, gone or out of time. Safe to poll afresh in every
+    /// `select!`.
     pub async fn wait(&mut self) {
-        match &mut self.0 {
-            None => std::future::pending().await,
-            Some(rx) => loop {
-                if *rx.borrow_and_update() {
-                    return;
-                }
-                if rx.changed().await.is_err() {
-                    return;
-                }
-            },
+        let until = self.until;
+        let out_of_time = async move {
+            match until {
+                Some(at) => tokio::time::sleep_until(at.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+        let revoked = async {
+            match &mut self.revoked {
+                None => std::future::pending().await,
+                Some(rx) => loop {
+                    if *rx.borrow_and_update() {
+                        return;
+                    }
+                    if rx.changed().await.is_err() {
+                        return;
+                    }
+                },
+            }
+        };
+        tokio::select! {
+            _ = out_of_time => {}
+            _ = revoked => {}
         }
     }
 }
@@ -348,6 +391,10 @@ pub struct Share {
     beat: Mutex<Option<Duration>>,
     /// The guests' copy of the document while a share is open, each hidden node a box.
     guest_doc: Mutex<Option<crate::hide::GuestDoc>>,
+    /// Ticks each time what is hidden changes: what a guest's stream on a node listens to.
+    hidden_tick: watch::Sender<u64>,
+    /// How long a session lasts; [`SESSION_TTL`] when never set.
+    session_ttl: Mutex<Option<Duration>>,
 }
 
 /// How often a guest's socket is pinged when nothing else crosses it. A tunnel closes a socket
@@ -403,7 +450,11 @@ impl Share {
     pub fn follow_doc(&self, doc: &crate::doc::GraphDoc, from: u64, ops: &[crate::doc::Op]) -> Option<crate::event::Event> {
         let mut held = self.guest_doc.lock();
         let guest = held.as_mut()?;
+        let was = (!guest.hidden().is_empty()).then(|| guest.hidden().clone());
         let ops = guest.follow(doc.state(), doc.version(), ops);
+        if was.as_ref() != (!guest.hidden().is_empty()).then(|| guest.hidden()) {
+            self.hidden_tick.send_modify(|t| *t += 1);
+        }
         Some(crate::event::Event::GuestDocPatch { from, v: doc.version(), ops })
     }
 
@@ -415,6 +466,11 @@ impl Share {
     /// The nodes guests are kept from, while a share is open.
     pub fn hidden_uids(&self) -> Option<std::collections::HashSet<String>> {
         self.guest_doc.lock().as_ref().map(|d| d.hidden().clone())
+    }
+
+    /// End every session made from now on `ttl` after it was made: what a test shortens.
+    pub fn set_session_ttl(&self, ttl: Duration) {
+        *self.session_ttl.lock() = Some(ttl);
     }
 
     /// Ping a guest's quiet socket every `every`: what a test shortens.
@@ -451,7 +507,8 @@ impl Share {
     /// Spend one of `guest`'s ops: false when its budget is out, or it holds no session.
     pub fn spend_op(&self, guest: u64) -> bool {
         let mut open = self.open.lock();
-        let Some(session) = open.as_mut().and_then(|o| o.sessions.iter_mut().find(|s| s.guest.id == guest)) else { return false };
+        let now = Instant::now();
+        let Some(session) = open.as_mut().and_then(|o| o.sessions.iter_mut().find(|s| s.guest.id == guest && s.expires > now)) else { return false };
         session.ops.take()
     }
 
@@ -473,10 +530,10 @@ impl Share {
     }
 
     /// The session a cookie's token names, if it is live.
-    fn guest(&self, token: &str) -> Option<(Guest, watch::Receiver<bool>, Arc<Sockets>)> {
+    fn guest(&self, token: &str) -> Option<(Guest, Ending, Arc<Sockets>)> {
         let open = self.open.lock();
         let s = open.as_ref()?.session(token)?;
-        Some((s.guest, s.revoked.subscribe(), s.sockets.clone()))
+        Some((s.guest, Ending { revoked: Some(s.revoked.subscribe()), until: Some(s.expires) }, s.sockets.clone()))
     }
 
     /// The origin the open share is reached at, if one is open.
@@ -504,7 +561,7 @@ impl Share {
             guest,
             invite,
             since: SystemTime::now(),
-            expires: now + SESSION_TTL,
+            expires: now + self.session_ttl.lock().unwrap_or(SESSION_TTL),
             sockets: Arc::default(),
             revoked: watch::channel(false).0,
             ops: Budget::new(GUEST_OPS),
@@ -886,7 +943,7 @@ async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> R
         return res;
     }
     let admitted = cookie(headers, COOKIE).and_then(|t| state.share.guest(t));
-    let Some((guest, revoked, sockets)) = admitted else {
+    let Some((guest, ending, sockets)) = admitted else {
         return refused(StatusCode::UNAUTHORIZED, "this goofi is shared by invitation: ask the host for a link.\n");
     };
     // A socket is held for as long as it lives; past the session's share of them, refused.
@@ -897,7 +954,7 @@ async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> R
         },
         false => None,
     };
-    req.extensions_mut().insert(Admitted { guest, ending: Ending(Some(revoked)), socket });
+    req.extensions_mut().insert(Admitted { guest, ending, socket });
     hardened(next.run(req).await, &csp)
 }
 
@@ -989,8 +1046,9 @@ async fn params(ws: WebSocketUpgrade, Path(node): Path<String>, State(state): St
     if !crate::hide::may_stream(&state, &node) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let mut ending = a.ending;
-    // A readout keeps nothing to clean: the socket simply ends with the session.
+    let mut ending = a.ending.or_hidden(&state, &node);
+    // A readout keeps nothing to clean: the socket simply ends with the session, or the node's
+    // hiding.
     let held = a.socket;
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| async move {
         let _held = held;
@@ -1036,7 +1094,8 @@ async fn data(ws: WebSocketUpgrade, Path((node, slot)): Path<(String, String)>, 
     }
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| async move {
         let _held = a.socket;
-        crate::handle_data(socket, state, node, slot, a.ending).await
+        let ending = if node == "variables" { a.ending } else { a.ending.or_hidden(&state, &node) };
+        crate::handle_data(socket, state, node, slot, ending).await
     })
 }
 
