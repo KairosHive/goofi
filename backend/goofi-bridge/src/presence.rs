@@ -51,7 +51,7 @@ impl Presence {
 /// One `/presence` socket: `{you, hue}` on arrival, the roster on every join and leave, and each
 /// peer's pointer as it moves. A pointer is `{tab, x, y}` in fractions of the window, or `{leave}`.
 /// A guest's pointer is bounded in rate, and its tab id in length and alphabet.
-pub async fn handle(socket: WebSocket, presence: &Mutex<Presence>, guest: Option<crate::share::Guest>, mut ending: crate::share::Ending) {
+pub async fn handle(socket: WebSocket, presence: &Mutex<Presence>, guest: Option<crate::share::Guest>, mut ending: crate::share::Ending, mut beat: crate::share::Beat) {
     let (mut tx, mut rx) = socket.split();
     let mut budget = guest.map(|_| crate::share::Budget::new(GUEST_MOVES));
     let (id, hue, mut fanout) = {
@@ -69,6 +69,11 @@ pub async fn handle(socket: WebSocket, presence: &Mutex<Presence>, guest: Option
     loop {
         tokio::select! {
             _ = ending.wait() => break,
+            _ = beat.tick() => {
+                if tx.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            },
             shared = fanout.recv() => match shared {
                 Ok(text) => {
                     if tx.send(Message::Text(text.into())).await.is_err() {

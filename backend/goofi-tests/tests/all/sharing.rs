@@ -232,6 +232,52 @@ async fn a_guest_is_sent_the_patch_and_never_the_hosts_machine() {
 }
 
 #[tokio::test]
+async fn the_host_hears_each_change_to_the_share_and_a_guest_never_does() {
+    let g = Goofi::new();
+    g.serve().await;
+    let mut events = g.events();
+    let port = g.call("share start", j!({}))["port"].as_u64().unwrap();
+    assert_eq!(events.next("share_changed")["open"], j!(true));
+    let addr = format!("127.0.0.1:{port}");
+    let cookie = session(&g, &addr, "editor").await;
+    // The invite, then its redeem: each told whole, so a client never works out a transition.
+    assert_eq!(events.next("share_changed")["invites"].as_array().unwrap().len(), 1);
+    let joined = events.next("share_changed");
+    assert_eq!(joined["guests"].as_array().unwrap().len(), 1, "{joined}");
+    let guest_id = joined["guests"][0]["guest"].as_u64().unwrap();
+
+    // A guest connected while the share changes is never told: the share is the host's business.
+    let (mut guest, _) = guest_client(&addr, &cookie).await;
+    let link = g.call("share invite", j!({ "role": "viewer" }))["link"].as_str().unwrap().to_string();
+    let token = link.split("k=").nth(1).unwrap().to_string();
+    let uid = goofi_tests::hex(g.add("LFO"));
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        assert!(std::time::Instant::now() < deadline, "the guest never saw the host's edit");
+        let Message::Text(t) = tokio::time::timeout(WAIT, guest.ws.next()).await.unwrap().unwrap().unwrap() else { continue };
+        let t = t.as_str();
+        assert!(!t.contains("share_changed"), "a share change reached a guest: {t}");
+        assert!(!t.contains(&token), "an invite token reached a guest: {t}");
+        if t.contains(&uid) && t.contains("doc_patch") {
+            break;
+        }
+    }
+
+    g.call("share kick", j!({ "guest": guest_id }));
+    let mut kicked = events.next("share_changed");
+    while kicked["guests"].as_array().is_some_and(|g| !g.is_empty()) {
+        kicked = events.next("share_changed");
+    }
+    g.call("share stop", j!({}));
+    let mut stopped = events.next("share_changed");
+    while stopped["open"] != j!(false) {
+        stopped = events.next("share_changed");
+    }
+    // Nothing of an invite's secret is in what the host's clients are told, either.
+    assert!(!kicked.to_string().contains(&token), "{kicked}");
+}
+
+#[tokio::test]
 async fn every_op_answers_each_door_as_the_table_says() {
     let g = Goofi::new();
     let registry: Vec<&str> = goofi_bridge::ops::registry().iter().map(|r| r.name).collect();
@@ -774,6 +820,133 @@ async fn the_share_checkpoint_restores_the_patch_from_before() {
         graph.node_uids().into_iter().filter_map(|u| graph.name(u).map(str::to_string)).collect()
     };
     assert_eq!(names, ["before"], "the checkpoint is the patch as the share found it");
+}
+
+/// Read a socket until the server pings it, answering whether it did before the deadline.
+async fn pinged(ws: &mut Ws) -> bool {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match tokio::time::timeout(left, ws.next()).await {
+            Ok(Some(Ok(Message::Ping(_)))) => return true,
+            Err(_) | Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => return false,
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_guests_quiet_sockets_are_kept_open_across_a_tunnel() {
+    let g = Goofi::new();
+    g.serve().await;
+    // A tunnel closes a socket nothing crosses (Cloudflare's, measured: about two minutes); a
+    // calm patch says nothing for longer. The beat is shortened here, its kind kept.
+    g.state.share.set_beat(std::time::Duration::from_millis(50));
+    let node = goofi_tests::hex(g.add("signal:Constant"));
+    let port = g.call("share start", j!({}))["port"].as_u64().unwrap();
+    let addr = format!("127.0.0.1:{port}");
+    let cookie = session(&g, &addr, "viewer").await;
+    for path in ["/control".to_string(), "/presence".to_string(), format!("/params/{node}")] {
+        let mut ws = guest_ws(&addr, &path, &cookie).await.unwrap();
+        for beat in 0..3 {
+            assert!(pinged(&mut ws).await, "{path} is pinged while quiet (beat {beat})");
+        }
+    }
+    g.call("share stop", j!({}));
+}
+
+/// A stand-in for `cloudflared` in `dir`: it writes its pid, then runs `body` with `$URL` set.
+#[cfg(unix)]
+fn fake_tunnel(dir: &std::path::Path, name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let (script, pid) = (dir.join(name), dir.join(format!("{name}.pid")));
+    let text = format!("#!/bin/sh\necho $$ > '{}'\nURL=https://{name}.trycloudflare.com\n{body}\n", pid.display());
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (script, pid)
+}
+
+/// Whether the process the pid file names is gone.
+#[cfg(unix)]
+fn gone(pid_file: &std::path::Path) -> bool {
+    let pid = std::fs::read_to_string(pid_file).unwrap_or_default();
+    let pid = pid.trim();
+    !pid.is_empty() && !std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_tunnel_child_lives_and_dies_with_the_share() {
+    let g = Goofi::new();
+    let dir = std::env::temp_dir().join(format!("goofi-tunnel-{}", std::process::id()));
+    let body = "echo \"INF |  $URL  |\" >&2\nread _ < \"$0.go\" 2>/dev/null || while [ ! -e \"$0.go\" ]; do sleep 0.05; done\necho 'INF Registered tunnel connection connIndex=0' >&2\nexec sleep 3600";
+    let (script, pid) = fake_tunnel(&dir, "lives", body);
+    g.state.share.set_tunnel_program(&script.to_string_lossy(), WAIT);
+    let started = g.call("share start", j!({ "tunnel": true }));
+    assert_eq!(started["url"], "https://lives.trycloudflare.com", "the door is at the tunnel's address: {started}");
+    let link = g.call("share invite", j!({}))["link"].as_str().unwrap().to_string();
+    assert!(link.starts_with("https://lives.trycloudflare.com/join?k="), "{link}");
+    // The address comes first; the tunnel reaches the edge after, and says so.
+    let status = g.call("share status", j!({}));
+    assert_eq!(status["tunnel"], j!({ "url": "https://lives.trycloudflare.com", "running": true, "connected": false }), "{status}");
+    std::fs::write(dir.join("lives.go"), b"").unwrap();
+    eventually("the tunnel is connected once it says so", || g.call("share status", j!({}))["tunnel"]["connected"] == j!(true)).await;
+    let listed = g.state.call("session status", j!({}), "host").unwrap()["resources"].to_string();
+    assert!(listed.contains("share tunnel"), "the tunnel is one of goofi's resources while it runs: {listed}");
+    g.call("share stop", j!({}));
+    eventually("the tunnel ends with the share", || gone(&pid)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tunnel_that_ends_cuts_every_guest() {
+    let g = Goofi::new();
+    g.serve().await;
+    let dir = std::env::temp_dir().join(format!("goofi-tunnel-ends-{}", std::process::id()));
+    let flag = dir.join("end-now");
+    let body = format!("echo \"INF |  $URL  |\" >&2\nwhile [ ! -e '{}' ]; do sleep 0.05; done", flag.display());
+    let (script, _) = fake_tunnel(&dir, "ends", &body);
+    g.state.share.set_tunnel_program(&script.to_string_lossy(), WAIT);
+    let port = g.call("share start", j!({ "tunnel": true }))["port"].as_u64().unwrap();
+    let addr = format!("127.0.0.1:{port}");
+    let cookie = session(&g, &addr, "viewer").await;
+    let mut socket = guest_ws(&addr, "/control", &cookie).await.unwrap();
+    std::fs::write(&flag, b"").unwrap();
+    assert!(ends(&mut socket).await, "the guest's socket is cut when the tunnel ends");
+    let status = g.call("share status", j!({}));
+    assert_eq!(status["tunnel"]["running"], j!(false), "and the host is told: {status}");
+    assert_eq!(status["guests"], j!([]), "{status}");
+    let (code, _, _) = http(&addr, "GET", "/", &format!("Cookie: {cookie}"), b"").await;
+    assert_eq!(code, 401, "the session is gone with it");
+    g.call("share stop", j!({}));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_missing_tunnel_refuses_and_leaves_nothing_open() {
+    let g = Goofi::new();
+    let dir = std::env::temp_dir().join(format!("goofi-tunnel-none-{}", std::process::id()));
+    g.state.share.set_tunnel_program(&dir.join("not-here").to_string_lossy(), WAIT);
+    let refused = g.state.call("share start", j!({ "tunnel": true }), "host").unwrap_err();
+    assert!(refused.contains("is not installed") && refused.contains("cloudflared"), "{refused}");
+    assert_eq!(g.call("share status", j!({}))["open"], j!(false));
+
+    // One that never says where it is: refused at the deadline, and nothing of it left running.
+    let (script, pid) = fake_tunnel(&dir, "mute", "exec sleep 3600");
+    g.state.share.set_tunnel_program(&script.to_string_lossy(), std::time::Duration::from_millis(500));
+    let refused = g.state.call("share start", j!({ "tunnel": true }), "host").unwrap_err();
+    assert!(refused.contains("no address"), "{refused}");
+    assert_eq!(g.call("share status", j!({}))["open"], j!(false));
+    eventually("the mute tunnel is not left running", || gone(&pid)).await;
+
+    // One that ends before it says anything.
+    let (script, _) = fake_tunnel(&dir, "quits", "echo 'ERR failed to reach the edge' >&2; exit 1");
+    g.state.share.set_tunnel_program(&script.to_string_lossy(), WAIT);
+    let refused = g.state.call("share start", j!({ "tunnel": true }), "host").unwrap_err();
+    assert!(refused.contains("ended before it gave an address"), "{refused}");
+    // A share without a tunnel still opens after all that.
+    assert_eq!(g.call("share start", j!({}))["tunnel"], j!(false));
 }
 
 #[tokio::test]

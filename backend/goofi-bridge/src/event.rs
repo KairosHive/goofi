@@ -21,6 +21,9 @@ pub enum Event {
     NodeStage(Value),
     RecordChanged(Value),
     HarnessChanged(Value),
+    /// The share opened, closed, or its invites, guests or tunnel changed: the whole of
+    /// `share status`, for the host's clients alone.
+    ShareChanged(Value),
     /// The history moved: what every client's next undo and redo would take back, by label.
     History { undo: Option<String>, redo: Option<String> },
     Logs(Value),

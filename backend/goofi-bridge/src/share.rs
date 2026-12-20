@@ -313,6 +313,8 @@ struct Open {
     next_invite: u64,
     /// The copy of the patch taken as the share began.
     checkpoint: String,
+    /// The tunnel that puts the door on the internet, when the share opened one.
+    tunnel: Option<Tunnel>,
     /// Every expression shape the patch has held since the share began: the host's text, which a
     /// guest may bring back by undoing its own removal, and never author.
     known: std::collections::HashSet<String>,
@@ -333,6 +335,41 @@ pub struct Share {
     /// The app the guest door serves, handed over when the host's door starts serving.
     spa: Mutex<Option<Spa>>,
     next_guest: std::sync::atomic::AtomicU64,
+    /// The tunnel program a share with a tunnel runs, and how long it has to give an address.
+    tunnel_program: Mutex<Option<(String, Duration)>>,
+    /// How often a guest's quiet socket is pinged; [`GUEST_BEAT`] when never set.
+    beat: Mutex<Option<Duration>>,
+}
+
+/// How often a guest's socket is pinged when nothing else crosses it. A tunnel closes a socket
+/// that carries nothing for a while (Cloudflare's: 100 s, measured at about two minutes), and a
+/// calm patch says nothing on the control, presence or readout socket for longer than that.
+pub const GUEST_BEAT: Duration = Duration::from_secs(20);
+
+/// What keeps a guest's socket open across a tunnel: a tick every beat. A host's socket, on
+/// loopback, has none, and its tick never comes.
+pub struct Beat(Option<tokio::time::Interval>);
+
+impl Beat {
+    pub fn none() -> Beat {
+        Beat(None)
+    }
+
+    fn every(every: Duration) -> Beat {
+        let mut i = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        Beat(Some(i))
+    }
+
+    /// Resolves at the next beat. Safe to poll afresh in every `select!`.
+    pub async fn tick(&mut self) {
+        match &mut self.0 {
+            None => std::future::pending().await,
+            Some(i) => {
+                i.tick().await;
+            }
+        }
+    }
 }
 
 /// Compare two tokens in time independent of where they differ.
@@ -346,6 +383,43 @@ fn token() -> Result<String, String> {
 }
 
 impl Share {
+    /// Run `program` for a share's tunnel, giving it `wait` to print its address; `cloudflared`
+    /// and thirty seconds when never set. What a test points at a stand-in.
+    pub fn set_tunnel_program(&self, program: &str, wait: Duration) {
+        *self.tunnel_program.lock() = Some((program.to_string(), wait));
+    }
+
+    /// Ping a guest's quiet socket every `every`: what a test shortens.
+    pub fn set_beat(&self, every: Duration) {
+        *self.beat.lock() = Some(every);
+    }
+
+    /// The beat a socket through `door` keeps.
+    pub fn beat(&self, door: Door) -> Beat {
+        match door {
+            Door::Host => Beat::none(),
+            Door::Guest(_) => Beat::every(self.beat.lock().unwrap_or(GUEST_BEAT)),
+        }
+    }
+
+    fn tunnel_program(&self) -> (String, Duration) {
+        self.tunnel_program.lock().clone().unwrap_or_else(|| ("cloudflared".into(), TUNNEL_WAIT))
+    }
+
+    /// The tunnel behind `ended` ended: when it is the open share's, nobody can reach the door any
+    /// more by its address, and whoever held a session there is cut.
+    fn tunnel_ended(&self, ended: &Arc<std::sync::atomic::AtomicBool>) {
+        let mut open = self.open.lock();
+        let Some(open) = open.as_mut() else { return };
+        if !open.tunnel.as_ref().is_some_and(|t| Arc::ptr_eq(&t.ended, ended)) {
+            return;
+        }
+        for s in open.sessions.drain(..) {
+            let _ = s.revoked.send(true);
+        }
+        open.invites.clear();
+    }
+
     /// Spend one of `guest`'s ops: false when its budget is out, or it holds no session.
     pub fn spend_op(&self, guest: u64) -> bool {
         let mut open = self.open.lock();
@@ -401,7 +475,7 @@ impl Share {
 }
 
 /// `share start`: open the guest listener on loopback, at `port` or any free one.
-pub fn start(state: &AppState, port: u16, origin: Option<String>) -> Result<Value, String> {
+pub fn start(state: &AppState, port: u16, origin: Option<String>, tunnel: bool) -> Result<Value, String> {
     let share = &state.share;
     if share.is_open() {
         return Err("a share is already open: `share stop` ends it".into());
@@ -410,17 +484,23 @@ pub fn start(state: &AppState, port: u16, origin: Option<String>) -> Result<Valu
     let checkpoint = checkpoint(state)?;
     // What the host has written so far is the host's: the shapes a guest may bring back.
     let known = crate::guest::shapes(&state.graph.lock());
-    let mut open = share.open.lock();
-    if open.is_some() {
-        return Err("a share is already open: `share stop` ends it".into());
-    }
     // The app the host's door serves; none for a server that serves the API alone.
     let spa = (*share.spa.lock()).unwrap_or(&[]);
     let runtime = tokio::runtime::Handle::try_current().map_err(|_| "the share needs the server's runtime".to_string())?;
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("could not bind 127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let origin = origin.unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+    // The tunnel is opened before the share is: a share without the address it was asked for is
+    // none, and nothing is left listening.
+    let tunnel = tunnel.then(|| Tunnel::open(state, port)).transpose()?;
+    let origin = match &tunnel {
+        Some(t) => t.url.clone(),
+        None => origin.unwrap_or_else(|| format!("http://127.0.0.1:{port}")),
+    };
+    let mut open = share.open.lock();
+    if open.is_some() {
+        return Err("a share is already open: `share stop` ends it".into());
+    }
     let (stop, mut stopped) = watch::channel(());
     let app = guest_app(state.clone(), spa);
     runtime.spawn(async move {
@@ -435,9 +515,111 @@ pub fn start(state: &AppState, port: u16, origin: Option<String>) -> Result<Valu
             _ = stopped.changed() => {}
         }
     });
-    *open = Some(Open { port, origin: origin.clone(), invites: Vec::new(), sessions: Vec::new(), next_invite: 0, known, checkpoint: checkpoint.clone(), _stop: stop });
-    Ok(json!({ "url": origin, "port": port, "checkpoint": checkpoint }))
+    let tunneled = tunnel.is_some();
+    *open = Some(Open { port, origin: origin.clone(), invites: Vec::new(), sessions: Vec::new(), next_invite: 0, known, checkpoint: checkpoint.clone(), tunnel, _stop: stop });
+    Ok(json!({ "url": origin, "port": port, "checkpoint": checkpoint, "tunnel": tunneled }))
 }
+
+/// How long a tunnel has to print the address it serves at.
+pub const TUNNEL_WAIT: Duration = Duration::from_secs(30);
+
+/// The tunnel a share runs: `cloudflared tunnel --url` to the guest door, which prints the address
+/// it was given on its log. It lives as long as the share, and no longer than this goofi.
+struct Tunnel {
+    child: goofi_supervisor::child::Child,
+    url: String,
+    /// Set when the tunnel's output ends, which is its end.
+    ended: Arc<std::sync::atomic::AtomicBool>,
+    /// Set when the tunnel says it reached Cloudflare's edge: before that its address answers
+    /// nothing, and a fresh name may not resolve yet.
+    connected: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Tunnel {
+    fn open(state: &AppState, port: u16) -> Result<Tunnel, String> {
+        let (program, wait) = state.share.tunnel_program();
+        let found = find_program(&program).ok_or_else(|| {
+            format!("`{program}` is not installed: a share reaches the internet through a Cloudflare tunnel; install cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) or open the share without `--tunnel`")
+        })?;
+        let target = format!("http://127.0.0.1:{port}");
+        let args = ["tunnel", "--no-autoupdate", "--url", target.as_str()];
+        // The tunnel knows nothing of goofi: guarded, it dies with goofi, crash or not, and no
+        // address outlives the door it points at.
+        let mut cmd = goofi_supervisor::child::guarded(&found);
+        cmd.args(args);
+        let mut child = goofi_supervisor::child::run("share tunnel", &mut cmd)
+            .stdout(goofi_supervisor::child::Out::Null)
+            .stderr(goofi_supervisor::child::Out::Pipe)
+            .spawn()
+            .map_err(|e| format!("could not start `{program}`: {e}"))?;
+        let stderr = child.stderr.take().ok_or("the tunnel's log is not piped")?;
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (state, flag, edge) = (state.clone(), ended.clone(), connected.clone());
+        goofi_supervisor::worker::spawn("goofi-share-tunnel", move || {
+            use std::io::BufRead;
+            let mut told = false;
+            // Read to the end, whatever it says after the address: a full pipe would stall it.
+            for line in std::io::BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                if !told {
+                    if let Some(url) = tunnel_address(&line) {
+                        told = tx.send(Some(url)).is_ok();
+                    }
+                }
+                if line.contains("Registered tunnel connection") && !edge.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = changed(&state, Ok(Value::Null));
+                }
+            }
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = tx.send(None);
+            state.share.tunnel_ended(&flag);
+            let _ = changed(&state, Ok(Value::Null));
+        })
+        .map_err(|e| e.to_string())?;
+        match rx.recv_timeout(wait) {
+            Ok(Some(url)) => Ok(Tunnel { child, url, ended, connected }),
+            Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(format!("the tunnel ended before it gave an address: is `{program}` working? The log says what it said"))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err(format!("the tunnel gave no address within {} s: the share is not opened", wait.as_secs()))
+            }
+        }
+    }
+
+    fn running(&self) -> bool {
+        !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for Tunnel {
+    /// A share that ends ends its tunnel: asked, then killed, with whatever it started.
+    fn drop(&mut self) {
+        let _ = self.child.stop(Duration::from_secs(2));
+    }
+}
+
+/// The address a tunnel's log line announces: the first `https://` address on a
+/// `trycloudflare.com` host, or any `https://` address a stand-in prints alone on its line.
+fn tunnel_address(line: &str) -> Option<String> {
+    let at = line.find("https://")?;
+    let url: String = line[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || "-.:/".contains(*c)).collect();
+    let host = url.trim_start_matches("https://").split(['/', ':']).next().unwrap_or_default();
+    (host.ends_with(".trycloudflare.com") || line.trim() == url).then(|| url.trim_end_matches('/').to_string())
+}
+
+/// `program` as found: a path as given, or the first match on `PATH`.
+fn find_program(program: &str) -> Option<std::path::PathBuf> {
+    let given = std::path::Path::new(program);
+    if given.components().count() > 1 {
+        return given.is_file().then(|| given.to_path_buf());
+    }
+    let exe = if cfg!(windows) { format!("{program}.exe") } else { program.to_string() };
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
 
 /// Where a share's checkpoints are kept, the newest [`CHECKPOINTS`] of them.
 fn checkpoints() -> std::path::PathBuf {
@@ -470,6 +652,15 @@ pub fn stop(state: &AppState) -> Result<Value, String> {
         let _ = s.revoked.send(true);
     }
     Ok(json!({ "stopped": true, "guests": open.sessions.len() }))
+}
+
+/// Tell the host's clients the share changed, when `result` says it did: the whole status, so a
+/// client never works out a transition. Passes `result` through.
+pub fn changed(state: &AppState, result: Result<Value, String>) -> Result<Value, String> {
+    if result.is_ok() {
+        state.events.send(crate::event::Event::ShareChanged(status(state)));
+    }
+    result
 }
 
 /// `share invite`: a link for `role`, good `uses` times for `ttl`.
@@ -523,7 +714,10 @@ pub fn status(state: &AppState) -> Value {
             json!({ "guest": s.guest.id, "role": s.guest.role.name(), "since": since })
         })
         .collect();
-    json!({ "open": true, "url": open.origin, "port": open.port, "invites": invites, "guests": guests, "checkpoint": open.checkpoint })
+    let tunnel = open.tunnel.as_ref().map(|t| {
+        json!({ "url": t.url, "running": t.running(), "connected": t.connected.load(std::sync::atomic::Ordering::SeqCst) })
+    });
+    json!({ "open": true, "url": open.origin, "port": open.port, "invites": invites, "guests": guests, "checkpoint": open.checkpoint, "tunnel": tunnel })
 }
 
 /// A guest let through the guard: who, and what ends its sockets.
@@ -640,6 +834,7 @@ async fn join(State(state): State<AppState>, Query(q): Query<JoinQuery>) -> Resp
     };
     match state.share.redeem(&invite) {
         Ok((session, _)) => {
+            let _ = changed(&state, Ok(Value::Null));
             let secure = state.share.origin().is_some_and(|o| o.starts_with("https://"));
             let cookie = format!(
                 "{COOKIE}={session}; HttpOnly; SameSite=Strict; Path=/{}",
@@ -665,7 +860,7 @@ async fn params(ws: WebSocketUpgrade, Path(node): Path<String>, State(state): St
     // A readout keeps nothing to clean: the socket simply ends with the session.
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| async move {
         tokio::select! {
-            _ = crate::handle_params(socket, state, node) => {}
+            _ = crate::handle_params(socket, state.clone(), node, state.share.beat(Door::Guest(a.guest))) => {}
             _ = ending.wait() => {}
         }
     })
@@ -673,7 +868,7 @@ async fn params(ws: WebSocketUpgrade, Path(node): Path<String>, State(state): St
 
 async fn presence(ws: WebSocketUpgrade, State(state): State<AppState>, Extension(a): Extension<Admitted>) -> Response {
     ws.max_message_size(crate::presence::FRAME)
-        .on_upgrade(move |socket| async move { crate::presence::handle(socket, &state.presence, Some(a.guest), a.ending).await })
+        .on_upgrade(move |socket| async move { crate::presence::handle(socket, &state.presence, Some(a.guest), a.ending, state.share.beat(Door::Guest(a.guest))).await })
 }
 
 #[derive(Deserialize)]

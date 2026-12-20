@@ -509,14 +509,14 @@ fn routes(state: AppState) -> Router {
             any(|Path(node): Path<String>,
                  ws: WebSocketUpgrade,
                  State(state): State<AppState>| async {
-                ws.on_upgrade(move |socket| handle_params(socket, state, node))
+                ws.on_upgrade(move |socket| handle_params(socket, state, node, share::Beat::none()))
             }),
         )
         // The browsers in the patch and their pointers; a tab is a peer while its socket is open.
         .route(
             "/presence",
             any(|ws: WebSocketUpgrade, State(state): State<AppState>| async {
-                ws.on_upgrade(move |socket| async move { presence::handle(socket, &state.presence, None, share::Ending::never()).await })
+                ws.on_upgrade(move |socket| async move { presence::handle(socket, &state.presence, None, share::Ending::never(), share::Beat::none()).await })
             }),
         )
         // The browser device's mix, as Opus or as PCM.
@@ -1307,6 +1307,7 @@ pub(crate) async fn handle_control(socket: WebSocket, state: AppState, door: sha
     let mut queue: std::collections::VecDeque<Request> = std::collections::VecDeque::new();
     // Whose socket this is: the last actor it presented, whose drags in flight end with it.
     let mut actor = DEFAULT_ACTOR.to_string();
+    let mut beat = state.share.beat(door);
     loop {
         if pending.is_none() {
             if let Some(req) = queue.pop_front() {
@@ -1316,6 +1317,11 @@ pub(crate) async fn handle_control(socket: WebSocket, state: AppState, door: sha
         }
         tokio::select! {
             _ = ending.wait() => break,
+            _ = beat.tick() => {
+                if tx.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            },
             pushed = logged.changed(), if !log_owed && guest.is_none() => {
                 if pushed.is_err() {
                     break;
@@ -1950,7 +1956,7 @@ impl PeerLiveness {
 
 /// `/params/{node}`: one node's evaluated params and errors, RESTATED each [`LIVE_PERIOD`], per
 /// connection. The control plane carries the same pairs, so a lost frame needs no recovery.
-pub(crate) async fn handle_params(socket: WebSocket, state: AppState, node: String) {
+pub(crate) async fn handle_params(socket: WebSocket, state: AppState, node: String, mut beat: share::Beat) {
     let (mut tx, mut rx) = socket.split();
     let Some(uid) = Uid::from_hex(&node) else {
         farewell(tx, rx, 4004, "bad node uid").await;
@@ -1965,6 +1971,11 @@ pub(crate) async fn handle_params(socket: WebSocket, state: AppState, node: Stri
     }
     loop {
         tokio::select! {
+            _ = beat.tick() => {
+                if tx.send(Message::Ping(Default::default())).await.is_err() {
+                    return;
+                }
+            }
             moved = live.changed() => {
                 if moved.is_err() {
                     break;
