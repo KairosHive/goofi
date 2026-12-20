@@ -845,7 +845,18 @@ pub fn app(state: AppState, spa: Spa, dev_routes: bool) -> Router {
     let served = if spa.is_empty() {
         base
     } else {
-        base.fallback(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| serve_spa_file(spa, uri, headers, dev_routes))
+        // The host's page runs only its own scripts: a string a guest or a pasted patch wrote that
+        // reaches the page as markup cannot run. Its sockets, images and frames stay open: a
+        // plugin's UI may reach a service of its own.
+        let policy = axum::http::HeaderValue::from_str(&host_csp(spa)).expect("a CSP is a header value");
+        base.fallback(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+            let policy = policy.clone();
+            async move {
+                let mut res = serve_spa_file(spa, uri, headers, dev_routes).await;
+                res.headers_mut().insert(axum::http::header::CONTENT_SECURITY_POLICY, policy);
+                res
+            }
+        })
     };
     served.layer(axum::middleware::from_fn(origin::guard))
 }
@@ -945,19 +956,7 @@ pub fn serve_app(
 /// The content security policy a page is served under: scripts only from this origin and the
 /// app's own inline bootstrap, by hash; sockets only back to `origin`; never framed.
 pub(crate) fn csp(spa: Spa, origin: Option<&str>) -> String {
-    use base64::Engine;
-    use sha2::Digest;
-    let page = spa.iter().find(|(p, _, _)| *p == "index.html").map(|(_, body, _)| String::from_utf8_lossy(body)).unwrap_or_default();
-    let mut scripts = String::new();
-    let mut rest = &*page;
-    // Each inline `<script>` body, hashed as the browser hashes it: its exact text.
-    while let Some(open) = rest.find("<script>") {
-        let body = &rest[open + "<script>".len()..];
-        let Some(close) = body.find("</script>") else { break };
-        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&body.as_bytes()[..close]));
-        scripts.push_str(&format!(" 'sha256-{hash}'"));
-        rest = &body[close..];
-    }
+    let scripts = inline_scripts(spa);
     let sockets = origin
         .map(|o| match (o.strip_prefix("https://"), o.strip_prefix("http://")) {
             (Some(host), _) => format!(" wss://{host}"),
@@ -971,6 +970,29 @@ pub(crate) fn csp(spa: Spa, origin: Option<&str>) -> String {
          connect-src 'self'{sockets}; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; \
          base-uri 'none'; form-action 'none'; object-src 'none'"
     )
+}
+
+/// The host's own page's policy: scripts from this origin and the app's inline bootstrap alone,
+/// no plugin objects, no `<base>` that would move where scripts load from.
+pub(crate) fn host_csp(spa: Spa) -> String {
+    format!("script-src 'self'{} 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'", inline_scripts(spa))
+}
+
+/// Each inline `<script>` body of the app's page, hashed as the browser hashes it: its exact text.
+fn inline_scripts(spa: Spa) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    let page = spa.iter().find(|(p, _, _)| *p == "index.html").map(|(_, body, _)| String::from_utf8_lossy(body)).unwrap_or_default();
+    let mut scripts = String::new();
+    let mut rest = &*page;
+    while let Some(open) = rest.find("<script>") {
+        let body = &rest[open + "<script>".len()..];
+        let Some(close) = body.find("</script>") else { break };
+        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&body.as_bytes()[..close]));
+        scripts.push_str(&format!(" 'sha256-{hash}'"));
+        rest = &body[close..];
+    }
+    scripts
 }
 
 include!(concat!(env!("OUT_DIR"), "/shipped.rs"));

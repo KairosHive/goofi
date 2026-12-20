@@ -114,6 +114,22 @@ async fn a_guest_without_a_session_reaches_nothing() {
 }
 
 #[tokio::test]
+async fn the_hosts_page_runs_only_its_own_scripts() {
+    // What a guest writes can reach the host's page as text; a CSP keeps any of it from running.
+    let g = Goofi::new();
+    let base = g.serve_spa_with(&[("index.html", b"<!doctype html><script>boot()</script>", None)], false).await;
+    let addr = host(&base).to_string();
+    for path in ["/", "/some/client/route"] {
+        let (status, head, _) = http(&addr, "GET", path, "", b"").await;
+        assert_eq!(status, 200);
+        let head = head.to_ascii_lowercase();
+        let policy = head.lines().find(|l| l.starts_with("content-security-policy:")).unwrap_or_else(|| panic!("no CSP on {path}: {head}"));
+        assert!(policy.contains("script-src 'self' 'sha256-") && policy.contains("object-src 'none'") && policy.contains("base-uri 'none'"), "{policy}");
+        assert!(!policy.contains("unsafe-inline") && !policy.contains("'unsafe-eval'"), "{policy}");
+    }
+}
+
+#[tokio::test]
 async fn an_invite_opens_one_session_once() {
     let g = Goofi::new();
     g.serve().await;
@@ -659,6 +675,8 @@ async fn a_guest_stays_inside_what_a_param_declares_and_names_plainly() {
         assert!(refused.contains("invalid") || refused.contains("a guest cannot write the name"), "`{op}` {payload}: {refused}");
     }
     call("variable entry add", j!({ "name": "desk.gain", "value": 0 })).expect("a plain name is a guest's");
+    // A machine a guest makes is born with a playhead painted from the palette: no colour at all.
+    call("machine add", j!({ "name": "stroll" })).expect("a guest makes a machine");
     // A playhead's colour paints, and does nothing else.
     g.call("machine add", j!({ "name": "walk" }));
     g.call("machine playhead add", j!({ "machine": "walk", "name": "lead" }));

@@ -4,7 +4,7 @@
 // crosses the internet is `goofi-tests`' and the field test's business, and the door is the same.
 
 import { test, expect, type Page } from '@playwright/test';
-import { appReady, openApp } from '../lib/app';
+import { appReady, openApp, restorePanelType, setPanelType } from '../lib/app';
 import { addReadyNode, nodes } from '../lib/goofi';
 import { rawCall } from '../lib/raw';
 
@@ -85,6 +85,67 @@ test.describe('sharing a patch', () => {
 			await expect(panel.getByTestId('share-start')).toBeVisible();
 			await closePanel(page);
 		} finally {
+			await guestContext.close();
+			await rawCall(page, 'share stop');
+		}
+	});
+
+	test('what an editor writes is shown to the host as text, never run', async ({ page, browser }) => {
+		// Whatever the policy blocks is reported here: the app itself must never need it.
+		await page.addInitScript(() => {
+			(window as any).__violations = [];
+			document.addEventListener('securitypolicyviolation', (e) => (window as any).__violations.push(`${e.violatedDirective} ${e.blockedURI}`));
+		});
+		await openApp(page);
+		await rawCall(page, 'share stop');
+		// The host's page is served under a policy that runs its own scripts alone.
+		const served = await page.request.get('/');
+		expect(served.headers()['content-security-policy']).toMatch(/script-src 'self' 'sha256-/);
+		const guestContext = await browser.newContext();
+		try {
+			await rawCall(page, 'share start', {});
+			const made = await rawCall(page, 'share invite', { role: 'editor' });
+			const guest = await guestContext.newPage();
+			await guest.goto(made.result.link);
+			await appReady(guest);
+
+			const PAYLOADS = [
+				'<img src=x onerror="window.__pwned=1">',
+				'<svg onload="window.__pwned=2"></svg>',
+				'[click](javascript:window.__pwned=3)',
+				'"><script>window.__pwned=4</script>',
+				'red; background: url(https://evil.example/leak)'
+			];
+			const node = await addReadyNode(guest, 'LFO');
+			await rawCall(guest, 'variable group add', { group: 'g' });
+			const born = (await rawCall(guest, 'machine add', {})).result;
+			expect(born, 'a guest makes a machine').toBeTruthy();
+			const machine = born?.name ?? born?.id;
+			let accepted = 0;
+			for (const [i, p] of PAYLOADS.entries()) {
+				const tries = [
+					rawCall(guest, 'node edit', { node, name: p }),
+					rawCall(guest, 'variable group add', { group: p }),
+					rawCall(guest, 'variable entry add', { name: `g.v${i}`, value: p }),
+					machine ? rawCall(guest, 'machine state add', { machine, name: p }) : Promise.resolve({ error: 'no machine' }),
+					machine ? rawCall(guest, 'machine playhead add', { machine, color: p }) : Promise.resolve({ error: 'no machine' })
+				];
+				for (const r of await Promise.all(tries)) if (!r.error) accepted++;
+			}
+			// The names are refused (a name is an identifier); the values, the state names and a
+			// colour where it is one are taken: both are fine, so long as nothing the host is shown runs.
+			expect(accepted).toBeGreaterThan(0);
+
+			// The host looks at every place these land: the canvas, the variables, the machine.
+			for (const type of ['node-editor', 'variables', 'machine']) {
+				await setPanelType(page, type);
+				await expect.poll(() => page.evaluate(() => (window as any).goofi.query.panels()[0]?.type)).toBe(type);
+				expect(await page.evaluate(() => (window as any).__pwned), `nothing ran on the ${type} panel`).toBeUndefined();
+				expect(await page.locator('[onerror], [onload], a[href^="javascript:" i]').count(), `no live handler on the ${type} panel`).toBe(0);
+			}
+			expect(await page.evaluate(() => (window as any).__violations), 'the app ran within its policy').toEqual([]);
+		} finally {
+			await restorePanelType(page);
 			await guestContext.close();
 			await rawCall(page, 'share stop');
 		}

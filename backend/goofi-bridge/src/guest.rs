@@ -327,11 +327,12 @@ fn colours(g: &Graph) -> HashSet<String> {
     g.machines().values().flat_map(|m| m.playheads.values().map(|p| p.color.clone())).collect()
 }
 
-/// A colour the canvas paints and nothing else: `#rgb` to `#rrggbbaa`, or a CSS colour's name.
+/// A colour the canvas paints and nothing else: `#rgb` to `#rrggbbaa`, a CSS colour's name, or
+/// none, which the canvas paints from its palette (a machine's first playhead is born so).
 fn colour(text: &str) -> bool {
     match text.strip_prefix('#') {
         Some(hex) => matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => !text.is_empty() && text.len() <= 24 && text.bytes().all(|b| b.is_ascii_alphabetic()),
+        None => text.len() <= 24 && text.bytes().all(|b| b.is_ascii_alphabetic()),
     }
 }
 

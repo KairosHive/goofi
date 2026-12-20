@@ -52,10 +52,46 @@ The measurements went through a quick tunnel to a header-echo server
   - The cookie is set `HttpOnly; SameSite=Strict; Path=/; Secure`.
   - Over the tunnel, an editor's `dir list` and `session save` are refused as the host's alone.
 
+## What a guest may do
+
+### Table A: every op, by who may send it
+
+Generated from `share::POLICY`; `every_op_answers_each_door_as_the_table_says` fails when an op is missing from it.
+
+**Viewer** (13): `node state`, `node snapshot`, `nodes inspect`, `nodes copy`, `variable list`, `machine list`, `timeline list`, `control list`, `library list`, `op list`, `op vocabulary`, `op complete`, `layout inspect`
+
+**Editor** (51): `node add`, `node edit`, `node param edit`, `node remove`, `node baseline`, `nodes paste`, `nodes group`, `nodes ungroup`, `nodes arrange`, `link add`, `link remove`, `variable entry add`, `variable entry edit`, `variable entry remove`, `variable entry lock`, `variable entry rename`, `variable group add`, `variable group rename`, `variable group remove`, `variable group lock`, `machine add`, `machine remove`, `machine edit`, `machine arrange`, `machine attribute add`, `machine attribute edit`, `machine attribute remove`, `machine state add`, `machine state edit`, `machine state remove`, `machine transition add`, `machine transition edit`, `machine transition remove`, `machine playhead add`, `machine playhead edit`, `machine playhead remove`, `machine fire`, `machine jump`, `machine reset`, `clock set`, `timeline track add`, `timeline track edit`, `timeline track move`, `timeline track remove`, `control add`, `control edit`, `control remove`, `control paint`, `undo`, `redo`, `compound`
+
+**Host only** (48): `plugin list`, `plugin state list`, `plugin state edit`, `session status`, `session state`, `session manifest`, `session save`, `session load`, `session new`, `session recoverable`, `session recover`, `session discard`, `node param request`, `node restart`, `node editor`, `timeline track record`, `midi list`, `midi learn`, `library get`, `library save`, `library refresh`, `dir stat`, `dir list`, `log list`, `log write`, `guide list`, `guide get`, `agent list`, `agent start`, `agent stop`, `record status`, `record arm`, `record quality`, `record disarm`, `record start`, `record stop`, `layout panel add`, `layout panel edit`, `layout move`, `layout remove`, `layout tab edit`, `layout split edit`, `layout viewpoint edit`, `share start`, `share stop`, `share status`, `share invite`, `share kick`
+
+Reasons the table gives:
+
+- `plugin list`: Plugins run code of their own on the host.
+- `session status`: The session is the host's: paths, resources, files.
+- `node state`: A node: reads, and the writes the commit check bounds.
+- `node param request`: A request runs the node's own code for its options, which reaches devices and files.
+- `node restart`: A restart reopens a device; an editor window is a native window on the host's screen.
+- `timeline track record`: A recording reads an expression or a device's group.
+- `midi list`: MIDI devices are the host's hardware.
+- `library get`: `--source` is the host's code, a custom node's most of all.
+- `record status`: Recording writes files on the host.
+- `undo`: A guest's undo and redo flip only its own steps (`History::next_actor`).
+- `compound`: Each step is asked the same question as the op alone.
+- `layout inspect`: The layout is the host's screen.
+- `share start`: Sharing is the host's to give.
+
+### Table C: every shipped node type, by what a guest may do with it
+
+Generated from `reach.rs`; `every_shipped_type_was_read_for_what_it_reaches` fails when a shipped type is in none of the lists.
+
+- **Pure** (180 types): a guest adds, wires, tunes and removes them. Everything shipped that is not listed below.
+- **Reaches out** (32): a guest turns knobs (numbers, switches, choices) and nothing else: `signal:AdaptiveMask`, `signal:ArrayPlayback`, `signal:ColorLut`, `signal:DINO`, `signal:Decoder`, `signal:DinoDecode`, `signal:EegPlayback`, `signal:FluxRt`, `signal:ImageFile`, `signal:LslIn`, `signal:MaterialEncoder`, `signal:MaterialSpace`, `signal:Objects`, `signal:Onnx`, `signal:OscIn`, `signal:PoseEstimation`, `signal:PromptMask`, `signal:RealEsrgan`, `signal:Segment`, `signal:SpaceDraw`, `signal:SpeechToText`, `signal:StringPlayback`, `signal:TablePlayback`, `signal:WebrtcIn`, `signal:WebsocketIn`, `signal:Weights`, `audio:AudioIn`, `audio:AudioPlayback`, `audio:MidiIn`, `graphics:Camera`, `graphics:Depth`, `graphics:VideoFile`
+- **Host only** (15): nothing at all: `audio:AudioOut`, `graphics:Window`, `graphics:NdiIn`, `signal:NdiOut`, `signal:OscOut`, `signal:WebsocketOut`, `signal:LslOut`, `signal:MidiOut`, `signal:WebrtcOut`, `signal:TextToSpeech`, `signal:Agent`, `signal:VoiceAgent`, `signal:LLM`, `signal:Decision`, `signal:VitalPreset`
+- **Instrument**: a VST3 class the patch hosts. Knobs and wiring into it; never added, removed or renamed by a guest.
+- **Workspace and plugin nodes**: reach out, unless a workspace shader whose header declares no window.
+
 ## Remaining work
 
-- The host's Share UI: start, invite, roster, kick, stop.
 - Hidden nodes, which a guest receives as an opaque box.
-- A CSP on the host's door, and the XSS suite run in a browser.
 - A field test with guests on separate networks.
 - Rooms: a persistent address through a Worker, and a patch that outlives the host's computer.

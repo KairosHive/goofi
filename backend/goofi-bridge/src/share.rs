@@ -191,7 +191,7 @@ pub static POLICY: &[(&str, Option<Role>)] = &[
     ("record disarm", None),
     ("record start", None),
     ("record stop", None),
-    // A guest's undo and redo flip only its own steps (`History::undo_own`).
+    // A guest's undo and redo flip only its own steps (`History::next_actor`, in `ops/history.rs`).
     ("undo", Some(Role::Editor)),
     ("redo", Some(Role::Editor)),
     // Each step is asked the same question as the op alone.
