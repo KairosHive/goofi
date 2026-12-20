@@ -46,7 +46,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: >
           cargo test --workspace --no-fail-fast
-          --test all --test agent --test audio --test cli --test probe --test shipped
+          --test all --test agent --test audio --test cli --test probe --test release --test shipped
           -- --test-threads=4 2>&1 | tee situations.log
       - if: failure()
         uses: ./.github/actions/report
@@ -133,12 +133,12 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup
         with:
-          targets: ${{ matrix.os == 'windows-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe --test shipped' }}
+          targets: ${{ matrix.os == 'windows-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe --test release --test shipped' }}
       # The situations a platform can answer differently: processes and PTYs (children, agent),
-      # paths (session), dynamic libraries (nodes, plugins, shipped), the Python child
-      # (python), the exchange (transport) and the audio host (audio). A filter after `--`
-      # reaches every test binary of the command, so the one binary's situations and the
-      # binaries of their own run as two commands of one target selection.
+      # paths (session), the node loader (nodes, shipped, release), dynamic libraries (plugins),
+      # the Python child (python), the exchange (transport) and the audio host (audio). A filter
+      # after `--` reaches every test binary of the command, so the one binary's situations and
+      # the binaries of their own run as two commands of one target selection.
       - name: Situations
         if: runner.os != 'Windows'
         run: >
@@ -147,6 +147,6 @@ jobs:
       # After a failure above too: it does not hide what these binaries would say.
       - name: Situations in binaries of their own
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os != 'Windows' }}
-        run: cargo test --workspace --no-fail-fast --test agent --test audio --test shipped 2>&1 | tee -a situations.log
+        run: cargo test --workspace --no-fail-fast --test agent --test audio --test release --test shipped 2>&1 | tee -a situations.log
       - if: failure()
         uses: ./.github/actions/report

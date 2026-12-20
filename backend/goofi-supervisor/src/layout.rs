@@ -122,6 +122,14 @@ pub fn runtime() -> Runtime {
     Runtime { root: std::path::absolute(&root).unwrap_or(root) }
 }
 
+/// A file a release lays beside the program, at `rel` under the program's directory: signed with
+/// the program, read from there, and never written by goofi. None when it is not there, as in a
+/// development build.
+pub fn beside_program(rel: &Path) -> Option<PathBuf> {
+    let at = std::env::current_exe().ok()?.parent()?.join(rel);
+    at.is_file().then_some(at)
+}
+
 /// A program goofi runs, found on PATH: a development build asks the machine for its tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {

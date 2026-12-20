@@ -10,5 +10,13 @@ sha2 = "0.10"
 
 [dependencies]
 goofi-supervisor = { path = "../goofi-supervisor" }
+# A plug-in of another vendor (VST3) is a library the system loads; a node never is.
 libloading = "0.8"
 sha2 = "0.10"
+# cargo's messages of the runtime library's build: its tag, its file and the rlibs of the SDK.
+serde_json = "1"
+# The names of std's symbols as a person reads them, for the loader's capability classes.
+rustc-demangle = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

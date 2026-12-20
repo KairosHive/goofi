@@ -9,7 +9,7 @@ inputs:
       link a test harness per workspace crate, twenty-odd binaries nothing runs.
     default: >-
       --lib --bins --example plugin_host
-      --test all --test agent --test audio --test cli --test probe --test shipped
+      --test all --test agent --test audio --test cli --test probe --test release --test shipped
 runs:
   using: composite
   steps:
@@ -88,7 +88,7 @@ runs:
         path: |
           target/goofi-runtime/*/build/*
           !target/goofi-runtime/*/build/target
-        key: goofi-runtime-${{ runner.os }}-${{ hashFiles('backend/**/*-sdk/**', 'backend/goofi-build/**', 'node-bundles/**', 'Cargo.lock', 'Cargo.toml') }}
+        key: goofi-runtime-${{ runner.os }}-${{ hashFiles('backend/**/*-sdk/**', 'backend/goofi-build/**', 'backend/goofi-rt/**', 'node-bundles/**', 'Cargo.lock', 'Cargo.toml') }}
         restore-keys: |
           goofi-runtime-${{ runner.os }}-
 

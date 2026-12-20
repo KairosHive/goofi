@@ -20,5 +20,5 @@ built. goofi-data comes first (`goofi-data.md`); goofi-build is for a later sess
 ## Open
 
 - **The name `goofi-build` is taken** in this workspace: `backend/goofi-build` (`goofi_build`) is
-  the pipeline that compiles a node's `.rs` file into a library. Rename one before the repository
+  the pipeline that compiles a node's `.rs` file into objects and links them. Rename one before the repository
   exists.

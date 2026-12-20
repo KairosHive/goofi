@@ -13,6 +13,7 @@ members = [
     "backend/goofi-runtime",
     "backend/goofi-window",
     "backend/goofi-build",
+    "backend/goofi-rt",
     "backend/goofi-graph",
     "backend/goofi-record",
     "backend/engines/goofi-audio",

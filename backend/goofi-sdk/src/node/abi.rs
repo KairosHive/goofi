@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 
 use crate::node::{Inputs, Manifest, Node, NodeCtx, Outputs};
 
-pub use goofi_core::node::abi::{collect, version, Bytes, Segments, Write};
+pub use goofi_core::node::abi::{collect, Bytes, Segments, Write};
 
 /// What a node may ask its runtime, as plain data.
 #[repr(C)]
@@ -32,8 +32,8 @@ pub struct VTable {
 
 /// The `goofi_describe` answer: the manifest as the probe schema — the one schema every
 /// out-of-crate node answers.
-pub fn describe_c(engine: &str, m: &Manifest) -> *const c_char {
-    goofi_core::node::abi::describe_once(|| goofi_core::node::describe(engine, m.tags, m.doc, m.inputs, m.outputs, m.params, m.producer))
+pub fn describe_c(cell: &'static std::sync::OnceLock<std::ffi::CString>, engine: &str, m: &Manifest) -> *const c_char {
+    goofi_core::node::abi::describe_once(cell, || goofi_core::node::describe(engine, m.tags, m.doc, m.inputs, m.outputs, m.params, m.producer))
 }
 
 /// The instance behind a `*mut c_void`: the author's node and what the shim keeps around it.
@@ -182,19 +182,15 @@ macro_rules! __node_export {
     };
 }
 
-/// What the generated crate spells around the node module: the three symbols the loader reads.
-/// `$engine` is the engine of the SDK the node file names, and `$sdk` the hash of the SDK sources
-/// the crate was generated against.
+/// What the generated wrapper spells around the node module: the two symbols goofi reads from the
+/// node's image. `$engine` is the engine of the SDK the node file names.
 #[macro_export]
-macro_rules! __node_cdylib {
-    ($node:ident, $engine:literal, $sdk:literal) => {
-        #[no_mangle]
-        pub extern "C" fn goofi_version() -> *const ::std::ffi::c_char {
-            $crate::node::abi::version($sdk)
-        }
+macro_rules! __node_entries {
+    ($node:ident, $engine:literal) => {
+        static __GOOFI_DESCRIBED: ::std::sync::OnceLock<::std::ffi::CString> = ::std::sync::OnceLock::new();
         #[no_mangle]
         pub extern "C" fn goofi_describe() -> *const ::std::ffi::c_char {
-            $crate::node::abi::describe_c($engine, $node::__GOOFI_MANIFEST)
+            $crate::node::abi::describe_c(&__GOOFI_DESCRIBED, $engine, $node::__GOOFI_MANIFEST)
         }
         unsafe extern "C" fn __goofi_create_raw() -> *mut ::std::ffi::c_void {
             $crate::node::abi::instance($node::__goofi_create, $node::__GOOFI_MANIFEST)

@@ -11,7 +11,7 @@ pub mod abi;
 pub mod sim;
 
 #[doc(inline)]
-pub use crate::{__node_cdylib as cdylib, __node_export as export};
+pub use crate::{__node_entries as entries, __node_export as export};
 
 pub use goofi_core;
 pub use goofi_core::node::{ExprDecl, ExprMode, Face, OutputDecl, ParamDecl, ParamKey, ParamSpec, Params, Role, Show, SlotDecl, Tag};

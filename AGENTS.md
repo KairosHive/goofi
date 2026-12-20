@@ -104,10 +104,16 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - Pitch is Hz on the signal plane and volts per octave on the audio plane (0 V is C4). Scales
   come from `goofi_core::scale`.
 - Rust nodes are `.rs` files built against `goofi_sdk`, which has one module for each engine.
-  `goofi_build` opens every dynamic library and reads its entry symbols. A signal node built after
-  the boot scan runs hosted in `goofi host`, over the exchange the Python subprocess tier uses;
-  audio loads its library in-process. The graphics engine runs `.wgsl` shaders, and Python or Rust
-  nodes: the render thread calls such a node at its place in the tick and waits.
+  `goofi_build` compiles a node to objects with one `rustc` call against the SDK rlibs, and links
+  them in memory (`objload`) against one runtime library (`goofi_rt`: std, the SDK and the
+  crates a node may use), which cargo builds once per toolchain. No library of a node is made.
+  The loader sorts what the node's code reaches into capability classes and refuses, with the
+  reason, a node whose grant does not hold one. A release lays the runtime library beside the
+  program (`rt/<tag>/`), and goofi loads it from there and writes none
+  (`layout::beside_program`). A signal node built after the boot scan runs hosted in
+  `goofi host`, over the exchange the Python subprocess tier uses; audio links its objects
+  in-process. The graphics engine runs `.wgsl` shaders, and Python or Rust nodes: the render
+  thread calls such a node at its place in the tick and waits.
 - A node declares its engine in its own language: a Python class by its base (`goofi.SignalNode`,
   `goofi.GraphicsNode`), a Rust file by the `goofi_sdk` module whose `export!` it spells, and a
   `.wgsl` file is a graphics node. `goofi_runtime::Library` is the one reader of node files: it

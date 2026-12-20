@@ -1,0 +1,19 @@
+[package]
+name = "goofi-rt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "goofi's runtime library: std, the SDK and the crates a node may use, as one Rust dylib that node objects link against in memory."
+
+[lib]
+name = "goofi_rt"
+crate-type = ["dylib"]
+
+# The SDK closure the library exports, and the crates a node may name beside it
+# (`goofi_build::Sdk::allow`): one list, the same versions.
+[dependencies]
+goofi-sdk = { path = "../goofi-sdk" }
+goofi-core = { path = "../goofi-core" }
+rustfft = "6.4.1"
+realfft = "3"
+libm = "0.2"

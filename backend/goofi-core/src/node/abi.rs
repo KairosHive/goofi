@@ -1,22 +1,15 @@
-//! The half of a node's cdylib boundary that is the same whatever engine runs it: the version
-//! symbol every loader checks first, the describe symbol every scan parses, and the byte slice a
-//! reply or a panic's own words cross on.
+//! The half of a node's boundary that is the same whatever engine runs it: the describe symbol
+//! every scan parses, and the byte slice a reply or a panic's own words cross on.
 
 use std::ffi::{c_char, c_void, CString};
 use std::sync::OnceLock;
 
-/// The `goofi_version` answer: the version and the hash of the SDK sources the artifact was built
-/// against, which the loader refuses a mismatch of. Every crate inherits the workspace's version.
-pub fn version(sdk: &'static str) -> *const c_char {
-    static VERSION: OnceLock<CString> = OnceLock::new();
-    VERSION.get_or_init(|| CString::new(format!("{}+{sdk}", env!("CARGO_PKG_VERSION"))).expect("no NUL in a hash")).as_ptr()
-}
-
-/// The `goofi_describe` answer, once per library: the probe schema every out-of-crate node
-/// answers, whatever language or engine it belongs to.
-pub fn describe_once(json: impl FnOnce() -> String) -> *const c_char {
-    static DESCRIBED: OnceLock<CString> = OnceLock::new();
-    DESCRIBED.get_or_init(|| CString::new(json()).expect("no NUL in a manifest")).as_ptr()
+/// The `goofi_describe` answer, once per node: the probe schema every out-of-crate node answers,
+/// whatever language or engine it belongs to. `cell` is the node's own: every node takes this
+/// function from the one runtime library, so a cell here would answer the first node's text
+/// for each node after it.
+pub fn describe_once(cell: &'static OnceLock<CString>, json: impl FnOnce() -> String) -> *const c_char {
+    cell.get_or_init(|| CString::new(json()).expect("no NUL in a manifest")).as_ptr()
 }
 
 /// A borrowed byte slice as the boundary spells it.

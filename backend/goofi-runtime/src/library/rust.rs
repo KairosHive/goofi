@@ -1,5 +1,5 @@
 //! An `.rs` node file: the SDK whose `export!` it spells is the engine it declares, and the
-//! library built from it answers its declaration.
+//! image of the objects built from it answers its declaration.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,13 +24,13 @@ pub(crate) fn build(path: &Path) {
     }
 }
 
-/// The artifact a build left for these bytes, described. One built after boot is described and
+/// The objects a build left for these bytes, described. One built after boot is described and
 /// run by a child of `host`, where its SDK takes one, so a re-authored node's newest build runs.
 pub(crate) fn read(path: &Path, host: Option<&Path>, booted: bool, described: &Mutex<HashMap<PathBuf, String>>) -> Result<Read, super::Failed> {
     let sdk = sdk_of(path)?;
     let engine = || Some(sdk.engine.to_string());
     let artifact = goofi_build::built(sdk, path, &goofi_supervisor::layout::runtime().build()).map_err(|why| (why, engine()))?;
-    let host = match sdk.hosted && booted && !goofi_build::is_open(&artifact) {
+    let host = match sdk.hosted && booted && !goofi_build::is_loaded(&artifact) {
         true => Some(host.ok_or(("no host executable was named, so a node built after boot cannot run".to_string(), engine()))?.to_path_buf()),
         false => None,
     };
@@ -46,13 +46,13 @@ pub(crate) fn read(path: &Path, host: Option<&Path>, booted: bool, described: &M
                 }
             }
         }
-        None => goofi_build::open(&artifact).map_err(|why| (why, engine()))?.describe,
+        None => goofi_build::load(&artifact).map_err(|why| (why, engine()))?.describe.clone(),
     };
     let intro = goofi_core::node::parse_introspection(&describe).map_err(|why| (why, engine()))?;
     Ok(Read { intro: Arc::new(intro), body: Body::Rust { artifact, host } })
 }
 
-/// What a built library says it is, read by a child so the library never enters this process.
+/// What a built node says it is, read by a child so its image never enters this process.
 fn describe(host: &Path, artifact: &Path) -> Result<String, String> {
     let mut cmd = std::process::Command::new(host);
     cmd.arg("host").arg("describe").arg(artifact);
