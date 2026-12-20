@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { door } from '$lib/stores/door.svelte';
+	import SharePanel from '$lib/app/SharePanel.svelte';
 	import { pluginHeaders, activateHeader, headerInert } from '$lib/plugins/runtime.svelte';
 	import { graph } from '$lib/stores/graph.svelte';
 	import { history } from '$lib/stores/history.svelte';
@@ -195,6 +196,7 @@
 		};
 		const residents =
 			unplanned('topbar-connection') +
+			unplanned('topbar-share') +
 			unplanned('topbar-peers') +
 			unplanned('topbar-agents') +
 			unplanned('topbar-errors') +
@@ -323,6 +325,10 @@
 		<!-- The connection speaks only when it needs attention, and never spills into a menu. -->
 		{#if g.disconnected}
 			<Badge tone="warning" data-testid="topbar-connection">disconnected</Badge>
+		{/if}
+		<!-- The share is the host's alone: a guest's page never offers it. -->
+		{#if !door.guest}
+			<SharePanel />
 		{/if}
 		<!-- Only company is worth a word: alone, the count says nothing. -->
 		{#if pr.peers.length > 1}

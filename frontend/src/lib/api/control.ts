@@ -174,6 +174,19 @@ export interface AgentEntry {
 	effort?: string | null;
 }
 
+/** What `share status` answers and `share_changed` pushes whole: the guest door, its invites
+ * still good, the guests holding a session, and the tunnel that puts the door online. */
+export type ShareRole = 'viewer' | 'editor';
+export interface ShareStatus {
+	open: boolean;
+	url?: string;
+	port?: number;
+	checkpoint?: string;
+	tunnel?: { url: string; running: boolean; connected: boolean } | null;
+	invites?: { invite: number; role: ShareRole; uses: number; expires_in_s: number }[];
+	guests?: { guest: number; role: ShareRole; since: number }[];
+}
+
 /** The shape the snapshot seeds and `harness_changed` broadcasts. */
 export interface HarnessRoster {
 	instances: HarnessInstanceInfo[];
@@ -236,6 +249,8 @@ export type ControlEvent =
 	| { event: 'node_types'; payload: { types: NodeTypeInfo[] } }
 	// Carries the WHOLE roster, so a client never has to diff transitions.
 	| { event: 'harness_changed'; payload: HarnessRoster }
+	// The host's alone: the whole share status, on every change to the door.
+	| { event: 'share_changed'; payload: ShareStatus }
 	| { event: 'graph_replaced'; payload: GraphSnapshot }
 	// The one history moved: what every client's next undo and redo would take back.
 	| { event: 'history'; payload: HistoryLabels }

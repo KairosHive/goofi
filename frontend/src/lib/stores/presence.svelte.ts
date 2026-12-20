@@ -7,6 +7,8 @@ import { lazy } from '$lib/lazy';
 export interface Peer {
 	id: number;
 	hue: number;
+	/** The guest this browser came in as, through the share's door; absent for the host's own. */
+	guest?: number | null;
 }
 
 export interface Cursor extends Peer {
