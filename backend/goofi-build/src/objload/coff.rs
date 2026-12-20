@@ -166,7 +166,7 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
     // An unwind handler of the runtime is named relative to the image base: a far jump in
     // the image serves.
     let xdata = s.name.starts_with(".xdata");
-    for record in b.at(s.rel.0, s.rel.1 * 10)?.chunks_exact(10) {
+    for record in b.at(s.rel.0, s.rel.1 * 10)?.as_chunks::<10>().0 {
         let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
         let (at, index, kind) = (word(0), word(4), u16::from_le_bytes([record[8], record[9]]));
         // IMAGE_REL_*_ABSOLUTE writes nothing.

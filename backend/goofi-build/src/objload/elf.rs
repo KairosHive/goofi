@@ -150,7 +150,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             SHT_SYMTAB if symtab.is_none() => symtab = Some(i),
             // A section group (COMDAT) lives or dies as one.
             SHT_GROUP => {
-                let members: Vec<u32> = b.at(off, size)?.chunks_exact(4).skip(1).map(|w| u32::from_le_bytes(w.try_into().unwrap())).filter(|m| (*m as usize) < shnum).collect();
+                let members: Vec<u32> = b.at(off, size)?.as_chunks::<4>().0.iter().skip(1).map(|w| u32::from_le_bytes(*w)).filter(|m| (*m as usize) < shnum).collect();
                 groups.extend(members.iter().flat_map(|a| members.iter().filter(move |b| *b != a).map(move |b| (*a, *b))));
             }
             SHT_REL | SHT_RELA if sections.get(info).is_some_and(|t| t.kind != Kind::Skip) => {
@@ -210,7 +210,7 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
     let table = Bytes(object.bytes).at(s.rel.0, s.rel.1 * 24)?;
     let data = s.data.as_deref().unwrap_or(&[]);
     out.reserve(s.rel.1);
-    for r in table.chunks_exact(24) {
+    for r in table.as_chunks::<24>().0 {
         let word = |at: usize| u64::from_le_bytes(r[at..at + 8].try_into().unwrap());
         let (at, info) = (word(0), word(8));
         let (sym, kind) = ((info >> 32) as usize, info as u32);
