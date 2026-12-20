@@ -74,7 +74,8 @@ impl ReadOp for OpVocabulary {
 
 impl ReadOp for OpComplete {
     fn run(tx: &mut Txn, a: OpCompleteArgs) -> Result<Value, String> {
-        let rows: Vec<String> = crate::phrase::complete(&tx.state.ops(), Some(tx.state), a.line.as_deref().unwrap_or_default())
+        let live = if tx.caller.door.guest().is_some() { crate::phrase::Live::Guest(tx.state) } else { crate::phrase::Live::Host(tx.state) };
+        let rows: Vec<String> = crate::phrase::complete(&tx.state.ops(), Some(live), a.line.as_deref().unwrap_or_default())
             .into_iter()
             .map(|(word, doc)| format!("{word}\t{doc}"))
             .collect();
@@ -109,7 +110,14 @@ fn flip(state: &AppState, caller: &Caller, back: bool) -> Result<Value, String> 
     }
     let f: fn(&mut History, &mut Graph, &str) -> Flip = if back { History::undo } else { History::redo };
     let flip = f(&mut tx.history, &mut tx.g, &caller.actor);
-    let (undo, redo) = tx.history.labels();
+    let (mut undo, mut redo) = tx.history.labels();
+    if caller.door.guest().is_some() {
+        // A guest reads the host's steps as the host's, as its history event says them.
+        let (u, r) = tx.history.authors();
+        let by_guest = |a: Option<&str>| a.is_some_and(|a| a.starts_with("guest-"));
+        undo = crate::hide::label(undo.as_deref(), by_guest(u));
+        redo = crate::hide::label(redo.as_deref(), by_guest(r));
+    }
     let result = json!({ "changed": flip.changed, "context": flip.context, "undo": undo, "redo": redo });
     if flip.changed {
         tx.touch();

@@ -23,8 +23,8 @@ pub(crate) fn redact_hello(state: &AppState, snap: &mut Value, guest: Guest) {
                 m.retain(|uid, _| !hidden.contains(uid));
             }
         }
-        relabel(&mut snap["history"]);
     }
+    relabel(&mut snap["history"]);
     snap["save_path"] = Value::Null;
     snap["harnesses"] = json!({ "instances": [], "agents": [], "config_error": null });
     snap["record"] = json!({ "running": false, "folder": null, "elapsed": null, "streams": [], "error": null });
@@ -33,7 +33,7 @@ pub(crate) fn redact_hello(state: &AppState, snap: &mut Value, guest: Guest) {
     snap["guest"] = json!({ "id": guest.id, "role": guest.role.name(), "ops": ops });
 }
 
-/// The history's labels as a guest reads them while the host hides part of the patch.
+/// The history's labels as a guest reads them: a host's step may name what it hides, or hid since.
 fn relabel(history: &mut Value) {
     for (i, side) in ["undo", "redo"].into_iter().enumerate() {
         let by_guest = history["guests"][i] == Value::Bool(true);
@@ -68,11 +68,15 @@ pub(crate) fn event_for(state: &AppState, guest: Guest, text: EventText) -> Opti
         // A guest follows its own copy of the document, every hidden node a box.
         Some("doc_patch") => None,
         Some("guest_doc_patch") => Some(text.as_str().replacen("guest_doc_patch", "doc_patch", 1).into()),
-        Some(name @ ("state_update" | "node_stage" | "param_values" | "node_stats" | "history")) => {
+        Some("history") => {
+            let mut e: Value = serde_json::from_str(text.as_str()).ok()?;
+            relabel(&mut e["payload"]);
+            Some(e.to_string().into())
+        }
+        Some(name @ ("state_update" | "node_stage" | "param_values" | "node_stats")) => {
             let Some(hidden) = state.share.hidden_uids().filter(|h| !h.is_empty()) else { return Some(text) };
             let mut e: Value = serde_json::from_str(text.as_str()).ok()?;
             match name {
-                "history" => relabel(&mut e["payload"]),
                 "param_values" | "node_stats" => crate::hide::scrub(&mut e, &hidden),
                 _ if crate::hide::about_hidden(&e, &hidden) => return None,
                 _ => return Some(text),
@@ -123,6 +127,8 @@ pub struct Baseline {
     groups: HashSet<String>,
     /// How many variables the patch holds, and how large its machines and tracks are written.
     sizes: (usize, usize),
+    /// Each expression that reads a hidden node, with its count ([`crate::hide::peeks`]).
+    peeks: HashMap<String, usize>,
 }
 
 /// One node as a guest's write may not move it.
@@ -185,7 +191,7 @@ impl Baseline {
         let nodes = g.all_uids().into_iter().map(|u| (u, view(state, g, u, &steered))).collect();
         let links = wires(g);
         let shared = steered.shared.then(|| shared(g));
-        Baseline { guest, known, nodes, links, host_vars: host_vars(g), names: names(g), colours: colours(g), shared, groups: groups_read(g), sizes: sizes(g) }
+        Baseline { guest, known, nodes, links, host_vars: host_vars(g), names: names(g), colours: colours(g), shared, groups: groups_read(g), sizes: sizes(g), peeks: crate::hide::peeks(g) }
     }
 
     /// Whether what the write left may stand. The first thing refused is named; the write is
@@ -197,6 +203,13 @@ impl Baseline {
         for (_, skeleton, text) in skeletons(g) {
             if !self.known.contains(&skeleton) && !goofi_graph::expr_rewrite::is_bare(&skeleton) {
                 return refuse(format!("write an expression (`{}`): only the host writes code into this patch", clip(&text)));
+            }
+        }
+        // A hidden node's values and params stay the host's: no guest's expression reads one,
+        // whether the guest wrote it or copied the host's.
+        for (text, n) in crate::hide::peeks(g) {
+            if n > self.peeks.get(&text).copied().unwrap_or(0) {
+                return refuse("read a node the host keeps from guests".into());
             }
         }
         let after: HashSet<Uid> = g.all_uids().into_iter().collect();

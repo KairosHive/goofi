@@ -641,11 +641,18 @@ fn doc_line(entry: &Entry) -> String {
     }
 }
 
+/// Where completion reads the patch's own names: the host's document, or a guest's copy of it.
+#[derive(Clone, Copy)]
+pub enum Live<'a> {
+    Host(&'a crate::AppState),
+    Guest(&'a crate::AppState),
+}
+
 /// What can come NEXT on a partial command line, as `(word, doc)` candidates; a trailing partial
 /// word filters. `state` gives the LIVE candidates, and `None` still answers everything static.
 pub fn complete(
     ops: &[Row],
-    state: Option<&crate::AppState>,
+    state: Option<Live>,
     line: &str,
 ) -> Vec<(String, String)> {
     let Ok(words) = shell_words::split(line) else { return Vec::new() };
@@ -685,7 +692,7 @@ fn complete_args(
     op: &Row,
     given: &[String],
     partial: &str,
-    state: Option<&crate::AppState>,
+    state: Option<Live>,
 ) -> Vec<(String, String)> {
     let decls = op.args();
     let mut spent: Vec<String> = Vec::new();
@@ -721,15 +728,22 @@ fn complete_args(
 
 /// The live values a typed position can offer. Closed vocabularies answer always; the patch's own
 /// names need the server.
-fn values_for(ty: &str, state: Option<&crate::AppState>, partial: &str) -> Vec<(String, String)> {
+fn values_for(ty: &str, state: Option<Live>, partial: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = match ty.trim_end_matches("[]") {
         "panel_type" => crate::vocab::PANEL_TYPES
             .iter()
             .map(|p| (p.id.to_string(), p.doc.to_string()))
             .collect(),
         "uid" | "endpoint" => {
-            let Some(state) = state else { return Vec::new() };
-            let doc = state.doc.lock().to_json();
+            // A guest completes from its own copy, where a hidden node is a nameless box.
+            let doc = match state {
+                None => return Vec::new(),
+                Some(Live::Host(state)) => state.doc.lock().to_json(),
+                Some(Live::Guest(state)) => match state.share.guest_doc() {
+                    Some((_, doc)) => doc,
+                    None => return Vec::new(),
+                },
+            };
             let Some(nodes) = doc.get("nodes").and_then(Value::as_object) else {
                 return Vec::new();
             };
@@ -737,6 +751,7 @@ fn values_for(ty: &str, state: Option<&crate::AppState>, partial: &str) -> Vec<(
             // doc column; both spellings resolve.
             nodes
                 .iter()
+                .filter(|(_, n)| n["type"] != crate::hide::HIDDEN_TYPE)
                 .map(|(uid, n)| {
                     let name = n["name"].as_str().unwrap_or_default();
                     let kind = n["type"].as_str().unwrap_or_default();

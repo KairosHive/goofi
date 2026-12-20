@@ -804,6 +804,13 @@ impl Graph {
         out
     }
 
+    /// The variables `uid`'s feeds name, `group.element` each: what it reads with no expression.
+    pub fn feed_names(&self, uid: Uid) -> Vec<String> {
+        let Some(leaf) = self.leaf(uid) else { return Vec::new() };
+        let typed = self.typed(leaf);
+        goofi_core::node::feed_decls(leaf.manifest).filter_map(|(_, group, d)| goofi_core::node::feed_name(&typed, group, d)).collect()
+    }
+
     /// Every variable group the patch refers to: in a source's text, a feed, a variable's
     /// expression, or a track's input. What holds a MIDI device open — a group a device's name
     /// resolves to is read.

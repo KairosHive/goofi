@@ -244,6 +244,10 @@ pub fn steered(state: &AppState, g: &Graph) -> Steered {
                 // A port: what feeds it is what feeds the sub-patch it sits in.
                 todo.extend(g.scope_of(u));
             }
+            // A feed reads a variable by name, with no expression: the variables are the host's.
+            if !g.feed_names(u).is_empty() {
+                out.shared = true;
+            }
             for (_, _, source) in g.param_sources(u) {
                 for t in targets(goofi_graph::ExprSite::Param, &source.expression) {
                     match t {

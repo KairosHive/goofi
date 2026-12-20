@@ -39,6 +39,31 @@ pub fn hidden_in(doc: &Value) -> HashSet<String> {
         .collect()
 }
 
+/// Each expression text that reads a hidden node (by `nd()` or a param of one), with how many
+/// times the patch holds it: what a guest's write may not add to, by writing or by copying.
+pub fn peeks(g: &goofi_graph::Graph) -> std::collections::HashMap<String, usize> {
+    use goofi_graph::expr_rewrite::{rewrite, rewrite_machine, Target};
+    let mut out = std::collections::HashMap::new();
+    if !g.any_hidden() {
+        return out;
+    }
+    for (site, text) in g.expression_texts() {
+        let parsed = match site {
+            goofi_graph::ExprSite::Machine => rewrite_machine(&text),
+            _ => rewrite(&text),
+        };
+        let refs = parsed.map(|(_, refs)| refs).unwrap_or_default();
+        let peeks = refs.iter().any(|r| match &r.target {
+            Target::Node { name, .. } | Target::NodeParam { name, .. } => g.resolve_ref(name).is_some_and(|u| g.hidden(u)),
+            _ => false,
+        });
+        if peeks {
+            *out.entry(text).or_default() += 1;
+        }
+    }
+    out
+}
+
 /// The document as a guest is sent it: each hidden node an opaque box where it sits, unless a
 /// hidden sub-patch already stands for it; no wire that touches one; no declaration of a type
 /// only hidden nodes use. With nothing hidden, it is the document itself.
@@ -77,6 +102,18 @@ pub fn view(doc: &Value, hidden: &HashSet<String>) -> Value {
             _ => value.clone(),
         };
         out.insert(root.clone(), kept);
+    }
+    // The host's expressions on what is shown may name what is hidden. A node's record keeps a
+    // param group by any name, so only its sources' own fields are read there.
+    let names: HashSet<String> = hidden.iter().filter_map(|u| doc["nodes"][u]["name"].as_str()).filter(|n| !n.is_empty()).map(str::to_string).collect();
+    if !names.is_empty() {
+        for (root, value) in out.iter_mut() {
+            match root.as_str() {
+                "types" => {}
+                "nodes" => mask_keys(value, &names, &["expression", "error"]),
+                _ => mask_spoken(value, &names),
+            }
+        }
     }
     Value::Object(out)
 }
@@ -220,42 +257,106 @@ pub fn label(label: Option<&str>, by_guest: bool) -> Option<String> {
     label.map(|l| if by_guest { l.to_string() } else { "the host's step".to_string() })
 }
 
-/// A reply to a guest, with what names the host's machine put out of it: the name of every node
-/// the host keeps from guests, which an op's answer or refusal may name, and the host's own
-/// folders, which a variable or an error may spell.
-pub fn redact(state: &AppState, result: Result<Value, String>) -> Result<Value, String> {
-    let mut words: Vec<(String, &str)> = Vec::new();
-    {
-        let g = state.graph();
-        if g.any_hidden() {
-            words.extend(g.all_uids().into_iter().filter(|u| g.hidden(*u)).filter_map(|u| g.name(u).map(str::to_string)).filter(|n| !n.is_empty()).map(|n| (n, "(hidden)")));
+/// The fields that hold an expression or what its bind said: where the host's text may name a
+/// node it hides. A guest's own text lives in no such field that reads one (`guest::Baseline`).
+const SPOKEN: &[&str] = &["expression", "interval_expression", "value_expressions", "condition", "input", "error"];
+
+/// What a hidden node is called where an expression names it.
+pub const MASKED: &str = "(hidden)";
+
+/// `text` with every `nd('…')` that names one of `names` naming [`MASKED`] instead.
+pub fn mask(text: &str, names: &HashSet<String>) -> String {
+    goofi_graph::expr_rewrite::rename_refs(text, |name, _| (names.contains(name).then(|| MASKED.to_string()), None)).unwrap_or_else(|| text.to_string())
+}
+
+/// Every [`SPOKEN`] field under `v` masked. Only those: masking a string a guest wrote would say
+/// whether it named a hidden node.
+pub fn mask_spoken(v: &mut Value, names: &HashSet<String>) {
+    mask_keys(v, names, SPOKEN)
+}
+
+/// Every field under `v` keyed by one of `keys` masked: a text, or `value_expressions`' map of
+/// texts. Nothing else: a param named `expression` holds a guest's literal, which stays as written.
+fn mask_keys(v: &mut Value, names: &HashSet<String>, keys: &[&str]) {
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(|x| mask_keys(x, names, keys)),
+        Value::Object(o) => {
+            for (k, x) in o.iter_mut() {
+                match x {
+                    Value::String(s) if keys.contains(&k.as_str()) => *s = mask(s, names),
+                    Value::Object(m) if k == "value_expressions" && keys.contains(&k.as_str()) => {
+                        m.values_mut().filter_map(|e| match e {
+                            Value::String(s) => Some(s),
+                            _ => None,
+                        }).for_each(|s| *s = mask(s, names));
+                    }
+                    _ => mask_keys(x, names, keys),
+                }
+            }
         }
-        let home = g.variables().get("system.goofi_home").and_then(|v| v.as_str().ok().map(str::to_string));
-        words.extend(home.map(|h| (h, "(the host's goofi folder)")));
+        _ => {}
     }
-    if let Some(home) = std::env::var_os("HOME").map(|h| h.to_string_lossy().to_string()).filter(|h| h.len() > 1) {
-        words.push((home, "(the host's home)"));
+}
+
+/// The names of the nodes the host hides.
+pub fn hidden_names(g: &goofi_graph::Graph) -> HashSet<String> {
+    if !g.any_hidden() {
+        return HashSet::new();
     }
-    if words.is_empty() {
-        return result;
+    g.all_uids().into_iter().filter(|u| g.hidden(*u)).filter_map(|u| g.name(u).map(str::to_string)).filter(|n| !n.is_empty()).collect()
+}
+
+/// `text` with every home folder's owner put out of it: `/home/<who>`, `/Users/<who>`,
+/// `C:\Users\<who>`. By shape, never by the host's own: matching the host's would answer a
+/// guest who guessed it.
+pub fn unhome(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'scan: while let Some(c) = rest.chars().next() {
+        for prefix in ["/home/", "/Users/", "\\Users\\"] {
+            if let Some(after) = rest.strip_prefix(prefix) {
+                let end = after.find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))).unwrap_or(after.len());
+                out.push_str(prefix);
+                out.push_str("(someone)");
+                rest = &after[end..];
+                continue 'scan;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
     }
-    // The longest first, so a word inside another is not left half-said.
-    words.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
-    let scrub = |text: &str| words.iter().fold(text.to_string(), |t, (w, said)| t.replace(w.as_str(), said));
-    fn walk(v: &mut Value, scrub: &dyn Fn(&str) -> String) {
+    out
+}
+
+/// A reply to a guest, with the host's put out of it: a hidden node's name where the host's
+/// expressions spell it, where the host's goofi lives, and whose home a path runs through.
+pub fn redact(state: &AppState, result: Result<Value, String>) -> Result<Value, String> {
+    let names = hidden_names(&state.graph());
+    fn walk(v: &mut Value) {
         match v {
-            Value::String(s) => *s = scrub(s),
-            Value::Array(a) => a.iter_mut().for_each(|x| walk(x, scrub)),
-            Value::Object(o) => o.values_mut().for_each(|x| walk(x, scrub)),
+            Value::String(s) => *s = unhome(s),
+            Value::Array(a) => a.iter_mut().for_each(walk),
+            Value::Object(o) => {
+                // The host's machine's own variables say where it runs, whoever asks.
+                if o.get("name").and_then(Value::as_str).is_some_and(crate::guest::host_variable) {
+                    if let Some(value) = o.get_mut("value").filter(|v| v.is_string()) {
+                        *value = Value::String("(the host's)".into());
+                    }
+                }
+                o.values_mut().for_each(walk)
+            }
             _ => {}
         }
     }
     match result {
         Ok(mut v) => {
-            walk(&mut v, &scrub);
+            if !names.is_empty() {
+                mask_spoken(&mut v, &names);
+            }
+            walk(&mut v);
             Ok(v)
         }
-        Err(e) => Err(scrub(&e)),
+        Err(e) => Err(unhome(&e)),
     }
 }
 
