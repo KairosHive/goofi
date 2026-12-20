@@ -33,6 +33,19 @@ pub(crate) fn redact_hello(state: &AppState, snap: &mut Value, guest: Guest) {
     snap["guest"] = json!({ "id": guest.id, "role": guest.role.name(), "ops": ops });
 }
 
+/// Whether `caller` may move the clock or a machine's playheads: not a guest, while what speaks for
+/// the host reads a variable, a machine, a track or the time, which they move under it.
+pub fn may_steer(state: &AppState, caller: &crate::Caller) -> Result<(), String> {
+    if caller.door.guest().is_none() {
+        return Ok(());
+    }
+    let shared = crate::reach::steered(state, &state.graph.lock()).shared;
+    match shared {
+        true => Err("a guest cannot move the clock or a machine: it steers what speaks for the host (an agent, a model, the network)".into()),
+        false => Ok(()),
+    }
+}
+
 /// The history's labels as a guest reads them: a host's step may name what it hides, or hid since.
 fn relabel(history: &mut Value) {
     for (i, side) in ["undo", "redo"].into_iter().enumerate() {
@@ -267,7 +280,7 @@ impl Baseline {
                 reachable_params(g, *uid, now, was.values.as_ref())?;
             }
             bindings(g, *uid, now, &was.sources)?;
-            pace(g, *uid, now, was.values.as_ref())?;
+            pace(g, *uid, now, Some(was))?;
             sides(g, *uid, now.values.as_ref(), was.values.as_ref())?;
             ranges(g, *uid, now, was.values.as_ref())?;
         }
@@ -439,25 +452,51 @@ fn groups_read(g: &Graph) -> HashSet<String> {
     out
 }
 
+/// The fastest a guest leaves a node that runs of itself: the top of `max_frequency`'s range.
+const PACE_MAX_HZ: f64 = 100.0;
+
 /// A node that runs of itself — a producer, or one set to trigger itself — runs at a rate a guest
-/// leaves capped: `common.max_frequency` 0 is no cap at all.
-fn pace(g: &Graph, uid: Uid, now: &NodeView, was: Option<&goofi_graph::doc::Values>) -> Result<(), String> {
-    let Some(common) = now.values.as_ref().and_then(|v| v.get("common")) else { return Ok(()) };
-    let read = |v: Option<&goofi_graph::doc::Values>, p: &str| v.and_then(|v| v.get("common")?.get(p).cloned());
-    if ["autotrigger", "max_frequency"].iter().all(|p| read(was, p) == common.get(*p).cloned()) {
+/// leaves capped, as the runtime reads it (`RunPolicy`): `max_frequency` through `frequency_mode`,
+/// 0 being no cap and a period of a microsecond a megahertz. A cap an expression gives counts
+/// only as the engine's own default; any other is a guest's number no range holds.
+fn pace(g: &Graph, uid: Uid, now: &NodeView, was: Option<&NodeView>) -> Result<(), String> {
+    // A node with no `max_frequency` runs on its engine's clock (a frame, an audio block).
+    let Some(common) = now.values.as_ref().and_then(|v| v.get("common")).filter(|c| c.contains_key("max_frequency")) else { return Ok(()) };
+    const PACING: [&str; 3] = ["autotrigger", "max_frequency", "frequency_mode"];
+    let source = |v: &NodeView| v.sources.iter().find(|(grp, p, _)| grp == "common" && p == "max_frequency").map(|(_, _, s)| s.clone());
+    let moved = match was {
+        None => true,
+        Some(was) => {
+            let before = was.values.as_ref().and_then(|v| v.get("common"));
+            PACING.iter().any(|p| before.and_then(|c| c.get(*p)) != common.get(*p)) || source(was) != source(now)
+        }
+    };
+    if !moved {
         return Ok(());
     }
-    // A rate an expression gives (a producer is born reading the engine's default) is the cap.
     let producer = g.manifest(uid).is_some_and(|m| m.producer);
-    let bound = match now.sources.iter().find(|(grp, p, _)| grp == "common" && p == "max_frequency") {
-        Some((_, _, src)) => src.mode == goofi_graph::Mode::Expression,
-        // No record: the declared default stands, which is bound for a producer.
-        None => producer,
-    };
     let selfdriven = producer || common.get("autotrigger").is_some_and(|v| goofi_core::control::number_of(v) != 0.0);
-    let uncapped = !bound && common.get("max_frequency").is_some_and(|v| goofi_core::control::numbers(v).any(|x| x.is_nan() || x <= 0.0));
-    if selfdriven && uncapped {
-        return Err(format!("a guest cannot leave `{}` running of itself with no `common.max_frequency`: a guest's node runs at a rate", name(now)));
+    if !selfdriven {
+        return Ok(());
+    }
+    let literal = || common.get("max_frequency").map(goofi_core::control::number_of);
+    let raw = match source(now) {
+        Some(src) if src.mode == goofi_graph::Mode::Expression => match engine_default(&src.expression) {
+            true => g.variables().get(src.expression.trim().trim_start_matches("vars.")).map(goofi_core::control::number_of),
+            false => None,
+        },
+        Some(_) => literal(),
+        // No source: no evaluator seeded the engine's default. A producer's 0 is how it is born,
+        // which reads the engine's rate wherever one runs; any other number is the one stored.
+        None => match literal() {
+            Some(x) if producer && x == 0.0 => g.variables().get("signal.default_ufreq").map(goofi_core::control::number_of),
+            other => other,
+        },
+    };
+    let period = common.get("frequency_mode").and_then(|m| m.as_str().ok()) == Some(goofi_runtime::FREQ_MODE_SECONDS_PER_UPDATE);
+    let hz = raw.map(|r| if period && r > 0.0 { 1.0 / r } else { r });
+    if !hz.is_some_and(|hz| hz > 0.0 && hz <= PACE_MAX_HZ) {
+        return Err(format!("a guest cannot leave `{}` running of itself faster than {PACE_MAX_HZ} times a second, or with no `common.max_frequency`", name(now)));
     }
     Ok(())
 }

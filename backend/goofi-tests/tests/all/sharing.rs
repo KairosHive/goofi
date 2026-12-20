@@ -1299,6 +1299,7 @@ async fn what_feeds_an_agent_or_the_network_is_the_hosts() {
     let edit = call("node param edit", j!({ "node": "tone", "param": knob, "value": 0.5 }));
     assert!(edit.as_ref().err().is_none_or(|e| !e.contains("speaks for the host")), "what feeds the speakers is a guest's: {edit:?}");
 
+    call("clock set", j!({ "time": 3.0 })).expect("the clock is a guest's while nothing that speaks reads it");
     // A prompt the model reads from a variable: then the variables are the host's while it does.
     g.call("variable group add", j!({ "group": "words" }));
     g.call("variable entry add", j!({ "name": "words.line", "value": "hello" }));
@@ -1307,6 +1308,15 @@ async fn what_feeds_an_agent_or_the_network_is_the_hosts() {
     assert!(refused.contains("speaks for the host"), "{refused}");
     let refused = call("variable group add", j!({ "group": "more" })).expect_err("nor any other while it reads them");
     assert!(refused.contains("speaks for the host"), "{refused}");
+    // Nor the clock or a machine, which move what it reads: by `t`, or a playhead's variables.
+    g.call("machine add", j!({ "name": "walk" }));
+    for (op, payload) in [
+        ("clock set", j!({ "time": 12.0 })),
+        ("machine reset", j!({})),
+    ] {
+        let refused = call(op, payload.clone()).expect_err(&format!("`{op}` {payload}"));
+        assert!(refused.contains("speaks for the host"), "`{op}` {payload}: {refused}");
+    }
 
     // A feed reads a variable by name, with no expression at all: the same holds.
     let g = Goofi::new();
@@ -1380,6 +1390,34 @@ async fn a_guest_neither_names_nor_reads_what_is_hidden() {
     call("node add", j!({ "type": "signal:Math", "name": "step" })).unwrap();
     let back = call("undo", j!({})).unwrap();
     assert_eq!(back["undo"], "the host's step", "{back}");
+}
+
+#[tokio::test]
+async fn a_guests_node_runs_at_most_a_hundred_times_a_second() {
+    let g = Goofi::new();
+    // An evaluator, as the app runs with: a producer is born reading the engine's rate.
+    g.graph().set_evaluator(std::sync::Arc::new(goofi_tests::FirstVar::default()));
+    let ed = editor(15);
+    let call = |op: &str, payload: Value| g.state.call_with(op, payload, &ed);
+    call("node add", j!({ "type": "LFO", "name": "born" })).expect("a producer as it is born, at the engine's rate");
+    call("node add", j!({ "type": "LFO", "name": "fast" })).unwrap();
+    let step = |param: &str, more: Value| {
+        let mut p = j!({ "node": "fast", "param": param });
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        j!({ "op": "node param edit", "payload": p })
+    };
+    let before = version(&g);
+    for (what, ops) in [
+        ("a period of 10 µs", vec![step("common/max_frequency", j!({ "mode": "constant" })), step("common/max_frequency", j!({ "value": 0.00001 })), step("common/frequency_mode", j!({ "value": "seconds-per-update" }))]),
+        ("no cap", vec![step("common/max_frequency", j!({ "mode": "constant" })), step("common/max_frequency", j!({ "value": 0 }))]),
+    ] {
+        let refused = call("compound", j!({ "ops": ops })).expect_err(what);
+        assert!(refused.contains("times a second"), "{what}: {refused}");
+    }
+    assert_eq!(version(&g), before, "every refusal put the patch back");
+    // A cap the range allows, in either reading, stands.
+    call("compound", j!({ "ops": [step("common/max_frequency", j!({ "mode": "constant" })), step("common/max_frequency", j!({ "value": 50 }))] })).expect("50 Hz");
+    call("compound", j!({ "ops": [step("common/max_frequency", j!({ "value": 0.5 })), step("common/frequency_mode", j!({ "value": "seconds-per-update" }))] })).expect("every half second");
 }
 
 #[tokio::test]

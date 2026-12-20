@@ -725,7 +725,8 @@ fn addressed(state: &AppState, machine: &str, playhead: &str) -> Result<(String,
 }
 
 impl EffectOp for Fire {
-    fn run(state: &AppState, a: FireArgs, _: &Caller) -> Result<Value, String> {
+    fn run(state: &AppState, a: FireArgs, caller: &Caller) -> Result<Value, String> {
+        crate::guest::may_steer(state, caller)?;
         let (machine, m, playhead, at) = addressed(state, &a.machine, &a.playhead)?;
         if !m.transitions.contains_key(&a.transition) {
             return Err(format!("no transition `{}`", a.transition));
@@ -736,7 +737,8 @@ impl EffectOp for Fire {
 }
 
 impl EffectOp for Jump {
-    fn run(state: &AppState, a: JumpArgs, _: &Caller) -> Result<Value, String> {
+    fn run(state: &AppState, a: JumpArgs, caller: &Caller) -> Result<Value, String> {
+        crate::guest::may_steer(state, caller)?;
         let (machine, m, playhead, at) = addressed(state, &a.machine, &a.playhead)?;
         let target = id_of("state", &m.states, &a.state)?;
         state.machines.send(Msg::Jump { at, machine, playhead, state: target });
@@ -745,7 +747,8 @@ impl EffectOp for Jump {
 }
 
 impl EffectOp for Reset {
-    fn run(state: &AppState, a: ResetArgs, _: &Caller) -> Result<Value, String> {
+    fn run(state: &AppState, a: ResetArgs, caller: &Caller) -> Result<Value, String> {
+        crate::guest::may_steer(state, caller)?;
         let (machine, at) = {
             let g = state.graph.lock();
             (a.machine.map(|m| machine_of(&g, &m).map(|(id, _)| id)).transpose()?, g.time().position())
