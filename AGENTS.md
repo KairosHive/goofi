@@ -162,8 +162,16 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - `plugins/` ships plugins as source, loaded from `~/.goofi/plugins/<id>`; `sdk/README.md` is the
   plugin interface. `skills/` holds agent guides, embedded at build, seeded into a patch's
   workspace when it has none, and served with the orientation by the `guide` ops.
-- The app targets one user on localhost or a trusted LAN. WebSockets have no auth; keep the
-  `origin` guard (Sec-Fetch allowlist and Host check). `/dev/*` requires debug mode.
+- The host's door targets one user on localhost or a trusted LAN. Its WebSockets have no auth;
+  keep the `origin` guard (Sec-Fetch allowlist and Host check). `/dev/*` requires debug mode.
+  Never put the host's door behind a tunnel or a proxy: it trusts loopback and runs commands.
+- Sharing is a second door (`share.rs`): its own loopback listener, an allowlisted router, a
+  session cookie traded for an invite, and the only door `share start --tunnel` publishes. What a
+  guest may send is `share::POLICY`; what a guest's write may leave is
+  `guest::Baseline::admit`, checked under the graph lock before the commit; what a node type
+  reaches is the reviewed table in `reach.rs`. A new op, event or shipped node type joins those
+  tables before it ships; the situations in `sharing.rs` fail until it does. `roadmap/sharing.md`
+  keeps the decisions.
 - Support touch, tablet and desktop in both orientations. Navigation must not dirty the patch.
   Keep workspace layout and cable-drag behavior unless a redesign is requested. `panelty` owns
   panel mechanics; change it upstream. UI tokens live in `:root`; panels size by container

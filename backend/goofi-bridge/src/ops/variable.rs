@@ -334,9 +334,20 @@ impl ReadOp for ControlList {
     }
 }
 
+/// The widest paint pad a guest makes: its sheet is held before the guest door checks the write.
+pub const GUEST_PAINT: u32 = 256;
+
+fn guest_resolution(tx: &Txn, resolution: Option<u32>) -> Result<(), String> {
+    match resolution {
+        Some(r) if tx.for_guest() && r > GUEST_PAINT => Err(format!("a guest cannot make a paint pad past {GUEST_PAINT} texels a side")),
+        _ => Ok(()),
+    }
+}
+
 impl WriteOp for ControlAdd {
     const LABEL: &str = "Add {kind} to {group}";
     fn run(tx: &mut Txn, a: ControlAddArgs) -> Result<Value, String> {
+        guest_resolution(tx, a.resolution)?;
         use goofi_core::variables::{free_cell, is_valid_identifier};
         let group = a.group;
         if !is_valid_identifier(&group) {
@@ -389,6 +400,7 @@ impl WriteOp for ControlAdd {
 impl WriteOp for ControlEdit {
     const LABEL: &str = "Edit {group}.{element}";
     fn run(tx: &mut Txn, a: ControlEditArgs) -> Result<Value, String> {
+        guest_resolution(tx, a.resolution)?;
         let name = element_of(&tx.g, &a.group, &a.element)?;
         // The widget as held, read before any rename moves it.
         let mut record = serde_json::to_value(tx.g.variables().control(&name)).expect("a plain record");

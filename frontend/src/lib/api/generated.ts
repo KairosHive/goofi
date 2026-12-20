@@ -15,7 +15,11 @@ export type NodeRecord = { type: string, name: string, pos: [number, number],
 /**
  * The scope this record is a member of; absent is ROOT.
  */
-scope?: string, params?: { [key in string]: { [key in string]: ParamEntry } }, viewers?: JsonValue, baseline?: JsonValue, record?: Array<RecordedOutput>, };
+scope?: string, params?: { [key in string]: { [key in string]: ParamEntry } }, viewers?: JsonValue, baseline?: JsonValue, record?: Array<RecordedOutput>, 
+/**
+ * Kept from a share's guests. Absent is shown.
+ */
+hidden?: boolean, };
 export type Link = { node_out: string, slot_out: string, node_in: string, slot_in: string, };
 export type ControlKind = "knob" | "slider" | "number" | "text" | "toggle" | "dropdown" | "paint" | "vector" | "color" | "envelope";
 export type Control = { kind: ControlKind, min?: number, max?: number, step?: number, options?: Array<string>, 

@@ -40,8 +40,10 @@ op!(Edit, "node edit", 1, EditArgs {
     pub name: Option<String>,
     pub pos: Option<[f64; 2]>,
     pub viewer: Option<Vec<Value>>,
+    /// Keep the node from a share's guests (`true`), or show it to them again (`false`).
+    pub hidden: Option<bool>,
 },
-    "Edit a node's own record: rename it, move it, set viewers — any of them, in one step and one undo. An omitted field is left alone. Params are `node param edit`'s. A sub-patch boundary port takes every field: its name is in the one namespace nd() reads, so a collision is refused exactly as a leaf's is, and its `value` slot takes a viewer exactly as a leaf's output does.\n\n\
+    "Edit a node's own record: rename it, move it, set viewers, hide it from a share's guests — any of them, in one step and one undo. An omitted field is left alone. Params are `node param edit`'s. A sub-patch boundary port takes every field: its name is in the one namespace nd() reads, so a collision is refused exactly as a leaf's is, and its `value` slot takes a viewer exactly as a leaf's output does.\n\n\
                    A `name` is a letter then letters or digits, and not a Python keyword, for every kind of node. An expression reads a name as an ATTRIBUTE — a sub-patch's slot in `nd('chain').out.drain` — so one that cannot be read there breaks every source naming it, and the rewrite that follows the NEXT rename can no longer find what it broke.\n\n\
                    Each `--viewer` is one slot's inline view, `{\"slot\": \"out\", \"kind\": …, \"settings\": …}`, merged slot by slot so only the slots named move; `{\"slot\": \"out\", \"clear\": true}` removes that slot's stored view. `kind` is one of: {viewer_kinds}.",
     "{ok: true, name} — the node's name as it now stands");
@@ -299,8 +301,8 @@ impl WriteOp for Edit {
             }
             None => None,
         };
-        if a.name.is_none() && a.pos.is_none() && viewers.is_none() {
-            return Err("give a name, pos or viewer".into());
+        if a.name.is_none() && a.pos.is_none() && viewers.is_none() && a.hidden.is_none() {
+            return Err("give a name, pos, viewer or hidden".into());
         }
         tx.key(format!("node {}", uid.0));
         if let Some(name) = &a.name {
@@ -315,12 +317,17 @@ impl WriteOp for Edit {
         if let Some(v) = viewers {
             tx.g.set_node_viewers(uid, v)?;
         }
+        if let Some(hidden) = a.hidden {
+            tx.g.set_node_hidden(uid, hidden)?;
+        }
         Ok(json!({ "ok": true, "name": named(&tx.g, uid) }))
     }
 
     fn label(a: &EditArgs, o: &Value) -> String {
         let name = o["name"].as_str().unwrap_or(&a.node.0);
         match (&a.name, &a.pos) {
+            _ if a.hidden == Some(true) => format!("Hide {name} from guests"),
+            _ if a.hidden == Some(false) => format!("Show {name} to guests"),
             (Some(_), _) => format!("Rename to {name}"),
             (None, Some(_)) => format!("Move {name}"),
             _ => format!("Set view on {name}"),

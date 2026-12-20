@@ -147,6 +147,7 @@ export function liveNode(uid: string, cx: ViewSources): NodeInstanceInfo {
 		stage: () => cx.runtime(uid)?.stage ?? (virtual() ? 'ready' : 'creating'),
 		runtime: () => cx.runtime(uid)?.runtime,
 		stats: () => cx.runtime(uid)?.stats ?? null,
+		hidden: () => rec().hidden === true,
 		subpatch: () => {
 			const face = cx.face(uid);
 			return face && { memberCount: face.memberCount };

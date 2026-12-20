@@ -1,4 +1,5 @@
 /** Load plugin frontends while the workspace is available. */
+import { door } from '$lib/stores/door.svelte';
 import { registerPanel } from 'panelty';
 import { getControl } from '$lib/api/control';
 import { notify } from '$lib/stores/notify.svelte';
@@ -99,7 +100,15 @@ export function activateHeader(entry: HeaderEntry): void {
 
 export async function loadPlugins(): Promise<() => void> {
 	const disposers: (() => void)[] = [];
-	const { plugins } = await getControl().call<{ plugins: { id: string; frontend?: string; error?: string }[] }>('plugin list');
+	let plugins: { id: string; frontend?: string; error?: string }[];
+	try {
+		({ plugins } = await getControl().call<{ plugins: typeof plugins }>('plugin list'));
+	} catch (error) {
+		// A guest is sent the patch, never the host's plugins: its refusal is no failure. The hello
+		// that says it is a guest always comes before any reply.
+		if (door.guest) return () => {};
+		throw error;
+	}
 	for (const item of plugins) {
 		if (item.error) {
 			notify().failure(`Plugin ${item.id}`, item.error);

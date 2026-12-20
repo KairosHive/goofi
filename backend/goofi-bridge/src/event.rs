@@ -12,6 +12,9 @@ pub enum Event {
     GraphReplaced(Value),
     DocState { v: u64, doc: Value },
     DocPatch { from: u64, v: u64, ops: Vec<crate::doc::Op> },
+    /// The same move as the guests' copy of the document makes it: sent to guests as `doc_patch`,
+    /// and to no one else.
+    GuestDocPatch { from: u64, v: u64, ops: Vec<crate::doc::Op> },
     UnsavedChanges { unsaved_changes: bool },
     SavePathChanged { save_path: Value },
     NodeTypes { types: Value },
@@ -21,8 +24,17 @@ pub enum Event {
     NodeStage(Value),
     RecordChanged(Value),
     HarnessChanged(Value),
+    /// The share opened, closed, or its invites, guests or tunnel changed: the whole of
+    /// `share status`, for the host's clients alone.
+    ShareChanged(Value),
     /// The history moved: what every client's next undo and redo would take back, by label.
-    History { undo: Option<String>, redo: Option<String> },
+    History {
+        undo: Option<String>,
+        redo: Option<String>,
+        /// Whether each step is a guest's: a guest is shown the host's steps unnamed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        guests: Option<[bool; 2]>,
+    },
     Logs(Value),
 }
 

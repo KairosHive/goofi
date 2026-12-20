@@ -378,6 +378,11 @@ pub trait Engine: Send {
     fn has_editor(&self, _type_name: &str) -> bool {
         false
     }
+    /// Whether `type_name` hosts a plugin binary installed on this machine — a VST3 class, say:
+    /// native code of someone else's that a node plays, by its params and by what it is fed.
+    fn hosts_plugin(&self, _type_name: &str) -> bool {
+        false
+    }
     /// Show or hide `uid`'s editor: the action, answering whether it changed anything.
     fn editor(&mut self, uid: Uid, _show: bool) -> Result<EditorAction, String> {
         Err(format!("{uid} has no editor"))

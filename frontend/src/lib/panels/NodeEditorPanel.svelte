@@ -1,6 +1,7 @@
 <!-- Node-editor panel: the SvelteFlow graph and its gestures. Each instance owns its viewport, and
      its keyboard shortcuts act only while it is the active panel; app-global ones live in AppShell. -->
 <script lang="ts">
+	import { HIDDEN_TYPE } from '$lib/editor/hidden';
 	import { ControlButton, Position, ViewportPortal, getBezierPath, type Connection, type Edge, type FitViewOptions, type Node, type Viewport } from '@xyflow/svelte';
 	import GoofiNode from '$lib/editor/GoofiNode.svelte';
 	import AddNodeMenu from '$lib/editor/AddNodeMenu.svelte';
@@ -249,6 +250,8 @@
 				type: 'goofi',
 				position,
 				data: { node: n, label: n.name, handles },
+				// What the host keeps from guests stays where the host put it.
+				draggable: n.type !== HIDDEN_TYPE,
 				selected,
 				measured: was?.data.handles === handles ? was.measured : undefined
 			});

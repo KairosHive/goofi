@@ -688,6 +688,11 @@ export class GraphStore {
 		await this.ctl.call('compound', { ops }, step);
 	}
 
+	/** Keep a node from a share's guests, or show it to them again. */
+	async setHidden(uid: string, hidden: boolean): Promise<void> {
+		await this.ctl.call('node edit', { node: uid, hidden });
+	}
+
 	async renameNode(uid: string, name: string): Promise<void> {
 		const oldName = this.nodeById(uid)?.name ?? '';
 		if (oldName === name) return;

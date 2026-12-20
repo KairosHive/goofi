@@ -73,6 +73,33 @@ fn modulation_uses_the_current_target_range_and_coordinate() {
     assert!(goofi_core::node::at(&evaluator, &goofi_core::Data::functional(b"junk".to_vec(), goofi_core::Meta::default()), 0.0, (0.0, 1.0)).is_err(), "code that is not code is a run error, not a panic");
 }
 
+/// Compiling an expression runs none of it: a source that closes the lambda's parenthesis to sit
+/// code beside it is refused at compile, and nothing it named has happened.
+#[test]
+fn compiling_an_expression_runs_nothing_of_it() {
+    let evaluator = PyExprEvaluator::new().unwrap();
+    let dir = std::env::temp_dir().join(format!("goofi-breakout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mark = dir.to_string_lossy().replace('\\', "/");
+    for source in [
+        format!("0), __import__('os').makedirs('{mark}'), (0"),
+        format!("0)\n,__import__('os').makedirs('{mark}'),(0"),
+        format!("0) for _ in [__import__('os').makedirs('{mark}')]) or (0"),
+    ] {
+        let compiled = evaluator.compile(&source);
+        assert!(compiled.is_err() || !dir.exists(), "{source} built and ran");
+        if let Ok(c) = compiled {
+            evaluator.release(c.id);
+        }
+        assert!(!dir.exists(), "compiling {source:?} ran it");
+    }
+    // A source that only reads oddly is still one expression, and compiles.
+    for source in ["t # trailing", "(t +\n 1)", "[1,\n 2][0]", "0) or (1"] {
+        let c = evaluator.compile(source).unwrap_or_else(|e| panic!("{source:?}: {e:?}"));
+        evaluator.release(c.id);
+    }
+}
+
 /// The harness's functions as the editor documents them: `goofi_core::node::expr::BUILTINS` is what the
 /// completion offers, and the Python in `goofi_runtime::python::inproc::expr` is what runs, so the two are
 /// held together here — names, keyword-only arguments, every option, and the math names.

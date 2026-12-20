@@ -212,13 +212,16 @@ struct NodeEntry {
     baseline: serde_json::Value,
     /// The output slots armed for recording, in the order they were armed.
     record: Vec<RecordedOutput>,
+    /// Kept from the guests of a share: they are sent an opaque box in its place, and nothing of
+    /// what it is or holds. A hidden sub-patch hides everything inside it.
+    hidden: bool,
 }
 
 impl NodeEntry {
     /// A record at ROOT with nothing shown, counted from or armed; a restore sets those after.
     fn new(kind: Kind, name: String, pos: [f64; 2]) -> NodeEntry {
         let empty = serde_json::json!({});
-        NodeEntry { kind, name, pos, scope: None, viewers: empty.clone(), baseline: empty, record: Vec::new() }
+        NodeEntry { kind, name, pos, scope: None, viewers: empty.clone(), baseline: empty, record: Vec::new(), hidden: false }
     }
     fn leaf(&self) -> Option<&Leaf> {
         match &self.kind {
@@ -429,6 +432,28 @@ fn param_change(
         return Err("mode `expression` with no expression to evaluate".to_string());
     }
     Ok((value, Some(state)))
+}
+
+/// Where an expression text sits, which says how its references are spelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExprSite {
+    Param,
+    Variable,
+    Machine,
+    Track,
+}
+
+impl ExprSite {
+    /// The text with every reference it makes replaced by a numbered placeholder, in order: what
+    /// stays the same when a rename rewrites the names it reads. A text that does not parse is its
+    /// own skeleton.
+    pub fn skeleton(self, text: &str) -> String {
+        let rewritten = match self {
+            ExprSite::Machine => expr_rewrite::rewrite_machine(text),
+            _ => expr_rewrite::rewrite(text),
+        };
+        rewritten.map(|(r, _)| r).unwrap_or_else(|_| text.to_string())
+    }
 }
 
 /// The active source of a param's value.
@@ -777,6 +802,13 @@ impl Graph {
             }
         }
         out
+    }
+
+    /// The variables `uid`'s feeds name, `group.element` each: what it reads with no expression.
+    pub fn feed_names(&self, uid: Uid) -> Vec<String> {
+        let Some(leaf) = self.leaf(uid) else { return Vec::new() };
+        let typed = self.typed(leaf);
+        goofi_core::node::feed_decls(leaf.manifest).filter_map(|(_, group, d)| goofi_core::node::feed_name(&typed, group, d)).collect()
     }
 
     /// Every variable group the patch refers to: in a source's text, a feed, a variable's
@@ -1346,6 +1378,13 @@ impl Graph {
     }
 
     /// Whether a node of `engine`'s `type_name` has an editor window of its own.
+    /// Whether the qualified type `ty` hosts a plugin binary its engine found (see
+    /// [`goofi_core::node::Engine::hosts_plugin`]).
+    pub fn hosts_plugin(&self, ty: &str) -> bool {
+        let Some((engine, bare)) = ty.split_once(':') else { return false };
+        self.engine(engine).is_some_and(|e| e.hosts_plugin(ty) || e.hosts_plugin(bare))
+    }
+
     pub fn type_has_editor(&self, engine: &str, type_name: &str) -> bool {
         self.engine(engine).is_some_and(|e| e.has_editor(type_name))
     }
@@ -2073,6 +2112,32 @@ impl Graph {
         let e = self.entry_mut(uid).ok_or_else(|| format!("no such node {uid}"))?;
         e.pos = pos;
         Ok(())
+    }
+
+    /// Keep a node from a share's guests, or show it to them again.
+    pub fn set_node_hidden(&mut self, uid: Uid, hidden: bool) -> Result<(), String> {
+        let e = self.entry_mut(uid).ok_or_else(|| format!("no such node {uid}"))?;
+        e.hidden = hidden;
+        Ok(())
+    }
+
+    /// Whether a share's guests are kept from `uid`: it is hidden, or a sub-patch holding it is.
+    pub fn hidden(&self, uid: Uid) -> bool {
+        let mut at = Some(uid);
+        // Bounded by the depth of nesting; a cycle the patch never holds would end at the count.
+        for _ in 0..=self.patch.nodes.len() {
+            let Some(u) = at else { return false };
+            if self.patch.nodes.get(&u).is_some_and(|e| e.hidden) {
+                return true;
+            }
+            at = self.scope_of(u);
+        }
+        false
+    }
+
+    /// Whether any node is kept from guests: when none is, a guest is sent the patch as it is.
+    pub fn any_hidden(&self) -> bool {
+        self.patch.nodes.values().any(|e| e.hidden)
     }
 
     /// Replace a node's opaque viewer view-state blob (persisted to `.gfi`, echoed in node
@@ -3010,6 +3075,36 @@ impl Graph {
         Some(SourceInfo { state: state.clone(), error: self.source_error(uid, &key) })
     }
 
+    /// Every param source a leaf holds, `(group, name, source)`, in a stable order.
+    pub fn param_sources(&self, uid: Uid) -> Vec<(String, String, SourceState)> {
+        let Some(leaf) = self.leaf(uid) else { return Vec::new() };
+        let mut out: Vec<_> = leaf.sources.iter().map(|(k, s)| (k.group.clone(), k.name.clone(), s.clone())).collect();
+        out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        out
+    }
+
+    /// Every expression text the patch holds, by where it sits: a param's, armed or only retained
+    /// (a constant mode keeps its text, and a mode flip arms it again), a variable's, every text a
+    /// machine holds whatever its decision mode, and a track's input. What the guest door counts.
+    pub fn expression_texts(&self) -> Vec<(ExprSite, String)> {
+        let mut out = Vec::new();
+        for (_, leaf) in self.leaves() {
+            out.extend(leaf.sources.values().map(|s| (ExprSite::Param, s.expression.clone())));
+        }
+        out.extend(self.variables().entries().filter_map(|(_, v)| v.expression.clone()).map(|e| (ExprSite::Variable, e)));
+        for m in self.machines().values() {
+            for st in m.states.values() {
+                out.push((ExprSite::Machine, st.expression.clone()));
+                out.push((ExprSite::Machine, st.interval_expression.clone()));
+                out.extend(st.value_expressions.values().map(|e| (ExprSite::Machine, e.clone())));
+            }
+            out.extend(m.transitions.values().map(|t| (ExprSite::Machine, t.condition.clone())));
+        }
+        out.extend(self.timeline().values().map(|t| (ExprSite::Track, t.input.clone())));
+        out.retain(|(_, e)| !e.trim().is_empty());
+        out
+    }
+
     /// One param's error: the bind the graph refused, or the node's own last evaluation failure.
     /// The one derivation, so a descriptor and the live sweep cannot answer differently.
     fn source_error(&self, uid: Uid, key: &ParamKey) -> Option<String> {
@@ -3656,11 +3751,17 @@ impl Graph {
             viewers: blob(&e.viewers),
             baseline: blob(&e.baseline),
             record: e.record.clone(),
+            hidden: e.hidden,
         }
     }
 
     /// The variables and their groups as the document carries them: the configuration, never
     /// a value, which is a frame on the data plane.
+    /// The variable groups as the document records them.
+    pub fn variable_group_records(&self) -> serde_json::Value {
+        serde_json::to_value(self.variable_records().1).expect("a plain record")
+    }
+
     fn variable_records(&self) -> (IndexMap<String, doc::VariableRecord>, IndexMap<String, goofi_core::variables::Group>) {
         let variables = self.variables();
         let records = variables
@@ -3904,6 +4005,7 @@ impl Graph {
                 rec.baseline.clone(),
                 rec.record.clone(),
             );
+            let _ = self.set_node_hidden(uid, rec.hidden);
         }
         for old in &order {
             let inner = nodes[*old].scope.as_deref().and_then(|s| idmap.get(s)).copied();
@@ -4062,6 +4164,7 @@ impl Graph {
             let params = (!structural(&rec.type_id)).then(|| self.record_params(rec)).transpose()?;
             let uid = self.create_node(&rec.type_id, Some(idmap[old]), &rec.name, params, scope)?;
             self.restore_extras(uid, rec.pos, &sources_of(rec), rec.viewers.clone(), rec.baseline.clone(), rec.record.clone());
+            let _ = self.set_node_hidden(uid, rec.hidden);
         }
         // Membership, from each record's own `scope`, once every record that can hold one is in.
         for (old, rec) in &doc.nodes {

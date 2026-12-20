@@ -26,6 +26,7 @@ mod python;
 mod recording;
 mod running;
 mod session;
+mod sharing;
 mod subpatches;
 mod timeline;
 mod transport;

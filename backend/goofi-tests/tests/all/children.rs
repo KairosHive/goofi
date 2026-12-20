@@ -61,6 +61,71 @@ fn intermediate() {
     let _ = std::io::stdin().read_line(&mut String::new());
 }
 
+/// Turns this binary into a parent of a program that watches nothing: it runs `sleep` through
+/// [`child::guarded`], names the program's own pid, and holds it until killed.
+const GUARDING: &str = "GOOFI_TEST_GUARDING";
+
+#[test]
+fn guarding() {
+    if std::env::var(GUARDING).is_err() {
+        return;
+    }
+    // Held open so the liveness pipe gets a number past 9, as it does in goofi, which holds
+    // dozens: the number a shell's redirection could not reach.
+    let _held: Vec<std::fs::File> = (0..24).map(|_| std::fs::File::open("/dev/null").expect("open")).collect();
+    let mut cmd = child::guarded(std::path::Path::new("/bin/sh"));
+    cmd.args(["-c", "echo \"GRANDCHILD $$\"; exec sleep 3600"]);
+    let mut guarded = child::run("guarded sleep", &mut cmd).stdout(child::Out::Pipe).spawn().expect("spawn");
+    let mut out = std::io::BufReader::new(guarded.stdout.take().expect("piped"));
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut out, &mut line).expect("read the program");
+    // A guard that could not arm starts nothing: say so by ending, so the test fails at once.
+    if line.is_empty() {
+        return;
+    }
+    print!("{line}");
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+/// The same for a program that knows nothing of goofi, as `cloudflared` does not: guarded, it dies
+/// with its hard-killed parent. A shell's own redirection cannot reach the pipe's fd (dash stops
+/// at 9), which once left the guard dead and the program running.
+#[cfg(unix)]
+#[test]
+fn a_hard_killed_parent_stops_a_guarded_program() {
+    goofi_tests::session_id();
+    let mut parent = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([&format!("{}::guarding", crate::situation(module_path!())), "--exact", "--nocapture"])
+        .env(GUARDING, "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn the guarding parent");
+    let mut out = std::io::BufReader::new(parent.stdout.take().expect("piped"));
+    let mut line = String::new();
+    while !line.starts_with("GRANDCHILD") {
+        line.clear();
+        if std::io::BufRead::read_line(&mut out, &mut line).expect("read the parent") == 0 {
+            break;
+        }
+    }
+    let program: u32 = line.trim().strip_prefix("GRANDCHILD ").and_then(|p| p.parse().ok()).expect("the guard armed and started the program");
+    assert!(alive(program));
+    parent.kill().expect("kill the guarding parent");
+    let _ = parent.wait();
+    let deadline = Instant::now() + WAIT;
+    while alive(program) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let orphaned = alive(program);
+    if orphaned {
+        // SAFETY: a kill of the pid this test's own grandchild named.
+        unsafe { libc::kill(program as i32, libc::SIGKILL) };
+    }
+    assert!(!orphaned, "pid {program} outlived its hard-killed parent: the guard did not fire");
+}
+
 /// The liveness pipe, end to end: a parent killed with no chance to clean up takes its child
 /// with it, because the pipe's write end closes with the parent and the child exits on EOF.
 #[test]

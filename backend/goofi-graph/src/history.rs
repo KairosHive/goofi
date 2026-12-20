@@ -34,6 +34,8 @@ pub struct Step {
 struct Entry {
     step: Step,
     before: Snapshot,
+    /// Who wrote it: a guest flips its own entries alone.
+    actor: String,
 }
 
 /// The records a drag's steps moved: a node, a variable, or a root held whole. What the drag's
@@ -163,7 +165,7 @@ impl History {
                 return;
             }
         }
-        self.past.push(Entry { step, before });
+        self.past.push(Entry { step, before, actor: actor.to_string() });
         if self.past.len() > PAST {
             self.past.remove(0);
         }
@@ -260,8 +262,19 @@ impl History {
         Flip { changed: true, context }
     }
 
+    /// Who wrote the entry the next undo (`back`) or redo would flip; `None` where there is none.
+    pub fn next_actor(&self, back: bool) -> Option<&str> {
+        let stack = if back { &self.past } else { &self.future };
+        stack.last().map(|e| e.actor.as_str())
+    }
+
     /// What the next undo and redo would take back, by label; `None` where there is none.
     pub fn labels(&self) -> (Option<String>, Option<String>) {
         (self.past.last().map(|e| e.step.label.clone()), self.future.last().map(|e| e.step.label.clone()))
+    }
+
+    /// Who wrote the step the next undo and the next redo would take back.
+    pub fn authors(&self) -> (Option<&str>, Option<&str>) {
+        (self.past.last().map(|e| e.actor.as_str()), self.future.last().map(|e| e.actor.as_str()))
     }
 }

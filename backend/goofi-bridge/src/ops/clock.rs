@@ -16,7 +16,8 @@ op!(Set, "clock set", 0, SetArgs {
     "{playing, time, section: [from, to] | null}");
 
 impl EffectOp for Set {
-    fn run(state: &AppState, a: SetArgs, _: &Caller) -> Result<Value, String> {
+    fn run(state: &AppState, a: SetArgs, caller: &Caller) -> Result<Value, String> {
+        crate::guest::may_steer(state, caller)?;
         if a.time.is_some_and(|t| !(t.is_finite() && t >= 0.0)) {
             return Err("`time` is seconds of at least 0".into());
         }

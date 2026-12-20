@@ -12,6 +12,7 @@ pub mod midi;
 pub mod node;
 pub mod record;
 pub mod session;
+pub mod share;
 pub mod timeline;
 pub mod variable;
 
@@ -536,6 +537,13 @@ pub static TREE: &[Entry] = &[
     Group("guide", "what an agent reads first: the orientation, then the skill for its task", &[
         Leaf(effect::<guide::List>()),
         Leaf(effect::<guide::Get>()),
+    ]),
+    Group("share", "the guest door — let someone else into this patch, by invitation, through a tunnel", &[
+        Leaf(effect::<share::Start>()),
+        Leaf(effect::<share::Stop>()),
+        Leaf(effect::<share::Status>()),
+        Leaf(effect::<share::Invite>()),
+        Leaf(effect::<share::Kick>()),
     ]),
     Group("agent", "the agent harnesses goofi launches", &[
         Leaf(effect::<host::AgentList>()),
