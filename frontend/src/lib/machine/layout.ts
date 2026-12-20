@@ -29,7 +29,13 @@ export function cardBox(nodes: Node[], id: string): { x: number; y: number; w: n
 /** The colours playheads are born with, by their index among the machine's. */
 const PALETTE = ['#f59e0b', '#38bdf8', '#a3e635', '#f472b6', '#c084fc', '#fb7185', '#34d399', '#facc15'];
 
-/** A playhead's colour: its own, or the palette's by `index` when it has none. */
+/** A colour as a style may hold it: hex of 3, 4, 6 or 8 digits, or a plain colour name. The same
+ * rule the server applies to a guest's write. */
+const PLAIN_COLOUR = /^(#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})|[a-z]{1,24})$/i;
+
+/** A playhead's colour: its own, or the palette's by `index` when it has none. One that is not
+ * plainly a colour gets the palette's too: it is written into a style, where a value that goes on
+ * past the colour could make this page fetch whatever a patch names. */
 export function dotColor(color: string, index: number): string {
-	return color || PALETTE[index % PALETTE.length];
+	return PLAIN_COLOUR.test(color) ? color : PALETTE[index % PALETTE.length];
 }
