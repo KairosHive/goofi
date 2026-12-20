@@ -921,7 +921,7 @@ async fn audio(ws: WebSocketUpgrade, Query(q): Query<AudioQuery>, State(state): 
 }
 
 async fn data(ws: WebSocketUpgrade, Path((node, slot)): Path<(String, String)>, State(state): State<AppState>, Extension(a): Extension<Admitted>) -> Response {
-    if !crate::hide::may_stream(&state, &node) {
+    if !crate::hide::may_stream(&state, &node) || (node == "variables" && !crate::hide::may_stream_variable(&slot)) {
         return StatusCode::NOT_FOUND.into_response();
     }
     ws.max_message_size(GUEST_FRAME).on_upgrade(move |socket| crate::handle_data(socket, state, node, slot, a.ending))

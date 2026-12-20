@@ -3068,6 +3068,14 @@ impl Graph {
         Some(SourceInfo { state: state.clone(), error: self.source_error(uid, &key) })
     }
 
+    /// Every param source a leaf holds, `(group, name, source)`, in a stable order.
+    pub fn param_sources(&self, uid: Uid) -> Vec<(String, String, SourceState)> {
+        let Some(leaf) = self.leaf(uid) else { return Vec::new() };
+        let mut out: Vec<_> = leaf.sources.iter().map(|(k, s)| (k.group.clone(), k.name.clone(), s.clone())).collect();
+        out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        out
+    }
+
     /// Every expression text the patch holds, by where it sits: a param's, armed or only retained
     /// (a constant mode keeps its text, and a mode flip arms it again), a variable's, every text a
     /// machine holds whatever its decision mode, and a track's input. What the guest door counts.
@@ -3742,6 +3750,11 @@ impl Graph {
 
     /// The variables and their groups as the document carries them: the configuration, never
     /// a value, which is a frame on the data plane.
+    /// The variable groups as the document records them.
+    pub fn variable_group_records(&self) -> serde_json::Value {
+        serde_json::to_value(self.variable_records().1).expect("a plain record")
+    }
+
     fn variable_records(&self) -> (IndexMap<String, doc::VariableRecord>, IndexMap<String, goofi_core::variables::Group>) {
         let variables = self.variables();
         let records = variables

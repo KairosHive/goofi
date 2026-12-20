@@ -92,6 +92,9 @@ pub enum Reach {
     Reaches,
     /// What it sends leaves the host's machine or speaks for its owner: the host's alone.
     HostOnly,
+    /// Pure, but what it makes reaches a node that speaks for the host (see [`steered`]): a guest
+    /// turns its knobs, and neither rewrites, rewires nor removes it.
+    Steered,
 }
 
 impl Reach {
@@ -103,6 +106,14 @@ impl Reach {
     /// Whether a guest may wire into it, or take a wire into it away.
     pub fn inputs(self) -> bool {
         matches!(self, Reach::Pure | Reach::Instrument)
+    }
+
+    /// Why a guest may not do more with it, as a refusal ends.
+    pub fn why(self) -> &'static str {
+        match self {
+            Reach::Steered => "it feeds what speaks for the host (an agent, a model, the network)",
+            _ => "it reaches the host's machine",
+        }
     }
 }
 
@@ -174,5 +185,88 @@ pub fn reach_node(state: &AppState, g: &Graph, uid: Uid) -> Reach {
     match g.node_type(uid) {
         Some(ty) if g.is_leaf(uid) => reach_type(state, g, &ty),
         _ => Reach::Pure,
+    }
+}
+
+/// The host-only types whose output is the host's own media — its speakers, its screen, its MIDI
+/// gear — and which a jam plays through: what feeds them stays a guest's to shape.
+pub static MEDIA: &[&str] = &["audio:AudioOut", "graphics:Window", "graphics:NdiIn", "signal:MidiOut"];
+
+/// Whether the node at `uid` speaks for the host: it sends to the network, drives an agent or a
+/// model on the host's account, or is the host's own code, whose reach no one has read.
+fn speaks(state: &AppState, g: &Graph, uid: Uid) -> bool {
+    let Some(ty) = g.node_type(uid).filter(|_| g.is_leaf(uid)) else { return false };
+    match reach_type(state, g, &ty) {
+        Reach::HostOnly => !MEDIA.contains(&ty.as_str()),
+        Reach::Reaches => !REACHES.contains(&ty.as_str()),
+        _ => false,
+    }
+}
+
+/// What feeds the nodes that speak for the host, read off the patch as it stands.
+#[derive(Default)]
+pub struct Steered {
+    /// Every node whose output, by a wire or an expression, reaches one that speaks.
+    pub nodes: std::collections::HashSet<Uid>,
+    /// Whether what speaks reads a variable or a machine, which a guest then leaves alone.
+    pub shared: bool,
+}
+
+/// What reaches the host's speaking nodes: walked back from each, over wires, the references its
+/// params' expressions make, and through sub-patches whole. When the walk reads a variable or a
+/// machine, every node a variable's, machine's or track's expression reads joins it.
+pub fn steered(state: &AppState, g: &Graph) -> Steered {
+    use goofi_graph::expr_rewrite::{rewrite, rewrite_machine, Target};
+    let all = g.all_uids();
+    let mut todo: Vec<Uid> = all.iter().copied().filter(|u| speaks(state, g, *u)).collect();
+    let mut out = Steered::default();
+    if todo.is_empty() {
+        return out;
+    }
+    let links = g.links_view();
+    let targets = |site: goofi_graph::ExprSite, text: &str| -> Vec<Target> {
+        let parsed = match site {
+            goofi_graph::ExprSite::Machine => rewrite_machine(text),
+            _ => rewrite(text),
+        };
+        parsed.map(|(_, refs)| refs.into_iter().map(|r| r.target).collect()).unwrap_or_default()
+    };
+    let mut widened = false;
+    loop {
+        while let Some(u) = todo.pop() {
+            if !out.nodes.insert(u) {
+                continue;
+            }
+            todo.extend(links.iter().filter(|l| l.node_in == u).map(|l| l.node_out));
+            if g.is_facade(u) {
+                todo.extend(all.iter().copied().filter(|m| g.scope_of(*m) == Some(u)));
+            } else if !g.is_leaf(u) {
+                // A port: what feeds it is what feeds the sub-patch it sits in.
+                todo.extend(g.scope_of(u));
+            }
+            for (_, _, source) in g.param_sources(u) {
+                for t in targets(goofi_graph::ExprSite::Param, &source.expression) {
+                    match t {
+                        Target::Node { name, .. } | Target::NodeParam { name, .. } => todo.extend(g.resolve_ref(&name)),
+                        Target::MeOut { .. } | Target::MeParam { .. } => {}
+                        _ => out.shared = true,
+                    }
+                }
+            }
+        }
+        if !out.shared || widened {
+            return out;
+        }
+        widened = true;
+        for (site, text) in g.expression_texts() {
+            if site == goofi_graph::ExprSite::Param {
+                continue;
+            }
+            for t in targets(site, &text) {
+                if let Target::Node { name, .. } | Target::NodeParam { name, .. } = t {
+                    todo.extend(g.resolve_ref(&name));
+                }
+            }
+        }
     }
 }

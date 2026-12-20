@@ -101,6 +101,11 @@ pub const MAX_SIDE: f64 = 2048.0;
 /// and where, and every engine's defaults, which reach every node at once.
 const HOST_GROUPS: &[&str] = &["system", "record", "signal", "graphics", "audio"];
 
+/// Whether `name` is a variable of the host's machine.
+pub fn host_variable(name: &str) -> bool {
+    HOST_GROUPS.contains(&name.split('.').next().unwrap_or_default())
+}
+
 /// What a guest's write is held to, read off the patch as the write begins: the expression
 /// shapes the host has written, and what every node a guest may not rewrite holds.
 pub struct Baseline {
@@ -112,6 +117,12 @@ pub struct Baseline {
     host_vars: Vec<(String, goofi_core::variables::Variable)>,
     names: HashSet<String>,
     colours: HashSet<String>,
+    /// The variables, machines and tracks, whole, while what speaks for the host reads them.
+    shared: Option<Shared>,
+    /// The variable groups the patch's expressions read.
+    groups: HashSet<String>,
+    /// How many variables the patch holds, and how large its machines and tracks are written.
+    sizes: (usize, usize),
 }
 
 /// One node as a guest's write may not move it.
@@ -124,13 +135,19 @@ struct NodeView {
     recorded: Vec<goofi_core::record::RecordedOutput>,
     hidden: bool,
     pos: Option<[f64; 2]>,
+    sources: Vec<(String, String, goofi_graph::SourceState)>,
 }
 
-fn view(state: &AppState, g: &Graph, uid: Uid) -> NodeView {
+fn view(state: &AppState, g: &Graph, uid: Uid, steered: &crate::reach::Steered) -> NodeView {
+    let reach = match crate::reach::reach_node(state, g, uid) {
+        Reach::Pure | Reach::Instrument if steered.nodes.contains(&uid) => Reach::Steered,
+        r => r,
+    };
     NodeView {
         name: g.name(uid).map(str::to_string),
         ty: g.node_type(uid),
-        reach: crate::reach::reach_node(state, g, uid),
+        reach,
+        sources: g.param_sources(uid),
         values: g.values(uid),
         recorded: g.recorded(uid).map(<[_]>::to_vec).unwrap_or_default(),
         hidden: g.hidden(uid),
@@ -164,9 +181,11 @@ impl Baseline {
     pub fn take(state: &AppState, g: &Graph, guest: Guest) -> Baseline {
         let mut known = shapes(g);
         state.share.remember(&mut known);
-        let nodes = g.all_uids().into_iter().map(|u| (u, view(state, g, u))).collect();
+        let steered = crate::reach::steered(state, g);
+        let nodes = g.all_uids().into_iter().map(|u| (u, view(state, g, u, &steered))).collect();
         let links = wires(g);
-        Baseline { guest, known, nodes, links, host_vars: host_vars(g), names: names(g), colours: colours(g) }
+        let shared = steered.shared.then(|| shared(g));
+        Baseline { guest, known, nodes, links, host_vars: host_vars(g), names: names(g), colours: colours(g), shared, groups: groups_read(g), sizes: sizes(g) }
     }
 
     /// Whether what the write left may stand. The first thing refused is named; the write is
@@ -181,10 +200,12 @@ impl Baseline {
             }
         }
         let after: HashSet<Uid> = g.all_uids().into_iter().collect();
+        let steered = crate::reach::steered(state, g);
+        let views: HashMap<Uid, NodeView> = after.iter().map(|u| (*u, view(state, g, *u, &steered))).collect();
         // What the host keeps from guests stays as it is, and a refusal says nothing of it.
         const KEPT: &str = "change a node the host keeps from guests";
         for (uid, was) in &self.nodes {
-            if was.hidden && (!after.contains(uid) || view(state, g, *uid) != *was) {
+            if was.hidden && views.get(uid) != Some(was) {
                 return refuse(KEPT.into());
             }
         }
@@ -195,49 +216,57 @@ impl Baseline {
         }
         for (uid, was) in &self.nodes {
             if !after.contains(uid) && was.reach != Reach::Pure {
-                return refuse(format!("remove `{}`: it reaches the host's machine", was.name.as_deref().unwrap_or("?")));
+                return refuse(format!("remove `{}`: {}", was.name.as_deref().unwrap_or("?"), was.reach.why()));
             }
         }
         for uid in &after {
-            let now = view(state, g, *uid);
+            let now = &views[uid];
             let Some(was) = self.nodes.get(uid) else {
                 if now.hidden {
                     return refuse("hide a node: what guests are kept from is the host's to choose".into());
                 }
                 if now.reach != Reach::Pure {
-                    return refuse(format!("add a `{}`: it reaches the host's machine", now.ty.as_deref().unwrap_or("?")));
+                    return refuse(format!("add a `{}`: {}", now.ty.as_deref().unwrap_or("?"), now.reach.why()));
                 }
                 if !now.recorded.is_empty() {
                     return refuse("arm a recording: what the host records is the host's".into());
                 }
+                bindings(g, *uid, now, &[])?;
+                pace(g, *uid, now, None)?;
                 sides(g, *uid, now.values.as_ref(), None)?;
-                ranges(g, *uid, &now, None)?;
+                ranges(g, *uid, now, None)?;
                 continue;
             };
             if now.hidden != was.hidden {
                 return refuse("hide or show a node: what guests are kept from is the host's to choose".into());
             }
             if now.recorded != was.recorded {
-                return refuse(format!("arm or disarm `{}`: what the host records is the host's", name(&now)));
+                return refuse(format!("arm or disarm `{}`: what the host records is the host's", name(now)));
             }
             if !(was.reach == Reach::Pure && now.reach == Reach::Pure) {
+                let why = if now.reach == Reach::Pure { was.reach } else { now.reach };
                 if now.ty != was.ty || now.name != was.name {
-                    return refuse(format!("rename or retype `{}`: it reaches the host's machine", name(was)));
+                    return refuse(format!("rename or retype `{}`: {}", name(was), why.why()));
                 }
-                reachable_params(g, *uid, &now, was.values.as_ref())?;
+                if now.sources != was.sources {
+                    return refuse(format!("bind or unbind a param of `{}`: {}", name(was), why.why()));
+                }
+                reachable_params(g, *uid, now, was.values.as_ref())?;
             }
+            bindings(g, *uid, now, &was.sources)?;
+            pace(g, *uid, now, was.values.as_ref())?;
             sides(g, *uid, now.values.as_ref(), was.values.as_ref())?;
-            ranges(g, *uid, &now, was.values.as_ref())?;
+            ranges(g, *uid, now, was.values.as_ref())?;
         }
         for wire in links.difference(&self.links) {
-            if !crate::reach::reach_node(state, g, wire.2).inputs() {
-                return refuse(format!("wire into `{}`: it reaches the host's machine", g.name(wire.2).unwrap_or("?")));
+            if let Some(into) = views.get(&wire.2).filter(|v| !v.reach.inputs()) {
+                return refuse(format!("wire into `{}`: {}", name(into), into.reach.why()));
             }
         }
         // A wire taken away from a node that reaches out is a change to what it sends.
         for wire in self.links.difference(&links) {
             if let Some(into) = self.nodes.get(&wire.2).filter(|v| !v.reach.inputs()) {
-                return refuse(format!("unwire `{}`: it reaches the host's machine", name(into)));
+                return refuse(format!("unwire `{}`: {}", name(into), into.reach.why()));
             }
         }
         let added = after.iter().filter(|u| !self.nodes.contains_key(u)).count();
@@ -254,8 +283,32 @@ impl Baseline {
                 return refuse(format!("paint `{}`: a colour is `#` and hex digits, or a colour's name", clip(painted)));
             }
         }
+        let (vars, shapes) = sizes(g);
+        if vars > self.sizes.0 && (vars > VARIABLES_MAX || vars - self.sizes.0 > VARIABLES_PER_WRITE) {
+            return refuse(format!("add {} variables at once, or past {VARIABLES_MAX} in all", vars - self.sizes.0));
+        }
+        if shapes > self.sizes.1 && shapes > SHAPES_MAX {
+            return refuse(format!("grow the machines and tracks past {} KiB", SHAPES_MAX / 1024));
+        }
         if host_vars(g) != self.host_vars {
             return refuse(format!("change the `{}` variables: they are the host's", HOST_GROUPS.join("`, `")));
+        }
+        // What speaks for the host reads the variables or a machine: a guest leaves them alone.
+        if let Some(was) = &self.shared {
+            if shared(g) != *was {
+                return refuse("change a variable, a machine or a track: what speaks for the host (an agent, a model, the network) reads them".into());
+            }
+        }
+        if steered.shared && self.shared.is_none() {
+            return refuse("make what speaks for the host (an agent, a model, the network) read what a guest changes".into());
+        }
+        // A group a guest's expression starts reading is one of the patch's, never the host's
+        // machine nor a MIDI device the read would open.
+        let midi: HashSet<String> = state.midi.list().0.into_iter().map(|p| p.group).collect();
+        for group in groups_read(g).difference(&self.groups) {
+            if HOST_GROUPS.contains(&group.as_str()) || midi.contains(group) {
+                return refuse(format!("read the `{group}` variables: they are the host's machine"));
+            }
         }
         let _ = self.guest;
         Ok(())
@@ -283,6 +336,10 @@ fn reachable_params(g: &Graph, uid: Uid, now: &NodeView, was: Option<&goofi_grap
             if was.and_then(|w| w.get(group)?.get(param)) == Some(value) {
                 continue;
             }
+            // Which device, port, file or download it opens is the host's, whatever its type.
+            if now.reach == Reach::Reaches && opens(param) {
+                return Err(format!("a guest cannot set `{}.{group}.{param}`: which device, port, source or sample the host's machine opens is the host's", name(now)));
+            }
             let allowed = !host_only && match typed.get(group).and_then(|p| p.get(param)) {
                 Some(Param::Num { .. } | Param::Bool { .. }) => true,
                 Some(Param::Str { options: Some(_), .. }) => true,
@@ -293,12 +350,110 @@ fn reachable_params(g: &Graph, uid: Uid, now: &NodeView, was: Option<&goofi_grap
             if !allowed {
                 return Err(match host_only {
                     true => format!("a guest cannot set `{}.{group}.{param}`: what it sends leaves the host's machine, and it is the host's alone", name(now)),
-                    false => format!("a guest cannot set `{}.{group}.{param}`: on a node that reaches the host's machine, only its knobs are a guest's", name(now)),
+                    false => format!("a guest cannot set `{}.{group}.{param}`: {}, and only its knobs are a guest's", name(now), now.reach.why()),
                 });
             }
         }
     }
     Ok(())
+}
+
+/// A param a guest binds or unbinds on a pure node is a continuous number or a switch outside
+/// `common`: an expression's value is held to no range, and a count, a size, a choice or the
+/// node's scheduling bound by one would be past what the guest door bounds.
+fn bindings(g: &Graph, uid: Uid, now: &NodeView, was: &[(String, String, goofi_graph::SourceState)]) -> Result<(), String> {
+    let typed = g.params(uid);
+    for (group, param, source) in &now.sources {
+        if was.iter().any(|(wg, wp, ws)| wg == group && wp == param && ws == source) || engine_default(&source.expression) {
+            continue;
+        }
+        let bindable = group != "common"
+            && matches!(typed.as_ref().and_then(|t| t.get(group)).and_then(|p| p.get(param)), Some(Param::Num { int: false, options, .. }) if options.is_empty())
+            || matches!(typed.as_ref().and_then(|t| t.get(group)).and_then(|p| p.get(param)), Some(Param::Bool { .. })) && group != "common";
+        if !bindable {
+            return Err(format!("a guest cannot bind `{}.{group}.{param}`: a guest binds a continuous number or a switch, never a count, a size, a choice, a text or the node's scheduling", name(now)));
+        }
+    }
+    // An unbound param is one whose source went away.
+    for (group, param, _) in was {
+        if !now.sources.iter().any(|(g2, p2, _)| g2 == group && p2 == param) && group == "common" {
+            return Err(format!("a guest cannot unbind `{}.{group}.{param}`: a node's scheduling is the host's", name(now)));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `text` is an engine's default a node is born bound to, as `vars.signal.default_ufreq`
+/// is a producer's rate: the host's setting every node reads, which no guest wrote.
+fn engine_default(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix("vars.") else { return false };
+    let Some((group, name)) = rest.split_once('.') else { return false };
+    ["signal", "graphics", "audio"].contains(&group) && name.strip_prefix("default_").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+/// The variables, machines and tracks, as one value a write's before and after compare.
+fn shared(g: &Graph) -> Shared {
+    let vars = g.variables().entries().map(|(n, v)| (n.to_string(), v.clone())).collect();
+    let rest = json!({
+        "groups": g.variable_group_records(),
+        "machines": serde_json::to_value(g.machines()).unwrap_or(Value::Null),
+        "tracks": serde_json::to_value(g.timeline()).unwrap_or(Value::Null),
+    });
+    (vars, rest)
+}
+
+/// The variables, and the machines and tracks as their records.
+type Shared = (Vec<(String, goofi_core::variables::Variable)>, Value);
+
+/// The variable groups every expression in the patch reads.
+fn groups_read(g: &Graph) -> HashSet<String> {
+    use goofi_graph::expr_rewrite::{rewrite, rewrite_machine, Target};
+    let mut out = HashSet::new();
+    for (site, text) in g.expression_texts() {
+        if engine_default(&text) {
+            continue;
+        }
+        let parsed = match site {
+            ExprSite::Machine => rewrite_machine(&text),
+            _ => rewrite(&text),
+        };
+        for r in parsed.map(|(_, refs)| refs).unwrap_or_default() {
+            if let Target::Variable { key } = r.target {
+                out.extend(goofi_core::variables::split_variable(&key).map(|(g, _)| g.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// A node that runs of itself — a producer, or one set to trigger itself — runs at a rate a guest
+/// leaves capped: `common.max_frequency` 0 is no cap at all.
+fn pace(g: &Graph, uid: Uid, now: &NodeView, was: Option<&goofi_graph::doc::Values>) -> Result<(), String> {
+    let Some(common) = now.values.as_ref().and_then(|v| v.get("common")) else { return Ok(()) };
+    let read = |v: Option<&goofi_graph::doc::Values>, p: &str| v.and_then(|v| v.get("common")?.get(p).cloned());
+    if ["autotrigger", "max_frequency"].iter().all(|p| read(was, p) == common.get(*p).cloned()) {
+        return Ok(());
+    }
+    // A rate an expression gives (a producer is born reading the engine's default) is the cap.
+    let producer = g.manifest(uid).is_some_and(|m| m.producer);
+    let bound = match now.sources.iter().find(|(grp, p, _)| grp == "common" && p == "max_frequency") {
+        Some((_, _, src)) => src.mode == goofi_graph::Mode::Expression,
+        // No record: the declared default stands, which is bound for a producer.
+        None => producer,
+    };
+    let selfdriven = producer || common.get("autotrigger").is_some_and(|v| goofi_core::control::number_of(v) != 0.0);
+    let uncapped = !bound && common.get("max_frequency").is_some_and(|v| goofi_core::control::numbers(v).any(|x| x.is_nan() || x <= 0.0));
+    if selfdriven && uncapped {
+        return Err(format!("a guest cannot leave `{}` running of itself with no `common.max_frequency`: a guest's node runs at a rate", name(now)));
+    }
+    Ok(())
+}
+
+/// Whether a param named so picks what the host's machine opens: a device, a port, a file, a
+/// source to read from or a sample to fetch.
+fn opens(param: &str) -> bool {
+    let p = param.to_ascii_lowercase();
+    ["device", "port", "source", "sample", "file", "path", "url", "host", "address", "camera", "backend", "model", "dataset", "stream", "server"].iter().any(|w| p.contains(w))
 }
 
 /// Every value a guest set on `uid` stays in what it declares (see [`in_range`]).
@@ -411,6 +566,18 @@ fn in_range(node: &str, group: &str, param: &str, value: &goofi_core::Data, type
         },
         _ => Ok(()),
     }
+}
+
+/// The most variables one guest write adds, and the most a patch holds once a guest adds any.
+pub const VARIABLES_PER_WRITE: usize = 64;
+pub const VARIABLES_MAX: usize = 1024;
+/// The most a patch's machines and tracks are written as, once a guest grows them.
+pub const SHAPES_MAX: usize = 256 * 1024;
+
+/// How many variables the patch holds, and how many bytes its machines and tracks are written as.
+fn sizes(g: &Graph) -> (usize, usize) {
+    let shapes = serde_json::to_vec(&(g.machines(), g.timeline())).map_or(usize::MAX, |b| b.len());
+    (g.variables().entries().count(), shapes)
 }
 
 /// The most nodes one guest write adds, and the most a patch holds once a guest has added any.

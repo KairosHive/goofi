@@ -38,6 +38,9 @@ op!(Compound, "compound", 0, CompoundArgs {
                A read step sees the earlier steps' writes on the GRAPH — but the document settles only when the batch does, so `session state` and `session status` inside a batch answer the document the batch found. Read them after it, not inside it.",
     "the steps' own replies, as a bare JSON list in order");
 
+/// The most steps one guest's batch holds: each step runs before the batch is checked.
+pub const GUEST_STEPS: usize = 64;
+
 impl ReadOp for OpList {
     fn run(tx: &mut Txn, a: OpListArgs) -> Result<Value, String> {
         let doc = a.doc.unwrap_or(false);
@@ -123,6 +126,9 @@ impl EffectOp for Compound {
         let steps = a.ops.as_array().ok_or("`ops` is a list of {op, payload}")?;
         // Every row is resolved BEFORE anything lands: a Read rides for its result, a Write can be
         // taken back, and an Effect owns consequences a rollback cannot reach — refused whole.
+        if caller.door.guest().is_some() && steps.len() > GUEST_STEPS {
+            return Err(format!("a guest's batch is at most {GUEST_STEPS} steps"));
+        }
         let mut resolved = Vec::with_capacity(steps.len());
         for (i, step) in steps.iter().enumerate() {
             let name = step.get("op").and_then(|v| v.as_str()).unwrap_or_default();

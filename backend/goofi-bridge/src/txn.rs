@@ -42,6 +42,12 @@ impl<'a> Txn<'a> {
         Txn { state, caller, g, history, outbox: Vec::new(), echo: Vec::new(), before, key: None, touched: false, preview, labels: Vec::new(), guest }
     }
 
+    /// Whether a guest's write runs here: what an op allocates before the commit check is bounded
+    /// for one ahead of it.
+    pub fn for_guest(&self) -> bool {
+        self.guest.is_some()
+    }
+
     /// Whether what this transaction did may stand: always for the host; for a guest, what
     /// [`crate::guest::Baseline::admit`] answers. A refusal is the caller's to return, and the
     /// drop then takes the write back.

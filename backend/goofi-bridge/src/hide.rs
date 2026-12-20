@@ -220,20 +220,28 @@ pub fn label(label: Option<&str>, by_guest: bool) -> Option<String> {
     label.map(|l| if by_guest { l.to_string() } else { "the host's step".to_string() })
 }
 
-/// A reply to a guest, with the name of every node the host keeps from guests put out of it: an
-/// op's answer or refusal may name a node it resolved.
+/// A reply to a guest, with what names the host's machine put out of it: the name of every node
+/// the host keeps from guests, which an op's answer or refusal may name, and the host's own
+/// folders, which a variable or an error may spell.
 pub fn redact(state: &AppState, result: Result<Value, String>) -> Result<Value, String> {
-    let names: Vec<String> = {
+    let mut words: Vec<(String, &str)> = Vec::new();
+    {
         let g = state.graph();
-        if !g.any_hidden() {
-            return result;
+        if g.any_hidden() {
+            words.extend(g.all_uids().into_iter().filter(|u| g.hidden(*u)).filter_map(|u| g.name(u).map(str::to_string)).filter(|n| !n.is_empty()).map(|n| (n, "(hidden)")));
         }
-        let mut names: Vec<String> = g.all_uids().into_iter().filter(|u| g.hidden(*u)).filter_map(|u| g.name(u).map(str::to_string)).filter(|n| !n.is_empty()).collect();
-        // The longest first, so a name inside another is not left half-said.
-        names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-        names
-    };
-    let scrub = |text: &str| names.iter().fold(text.to_string(), |t, n| t.replace(n.as_str(), "(hidden)"));
+        let home = g.variables().get("system.goofi_home").and_then(|v| v.as_str().ok().map(str::to_string));
+        words.extend(home.map(|h| (h, "(the host's goofi folder)")));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(|h| h.to_string_lossy().to_string()).filter(|h| h.len() > 1) {
+        words.push((home, "(the host's home)"));
+    }
+    if words.is_empty() {
+        return result;
+    }
+    // The longest first, so a word inside another is not left half-said.
+    words.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
+    let scrub = |text: &str| words.iter().fold(text.to_string(), |t, (w, said)| t.replace(w.as_str(), said));
     fn walk(v: &mut Value, scrub: &dyn Fn(&str) -> String) {
         match v {
             Value::String(s) => *s = scrub(s),
@@ -249,4 +257,9 @@ pub fn redact(state: &AppState, result: Result<Value, String>) -> Result<Value, 
         }
         Err(e) => Err(scrub(&e)),
     }
+}
+
+/// Whether a guest may open a stream on `slot` of the variables: never on the host's machine's.
+pub fn may_stream_variable(slot: &str) -> bool {
+    !crate::guest::host_variable(slot)
 }
