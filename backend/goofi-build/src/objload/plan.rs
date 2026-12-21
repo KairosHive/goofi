@@ -115,7 +115,7 @@ pub struct Plan<'a> {
 /// The definition the plan noted for the name of `s`: its object and what it is.
 fn noted(objects: &[Object], s: &Symbol) -> Option<(usize, Def)> {
     let (o2, i2) = s.note.get();
-    (o2 != 0 && o2 != NO).then(|| (o2 as usize - 1, objects[o2 as usize - 1].symbols[i2 as usize].def()))
+    (o2 != 0 && o2 != NO).then(|| (o2 as usize - 1, objects[o2 as usize - 1].symbols[i2 as usize].def))
 }
 
 /// The first definition among the objects of the name of `s`, a global or undefined symbol: its
@@ -153,7 +153,7 @@ fn parse_all<'a>(files: &[&'a [u8]]) -> Result<Parsed<'a>, String> {
         first.push(n);
         n += object.sections.len();
         for (i, s) in object.symbols.iter().enumerate() {
-            match s.def() {
+            match s.def {
                 Def::At(..) | Def::Absolute if s.is(GLOBAL) => {
                     let (o2, i2) = *globals.entry(s.name).or_insert((o as u32, i as u32));
                     if (o2, i2) != (o as u32, i as u32) && !s.is(REPEAT) && !objects[o2 as usize].symbols[i2 as usize].is(REPEAT) {
@@ -225,15 +225,15 @@ impl<'a> Plan<'a> {
     fn bind_symbol(&mut self, index: &mut HashMap<&'a str, u32>, o: usize, sym: usize) -> Result<Bound, String> {
         let s = &self.objects[o].symbols[sym];
         match s.note.get() {
-            (0, _) => match s.def() {
+            (0, _) => match s.def {
                 Def::None => return Err("a relocation names no symbol".into()),
-                Def::At(..) | Def::Absolute if !s.is(GLOBAL) => return Ok(Bound::of(o, s.def())),
+                Def::At(..) | Def::Absolute if !s.is(GLOBAL) => return Ok(Bound::of(o, s.def)),
                 _ => {}
             },
             (NO, n @ 1..) => return Ok(self.bound[n as usize - 1]),
             _ => {}
         }
-        let defined = |plan: &Plan, name: &str| plan.globals.get(name).map(|&(o2, i2)| Bound::of(o2 as usize, plan.objects[o2 as usize].symbols[i2 as usize].def()));
+        let defined = |plan: &Plan, name: &str| plan.globals.get(name).map(|&(o2, i2)| Bound::of(o2 as usize, plan.objects[o2 as usize].symbols[i2 as usize].def));
         if let Some((o2, def)) = definer(&self.objects, &self.globals, s) {
             return Ok(Bound::of(o2, def));
         }
@@ -397,13 +397,13 @@ impl<'a> Plan<'a> {
                 let s = &self.objects[o].symbols[i as usize];
                 // A global definition has its note from the first; a local has none.
                 match s.note.get() {
-                    (0, _) => match s.def() {
-                        Def::At(..) | Def::Absolute if !s.is(GLOBAL) => Bound::of(o, s.def()),
+                    (0, _) => match s.def {
+                        Def::At(..) | Def::Absolute if !s.is(GLOBAL) => Bound::of(o, s.def),
                         _ => Bound::Unset,
                     },
                     (NO, 0) => Bound::Unset,
                     (NO, n) => self.bound[n as usize - 1],
-                    (o2, i2) => Bound::of(o2 as usize - 1, self.objects[o2 as usize - 1].symbols[i2 as usize].def()),
+                    (o2, i2) => Bound::of(o2 as usize - 1, self.objects[o2 as usize - 1].symbols[i2 as usize].def),
                 }
             }
         }
@@ -792,7 +792,7 @@ impl<'a> Link<'_, 'a, '_> {
                 // The entry of a dropped function, or of one outside the image: nothing.
                 let start = match r.target {
                     Target::Section(t) => Some((t, 0)),
-                    Target::Symbol(i) => match object.symbols.get(i as usize).map(|s| s.def()) {
+                    Target::Symbol(i) => match object.symbols.get(i as usize).map(|s| s.def) {
                         Some(Def::At(t, at)) => Some((t, at)),
                         _ => None,
                     },
@@ -842,7 +842,7 @@ impl<'a> Link<'_, 'a, '_> {
         // What the host may look up: the defined global symbols that are entries (what a
         // cdylib exports, `link::entry`).
         let mut exports = HashMap::new();
-        let here = |link: &Self, o: usize, s: &Symbol| match s.def() {
+        let here = |link: &Self, o: usize, s: &Symbol| match s.def {
             Def::At(section, at) => Some((&plan.objects[o].sections[section as usize], at)).filter(|(t, _)| t.kind != Kind::Skip).map(|(t, at)| (t.kind, link.addr(t.at) + at)),
             _ => None,
         };

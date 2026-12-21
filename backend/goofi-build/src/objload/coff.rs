@@ -89,7 +89,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             return Err(format!("section `{name}`: {size} bytes with alignment {align} is not an unwind table"));
         }
         comdat.push(flags & SCN_LNK_COMDAT != 0);
-        sections.push(Section { name, segment: "", kind, data, size, align, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
+        sections.push(Section { name, segment: "", kind, data, size, align, rel: (reloc_at, reloc_count), addr: 0, at: 0 });
     }
 
     // By symbol table index; the auxiliary records of a symbol are no symbol.
@@ -131,7 +131,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         symbols.extend((0..aux).map(|_| Symbol::new("", Def::None, 0, NO)));
         i += 1 + aux;
     }
-    Ok(Object { format: crate::objload::model::Format::Coff, arch, bytes, sections, symbols, runs, compact: None, atoms: Vec::new(), order: Vec::new() })
+    Ok(Object { format: crate::objload::model::Format::Coff, arch, bytes, sections, symbols, runs, compact: None })
 }
 
 /// The scale of an AArch64 load or store's 12-bit immediate.

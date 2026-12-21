@@ -91,8 +91,6 @@ pub(crate) struct Section<'a> {
     pub rel: (usize, usize),
     /// Mach-O: the address in the object's own address space. 0 elsewhere.
     pub addr: u64,
-    /// The section of the object file this one is, or is an atom of: sections count by it.
-    pub origin: u32,
     /// Offset in the image at layout.
     pub at: usize,
 }
@@ -127,14 +125,10 @@ pub(crate) const FUNC: u8 = 8;
 /// No symbol index.
 pub(crate) const NO: u32 = u32::MAX;
 
-/// One symbol, in 40 bytes: an object of a bundle holds hundreds, and each load writes them all.
 pub(crate) struct Symbol<'a> {
     /// As the object spells it.
     pub name: &'a str,
-    /// `Def::At`: the offset in the section.
-    at: u64,
-    /// `Def::At`: the section. Else one of the three marks.
-    section: u32,
+    pub def: Def,
     /// An undefined symbol's fallback (COFF weak external): the symbol to use when nothing
     /// defines the name, or `NO`.
     pub alt: u32,
@@ -146,28 +140,9 @@ pub(crate) struct Symbol<'a> {
     pub flags: u8,
 }
 
-const NONE: u32 = u32::MAX;
-const UNDEFINED: u32 = u32::MAX - 1;
-const ABSOLUTE: u32 = u32::MAX - 2;
-
 impl<'a> Symbol<'a> {
     pub fn new(name: &'a str, def: Def, flags: u8, alt: u32) -> Symbol<'a> {
-        let (section, at) = match def {
-            Def::None => (NONE, 0),
-            Def::Undefined => (UNDEFINED, 0),
-            Def::Absolute => (ABSOLUTE, 0),
-            Def::At(section, at) => (section, at),
-        };
-        Symbol { name, at, section, alt, note: Default::default(), flags }
-    }
-
-    pub fn def(&self) -> Def {
-        match self.section {
-            NONE => Def::None,
-            UNDEFINED => Def::Undefined,
-            ABSOLUTE => Def::Absolute,
-            section => Def::At(section, self.at),
-        }
+        Symbol { name, def, alt, note: Default::default(), flags }
     }
 
     pub fn is(&self, flag: u8) -> bool {
@@ -260,11 +235,6 @@ pub(crate) struct Object<'a> {
     pub runs: Option<u32>,
     /// The section of compact unwind entries (Mach-O `__compact_unwind`): not loaded, read.
     pub compact: Option<u32>,
-    /// Mach-O: for each section of the load commands, its first atom; and one past the last.
-    pub atoms: Vec<u32>,
-    /// Mach-O: the file offsets of the relocation records, those of one atom side by side (an
-    /// atom's `rel` is its range here).
-    pub order: Vec<u32>,
 }
 
 impl Object<'_> {

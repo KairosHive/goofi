@@ -94,7 +94,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         let (kind, flags) = (b.u32(h + 4)?, b.u64(h + 8)?);
         let (off, size) = (b.u64(h + 24)? as usize, b.u64(h + 32)? as usize);
         let (link, info) = (b.u32(h + 40)? as usize, b.u32(h + 44)? as usize);
-        let mut s = Section { name: b.cstr(names + b.u32(h)? as usize)?, segment: "", kind: Kind::Skip, data: None, size, align: (b.u64(h + 48)? as usize).max(1), rel: (0, 0), addr: 0, origin: i as u32, at: 0 };
+        let mut s = Section { name: b.cstr(names + b.u32(h)? as usize)?, segment: "", kind: Kind::Skip, data: None, size, align: (b.u64(h + 48)? as usize).max(1), rel: (0, 0), addr: 0, at: 0 };
         if !s.align.is_power_of_two() || s.align > PAGE {
             return Err(format!("section `{}` asks for alignment {}", s.name, s.align));
         }
@@ -168,7 +168,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         }
         symbols.push(Symbol::new(name, def, flags, NO));
     }
-    Ok(Object { format: crate::objload::model::Format::Elf, arch, bytes, sections, symbols, runs: runs_at, compact: None, atoms: Vec::new(), order: Vec::new() })
+    Ok(Object { format: crate::objload::model::Format::Elf, arch, bytes, sections, symbols, runs: runs_at, compact: None })
 }
 
 pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> Result<(), String> {
