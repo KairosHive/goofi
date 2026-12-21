@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use crate::objload::frames::{self, Record};
 use crate::objload::image::{Linked, Tables};
 use crate::objload::link::{Block, Host, Var};
-use crate::objload::model::{self, Def, Fix, Format, Kind, Object, Own, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, WEAK};
+use crate::objload::model::{self, Def, Fix, Format, Kind, Object, Own, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, WEAK};
 use crate::objload::reach::{Graph, Via};
 use crate::objload::{a64, up, Arch, Buf, Map, Stats};
 
@@ -252,9 +252,7 @@ fn graph(objects: &[Object], first: &[usize], globals: &Map<&str, (u32, u32)>, t
         for (i, s) in object.sections.iter().enumerate().filter(|(_, s)| s.kind != Kind::Skip) {
             let g = base + i;
             most += s.rel.1;
-            if s.flags & RETAIN != 0 {
-                reach.graph.root(g);
-            }
+            reach.graph.root(g);
             let data = s.data.as_deref().unwrap_or(&[]);
             let records = match (s.kind == Kind::Frames).then(|| frames::records(data)) {
                 Some(Ok(records)) => Some(records),
