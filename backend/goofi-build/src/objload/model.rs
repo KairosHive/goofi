@@ -65,13 +65,12 @@ impl Format {
 /// What a section is to the image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
-    /// Not loaded: symbol tables, notes, debug sections, and every section no entry reaches.
+    /// Not loaded: symbol tables, notes, debug sections.
     Skip,
     Text,
     /// Read-only once the relocations are in: constants, vtables.
     Ro,
-    /// DWARF call frame records (`.eh_frame`): read-only, split into records, each FDE
-    /// following its function.
+    /// DWARF call frame records (`.eh_frame`): read-only.
     Frames,
     /// A function table (`.pdata`): read-only, joined with the others and sorted.
     Table,

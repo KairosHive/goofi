@@ -75,7 +75,7 @@ fn table_entry(arch: Arch) -> usize {
     }
 }
 
-/// The objects with every name bound and every kept section placed: what the image needs
+/// The objects with every name bound and every loaded section placed: what the image needs
 /// before memory exists.
 pub struct Plan<'a> {
     pub format: Format,
@@ -787,7 +787,7 @@ impl<'a> Link<'_, 'a, '_> {
                 if encoding == 0 || (plan.arch == Arch::Aarch64 && encoding & 0x0f00_0000 == 0x0200_0000 && encoding & 0x00ff_f000 == 0) {
                     continue;
                 }
-                // The entry of a dropped function, or of one outside the image: nothing.
+                // The entry of a function outside the image: nothing.
                 let start = match r.target {
                     Target::Section(t) => Some((t, 0)),
                     Target::Symbol(i) => match object.symbols.get(i as usize).map(|s| s.def) {

@@ -476,7 +476,7 @@ impl Opened {
         if table.is_null() {
             return Err(format!("`{name}` answered null"));
         }
-        // The image is never unmapped while the process holds it (see [`load`]).
+        // The image is never unmapped (see [`load`]).
         Ok(&*table)
     }
 
