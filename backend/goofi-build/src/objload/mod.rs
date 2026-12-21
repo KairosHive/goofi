@@ -3,7 +3,7 @@
 //! The objects are what `rustc --emit=obj` makes from a node file. They are not a library: no
 //! linker made them, and the operating system's loader never sees them. Their undefined symbols
 //! are resolved against the exports of the runtime library that goofi ships (std and the SDK in
-//! one dynamic library), then against a fixed list of C symbols.
+//! one dynamic library), then against the C symbols it lends and those of the process.
 //!
 //! One reader for each object format (`elf`: Linux; `coff`: Windows; `macho`: macOS; x86-64 and
 //! AArch64 each) turns the bytes into one model (`model`). One pipeline (`plan::Plan`: bind,
@@ -11,28 +11,16 @@
 //! rest for every format. The `os` part (memory, page protection, instruction
 //! cache, unwind registration) is each system's own.
 
-mod bounded;
-mod caps;
 mod coff;
-mod directives;
 mod elf;
 mod frames;
-mod holds;
 mod image;
 mod link;
 mod macho;
-mod many;
 mod model;
-mod plan;
-mod reach;
-
 mod os;
-// Windows: the runtime library has the places of its arena (`goofi_rt::os::arena`).
-#[cfg(not(windows))]
-#[path = "../../../goofi-rt/src/places.rs"]
-mod places;
+mod plan;
 
-pub use caps::{load, Caps, Report};
 pub use image::Image;
 pub use os::Runtime;
 
@@ -43,70 +31,23 @@ pub enum Arch {
     Aarch64,
 }
 
-/// The system whose C names an object may use.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum System {
-    Linux,
-    Windows,
-    Macos,
-}
-
-/// What a load found that the image acts on.
-#[derive(Debug, Clone, Default)]
-pub struct Stats {
-    /// Mach-O: functions that have compact unwind info and no FDE (0 is required: this loader
-    /// registers FDEs only).
-    pub no_dwarf: usize,
-    /// Bytes of thread-local storage the objects declare for each thread.
-    pub tls: usize,
-    /// Why the image is never unmapped, when it is not.
-    pub pinned: Option<String>,
-}
-
 pub(crate) const PAGE: usize = 4096;
 
-/// A hash map keyed by the loader's own data (section and symbol numbers, symbol names of
-/// the objects being linked), with the multiply-rotate hash of rustc's own tables in place of
-/// SipHash: the load spent about a tenth of its time hashing. A crafted object can make its own
-/// load slow with colliding names; it can make it slow with size as well, and gains nothing else.
-pub(crate) type Map<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
-
-#[derive(Default, Clone, Copy)]
-pub(crate) struct Fx(u64);
-
-impl std::hash::Hasher for Fx {
-    fn write(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks::<8>();
-        for word in words {
-            self.add(u64::from_le_bytes(*word));
-        }
-        if !rest.is_empty() {
-            let mut last = [0u8; 8];
-            last[..rest.len()].copy_from_slice(rest);
-            self.add(u64::from_le_bytes(last) ^ rest.len() as u64);
-        }
+/// Link the objects of one node into this process against `rt`. An object that was compiled
+/// against another build of the runtime library is refused by name before memory is mapped:
+/// Rust symbol names alone do not change when the SDK's code changes.
+pub fn load(objects: &[&[u8]], rt: &Runtime) -> Result<Image, String> {
+    let plan = plan::Plan::new(objects)?;
+    // SAFETY: `goofi_rt_build_tag` is `extern "C" fn() -> *const c_char` and answers a static
+    // NUL-terminated name.
+    let want = rt.symbol("goofi_rt_build_tag").map(|f| unsafe { std::ffi::CStr::from_ptr(std::mem::transmute::<*const u8, extern "C" fn() -> *const std::ffi::c_char>(f)()) }.to_string_lossy().into_owned());
+    match (want, plan.tag()) {
+        (Some(want), Some(have)) if want != have => return Err(format!("the object was compiled for the runtime build `{have}`; this runtime is `{want}`")),
+        (Some(want), None) => return Err(format!("the object names no runtime build; this runtime is `{want}`")),
+        (None, _) => return Err("the runtime library names no build (`goofi_rt_build_tag`)".into()),
+        _ => {}
     }
-    fn write_u8(&mut self, n: u8) {
-        self.add(n as u64);
-    }
-    fn write_u32(&mut self, n: u32) {
-        self.add(n as u64);
-    }
-    fn write_u64(&mut self, n: u64) {
-        self.add(n);
-    }
-    fn write_usize(&mut self, n: usize) {
-        self.add(n as u64);
-    }
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
-impl Fx {
-    fn add(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
-    }
+    Image::load(plan, rt)
 }
 
 pub(crate) fn up(n: usize, align: usize) -> usize {
@@ -224,11 +165,6 @@ pub(crate) mod a64 {
         (low & ((1 << shift) - 1) == 0).then(|| (insn & 0xffc0_03ff) | ((low >> shift) << 10))
     }
 
-    /// `ADD` with the high 12 bits of a 24-bit value (shift 12 is in the instruction already).
-    pub fn hi12(insn: u32, value: u64) -> Option<u32> {
-        (value < 1 << 24).then_some((insn & 0xffc0_03ff) | ((((value >> 12) & 0xfff) as u32) << 10))
-    }
-
     /// A conditional branch or a literal load: a 19-bit word offset, +-1 MiB.
     pub fn imm19(insn: u32, delta: i64) -> Option<u32> {
         (delta & 3 == 0 && fits(delta >> 2, 19)).then_some((insn & 0xff00_001f) | (((delta >> 2) as u32 & 0x7ffff) << 5))
@@ -238,55 +174,4 @@ pub(crate) mod a64 {
     pub fn imm14(insn: u32, delta: i64) -> Option<u32> {
         (delta & 3 == 0 && fits(delta >> 2, 14)).then_some((insn & 0xfff8_001f) | (((delta >> 2) as u32 & 0x3fff) << 5))
     }
-}
-
-/// The symbols a node object may take from outside the runtime library: the C functions that
-/// rustc and LLVM emit calls to (memory, math, unwinding, thread-local access, atomics), and the
-/// few that std's inline code calls for a capability. Anything else is a refusal: an object that
-/// names `system` or `dlopen` did not come from a safe node file. `name` is the C name (a Mach-O
-/// object's leading underscore removed). The list and the class of each name: [`caps::c_symbol`].
-pub fn system_symbol(name: &str, system: System) -> bool {
-    caps::c_symbol(name, system).is_some()
-}
-
-/// The out-of-line atomics of AArch64 (`__aarch64_ldadd8_relax` and its kin): a compiler
-/// builtin that picks the LSE instructions at run time where the processor has them.
-fn outline_atomic(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("__aarch64_") else { return false };
-    let ops = ["cas", "swp", "ldadd", "ldclr", "ldeor", "ldset"];
-    let Some((op_size, order)) = rest.split_once('_') else { return false };
-    let size = op_size.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-    let op = &op_size[..op_size.len() - size.len()];
-    ops.contains(&op) && ["1", "2", "4", "8", "16"].contains(&size) && ["relax", "acq", "rel", "acq_rel"].contains(&order)
-}
-
-/// Why an image that takes `name` from the runtime can leave code running after its node is
-/// gone where no hold of the runtime counts it (`holds`): such an image stays mapped for the life
-/// of the process. The gate refuses the hooks (class `hooks`); the other two are generic code of
-/// std that the runtime library itself would hold, which a release build of it does not export.
-pub(crate) fn outlives(name: &str) -> Option<&'static str> {
-    // v0 mangling spells a path as length-prefixed identifiers.
-    let has = |parts: &[&str]| parts.iter().all(|p| name.contains(&format!("{}{p}", p.len())));
-    if has(&["std", "panicking"]) && (name.contains("set_hook") || name.contains("take_hook")) {
-        return Some("it sets the panic hook");
-    }
-    if has(&["std", "thread", "spawnhook", "SPAWN_HOOKS"]) {
-        return Some("it adds a spawn hook");
-    }
-    // A generic function of std (`_RI`) that the runtime library defines: its call of
-    // `Thread::new` or of `register` is the runtime's own, which no forward sees.
-    if name.starts_with("_RI") && has(&["std", "thread"]) && name.contains("spawn") {
-        return Some("it starts a thread through generic code of the runtime library");
-    }
-    if name.starts_with("_RI") && has(&["std", "thread_local"]) {
-        return Some("it registers a thread-local destructor through generic code of the runtime library");
-    }
-    None
-}
-
-/// Is `name` a Rust symbol.
-pub fn rust_symbol(name: &str) -> bool {
-    let n = name.trim_start_matches("__imp_");
-    let n = n.strip_prefix('_').filter(|m| m.starts_with("_R") || m.starts_with("_ZN")).unwrap_or(n);
-    n.starts_with("_ZN") || n.starts_with("_R") || n.starts_with("__rust") || n.starts_with("__rdl") || n.contains("_rt_tag_") || n == "rust_eh_personality" || n == "rust_begin_unwind"
 }

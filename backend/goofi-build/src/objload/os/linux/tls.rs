@@ -1,67 +1,33 @@
-//! Thread-local storage for an ELF object that declares its own (`.tdata`, `.tbss`): [`arena`],
-//! a place at a fixed offset from the thread pointer, reached by the local-exec sequence the
-//! linker writes in place of the call. A pair the linker cannot rewrite reaches the place
-//! through the call the object makes for any thread-local: on x86-64 `__tls_get_addr`, which
-//! the linker points at [`get_addr`]; on AArch64 a TLS descriptor, whose resolver is [`entry`].
-//! An image whose thread-locals have no place is refused (`image::no_place`), as on every
-//! system.
-
+//! The thread-locals of the runtime library (std's own) as an ELF object reaches them. On
+//! x86-64 the object calls `__tls_get_addr` with glibc's pair, which [`locate`] finds: the
+//! system's own function answers. On AArch64 the object calls through a TLS descriptor, whose
+//! resolver is [`entry`].
 use std::ffi::c_void;
-use std::sync::OnceLock;
 
-/// Marks a `module` word whose offset is from the thread pointer: a place of [`arena`].
-pub(crate) const STATIC: usize = 1 << 62;
-
-/// The argument of `__tls_get_addr`: glibc's `tls_index`.
-#[repr(C)]
-pub(crate) struct Index {
-    pub module: usize,
-    pub offset: usize,
-}
-
-type GetAddr = unsafe extern "C" fn(*const Index) -> *mut u8;
-
-fn real() -> GetAddr {
-    static REAL: OnceLock<usize> = OnceLock::new();
-    let addr = *REAL.get_or_init(|| unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"__tls_get_addr".as_ptr()) as usize });
-    assert!(addr != 0, "the C library exports no __tls_get_addr");
-    // SAFETY: the address of glibc's `__tls_get_addr`, which has this signature.
-    unsafe { std::mem::transmute::<usize, GetAddr>(addr) }
-}
-
-/// What a node object's `__tls_get_addr` resolves to: the place of [`arena`] for a thread-local
-/// the object declares, glibc's own for one of a real library (the runtime's std).
-///
-/// # Safety
-/// `ti` is a pair the linker wrote.
-pub(crate) unsafe extern "C" fn get_addr(ti: *const Index) -> *mut u8 {
-    let index = &*ti;
-    if index.module & STATIC != 0 {
-        return (arena::tp() as isize).wrapping_add(index.offset as isize) as *mut u8;
-    }
-    real()(ti)
-}
-
-/// The function a thread-local access of a node object calls.
-pub(crate) fn entry() -> usize {
-    #[cfg(target_arch = "x86_64")]
-    return get_addr as *const () as usize;
+/// The resolver of the image's TLS descriptors, where the processor has them.
+pub(crate) fn entry() -> Option<usize> {
     #[cfg(target_arch = "aarch64")]
     {
         extern "C" {
             fn objload_tlsdesc();
         }
-        objload_tlsdesc as *const () as usize
+        Some(objload_tlsdesc as *const () as usize)
     }
+    #[cfg(not(target_arch = "aarch64"))]
+    None
 }
 
-/// The TLS descriptor's answer: the variable's offset from the thread pointer.
+/// The TLS descriptor's answer: the variable's offset from the thread pointer. `ti` is glibc's
+/// pair (module id, offset) that the linker wrote.
 #[cfg(target_arch = "aarch64")]
 #[no_mangle]
-unsafe extern "C" fn objload_tlsdesc_offset(ti: *const Index) -> isize {
+unsafe extern "C" fn objload_tlsdesc_offset(ti: *const [usize; 2]) -> isize {
+    extern "C" {
+        fn __tls_get_addr(ti: *const [usize; 2]) -> *mut u8;
+    }
     let tp: usize;
     std::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags));
-    (get_addr(ti) as usize).wrapping_sub(tp) as isize
+    (__tls_get_addr(ti) as usize).wrapping_sub(tp) as isize
 }
 
 // The resolver of a TLS descriptor (AArch64 ELF ABI): x0 holds the descriptor, whose second
@@ -164,182 +130,4 @@ pub(crate) fn locate(addr: usize) -> Option<(usize, usize)> {
     // SAFETY: `visit` reads what glibc hands it for the call.
     unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
     find.found
-}
-
-/// Linux, the static form: a place in an arena that is part of the host executable's own
-/// thread-local block, so it lies at one fixed offset from the thread pointer in every thread.
-/// The linker then rewrites the node's call sequence to the local-exec form, as `ld` does when
-/// it links an executable: `mov %fs:0, %rax` on x86-64, `movz`/`movk x0` on AArch64, and the
-/// variables' offsets become offsets from the thread pointer. No call is left.
-///
-/// The initial values reach every thread so:
-/// - A thread made after the load: glibc copies the executable's TLS init image into each new
-///   thread's block (`_dl_allocate_tls_init`), and the place's template is written INTO that
-///   image. Nothing runs at thread start.
-/// - The loading thread: filled at publish.
-/// - A thread that existed before the load: [`Place::enter`], one comparison of the place's
-///   generation word, before node code runs on it.
-///
-/// A place holds no pointer into the image, so the image can be unmapped (a thread-local with
-/// a destructor holds it until the destructor ran, as on every system: `holds`). The place of
-/// an image that went goes back, and a later image takes it by
-/// the one rule of [`places`]: a thread that saw the first image holds its bytes there
-/// under a generation no other image has. A template that does not fit (`image::NoPlace`, which
-/// the host answers with the call model), or an executable whose arena is not where this module
-/// expects: no place, and the load is refused.
-pub(crate) mod arena {
-    use std::cell::UnsafeCell;
-    use std::ffi::c_void;
-    use std::sync::OnceLock;
-
-    use goofi_supervisor::sync::Mutex;
-
-    use crate::objload::places::ARENA as SIZE;
-
-    /// The generation word before each place: the place's number with this mark. The arena's
-    /// first image is `FILL` bytes, so a thread that never saw the place reads no generation.
-    const MARK: u64 = 0x6f62_6a6c_0000_0000;
-    const FILL: u8 = 0x5a;
-
-    #[repr(C, align(16))]
-    struct Block(UnsafeCell<[u8; SIZE]>);
-
-    thread_local! {
-        // Not zero, so that it is in `.tdata`: an init image glibc copies, which can be written.
-        static ARENA: Block = const { Block(UnsafeCell::new([FILL; SIZE])) };
-    }
-
-    fn here() -> *mut u8 {
-        ARENA.with(|b| b.0.get() as *mut u8)
-    }
-
-    pub(crate) fn tp() -> usize {
-        let tp: usize;
-        // SAFETY: reads the thread pointer register.
-        #[cfg(target_arch = "x86_64")]
-        unsafe {
-            std::arch::asm!("mov {}, fs:0", out(reg) tp, options(nostack, readonly, preserves_flags))
-        };
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            std::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack, preserves_flags))
-        };
-        tp
-    }
-
-    struct Arena {
-        /// The arena's offset from the thread pointer, the same in every thread.
-        offset: isize,
-        /// The arena's bytes in the executable's TLS init image.
-        image: usize,
-        places: Mutex<crate::objload::places::Places>,
-    }
-
-    fn arena() -> Option<&'static Arena> {
-        static ARENA_INFO: OnceLock<Option<Arena>> = OnceLock::new();
-        ARENA_INFO.get_or_init(open).as_ref()
-    }
-
-    /// Find the arena's init image and check that its offset is fixed; None: no node with
-    /// thread-locals of its own loads.
-    fn open() -> Option<Arena> {
-        let at = here() as usize;
-        let offset = at.wrapping_sub(tp()) as isize;
-        // A second thread must find it at the same offset: the executable's static block.
-        let other = goofi_supervisor::worker::scope(|scope| scope.spawn(|| (here() as usize).wrapping_sub(tp()) as isize).join()).ok()?;
-        if other != offset {
-            return None;
-        }
-        struct Find {
-            at: usize,
-            image: Option<usize>,
-        }
-        unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
-            let find = &mut *(data as *mut Find);
-            let info = &*info;
-            let block = info.dlpi_tls_data as usize;
-            for i in 0..info.dlpi_phnum as usize {
-                let ph = &*info.dlpi_phdr.add(i);
-                // The arena must lie in the part of the block the init image holds.
-                if block != 0 && ph.p_type == libc::PT_TLS && find.at >= block && find.at + SIZE <= block + ph.p_filesz as usize {
-                    find.image = Some(info.dlpi_addr as usize + ph.p_vaddr as usize + (find.at - block));
-                    return 1;
-                }
-            }
-            0
-        }
-        let mut find = Find { at, image: None };
-        // SAFETY: `visit` reads what glibc hands it for the call.
-        unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
-        let image = find.image?;
-        // The init image is in a read-only (RELRO) page of the executable: make it writable.
-        let page = 4096.max(unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize);
-        let lo = image & !(page - 1);
-        let hi = (image + SIZE).next_multiple_of(page);
-        // SAFETY: pages of this process's executable that hold its TLS init image.
-        if unsafe { libc::mprotect(lo as *mut c_void, hi - lo, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
-            return None;
-        }
-        Some(Arena { offset, image, places: Mutex::new(crate::objload::places::Places::new()) })
-    }
-
-    /// One image's thread-local block in the arena.
-    pub(crate) struct Place {
-        at: usize,
-        size: usize,
-        generation: u64,
-        kept: bool,
-    }
-
-    /// A place of `template.len()` bytes for an image, with `template` published: in the init
-    /// image (every later thread) and in the calling thread. The answer's offset from the thread
-    /// pointer is the same in every thread.
-    pub(crate) fn place(template: &[u8], align: usize) -> Result<(Place, isize), String> {
-        let arena = arena().ok_or("the host executable has no thread-local arena at a fixed offset from the thread pointer")?;
-        let (at, generation) = arena.places.lock().take(template.len(), align).ok_or_else(|| crate::objload::image::no_place(template.len(), align, SIZE))?;
-        let place = Place { at, size: template.len(), generation: MARK | generation, kept: false };
-        // SAFETY: the bytes of a place no other live image has, in the init image made writable.
-        unsafe {
-            let image = arena.image as *mut u8;
-            // Generation 0 first, the data, then the generation: a thread whose block glibc copies
-            // in between finds no generation and is filled by `enter`.
-            (image.add(at - 8) as *mut u64).write_unaligned(0);
-            std::ptr::copy_nonoverlapping(template.as_ptr(), image.add(at), template.len());
-            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-            (image.add(at - 8) as *mut u64).write_unaligned(place.generation);
-        }
-        place.enter();
-        Ok((place, arena.offset + at as isize))
-    }
-
-    impl Place {
-        /// Make this place ready on the calling thread: a copy of the template unless its
-        /// generation word is there.
-        pub(crate) fn enter(&self) {
-            let Some(arena) = arena() else { return };
-            let block = here();
-            // SAFETY: this thread's arena, and the init image's bytes of the same place.
-            unsafe {
-                let word = block.add(self.at - 8) as *mut u64;
-                if word.read_unaligned() == self.generation {
-                    return;
-                }
-                std::ptr::copy_nonoverlapping((arena.image as *const u8).add(self.at), block.add(self.at), self.size);
-                word.write_unaligned(self.generation);
-            }
-        }
-
-        /// Never give the place back: a thread may still run a destructor that uses it.
-        pub(crate) fn keep(&mut self) {
-            self.kept = true;
-        }
-    }
-
-    impl Drop for Place {
-        fn drop(&mut self) {
-            if let (false, Some(arena)) = (self.kept, arena()) {
-                arena.places.lock().give(self.at);
-            }
-        }
-    }
 }

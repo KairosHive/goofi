@@ -1,41 +1,34 @@
-//! Linux: ELF objects, `mmap` near the runtime library, libgcc's frame registry, the static
-//! thread-local arena. See `os` for what each item is.
-
-use crate::objload::link::{Block, Host, Var};
-use crate::objload::model::Format;
+//! Linux: ELF objects, `mmap` near the runtime library, libgcc's frame registry. See `os` for
+//! what each item is.
 use crate::objload::image::{Linked, Tables};
+use crate::objload::link::{Host, Var};
+use crate::objload::model::Format;
+use crate::objload::plan::Plan;
 use crate::objload::Arch;
-use std::ffi::{c_void, CString};
+use std::ffi::{c_char, c_void, CString};
 use std::path::Path;
 
-mod bounded;
-#[path = "../tally.rs"]
-mod tally;
 mod tls;
-
-use crate::objload::plan::Plan;
-/// The system this build of the loader runs on.
-pub const HERE: crate::objload::System = crate::objload::System::Linux;
 
 extern "C" {
     // libgcc's registry of unwind tables that no loaded library owns.
     fn __register_frame(begin: *const u8);
-    fn __deregister_frame(begin: *const u8);
 }
 
-/// The libraries a node object is linked against: files goofi ships, opened by the system loader.
-pub struct Runtime {
-    /// Each library's handle and the range its image occupies.
-    libraries: Vec<(*mut c_void, usize, usize)>,
-    hooks: crate::objload::holds::Hooks,
-}
+/// The libraries a node object is linked against: files goofi ships, opened by the system
+/// loader. Each one's handle and its base address. The handles are never closed.
+pub struct Runtime(Vec<(*mut c_void, usize)>);
 
-// The handles are process-wide and never closed.
+// The handles are process-wide.
 unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
 
 impl Runtime {
     pub fn open<P: AsRef<Path>>(paths: &[P]) -> Result<Runtime, String> {
+        #[repr(C)]
+        struct LinkMap {
+            addr: usize,
+        }
         let mut libraries = Vec::new();
         for path in paths {
             let path = path.as_ref();
@@ -46,119 +39,55 @@ impl Runtime {
                 let why = unsafe { std::ffi::CStr::from_ptr(libc::dlerror()) }.to_string_lossy().into_owned();
                 return Err(format!("{}: {why}", path.display()));
             }
-            let (lo, hi) = extent(handle).ok_or_else(|| format!("{}: no program headers", path.display()))?;
-            libraries.push((handle, lo, hi));
+            let mut map: *const LinkMap = std::ptr::null();
+            // SAFETY: RTLD_DI_LINKMAP stores a `link_map *`, whose first word is the base.
+            if unsafe { libc::dlinfo(handle, libc::RTLD_DI_LINKMAP, &mut map as *mut _ as *mut c_void) } != 0 || map.is_null() {
+                return Err(format!("{}: no link map", path.display()));
+            }
+            libraries.push((handle, unsafe { (*map).addr }));
         }
-        let mut rt = Runtime { libraries, hooks: Default::default() };
-        rt.hooks = crate::objload::holds::Hooks::of(&|name| rt.symbol(name));
-        Ok(rt)
+        Ok(Runtime(libraries))
     }
 
-    /// The runtime library's functions of the holds.
-    pub(crate) fn hooks(&self) -> &crate::objload::holds::Hooks {
-        &self.hooks
-    }
-
-    /// An export of the runtime libraries, by its exact name.
+    /// A symbol of the runtime libraries (a handle also answers for the C library it depends
+    /// on), by its exact name.
     pub fn symbol(&self, name: &str) -> Option<*const u8> {
-        self.find(name).filter(|f| f.1).map(|f| f.0 as *const u8)
+        let c = CString::new(name).ok()?;
+        self.0.iter().map(|l| unsafe { libc::dlsym(l.0, c.as_ptr()) }).find(|a| !a.is_null()).map(|a| a as *const u8)
     }
 
-    /// The address of `name` in a runtime library, and whether that library itself defines it
-    /// (a handle also answers for the C library it depends on). The C symbols a library lends
-    /// (`goofi_rt_c_symbol`: the compiler builtins it links, which it does not export) come
-    /// next, then the process's own.
-    fn find(&self, name: &str) -> Option<(usize, bool)> {
-        // A bounded name binds goofi's checked version, never the system's own.
-        if let Some(addr) = bounded::checked(crate::objload::caps::undecorate(name, crate::objload::System::Linux)) {
-            return Some((addr as usize, false));
+    /// The address of `name`: a symbol of a runtime library, a C symbol it lends
+    /// (`goofi_rt_c_symbol`: the compiler builtins it links and does not export), then the
+    /// process's own.
+    fn find(&self, name: &str) -> Option<usize> {
+        if let Some(addr) = self.symbol(name) {
+            return Some(addr as usize);
         }
         let c = CString::new(name).ok()?;
-        for (handle, lo, hi) in &self.libraries {
-            let addr = unsafe { libc::dlsym(*handle, c.as_ptr()) } as usize;
+        if let Some(lend) = self.symbol("goofi_rt_c_symbol") {
+            // SAFETY: the runtime's table of C symbols, which takes a NUL-terminated name.
+            let lend = unsafe { std::mem::transmute::<*const u8, unsafe extern "C" fn(*const c_char) -> *const c_void>(lend) };
+            let addr = unsafe { lend(c.as_ptr()) } as usize;
             if addr != 0 {
-                return Some((addr, addr >= *lo && addr < *hi));
-            }
-        }
-        for (handle, ..) in &self.libraries {
-            let lend = unsafe { libc::dlsym(*handle, c"goofi_rt_c_symbol".as_ptr()) };
-            if !lend.is_null() {
-                // SAFETY: the runtime's table of C symbols, which takes a NUL-terminated name.
-                let lend = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const libc::c_char) -> *const c_void>(lend) };
-                let addr = unsafe { lend(c.as_ptr()) } as usize;
-                if addr != 0 {
-                    return Some((addr, false));
-                }
+                return Some(addr);
             }
         }
         let addr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c.as_ptr()) } as usize;
-        (addr != 0).then_some((addr, false))
-    }
-
-    fn low(&self) -> Option<usize> {
-        self.libraries.iter().map(|l| l.1).min()
+        (addr != 0).then_some(addr)
     }
 }
 
-/// The address range of a loaded library, from its link map and program headers.
-fn extent(handle: *mut c_void) -> Option<(usize, usize)> {
-    #[repr(C)]
-    struct LinkMap {
-        addr: usize,
-        name: *const libc::c_char,
-    }
-    let mut map: *const LinkMap = std::ptr::null();
-    // SAFETY: RTLD_DI_LINKMAP stores a `link_map *`.
-    if unsafe { libc::dlinfo(handle, libc::RTLD_DI_LINKMAP, &mut map as *mut _ as *mut c_void) } != 0 || map.is_null() {
-        return None;
-    }
-    struct Find {
-        base: usize,
-        range: Option<(usize, usize)>,
-    }
-    unsafe extern "C" fn visit(info: *mut libc::dl_phdr_info, _size: usize, data: *mut c_void) -> i32 {
-        let find = &mut *(data as *mut Find);
-        let info = &*info;
-        if info.dlpi_addr as usize != find.base {
-            return 0;
-        }
-        let (mut lo, mut hi) = (usize::MAX, 0);
-        for i in 0..info.dlpi_phnum as usize {
-            let ph = &*info.dlpi_phdr.add(i);
-            if ph.p_type == libc::PT_LOAD {
-                lo = lo.min(find.base + ph.p_vaddr as usize);
-                hi = hi.max(find.base + (ph.p_vaddr + ph.p_memsz) as usize);
-            }
-        }
-        find.range = Some((lo, hi));
-        1
-    }
-    let mut find = Find { base: unsafe { (*map).addr }, range: None };
-    unsafe { libc::dl_iterate_phdr(Some(visit), &mut find as *mut Find as *mut c_void) };
-    find.range
-}
-
-struct Live<'a>(&'a Runtime, Option<tls::arena::Place>);
+struct Live<'a>(&'a Runtime);
 
 impl Host for Live<'_> {
-    /// The static arena: the template at one offset from the thread pointer in every thread.
-    fn tls_block(&mut self, template: &[u8], _at: u64, align: usize) -> Result<Block, String> {
-        let (place, offset) = tls::arena::place(template, align)?;
-        self.1 = Some(place);
-        Ok(Block::Fixed(offset as i64))
-    }
-    fn find(&mut self, name: &str) -> Option<(u64, bool)> {
-        self.0.find(name).map(|(a, r)| (a as u64, r))
-    }
-    fn forward(&mut self, which: usize, real: u64) -> Option<u64> {
-        crate::objload::holds::forward(self.0, which, real)
+    fn find(&mut self, name: &str) -> Option<u64> {
+        self.0.find(name).map(|a| a as u64)
     }
     fn thread_local(&mut self, name: &str) -> Option<Var> {
-        let (addr, _) = self.0.find(name)?;
-        tls::locate(addr).map(|(m, o)| Var::Pair(m as u64, o as u64))
+        tls::locate(self.0.find(name)?).map(|(m, o)| Var::Pair(m as u64, o as u64))
     }
     fn tls_entry(&mut self) -> Option<u64> {
-        Some(tls::entry() as u64)
+        tls::entry().map(|e| e as u64)
     }
 }
 
@@ -171,7 +100,7 @@ fn map_near(rt: &Runtime, len: usize) -> Result<usize, String> {
     const FAR: usize = 64 << 20;
     let anon = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
     let below = (1..32).map(|k| k * NEAR).chain((2..8).map(|k| k * FAR));
-    let hints = rt.low().into_iter().flat_map(|low| below.clone().filter_map(move |far| low.checked_sub(len + far)));
+    let hints = rt.0.iter().map(|l| l.1).min().into_iter().flat_map(|low| below.clone().filter_map(move |far| low.checked_sub(len + far)));
     for hint in hints.chain(std::iter::once(0)) {
         let hint = hint & !(Format::Elf.grain(here()) - 1);
         // A hint that is taken fails at once where the system knows `MAP_FIXED_NOREPLACE`;
@@ -235,16 +164,6 @@ impl Space {
         Ok(Space { base: map_near(rt, size)?, len: size })
     }
 
-    /// The mapping: where it starts and how long it is.
-    pub(crate) fn range(&self) -> (usize, usize) {
-        (self.base, self.len)
-    }
-
-    /// The bytes of address space the image takes.
-    pub(crate) fn bytes(&self) -> usize {
-        self.len
-    }
-
     /// Seal: code is never writable and executable at once.
     pub(crate) fn seal(&mut self, text: usize, ro: usize) -> Result<(), String> {
         let base = self.base;
@@ -261,71 +180,25 @@ impl Space {
         Ok(())
     }
 
-    /// The memory goes back: a load that failed, or a retired range.
+    /// The memory of a load that failed goes back.
     pub(crate) fn release(&mut self) {
-        // SAFETY: the range is the mapping `map` made, and no pointer into it has left the load
-        // or is used.
+        // SAFETY: the mapping `map` made; no pointer into it has left the load.
         unsafe { libc::munmap(self.base as *mut c_void, self.len) };
-    }
-
-    /// Take every access away and keep the range: a stale pointer into it faults and no later
-    /// mapping can land there.
-    pub(crate) fn retire(&mut self) {
-        // SAFETY: the range is the mapping `map` made.
-        unsafe { libc::mmap(self.base as *mut c_void, self.len, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE, -1, 0) };
-    }
-}
-
-/// The image's thread-locals in the static arena, when it has a place there.
-pub(crate) struct Place(tls::arena::Place);
-
-impl Place {
-    pub(crate) fn enter(&self) {
-        self.0.enter();
-    }
-
-    /// The template is in the arena already: nothing to do.
-    pub(crate) fn publish(&mut self) {}
-
-    /// Never give the place back: a thread may still run a destructor that uses it.
-    pub(crate) fn keep(&mut self) {
-        self.0.keep();
     }
 }
 
 /// Relocate `plan` into `space` against `rt`.
-pub(crate) fn link(plan: &Plan, space: &mut Space, rt: &Runtime) -> Result<(Linked, Option<Place>), String> {
+pub(crate) fn link(plan: &Plan, space: &mut Space, rt: &Runtime) -> Result<Linked, String> {
     // SAFETY: the mapping is `len` fresh, zeroed, writable bytes that only the load knows.
     let bytes = unsafe { std::slice::from_raw_parts_mut(space.base as *mut u8, space.len) };
-    let mut live = Live(rt, None);
-    let linked = plan.write(space.base as u64, (space.base + plan.text) as u64, bytes, &mut live)?;
-    Ok((linked, live.1.map(Place)))
+    plan.write(space.base as u64, (space.base + plan.text) as u64, bytes, &mut Live(rt))
 }
 
-/// The registered unwind tables of one image.
-#[derive(Default)]
-pub(crate) struct Unwind {
-    eh_frames: Vec<usize>,
-}
-
-impl Unwind {
-    pub(crate) fn register(space: &Space, tables: Tables) -> Result<Unwind, String> {
-        let mut unwind = Unwind::default();
-        for (at, _) in &tables.eh_frames {
-            // SAFETY: a relocated `.eh_frame` with a zero terminator after it, alive until `remove`.
-            unsafe { __register_frame((space.base + at) as *const u8) };
-            unwind.eh_frames.push(space.base + at);
-        }
-        Ok(unwind)
+/// Give libgcc each relocated `.eh_frame` of the image.
+pub(crate) fn register(space: &Space, tables: Tables) -> Result<(), String> {
+    for at in tables.eh_frames {
+        // SAFETY: a relocated `.eh_frame` with a zero terminator after it, mapped for good.
+        unsafe { __register_frame((space.base + at) as *const u8) };
     }
-
-    pub(crate) fn remove(&mut self) {
-        for frame in self.eh_frames.drain(..) {
-            // SAFETY: the frames were registered by `register`.
-            unsafe { __deregister_frame(frame as *const u8) };
-        }
-    }
-
-    /// The tables of a pinned image stay registered for the life of the process.
-    pub(crate) fn leak(&mut self) {}
+    Ok(())
 }

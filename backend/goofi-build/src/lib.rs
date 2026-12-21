@@ -20,9 +20,7 @@ use sha2::{Digest, Sha256};
 
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
-mod depinfo;
 mod objload;
-pub use objload::{Caps, Report};
 
 /// The goofi version every build is keyed by.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -327,8 +325,8 @@ fn wrapper(sdk: &Sdk, source: &Path, tag: &str) -> Result<String, String> {
     ))
 }
 
-/// One node compile: ONE rustc call that writes the objects (one for each codegen unit) and the
-/// dep-info, the check of what the compile read, and the objects placed whole under `objects`.
+/// One node compile: ONE rustc call that writes the objects (one for each codegen unit), and the
+/// objects placed whole under `objects`.
 /// The profile is today's node profile: opt-level 3, 16 codegen units, unwinding panics, and an
 /// incremental directory (rustc partitions code differently without one, and slower).
 fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, objects: &Path) -> Result<PathBuf, String> {
@@ -346,7 +344,7 @@ fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, ob
     let part = objects.with_file_name(format!(".{}.{}", stem_of(source), goofi_supervisor::session::tag()));
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-    let mut args: Vec<OsString> = ["--edition", "2021", "--crate-name", &crate_name, "--crate-type", "cdylib", "--emit=obj,dep-info"].map(OsString::from).to_vec();
+    let mut args: Vec<OsString> = ["--edition", "2021", "--crate-name", &crate_name, "--crate-type", "cdylib", "--emit=obj"].map(OsString::from).to_vec();
     args.extend(["-C", "opt-level=3", "-C", "codegen-units=16", "-C", "panic=unwind", "-C", "debuginfo=0"].map(OsString::from));
     args.extend(system_flags().iter().map(OsString::from));
     args.push("-C".into());
@@ -370,14 +368,7 @@ fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, ob
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
         }
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&part).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
-        files.sort();
-        let depinfo = files.iter().find(|f| f.extension().is_some_and(|x| x == "d")).ok_or("rustc wrote no dep-info file")?;
-        let reads = depinfo::parse(&std::fs::read_to_string(depinfo).map_err(|e| e.to_string())?);
-        let node_dir = source.parent().unwrap_or(Path::new("."));
-        depinfo::check(&reads, &[node_dir, &wrap, &sdk_root(base)])?;
-        std::fs::remove_file(depinfo).map_err(|e| e.to_string())?;
-        if !files.iter().any(|f| f.extension().is_some_and(|x| x == "o")) {
+        if !std::fs::read_dir(&part).map_err(|e| e.to_string())?.flatten().any(|e| e.path().extension().is_some_and(|x| x == "o")) {
             return Err("rustc wrote no object file".into());
         }
         std::fs::write(part.join("tag"), &runtime.tag).map_err(|e| e.to_string())?;
@@ -491,8 +482,6 @@ pub fn place_dir(dir: &Path, files: &[(&str, &[u8])]) -> std::io::Result<()> {
 pub struct Opened {
     image: objload::Image,
     pub describe: String,
-    /// What the node's objects ask of the system, by capability class.
-    pub report: Report,
 }
 
 impl Opened {
@@ -515,17 +504,6 @@ impl Opened {
         let address = self.image.symbol(name).ok_or_else(|| format!("the node's objects define no `{name}`"))?;
         Ok(std::mem::transmute_copy::<*const u8, F>(&address))
     }
-
-    /// Make the node's own thread-locals ready on the calling thread, before node code runs on
-    /// it: one comparison on a thread that is ready, and on every thread of a node with none.
-    pub fn enter(&self) {
-        self.image.enter();
-    }
-
-    /// The bytes of the thread-local arena the image takes in each thread.
-    pub fn tls(&self) -> usize {
-        self.image.stats().tls
-    }
 }
 
 /// The runtime library of this process, opened once from the build directory of `base`, under
@@ -544,14 +522,6 @@ fn opened_runtime(base: &Path, tag: &str) -> Result<&'static objload::Runtime, S
     Ok(RUNTIME.get_or_init(|| rt))
 }
 
-/// The grant every node gets: each class a grant may hold but `system`, which comes only with
-/// a list of system libraries. A node file names the SDK and its allowed crates alone, so this is
-/// what it could do before objects: never a process-wide hook, a change of the environment or the
-/// directory, or an exit of the process.
-fn grant() -> Caps {
-    Caps::grantable()
-}
-
 /// The node's image for the objects at `objects`: linked once in the process and kept for its
 /// life, as a library goofi opened was before. A refusal names why.
 pub fn load(objects: &Path) -> Result<Arc<Opened>, String> {
@@ -566,8 +536,8 @@ pub fn load(objects: &Path) -> Result<Arc<Opened>, String> {
     files.sort();
     let bytes = files.iter().map(|f| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))).collect::<Result<Vec<_>, _>>()?;
     let slices: Vec<&[u8]> = bytes.iter().map(|b| &**b).collect();
-    let (image, report) = objload::load(&slices, rt, grant()).map_err(|e| format!("{name}: could not load: {e}"))?;
-    let mut opened = Opened { image, describe: String::new(), report };
+    let image = objload::load(&slices, rt).map_err(|e| format!("{name}: could not load: {e}"))?;
+    let mut opened = Opened { image, describe: String::new() };
     // SAFETY: `goofi_describe` is the entry the SDK's `entries!` gives, with this signature.
     let describe = unsafe { opened.entry::<unsafe extern "C" fn() -> *const c_char>("goofi_describe") }?;
     let text = unsafe { describe() };

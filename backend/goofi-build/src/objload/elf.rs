@@ -2,7 +2,7 @@
 //! of `model`. An ELF relocation spells its addend, a section says what it is by its
 //! type and flags, and a group lists its members: the reader copies facts and decides nothing.
 
-use crate::objload::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, NAMELESS, NO, REPEAT, RETAIN, WEAK};
+use crate::objload::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, GLOBAL, NO, REPEAT, WEAK};
 use crate::objload::{Arch, Bytes, PAGE};
 
 const SHT_PROGBITS: u32 = 1;
@@ -14,24 +14,18 @@ const SHT_REL: u32 = 9;
 const SHT_INIT_ARRAY: u32 = 14;
 const SHT_FINI_ARRAY: u32 = 15;
 const SHT_PREINIT_ARRAY: u32 = 16;
-const SHT_GROUP: u32 = 17;
 const SHT_X86_64_UNWIND: u32 = 0x7000_0001;
 
 const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
 const SHF_EXECINSTR: u64 = 4;
-const SHF_LINK_ORDER: u64 = 0x80;
 const SHF_TLS: u64 = 0x400;
-const SHF_GNU_RETAIN: u64 = 0x20_0000;
 
 const SHN_UNDEF: u16 = 0;
 const SHN_ABS: u16 = 0xfff1;
 
 const STB_LOCAL: u8 = 0;
 const STB_WEAK: u8 = 2;
-const STT_FUNC: u8 = 2;
-const STT_SECTION: u8 = 3;
-const STT_FILE: u8 = 4;
 
 /// The fix of an x86-64 relocation type. `R_X86_64_PC32` is a call when the bytes before it
 /// say so (`branch`): a compiler older than the `PLT32` rule writes it for one.
@@ -44,10 +38,7 @@ fn x64(kind: u32, branch: impl Fn() -> bool) -> Option<Fix> {
         9 | 41 | 42 => Fix::Got32,
         10 => Fix::Abs32,
         11 => Fix::Abs32S,
-        17 => Fix::TlsOff64,
         19 => Fix::TlsGd,
-        20 => Fix::TlsLd,
-        21 => Fix::TlsOff32,
         24 => Fix::Rel64,
         _ => return None,
     })
@@ -68,8 +59,6 @@ fn a64(kind: u32) -> Option<Fix> {
         282 | 283 => Fix::Call26,
         311 => Fix::GotPage,
         312 => Fix::GotLo12,
-        528 => Fix::TlsOffHi12,
-        530 => Fix::TlsOffLo12,
         562 => Fix::TlsDescPage,
         563 | 564 => Fix::TlsDescLo12,
         569 => Fix::TlsDescCall,
@@ -97,7 +86,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
     }
     let names = b.u64(shoff + shstrndx * 64 + 24)? as usize;
     let mut sections: Vec<Section<'_>> = Vec::with_capacity(shnum);
-    let (mut groups, mut runs_at) = (Vec::new(), None);
+    let mut runs_at = None;
     // (type, file offset, size, link, info) of each section, for the tables read below.
     let mut heads = Vec::with_capacity(shnum);
     for i in 0..shnum {
@@ -105,7 +94,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         let (kind, flags) = (b.u32(h + 4)?, b.u64(h + 8)?);
         let (off, size) = (b.u64(h + 24)? as usize, b.u64(h + 32)? as usize);
         let (link, info) = (b.u32(h + 40)? as usize, b.u32(h + 44)? as usize);
-        let mut s = Section { name: b.cstr(names + b.u32(h)? as usize)?, segment: "", kind: Kind::Skip, data: None, size, align: (b.u64(h + 48)? as usize).max(1), flags: 0, rel: (0, 0), addr: 0, origin: i as u32, at: 0 };
+        let mut s = Section { name: b.cstr(names + b.u32(h)? as usize)?, segment: "", kind: Kind::Skip, data: None, size, align: (b.u64(h + 48)? as usize).max(1), rel: (0, 0), addr: 0, origin: i as u32, at: 0 };
         if !s.align.is_power_of_two() || s.align > PAGE {
             return Err(format!("section `{}` asks for alignment {}", s.name, s.align));
         }
@@ -123,7 +112,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
                 runs_at.get_or_insert(i as u32);
                 Kind::Skip
             } else if flags & SHF_TLS != 0 {
-                Kind::Tls
+                return Err(crate::objload::link::own_thread_local(s.name));
             } else if flags & SHF_EXECINSTR != 0 {
                 Kind::Text
             } else if s.name == ".eh_frame" {
@@ -133,13 +122,6 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             } else {
                 Kind::Ro
             };
-            if flags & SHF_GNU_RETAIN != 0 {
-                s.flags |= RETAIN;
-            }
-        }
-        // An `SHF_LINK_ORDER` section follows the section it names.
-        if flags & SHF_LINK_ORDER != 0 && link < shnum {
-            groups.push((link as u32, i as u32));
         }
         heads.push((kind, off, size, link, info));
         sections.push(s);
@@ -148,11 +130,6 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
     for (i, &(kind, off, size, _, info)) in heads.iter().enumerate() {
         match kind {
             SHT_SYMTAB if symtab.is_none() => symtab = Some(i),
-            // A section group (COMDAT) lives or dies as one.
-            SHT_GROUP => {
-                let members: Vec<u32> = b.at(off, size)?.as_chunks::<4>().0.iter().skip(1).map(|w| u32::from_le_bytes(*w)).filter(|m| (*m as usize) < shnum).collect();
-                groups.extend(members.iter().flat_map(|a| members.iter().filter(move |b| *b != a).map(move |b| (*a, *b))));
-            }
             SHT_REL | SHT_RELA if sections.get(info).is_some_and(|t| t.kind != Kind::Skip) => {
                 if kind == SHT_REL {
                     return Err(format!("`{}`: relocations without addends are not used on x86-64 or AArch64", sections[i].name));
@@ -172,12 +149,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
     let mut symbols: Vec<Symbol<'_>> = Vec::with_capacity(symsize / 24);
     for i in 0..symsize / 24 {
         let s = symoff + i * 24;
-        let (info, other, shndx) = (b.u8(s + 4)?, b.u8(s + 5)?, b.u16(s + 6)?);
+        let (bind, shndx) = (b.u8(s + 4)? >> 4, b.u16(s + 6)?);
         if (shndx >= 0xff00 && shndx != SHN_ABS) || (shndx < 0xff00 && shndx as usize >= shnum) {
             return Err(format!("symbol {i} lives in a section this linker does not know ({shndx:#x})"));
         }
         let name = b.cstr(strings + b.u32(s)? as usize)?;
-        let (bind, kind) = (info >> 4, info & 0xf);
         let def = match shndx {
             SHN_UNDEF => Def::Undefined,
             SHN_ABS => Def::Absolute,
@@ -190,19 +166,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         if bind == STB_WEAK {
             flags |= if def == Def::Undefined { WEAK } else { REPEAT };
         }
-        if kind == STT_FUNC {
-            flags |= FUNC;
-        }
-        // The visibility: default and protected names may be entries.
-        if other & 3 == 1 || other & 3 == 2 {
-            flags |= HIDDEN;
-        }
-        if matches!(kind, STT_SECTION | STT_FILE) || name.is_empty() {
-            flags |= NAMELESS;
-        }
         symbols.push(Symbol::new(name, def, flags, NO));
     }
-    Ok(Object { format: crate::objload::model::Format::Elf, arch, bytes, sections, symbols, groups, runs: runs_at, compact: None, atoms: Vec::new(), order: Vec::new() })
+    Ok(Object { format: crate::objload::model::Format::Elf, arch, bytes, sections, symbols, runs: runs_at, compact: None, atoms: Vec::new(), order: Vec::new() })
 }
 
 pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> Result<(), String> {

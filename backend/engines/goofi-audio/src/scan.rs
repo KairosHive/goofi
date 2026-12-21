@@ -25,7 +25,7 @@ impl AudioEngine {
 
     fn load_rust(&mut self, artifact: &Path, file: &NodeFile, read: &Read) -> Result<bool, String> {
         let manifest = goofi_core::node::manifest_of(&file.type_name, &read.intro)?;
-        let loaded = unsafe { Loaded::open(goofi_build::load(artifact)?) }?;
+        let loaded = unsafe { Loaded::open(goofi_build::load(artifact)?.as_ref()) }?;
         let class = Class { manifest, make: Arc::new(move |_| loaded.instantiate()), plugin: None };
         Ok(self.classes.insert(manifest.type_name, class).is_some())
     }

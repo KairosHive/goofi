@@ -25,7 +25,7 @@ pub fn factory(
     Ok(match host {
         Some(host) => (Box::new(move |_| Box::new(node(hub.clone(), host.clone(), artifact.clone(), manifest))), &goofi_core::node::HOSTED),
         None => {
-            let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(&artifact)?) }?;
+            let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(&artifact)?.as_ref()) }?;
             (Box::new(move |_| loaded.instantiate(manifest)), &goofi_core::node::NATIVE)
         }
     })
@@ -139,7 +139,7 @@ fn serve(artifact: &Path) -> Result<(), String> {
     // FIRST, before the objects load, so a child orphaned during a slow load still stops.
     goofi_supervisor::child::watch_parent().map_err(|e| format!("parent-liveness watcher: {e}"))?;
     // SAFETY: `load` matched the objects' build tag against the runtime library before handing it out.
-    let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(artifact)?) }?;
+    let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(artifact)?.as_ref()) }?;
     let mut raw = loaded.raw();
     let mut served = Served::open_from_env()?;
     loop {

@@ -4,7 +4,7 @@
 //! its name, a COMDAT section says by an auxiliary record which section it lives with, and
 //! only the bytes before a `rel32` field say whether it is a call.
 
-use crate::objload::model::{branch, Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, NAMELESS, NO, PART, REPEAT};
+use crate::objload::model::{branch, Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, NO, REPEAT};
 use crate::objload::{Arch, Bytes};
 
 const MACHINE_AMD64: u16 = 0x8664;
@@ -21,7 +21,6 @@ const SCN_EXECUTE: u32 = 0x2000_0000;
 const SCN_WRITE: u32 = 0x8000_0000;
 
 const CLASS_EXTERNAL: u8 = 2;
-const CLASS_STATIC: u8 = 3;
 const CLASS_WEAK: u8 = 105;
 
 fn short(raw: &[u8]) -> Result<&str, String> {
@@ -71,7 +70,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             runs.get_or_insert(i as u32);
             Kind::Skip
         } else if name == ".tls" || name.starts_with(".tls$") {
-            Kind::Tls
+            return Err(crate::objload::link::own_thread_local(name));
         } else if name == ".pdata" || name.starts_with(".pdata$") {
             Kind::Table
         } else if flags & (SCN_CODE | SCN_EXECUTE) != 0 {
@@ -90,12 +89,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             return Err(format!("section `{name}`: {size} bytes with alignment {align} is not an unwind table"));
         }
         comdat.push(flags & SCN_LNK_COMDAT != 0);
-        sections.push(Section { name, segment: "", kind, data, size, align, flags: 0, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
+        sections.push(Section { name, segment: "", kind, data, size, align, rel: (reloc_at, reloc_count), addr: 0, origin: i as u32, at: 0 });
     }
 
     // By symbol table index; the auxiliary records of a symbol are no symbol.
     let mut symbols = Vec::with_capacity(nsyms);
-    let mut groups = Vec::new();
     let mut i = 0;
     while i < nsyms {
         let raw = b.at(symtab + i * 18, 18)?;
@@ -115,30 +113,13 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         }
         if section > 0 {
             let at = section as usize - 1;
-            // A section's own symbol and its definition record: an associative COMDAT section
-            // (selection 5: `.pdata`, `.xdata` of one function) names the section it follows.
-            let own = class == CLASS_STATIC && sections[at].name == name;
-            if own && aux > 0 && comdat[at] {
-                let def = symtab + (i + 1) * 18;
-                let leader = b.u16(def + 12)? as usize;
-                if b.u8(def + 14)? == 5 && leader > 0 && leader <= count {
-                    groups.push((leader as u32 - 1, at as u32));
-                }
-            }
             if class == CLASS_EXTERNAL {
                 // A linker keeps one copy of a COMDAT section: a name it defines may repeat.
                 flags |= GLOBAL | if comdat[at] { REPEAT } else { 0 };
             }
-            if own && value == 0 {
-                flags |= NAMELESS;
-            }
         }
         if u16::from_le_bytes(raw[14..16].try_into().unwrap()) == 0x20 {
             flags |= FUNC;
-        }
-        // An MSVC funclet (`?catch$3@?0?<function>@4HA`, `?dtor$`) is a part of its function.
-        if name.starts_with('?') && ["?catch$", "?dtor$", "?filt$", "?fin$"].iter().any(|p| name.starts_with(p)) {
-            flags |= PART;
         }
         let def = match section {
             0 if matches!(class, CLASS_EXTERNAL | CLASS_WEAK) => Def::Undefined,
@@ -147,10 +128,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             _ => Def::None,
         };
         symbols.push(Symbol::new(name, def, flags, alt));
-        symbols.extend((0..aux).map(|_| Symbol::new("", Def::None, NAMELESS, NO)));
+        symbols.extend((0..aux).map(|_| Symbol::new("", Def::None, 0, NO)));
         i += 1 + aux;
     }
-    Ok(Object { format: crate::objload::model::Format::Coff, arch, bytes, sections, symbols, groups, runs, compact: None, atoms: Vec::new(), order: Vec::new() })
+    Ok(Object { format: crate::objload::model::Format::Coff, arch, bytes, sections, symbols, runs, compact: None, atoms: Vec::new(), order: Vec::new() })
 }
 
 /// The scale of an AArch64 load or store's 12-bit immediate.
@@ -190,8 +171,6 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
                 let call = kind == 4 && a == 0 && (symbol.is(FUNC) || branch(data, at as usize));
                 (if call { Fix::Call32 } else { Fix::Rel32 }, a - 4 - (kind as i64 - 4), false)
             }
-            // SECREL: the field holds the addend.
-            (Arch::X86_64, 0xb) | (Arch::Aarch64, 8) => (Fix::TlsOff32, word()? as i64, false),
             (Arch::Aarch64, 1) => (Fix::Abs32, word()? as i64, false),
             (Arch::Aarch64, 2) => (Fix::Image32, word()? as i64, handler),
             // The addend of an instruction is its own field: in words for a branch, in bytes
@@ -204,9 +183,6 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
             }
             (Arch::Aarch64, 6) => (Fix::Lo12, imm12(word()?), false),
             (Arch::Aarch64, 7) => (Fix::Lo12, imm12(word()?) << scale(word()?), false),
-            (Arch::Aarch64, 9) => (Fix::TlsOffLo12, imm12(word()?), false),
-            (Arch::Aarch64, 0xa) => (Fix::TlsOffHi12, imm12(word()?), false),
-            (Arch::Aarch64, 0xb) => (Fix::TlsOffLo12, imm12(word()?) << scale(word()?), false),
             (Arch::Aarch64, 0xe) => (Fix::Abs64, i64::from_le_bytes(field(8)?.try_into().unwrap()), false),
             (Arch::Aarch64, 0xf) => (Fix::Br19, 0, false),
             (Arch::Aarch64, 0x10) => (Fix::Br14, 0, false),

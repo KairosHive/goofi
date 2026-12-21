@@ -5,7 +5,7 @@
 //! in the object's own address space; a thread-local is a descriptor whose third word is a
 //! relocation to its initial value.
 
-use crate::objload::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, FUNC, GLOBAL, HIDDEN, KEEP, NAMELESS, NO, PART, REPEAT, RETAIN, WEAK};
+use crate::objload::model::{Def, Fix, Kind, Object, Reloc, Section, Symbol, Target, GLOBAL, NO, REPEAT, WEAK};
 use crate::objload::{Arch, Bytes};
 
 const MH_MAGIC_64: u32 = 0xfeed_facf;
@@ -31,7 +31,6 @@ const S_THREAD_LOCAL_INIT_FUNCTION_POINTERS: u32 = 0x15;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
-const S_ATTR_NO_DEAD_STRIP: u32 = 0x1000_0000;
 
 const N_STAB: u8 = 0xe0;
 const N_TYPE: u8 = 0x0e;
@@ -39,8 +38,6 @@ const N_UNDF: u8 = 0x0;
 const N_ABS: u8 = 0x2;
 const N_SECT: u8 = 0xe;
 const N_EXT: u8 = 0x01;
-const N_PEXT: u8 = 0x10;
-const N_NO_DEAD_STRIP: u16 = 0x20;
 const N_ALT_ENTRY: u16 = 0x200;
 const N_WEAK_REF: u16 = 0x40;
 const N_WEAK_DEF: u16 = 0x80;
@@ -89,7 +86,6 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
                     b.at(reloff, nreloc.checked_mul(8).ok_or("relocation count overflow")?)?;
                     let kind = flags & 0xff;
                     let unwind = segment == "__LD" && name == "__compact_unwind";
-                    let marks = if flags & S_ATTR_NO_DEAD_STRIP != 0 { RETAIN } else { 0 };
                     let zone = if flags & S_ATTR_DEBUG != 0 || segment == "__DWARF" || unwind || name == "__objc_imageinfo" {
                         Kind::Skip
                     } else if matches!(name, "__objc_classlist" | "__objc_nlclslist" | "__objc_catlist" | "__objc_nlcatlist" | "__objc_protolist") {
@@ -104,13 +100,8 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
                     } else if matches!(kind, S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS | S_THREAD_LOCAL_INIT_FUNCTION_POINTERS) {
                         runs.get_or_insert(whole.len());
                         Kind::Skip
-                    } else if matches!(kind, S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL) {
-                        Kind::Tls
-                    } else if kind == S_THREAD_LOCAL_VARIABLES {
-                        if size % 24 != 0 {
-                            return Err(format!("section `{segment},{name}`: {size} bytes are not thread-local descriptors"));
-                        }
-                        Kind::Vars
+                    } else if matches!(kind, S_THREAD_LOCAL_REGULAR | S_THREAD_LOCAL_ZEROFILL | S_THREAD_LOCAL_VARIABLES) {
+                        return Err(crate::objload::link::own_thread_local(&format!("{segment},{name}")));
                     } else if kind == S_THREAD_LOCAL_VARIABLE_POINTERS {
                         return Err(format!("the object has section `{segment},{name}`: a linked image's section, refused here"));
                     } else if flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0 {
@@ -129,7 +120,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
                     // The relocations of a section that is not loaded are not read (debug
                     // sections), except the compact unwind entries.
                     let rel = if zone == Kind::Skip && !unwind { (0, 0) } else { (reloff, nreloc) };
-                    whole.push((Section { name, segment, kind: zone, data: None, size, align: 1 << align_log, flags: marks, rel, addr, origin: whole.len() as u32, at: 0 }, kind, data));
+                    whole.push((Section { name, segment, kind: zone, data: None, size, align: 1 << align_log, rel, addr, origin: whole.len() as u32, at: 0 }, kind, data));
                 }
             }
             LC_SYMTAB => symtab = Some((b.u32(at + 8)? as usize, b.u32(at + 12)? as usize, b.u32(at + 16)? as usize, b.u32(at + 20)? as usize)),
@@ -207,7 +198,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
 
     let mut symbols = Vec::with_capacity(nsyms);
     for (name, kind, sect, desc, value) in raw {
-        let mut flags = if name.is_empty() { NAMELESS } else { 0 };
+        let mut flags = 0;
         let def = if kind & N_STAB != 0 {
             Def::None
         } else if kind & N_TYPE == N_SECT {
@@ -217,23 +208,8 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
             if kind & N_EXT != 0 {
                 flags |= GLOBAL;
             }
-            // A private external (hidden visibility) is no entry.
-            if kind & N_PEXT != 0 {
-                flags |= HIDDEN;
-            }
             if desc & N_WEAK_DEF != 0 {
                 flags |= REPEAT;
-            }
-            if desc & N_NO_DEAD_STRIP != 0 {
-                flags |= KEEP;
-            }
-            // Mach-O marks no symbol as a function: every name of code that is not an
-            // assembler's label is one.
-            if sections[p].kind == Kind::Text && !name.starts_with('L') && !name.starts_with("ltmp") {
-                flags |= FUNC;
-            }
-            if name.starts_with('L') || name.starts_with('l') {
-                flags |= PART;
             }
             Def::At(p as u32, value - sections[p].addr)
         } else if kind & N_TYPE == N_UNDF {
@@ -249,7 +225,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Object<'_>, String> {
         symbols.push(Symbol::new(name, def, flags, NO));
     }
     let (compact, runs) = (compact.map(|c| atoms[c]), runs.map(|r| atoms[r]));
-    Ok(Object { format: crate::objload::model::Format::Macho, arch, bytes, sections, symbols, groups: Vec::new(), runs, compact, atoms, order })
+    Ok(Object { format: crate::objload::model::Format::Macho, arch, bytes, sections, symbols, runs, compact, atoms, order })
 }
 
 /// The atom of load-command section `ord` (1-based, as a relocation names it) that holds the
@@ -275,7 +251,6 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
     // The addend an ARM64 `ADDEND` record holds for the record after it; was the record before
     // a `SUBTRACTOR`.
     let (mut pending, mut minus) = (0i64, false);
-    let mut vars = 0;
     for &record in records {
         let (address, info) = (b.u32(record as usize)? as u64, b.u32(record as usize + 4)?);
         let (index, pcrel, length, external, kind) = (info & 0x00ff_ffff, info >> 24 & 1 != 0, info >> 25 & 3, info >> 27 & 1 != 0, info >> 28);
@@ -306,20 +281,6 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
             let (p, off) = locate(object, index, old).ok_or("a section relocation points outside its section")?;
             Ok((Target::Section(p), off + addend))
         };
-        if s.kind == Kind::Vars {
-            // A descriptor: the loader writes its thunk and its key; the relocation at its
-            // third word names the variable's initial value, and so its offset in the block.
-            if at.is_multiple_of(24) {
-                continue;
-            }
-            if at % 24 != 16 || length != 3 || !external || kind != 0 {
-                return Err(format!("a relocation at {at:#x} of the thread-local descriptors is not a variable's offset"));
-            }
-            let (target, addend) = symbol(content)?;
-            out.push(Reloc { at: at as u32, fix: Fix::TlsOff64, far: false, target, addend });
-            vars += 1;
-            continue;
-        }
         let (fix, (target, addend)) = match (object.arch, kind) {
             // UNSIGNED: alone, or after a SUBTRACTOR (a difference of two symbols: the field
             // holds the addend).
@@ -374,9 +335,6 @@ pub(crate) fn relocs(object: &Object, section: usize, out: &mut Vec<Reloc>) -> R
         };
         minus = fix == Fix::Minus;
         out.push(Reloc { at: at as u32, fix, far: false, target, addend });
-    }
-    if s.kind == Kind::Vars && vars != s.size / 24 {
-        return Err("a thread-local descriptor with no variable".into());
     }
     Ok(())
 }

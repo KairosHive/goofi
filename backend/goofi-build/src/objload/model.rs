@@ -6,7 +6,7 @@
 //! symbol, the fix a relocation asks for with its addend spelled out, and the few facts of
 //! [`Format`].
 
-use crate::objload::{Arch, System, PAGE};
+use crate::objload::{Arch, PAGE};
 
 /// The object format, and the facts of it that are not in an object's bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,17 +14,6 @@ pub enum Format {
     Elf,
     Coff,
     Macho,
-}
-
-/// A name the image itself answers: a place in it, not a symbol of some object.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum Own {
-    /// The image's base (`__ImageBase`).
-    Base,
-    /// The cell that holds the TLS index of the image's thread-local block (`_tls_index`).
-    TlsIndex,
-    /// The base of the image's thread-local block (`_TLS_MODULE_BASE_`): its descriptor.
-    TlsBase,
 }
 
 impl Format {
@@ -36,15 +25,6 @@ impl Format {
             Format::Macho
         } else {
             Format::Coff
-        }
-    }
-
-    /// The system whose compiler writes the format.
-    pub fn system(self) -> System {
-        match self {
-            Format::Elf => System::Linux,
-            Format::Coff => System::Windows,
-            Format::Macho => System::Macos,
         }
     }
 
@@ -65,23 +45,9 @@ impl Format {
         }
     }
 
-    /// The names the image itself answers.
-    pub(crate) fn own(self, name: &str) -> Option<Own> {
-        match (self, name) {
-            (Format::Coff, "__ImageBase") => Some(Own::Base),
-            (Format::Coff, "_tls_index") => Some(Own::TlsIndex),
-            (Format::Elf, "_TLS_MODULE_BASE_") => Some(Own::TlsBase),
-            _ => None,
-        }
-    }
-
-    /// Is a weak reference to a C name that is on no list null, with no lookup and no question
-    /// to the capability gate (`caps::null_weak`). An ELF object's weak reference is an optional
-    /// hook (zstd's `ZSTD_trace_*`), which reaches nothing. A Mach-O weak reference is a check
-    /// that the system has a function, which is looked up; a COFF weak external
-    /// carries its own fallback.
-    pub(crate) fn null_weak(self) -> bool {
-        self == Format::Elf
+    /// Is `name` the image's base, which the image itself answers (COFF `__ImageBase`).
+    pub(crate) fn base(self, name: &str) -> bool {
+        self == Format::Coff && name == "__ImageBase"
     }
 
     /// The grain of the image's zones: each starts on a page of the largest size its system
@@ -110,15 +76,7 @@ pub(crate) enum Kind {
     /// A function table (`.pdata`): read-only, joined with the others and sorted.
     Table,
     Rw,
-    /// The initial bytes of thread-local data: a part of the image's template.
-    Tls,
-    /// Thread-local descriptors of 24 bytes (`__thread_vars`): writable, the image's key in
-    /// each.
-    Vars,
 }
-
-/// Section flag: the object marks it as kept with no reference.
-pub(crate) const RETAIN: u8 = 1;
 
 pub(crate) struct Section<'a> {
     pub name: &'a str,
@@ -129,14 +87,13 @@ pub(crate) struct Section<'a> {
     pub data: Option<std::borrow::Cow<'a, [u8]>>,
     pub size: usize,
     pub align: usize,
-    pub flags: u8,
     /// Where the reader finds the relocation records, and how many there are.
     pub rel: (usize, usize),
     /// Mach-O: the address in the object's own address space. 0 elsewhere.
     pub addr: u64,
     /// The section of the object file this one is, or is an atom of: sections count by it.
     pub origin: u32,
-    /// Offset in the image at layout (for `Tls`: in the thread-local block).
+    /// Offset in the image at layout.
     pub at: usize,
 }
 
@@ -167,16 +124,6 @@ pub(crate) const REPEAT: u8 = 2;
 pub(crate) const WEAK: u8 = 4;
 /// Symbol flag: code, named in a backtrace.
 pub(crate) const FUNC: u8 = 8;
-/// Symbol flag: no entry, whatever its name (hidden visibility, a private external).
-pub(crate) const HIDDEN: u8 = 0x10;
-/// Symbol flag: the object marks it as kept with no reference.
-pub(crate) const KEEP: u8 = 0x20;
-/// Symbol flag: a label inside an item, not the item's name (an assembler's temporary label,
-/// a funclet).
-pub(crate) const PART: u8 = 0x40;
-/// Symbol flag: it names no item (a section's own symbol, a file).
-pub(crate) const NAMELESS: u8 = 0x80;
-
 /// No symbol index.
 pub(crate) const NO: u32 = u32::MAX;
 
@@ -229,8 +176,7 @@ impl<'a> Symbol<'a> {
 }
 
 /// What a relocation writes at its site. `S` is the target's address, `A` the addend, `P` the
-/// site's address, `G` the address of the target's pointer slot, `T` the target's offset from
-/// the base of the thread's block.
+/// site's address, `G` the address of the target's pointer slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Fix {
     /// 64 bits: `S + A`.
@@ -272,20 +218,12 @@ pub(crate) enum Fix {
     TlvGot32,
     TlvPage,
     TlvLo12,
-    /// ELF x86-64 general-dynamic and local-dynamic: `Rel32` to the pair of the target, of the
-    /// block.
+    /// ELF x86-64 general-dynamic: `Rel32` to the pair of the target.
     TlsGd,
-    TlsLd,
     /// ELF AArch64 descriptor sequence: `adrp`, the two low parts, the call.
     TlsDescPage,
     TlsDescLo12,
     TlsDescCall,
-    /// `T + A` in 64 bits, in 32 bits, as the high and the low 12 bits of an AArch64 `add` or
-    /// load.
-    TlsOff64,
-    TlsOff32,
-    TlsOffHi12,
-    TlsOffLo12,
 }
 
 /// What a relocation names.
@@ -316,8 +254,6 @@ pub(crate) struct Object<'a> {
     pub bytes: &'a [u8],
     pub sections: Vec<Section<'a>>,
     pub symbols: Vec<Symbol<'a>>,
-    /// (leader, member): the member lives when the leader does.
-    pub groups: Vec<(u32, u32)>,
     /// The first section of code, or of pointers to code, that a system's loader runs with no
     /// call (a constructor, a destructor). The reader does not load it; the plan refuses the
     /// object.

@@ -257,40 +257,27 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     emits(&g, live, 3.0);
 }
 
-/// An audio node whose `prepare` runs `body`, after the items of `head`.
-fn write_reaching_node(dir: &Path, file: &str, head: &str, body: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    let source = format!(
-        "use goofi_sdk::audio::{{AudioNode, Block, Manifest}};\n{head}\n\
-         #[derive(Default)]\nstruct Reach;\n\n\
-         impl AudioNode for Reach {{\n    \
-         fn prepare(&mut self, _rate: f64) {{ {body} }}\n    \
-         fn process(&mut self, _b: &mut Block<'_>) {{}}\n}}\n\n\
-         static MANIFEST: Manifest = Manifest {{ tags: &[], doc: \"reaches\", inputs: &[], outputs: &[], params: &[] }};\n\n\
-         goofi_sdk::audio::export!(Reach, MANIFEST);\n"
-    );
-    std::fs::write(dir.join(file), source).unwrap();
-}
-
-/// What a node may not do is refused before its code runs, with the reason on its palette row:
-/// an end of the process, which no grant holds, and a read of the machine while it compiles.
+/// A node that declares a thread-local of its own is refused before its code runs, with the
+/// reason on its palette row: the loader gives an image no thread-local block.
 #[test]
-fn a_rust_node_that_reaches_past_its_grant_or_its_directory_is_refused_with_the_reason() {
+fn a_rust_node_with_a_thread_local_of_its_own_is_refused_with_the_reason() {
     let g = Goofi::new();
     let dir = g.state.mount().join("nodes_audio");
-    let outside = tempfile::tempdir().unwrap();
-    let secret = outside.path().join("secret.txt");
-    std::fs::write(&secret, "kept").unwrap();
-    write_reaching_node(&dir, "Quits.rs", "", "std::process::exit(3)");
-    write_reaching_node(&dir, "Asks.rs", "static ASKED: Option<&str> = option_env!(\"GOOFI_NODE_ASKS\");", "let _ = ASKED;");
-    write_reaching_node(&dir, "Reads.rs", &format!("static READ: &str = include_str!({:?});", secret.display().to_string()), "let _ = READ;");
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "use goofi_sdk::audio::{AudioNode, Block, Manifest};\n\n\
+        thread_local!(static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });\n\n\
+        #[derive(Default)]\nstruct Local;\n\n\
+        impl AudioNode for Local {\n    \
+        fn prepare(&mut self, _rate: f64) {}\n    \
+        fn process(&mut self, _b: &mut Block<'_>) { COUNT.set(COUNT.get() + 1) }\n}\n\n\
+        static MANIFEST: Manifest = Manifest { tags: &[], doc: \"counts\", inputs: &[], outputs: &[], params: &[] };\n\n\
+        goofi_sdk::audio::export!(Local, MANIFEST);\n";
+    std::fs::write(dir.join("Local.rs"), source).unwrap();
     rescan(&g);
-    for (ty, why) in [("audio:Quits", "asks for exit, which no grant holds (std::process::exit)"), ("audio:Asks", "the environment variable `GOOFI_NODE_ASKS`"), ("audio:Reads", "outside its directory")] {
-        let row = g.row(ty);
-        assert_eq!(row["available"], false, "{row}");
-        assert!(row["doc"].as_str().is_some_and(|d| d.contains(why)), "the refusal says `{why}`: {row}");
-        assert!(g.refuse("node add", j!({ "type": ty })).contains("unavailable"));
-    }
+    let row = g.row("audio:Local");
+    assert_eq!(row["available"], false, "{row}");
+    assert!(row["doc"].as_str().is_some_and(|d| d.contains("thread-local data of its own")), "{row}");
+    assert!(g.refuse("node add", j!({ "type": "audio:Local" })).contains("unavailable"));
 }
 
 /// The private library: `$GOOFI_HOME/.goofi/custom/`, the one root goofi writes into. A node
@@ -358,37 +345,26 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
 
 /// Every shipped Rust node is objects that one rustc call made, linked in this process by the
 /// loader against the one runtime library: no node is a library the system loads. Each image
-/// answers its OWN declaration, though every node takes the SDK from the one runtime library,
-/// and the grant holds what each asks. One line for each node: the objects, their bytes, the
-/// classes it asks and the bytes of the thread-local arena it takes.
+/// answers its OWN declaration, though every node takes the SDK from the one runtime library.
 #[test]
 fn every_shipped_rust_node_is_objects_the_loader_links_and_each_describes_itself() {
     let g = Goofi::new();
     let base = goofi_supervisor::layout::runtime().build();
     let mut described = std::collections::BTreeMap::new();
-    let mut lines = Vec::new();
-    for root in &g.state.roots {
-        for (path, type_name, _) in goofi_core::node::node_files(root) {
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).unwrap();
-            let sdk = goofi_build::sdk_of(&source).unwrap_or_else(|| panic!("{} names an SDK", path.display()));
-            let objects = goofi_build::built(sdk, &path, &base).unwrap_or_else(|why| panic!("{} was built: {why}", path.display()));
-            let files: Vec<std::path::PathBuf> = std::fs::read_dir(&objects).unwrap().flatten().map(|e| e.path()).collect();
-            let (objs, bytes) = files.iter().filter(|f| f.extension().is_some_and(|x| x == "o")).fold((0, 0), |(n, b), f| (n + 1, b + f.metadata().unwrap().len()));
-            assert!(objs > 0 && files.iter().all(|f| f.extension().is_none_or(|x| x != std::env::consts::DLL_EXTENSION)), "{}: objects and no library: {files:?}", path.display());
-            let image = goofi_build::load(&objects).unwrap_or_else(|why| panic!("{} loads: {why}", path.display()));
-            let intro = goofi_core::node::parse_introspection(&image.describe).unwrap();
-            assert_eq!(intro.engine, sdk.engine, "{}", path.display());
-            let first = intro.doc.lines().next().unwrap_or_default().to_string();
-            assert!(!first.is_empty() && source.contains(first.trim_end_matches('\\')), "{} describes its own manifest, not another node's: {first:?}", path.display());
-            let ty = format!("{}:{type_name}", sdk.engine);
-            assert!(described.insert(image.describe.clone(), ty.clone()).is_none(), "{ty} answers the declaration of {}", described[&image.describe]);
-            lines.push(format!("{ty} objects={objs} bytes={bytes} classes={} tls={}", image.report.caps(), image.tls()));
-        }
+    for (path, type_name, _) in g.state.roots.iter().flat_map(|root| goofi_core::node::node_files(root)).filter(|(p, ..)| p.extension().is_some_and(|e| e == "rs")) {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let sdk = goofi_build::sdk_of(&source).unwrap_or_else(|| panic!("{} names an SDK", path.display()));
+        let objects = goofi_build::built(sdk, &path, &base).unwrap_or_else(|why| panic!("{} was built: {why}", path.display()));
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&objects).unwrap().flatten().map(|e| e.path()).collect();
+        let is = |f: &std::path::PathBuf, ext: &str| f.extension().is_some_and(|x| x == ext);
+        assert!(files.iter().any(|f| is(f, "o")) && !files.iter().any(|f| is(f, std::env::consts::DLL_EXTENSION)), "{}: objects and no library: {files:?}", path.display());
+        let image = goofi_build::load(&objects).unwrap_or_else(|why| panic!("{} loads: {why}", path.display()));
+        let intro = goofi_core::node::parse_introspection(&image.describe).unwrap();
+        assert_eq!(intro.engine, sdk.engine, "{}", path.display());
+        let first = intro.doc.lines().next().unwrap_or_default().to_string();
+        assert!(!first.is_empty() && source.contains(first.trim_end_matches('\\')), "{} describes its own manifest, not another node's: {first:?}", path.display());
+        let ty = format!("{}:{type_name}", sdk.engine);
+        assert!(described.insert(image.describe.clone(), ty.clone()).is_none(), "{ty} answers the declaration of {}", described[&image.describe]);
     }
-    let shipped = g.state.roots.iter().flat_map(|r| goofi_core::node::node_files(r)).filter(|(p, ..)| p.extension().is_some_and(|e| e == "rs")).count();
-    assert_eq!(lines.len(), shipped);
-    println!("{} shipped Rust nodes:\n{}", lines.len(), lines.join("\n"));
+    assert!(!described.is_empty(), "no shipped Rust node");
 }

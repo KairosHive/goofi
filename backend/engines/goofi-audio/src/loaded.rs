@@ -5,16 +5,12 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::Arc;
-
-use goofi_build::Opened;
 
 use goofi_sdk::audio::abi::{collect, BlockDesc, OutDesc, PortDesc, VTable, Write};
 use goofi_sdk::audio::{AudioNode, Block, MAX_PORTS};
 
-/// One loaded node type: its image and the vtable in it.
+/// One loaded node type: the vtable its library exports.
 pub struct Loaded {
-    image: Arc<Opened>,
     vtable: &'static VTable,
 }
 
@@ -22,24 +18,20 @@ impl Loaded {
     /// # Safety
     /// `image` was built with [`goofi_sdk::audio::entries!`] against the runtime library this
     /// process runs: the loader matched its build tag.
-    pub unsafe fn open(image: Arc<Opened>) -> Result<Loaded, String> {
-        let vtable = image.vtable::<VTable>("goofi_audio_node")?;
-        Ok(Loaded { image, vtable })
+    pub unsafe fn open(image: &goofi_build::Opened) -> Result<Loaded, String> {
+        Ok(Loaded { vtable: image.vtable::<VTable>("goofi_audio_node")? })
     }
 
     pub fn instantiate(&self) -> Box<dyn AudioNode> {
-        self.image.enter();
         let node = unsafe { (self.vtable.create)() };
         let panicked = node.is_null().then(|| "the constructor panicked".to_string());
-        Box::new(Handle { node, vtable: self.vtable, image: self.image.clone(), panicked: RefCell::new(panicked) })
+        Box::new(Handle { node, vtable: self.vtable, panicked: RefCell::new(panicked) })
     }
 }
 
 struct Handle {
     node: *mut c_void,
     vtable: &'static VTable,
-    /// The image the node's code is in.
-    image: Arc<Opened>,
     /// What an entry other than `process` panicked with; the next `process` raises it.
     panicked: RefCell<Option<String>>,
 }
@@ -54,7 +46,6 @@ impl Handle {
     /// One entry: what it wrote, or the panic it was caught in. Nothing here allocates unless
     /// the node wrote or panicked.
     fn call(&self, entry: impl FnOnce(*mut c_void, *mut c_void, Write) -> bool) -> Result<Vec<u8>, String> {
-        self.image.enter();
         let mut sink: Vec<u8> = Vec::new();
         match entry(self.node, &mut sink as *mut Vec<u8> as *mut c_void, collect) {
             true => Ok(sink),
@@ -129,7 +120,6 @@ impl AudioNode for Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.image.enter();
         unsafe { (self.vtable.destroy)(self.node) }
     }
 }
