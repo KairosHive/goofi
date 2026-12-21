@@ -13,6 +13,9 @@ pub struct Tables {
     pub eh_frames: Vec<usize>,
     /// The offset in the image of each FDE of those sections (libunwind registers an FDE).
     pub fdes: Vec<usize>,
+    /// FDEs written from compact unwind encodings, with absolute addresses (a CIE first), and
+    /// the offset of each FDE in it. They live outside the image.
+    pub synthetic: (Vec<u8>, Vec<usize>),
     /// Where the sorted function table is in the image, and how many entries it has (Windows).
     #[cfg_attr(not(windows), expect(dead_code, reason = "only the Windows unwinder reads it"))]
     pub pdata: (usize, usize),
@@ -22,7 +25,7 @@ pub struct Tables {
 pub struct Linked {
     pub exports: HashMap<String, u64>,
     pub tables: Tables,
-    /// Mach-O: functions that have compact unwind info and no FDE.
+    /// Mach-O: functions that have compact unwind info and no FDE this loader can write.
     pub no_dwarf: usize,
 }
 

@@ -1,5 +1,5 @@
-//! DWARF call frame records (`.eh_frame`, `__eh_frame`): the records of a section, and what a
-//! CIE says of its FDEs' pointers.
+//! DWARF call frame records (`.eh_frame`, `__eh_frame`): the records of a section, what a CIE
+//! says of its FDEs' pointers, and an FDE written from a compact unwind encoding.
 
 use crate::objload::Bytes;
 
@@ -102,4 +102,97 @@ pub(crate) fn pointers(data: &[u8], rec: &Record, cie: &Cie) -> ((usize, bool), 
 /// The pc-relative pointer at `at` of `data`.
 pub(crate) fn read(data: &[u8], at: usize, wide: bool) -> Option<i64> {
     Some(if wide { i64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?) } else { i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as i64 })
+}
+
+/// The CIE of the FDEs written from compact encodings: version 1, augmentation "zR" with
+/// absolute 8-byte addresses, code alignment 1, data alignment -8, return address in x30,
+/// and the frame at entry: CFA = sp.
+const CIE_A64: [u8; 24] = [
+    20, 0, 0, 0, // length
+    0, 0, 0, 0, // CIE id
+    1, b'z', b'R', 0, // version, augmentation
+    1, 0x78, 30, // code alignment, data alignment -8 (SLEB), return address register
+    1, 0x00, // augmentation data: the FDE pointer encoding, DW_EH_PE_absptr
+    0x0c, 31, 0, // DW_CFA_def_cfa sp, 0
+    0, 0, 0, 0, // DW_CFA_nop to 8 bytes
+];
+
+/// Append to `buf` an FDE equivalent to ARM64 compact encoding `encoding` for the function at
+/// `start` of `len` bytes (and the CIE first, when `buf` is empty); answer the FDE's offset.
+/// None for a mode that has no DWARF equivalent here.
+///
+/// The rules are those of libunwind's `CompactUnwinder_arm64` for the frame mode, and those
+/// of the CFI LLVM encodes for the frameless mode (`AArch64AsmBackend`): the pairs it names are
+/// saved downward from the frame's top, first register of a pair above the second, in register
+/// order X19..X28, then D8..D15.
+pub(crate) fn compact_fde(buf: &mut Vec<u8>, encoding: u32, start: u64, len: u32) -> Option<usize> {
+    let mut program = Vec::new();
+    // The registers the pair bits name, in their order of saving.
+    let mut regs: Vec<u8> = Vec::new();
+    for (bit, first) in [(0x1, 19), (0x2, 21), (0x4, 23), (0x8, 25), (0x10, 27)] {
+        if encoding & bit != 0 {
+            regs.extend([first, first + 1]);
+        }
+    }
+    for (bit, first) in [(0x100, 72), (0x200, 74), (0x400, 76), (0x800, 78)] {
+        if encoding & bit != 0 {
+            regs.extend([first, first + 1]);
+        }
+    }
+    // Unused bits, a personality, an LSDA, a range that is not a function's start: not here.
+    if encoding & 0xf000_00e0 != 0 || encoding & 0xf000 != 0 && encoding & 0x0f00_0000 == 0x0400_0000 {
+        return None;
+    }
+    let first = match encoding & 0x0f00_0000 {
+        // Frame: CFA = x29 + 16, x30 at CFA-8, x29 at CFA-16, the pairs below.
+        0x0400_0000 => {
+            program.extend([0x0c, 29, 16, 0x80 | 30, 1, 0x80 | 29, 2]);
+            3
+        }
+        // Frameless: CFA = sp + the stack size; the return address stays in x30.
+        0x0200_0000 => {
+            let size = 16 * ((encoding >> 12) & 0xfff) as u64;
+            program.extend([0x0c, 31]);
+            uleb(&mut program, size);
+            1
+        }
+        _ => return None,
+    };
+    for (i, reg) in regs.iter().enumerate() {
+        let factored = first + i as u64;
+        if *reg < 64 {
+            program.push(0x80 | reg);
+        } else {
+            // DW_CFA_offset_extended: the register number does not fit the opcode.
+            program.extend([0x05, *reg]);
+        }
+        uleb(&mut program, factored);
+    }
+    if buf.is_empty() {
+        buf.extend(CIE_A64);
+    }
+    let at = buf.len();
+    // length, CIE pointer, pc begin, pc range, augmentation length 0, program, padding.
+    let body = 4 + 8 + 8 + 1 + program.len();
+    let total = (4 + body).next_multiple_of(8);
+    buf.extend(((total - 4) as u32).to_le_bytes());
+    buf.extend(((at + 4) as u32).to_le_bytes());
+    buf.extend(start.to_le_bytes());
+    buf.extend((len as u64).to_le_bytes());
+    buf.push(0);
+    buf.extend(program);
+    buf.resize(at + total, 0);
+    Some(at)
+}
+
+fn uleb(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
 }

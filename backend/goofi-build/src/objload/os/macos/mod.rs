@@ -193,11 +193,18 @@ pub(crate) fn link(plan: &Plan, space: &mut Space, rt: &Runtime) -> Result<Linke
     plan.write(space.text.0 as u64, space.data.0 as u64, &mut space.staged, &mut Live(rt))
 }
 
-/// Give libunwind each FDE of the image.
+/// Give libunwind each FDE of the image, and those written from compact encodings: their
+/// buffer lives as long as the image does, for the life of the process.
 pub(crate) fn register(space: &Space, tables: Tables) -> Result<(), String> {
-    for fde in tables.fdes {
-        // SAFETY: a relocated FDE of the image, which stays mapped for good.
-        unsafe { __register_frame((space.data.0 + fde - space.split) as *const u8) };
+    let synthetic = tables.synthetic.0.leak();
+    // SAFETY: relocated FDEs of the image and of the buffer, both alive for good.
+    unsafe {
+        for fde in tables.fdes {
+            __register_frame((space.data.0 + fde - space.split) as *const u8);
+        }
+        for fde in tables.synthetic.1 {
+            __register_frame(synthetic.as_ptr().add(fde));
+        }
     }
     Ok(())
 }
