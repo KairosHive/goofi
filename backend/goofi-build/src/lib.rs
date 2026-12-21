@@ -169,22 +169,7 @@ pub fn library_file() -> String {
 
 /// Where the runtime library of build `tag` lies under `base`.
 pub fn library_path(base: &Path, tag: &str) -> PathBuf {
-    base.join(library_rel(tag))
-}
-
-fn library_rel(tag: &str) -> PathBuf {
-    Path::new("rt").join(tag).join(library_file())
-}
-
-/// The runtime library of build `tag` that a release laid beside the program (`rt/<tag>/`),
-/// signed with it. When it is there goofi loads it and writes no copy of its own.
-pub fn release_runtime(tag: &str) -> Option<PathBuf> {
-    layout::beside_program(&library_rel(tag))
-}
-
-/// The runtime library this process opens for build `tag`: the release's, else the one under `base`.
-fn runtime_library(base: &Path, tag: &str) -> PathBuf {
-    release_runtime(tag).unwrap_or_else(|| library_path(base, tag))
+    base.join("rt").join(tag).join(library_file())
 }
 
 /// The runtime library, built by cargo once for each process (cargo answers a fresh build in
@@ -299,9 +284,6 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
     }
     let tag = tag.ok_or("the runtime library's build gave no build tag")?;
     let built = library.ok_or("the runtime library's build named no library")?;
-    if let Some(library) = release_runtime(&tag) {
-        return Ok(Built { tag, library, externs, deps });
-    }
     let library = library_path(base, &tag);
     std::fs::read(&built)
         .and_then(|bytes| place(&library, &bytes))
@@ -518,7 +500,7 @@ fn opened_runtime(base: &Path, tag: &str) -> Result<&'static objload::Runtime, S
     if let Some(rt) = RUNTIME.get() {
         return Ok(rt);
     }
-    let rt = objload::Runtime::open(&[runtime_library(base, tag)]).map_err(|e| format!("the runtime library: {e}"))?;
+    let rt = objload::Runtime::open(&[library_path(base, tag)]).map_err(|e| format!("the runtime library: {e}"))?;
     Ok(RUNTIME.get_or_init(|| rt))
 }
 

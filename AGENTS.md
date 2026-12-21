@@ -108,11 +108,10 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   them in memory (`objload`) against one runtime library (`goofi_rt`: std, the SDK and the
   crates a node may use), which cargo builds once per toolchain. No library of a node is made,
   an image stays mapped for the life of the process, and an object with thread-local data of
-  its own is refused. A release lays the runtime library beside the program (`rt/<tag>/`), and
-  goofi loads it from there and writes none (`layout::beside_program`). A signal node built
-  after the boot scan runs hosted in `goofi host`, over the exchange the Python subprocess tier
-  uses; audio links its objects in-process. The graphics engine runs `.wgsl` shaders, and
-  Python or Rust nodes: the render thread calls such a node at its place in the tick and waits.
+  its own is refused. A signal node built after the boot scan runs hosted in `goofi host`, over
+  the exchange the Python subprocess tier uses; audio links its objects in-process. The
+  graphics engine runs `.wgsl` shaders, and Python or Rust nodes: the render thread calls such
+  a node at its place in the tick and waits.
 - A node declares its engine in its own language: a Python class by its base (`goofi.SignalNode`,
   `goofi.GraphicsNode`), a Rust file by the `goofi_sdk` module whose `export!` it spells, and a
   `.wgsl` file is a graphics node. `goofi_runtime::Library` is the one reader of node files: it

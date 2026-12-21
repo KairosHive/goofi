@@ -97,7 +97,8 @@ The node path. A prototype of each item is on the study branch.
   3 to 8 ms. The loader maps every section; the study dropped what no entry reaches.
 - **The trust gate, the `system` grant and `goofi_sdk::device`, bundles with dependencies.**
 - **The toolchain without cargo.** The runtime library is built by `cargo` on the machine today
-  (`goofi_build::runtime`). The release builds it, the SDK rlibs and the shipped nodes' objects.
+  (`goofi_build::runtime`). The release builds it, the SDK rlibs and the shipped nodes' objects,
+  and lays the library beside the program; goofi loads it from there and writes none (`a954f6a`).
 - **The speed rule**, then rows on a real Windows PC and a real Mac. Open rows above 1.00: the
   audio call 1.02 to 1.04 on Windows on Arm and Linux x64.
 
