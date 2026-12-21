@@ -47,14 +47,18 @@ You need [rustup](https://rustup.rs), [Node.js](https://nodejs.org) and
 ```bash
 git clone https://github.com/KairosHive/goofi.git
 cd goofi
-cargo run -p goofi-init   # one time: Python environments and frontend dependencies
-cargo run                 # build, start the server, print the URL
+./run.sh
 ```
 
-Open the printed URL (the default is <http://127.0.0.1:8000>). To start with an example:
+`run.sh` runs in bash on Linux and macOS and in Git Bash on Windows. It runs
+`cargo run -p goofi-init` (Python environments and frontend dependencies), then `cargo run`,
+which builds goofi, starts the server and prints the URL.
+
+Open the printed URL (the default is <http://127.0.0.1:8000>). Arguments go to goofi. To start
+with an example:
 
 ```bash
-cargo run -- --load examples/psd-topomap.gfi
+./run.sh --load examples/psd-topomap.gfi
 ```
 
 The [documentation](https://goofi.kairos-hive.org/docs/) has the full install guide.
