@@ -769,11 +769,10 @@ impl<'a> Link<'_, 'a, '_> {
         Ok(covered)
     }
 
-    /// The functions that a compact unwind entry says need unwind info and that have no FDE
-    /// (`covered`): an FDE written from each one's compact encoding where the encoding says
-    /// everything (ARM64 frame and frameless modes, no personality, no LSDA), and the count of
-    /// those it cannot cover.
-    fn compact(&mut self, covered: &[u64], out: &mut (Vec<u8>, Vec<usize>)) -> Result<usize, String> {
+    /// How many functions a compact unwind entry says need unwind info and have no FDE
+    /// (`covered`): a panic through one could not be caught. A node is compiled with a frame
+    /// entry for every function (`system_flags`), so none is expected.
+    fn compact(&self, covered: &[u64]) -> Result<usize, String> {
         let plan = self.plan;
         let mut missing = 0;
         for object in &plan.objects {
@@ -783,7 +782,6 @@ impl<'a> Link<'_, 'a, '_> {
             object.relocs(c as usize, &mut list)?;
             for r in list.iter().filter(|r| r.at.is_multiple_of(32)) {
                 let Some(entry) = data.get(r.at as usize..r.at as usize + 32) else { continue };
-                let len = u32::from_le_bytes(entry[8..12].try_into().unwrap());
                 let encoding = u32::from_le_bytes(entry[12..16].try_into().unwrap());
                 // A frameless leaf with no stack needs nothing (ARM64 mode 2 with size 0).
                 if encoding == 0 || (plan.arch == Arch::Aarch64 && encoding & 0x0f00_0000 == 0x0200_0000 && encoding & 0x00ff_f000 == 0) {
@@ -799,19 +797,7 @@ impl<'a> Link<'_, 'a, '_> {
                 };
                 let Some((t, at)) = start.filter(|(t, _)| object.sections[*t as usize].kind != Kind::Skip) else { continue };
                 let new = (self.addr(object.sections[t as usize].at) + at).wrapping_add(r.addend as u64);
-                if covered.binary_search(&new).is_ok() {
-                    continue;
-                }
-                // A personality or an LSDA (a field with a value or a relocation) needs an FDE
-                // with them: not written here.
-                let extra = entry[16..32].iter().any(|b| *b != 0) || list.iter().any(|q| q.at == r.at + 16 || q.at == r.at + 24);
-                match (plan.arch, extra) {
-                    (Arch::Aarch64, false) => match frames::compact_fde(&mut out.0, encoding, new, len) {
-                        Some(fde) => out.1.push(fde),
-                        None => missing += 1,
-                    },
-                    _ => missing += 1,
-                }
+                missing += covered.binary_search(&new).is_err() as usize;
             }
         }
         Ok(missing)
@@ -837,7 +823,7 @@ impl<'a> Link<'_, 'a, '_> {
                 tables.fdes.extend(records.iter().filter(|r| r.cie.is_some()).map(|r| s.at + r.start));
             }
         }
-        let no_dwarf = self.compact(&covered, &mut tables.synthetic)?;
+        let no_dwarf = self.compact(&covered)?;
 
         // What the host may look up: the defined global symbols that are entries (what a
         // cdylib exports, `link::entry`).
