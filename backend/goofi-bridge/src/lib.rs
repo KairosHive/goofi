@@ -1602,7 +1602,9 @@ fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Follow
             touched.dedup();
             let t = time.position();
             for name in touched {
-                let Some(expr) = held.get(&name) else { continue };
+                let Some(expr) = held.get_mut(&name) else { continue };
+                // A variable holds a value: an event its expression names reads at rest.
+                expr.spend();
                 let value = match expr.inputs() {
                     Ok(Some(goofi_core::node::mailbox::Inputs::Bare(frame))) => match (&evaluator, frame.as_functional()) {
                         (Some(ev), Some(_)) => goofi_core::node::at(&**ev, &frame, t, (0.0, 1.0)).map_err(|e| e.0),

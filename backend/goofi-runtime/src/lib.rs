@@ -31,8 +31,7 @@ pub use common::*;
 pub use library::{Library, Python};
 pub use host::{HostExecutor, NodeBuild};
 
-/// The pace of the paced duties: an executor's tick, a binding with no stream re-evaluated, a
-/// pulse lowered.
+/// The pace of the paced duties: an executor's tick, a binding with no stream re-evaluated.
 pub const TICK: Duration = Duration::from_millis(10);
 
 /// The scheduling namespace: a `common.*` param decides WHEN a node runs, so an arrival on it is
@@ -53,6 +52,8 @@ pub struct Desired {
     pub targets: Vec<Vec<(String, EventId)>>,
     /// The output slots armed for recording, by name, each with its arming's serial.
     pub record: Vec<(String, u64)>,
+    /// The params whose move asks for a run, by index: a signal node's, and empty elsewhere.
+    pub wakes: Vec<usize>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -133,7 +134,8 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
         .map(|o| goofi_transport::targets_of(view, uid, o.name, view.ringers(uid, o.name).into_iter().filter(|r| !rides(r))))
         .collect();
     let record = nv.recorded.iter().map(|o| (o.slot.clone(), o.serial)).collect();
-    Desired { consts, subs, targets, record }
+    let wakes = (0..decls.len()).filter(|i| nv.wakes.iter().any(|k| k.group == decls[*i].group && k.name == decls[*i].name)).collect();
+    Desired { consts, subs, targets, record, wakes }
 }
 
 /// What every runtime of one engine shares. An engine's own additions live beside it, in a
@@ -318,11 +320,13 @@ pub trait Executor {
     fn arrive(&mut self, inbox: usize, wire: usize, frame: &Data) -> bool;
     /// The wires into Array input `inbox` moved: the full set, as `(service, node.slot)`.
     fn rewire(&mut self, _inbox: usize, _wires: &[(ServiceName, String)]) {}
-    /// The live values moved. A param never asks for a run: `process` runs on the executor's
-    /// own cause — its clock, a slot's arrival, or a pulse.
+    /// The live values moved. A param asks for a run only where [`Executor::wakes`] names it:
+    /// `process` runs on the executor's own cause, its clock or a slot's arrival.
     fn params_changed(&mut self, _values: &[Param]) -> Ticked {
         Ticked::default()
     }
+    /// The params whose move, or whose pulse, asks for a run: the whole set, by index.
+    fn wakes(&mut self, _params: &[usize]) {}
     /// A computed binding on the whole of `param` evaluated to `frame`, read as a param beside;
     /// an engine that carries a frame per block takes it whole here. True asks for a re-plan.
     fn frame(&mut self, _param: usize, _frame: &Data) -> bool {
@@ -331,7 +335,8 @@ pub trait Executor {
     /// What a bare binding on the whole of `param` holds before this run: a functional, which an
     /// engine with a clock of its own reads at its own instants, or not one.
     fn functional(&mut self, _param: usize, _code: Option<&Arc<[u8]>>) {}
-    /// A pulse param was raised: by the op, or by its source's rising edge.
+    /// A pulse param was raised, by the op or by its source's rising edge: its cell reads 1 until
+    /// the run that reads it takes it.
     fn pulse(&mut self, _param: usize) -> Ticked {
         Ticked::default()
     }
@@ -514,12 +519,12 @@ pub fn spawn<E: Executor + 'static>(
                 retired: Vec::new(),
                 slots: Vec::new(),
                 binds: Vec::new(),
+                wakes: Vec::new(),
                 evaluated: IndexMap::new(),
                 errors: IndexMap::new(),
                 bad_inputs: IndexMap::new(),
                 fault: None,
                 stage: NodeStage::Setup,
-                pulsed: Vec::new(),
                 shared,
                 mail: thread_mail,
                 last_run: Instant::now(),
@@ -601,6 +606,8 @@ struct Runtime<E: Executor> {
     outs: Vec<Out_>,
     slots: Vec<SlotSub>,
     binds: Vec<Bind>,
+    /// The params whose move asks the executor for a run.
+    wakes: Vec<usize>,
     evaluated: IndexMap<ParamKey, Param>,
     errors: IndexMap<ParamKey, String>,
     /// Per Array inbox whose newest frame did not decode: why. Cleared by a frame that does.
@@ -608,8 +615,6 @@ struct Runtime<E: Executor> {
     /// The fault last reported: the executor's, else the first bad inbox, else the recording's.
     fault: Option<NodeFault>,
     stage: NodeStage,
-    /// The params a pulse raised, each lowered once a tick has passed since its raise.
-    pulsed: Vec<(usize, Instant)>,
     shared: Arc<Shared>,
     mail: Arc<Mutex<Mail>>,
     last_run: Instant,
@@ -638,14 +643,6 @@ impl<E: Executor> Runtime<E> {
             if halt.stopped() {
                 break;
             }
-            let params = &self.params;
-            self.pulsed.retain(|(i, raised)| {
-                let held = raised.elapsed() < TICK;
-                if !held {
-                    params[*i].store(0.0f64.to_bits(), Ordering::Relaxed);
-                }
-                held
-            });
             let mail = std::mem::take(&mut *self.mail.lock());
             if let Some(d) = mail.desired {
                 self.apply(d);
@@ -698,15 +695,10 @@ impl<E: Executor> Runtime<E> {
         }
     }
 
-    /// Park until something rings or a duty is due: the executor's run, or a raised pulse to
-    /// lower. With neither, park until a ring — the halt's included.
+    /// Park until something rings or the executor's run is due. With no run due, park until a
+    /// ring — the halt's included.
     fn park(&mut self) {
-        let own = self.pulsed.iter().map(|(_, raised)| *raised + TICK).min();
-        let due = match (self.exec.next_wake(self.last_run), own) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        match due {
+        match self.exec.next_wake(self.last_run) {
             None => {
                 self.listener.wait();
             }
@@ -718,6 +710,8 @@ impl<E: Executor> Runtime<E> {
 
     fn apply(&mut self, d: Desired) {
         self.consts = d.consts;
+        self.exec.wakes(&d.wakes);
+        self.wakes = d.wakes;
         let (slots, binds): (Vec<Sub>, Vec<Sub>) = d.subs.into_iter().partition(|s| matches!(s, Sub::Slot { .. }));
         self.apply_slots(slots);
         self.apply_bells(d.targets);
@@ -725,11 +719,9 @@ impl<E: Executor> Runtime<E> {
         self.apply_records(&d.record);
         // Every literal goes in first, then each binding writes what it owns over it: a whole
         // param, or one dimension of it, which leaves the literal in the dimensions nobody drives.
-        for (i, c) in self.consts.iter().enumerate() {
-            let raised = self.pulsed.iter().any(|(p, _)| *p == i);
-            if !raised {
-                store(&self.params, &self.decls, i, c);
-            }
+        // A pulse holds no literal: its cell is its reader's to lower.
+        for (i, c) in self.consts.iter().enumerate().filter(|(_, c)| !matches!(c, Param::Pulse)) {
+            store(&self.params, &self.decls, i, c);
         }
         let mut pass = Pass::default();
         for i in 0..self.binds.len() {
@@ -905,7 +897,8 @@ impl<E: Executor> Runtime<E> {
     /// The live values, and the executor told when they moved.
     fn sync(&mut self) {
         let values: Vec<Param> = self.consts.iter().enumerate().map(|(i, value)| {
-            let whole = self.binds.iter().find(|b| b.param == i && b.elem.is_none()).and_then(|b| self.evaluated.get(&b.key));
+            // A pulse's source is a gate, never its value.
+            let whole = self.binds.iter().find(|b| b.param == i && b.elem.is_none() && !matches!(value, Param::Pulse)).and_then(|b| self.evaluated.get(&b.key));
             let held = whole.unwrap_or(value).clone();
             // An element binding leaves its value in the cells, so a driven vector reads off them.
             if self.binds.iter().any(|b| b.param == i && b.elem.is_some()) {
@@ -956,10 +949,12 @@ impl<E: Executor> Runtime<E> {
             }
         }
         touched.dedup();
-        // A bare source moves on arrival; a computed one is read before the next run.
+        // A bare source moves on arrival, and so does a gate or the source of a param that runs
+        // the node; any other computed one is read before the next run.
         let mut pass = Pass::default();
         for i in touched {
-            if self.binds[i].expr.id.is_none() {
+            let param = self.binds[i].param;
+            if self.binds[i].expr.id.is_none() || matches!(self.consts[param], Param::Pulse) || self.wakes.contains(&param) {
                 self.evaluate(i, &mut pass);
             }
         }
@@ -1043,10 +1038,9 @@ impl<E: Executor> Runtime<E> {
         self.absorb(ticked);
     }
 
-    /// Raise a pulse param for one tick, and tell the executor.
+    /// Raise a pulse param, and tell the executor: the cell reads 1 until its one reader takes it.
     fn raise(&mut self, i: usize) {
         self.params[i].store(1.0f64.to_bits(), Ordering::Relaxed);
-        self.pulsed.push((i, Instant::now()));
         let ticked = self.exec.pulse(i);
         self.absorb(ticked);
     }
@@ -1062,14 +1056,24 @@ impl<E: Executor> Runtime<E> {
     }
 
     /// Read one binding now: a bare source as its frame, a computed one through the evaluator at
-    /// this instant, and a source with nothing arrived leaves the literal standing.
+    /// this instant, and a source with nothing arrived leaves the literal standing. An event is
+    /// a gate's to take; to a value it reads at rest.
     fn evaluate(&mut self, i: usize, pass: &mut Pass) {
+        let outcome = self.read(i);
+        self.land(i, outcome, pass);
+    }
+
+    /// What one binding reads now, as its target takes it.
+    fn read(&mut self, i: usize) -> Result<Option<Param>, String> {
         let target = self.target(i);
+        if !matches!(target, Param::Pulse) {
+            self.binds[i].expr.spend();
+        }
         let range = match &target {
             Param::Num { vmin, vmax, .. } => (*vmin, *vmax),
             _ => (0.0, 1.0),
         };
-        let outcome = match self.binds[i].expr.inputs() {
+        match self.binds[i].expr.inputs() {
             Err(e) => Err(e),
             Ok(None) => Ok(None),
             Ok(Some(Inputs::Bare(frame))) if frame.as_functional().is_none() => Ok(Some(goofi_core::control::read(&frame, &target))),
@@ -1082,7 +1086,8 @@ impl<E: Executor> Runtime<E> {
                         ev.eval(b.expr.id.expect("computed"), &EvalCtx { locals: &locals, t: self.time.position(), range, state: Some(&b.expr.state) }).map_err(|e| e.0)
                     }
                 };
-                let (param, whole) = (b.param, b.elem.is_none());
+                // A gate's level is the runtime's alone: the engine hears its rise as a pulse.
+                let (param, whole) = (b.param, b.elem.is_none() && !matches!(target, Param::Pulse));
                 evaluated.map(|frame| {
                     if whole && self.exec.frame(param, &frame) {
                         self.shared.ask_settle();
@@ -1090,8 +1095,7 @@ impl<E: Executor> Runtime<E> {
                     Some(goofi_core::control::read(&frame, &target))
                 })
             }
-        };
-        self.land(i, outcome, pass);
+        }
     }
 
     /// One binding's value into its atomic — the literal when nothing has arrived or it cannot be
@@ -1108,13 +1112,20 @@ impl<E: Executor> Runtime<E> {
         };
         let key = b.key.clone();
         // A source on a pulse is a gate: the RISE is the request, and an unevaluated pass keeps
-        // the edge memory.
+        // the edge memory. An event the gate read is taken by that read, and the memory the next
+        // rise is measured from is what the gate reads at rest: low where that cannot be read.
         if matches!(target, Param::Pulse) {
+            let spent = self.binds[i].expr.spend();
             if let Some(level) = value {
-                let was_high = self.evaluated.insert(key.clone(), level.clone()).and_then(|p| p.as_bool()).unwrap_or(false);
-                if !was_high && level.as_bool() == Some(true) {
+                let high = level.as_bool() == Some(true);
+                let was_high = self.evaluated.insert(key.clone(), level).and_then(|p| p.as_bool()).unwrap_or(false);
+                if high && !was_high {
                     self.raise(param);
                 }
+            }
+            if spent {
+                let rest = self.read(i).ok().flatten().filter(|level| scalar(level).is_finite());
+                self.evaluated.insert(key.clone(), rest.unwrap_or(Param::Bool { value: false }));
             }
             self.record_error(key, error, pass);
             return;

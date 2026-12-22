@@ -168,6 +168,15 @@ impl ParamDecl {
     }
 }
 
+/// The pulse params one `process` call reads true: `raised` for this call, and the ones `held`
+/// from the call before false again. What a callee that keeps its own params does at each call.
+pub fn raise(params: &mut ParamGroups, held: &mut Vec<(String, String)>, raised: Vec<(String, String)>) {
+    for ((group, name), value) in held.iter().map(|key| (key, false)).chain(raised.iter().map(|key| (key, true))) {
+        params.entry(group.clone()).or_default().insert(name.clone(), crate::Param::Bool { value });
+    }
+    *held = raised;
+}
+
 /// A param's place in a section of its group: the count a list section is repeated by, or a
 /// member of a section — of one `slot` of a list, where `base` is its name inside the section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

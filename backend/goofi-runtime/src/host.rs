@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use goofi_core::{Data, MetaValue, Param};
 use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeError, NodeResult, Outputs};
-use goofi_core::node::{NodeManifest, NodeStage, ParamDecl, ParamGroups, ParamKey, Params};
+use goofi_core::node::{NodeManifest, NodeStage, ParamDecl, ParamGroups, ParamKey, ParamSpec, Params};
 use indexmap::IndexMap;
 
 use crate::{Cx, Executor, Fault, Out, RunPolicy, Ticked, COMMON};
@@ -41,9 +41,12 @@ pub struct HostExecutor {
     node: Option<Box<dyn Node>>,
     /// The live value per declared param, as the runtime last gave them.
     values: Vec<Param>,
-    /// The same values as the node reads them, with the options a refresh re-enumerated.
+    /// The same values as the node reads them, with the options a refresh re-enumerated. A pulse
+    /// reads false, and true in the one `process` that takes its raised cell.
     effective: ParamGroups,
     policy: RunPolicy,
+    /// The params whose move, or whose pulse, asks for a run.
+    wakes: Vec<usize>,
     /// Something asked this node to run and it has not run since.
     trigger_pending: bool,
     last_run: Option<Instant>,
@@ -73,7 +76,8 @@ impl HostExecutor {
         let values: Vec<Param> = decls.iter().map(|d| crate::param_of(params, d)).collect();
         let mut effective = ParamGroups::new();
         for (d, v) in decls.iter().zip(&values) {
-            effective.entry(d.group.to_string()).or_default().insert(d.name.to_string(), v.clone());
+            let read = if matches!(d.spec, ParamSpec::Pulse) { Param::Bool { value: false } } else { v.clone() };
+            effective.entry(d.group.to_string()).or_default().insert(d.name.to_string(), read);
         }
         let (node, fault) = match guard(|| build(&effective)) {
             Ok(node) => (Some(node), None),
@@ -86,6 +90,7 @@ impl HostExecutor {
             values,
             policy: RunPolicy::from_params(&effective),
             effective,
+            wakes: Vec::new(),
             trigger_pending: false,
             last_run: None,
             inputs: manifest.inputs.iter().filter(|s| !s.multi).map(|s| (s.name, None)).collect(),
@@ -134,7 +139,7 @@ impl HostExecutor {
             }
             for (name, value) in entries {
                 // A pulse is a request, so there is no value to replay and nothing it ever changed.
-                if matches!(value, Param::Pulse) {
+                if self.decls.iter().any(|d| d.group == group && d.name == name && matches!(d.spec, ParamSpec::Pulse)) {
                     continue;
                 }
                 let key = ParamKey::new(group.as_str(), name.as_str());
@@ -204,11 +209,29 @@ impl HostExecutor {
         if inputs.is_empty() { MetaValue::Null } else { MetaValue::Map(inputs) }
     }
 
+    /// Every pulse param as this run reads it: with `take`, true where its cell was raised, which
+    /// lowers the cell; without, false again.
+    fn pulses(&mut self, cells: &[std::sync::atomic::AtomicU64], take: bool) {
+        for (i, d) in self.decls.iter().enumerate().filter(|(_, d)| matches!(d.spec, ParamSpec::Pulse)) {
+            let value = take && cells.get(i).is_some_and(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) != 0);
+            if let Some(read) = self.effective.get_mut(d.group).and_then(|g| g.get_mut(d.name)) {
+                *read = Param::Bool { value };
+            }
+        }
+    }
+
     fn process(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Option<f64> {
         if let Some(slot) = self.missing_required() {
             self.fault = Some(Fault::Process(format!("required input slot `{slot}` has no data")));
             return None;
         }
+        self.pulses(cx.params, true);
+        let ufreq = self.process_taken(cx, publish);
+        self.pulses(cx.params, false);
+        ufreq
+    }
+
+    fn process_taken(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Option<f64> {
         self.ctx.take_cleared_inputs();
         self.ctx.now = cx.now;
         let multis = self.materialize_multis();
@@ -323,6 +346,7 @@ impl Executor for HostExecutor {
             if self.values.get(i) == Some(value) {
                 continue;
             }
+            self.trigger_pending |= self.wakes.contains(&i);
             self.effective.entry(d.group.to_string()).or_default().insert(d.name.to_string(), value.clone());
             if d.group == COMMON {
                 repace = true;
@@ -348,6 +372,12 @@ impl Executor for HostExecutor {
         ticked
     }
 
+    fn wakes(&mut self, params: &[usize]) {
+        self.wakes = params.to_vec();
+    }
+
+    /// The hook hears a pulse now; `process` reads it true at its next run, which the pulse asks
+    /// for where the param runs the node.
     fn pulse(&mut self, param: usize) -> Ticked {
         let mut ticked = Ticked::default();
         let Some(d) = self.decls.get(param) else { return ticked };
@@ -356,6 +386,7 @@ impl Executor for HostExecutor {
             self.trigger_pending = true;
             return ticked;
         }
+        self.trigger_pending |= self.wakes.contains(&param);
         if self.ensure_initialized() {
             let params = Params::new(&self.effective);
             let node = self.node.as_mut().expect("initialized");

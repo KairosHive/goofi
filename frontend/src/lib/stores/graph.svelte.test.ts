@@ -350,7 +350,7 @@ describe('the expression catalogue — what nd() and sm() can name', () => {
 		expect(own.fields).not.toContain('a-1');
 		const [sweep] = liveCatalogue(g).machines;
 		expect(sweep.name).toBe('sweep');
-		expect(sweep.entries).toEqual(['walker_state', 'walker_progress', 'walker_gain']);
+		expect(sweep.entries).toEqual(['walker_state', 'walker_progress', 'walker_trigger', 'walker_gain']);
 
 		// Before its `state` variable has a frame, a playhead is in the state it starts in.
 		expect(stateOf(m, 'p-1')).toBe('s-1');

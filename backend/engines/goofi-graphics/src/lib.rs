@@ -190,7 +190,7 @@ impl GraphicsEngine {
                 let (interpreter, source) = (interpreter.clone(), source.clone());
                 Box::new(move |_| {
                     let child = goofi_runtime::python::subproc::subproc_in(hub, interpreter, source, env);
-                    Box::new(goofi_runtime::python::subproc::RemoteNode::new(child, goofi_runtime::loaded::in_slots(manifest)))
+                    Box::new(goofi_runtime::python::subproc::RemoteNode::new(child, goofi_runtime::loaded::in_slots(manifest), goofi_runtime::loaded::pulses(manifest)))
                 })
             }
             scan::Runs::Rust(factory) => {

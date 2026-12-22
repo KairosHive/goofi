@@ -1017,12 +1017,13 @@ unsafe fn run_stage(stage: &Stage, slot: &mut Slot, arena: Arena, n: u64, epoch:
     take_blocks(&mut slot.blocks, stage, arena);
     for src in stage.params.iter().chain(&stage.ins) {
         match src {
-            Source::Scalar { at, param, step } => {
+            Source::Scalar { at, param, step, pulse } => {
                 let region = carve(arena, &[(*at, BLOCK)]).take(0);
                 if slot.ramps[*param].fill(n, region) {
                     continue;
                 }
-                let v = f64::from_bits(slot.params[*param].load(Ordering::Relaxed)) as f32;
+                let cell = &slot.params[*param];
+                let v = f64::from_bits(if *pulse { cell.swap(0, Ordering::Relaxed) } else { cell.load(Ordering::Relaxed) }) as f32;
                 if region[0] != v || region[BLOCK - 1] != v {
                     glide(region, v, *step);
                 }

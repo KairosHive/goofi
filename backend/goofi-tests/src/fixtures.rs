@@ -51,6 +51,7 @@ pub fn register(g: &mut Graph) {
     add(g, manifest("_TestSetupFail", "setup always errors, so process never runs", &[], OUT_ARRAY, NO_PARAMS, true), || Box::new(SetupFail));
     add(g, manifest("_TestCounter", "emits its own run count", IN_ARRAY, OUT_ARRAY, NO_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestResettable", "counts up, and starts over on a pulse", &[], OUT_ARRAY, RESETTABLE_PARAMS, true), || Box::new(Counter::default()));
+    add(g, manifest("_TestPulsed", "emits its run count and how many of those runs read its pulse true", &[], OUT_ARRAY, PULSED_PARAMS, false), || Box::new(Pulsed::default()));
     add(g, manifest("_TestRequired", "refuses to run without its input", IN_REQUIRED, OUT_ARRAY, NO_PARAMS, false), || Box::new(RequiredCounter::default()));
     add(g, manifest("_TestBus", "three inputs and three outputs, for a layout to wire by slot", IN_BUS, OUT_BUS, NO_PARAMS, false), || Box::new(Sink));
     add(g, manifest("_TestPicker", "a refreshable device list", &[], &[], PICKER_PARAMS, false), || Box::new(Picker));
@@ -335,6 +336,27 @@ impl Node for Counter {
 }
 
 static RESETTABLE_PARAMS: &[ParamDecl] = &[ParamDecl { doc: Some("Start the count over."), ..ParamDecl::new("count", "reset", ParamSpec::Pulse) }];
+
+/// Emits how many times it has run, and in how many of those runs its pulse read true: a pulse
+/// is one run long, and a run is something only its cause asks for.
+#[derive(Default)]
+struct Pulsed {
+    runs: u64,
+    highs: u64,
+}
+impl Node for Pulsed {
+    fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
+        self.runs += 1;
+        self.highs += u64::from(p.bool("gate", "fire") == Some(true));
+        o.set("out", Data::numbers([self.runs as f64, self.highs as f64]));
+        Ok(())
+    }
+}
+
+static PULSED_PARAMS: &[ParamDecl] = &[
+    ParamDecl::new("gate", "fire", ParamSpec::Pulse),
+    ParamDecl::new("gate", "level", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain }),
+];
 
 /// The same, but its input is REQUIRED.
 #[derive(Default)]

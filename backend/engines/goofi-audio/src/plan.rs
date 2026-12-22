@@ -29,8 +29,9 @@ pub enum Source {
     /// one rule for a narrower part.
     Sum { at: Region, channels: u16, parts: Vec<(Region, u16)> },
     /// A scalar-sourced param: its own one-channel region, glided to where its atomic moves. A
-    /// `step` kind — a pulse, a bool, an int — lands on the block's last sample instead.
-    Scalar { at: Region, param: usize, step: bool },
+    /// `step` kind — a pulse, a bool, an int — lands on the block's last sample instead. A `pulse`
+    /// is taken as it is read: raised, its scalar is 1 for this one block.
+    Scalar { at: Region, param: usize, step: bool, pulse: bool },
     /// A computed param: the worker's last `[C, BLOCK]` result, copied in as it lands and held;
     /// a shorter result glides to its value, or steps as a scalar would.
     Block { at: Region, channels: u16, param: usize, step: bool },
@@ -162,7 +163,8 @@ pub fn compile(
             let bound = nv.bindings.iter().find(|b| b.key.group == d.group && b.key.name == d.name);
             if let Some(b) = bound.filter(|b| is_edge(b, all)) {
                 refs.insert((*uid, i), b.vars[0].wire().expect("an edge"));
-            } else if bound.is_some_and(|b| b.live && b.id.is_some()) {
+            } else if bound.is_some_and(|b| b.live && b.id.is_some()) && !matches!(d.spec, ParamSpec::Pulse) {
+                // A pulse's source is a gate the runtime reads: its rise raises the scalar.
                 computed.insert((*uid, i));
             }
         }
@@ -249,7 +251,7 @@ pub fn compile(
                 Some(None) => Source::Silence,
                 None => match (block_width(*uid, i), steps(&inst.manifest.params[i].spec)) {
                     (Some(channels), step) => Source::Block { at: alloc(channels, &mut plan.arena_len), channels, param: i, step },
-                    (None, step) => Source::Scalar { at: alloc(1, &mut plan.arena_len), param: i, step },
+                    (None, step) => Source::Scalar { at: alloc(1, &mut plan.arena_len), param: i, step, pulse: matches!(inst.manifest.params[i].spec, ParamSpec::Pulse) },
                 },
             })
             .collect();

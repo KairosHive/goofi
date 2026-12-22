@@ -28,7 +28,7 @@ pub fn factory(
     let factory: goofi_sdk::node::NodeFactory = Box::new(move |_p| match tier.get() {
         #[cfg(feature = "embed")]
         goofi_core::node::Isolation::InProcess => crate::python::inproc::build_routed(&source, in_slots.clone(), out_slots.clone(), tier),
-        _ => Box::new(crate::python::subproc::RemoteNode::new(crate::python::subproc::subproc_in(hub.clone(), &interpreter, &source, Vec::new()), in_slots.clone()))
+        _ => Box::new(crate::python::subproc::RemoteNode::new(crate::python::subproc::subproc_in(hub.clone(), &interpreter, &source, Vec::new()), in_slots.clone(), crate::loaded::pulses(manifest)))
             as Box<dyn goofi_sdk::node::Node>,
     });
     (factory, tier)

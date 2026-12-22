@@ -334,6 +334,54 @@ fn a_busy_node_never_holds_up_the_control_plane_and_never_wedges_the_exit() {
 }
 
 #[test]
+fn a_pulse_reads_true_in_one_run_and_a_param_runs_its_node_only_where_it_is_told_to() {
+    // A pulse is a level one run long: the run that takes it reads it true, the next reads it
+    // false. A run is asked for by `common.trigger`, and by a param only with its `trigger` on.
+    let g = Goofi::new();
+    let n = g.add("_TestPulsed");
+    let probe = g.probe(n, "out");
+    let edit = |param: &str, fields: serde_json::Value| {
+        let mut payload = j!({ "node": hex(n), "param": param });
+        payload.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        g.call("node param edit", payload)
+    };
+    let fire = |param: &str| g.call("node param request", j!({ "node": hex(n), "param": param, "request": "pulse" }));
+    let counts = |runs: f32, highs: f32| g.until(&format!("run {runs} with {highs} high"), |_| probe.latest().filter(|d| f32s(d) == [runs, highs]));
+
+    // The pulse alone runs nothing and waits; the run that comes reads it true, once.
+    fire("gate/fire");
+    fire("common/trigger");
+    counts(1.0, 1.0);
+    fire("common/trigger");
+    counts(2.0, 1.0);
+
+    // A param edit runs nothing, and `trigger` given alone moves no value: the third run is the
+    // first move of the param after it was told to run the node.
+    edit("gate/level", j!({ "value": 0.25 }));
+    edit("gate/level", j!({ "trigger": true }));
+    assert_eq!(g.doc()["nodes"][hex(n)]["params"]["gate"]["level"]["trigger"], j!(true));
+    edit("gate/level", j!({ "value": 0.5 }));
+    counts(3.0, 1.0);
+    // A pulse told to run the node is read by the run it asks for.
+    edit("gate/fire", j!({ "trigger": true }));
+    fire("gate/fire");
+    counts(4.0, 2.0);
+    // Turned off, the record is gone and the param is a value again.
+    edit("gate/level", j!({ "trigger": false }));
+    assert!(g.doc()["nodes"][hex(n)]["params"]["gate"]["level"]["trigger"].is_null(), "{}", g.doc()["nodes"][hex(n)]["params"]);
+    edit("gate/level", j!({ "value": 0.75 }));
+    fire("gate/fire");
+    counts(5.0, 3.0);
+    let why = g.refuse("node param edit", j!({ "node": hex(n), "param": "gate/level", "trigger": "yes" }));
+    assert!(why.contains("expected a boolean"), "{why}");
+    // A value given beside the flag is the source from here on, as a value given alone is.
+    edit("gate/level", j!({ "expression": "0.25" }));
+    edit("gate/level", j!({ "value": 0.5, "trigger": true }));
+    let held = g.doc()["nodes"][hex(n)]["params"]["gate"]["level"].clone();
+    assert_eq!((&held["mode"], &held["trigger"]), (&j!("constant"), &j!(true)), "{held}");
+}
+
+#[test]
 fn a_pulse_fires_from_the_op_and_from_a_rising_edge_and_holds_no_value() {
     // A pulse is a REQUEST: the op makes it once, a source makes it on every rising edge, and
     // neither leaves a value behind.

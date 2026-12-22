@@ -18,6 +18,7 @@
 		TextInput,
 		Button,
 		Icon,
+		IconButton,
 		Segmented,
 		ContextMenu
 	} from '$lib/ui';
@@ -51,6 +52,7 @@
 		onRefresh,
 		onPulse,
 		onReset,
+		triggers = false,
 		refreshing = false,
 		selfName,
 		machine,
@@ -83,6 +85,8 @@
 		/** Put the value back where it started: what the `r` key asks for. */
 		onReset?: () => void;
 		refreshing?: boolean;
+		/** The row's node runs when something asks it to, so the foot offers this param as a cause. */
+		triggers?: boolean;
 		/** The node's display name, handed to the expression editor as `me`. */
 		selfName?: string;
 		/** The machine whose setting this row is: its expression reads the machine's own scope. */
@@ -150,6 +154,9 @@
 	const options = $derived(descriptor?.type === 'string' ? (descriptor.options ?? []) : []);
 
 	const driven = $derived(descriptor !== undefined && descriptor.mode !== 'constant');
+	/** Whether a move of the param runs its node, and what a move of it is called. */
+	const runs = $derived(descriptor?.trigger === true);
+	const moves = $derived(descriptor?.type === 'pulse' ? 'fires' : 'moves');
 
 	const MODE_TITLE: Record<ParamMode, string> = {
 		constant: 'a value set here by hand, unchanging until you edit it',
@@ -504,6 +511,11 @@
 				aria-label={`${paramName} source`}
 				data-testid="param-mode"
 			/>
+			{#if triggers}
+				<span class="pf-runs" style={runs ? '--panelty-text: var(--accent)' : undefined}><IconButton variant="ghost" size="sm" aria-pressed={runs} data-testid="param-trigger"
+					label={runs ? `The node runs each time ${paramName} ${moves}. Press to stop that` : `Run the node each time ${paramName} ${moves}`}
+					onclick={() => onSetSource?.({ trigger: !runs })}><Icon name="play" /></IconButton></span>
+			{/if}
 			{#if num}
 				<MidiLearn label={paramName} target={`param:${learnId}`}
 					onLearn={(reference, index) => onSetSource?.({ expression: `${reference}[${index}]` })} />
@@ -530,6 +542,10 @@
 {/snippet}
 
 <style>
+	/* The run switch's ink while it is on, through the button's colour hook. */
+	.pf-runs {
+		display: inline-flex;
+	}
 	.pf-param {
 		position: relative;
 		display: flex;

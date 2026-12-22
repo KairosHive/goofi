@@ -8,7 +8,11 @@ export type Literal = number | string | boolean | Literal[];
 export type Face = "plain" | "color" | "envelope";
 export type Widget = "colormap";
 export type Mode = "constant" | "expression";
-export type ParamEntry = { value?: Literal, mode?: Mode, expression?: string, };
+export type ParamEntry = { value?: Literal, mode?: Mode, expression?: string, 
+/**
+ * Whether a move of the param runs its node; absent is no.
+ */
+trigger?: boolean, };
 export type VideoQuality = "small" | "high" | "very_high";
 export type RecordedOutput = { slot: string, quality: VideoQuality, };
 export type NodeRecord = { type: string, name: string, pos: [number, number], 

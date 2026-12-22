@@ -134,6 +134,8 @@ pub struct NodeView<'a> {
     pub manifest: &'static NodeManifest,
     pub params: &'a ParamGroups,
     pub bindings: Vec<BindingView<'a>>,
+    /// The params whose move runs the node.
+    pub wakes: Vec<&'a ParamKey>,
     /// The output slots armed for recording.
     pub recorded: &'a [RecordedOutput],
     /// The output slots a reducer watches: each rings the slot's view door once its frame is out.

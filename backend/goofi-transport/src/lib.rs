@@ -67,7 +67,7 @@ impl Hub {
     }
 
     /// The one publisher of a slot. `held` keeps the newest payload for a subscriber that comes
-    /// late, which a variable wants and a node's output never does.
+    /// late (an event, at rest), which a variable wants and a node's output never does.
     pub fn publisher(&self, name: &str, held: bool) -> Publisher {
         let cell = Self::entry(&self.slots, name, slot::Cell::default);
         cell.held.store(held, Ordering::Relaxed);

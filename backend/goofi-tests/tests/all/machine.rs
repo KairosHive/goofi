@@ -115,7 +115,7 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     }
 
     // The first state made is where the machine's playhead starts. A playhead is a variable group:
-    // the machine's two elements and one entry per attribute, born at the start state's values.
+    // the machine's own elements and one entry per attribute, born at the start state's values.
     assert_eq!(named(&g)["seq"]["playheads"]["playhead0"]["start"], j!("A"));
     write("machine playhead edit", j!({ "machine": "seq", "name": "playhead0", "to": "head", "color": "#f00" }));
     at_rest_in(&g, "seq.head", "A");
@@ -402,6 +402,71 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
     assert_eq!((&m["states"]["h"]["exit_values"], &m["transitions"][hx.as_str().unwrap()]["values"], &m["transitions"][hh.as_str().unwrap()]["values"]), (&j!({}), &j!({}), &j!({})), "{m}");
 }
 
+#[test]
+fn a_playhead_s_trigger_fires_a_pulse_param_once_each_time_its_state_plays() {
+    // A trigger is an instant. The gate of a pulse param reads it once as the state's name, a
+    // second play of the same state is one more, and the store holds no value for it.
+    let g = Goofi::new();
+    g.graph().set_evaluator(Arc::new(PyExprEvaluator::new().unwrap()));
+    g.call("machine add", j!({ "name": "drum" }));
+    for name in ["kick", "snare"] {
+        g.call("machine state add", j!({ "machine": "drum", "name": name, "pos": [0.0, 0.0] }));
+        g.call("machine state edit", j!({ "machine": "drum", "name": name, "interval": -1.0 }));
+    }
+    at_rest_in(&g, "drum.playhead0", "kick");
+    // A node that runs on its pulse, the pulse on `expression`. A level beside it runs the node
+    // once as its sources land, so the gate is in place before the first jump. The play that put
+    // the playhead in `kick` is past: a source made after an event reads it at rest, as the level
+    // does, and does not hear it.
+    let hears = |expression: &str| {
+        let n = g.add("_TestPulsed");
+        let probe = g.probe(n, "out");
+        g.call("node param edit", j!({ "node": hex(n), "param": "gate/fire", "expression": expression, "trigger": true }));
+        g.call("node param edit", j!({ "node": hex(n), "param": "gate/level", "expression": "sm('drum').playhead0_trigger == ''", "trigger": true }));
+        g.until("the node to hold its sources", |_| probe.latest().filter(|d| f32s(d) == [1.0, 0.0]));
+        probe
+    };
+    let every = hears("sm('drum').playhead0_trigger");
+    let snare = hears("sm('drum').playhead0_trigger == 'snare'");
+    // A level beside the event: the gate rises with the state, and the level is what it remembers
+    // once the event is taken.
+    let level = hears("sm('drum').playhead0_trigger == 'snare' or sm('drum').playhead0_state == 'snare'");
+    // A gate that cannot be read at rest holds low there, and rises with each event it can read.
+    let first = hears("sm('drum').playhead0_trigger[0] == 's'");
+    // A variable holds a value: one that follows the trigger reads it at rest, and relays nothing.
+    g.call("variable entry add", j!({ "name": "desk.hit", "value": "" }));
+    g.call("variable entry edit", j!({ "name": "desk.hit", "expression": "sm('drum').playhead0_trigger" }));
+    let relay = hears("vars.desk.hit");
+    let heard = |what: &str, gate: &goofi_tests::OutputProbe, runs: f32| g.until(&format!("{what} to have run {runs} times"), |_| gate.latest().filter(|d| f32s(d) == [runs, runs - 1.0]));
+    let silent = |gate: &goofi_tests::OutputProbe, runs: f32| g.stays(|_| gate.latest().is_some_and(|d| f32s(&d) == [runs, runs - 1.0]));
+    // A wire holds the newest frame alone, so each gate is waited for on each play it hears.
+    let jump = |state: &str, runs: f32| {
+        g.call("machine jump", j!({ "machine": "drum", "playhead": "playhead0", "state": state }));
+        heard("the gate on every play", &every, runs);
+    };
+    jump("snare", 2.0);
+    for gate in [&snare, &level, &first] {
+        heard("a gate on the snare", gate, 2.0);
+    }
+    assert_eq!(g.variable("drum.playhead0_trigger"), j!(""), "an event holds no value");
+    // A jump to the state it is in plays the state again: one more fire, and no rise of a level
+    // that is high already.
+    jump("snare", 3.0);
+    for gate in [&snare, &first] {
+        heard("a gate on the snare", gate, 3.0);
+    }
+    assert!(silent(&level, 2.0), "an event under a level that is high is no rise");
+    // The play of `kick` fires the one and not the others: their next run is the next snare's.
+    jump("kick", 4.0);
+    jump("snare", 5.0);
+    for gate in [&snare, &first] {
+        heard("a gate on the snare", gate, 4.0);
+    }
+    assert!(silent(&relay, 1.0), "a variable is no relay of an event");
+    let why = g.refuse("machine attribute add", j!({ "machine": "drum", "name": "trigger", "value": 0.0 }));
+    assert!(why.contains("the machine's own"), "{why}");
+}
+
 /// A stepper's model written by hand: each record's key is its name too.
 fn stepped(mut model: Value) -> IndexMap<String, goofi_graph::machine::Machine> {
     for (id, m) in model.as_object_mut().unwrap() {
@@ -453,8 +518,31 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     let dense: Vec<f64> = (0..=2002).map(|i| i as f64 * period / 2.0).collect();
     let sparse: Vec<f64> = (0..=2002).filter(|i| i % 73 == 0 || *i == 2002).map(|i| i as f64 * period / 2.0).collect();
     let (d, s) = (run(&dense), run(&sparse));
-    assert_eq!(d.last(), s.last(), "the same instant reached by 2002 steps and by 29 says the same");
-    assert_eq!(run(&[0.0, dense[2002]]).last(), d.last(), "or by one");
+    // What holds at the instant is the same however it was reached. The trigger is the one write
+    // that holds nothing: it says a state played since the last look, so it is read by the looks.
+    let held = |writes: &[Vec<(String, Data)>]| -> Vec<(String, Data)> { writes.last().unwrap().iter().filter(|(n, _)| n != "pp.p_trigger").cloned().collect() };
+    assert_eq!(held(&d), held(&s), "the same instant reached by 2002 steps and by 29 says the same");
+    assert_eq!(held(&run(&[0.0, dense[2002]])), held(&d), "or by one");
+    // A look that a play fell in carries one event, named by the state that plays last in it and
+    // written after the state; a look with no play carries the rest value.
+    let plays = |writes: &[Vec<(String, Data)>]| -> Vec<String> { writes.iter().map(|w| written(w, "pp.p_trigger")).filter(|t| t.is_event()).map(|t| goofi_tests::text(t).unwrap().to_string()).collect() };
+    let dense_plays = plays(&d);
+    assert_eq!(dense_plays.len(), 501, "the birth and the 500 arrivals, each on its own look");
+    assert!(dense_plays.iter().enumerate().all(|(i, state)| state == ["A", "B"][i % 2]), "{dense_plays:?}");
+    assert_eq!(plays(&s).len(), 29, "every sparse look holds a play, and says so once");
+    assert_eq!((d[1].last().unwrap().0.as_str(), goofi_tests::text(written(&d[1], "pp.p_trigger"))), ("pp.p_trigger", Some("")), "at rest, and last");
+    // A state played and left in one look is the one the event names: the playhead's own `state`
+    // is by then where it flies to.
+    let quick = stepped(j!({ "q": {
+        "attributes": {},
+        "states": { "A": { "values": {}, "interval": 0.0, "mode": "sequence" }, "B": { "values": {}, "interval": 0.0, "mode": "sequence" } },
+        "transitions": { "ab": { "from": "A", "to": "B", "duration": 1.0 }, "ba": { "from": "B", "to": "A", "duration": 1.0 } },
+        "playheads": { "p": { "start": "A" } }
+    } }));
+    let mut m = Machines::default();
+    m.configure(quick, Default::default(), Some(ev.clone()));
+    let named: Vec<String> = [0.0, 1.0, 2.0].iter().map(|t| goofi_tests::text(written(&m.advance(*t, &none), "q.p_trigger")).unwrap().to_string()).collect();
+    assert_eq!(named, ["A", "B", "A"]);
     // Deadlines compose from deadlines: born at 0, each hop dwells a period from its arrival and
     // lands a period after it leaves, so the 500th arrival is that chain of additions and nothing
     // of the grid it was looked at on. The write rides the f32 carrier.

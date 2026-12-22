@@ -464,7 +464,8 @@ export class GraphStore {
 						param: `${group}/${base}_${to}`,
 						value: d.value,
 						expression: d.expression ?? '',
-						mode: d.mode ?? 'constant'
+						mode: d.mode ?? 'constant',
+						trigger: d.trigger === true
 					}
 				});
 			});
@@ -660,7 +661,7 @@ export class GraphStore {
 		this._refreshing = rest;
 	}
 
-	/** Edit a param's source record: any subset of mode and expression. A text
+	/** Edit a param's source record: any subset of mode, expression and trigger. A text
 	 * given implies its mode; an empty text clears it. The manager's rules are the op's. */
 	async setSource(node: string, group: string, name: string, source: SourcePatch): Promise<void> {
 		await this._paramCall('node param edit', node, group, name, { ...source });
@@ -671,7 +672,8 @@ export class GraphStore {
 		await this._paramCall('node param edit', node, group, name, {
 			mode: zero.mode ?? 'constant',
 			value: zero.value,
-			expression: zero.expression ?? ''
+			expression: zero.expression ?? '',
+			trigger: false
 		});
 	}
 

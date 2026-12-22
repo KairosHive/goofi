@@ -270,7 +270,7 @@ pub fn param_from_json(existing: &Param, v: &serde_json::Value) -> Result<Param,
 }
 
 impl Graph {
-    /// Apply the one params bag, `{group: {param: value | {value, expression, mode}}}`, typed
+    /// Apply the one params bag, `{group: {param: value | {value, expression, mode, trigger}}}`, typed
     /// against the params the node holds NOW. A literal lands before a source on the same param:
     /// a literal write switches the mode to constant, which the source then says over it.
     pub fn apply_params(&mut self, uid: Uid, params: &serde_json::Value) -> Result<(), String> {
@@ -295,7 +295,9 @@ impl Graph {
                 // takes its own, and the whole param steps back to its literal with the list retained.
                 if let Some(items) = element_expressions(&existing, name, spec) {
                     let mut element_spec = spec.clone();
-                    element_spec.as_object_mut().expect("a list expression spec").shift_remove("value");
+                    let fields = element_spec.as_object_mut().expect("a list expression spec");
+                    fields.shift_remove("value");
+                    fields.shift_remove("trigger");
                     for (k, item) in items.iter().enumerate() {
                         let element = format!("{name}[{k}]");
                         let cur = self.param_source(uid, group, &element).map(|s| s.state);
@@ -381,6 +383,7 @@ const PULSE_HOLDS_NO_VALUE: &str =
 
 /// One `params.<group>.<name>` entry: a bare literal, or an object (no param type is one). A text
 /// given names its mode unless one is said; a mode or a trigger alone edits what is retained.
+/// `trigger` says whether a move of the param runs its node.
 fn param_change(
     existing: &Param,
     cur: Option<SourceState>,
@@ -393,8 +396,8 @@ fn param_change(
         }
         return Ok((Some(coerced_value(existing, spec)?), None));
     };
-    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "value" | "expression" | "mode")) {
-        return Err(format!("unknown field `{k}` — value, expression, mode"));
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "value" | "expression" | "mode" | "trigger")) {
+        return Err(format!("unknown field `{k}` — value, expression, mode, trigger"));
     }
     let field = |k: &str| o.get(k).filter(|v| !v.is_null());
     if pulse && field("value").is_some() {
@@ -414,7 +417,8 @@ fn param_change(
                 .ok_or_else(|| format!("mode is `constant` or `expression`, not {v}"))
         })
         .transpose()?;
-    if expression.is_none() && mode.is_none() {
+    let trigger = field("trigger").map(|v| v.as_bool().ok_or_else(|| format!("trigger is true or false, not {v}"))).transpose()?;
+    if expression.is_none() && mode.is_none() && trigger.is_none() {
         return Ok((value, None));
     }
     let cur = cur.unwrap_or_default();
@@ -422,9 +426,11 @@ fn param_change(
         (Some(m), _) => m,
         (None, Some("")) => Mode::Constant,
         (None, Some(_)) => Mode::Expression,
+        // A value given is the source from here on, as it is with no source field beside it.
+        (None, None) if value.is_some() => Mode::Constant,
         (None, None) => cur.mode,
     };
-    let state = SourceState { mode, expression: expression.unwrap_or(cur.expression) };
+    let state = SourceState { mode, expression: expression.unwrap_or(cur.expression), trigger: trigger.unwrap_or(cur.trigger) };
     if state.mode == Mode::Expression && state.expression.is_empty() {
         return Err("mode `expression` with no expression to evaluate".to_string());
     }
@@ -440,17 +446,18 @@ pub enum Mode {
     Expression,
 }
 
-/// A param's authored source: the mode, and the expression it retains whatever the mode. Nothing
-/// retained and a constant mode is no record.
+/// A param's authored source: the mode, the expression it retains whatever the mode, and whether
+/// a move of the param runs its node. Nothing retained, a constant mode and no trigger is no record.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceState {
     pub mode: Mode,
     pub expression: String,
+    pub trigger: bool,
 }
 
 impl SourceState {
     pub fn is_empty(&self) -> bool {
-        self.mode == Mode::Constant && self.expression.is_empty()
+        self.mode == Mode::Constant && self.expression.is_empty() && !self.trigger
     }
 }
 
@@ -864,7 +871,7 @@ impl Graph {
             }
         }
         for (name, expression) in wanted {
-            let state = SourceState { mode: Mode::Expression, expression };
+            let state = SourceState { mode: Mode::Expression, expression, trigger: false };
             let prior = self.runtime.variable_binds.shift_remove(&name).unwrap_or_else(|| Binding::fresh(state.clone()));
             let derived = self.derive(Uid::VARIABLES, &ParamKey::new("variables", &name), &state);
             let (id, error) = self.compiled(&prior, state.mode, &derived);
@@ -1007,7 +1014,7 @@ impl Graph {
     }
 
     /// Hold every owned group in step with what steps on the clock: one group per machine, under
-    /// its name, with the machine's two elements and one entry per attribute for each playhead;
+    /// its name, with the machine's own elements and one entry per attribute for each playhead;
     /// one per track, under its name, with what the track holds; nothing else.
     fn sync_owned(&mut self) {
         use goofi_core::variables::{Group, Owner};
@@ -1879,6 +1886,7 @@ impl Graph {
                 let state = SourceState {
                     mode: if enabled { Mode::Expression } else { Mode::Constant },
                     expression: e.source.to_string(),
+                    trigger: false,
                 };
                 let _ = self.set_source(uid, group, name, state);
             }
@@ -2781,14 +2789,19 @@ impl Graph {
         if goofi_core::node::param_dim(&self.typed(leaf), group, name).is_none() {
             return Err(format!("no such param `{group}/{name}`"));
         }
+        // A run is a signal node's to be asked for, and a whole param's to ask.
+        if state.trigger && (leaf.engine != "signal" || goofi_core::node::element(name).1.is_some()) {
+            return Err(format!("`trigger` is for a whole param of a signal node, not `{group}/{name}`"));
+        }
         if self.leaf(uid).and_then(|e| e.sources.get(&key)) != Some(&state) {
             if let Some(e) = self.leaf_mut(uid) {
                 e.sources.insert(key.clone(), state);
             }
         }
         // Derived at once, so a bind error rides the record rather than refusing; the settle
-        // derives it again against what the batch left.
-        self.derive_one(uid, &key, &[]);
+        // derives it again against what the batch left, and finds nothing moved: the mark is
+        // made here, or a producer never learns of the reader it now rings.
+        self.runtime.marks.ringers |= self.derive_one(uid, &key, &[]);
         Ok(())
     }
 
@@ -2922,7 +2935,7 @@ impl Graph {
         }
         let key = format!("{machine}.{field}");
         if !store.contains(&key) {
-            return Err(format!("machine `{machine}` has no `{field}`: a playhead's `<playhead>_state`, `<playhead>_progress` or `<playhead>_<attribute>`"));
+            return Err(format!("machine `{machine}` has no `{field}`: a playhead's `<playhead>_state`, `<playhead>_progress`, `<playhead>_trigger` or `<playhead>_<attribute>`"));
         }
         Ok((Uid::VARIABLES, goofi_core::variables::slot_name(&key)))
     }
@@ -4326,6 +4339,7 @@ impl goofi_core::node::Nodes for Views<'_> {
             manifest: leaf.manifest,
             params: leaf.values.typed.get()?,
             bindings,
+            wakes: leaf.sources.iter().filter(|(_, s)| s.trigger).map(|(k, _)| k).collect(),
             recorded: e.record.as_slice(),
             watched: self.watched.get(&uid).map_or(&[], Vec::as_slice),
         })

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use goofi_tests::{drive, f32s, j, require_python, Goofi};
+use goofi_tests::{drive, f32s, hex, j, require_python, Goofi};
 
 /// A producer that emits the number it was written with — which FILE a node runs, observable.
 fn write_node(dir: &Path, file: &str, value: &str) {
@@ -34,6 +34,59 @@ fn write_rust_node(dir: &Path, file: &str, value: &str) {
          goofi_sdk::signal::export!(Emit, MANIFEST);\n"
     );
     std::fs::write(dir.join(file), source).unwrap();
+}
+
+/// A signal node that counts its runs and the runs its pulse read true in, and an audio node
+/// that counts the blocks its pulse read high in: what a pulse is on the far side of each boundary.
+fn write_pulsed_nodes(mount: &Path) {
+    let signal = "use goofi_core::{Data, SlotType};
+         use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamSpec, Params};
+
+         #[derive(Default)]
+struct Once { runs: f64, highs: f64 }
+
+         impl Node for Once {
+             fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
+                 self.runs += 1.0;
+                 self.highs += f64::from(u8::from(p.bool(\"gate\", \"fire\") == Some(true)));
+                 o.set(\"out\", Data::numbers([self.runs, self.highs]));
+                 Ok(())
+    }
+}
+
+         static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: \"out\", kind: SlotType::Array }];
+         static PARAMS: &[ParamDecl] = &[ParamDecl::new(\"gate\", \"fire\", ParamSpec::Pulse)];
+         static MANIFEST: Manifest = Manifest {
+             tags: &[], doc: \"counts its runs and its pulses\", inputs: &[], outputs: OUTPUTS, params: PARAMS, producer: false,
+};
+
+         goofi_sdk::signal::export!(Once, MANIFEST);
+";
+    let audio = "use goofi_sdk::audio::goofi_core::SlotType;
+         use goofi_sdk::audio::{AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec};
+
+         goofi_sdk::audio::params! {
+    FIRE = ParamDecl::new(\"gate\", \"fire\", ParamSpec::Pulse),
+}
+
+         #[derive(Default)]
+struct Blip { highs: f32 }
+
+         impl AudioNode for Blip {
+             fn audio_params(&self, _declared: usize) -> usize { 0 }
+             fn process(&mut self, b: &mut Block<'_>) {
+                 self.highs += b.scalars[P::FIRE];
+                 b.outs[0].chan_mut(0).fill(self.highs);
+             }
+}
+
+         static OUTS: &[OutputDecl] = &[OutputDecl { name: \"out\", kind: SlotType::Audio }];
+         static MANIFEST: Manifest = Manifest { tags: &[], doc: \"counts its pulses\", inputs: &[], outputs: OUTS, params: PARAMS };
+
+         goofi_sdk::audio::export!(Blip, MANIFEST);
+";
+    std::fs::write(mount.join("nodes_signal").join("Once.rs"), signal).unwrap();
+    std::fs::write(mount.join("nodes_audio").join("Blip.rs"), audio).unwrap();
 }
 
 /// Watch one node's `out` slot until it carries `want`. The probe is opened per call because a
@@ -195,6 +248,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     let mount = g.state.mount();
     write_rust_node(&mount.join("nodes_signal"), "Twice.rs", "2.0");
     write_audio_node(&mount.join("nodes_audio"), "Level.rs", "0.25");
+    write_pulsed_nodes(&mount);
     let diff = rescan(&g);
     assert!(names(&diff["added"], &["audio:Level", "signal:Twice"]), "each file becomes a type: {diff}");
     let live = g.add("Twice");
@@ -205,6 +259,28 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     assert_eq!((&r["provenance"], &r["language"], &r["tier"]), (&j!("patch"), &j!("rust"), &j!("hosted")), "{r}");
     let level = g.add("audio:Level");
     holds(&g, level, 0.25);
+    // A pulse crosses each boundary as a level one run long: one `process` of the hosted child,
+    // which the trigger asks for, and one block of the audio thread.
+    let (once, blip) = (g.add("Once"), g.add("audio:Blip"));
+    let probe = g.probe(once, "out");
+    let fire = |node: goofi_tests::Uid, param: &str| g.call("node param request", j!({ "node": hex(node), "param": param, "request": "pulse" }));
+    for (runs, highs) in [(1.0, 1.0), (2.0, 1.0)] {
+        if runs == highs {
+            fire(once, "gate/fire");
+        }
+        fire(once, "common/trigger");
+        g.until("the hosted node's run", |_| probe.latest().filter(|d| f32s(d) == [runs, highs]));
+    }
+    holds(&g, blip, 0.0);
+    for blocks in [1.0, 2.0] {
+        fire(blip, "gate/fire");
+        holds(&g, blip, blocks);
+    }
+    // The count is settled: a pulse two blocks long would have gone past it.
+    drive(&g, 48_000);
+    holds(&g, blip, 2.0);
+    let why = g.refuse("node param edit", j!({ "node": hex(blip), "param": "gate/fire", "trigger": true }));
+    assert!(why.contains("signal node"), "{why}");
     write_rust_node(&mount.join("nodes_signal"), "Twice.rs", "3.0");
     write_audio_node(&mount.join("nodes_audio"), "Level.rs", "0.5");
     let diff = rescan(&g);

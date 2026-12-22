@@ -41,8 +41,10 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
 fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool)], out_slots: &[&str]) -> Result<(), String> {
     let mut served = goofi_transport::Served::open_from_env()?;
     let mut warned: HashSet<SrcDtype> = HashSet::new();
-    // The live params, seeded by the setup and moved one at a time: a tick carries none.
+    // The live params, seeded by the setup and moved one at a time: a tick carries the raised pulses alone.
     let mut params = goofi_core::node::ParamGroups::new();
+    // The pulse params the last tick read true.
+    let mut raised = Vec::new();
     // Decode one call → run the node → encode the response. A MALFORMED request is fatal; a node
     // raise is a per-call error response, which the parent surfaces without respawning the child.
     let mut handle = |now: f64, body: &[u8]| -> PyResult<Vec<u8>> {
@@ -59,7 +61,10 @@ fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool
                 params.entry(group).or_default().insert(name, value);
                 return Ok(response(&[], &[]));
             }
-            Request::Process { slots } => slots,
+            Request::Process { slots, raised: now } => {
+                goofi_core::node::raise(&mut params, &mut raised, now);
+                slots
+            }
             Request::Stop => {
                 crate::exec::run_stop(instance);
                 return Ok(response(&[], &[]));

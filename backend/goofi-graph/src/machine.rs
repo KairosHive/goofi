@@ -16,9 +16,10 @@ use ts_rs::TS;
 use crate::expr_rewrite::{self, Target, VarRef};
 use crate::timeline::{Lanes, Recording, Take, Timeline, Track, RECORDING, TAKE};
 
-/// What a machine's group holds for a playhead beside its attributes: where it is, and how far
-/// along its transition. Its origin and arrival ride both frames as metadata, for the canvas.
-pub const OWN: [&str; 2] = ["state", "progress"];
+/// What a machine's group holds for a playhead beside its attributes: where it is, how far
+/// along its transition, and its trigger: an event each time its state plays, which reads as
+/// that state's name. Its origin and arrival ride the first two frames as metadata, for the canvas.
+pub const OWN: [&str; 3] = ["state", "progress", "trigger"];
 /// The metadata keys on a playhead's `state` and `progress` frames: the id of the state its
 /// flight left and the id of the transition it takes (both empty at rest), and the patch second
 /// it arrived where it rests or is heading.
@@ -567,11 +568,11 @@ impl Machine {
     }
 
     /// The variables the machine's group holds for the playhead `id`, each `<playhead>_<element>`:
-    /// the machine's own two, then one per attribute, born as the start state has it.
+    /// the machine's own three, then one per attribute, born as the start state has it.
     fn playhead_entries(&self, id: &str) -> Keyed {
         let Some(p) = self.playheads.get(id) else { return Vec::new() };
         let start = self.states.get(&p.start);
-        let own = [Data::text(name_of(&self.states, &p.start)), Data::number(1.0)];
+        let own = [Data::text(name_of(&self.states, &p.start)), Data::number(1.0), Data::text("")];
         let held = |a: &str, attr: &Attribute| start.and_then(|s| s.values.get(a)).unwrap_or(&attr.default).clone();
         let named = |element: &str| format!("{}.{}_{element}", self.name, p.name);
         OWN.iter()
@@ -689,6 +690,9 @@ struct Head {
     reads: HashMap<String, Read>,
     /// When its state's envelopes last began to play.
     played: f64,
+    /// The state that played since the last publish, the last of them: the trigger that publish
+    /// owes. Not `state`, which a flight has already set to where it goes.
+    struck: Option<String>,
     flight: Option<Flight>,
     /// The state it last left, and when: what `sm().departures` counts at that instant.
     left: Option<(String, f64)>,
@@ -1012,9 +1016,9 @@ impl Machines {
             used.insert(source, code.clone());
             Data::functional(code, meta)
         };
-        for (id, run) in &self.runs {
+        for (id, run) in &mut self.runs {
             let Some(machine) = self.config.get(id) else { continue };
-            for head in run.heads.values() {
+            for head in run.heads.values_mut() {
                 let ph = format!("{}.{}", machine.name, name_of(&machine.playheads, &head.id));
                 // On both frames: a store write equal in value wakes nobody, and a jump moves the
                 // state alone, a landing the progress alone.
@@ -1035,6 +1039,9 @@ impl Machines {
                     };
                     out.push((format!("{ph}_{}", name_of(&machine.attributes, a)), value));
                 }
+                // Last, so a gate that reads the state or an attribute beside it reads this instant's.
+                let struck = head.struck.take().map(|state| Data::text(name_of(&machine.states, &state)).as_event());
+                out.push((format!("{ph}_trigger"), struck.unwrap_or_else(|| Data::text(""))));
             }
         }
         self.functionals = used;
@@ -1378,6 +1385,7 @@ fn arrive(head: &mut Head, machine: &Machine, state: &str, at: f64, ctx: &Ctx, r
 /// Every envelope of `state` plays from `at` on the value it scales.
 fn play(head: &mut Head, machine: &Machine, state: &str, at: f64) {
     head.played = at;
+    head.struck = Some(state.to_string());
     let Some(s) = machine.states.get(state) else { return };
     for (a, e) in &s.envelopes {
         if let Some(m) = set_by(head, s, a).filter(|_| head.attrs.contains_key(a)).and_then(|v| adsr(at, v, *e)) {

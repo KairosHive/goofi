@@ -41,15 +41,17 @@ pub struct Instance {
     node: Box<dyn Node>,
     manifest: &'static Manifest,
     ctx: NodeCtx,
-    /// The live params, seeded by the setup and moved one at a time: a run carries none.
+    /// The live params, seeded by the setup and moved one at a time: a run carries the raised pulses alone.
     params: goofi_core::node::ParamGroups,
+    /// The pulse params the last `process` call read true.
+    raised: Vec<(String, String)>,
 }
 
 /// Box a fresh node for the host; a constructor that panics answers null, which the host
 /// reports as the node's setup error rather than unwinding across the boundary.
 pub fn instance(create: impl FnOnce() -> Box<dyn Node>, manifest: &'static Manifest) -> *mut c_void {
     match catch_unwind(AssertUnwindSafe(create)) {
-        Ok(node) => Box::into_raw(Box::new(Instance { node, manifest, ctx: NodeCtx::default(), params: Default::default() })) as *mut c_void,
+        Ok(node) => Box::into_raw(Box::new(Instance { node, manifest, ctx: NodeCtx::default(), params: Default::default(), raised: Vec::new() })) as *mut c_void,
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -127,7 +129,8 @@ fn answer(inst: &mut Instance, request: &[&[u8]]) -> Result<Answer, String> {
             inst.node.setup(&mut inst.ctx, &Params::new(&inst.params)).map_err(|e| e.0)?;
             Ok(Answer::Done)
         }
-        Request::Process { slots } => {
+        Request::Process { slots, raised } => {
+            goofi_core::node::raise(&mut inst.params, &mut inst.raised, raised);
             let mut singles: IndexMap<&'static str, Option<Data>> =
                 inst.manifest.inputs.iter().filter(|s| !s.multi).map(|s| (s.name, None)).collect();
             let mut multis: crate::node::MultiFrames =

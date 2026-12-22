@@ -66,10 +66,11 @@ fn decode_slots(cur: &mut Cursor<'_, '_>) -> std::result::Result<SourcedSlots, S
 }
 
 /// A decoded request. The params cross ONCE, on the setup, and then only as the one that moved:
-/// the child keeps the map, so a tick, a ⟳ and a pulse carry no params at all.
+/// the child keeps the map, so a ⟳ and a pulse carry no params at all, and a tick only the pulse
+/// params it reads true, by group and name.
 pub enum Request {
     Setup { params: ParamGroups },
-    Process { slots: SourcedSlots },
+    Process { slots: SourcedSlots, raised: Vec<(String, String)> },
     Param { group: String, name: String, value: goofi_core::Param },
     Refresh { group: String, name: String },
     Pulse { group: String, name: String },
@@ -83,8 +84,9 @@ pub fn encode_setup_request(params: &ParamGroups) -> Result<Vec<u8>, EncodeError
 
 /// Encode a tick request: `[0][u16 n]` then n × `[u16 name_len][name][u16 src_len][src]
 /// [u32 frame_len][GOOF frame]`; `src` is the `node.slot` a multi-slot frame came from, else empty.
+/// Then `[u16 m]` and m × `[u16 len][group][u16 len][name]`: the pulse params raised for this call.
 /// The request is runs of copied bytes around samples handed on by reference.
-pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)]) -> Result<Vec<Cow<'a, [u8]>>, EncodeError> {
+pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)], raised: &[(&str, &str)]) -> Result<Vec<Cow<'a, [u8]>>, EncodeError> {
     let count = u16_of("slot count", slots.len())?;
     let mut heads = Vec::with_capacity(slots.len());
     for (name, source, d) in slots {
@@ -96,6 +98,11 @@ pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)]) -> Result<Vec<Cow<'a
     for (head, (_, _, d)) in heads.iter().zip(slots) {
         out.put(head);
         encode_into(d, &mut out)?;
+    }
+    out.put(&u16_of("raised count", raised.len())?);
+    for text in raised.iter().flat_map(|(group, name)| [group, name]) {
+        out.put(&u16_of("param key", text.len())?);
+        out.put(text.as_bytes());
     }
     Ok(out.finish())
 }
@@ -129,9 +136,17 @@ pub fn decode_request(segments: &[&[u8]]) -> std::result::Result<Request, String
     match tag {
         0 => {
             let slots = decode_slots(&mut cur)?;
+            let text = |cur: &mut Cursor<'_, '_>| -> std::result::Result<String, String> {
+                let len = cur.u16("param key length")?;
+                Ok(std::str::from_utf8(cur.take(len, "param key")?).map_err(|e| e.to_string())?.to_string())
+            };
+            let mut raised = Vec::new();
+            for _ in 0..cur.u16("raised count")? {
+                raised.push((text(&mut cur)?, text(&mut cur)?));
+            }
             match cur.done() {
-                true => Ok(Request::Process { slots }),
-                false => Err("bytes after the last slot".into()),
+                true => Ok(Request::Process { slots, raised }),
+                false => Err("bytes after the last raised param".into()),
             }
         }
         1 | 2 => {

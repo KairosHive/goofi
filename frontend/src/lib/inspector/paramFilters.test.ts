@@ -26,6 +26,10 @@ const listOf = (groups: Parameters<typeof settleNonDefault>[1], b?: Baseline): N
 const NONE: NonDefault = new Map();
 
 describe('isModified', () => {
+	it('is true for a param told to run its node, whatever it holds', () => {
+		expect(isModified({ ...float(0.5, 0.5), trigger: true })).toBe(true);
+	});
+
 	it('is false for a param still sitting on its declared default', () => {
 		expect(isModified(float(0.5, 0.5))).toBe(false);
 	});

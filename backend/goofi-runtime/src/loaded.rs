@@ -5,7 +5,7 @@ use std::ffi::c_void;
 
 use goofi_codec::rpc::{self, Output, ProcessOutput, Response};
 use goofi_core::Data;
-use goofi_core::node::{NodeManifest, ParamKey, Params};
+use goofi_core::node::{NodeManifest, ParamKey, ParamSpec, Params};
 
 use goofi_sdk::node::abi::{collect, Bytes, Ctx, Segments, VTable};
 use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeError, NodeResult, Outputs};
@@ -25,7 +25,7 @@ impl Loaded {
 
     /// A fresh instance of the type `manifest` declares.
     pub fn instantiate(&self, manifest: &'static NodeManifest) -> Box<dyn Node> {
-        Box::new(CodecNode::new(self.raw(), in_slots(manifest)))
+        Box::new(CodecNode::new(self.raw(), in_slots(manifest), pulses(manifest)))
     }
 
     /// A fresh instance, request bytes in and reply bytes out — what a hosted child forwards
@@ -79,18 +79,25 @@ pub fn in_slots(manifest: &NodeManifest) -> Vec<(&'static str, bool)> {
     manifest.inputs.iter().map(|s| (s.name, s.multi)).collect()
 }
 
+/// Each declared pulse param, by group and name: what a call names the raised ones by.
+pub fn pulses(manifest: &NodeManifest) -> Vec<(&'static str, &'static str)> {
+    manifest.params.iter().filter(|d| matches!(d.spec, ParamSpec::Pulse)).map(|d| (d.group, d.name)).collect()
+}
+
 /// A node behind a [`Call`]: the `Node` the engine runs, marshalled in codec bytes. Its drop
 /// sends `Stop`, so a child releases what it holds before it goes.
 pub struct CodecNode<C: Call> {
     call: C,
     in_slots: Vec<(&'static str, bool)>,
+    /// The declared pulse params: each crosses with the `process` call that reads it true.
+    pulses: Vec<(&'static str, &'static str)>,
     /// Whether the answerer's setup succeeded; a refused one is asked again before the next run.
     seeded: bool,
 }
 
 impl<C: Call> CodecNode<C> {
-    pub fn new(call: C, in_slots: Vec<(&'static str, bool)>) -> CodecNode<C> {
-        CodecNode { call, in_slots, seeded: false }
+    pub fn new(call: C, in_slots: Vec<(&'static str, bool)>, pulses: Vec<(&'static str, &'static str)>) -> CodecNode<C> {
+        CodecNode { call, in_slots, pulses, seeded: false }
     }
 
     fn call(&mut self, now: f64, request: &[&[u8]]) -> Result<Response, String> {
@@ -137,7 +144,8 @@ impl<C: Call> Node for CodecNode<C> {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, ctx: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
         self.seed(ctx.now, p)?;
         let present = present(self.in_slots.iter().copied(), inp);
-        let request = goofi_codec::rpc::encode_request(&present).map_err(|e| NodeError(e.to_string()))?;
+        let raised: Vec<_> = self.pulses.iter().copied().filter(|(group, name)| p.bool(group, name) == Some(true)).collect();
+        let request = goofi_codec::rpc::encode_request(&present, &raised).map_err(|e| NodeError(e.to_string()))?;
         match self.call(ctx.now, &request.iter().map(|r| &**r).collect::<Vec<_>>()) {
             Ok(Response::Process(result)) => apply(result, inp, out, ctx),
             other => Self::done(other),

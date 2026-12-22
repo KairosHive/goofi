@@ -280,13 +280,14 @@ import numpy as np
 class Parity(goofi.SignalNode):
     INPUTS = {"data": goofi.DataType.ARRAY}
     OUTPUTS = {"out": goofi.DataType.ARRAY}
-    PARAMS = {"gain": {"factor": goofi.NumParam(1, 0, 100, int=True)}}
+    PARAMS = {"gain": {"factor": goofi.NumParam(1, 0, 100, int=True), "once": goofi.PulseParam()}}
     def setup(self):
         self._base = 10
     def process(self, data):
         if data is None:
             return {"out": np.array([-1.0], dtype=np.float32)}
-        return {"out": (data.data * self.params.gain.factor + self._base).astype(np.int32)}
+        once = 100 if self.params.gain.once is True else 0
+        return {"out": (data.data * self.params.gain.factor + self._base + once).astype(np.int32)}
 "#;
 
     #[test]
@@ -294,13 +295,13 @@ class Parity(goofi.SignalNode):
         goofi_tests::walled_home();
         let py = subproc_python();
         let mut params = ParamGroups::new();
-        params.insert("gain".into(), IndexMap::from([("factor".to_string(), Param::int(3, 0, 100))]));
+        params.insert("gain".into(), IndexMap::from([("factor".to_string(), Param::int(3, 0, 100)), ("once".to_string(), Param::Bool { value: false })]));
 
         // Both tiers seed params and run setup before the first process call.
         let mut here = PyNode::from_source(PARITY, vec![("data", false)], vec!["out"]).expect("PyNode");
         here.setup(&mut NodeCtx::default(), &Params::new(&params)).expect("in-process setup");
         let (_, a) = once(&mut here, Some(frame()), &[], &params);
-        let mut there = RemoteNode::new(subproc_in(goofi_tests::hub(), &py, PARITY, Vec::new()), vec![("data", false)]);
+        let mut there = RemoteNode::new(subproc_in(goofi_tests::hub(), &py, PARITY, Vec::new()), vec![("data", false)], vec![("gain", "once")]);
         there.setup(&mut NodeCtx::default(), &Params::new(&params)).expect("subprocess setup");
         let (_, b) = once(&mut there, Some(frame()), &[], &params);
 
@@ -323,6 +324,14 @@ class Parity(goofi.SignalNode):
         let b = b.expect("subprocess emitted nothing — `process` was not called with None");
         assert_eq!(f32s(&a), f32s(&b), "the tiers must answer an absent input identically");
         assert_eq!(f32s(&a), vec![-1.0], "both took the node's own `data is None` branch");
+
+        // A pulse is `True` in the run that reads it raised and `False` in the next, on both tiers.
+        let mut raised = params.clone();
+        raised["gain"].insert("once".to_string(), Param::Bool { value: true });
+        for (p, first) in [(&raised, 113.0), (&params, 13.0)] {
+            let (a, b) = (once(&mut here, Some(frame()), &[], p).1, once(&mut there, Some(frame()), &[], p).1);
+            assert_eq!((f32s(&a.unwrap())[0], f32s(&b.unwrap())[0]), (first, first));
+        }
     }
 
     #[test]

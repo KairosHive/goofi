@@ -222,7 +222,9 @@ pub fn uniform_bytes(decls: &[ParamDecl], atomics: &[AtomicU64], ranges: &[[f32;
                 start
             }
         };
-        for (k, v) in goofi_runtime::dims(atomics, decls, i).into_iter().enumerate() {
+        // A pulse is taken as it is packed: raised, the uniform is 1 for this one tick.
+        let taken = matches!(d.spec, ParamSpec::Pulse).then(|| vec![f64::from_bits(atomics[i].swap(0, std::sync::atomic::Ordering::Relaxed))]);
+        for (k, v) in taken.unwrap_or_else(|| goofi_runtime::dims(atomics, decls, i)).into_iter().enumerate() {
             let bytes = match d.spec {
                 ParamSpec::Num { int: false, .. } => (v as f32).to_le_bytes(),
                 ParamSpec::Num { int: true, .. } => (v.round() as i32).to_le_bytes(),

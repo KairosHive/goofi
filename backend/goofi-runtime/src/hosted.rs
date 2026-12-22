@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use goofi_codec::rpc;
 use goofi_core::node::NodeManifest;
-use crate::loaded::{in_slots, Call, CodecNode};
+use crate::loaded::{in_slots, pulses, Call, CodecNode};
 use goofi_supervisor::child::Child;
 use goofi_transport::{Exchange, Hub, Served};
 
@@ -41,7 +41,7 @@ fn node(hub: Arc<Hub>, host: PathBuf, artifact: PathBuf, manifest: &'static Node
         cmd.arg("host").arg("serve").arg(&artifact).arg(type_name);
         cmd
     };
-    CodecNode::new(Spawned::new(hub, format!("native node {type_name} (hosted)"), command, None), in_slots(manifest))
+    CodecNode::new(Spawned::new(hub, format!("native node {type_name} (hosted)"), command, None), in_slots(manifest), pulses(manifest))
 }
 
 /// A node's child, called over the exchange its environment names: spawned on the first call,

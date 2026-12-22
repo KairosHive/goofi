@@ -115,7 +115,7 @@ fn rebuild(m: &'static NodeManifest, python: &str) -> NodeFactory {
         "bench_ftpy" => Box::new(|_| Box::new(PyNode::from_source(PY_SRC, vec![("data", false)], vec!["out"]).expect("PyNode")) as Box<dyn Node>),
         _ => {
             let py = python.to_string();
-            Box::new(move |_| Box::new(RemoteNode::new(subproc_in(goofi_tests::hub(), py.clone(), PY_SRC, Vec::new()), vec![("data", false)])) as Box<dyn Node>)
+            Box::new(move |_| Box::new(RemoteNode::new(subproc_in(goofi_tests::hub(), py.clone(), PY_SRC, Vec::new()), vec![("data", false)], Vec::new())) as Box<dyn Node>)
         }
     }
 }

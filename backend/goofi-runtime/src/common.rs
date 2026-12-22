@@ -72,8 +72,8 @@ pub fn common_decls(m: &NodeManifest) -> [ParamDecl; 4] {
             TRIGGER,
             ParamSpec::Pulse,
             None,
-            "Run the node once, now. A param edit never runs a node; its causes are `autotrigger`, \
-             a frame on a triggering input, and this pulse.",
+            "Run the node once, now. A node runs on `autotrigger`, on a frame at a triggering input, \
+             on this pulse, and on a move of a param whose `trigger` is on.",
         ),
     ]
 }

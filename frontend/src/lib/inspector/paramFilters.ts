@@ -31,7 +31,7 @@ function sameZero(a: ParamBaseline, b: ParamBaseline): boolean {
 export function isModified(d: ParamDescriptor, base?: Baseline, group = '', name = ''): boolean {
 	const z = zero(d, base, group, name);
 	const mode = d.mode ?? 'constant';
-	if (mode !== (z.mode ?? 'constant')) return true;
+	if (mode !== (z.mode ?? 'constant') || d.trigger === true) return true;
 	// Only the ACTIVE source is compared. The text is RETAINED across a mode switch, so an
 	// expression left behind by a param now on a constant is not a change to that param.
 	if (mode === 'expression') return (d.expression ?? '') !== (z.expression ?? '');

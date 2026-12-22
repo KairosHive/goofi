@@ -136,6 +136,8 @@ pub trait Node: Send {
         None
     }
     /// A pulse param fired: the op asked, or the source driving it rose. `p` is the LIVE params.
+    /// The hook hears the instant; the param itself reads `Some(true)` through `Params::bool` in
+    /// the next one `process`, and `Some(false)` in every other. A node acts on one of the two.
     fn on_pulse(&mut self, _key: &ParamKey, _p: &Params<'_>) -> NodeResult {
         Ok(())
     }

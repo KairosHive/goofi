@@ -191,7 +191,8 @@ impl StringParam {
     }
 }
 
-/// `goofi.PulseParam(doc=None)` — a request with no value; `pulse_<group>_<name>(self)` answers it.
+/// `goofi.PulseParam(doc=None)` — a request with no value; `pulse_<group>_<name>(self)` answers it
+/// at once, and `self.params.<group>.<name>` is `True` in the next one `process`, else `False`.
 #[pyclass]
 pub struct PulseParam(pub(crate) Declared);
 

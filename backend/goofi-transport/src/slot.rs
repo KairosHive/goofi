@@ -63,14 +63,23 @@ impl Publisher {
 pub struct Subscriber {
     cell: Arc<Cell>,
     seen: u64,
+    /// What a subscriber that came after an event takes first: the event at rest.
+    rest: Option<Payload>,
 }
 
 impl Subscriber {
     pub(crate) fn new(cell: Arc<Cell>) -> Subscriber {
         cell.readers.fetch_add(1, Ordering::Relaxed);
-        // A held slot replays its newest payload; any other starts from what comes next.
-        let seen = if cell.held.load(Ordering::Relaxed) { 0 } else { cell.latest.load().as_ref().map_or(0, |l| l.seq) };
-        Subscriber { cell, seen }
+        // A held slot replays its newest payload, and of an event, an instant already past, what
+        // it reads at rest; any other starts from what comes next.
+        let latest = cell.latest.load();
+        let held = cell.held.load(Ordering::Relaxed);
+        let rest = match latest.as_deref() {
+            Some(Latest { payload: Payload::Data(frame), .. }) if held && frame.is_event() => Some(Payload::Data(frame.spent())),
+            _ => None,
+        };
+        let seen = if held && rest.is_none() { 0 } else { latest.as_ref().map_or(0, |l| l.seq) };
+        Subscriber { cell, seen, rest }
     }
 
     /// The newest payload not yet taken, or nothing.
@@ -78,8 +87,9 @@ impl Subscriber {
         let latest = self.cell.latest.load();
         let latest = latest.as_ref()?;
         if latest.seq == self.seen {
-            return None;
+            return self.rest.take();
         }
+        self.rest = None;
         self.seen = latest.seq;
         Some(latest.payload.clone())
     }

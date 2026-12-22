@@ -3,7 +3,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { openApp, resetPatch } from '../lib/app';
-import { addReadyNode, selectNode } from '../lib/goofi';
+import { addReadyNode, nodeParams, selectNode } from '../lib/goofi';
 import { rawCall, writeNode } from '../lib/raw';
 import { touchSession, type TouchSession } from '../lib/touch';
 
@@ -223,5 +223,36 @@ class FoundList(goofi.SignalNode):
 		await expect.poll(held).toContain('io.device = "found 3"');
 	} finally {
 		await rawCall(page, 'session new');
+	}
+});
+
+test('an unfolded signal param is told to run its node, and an audio param has no such switch', async ({ page }) => {
+	await openApp(page);
+	try {
+		const unfold = async (name: string) => {
+			const field = page.getByTestId(`param-field-${name}`);
+			await field.scrollIntoViewIfNeeded();
+			await field.getByRole('button', { name, exact: true }).click();
+			await expect(field.getByTestId('param-mode')).toBeVisible();
+			return field;
+		};
+		const lfo = await addReadyNode(page, 'LFO', [300, 60]);
+		await selectNode(page, lfo);
+		const runs = (await unfold('frequency')).getByTestId('param-trigger');
+		const held = async () => (await nodeParams(page, lfo))?.lfo.frequency.trigger;
+		await expect(runs).toHaveAttribute('aria-pressed', 'false');
+		await runs.click();
+		await expect(runs).toHaveAttribute('aria-pressed', 'true');
+		await expect.poll(held).toBe(true);
+		await runs.click();
+		await expect(runs).toHaveAttribute('aria-pressed', 'false');
+		await expect.poll(held).toBe(false);
+
+		// An audio node runs on its clock: a param of it has a source and no switch.
+		const osc = await addReadyNode(page, 'audio:Osc', [300, 260]);
+		await selectNode(page, osc);
+		await expect((await unfold('pitch')).getByTestId('param-trigger')).toHaveCount(0);
+	} finally {
+		await resetPatch(page);
 	}
 });

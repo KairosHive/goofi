@@ -125,6 +125,18 @@ impl Expression {
         self.vars.values().any(|m| matches!(m.value(), Some(Local::Frame(d)) if d.as_functional().is_some()))
     }
 
+    /// Take every event this holds, so each reads at rest from here on; whether there was one.
+    pub fn spend(&mut self) -> bool {
+        let mut spent = false;
+        for mailbox in self.vars.values_mut() {
+            if let Some(Local::Frame(frame)) = mailbox.value.as_mut().filter(|held| matches!(held, Local::Frame(f) if f.is_event())) {
+                *frame = frame.spent();
+                spent = true;
+            }
+        }
+        spent
+    }
+
     /// Land a producer's frame in the variable named `var`.
     pub fn deliver(&mut self, var: &str, frame: Data) {
         if let Some(mailbox) = self.vars.get_mut(var) {

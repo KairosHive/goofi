@@ -69,6 +69,7 @@ function liveParam(uid: string, group: string, name: string, catalog: ParamDescr
 		mode,
 		...(dims > 1 ? { elements: () => Array.from({ length: dims }, (_, i) => element(i)) } : {}),
 		expression: () => optStr(leaf(), 'expression') ?? null,
+		trigger: () => leaf().trigger === true,
 		error: () => cx.runtime(uid)?.errors?.[group]?.[name] ?? null,
 		// What a param SHOWS: a driven one reads what its source evaluated to, a withdrawn value
 		// falls back to the committed leaf, and neither leaves the declared default standing.

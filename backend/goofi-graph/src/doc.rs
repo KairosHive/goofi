@@ -120,6 +120,9 @@ pub struct ParamEntry {
     pub mode: Option<Mode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<String>,
+    /// Whether a move of the param runs its node; absent is no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<bool>,
 }
 
 impl ParamEntry {
@@ -128,12 +131,14 @@ impl ParamEntry {
         Some(SourceState {
             mode: self.mode?,
             expression: self.expression.clone().unwrap_or_default(),
+            trigger: self.trigger.unwrap_or(false),
         })
     }
 
     pub fn with_source(mut self, s: &SourceState) -> ParamEntry {
         self.mode = Some(s.mode);
         self.expression = (!s.expression.is_empty()).then(|| s.expression.clone());
+        self.trigger = s.trigger.then_some(true);
         self
     }
 }
