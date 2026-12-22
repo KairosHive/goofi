@@ -12,4 +12,4 @@ Remaining product work:
 - Choose the remote database/file service and its credential model.
 - Add a persistent upload queue, restart reconciliation, and local download cache in that plugin.
 - Supply its playback node and configure it through ordinary goofi operations.
-- Verify source builds and lifecycle behavior on Windows and macOS as well as Linux.
+- Verify lifecycle behavior on Windows and macOS as well as Linux.

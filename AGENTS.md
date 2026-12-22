@@ -72,8 +72,12 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 ## Architecture
 
 - One binary serves the app and acts as its CLI (`goofi help`). It prints the URL without opening
-  a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. goofi is
-  development-only: it builds with `cargo`, `npm` and `uv` from PATH, and ships no installer.
+  a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
+  builds with `cargo`, `npm` and `uv` from PATH. A distribution (`goofi-init dist <dir>`) is one
+  directory: the program, `rustc` with the standard library, the SDK crates, `uv`, the two Python
+  installs and the goofi wheels. It runs no tool of the machine (`ffmpeg` excepted), makes its
+  Python environments at its first start with no network, and writes only to the home and the
+  runtime. goofi ships no installer.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
@@ -106,7 +110,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - Rust nodes are `.rs` files built against `goofi_sdk`, which has one module for each engine.
   `goofi_build` compiles a node to objects with one `rustc` call against the SDK rlibs, and links
   them in memory (`objload`) against one runtime library (`goofi_rt`: std, the SDK and the
-  crates a node may use), which cargo builds once per toolchain. No library of a node is made,
+  crates a node may use), which cargo builds once per toolchain; a distribution holds the SDK
+  rlibs and runs no cargo. No library of a node is made,
   an image stays mapped for the life of the process, and an object with thread-local data of
   its own is refused. A signal node built after the boot scan runs hosted in `goofi host`, over
   the exchange the Python subprocess tier uses; audio links its objects in-process. The
@@ -124,8 +129,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
-  the runtime (one version's interpreters and build caches), the session, and the PATH lookup of
-  each tool. Nothing else reads a path or tool from the environment. `goofi-init` provisions the
+  the runtime (one version's interpreters and build caches), the session, and each
+  tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
+  Nothing else reads a path or tool from the environment. `goofi-init` provisions the
   runtime and removes build artifacts untouched for three days: the repo's `target/` and the
   runtime's node builds.
 - A session (`goofi_supervisor::session`) owns every ephemeral resource; its lock is the one
@@ -206,6 +212,7 @@ cargo test --workspace --no-fail-fast
 npm --prefix frontend run check
 npm --prefix frontend run test
 cd tests/e2e && npm install && npx playwright install chromium && npm run e2e
+target/debug/goofi-init dist <dir> && tests/dist.sh <dir>   # the distribution and its gate
 ```
 
 Situations share the binary `tests/all` (`cargo test -p goofi-tests <situation>::`). Situations that

@@ -1,14 +1,15 @@
 # Distribution: install, update, and run-time nodes under Smart App Control
 
-goofi is development-only today: it builds with `cargo`, `npm` and `uv` from PATH. This feature
-makes goofi a regular installed program on Linux, Windows and macOS, with the Rust compiler in
-the bundle, an update button in the frontend, and full function on a Windows PC with Smart App
-Control (SAC) on.
+This feature makes goofi a regular installed program on Linux, Windows and macOS, with the Rust
+compiler in the bundle, an update button in the frontend, and full function on a Windows PC
+with Smart App Control (SAC) on.
 
-Status. The base of the node path is in goofi: `goofi_build` compiles a Rust node to objects
-with one `rustc` call and links them in memory against one runtime library (see `AGENTS.md`).
-Everything else in this file is a decision of the study (2026-12-08 to 2026-12-14) and is not
-built. The study's prototypes, probes, reports and its long form of this file are on the branch
+Status. Two parts are in goofi (see `AGENTS.md`). The base of the node path: `goofi_build`
+compiles a Rust node to objects with one `rustc` call and links them in memory against one
+runtime library. The distribution: `goofi-init dist <dir>` writes one unsigned directory that
+runs with no tool of the machine, and `tests/dist.sh` is its gate in CI on Linux x64, Windows
+x64 and macOS on Apple silicon. Everything else in this file is a decision of the study
+(2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its long form of this file are on the branch
 `claude/affectionate-albattani-giwcir`. Commit `a954f6a` of this repository holds a cleaned form
 of three loader parts that were cut from goofi to keep the change small: the capability gate,
 the unmap with its holds, and a node's own thread-locals. Every number here is the study's,
@@ -96,19 +97,24 @@ The node path. A prototype of each item is on the study branch.
 - **Load time.** The first load of a large bundle takes 28 to 115 ms, where a library opens in
   3 to 8 ms. The loader maps every section; the study dropped what no entry reaches.
 - **The trust gate, the `system` grant and `goofi_sdk::device`, bundles with dependencies.**
-- **The toolchain without cargo.** The runtime library is built by `cargo` on the machine today
-  (`goofi_build::runtime`). The release builds it, the SDK rlibs and the shipped nodes' objects,
-  and lays the library beside the program; goofi loads it from there and writes none (`a954f6a`).
 - **The speed rule**, then rows on a real Windows PC and a real Mac. Open rows above 1.00: the
   audio call 1.02 to 1.04 on Windows on Arm and Linux x64.
 
-Release and install. None is in goofi.
+Release and install. Only the distribution directory is in goofi.
 
-- The release job: build, sign, the Python index with a pinned lock, the component trees, the
-  manifest. The launcher, the version trees, the update ops, the keyring, the kill-point tests.
+- The distribution today: the runtime library is in the program, which writes it to the runtime
+  at each start (the decision lays it beside the program, signed). The Python packages of the
+  node bundles come from the network at a start that a terminal approves, and each start asks
+  again until they are there. The program's library search list names the build machine's
+  Python install after the distribution's. A distribution that moves makes its environments
+  again. The Linux build sets the oldest glibc. No licence text of a carried component is in it.
+- The release job: a release-profile build for each OS, the archive, sign, the Python index
+  with a pinned lock, the component trees, the manifest. The launcher, the version trees, the
+  update ops, the keyring, the kill-point tests.
 - The installers (Inno Setup, `install.sh`, `Goofi.app` and the cask) and the icon start.
-- The ffmpeg component; the plugin loader without npm; index wheels for git requirements; the
-  refusal message for VST3, ASIO and Python imports; the `goofi-devices` udev rule.
+- The ffmpeg component (a video recording runs PATH's `ffmpeg` today); index wheels for the two
+  archive requirements; the refusal message for VST3, ASIO and Python imports; the
+  `goofi-devices` udev rule.
 - macOS: the embedded free-threaded Python under the hardened runtime.
 - Legal review: NDI, Intel OpenMP, ASIO, the software H.264 encoder, `depth_pro_2`, the copy of
   `vcruntime140.dll` in the installer.
@@ -139,3 +145,5 @@ Owner decisions. The study branch gives the reasons and, where it has one, a rec
 - The loader on Windows on Arm, an Intel Mac and AArch64 Linux: CI runs Linux x64, Windows x64
   and macOS on Apple silicon; the other three are type-checked only.
 - The install doors with goofi itself, and the update under a power loss.
+- The distribution in the release profile, and on a machine that never held a build: the gate
+  runs a debug build's distribution on the CI runner that built it, with the tools off PATH.

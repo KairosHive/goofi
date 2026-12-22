@@ -1062,6 +1062,7 @@ name = "goofi-init"
 version = "3.0.0"
 dependencies = [
  "console",
+ "goofi-build",
  "goofi-supervisor",
  "indicatif",
  "sha2",

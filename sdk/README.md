@@ -2,7 +2,7 @@
 
 A plugin is a trusted local folder in `$GOOFI_HOME/.goofi/plugins/<id>/` (the user's home when
 `GOOFI_HOME` is unset). Restart goofi and reload browser clients after adding or changing a plugin. Startup prepares its
-backend environment and frontend, then includes its `nodes/` directory in the normal node scan.
+backend environment, then includes its `nodes/` directory in the normal node scan.
 `plugin list` reports preparation and service failures.
 
 ```text
@@ -12,9 +12,7 @@ example/
     pyproject.toml       # optional backend dependencies
     uv.lock             # required with pyproject.toml
     frontend/
-        package.json
-        package-lock.json
-        index.js
+        index.js        # an ES module, with its assets beside it
     nodes/              # ordinary Rust and Python node sources
     assets/
 ```
@@ -36,8 +34,8 @@ with the user's permissions. A service process contains failures; it is not a se
 
 Goofi provides `goofi_plugin` to `backend/plugin.py`. Python 3.11 or later is required. With a
 `pyproject.toml`, startup runs `uv sync --locked --no-install-project` into a separate environment.
-Without one, the backend uses goofi's configured Python interpreter. Headless startup omits
-frontend builds. The service SDK itself uses
+Without one, the backend uses goofi's configured Python interpreter. Headless startup serves no
+frontend. The service SDK itself uses
 only Python's standard library.
 
 ```python
@@ -142,14 +140,14 @@ an upload failure in a post-hook leaves that local result intact.
 
 ## Frontend
 
-The frontend build writes an ES module named `index.js` and its assets to
-`process.env.GOOFI_PLUGIN_OUT_DIR`. Goofi runs `npm ci` and `npm run build` in a cached source copy when package source
-changes. Completed assets are immutable for the lifetime of a running server. Runtime dependencies must be bundled or resolved as relative assets; the host does not
+The frontend is an ES module, `frontend/index.js`, with its assets beside it. Goofi serves that
+directory as it is and runs no build: an author who uses a build tool ships its output. Runtime
+dependencies must be bundled or resolved as relative assets; the host does not
 provide a Svelte runtime. Authors may use Svelte, other UI libraries, or plain DOM code.
 
-The module exports an activation function. Goofi supplies `@goofi/plugin` as a types-only SDK
-to the build; use `import type { Activate, Plugin, Context } from '@goofi/plugin'` in TypeScript.
-`sdk/frontend/index.ts` is its source. Activation has a 10-second limit. Register panels during
+The module exports an activation function. `sdk/frontend` is `@goofi/plugin`, a types-only SDK
+for an author's build; use `import type { Activate, Plugin, Context } from '@goofi/plugin'` in
+TypeScript. Activation has a 10-second limit. Register panels during
 activation; they become available only after activation succeeds.
 
 ```javascript

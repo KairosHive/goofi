@@ -10,6 +10,7 @@ use std::time::Duration;
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::progress;
 
+pub mod dist;
 pub mod python;
 pub mod screen;
 use python::{answers, query, run, uv};
@@ -25,6 +26,13 @@ pub fn repo_root() -> PathBuf {
 /// Read from the ENVIRONMENT, which cargo has already expanded, not from the config file's text.
 pub fn interpreter() -> Option<PathBuf> {
     std::env::var_os("PYO3_PYTHON").map(PathBuf::from).filter(|p| p.is_file())
+}
+
+/// A DLL of the interpreter's install that the program loads on Windows: the interpreter and the
+/// C runtime it carries. The build stages them beside the program, and a distribution holds them.
+pub fn interpreter_dll(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.ends_with(".dll") && (name.starts_with("python") || name.starts_with("vcruntime"))
 }
 
 /// The instruction printed wherever readiness is demanded, so the wording exists once.
@@ -278,9 +286,13 @@ fn write_config(root: &Path, ft: &Path) -> Result<(), String> {
     let rpath = query(ft, "import sysconfig;print(sysconfig.get_config_var('LIBDIR'))")
         .filter(|d| d != "None" && !host.ends_with("windows-msvc"))
         .map(|libdir| {
+            // First where a distribution holds this install, beside the program (`dist`): a
+            // development build has no such directory, and takes the second.
+            let install = Path::new(&libdir).canonicalize().ok().and_then(|lib| Some(lib.parent()?.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+            let origin = if host.contains("apple") { "@loader_path" } else { "$ORIGIN" };
             // Debug-quoted: a raw Windows libdir makes `\U` an invalid TOML escape.
-            let flag = format!("link-arg=-Wl,-rpath,{libdir}");
-            format!("\n[target.{host}]\nrustflags = [\"-C\", {flag:?}]\n")
+            let flags = [format!("{origin}/python/{install}/lib"), libdir].map(|dir| format!("\"-C\", {:?}", format!("link-arg=-Wl,-rpath,{dir}")));
+            format!("\n[target.{host}]\nrustflags = [{}]\n", flags.join(", "))
         })
         .unwrap_or_default();
     let contents = format!(

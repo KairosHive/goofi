@@ -22,18 +22,16 @@ fn require_python_env() {
     copy_interpreter_dlls(&py);
 }
 
-/// Stage the interpreter's `python*.dll` beside the executable: Windows' loader searches there and
-/// never a uv-managed venv. A no-op on unix, which has no such DLL.
+/// Stage the interpreter's `python*.dll` and the C runtime it carries beside the executable:
+/// Windows' loader searches there and never a uv-managed venv. A no-op on unix, which has no such
+/// DLL.
 fn copy_interpreter_dlls(py: &Path) {
     let venv = py.parent().and_then(Path::parent);
     let (Some(base), Some(out)) = (venv.and_then(goofi_supervisor::layout::venv_prefix), std::env::var_os("OUT_DIR")) else { return };
     // OUT_DIR is under `<target>/<profile>/build`, at a depth that differs between cargo versions.
     let Some(profile_dir) = Path::new(&out).ancestors().find(|dir| dir.ends_with("build")).and_then(Path::parent) else { return };
     let Ok(entries) = std::fs::read_dir(&base) else { return };
-    for dll in entries.flatten().map(|e| e.path()).filter(|p| {
-        p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll"))
-            && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("python"))
-    }) {
+    for dll in entries.flatten().map(|e| e.path()).filter(|p| goofi_init::interpreter_dll(p)) {
         let Some(dest) = dll.file_name().map(|n| profile_dir.join(n)) else { continue };
         let same = std::fs::metadata(&dest)
             .ok()

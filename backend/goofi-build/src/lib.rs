@@ -175,14 +175,17 @@ pub fn library_path(base: &Path, tag: &str) -> PathBuf {
 /// The runtime library, built by cargo once for each process (cargo answers a fresh build in
 /// well under a second), with what a node compile needs from it. A build whose tag is not the
 /// one this process runs is refused: the toolchain on PATH is then not the one that built the
-/// runtime the process has.
+/// runtime the process has. A distribution builds nothing: its `sdk` directory holds the crates.
 pub fn runtime(base: &Path) -> Result<Built, String> {
     static BUILT: Mutex<Option<Built>> = Mutex::new(None);
     let mut built = BUILT.lock();
     if let Some(known) = &*built {
         return Ok(known.clone());
     }
-    let fresh = build_runtime(base)?;
+    let fresh = match layout::dist() {
+        Some(dist) => shipped_runtime(base, &dist.join("sdk"))?,
+        None => build_runtime(base)?,
+    };
     let have = TAG.get_or_init(|| fresh.tag.clone());
     if *have != fresh.tag {
         return Err(format!(
@@ -192,6 +195,28 @@ pub fn runtime(base: &Path) -> Result<Built, String> {
     }
     *built = Some(fresh.clone());
     Ok(fresh)
+}
+
+/// The runtime of a distribution: the library this process placed at its start, and the crates
+/// of `sdk`, where each crate a node may name has one rlib.
+fn shipped_runtime(base: &Path, sdk: &Path) -> Result<Built, String> {
+    let tag = TAG.get().ok_or("this goofi holds no runtime library")?.clone();
+    let rlibs: Vec<PathBuf> = std::fs::read_dir(sdk).map_err(|e| format!("{}: {e}", sdk.display()))?.flatten().map(|e| e.path()).collect();
+    let names = SDK_CRATES.iter().chain(SDKS.iter().flat_map(|sdk| sdk.allow)).collect::<std::collections::BTreeSet<_>>();
+    let externs = names.into_iter().filter_map(|name| {
+        let rlib = rlibs.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&format!("lib{name}-"))) && p.extension().is_some_and(|x| x == "rlib"))?;
+        Some((name.to_string(), rlib.clone()))
+    });
+    Ok(Built { library: library_path(base, &tag), tag, externs: externs.collect(), deps: vec![sdk.to_path_buf()] })
+}
+
+impl Built {
+    /// Every library a node compile reads: the rlibs and the procedural macros of the SDK
+    /// closure. A distribution carries them as its `sdk` directory.
+    pub fn closure(&self) -> Vec<PathBuf> {
+        let lib = |p: &PathBuf| p.extension().is_some_and(|x| x == "rlib" || *x == *std::env::consts::DLL_EXTENSION) && p.file_name() != self.library.file_name();
+        self.deps.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|e| e.path()).filter(lib).collect()
+    }
 }
 
 /// The compiler cargo and every node compile use: the one `rustc` on PATH names as its own,

@@ -18,10 +18,8 @@ use std::time::Duration;
 
 const SDK: &str = include_str!("../../../sdk/python/goofi_plugin/__init__.py");
 const MAIN: &str = include_str!("../../../sdk/python/goofi_plugin/__main__.py");
-const FRONTEND_SDK: &str = include_str!("../../../sdk/frontend/index.ts");
-const FRONTEND_PACKAGE: &str = include_str!("../../../sdk/frontend/package.json");
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// How long one build tool may run: an `npm ci` over a slow link is minutes, never longer.
+/// How long one build tool may run: a `uv sync` over a slow link is minutes, never longer.
 const BUILD_WAIT: Duration = Duration::from_secs(900);
 
 thread_local! { static CHAIN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
@@ -383,8 +381,8 @@ impl Drop for Service {
     }
 }
 
-/// One build tool — `npm`, `uv` — to completion, or killed at a ceiling a stuck fetch cannot
-/// hold a load past.
+/// One build tool, `uv`, to completion, or killed at a ceiling a stuck fetch cannot hold a load
+/// past.
 fn run(command: &mut Command) -> Result<(), String> {
     let tool = command.get_program().to_string_lossy().into_owned();
     let output = goofi_supervisor::child::output(format!("plugin build: {tool}"), command, BUILD_WAIT).map_err(|e| e.to_string())?;
@@ -676,51 +674,9 @@ impl Package {
         std::fs::create_dir_all(&data)
             .and_then(|()| std::fs::create_dir_all(&cache))
             .map_err(|e| e.to_string())?;
-        if !state.mode.headless && self.root.join("frontend/package.json").is_file() {
-            let sources = read_source(&self.root)?;
-            let key = source_key(&sources);
-            let build = cache.join("frontend").join(&key);
-            if !build.join("index.js").is_file() {
-                static BUILD_ID: AtomicU64 = AtomicU64::new(0);
-                let work = cache.join(format!(
-                    "work-{}-{}",
-                    goofi_supervisor::session::tag(),
-                    BUILD_ID.fetch_add(1, Ordering::Relaxed)
-                ));
-                let prepared = || -> Result<(), String> {
-                    for (relative, bytes) in &sources {
-                        goofi_build::place(&work.join(relative), bytes).map_err(|e| e.to_string())?;
-                    }
-                    let frontend = work.join("frontend");
-                    let out = work.join("output");
-                    run(goofi_supervisor::layout::command(goofi_supervisor::layout::Tool::Npm).args(["ci"]).current_dir(&frontend))?;
-                    let frontend_sdk = frontend.join("node_modules/@goofi/plugin");
-                    std::fs::create_dir_all(&frontend_sdk).map_err(|e| e.to_string())?;
-                    std::fs::write(frontend_sdk.join("index.ts"), FRONTEND_SDK)
-                        .map_err(|e| e.to_string())?;
-                    std::fs::write(frontend_sdk.join("package.json"), FRONTEND_PACKAGE)
-                        .map_err(|e| e.to_string())?;
-                    run(goofi_supervisor::layout::command(goofi_supervisor::layout::Tool::Npm)
-                        .args(["run", "build"])
-                        .env("GOOFI_PLUGIN_OUT_DIR", &out)
-                        .current_dir(&frontend))?;
-                    if !out.join("index.js").is_file() {
-                        return Err(
-                            "frontend build must write index.js to GOOFI_PLUGIN_OUT_DIR".into()
-                        );
-                    }
-                    std::fs::create_dir_all(cache.join("frontend")).map_err(|e| e.to_string())?;
-                    if let Err(error) = std::fs::rename(&out, &build) {
-                        if !build.join("index.js").is_file() {
-                            return Err(error.to_string());
-                        }
-                    }
-                    Ok(())
-                }();
-                let _ = std::fs::remove_dir_all(&work);
-                prepared?;
-            }
-            self.frontend = Some(build);
+        let frontend = self.root.join("frontend");
+        if !state.mode.headless && frontend.join("index.js").is_file() {
+            self.frontend = Some(frontend);
         }
         if !self.root.join("backend/plugin.py").is_file() {
             return Ok(());
@@ -825,63 +781,4 @@ pub(crate) async fn asset(
             .into_response(),
         Err(_) => axum::http::StatusCode::NOT_FOUND.into_response(),
     }
-}
-
-type SourceFiles = Vec<(PathBuf, Vec<u8>)>;
-
-fn source_key(sources: &SourceFiles) -> String {
-    let mut parts = vec![format!(
-        "{}:{}:{}",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    )
-    .into_bytes()];
-    parts.push(FRONTEND_SDK.as_bytes().to_vec());
-    parts.push(FRONTEND_PACKAGE.as_bytes().to_vec());
-    for (path, bytes) in sources {
-        parts.push(path.to_string_lossy().as_bytes().to_vec());
-        parts.push(bytes.len().to_le_bytes().to_vec());
-        parts.push(bytes.clone());
-    }
-    goofi_build::digest(parts.iter().map(Vec::as_slice))
-}
-
-fn read_source(root: &Path) -> Result<SourceFiles, String> {
-    fn visit(root: &Path, path: &Path, out: &mut SourceFiles) -> Result<(), String> {
-        let mut entries: Vec<_> = std::fs::read_dir(path)
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            if matches!(
-                entry.file_name().to_str(),
-                Some("node_modules" | ".git" | "dist" | "__pycache__" | ".venv")
-            ) {
-                continue;
-            }
-            let path = entry.path();
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
-            if kind.is_dir() {
-                visit(root, &path, out)?;
-            } else if kind.is_file() {
-                out.push((
-                    path.strip_prefix(root)
-                        .map_err(|e| e.to_string())?
-                        .to_path_buf(),
-                    std::fs::read(&path).map_err(|e| e.to_string())?,
-                ));
-            } else {
-                return Err(format!(
-                    "plugin build sources must be files or directories: {}",
-                    path.display()
-                ));
-            }
-        }
-        Ok(())
-    }
-    let mut out = Vec::new();
-    visit(root, root, &mut out)?;
-    Ok(out)
 }

@@ -14,13 +14,18 @@ pub const PYTHON_FT: &str = "3.14.6t";
 /// The GIL interpreter the subprocess tier runs on, for packages with no free-threaded wheel.
 pub const PYTHON_GIL: &str = "3.12.13";
 
-/// `uv` with the runtime's own cache and Python installs, before the caller's arguments. The
-/// listing a dry run parses must be plain, so colour is off; the caller's config is not read.
+/// `uv` with the runtime's own cache, credentials and Python installs, before the caller's
+/// arguments: it reads and writes nothing of a uv the user has. The listing a dry run parses
+/// must be plain, so colour is off; the caller's config is not read. A distribution holds its
+/// Python installs, and uv fetches none.
 pub fn uv<'a>(runtime: &Runtime, args: impl IntoIterator<Item = &'a str>) -> Command {
     let mut cmd = layout::command(Tool::Uv);
     cmd.args(["--color", "never", "--no-config"]).args(args);
-    cmd.env("UV_CACHE_DIR", runtime.cache().join("uv"));
-    cmd.env("UV_PYTHON_INSTALL_DIR", runtime.cache().join("python"));
+    cmd.env("UV_CACHE_DIR", runtime.cache().join("uv")).env("UV_CREDENTIALS_DIR", runtime.cache().join("uv-credentials"));
+    match layout::dist() {
+        Some(dist) => cmd.env("UV_PYTHON_INSTALL_DIR", dist.join("python")).env("UV_PYTHON_DOWNLOADS", "never"),
+        None => cmd.env("UV_PYTHON_INSTALL_DIR", runtime.cache().join("python")),
+    };
     // uv drives a DIFFERENT interpreter: the caller's stdlib kills it with "SRE module mismatch".
     cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
     cmd
@@ -77,16 +82,34 @@ pub fn has_goofi(py: &Path) -> bool {
     query(py, &probe).is_some()
 }
 
+/// The two environments of a distribution, made at a start that finds them absent or on
+/// another interpreter, from the installs and the wheels beside the program. No network is used.
+pub fn provision(runtime: &Runtime, dist: &Path) -> Result<(), String> {
+    for (label, venv, pin) in [("ft", runtime.python_ft(), PYTHON_FT), ("gil", runtime.python_gil(), PYTHON_GIL)] {
+        let py = ensure_venv(runtime, &venv, pin)?;
+        if !has_goofi(&py) {
+            let wheels = dist.join("wheels").join(label);
+            let mut offline = uv(runtime, ["pip", "install", "--offline", "--no-index", "--find-links"]);
+            run(offline.arg(&wheels).arg("--python").arg(&py).args(["--reinstall", "goofi"]), "install the goofi wheel")?;
+        }
+    }
+    Ok(())
+}
+
 /// Install the goofi wheel in `wheels` into `py`.
 pub fn install_wheel(runtime: &Runtime, py: &Path, wheels: &Path) -> Result<(), String> {
-    let wheel = std::fs::read_dir(wheels)
+    progress::report("Installing the goofi wheel");
+    run(uv(runtime, ["pip", "install", "--python"]).arg(py).arg("--reinstall").arg(wheel_in(wheels)?), "install the goofi wheel")
+}
+
+/// The goofi wheel in `wheels`.
+pub fn wheel_in(wheels: &Path) -> Result<PathBuf, String> {
+    std::fs::read_dir(wheels)
         .map_err(|e| format!("{}: {e}", wheels.display()))?
         .flatten()
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|x| x == "whl"))
-        .ok_or_else(|| format!("no goofi wheel in {}", wheels.display()))?;
-    progress::report("Installing the goofi wheel");
-    run(uv(runtime, ["pip", "install", "--python"]).arg(py).arg("--reinstall").arg(&wheel), "install the goofi wheel")
+        .ok_or_else(|| format!("no goofi wheel in {}", wheels.display()))
 }
 
 /// The `requirements.txt` files of `dirs`, asked of both interpreters, and those plus every

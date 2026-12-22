@@ -63,6 +63,25 @@ with an example:
 
 The [documentation](https://goofi.kairos-hive.org/docs/) has the full install guide.
 
+### A goofi that needs no tools
+
+A distribution is one directory that runs on a machine with no Rust toolchain, no uv and no
+Node.js, and uses none that the machine has. It holds the program, the Rust compiler for your
+nodes, uv and both Python interpreters. Make one from a checkout:
+
+```bash
+cargo build --release
+```
+
+```bash
+cargo run --release -p goofi-init -- dist goofi-dist
+```
+
+Copy `goofi-dist` to a machine with the same system and start `goofi-dist/goofi`. The first
+start makes the Python environments with no network. Python packages of the node bundles come
+from the network, after you approve in the terminal; without them goofi starts, and the nodes
+that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
+
 ## Examples
 
 The patches in [`examples/`](examples) use only nodes that goofi ships, and play a bundled EEG

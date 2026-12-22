@@ -122,7 +122,16 @@ pub fn runtime() -> Runtime {
     Runtime { root: std::path::absolute(&root).unwrap_or(root) }
 }
 
-/// A program goofi runs, found on PATH: a development build asks the machine for its tools.
+/// The distribution this program runs from: its own directory, when the node toolchain lies
+/// beside it. A development build has none, and asks the machine for its tools.
+pub fn dist() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    dir.join("toolchain").is_dir().then_some(dir)
+}
+
+/// A program goofi runs. A distribution holds `rustc` and `uv`, and those are never the
+/// machine's. It has no use for a build tool (`cargo`, `npm`), and it holds no `ffmpeg`: a video
+/// recording asks the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Cargo,
@@ -134,16 +143,25 @@ pub enum Tool {
 
 /// The program to run for `tool`. Windows needs npm's `.cmd` shim by name.
 pub fn tool(tool: Tool) -> PathBuf {
-    match tool {
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    match (dist(), tool) {
+        (Some(dist), Tool::Rustc) => dist.join("toolchain").join("bin").join(exe("rustc")),
+        (Some(dist), Tool::Uv) => dist.join(exe("uv")),
         // `CARGO` is what `cargo run` hands a goofi it started: the toolchain's own cargo, which a
         // bare name on PATH may not resolve to.
-        Tool::Cargo => std::env::var_os("CARGO").map(PathBuf::from).unwrap_or_else(|| "cargo".into()),
-        Tool::Rustc => "rustc".into(),
-        Tool::Uv => "uv".into(),
-        Tool::Npm if cfg!(windows) => "npm.cmd".into(),
-        Tool::Npm => "npm".into(),
-        Tool::Ffmpeg => "ffmpeg".into(),
+        (_, Tool::Cargo) => std::env::var_os("CARGO").map(PathBuf::from).unwrap_or_else(|| "cargo".into()),
+        (_, Tool::Rustc) => "rustc".into(),
+        (_, Tool::Uv) => "uv".into(),
+        (_, Tool::Npm) if cfg!(windows) => "npm.cmd".into(),
+        (_, Tool::Npm) => "npm".into(),
+        (_, Tool::Ffmpeg) => "ffmpeg".into(),
     }
+}
+
+/// Where the machine holds `tool`: the first directory of PATH with the program.
+pub fn on_path(tool: Tool) -> Option<PathBuf> {
+    let name = self::tool(tool).with_extension(std::env::consts::EXE_EXTENSION);
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(&name)).find(|p| p.is_file())
 }
 
 /// A command running `tool`, with no arguments yet.
