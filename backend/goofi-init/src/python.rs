@@ -1,5 +1,5 @@
-//! goofi's two Python interpreters: the pinned venvs uv makes in the runtime, the goofi wheel in
-//! each, and the bundles' packages. goofi-init provisions with these; the binary checks with
+//! goofi's two Python interpreters: the pinned venvs uv makes (`Runtime::python_ft`,
+//! `python_gil`), the goofi wheel in each, and the bundles' packages. goofi-init provisions with these; the binary checks with
 //! them, and a distribution's binary provisions with them too.
 
 use std::path::{Path, PathBuf};

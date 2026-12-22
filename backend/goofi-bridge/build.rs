@@ -46,6 +46,7 @@ fn prebuild_nodes(started: SystemTime) {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     // The runtime a goofi from this build loads from, so a boot finds what this step built.
     println!("cargo:rerun-if-env-changed={}", goofi_supervisor::layout::RUNTIME_ENV);
+    println!("cargo:rerun-if-env-changed={}", goofi_supervisor::layout::HOME_ENV);
     let base = goofi_supervisor::layout::runtime().build();
     let runtime = goofi_build::runtime(&base).unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
     // Watched as the objects are, and dated as this run's product when this run placed it.

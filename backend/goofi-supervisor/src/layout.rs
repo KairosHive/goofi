@@ -201,8 +201,8 @@ pub fn command(tool: Tool) -> std::process::Command {
     std::process::Command::new(self::tool(tool))
 }
 
-/// Everything goofi keeps for itself, bound to one version: interpreters, build caches, the
-/// shipped tree. Only `cache/` outlives a version.
+/// Everything goofi keeps for itself, bound to one version: build caches, the shipped tree and
+/// the interpreters, which a distribution keeps in itself. Only `cache/` outlives a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     root: PathBuf,

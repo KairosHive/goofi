@@ -62,7 +62,7 @@ Python processes hold torch's files open. Run it again after anything reinstalls
 since that brings back the CPU build.
 
 ```powershell
-uv pip install --python "$env:LOCALAPPDATA\goofi\3.0.0\python\gil\Scripts\python.exe" "torch==2.15.0" --index-url https://download.pytorch.org/whl/cu132 --reinstall-package torch
+uv pip install --python "$env:USERPROFILE\.goofi\runtime\3.0.0\python\gil\Scripts\python.exe" "torch==2.15.0" --index-url https://download.pytorch.org/whl/cu132 --reinstall-package torch
 ```
 
 The model nodes pick CUDA when torch reports it and fall back to the CPU otherwise. On the CPU, SAM 2
@@ -300,14 +300,14 @@ SpaceDraw's pipeline.
 Run from this folder with goofi's runtime interpreter, which has the `goofi` module.
 
 ```powershell
-$py = "$env:LOCALAPPDATA\goofi\3.0.0\python\gil\Scripts\python.exe"
+$py = "$env:USERPROFILE\.goofi\runtime\3.0.0\python\gil\Scripts\python.exe"
 & $py tests/test_adaptive_mask.py
 & $py tests/test_texture_transfer.py
 & $py tests/test_material_map.py
 & $py tests/test_prompt_mask.py
 & $py tests/test_material_space.py FOLDER_OF_PHOTOGRAPHS
 & $py tests/look_mask.py PICTURE TEXTURE SHEET.png
-& "$env:LOCALAPPDATA\goofi\3.0.0\python\ft\Scripts\python.exe" tests/test_prompt_worker.py clipseg cpu
+& "$env:USERPROFILE\.goofi\runtime\3.0.0\python\ft\Scripts\python.exe" tests/test_prompt_worker.py clipseg cpu
 ```
 
 `test_prompt_worker.py` runs in goofi's free-threaded Python, where AdaptiveMask runs. Without

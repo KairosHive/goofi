@@ -105,7 +105,7 @@ function envOf(slot: number): NodeJS.ProcessEnv {
 	return {
 		...process.env,
 		// The runtime is the developer's, in their home: a scoped home has none.
-		GOOFI_RUNTIME: process.env.GOOFI_RUNTIME ?? path.join(process.env.GOOFI_HOME ?? os.homedir(), '.goofi', 'runtime'),
+		GOOFI_RUNTIME: process.env.GOOFI_RUNTIME || path.join(process.env.GOOFI_HOME || os.homedir(), '.goofi', 'runtime'),
 		GOOFI_HOME: home,
 		TMPDIR: tmp,
 		TMP: tmp,

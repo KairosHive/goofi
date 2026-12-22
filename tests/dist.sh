@@ -86,7 +86,7 @@ fi
 stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 if [ -n "$stray" ] || [ ! -d "$dist/envs/gil" ]; then
-    echo "dist: goofi keeps files outside the distribution and its home:"
+    echo "dist: goofi keeps files outside its home, or no environments in the distribution:"
     echo "$stray"
     exit 1
 fi

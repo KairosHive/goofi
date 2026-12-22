@@ -261,12 +261,13 @@ def goofi_home():
 def worker_script():
     """`prompt_mask.py` beside this file. goofi compiles a node it runs in-process from its source,
     with no folder in `__file__`, so the bundle is looked for where goofi writes it out: the newest
-    `shipped/*/texture/` of this runtime, beside `python/`."""
+    `shipped/*/texture/` of this runtime, beside `python/` or in the home."""
     here = pathlib.Path(globals().get("__file__") or "")
     if here.is_absolute() and (here.parent / "prompt_mask.py").is_file():
         return here.parent / "prompt_mask.py"
     versions = [pathlib.Path(sys.prefix).parent.parent, pathlib.Path(sys.base_prefix).parent.parent]
     found = [f for v in versions for f in v.glob("shipped/*/texture/prompt_mask.py")]
+    found += goofi_home().glob("runtime/*/shipped/*/texture/prompt_mask.py")
     found = [f for f in found if f.is_file()]
     if not found:
         raise ValueError("A prompt needs prompt_mask.py from goofi's texture bundle, and it is not where goofi "

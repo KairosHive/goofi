@@ -77,7 +77,8 @@ Copy `goofi-dist` to a machine with the same system and start `goofi-dist/goofi`
 start makes the Python environments in `goofi-dist`, with no network. Python packages of the
 node bundles come from the network, after you approve in the terminal; without them goofi
 starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a
-video recording. goofi keeps files in two places: `goofi-dist` and your `~/.goofi`.
+video recording. goofi keeps files in two places, `goofi-dist` and your `~/.goofi`, and the
+open patch in the temporary directory.
 
 ## Examples
 
