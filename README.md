@@ -70,11 +70,7 @@ Node.js, and uses none that the machine has. It holds the program, the Rust comp
 nodes, uv and both Python interpreters. Make one from a checkout:
 
 ```bash
-cargo build --release
-```
-
-```bash
-cargo run --release -p goofi-init -- dist goofi-dist
+cargo build --release && cargo run --release -p goofi-init -- dist goofi-dist
 ```
 
 Copy `goofi-dist` to a machine with the same system and start `goofi-dist/goofi`. The first

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use goofi_supervisor::layout::{self, Runtime, Tool};
-use goofi_supervisor::progress;
+use goofi_supervisor::{child, progress};
 use sha2::{Digest, Sha256};
 
 /// The free-threaded interpreter, in uv's spelling: the embedded one, and the in-process tier.
@@ -29,7 +29,7 @@ pub fn uv<'a>(runtime: &Runtime, args: impl IntoIterator<Item = &'a str>) -> Com
         None => cmd.env("UV_PYTHON_INSTALL_DIR", runtime.cache().join("python")),
     };
     // uv drives a DIFFERENT interpreter: the caller's stdlib kills it with "SRE module mismatch".
-    cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
+    child::EMBEDDED_ONLY.iter().fold(&mut cmd, |cmd, key| cmd.env_remove(key));
     cmd
 }
 
@@ -54,7 +54,8 @@ pub fn answers(cmd: &mut Command) -> bool {
 
 /// What `py` prints for `code`, with the host's Python variables stripped as a child sees them.
 pub fn query(py: &Path, code: &str) -> Option<String> {
-    let out = Command::new(py).args(["-c", code]).env_remove("PYTHONPATH").env_remove("PYTHONHOME").output().ok()?;
+    let mut cmd = Command::new(py);
+    let out = child::EMBEDDED_ONLY.iter().fold(cmd.args(["-c", code]), |cmd, key| cmd.env_remove(key)).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -95,7 +96,9 @@ pub fn provision(runtime: &Runtime, dist: &layout::Dist) -> Result<(), String> {
         if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {
             continue;
         }
-        let _ = std::fs::remove_dir_all(&venv);
+        if venv.exists() {
+            std::fs::remove_dir_all(&venv).map_err(|e| format!("{}: {e}", venv.display()))?;
+        }
         let py = ensure_venv(runtime, &venv, pin)?;
         let mut install = uv(runtime, ["pip", "install", "--no-index", "--find-links"]);
         run(install.arg(dist.wheels(label)).arg("--python").arg(&py).arg(&wheel), "install the goofi wheel")?;

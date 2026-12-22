@@ -109,9 +109,10 @@ fn watched<R>(f: impl FnOnce(Python<'_>) -> R) -> (R, bool) {
     })
 }
 
-/// Hand the EMBEDDED interpreter its home, before any use of it: pyo3 links `libpython` from the
-/// venv's BASE install, which is told by `PYTHONHOME`. The venv's own site-packages joins the
-/// path on the first attach, through `site`.
+/// Hand the EMBEDDED interpreter its home and its program, before any use of it: pyo3 links
+/// `libpython` from the venv's BASE install, which is told by `PYTHONHOME`. The program is the
+/// venv's: `site` then takes the venv's site-packages and no other, and a `python` on PATH or a
+/// site-packages of the user has no part.
 pub fn configure_embedded() {
     // A distribution runs its own interpreter, whatever Python the caller's shell names.
     if layout::dist().is_some() {
@@ -119,6 +120,9 @@ pub fn configure_embedded() {
     }
     if let Some(home) = layout::python_home() {
         std::env::set_var("PYTHONHOME", home);
+    }
+    if let Some(python) = layout::venv_python(&layout::runtime().python_ft()) {
+        std::env::set_var("PYTHONEXECUTABLE", python);
     }
 }
 

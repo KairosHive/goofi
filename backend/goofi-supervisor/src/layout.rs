@@ -114,9 +114,19 @@ fn data_dir() -> PathBuf {
     }
 }
 
-/// The runtime this process uses: `$GOOFI_RUNTIME`, else the platform's data directory.
+/// The runtime this process uses: `$GOOFI_RUNTIME`, else the platform's data directory. A
+/// distribution has one of its own, named by where it lies: its environments run the Python
+/// installs at that path, and no other goofi makes or removes them.
 pub fn runtime() -> Runtime {
-    let root = env_path(RUNTIME_ENV).unwrap_or_else(|| data_dir().join("goofi"));
+    let root = env_path(RUNTIME_ENV).unwrap_or_else(|| match dist() {
+        Some(dist) => {
+            use std::hash::{Hash, Hasher};
+            let mut key = std::collections::hash_map::DefaultHasher::new();
+            dist.root.hash(&mut key);
+            data_dir().join(format!("goofi-{:016x}", key.finish()))
+        }
+        None => data_dir().join("goofi"),
+    });
     // Absolutised: a generated crate names the SDK by path, and cargo resolves that against the
     // crate's own directory.
     Runtime { root: std::path::absolute(&root).unwrap_or(root) }
@@ -134,12 +144,8 @@ impl Dist {
         Dist { root: root.to_path_buf() }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// `rustc` with its standard library, and `uv`: its `bin` holds both programs, apart from
-    /// the program's own directory, which leads the PATH of an agent's shell.
+    /// `rustc` with its standard library, and `uv`, both in its `bin`. They are not beside the
+    /// program: its directory leads the PATH of an agent's shell.
     pub fn toolchain(&self) -> PathBuf {
         self.root.join("toolchain")
     }
@@ -163,7 +169,10 @@ impl Dist {
 /// The distribution this program runs from: its own directory, when the toolchain lies beside
 /// it. A development build has none, and asks the machine for its tools.
 pub fn dist() -> Option<Dist> {
-    let dist = Dist::at(std::env::current_exe().ok()?.parent()?);
+    let exe = std::env::current_exe().ok()?;
+    // Through a link to the program, to where it lies. Windows names the file itself.
+    let exe = if cfg!(unix) { exe.canonicalize().ok()? } else { exe };
+    let dist = Dist::at(exe.parent()?);
     dist.toolchain().is_dir().then_some(dist)
 }
 

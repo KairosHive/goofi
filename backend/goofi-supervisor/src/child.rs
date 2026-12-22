@@ -14,7 +14,7 @@ pub const LIVENESS_ENV: &str = "GOOFI_PARENT_PIPE";
 
 /// Set in this process for the embedded interpreter, or by the user for their shell; no child
 /// inherits them, so a host's path never reaches a node's interpreter.
-pub const EMBEDDED_ONLY: [&str; 2] = ["PYTHONHOME", "PYTHONPATH"];
+pub const EMBEDDED_ONLY: [&str; 3] = ["PYTHONHOME", "PYTHONEXECUTABLE", "PYTHONPATH"];
 
 /// A process this one spawned, alive at most as long as this value.
 pub struct Child {

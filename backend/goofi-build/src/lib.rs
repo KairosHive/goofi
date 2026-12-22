@@ -192,7 +192,7 @@ pub fn runtime(base: &Path) -> Result<Built, String> {
     let have = TAG.get_or_init(|| fresh.tag.clone());
     if *have != fresh.tag {
         return Err(format!(
-            "the Rust toolchain on PATH builds the runtime library `{}`, and this goofi runs `{have}`: build goofi again with this toolchain, or use the toolchain that built it",
+            "the Rust toolchain builds the runtime library `{}`, and this goofi runs `{have}`: build goofi again with this toolchain, or use the toolchain that built it",
             fresh.tag
         ));
     }

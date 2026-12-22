@@ -1056,7 +1056,8 @@ pub struct Tier {
 }
 
 /// A python with BOTH goofi and numpy, or a PANIC naming the fix — these never skip. The probe
-/// strips `PYTHONPATH` as the real child spawn does, so a host one cannot give a false negative.
+/// strips the embedded interpreter's variables as the real child spawn does, so a host one cannot
+/// give a false negative.
 /// The venv location is goofi-init's — the one owner of the layout.
 pub fn require_python() -> Tier {
     // A panicking test poisons the mutex; recover rather than cascade onto every sibling.
@@ -1090,10 +1091,8 @@ fn find_python() -> Option<String> {
 
 /// Whether `py` runs `code` cleanly, with the host's Python variables stripped as the probe strips them.
 pub fn answers(py: &str, code: &str) -> bool {
-    std::process::Command::new(py)
-        .args(["-c", code])
-        .env_remove("PYTHONPATH")
-        .env_remove("PYTHONHOME")
+    let mut cmd = std::process::Command::new(py);
+    goofi_supervisor::child::EMBEDDED_ONLY.iter().fold(cmd.args(["-c", code]), |cmd, key| cmd.env_remove(key))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()

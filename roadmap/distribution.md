@@ -10,10 +10,11 @@ runtime library. The distribution: `goofi-init dist <dir>` writes one unsigned d
 runs with no tool of the machine, and `tests/dist.sh` is its gate in CI on Linux x64, Windows
 x64 and macOS on Apple silicon. Everything else in this file is a decision of the study
 (2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its
-long form of this file are on the branch `claude/affectionate-albattani-giwcir`. Commit `a954f6a` of this repository holds a cleaned form
-of three loader parts that were cut from goofi to keep the change small: the capability gate,
-the unmap with its holds, and a node's own thread-locals. Every number here is the study's,
-from hosted runners with a test signer, and was not measured again.
+long form of this file are on the branch `claude/affectionate-albattani-giwcir`. Commit
+`a954f6a` of this repository holds a cleaned form of three loader parts that were cut from goofi
+to keep the change small: the capability gate, the unmap with its holds, and a node's own
+thread-locals. Every number here is the study's, from hosted runners with a test signer, and was
+not measured again.
 
 ## Constraints
 
@@ -105,14 +106,14 @@ Release and install. Only the distribution directory is in goofi.
 - The distribution today: the runtime library is in the program, which writes it to the runtime
   at each start (the decision lays it beside the program, signed). The Python packages of the
   node bundles come from the network at a start that a terminal approves, and each start asks
-  again until they are there. A distribution that moves, or a second one of the same version,
-  makes its environments again, without those packages. Python writes its bytecode caches into
-  the distribution's installs. The program's library search list names the build machine's
-  Python install after the distribution's. No licence text of a carried component is in it.
-- What the build machine sets: the distribution needs its glibc or a newer one, and its macOS
-  version or a newer one (the numpy wheel). A Windows PC needs the Visual C++ runtime that the
-  program imports beyond `vcruntime140`. A start through a link to the program on macOS finds
-  no distribution.
+  again until they are there. The runtime is named by where the distribution lies: one that
+  moves makes a new runtime, without those packages, and nothing removes the old one. Python
+  writes its bytecode caches into the distribution's installs. The program's library search
+  list names the build machine's Python install after the distribution's. No licence text of a
+  carried component is in it.
+- What the machine must have: the build machine's glibc or a newer one, and its macOS version
+  or a newer one (the numpy wheel); `libasound.so.2` on Linux; on Windows the Visual C++
+  runtime that the program imports beyond `vcruntime140`.
 - The release job: a release-profile build for each OS, the archive, sign, the Python index
   with a pinned lock, the component trees, the manifest. The launcher, the version trees, the
   update ops, the keyring, the kill-point tests.

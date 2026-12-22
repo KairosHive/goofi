@@ -419,13 +419,11 @@ async fn run(
     let python = subproc_python.clone();
     config.requirements = Some(Box::new(move |dirs| ensure_packages(dirs, &python)));
     config.python = Some(subproc_python);
-    if !boot_only {
-        report("Preparing parameter expressions");
-        config.evaluator = match evaluator() {
-            Ok(evaluator) => evaluator,
-            Err(error) => return refused(&mut screen, &error),
-        };
-    }
+    report("Preparing parameter expressions");
+    config.evaluator = match evaluator() {
+        Ok(evaluator) => evaluator,
+        Err(error) => return refused(&mut screen, &error),
+    };
     let manager = match goofi_bridge::boot(config) {
         Ok(manager) => manager,
         Err(error) => return refused(&mut screen, &error),

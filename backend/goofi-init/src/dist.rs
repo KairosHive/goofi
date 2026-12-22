@@ -1,8 +1,5 @@
-//! `cargo run -p goofi-init -- dist <dir>`: the distribution of the goofi built beside this
-//! program, in the same profile. One directory that runs on a machine with no Rust toolchain, no
-//! `uv` and no Node.js, and uses none that the machine has: the program, the node toolchain
-//! (`rustc` and the standard library: no cargo, no linker), the SDK crates a node compiles
-//! against, `uv`, the two Python installs, and the goofi wheels with what they need.
+//! `cargo run -p goofi-init -- dist <dir>`: the distribution (`layout::Dist`) of the goofi built
+//! beside this program, in the same profile.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,7 +66,7 @@ pub fn dist(root: &Path, out: &Path) -> Result<(), String> {
         let base = query(&py, "import sys;print(sys._base_executable)").ok_or("the interpreter names no base")?;
         progress::report(format!("Fetching the wheels of {label}"));
         let mut pip = Command::new(base);
-        run(pip.args(["-m", "pip", "download", "--only-binary=:all:", "--dest"]).arg(dist.wheels(label)).arg(wheel), "fetch the wheels")?;
+        run(pip.args(["-m", "pip", "--isolated", "--no-cache-dir", "download", "--only-binary=:all:", "--dest"]).arg(dist.wheels(label)).arg(wheel), "fetch the wheels")?;
     }
     Ok(())
 }
