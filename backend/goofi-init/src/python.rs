@@ -1,5 +1,6 @@
 //! goofi's two Python interpreters: the pinned venvs uv makes in the runtime, the goofi wheel in
-//! each, and the bundles' packages. goofi-init provisions with these; the binary checks with them.
+//! each, and the bundles' packages. goofi-init provisions with these; the binary checks with
+//! them, and a distribution's binary provisions with them too.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,15 +16,16 @@ pub const PYTHON_FT: &str = "3.14.6t";
 pub const PYTHON_GIL: &str = "3.12.13";
 
 /// `uv` with the runtime's own cache, credentials and Python installs, before the caller's
-/// arguments: it reads and writes nothing of a uv the user has. The listing a dry run parses
-/// must be plain, so colour is off; the caller's config is not read. A distribution holds its
-/// Python installs, and uv fetches none.
+/// arguments: it writes nothing where a uv of the user keeps its state. The listing a dry run
+/// parses must be plain, so colour is off; the caller's config is not read, and the machine's
+/// fetch settings (the other `UV_*` variables) are. A distribution holds its Python installs,
+/// and uv fetches none.
 pub fn uv<'a>(runtime: &Runtime, args: impl IntoIterator<Item = &'a str>) -> Command {
     let mut cmd = layout::command(Tool::Uv);
-    cmd.args(["--color", "never", "--no-config"]).args(args);
+    cmd.args(["--color", "never", "--no-config"]).args(args).env_remove("UV_CONFIG_FILE");
     cmd.env("UV_CACHE_DIR", runtime.cache().join("uv")).env("UV_CREDENTIALS_DIR", runtime.cache().join("uv-credentials"));
     match layout::dist() {
-        Some(dist) => cmd.env("UV_PYTHON_INSTALL_DIR", dist.join("python")).env("UV_PYTHON_DOWNLOADS", "never"),
+        Some(dist) => cmd.env("UV_PYTHON_INSTALL_DIR", dist.python()).env("UV_PYTHON_DOWNLOADS", "never"),
         None => cmd.env("UV_PYTHON_INSTALL_DIR", runtime.cache().join("python")),
     };
     // uv drives a DIFFERENT interpreter: the caller's stdlib kills it with "SRE module mismatch".
@@ -82,16 +84,22 @@ pub fn has_goofi(py: &Path) -> bool {
     query(py, &probe).is_some()
 }
 
-/// The two environments of a distribution, made at a start that finds them absent or on
-/// another interpreter, from the installs and the wheels beside the program. No network is used.
-pub fn provision(runtime: &Runtime, dist: &Path) -> Result<(), String> {
+/// The two environments of a distribution, from the installs and the wheels beside the program,
+/// with no network. Each holds a stamp of the wheel it was made from: a start that finds the
+/// stamp of this distribution's wheel does nothing, and any other makes the environment again.
+pub fn provision(runtime: &Runtime, dist: &layout::Dist) -> Result<(), String> {
     for (label, venv, pin) in [("ft", runtime.python_ft(), PYTHON_FT), ("gil", runtime.python_gil(), PYTHON_GIL)] {
-        let py = ensure_venv(runtime, &venv, pin)?;
-        if !has_goofi(&py) {
-            let wheels = dist.join("wheels").join(label);
-            let mut offline = uv(runtime, ["pip", "install", "--offline", "--no-index", "--find-links"]);
-            run(offline.arg(&wheels).arg("--python").arg(&py).args(["--reinstall", "goofi"]), "install the goofi wheel")?;
+        let wheel = wheel_in(&dist.wheels(label))?;
+        let made_from = format!("{} {:?}", wheel.display(), std::fs::metadata(&wheel).and_then(|m| Ok((m.len(), m.modified()?))).ok());
+        let stamp = venv.join("goofi-wheel");
+        if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {
+            continue;
         }
+        let _ = std::fs::remove_dir_all(&venv);
+        let py = ensure_venv(runtime, &venv, pin)?;
+        let mut install = uv(runtime, ["pip", "install", "--no-index", "--find-links"]);
+        run(install.arg(dist.wheels(label)).arg("--python").arg(&py).arg(&wheel), "install the goofi wheel")?;
+        std::fs::write(&stamp, made_from).map_err(|e| format!("{}: {e}", stamp.display()))?;
     }
     Ok(())
 }
@@ -108,7 +116,7 @@ pub fn wheel_in(wheels: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", wheels.display()))?
         .flatten()
         .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|x| x == "whl"))
+        .find(|p| p.extension().is_some_and(|x| x == "whl") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("goofi-")))
         .ok_or_else(|| format!("no goofi wheel in {}", wheels.display()))
 }
 

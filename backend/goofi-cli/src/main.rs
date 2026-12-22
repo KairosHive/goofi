@@ -85,7 +85,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
              Scans every --extra-nodes ROOT — a folder of node files, `.py` and `.rs` — and then the \
              open patch's own workspace, which wins a shared type name. \
              Each node is routed in-process if free-threading-safe, else to a subprocess on \
-             the GIL interpreter `cargo run -p goofi-init` provisions in goofi's runtime.\n  \
+             the GIL interpreter in goofi's runtime.\n  \
              GOOFI_HEADLESS=1 in the environment is --headless; setting it for the BUILD leaves \
              the app out of the binary entirely. GOOFI_DEBUG=1 is --debug, which opens `/dev/*` \
              — the UI primitive gallery and the other development surfaces. GOOFI_LOAD is --load, \
@@ -629,14 +629,15 @@ fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluat
 
 /// Every node directory's requirements, checked against their interpreters before the scan imports
 /// anything. The terminal approves an install; a failed or declined one stops startup. A
-/// distribution has no other way to install them, so it starts without: a node that needs a
-/// missing package is unavailable, and says which.
+/// distribution has no other way to install them, so it starts without them: a node that needs
+/// a missing package is unavailable, and says which.
 #[cfg(feature = "python")]
 fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String> {
     use std::io::IsTerminal;
-    let without = |why: String| {
+    let run_me = format!("; {}", goofi_init::RUN_ME);
+    let without = |why: String, remedy: &str| {
         if layout::dist().is_none() {
-            return Err(format!("{why}; {}", goofi_init::RUN_ME));
+            return Err(format!("{why}{remedy}"));
         }
         say(&format!("    {why}: the nodes that need them are unavailable"));
         Ok(())
@@ -663,7 +664,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
                 say(&format!("    {shown} lacks {}", missing.join(", ")));
                 lacking.push((py, reqs.clone()));
             }
-            Err(e) => return without(format!("could not check {shown}: {e}")),
+            Err(e) => return without(format!("could not check {shown}: {e}"), ""),
         }
     }
     if lacking.is_empty() {
@@ -674,7 +675,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         say(&format!("      {}", path.display()));
     }
     if !std::io::stdin().is_terminal() {
-        return without("required Python packages are missing and no terminal can approve installation".into());
+        return without("required Python packages are missing and no terminal can approve installation".into(), &run_me);
     }
     let mut answer = String::new();
     goofi_init::screen::suspend(|| {
@@ -683,10 +684,10 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
     })
     .map_err(|e| format!("could not read installation approval: {e}"))?;
     if !answer.trim().eq_ignore_ascii_case("y") {
-        return without("required Python packages were not installed".into());
+        return without("required Python packages were not installed".into(), &run_me);
     }
     for (py, reqs) in lacking {
-        goofi_init::python::install_packages(&runtime, &py, &reqs).or_else(&without)?;
+        goofi_init::python::install_packages(&runtime, &py, &reqs).or_else(|e| without(e, ""))?;
     }
     Ok(())
 }

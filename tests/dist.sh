@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
 # The gate of a distribution (`goofi-init dist <dir>`): in a home of its own, on a PATH whose
-# cargo, rustc, uv, node and npm are decoys, it starts, builds a Rust node the user wrote and
-# loads a Python node. It runs no decoy, and leaves no directory of those tools in the home.
+# cargo, rustc, uv, node, npm, git, pip and python are decoys, and under variables that name a
+# foreign Python and a foreign uv config, it starts, builds a Rust node the user wrote and loads
+# a Python node. It runs no decoy, and leaves no directory of those tools in the home.
 #
 #   tests/dist.sh <dir>
 set -euo pipefail
 dist=$(cd "$1" && pwd)
 home=$(mktemp -d)
+# A decoy records its call and fails. Windows starts no script by a bare name: there the tools
+# are only absent.
 case "$(uname -s)" in
-    Darwin) path=/usr/bin:/bin data="$home/Library/Application Support/goofi" ;;
-    Linux) path=/usr/bin:/bin data="$home/.local/share/goofi" ;;
+    Darwin) path=$home/decoy:/usr/bin:/bin data="$home/Library/Application Support/goofi" ;;
+    Linux) path=$home/decoy:/usr/bin:/bin data="$home/.local/share/goofi" ;;
     *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows data="$home/AppData/Local/goofi" ;;
 esac
 trap 'rm -rf "$home"' EXIT
 
-# A decoy records its call and fails. Windows starts no script by a bare name: there the tools
-# are only absent.
 mkdir -p "$home/.goofi/custom" "$home/decoy"
-for tool in cargo rustc rustup uv node npm; do
+for tool in cargo rustc rustup uv node npm git pip python python3; do
     printf '#!/bin/sh\necho "$0 $*" >> "%s/decoy/ran"\nexit 1\n' "$home" > "$home/decoy/$tool"
 done
 chmod +x "$home/decoy"/*
@@ -61,11 +62,11 @@ class DistPython(goofi.SignalNode):
         return np.asarray(data.data), data
 EOF
 
-# Every variable that names another install of a tool is gone, and so is goofi's own override.
-if ! env -u GOOFI_RUNTIME -u GOOFI_HOME -u XDG_DATA_HOME -u CARGO -u CARGO_HOME -u RUSTUP_HOME \
-    -u VIRTUAL_ENV -u UV_CACHE_DIR -u UV_PYTHON_INSTALL_DIR \
-    PATH="$home/decoy:$path" HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home/AppData/Local" APPDATA="$home/AppData/Roaming" \
-    GOOFI_BOOT_ONLY=1 "$dist/goofi" --headless > "$home/.goofi/boot.log" 2>&1; then
+# goofi's own overrides are gone, and the variables of the other tools name nothing that exists.
+if ! env -u GOOFI_RUNTIME -u GOOFI_HOME -u XDG_DATA_HOME \
+    PATH="$path" HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home/AppData/Local" APPDATA="$home/AppData/Roaming" \
+    PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" \
+    GOOFI_BOOT_ONLY=1 "$dist/goofi" --headless > "$home/.goofi/boot.log" 2>&1 < /dev/null; then
     cat "$home/.goofi/boot.log"
     echo "dist: goofi did not start"
     exit 1

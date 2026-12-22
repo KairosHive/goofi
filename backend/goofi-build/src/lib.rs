@@ -160,6 +160,9 @@ pub struct Built {
     /// The directories of the SDK closure's crates (`-L dependency=`): one `deps` directory in
     /// cargo's older layout, a directory for each crate in its newer one.
     deps: Vec<PathBuf>,
+    /// Every library of the SDK closure that this build named: the rlibs and the procedural
+    /// macros a node compile reads. A distribution carries them as its `sdk` directory.
+    pub closure: Vec<PathBuf>,
 }
 
 /// The runtime library's file name on this system.
@@ -183,7 +186,7 @@ pub fn runtime(base: &Path) -> Result<Built, String> {
         return Ok(known.clone());
     }
     let fresh = match layout::dist() {
-        Some(dist) => shipped_runtime(base, &dist.join("sdk"))?,
+        Some(dist) => shipped_runtime(base, &dist.sdk())?,
         None => build_runtime(base)?,
     };
     let have = TAG.get_or_init(|| fresh.tag.clone());
@@ -198,29 +201,20 @@ pub fn runtime(base: &Path) -> Result<Built, String> {
 }
 
 /// The runtime of a distribution: the library this process placed at its start, and the crates
-/// of `sdk`, where each crate a node may name has one rlib.
+/// of `sdk`, which holds one build of each with the tag of that build.
 fn shipped_runtime(base: &Path, sdk: &Path) -> Result<Built, String> {
-    let tag = TAG.get().ok_or("this goofi holds no runtime library")?.clone();
+    let tag = std::fs::read_to_string(sdk.join("tag")).map_err(|e| format!("{}: {e}", sdk.display()))?;
     let rlibs: Vec<PathBuf> = std::fs::read_dir(sdk).map_err(|e| format!("{}: {e}", sdk.display()))?.flatten().map(|e| e.path()).collect();
     let names = SDK_CRATES.iter().chain(SDKS.iter().flat_map(|sdk| sdk.allow)).collect::<std::collections::BTreeSet<_>>();
     let externs = names.into_iter().filter_map(|name| {
         let rlib = rlibs.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&format!("lib{name}-"))) && p.extension().is_some_and(|x| x == "rlib"))?;
         Some((name.to_string(), rlib.clone()))
     });
-    Ok(Built { library: library_path(base, &tag), tag, externs: externs.collect(), deps: vec![sdk.to_path_buf()] })
+    Ok(Built { library: library_path(base, &tag), tag, externs: externs.collect(), deps: vec![sdk.to_path_buf()], closure: Vec::new() })
 }
 
-impl Built {
-    /// Every library a node compile reads: the rlibs and the procedural macros of the SDK
-    /// closure. A distribution carries them as its `sdk` directory.
-    pub fn closure(&self) -> Vec<PathBuf> {
-        let lib = |p: &PathBuf| p.extension().is_some_and(|x| x == "rlib" || *x == *std::env::consts::DLL_EXTENSION) && p.file_name() != self.library.file_name();
-        self.deps.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|e| e.path()).filter(lib).collect()
-    }
-}
-
-/// The compiler cargo and every node compile use: the one `rustc` on PATH names as its own,
-/// so a toolchain manager's shim resolves once and both use the same program.
+/// The compiler cargo and every node compile use: the one the layout's `rustc` names as its
+/// own, so a toolchain manager's shim resolves once and both use the same program.
 fn rustc() -> Option<PathBuf> {
     let out = layout::command(Tool::Rustc).args(["--print", "sysroot"]).output().ok().filter(|o| o.status.success())?;
     let sysroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
@@ -279,7 +273,7 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    let (mut tag, mut library, mut externs, mut deps) = (None, None, Vec::new(), Vec::new());
+    let (mut tag, mut library, mut externs, mut deps, mut closure) = (None, None, Vec::new(), Vec::new(), Vec::new());
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let target = message["target"]["name"].as_str().unwrap_or_default().replace('-', "_");
@@ -290,6 +284,8 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
                     deps.push(dir.to_path_buf());
                 }
             }
+            let read = |f: &&PathBuf| target != "goofi_rt" && f.extension().is_some_and(|x| x == "rlib" || *x == *std::env::consts::DLL_EXTENSION);
+            closure.extend(files.iter().filter(read).cloned());
         }
         match message["reason"].as_str() {
             Some("build-script-executed") if message["package_id"].as_str().is_some_and(|id| id.contains("goofi-rt")) => {
@@ -313,7 +309,7 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
     std::fs::read(&built)
         .and_then(|bytes| place(&library, &bytes))
         .map_err(|e| format!("built the runtime library, but could not place {}: {e}", library.display()))?;
-    Ok(Built { tag, library, externs, deps })
+    Ok(Built { tag, library, externs, deps, closure })
 }
 
 /// The wrapper goofi writes around a node file: the node as a module that may not use `unsafe`,

@@ -122,11 +122,49 @@ pub fn runtime() -> Runtime {
     Runtime { root: std::path::absolute(&root).unwrap_or(root) }
 }
 
-/// The distribution this program runs from: its own directory, when the node toolchain lies
-/// beside it. A development build has none, and asks the machine for its tools.
-pub fn dist() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    dir.join("toolchain").is_dir().then_some(dir)
+/// A distribution: one directory with the program and every tool that goofi runs
+/// (`goofi-init dist` writes one).
+#[derive(Clone, Debug)]
+pub struct Dist {
+    root: PathBuf,
+}
+
+impl Dist {
+    pub fn at(root: &Path) -> Self {
+        Dist { root: root.to_path_buf() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// `rustc` with its standard library, and `uv`: its `bin` holds both programs, apart from
+    /// the program's own directory, which leads the PATH of an agent's shell.
+    pub fn toolchain(&self) -> PathBuf {
+        self.root.join("toolchain")
+    }
+
+    /// The SDK crates a node compiles against, and the `tag` of the runtime library they are of.
+    pub fn sdk(&self) -> PathBuf {
+        self.root.join("sdk")
+    }
+
+    /// The Python installs, each under the name uv gave it.
+    pub fn python(&self) -> PathBuf {
+        self.root.join("python")
+    }
+
+    /// The goofi wheel for interpreter `label`, and the wheels it needs.
+    pub fn wheels(&self, label: &str) -> PathBuf {
+        self.root.join("wheels").join(label)
+    }
+}
+
+/// The distribution this program runs from: its own directory, when the toolchain lies beside
+/// it. A development build has none, and asks the machine for its tools.
+pub fn dist() -> Option<Dist> {
+    let dist = Dist::at(std::env::current_exe().ok()?.parent()?);
+    dist.toolchain().is_dir().then_some(dist)
 }
 
 /// A program goofi runs. A distribution holds `rustc` and `uv`, and those are never the
@@ -143,25 +181,26 @@ pub enum Tool {
 
 /// The program to run for `tool`. Windows needs npm's `.cmd` shim by name.
 pub fn tool(tool: Tool) -> PathBuf {
-    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let (name, suffix) = match tool {
+        Tool::Cargo => ("cargo", std::env::consts::EXE_SUFFIX),
+        Tool::Rustc => ("rustc", std::env::consts::EXE_SUFFIX),
+        Tool::Uv => ("uv", std::env::consts::EXE_SUFFIX),
+        Tool::Npm => ("npm", if cfg!(windows) { ".cmd" } else { "" }),
+        Tool::Ffmpeg => ("ffmpeg", std::env::consts::EXE_SUFFIX),
+    };
+    let file = PathBuf::from(format!("{name}{suffix}"));
     match (dist(), tool) {
-        (Some(dist), Tool::Rustc) => dist.join("toolchain").join("bin").join(exe("rustc")),
-        (Some(dist), Tool::Uv) => dist.join(exe("uv")),
+        (Some(dist), Tool::Rustc | Tool::Uv) => dist.toolchain().join("bin").join(file),
         // `CARGO` is what `cargo run` hands a goofi it started: the toolchain's own cargo, which a
         // bare name on PATH may not resolve to.
-        (_, Tool::Cargo) => std::env::var_os("CARGO").map(PathBuf::from).unwrap_or_else(|| "cargo".into()),
-        (_, Tool::Rustc) => "rustc".into(),
-        (_, Tool::Uv) => "uv".into(),
-        (_, Tool::Npm) if cfg!(windows) => "npm.cmd".into(),
-        (_, Tool::Npm) => "npm".into(),
-        (_, Tool::Ffmpeg) => "ffmpeg".into(),
+        (_, Tool::Cargo) => std::env::var_os("CARGO").map(PathBuf::from).unwrap_or(file),
+        _ => file,
     }
 }
 
 /// Where the machine holds `tool`: the first directory of PATH with the program.
 pub fn on_path(tool: Tool) -> Option<PathBuf> {
-    let name = self::tool(tool).with_extension(std::env::consts::EXE_EXTENSION);
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(&name)).find(|p| p.is_file())
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(self::tool(tool))).find(|p| p.is_file())
 }
 
 /// A command running `tool`, with no arguments yet.

@@ -113,6 +113,10 @@ fn watched<R>(f: impl FnOnce(Python<'_>) -> R) -> (R, bool) {
 /// venv's BASE install, which is told by `PYTHONHOME`. The venv's own site-packages joins the
 /// path on the first attach, through `site`.
 pub fn configure_embedded() {
+    // A distribution runs its own interpreter, whatever Python the caller's shell names.
+    if layout::dist().is_some() {
+        goofi_supervisor::child::EMBEDDED_ONLY.iter().for_each(|key| std::env::remove_var(key));
+    }
     if let Some(home) = layout::python_home() {
         std::env::set_var("PYTHONHOME", home);
     }

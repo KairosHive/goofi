@@ -9,15 +9,15 @@ fn main() {
     let root = goofi_init::repo_root();
     let screen = Screen::begin();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => goofi_init::init(&root).map(|()| "`cargo run` starts goofi; `cargo build` and `cargo test` work too.".to_string()),
-        ["dist", out] => goofi_init::dist::dist(&root, out.as_ref()).map(|()| format!("`{out}/goofi` starts goofi on a machine with no tool of its own.")),
+        [] => goofi_init::init(&root).map(|()| ("Welcome to goofi. Set up", "`cargo run` starts goofi; `cargo build` and `cargo test` work too.".to_string())),
+        ["dist", out] => goofi_init::dist::dist(&root, out.as_ref()).map(|()| ("The distribution is written", format!("`{out}/goofi` starts goofi on a machine with no tool of its own."))),
         _ => Err("usage: goofi-init [dist <dir>]".to_string()),
     };
     match done {
-        Ok(next) => {
+        Ok((headline, next)) => {
             screen.close(true);
             banner(Color::Green, "");
-            screen.ready("Welcome to goofi. Set up");
+            screen.ready(headline);
             say(&format!("    {next}"));
         }
         Err(e) => {

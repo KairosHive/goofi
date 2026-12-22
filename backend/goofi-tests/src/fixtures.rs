@@ -442,7 +442,7 @@ fn install_plugin(from: &std::path::Path, home: &std::path::Path, id: &str) {
         std::fs::create_dir_all(to).unwrap();
         for entry in std::fs::read_dir(from).unwrap() {
             let entry = entry.unwrap();
-            if matches!(entry.file_name().to_str(), Some("node_modules" | "__pycache__")) { continue }
+            if entry.file_name() == "__pycache__" { continue }
             if entry.path().is_dir() { copy(&entry.path(), &to.join(entry.file_name())); }
             else { std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap(); }
         }

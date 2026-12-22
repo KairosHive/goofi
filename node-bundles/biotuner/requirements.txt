@@ -1,4 +1,5 @@
-# One commit's archive (uv needs no git for it), until biotuner's numpy 2 change is released: PyPI's 0.4.1 caps `numpy<2.0`, and both
-# of goofi's interpreters run numpy 2 (AntoineBellemare/biotuner#15).
+# One commit's archive (uv needs no git for it), until biotuner's numpy 2 change is released:
+# PyPI's 0.4.1 caps `numpy<2.0`, and both of goofi's interpreters run numpy 2
+# (AntoineBellemare/biotuner#15).
 biotuner @ https://github.com/dav0dea/biotuner/archive/f45570e674d8193c7780891b9053a39bf6168c1e.zip
 pillow>=10.1

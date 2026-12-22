@@ -286,12 +286,13 @@ fn write_config(root: &Path, ft: &Path) -> Result<(), String> {
     let rpath = query(ft, "import sysconfig;print(sysconfig.get_config_var('LIBDIR'))")
         .filter(|d| d != "None" && !host.ends_with("windows-msvc"))
         .map(|libdir| {
-            // First where a distribution holds this install, beside the program (`dist`): a
-            // development build has no such directory, and takes the second.
-            let install = Path::new(&libdir).canonicalize().ok().and_then(|lib| Some(lib.parent()?.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
-            let origin = if host.contains("apple") { "@loader_path" } else { "$ORIGIN" };
+            // First where a distribution holds this install (`layout::Dist::python`): a
+            // development build has no such directory, and takes the second. Not on macOS,
+            // where the library is linked by an absolute name (`dist` renames it).
+            let install = Path::new(&libdir).canonicalize().ok().and_then(|lib| Some(lib.parent()?.file_name()?.to_string_lossy().into_owned()));
+            let held = install.filter(|_| !host.contains("apple")).map(|install| format!("$ORIGIN/python/{install}/lib"));
             // Debug-quoted: a raw Windows libdir makes `\U` an invalid TOML escape.
-            let flags = [format!("{origin}/python/{install}/lib"), libdir].map(|dir| format!("\"-C\", {:?}", format!("link-arg=-Wl,-rpath,{dir}")));
+            let flags: Vec<String> = held.into_iter().chain([libdir]).map(|dir| format!("\"-C\", {:?}", format!("link-arg=-Wl,-rpath,{dir}"))).collect();
             format!("\n[target.{host}]\nrustflags = [{}]\n", flags.join(", "))
         })
         .unwrap_or_default();

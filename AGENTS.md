@@ -74,10 +74,10 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - One binary serves the app and acts as its CLI (`goofi help`). It prints the URL without opening
   a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
   builds with `cargo`, `npm` and `uv` from PATH. A distribution (`goofi-init dist <dir>`) is one
-  directory: the program, `rustc` with the standard library, the SDK crates, `uv`, the two Python
-  installs and the goofi wheels. It runs no tool of the machine (`ffmpeg` excepted), makes its
-  Python environments at its first start with no network, and writes only to the home and the
-  runtime. goofi ships no installer.
+  directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
+  `uv`, the two Python installs and the goofi wheels. It needs and runs no cargo, rustc, uv,
+  Python, node, npm or git of the machine, keeps the state of its tools in the runtime, and
+  makes its Python environments at its first start with no network. goofi ships no installer.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
