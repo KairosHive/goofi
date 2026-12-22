@@ -115,18 +115,18 @@ fn data_dir() -> PathBuf {
 }
 
 /// The runtime this process uses: `$GOOFI_RUNTIME`, else the platform's data directory. A
-/// distribution has one of its own, named by where it lies: its environments run the Python
-/// installs at that path, and no other goofi makes or removes them.
+/// distribution has one of its own, named by where it lies, whatever the variable says: its
+/// environments run the Python installs at that path, and no other goofi makes or removes them.
 pub fn runtime() -> Runtime {
-    let root = env_path(RUNTIME_ENV).unwrap_or_else(|| match dist() {
-        Some(dist) => {
+    let root = match (dist(), env_path(RUNTIME_ENV)) {
+        (Some(dist), _) => {
             use std::hash::{Hash, Hasher};
             let mut key = std::collections::hash_map::DefaultHasher::new();
             dist.root.hash(&mut key);
             data_dir().join(format!("goofi-{:016x}", key.finish()))
         }
-        None => data_dir().join("goofi"),
-    });
+        (None, root) => root.unwrap_or_else(|| data_dir().join("goofi")),
+    };
     // Absolutised: a generated crate names the SDK by path, and cargo resolves that against the
     // crate's own directory.
     Runtime { root: std::path::absolute(&root).unwrap_or(root) }
@@ -273,8 +273,8 @@ pub fn venv_python(venv: &Path) -> Option<PathBuf> {
     ["bin/python", "Scripts/python.exe"].into_iter().map(|rel| venv.join(rel)).find(|p| p.is_file())
 }
 
-/// A venv's `site-packages`, which the embedded interpreter must be handed. The Python version is
-/// FOUND, never named, so it cannot go stale when the pinned one moves.
+/// A venv's `site-packages`. The Python version is FOUND, never named, so it cannot go stale
+/// when the pinned one moves.
 pub fn site_packages(venv: &Path) -> Option<PathBuf> {
     let flat = venv.join("Lib").join("site-packages");
     if flat.is_dir() {

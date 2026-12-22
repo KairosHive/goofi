@@ -7,7 +7,7 @@
 #
 #   tests/dist.sh <dir>
 set -euo pipefail
-dist=$(cd "$1" && pwd)
+dist=$(cd "$1" && pwd -P)
 home=$(mktemp -d)
 # A decoy records its call and fails. Windows starts no script by a bare name: there the tools
 # are only absent.
@@ -26,7 +26,7 @@ chmod +x "$home/decoy"/*
 # What a Python that reads the site-packages of the user runs at its start: a decoy too.
 for python in "$dist"/python/*/bin/python3 "$dist"/python/*/python.exe; do
     [ -x "$python" ] || continue
-    site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -m site --user-site | tr -d '\r')
+    site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -c 'import site; print(site.getusersitepackages())' | tr -d '\r')
     mkdir -p "$site" && echo "open(r'$home/decoy/ran', 'a').write('usercustomize in $site\n')" > "$site/usercustomize.py"
 done
 # A Rust node and a Python node of the user.
@@ -45,11 +45,11 @@ class DistPython(goofi.SignalNode):
         return data.data, data
 EOF
 
-# goofi's own overrides are gone, and the variables of the other tools name nothing that exists.
+# The variables of the other tools, and of a checkout's runtime, name nothing that exists.
 boot() {
-    env -u GOOFI_RUNTIME -u GOOFI_HOME -u XDG_DATA_HOME \
+    env -u GOOFI_HOME -u XDG_DATA_HOME \
         PATH="$path" HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home/AppData/Local" APPDATA="$home/AppData/Roaming" \
-        PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" \
+        PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" GOOFI_RUNTIME="$home/none" \
         GOOFI_BOOT_ONLY=1 "$1" --headless > "$home/.goofi/boot.log" 2>&1 < /dev/null
 }
 # The second start makes no environment again. It goes through a link where the system has one.
@@ -69,8 +69,8 @@ for node in signal:PluginNumber signal:DistPython; do
 done
 # The interpreter's library is the distribution's, not the install the build linked against.
 case "$(uname -s)" in
-    Linux) lib=$(ldd "$dist/goofi" | grep libpython) ;;
-    Darwin) lib=$(DYLD_PRINT_LIBRARIES=1 "$dist/goofi" help 2>&1 | grep libpython) ;;
+    Linux) lib=$(ldd "$dist/goofi" | grep libpython || true) ;;
+    Darwin) lib=$(HOME="$home" DYLD_PRINT_LIBRARIES=1 "$dist/goofi" help 2>&1 | grep libpython || true) ;;
     *) lib=$dist ;;
 esac
 if [ "${lib#*"$dist"/python/}" = "$lib" ] && [ "$lib" != "$dist" ]; then
@@ -82,9 +82,10 @@ if [ -e "$home/decoy/ran" ]; then
     cat "$home/decoy/ran"
     exit 1
 fi
-# Outside goofi's two directories, where a tool's own home or cache would be.
+# Outside goofi's two directories, where a tool's own home or cache would be, and at the names
+# that the variables gave.
 stray=$(find "$home" \( -path "$home/.goofi" -o -path "$data-*" -o -path "$home/decoy" \) -prune -o \
-    \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip \) -print)
+    \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none \) -print)
 if [ -n "$stray" ]; then
     echo "dist: goofi wrote to a tool's own directory:"
     echo "$stray"
