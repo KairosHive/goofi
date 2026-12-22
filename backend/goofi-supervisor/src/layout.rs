@@ -1,6 +1,6 @@
-//! Where goofi's files live: the HOME the user owns, the RUNTIME goofi curates for itself, and
-//! the session (`crate::session`). Each override is read PER CALL, so a child is scoped by its
-//! environment alone.
+//! Where goofi's files live: the HOME the user owns, the RUNTIME goofi curates for itself in
+//! it, the distribution the program runs from, and the session (`crate::session`). Each override
+//! is read PER CALL, so a child is scoped by its environment alone.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Env var naming the directory the `.goofi` home sits in; unset, it is the user's home.
 pub const HOME_ENV: &str = "GOOFI_HOME";
 
-/// Env var naming the runtime root itself; unset, it is the platform's data directory.
+/// Env var naming the runtime root itself, for a checkout; unset, it is the home's `runtime`.
 pub const RUNTIME_ENV: &str = "GOOFI_RUNTIME";
 
 fn user_home() -> PathBuf {
@@ -103,33 +103,17 @@ pub fn agents() -> (Vec<Agent>, Option<String>) {
     }
 }
 
-/// The platform's per-user data directory, where the runtime goes by default.
-fn data_dir() -> PathBuf {
-    if cfg!(windows) {
-        env_path("LOCALAPPDATA").unwrap_or_else(|| user_home().join("AppData").join("Local"))
-    } else if cfg!(target_os = "macos") {
-        user_home().join("Library").join("Application Support")
-    } else {
-        env_path("XDG_DATA_HOME").unwrap_or_else(|| user_home().join(".local").join("share"))
-    }
-}
-
-/// The runtime this process uses: `$GOOFI_RUNTIME`, else the platform's data directory. A
-/// distribution has one of its own, named by where it lies, whatever the variable says: its
-/// environments run the Python installs at that path, and no other goofi makes or removes them.
+/// The runtime this process uses: the home's `runtime`. A checkout obeys `$GOOFI_RUNTIME`, so
+/// a scoped home shares the caches of the developer's. A distribution keeps its environments
+/// in itself, beside the Python installs they run: goofi has files in those two places only.
 pub fn runtime() -> Runtime {
-    let root = match (dist(), env_path(RUNTIME_ENV)) {
-        (Some(dist), _) => {
-            use std::hash::{Hash, Hasher};
-            let mut key = std::collections::hash_map::DefaultHasher::new();
-            dist.root.hash(&mut key);
-            data_dir().join(format!("goofi-{:016x}", key.finish()))
-        }
-        (None, root) => root.unwrap_or_else(|| data_dir().join("goofi")),
-    };
+    let dist = dist();
+    let root = env_path(RUNTIME_ENV).filter(|_| dist.is_none()).unwrap_or_else(|| home().join("runtime"));
     // Absolutised: a generated crate names the SDK by path, and cargo resolves that against the
     // crate's own directory.
-    Runtime { root: std::path::absolute(&root).unwrap_or(root) }
+    let root = std::path::absolute(&root).unwrap_or(root);
+    let envs = dist.map_or_else(|| root.join(VERSION).join("python"), |dist| dist.root.join("envs"));
+    Runtime { root, envs }
 }
 
 /// A distribution: one directory with the program and every tool that goofi runs
@@ -222,6 +206,7 @@ pub fn command(tool: Tool) -> std::process::Command {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     root: PathBuf,
+    envs: PathBuf,
 }
 
 impl Runtime {
@@ -236,12 +221,12 @@ impl Runtime {
 
     /// The free-threaded venv the embedded interpreter is linked against, and the probe runs on.
     pub fn python_ft(&self) -> PathBuf {
-        self.versioned().join("python").join("ft")
+        self.envs.join("ft")
     }
 
     /// The GIL venv the subprocess tier runs on: for packages that are not free-threading-safe.
     pub fn python_gil(&self) -> PathBuf {
-        self.versioned().join("python").join("gil")
+        self.envs.join("gil")
     }
 
     /// The extracted SDK, the generated crates, one shared cargo target, every artifact, the

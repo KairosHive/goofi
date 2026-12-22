@@ -76,8 +76,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   builds with `cargo`, `npm` and `uv` from PATH. A distribution (`goofi-init dist <dir>`) is one
   directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
   `uv`, the two Python installs and the goofi wheels. It needs and runs no cargo, rustc, uv,
-  Python, node, npm or git of the machine, has a runtime of its own, and makes its Python
-  environments there at its first start with no network. goofi ships no installer.
+  Python, node, npm or git of the machine, and makes its Python environments in itself at its
+  first start with no network. goofi ships no installer.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
@@ -129,8 +129,11 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
-  the runtime (one version's interpreters and build caches), the session, and each
+  the runtime in it (`~/.goofi/runtime`: one version's build caches, and a checkout's
+  interpreters), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
+  goofi keeps files in two places, the home and the distribution, and the patch workspace and
+  the session in the temporary directory.
   Nothing else reads a path or tool from the environment. `goofi-init` provisions the
   runtime and removes build artifacts untouched for three days: the repo's `target/` and the
   runtime's node builds.

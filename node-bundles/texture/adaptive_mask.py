@@ -279,8 +279,7 @@ def runtime_python():
     exe = pathlib.Path("Scripts", "python.exe") if os.name == "nt" else pathlib.Path("bin", "python")
     roots = [pathlib.Path(sys.prefix).parent, pathlib.Path(sys.base_prefix).parent,
              pathlib.Path(sys.executable).resolve().parent.parent.parent]
-    found = sorted(pathlib.Path(os.environ.get("LOCALAPPDATA", "")).glob("goofi/*/python")) if os.name == "nt" else []
-    for root in roots + found[::-1]:
+    for root in roots:
         if (root / "gil" / exe).is_file():
             return root / "gil" / exe
     raise ValueError("A prompt needs goofi's GIL Python, which has torch, and it is not beside this one")

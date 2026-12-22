@@ -106,9 +106,9 @@ Release and install. Only the distribution directory is in goofi.
 - The distribution today: the runtime library is in the program, which writes it to the runtime
   at each start (the decision lays it beside the program, signed). The Python packages of the
   node bundles come from the network at a start that a terminal approves, and each start asks
-  again until they are there. The runtime is named by where the distribution lies: one that
-  moves makes a new runtime, without those packages, and nothing removes the old one. Python
-  writes its bytecode caches into the distribution's installs. The program's library search
+  again until they are there. The environments are in the distribution, which the user must
+  be able to write: one that moves makes them again, without those packages. Python writes
+  its bytecode caches into the distribution's installs. The program's library search
   list names the build machine's Python install after the distribution's. No licence text of a
   carried component is in it.
 - What the machine must have: the build machine's glibc or a newer one, and its macOS version

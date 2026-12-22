@@ -53,6 +53,7 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     // The one test here that touches the process-global env, so it is nobody else's.
     let tmp = std::env::temp_dir().join(format!("goofi-cli-home-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
+    goofi_tests::walled_home(); // the runtime is the developer's, whatever the home
     std::env::set_var("GOOFI_HOME", &tmp);
     std::env::remove_var("GOOFI_SESSION");
 

@@ -12,9 +12,8 @@ home=$(mktemp -d)
 # A decoy records its call and fails. Windows starts no script by a bare name: there the tools
 # are only absent.
 case "$(uname -s)" in
-    Darwin) path=$home/decoy:/usr/bin:/bin data="$home/Library/Application Support/goofi" ;;
-    Linux) path=$home/decoy:/usr/bin:/bin data="$home/.local/share/goofi" ;;
-    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows data="$home/AppData/Local/goofi" ;;
+    Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
+    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows ;;
 esac
 trap 'rm -rf "$home"' EXIT
 
@@ -54,7 +53,7 @@ boot() {
 }
 # The second start makes no environment again. It goes through a link where the system has one.
 link=$dist/goofi
-[ -e "$dist/goofi.exe" ] || { link=$home/goofi-link && ln -s "$dist/goofi" "$link"; }
+[ -e "$dist/goofi.exe" ] || { link=$home/decoy/goofi-link && ln -s "$dist/goofi" "$link"; }
 if ! boot "$dist/goofi" || ! boot "$link" || grep -q "Creating a Python" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
     echo "dist: goofi did not start twice, or made its environments again at the second start"
@@ -82,12 +81,12 @@ if [ -e "$home/decoy/ran" ]; then
     cat "$home/decoy/ran"
     exit 1
 fi
-# Outside goofi's two directories, where a tool's own home or cache would be, and at the names
-# that the variables gave.
-stray=$(find "$home" \( -path "$home/.goofi" -o -path "$data-*" -o -path "$home/decoy" \) -prune -o \
-    \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none \) -print)
-if [ -n "$stray" ]; then
-    echo "dist: goofi wrote to a tool's own directory:"
+# goofi keeps files in the distribution and in its home, `.goofi`: not where a tool has its own
+# home or cache, not in a data directory of the system, not at the names that the variables gave.
+stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" \) -prune -o \
+    \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
+if [ -n "$stray" ] || [ ! -d "$dist/envs/gil" ]; then
+    echo "dist: goofi keeps files outside the distribution and its home:"
     echo "$stray"
     exit 1
 fi

@@ -150,6 +150,8 @@ impl Drop for Goofi {
 pub fn walled_home() {
     static HOME: std::sync::Once = std::sync::Once::new();
     HOME.call_once(|| {
+        let runtime = goofi_supervisor::layout::runtime();
+        std::env::set_var(goofi_supervisor::layout::RUNTIME_ENV, runtime.root());
         if std::env::var_os("GOOFI_HOME").is_none() {
             let dir = std::env::temp_dir().join(format!("goofi-test-home-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir); // a crashed run under a recycled pid

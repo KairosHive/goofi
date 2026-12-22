@@ -1,6 +1,7 @@
 import type { FullConfig } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { BASE_PORT, BIN, HOMES, LOG_DIR, REPO_ROOT, WAIT, homeOf } from './playwright.config';
 
@@ -103,6 +104,8 @@ function envOf(slot: number): NodeJS.ProcessEnv {
 	const tmp = path.join(home, 'tmp');
 	return {
 		...process.env,
+		// The runtime is the developer's, in their home: a scoped home has none.
+		GOOFI_RUNTIME: process.env.GOOFI_RUNTIME ?? path.join(process.env.GOOFI_HOME ?? os.homedir(), '.goofi', 'runtime'),
 		GOOFI_HOME: home,
 		TMPDIR: tmp,
 		TMP: tmp,
