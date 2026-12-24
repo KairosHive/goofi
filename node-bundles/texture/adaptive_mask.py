@@ -267,7 +267,7 @@ def worker_script():
         return here.parent / "prompt_mask.py"
     versions = [pathlib.Path(sys.prefix).parent.parent, pathlib.Path(sys.base_prefix).parent.parent]
     found = [f for v in versions for f in v.glob("shipped/*/texture/prompt_mask.py")]
-    found += goofi_home().glob("runtime/*/shipped/*/texture/prompt_mask.py")
+    found = found or list(goofi_home().glob("runtime/*/shipped/*/texture/prompt_mask.py"))
     found = [f for f in found if f.is_file()]
     if not found:
         raise ValueError("A prompt needs prompt_mask.py from goofi's texture bundle, and it is not where goofi "

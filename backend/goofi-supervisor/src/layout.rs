@@ -1,6 +1,6 @@
 //! Where goofi's files live: the HOME the user owns, the RUNTIME goofi curates for itself, the
-//! distribution or the checkout the program runs from, and the session (`crate::session`). Each override
-//! is read PER CALL, so a child is scoped by its environment alone.
+//! distribution or the checkout the program runs from, and the session (`crate::session`). Each
+//! override is read PER CALL, so a child is scoped by its environment alone.
 
 use std::path::{Path, PathBuf};
 
@@ -104,7 +104,8 @@ pub fn agents() -> (Vec<Agent>, Option<String>) {
 }
 
 /// The checkout this program was built in. Nothing is resolved, so one reached through a symlink
-/// stays spelled the way cargo reached it.
+/// stays spelled the way cargo reached it. Cargo builds nothing again for a checkout that moved:
+/// `cargo clean` there, or the program still names the old place.
 pub fn checkout() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest.ancestors().nth(2).unwrap_or(manifest).to_path_buf()
