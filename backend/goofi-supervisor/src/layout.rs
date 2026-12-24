@@ -1,5 +1,5 @@
-//! Where goofi's files live: the HOME the user owns, the RUNTIME goofi curates for itself in
-//! it, the distribution the program runs from, and the session (`crate::session`). Each override
+//! Where goofi's files live: the HOME the user owns, the RUNTIME goofi curates for itself, the
+//! distribution or the checkout the program runs from, and the session (`crate::session`). Each override
 //! is read PER CALL, so a child is scoped by its environment alone.
 
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Env var naming the directory the `.goofi` home sits in; unset, it is the user's home.
 pub const HOME_ENV: &str = "GOOFI_HOME";
 
-/// Env var naming the runtime root itself, for a checkout; unset, it is the home's `runtime`.
+/// Env var naming the runtime root itself, for a checkout; unset, it is in the checkout's `target`.
 pub const RUNTIME_ENV: &str = "GOOFI_RUNTIME";
 
 fn user_home() -> PathBuf {
@@ -103,12 +103,23 @@ pub fn agents() -> (Vec<Agent>, Option<String>) {
     }
 }
 
-/// The runtime this process uses: the home's `runtime`. A checkout obeys `$GOOFI_RUNTIME`, so
-/// a scoped home shares the caches of the developer's. A distribution keeps its environments
-/// in itself, beside the Python installs they run: goofi has files in those two places only.
+/// The checkout this program was built in. Nothing is resolved, so one reached through a symlink
+/// stays spelled the way cargo reached it.
+pub fn checkout() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest.ancestors().nth(2).unwrap_or(manifest).to_path_buf()
+}
+
+/// The runtime this process uses. A distribution's is the home's `runtime`, and its environments
+/// are in itself, beside the Python installs they run. A checkout's is in its `target`, with the
+/// build it belongs to, unless `$GOOFI_RUNTIME` names another. goofi has files in the home and in
+/// the distribution or checkout only.
 pub fn runtime() -> Runtime {
     let dist = dist();
-    let root = env_path(RUNTIME_ENV).filter(|_| dist.is_none()).unwrap_or_else(|| home().join("runtime"));
+    let root = match dist {
+        Some(_) => home().join("runtime"),
+        None => env_path(RUNTIME_ENV).unwrap_or_else(|| checkout().join("target").join("goofi-runtime")),
+    };
     // Absolutised: a generated crate names the SDK by path, and cargo resolves that against the
     // crate's own directory.
     let root = std::path::absolute(&root).unwrap_or(root);

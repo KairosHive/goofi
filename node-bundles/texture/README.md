@@ -59,10 +59,10 @@ goofi's runtime Python comes with a CPU build of torch. On this laptop it carrie
 the same version, 2.15.0+cu132, installed with the command below, and torch sees the RTX 4090
 Laptop GPU. The cu132 build needs a driver for CUDA 13.2 or later. Close goofi first, since its
 Python processes hold torch's files open. Run it again after anything reinstalls goofi's runtime,
-since that brings back the CPU build.
+since that brings back the CPU build. From the repository root:
 
 ```powershell
-uv pip install --python "$env:USERPROFILE\.goofi\runtime\3.0.0\python\gil\Scripts\python.exe" "torch==2.15.0" --index-url https://download.pytorch.org/whl/cu132 --reinstall-package torch
+uv pip install --python "target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe" "torch==2.15.0" --index-url https://download.pytorch.org/whl/cu132 --reinstall-package torch
 ```
 
 The model nodes pick CUDA when torch reports it and fall back to the CPU otherwise. On the CPU, SAM 2
@@ -300,14 +300,14 @@ SpaceDraw's pipeline.
 Run from this folder with goofi's runtime interpreter, which has the `goofi` module.
 
 ```powershell
-$py = "$env:USERPROFILE\.goofi\runtime\3.0.0\python\gil\Scripts\python.exe"
+$py = "..\..\target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe"
 & $py tests/test_adaptive_mask.py
 & $py tests/test_texture_transfer.py
 & $py tests/test_material_map.py
 & $py tests/test_prompt_mask.py
 & $py tests/test_material_space.py FOLDER_OF_PHOTOGRAPHS
 & $py tests/look_mask.py PICTURE TEXTURE SHEET.png
-& "$env:USERPROFILE\.goofi\runtime\3.0.0\python\ft\Scripts\python.exe" tests/test_prompt_worker.py clipseg cpu
+& "..\..\target\goofi-runtime\3.0.0\python\ft\Scripts\python.exe" tests/test_prompt_worker.py clipseg cpu
 ```
 
 `test_prompt_worker.py` runs in goofi's free-threaded Python, where AdaptiveMask runs. Without

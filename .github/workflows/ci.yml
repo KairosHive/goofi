@@ -22,8 +22,6 @@ env:
   CARGO_PROFILE_DEV_INCREMENTAL: 'false'
   RUSTC_WRAPPER: sccache
   SCCACHE_GHA_ENABLED: 'true'
-  # goofi's runtime, under the workspace so its build caches can be kept across runs.
-  GOOFI_RUNTIME: ${{ github.workspace }}/target/goofi-runtime
 
 # Every job is one setup, ONE cargo build, then its gate. A job runs under ten minutes, or it is
 # cut. The situations and the browser suite each have a runner of their own: the gate is the

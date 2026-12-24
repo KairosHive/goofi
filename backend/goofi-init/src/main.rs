@@ -6,7 +6,7 @@ use goofi_init::screen::{banner, say, Color, Screen};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let root = goofi_init::repo_root();
+    let root = goofi_supervisor::layout::checkout();
     let screen = Screen::begin();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => goofi_init::init(&root).map(|()| ("Welcome to goofi. Set up", "`cargo run` starts goofi; `cargo build` and `cargo test` work too.".to_string())),

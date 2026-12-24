@@ -129,11 +129,11 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
-  the runtime in it (`~/.goofi/runtime`: one version's build caches, and a checkout's
-  interpreters), the session, and each
+  the runtime (one version's build caches: `~/.goofi/runtime` for a distribution; for a checkout
+  `target/goofi-runtime`, with its interpreters), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
-  goofi keeps files in two places, the home and the distribution, and the patch workspace and
-  the session in the temporary directory.
+  goofi keeps files in two places, the home and the distribution or checkout, and the patch
+  workspace and the session in the temporary directory.
   Nothing else reads a path or tool from the environment. `goofi-init` provisions the
   runtime and removes build artifacts untouched for three days: the repo's `target/` and the
   runtime's node builds.

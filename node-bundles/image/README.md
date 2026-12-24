@@ -26,7 +26,7 @@ interpreter. The bundle declares PyTorch, and normal setup installs its CPU
 build. On Windows, install the CUDA build from the repository root:
 
 ```powershell
-$py = "$env:USERPROFILE\.goofi\runtime\3.0.0\python\gil\Scripts\python.exe"
+$py = "target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe"
 uv pip install --python $py "torch==2.15.0+cu132" --index-url https://download.pytorch.org/whl/cu132
 ```
 

@@ -15,13 +15,6 @@ pub mod python;
 pub mod screen;
 use python::{answers, query, run, uv};
 
-/// The repo root. Nothing is resolved, so a checkout reached through a symlink stays spelled the
-/// way the caller reached it.
-pub fn repo_root() -> PathBuf {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest.ancestors().nth(2).unwrap_or(manifest).to_path_buf()
-}
-
 /// The interpreter this build links against, as cargo resolved it — `None` until [`init`] has run.
 /// Read from the ENVIRONMENT, which cargo has already expanded, not from the config file's text.
 pub fn interpreter() -> Option<PathBuf> {
