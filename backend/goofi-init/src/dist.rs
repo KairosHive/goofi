@@ -43,6 +43,17 @@ pub fn dist(root: &Path, out: &Path) -> Result<(), String> {
     for lib in &built.closure {
         std::fs::copy(lib, dist.sdk().join(lib.file_name().unwrap_or_default())).map_err(io)?;
     }
+    // The node bundles, with the runtime library and the objects that the build of goofi made.
+    copy_tree(&root.join("node-bundles"), &dist.bundles()).map_err(io)?;
+    let library = goofi_build::library_path(&dist.build(), &built.tag);
+    std::fs::create_dir_all(library.parent().unwrap_or(out)).and_then(|()| std::fs::copy(&built.library, &library)).map_err(io)?;
+    let base = runtime.build();
+    let nodes = std::fs::read_dir(dist.bundles()).map_err(io)?.flatten().flat_map(|bundle| std::fs::read_dir(bundle.path()).into_iter().flatten().flatten());
+    for node in nodes.map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")) {
+        let Some(sdk) = std::fs::read_to_string(&node).ok().as_deref().and_then(goofi_build::sdk_of) else { continue };
+        let objects = goofi_build::built(sdk, &node, &base).map_err(|why| format!("{}: {why}: build goofi again", node.display()))?;
+        copy_tree(&objects, &dist.build().join(objects.strip_prefix(&base).unwrap_or(&objects))).map_err(io)?;
+    }
     for (label, venv) in [("ft", runtime.python_ft()), ("gil", runtime.python_gil())] {
         let py = layout::venv_python(&venv).ok_or(crate::RUN_ME)?;
         let named = layout::venv_prefix(&venv).ok_or(crate::RUN_ME)?;

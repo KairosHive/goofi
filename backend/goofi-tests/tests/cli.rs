@@ -51,7 +51,7 @@ fn the_serve_command_line_reads_its_flags_and_names_what_it_refuses() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec() {
     // The one test here that touches the process-global env, so it is nobody else's.
-    let tmp = std::env::temp_dir().join(format!("goofi-cli-home-{}", std::process::id()));
+    let tmp = goofi_tests::scratch("cli-home");
     let _ = std::fs::remove_dir_all(&tmp);
     std::env::set_var("GOOFI_HOME", &tmp);
     std::env::remove_var("GOOFI_SESSION");

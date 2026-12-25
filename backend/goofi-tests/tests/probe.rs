@@ -103,7 +103,7 @@ fn fixtures() -> std::path::PathBuf {
 
 /// A probe memo this process alone writes, so no earlier run's answer stands in for a probe.
 fn memo() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("goofi-probe-memo-{}", std::process::id()))
+    goofi_tests::scratch("probe-memo")
 }
 
 #[test]

@@ -156,6 +156,22 @@ impl Dist {
     pub fn wheels(&self, label: &str) -> PathBuf {
         self.root.join("wheels").join(label)
     }
+
+    /// The node bundles, as the checkout names them.
+    pub fn bundles(&self) -> PathBuf {
+        self.root.join("node-bundles")
+    }
+
+    /// The runtime library and the objects of the bundles' Rust nodes, laid out as a runtime's
+    /// `build` is.
+    pub fn build(&self) -> PathBuf {
+        self.root.join("build")
+    }
+}
+
+/// The shipped node bundles, one folder each: the distribution's, else the checkout's.
+pub fn bundles() -> PathBuf {
+    dist().map_or_else(|| checkout().join("node-bundles"), |dist| dist.bundles())
 }
 
 /// The distribution this program runs from: its own directory, when the toolchain lies beside
@@ -209,8 +225,8 @@ pub fn command(tool: Tool) -> std::process::Command {
     std::process::Command::new(self::tool(tool))
 }
 
-/// Everything goofi keeps for itself, bound to one version: build caches, the shipped tree and
-/// the interpreters, which a distribution keeps in itself. Only `cache/` outlives a version.
+/// Everything goofi keeps for itself, bound to one version: build caches and the interpreters,
+/// which a distribution keeps in itself. Only `cache/` outlives a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     root: PathBuf,
@@ -241,11 +257,6 @@ impl Runtime {
     /// probe memos, the VST3 scans and the plugin caches.
     pub fn build(&self) -> PathBuf {
         self.versioned().join("build")
-    }
-
-    /// The shipped bundles, written out by content key so a shipped node loads with no toolchain.
-    pub fn shipped(&self) -> PathBuf {
-        self.versioned().join("shipped")
     }
 
     /// What every version shares: the uv cache and the Python installs.

@@ -45,11 +45,13 @@ class DistPython(goofi.SignalNode):
 EOF
 
 # The variables of the other tools name nothing that exists.
-boot() {
+goofi() {
     env -u GOOFI_HOME -u XDG_DATA_HOME \
         PATH="$path" HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home/AppData/Local" APPDATA="$home/AppData/Roaming" \
-        PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" \
-        GOOFI_BOOT_ONLY=1 "$1" --headless > "$home/.goofi/boot.log" 2>&1 < /dev/null
+        PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" "$@"
+}
+boot() {
+    goofi GOOFI_BOOT_ONLY=1 "$1" --headless > "$home/.goofi/boot.log" 2>&1 < /dev/null
 }
 # The second start makes no environment again. It goes through a link where the system has one.
 link=$dist/goofi
@@ -66,6 +68,11 @@ for node in signal:LFO signal:PluginNumber signal:DistPython; do
         exit 1
     fi
 done
+# A node built after the scan runs in a child of its own, which loads it as this one does.
+if ! goofi "$dist/goofi" host describe "$home"/.goofi/runtime/*/build/out/*/PluginNumber > /dev/null; then
+    echo "dist: the child of a hosted node does not load the user's node"
+    exit 1
+fi
 # The interpreter's library is the distribution's, not the install the build linked against.
 case "$(uname -s)" in
     Linux) lib=$(ldd "$dist/goofi" | grep libpython || true) ;;
@@ -85,8 +92,11 @@ fi
 # home or cache, not in a data directory of the system, not at the names that the variables gave.
 stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
+# What the distribution ships stays in it: the home's runtime holds no runtime library, and the
+# objects of the user's node alone.
+stray=$stray$(find "$home/.goofi/runtime" -path '*/build/rt' -print -o -path '*/build/out/*/*' -prune ! -name PluginNumber -print)
 if [ -n "$stray" ] || [ ! -d "$dist/envs/gil" ]; then
-    echo "dist: goofi keeps files outside its home, or no environments in the distribution:"
+    echo "dist: files of goofi are not in their place, or the distribution holds no environments:"
     echo "$stray"
     exit 1
 fi

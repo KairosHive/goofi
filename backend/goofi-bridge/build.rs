@@ -37,10 +37,9 @@ fn date_tree(path: &Path, at: SystemTime) {
 }
 
 /// Build the runtime library and every `node-bundles/<bundle>/*.rs` through the one pipeline a
-/// scan runs, into the runtime's build dir, and emit `$OUT_DIR/shipped.rs`: every file of every
-/// bundle, the runtime library under its build tag, every node's objects under the cache key a
-/// scan will look them up by, and a key over the files themselves. A shipped node that does not
-/// compile fails THIS build, so a binary never ships a node it cannot load.
+/// scan runs, into the runtime's build dir, where a boot finds them, and emit
+/// `$OUT_DIR/shipped.rs`: the build tag of that library. A shipped node that does not compile
+/// fails THIS build, so goofi never ships a node it cannot load.
 fn prebuild_nodes(started: SystemTime) {
     let bundles = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../node-bundles");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
@@ -52,12 +51,7 @@ fn prebuild_nodes(started: SystemTime) {
         date_tree(&runtime.library, started);
     }
     println!("cargo:rerun-if-changed={}", runtime.library.display());
-    let (mut sources, mut objects) = (String::new(), String::new());
-    let mut key: Vec<Vec<u8>> = Vec::new();
-    for (name, path) in tree(&bundles) {
-        sources += &row(&name, &path);
-        key.push(name.into_bytes());
-        key.push(std::fs::read(&path).expect("a bundle file reads"));
+    for (_, path) in tree(&bundles) {
         let Some(sdk) = sdk_of(&path) else { continue };
         let held = goofi_build::built(sdk, &path, &base).is_ok();
         let dir = goofi_build::ensure(sdk, &path, &base)
@@ -68,25 +62,8 @@ fn prebuild_nodes(started: SystemTime) {
             date_tree(&dir, started);
         }
         println!("cargo:rerun-if-changed={}", dir.display());
-        let key = dir.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
-        let stem = dir.file_name().unwrap().to_string_lossy().into_owned();
-        for (file, path) in files_under(&dir) {
-            objects += &format!("    ({key:?}, {stem:?}, {file:?}, include_bytes!({:?})),\n", path.display().to_string());
-        }
     }
-    std::fs::write(
-        out.join("shipped.rs"),
-        format!(
-            "pub static SHIPPED_SOURCES: &[(&str, &[u8])] = &[\n{sources}];\n\
-             pub static SHIPPED_RUNTIME: (&str, &[u8]) = ({:?}, include_bytes!({:?}));\n\
-             pub static SHIPPED_OBJECTS: &[(&str, &str, &str, &[u8])] = &[\n{objects}];\n\
-             pub static SHIPPED_KEY: &str = {:?};\n",
-            runtime.tag,
-            runtime.library.display().to_string(),
-            goofi_build::digest(key.iter().map(Vec::as_slice))
-        ),
-    )
-    .expect("write shipped.rs");
+    std::fs::write(out.join("shipped.rs"), format!("pub static SHIPPED_TAG: &str = {:?};\n", runtime.tag)).expect("write shipped.rs");
 }
 
 /// The SDK a `.rs` node file is built with: the one whose `export!` it spells.

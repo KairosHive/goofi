@@ -105,12 +105,20 @@ fn stem_of(source: &Path) -> &str {
     source.file_stem().and_then(|s| s.to_str()).unwrap_or("node")
 }
 
-/// The key of `source` and the directory its objects are placed in: `out/<key>/<stem>`.
+/// The build directory that holds the runtime library and the objects of the shipped nodes: the
+/// distribution's own, else `base`, where the build of goofi made them.
+fn shipped(base: &Path) -> PathBuf {
+    layout::dist().map_or_else(|| base.to_path_buf(), |dist| dist.build())
+}
+
+/// The key of `source` and the directory of its objects, `out/<key>/<stem>`: where goofi ships
+/// them, else under `base`, where a build places them.
 fn locate(sdk: &Sdk, tag: &str, source: &Path, base: &Path) -> Result<(String, PathBuf), String> {
     let bytes = std::fs::read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let key = cache_key(sdk, tag, &bytes);
-    let objects = base.join("out").join(&key).join(stem_of(source));
-    Ok((key, objects))
+    let within = Path::new("out").join(&key).join(stem_of(source));
+    let shipped = shipped(base).join(&within);
+    Ok((key, if shipped.is_dir() { shipped } else { base.join(within) }))
 }
 
 /// The objects for `source` if they are there, else why the last build of these bytes failed.
@@ -186,7 +194,7 @@ pub fn runtime(base: &Path) -> Result<Built, String> {
         return Ok(known.clone());
     }
     let fresh = match layout::dist() {
-        Some(dist) => shipped_runtime(base, &dist.sdk())?,
+        Some(dist) => shipped_runtime(&dist)?,
         None => build_runtime(base)?,
     };
     let have = TAG.get_or_init(|| fresh.tag.clone());
@@ -200,9 +208,10 @@ pub fn runtime(base: &Path) -> Result<Built, String> {
     Ok(fresh)
 }
 
-/// The runtime of a distribution: the library this process placed at its start, and the crates
-/// of `sdk`, which holds one build of each with the tag of that build.
-fn shipped_runtime(base: &Path, sdk: &Path) -> Result<Built, String> {
+/// The runtime of a distribution: the library in its `build`, and the crates of its `sdk`, which
+/// holds one build of each with the tag of that build.
+fn shipped_runtime(dist: &layout::Dist) -> Result<Built, String> {
+    let sdk = &dist.sdk();
     let tag = std::fs::read_to_string(sdk.join("tag")).map_err(|e| format!("{}: {e}", sdk.display()))?;
     let rlibs: Vec<PathBuf> = std::fs::read_dir(sdk).map_err(|e| format!("{}: {e}", sdk.display()))?.flatten().map(|e| e.path()).collect();
     let names = SDK_CRATES.iter().chain(SDKS.iter().flat_map(|sdk| sdk.allow)).collect::<std::collections::BTreeSet<_>>();
@@ -210,7 +219,7 @@ fn shipped_runtime(base: &Path, sdk: &Path) -> Result<Built, String> {
         let rlib = rlibs.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&format!("lib{name}-"))) && p.extension().is_some_and(|x| x == "rlib"))?;
         Some((name.to_string(), rlib.clone()))
     });
-    Ok(Built { library: library_path(base, &tag), tag, externs: externs.collect(), deps: vec![sdk.to_path_buf()], closure: Vec::new() })
+    Ok(Built { library: library_path(&dist.build(), &tag), tag, externs: externs.collect(), deps: vec![sdk.to_path_buf()], closure: Vec::new() })
 }
 
 /// The compiler cargo and every node compile use: the one the layout's `rustc` names as its
@@ -432,7 +441,7 @@ fn workspace_manifest() -> String {
 }
 
 /// Write `bytes` at `path` unless they are already there, so an unchanged file keeps its mtime.
-pub fn write_if_changed(path: &Path, bytes: &[u8]) {
+fn write_if_changed(path: &Path, bytes: &[u8]) {
     if std::fs::read(path).is_ok_and(|have| have == bytes) {
         return;
     }
@@ -458,25 +467,6 @@ pub fn place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&part, path).or_else(|e| {
         let _ = std::fs::remove_file(&part);
         path.exists().then_some(()).ok_or(e)
-    })
-}
-
-/// Put a directory of `files` (names and bytes) at `dir` unless it is there, whole or not at
-/// all: the files are written beside it and the directory is renamed in.
-pub fn place_dir(dir: &Path, files: &[(&str, &[u8])]) -> std::io::Result<()> {
-    if dir.exists() {
-        return Ok(());
-    }
-    let parent = dir.parent().expect("a placed directory has a parent");
-    let part = parent.join(format!(".{}.{}", dir.file_name().unwrap().to_string_lossy(), goofi_supervisor::session::tag()));
-    let _ = std::fs::remove_dir_all(&part);
-    std::fs::create_dir_all(&part)?;
-    for (name, bytes) in files {
-        std::fs::write(part.join(name), bytes)?;
-    }
-    std::fs::rename(&part, dir).or_else(|e| {
-        let _ = std::fs::remove_dir_all(&part);
-        dir.exists().then_some(()).ok_or(e)
     })
 }
 
@@ -534,7 +524,7 @@ pub fn load(objects: &Path) -> Result<Arc<Opened>, String> {
     }
     let tag = std::fs::read_to_string(objects.join("tag")).map_err(|e| format!("{name}: no build tag beside the objects: {e}"))?;
     let base = objects.ancestors().nth(3).ok_or_else(|| format!("{name}: objects outside a build directory"))?;
-    let rt = opened_runtime(base, &tag)?;
+    let rt = opened_runtime(&shipped(base), &tag)?;
     let mut files: Vec<PathBuf> = std::fs::read_dir(objects).map_err(|e| format!("{name}: {e}"))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
     files.sort();
     let bytes = files.iter().map(|f| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))).collect::<Result<Vec<_>, _>>()?;

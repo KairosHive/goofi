@@ -75,7 +75,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
   builds with `cargo`, `npm` and `uv` from PATH. A distribution (`goofi-init dist <dir>`) is one
   directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
-  `uv`, the two Python installs and the goofi wheels. It needs and runs no cargo, rustc, uv,
+  `uv`, the two Python installs, the goofi wheels, and the node bundles with the runtime library
+  and the objects of their Rust nodes. It needs and runs no cargo, rustc, uv,
   Python, node, npm or git of the machine, and makes its Python environments in itself at its
   first start with no network. goofi ships no installer.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
@@ -132,6 +133,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   the runtime (one version's build caches: `~/.goofi/runtime` for a distribution; for a checkout
   `target/goofi-runtime`, with its interpreters), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
+  The shipped node bundles are files (`layout::bundles`), the checkout's or the distribution's:
+  the program holds none.
   goofi keeps files in two places, the home and the distribution or checkout, and the patch
   workspace and the session in the temporary directory.
   Nothing else reads a path or tool from the environment. `goofi-init` provisions the

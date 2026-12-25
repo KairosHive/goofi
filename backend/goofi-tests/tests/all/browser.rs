@@ -29,7 +29,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
 
     let types = c.call("library list", j!({})).await["types"].as_array().cloned().unwrap();
     for want in ["signal:LFO", "signal:Buffer", "signal:DiscoveredPyNode"] {
-        // Two shipped nodes, loaded from the artifacts built into the binary, beside a scanned one.
+        // Two shipped nodes, loaded from the objects that the build made, beside a scanned one.
         assert!(types.iter().any(|t| t["type"] == want), "`{want}` is missing: {types:?}");
     }
     assert!(!types.iter().any(|t| t["type"] == "signal:_TestEcho"), "test nodes stay out of the palette");

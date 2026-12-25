@@ -103,8 +103,8 @@ The node path. A prototype of each item is on the study branch.
 
 Release and install. Only the distribution directory is in goofi.
 
-- The distribution today: the runtime library is in the program, which writes it to the runtime
-  at each start (the decision lays it beside the program, signed). The Python packages of the
+- The distribution today: the runtime library and the objects of the shipped nodes are files
+  of it, unsigned. The Python packages of the
   node bundles come from the network at a start that a terminal approves, and each start asks
   again until they are there. The environments are in the distribution, which the user must
   be able to write: one that moves makes them again, without those packages. Python writes

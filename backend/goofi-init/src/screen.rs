@@ -311,7 +311,7 @@ fn under(line: String) {
 
 /// A folder as the screen names it: under `.goofi` by its path from there, else from `~`.
 fn shown(path: &Path) -> String {
-    if path.starts_with(goofi_supervisor::layout::runtime().shipped()) {
+    if path.starts_with(goofi_supervisor::layout::bundles()) {
         return format!("shipped/{}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
     }
     if let Ok(rest) = path.strip_prefix(goofi_supervisor::layout::home()) {

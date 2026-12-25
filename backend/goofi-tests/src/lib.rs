@@ -144,6 +144,14 @@ impl Drop for Goofi {
     }
 }
 
+/// A folder for this test process alone, under the checkout's `target/goofi-test`, which is made
+/// here: what a run leaves goes with the build artifacts that `goofi-init` removes.
+pub fn scratch(name: &str) -> PathBuf {
+    let dir = goofi_supervisor::layout::checkout().join("target").join("goofi-test");
+    std::fs::create_dir_all(&dir).expect("the test folder");
+    dir.join(format!("{name}-{}", std::process::id()))
+}
+
 /// Wall this test process off from the real `~/.goofi` and the shell's own cargo target: a
 /// developer's config or session records must not reach an assertion. The runtime is shared, as
 /// the binary shares it: its caches are keyed by content. Once per process.
@@ -151,7 +159,7 @@ pub fn walled_home() {
     static HOME: std::sync::Once = std::sync::Once::new();
     HOME.call_once(|| {
         if std::env::var_os("GOOFI_HOME").is_none() {
-            let dir = std::env::temp_dir().join(format!("goofi-test-home-{}", std::process::id()));
+            let dir = scratch("home");
             let _ = std::fs::remove_dir_all(&dir); // a crashed run under a recycled pid
             std::env::set_var("GOOFI_HOME", dir);
         }
@@ -173,7 +181,7 @@ pub fn walled_home() {
 pub fn sole_session() -> (std::sync::MutexGuard<'static, ()>, std::fs::File) {
     static SOLE: goofi_supervisor::sync::Mutex<()> = goofi_supervisor::sync::Mutex::new(());
     let held = SOLE.lock();
-    let file = std::fs::File::create(std::env::temp_dir().join("goofi-test-sole.lock")).expect("the lock file");
+    let file = std::fs::File::create(scratch("sole").with_file_name("sole.lock")).expect("the lock file");
     file.lock().expect("the machine's lock");
     (held, file)
 }

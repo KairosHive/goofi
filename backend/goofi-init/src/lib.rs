@@ -78,6 +78,7 @@ pub fn init(root: &Path) -> Result<(), String> {
     let build = runtime.build();
     let swept = [
         sweep_target(&root.join("target"), STALE_AFTER),
+        sweep_entries(&root.join("target").join("goofi-test"), STALE_AFTER),
         sweep_target(&build.join("target"), STALE_AFTER),
         sweep_entries(&build.join("out"), STALE_AFTER),
         sweep_entries(&build.join("crates"), STALE_AFTER),

@@ -71,7 +71,7 @@ fn what_a_crash_left_behind_is_gone_by_the_next_start() {
     // the sweep reads. Under ANOTHER home: the sweep reads the lock on the machine-wide base, so
     // a boot under a foreign `GOOFI_HOME` — a test run, a warm build — never takes a live session
     // for dead.
-    let foreign = std::env::temp_dir().join(format!("goofi-foreign-home-{}", std::process::id()));
+    let foreign = goofi_tests::scratch("foreign-home");
     let _ = std::fs::remove_dir_all(&foreign);
     let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
         .args([&format!("{}::crash_helper", crate::situation(module_path!())), "--exact", "--nocapture"])

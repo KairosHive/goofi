@@ -253,7 +253,7 @@ impl AppState {
             beat: Arc::new(Mutex::new(Readings::default())),
             history: Arc::default(),
             data_liveness: DataLiveness::DEFAULT,
-            roots: materialise_shipped(),
+            roots: shipped_roots(),
             custom: goofi_supervisor::layout::custom_nodes(),
             library: Arc::new(goofi_runtime::Library::new(None, None)),
             node_index: Arc::new(Mutex::new(Default::default())),
@@ -946,30 +946,14 @@ pub fn seed_skills(mount: &std::path::Path) {
     }
 }
 
-/// The shipped bundles, written once into the runtime, keyed by the embed's content, beside the
-/// runtime library and the objects goofi's build made, so a shipped node loads with no toolchain.
-/// The shipped runtime library is the one this process runs. The objects are data the loader
-/// reads, never a file the system loader opens.
-fn materialise_shipped() -> Vec<PathBuf> {
-    let runtime = goofi_supervisor::layout::runtime();
-    let tree = runtime.shipped().join(SHIPPED_KEY);
-    let mut roots = Vec::new();
-    for (rel, bytes) in SHIPPED_SOURCES {
-        goofi_build::write_if_changed(&tree.join(rel), bytes);
-        let bundle = tree.join(rel.split('/').next().unwrap_or(rel));
-        if !roots.contains(&bundle) {
-            roots.push(bundle);
-        }
-    }
-    let base = runtime.build();
-    let (tag, library) = SHIPPED_RUNTIME;
-    let _ = goofi_build::place(&goofi_build::library_path(&base, tag), library);
-    goofi_build::use_runtime(tag);
-    // One node's files are neighbours in the table: the build script lists them dir by dir.
-    for node in SHIPPED_OBJECTS.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
-        let files: Vec<(&str, &[u8])> = node.iter().map(|&(_, _, file, bytes)| (file, bytes)).collect();
-        let _ = goofi_build::place_dir(&base.join("out").join(node[0].0).join(node[0].1), &files);
-    }
+/// The shipped bundles: the folders of `layout::bundles`, sorted. The runtime library of this
+/// build and the objects of their Rust nodes are files too, where the build of goofi or the
+/// distribution has them, so a shipped node loads with no toolchain.
+fn shipped_roots() -> Vec<PathBuf> {
+    goofi_build::use_runtime(SHIPPED_TAG);
+    let bundles = std::fs::read_dir(goofi_supervisor::layout::bundles()).into_iter().flatten().flatten();
+    let mut roots: Vec<PathBuf> = bundles.map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    roots.sort();
     roots
 }
 
