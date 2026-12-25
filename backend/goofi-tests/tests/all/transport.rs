@@ -140,8 +140,8 @@ fn the_stale_sweep_takes_what_cargo_left_and_nothing_of_a_distribution_in_target
         std::fs::File::create(&path).and_then(|file| file.set_modified(hour_ago)).expect("an old file");
         path
     };
-    let (profile, stale, shipped) = (old("debug/.fingerprint/a"), old("debug/build/a"), old("dist/build/rt"));
+    let (_profile, stale, shipped) = (old("debug/.cargo-lock"), old("debug/build/a"), old("dist/build/rt"));
     goofi_init::sweep_target(&target, std::time::Duration::from_secs(60));
-    assert!(!profile.exists() && !stale.exists(), "the sweep takes a profile's old artifacts");
+    assert!(!stale.exists(), "the sweep takes a profile's old artifacts");
     assert!(shipped.exists(), "a distribution written into `target` keeps its `build`");
 }

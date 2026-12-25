@@ -181,7 +181,8 @@ pub fn walled_home() {
 pub fn sole_session() -> (std::sync::MutexGuard<'static, ()>, std::fs::File) {
     static SOLE: goofi_supervisor::sync::Mutex<()> = goofi_supervisor::sync::Mutex::new(());
     let held = SOLE.lock();
-    let file = std::fs::File::create(goofi_supervisor::session::system_base().with_file_name("goofi-test-sole.lock")).expect("the lock file");
+    let lock = goofi_supervisor::session::system_base().with_file_name("goofi-test-sole.lock");
+    let file = std::fs::create_dir_all(lock.parent().expect("a parent")).and_then(|()| std::fs::File::create(lock)).expect("the lock file");
     file.lock().expect("the machine's lock");
     (held, file)
 }
