@@ -1,4 +1,4 @@
-//! Build the SPA this crate serves and the shipped node folders, and embed both.
+//! Build the SPA this crate serves, which it embeds, and the Rust nodes of the shipped bundles.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -37,12 +37,10 @@ fn date_tree(path: &Path, at: SystemTime) {
 }
 
 /// Build the runtime library and every `node-bundles/<bundle>/*.rs` through the one pipeline a
-/// scan runs, into the runtime's build dir, where a boot finds them, and emit
-/// `$OUT_DIR/shipped.rs`: the build tag of that library. A shipped node that does not compile
-/// fails THIS build, so goofi never ships a node it cannot load.
+/// scan runs, into the runtime's build dir, where a boot finds them, and hand the program the
+/// build tag of that library. A shipped node that does not compile fails THIS build, so goofi
+/// never ships a node it cannot load.
 fn prebuild_nodes(started: SystemTime) {
-    let bundles = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../node-bundles");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     // The runtime a goofi from this build loads from, so a boot finds what this step built.
     let base = goofi_supervisor::layout::runtime().build();
     let runtime = goofi_build::runtime(&base).unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
@@ -51,7 +49,7 @@ fn prebuild_nodes(started: SystemTime) {
         date_tree(&runtime.library, started);
     }
     println!("cargo:rerun-if-changed={}", runtime.library.display());
-    for (_, path) in tree(&bundles) {
+    for (_, path) in tree(&goofi_supervisor::layout::bundles()) {
         let Some(sdk) = sdk_of(&path) else { continue };
         let held = goofi_build::built(sdk, &path, &base).is_ok();
         let dir = goofi_build::ensure(sdk, &path, &base)
@@ -63,7 +61,7 @@ fn prebuild_nodes(started: SystemTime) {
         }
         println!("cargo:rerun-if-changed={}", dir.display());
     }
-    std::fs::write(out.join("shipped.rs"), format!("pub static SHIPPED_TAG: &str = {:?};\n", runtime.tag)).expect("write shipped.rs");
+    println!("cargo:rustc-env=GOOFI_SHIPPED_TAG={}", runtime.tag);
 }
 
 /// The SDK a `.rs` node file is built with: the one whose `export!` it spells.

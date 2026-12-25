@@ -44,7 +44,7 @@ pub fn dist(root: &Path, out: &Path) -> Result<(), String> {
         std::fs::copy(lib, dist.sdk().join(lib.file_name().unwrap_or_default())).map_err(io)?;
     }
     // The node bundles, with the runtime library and the objects that the build of goofi made.
-    copy_tree(&root.join("node-bundles"), &dist.bundles()).map_err(io)?;
+    copy_tree(&layout::bundles(), &dist.bundles()).map_err(io)?;
     let library = goofi_build::library_path(&dist.build(), &built.tag);
     std::fs::create_dir_all(library.parent().unwrap_or(out)).and_then(|()| std::fs::copy(&built.library, &library)).map_err(io)?;
     let base = runtime.build();

@@ -158,6 +158,13 @@ fn discovers_a_valid_node_with_declarations() {
 }
 
 #[test]
+fn one_interpreter_reads_each_file_as_its_own_node() {
+    let read = |file: &str| format!("goofi.introspect(r'{}')", fixtures().join(file).display());
+    let code = format!("import goofi; raise SystemExit({} == {})", read("negate.py"), read("producer.py"));
+    assert!(goofi_tests::answers(&test_python(), &code), "the second file was read among the names of the first");
+}
+
+#[test]
 fn a_file_that_declares_no_node_or_a_bad_one_is_unavailable_for_its_own_reason() {
     let py = test_python();
     // A file that imports CLEANLY and simply declares no node is Unavailable too, and for a reason

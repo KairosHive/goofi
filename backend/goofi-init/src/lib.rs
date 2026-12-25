@@ -56,7 +56,7 @@ pub fn init(root: &Path) -> Result<(), String> {
 
     // The bundles' packages every time, never gated on presence: a bundle added since the last
     // run names new ones, and uv answers a satisfied list in milliseconds.
-    let dirs = bundle_dirs(root);
+    let dirs = layout::bundle_dirs();
     let (shared, gil_only) = python::requirement_sets(&dirs);
     for (label, py, reqs) in [("ft", &ft, &shared), ("gil", &gil, &gil_only)] {
         if !python::has_goofi(py) {
@@ -96,10 +96,11 @@ pub const STALE_AFTER: Duration = Duration::from_secs(3 * 86_400);
 /// Remove every artifact under `target/<profile>/{incremental,deps,build,.fingerprint}` that no
 /// build has touched for `stale`. Cargo never removes a superseded one, so a hash that moved on —
 /// a feature set, a profile, a dependency — leaves its whole output behind; cargo rebuilds what
-/// this takes and it still needs. Answers how many entries went and how many bytes with them.
+/// this takes and it still needs. A profile is a directory with a `.fingerprint`: a distribution
+/// written into `target` is none. Answers how many entries went and how many bytes with them.
 pub fn sweep_target(target: &Path, stale: Duration) -> (usize, u64) {
     let Ok(profiles) = std::fs::read_dir(target) else { return (0, 0) };
-    let kinds = profiles.flatten().filter(|p| p.path().is_dir()).flat_map(|profile| {
+    let kinds = profiles.flatten().filter(|p| p.path().join(".fingerprint").is_dir()).flat_map(|profile| {
         ["incremental", "deps", "build", ".fingerprint"].map(|kind| sweep_entries(&profile.path().join(kind), stale))
     });
     kinds.fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
@@ -258,18 +259,6 @@ fn ensure_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) 
     Ok(out)
 }
 
-/// The bundles this repo ships: every directory under `node-bundles/`, sorted.
-pub fn bundle_dirs(root: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root.join("node-bundles"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
-    dirs
-}
 
 /// Point pyo3 at the free-threaded venv, for every cargo command from here on. The link step is
 /// all this serves: goofi finds its interpreter and its home from the layout at run time.

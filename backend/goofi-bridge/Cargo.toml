@@ -8,7 +8,7 @@ license.workspace = true
 # build script of its own, so provisioning cannot depend on the build it provisions.
 [build-dependencies]
 goofi-init = { path = "../goofi-init" }
-# The node pipeline, run here over the shipped folders so the artifacts ship inside the binary.
+# The node pipeline, run here over the shipped bundles so a boot finds their objects built.
 goofi-build = { path = "../goofi-build" }
 # Where the pipeline's output goes: the same runtime a goofi from this build reads.
 goofi-supervisor = { path = "../goofi-supervisor" }

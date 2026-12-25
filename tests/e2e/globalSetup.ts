@@ -37,8 +37,12 @@ export default async function spawnFleet(config: FullConfig): Promise<() => Prom
 	for (const session of fs.existsSync(mounts) ? fs.readdirSync(mounts) : [])
 		for (const nonce of fs.readdirSync(path.join(mounts, session))) {
 			const mount = path.join(mounts, session, nonce);
-			const sidecar = path.join(mount, 'autosave.json');
-			const home = fs.existsSync(sidecar) ? JSON.parse(fs.readFileSync(sidecar, 'utf8')).goofi_home : '';
+			let home = '';
+			try {
+				home = JSON.parse(fs.readFileSync(path.join(mount, 'autosave.json'), 'utf8')).goofi_home ?? '';
+			} catch {
+				// No sidecar, or a torn one: not a mount this suite can name as its own.
+			}
 			if (home && path.resolve(home).startsWith(HOMES)) fs.rmSync(mount, { recursive: true, force: true });
 		}
 	for (let slot = 0; slot < config.workers; slot++) makeHome(slot);

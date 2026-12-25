@@ -923,7 +923,6 @@ pub async fn serve_app(
     axum::serve(listener, app(state, spa, dev_routes)).await
 }
 
-include!(concat!(env!("OUT_DIR"), "/shipped.rs"));
 include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
 /// Where a workspace keeps the skills an agent spawned into it can read.
@@ -946,15 +945,12 @@ pub fn seed_skills(mount: &std::path::Path) {
     }
 }
 
-/// The shipped bundles: the folders of `layout::bundles`, sorted. The runtime library of this
-/// build and the objects of their Rust nodes are files too, where the build of goofi or the
-/// distribution has them, so a shipped node loads with no toolchain.
+/// The shipped bundles. The runtime library of this build and the objects of their Rust nodes
+/// are files too, where the build of goofi or the distribution has them, so a shipped node loads
+/// with no toolchain.
 fn shipped_roots() -> Vec<PathBuf> {
-    goofi_build::use_runtime(SHIPPED_TAG);
-    let bundles = std::fs::read_dir(goofi_supervisor::layout::bundles()).into_iter().flatten().flatten();
-    let mut roots: Vec<PathBuf> = bundles.map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    roots.sort();
-    roots
+    goofi_build::use_runtime(env!("GOOFI_SHIPPED_TAG"));
+    goofi_supervisor::layout::bundle_dirs()
 }
 
 /// Every private-library file the patch's own nodes need, as a workspace-relative slash path and

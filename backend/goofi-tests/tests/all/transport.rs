@@ -129,3 +129,19 @@ fn what_a_crash_left_behind_is_gone_by_the_next_start() {
     assert!(goofi_supervisor::session::sessions().iter().all(|s| s.id != id));
     let _ = std::fs::remove_dir_all(&foreign);
 }
+
+#[test]
+fn the_stale_sweep_takes_what_cargo_left_and_nothing_of_a_distribution_in_target() {
+    let target = goofi_tests::scratch("sweep");
+    let old = |within: &str| {
+        let path = target.join(within);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the folder");
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::create(&path).and_then(|file| file.set_modified(hour_ago)).expect("an old file");
+        path
+    };
+    let (profile, stale, shipped) = (old("debug/.fingerprint/a"), old("debug/build/a"), old("dist/build/rt"));
+    goofi_init::sweep_target(&target, std::time::Duration::from_secs(60));
+    assert!(!profile.exists() && !stale.exists(), "the sweep takes a profile's old artifacts");
+    assert!(shipped.exists(), "a distribution written into `target` keeps its `build`");
+}

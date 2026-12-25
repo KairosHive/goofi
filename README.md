@@ -66,8 +66,9 @@ The [documentation](https://goofi.kairos-hive.org/docs/) has the full install gu
 ### A goofi that needs no tools
 
 A distribution is one directory that runs on a machine with no Rust toolchain, no uv and no
-Node.js, and uses none that the machine has. It holds the program, the Rust compiler for your
-nodes, uv and both Python interpreters. Make one from a checkout:
+Node.js, and uses none that the machine has. It holds the program, the node bundles with their
+Rust nodes built, the Rust compiler for your nodes, uv and both Python interpreters. Make one
+from a checkout:
 
 ```bash
 cargo build --release && cargo run --release -p goofi-init -- dist goofi-dist

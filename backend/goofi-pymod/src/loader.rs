@@ -44,7 +44,10 @@ pub fn module_from_source<'py>(
 /// does: an import of the file would write a bytecode cache beside it.
 pub fn module_from_path<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyModule>> {
     let source = std::fs::read_to_string(path).map_err(|e| pyo3::exceptions::PyImportError::new_err(format!("cannot load {path}: {e}")))?;
-    compile(py, "goofi_probe_mod", path, &source)
+    let module = compile(py, "goofi_probe_mod", path, &source)?;
+    // Not kept by name: the next file read in this process would run among this one's names.
+    py.import("sys")?.getattr("modules")?.call_method1("pop", ("goofi_probe_mod", py.None()))?;
+    Ok(module)
 }
 
 fn compile<'py>(py: Python<'py>, name: &str, file: &str, source: &str) -> PyResult<Bound<'py, PyModule>> {

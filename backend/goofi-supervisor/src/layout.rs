@@ -169,7 +169,14 @@ impl Dist {
     }
 }
 
-/// The shipped node bundles, one folder each: the distribution's, else the checkout's.
+/// The shipped node bundles, one folder each, sorted.
+pub fn bundle_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(bundles()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    dirs
+}
+
+/// Where the shipped node bundles are: the distribution's, else the checkout's.
 pub fn bundles() -> PathBuf {
     dist().map_or_else(|| checkout().join("node-bundles"), |dist| dist.bundles())
 }
