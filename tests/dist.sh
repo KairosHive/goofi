@@ -93,8 +93,9 @@ fi
 stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
-# objects of the user's node alone.
+# objects of the user's node alone. A start writes nothing beside a shipped node file.
 stray=$stray$(find "$home/.goofi/runtime" -path '*/build/rt' -print -o -path '*/build/out/*/*' -prune ! -name PluginNumber -print)
+stray=$stray$(find "$dist/node-bundles" -name __pycache__)
 if [ -n "$stray" ] || [ ! -d "$dist/envs/gil" ]; then
     echo "dist: files of goofi are not in their place, or the distribution holds no environments:"
     echo "$stray"

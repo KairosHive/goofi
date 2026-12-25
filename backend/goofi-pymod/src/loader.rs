@@ -37,7 +37,17 @@ pub fn module_from_source<'py>(
     name: &str,
     source: &str,
 ) -> PyResult<Bound<'py, PyModule>> {
-    let file = format!("{name}.py");
+    compile(py, name, &format!("{name}.py"), source)
+}
+
+/// Compile the node module of the file at `path` (the probe path). From its text, as the host
+/// does: an import of the file would write a bytecode cache beside it.
+pub fn module_from_path<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyModule>> {
+    let source = std::fs::read_to_string(path).map_err(|e| pyo3::exceptions::PyImportError::new_err(format!("cannot load {path}: {e}")))?;
+    compile(py, "goofi_probe_mod", path, &source)
+}
+
+fn compile<'py>(py: Python<'py>, name: &str, file: &str, source: &str) -> PyResult<Bound<'py, PyModule>> {
     let _bodies = one_at_a_time(py);
     PyModule::from_code(
         py,
@@ -45,19 +55,6 @@ pub fn module_from_source<'py>(
         std::ffi::CString::new(file)?.as_c_str(),
         std::ffi::CString::new(name)?.as_c_str(),
     )
-}
-
-/// Load a node module from an arbitrary file path via `importlib.util` (the probe path).
-pub fn module_from_path<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyModule>> {
-    let _bodies = one_at_a_time(py);
-    let util = py.import("importlib.util")?;
-    let spec = util.call_method1("spec_from_file_location", ("goofi_probe_mod", path))?;
-    if spec.is_none() {
-        return Err(pyo3::exceptions::PyImportError::new_err(format!("cannot load {path}")));
-    }
-    let module = util.call_method1("module_from_spec", (&spec,))?;
-    spec.getattr("loader")?.call_method1("exec_module", (&module,))?;
-    module.cast_into::<PyModule>().map_err(Into::into)
 }
 
 /// The first class the module defines on an engine base, and the engine of that base; else raise.
