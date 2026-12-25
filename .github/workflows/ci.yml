@@ -44,7 +44,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: >
           cargo test --workspace --no-fail-fast
-          --test all --test agent --test audio --test cli --test probe --test shipped
+          --test all --test agent --test audio --test cli --test probe
           -- --test-threads=4 2>&1 | tee situations.log
       - if: failure()
         uses: ./.github/actions/report
@@ -132,9 +132,9 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup
         with:
-          targets: ${{ matrix.os != 'macos-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe --test shipped' }}
+          targets: ${{ matrix.os != 'macos-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe' }}
       # The situations a platform can answer differently: processes and PTYs (children, agent),
-      # paths (session), the node loader (nodes, shipped), dynamic libraries (plugins),
+      # paths (session), the node loader (nodes), dynamic libraries (plugins),
       # the Python child (python), the exchange (transport) and the audio host (audio). A filter
       # after `--` reaches every test binary of the command, so the one binary's situations and
       # the binaries of their own run as two commands of one target selection.
@@ -146,7 +146,7 @@ jobs:
       # After a failure above too: it does not hide what these binaries would say.
       - name: Situations in binaries of their own
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'macOS' }}
-        run: cargo test --workspace --no-fail-fast --test agent --test audio --test shipped 2>&1 | tee -a situations.log
+        run: cargo test --workspace --no-fail-fast --test agent --test audio 2>&1 | tee -a situations.log
       # The distribution of this build, started where no cargo, rustc, uv, node or npm is found.
       # The built program writes it: a cargo command here would be a second target selection.
       - name: Distribution

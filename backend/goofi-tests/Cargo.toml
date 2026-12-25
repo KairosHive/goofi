@@ -28,7 +28,7 @@ goofi-window = { path = "../goofi-window" }
 goofi-transport = { path = "../goofi-transport" }
 goofi-agent = { path = "../goofi-agent" }
 goofi-runtime = { path = "../goofi-runtime" }
-# The node pipeline the shipped-node situation reads: the objects and their image.
+# The node pipeline the node situation reads: the objects and their image.
 goofi-build = { path = "../goofi-build" }
 # The manager side of both Python tiers. `subproc` is unconditional — it only SPAWNS an
 # interpreter — so its suite runs in the default build.

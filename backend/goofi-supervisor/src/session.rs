@@ -29,13 +29,14 @@ pub struct Record {
     pub version: String,
 }
 
-/// Where every session's ephemeral directory lives. A FIXED short path, not the user's temp dir:
-/// a unix socket path under it is capped at 108 bytes, half of which a macOS `$TMPDIR` spends.
+/// Where every session's ephemeral directory lives: the temporary directory of the system on
+/// unix and of the user on Windows. One place whatever `$TMPDIR` a process has, or a sweep would
+/// take a session it cannot see for a dead one.
 pub fn system_base() -> PathBuf {
     if cfg!(unix) {
         PathBuf::from("/tmp/goofi-system")
     } else {
-        PathBuf::from(r"C:\Temp\goofi-system")
+        layout::user_home().join(r"AppData\Local\Temp\goofi-system")
     }
 }
 
@@ -44,11 +45,13 @@ pub fn system_dir(id: &str) -> PathBuf {
     system_base().join(id)
 }
 
-/// Where every live session's workspace lives: ephemeral, so the OS temp directory. What a crash
-/// leaves here is moved to `layout::recovery` by the next boot, so it outlives a reboot.
+/// Where every live session's workspace lives, beside the sessions. What a crash leaves here is
+/// moved to `layout::recovery` by the next boot, so it outlives a reboot.
 pub fn workspaces_base() -> PathBuf {
-    std::env::temp_dir().join("goofi-workspaces")
+    system_base().join(WORKSPACES)
 }
+
+const WORKSPACES: &str = "workspaces";
 
 /// The workspace directory of session `id`.
 pub fn workspace_dir(id: &str) -> PathBuf {
@@ -62,7 +65,7 @@ pub fn nonce_hex(bytes: usize) -> Result<String, String> {
     Ok(nonce.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// A 64-bit random session id. Short on purpose: it is a path segment under the socket cap above.
+/// A 64-bit random session id. Short on purpose: every shared-memory name carries it.
 pub fn fresh_id() -> Result<String, String> {
     nonce_hex(8)
 }
@@ -263,7 +266,7 @@ pub fn sweep_dead() -> Swept {
     let Ok(_catalog) = lock_catalog() else { return swept };
     for entry in fs::read_dir(system_base()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "catalog.lock" {
+        if name == "catalog.lock" || name == WORKSPACES {
             continue;
         }
         if !alive(name.strip_suffix(".alive").unwrap_or(&name)) {

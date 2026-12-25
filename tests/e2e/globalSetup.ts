@@ -1,10 +1,14 @@
 import type { FullConfig } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { BASE_PORT, BIN, HOMES, LOG_DIR, REPO_ROOT, WAIT, homeOf } from './playwright.config';
 
 type Backend = { child: ChildProcess; port: number; log: string };
+
+/** Where goofi keeps its sessions and their workspaces (`session::system_base`). */
+const SYSTEM = process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Local', 'Temp', 'goofi-system') : '/tmp/goofi-system';
 
 /**
  * One PREBUILT backend per worker slot, on `BASE_PORT + slot`.
@@ -26,9 +30,17 @@ export default async function spawnFleet(config: FullConfig): Promise<() => Prom
 		throw new Error(`${BIN} is missing — \`npm run build:backend\` builds it and the SPA it serves`);
 	fs.mkdirSync(LOG_DIR, { recursive: true });
 	// Test-scoped `GOOFI_HOME`s, wiped up front: each backend's session files and the test agent
-	// config land in its own, never in the runner's real home. Its TEMP lives inside it too, so
-	// a mount a killed backend left is wiped with the home rather than offered as a recovery.
+	// config land in its own, never in the runner's real home. A mount a killed backend left names
+	// its home (`autosave.json`): it is wiped with the home rather than offered as a recovery.
 	fs.rmSync(HOMES, { recursive: true, force: true });
+	const mounts = path.join(SYSTEM, 'workspaces');
+	for (const session of fs.existsSync(mounts) ? fs.readdirSync(mounts) : [])
+		for (const nonce of fs.readdirSync(path.join(mounts, session))) {
+			const mount = path.join(mounts, session, nonce);
+			const sidecar = path.join(mount, 'autosave.json');
+			const home = fs.existsSync(sidecar) ? JSON.parse(fs.readFileSync(sidecar, 'utf8')).goofi_home : '';
+			if (home && path.resolve(home).startsWith(HOMES)) fs.rmSync(mount, { recursive: true, force: true });
+		}
 	for (let slot = 0; slot < config.workers; slot++) makeHome(slot);
 	// The node library is built ONCE, by a boot that serves nothing, before the fleet boots
 	// against it: N backends indexing a cold cache at once outlast the boot deadline together.
@@ -65,11 +77,10 @@ export default async function spawnFleet(config: FullConfig): Promise<() => Prom
 	try {
 		await Promise.all(fleet.map(serving));
 		// The one e2e pin on the session records: a REAL binary spawn writes
-		// `/tmp/goofi-system/<id>/session.json` per server, each url naming the port it serves.
-		const written = process.platform === 'win32' ? 'C:\\Temp\\goofi-system' : '/tmp/goofi-system';
+		// `<SYSTEM>/<id>/session.json` per server, each url naming the port it serves.
 		const sessions = fs
-			.readdirSync(written)
-			.map((id) => path.join(written, id, 'session.json'))
+			.readdirSync(SYSTEM)
+			.map((id) => path.join(SYSTEM, id, 'session.json'))
 			.filter((p) => fs.existsSync(p))
 			.map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
 		for (const { port } of fleet)
@@ -83,32 +94,22 @@ export default async function spawnFleet(config: FullConfig): Promise<() => Prom
 	return reap;
 }
 
-/** One slot's home: its own `.goofi` and TEMP, and the `_sh` agent entry the specs drive. */
+/** One slot's home: its own `.goofi`, and the `_sh` agent entry the specs drive. */
 function makeHome(slot: number): void {
 	const home = homeOf(slot);
 	fs.mkdirSync(path.join(home, '.goofi'), { recursive: true });
-	fs.mkdirSync(path.join(home, 'tmp'), { recursive: true });
 	// `_sh` is a CONFIG entry a test writes, exactly as a user's own entry would be; the servers'
 	// own seeding is absent-only, so this file stands.
 	fs.writeFileSync(path.join(home, '.goofi', 'config.toml'), '[[agents]]\nname = "_sh"\ncommand = "sh"\n');
 }
 
 /**
- * A backend's environment: its slot's home and TEMP. The runtime is the checkout's, so a run shares
+ * A backend's environment: its slot's home. The runtime is the checkout's, so a run shares
  * the build caches with `goofi-tests` and never rebuilds a shipped node. SHELL is one known POSIX
  * shell: the `_sh` command is POSIX text, and the product runs it under the user's own login shell.
  */
 function envOf(slot: number): NodeJS.ProcessEnv {
-	const home = homeOf(slot);
-	const tmp = path.join(home, 'tmp');
-	return {
-		...process.env,
-		GOOFI_HOME: home,
-		TMPDIR: tmp,
-		TMP: tmp,
-		TEMP: tmp,
-		SHELL: '/bin/sh'
-	};
+	return { ...process.env, GOOFI_HOME: homeOf(slot), SHELL: '/bin/sh' };
 }
 
 /**

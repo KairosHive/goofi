@@ -44,11 +44,11 @@ class DistPython(goofi.SignalNode):
         return data.data, data
 EOF
 
-# The variables of the other tools, and of a checkout's runtime, name nothing that exists.
+# The variables of the other tools name nothing that exists.
 boot() {
     env -u GOOFI_HOME -u XDG_DATA_HOME \
         PATH="$path" HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home/AppData/Local" APPDATA="$home/AppData/Roaming" \
-        PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" GOOFI_RUNTIME="$home/none" \
+        PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" \
         GOOFI_BOOT_ONLY=1 "$1" --headless > "$home/.goofi/boot.log" 2>&1 < /dev/null
 }
 # The second start makes no environment again. It goes through a link where the system has one.
@@ -60,7 +60,7 @@ if ! boot "$dist/goofi" || ! boot "$link" || grep -q "Creating a Python" "$home/
     exit 1
 fi
 cat "$home/.goofi/boot.log"
-for node in signal:PluginNumber signal:DistPython; do
+for node in signal:LFO signal:PluginNumber signal:DistPython; do
     if ! grep -q "node types:.*$node" "$home/.goofi/boot.log" || grep -q "node \`$node\` unavailable" "$home/.goofi/boot.log"; then
         echo "dist: $node is not available"
         exit 1
@@ -83,7 +83,7 @@ if [ -e "$home/decoy/ran" ]; then
 fi
 # goofi keeps files in the distribution and in its home, `.goofi`: not where a tool has its own
 # home or cache, not in a data directory of the system, not at the names that the variables gave.
-stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" \) -prune -o \
+stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 if [ -n "$stray" ] || [ ! -d "$dist/envs/gil" ]; then
     echo "dist: goofi keeps files outside its home, or no environments in the distribution:"

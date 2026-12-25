@@ -10,10 +10,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Env var naming the directory the `.goofi` home sits in; unset, it is the user's home.
 pub const HOME_ENV: &str = "GOOFI_HOME";
 
-/// Env var naming the runtime root itself, for a checkout; unset, it is in the checkout's `target`.
-pub const RUNTIME_ENV: &str = "GOOFI_RUNTIME";
-
-fn user_home() -> PathBuf {
+pub(crate) fn user_home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -113,13 +110,12 @@ pub fn checkout() -> PathBuf {
 
 /// The runtime this process uses. A distribution's is the home's `runtime`, and its environments
 /// are in itself, beside the Python installs they run. A checkout's is in its `target`, with the
-/// build it belongs to, unless `$GOOFI_RUNTIME` names another. goofi has files in the home and in
-/// the distribution or checkout only.
+/// build it belongs to. goofi has files in the home and in the distribution or checkout only.
 pub fn runtime() -> Runtime {
     let dist = dist();
     let root = match dist {
         Some(_) => home().join("runtime"),
-        None => env_path(RUNTIME_ENV).unwrap_or_else(|| checkout().join("target").join("goofi-runtime")),
+        None => checkout().join("target").join("goofi-runtime"),
     };
     // Absolutised: a generated crate names the SDK by path, and cargo resolves that against the
     // crate's own directory.
