@@ -26,8 +26,8 @@ members = [
 ]
 
 [workspace.package]
-# THE version of goofi, stated nowhere else: crates, the Python wheel (`dynamic`) and the SDKs
-# embedded in the binary all take it from here.
+# THE version of goofi, stated nowhere else: crates and the Python wheel (`dynamic`) take it
+# from here.
 version = "3.0.0"
 edition = "2021"
 license = "AGPL-3.0-only"
@@ -36,13 +36,14 @@ license = "AGPL-3.0-only"
 lto = "thin"
 codegen-units = 1
 
-# A test binary links the whole tree; with full debug info each of seventy was 470 MB, a fresh
-# target 24 GB, and CI ran out of disk. Workspace crates keep line tables; dependencies carry none.
 # The runtime library of native nodes (`goofi_build`): the code generation of a node.
 [profile.rt]
 inherits = "release"
 lto = false
 codegen-units = 16
+
+# A test binary links the whole tree; with full debug info each of seventy was 470 MB, a fresh
+# target 24 GB, and CI ran out of disk. Workspace crates keep line tables; dependencies carry none.
 
 [profile.dev]
 debug = "line-tables-only"

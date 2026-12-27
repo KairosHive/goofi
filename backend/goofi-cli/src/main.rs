@@ -62,7 +62,6 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
             std::process::exit(2);
         }
     };
-    // The three doors meet here, once: a binary built headless has no app to serve at all.
     cli.boot_only = matches!(std::env::var("GOOFI_BOOT_ONLY").as_deref(), Ok("1") | Ok("true"));
     if cli.help {
         // `goofi --help` / a flag mix that asked: the SERVE usage, not the op help door.

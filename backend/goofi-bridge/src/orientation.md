@@ -117,7 +117,7 @@ picture. A Rust file says its engine by the SDK of its last line: `goofi_sdk::si
 `goofi_sdk::audio::export!` or `goofi_sdk::graphics::export!`.
 `data.torch()` and `goofi.Texture(tensor)` keep such a node's pictures in CUDA memory where the
 device shares it; `data.cuda()`, `goofi.gpu.cuda(array)` and `goofi.gpu.numpy(tensor)` convert
-in any node.
+in any node. `goofi.home()` is goofi's home, where a node keeps a model or data that it fetched.
 
 ## Workspace
 

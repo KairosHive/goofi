@@ -36,8 +36,10 @@ fn date_tree(path: &Path, at: SystemTime) {
 /// never ships a node it cannot load.
 fn prebuild_nodes(started: SystemTime) {
     let runtime = goofi_build::runtime().unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
-    // The build tag is of these crates and the lock, so a change of one runs this again.
-    for watched in runtime.sources.iter().chain([&goofi_supervisor::layout::checkout().join("Cargo.lock")]) {
+    // The build tag is of these crates, the lock and the workspace manifest, so a change of one
+    // runs this again.
+    let checkout = goofi_supervisor::layout::checkout();
+    for watched in runtime.sources.iter().chain(&[checkout.join("Cargo.lock"), checkout.join("Cargo.toml")]) {
         println!("cargo:rerun-if-changed={}", watched.display());
     }
     // Watched as the objects are, and dated as this run's product when this run placed it.

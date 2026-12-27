@@ -1,8 +1,6 @@
 //! Backend-parity benchmark: the same `x*2+1` workload through native Rust, in-process FT Python
 //! and subprocess Python, in one engine.
-//!   PYO3_PYTHON=<python3.14t> LD_LIBRARY_PATH=<base>/lib PYTHONPATH=<ft-sp> \
-//!     cargo run -p goofi-tests --features embed --example backend_parity --release
-//! GOOFI_SUBPROC_PYTHON names an interpreter with the goofi wheel for the subprocess tier.
+//!   cargo run -p goofi-tests --example backend_parity --release
 
 use std::time::Duration;
 
@@ -75,10 +73,7 @@ fn bench(manifest: &'static NodeManifest, factory: NodeFactory, len: i64, n: usi
 
 fn main() {
     let len: i64 = 1024;
-    // The subprocess tier needs a python with the goofi wheel and numpy, which PYO3_PYTHON usually is not.
-    let python = std::env::var("GOOFI_SUBPROC_PYTHON")
-        .or_else(|_| std::env::var("PYO3_PYTHON"))
-        .unwrap_or_else(|_| "python3".to_string());
+    let python = goofi_tests::require_python().py;
     let backends: [(&str, &'static NodeManifest); 3] = [
         ("1. native Rust", &NATIVE_M),
         ("2. in-process FT Python", &FTPY_M),

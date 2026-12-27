@@ -117,8 +117,7 @@ pub fn runtime() -> Runtime {
         Some(_) => home().join("runtime"),
         None => checkout().join("target").join("goofi-runtime"),
     };
-    // Absolutised: a generated crate names the SDK by path, and cargo resolves that against the
-    // crate's own directory.
+    // Absolutised: a build names its files by path, from a directory of its own.
     let root = std::path::absolute(&root).unwrap_or(root);
     let envs = dist.map_or_else(|| root.join(VERSION).join("python"), |dist| dist.root.join("envs"));
     Runtime { root, envs }
@@ -260,8 +259,8 @@ impl Runtime {
         self.envs.join("gil")
     }
 
-    /// The extracted SDK, the generated crates, one shared cargo target, every artifact, the
-    /// probe memos, the VST3 scans and the plugin caches.
+    /// The runtime library's cargo target, the node builds, the probe memos, the VST3 scans and
+    /// the plugin caches.
     pub fn build(&self) -> PathBuf {
         self.versioned().join("build")
     }

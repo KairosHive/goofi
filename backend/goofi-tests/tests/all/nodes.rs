@@ -348,6 +348,8 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
 #[cfg(unix)] // a folder's time is set through an open of the folder
 #[test]
 fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
+    // A session of this process: its scan dates the shipped builds, and no other start sweeps.
+    let _live = Goofi::new();
     let dir = goofi_tests::scratch("swept");
     std::fs::create_dir_all(&dir).unwrap();
     let source = dir.join("Swept.rs");

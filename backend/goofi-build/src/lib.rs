@@ -217,8 +217,9 @@ pub fn library_path(base: &Path, tag: &str) -> PathBuf {
 
 /// The runtime library, built by cargo once for each process (cargo answers a fresh build in
 /// well under a second), with what a node compile needs from it. A build whose tag is not the
-/// one this process runs is refused: the toolchain on PATH is then not the one that built the
-/// runtime the process has. A distribution builds nothing: its `sdk` directory holds the crates.
+/// one this process runs is refused: the toolchain on PATH or the checkout's sources are then
+/// not the ones that built the runtime the process has. A distribution builds nothing: its `sdk`
+/// directory holds the crates.
 pub fn runtime() -> Result<Built, String> {
     static BUILT: Mutex<Option<Built>> = Mutex::new(None);
     let mut built = BUILT.lock();
@@ -232,7 +233,7 @@ pub fn runtime() -> Result<Built, String> {
     let have = TAG.get_or_init(|| fresh.tag.clone());
     if *have != fresh.tag {
         return Err(format!(
-            "the Rust toolchain builds the runtime library `{}`, and this goofi runs `{have}`: build goofi again with this toolchain, or use the toolchain that built it",
+            "the checkout and its Rust toolchain build the runtime library `{}`, and this goofi runs `{have}`: build goofi again",
             fresh.tag
         ));
     }
@@ -418,7 +419,8 @@ fn compile(sdk: &Sdk, runtime: &Built, source: &Path, key: &str, objects: &Path)
         if !std::fs::read_dir(&part).map_err(|e| e.to_string())?.flatten().any(|e| e.path().extension().is_some_and(|x| x == "o")) {
             return Err("rustc wrote no object file".into());
         }
-        std::fs::remove_dir_all(&work).and_then(|()| std::fs::write(part.join("tag"), &runtime.tag)).map_err(|e| e.to_string())
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::write(part.join("tag"), &runtime.tag).map_err(|e| e.to_string())
     };
     if let Err(why) = made() {
         let _ = std::fs::remove_dir_all(&part);

@@ -65,7 +65,9 @@ fn main() {
         files(dir, &mut sources);
         println!("cargo:rerun-if-changed={}", dir.display());
     }
-    sources.push(lock.clone());
+    // The workspace manifest holds the profile of this build.
+    let manifest = lock.with_file_name("Cargo.toml");
+    sources.extend([lock.clone(), manifest.clone()]);
     sources.sort();
     for path in &sources {
         // Relative to the workspace, so the same sources give the same tag wherever they lie.
@@ -73,7 +75,9 @@ fn main() {
         feed(path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/").as_bytes());
         feed(&std::fs::read(path).unwrap_or_default());
     }
-    println!("cargo:rerun-if-changed={}", lock.display());
+    for watched in [&lock, &manifest] {
+        println!("cargo:rerun-if-changed={}", watched.display());
+    }
     let tag = format!("goofi_rt_tag_{:016x}{:016x}", h[0].finish(), h[1].finish());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     // The tag alone, for the build step that writes a node wrapper (`goofi_build`).

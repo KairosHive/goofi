@@ -1,6 +1,5 @@
 //! Latency + concurrency-scaling probe for the in-process Python node path.
-//!   PYO3_PYTHON=<python3.14t> LD_LIBRARY_PATH=<base>/lib PYTHONPATH=<ft-sp> \
-//!     cargo run -p goofi-tests --features embed --example py_latency --release
+//!   cargo run -p goofi-tests --example py_latency --release
 use std::time::{Duration, Instant};
 
 use goofi_core::SlotType;

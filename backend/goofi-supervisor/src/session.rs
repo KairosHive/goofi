@@ -116,8 +116,10 @@ pub fn sweep_entries(dir: &Path, stale: Duration) -> (usize, u64) {
             continue;
         }
         let size = size_of(&path);
-        let removed = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
-        if removed.is_ok() {
+        // Moved aside first: a reader finds the entry whole or not at all.
+        let aside = dir.join(format!(".{}-{entries}", tag()));
+        if fs::rename(&path, &aside).is_ok() {
+            let _ = if aside.is_dir() { fs::remove_dir_all(&aside) } else { fs::remove_file(&aside) };
             entries += 1;
             bytes += size;
         }

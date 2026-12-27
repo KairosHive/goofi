@@ -153,9 +153,11 @@ fn one_interpreter_reads_each_file_as_its_own_node() {
 
 #[test]
 fn a_node_reads_the_home_that_the_layout_names() {
-    let home = goofi_supervisor::layout::home();
-    let code = format!("import goofi; raise SystemExit(goofi.home() != r'{}')", home.display());
-    assert!(goofi_tests::answers(&test_python(), &code), "`goofi.home()` is {}", home.display());
+    // Under a home of its own, which no rule but the layout's knows.
+    let named = goofi_tests::scratch("home");
+    let code = "import goofi, os; raise SystemExit(goofi.home() != os.path.join(os.environ['GOOFI_HOME'], '.goofi'))";
+    let ran = std::process::Command::new(test_python()).args(["-c", code]).env(goofi_supervisor::layout::HOME_ENV, &named).status();
+    assert!(ran.is_ok_and(|s| s.success()), "`goofi.home()` is `.goofi` in {}", named.display());
 }
 
 #[test]
