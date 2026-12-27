@@ -7,8 +7,9 @@
 //! change the code's ABI (the encoded RUSTFLAGS, the target features, the panic strategy, the
 //! profile), this crate's own files, and the SDK closure: every file of each path dependency
 //! this manifest names (the SDK's sources), the lock file (each registry crate's version and
-//! checksum) and the workspace manifest (the profile). Rust symbol names alone do not change when a struct of the SDK changes its layout,
-//! and a library is placed once under its tag, so a change of this crate is a new tag too.
+//! checksum) and the workspace manifest (the profile). Rust symbol names alone do not change
+//! when a struct of the SDK changes its layout, and a library is placed once under its tag, so
+//! a change of this crate is a new tag too.
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 

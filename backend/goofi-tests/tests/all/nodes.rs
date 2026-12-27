@@ -349,8 +349,9 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
 #[cfg(unix)] // a folder's time is set through an open of the folder
 #[test]
 fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
-    // The second session of this process, for the whole situation: no start of a parallel
-    // situation then sweeps a build that this one aged.
+    // The second session of this process, after its own, for the whole situation: no start of
+    // a parallel situation then sweeps a build that this one aged.
+    goofi_tests::session_id();
     let _sole = goofi_tests::sole_session();
     let _beside = goofi_supervisor::session::Session::hold().expect("a second session");
     let dir = goofi_tests::scratch("swept");
