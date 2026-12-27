@@ -254,10 +254,6 @@ class Unwired(ValueError):
     """A source or a fade reads an input that has no wire. The layer then selects nothing."""
 
 
-def goofi_home():
-    return pathlib.Path(os.environ.get("GOOFI_HOME") or pathlib.Path.home()) / ".goofi"
-
-
 def worker_script():
     """`prompt_mask.py` beside this file. goofi compiles a node it runs in-process from its source,
     with no folder in `__file__`, so the bundle is looked for where goofi has it: `node-bundles`
@@ -303,7 +299,7 @@ class Worker:
         if self.alive():
             return
         self.warm = set()
-        log_dir = goofi_home() / "plugin-data" / "texture"
+        log_dir = pathlib.Path(goofi.home()) / "plugin-data" / "texture"
         log_dir.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, OPENBLAS_NUM_THREADS="1", PYTHONUNBUFFERED="1")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

@@ -343,18 +343,44 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
     emits(&opened, running(&opened), 3.0);
 }
 
+/// A start removes the node builds that no scan found for three days. A scan dates what it
+/// finds, so the objects of a node that is still there stay, however old their build is.
+#[cfg(unix)] // a folder's time is set through an open of the folder
+#[test]
+fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
+    let dir = goofi_tests::scratch("swept");
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("Swept.rs");
+    let shipped = std::fs::read_to_string(goofi_supervisor::layout::bundles().join("signal/NullArray.rs")).unwrap();
+    std::fs::write(&source, format!("{shipped}// {}\n", std::process::id())).unwrap();
+    let sdk = goofi_build::sdk_of(&shipped).expect("an SDK");
+    let objects = goofi_build::ensure(sdk, &source).expect("the node builds");
+    let build = objects.parent().expect("the build's folder");
+    let age = || {
+        let old = std::time::SystemTime::now() - goofi_supervisor::session::STALE_AFTER - std::time::Duration::from_secs(3600);
+        std::fs::File::open(build).and_then(|folder| folder.set_modified(old)).expect("an old build");
+    };
+    age();
+    goofi_build::built(sdk, &source).expect("the scan finds the objects");
+    goofi_build::sweep();
+    assert!(objects.is_dir(), "a build that a scan found stays");
+    age();
+    goofi_build::sweep();
+    assert!(!build.exists(), "a build that no scan found for three days goes");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Every shipped Rust node is objects that one rustc call made, linked in this process by the
 /// loader against the one runtime library: no node is a library the system loads. Each image
 /// answers its OWN declaration, though every node takes the SDK from the one runtime library.
 #[test]
 fn every_shipped_rust_node_is_objects_the_loader_links_and_each_describes_itself() {
     let g = Goofi::new();
-    let base = goofi_supervisor::layout::runtime().build();
     let mut described = std::collections::BTreeMap::new();
     for (path, type_name, _) in g.state.roots.iter().flat_map(|root| goofi_core::node::node_files(root)).filter(|(p, ..)| p.extension().is_some_and(|e| e == "rs")) {
         let source = std::fs::read_to_string(&path).unwrap();
         let sdk = goofi_build::sdk_of(&source).unwrap_or_else(|| panic!("{} names an SDK", path.display()));
-        let objects = goofi_build::built(sdk, &path, &base).unwrap_or_else(|why| panic!("{} was built: {why}", path.display()));
+        let objects = goofi_build::built(sdk, &path).unwrap_or_else(|why| panic!("{} was built: {why}", path.display()));
         let files: Vec<std::path::PathBuf> = std::fs::read_dir(&objects).unwrap().flatten().map(|e| e.path()).collect();
         let is = |f: &std::path::PathBuf, ext: &str| f.extension().is_some_and(|x| x == ext);
         assert!(files.iter().any(|f| is(f, "o")) && !files.iter().any(|f| is(f, std::env::consts::DLL_EXTENSION)), "{}: objects and no library: {files:?}", path.display());

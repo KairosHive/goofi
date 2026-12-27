@@ -10,15 +10,9 @@ fn main() {
     let started = SystemTime::now() - std::time::Duration::from_secs(2);
     prebuild_nodes(started);
     embed_skills();
-    // Outside every early return below, or the headless verdict outlives the change that revoked it.
-    println!("cargo:rerun-if-env-changed=GOOFI_HEADLESS");
     let frontend = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../frontend");
-    if headless() {
-        println!("cargo:warning=GOOFI_HEADLESS: built without the frontend — this binary serves the API alone");
-        return embed_spa(&frontend.join("build"), true);
-    }
     sync_frontend(&frontend, started);
-    embed_spa(&frontend.join("build"), false);
+    embed_spa(&frontend.join("build"));
 }
 
 /// Date `path` and everything under it at `at`: what this run built is this run's product.
@@ -41,9 +35,11 @@ fn date_tree(path: &Path, at: SystemTime) {
 /// build tag of that library. A shipped node that does not compile fails THIS build, so goofi
 /// never ships a node it cannot load.
 fn prebuild_nodes(started: SystemTime) {
-    // The runtime a goofi from this build loads from, so a boot finds what this step built.
-    let base = goofi_supervisor::layout::runtime().build();
-    let runtime = goofi_build::runtime(&base).unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
+    let runtime = goofi_build::runtime().unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
+    // The build tag is of these crates and the lock, so a change of one runs this again.
+    for watched in runtime.sources.iter().chain([&goofi_supervisor::layout::checkout().join("Cargo.lock")]) {
+        println!("cargo:rerun-if-changed={}", watched.display());
+    }
     // Watched as the objects are, and dated as this run's product when this run placed it.
     if std::fs::metadata(&runtime.library).and_then(|m| m.modified()).is_ok_and(|placed| placed > started) {
         date_tree(&runtime.library, started);
@@ -51,8 +47,8 @@ fn prebuild_nodes(started: SystemTime) {
     println!("cargo:rerun-if-changed={}", runtime.library.display());
     for (_, path) in tree(&goofi_supervisor::layout::bundles()) {
         let Some(sdk) = sdk_of(&path) else { continue };
-        let held = goofi_build::built(sdk, &path, &base).is_ok();
-        let dir = goofi_build::ensure(sdk, &path, &base)
+        let held = goofi_build::built(sdk, &path).is_ok();
+        let dir = goofi_build::ensure(sdk, &path)
             .unwrap_or_else(|why| panic!("the shipped node {} does not build:\n{why}", path.display()));
         // Watched, so objects removed or replaced by hand re-run this script; those built here
         // are dated as this run's product, so a build after reads them as current.
@@ -133,11 +129,6 @@ fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
     files
 }
 
-/// Whether this is a headless build; only a truthy value opts in, so `=0` asks for the app.
-fn headless() -> bool {
-    matches!(std::env::var("GOOFI_HEADLESS").as_deref(), Ok("1") | Ok("true"))
-}
-
 /// Frontend inputs that trigger a rebuild — never `build/`, `.svelte-kit/` or `node_modules/`,
 /// which self-retrigger or are enormous.
 const INPUTS: &[&str] = &[
@@ -192,8 +183,7 @@ fn sync_frontend(frontend: &Path, started: SystemTime) {
         Ok(s) if s.success() => date_tree(&frontend.join("build"), started),
         Ok(s) => panic!("`npm run build` failed in frontend/ ({s})"),
         Err(e) => panic!(
-            "could not run `{npm}` ({e}) — it builds the SPA compiled into this binary. Install \
-             Node.js, or set GOOFI_HEADLESS=1 to build the API-only binary, which needs none"
+            "could not run `{npm}` ({e}) — it builds the SPA compiled into this binary. Install Node.js"
         ),
     }
 }
@@ -222,13 +212,12 @@ fn newest_mtime(path: &Path, watch: bool) -> Option<SystemTime> {
 }
 
 /// Emit `$OUT_DIR/spa.rs`: every file under `build/`, keyed by the URL path it is served at and
-/// with its gzip where one is worth it, plus the `HEADLESS_BUILD` stamp that tells an empty table
-/// that was asked for from a broken build.
+/// with its gzip where one is worth it.
 ///
 /// Every embedded file is watched: `include_bytes!` names an absolute path, so a `build/` rewritten
 /// behind cargo's back would leave this table naming hashed files that are gone.
-fn embed_spa(build: &Path, headless: bool) {
-    let files = if headless { Vec::new() } else { files_under(build) };
+fn embed_spa(build: &Path) {
+    let files = files_under(build);
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     let rows: String = files
         .iter()
@@ -245,16 +234,7 @@ fn embed_spa(build: &Path, headless: bool) {
             format!("    ({url:?}, include_bytes!({:?}), {gzip}),\n", path.display().to_string())
         })
         .collect();
-    std::fs::write(
-        out.join("spa.rs"),
-        format!(
-            "pub static SPA: Spa = &[\n{rows}];\n\
-             /// Built with `GOOFI_HEADLESS`: no app is compiled in, BY REQUEST. An empty [`SPA`] \
-             without this is a broken build, not a mode.\n\
-             pub static HEADLESS_BUILD: bool = {headless};\n"
-        ),
-    )
-    .expect("write spa.rs");
+    std::fs::write(out.join("spa.rs"), format!("pub static SPA: Spa = &[\n{rows}];\n")).expect("write spa.rs");
 }
 
 /// The gzip of a file, when it saves a tenth or more: text does, a font or a picture does not.

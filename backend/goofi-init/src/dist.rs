@@ -10,7 +10,7 @@ use goofi_supervisor::progress;
 use crate::python::{query, run};
 
 /// Write the distribution to `out`, which must not exist.
-pub fn dist(root: &Path, out: &Path) -> Result<(), String> {
+pub fn dist(out: &Path) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf())).ok_or("this program has no directory")?;
     let goofi = beside.join(format!("goofi{}", std::env::consts::EXE_SUFFIX));
@@ -38,7 +38,7 @@ pub fn dist(root: &Path, out: &Path) -> Result<(), String> {
     std::fs::copy(&uv, bin.join(uv.file_name().unwrap_or_default())).map_err(io)?;
 
     progress::report("Copying the SDK crates and the Python installs");
-    let built = goofi_build::runtime(&runtime.build())?;
+    let built = goofi_build::runtime()?;
     std::fs::create_dir_all(dist.sdk()).and_then(|()| std::fs::write(dist.sdk().join("tag"), &built.tag)).map_err(io)?;
     for lib in &built.closure {
         std::fs::copy(lib, dist.sdk().join(lib.file_name().unwrap_or_default())).map_err(io)?;
@@ -51,7 +51,7 @@ pub fn dist(root: &Path, out: &Path) -> Result<(), String> {
     let nodes = std::fs::read_dir(dist.bundles()).map_err(io)?.flatten().flat_map(|bundle| std::fs::read_dir(bundle.path()).into_iter().flatten().flatten());
     for node in nodes.map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")) {
         let Some(sdk) = std::fs::read_to_string(&node).ok().as_deref().and_then(goofi_build::sdk_of) else { continue };
-        let objects = goofi_build::built(sdk, &node, &base).map_err(|why| format!("{}: {why}: build goofi again", node.display()))?;
+        let objects = goofi_build::built(sdk, &node).map_err(|why| format!("{}: {why}: build goofi again", node.display()))?;
         copy_tree(&objects, &dist.build().join(objects.strip_prefix(&base).unwrap_or(&objects))).map_err(io)?;
     }
     for (label, venv) in [("ft", runtime.python_ft()), ("gil", runtime.python_gil())] {
@@ -73,7 +73,7 @@ pub fn dist(root: &Path, out: &Path) -> Result<(), String> {
             run(rename.arg(out.join("goofi")), "name the distribution's interpreter library")?;
         }
         // The wheel and what it needs, as wheels, fetched by the pip of the install itself.
-        let wheel = crate::python::wheel_in(&crate::ensure_wheel(root, &runtime, label, &py)?)?;
+        let wheel = crate::python::wheel_in(&crate::ensure_wheel(label, &py)?)?;
         let base = query(&py, "import sys;print(sys._base_executable)").ok_or("the interpreter names no base")?;
         progress::report(format!("Fetching the wheels of {label}"));
         let mut pip = Command::new(base);

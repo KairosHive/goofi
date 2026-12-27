@@ -72,7 +72,7 @@ FRAMES = ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"]
 
 def data_dir():
     """goofi's persistent data for this bundle."""
-    home = pathlib.Path(os.environ.get("GOOFI_HOME") or pathlib.Path.home()) / ".goofi"
+    home = pathlib.Path(goofi.home())
     return home / "plugin-data" / "texture" / "spaces"
 
 
@@ -469,7 +469,7 @@ class MaterialSpace(goofi.SignalNode):
                                        "photographs handed on by their weights, and a tour's stops into each other. "
                                        "nearest hands on one photograph."),
             "concepts": goofi.StringParam("", doc="A concept book (concepts.json) for a concepts map. Left empty, the "
-                                          "node reads concepts.json beside the space file, then latent-lab's own.",
+                                          "node reads concepts.json beside the space file.",
                                           show=("mode", ["map"])),
             "stops": goofi.NumParam(6, 2, 32, int=True, doc="How many regions the tour visits, one photograph each.",
                                     show=("mode", ["tour"])),
@@ -512,14 +512,10 @@ class MaterialSpace(goofi.SignalNode):
         self.shown = None  # the picture and place last handed on
 
     def book(self, path):
-        """The concept book: walk/concepts, else concepts.json beside the space, else latent-lab's."""
+        """The concept book: walk/concepts, else concepts.json beside the space."""
         given = self.params.walk.concepts.strip()
-        lab = os.environ.get("LATENT_LAB", pathlib.Path(__file__).resolve().parents[3] / "latent-lab")
-        here = pathlib.Path(lab).expanduser() / "concepts.json"
-        for c in ([pathlib.Path(given).expanduser()] if given else [path.parent / "concepts.json", here]):
-            if c.is_file():
-                return c
-        return None
+        book = pathlib.Path(given).expanduser() if given else path.parent / "concepts.json"
+        return book if book.is_file() else None
 
     def position(self, now):
         """The position as it stands at `now`, gliding toward walk/position over walk/transition."""

@@ -396,10 +396,11 @@ fn a_patch_sounds_under_the_external_clock() {
     // are ports, its parameters and its event input are params, and it sounds.
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("vst3");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let nested = PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").expect("the harness names the nested target"));
+    // A target of its own, kept between runs: not the one the suite was built into.
+    let nested = goofi_tests::scratch("vst3").with_file_name("cargo-target");
     let built = |features: &str| -> PathBuf {
         let mut cmd = std::process::Command::new(&cargo);
-        cmd.arg("build").arg("--manifest-path").arg(fixture.join("Cargo.toml"));
+        cmd.arg("build").arg("--manifest-path").arg(fixture.join("Cargo.toml")).env("CARGO_TARGET_DIR", &nested);
         if !features.is_empty() {
             cmd.arg("--features").arg(features);
         }

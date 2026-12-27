@@ -4,21 +4,11 @@
 use std::future::Future;
 use std::path::PathBuf;
 
-use goofi_bridge::{serve_app, Config, HEADLESS_BUILD, SPA};
+use goofi_bridge::{serve_app, Config, SPA};
 use goofi_cli::{exposure_warning, parse_args, Cli, DEFAULT_PORT, USAGE};
 use goofi_supervisor::layout;
 use goofi_init::screen::{say, Screen};
 use goofi_supervisor::progress::report;
-
-
-fn env_flag(name: &str) -> bool {
-    matches!(std::env::var(name).as_deref(), Ok("1") | Ok("true"))
-}
-
-/// A set variable that is empty names nothing — a platform spells an unset variable that way.
-fn named_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|v| !v.is_empty())
-}
 
 fn main() {
     // Bare or flag-first argv serves, as `cargo run` needs; a bare WORD is a command for a running
@@ -73,10 +63,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
         }
     };
     // The three doors meet here, once: a binary built headless has no app to serve at all.
-    cli.headless |= env_flag("GOOFI_HEADLESS") || HEADLESS_BUILD;
-    cli.debug |= env_flag("GOOFI_DEBUG");
-    cli.mcp |= env_flag("GOOFI_MCP");
-    cli.boot_only = env_flag("GOOFI_BOOT_ONLY");
+    cli.boot_only = matches!(std::env::var("GOOFI_BOOT_ONLY").as_deref(), Ok("1") | Ok("true"));
     if cli.help {
         // `goofi --help` / a flag mix that asked: the SERVE usage, not the op help door.
         println!(
@@ -86,12 +73,9 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
              open patch's own workspace, which wins a shared type name. \
              Each node is routed in-process if free-threading-safe, else to a subprocess on \
              the GIL interpreter in goofi's runtime.\n  \
-             GOOFI_HEADLESS=1 in the environment is --headless; setting it for the BUILD leaves \
-             the app out of the binary entirely. GOOFI_DEBUG=1 is --debug, which opens `/dev/*` \
-             — the UI primitive gallery and the other development surfaces. GOOFI_LOAD is --load, \
-             the patch to open at start. GOOFI_MCP=1 is --mcp, \
-             which serves the MCP endpoint at /mcp. GOOFI_BOOT_ONLY=1 boots the node library and \
-             exits, serving nothing.",
+             --debug opens `/dev/*`, the UI primitive gallery and the other development \
+             surfaces. --mcp serves the MCP endpoint at /mcp. GOOFI_BOOT_ONLY=1 in the \
+             environment boots the node library and exits, serving nothing.",
         );
         return;
     }
@@ -124,7 +108,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     });
     let mut config = Config::new(hub, mode, goofi_bridge::Clock::Internal, goofi_bridge::Clock::Internal);
     config.instance = Some(session);
-    config.load = cli.load.clone().or_else(|| named_env("GOOFI_LOAD")).map(PathBuf::from);
+    config.load = cli.load.clone().map(PathBuf::from);
     let window = ui.clone();
     let code = run(cli, python, config, async { let _ = shutdown.await; }, ui, Some(screen)).await;
     // The shutdown above unmade every plugin, editor and window. Each module then exits on the
@@ -385,7 +369,7 @@ fn help_main(rest: &[String]) -> i32 {
 fn default_subproc_python() -> Result<String, String> {
     let runtime = layout::runtime();
     if let Some(dist) = layout::dist() {
-        goofi_init::python::provision(&runtime, &dist)?;
+        goofi_init::python::provision(&dist)?;
     }
     let venv = runtime.python_gil();
     layout::venv_python(&venv)
@@ -448,7 +432,7 @@ async fn run(
              The app is compiled in, so building it is not enough — build it, then rebuild goofi:\n  \
              npm install && npm run build   (in frontend/)\n  \
              cargo build\n\
-             Or serve the API alone: --headless, or GOOFI_HEADLESS=1.",
+             Or serve the API alone: --headless.",
         )
     } else if let Err(e) = {
         if let Some(patch) = &state.load {
@@ -656,7 +640,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         }
         let py = py.ok_or_else(|| format!("missing Python environment; {}", goofi_init::RUN_ME))?;
         let shown = py.strip_prefix(runtime.root()).unwrap_or(&py).display().to_string();
-        match goofi_init::python::missing_packages(&runtime, &py, reqs) {
+        match goofi_init::python::missing_packages(&py, reqs) {
             Ok(missing) if missing.is_empty() => {}
             Ok(missing) => {
                 say(&format!("    {shown} lacks {}", missing.join(", ")));
@@ -685,7 +669,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         return without("required Python packages were not installed".into(), &run_me);
     }
     for (py, reqs) in lacking {
-        goofi_init::python::install_packages(&runtime, &py, &reqs).or_else(|e| without(e, ""))?;
+        goofi_init::python::install_packages(&py, &reqs).or_else(|e| without(e, ""))?;
     }
     Ok(())
 }

@@ -46,7 +46,7 @@ EOF
 
 # The variables of the other tools name nothing that exists.
 goofi() {
-    env -u GOOFI_HOME -u XDG_DATA_HOME \
+    env -u GOOFI_HOME \
         PATH="$path" HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home/AppData/Local" APPDATA="$home/AppData/Roaming" \
         PYTHONHOME="$home/none" PYTHONPATH="$home/none" UV_CONFIG_FILE="$home/none" "$@"
 }

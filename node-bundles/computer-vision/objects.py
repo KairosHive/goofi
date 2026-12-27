@@ -99,7 +99,7 @@ class Objects(goofi.SignalNode):
 
 def fetch(model):
     """The model file, from goofi's home; the network is asked once and never again."""
-    home = pathlib.Path(os.environ.get("GOOFI_HOME") or pathlib.Path.home()) / ".goofi" / "models"
+    home = pathlib.Path(goofi.home()) / "models"
     path = home / model.rsplit("/", 1)[-1]
     if not path.exists():
         home.mkdir(parents=True, exist_ok=True)

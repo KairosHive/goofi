@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::sync::OnceLock;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::layout;
 
@@ -99,12 +100,44 @@ pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     fs::write(&part, bytes).and_then(|()| fs::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(&part)))
 }
 
+/// How long a build artifact may go unused before a sweep removes it.
+pub const STALE_AFTER: Duration = Duration::from_secs(3 * 86_400);
+
+/// Remove every entry of `dir` untouched for `stale`. Answers entries and bytes removed.
+pub fn sweep_entries(dir: &Path, stale: Duration) -> (usize, u64) {
+    let Ok(artifacts) = fs::read_dir(dir) else { return (0, 0) };
+    let now = std::time::SystemTime::now();
+    let (mut entries, mut bytes) = (0, 0);
+    for artifact in artifacts.flatten() {
+        let path = artifact.path();
+        let touched = artifact.metadata().and_then(|m| m.modified()).ok();
+        let old = touched.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > stale);
+        if !old {
+            continue;
+        }
+        let size = size_of(&path);
+        let removed = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+        if removed.is_ok() {
+            entries += 1;
+            bytes += size;
+        }
+    }
+    (entries, bytes)
+}
+
+fn size_of(path: &Path) -> u64 {
+    match fs::metadata(path) {
+        Ok(m) if m.is_dir() => fs::read_dir(path).map(|d| d.flatten().map(|e| size_of(&e.path())).sum()).unwrap_or(0),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }
+}
+
 /// Sweep the runtime: every part named by a dead session under the build tree, and
-/// every other version's tree no live session runs on. Cargo's own `target`, `crates` and `sdk`,
-/// and rustc's `incremental`, are not walked.
+/// every other version's tree no live session runs on. Cargo's own `target` is not walked.
 pub fn sweep_runtime() {
     let runtime = layout::runtime();
-    sweep_dead_parts(&runtime.build(), &["target", "crates", "sdk", "incremental"], 5);
+    sweep_dead_parts(&runtime.build(), &["target"], 5);
     let Ok(entries) = fs::read_dir(runtime.root()) else { return };
     let used: Vec<String> = sessions().into_iter().map(|s| s.version).collect();
     for entry in entries.flatten().filter(|e| !used.iter().any(|v| e.file_name() == v.as_str())) {

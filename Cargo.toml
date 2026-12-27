@@ -38,6 +38,12 @@ codegen-units = 1
 
 # A test binary links the whole tree; with full debug info each of seventy was 470 MB, a fresh
 # target 24 GB, and CI ran out of disk. Workspace crates keep line tables; dependencies carry none.
+# The runtime library of native nodes (`goofi_build`): the code generation of a node.
+[profile.rt]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 [profile.dev]
 debug = "line-tables-only"
 opt-level = 1

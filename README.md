@@ -71,20 +71,20 @@ Rust nodes built, the Rust compiler for your nodes, uv and both Python interpret
 from a checkout:
 
 ```bash
-cargo build --release && cargo run --release -p goofi-init -- dist goofi-dist
+cargo build --release && cargo run --release -p goofi-init -- dist target/dist
 ```
 
-Copy `goofi-dist` to a machine with the same system and start `goofi-dist/goofi`. The first
-start makes the Python environments in `goofi-dist`, with no network. Python packages of the
+Copy `target/dist` to a machine with the same system and start its `goofi`. The first
+start makes the Python environments in that directory, with no network. Python packages of the
 node bundles come from the network, after you approve in the terminal; without them goofi
 starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a
-video recording. goofi keeps files in two places, `goofi-dist` and your `~/.goofi`, and the
+video recording. goofi keeps files in two places, that directory and your `~/.goofi`, and the
 open patch in the temporary directory.
 
 ## Examples
 
-The patches in [`examples/`](examples) use only nodes that goofi ships, and play a bundled EEG
-recording, so they run with no hardware. Open one with `--load`, or with **Load** in the top bar.
+The patches in [`examples/`](examples) use only nodes that goofi ships, and play an EEG
+recording that goofi downloads at its first use, so they run with no hardware. Open one with `--load`, or with **Load** in the top bar.
 
 | Patch | What it shows |
 | --- | --- |

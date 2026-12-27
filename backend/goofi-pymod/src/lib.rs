@@ -19,6 +19,12 @@ pub use data::numpy_f32;
 
 use pyo3::prelude::*;
 
+/// goofi's home, `.goofi`: where a node keeps what the user keeps (models, data).
+#[pyfunction]
+fn home() -> String {
+    goofi_supervisor::layout::home().to_string_lossy().into_owned()
+}
+
 /// The `goofi` Python module; `pub` so the host can `append_to_inittab!` it.
 #[pymodule]
 pub fn goofi(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -45,6 +51,7 @@ pub fn goofi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<params::PulseParam>()?;
     m.add_function(wrap_pyfunction!(introspect::introspect, m)?)?;
     m.add_function(wrap_pyfunction!(introspect::declared_engine, m)?)?;
+    m.add_function(wrap_pyfunction!(home, m)?)?;
     #[cfg(feature = "extension-module")]
     m.add_function(wrap_pyfunction!(serve::serve, m)?)?;
     Ok(())

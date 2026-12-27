@@ -77,11 +77,3 @@ least 2 GiB free required. If headroom is insufficient, status shows Waiting
 for memory and retries automatically. Stop cancels the wait. Set the budget
 before Start; increasing it requires more free memory. This check neither
 reserves memory nor guarantees protection from later system memory exhaustion.
-
-## Tests
-
-The public-session tests are `fluxrt`, `image_file`, and `upscaling` in
-`backend/goofi-tests/tests`. The optional `upscaling_fluxrt` test additionally
-needs CUDA and model weights, supplied through `GOOFI_FLUXRT_ROOT`,
-`GOOFI_REALESRGAN_WEIGHTS`, and `GOOFI_UPSCALE_RESULTS`. No example patches are
-required by these tests.

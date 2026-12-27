@@ -32,11 +32,10 @@ runs:
         path: frontend/node_modules
         key: frontend-npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
 
-    # The bundles' packages, keyed on the requirement files goofi-init installs from.
+    # uv, for goofi-init. Its cache is the runtime's, so the action keeps none.
     - uses: astral-sh/setup-uv@v7
       with:
-        enable-cache: true
-        cache-dependency-glob: node-bundles/*/requirements*.txt
+        enable-cache: false
 
     # sccache keeps every compiled crate, ours included, which a
     # target-dir cache never does; rust-cache keeps only the registry here.

@@ -1,5 +1,5 @@
-//! Probe-based discovery over the real `goofi` extension. It finds an interpreter itself, and
-//! FAILS with an actionable message rather than skipping. Override with GOOFI_PYMOD_TEST_PYTHON.
+//! Probe-based discovery over the real `goofi` extension, with the runtime's interpreters. It
+//! FAILS with an actionable message rather than skipping.
 
 use std::path::Path;
 
@@ -60,33 +60,20 @@ fn gil_venv() -> Option<String> {
     venv(goofi_supervisor::layout::runtime().python_gil())
 }
 
-/// A set, non-empty override.
-fn named(var: &str) -> Option<String> {
-    std::env::var(var).ok().filter(|p| !p.is_empty())
-}
-
-/// The first interpreter that can `import goofi`: an override, the runtime's venvs, then the system one.
+/// The first of the runtime's interpreters that can `import goofi`.
 fn test_python() -> String {
-    let cands: Vec<String> = named("GOOFI_PYMOD_TEST_PYTHON").into_iter()
-        .chain(ft_venv())
-        .chain(gil_venv())
-        .chain(["python3".to_string()])
-        .collect();
+    let cands: Vec<String> = ft_venv().into_iter().chain(gil_venv()).collect();
     cands.iter().find(|c| answers(c, "import goofi")).cloned().unwrap_or_else(|| panic!(
-        "no python with `goofi` importable (tried {cands:?}). Provision one with \
-         goofi once (it provisions both venvs at startup), or set GOOFI_PYMOD_TEST_PYTHON. Refusing to \
-         silent-skip a cross-language test."
+        "no python with `goofi` importable (tried {cands:?}). Run `cargo run -p goofi-init`, which provisions both venvs"
     ))
 }
 
 /// The FREE-THREADED interpreter (the in-process tier's host), for the routing gate's SAFE half.
 fn ft_python() -> String {
-    let cands: Vec<String> = named("GOOFI_FT_PYTHON").into_iter().chain(ft_venv()).collect();
     // Free-threaded builds are exactly the ones where sys._is_gil_enabled() is False.
     let ft = "import sys; sys.exit(0 if not sys._is_gil_enabled() else 1)";
-    cands.iter().find(|c| answers(c, ft)).cloned().unwrap_or_else(|| panic!(
-        "no free-threaded python found (tried {cands:?}). Provision one with \
-         goofi once (it provisions both venvs at startup), or set GOOFI_FT_PYTHON."
+    ft_venv().filter(|c| answers(c, ft)).unwrap_or_else(|| panic!(
+        "no free-threaded python found. Run `cargo run -p goofi-init`, which provisions both venvs"
     ))
 }
 
@@ -162,6 +149,13 @@ fn one_interpreter_reads_each_file_as_its_own_node() {
     let read = |file: &str| format!("goofi.introspect(r'{}')", fixtures().join(file).display());
     let code = format!("import goofi; raise SystemExit({} == {})", read("negate.py"), read("producer.py"));
     assert!(goofi_tests::answers(&test_python(), &code), "the second file was read among the names of the first");
+}
+
+#[test]
+fn a_node_reads_the_home_that_the_layout_names() {
+    let home = goofi_supervisor::layout::home();
+    let code = format!("import goofi; raise SystemExit(goofi.home() != r'{}')", home.display());
+    assert!(goofi_tests::answers(&test_python(), &code), "`goofi.home()` is {}", home.display());
 }
 
 #[test]

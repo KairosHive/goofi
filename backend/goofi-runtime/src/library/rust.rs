@@ -20,7 +20,7 @@ fn sdk_of(path: &Path) -> Result<&'static goofi_build::Sdk, super::Failed> {
 /// Build `path` against the SDK it names; what a build said is kept for [`read`].
 pub(crate) fn build(path: &Path) {
     if let Ok(sdk) = sdk_of(path) {
-        let _ = goofi_build::ensure(sdk, path, &goofi_supervisor::layout::runtime().build());
+        let _ = goofi_build::ensure(sdk, path);
     }
 }
 
@@ -29,7 +29,7 @@ pub(crate) fn build(path: &Path) {
 pub(crate) fn read(path: &Path, host: Option<&Path>, booted: bool, described: &Mutex<HashMap<PathBuf, String>>) -> Result<Read, super::Failed> {
     let sdk = sdk_of(path)?;
     let engine = || Some(sdk.engine.to_string());
-    let artifact = goofi_build::built(sdk, path, &goofi_supervisor::layout::runtime().build()).map_err(|why| (why, engine()))?;
+    let artifact = goofi_build::built(sdk, path).map_err(|why| (why, engine()))?;
     let host = match sdk.hosted && booted && !goofi_build::is_loaded(&artifact) {
         true => Some(host.ok_or(("no host executable was named, so a node built after boot cannot run".to_string(), engine()))?.to_path_buf()),
         false => None,

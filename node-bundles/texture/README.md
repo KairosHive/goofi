@@ -55,11 +55,11 @@ Pretrained models load on first use, from the Hugging Face cache when they are t
 
 ### CUDA
 
-goofi's runtime Python comes with a CPU build of torch. On this laptop it carries the CUDA build of
-the same version, 2.15.0+cu132, installed with the command below, and torch sees the RTX 4090
-Laptop GPU. The cu132 build needs a driver for CUDA 13.2 or later. Close goofi first, since its
+goofi's GIL Python comes with a CPU build of torch. The command below installs the CUDA build of
+the same version, 2.15.0+cu132, which needs a driver for CUDA 13.2 or later. Close goofi first, since its
 Python processes hold torch's files open. Run it again after anything reinstalls goofi's runtime,
-since that brings back the CPU build. From the repository root:
+since that brings back the CPU build. From the repository root of a checkout (in a distribution
+the interpreter is `envs\gil\Scripts\python.exe` and uv is `toolchain\bin\uv.exe`):
 
 ```powershell
 uv pip install --python "target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe" "torch==2.15.0" --index-url https://download.pytorch.org/whl/cu132 --reinstall-package torch
@@ -171,8 +171,7 @@ space cached, and four new photographs 3.6 s.
   spreads around it. `place` weighs every photograph on disk by its distance, so it moves
   continuously with the position and sits at the position on every map axis.
 
-The concept book is `walk/concepts` when set, else a `concepts.json` beside the space file, else
-the one in a latent-lab clone beside goofi's (`../latent-lab`) or in the folder `LATENT_LAB` names.
+The concept book is `walk/concepts` when set, else a `concepts.json` beside the space file.
 
 The walk moves smoothly and can move by itself.
 
@@ -261,7 +260,7 @@ AdaptiveMask, MaterialSpace and Composite together, steered by EEG.
 
 ## Measured
 
-Against the lab's own code at its 384 px reference frame (`tests/`), on synthetic pictures.
+Against the lab's own code at its 384 px reference frame, on synthetic pictures.
 
 | node | check | result |
 |---|---|---|
@@ -294,30 +293,6 @@ each time, as from a camera.
 
 First uses load models once per node, about 20 s for SAM 2 and Grounding DINO, and 78 s for
 SpaceDraw's pipeline.
-
-## Tests
-
-Run from this folder with goofi's runtime interpreter, which has the `goofi` module.
-
-```powershell
-$py = "..\..\target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe"
-& $py tests/test_adaptive_mask.py
-& $py tests/test_texture_transfer.py
-& $py tests/test_material_map.py
-& $py tests/test_prompt_mask.py
-& $py tests/test_material_space.py FOLDER_OF_PHOTOGRAPHS
-& $py tests/look_mask.py PICTURE TEXTURE SHEET.png
-& "..\..\target\goofi-runtime\3.0.0\python\ft\Scripts\python.exe" tests/test_prompt_worker.py clipseg cpu
-```
-
-`test_prompt_worker.py` runs in goofi's free-threaded Python, where AdaptiveMask runs. Without
-`clipseg cpu` it loads SAM 2 on the GPU, which commits about 6 GB more.
-
-`tests/harness.py` runs a node file as goofi does, its declaration read by `goofi.introspect` and
-its params set as goofi sets them. The parity tests import the lab from a clone of
-`antoinebellemare/latent-lab` beside goofi's (`../latent-lab`), or from the folder the `LATENT_LAB`
-environment variable names. goofi's node scan reads only this folder's top level, so `tests/` adds
-no nodes.
 
 ## Limitations
 

@@ -11,14 +11,13 @@ pub struct Cli {
     pub extra_nodes: Vec<String>,
     /// `GOOFI_BOOT_ONLY=1`: boot the node library, then exit without serving.
     pub boot_only: bool,
-    /// Serve the API alone: the SPA's routes are never mounted. Also set by `GOOFI_HEADLESS` in
-    /// the environment and by a binary built with it, both folded in by the binary.
+    /// Serve the API alone: the SPA's routes are never mounted.
     pub headless: bool,
-    /// Open `/dev/*`, the development surfaces. Also set by `GOOFI_DEBUG` in the environment.
+    /// Open `/dev/*`, the development surfaces.
     pub debug: bool,
-    /// Serve `/mcp`. Also set by `GOOFI_MCP` in the environment.
+    /// Serve `/mcp`.
     pub mcp: bool,
-    /// A patch to open before the first client connects. Also `GOOFI_LOAD` in the environment.
+    /// A patch to open before the first client connects.
     pub load: Option<String>,
     pub help: bool,
 }

@@ -6,7 +6,7 @@ pair is what a renderer takes, so `graphics:Skeleton` wires straight off this no
 anything else that draws moving points.
 
 The model a mode needs is a file Google publishes rather than one the wheel carries. It is fetched
-once into `$GOOFI_HOME/.goofi/models/` and read from there afterwards, so the first run of a mode
+once into `models/` of goofi's home and read from there afterwards, so the first run of a mode
 wants the network and no run after it does.
 """
 
@@ -205,7 +205,7 @@ class PoseEstimation(goofi.SignalNode):
 
 def fetch(model):
     """The task file, from goofi's home; the network is asked once, the first time a mode runs."""
-    home = pathlib.Path(os.environ.get("GOOFI_HOME") or pathlib.Path.home()) / ".goofi" / "models"
+    home = pathlib.Path(goofi.home()) / "models"
     path = home / model.rsplit("/", 1)[-1]
     if not path.exists():
         home.mkdir(parents=True, exist_ok=True)

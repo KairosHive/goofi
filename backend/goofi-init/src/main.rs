@@ -6,11 +6,10 @@ use goofi_init::screen::{banner, say, Color, Screen};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let root = goofi_supervisor::layout::checkout();
     let screen = Screen::begin();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => goofi_init::init(&root).map(|()| ("Welcome to goofi. Set up", "`cargo run` starts goofi; `cargo build` and `cargo test` work too.".to_string())),
-        ["dist", out] => goofi_init::dist::dist(&root, out.as_ref()).map(|()| ("The distribution is written", format!("`{out}/goofi` starts goofi on a machine with no tool of its own."))),
+        [] => goofi_init::init().map(|()| ("Welcome to goofi. Set up", "`cargo run` starts goofi; `cargo build` and `cargo test` work too.".to_string())),
+        ["dist", out] => goofi_init::dist::dist(out.as_ref()).map(|()| ("The distribution is written", format!("`{out}/goofi` starts goofi on a machine with no tool of its own."))),
         _ => Err("usage: goofi-init [dist <dir>]".to_string()),
     };
     match done {

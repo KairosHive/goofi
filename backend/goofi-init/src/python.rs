@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use goofi_supervisor::layout::{self, Runtime, Tool};
+use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::{child, progress};
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,8 @@ pub const PYTHON_GIL: &str = "3.12.13";
 /// parses must be plain, so colour is off; the caller's config is not read, and the machine's
 /// fetch settings (the other `UV_*` variables) are. A distribution holds its Python installs,
 /// and uv fetches none.
-pub fn uv<'a>(runtime: &Runtime, args: impl IntoIterator<Item = &'a str>) -> Command {
+pub fn uv<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
+    let runtime = layout::runtime();
     let mut cmd = layout::command(Tool::Uv);
     cmd.args(["--color", "never", "--no-config"]).args(args).env_remove("UV_CONFIG_FILE");
     cmd.env("UV_CACHE_DIR", runtime.cache().join("uv")).env("UV_CREDENTIALS_DIR", runtime.cache().join("uv-credentials"));
@@ -61,7 +62,7 @@ pub fn query(py: &Path, code: &str) -> Option<String> {
 
 /// The venv at `venv` on exactly the pinned interpreter, made or remade: a pin that moved
 /// re-provisions, and a venv on another python is not this one.
-pub fn ensure_venv(runtime: &Runtime, venv: &Path, pin: &str) -> Result<PathBuf, String> {
+pub fn ensure_venv(venv: &Path, pin: &str) -> Result<PathBuf, String> {
     if let Some(py) = layout::venv_python(venv) {
         let spelled = "import sys,sysconfig;print(sys.version.split()[0]+('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))";
         if query(&py, spelled).as_deref() == Some(pin) {
@@ -70,47 +71,49 @@ pub fn ensure_venv(runtime: &Runtime, venv: &Path, pin: &str) -> Result<PathBuf,
         let _ = std::fs::remove_dir_all(venv);
     }
     progress::report(format!("Creating a Python {pin} environment"));
-    run(uv(runtime, ["venv", "--managed-python", "--python", pin]).arg(venv), &format!("create {}", venv.display()))?;
+    run(uv(["venv", "--managed-python", "--python", pin]).arg(venv), &format!("create {}", venv.display()))?;
     layout::venv_python(venv).ok_or_else(|| format!("`uv venv` left no interpreter in {}", venv.display()))
 }
 
-/// Does this interpreter hold THIS goofi? `introspect` separates the Rust wheel from the old Python
-/// package, and the version makes a bump re-provision.
-pub fn has_goofi(py: &Path) -> bool {
-    let probe = format!(
-        "import goofi, importlib.metadata as m; goofi.introspect; \
-         raise SystemExit(0 if m.version('goofi') == '{}' else 1)",
-        env!("CARGO_PKG_VERSION")
-    );
-    query(py, &probe).is_some()
+/// What an environment holds of the goofi wheel it was made from, as `goofi-wheel` in it: the
+/// wheel's file. A wheel built again is another, so the environment takes it.
+fn stamp_of(venv: &Path, wheel: &Path) -> (PathBuf, String) {
+    let made_from = format!("{} {:?}", wheel.display(), std::fs::metadata(wheel).and_then(|m| Ok((m.len(), m.modified()?))).ok());
+    (venv.join("goofi-wheel"), made_from)
 }
 
 /// The two environments of a distribution, from the installs and the wheels beside the program,
-/// with no network. Each holds a stamp of the wheel it was made from: a start that finds the
-/// stamp of this distribution's wheel does nothing, and any other makes the environment again.
-pub fn provision(runtime: &Runtime, dist: &layout::Dist) -> Result<(), String> {
+/// with no network: a start that finds the stamp of this distribution's wheel does nothing, and
+/// any other makes the environment again.
+pub fn provision(dist: &layout::Dist) -> Result<(), String> {
+    let runtime = layout::runtime();
     for (label, venv, pin) in [("ft", runtime.python_ft(), PYTHON_FT), ("gil", runtime.python_gil(), PYTHON_GIL)] {
         let wheel = wheel_in(&dist.wheels(label))?;
-        let made_from = format!("{} {:?}", wheel.display(), std::fs::metadata(&wheel).and_then(|m| Ok((m.len(), m.modified()?))).ok());
-        let stamp = venv.join("goofi-wheel");
+        let (stamp, made_from) = stamp_of(&venv, &wheel);
         if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {
             continue;
         }
         if venv.exists() {
             std::fs::remove_dir_all(&venv).map_err(|e| format!("{}: {e}", venv.display()))?;
         }
-        let py = ensure_venv(runtime, &venv, pin)?;
-        let mut install = uv(runtime, ["pip", "install", "--no-index", "--find-links"]);
+        let py = ensure_venv(&venv, pin)?;
+        let mut install = uv(["pip", "install", "--no-index", "--find-links"]);
         run(install.arg(dist.wheels(label)).arg("--python").arg(&py).arg(&wheel), "install the goofi wheel")?;
         std::fs::write(&stamp, made_from).map_err(|e| format!("{}: {e}", stamp.display()))?;
     }
     Ok(())
 }
 
-/// Install the goofi wheel in `wheels` into `py`.
-pub fn install_wheel(runtime: &Runtime, py: &Path, wheels: &Path) -> Result<(), String> {
+/// Install the goofi wheel in `wheels` into the environment `venv`, unless it holds that wheel.
+pub fn install_wheel(venv: &Path, py: &Path, wheels: &Path) -> Result<(), String> {
+    let wheel = wheel_in(wheels)?;
+    let (stamp, made_from) = stamp_of(venv, &wheel);
+    if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {
+        return Ok(());
+    }
     progress::report("Installing the goofi wheel");
-    run(uv(runtime, ["pip", "install", "--python"]).arg(py).arg("--reinstall").arg(wheel_in(wheels)?), "install the goofi wheel")
+    run(uv(["pip", "install", "--python"]).arg(py).arg("--reinstall").arg(wheel), "install the goofi wheel")?;
+    std::fs::write(&stamp, made_from).map_err(|e| format!("{}: {e}", stamp.display()))
 }
 
 /// The goofi wheel in `wheels`.
@@ -135,8 +138,8 @@ fn named_in(dirs: &[PathBuf], file: &str) -> Vec<PathBuf> {
     dirs.iter().map(|d| d.join(file)).filter(|p| p.is_file()).collect()
 }
 
-fn pip_install(runtime: &Runtime, py: &Path, reqs: &[PathBuf], dry_run: bool) -> Result<Command, String> {
-    let mut cmd = uv(runtime, ["pip", "install", "--python"]);
+fn pip_install(py: &Path, reqs: &[PathBuf], dry_run: bool) -> Result<Command, String> {
+    let mut cmd = uv(["pip", "install", "--python"]);
     cmd.arg(py);
     if dry_run {
         cmd.arg("--dry-run");
@@ -155,11 +158,11 @@ fn names(reqs: &[PathBuf]) -> String {
 
 /// What `py` lacks to satisfy `reqs`, as uv would install it. uv audits site-packages before it
 /// resolves anything, so a satisfied set answers in milliseconds and without the network.
-pub fn missing_packages(runtime: &Runtime, py: &Path, reqs: &[PathBuf]) -> Result<Vec<String>, String> {
+pub fn missing_packages(py: &Path, reqs: &[PathBuf]) -> Result<Vec<String>, String> {
     if reqs.is_empty() {
         return Ok(Vec::new());
     }
-    let out = pip_install(runtime, py, reqs, true)?.output().map_err(|e| format!("could not run uv: {e}"))?;
+    let out = pip_install(py, reqs, true)?.output().map_err(|e| format!("could not run uv: {e}"))?;
     let text = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         return Err(format!("uv could not resolve {}: {}", names(reqs), text.trim()));
@@ -169,8 +172,8 @@ pub fn missing_packages(runtime: &Runtime, py: &Path, reqs: &[PathBuf]) -> Resul
 }
 
 /// Install `reqs` into `py`.
-pub fn install_packages(runtime: &Runtime, py: &Path, reqs: &[PathBuf]) -> Result<(), String> {
-    run(&mut pip_install(runtime, py, reqs, false)?, &format!("install {}", names(reqs)))
+pub fn install_packages(py: &Path, reqs: &[PathBuf]) -> Result<(), String> {
+    run(&mut pip_install(py, reqs, false)?, &format!("install {}", names(reqs)))
 }
 
 /// One digest over `salt` and every file under `roots`, each by its path relative to its root and

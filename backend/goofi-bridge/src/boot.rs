@@ -139,6 +139,8 @@ pub fn boot(config: Config) -> Result<Manager, String> {
         let mut g = manager.state.graph.lock();
         let found = crate::rescan(&manager.state, &mut g, &patch).1;
         manager.state.library.boot_done();
+        // After the scan, which dated every build it found.
+        goofi_build::sweep();
         found
     };
     let (mut n_native, mut n_in, mut n_sub, mut n_shader, mut n_bad) = (0u32, 0u32, 0u32, 0u32, 0u32);

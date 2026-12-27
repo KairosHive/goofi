@@ -80,7 +80,6 @@ impl Caller {
 }
 
 /// The built SPA as it ships: a URL path, its bytes, and their gzip where the build kept one.
-/// Empty when the crate was built without a frontend, which [`HEADLESS_BUILD`] says was asked for.
 pub type Spa = &'static [(&'static str, &'static [u8], Option<&'static [u8]>)];
 include!(concat!(env!("OUT_DIR"), "/spa.rs"));
 
@@ -845,7 +844,7 @@ async fn serve_spa_file(spa: Spa, uri: axum::http::Uri, headers: axum::http::Hea
     if !dev_routes && uri.path().starts_with("/dev/") {
         return axum::response::IntoResponse::into_response((
             axum::http::StatusCode::NOT_FOUND,
-            "development routes are off — start with --debug (or GOOFI_DEBUG=1) to open them",
+            "development routes are off — start with --debug to open them",
         ));
     }
     let path = uri.path().trim_start_matches('/');

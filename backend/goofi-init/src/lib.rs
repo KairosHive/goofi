@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::progress;
+use goofi_supervisor::session::{sweep_entries, STALE_AFTER};
 
 pub mod dist;
 pub mod python;
@@ -34,10 +35,10 @@ pub const RUN_ME: &str = "run `cargo run -p goofi-init` first — it provisions 
                           (needs `uv` and `npm` on PATH)";
 
 /// Provision everything, from nothing, idempotently.
-pub fn init(root: &Path) -> Result<(), String> {
-    let runtime = layout::runtime();
+pub fn init() -> Result<(), String> {
+    let (root, runtime) = (&layout::checkout(), layout::runtime());
     progress::report("Checking the tools goofi builds with");
-    require_uv(&runtime)?;
+    require_uv()?;
 
     // Both tools asked for BEFORE either is used, so a long provision cannot stop for want of npm.
     let frontend = root.join("frontend");
@@ -48,24 +49,21 @@ pub fn init(root: &Path) -> Result<(), String> {
     require_audio_libs()?;
 
     progress::report("Checking goofi's Python interpreters");
-    let ft = python::ensure_venv(&runtime, &runtime.python_ft(), python::PYTHON_FT)?;
-    let gil = python::ensure_venv(&runtime, &runtime.python_gil(), python::PYTHON_GIL)?;
+    let ft = python::ensure_venv(&runtime.python_ft(), python::PYTHON_FT)?;
+    let gil = python::ensure_venv(&runtime.python_gil(), python::PYTHON_GIL)?;
 
     // The config BEFORE the wheels, so a failed wheel build still leaves a config a re-run can use.
-    write_config(root, &ft)?;
+    write_config(&ft)?;
 
     // The bundles' packages every time, never gated on presence: a bundle added since the last
     // run names new ones, and uv answers a satisfied list in milliseconds.
     let dirs = layout::bundle_dirs();
     let (shared, gil_only) = python::requirement_sets(&dirs);
-    for (label, py, reqs) in [("ft", &ft, &shared), ("gil", &gil, &gil_only)] {
-        if !python::has_goofi(py) {
-            let wheels = ensure_wheel(root, &runtime, label, py)?;
-            python::install_wheel(&runtime, py, &wheels)?;
-        }
+    for (label, venv, py, reqs) in [("ft", runtime.python_ft(), &ft, &shared), ("gil", runtime.python_gil(), &gil, &gil_only)] {
+        python::install_wheel(&venv, py, &ensure_wheel(label, py)?)?;
         if !reqs.is_empty() {
             progress::report(format!("Installing the node bundles' packages into {label}"));
-            python::install_packages(&runtime, py, reqs)?;
+            python::install_packages(py, reqs)?;
         }
     }
 
@@ -75,13 +73,10 @@ pub fn init(root: &Path) -> Result<(), String> {
         progress::report("Installing the frontend's dependencies");
         run(layout::command(Tool::Npm).args(["install", "--no-fund", "--no-audit"]).current_dir(&frontend), "install the frontend's dependencies")?;
     }
-    let build = runtime.build();
     let swept = [
         sweep_target(&root.join("target"), STALE_AFTER),
         sweep_entries(&root.join("target").join("goofi-test"), STALE_AFTER),
-        sweep_target(&build.join("target"), STALE_AFTER),
-        sweep_entries(&build.join("out"), STALE_AFTER),
-        sweep_entries(&build.join("crates"), STALE_AFTER),
+        sweep_target(&runtime.build().join("target"), STALE_AFTER),
     ];
     let (entries, bytes) = swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb));
     if entries > 0 {
@@ -89,9 +84,6 @@ pub fn init(root: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// How long a build artifact may go unused before the next provision removes it.
-pub const STALE_AFTER: Duration = Duration::from_secs(3 * 86_400);
 
 /// Remove every artifact under `target/<profile>/{incremental,deps,build,.fingerprint}` that no
 /// build has touched for `stale`. Cargo never removes a superseded one, so a hash that moved on —
@@ -104,37 +96,6 @@ pub fn sweep_target(target: &Path, stale: Duration) -> (usize, u64) {
         ["incremental", "deps", "build", ".fingerprint"].map(|kind| sweep_entries(&profile.path().join(kind), stale))
     });
     kinds.fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
-}
-
-/// Remove every entry of `dir` untouched for `stale`: a node build's `out/<key>` and `crates/<key>`
-/// are never reused once its source or the SDK moves on. Answers entries and bytes removed.
-pub fn sweep_entries(dir: &Path, stale: Duration) -> (usize, u64) {
-    let Ok(artifacts) = std::fs::read_dir(dir) else { return (0, 0) };
-    let now = std::time::SystemTime::now();
-    let (mut entries, mut bytes) = (0, 0);
-    for artifact in artifacts.flatten() {
-        let path = artifact.path();
-        let touched = artifact.metadata().and_then(|m| m.modified()).ok();
-        let old = touched.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > stale);
-        if !old {
-            continue;
-        }
-        let size = size_of(&path);
-        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-        if removed.is_ok() {
-            entries += 1;
-            bytes += size;
-        }
-    }
-    (entries, bytes)
-}
-
-fn size_of(path: &Path) -> u64 {
-    match std::fs::metadata(path) {
-        Ok(m) if m.is_dir() => std::fs::read_dir(path).map(|d| d.flatten().map(|e| size_of(&e.path())).sum()).unwrap_or(0),
-        Ok(m) => m.len(),
-        Err(_) => 0,
-    }
 }
 
 fn require_npm() -> Result<(), String> {
@@ -202,8 +163,8 @@ fn require_audio_libs() -> Result<(), String> {
     Ok(())
 }
 
-fn require_uv(runtime: &layout::Runtime) -> Result<(), String> {
-    answers(&mut uv(runtime, ["--version"])).then_some(()).ok_or_else(|| {
+fn require_uv() -> Result<(), String> {
+    answers(&mut uv(["--version"])).then_some(()).ok_or_else(|| {
         "goofi needs a working `uv` on PATH — it owns the Python interpreters the node tiers run \
          on. Install it from https://docs.astral.sh/uv/ and re-run."
             .to_string()
@@ -212,7 +173,8 @@ fn require_uv(runtime: &layout::Runtime) -> Result<(), String> {
 
 /// What the wheel is built from, as one key: the pymod crate, the workspace crates it links and
 /// the lock, by content. A wheel built from these bytes is this wheel, whenever it was built.
-fn wheel_key(root: &Path) -> String {
+fn wheel_key() -> String {
+    let root = layout::checkout();
     let mut sources: Vec<PathBuf> = [
         "backend/goofi-pymod",
         "backend/goofi-supervisor",
@@ -229,9 +191,10 @@ fn wheel_key(root: &Path) -> String {
 
 /// The wheel for THIS interpreter: the one under `target/wheels/<label>` when it was built from
 /// these very sources, else built now. Answers its directory.
-fn ensure_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) -> Result<PathBuf, String> {
+fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
+    let root = layout::checkout();
     let out = root.join("target").join("wheels").join(label);
-    let key = wheel_key(root);
+    let key = wheel_key();
     let stamp = out.join("built-from");
     let held = std::fs::read_to_string(&stamp).is_ok_and(|k| k == key)
         && std::fs::read_dir(&out).is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "whl"))));
@@ -244,7 +207,7 @@ fn ensure_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) 
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| format!("wheel output directory: {e}"))?;
     run(
-        uv(runtime, ["tool", "run", "maturin", "build", "--release", "-i"])
+        uv(["tool", "run", "maturin", "build", "--release", "-i"])
             .arg(py)
             .arg("-o")
             .arg(&out)
@@ -261,7 +224,8 @@ fn ensure_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) 
 
 /// Point pyo3 at the free-threaded venv, for every cargo command from here on. The link step is
 /// all this serves: goofi finds its interpreter and its home from the layout at run time.
-fn write_config(root: &Path, ft: &Path) -> Result<(), String> {
+fn write_config(ft: &Path) -> Result<(), String> {
+    let root = layout::checkout();
     // `-Wl,-rpath` is a GNU/Clang flag `link.exe` rejects, so this is keyed on the TARGET's linker
     // rather than on the reported libdir: a Windows CPython reports one and cannot use it.
     let host = host_triple()?;

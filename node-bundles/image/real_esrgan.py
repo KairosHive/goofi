@@ -15,7 +15,7 @@ SHA256 = '8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292'
 
 def fetch():
     """The published checkpoint, from goofi's models folder; downloaded and verified once."""
-    home = Path(os.environ.get('GOOFI_HOME') or Path.home()) / '.goofi' / 'models'
+    home = Path(goofi.home()) / 'models'
     path = home / URL.rsplit('/', 1)[-1]
     if not path.exists():
         home.mkdir(parents=True, exist_ok=True)

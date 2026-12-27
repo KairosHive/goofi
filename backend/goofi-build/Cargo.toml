@@ -4,10 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# The build script hashes the SDK sources it embeds, so a changed SDK is a new cache key.
-[build-dependencies]
-sha2 = "0.10"
-
 [dependencies]
 goofi-supervisor = { path = "../goofi-supervisor" }
 # A plug-in of another vendor (VST3) is a library the system loads; a node never is.

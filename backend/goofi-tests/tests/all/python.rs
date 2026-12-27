@@ -267,9 +267,7 @@ mod inproc {
 
     /// The interpreter the subprocess half of a parity test spawns.
     fn subproc_python() -> String {
-        let ft = goofi_runtime::python::catalog::free_threaded()
-            .expect("no FT interpreter in the runtime — run `cargo run -p goofi-init`");
-        std::env::var("GOOFI_SUBPROC_TEST_PYTHON").unwrap_or(ft)
+        goofi_runtime::python::catalog::free_threaded().expect("no FT interpreter in the runtime — run `cargo run -p goofi-init`")
     }
 
     /// One authored node exercised by both tiers. Its int32 output makes both run the shared

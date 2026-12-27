@@ -114,11 +114,9 @@ fn watched<R>(f: impl FnOnce(Python<'_>) -> R) -> (R, bool) {
 /// venv's: `site` then takes the venv's site-packages and no other, and a `python` on PATH or a
 /// site-packages of the user has no part.
 pub fn configure_embedded() {
-    // A distribution runs its own interpreter, whatever Python the caller's shell names.
-    if layout::dist().is_some() {
-        goofi_supervisor::child::EMBEDDED_ONLY.iter().for_each(|key| std::env::remove_var(key));
-    }
-    if let Some(home) = layout::python_home() {
+    // goofi runs its own interpreter, whatever Python the caller's shell names.
+    goofi_supervisor::child::EMBEDDED_ONLY.iter().for_each(|key| std::env::remove_var(key));
+    if let Some(home) = layout::venv_prefix(&layout::runtime().python_ft()) {
         std::env::set_var("PYTHONHOME", home);
     }
     if let Some(python) = layout::venv_python(&layout::runtime().python_ft()) {

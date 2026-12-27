@@ -111,8 +111,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - Rust nodes are `.rs` files built against `goofi_sdk`, which has one module for each engine.
   `goofi_build` compiles a node to objects with one `rustc` call against the SDK rlibs, and links
   them in memory (`objload`) against one runtime library (`goofi_rt`: std, the SDK and the
-  crates a node may use), which cargo builds once per toolchain; a distribution holds the SDK
-  rlibs and runs no cargo. No library of a node is made,
+  crates a node may use), which a checkout's cargo builds from its sources under the profile
+  `rt`; a distribution holds the SDK rlibs and runs no cargo. No library of a node is made,
   an image stays mapped for the life of the process, and an object with thread-local data of
   its own is refused. A signal node built after the boot scan runs hosted in `goofi host`, over
   the exchange the Python subprocess tier uses; audio links its objects in-process. The
@@ -138,8 +138,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   goofi keeps files in two places, the home and the distribution or checkout, and the patch
   workspace and the session in the temporary directory.
   Nothing else reads a path or tool from the environment. `goofi-init` provisions the
-  runtime and removes build artifacts untouched for three days: the repo's `target/` and the
-  runtime's node builds.
+  runtime and removes cargo's artifacts untouched for three days. A start removes the node
+  builds that no scan found for three days.
 - A session (`goofi_supervisor::session`) owns every ephemeral resource; its lock is the one
   aliveness answer. Children, long-lived threads, scratch paths and devices are minted through
   `goofi_supervisor::{child, worker, scope}`, and listed by `session status`. A child's output
@@ -175,7 +175,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   writes the file its kind takes (`.npy`, `.csv`, `.txt`, `.wav`, video) with one sidecar and one
   manifest for all. A take's boundary is an instant for a measured timeline and the audio
   clock's block for the derived one.
-- `plugins/` ships plugins as source, loaded from `~/.goofi/plugins/<id>`; `sdk/README.md` is the
+- `plugins/` holds plugins as source, loaded from `~/.goofi/plugins/<id>`; `sdk/README.md` is the
   plugin interface. `skills/` holds agent guides, embedded at build, seeded into a patch's
   workspace when it has none, and served with the orientation by the `guide` ops.
 - The app targets one user on localhost or a trusted LAN. WebSockets have no auth; keep the
@@ -184,8 +184,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   Keep workspace layout and cable-drag behavior unless a redesign is requested. `panelty` owns
   panel mechanics; change it upstream. UI tokens live in `:root`; panels size by container
   queries; UI primitives do not import stores.
-- After a Python API change, rebuild both installed wheels. Do not canonicalize venv interpreter
-  paths.
+- After a Python API change, run `cargo run -p goofi-init`: it builds and installs both wheels.
+  Do not canonicalize venv interpreter paths.
 
 ## Node authoring
 

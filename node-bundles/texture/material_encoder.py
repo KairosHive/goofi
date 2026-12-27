@@ -32,7 +32,7 @@ SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
 
 def data_dir():
     """goofi's persistent data for this bundle, where MaterialSpace looks for built spaces."""
-    home = pathlib.Path(os.environ.get("GOOFI_HOME") or pathlib.Path.home()) / ".goofi"
+    home = pathlib.Path(goofi.home())
     return home / "plugin-data" / "texture" / "spaces"
 
 

@@ -191,8 +191,7 @@ section owns the library's additional tool and authentication requirements for t
   SSH keys/agents, credential storage and the helper/SSH tools needed on each platform. Indexing,
   cloning and pulling must use the same authenticated access. The local version continues to
   use the user's installed, authenticated Git.
-- Resolve dependency preparation on machines without host build tools. The earlier shipped
-  biotuner Git requirement moves with its bundle; installation still needs Git. Source-only
+- Resolve dependency preparation on machines without host build tools. Source-only
   Python packages such as python-rtmidi 1.5.8 on 3.14t need a C++ compiler. Decide how those
   external requirements are supported and avoid repeated Git dependency downloads where possible.
   Builtin wheel availability remains part of release provisioning.

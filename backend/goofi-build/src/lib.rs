@@ -4,9 +4,9 @@
 //! The composition root's build script runs it over the shipped folders, and a scan over a root.
 //!
 //! The runtime library (`goofi-rt`: std, the SDK and the crates a node may use, as one Rust
-//! `dylib`) is built once by cargo from the SDK sources embedded here, into one version's build
-//! directory. Its build gives the rlibs a node compiles against and the build tag that a node's
-//! wrapper names, so the loader refuses an object of another build by name.
+//! `dylib`) is built once by cargo from the checkout, into one version's build directory. Its
+//! build gives the rlibs a node compiles against and the build tag that a node's wrapper names,
+//! so the loader refuses an object of another build by name. A distribution carries both.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, OsString};
@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, OnceLock};
 use goofi_supervisor::layout::{self, Tool};
+use goofi_supervisor::session;
 use goofi_supervisor::sync::Mutex;
 
 use sha2::{Digest, Sha256};
-
-include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
 mod objload;
 
@@ -61,6 +60,9 @@ pub fn sdk_of(source: &str) -> Option<&'static Sdk> {
 /// Why an `.rs` file that names no SDK is not a node.
 pub const NO_SDK: &str = "the file exports no node: end it with `goofi_sdk::signal::export!`, `goofi_sdk::audio::export!` or `goofi_sdk::graphics::export!`";
 
+/// Why a node does not compile where no compiler answers.
+const NO_RUSTC: &str = "a node needs `rustc` to build";
+
 /// How long the build of the runtime library may run: the first one compiles the SDK's
 /// dependency tree, which is minutes on a slow machine; a build past this is stuck, not slow.
 const RUNTIME_WAIT: std::time::Duration = std::time::Duration::from_secs(1800);
@@ -79,13 +81,13 @@ pub fn use_runtime(tag: &str) {
     let _ = TAG.set(tag.to_string());
 }
 
-/// What one source builds to, keyed by everything that decides it: the goofi version, the SDK
-/// sources, the runtime build the objects are for, the engine, the crates the SDK lets a node
-/// name, and the file's own bytes.
+/// What one source builds to, keyed by everything that decides it: the goofi version, the
+/// runtime build the objects are for (its tag covers the SDK sources), the engine, the crates
+/// the SDK lets a node name, and the file's own bytes.
 fn cache_key(sdk: &Sdk, tag: &str, source: &[u8]) -> String {
     let glue = sdk.glue();
     let allow = sdk.allow.iter().map(|name| name.as_bytes());
-    digest([VERSION.as_bytes(), SDK_HASH.as_bytes(), tag.as_bytes(), glue.as_bytes()].into_iter().chain(allow).chain([source]))
+    digest([VERSION.as_bytes(), tag.as_bytes(), glue.as_bytes()].into_iter().chain(allow).chain([source]))
 }
 
 /// A short content key over `parts`, in order: what a set of files IS, whatever it is called.
@@ -105,30 +107,57 @@ fn stem_of(source: &Path) -> &str {
     source.file_stem().and_then(|s| s.to_str()).unwrap_or("node")
 }
 
+/// The build directory of this runtime: where a build places the runtime library (`rt/<tag>`)
+/// and the objects of a node (`out/<key>`).
+fn base() -> PathBuf {
+    layout::runtime().build()
+}
+
 /// The build directory that holds the runtime library and the objects of the shipped nodes: the
-/// distribution's own, else `base`, where the build of goofi made them.
-fn shipped(base: &Path) -> PathBuf {
-    layout::dist().map_or_else(|| base.to_path_buf(), |dist| dist.build())
+/// distribution's own, else [`base`], where the build of goofi made them.
+fn shipped() -> PathBuf {
+    layout::dist().map_or_else(base, |dist| dist.build())
 }
 
 /// The key of `source` and the directory of its objects, `out/<key>/<stem>`: where goofi ships
-/// them, else under `base`, where a build places them.
-fn locate(sdk: &Sdk, tag: &str, source: &Path, base: &Path) -> Result<(String, PathBuf), String> {
+/// them, else under [`base`], where a build places them.
+fn locate(sdk: &Sdk, tag: &str, source: &Path) -> Result<(String, PathBuf), String> {
     let bytes = std::fs::read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let key = cache_key(sdk, tag, &bytes);
     let within = Path::new("out").join(&key).join(stem_of(source));
-    let shipped = shipped(base).join(&within);
-    Ok((key, if shipped.is_dir() { shipped } else { base.join(within) }))
+    let shipped = shipped().join(&within);
+    Ok((key, if shipped.is_dir() { shipped } else { base().join(within) }))
+}
+
+/// Date the build that holds `path` as used now, when it is this runtime's: [`sweep`] takes a
+/// build that nothing used for [`session::STALE_AFTER`]. A directory's date moves with its entries.
+fn used(path: &Path) {
+    if let Some(build) = path.parent().filter(|dir| dir.starts_with(base())) {
+        let mark = build.join(".used");
+        if std::fs::File::create(&mark).is_ok() {
+            let _ = std::fs::remove_file(mark);
+        }
+    }
+}
+
+/// Remove every build of this runtime that nothing used for [`session::STALE_AFTER`]: the
+/// objects of a source that moved on, a runtime library of another build. Run after a scan,
+/// which dates what it found.
+pub fn sweep() {
+    for kind in ["out", "rt"] {
+        session::sweep_entries(&base().join(kind), session::STALE_AFTER);
+    }
 }
 
 /// The objects for `source` if they are there, else why the last build of these bytes failed.
 /// Never runs a compiler: this is the half a scan may take under the graph lock.
-pub fn built(sdk: &Sdk, source: &Path, base: &Path) -> Result<PathBuf, String> {
+pub fn built(sdk: &Sdk, source: &Path) -> Result<PathBuf, String> {
     let Some(tag) = TAG.get() else {
         return Err("not built yet — refresh the library".into());
     };
-    let (key, objects) = locate(sdk, tag, source, base)?;
+    let (key, objects) = locate(sdk, tag, source)?;
     if objects.is_dir() {
+        used(&objects);
         return Ok(objects);
     }
     let failed = FAILED.lock();
@@ -137,19 +166,20 @@ pub fn built(sdk: &Sdk, source: &Path, base: &Path) -> Result<PathBuf, String> {
 
 /// The objects for `source`, built if they are not there — every failure is retried, and what
 /// it said is kept for `built`.
-pub fn ensure(sdk: &Sdk, source: &Path, base: &Path) -> Result<PathBuf, String> {
-    // A runtime that cannot be built is this node's failure too: a machine with no cargo is
-    // named as such, under the key of the runtime this process runs.
-    let runtime = runtime(base).inspect_err(|why| {
-        if let Some((key, _)) = TAG.get().and_then(|tag| locate(sdk, tag, source, base).ok()) {
+pub fn ensure(sdk: &Sdk, source: &Path) -> Result<PathBuf, String> {
+    // A runtime that cannot be built is this node's failure too, under the key of the runtime
+    // this process runs.
+    let runtime = runtime().inspect_err(|why| {
+        if let Some((key, _)) = TAG.get().and_then(|tag| locate(sdk, tag, source).ok()) {
             FAILED.lock().insert(key, why.clone());
         }
     })?;
-    let (key, objects) = locate(sdk, &runtime.tag, source, base)?;
+    let (key, objects) = locate(sdk, &runtime.tag, source)?;
     if objects.is_dir() {
+        used(&objects);
         return Ok(objects);
     }
-    let result = compile(sdk, &runtime, source, base, &key, &objects);
+    let result = compile(sdk, &runtime, source, &key, &objects);
     if let Err(why) = &result {
         FAILED.lock().insert(key, why.clone());
     }
@@ -171,6 +201,8 @@ pub struct Built {
     /// Every library of the SDK closure that this build named: the rlibs and the procedural
     /// macros a node compile reads. A distribution carries them as its `sdk` directory.
     pub closure: Vec<PathBuf>,
+    /// The crates of the checkout that this build compiled: the build tag is theirs.
+    pub sources: Vec<PathBuf>,
 }
 
 /// The runtime library's file name on this system.
@@ -187,7 +219,7 @@ pub fn library_path(base: &Path, tag: &str) -> PathBuf {
 /// well under a second), with what a node compile needs from it. A build whose tag is not the
 /// one this process runs is refused: the toolchain on PATH is then not the one that built the
 /// runtime the process has. A distribution builds nothing: its `sdk` directory holds the crates.
-pub fn runtime(base: &Path) -> Result<Built, String> {
+pub fn runtime() -> Result<Built, String> {
     static BUILT: Mutex<Option<Built>> = Mutex::new(None);
     let mut built = BUILT.lock();
     if let Some(known) = &*built {
@@ -195,7 +227,7 @@ pub fn runtime(base: &Path) -> Result<Built, String> {
     }
     let fresh = match layout::dist() {
         Some(dist) => shipped_runtime(&dist)?,
-        None => build_runtime(base)?,
+        None => build_runtime()?,
     };
     let have = TAG.get_or_init(|| fresh.tag.clone());
     if *have != fresh.tag {
@@ -219,7 +251,7 @@ fn shipped_runtime(dist: &layout::Dist) -> Result<Built, String> {
         let rlib = rlibs.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&format!("lib{name}-"))) && p.extension().is_some_and(|x| x == "rlib"))?;
         Some((name.to_string(), rlib.clone()))
     });
-    Ok(Built { library: library_path(&dist.build(), &tag), tag, externs: externs.collect(), deps: vec![sdk.to_path_buf()], closure: Vec::new() })
+    Ok(Built { library: library_path(&dist.build(), &tag), tag, externs: externs.collect(), deps: vec![sdk.to_path_buf()], closure: Vec::new(), sources: Vec::new() })
 }
 
 /// The compiler cargo and every node compile use: the one the layout's `rustc` names as its
@@ -268,21 +300,22 @@ fn clean(cmd: &mut Command) {
     }
 }
 
-fn build_runtime(base: &Path) -> Result<Built, String> {
-    let Some(mut cmd) = cargo() else {
-        return Err("needs `cargo` to build — install a Rust toolchain, or use a shipped node".into());
-    };
-    let rustc = rustc().ok_or("needs `rustc` to build — install a Rust toolchain, or use a shipped node")?;
-    let root = sdk_root(base);
+/// The runtime library of a checkout, built by its cargo from its sources under the profile
+/// `rt` of the workspace: the code generation of a node.
+fn build_runtime() -> Result<Built, String> {
+    let (base, root) = (base(), layout::checkout());
+    let mut cmd = cargo().ok_or("the runtime library needs `cargo` to build")?;
+    let rustc = rustc().ok_or(NO_RUSTC)?;
     goofi_supervisor::progress::report("Building goofi's runtime library for native nodes");
-    cmd.args(["build", "--release", "-p", "goofi-rt", "--message-format", "json-render-diagnostics", "--color", "never"]).current_dir(&root);
+    cmd.args(["build", "--profile", "rt", "-p", "goofi-rt", "--message-format", "json-render-diagnostics", "--color", "never"]).current_dir(&root);
     clean(&mut cmd);
+    // RUSTFLAGS, set, stands in for the flags of the checkout's cargo configuration.
     cmd.env("CARGO_TARGET_DIR", base.join("target")).env("RUSTC", &rustc).env("RUSTFLAGS", system_flags().join(" "));
     let output = goofi_supervisor::child::output("cargo build goofi-rt", &mut cmd, RUNTIME_WAIT).map_err(|e| format!("could not run cargo: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    let (mut tag, mut library, mut externs, mut deps, mut closure) = (None, None, Vec::new(), Vec::new(), Vec::new());
+    let (mut tag, mut library, mut externs, mut deps, mut closure, mut sources) = (None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for line in String::from_utf8_lossy(&output.stdout).lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let target = message["target"]["name"].as_str().unwrap_or_default().replace('-', "_");
@@ -295,6 +328,7 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
             }
             let read = |f: &&PathBuf| target != "goofi_rt" && f.extension().is_some_and(|x| x == "rlib" || *x == *std::env::consts::DLL_EXTENSION);
             closure.extend(files.iter().filter(read).cloned());
+            sources.extend(message["manifest_path"].as_str().map(Path::new).filter(|m| m.starts_with(&root)).and_then(Path::parent).map(Path::to_path_buf));
         }
         match message["reason"].as_str() {
             Some("build-script-executed") if message["package_id"].as_str().is_some_and(|id| id.contains("goofi-rt")) => {
@@ -314,11 +348,11 @@ fn build_runtime(base: &Path) -> Result<Built, String> {
     }
     let tag = tag.ok_or("the runtime library's build gave no build tag")?;
     let built = library.ok_or("the runtime library's build named no library")?;
-    let library = library_path(base, &tag);
+    let library = library_path(&base, &tag);
     std::fs::read(&built)
         .and_then(|bytes| place(&library, &bytes))
         .map_err(|e| format!("built the runtime library, but could not place {}: {e}", library.display()))?;
-    Ok(Built { tag, library, externs, deps, closure })
+    Ok(Built { tag, library, externs, deps, closure, sources })
 }
 
 /// The wrapper goofi writes around a node file: the node as a module that may not use `unsafe`,
@@ -340,9 +374,10 @@ fn wrapper(sdk: &Sdk, source: &Path, tag: &str) -> Result<String, String> {
 /// One node compile: ONE rustc call that writes the objects (one for each codegen unit), and the
 /// objects placed whole under `objects`.
 /// The profile is today's node profile: opt-level 3, 16 codegen units, unwinding panics, and an
-/// incremental directory (rustc partitions code differently without one, and slower).
-fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, objects: &Path) -> Result<PathBuf, String> {
-    let rustc = rustc().ok_or("needs `rustc` to build — install a Rust toolchain, or use a shipped node")?;
+/// incremental directory (rustc partitions code differently without one, and slower). The
+/// wrapper and that directory are the compile's alone: no later one reads them, so they go.
+fn compile(sdk: &Sdk, runtime: &Built, source: &Path, key: &str, objects: &Path) -> Result<PathBuf, String> {
+    let rustc = rustc().ok_or(NO_RUSTC)?;
     static BUILDING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = BUILDING.lock();
     if objects.is_dir() {
@@ -350,17 +385,17 @@ fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, ob
     }
     goofi_supervisor::progress::report(format!("Building native node {}", source.file_name().unwrap_or_default().to_string_lossy()));
     let crate_name = format!("goofi_node_{}_{}", stem_of(source).to_lowercase(), &key[..12]);
-    let work = base.join("crates").join(key);
-    let wrap = work.join("lib.rs");
-    write_if_changed(&wrap, wrapper(sdk, source, &runtime.tag)?.as_bytes());
-    let part = objects.with_file_name(format!(".{}.{}", stem_of(source), goofi_supervisor::session::tag()));
+    let part = objects.with_file_name(format!(".{}.{}", stem_of(source), session::tag()));
+    let (work, wrap) = (part.join("work"), part.join("work").join("lib.rs"));
     let _ = std::fs::remove_dir_all(&part);
-    std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::create_dir_all(&work)
+        .and_then(|()| std::fs::write(&wrap, wrapper(sdk, source, &runtime.tag).map_err(std::io::Error::other)?))
+        .map_err(|e| format!("{}: {e}", work.display()))?;
     let mut args: Vec<OsString> = ["--edition", "2021", "--crate-name", &crate_name, "--crate-type", "cdylib", "--emit=obj"].map(OsString::from).to_vec();
     args.extend(["-C", "opt-level=3", "-C", "codegen-units=16", "-C", "panic=unwind", "-C", "debuginfo=0"].map(OsString::from));
     args.extend(system_flags().iter().map(OsString::from));
     args.push("-C".into());
-    args.push(format!("incremental={}", base.join("incremental").join(&crate_name).display()).into());
+    args.push(format!("incremental={}", work.join("incremental").display()).into());
     for (name, rlib) in runtime.externs.iter().filter(|(name, _)| SDK_CRATES.contains(&&**name) || sdk.allow.contains(&&**name)) {
         args.push("--extern".into());
         args.push(format!("{name}={}", rlib.display()).into());
@@ -383,8 +418,7 @@ fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, ob
         if !std::fs::read_dir(&part).map_err(|e| e.to_string())?.flatten().any(|e| e.path().extension().is_some_and(|x| x == "o")) {
             return Err("rustc wrote no object file".into());
         }
-        std::fs::write(part.join("tag"), &runtime.tag).map_err(|e| e.to_string())?;
-        Ok(())
+        std::fs::remove_dir_all(&work).and_then(|()| std::fs::write(part.join("tag"), &runtime.tag)).map_err(|e| e.to_string())
     };
     if let Err(why) = made() {
         let _ = std::fs::remove_dir_all(&part);
@@ -398,57 +432,6 @@ fn compile(sdk: &Sdk, runtime: &Built, source: &Path, base: &Path, key: &str, ob
         }
     }
     Ok(objects.to_path_buf())
-}
-
-/// The embedded SDK, written out under `base` — each file only when its bytes differ, so an
-/// unchanged tree never re-dirties cargo's view of it. The base is one version's already.
-pub fn sdk_root(base: &Path) -> PathBuf {
-    let root = base.join("sdk");
-    for (rel, bytes) in SOURCES {
-        write_if_changed(&root.join(rel), bytes);
-    }
-    write_if_changed(&root.join("Cargo.toml"), workspace_manifest().as_bytes());
-    // The repo's own lock seeds the resolution, so the runtime builds against the versions goofi did.
-    if !root.join("Cargo.lock").exists() {
-        write_if_changed(&root.join("Cargo.lock"), LOCK);
-    }
-    root
-}
-
-/// The SDK workspace's manifest: the repo's own `[workspace.package]` table, so the version and
-/// edition have one owner, over the embedded members, and the profile of the runtime library:
-/// the code generation of today's node profile.
-fn workspace_manifest() -> String {
-    let package: String = WORKSPACE_MANIFEST
-        .split("[workspace.package]")
-        .nth(1)
-        .unwrap_or("")
-        .lines()
-        .take_while(|l| !l.starts_with('['))
-        .filter(|l| !l.trim_start().starts_with('#') && l.contains('='))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let members: Vec<String> = SOURCES
-        .iter()
-        .filter_map(|(rel, _)| rel.strip_suffix("/Cargo.toml"))
-        .map(|dir| format!("{dir:?}"))
-        .collect();
-    format!(
-        "[workspace]\nresolver = \"2\"\nmembers = [{}]\n\n[workspace.package]\n{package}\n\
-         [profile.release]\nopt-level = 3\ndebug = false\ncodegen-units = 16\npanic = \"unwind\"\n",
-        members.join(", ")
-    )
-}
-
-/// Write `bytes` at `path` unless they are already there, so an unchanged file keeps its mtime.
-fn write_if_changed(path: &Path, bytes: &[u8]) {
-    if std::fs::read(path).is_ok_and(|have| have == bytes) {
-        return;
-    }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(path, bytes);
 }
 
 /// Put `bytes` at `path` unless something is already there. A file under its key is whole or
@@ -499,9 +482,9 @@ impl Opened {
     }
 }
 
-/// The runtime library of this process, opened once from the build directory of `base`, under
-/// the tag that the first node loaded names.
-fn opened_runtime(base: &Path, tag: &str) -> Result<&'static objload::Runtime, String> {
+/// The runtime library of this process, opened once from where goofi ships it, under the tag
+/// that the first node loaded names.
+fn opened_runtime(tag: &str) -> Result<&'static objload::Runtime, String> {
     static RUNTIME: OnceLock<objload::Runtime> = OnceLock::new();
     if let Some(rt) = RUNTIME.get() {
         return Ok(rt);
@@ -511,7 +494,9 @@ fn opened_runtime(base: &Path, tag: &str) -> Result<&'static objload::Runtime, S
     if let Some(rt) = RUNTIME.get() {
         return Ok(rt);
     }
-    let rt = objload::Runtime::open(&[library_path(base, tag)]).map_err(|e| format!("the runtime library: {e}"))?;
+    let library = library_path(&shipped(), tag);
+    used(&library);
+    let rt = objload::Runtime::open(&[library]).map_err(|e| format!("the runtime library: {e}"))?;
     Ok(RUNTIME.get_or_init(|| rt))
 }
 
@@ -523,8 +508,7 @@ pub fn load(objects: &Path) -> Result<Arc<Opened>, String> {
         return Ok(known.clone());
     }
     let tag = std::fs::read_to_string(objects.join("tag")).map_err(|e| format!("{name}: no build tag beside the objects: {e}"))?;
-    let base = objects.ancestors().nth(3).ok_or_else(|| format!("{name}: objects outside a build directory"))?;
-    let rt = opened_runtime(&shipped(base), &tag)?;
+    let rt = opened_runtime(&tag)?;
     let mut files: Vec<PathBuf> = std::fs::read_dir(objects).map_err(|e| format!("{name}: {e}"))?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "o")).collect();
     files.sort();
     let bytes = files.iter().map(|f| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))).collect::<Result<Vec<_>, _>>()?;

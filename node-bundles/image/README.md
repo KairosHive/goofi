@@ -23,7 +23,8 @@ absolute path to use another copy of the same checkpoint.
 
 The node requires an NVIDIA GPU and CUDA-enabled PyTorch in goofi's GIL
 interpreter. The bundle declares PyTorch, and normal setup installs its CPU
-build. On Windows, install the CUDA build from the repository root:
+build. On Windows, install the CUDA build from the repository root of a checkout (in a
+distribution the interpreter is `envs\gil\Scripts\python.exe` and uv is `toolchain\bin\uv.exe`):
 
 ```powershell
 $py = "target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe"

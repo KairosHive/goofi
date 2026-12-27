@@ -1,11 +1,8 @@
 # State machines: what remains
 
-The timing work shipped: a machine settles every instant it is owed, a flight is a functional
-of the patch time read by whoever consumes it, and the thread wakes for deadlines, requests and
-watched writes alone. Read `goofi_graph::machine`, `goofi_bridge::machines` and the
-`machine::` situation for what the code says. The `state-machine` branch is deleted, unmerged;
-its last commit `89e1bfba` held the specification of the triggers below in its
-`roadmap/state-machine.md`.
+Read `goofi_graph::machine`, `goofi_bridge::machines` and the `machine::` situation for what
+the code says. The `state-machine` branch is deleted, unmerged; its last commit `89e1bfba` held
+the specification of the triggers below in its `roadmap/state-machine.md`.
 
 ## Remaining work
 

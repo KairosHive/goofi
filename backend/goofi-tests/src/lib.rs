@@ -152,9 +152,9 @@ pub fn scratch(name: &str) -> PathBuf {
     dir.join(format!("{name}-{}", std::process::id()))
 }
 
-/// Wall this test process off from the real `~/.goofi` and the shell's own cargo target: a
-/// developer's config or session records must not reach an assertion. The runtime is shared, as
-/// the binary shares it: its caches are keyed by content. Once per process.
+/// Wall this test process off from the real `~/.goofi`: a developer's config or session records
+/// must not reach an assertion. The runtime is shared, as the binary shares it: its caches are
+/// keyed by content. Once per process.
 pub fn walled_home() {
     static HOME: std::sync::Once = std::sync::Once::new();
     HOME.call_once(|| {
@@ -168,10 +168,6 @@ pub fn walled_home() {
         std::env::set_var("SHELL", "/bin/sh");
         #[cfg(feature = "embed")]
         goofi_runtime::python::inproc::configure_embedded();
-        // Under THIS binary's target dir.
-        let target = profile_dir().and_then(|profile| profile.parent().map(Path::to_path_buf));
-        let nested = target.unwrap_or_else(std::env::temp_dir).join("goofi-test-cargo-target");
-        std::env::set_var("CARGO_TARGET_DIR", nested);
     });
 }
 
@@ -1075,9 +1071,8 @@ pub fn require_python() -> Tier {
         return Tier { py, _lock };
     }
     panic!(
-        "no python with goofi + numpy found (checked $GOOFI_SUBPROC_TEST_PYTHON, {}, python3, \
-         python). Run `cargo run -p goofi-init`, which creates the venvs and installs the goofi \
-         wheel into them.",
+        "no python with goofi + numpy in {}. Run `cargo run -p goofi-init`, which creates the \
+         venvs and installs the goofi wheel into them.",
         goofi_supervisor::layout::runtime().python_gil().display()
     );
 }
@@ -1089,11 +1084,8 @@ fn find_python() -> Option<String> {
     FOUND
         .get_or_init(|| {
             let venv = goofi_supervisor::layout::runtime().python_gil();
-            let cands = std::env::var("GOOFI_SUBPROC_TEST_PYTHON")
-                .into_iter()
-                .chain(goofi_supervisor::layout::venv_python(&venv).map(|p| p.to_string_lossy().into_owned()))
-                .chain(["python3".to_string(), "python".to_string()]);
-            cands.into_iter().find(|py| answers(py, "import goofi, numpy"))
+            let py = goofi_supervisor::layout::venv_python(&venv).map(|p| p.to_string_lossy().into_owned());
+            py.filter(|py| answers(py, "import goofi, numpy"))
         })
         .clone()
 }
