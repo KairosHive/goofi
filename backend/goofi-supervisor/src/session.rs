@@ -4,6 +4,7 @@
 //! answer and never sweeps a live session. Only a crash's workspace is kept, under recovery.
 
 use std::fs::{self, File};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -117,7 +118,8 @@ pub fn sweep_entries(dir: &Path, stale: Duration) -> (usize, u64) {
         }
         let size = size_of(&path);
         // Moved aside first: a reader finds the entry whole or not at all.
-        let aside = dir.join(format!(".{}-{entries}", tag()));
+        static ASIDE: AtomicUsize = AtomicUsize::new(0);
+        let aside = dir.join(format!(".{}-{}", tag(), ASIDE.fetch_add(1, Ordering::Relaxed)));
         if fs::rename(&path, &aside).is_ok() {
             let _ = if aside.is_dir() { fs::remove_dir_all(&aside) } else { fs::remove_file(&aside) };
             entries += 1;

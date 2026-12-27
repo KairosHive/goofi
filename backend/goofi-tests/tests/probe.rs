@@ -156,7 +156,9 @@ fn a_node_reads_the_home_that_the_layout_names() {
     // Under a home of its own, which no rule but the layout's knows.
     let named = goofi_tests::scratch("home");
     let code = "import goofi, os; raise SystemExit(goofi.home() != os.path.join(os.environ['GOOFI_HOME'], '.goofi'))";
-    let ran = std::process::Command::new(test_python()).args(["-c", code]).env(goofi_supervisor::layout::HOME_ENV, &named).status();
+    let mut child = std::process::Command::new(test_python());
+    let child = goofi_supervisor::child::EMBEDDED_ONLY.iter().fold(child.args(["-c", code]), |child, key| child.env_remove(key));
+    let ran = child.env(goofi_supervisor::layout::HOME_ENV, &named).status();
     assert!(ran.is_ok_and(|s| s.success()), "`goofi.home()` is `.goofi` in {}", named.display());
 }
 
