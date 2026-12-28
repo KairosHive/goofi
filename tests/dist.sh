@@ -54,10 +54,11 @@ goofi() {
 boot() {
     goofi GOOFI_BOOT_ONLY=1 "$1" --headless > "$home/.goofi/boot.log" 2>&1 < /dev/null
 }
-# How many entries the cache `$1` of the home's runtime holds, and how many lines its memos.
+# How many entries the cache `$1` of the home's runtime holds.
 caches() {
     find "$home"/.goofi/runtime/*/build/"$1" -mindepth 1 -maxdepth 1 ! -name '.*' | wc -l | tr -d ' '
 }
+# How many lines the memos hold: one for each memo that the first start made and no start made again.
 memos() {
     cat "$home"/.goofi/runtime/*/build/probes/* | wc -l | tr -d ' '
 }
@@ -66,7 +67,7 @@ memos() {
 link=$dist/goofi
 [ -e "$dist/goofi.exe" ] || { link=$home/decoy/goofi-link && ln -s "$dist/goofi" "$link"; }
 boot "$dist/goofi" && probes=$(caches probes) && echo "// changed" >> "$home/.goofi/custom/PluginNumber.rs"
-for memo in "$home"/.goofi/runtime/*/build/probes/*; do echo >> "$memo"; done
+for memo in "$home"/.goofi/runtime/*/build/probes/*; do [ ! -f "$memo" ] || echo >> "$memo"; done
 if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
     echo "dist: goofi did not start twice, or made its environments again at the second start"
