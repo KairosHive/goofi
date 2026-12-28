@@ -13,10 +13,10 @@ pub const REBUILD: &str = "build goofi again (`cargo build`): the build provisio
 
 /// The free-threaded interpreter, in uv's spelling: the embedded one, and the in-process tier.
 /// `.cargo/pyo3.cfg` describes it to pyo3.
-pub const PYTHON_FT: &str = "3.14.6t";
+pub(crate) const PYTHON_FT: &str = "3.14.6t";
 
 /// The GIL interpreter the subprocess tier runs on, for packages with no free-threaded wheel.
-pub const PYTHON_GIL: &str = "3.12.13";
+pub(crate) const PYTHON_GIL: &str = "3.12.13";
 
 /// `uv` with the runtime's own cache, credentials and Python installs, before the caller's
 /// arguments: it writes nothing where a uv of the user keeps its state. The listing a dry run
@@ -52,7 +52,7 @@ pub fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 }
 
 /// Whether `cmd` runs and succeeds, with its output discarded.
-pub fn answers(cmd: &mut Command) -> bool {
+pub(crate) fn answers(cmd: &mut Command) -> bool {
     cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
@@ -65,7 +65,7 @@ pub fn query(py: &Path, code: &str) -> Option<String> {
 
 /// The venv at `venv` on exactly the pinned interpreter, made or remade: a pin that moved
 /// re-provisions, and a venv on another python is not this one.
-pub fn ensure_venv(venv: &Path, pin: &str) -> Result<PathBuf, String> {
+pub(crate) fn ensure_venv(venv: &Path, pin: &str) -> Result<PathBuf, String> {
     if let Some(py) = layout::venv_python(venv) {
         let spelled = "import sys,sysconfig;print(sys.version.split()[0]+('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))";
         if query(&py, spelled).as_deref() == Some(pin) {
@@ -88,7 +88,7 @@ fn stamp_of(venv: &Path, wheel: &Path) -> (PathBuf, String) {
 /// The two environments of a distribution, from the installs and the wheels beside the program,
 /// with no network: a start that finds the stamp of this distribution's wheel does nothing, and
 /// any other makes the environment again.
-pub fn provision(dist: &layout::Dist) -> Result<(), String> {
+pub fn dist_environments(dist: &layout::Dist) -> Result<(), String> {
     let runtime = layout::runtime();
     for (label, venv, pin) in [("ft", runtime.python_ft(), PYTHON_FT), ("gil", runtime.python_gil(), PYTHON_GIL)] {
         let wheel = wheel_in(&dist.wheels(label))?;
@@ -108,7 +108,7 @@ pub fn provision(dist: &layout::Dist) -> Result<(), String> {
 }
 
 /// Install the goofi wheel in `wheels` into the environment `venv`, unless it holds that wheel.
-pub fn install_wheel(venv: &Path, py: &Path, wheels: &Path) -> Result<(), String> {
+pub(crate) fn install_wheel(venv: &Path, py: &Path, wheels: &Path) -> Result<(), String> {
     let wheel = wheel_in(wheels)?;
     let (stamp, made_from) = stamp_of(venv, &wheel);
     if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {

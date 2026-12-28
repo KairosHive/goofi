@@ -7,6 +7,9 @@
 //! `dylib`) is built once by cargo from the checkout, into one version's build directory. Its
 //! build gives the rlibs a node compiles against and the build tag that a node's wrapper names,
 //! so the loader refuses an object of another build by name. A distribution carries both.
+//!
+//! The Python side of a build is here too: the two environments ([`python`]) and what a
+//! checkout's cargo build makes of them ([`provision`]), before an interpreter exists.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, OsString};

@@ -29,7 +29,8 @@ goofi-sdk = { path = "../goofi-sdk" }
 goofi-transport = { path = "../goofi-transport" }
 # The harness plane the agent ops and `/term` are doors onto.
 goofi-agent = { path = "../goofi-agent" }
-# The same pipeline at run time: where the artifacts live, and a build before the lock.
+# The same pipeline at run time: where the artifacts live, and a build before the lock. Its uv
+# syncs a plugin's backend environment.
 goofi-build = { path = "../goofi-build" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }

@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 # ASIO reaches a multi-input card past WASAPI's first stereo pair. Inert off Windows; on Windows it
-# needs libclang (`goofi_build::provision`) and asio-sys fetches the SDK. The licence: `roadmap/audio-engine.md`.
+# needs libclang, for bindgen, and asio-sys fetches the SDK. The licence: `roadmap/audio-engine.md`.
 asio = ["cpal/asio"]
 
 [dependencies]

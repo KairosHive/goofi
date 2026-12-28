@@ -15,8 +15,6 @@ use goofi_supervisor::progress::{self, Progress};
 use goofi_supervisor::sync::Mutex;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike};
 
-pub use console::Color;
-
 const BANNER: [&str; 6] = [
     " ██████╗  ██████╗  ██████╗ ███████╗██╗",
     "██╔════╝ ██╔═══██╗██╔═══██╗██╔════╝██║",
@@ -183,17 +181,16 @@ pub fn mark(passed: bool) -> String {
     }
 }
 
-/// The GOOFI banner in `color`, with `under` centered beneath it; one line on a terminal too
-/// narrow for it.
-pub fn banner(color: Color, under: &str) {
+/// The GOOFI banner, with `under` centered beneath it; one line on a terminal too narrow for it.
+pub fn banner(under: &str) {
     let art = if caps().unicode { BANNER } else { ASCII_BANNER };
     let wide = art.iter().map(|l| l.chars().count()).max().unwrap_or(0);
     say("");
     if log::terminal_width().is_some_and(|w| (w as usize) < wide + 2) {
-        say(&format!("  {} {}", style("goofi").fg(color).bold(), style(under).dim()));
+        say(&format!("  {} {}", style("goofi").cyan().bold(), style(under).dim()));
     } else {
         for line in art {
-            say(&format!("  {}", style(line).fg(color).bold()));
+            say(&format!("  {}", style(line).cyan().bold()));
         }
         if !under.is_empty() {
             let pad = wide.saturating_sub(under.chars().count()) / 2;
@@ -231,7 +228,7 @@ impl Screen {
     }
 
     /// Close the step in progress as passed or failed.
-    pub fn close(&self, passed: bool) {
+    fn close(&self, passed: bool) {
         if let Some(state) = STATE.lock().as_mut() {
             close(state, passed);
         }

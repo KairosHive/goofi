@@ -87,7 +87,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     let shutdown = watch_shutdown();
     goofi_supervisor::process::fine_timer();
     let screen = Screen::begin();
-    screen::banner(screen::Color::Cyan, concat!("v", env!("CARGO_PKG_VERSION")));
+    screen::banner(concat!("v", env!("CARGO_PKG_VERSION")));
     report("Checking the Python environment");
     let python = match default_subproc_python() {
         Ok(p) => p,
@@ -392,7 +392,7 @@ fn dist_main(args: &[String]) -> i32 {
 fn default_subproc_python() -> Result<String, String> {
     let runtime = layout::runtime();
     if let Some(dist) = layout::dist() {
-        python::provision(&dist)?;
+        python::dist_environments(&dist)?;
     }
     let venv = runtime.python_gil();
     layout::venv_python(&venv)

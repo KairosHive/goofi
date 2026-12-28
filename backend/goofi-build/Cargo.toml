@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# No pyo3 and no Python: the build script of goofi-pymod runs this crate before an interpreter
+# exists.
 [dependencies]
 goofi-supervisor = { path = "../goofi-supervisor" }
 # A plug-in of another vendor (VST3) is a library the system loads; a node never is.

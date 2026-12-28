@@ -42,7 +42,10 @@ frame shows the change.
 ## Quick start
 
 You need [rustup](https://rustup.rs), [Node.js](https://nodejs.org) and
-[uv](https://docs.astral.sh/uv/).
+[uv](https://docs.astral.sh/uv/). The audio bindings need more on two systems. Linux:
+`sudo apt install pkg-config libasound2-dev libjack-jackd2-dev`. Windows: LLVM
+(`winget install LLVM.LLVM`), or a build with no ASIO,
+`cargo run --no-default-features --features python`.
 
 ```bash
 git clone https://github.com/KairosHive/goofi.git
@@ -75,7 +78,7 @@ cargo run --release -- dist target/dist
 ```
 
 Copy `target/dist` to a machine with the same system and start its `goofi`, by its path or by
-name with the directory on PATH: it is the one program there. The first
+name with the directory on PATH: `goofi` is the one program at its top level. The first
 start makes the Python environments in that directory, with no network. Python packages of the
 node bundles come from the network, after you approve in the terminal; without them goofi
 starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a
