@@ -345,7 +345,7 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
 
 /// The sweep removes the cache entries that nothing used for the checkout's time. A scan dates
 /// what it finds, so the objects of a node that is still there stay, however old their build is.
-/// The sweep of a run beside another session takes nothing: a build there can be that session's.
+/// The sweep of a start beside another session takes nothing: a build there can be that session's.
 #[cfg(unix)] // a folder's time is set through an open of the folder
 #[test]
 fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
@@ -367,8 +367,8 @@ fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
         std::fs::File::open(build).and_then(|folder| folder.set_modified(old)).expect("an old build");
     };
     age();
-    goofi_supervisor::session::sweep_runtime(goofi_supervisor::session::dated());
-    assert!(objects.is_dir(), "the sweep of a run beside another session takes nothing");
+    goofi_supervisor::session::sweep_runtime();
+    assert!(objects.is_dir(), "the sweep of a start beside another session takes nothing");
     // Its scan dates the shipped builds, which the sweeps below then keep.
     let _started = Goofi::new();
     goofi_build::built(sdk, &source).expect("the scan finds the objects");

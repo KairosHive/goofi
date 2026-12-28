@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The gate of a distribution (`goofi-init dist <dir>`): in a home of its own, on a PATH whose
 # build tools, uv, node, npm, git, pip and python are decoys, and under variables that name a
-# foreign Python and a foreign uv config, it starts twice, builds two Rust nodes the user wrote
-# and loads a Python node. It runs no decoy, reads no site-packages of the user, leaves no
-# directory of those tools in the home, and keeps no cache entry that its last run did not use.
+# foreign Python and a foreign uv config, it starts three times, builds two Rust nodes the user
+# wrote and loads a Python node. It runs no decoy, reads no site-packages of the user, leaves
+# no directory of those tools in the home, and keeps no cache entry that its last run did not use.
 #
 #   tests/dist.sh <dir>
 set -euo pipefail
@@ -68,13 +68,15 @@ if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/
     echo "dist: goofi did not start twice, or made its environments again at the second start"
     exit 1
 fi
-cat "$home/.goofi/boot.log"
-# The caches hold what the last run used and no more: every memo of the first run, the build
-# of the node that stayed and the second build of the node that changed.
-if [ "$probes" = 0 ] || [ "$(caches probes)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
-    echo "dist: the caches grew or lost what the run used: $probes memos, then $(caches probes); $(caches out) node builds"
+# The third start builds nothing, and its caches hold what the run before it used and no more:
+# every memo of the first run, the build of the node that stayed and the second build of the
+# node that changed.
+if ! boot "$dist/goofi" || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(caches probes)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
+    cat "$home/.goofi/boot.log"
+    echo "dist: the third start built a node, or the caches grew or lost what the last run used: $probes memos, then $(caches probes); $(caches out) node builds"
     exit 1
 fi
+cat "$home/.goofi/boot.log"
 for node in signal:LFO signal:PluginNumber signal:PluginKept signal:DistPython; do
     if ! grep -q "node types:.*$node" "$home/.goofi/boot.log" || grep -q "node \`$node\` unavailable" "$home/.goofi/boot.log"; then
         echo "dist: $node is not available"

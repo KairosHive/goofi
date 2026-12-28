@@ -105,6 +105,10 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
         (0, 0) => "nothing left behind".to_string(),
         (d, s) => format!("removed {d} directories and {s} shared-memory segments of dead sessions"),
     });
+    let (unused, bytes) = goofi_supervisor::session::sweep_runtime();
+    if unused > 0 {
+        goofi_supervisor::progress::note(format!("removed {unused} unused build artifacts ({} MB)", bytes >> 20));
+    }
     let mut config = Config::new(hub, mode, goofi_bridge::Clock::Internal, goofi_bridge::Clock::Internal);
     config.instance = Some(session);
     config.load = cli.load.clone().map(PathBuf::from);
@@ -407,7 +411,6 @@ async fn run(
         Ok(evaluator) => evaluator,
         Err(error) => return refused(&mut screen, &error),
     };
-    let started = goofi_supervisor::session::dated();
     let manager = match goofi_bridge::boot(config) {
         Ok(manager) => manager,
         Err(error) => return refused(&mut screen, &error),
@@ -515,11 +518,6 @@ async fn run(
     }
     // The manager releases what it holds, in its one order; the window loop is the process's.
     drop(manager);
-    // The run dated every cache entry that it read: the scan's, and those of each patch it opened.
-    let (swept, bytes) = goofi_supervisor::session::sweep_runtime(started);
-    if swept > 0 {
-        say(&format!("  {} Removed {swept} unused build artifacts ({} MB)", goofi_init::screen::mark(true), bytes >> 20));
-    }
     say(&format!("  {} Stopped", goofi_init::screen::mark(true)));
     code
 }

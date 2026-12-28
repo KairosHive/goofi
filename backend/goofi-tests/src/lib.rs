@@ -145,7 +145,7 @@ impl Drop for Goofi {
 }
 
 /// A folder for this test process alone, under the checkout's `target/goofi-test`, which is made
-/// here: what a run leaves goes with the build artifacts that `goofi-init` removes.
+/// here: what a run leaves goes with the build artifacts that a start of the program removes.
 pub fn scratch(name: &str) -> PathBuf {
     let dir = goofi_supervisor::layout::checkout().join("target").join("goofi-test");
     std::fs::create_dir_all(&dir).expect("the test folder");

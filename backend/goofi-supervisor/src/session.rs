@@ -121,21 +121,6 @@ pub fn used(entry: &Path) {
     }
 }
 
-/// The instant now as the runtime's file system dates a file, or this process's clock where
-/// that is behind: no entry that [`used`] dates from here on is before it. The epoch, which is
-/// before every entry, where nothing can be written.
-pub fn dated() -> SystemTime {
-    let mark = layout::runtime().build().join(format!(".{}", tag()));
-    let dated = mark.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| File::create(&mark)).and_then(|file| file.metadata()?.modified());
-    let _ = fs::remove_file(mark);
-    dated.map_or(SystemTime::UNIX_EPOCH, |dated| dated.min(SystemTime::now()))
-}
-
-/// No goofi runs but this one: what nothing of this process uses, nothing uses.
-pub fn alone() -> bool {
-    sessions().iter().all(|live| Some(live.id.as_str()) == id())
-}
-
 /// Remove every entry of `dir` last touched before `before`. Answers entries and bytes removed.
 fn sweep_entries(dir: &Path, before: SystemTime) -> (usize, u64) {
     let Ok(artifacts) = fs::read_dir(dir) else { return (0, 0) };
@@ -198,30 +183,42 @@ pub fn sweep_target(target: &Path, before: SystemTime) -> (usize, u64) {
     swept
 }
 
-/// The one sweep of what goofi leaves on disk, run by the program at the end of its run, which
-/// dated every cache entry that it read (`started` is [`dated`] from before the first read).
+/// The one sweep of what goofi leaves on disk, run by the program's start before it reads a
+/// cache: however the run before it ended, a start cleans.
 ///
 /// What a crash left goes: every part named by a dead session, and every other version's tree
-/// that no live session runs on. Then, for a goofi [`alone`], what nothing uses goes. A
-/// distribution keeps the cache entries that this run used and no other, so its caches do not
-/// grow. A checkout, whose runtime other builds and the test runs share, keeps an entry for
-/// [`STALE_AFTER`], and cargo's artifacts and the test scratch as long. The next start's build
-/// of the runtime library makes again what a node still links against. Answers how many
-/// unused entries went, and their bytes.
-pub fn sweep_runtime(started: SystemTime) -> (usize, u64) {
+/// that no live session runs on. Then, for a goofi alone (an entry can be another's still), what
+/// nothing uses goes. A distribution keeps the cache entries that the run before this one used,
+/// those dated since the mark of that run's start, and no other: its caches do not grow. A
+/// checkout, whose runtime other builds and the test runs share, keeps an entry for
+/// [`STALE_AFTER`], and cargo's artifacts and the test scratch as long; this start's build of
+/// the runtime library makes again what a node still links against. Answers how many unused
+/// entries went, and their bytes.
+pub fn sweep_runtime() -> (usize, u64) {
     let runtime = layout::runtime();
     sweep_dead_parts(&runtime.build(), &["target"], 5);
-    let running: Vec<String> = sessions().into_iter().map(|s| s.version).collect();
-    for entry in fs::read_dir(runtime.root()).into_iter().flatten().flatten().filter(|e| !running.iter().any(|v| e.file_name() == v.as_str())) {
+    let live = sessions();
+    for entry in fs::read_dir(runtime.root()).into_iter().flatten().flatten().filter(|e| !live.iter().any(|s| e.file_name() == s.version.as_str())) {
         if entry.path().is_dir() && runtime.is_other_version(&entry.file_name()) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
-    if !alone() {
+    if live.iter().any(|other| Some(other.id.as_str()) != id()) {
         return (0, 0);
     }
     let swept = if layout::dist().is_some() {
-        vec![sweep_caches(started)]
+        let mark = runtime.build().join(".run");
+        let last = fs::metadata(&mark).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let swept = sweep_caches(last);
+        // The mark of this run: the file system's date, or this process's clock where that is
+        // behind, so no entry that [`used`] dates from here on is before it.
+        let now = SystemTime::now();
+        if let Ok(file) = fs::create_dir_all(runtime.build()).and_then(|()| File::create(&mark)) {
+            if file.metadata().and_then(|m| m.modified()).is_ok_and(|dated| dated > now) {
+                let _ = file.set_modified(now);
+            }
+        }
+        vec![swept]
     } else {
         let (old, target) = (SystemTime::now() - STALE_AFTER, layout::checkout().join("target"));
         vec![sweep_caches(old), sweep_target(&target, old), sweep_target(&runtime.build().join("target"), old), sweep_entries(&target.join("goofi-test"), old)]
