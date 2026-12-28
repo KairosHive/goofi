@@ -188,8 +188,8 @@ pub fn sweep_target(target: &Path, before: SystemTime) -> (usize, u64) {
 ///
 /// What a crash left goes: every part named by a dead session, and every other version's tree
 /// that no live session runs on. Then, for a goofi alone (an entry can be another's still), what
-/// nothing uses goes. A distribution keeps the cache entries that the run before this one used,
-/// those dated since the mark of that run's start, and no other: its caches do not grow. A
+/// nothing uses goes. A distribution keeps the cache entries that the last run used, those dated
+/// since the mark of its start ([`booted`]), and no other: its caches do not grow. A
 /// checkout, whose runtime other builds and the test runs share, keeps an entry for
 /// [`STALE_AFTER`], and cargo's artifacts and the test scratch as long; this start's build of
 /// the runtime library makes again what a node still links against. Answers how many unused
@@ -206,24 +206,32 @@ pub fn sweep_runtime() -> (usize, u64) {
     if live.iter().any(|other| Some(other.id.as_str()) != id()) {
         return (0, 0);
     }
-    let swept = if layout::dist().is_some() {
-        let mark = runtime.build().join(".run");
-        let last = fs::metadata(&mark).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+    let now = SystemTime::now();
+    if layout::dist().is_some() {
+        let build = runtime.build();
+        let last = fs::metadata(build.join(".run")).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
         let swept = sweep_caches(last);
-        // The mark of this run: the file system's date, or this process's clock where that is
-        // behind, so no entry that [`used`] dates from here on is before it.
-        let now = SystemTime::now();
-        if let Ok(file) = fs::create_dir_all(runtime.build()).and_then(|()| File::create(&mark)) {
+        // The mark of this start: the file system's date, or this process's clock where that is
+        // behind, so no entry that [`used`] dates from here on is before it. Written, not only
+        // made: Windows keeps the date of a file that is made again empty.
+        if let Ok(mut file) = fs::create_dir_all(&build).and_then(|()| File::create(build.join(".start"))) {
+            let _ = io::Write::write_all(&mut file, b"start");
             if file.metadata().and_then(|m| m.modified()).is_ok_and(|dated| dated > now) {
                 let _ = file.set_modified(now);
             }
         }
-        vec![swept]
-    } else {
-        let (old, target) = (SystemTime::now() - STALE_AFTER, layout::checkout().join("target"));
-        vec![sweep_caches(old), sweep_target(&target, old), sweep_target(&runtime.build().join("target"), old), sweep_entries(&target.join("goofi-test"), old)]
-    };
+        return swept;
+    }
+    let (old, target) = (now - STALE_AFTER, layout::checkout().join("target"));
+    let swept = [sweep_caches(old), sweep_target(&target, old), sweep_target(&runtime.build().join("target"), old), sweep_entries(&target.join("goofi-test"), old)];
     swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
+}
+
+/// This start read its caches: the mark of its start is the last run's from here on. A start
+/// that ends before this leaves the mark of the run before it.
+pub fn booted() {
+    let build = layout::runtime().build();
+    let _ = fs::rename(build.join(".start"), build.join(".run"));
 }
 
 fn sweep_dead_parts(dir: &Path, skip: &[&str], depth: usize) {

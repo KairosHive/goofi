@@ -54,15 +54,19 @@ goofi() {
 boot() {
     goofi GOOFI_BOOT_ONLY=1 "$1" --headless > "$home/.goofi/boot.log" 2>&1 < /dev/null
 }
-# How many entries the cache `$1` of the home's runtime holds.
+# How many entries the cache `$1` of the home's runtime holds, and how many lines its memos.
 caches() {
     find "$home"/.goofi/runtime/*/build/"$1" -mindepth 1 -maxdepth 1 ! -name '.*' | wc -l | tr -d ' '
 }
+memos() {
+    cat "$home"/.goofi/runtime/*/build/probes/* | wc -l | tr -d ' '
+}
 # The second start makes no environment again. It goes through a link where the system has one.
-# Before it, the user changes one Rust node.
+# Before it, the user changes one Rust node, and each memo gets a line that only it has.
 link=$dist/goofi
 [ -e "$dist/goofi.exe" ] || { link=$home/decoy/goofi-link && ln -s "$dist/goofi" "$link"; }
 boot "$dist/goofi" && probes=$(caches probes) && echo "// changed" >> "$home/.goofi/custom/PluginNumber.rs"
+for memo in "$home"/.goofi/runtime/*/build/probes/*; do echo >> "$memo"; done
 if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
     echo "dist: goofi did not start twice, or made its environments again at the second start"
@@ -70,10 +74,10 @@ if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/
 fi
 # The third start builds nothing, and its caches hold what the run before it used and no more:
 # every memo of the first run, the build of the node that stayed and the second build of the
-# node that changed.
-if ! boot "$dist/goofi" || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(caches probes)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
+# node that changed. The sweep is for a goofi alone: no other runs on this machine.
+if ! boot "$dist/goofi" || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
     cat "$home/.goofi/boot.log"
-    echo "dist: the third start built a node, or the caches grew or lost what the last run used: $probes memos, then $(caches probes); $(caches out) node builds"
+    echo "dist: the third start built a node, or the caches do not hold what the last run used: $probes memos, $(memos) of them kept; $(caches out) node builds. Does another goofi run?"
     exit 1
 fi
 cat "$home/.goofi/boot.log"

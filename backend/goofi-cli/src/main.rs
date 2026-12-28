@@ -415,6 +415,7 @@ async fn run(
         Ok(manager) => manager,
         Err(error) => return refused(&mut screen, &error),
     };
+    goofi_supervisor::session::booted();
     let state = &manager.state;
     report("Checking audio hosts");
     goofi_supervisor::progress::note(format!("{}{}", goofi_audio::hosts(), goofi_audio::NO_ASIO_NOTE));
