@@ -73,7 +73,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 
 - One binary serves the app and acts as its CLI (`goofi help`). It prints the URL without opening
   a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
-  builds with `cargo`, `npm` and `uv` from PATH. A distribution (`goofi-init dist <dir>`) is one
+  builds with `cargo`, `npm` and `uv` from PATH. A distribution (`goofi dist <dir>`) is one
   directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
   `uv`, the two Python installs, the goofi wheels, and the node bundles with the runtime library
   and the objects of their Rust nodes. It needs and runs no cargo, rustc, uv,
@@ -137,8 +137,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   the program holds none.
   goofi keeps files in two places, the home and the distribution or checkout, and the patch
   workspace and the session in the temporary directory.
-  Nothing else reads a path or tool from the environment. `goofi-init` provisions the
-  runtime. A start of the program is the one sweep (`session::sweep_runtime`), before
+  Nothing else reads a path or tool from the environment. A checkout's cargo build provisions
+  the runtime (`goofi_init::build`, the build script of `goofi-pymod`): pyo3 compiles from the
+  committed `.cargo/pyo3.cfg`, so no step comes before `cargo run`. A start of the program is the one sweep (`session::sweep_runtime`), before
   it reads a cache: every cache of the runtime is `<kind>/<entry>` and its reader dates the entry
   it reads. A distribution keeps what its last run used and no more; a checkout keeps a cache
   entry, cargo's artifacts and the test scratch for thirty days.
@@ -186,8 +187,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   Keep workspace layout and cable-drag behavior unless a redesign is requested. `panelty` owns
   panel mechanics; change it upstream. UI tokens live in `:root`; panels size by container
   queries; UI primitives do not import stores.
-- After a Python API change, run `cargo run -p goofi-init`: it builds and installs both wheels.
-  Do not canonicalize venv interpreter paths.
+- A cargo build after a Python API change builds and installs both wheels. Do not canonicalize
+  venv interpreter paths.
 
 ## Node authoring
 
@@ -213,14 +214,14 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   fails beside another suite's load, or that proves a node or a library detail, is cut.
 
 ```sh
-./run.sh                         # provision (cargo run -p goofi-init), then cargo run
+cargo run                        # the one command: the build provisions, then goofi starts
 cargo build --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 npm --prefix frontend run check
 npm --prefix frontend run test
 cd tests/e2e && npm install && npx playwright install chromium && npm run e2e
-target/debug/goofi-init dist <dir> && tests/dist.sh <dir>   # the distribution and its gate
+target/debug/goofi dist <dir> && tests/dist.sh <dir>   # the distribution and its gate
 ```
 
 Situations share the binary `tests/all` (`cargo test -p goofi-tests <situation>::`). Situations that

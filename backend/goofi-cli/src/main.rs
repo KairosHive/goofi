@@ -23,6 +23,8 @@ fn main() {
         Some("vst3-scan") => std::process::exit(goofi_audio::vst3::scan_main(&argv[1..])),
         // …and its own native node host: a node built after boot runs in a child of this binary.
         Some("host") => std::process::exit(goofi_runtime::hosted::host_main(&argv[1..])),
+        // …and, built in a checkout, the writer of its own distribution.
+        Some("dist") => std::process::exit(dist_main(&argv[1..])),
         Some(first) if first.starts_with('-') => argv,
         Some(_) => std::process::exit(client_main(argv)),
     };
@@ -367,8 +369,22 @@ fn help_main(rest: &[String]) -> i32 {
     }
 }
 
-/// The interpreter the subprocess tier runs on: the venv `goofi-init` made, and only that one.
-/// A distribution has no `goofi-init`: it makes its two environments here.
+/// `goofi dist <dir>`: the distribution of this program, on the screen a start draws on.
+fn dist_main(args: &[String]) -> i32 {
+    let screen = Screen::begin();
+    let done = match args {
+        [out] => goofi_init::dist::dist(out.as_ref()),
+        _ => Err("usage: goofi dist <dir>".to_string()),
+    };
+    match &done {
+        Ok(()) => screen.ready("The distribution is written"),
+        Err(e) => screen.failed("goofi wrote no distribution", e),
+    }
+    done.is_err() as i32
+}
+
+/// The interpreter the subprocess tier runs on: the venv the build of a checkout made, and only
+/// that one. A distribution makes its two environments here.
 fn default_subproc_python() -> Result<String, String> {
     let runtime = layout::runtime();
     if let Some(dist) = layout::dist() {

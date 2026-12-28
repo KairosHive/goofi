@@ -1,5 +1,4 @@
-//! `cargo run -p goofi-init -- dist <dir>`: the distribution (`layout::Dist`) of the goofi built
-//! beside this program, in the same profile.
+//! `goofi dist <dir>`: the distribution (`layout::Dist`) of this program, a checkout's build.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,10 +11,10 @@ use crate::python::{query, run};
 /// Write the distribution to `out`, which must not exist.
 pub fn dist(out: &Path) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
-    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf())).ok_or("this program has no directory")?;
-    let goofi = beside.join(format!("goofi{}", std::env::consts::EXE_SUFFIX));
-    if !goofi.is_file() {
-        return Err(format!("no goofi at {}: build it in this profile first (`cargo build`)", goofi.display()));
+    let goofi = std::env::current_exe().map_err(io)?;
+    let beside = goofi.parent().ok_or("this program has no directory")?.to_path_buf();
+    if layout::dist().is_some() {
+        return Err("this program is a distribution: a checkout's build writes one".to_string());
     }
     if out.exists() {
         return Err(format!("{} exists: name a directory that does not", out.display()));
@@ -26,8 +25,8 @@ pub fn dist(out: &Path) -> Result<(), String> {
     let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.ok_or("`rustc --print sysroot` gave no answer")?.stdout).trim());
 
     progress::report("Copying the program and the node toolchain");
-    // On Windows the build staged the interpreter's and the C runtime's DLLs beside the program.
-    copy_files(&beside, out, |p| crate::interpreter_dll(p) || *p == goofi).map_err(io)?;
+    // The build placed the interpreter's library beside the program.
+    copy_files(&beside, out, |p| crate::interpreter_library(p) || *p == goofi).map_err(io)?;
     // The compiler and the libraries it loads: beside it on Windows, in `lib` elsewhere.
     let bin = dist.toolchain().join("bin");
     copy_files(&sysroot.join("bin"), &bin, |p| p.file_stem().is_some_and(|s| s == "rustc") || p.extension().is_some_and(|x| x == "dll")).map_err(io)?;

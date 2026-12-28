@@ -1,5 +1,5 @@
 name: Set up a goofi build
-description: The toolchains, the caches, `goofi-init`, ONE cargo build and the boot, the same on every runner.
+description: The toolchains, the caches, ONE cargo build and the boot, the same on every runner.
 inputs:
   targets:
     description: >
@@ -24,7 +24,7 @@ runs:
       with:
         node-version: '24'
 
-    # The frontend's packages, which `goofi-init` installs: a hit makes its `npm install` a check.
+    # The frontend's packages, which the build installs: a hit makes its `npm install` a check.
     # Keyed on the manifest: the lock is not in the repository, and a file that is absent hashes
     # to nothing, which is one key for ever.
     - uses: actions/cache@v4
@@ -32,7 +32,7 @@ runs:
         path: frontend/node_modules
         key: frontend-npm-${{ runner.os }}-${{ hashFiles('frontend/package.json') }}
 
-    # uv, for goofi-init. Its cache is the runtime's, so the action keeps none.
+    # uv, for the build's provision. Its cache is the runtime's, so the action keeps none.
     - uses: astral-sh/setup-uv@v7
       with:
         enable-cache: false
@@ -91,18 +91,20 @@ runs:
         restore-keys: |
           goofi-runtime-${{ runner.os }}-
 
-    # The goofi wheels, which goofi-init builds in release with LTO and reuses by content key.
+    # The goofi wheels, which the build makes in release with LTO and reuses by content key.
     - id: wheels
       uses: actions/cache/restore@v4
       with:
         path: target/wheels
         key: goofi-wheels-${{ runner.os }}-${{ hashFiles('backend/goofi-pymod/**', 'backend/goofi-supervisor/**', 'backend/goofi-core/**', 'backend/goofi-codec/**', 'backend/goofi-transport/**', 'Cargo.lock') }}
 
-    # goofi-init's own build is the one package-scoped cargo command: the Python it provisions is
-    # what goofi-runtime links, so nothing of the workspace builds before it.
-    - name: Provision (cargo run -p goofi-init)
+    # THE build of the job, which provisions what it builds against. Cargo's own warnings are
+    # not clippy's: both gates read this log.
+    - name: Build (cargo build --workspace ${{ inputs.targets }})
       shell: bash
-      run: cargo run -p goofi-init
+      run: |
+        cargo build --workspace ${{ inputs.targets }} 2>&1 | tee build.log
+        ! grep -n '^warning' build.log
 
     # Main alone saves: a branch reads main's caches, and its own would crowd them out of the
     # repository's 10 GB.
@@ -111,13 +113,6 @@ runs:
       with:
         path: target/wheels
         key: ${{ steps.wheels.outputs.cache-primary-key }}
-
-    # THE build of the job. Cargo's own warnings are not clippy's: both gates read this log.
-    - name: Build (cargo build --workspace ${{ inputs.targets }})
-      shell: bash
-      run: |
-        cargo build --workspace ${{ inputs.targets }} 2>&1 | tee build.log
-        ! grep -n '^warning' build.log
 
     # One boot fills the node build dir with the Python probes every test binary would otherwise
     # take, so the tests that follow start warm, however many run at once.

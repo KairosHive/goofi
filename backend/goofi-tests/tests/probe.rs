@@ -47,7 +47,7 @@ fn unavailable(file: &str, py: &str, tier: Isolation) -> (String, String) {
     }
 }
 
-/// A runtime venv's interpreter, where goofi-init made it.
+/// A runtime venv's interpreter, where the build made it.
 fn venv(dir: std::path::PathBuf) -> Option<String> {
     goofi_supervisor::layout::venv_python(&dir).map(|p| p.to_string_lossy().into_owned())
 }
@@ -64,7 +64,7 @@ fn gil_venv() -> Option<String> {
 fn test_python() -> String {
     let cands: Vec<String> = ft_venv().into_iter().chain(gil_venv()).collect();
     cands.iter().find(|c| answers(c, "import goofi")).cloned().unwrap_or_else(|| panic!(
-        "no python with `goofi` importable (tried {cands:?}). Run `cargo run -p goofi-init`, which provisions both venvs"
+        "no python with `goofi` importable (tried {cands:?})"
     ))
 }
 
@@ -73,14 +73,14 @@ fn ft_python() -> String {
     // Free-threaded builds are exactly the ones where sys._is_gil_enabled() is False.
     let ft = "import sys; sys.exit(0 if not sys._is_gil_enabled() else 1)";
     ft_venv().filter(|c| answers(c, ft)).unwrap_or_else(|| panic!(
-        "no free-threaded python found. Run `cargo run -p goofi-init`, which provisions both venvs"
+        "no free-threaded python found"
     ))
 }
 
 /// The GIL interpreter (the subprocess tier's host) — the runtime's `gil` venv.
 fn gil_python() -> String {
     gil_venv().filter(|p| answers(p, "import goofi")).unwrap_or_else(|| panic!(
-        "no GIL python with goofi importable. Run `cargo run -p goofi-init`, which provisions both venvs"
+        "no GIL python with goofi importable"
     ))
 }
 

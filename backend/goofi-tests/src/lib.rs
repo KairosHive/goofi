@@ -1063,7 +1063,7 @@ pub struct Tier {
 /// A python with BOTH goofi and numpy, or a PANIC naming the fix — these never skip. The probe
 /// strips the embedded interpreter's variables as the real child spawn does, so a host one cannot
 /// give a false negative.
-/// The venv location is goofi-init's — the one owner of the layout.
+/// The build of the suite provisions them (`goofi_init::build`).
 pub fn require_python() -> Tier {
     // A panicking test poisons the mutex; recover rather than cascade onto every sibling.
     let _lock = TIER.lock();
@@ -1071,9 +1071,9 @@ pub fn require_python() -> Tier {
         return Tier { py, _lock };
     }
     panic!(
-        "no python with goofi + numpy in {}. Run `cargo run -p goofi-init`, which creates the \
-         venvs and installs the goofi wheel into them.",
-        goofi_supervisor::layout::runtime().python_gil().display()
+        "no python with goofi + numpy in {}: {}",
+        goofi_supervisor::layout::runtime().python_gil().display(),
+        goofi_init::RUN_ME
     );
 }
 

@@ -1,6 +1,6 @@
 //! goofi's two Python interpreters: the pinned venvs uv makes (`Runtime::python_ft`,
-//! `python_gil`), the goofi wheel in each, and the bundles' packages. goofi-init provisions with these; the binary checks with
-//! them, and a distribution's binary provisions with them too.
+//! `python_gil`), the goofi wheel in each, and the bundles' packages. A checkout's build provisions
+//! with these; the binary checks with them, and a distribution's binary provisions with them too.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,6 +10,7 @@ use goofi_supervisor::{child, progress};
 use sha2::{Digest, Sha256};
 
 /// The free-threaded interpreter, in uv's spelling: the embedded one, and the in-process tier.
+/// `.cargo/pyo3.cfg` describes it to pyo3.
 pub const PYTHON_FT: &str = "3.14.6t";
 
 /// The GIL interpreter the subprocess tier runs on, for packages with no free-threaded wheel.

@@ -270,9 +270,9 @@ fn system_flags() -> &'static [&'static str] {
 }
 
 /// A child's environment without the knobs of an outer build: a cargo or rustc inside a build
-/// script must not inherit `OUT_DIR`, encoded rustflags or a target triple, only the jobserver,
-/// the home, and the machine's own fetch settings.
-fn clean(cmd: &mut Command) {
+/// script must not inherit `OUT_DIR`, encoded rustflags, a target triple or the build's pyo3
+/// description, only the jobserver, the home, and the machine's own fetch settings.
+pub fn clean(cmd: &mut Command) {
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
         let machine = matches!(&*k, "CARGO_HOME" | "CARGO_MAKEFLAGS")
@@ -280,7 +280,7 @@ fn clean(cmd: &mut Command) {
             || k.starts_with("CARGO_HTTP_")
             || k.starts_with("CARGO_REGISTRIES_");
         let outer = k.starts_with("CARGO_") && !machine;
-        if outer || matches!(&*k, "OUT_DIR" | "TARGET" | "HOST" | "PROFILE" | "OPT_LEVEL" | "DEBUG" | "NUM_JOBS" | "RUSTC" | "RUSTDOC" | "RUSTC_LINKER" | "RUSTC_WORKSPACE_WRAPPER" | "RUSTFLAGS" | "RUSTC_BOOTSTRAP") {
+        if outer || matches!(&*k, "OUT_DIR" | "TARGET" | "HOST" | "PROFILE" | "OPT_LEVEL" | "DEBUG" | "NUM_JOBS" | "RUSTC" | "RUSTDOC" | "RUSTC_LINKER" | "RUSTC_WORKSPACE_WRAPPER" | "RUSTFLAGS" | "RUSTC_BOOTSTRAP" | "PYO3_CONFIG_FILE") {
             cmd.env_remove(&*k);
         }
     }

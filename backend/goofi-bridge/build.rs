@@ -170,20 +170,15 @@ fn sync_frontend(frontend: &Path, started: SystemTime) {
         return;
     }
 
-    // Asked before npm runs: without it a fresh clone fails as `svelte-kit: not found`, exit 127.
-    assert!(
-        frontend.join("node_modules").is_dir(),
-        "the frontend's dependencies are not installed — {}",
-        goofi_init::RUN_ME
-    );
-
-    // The npm goofi-init installed with, as the layout names it.
+    // The install is the resolve step: no lockfile ships, and a manifest that changed is a
+    // source newer than the build.
     let npm = goofi_supervisor::layout::tool(goofi_supervisor::layout::Tool::Npm).display().to_string();
-    match goofi_supervisor::layout::command(goofi_supervisor::layout::Tool::Npm).args(["run", "build"]).current_dir(frontend).status() {
+    let run = |args: &[&str]| goofi_supervisor::layout::command(goofi_supervisor::layout::Tool::Npm).args(args).current_dir(frontend).status();
+    match run(&["install", "--no-fund", "--no-audit"]).and_then(|s| if s.success() { run(&["run", "build"]) } else { Ok(s) }) {
         // Built here, so dated as this run's product (see `main`), or every build after would
         // find the app newer than this run and run this script again.
         Ok(s) if s.success() => date_tree(&frontend.join("build"), started),
-        Ok(s) => panic!("`npm run build` failed in frontend/ ({s})"),
+        Ok(s) => panic!("`npm install` or `npm run build` failed in frontend/ ({s})"),
         Err(e) => panic!(
             "could not run `{npm}` ({e}) — it builds the SPA compiled into this binary. Install Node.js"
         ),

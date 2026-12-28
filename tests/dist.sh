@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The gate of a distribution (`goofi-init dist <dir>`): in a home of its own, on a PATH whose
+# The gate of a distribution (`goofi dist <dir>`): in a home of its own, on a PATH whose
 # build tools, uv, node, npm, git, pip and python are decoys, and under variables that name a
 # foreign Python and a foreign uv config, it starts three times, builds two Rust nodes the user
 # wrote and loads a Python node. It runs no decoy, reads no site-packages of the user, leaves
@@ -99,7 +99,7 @@ case "$(uname -s)" in
     Darwin) lib=$(HOME="$home" DYLD_PRINT_LIBRARIES=1 "$dist/goofi" help 2>&1 | grep libpython || true) ;;
     *) lib=$dist ;;
 esac
-if [ "${lib#*"$dist"/python/}" = "$lib" ] && [ "$lib" != "$dist" ]; then
+if [ "${lib#*"$dist"/}" = "$lib" ] && [ "$lib" != "$dist" ]; then
     echo "dist: the program loads an interpreter outside the distribution: $lib"
     exit 1
 fi

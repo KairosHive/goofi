@@ -6,7 +6,7 @@ with Smart App Control (SAC) on.
 
 Status. Two parts are in goofi (see `AGENTS.md`). The base of the node path: `goofi_build`
 compiles a Rust node to objects with one `rustc` call and links them in memory against one
-runtime library. The distribution: `goofi-init dist <dir>` writes one unsigned directory that
+runtime library. The distribution: `goofi dist <dir>` writes one unsigned directory that
 runs with no tool of the machine, and `tests/dist.sh` is its gate in CI on Linux x64, Windows
 x64 and macOS on Apple silicon. Everything else in this file is a decision of the study
 (2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its

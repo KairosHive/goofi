@@ -120,7 +120,7 @@ impl Library {
     /// What the probe of `path` decided, asked once per content and set of interpreters.
     fn probe(&self, path: &Path) -> Result<Arc<Introspection>, Failed> {
         let Some(python) = &self.python else {
-            return Err(("no Python interpreter provisioned — run `cargo run -p goofi-init`".into(), None));
+            return Err(("no Python interpreter provisioned".into(), None));
         };
         let Some(key) = probe::probe_key(path, &python.interpreters()) else {
             return Err((format!("{} cannot be read", path.display()), None));

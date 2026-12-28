@@ -3,7 +3,7 @@ name = "goofi-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# What a bare `cargo run` resolves to, not goofi-init or a fixture binary of the suite.
+# What a bare `cargo run` resolves to, not a fixture binary of the suite.
 default-run = "goofi"
 
 [[bin]]
@@ -28,12 +28,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal
 goofi-init = { path = "../goofi-init" }
 # The terminal width the human style lays out for.
 terminal_size = "0.4"
-
-# The build script asks goofi-init which interpreter cargo resolved, so the build demands exactly
-# what that command provides, and the layout where that interpreter's base install is.
-[build-dependencies]
-goofi-init = { path = "../goofi-init" }
-goofi-supervisor = { path = "../goofi-supervisor" }
 
 # One feature for Python node support, not one per tier: the free-threaded probe IS the router,
 # so without it there is nothing to decide between in-process and subprocess.

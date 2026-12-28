@@ -1,10 +1,12 @@
-//! `cargo run -p goofi-init`: what a development checkout needs that cargo cannot provide — the
-//! tools on PATH, the system libraries, the two Python interpreters with the goofi wheel built from
-//! source, the cargo config pointing pyo3 at one, the frontend's dependencies. No pyo3 here.
+//! What a development checkout needs that cargo cannot provide: the tools on PATH, the system
+//! libraries, the two Python interpreters with the goofi wheel built from source, and the
+//! frontend's dependencies. The build of goofi-pymod runs it ([`build`]), so every cargo command
+//! provisions what it builds against. No pyo3 here.
 
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "linux", windows))]
 use std::process::Command;
+use std::time::SystemTime;
 
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::progress;
@@ -12,46 +14,63 @@ use goofi_supervisor::progress;
 pub mod dist;
 pub mod python;
 pub mod screen;
-use python::{answers, query, run, uv};
+use python::{answers, run, uv};
 
-/// The interpreter this build links against, as cargo resolved it — `None` until [`init`] has run.
-/// Read from the ENVIRONMENT, which cargo has already expanded, not from the config file's text.
-pub fn interpreter() -> Option<PathBuf> {
-    std::env::var_os("PYO3_PYTHON").map(PathBuf::from).filter(|p| p.is_file())
-}
-
-/// A DLL of the interpreter's install that the program loads on Windows: the interpreter and the
-/// C runtime it carries. The build stages them beside the program, and a distribution holds them.
-pub fn interpreter_dll(path: &Path) -> bool {
+/// A library of the interpreter's install that a program of the build loads from beside itself:
+/// the interpreter and, on Windows, the C runtime it carries. The build places them there, and a
+/// distribution holds them. macOS has none: the program names its library by an absolute path.
+pub fn interpreter_library(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    name.ends_with(".dll") && (name.starts_with("python") || name.starts_with("vcruntime"))
+    (name.ends_with(".dll") && (name.starts_with("python") || name.starts_with("vcruntime"))) || (name.starts_with("libpython") && name.contains(".so."))
 }
 
-/// The instruction printed wherever readiness is demanded, so the wording exists once.
-pub const RUN_ME: &str = "run `cargo run -p goofi-init` first — it provisions the Python \
-                          interpreters in goofi's runtime and the frontend's dependencies \
-                          (needs `uv` and `npm` on PATH)";
+/// What to do where an environment is missing, so the wording exists once.
+pub const RUN_ME: &str = "build goofi again (`cargo build`): the build provisions the Python environments";
+
+/// The build script of the crate that links the interpreter: provision ([`init`]), tell the
+/// linker where the library is, and place it beside the programs of this build (in `profile`,
+/// the directory cargo writes them to), where the loader of Windows looks and where the rpath
+/// of `.cargo/config.toml` points on Linux.
+pub fn build(out_dir: &Path) -> Result<(), String> {
+    let started = SystemTime::now();
+    init()?;
+    let runtime = layout::runtime();
+    let base = layout::venv_prefix(&runtime.python_ft()).ok_or("the free-threaded environment names no install")?;
+    let lib = base.join(if cfg!(windows) { "libs" } else { "lib" });
+    println!("cargo:rustc-link-search=native={}", lib.display());
+    // OUT_DIR is under `<target>/<profile>/build`, at a depth that differs between cargo versions.
+    let profile = out_dir.ancestors().find(|dir| dir.ends_with("build")).and_then(Path::parent).ok_or("OUT_DIR is in no build directory")?;
+    for found in [&base, &lib].iter().flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten()).map(|e| e.path()).filter(|p| interpreter_library(p)) {
+        let placed = profile.join(found.file_name().unwrap_or_default());
+        let same = std::fs::metadata(&placed).ok().zip(std::fs::metadata(&found).ok()).is_some_and(|(a, b)| a.len() == b.len());
+        if !same {
+            let _ = std::fs::remove_file(&placed);
+            std::fs::hard_link(&found, &placed).or_else(|_| std::fs::copy(&found, &placed).map(drop)).map_err(|e| format!("{}: {e}", placed.display()))?;
+        }
+    }
+    // What a provision reads, and an environment that is gone. An environment made by this run
+    // is dated before it, or cargo would call this script stale at every build after.
+    let (shared, gil_only) = python::requirement_sets(&layout::bundle_dirs());
+    let made = [runtime.python_ft(), runtime.python_gil()].map(|venv| venv.join("pyvenv.cfg"));
+    for cfg in made.iter().filter(|cfg| std::fs::metadata(cfg).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
+        let _ = std::fs::File::options().write(true).open(cfg).and_then(|f| f.set_modified(started - std::time::Duration::from_secs(2)));
+    }
+    for watched in wheel_sources().iter().chain(&shared).chain(&gil_only).chain(&made).chain(&[layout::bundles()]) {
+        println!("cargo:rerun-if-changed={}", watched.display());
+    }
+    Ok(())
+}
 
 /// Provision everything, from nothing, idempotently.
 pub fn init() -> Result<(), String> {
-    let (root, runtime) = (&layout::checkout(), layout::runtime());
+    let runtime = layout::runtime();
     progress::report("Checking the tools goofi builds with");
     require_uv()?;
-
-    // Both tools asked for BEFORE either is used, so a long provision cannot stop for want of npm.
-    let frontend = root.join("frontend");
-    let needs_npm = frontend.join("package.json").is_file();
-    if needs_npm {
-        require_npm()?;
-    }
     require_audio_libs()?;
 
     progress::report("Checking goofi's Python interpreters");
     let ft = python::ensure_venv(&runtime.python_ft(), python::PYTHON_FT)?;
     let gil = python::ensure_venv(&runtime.python_gil(), python::PYTHON_GIL)?;
-
-    // The config BEFORE the wheels, so a failed wheel build still leaves a config a re-run can use.
-    write_config(&ft)?;
 
     // The bundles' packages every time, never gated on presence: a bundle added since the last
     // run names new ones, and uv answers a satisfied list in milliseconds.
@@ -64,22 +83,7 @@ pub fn init() -> Result<(), String> {
             python::install_packages(py, reqs)?;
         }
     }
-
-    // Run every time, never gated on `node_modules`: no lockfile ships, so `npm install` IS the
-    // resolve step and a presence check would sail past a new dependency.
-    if needs_npm {
-        progress::report("Installing the frontend's dependencies");
-        run(layout::command(Tool::Npm).args(["install", "--no-fund", "--no-audit"]).current_dir(&frontend), "install the frontend's dependencies")?;
-    }
     Ok(())
-}
-
-fn require_npm() -> Result<(), String> {
-    answers(layout::command(Tool::Npm).arg("--version")).then_some(()).ok_or_else(|| {
-        "goofi needs a working `npm` on PATH — the app is compiled into the binary, so building it \
-         is part of building goofi. Install Node.js from https://nodejs.org and re-run."
-            .to_string()
-    })
 }
 
 /// The system libraries cpal's Linux hosts link, each with the Debian package that carries it.
@@ -147,9 +151,10 @@ fn require_uv() -> Result<(), String> {
     })
 }
 
-/// What the wheel is built from, as one key: the pymod crate, the workspace crates it links and
-/// the lock, by content. A wheel built from these bytes is this wheel, whenever it was built.
-fn wheel_key() -> String {
+/// What the wheel is built from: the pymod crate, the workspace crates it links and the lock.
+/// Their content is the wheel's key: a wheel built from these bytes is this wheel, whenever it
+/// was built.
+fn wheel_sources() -> Vec<PathBuf> {
     let root = layout::checkout();
     let mut sources: Vec<PathBuf> = [
         "backend/goofi-pymod",
@@ -162,7 +167,7 @@ fn wheel_key() -> String {
     .map(|d| root.join(d))
     .collect();
     sources.push(root.join("Cargo.lock"));
-    python::tree_digest(env!("CARGO_PKG_VERSION"), &sources)
+    sources
 }
 
 /// The wheel for THIS interpreter: the one under `target/wheels/<label>` when it was built from
@@ -170,7 +175,7 @@ fn wheel_key() -> String {
 fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
     let root = layout::checkout();
     let out = root.join("target").join("wheels").join(label);
-    let key = wheel_key();
+    let key = python::tree_digest(env!("CARGO_PKG_VERSION"), &wheel_sources());
     let stamp = out.join("built-from");
     let held = std::fs::read_to_string(&stamp).is_ok_and(|k| k == key)
         && std::fs::read_dir(&out).is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "whl"))));
@@ -182,55 +187,16 @@ fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
     // Emptied first, so the wheel just built is the only file in it.
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| format!("wheel output directory: {e}"))?;
-    run(
-        uv(["tool", "run", "maturin", "build", "--release", "-i"])
-            .arg(py)
-            .arg("-o")
-            .arg(&out)
-            .arg("-m")
-            .arg(root.join("backend").join("goofi-pymod").join("Cargo.toml"))
-            // Run from OUTSIDE the repo, or maturin's nested cargo picks `.cargo/config.toml` up
-            // and builds against the free-threaded interpreter's home. Hence the absolute paths.
-            .current_dir(std::env::temp_dir()),
-        "build the goofi wheel",
-    )?;
+    let mut maturin = uv(["tool", "run", "maturin", "build", "--release", "-i"]);
+    maturin.arg(py).arg("-o").arg(&out).arg("-m").arg(root.join("backend").join("goofi-pymod").join("Cargo.toml"));
+    // A build of its own: this runs inside the build of the program, whose cargo holds the
+    // target directory, and whose pyo3 description is not this interpreter's. Run from OUTSIDE
+    // the repo, where no `.cargo/config.toml` gives that description again.
+    goofi_build::clean(&mut maturin);
+    maturin.arg("--target-dir").arg(layout::runtime().build().join("target")).current_dir(std::env::temp_dir());
+    run(&mut maturin, "build the goofi wheel")?;
     std::fs::write(&stamp, key).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(out)
-}
-
-/// Point pyo3 at the free-threaded venv, for every cargo command from here on. The link step is
-/// all this serves: goofi finds its interpreter and its home from the layout at run time.
-fn write_config(ft: &Path) -> Result<(), String> {
-    let root = layout::checkout();
-    // `-Wl,-rpath` is a GNU/Clang flag `link.exe` rejects, so this is keyed on the TARGET's linker
-    // rather than on the reported libdir: a Windows CPython reports one and cannot use it.
-    let host = host_triple()?;
-    let rpath = query(ft, "import sysconfig;print(sysconfig.get_config_var('LIBDIR'))")
-        .filter(|d| d != "None" && !host.ends_with("windows-msvc"))
-        .map(|libdir| {
-            // First where a distribution holds this install (`layout::Dist::python`): a
-            // development build has no such directory, and takes the second. Not on macOS,
-            // where the library is linked by an absolute name (`dist` renames it).
-            let install = Path::new(&libdir).canonicalize().ok().and_then(|lib| Some(lib.parent()?.file_name()?.to_string_lossy().into_owned()));
-            let held = install.filter(|_| !host.contains("apple")).map(|install| format!("$ORIGIN/python/{install}/lib"));
-            // Debug-quoted: a raw Windows libdir makes `\U` an invalid TOML escape.
-            let flags: Vec<String> = held.into_iter().chain([libdir]).map(|dir| format!("\"-C\", {:?}", format!("link-arg=-Wl,-rpath,{dir}"))).collect();
-            format!("\n[target.{host}]\nrustflags = [{}]\n", flags.join(", "))
-        })
-        .unwrap_or_default();
-    let contents = format!(
-        "# Generated by `cargo run -p goofi-init` — machine-specific, gitignored, never committed.\n\
-         # Points pyo3 at the free-threaded interpreter in goofi's runtime so cargo needs no env\n\
-         # vars. Delete this file and re-run goofi-init to reprovision.\n\
-         [env]\n\
-         PYO3_PYTHON = {ft:?}\n\
-         {rpath}",
-    );
-    let config = root.join(".cargo").join("config.toml");
-    if let Some(parent) = config.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(&config, contents).map_err(|e| format!("{}: {e}", config.display()))
 }
 
 /// The triple cargo will build for, asked of `rustc` rather than assumed.

@@ -5,9 +5,6 @@ node_modules/
 __pycache__/
 *.py[cod]
 
-# Written by goofi-init for this machine.
-.cargo/config.toml
-
 # A plugin's lock is made where it is installed; a test fixture holds its own.
 uv.lock
 !backend/goofi-tests/fixtures/plugins/**/uv.lock

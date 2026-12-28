@@ -47,18 +47,18 @@ You need [rustup](https://rustup.rs), [Node.js](https://nodejs.org) and
 ```bash
 git clone https://github.com/KairosHive/goofi.git
 cd goofi
-./run.sh
+cargo run
 ```
 
-`run.sh` runs in bash on Linux and macOS and in Git Bash on Windows. It runs
-`cargo run -p goofi-init` (Python environments and frontend dependencies), then `cargo run`,
-which builds goofi, starts the server and prints the URL.
+`cargo run` is the one command, in any shell. The build provisions what it needs (the Python
+environments and the frontend's dependencies), so the first one is long. Then goofi starts
+and prints the URL.
 
 Open the printed URL (the default is <http://127.0.0.1:8000>). Arguments go to goofi. To start
 with an example:
 
 ```bash
-./run.sh --load examples/psd-topomap.gfi
+cargo run -- --load examples/psd-topomap.gfi
 ```
 
 The [documentation](https://goofi.kairos-hive.org/docs/) has the full install guide.
@@ -71,7 +71,7 @@ Rust nodes built, the Rust compiler for your nodes, uv and both Python interpret
 from a checkout:
 
 ```bash
-cargo build --release && cargo run --release -p goofi-init -- dist target/dist
+cargo run --release -- dist target/dist
 ```
 
 Copy `target/dist` to a machine with the same system and start its `goofi`. The first

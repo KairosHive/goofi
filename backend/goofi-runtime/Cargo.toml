@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-# The in-process Python tier, which LINKS libpython: `cargo run -p goofi-init` provisions it.
+# The in-process Python tier, which LINKS libpython: the build of goofi-pymod provisions it.
 embed = ["dep:pyo3", "dep:goofi_pymod"]
 
 [dependencies]
