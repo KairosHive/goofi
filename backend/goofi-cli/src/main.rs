@@ -5,10 +5,14 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use goofi_bridge::{serve_app, Config, SPA};
+use goofi_build::python;
 use goofi_cli::{exposure_warning, parse_args, Cli, DEFAULT_PORT, USAGE};
 use goofi_supervisor::layout;
-use goofi_init::screen::{say, Screen};
 use goofi_supervisor::progress::report;
+use screen::{say, Screen};
+
+mod dist;
+mod screen;
 
 fn main() {
     // Bare or flag-first argv serves, as `cargo run` needs; a bare WORD is a command for a running
@@ -83,7 +87,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     let shutdown = watch_shutdown();
     goofi_supervisor::process::fine_timer();
     let screen = Screen::begin();
-    goofi_init::screen::banner(goofi_init::screen::Color::Cyan, concat!("v", env!("CARGO_PKG_VERSION")));
+    screen::banner(screen::Color::Cyan, concat!("v", env!("CARGO_PKG_VERSION")));
     report("Checking the Python environment");
     let python = match default_subproc_python() {
         Ok(p) => p,
@@ -151,7 +155,7 @@ fn style() -> goofi_bridge::text::Style {
         Some("compact") => false,
         _ => terminal,
     };
-    let color = human && goofi_init::screen::colored();
+    let color = human && screen::colored();
     let width = terminal_size::terminal_size()
         .map(|(w, _)| w.0 as usize)
         .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
@@ -185,7 +189,7 @@ fn forward(lines: &[String], json: bool) -> i32 {
                     }
                     // A human's text as this terminal shows it; NPY bytes and compact text verbatim.
                     false if style.human && e["result"].get("npy_b64").is_none() => {
-                        goofi_init::screen::fit(&String::from_utf8_lossy(&goofi_cli::client::rendered(e))).into_owned().into_bytes()
+                        screen::fit(&String::from_utf8_lossy(&goofi_cli::client::rendered(e))).into_owned().into_bytes()
                     }
                     false => goofi_cli::client::rendered(e),
                 };
@@ -324,7 +328,7 @@ fn print_sessions(json: bool) -> i32 {
         .map(|s| vec![s.id.clone(), s.url.clone(), if current(s) { "← GOOFI_SESSION".to_string() } else { String::new() }])
         .collect();
     match style.human {
-        true => println!("{}", goofi_init::screen::fit(&goofi_bridge::text::table(&table, 0, &style, |_, j| (j == 0).then_some(goofi_bridge::text::Role::Name)))),
+        true => println!("{}", screen::fit(&goofi_bridge::text::table(&table, 0, &style, |_, j| (j == 0).then_some(goofi_bridge::text::Role::Name)))),
         false => table.iter().for_each(|r| println!("{}", r.iter().filter(|c| !c.is_empty()).cloned().collect::<Vec<_>>().join("  "))),
     }
     0
@@ -343,8 +347,8 @@ fn help_main(rest: &[String]) -> i32 {
         let words: Vec<String> = std::iter::once("help".to_string()).chain(rest.clone()).collect();
         match goofi_bridge::phrase::help(&goofi_bridge::ops::table(goofi_bridge::Mode::default()), &words) {
             Some(h) => {
-                println!("{}", goofi_init::screen::fit("no running server — the built-in index answers; `goofi` starts one."));
-                println!("{}", goofi_init::screen::fit(&goofi_bridge::phrase::render(&h, &style)));
+                println!("{}", screen::fit("no running server — the built-in index answers; `goofi` starts one."));
+                println!("{}", screen::fit(&goofi_bridge::phrase::render(&h, &style)));
                 return 0;
             }
             None => {
@@ -358,7 +362,7 @@ fn help_main(rest: &[String]) -> i32 {
     match goofi_cli::client::exec(&live.url, &[shell_words::join(words)], style) {
         Ok(entries) => {
             for e in &entries {
-                println!("{}", goofi_init::screen::fit(e["text"].as_str().unwrap_or_default()));
+                println!("{}", screen::fit(e["text"].as_str().unwrap_or_default()));
             }
             0
         }
@@ -373,7 +377,7 @@ fn help_main(rest: &[String]) -> i32 {
 fn dist_main(args: &[String]) -> i32 {
     let screen = Screen::begin();
     let done = match args {
-        [out] => goofi_init::dist::dist(out.as_ref()),
+        [out] => dist::dist(out.as_ref()),
         _ => Err("usage: goofi dist <dir>".to_string()),
     };
     match &done {
@@ -388,12 +392,12 @@ fn dist_main(args: &[String]) -> i32 {
 fn default_subproc_python() -> Result<String, String> {
     let runtime = layout::runtime();
     if let Some(dist) = layout::dist() {
-        goofi_init::python::provision(&dist)?;
+        python::provision(&dist)?;
     }
     let venv = runtime.python_gil();
     layout::venv_python(&venv)
         .map(|p| p.display().to_string())
-        .ok_or_else(|| format!("no interpreter in {} — {}", venv.display(), goofi_init::RUN_ME))
+        .ok_or_else(|| format!("no interpreter in {} — {}", venv.display(), python::REBUILD))
 }
 
 /// Everything the process does once it holds a session, returning its exit code:
@@ -488,7 +492,7 @@ async fn run(
                     screen.ready("goofi is ready");
                 }
                 say("");
-                goofi_init::screen::url(&url);
+                screen::url(&url);
                 if mcp {
                     say(&format!("    MCP endpoint → {url}/mcp"));
                 }
@@ -507,19 +511,19 @@ async fn run(
                 }
                 facts.push("Ctrl+C to stop".to_string());
                 for fact in facts {
-                    say(&format!("    {}", goofi_init::screen::dim(&fact)));
+                    say(&format!("    {}", screen::dim(&fact)));
                 }
                 say("");
                 // Last, so it is the line still on screen.
                 if let Some(warning) = exposure_warning(&bind) {
-                    say(&goofi_init::screen::warn(&warning));
+                    say(&screen::warn(&warning));
                 }
                 // The stop is here, not in `serve_app`, whose other callers serve forever.
                 tokio::select! {
                     served = serve_app(listener, state.clone(), spa, debug) => match served {
                         Ok(()) => 0,
                         Err(e) => {
-                            say(&goofi_init::screen::warn(&format!("  server error: {e}")));
+                            say(&screen::warn(&format!("  server error: {e}")));
                             1
                         }
                     },
@@ -529,13 +533,13 @@ async fn run(
         }
     };
     drop(screen);
-    say(&format!("  {} Stopping engines {}", goofi_init::screen::dim("⋯"), goofi_init::screen::dim("· press Ctrl+C again to force exit")));
+    say(&format!("  {} Stopping engines {}", screen::dim("⋯"), screen::dim("· press Ctrl+C again to force exit")));
     if state.recorder.running() {
-        say(&format!("  {} Draining recording {}", goofi_init::screen::dim("⋯"), goofi_init::screen::dim("· waiting for queued frames to reach disk")));
+        say(&format!("  {} Draining recording {}", screen::dim("⋯"), screen::dim("· waiting for queued frames to reach disk")));
     }
     // The manager releases what it holds, in its one order; the window loop is the process's.
     drop(manager);
-    say(&format!("  {} Stopped", goofi_init::screen::mark(true)));
+    say(&format!("  {} Stopped", screen::mark(true)));
     code
 }
 
@@ -643,7 +647,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         say(&format!("    {why}: the nodes that need them are unavailable"));
         Ok(())
     };
-    let (shared, gil_only) = goofi_init::python::requirement_sets(dirs);
+    let (shared, gil_only) = python::requirement_sets(dirs);
     if gil_only.is_empty() {
         return Ok(());
     }
@@ -657,9 +661,9 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         if reqs.is_empty() {
             continue;
         }
-        let py = py.ok_or_else(|| format!("missing Python environment; {}", goofi_init::RUN_ME))?;
+        let py = py.ok_or_else(|| format!("missing Python environment; {}", python::REBUILD))?;
         let shown = py.strip_prefix(runtime.root()).unwrap_or(&py).display().to_string();
-        match goofi_init::python::missing_packages(&py, reqs) {
+        match python::missing_packages(&py, reqs) {
             Ok(missing) if missing.is_empty() => {}
             Ok(missing) => {
                 say(&format!("    {shown} lacks {}", missing.join(", ")));
@@ -679,7 +683,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         return without("required Python packages are missing".into(), ": start goofi at a terminal to approve the install");
     }
     let mut answer = String::new();
-    goofi_init::screen::suspend(|| {
+    screen::suspend(|| {
         let _ = goofi_supervisor::log::terminal_line("    Install missing packages now? [y/N]");
         std::io::stdin().read_line(&mut answer)
     })
@@ -688,7 +692,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         return without("required Python packages were not installed".into(), "");
     }
     for (py, reqs) in lacking {
-        goofi_init::python::install_packages(&py, &reqs).or_else(|e| without(e, ""))?;
+        python::install_packages(&py, &reqs).or_else(|e| without(e, ""))?;
     }
     Ok(())
 }

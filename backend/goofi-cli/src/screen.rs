@@ -1,4 +1,4 @@
-//! The terminal screen goofi's binaries draw: the banner, a spinner per step that becomes a `✓`
+//! The terminal screen goofi draws: the banner, a spinner per step that becomes a `✓`
 //! or `✗` line, a bar per folder being scanned, and the outcome. The one sink of [`progress`].
 //! Drawn on the terminal the log capture saved: live and in color only where it reads ANSI
 //! escapes, in Unicode only where the locale or the terminal draws it, else folded to ASCII.

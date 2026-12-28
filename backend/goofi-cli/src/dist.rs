@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use goofi_build::provision::{ensure_wheel, interpreter_library};
+use goofi_build::python::{self, query, run};
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::progress;
-
-use crate::python::{query, run};
 
 /// Write the distribution to `out`, which must not exist.
 pub fn dist(out: &Path) -> Result<(), String> {
@@ -26,13 +26,13 @@ pub fn dist(out: &Path) -> Result<(), String> {
 
     progress::report("Copying the program and the node toolchain");
     // The build placed the interpreter's library beside the program.
-    copy_files(&beside, out, |p| crate::interpreter_library(p) || *p == goofi).map_err(io)?;
+    copy_files(&beside, out, |p| interpreter_library(p) || *p == goofi).map_err(io)?;
     // The compiler and the libraries it loads: beside it on Windows, in `lib` elsewhere.
     let bin = dist.toolchain().join("bin");
     copy_files(&sysroot.join("bin"), &bin, |p| p.file_stem().is_some_and(|s| s == "rustc") || p.extension().is_some_and(|x| x == "dll")).map_err(io)?;
     let compiler = |p: &PathBuf| ["librustc_driver", "libLLVM", "libstd-"].iter().any(|lib| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(lib)));
     copy_files(&sysroot.join("lib"), &dist.toolchain().join("lib"), compiler).map_err(io)?;
-    let std = Path::new("lib").join("rustlib").join(crate::host_triple()?).join("lib");
+    let std = Path::new("lib").join("rustlib").join(host_triple()?).join("lib");
     copy_tree(&sysroot.join(&std), &dist.toolchain().join(&std)).map_err(io)?;
     std::fs::copy(&uv, bin.join(uv.file_name().unwrap_or_default())).map_err(io)?;
 
@@ -54,8 +54,8 @@ pub fn dist(out: &Path) -> Result<(), String> {
         copy_tree(&objects, &dist.build().join(objects.strip_prefix(&base).unwrap_or(&objects))).map_err(io)?;
     }
     for (label, venv) in [("ft", runtime.python_ft()), ("gil", runtime.python_gil())] {
-        let py = layout::venv_python(&venv).ok_or(crate::RUN_ME)?;
-        let named = layout::venv_prefix(&venv).ok_or(crate::RUN_ME)?;
+        let py = layout::venv_python(&venv).ok_or(python::REBUILD)?;
+        let named = layout::venv_prefix(&venv).ok_or(python::REBUILD)?;
         let install = named.canonicalize().map_err(|e| format!("{}: {e}", named.display()))?;
         let copied = dist.python().join(install.file_name().unwrap_or_default());
         copy_tree(&install, &copied).map_err(io)?;
@@ -72,13 +72,22 @@ pub fn dist(out: &Path) -> Result<(), String> {
             run(rename.arg(out.join("goofi")), "name the distribution's interpreter library")?;
         }
         // The wheel and what it needs, as wheels, fetched by the pip of the install itself.
-        let wheel = crate::python::wheel_in(&crate::ensure_wheel(label, &py)?)?;
+        let wheel = python::wheel_in(&ensure_wheel(label, &py)?)?;
         let base = query(&py, "import sys;print(sys._base_executable)").ok_or("the interpreter names no base")?;
         progress::report(format!("Fetching the wheels of {label}"));
         let mut pip = Command::new(base);
         run(pip.args(["-m", "pip", "--isolated", "--no-cache-dir", "download", "--only-binary=:all:", "--dest"]).arg(dist.wheels(label)).arg(wheel), "fetch the wheels")?;
     }
     Ok(())
+}
+
+/// The triple of this system's toolchain, asked of `rustc`.
+fn host_triple() -> Result<String, String> {
+    let out = layout::command(Tool::Rustc).arg("-vV").output().map_err(|e| format!("run rustc: {e}"))?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+        .ok_or_else(|| "`rustc -vV` reported no host triple".to_string())
 }
 
 /// Copy the files of `from` that `keep` names into `to`: no directory below it.

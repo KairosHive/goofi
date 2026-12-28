@@ -1,9 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    # What makes the rest buildable: the build of goofi-pymod runs it, and it provisions the
-    # interpreters pyo3 links against. It links no Python itself.
-    "backend/goofi-init",
     "backend/goofi-supervisor",
     "backend/goofi-core",
     "backend/goofi-sdk",

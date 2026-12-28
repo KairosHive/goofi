@@ -138,7 +138,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   goofi keeps files in two places, the home and the distribution or checkout, and the patch
   workspace and the session in the temporary directory.
   Nothing else reads a path or tool from the environment. A checkout's cargo build provisions
-  the runtime (`goofi_init::build`, the build script of `goofi-pymod`): pyo3 compiles from the
+  the runtime (`goofi_build::provision`, the build script of `goofi-pymod`): pyo3 compiles from the
   committed `.cargo/pyo3.cfg`, so no step comes before `cargo run`. A start of the program is the one sweep (`session::sweep_runtime`), before
   it reads a cache: every cache of the runtime is `<kind>/<entry>` and its reader dates the entry
   it reads. A distribution keeps what its last run used and no more; a checkout keeps a cache

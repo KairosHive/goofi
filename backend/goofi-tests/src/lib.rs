@@ -1063,7 +1063,7 @@ pub struct Tier {
 /// A python with BOTH goofi and numpy, or a PANIC naming the fix — these never skip. The probe
 /// strips the embedded interpreter's variables as the real child spawn does, so a host one cannot
 /// give a false negative.
-/// The build of the suite provisions them (`goofi_init::build`).
+/// The build of the suite provisions them (`goofi_build::provision`).
 pub fn require_python() -> Tier {
     // A panicking test poisons the mutex; recover rather than cascade onto every sibling.
     let _lock = TIER.lock();
@@ -1073,7 +1073,7 @@ pub fn require_python() -> Tier {
     panic!(
         "no python with goofi + numpy in {}: {}",
         goofi_supervisor::layout::runtime().python_gil().display(),
-        goofi_init::RUN_ME
+        goofi_build::python::REBUILD
     );
 }
 

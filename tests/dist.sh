@@ -10,10 +10,10 @@ set -euo pipefail
 dist=$(cd "$1" && pwd -P)
 home=$(mktemp -d)
 # A decoy records its call and fails. Windows starts no script by a bare name: there the tools
-# are only absent.
+# are only absent. The distribution is on PATH, where the one program in it is `goofi`.
 case "$(uname -s)" in
-    Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
-    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows ;;
+    Darwin | Linux) path=$home/decoy:/usr/bin:/bin:$dist ;;
+    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows:$dist ;;
 esac
 trap 'rm -rf "$home"' EXIT
 
@@ -73,10 +73,11 @@ if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/
     echo "dist: goofi did not start twice, or made its environments again at the second start"
     exit 1
 fi
-# The third start builds nothing, and its caches hold what the run before it used and no more:
+# The third start is by the program's name, through PATH. It builds nothing, and its caches hold
+# what the run before it used and no more:
 # every memo of the first run, the build of the node that stayed and the second build of the
 # node that changed. The sweep is for a goofi alone: no other runs on this machine.
-if ! boot "$dist/goofi" || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
+if ! boot goofi || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
     cat "$home/.goofi/boot.log"
     echo "dist: the third start built a node, or the caches do not hold what the last run used: $probes memos, $(memos) of them kept; $(caches out) node builds. Does another goofi run?"
     exit 1

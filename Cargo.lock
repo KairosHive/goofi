@@ -944,7 +944,6 @@ dependencies = [
  "goofi-core",
  "goofi-graph",
  "goofi-graphics",
- "goofi-init",
  "goofi-record",
  "goofi-runtime",
  "goofi-sdk",
@@ -981,14 +980,16 @@ name = "goofi-cli"
 version = "3.0.0"
 dependencies = [
  "base64",
+ "console",
  "goofi-audio",
  "goofi-bridge",
+ "goofi-build",
  "goofi-core",
- "goofi-init",
  "goofi-runtime",
  "goofi-supervisor",
  "goofi-transport",
  "goofi-window",
+ "indicatif",
  "serde_json",
  "shell-words",
  "terminal_size",
@@ -1058,24 +1059,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "goofi-init"
-version = "3.0.0"
-dependencies = [
- "console",
- "goofi-build",
- "goofi-supervisor",
- "indicatif",
- "sha2",
-]
-
-[[package]]
 name = "goofi-pymod"
 version = "3.0.0"
 dependencies = [
  "goofi-agent",
+ "goofi-build",
  "goofi-codec",
  "goofi-core",
- "goofi-init",
  "goofi-supervisor",
  "goofi-transport",
  "pyo3",
@@ -1171,7 +1161,6 @@ dependencies = [
  "goofi-codec",
  "goofi-core",
  "goofi-graph",
- "goofi-init",
  "goofi-record",
  "goofi-runtime",
  "goofi-sdk",

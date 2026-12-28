@@ -1,20 +1,16 @@
 //! What a development checkout needs that cargo cannot provide: the tools on PATH, the system
 //! libraries, and the two Python interpreters with the goofi wheel built from source. The build
 //! of goofi-pymod runs it ([`build`]), so every cargo command provisions what it builds against.
-//! No pyo3 here.
 
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "linux", windows))]
 use std::process::Command;
 use std::time::SystemTime;
 
-use goofi_supervisor::layout::{self, Tool};
+use goofi_supervisor::layout;
 use goofi_supervisor::progress;
 
-pub mod dist;
-pub mod python;
-pub mod screen;
-use python::{answers, run, uv};
+use crate::python::{self, answers, run, uv};
 
 /// A library of the interpreter's install that a program of the build loads from beside itself:
 /// the interpreter and, on Windows, the C runtime it carries. The build places them there, and a
@@ -24,10 +20,7 @@ pub fn interpreter_library(path: &Path) -> bool {
     (name.ends_with(".dll") && (name.starts_with("python") || name.starts_with("vcruntime"))) || (name.starts_with("libpython") && name.contains(".so."))
 }
 
-/// What to do where an environment is missing, so the wording exists once.
-pub const RUN_ME: &str = "build goofi again (`cargo build`): the build provisions the Python environments";
-
-/// The build script of the crate that links the interpreter: provision ([`init`]), tell the
+/// The build script of the crate that links the interpreter: make the environments ([`environments`]), tell the
 /// linker where the library is, and place it beside the programs of this build (the
 /// directories cargo writes them to), where the loader of Windows looks and where the rpath of
 /// `.cargo/config.toml` points on Linux.
@@ -39,7 +32,7 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
     // One provision at a time: cargo commands with different target directories share a runtime.
     let lock = std::fs::create_dir_all(runtime.root()).and_then(|()| std::fs::File::create(runtime.root().join(".provision")));
     let _held = lock.and_then(|file| file.lock().map(|()| file)).map_err(|e| format!("{}: {e}", runtime.root().display()))?;
-    init()?;
+    environments()?;
     let base = layout::venv_prefix(&runtime.python_ft()).ok_or("the free-threaded environment names no install")?;
     let lib = base.join(if cfg!(windows) { "libs" } else { "lib" });
     println!("cargo:rustc-link-search=native={}", lib.display());
@@ -73,8 +66,9 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Provision everything, from nothing, idempotently.
-fn init() -> Result<(), String> {
+/// The tools checked, the two environments, the wheel in each and the bundles' packages: from
+/// nothing, and again with no effect.
+fn environments() -> Result<(), String> {
     let runtime = layout::runtime();
     progress::report("Checking the tools goofi builds with");
     require_uv()?;
@@ -185,10 +179,10 @@ fn wheel_sources() -> Vec<PathBuf> {
 
 /// The wheel for THIS interpreter: the one under `target/wheels/<label>` when it was built from
 /// these very sources, else built now. Answers its directory.
-fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
+pub fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
     let root = layout::checkout();
     let out = root.join("target").join("wheels").join(label);
-    let key = python::tree_digest(env!("CARGO_PKG_VERSION"), &wheel_sources());
+    let key = tree_key(&wheel_sources());
     let stamp = out.join("built-from");
     let held = std::fs::read_to_string(&stamp).is_ok_and(|k| k == key)
         && std::fs::read_dir(&out).is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "whl"))));
@@ -205,18 +199,31 @@ fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
     // A build of its own: this runs inside the build of the program, whose cargo holds the
     // target directory, and whose pyo3 description is not this interpreter's. Run from OUTSIDE
     // the repo, where no `.cargo/config.toml` gives that description again.
-    goofi_build::clean(&mut maturin);
+    crate::clean(&mut maturin);
     maturin.arg("--target-dir").arg(layout::runtime().build().join("target")).current_dir(std::env::temp_dir());
     run(&mut maturin, "build the goofi wheel")?;
     std::fs::write(&stamp, key).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(out)
 }
 
-/// The triple cargo will build for, asked of `rustc` rather than assumed.
-fn host_triple() -> Result<String, String> {
-    let out = layout::command(Tool::Rustc).arg("-vV").output().map_err(|e| format!("run rustc: {e}"))?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
-        .ok_or_else(|| "`rustc -vV` reported no host triple".to_string())
+/// One key over every file under `roots`, each by its path within its root and its bytes, in
+/// path order: an artifact built from them is found again by content, not by date.
+fn tree_key(roots: &[PathBuf]) -> String {
+    fn files(path: &Path, out: &mut Vec<PathBuf>) {
+        match std::fs::read_dir(path) {
+            Ok(entries) => entries.flatten().for_each(|entry| files(&entry.path(), out)),
+            Err(_) => out.push(path.to_path_buf()),
+        }
+    }
+    let mut parts = vec![crate::VERSION.as_bytes().to_vec()];
+    for root in roots {
+        let mut found = Vec::new();
+        files(root, &mut found);
+        found.sort();
+        for path in found {
+            parts.push(path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/").into_bytes());
+            parts.push(std::fs::read(&path).unwrap_or_default());
+        }
+    }
+    crate::digest(parts.iter().map(Vec::as_slice))
 }

@@ -74,7 +74,8 @@ from a checkout:
 cargo run --release -- dist target/dist
 ```
 
-Copy `target/dist` to a machine with the same system and start its `goofi`. The first
+Copy `target/dist` to a machine with the same system and start its `goofi`, by its path or by
+name with the directory on PATH: it is the one program there. The first
 start makes the Python environments in that directory, with no network. Python packages of the
 node bundles come from the network, after you approve in the terminal; without them goofi
 starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a

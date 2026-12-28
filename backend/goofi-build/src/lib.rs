@@ -20,6 +20,8 @@ use goofi_supervisor::sync::Mutex;
 use sha2::{Digest, Sha256};
 
 mod objload;
+pub mod provision;
+pub mod python;
 
 /// The goofi version every build is keyed by.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -272,7 +274,7 @@ fn system_flags() -> &'static [&'static str] {
 /// A child's environment without the knobs of an outer build: a cargo or rustc inside a build
 /// script must not inherit `OUT_DIR`, encoded rustflags, a target triple or the build's pyo3
 /// description, only the jobserver, the home, and the machine's own fetch settings.
-pub fn clean(cmd: &mut Command) {
+fn clean(cmd: &mut Command) {
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy();
         let machine = matches!(&*k, "CARGO_HOME" | "CARGO_MAKEFLAGS")

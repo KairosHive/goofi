@@ -696,7 +696,7 @@ impl Package {
             let key = goofi_build::digest([project.as_slice(), lock.as_slice(), identity.as_bytes()]);
             let env = build.join("plugin-envs").join(format!("{}-{key}", self.manifest.id));
             goofi_supervisor::session::used(&env);
-            run(goofi_init::python::uv(["sync", "--locked", "--no-install-project", "--python"])
+            run(goofi_build::python::uv(["sync", "--locked", "--no-install-project", "--python"])
                 .arg(python)
                 .env("UV_PROJECT_ENVIRONMENT", &env)
                 .current_dir(&self.root))?;

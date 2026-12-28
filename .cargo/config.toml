@@ -1,4 +1,4 @@
-# pyo3 builds from this description of goofi's embedded interpreter (`goofi_init::python::PYTHON_FT`),
+# pyo3 builds from this description of goofi's embedded interpreter (`goofi_build::python::PYTHON_FT`),
 # not from an interpreter: a clone compiles before one exists, and the build of goofi-pymod
 # provides it before the first link.
 [env]

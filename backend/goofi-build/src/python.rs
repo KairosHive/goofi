@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::{child, progress};
-use sha2::{Digest, Sha256};
+
+/// What to do where an environment is missing, so the wording exists once.
+pub const REBUILD: &str = "build goofi again (`cargo build`): the build provisions the Python environments";
 
 /// The free-threaded interpreter, in uv's spelling: the embedded one, and the in-process tier.
 /// `.cargo/pyo3.cfg` describes it to pyo3.
@@ -175,37 +177,4 @@ pub fn missing_packages(py: &Path, reqs: &[PathBuf]) -> Result<Vec<String>, Stri
 /// Install `reqs` into `py`.
 pub fn install_packages(py: &Path, reqs: &[PathBuf]) -> Result<(), String> {
     run(&mut pip_install(py, reqs, false)?, &format!("install {}", names(reqs)))
-}
-
-/// One digest over `salt` and every file under `roots`, each by its path relative to its root and
-/// its bytes, in path order: an artifact built from them is found again by content, not by date.
-pub fn tree_digest(salt: &str, roots: &[PathBuf]) -> String {
-    fn files(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                files(&path, out);
-            } else {
-                out.push(path);
-            }
-        }
-    }
-    let mut hash = Sha256::new();
-    hash.update(salt.as_bytes());
-    for root in roots {
-        let mut found = Vec::new();
-        if root.is_dir() {
-            files(root, &mut found);
-        } else {
-            found.push(root.clone());
-        }
-        found.sort();
-        for path in found {
-            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
-            hash.update(rel.as_bytes());
-            hash.update(std::fs::read(&path).unwrap_or_default());
-        }
-    }
-    format!("{:x}", hash.finalize())
 }
