@@ -695,11 +695,11 @@ impl Package {
             // A cache entry of its own, beside the plugin's: one that moved on goes with the sweep.
             let key = goofi_build::digest([project.as_slice(), lock.as_slice(), identity.as_bytes()]);
             let env = build.join("plugin-envs").join(format!("{}-{key}", self.manifest.id));
+            goofi_supervisor::session::used(&env);
             run(goofi_init::python::uv(["sync", "--locked", "--no-install-project", "--python"])
                 .arg(python)
                 .env("UV_PROJECT_ENVIRONMENT", &env)
                 .current_dir(&self.root))?;
-            goofi_supervisor::session::used(&env);
             goofi_supervisor::layout::venv_python(&env).ok_or("uv sync made no interpreter")?
         } else {
             python.to_path_buf()

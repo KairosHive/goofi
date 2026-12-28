@@ -293,10 +293,6 @@ fn build_runtime() -> Result<Built, String> {
     let mut cmd = cargo().ok_or("the runtime library needs `cargo` to build")?;
     let rustc = rustc().ok_or(NO_RUSTC)?;
     goofi_supervisor::progress::report("Building goofi's runtime library for native nodes");
-    // Before the build, which makes again what this takes and a node still links against.
-    if session::alone() {
-        session::sweep_target(&base.join("target"), std::time::SystemTime::now() - session::STALE_AFTER);
-    }
     cmd.args(["build", "--profile", "rt", "-p", "goofi-rt", "--message-format", "json-render-diagnostics", "--color", "never"]).current_dir(&root);
     clean(&mut cmd);
     // RUSTFLAGS, set, stands in for the flags of the checkout's cargo configuration.

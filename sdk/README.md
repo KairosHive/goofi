@@ -72,7 +72,8 @@ The context exposes:
 - `await ctx.call(operation, arguments={})`: call the shared goofi dispatcher.
 - `ctx.log(message, level="info")`: write an application log entry. Levels are `info`, `warning`,
   and `error`. Goofi adds the plugin identity. Ordinary Python prints are captured from stderr.
-- `ctx.plugin_id`, `ctx.package_dir`, `ctx.data_dir`, `ctx.cache_dir`.
+- `ctx.plugin_id`, `ctx.package_dir`, `ctx.data_dir`, `ctx.cache_dir`. goofi keeps `data_dir`.
+  It removes `cache_dir` after a run that did not load the plugin.
 - `await ctx.state()` and `await ctx.set_state(value)`: the JSON value the open patch keeps for
   this plugin, at most 1 MiB. `None` removes it.
 

@@ -412,8 +412,6 @@ async fn run(
         Ok(manager) => manager,
         Err(error) => return refused(&mut screen, &error),
     };
-    // After the plugins and the scan, which dated every cache entry they read.
-    goofi_supervisor::session::sweep_runtime(started);
     let state = &manager.state;
     report("Checking audio hosts");
     goofi_supervisor::progress::note(format!("{}{}", goofi_audio::hosts(), goofi_audio::NO_ASIO_NOTE));
@@ -517,6 +515,11 @@ async fn run(
     }
     // The manager releases what it holds, in its one order; the window loop is the process's.
     drop(manager);
+    // The run dated every cache entry that it read: the scan's, and those of each patch it opened.
+    let (swept, bytes) = goofi_supervisor::session::sweep_runtime(started);
+    if swept > 0 {
+        say(&format!("  {} Removed {swept} unused build artifacts ({} MB)", goofi_init::screen::mark(true), bytes >> 20));
+    }
     say(&format!("  {} Stopped", goofi_init::screen::mark(true)));
     code
 }

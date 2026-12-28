@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The gate of a distribution (`goofi-init dist <dir>`): in a home of its own, on a PATH whose
 # build tools, uv, node, npm, git, pip and python are decoys, and under variables that name a
-# foreign Python and a foreign uv config, it starts twice, builds a Rust node the user wrote and
-# loads a Python node. It runs no decoy, reads no site-packages of the user, leaves no
-# directory of those tools in the home, and keeps no cache entry that its last start did not use.
+# foreign Python and a foreign uv config, it starts twice, builds two Rust nodes the user wrote
+# and loads a Python node. It runs no decoy, reads no site-packages of the user, leaves no
+# directory of those tools in the home, and keeps no cache entry that its last run did not use.
 #
 #   tests/dist.sh <dir>
 set -euo pipefail
@@ -28,8 +28,9 @@ for python in "$dist"/python/*/bin/python3 "$dist"/python/*/python.exe; do
     site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -c 'import site; print(site.getusersitepackages())' | tr -d '\r')
     mkdir -p "$site" && echo "open(r'$home/decoy/ran', 'a').write('usercustomize in $site\n')" > "$site/usercustomize.py"
 done
-# A Rust node and a Python node of the user.
+# Two Rust nodes and a Python node of the user.
 cp "$(dirname "$0")/../backend/goofi-tests/fixtures/plugins/example/nodes/PluginNumber.rs" "$home/.goofi/custom/"
+sed 's/PluginNumber/PluginKept/g' "$home/.goofi/custom/PluginNumber.rs" > "$home/.goofi/custom/PluginKept.rs"
 cat > "$home/.goofi/custom/dist_python.py" <<'EOF'
 import goofi
 
@@ -58,7 +59,7 @@ caches() {
     find "$home"/.goofi/runtime/*/build/"$1" -mindepth 1 -maxdepth 1 ! -name '.*' | wc -l | tr -d ' '
 }
 # The second start makes no environment again. It goes through a link where the system has one.
-# Before it, the user changes the Rust node.
+# Before it, the user changes one Rust node.
 link=$dist/goofi
 [ -e "$dist/goofi.exe" ] || { link=$home/decoy/goofi-link && ln -s "$dist/goofi" "$link"; }
 boot "$dist/goofi" && probes=$(caches probes) && echo "// changed" >> "$home/.goofi/custom/PluginNumber.rs"
@@ -68,13 +69,13 @@ if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/
     exit 1
 fi
 cat "$home/.goofi/boot.log"
-# The caches hold what the last start used and no more: it read every memo of the first start
-# again, and the first build of the changed node is gone.
-if [ "$probes" = 0 ] || [ "$(caches probes)" != "$probes" ] || [ "$(caches out)" != 1 ]; then
-    echo "dist: the caches grew or lost what the start used: $probes memos, then $(caches probes); $(caches out) node builds"
+# The caches hold what the last run used and no more: every memo of the first run, the build
+# of the node that stayed and the second build of the node that changed.
+if [ "$probes" = 0 ] || [ "$(caches probes)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
+    echo "dist: the caches grew or lost what the run used: $probes memos, then $(caches probes); $(caches out) node builds"
     exit 1
 fi
-for node in signal:LFO signal:PluginNumber signal:DistPython; do
+for node in signal:LFO signal:PluginNumber signal:PluginKept signal:DistPython; do
     if ! grep -q "node types:.*$node" "$home/.goofi/boot.log" || grep -q "node \`$node\` unavailable" "$home/.goofi/boot.log"; then
         echo "dist: $node is not available"
         exit 1
@@ -105,8 +106,8 @@ fi
 stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
-# objects of the user's node alone. A start writes nothing beside a shipped node file.
-stray=$stray$(find "$home/.goofi/runtime" -path '*/build/rt' -print -o -path '*/build/out/*/*' -prune ! -name PluginNumber -print)
+# objects of the user's nodes alone. A start writes nothing beside a shipped node file.
+stray=$stray$(find "$home/.goofi/runtime" -path '*/build/rt' -print -o -path '*/build/out/*/*' -prune ! -name 'Plugin*' -print)
 stray=$stray$(find "$dist/node-bundles" -name __pycache__)
 if [ -n "$stray" ] || [ ! -d "$dist/envs/gil" ]; then
     echo "dist: files of goofi are not in their place, or the distribution holds no environments:"

@@ -121,13 +121,14 @@ pub fn used(entry: &Path) {
     }
 }
 
-/// The instant now as the runtime's file system dates a file: no entry that [`used`] dates
-/// from here on is before it. The epoch, which is before every entry, where nothing can be written.
+/// The instant now as the runtime's file system dates a file, or this process's clock where
+/// that is behind: no entry that [`used`] dates from here on is before it. The epoch, which is
+/// before every entry, where nothing can be written.
 pub fn dated() -> SystemTime {
     let mark = layout::runtime().build().join(format!(".{}", tag()));
     let dated = mark.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| File::create(&mark)).and_then(|file| file.metadata()?.modified());
     let _ = fs::remove_file(mark);
-    dated.unwrap_or(SystemTime::UNIX_EPOCH)
+    dated.map_or(SystemTime::UNIX_EPOCH, |dated| dated.min(SystemTime::now()))
 }
 
 /// No goofi runs but this one: what nothing of this process uses, nothing uses.
@@ -136,12 +137,12 @@ pub fn alone() -> bool {
 }
 
 /// Remove every entry of `dir` last touched before `before`. Answers entries and bytes removed.
-pub fn sweep_entries(dir: &Path, before: SystemTime) -> (usize, u64) {
+fn sweep_entries(dir: &Path, before: SystemTime) -> (usize, u64) {
     let Ok(artifacts) = fs::read_dir(dir) else { return (0, 0) };
     let (mut entries, mut bytes) = (0, 0);
-    for artifact in artifacts.flatten() {
-        let path = artifact.path();
-        if !artifact.metadata().and_then(|m| m.modified()).is_ok_and(|touched| touched < before) {
+    for path in artifacts.flatten().map(|artifact| artifact.path()) {
+        // Asked of the entry, not of the listing, which can hold an earlier date.
+        if !fs::symlink_metadata(&path).and_then(|m| m.modified()).is_ok_and(|touched| touched < before) {
             continue;
         }
         let size = size_of(&path);
@@ -158,7 +159,7 @@ pub fn sweep_entries(dir: &Path, before: SystemTime) -> (usize, u64) {
 }
 
 fn size_of(path: &Path) -> u64 {
-    match fs::metadata(path) {
+    match fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => fs::read_dir(path).map(|d| d.flatten().map(|e| size_of(&e.path())).sum()).unwrap_or(0),
         Ok(m) => m.len(),
         Err(_) => 0,
@@ -178,8 +179,9 @@ pub fn sweep_caches(before: SystemTime) -> (usize, u64) {
 /// on — a feature set, a profile, a dependency — leaves its whole output behind. Cargo does not
 /// date what it uses either, so this takes an old one that is still current, and the next build
 /// makes it again. A profile is a directory with cargo's `.cargo-lock`, which is held for the
-/// sweep: a build that runs keeps its profile, and one that starts waits. A distribution written
-/// into `target` is no profile. Answers how many entries went, and their bytes.
+/// sweep: a build that runs keeps its profile, and one that starts waits. Cargo holds no lock
+/// while it runs the tests that it built. A distribution written into `target` is no profile.
+/// Answers how many entries went, and their bytes.
 pub fn sweep_target(target: &Path, before: SystemTime) -> (usize, u64) {
     let Ok(profiles) = fs::read_dir(target) else { return (0, 0) };
     let mut swept = (0, 0);
@@ -196,16 +198,17 @@ pub fn sweep_target(target: &Path, before: SystemTime) -> (usize, u64) {
     swept
 }
 
-/// The one sweep of what goofi leaves on disk, run by the program's start after its scan, which
+/// The one sweep of what goofi leaves on disk, run by the program at the end of its run, which
 /// dated every cache entry that it read (`started` is [`dated`] from before the first read).
 ///
 /// What a crash left goes: every part named by a dead session, and every other version's tree
 /// that no live session runs on. Then, for a goofi [`alone`], what nothing uses goes. A
-/// distribution keeps the cache entries that this start used and no other, so its caches do not
+/// distribution keeps the cache entries that this run used and no other, so its caches do not
 /// grow. A checkout, whose runtime other builds and the test runs share, keeps an entry for
-/// [`STALE_AFTER`], and cargo's artifacts and the test scratch as long. The cargo target of the
-/// runtime library is its builder's to sweep, before the build: the session reads the crates there.
-pub fn sweep_runtime(started: SystemTime) {
+/// [`STALE_AFTER`], and cargo's artifacts and the test scratch as long. The next start's build
+/// of the runtime library makes again what a node still links against. Answers how many
+/// unused entries went, and their bytes.
+pub fn sweep_runtime(started: SystemTime) -> (usize, u64) {
     let runtime = layout::runtime();
     sweep_dead_parts(&runtime.build(), &["target"], 5);
     let running: Vec<String> = sessions().into_iter().map(|s| s.version).collect();
@@ -215,18 +218,15 @@ pub fn sweep_runtime(started: SystemTime) {
         }
     }
     if !alone() {
-        return;
+        return (0, 0);
     }
     let swept = if layout::dist().is_some() {
         vec![sweep_caches(started)]
     } else {
         let (old, target) = (SystemTime::now() - STALE_AFTER, layout::checkout().join("target"));
-        vec![sweep_caches(old), sweep_target(&target, old), sweep_entries(&target.join("goofi-test"), old)]
+        vec![sweep_caches(old), sweep_target(&target, old), sweep_target(&runtime.build().join("target"), old), sweep_entries(&target.join("goofi-test"), old)]
     };
-    let (entries, bytes) = swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb));
-    if entries > 0 {
-        crate::progress::note(format!("removed {entries} unused build artifacts ({} MB)", bytes >> 20));
-    }
+    swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
 }
 
 fn sweep_dead_parts(dir: &Path, skip: &[&str], depth: usize) {
