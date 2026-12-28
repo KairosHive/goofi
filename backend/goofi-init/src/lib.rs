@@ -52,10 +52,13 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
             let link = std::fs::create_dir_all(&dir).and_then(|()| std::fs::hard_link(found, &placed).or_else(|_| std::fs::copy(found, &placed).map(drop)));
             link.map_err(|e| format!("{}: {e}", placed.display()))?;
         }
+        // Dated as used and watched: the sweep takes what is old in `deps`, cargo's or not.
+        let _ = std::fs::File::options().write(true).open(&placed).and_then(|f| f.set_modified(started - std::time::Duration::from_secs(2)));
+        println!("cargo:rerun-if-changed={}", placed.display());
     }
     // What a provision reads, and an environment that is gone. An environment made by this run
     // is dated before it, or cargo would call this script stale at every build after. A bundle's
-    // new requirements file is the start's to find (it asks for every missing package).
+    // new requirements file is the start's to find: it asks at a terminal for what is missing.
     let (_, requirements) = python::requirement_sets(&layout::bundle_dirs());
     let made = [runtime.python_ft(), runtime.python_gil()].map(|venv| venv.join("pyvenv.cfg"));
     for cfg in made.iter().filter(|cfg| std::fs::metadata(cfg).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
@@ -78,8 +81,8 @@ fn init() -> Result<(), String> {
     let ft = python::ensure_venv(&runtime.python_ft(), python::PYTHON_FT)?;
     let gil = python::ensure_venv(&runtime.python_gil(), python::PYTHON_GIL)?;
 
-    // The bundles' packages every time, never gated on presence: a bundle added since the last
-    // run names new ones, and uv answers a satisfied list in milliseconds.
+    // The bundles' packages at every run, never gated on presence: uv answers a satisfied list
+    // in milliseconds.
     let dirs = layout::bundle_dirs();
     let (shared, gil_only) = python::requirement_sets(&dirs);
     for (label, venv, py, reqs) in [("ft", runtime.python_ft(), &ft, &shared), ("gil", runtime.python_gil(), &gil, &gil_only)] {

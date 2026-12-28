@@ -636,7 +636,6 @@ fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluat
 #[cfg(feature = "python")]
 fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String> {
     use std::io::IsTerminal;
-    let run_me = format!("; {}", goofi_init::RUN_ME);
     let without = |why: String, remedy: &str| {
         if layout::dist().is_none() {
             return Err(format!("{why}{remedy}"));
@@ -677,7 +676,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         say(&format!("      {}", path.display()));
     }
     if !std::io::stdin().is_terminal() {
-        return without("required Python packages are missing and no terminal can approve installation".into(), &run_me);
+        return without("required Python packages are missing".into(), ": start goofi at a terminal to approve the install");
     }
     let mut answer = String::new();
     goofi_init::screen::suspend(|| {
@@ -686,7 +685,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
     })
     .map_err(|e| format!("could not read installation approval: {e}"))?;
     if !answer.trim().eq_ignore_ascii_case("y") {
-        return without("required Python packages were not installed".into(), &run_me);
+        return without("required Python packages were not installed".into(), "");
     }
     for (py, reqs) in lacking {
         goofi_init::python::install_packages(&py, &reqs).or_else(|e| without(e, ""))?;

@@ -10,7 +10,7 @@ provides the shader Upscale node with linear, FSR1, and NIS modes.
 Build goofi first (`cargo build`). FluxRT runs on the
 GIL interpreter that the build provisions in goofi's runtime. It additionally needs
 an NVIDIA GPU, CUDA PyTorch with the matching torchvision, and the prepared
-source and model weights. Normal setup installs the CPU build of PyTorch and
+source and model weights. The build installs the CPU build of PyTorch and
 downloads none of these models. From the repository root on Windows:
 
 ```powershell
@@ -21,7 +21,7 @@ uv pip install --python $py "torch==2.15.0+cu132" "torchvision==0.29.2+cu132" --
 
 On Linux the interpreter is `target/goofi-runtime/3.0.0/python/gil/bin/python`.
 The version folder follows the goofi version. Run these commands again after
-setup provisions a new runtime. The preparation script checks the pinned
+a build provisions a new runtime. The preparation script checks the pinned
 FluxRT revision, applies `tools/runtime.patch`, installs its requirements, and
 downloads the checkpoint components. The patch uses Safetensors pread loading
 and disables unused runtime integrations. Use only opencv-contrib-python in
