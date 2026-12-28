@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::layout;
 
@@ -101,19 +101,47 @@ pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     fs::write(&part, bytes).and_then(|()| fs::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(&part)))
 }
 
-/// How long a build artifact may go unused before a sweep removes it.
-pub const STALE_AFTER: Duration = Duration::from_secs(3 * 86_400);
+/// How long a checkout keeps a build artifact that nothing used.
+pub const STALE_AFTER: Duration = Duration::from_secs(30 * 86_400);
 
-/// Remove every entry of `dir` untouched for `stale`. Answers entries and bytes removed.
-pub fn sweep_entries(dir: &Path, stale: Duration) -> (usize, u64) {
+/// Date the cache entry at `entry` as used now, when it is this runtime's: [`sweep_runtime`]
+/// keeps what was used. Every reader of a cache calls it for the entry that it reads.
+pub fn used(entry: &Path) {
+    if !entry.starts_with(layout::runtime().build()) {
+        return;
+    }
+    if entry.is_dir() {
+        // A directory's date moves with its entries.
+        let mark = entry.join(".used");
+        if File::create(&mark).is_ok() {
+            let _ = fs::remove_file(mark);
+        }
+    } else if let Ok(file) = File::options().write(true).open(entry) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// The instant now as the runtime's file system dates a file: no entry that [`used`] dates
+/// from here on is before it. The epoch, which is before every entry, where nothing can be written.
+pub fn dated() -> SystemTime {
+    let mark = layout::runtime().build().join(format!(".{}", tag()));
+    let dated = mark.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| File::create(&mark)).and_then(|file| file.metadata()?.modified());
+    let _ = fs::remove_file(mark);
+    dated.unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// No goofi runs but this one: what nothing of this process uses, nothing uses.
+pub fn alone() -> bool {
+    sessions().iter().all(|live| Some(live.id.as_str()) == id())
+}
+
+/// Remove every entry of `dir` last touched before `before`. Answers entries and bytes removed.
+pub fn sweep_entries(dir: &Path, before: SystemTime) -> (usize, u64) {
     let Ok(artifacts) = fs::read_dir(dir) else { return (0, 0) };
-    let now = std::time::SystemTime::now();
     let (mut entries, mut bytes) = (0, 0);
     for artifact in artifacts.flatten() {
         let path = artifact.path();
-        let touched = artifact.metadata().and_then(|m| m.modified()).ok();
-        let old = touched.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > stale);
-        if !old {
+        if !artifact.metadata().and_then(|m| m.modified()).is_ok_and(|touched| touched < before) {
             continue;
         }
         let size = size_of(&path);
@@ -137,17 +165,67 @@ fn size_of(path: &Path) -> u64 {
     }
 }
 
-/// Sweep the runtime: every part named by a dead session under the build tree, and
-/// every other version's tree no live session runs on. Cargo's own `target` is not walked.
-pub fn sweep_runtime() {
+/// Remove every cache entry of the runtime, `<kind>/<entry>` in its build directory, that
+/// nothing used since `before`. Cargo's target there has cargo's layout: [`sweep_target`].
+pub fn sweep_caches(before: SystemTime) -> (usize, u64) {
+    let Ok(kinds) = fs::read_dir(layout::runtime().build()) else { return (0, 0) };
+    let kinds = kinds.flatten().filter(|kind| kind.file_name() != "target" && kind.path().is_dir());
+    kinds.map(|kind| sweep_entries(&kind.path(), before)).fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
+}
+
+/// Remove every artifact under `target/<profile>/{incremental,deps,build,.fingerprint}` that no
+/// build has written since `before`. Cargo never removes a superseded one, so a hash that moved
+/// on — a feature set, a profile, a dependency — leaves its whole output behind. Cargo does not
+/// date what it uses either, so this takes an old one that is still current, and the next build
+/// makes it again. A profile is a directory with cargo's `.cargo-lock`, which is held for the
+/// sweep: a build that runs keeps its profile, and one that starts waits. A distribution written
+/// into `target` is no profile. Answers how many entries went, and their bytes.
+pub fn sweep_target(target: &Path, before: SystemTime) -> (usize, u64) {
+    let Ok(profiles) = fs::read_dir(target) else { return (0, 0) };
+    let mut swept = (0, 0);
+    for profile in profiles.flatten().map(|profile| profile.path()) {
+        let Ok(lock) = File::options().read(true).write(true).open(profile.join(".cargo-lock")) else { continue };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        for kind in ["incremental", "deps", "build", ".fingerprint"] {
+            let (entries, bytes) = sweep_entries(&profile.join(kind), before);
+            swept = (swept.0 + entries, swept.1 + bytes);
+        }
+    }
+    swept
+}
+
+/// The one sweep of what goofi leaves on disk, run by the program's start after its scan, which
+/// dated every cache entry that it read (`started` is [`dated`] from before the first read).
+///
+/// What a crash left goes: every part named by a dead session, and every other version's tree
+/// that no live session runs on. Then, for a goofi [`alone`], what nothing uses goes. A
+/// distribution keeps the cache entries that this start used and no other, so its caches do not
+/// grow. A checkout, whose runtime other builds and the test runs share, keeps an entry for
+/// [`STALE_AFTER`], and cargo's artifacts and the test scratch as long. The cargo target of the
+/// runtime library is its builder's to sweep, before the build: the session reads the crates there.
+pub fn sweep_runtime(started: SystemTime) {
     let runtime = layout::runtime();
     sweep_dead_parts(&runtime.build(), &["target"], 5);
-    let Ok(entries) = fs::read_dir(runtime.root()) else { return };
-    let used: Vec<String> = sessions().into_iter().map(|s| s.version).collect();
-    for entry in entries.flatten().filter(|e| !used.iter().any(|v| e.file_name() == v.as_str())) {
+    let running: Vec<String> = sessions().into_iter().map(|s| s.version).collect();
+    for entry in fs::read_dir(runtime.root()).into_iter().flatten().flatten().filter(|e| !running.iter().any(|v| e.file_name() == v.as_str())) {
         if entry.path().is_dir() && runtime.is_other_version(&entry.file_name()) {
             let _ = fs::remove_dir_all(entry.path());
         }
+    }
+    if !alone() {
+        return;
+    }
+    let swept = if layout::dist().is_some() {
+        vec![sweep_caches(started)]
+    } else {
+        let (old, target) = (SystemTime::now() - STALE_AFTER, layout::checkout().join("target"));
+        vec![sweep_caches(old), sweep_target(&target, old), sweep_entries(&target.join("goofi-test"), old)]
+    };
+    let (entries, bytes) = swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb));
+    if entries > 0 {
+        crate::progress::note(format!("removed {entries} unused build artifacts ({} MB)", bytes >> 20));
     }
 }
 

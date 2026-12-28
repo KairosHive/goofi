@@ -50,7 +50,6 @@ are under `backend/goofi-tests/examples/`.
 
 ### Supervisor and tools
 
-- `goofi-init` sweeps `target/` by mtime without cargo's build lock.
 - The `cargo --version` probe has no timeout (`goofi-build/src/lib.rs`).
 
 ### Frontend

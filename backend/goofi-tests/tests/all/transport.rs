@@ -140,8 +140,14 @@ fn the_stale_sweep_takes_what_cargo_left_and_nothing_of_a_distribution_in_target
         std::fs::File::create(&path).and_then(|file| file.set_modified(hour_ago)).expect("an old file");
         path
     };
-    let (_profile, stale, shipped) = (old("debug/.cargo-lock"), old("debug/build/a"), old("dist/build/rt"));
-    goofi_init::sweep_target(&target, std::time::Duration::from_secs(60));
+    let (profile, stale, shipped) = (old("debug/.cargo-lock"), old("debug/build/a"), old("dist/build/rt"));
+    let sweep = || goofi_supervisor::session::sweep_target(&target, std::time::SystemTime::now() - std::time::Duration::from_secs(60));
+    let building = std::fs::File::open(profile).expect("cargo's lock");
+    building.lock().expect("a build holds the lock");
+    sweep();
+    assert!(stale.exists(), "a profile that a build holds is left alone");
+    drop(building);
+    sweep();
     assert!(!stale.exists(), "the sweep takes a profile's old artifacts");
     assert!(shipped.exists(), "a distribution written into `target` keeps its `build`");
 }

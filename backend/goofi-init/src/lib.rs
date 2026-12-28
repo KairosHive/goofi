@@ -5,11 +5,9 @@
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "linux", windows))]
 use std::process::Command;
-use std::time::Duration;
 
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::progress;
-use goofi_supervisor::session::{sweep_entries, STALE_AFTER};
 
 pub mod dist;
 pub mod python;
@@ -73,29 +71,7 @@ pub fn init() -> Result<(), String> {
         progress::report("Installing the frontend's dependencies");
         run(layout::command(Tool::Npm).args(["install", "--no-fund", "--no-audit"]).current_dir(&frontend), "install the frontend's dependencies")?;
     }
-    let swept = [
-        sweep_target(&root.join("target"), STALE_AFTER),
-        sweep_entries(&root.join("target").join("goofi-test"), STALE_AFTER),
-        sweep_target(&runtime.build().join("target"), STALE_AFTER),
-    ];
-    let (entries, bytes) = swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb));
-    if entries > 0 {
-        progress::note(format!("removed {entries} build artifacts untouched for {} days ({} MB)", STALE_AFTER.as_secs() / 86_400, bytes >> 20));
-    }
     Ok(())
-}
-
-/// Remove every artifact under `target/<profile>/{incremental,deps,build,.fingerprint}` that no
-/// build has touched for `stale`. Cargo never removes a superseded one, so a hash that moved on —
-/// a feature set, a profile, a dependency — leaves its whole output behind; cargo rebuilds what
-/// this takes and it still needs. A profile is a directory with cargo's `.cargo-lock`: a
-/// distribution written into `target` is none. Answers how many entries went, and their bytes.
-pub fn sweep_target(target: &Path, stale: Duration) -> (usize, u64) {
-    let Ok(profiles) = std::fs::read_dir(target) else { return (0, 0) };
-    let kinds = profiles.flatten().filter(|p| p.path().join(".cargo-lock").is_file()).flat_map(|profile| {
-        ["incremental", "deps", "build", ".fingerprint"].map(|kind| sweep_entries(&profile.path().join(kind), stale))
-    });
-    kinds.fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
 }
 
 fn require_npm() -> Result<(), String> {

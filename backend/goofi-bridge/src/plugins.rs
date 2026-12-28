@@ -410,6 +410,7 @@ impl Plugins {
         for (name, source) in [("__init__.py", SDK), ("__main__.py", MAIN)] {
             goofi_build::place(&sdk.join("goofi_plugin").join(name), source.as_bytes()).map_err(|e| e.to_string())?;
         }
+        goofi_supervisor::session::used(&sdk);
         let root = home.join("plugins");
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let mut dirs: Vec<_> = std::fs::read_dir(&root)
@@ -667,13 +668,12 @@ impl Package {
         state: &AppState,
     ) -> Result<(), String> {
         let data = home.join("plugin-data").join(&self.manifest.id);
-        let cache = goofi_supervisor::layout::runtime()
-            .build()
-            .join("plugins")
-            .join(&self.manifest.id);
+        let build = goofi_supervisor::layout::runtime().build();
+        let cache = build.join("plugins").join(&self.manifest.id);
         std::fs::create_dir_all(&data)
             .and_then(|()| std::fs::create_dir_all(&cache))
             .map_err(|e| e.to_string())?;
+        goofi_supervisor::session::used(&cache);
         let frontend = self.root.join("frontend");
         if !state.mode.headless && frontend.join("index.js").is_file() {
             self.frontend = Some(frontend);
@@ -692,15 +692,14 @@ impl Package {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             );
-            let env = cache.join("venvs").join(goofi_build::digest([
-                project.as_slice(),
-                lock.as_slice(),
-                identity.as_bytes(),
-            ]));
+            // A cache entry of its own, beside the plugin's: one that moved on goes with the sweep.
+            let key = goofi_build::digest([project.as_slice(), lock.as_slice(), identity.as_bytes()]);
+            let env = build.join("plugin-envs").join(format!("{}-{key}", self.manifest.id));
             run(goofi_init::python::uv(["sync", "--locked", "--no-install-project", "--python"])
                 .arg(python)
                 .env("UV_PROJECT_ENVIRONMENT", &env)
                 .current_dir(&self.root))?;
+            goofi_supervisor::session::used(&env);
             goofi_supervisor::layout::venv_python(&env).ok_or("uv sync made no interpreter")?
         } else {
             python.to_path_buf()

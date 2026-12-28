@@ -343,14 +343,13 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
     emits(&opened, running(&opened), 3.0);
 }
 
-/// The sweep removes the node builds that no scan found for three days. A scan dates what it
-/// finds, so the objects of a node that is still there stay, however old their build is. A start
-/// beside another session sweeps nothing: a build there can be that session's.
+/// The sweep removes the cache entries that nothing used for the checkout's time. A scan dates
+/// what it finds, so the objects of a node that is still there stay, however old their build is.
+/// The sweep of a start beside another session takes nothing: a build there can be that session's.
 #[cfg(unix)] // a folder's time is set through an open of the folder
 #[test]
 fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
-    // The second session of this process, after its own, for the whole situation: no start of
-    // a parallel situation then sweeps a build that this one aged.
+    // The second session of this process, after its own, while no other situation counts them.
     goofi_tests::session_id();
     let _sole = goofi_tests::sole_session();
     let _beside = goofi_supervisor::session::Session::hold().expect("a second session");
@@ -362,20 +361,23 @@ fn the_sweep_of_node_builds_keeps_what_a_scan_found_and_takes_the_rest() {
     let sdk = goofi_build::sdk_of(&shipped).expect("an SDK");
     let objects = goofi_build::ensure(sdk, &source).expect("the node builds");
     let build = objects.parent().expect("the build's folder");
+    let stale = || std::time::SystemTime::now() - goofi_supervisor::session::STALE_AFTER;
     let age = || {
-        let old = std::time::SystemTime::now() - goofi_supervisor::session::STALE_AFTER - std::time::Duration::from_secs(3600);
+        let old = stale() - std::time::Duration::from_secs(3600);
         std::fs::File::open(build).and_then(|folder| folder.set_modified(old)).expect("an old build");
     };
     age();
+    goofi_supervisor::session::sweep_runtime(goofi_supervisor::session::dated());
+    assert!(objects.is_dir(), "the sweep of a start beside another session takes nothing");
     // Its scan dates the shipped builds, which the sweeps below then keep.
     let _started = Goofi::new();
-    assert!(objects.is_dir(), "a start beside another session sweeps nothing");
     goofi_build::built(sdk, &source).expect("the scan finds the objects");
-    goofi_build::sweep();
+    let sweep = || goofi_supervisor::session::sweep_caches(stale());
+    sweep();
     assert!(objects.is_dir(), "a build that a scan found stays");
     age();
-    goofi_build::sweep();
-    assert!(!build.exists(), "a build that no scan found for three days goes");
+    sweep();
+    assert!(!build.exists(), "a build that nothing used goes");
     let _ = std::fs::remove_dir_all(dir);
 }
 

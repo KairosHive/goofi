@@ -407,10 +407,13 @@ async fn run(
         Ok(evaluator) => evaluator,
         Err(error) => return refused(&mut screen, &error),
     };
+    let started = goofi_supervisor::session::dated();
     let manager = match goofi_bridge::boot(config) {
         Ok(manager) => manager,
         Err(error) => return refused(&mut screen, &error),
     };
+    // After the plugins and the scan, which dated every cache entry they read.
+    goofi_supervisor::session::sweep_runtime(started);
     let state = &manager.state;
     report("Checking audio hosts");
     goofi_supervisor::progress::note(format!("{}{}", goofi_audio::hosts(), goofi_audio::NO_ASIO_NOTE));

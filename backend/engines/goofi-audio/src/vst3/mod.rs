@@ -282,6 +282,7 @@ fn described(scanner: &Path, bundle: &Path, binary: &Path, stamp: Stamp) -> Resu
     let file = dir.join(format!("{key}.json"));
     let read = std::fs::read(&file).ok();
     if let Some(verdict) = read.and_then(|b| serde_json::from_slice::<Result<Bundle, String>>(&b).ok()) {
+        goofi_supervisor::session::used(&file);
         return verdict;
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

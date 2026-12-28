@@ -129,24 +129,9 @@ fn locate(sdk: &Sdk, tag: &str, source: &Path) -> Result<(String, PathBuf), Stri
     Ok((key, if shipped.is_dir() { shipped } else { base().join(within) }))
 }
 
-/// Date the build that holds `path` as used now, when it is this runtime's: [`sweep`] takes a
-/// build that nothing used for [`session::STALE_AFTER`]. A directory's date moves with its entries.
+/// Date the build that holds `path` (`out/<key>`, `rt/<tag>`) as used now.
 fn used(path: &Path) {
-    if let Some(build) = path.parent().filter(|dir| dir.starts_with(base())) {
-        let mark = build.join(".used");
-        if std::fs::File::create(&mark).is_ok() {
-            let _ = std::fs::remove_file(mark);
-        }
-    }
-}
-
-/// Remove every build of this runtime that nothing used for [`session::STALE_AFTER`]: the
-/// objects of a source that moved on, a runtime library of another build. Run after a scan,
-/// which dates what it found.
-pub fn sweep() {
-    for kind in ["out", "rt"] {
-        session::sweep_entries(&base().join(kind), session::STALE_AFTER);
-    }
+    path.parent().map(session::used);
 }
 
 /// The objects for `source` if they are there, else why the last build of these bytes failed.
@@ -308,6 +293,10 @@ fn build_runtime() -> Result<Built, String> {
     let mut cmd = cargo().ok_or("the runtime library needs `cargo` to build")?;
     let rustc = rustc().ok_or(NO_RUSTC)?;
     goofi_supervisor::progress::report("Building goofi's runtime library for native nodes");
+    // Before the build, which makes again what this takes and a node still links against.
+    if session::alone() {
+        session::sweep_target(&base.join("target"), std::time::SystemTime::now() - session::STALE_AFTER);
+    }
     cmd.args(["build", "--profile", "rt", "-p", "goofi-rt", "--message-format", "json-render-diagnostics", "--color", "never"]).current_dir(&root);
     clean(&mut cmd);
     // RUSTFLAGS, set, stands in for the flags of the checkout's cargo configuration.

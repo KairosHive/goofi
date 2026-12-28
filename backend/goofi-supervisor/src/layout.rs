@@ -259,8 +259,8 @@ impl Runtime {
         self.envs.join("gil")
     }
 
-    /// The runtime library's cargo target, the node builds, the probe memos, the VST3 scans and
-    /// the plugin caches.
+    /// The caches, each `<kind>/<entry>` (the node builds, the probe memos, the VST3 scans, the
+    /// plugin caches: `session::sweep_runtime`), and the runtime library's cargo target.
     pub fn build(&self) -> PathBuf {
         self.versioned().join("build")
     }

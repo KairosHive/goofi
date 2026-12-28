@@ -141,11 +141,6 @@ pub fn boot(config: Config) -> Result<Manager, String> {
         manager.state.library.boot_done();
         found
     };
-    // After the scan, which dated every build it found, and for a session alone: a build that
-    // another goofi runs is that one's still.
-    if goofi_supervisor::session::sessions().len() <= 1 {
-        goofi_build::sweep();
-    }
     let (mut n_native, mut n_in, mut n_sub, mut n_shader, mut n_bad) = (0u32, 0u32, 0u32, 0u32, 0u32);
     for t in found {
         match t.outcome {

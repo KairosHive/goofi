@@ -201,9 +201,6 @@ impl AppState {
     /// An instance named by `instance` — the binary's, which names it after the session it holds,
     /// so the id a shell sets `GOOFI_SESSION` to is the one `session status` answers.
     pub fn with_instance(hub: Arc<goofi_transport::Hub>, instance: String, mode: Mode, clock: Clock, render: Clock) -> Result<AppState, String> {
-        // The runtime's caches are swept HERE, by the manager, before any engine
-        // exists: a crash's part files, old versions.
-        goofi_supervisor::session::sweep_runtime();
         autosave::sweep_dead();
         let events = Broadcaster::new(256);
         // Seeded BEFORE the baseline is taken, or the patch is dirty from boot, having written

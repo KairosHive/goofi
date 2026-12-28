@@ -151,6 +151,7 @@ fn introspect_memoised(path: &Path, python: &str, memo: &Path) -> Result<Introsp
     // A memo from before a declaration named its engine is not an answer.
     let kept = std::fs::read_to_string(&entry).ok().and_then(|s| serde_json::from_str::<Introspection>(&s).ok());
     if let Some(hit) = kept.filter(|intro| !intro.engine.is_empty()) {
+        goofi_supervisor::session::used(&entry);
         return Ok(hit);
     }
     let answer = introspect(path, python);
