@@ -33,7 +33,7 @@ pub const RUN_ME: &str = "build goofi again (`cargo build`): the build provision
 /// `.cargo/config.toml` points on Linux.
 pub fn build(out_dir: &Path) -> Result<(), String> {
     // A moment before this run, for what it makes and cargo watches: a product dated after the
-    // run's start would call this script stale at every build after.
+    // run's start would call this script stale at the next build.
     let (runtime, started) = (layout::runtime(), SystemTime::now() - std::time::Duration::from_secs(2));
     let date = |made: &Path| std::fs::File::options().write(true).open(made).and_then(|f| f.set_modified(started));
     // One provision at a time: cargo commands with different target directories share a runtime.
@@ -52,7 +52,7 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
         if !same {
             let _ = std::fs::remove_file(&placed);
             // A copy with a date of its own in `deps`, where the sweep takes what is old, cargo's
-            // or not; a link elsewhere. A link has the date of the install, which no run changes.
+            // or not; a link elsewhere, with the date of the install.
             let copy = || std::fs::copy(found, &placed).and_then(|_| date(&placed));
             let link = std::fs::create_dir_all(&dir).and_then(|()| if dir.ends_with("deps") { copy() } else { std::fs::hard_link(found, &placed).or_else(|_| copy()) });
             link.map_err(|e| format!("{}: {e}", placed.display()))?;
@@ -63,8 +63,9 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
     // is the start's to find: it asks at a terminal for what is missing.
     let (_, requirements) = python::requirement_sets(&layout::bundle_dirs());
     let made = [runtime.python_ft(), runtime.python_gil()].map(|venv| venv.join("pyvenv.cfg"));
-    for cfg in made.iter().filter(|cfg| std::fs::metadata(cfg).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
-        let _ = date(cfg);
+    // An environment or an install that this run made is its product: no later run dates it.
+    for product in made.iter().chain(&found).filter(|made| std::fs::metadata(made).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
+        let _ = date(product);
     }
     for watched in wheel_sources().iter().chain(&requirements).chain(&made) {
         println!("cargo:rerun-if-changed={}", watched.display());
