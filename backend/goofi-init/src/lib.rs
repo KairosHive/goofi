@@ -32,11 +32,13 @@ pub const RUN_ME: &str = "build goofi again (`cargo build`): the build provision
 /// directories cargo writes them to), where the loader of Windows looks and where the rpath of
 /// `.cargo/config.toml` points on Linux.
 pub fn build(out_dir: &Path) -> Result<(), String> {
-    let runtime = layout::runtime();
+    // A moment before this run, for what it makes and cargo watches: a product dated after the
+    // run's start would call this script stale at every build after.
+    let (runtime, started) = (layout::runtime(), SystemTime::now() - std::time::Duration::from_secs(2));
+    let date = |made: &Path| std::fs::File::options().write(true).open(made).and_then(|f| f.set_modified(started));
     // One provision at a time: cargo commands with different target directories share a runtime.
     let lock = std::fs::create_dir_all(runtime.root()).and_then(|()| std::fs::File::create(runtime.root().join(".provision")));
     let _held = lock.and_then(|file| file.lock().map(|()| file)).map_err(|e| format!("{}: {e}", runtime.root().display()))?;
-    let started = SystemTime::now();
     init()?;
     let base = layout::venv_prefix(&runtime.python_ft()).ok_or("the free-threaded environment names no install")?;
     let lib = base.join(if cfg!(windows) { "libs" } else { "lib" });
@@ -49,20 +51,20 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
         let same = std::fs::metadata(&placed).ok().zip(std::fs::metadata(found).ok()).is_some_and(|(a, b)| a.len() == b.len());
         if !same {
             let _ = std::fs::remove_file(&placed);
-            let link = std::fs::create_dir_all(&dir).and_then(|()| std::fs::hard_link(found, &placed).or_else(|_| std::fs::copy(found, &placed).map(drop)));
+            // A copy with a date of its own in `deps`, where the sweep takes what is old, cargo's
+            // or not; a link elsewhere. A link has the date of the install, which no run changes.
+            let copy = || std::fs::copy(found, &placed).and_then(|_| date(&placed));
+            let link = std::fs::create_dir_all(&dir).and_then(|()| if dir.ends_with("deps") { copy() } else { std::fs::hard_link(found, &placed).or_else(|_| copy()) });
             link.map_err(|e| format!("{}: {e}", placed.display()))?;
         }
-        // Dated as used and watched: the sweep takes what is old in `deps`, cargo's or not.
-        let _ = std::fs::File::options().write(true).open(&placed).and_then(|f| f.set_modified(started - std::time::Duration::from_secs(2)));
         println!("cargo:rerun-if-changed={}", placed.display());
     }
-    // What a provision reads, and an environment that is gone. An environment made by this run
-    // is dated before it, or cargo would call this script stale at every build after. A bundle's
-    // new requirements file is the start's to find: it asks at a terminal for what is missing.
+    // What a provision reads, and an environment that is gone. A bundle's new requirements file
+    // is the start's to find: it asks at a terminal for what is missing.
     let (_, requirements) = python::requirement_sets(&layout::bundle_dirs());
     let made = [runtime.python_ft(), runtime.python_gil()].map(|venv| venv.join("pyvenv.cfg"));
     for cfg in made.iter().filter(|cfg| std::fs::metadata(cfg).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
-        let _ = std::fs::File::options().write(true).open(cfg).and_then(|f| f.set_modified(started - std::time::Duration::from_secs(2)));
+        let _ = date(cfg);
     }
     for watched in wheel_sources().iter().chain(&requirements).chain(&made) {
         println!("cargo:rerun-if-changed={}", watched.display());
