@@ -4,7 +4,6 @@
 [env]
 PYO3_CONFIG_FILE = { value = ".cargo/pyo3.cfg", relative = true }
 
-# A program loads the interpreter's library from beside itself, where the same build places it,
-# and a test binary from one directory above.
+# A program loads the interpreter's library from beside itself, where the same build places it.
 [target.'cfg(target_os = "linux")']
-rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/.."]
+rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"]

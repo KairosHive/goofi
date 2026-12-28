@@ -7,8 +7,8 @@ provides the shader Upscale node with linear, FSR1, and NIS modes.
 
 ## Setup
 
-Run normal goofi setup first (`cargo run -p goofi-init`). FluxRT runs on the
-GIL interpreter that setup provisions in goofi's runtime. It additionally needs
+Build goofi first (`cargo build`). FluxRT runs on the
+GIL interpreter that the build provisions in goofi's runtime. It additionally needs
 an NVIDIA GPU, CUDA PyTorch with the matching torchvision, and the prepared
 source and model weights. Normal setup installs the CPU build of PyTorch and
 downloads none of these models. From the repository root on Windows:

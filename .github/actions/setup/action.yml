@@ -96,7 +96,7 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: target/wheels
-        key: goofi-wheels-${{ runner.os }}-${{ hashFiles('backend/goofi-pymod/**', 'backend/goofi-supervisor/**', 'backend/goofi-core/**', 'backend/goofi-codec/**', 'backend/goofi-transport/**', 'Cargo.lock') }}
+        key: goofi-wheels-${{ runner.os }}-${{ hashFiles('backend/goofi-pymod/**', 'backend/goofi-agent/**', 'backend/goofi-supervisor/**', 'backend/goofi-core/**', 'backend/goofi-codec/**', 'backend/goofi-transport/**', 'Cargo.lock') }}
 
     # THE build of the job, which provisions what it builds against. Cargo's own warnings are
     # not clippy's: both gates read this log.

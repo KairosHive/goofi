@@ -1,7 +1,7 @@
 //! What a development checkout needs that cargo cannot provide: the tools on PATH, the system
-//! libraries, the two Python interpreters with the goofi wheel built from source, and the
-//! frontend's dependencies. The build of goofi-pymod runs it ([`build`]), so every cargo command
-//! provisions what it builds against. No pyo3 here.
+//! libraries, and the two Python interpreters with the goofi wheel built from source. The build
+//! of goofi-pymod runs it ([`build`]), so every cargo command provisions what it builds against.
+//! No pyo3 here.
 
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "linux", windows))]
@@ -28,41 +28,47 @@ pub fn interpreter_library(path: &Path) -> bool {
 pub const RUN_ME: &str = "build goofi again (`cargo build`): the build provisions the Python environments";
 
 /// The build script of the crate that links the interpreter: provision ([`init`]), tell the
-/// linker where the library is, and place it beside the programs of this build (in `profile`,
-/// the directory cargo writes them to), where the loader of Windows looks and where the rpath
-/// of `.cargo/config.toml` points on Linux.
+/// linker where the library is, and place it beside the programs of this build (the
+/// directories cargo writes them to), where the loader of Windows looks and where the rpath of
+/// `.cargo/config.toml` points on Linux.
 pub fn build(out_dir: &Path) -> Result<(), String> {
+    let runtime = layout::runtime();
+    // One provision at a time: cargo commands with different target directories share a runtime.
+    let lock = std::fs::create_dir_all(runtime.root()).and_then(|()| std::fs::File::create(runtime.root().join(".provision")));
+    let _held = lock.and_then(|file| file.lock().map(|()| file)).map_err(|e| format!("{}: {e}", runtime.root().display()))?;
     let started = SystemTime::now();
     init()?;
-    let runtime = layout::runtime();
     let base = layout::venv_prefix(&runtime.python_ft()).ok_or("the free-threaded environment names no install")?;
     let lib = base.join(if cfg!(windows) { "libs" } else { "lib" });
     println!("cargo:rustc-link-search=native={}", lib.display());
     // OUT_DIR is under `<target>/<profile>/build`, at a depth that differs between cargo versions.
     let profile = out_dir.ancestors().find(|dir| dir.ends_with("build")).and_then(Path::parent).ok_or("OUT_DIR is in no build directory")?;
-    for found in [&base, &lib].iter().flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten()).map(|e| e.path()).filter(|p| interpreter_library(p)) {
-        let placed = profile.join(found.file_name().unwrap_or_default());
-        let same = std::fs::metadata(&placed).ok().zip(std::fs::metadata(&found).ok()).is_some_and(|(a, b)| a.len() == b.len());
+    let found: Vec<PathBuf> = [&base, &lib].iter().flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten()).map(|e| e.path()).filter(|p| interpreter_library(p)).collect();
+    for (dir, found) in ["", "deps", "examples"].iter().flat_map(|dir| found.iter().map(move |found| (profile.join(dir), found))) {
+        let placed = dir.join(found.file_name().unwrap_or_default());
+        let same = std::fs::metadata(&placed).ok().zip(std::fs::metadata(found).ok()).is_some_and(|(a, b)| a.len() == b.len());
         if !same {
             let _ = std::fs::remove_file(&placed);
-            std::fs::hard_link(&found, &placed).or_else(|_| std::fs::copy(&found, &placed).map(drop)).map_err(|e| format!("{}: {e}", placed.display()))?;
+            let link = std::fs::create_dir_all(&dir).and_then(|()| std::fs::hard_link(found, &placed).or_else(|_| std::fs::copy(found, &placed).map(drop)));
+            link.map_err(|e| format!("{}: {e}", placed.display()))?;
         }
     }
     // What a provision reads, and an environment that is gone. An environment made by this run
-    // is dated before it, or cargo would call this script stale at every build after.
-    let (shared, gil_only) = python::requirement_sets(&layout::bundle_dirs());
+    // is dated before it, or cargo would call this script stale at every build after. A bundle's
+    // new requirements file is the start's to find (it asks for every missing package).
+    let (_, requirements) = python::requirement_sets(&layout::bundle_dirs());
     let made = [runtime.python_ft(), runtime.python_gil()].map(|venv| venv.join("pyvenv.cfg"));
     for cfg in made.iter().filter(|cfg| std::fs::metadata(cfg).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
         let _ = std::fs::File::options().write(true).open(cfg).and_then(|f| f.set_modified(started - std::time::Duration::from_secs(2)));
     }
-    for watched in wheel_sources().iter().chain(&shared).chain(&gil_only).chain(&made).chain(&[layout::bundles()]) {
+    for watched in wheel_sources().iter().chain(&requirements).chain(&made) {
         println!("cargo:rerun-if-changed={}", watched.display());
     }
     Ok(())
 }
 
 /// Provision everything, from nothing, idempotently.
-pub fn init() -> Result<(), String> {
+fn init() -> Result<(), String> {
     let runtime = layout::runtime();
     progress::report("Checking the tools goofi builds with");
     require_uv()?;
@@ -158,6 +164,7 @@ fn wheel_sources() -> Vec<PathBuf> {
     let root = layout::checkout();
     let mut sources: Vec<PathBuf> = [
         "backend/goofi-pymod",
+        "backend/goofi-agent",
         "backend/goofi-supervisor",
         "backend/goofi-core",
         "backend/goofi-codec",

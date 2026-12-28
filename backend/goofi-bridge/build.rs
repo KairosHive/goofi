@@ -177,7 +177,7 @@ fn sync_frontend(frontend: &Path, started: SystemTime) {
     match run(&["install", "--no-fund", "--no-audit"]).and_then(|s| if s.success() { run(&["run", "build"]) } else { Ok(s) }) {
         // Built here, so dated as this run's product (see `main`), or every build after would
         // find the app newer than this run and run this script again.
-        Ok(s) if s.success() => date_tree(&frontend.join("build"), started),
+        Ok(s) if s.success() => ["build", "package-lock.json"].iter().for_each(|made| date_tree(&frontend.join(made), started)),
         Ok(s) => panic!("`npm install` or `npm run build` failed in frontend/ ({s})"),
         Err(e) => panic!(
             "could not run `{npm}` ({e}) — it builds the SPA compiled into this binary. Install Node.js"
