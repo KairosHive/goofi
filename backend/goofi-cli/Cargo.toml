@@ -36,7 +36,7 @@ terminal_size = "0.4"
 # so without it there is nothing to decide between in-process and subprocess.
 [features]
 # ON by default: ASIO is how a multi-channel interface is reached at all on Windows, and it asks
-# the user for nothing — asio-sys fetches its own SDK, and the feature is inert off Windows.
+# the user for libclang alone — asio-sys fetches its own SDK, and the feature is inert off Windows.
 # `--no-default-features` is what a build with no libclang takes.
 asio = ["goofi-audio/asio"]
 default = ["python", "asio"]

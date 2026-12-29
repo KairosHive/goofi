@@ -51,11 +51,6 @@ pub fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     Err(format!("could not {what} ({})\n{tail}", out.status).trim_end().to_string())
 }
 
-/// Whether `cmd` runs and succeeds, with its output discarded.
-pub(crate) fn answers(cmd: &mut Command) -> bool {
-    cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-}
-
 /// What `py` prints for `code`, with the host's Python variables stripped as a child sees them.
 pub fn query(py: &Path, code: &str) -> Option<String> {
     let mut cmd = Command::new(py);

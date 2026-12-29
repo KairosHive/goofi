@@ -19,9 +19,10 @@ goofi-build = { path = "../../goofi-build" }
 goofi-sdk = { path = "../../goofi-sdk" }
 rtrb = "0.3"
 # Every host the binary can carry without linking a system library beyond ALSA: PulseAudio is
-# pure Rust over a socket, JACK is opened at run time, and PipeWire machines are reached through
-# both. The native PipeWire host links libpipewire and is left out. cpal target-gates each one,
-# so a feature named here that the platform has no host for costs nothing.
+# pure Rust over a socket, JACK is opened at run time (its binding still asks pkg-config for
+# `jack` at build time on Linux), and PipeWire machines are reached through both. The native
+# PipeWire host links libpipewire and is left out. cpal target-gates each one, so a feature
+# named here that the platform has no host for costs nothing.
 cpal = { version = "0.18", features = ["pulseaudio", "jack", "realtime", "realtime-dbus"] }
 # cpal promotes its callback thread to real time under ALSA and WASAPI alone; every other host's
 # callback is promoted here, on its first run.

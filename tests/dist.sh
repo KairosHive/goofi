@@ -78,7 +78,7 @@ fi
 # run before it used and no more: every memo of the first run, the build of the node that stayed
 # and the second build of the node that changed. The sweep is for a goofi alone: no other runs
 # on this machine.
-if ! path=$path:$dist boot goofi || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
+if ! (path=$path:$dist && boot goofi) || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
     cat "$home/.goofi/boot.log"
     echo "dist: goofi did not start by its name, or the third start built a node, or the caches do not hold what the last run used: $probes memos, $(memos) of them kept; $(caches out) node builds. Does another goofi run?"
     exit 1

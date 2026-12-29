@@ -1,7 +1,7 @@
 //! What a development checkout needs that cargo cannot provide: the two Python interpreters,
 //! from the `uv` on PATH, with the goofi wheel built from source. The build of goofi-pymod runs
 //! it ([`build`]), so every cargo command provisions what it builds against. It checks no system
-//! library: the crate that binds one names it, in a build step that runs before this one.
+//! library: the crate that binds one names it, in its own build script.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use goofi_supervisor::layout;
 use goofi_supervisor::progress;
 
-use crate::python::{self, answers, run, uv};
+use crate::python::{self, run, uv};
 
 /// A library of the interpreter's install that a program of the build loads from beside itself:
 /// the interpreter and, on Windows, the C runtime it carries. The build places them there, and a
@@ -21,9 +21,8 @@ pub fn interpreter_library(path: &Path) -> bool {
 
 /// The build script of the crate that links the interpreter: make the environments
 /// ([`environments`]), tell the linker where the library is, and place it beside the programs of
-/// this build (the
-/// directories cargo writes them to), where the loader of Windows looks and where the rpath of
-/// `.cargo/config.toml` points on Linux.
+/// this build (the directories cargo writes them to), where the loader of Windows looks and
+/// where the rpath of `.cargo/config.toml` points on Linux.
 pub fn build(out_dir: &Path) -> Result<(), String> {
     // A moment before this run, for what it makes and cargo watches: a product dated after the
     // run's start would call this script stale at the next build.
@@ -70,7 +69,7 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
 /// with no effect.
 fn environments() -> Result<(), String> {
     let runtime = layout::runtime();
-    progress::report("Checking the tools goofi builds with");
+    progress::report("Checking uv");
     require_uv()?;
 
     progress::report("Checking goofi's Python interpreters");
@@ -92,7 +91,7 @@ fn environments() -> Result<(), String> {
 }
 
 fn require_uv() -> Result<(), String> {
-    answers(&mut uv(["--version"])).then_some(()).ok_or_else(|| {
+    uv(["--version"]).output().is_ok_and(|out| out.status.success()).then_some(()).ok_or_else(|| {
         "goofi needs a working `uv` on PATH — it owns the Python interpreters the node tiers run \
          on. Install it from https://docs.astral.sh/uv/ and re-run."
             .to_string()
