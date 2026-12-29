@@ -351,7 +351,7 @@ impl AudioEngine {
         let same = |d: &Arc<Derived>| d.binary == binary && d.stamp == stamp && d.cid == cid;
         // The vendor prefixes only where SOMEONE ELSE holds the name — a goofi node, or another
         // plugin. A rescan finds this very class there and keeps the name it already had.
-        let mine = |name: &str| self.classes.get(name).is_some_and(|c| c.plugin.as_ref().is_some_and(&same));
+        let mine = |name: &str| self.classes.get(name).is_some_and(|c| c.plugin.as_ref().is_some_and(same));
         let type_name = match self.classes.contains_key(bare.as_str()) && !mine(&bare) {
             true => camel(vendor).map_or(bare.clone(), |v| format!("{v}{bare}")),
             false => bare,

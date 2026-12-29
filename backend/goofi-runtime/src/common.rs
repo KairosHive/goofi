@@ -21,7 +21,7 @@ pub struct RunPolicy {
 impl RunPolicy {
     /// The minimum seconds between runs, or `None` when unbounded.
     pub fn period(&self) -> Option<f64> {
-        (self.max_frequency > 0.0).then(|| 1.0 / self.max_frequency)
+        (self.max_frequency > 0.0).then_some(1.0 / self.max_frequency)
     }
 
     /// Read the policy from a node's `common` param group, defaulting each absent field.
