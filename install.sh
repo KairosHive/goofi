@@ -151,7 +151,7 @@ main() {
     printf '#!/bin/sh\nexec "%s/goofi" "$@"\n' "$root" > "$bin/goofi"
     chmod +x "$bin/goofi"
     step "goofi $new is installed"
-    [ "$(command -v goofi 2> /dev/null)" = "$bin/goofi" ] && note "start it: goofi" || note "start it: $(shown "$bin/goofi")   (your PATH does not find it)"
+    [ "$(launched "$(command -v goofi 2> /dev/null)")" = "$root" ] && note "start it: goofi" || note "start it: $(shown "$bin/goofi")   (your PATH does not find it)"
     note "its first start makes its Python environments in ~/.goofi"
 }
 
