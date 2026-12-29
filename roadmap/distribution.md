@@ -104,13 +104,13 @@ The node path. A prototype of each item is on the study branch.
 Release and install. Only the distribution directory is in goofi.
 
 - The distribution today: the runtime library and the objects of the shipped nodes are files
-  of it, unsigned. The Python packages of the
-  node bundles come from the network at a start that a terminal approves, and each start asks
-  again until they are there. The environments are in the distribution, which the user must
-  be able to write: one that moves makes them again, without those packages. Python writes
-  its bytecode caches into the distribution's installs. The program's library search
-  list names the build machine's Python install after the distribution's. No licence text of a
-  carried component is in it.
+  of it, unsigned. It holds what goofi cannot make again, and a start writes nothing into it:
+  the environments, their bytecode and the caches are in the home's runtime, made at a start.
+  The Python packages of the node bundles come from the network at a start that a terminal
+  approves, and each start asks again until they are there; a distribution that moves, or a
+  home that is wiped, makes the environments again without those packages. The program's
+  library search list names the build machine's Python install after the distribution's. No
+  licence text of a carried component is in it.
 - What the machine must have: the build machine's glibc or a newer one, and its macOS version
   or a newer one (the numpy wheel); `libasound.so.2` on Linux; on Windows the Visual C++
   runtime that the program imports beyond `vcruntime140`.

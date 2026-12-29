@@ -78,9 +78,10 @@ cargo run --release -- dist target/dist
 ```
 
 Copy `target/dist` to a machine with the same system and start its `goofi`, by its path or by
-name with the directory on PATH: `goofi` is the one program at its top level. The first
-start makes the Python environments in that directory, with no network. Python packages of the
-node bundles come from the network, after you approve in the terminal; without them goofi
+name with the directory on PATH: `goofi` is the one program at its top level. goofi never
+writes into that directory. A start makes what it needs in your `~/.goofi` (the Python
+environments first, with no network), and makes it again if you delete it. Python packages of
+the node bundles come from the network, after you approve in the terminal; without them goofi
 starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a
 video recording. goofi keeps files in two places, that directory and your `~/.goofi`, and the
 open patch in the temporary directory.

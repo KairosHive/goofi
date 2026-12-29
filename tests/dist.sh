@@ -4,6 +4,7 @@
 # foreign Python and a foreign uv config, it starts three times, builds two Rust nodes the user
 # wrote and loads a Python node. It runs no decoy, reads no site-packages of the user, leaves
 # no directory of those tools in the home, and keeps no cache entry that its last run did not use.
+# It writes nothing into the distribution, and it starts again with what it made in the home gone.
 #
 #   tests/dist.sh <dir>
 set -euo pipefail
@@ -15,9 +16,12 @@ case "$(uname -s)" in
     Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
     *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows ;;
 esac
-trap 'rm -rf "$home"' EXIT
+trap 'chmod -R u+w "$dist"; rm -rf "$home"' EXIT
 
 mkdir -p "$home/.goofi/custom" "$home/decoy"
+# The distribution holds what goofi cannot make, and no start writes into it: its files are not
+# writable (where the system holds this user to that), and none is dated after this mark.
+chmod -R a-w "$dist" && touch "$home/held"
 for tool in cargo rustc rustup cc gcc clang ld uv node npm git pip python python3; do
     printf '#!/bin/sh\necho "$0 $*" >> "%s/decoy/ran"\nexit 1\n' "$home" > "$home/decoy/$tool"
 done
@@ -25,7 +29,7 @@ chmod +x "$home/decoy"/*
 # What a Python that reads the site-packages of the user runs at its start: a decoy too.
 for python in "$dist"/python/*/bin/python3 "$dist"/python/*/python.exe; do
     [ -x "$python" ] || continue
-    site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -c 'import site; print(site.getusersitepackages())' | tr -d '\r')
+    site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -B -c 'import site; print(site.getusersitepackages())' | tr -d '\r')
     mkdir -p "$site" && echo "open(r'$home/decoy/ran', 'a').write('usercustomize in $site\n')" > "$site/usercustomize.py"
 done
 # Two Rust nodes and a Python node of the user.
@@ -117,10 +121,17 @@ stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" -o -path "$h
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
 # objects of the user's nodes alone. A start writes nothing beside a shipped node file.
 stray=$stray$(find "$home/.goofi/runtime" -path '*/build/rt' -print -o -path '*/build/out/*/*' -prune ! -name 'Plugin*' -print)
-stray=$stray$(find "$dist/node-bundles" -name __pycache__)
-if [ -n "$stray" ] || [ ! -d "$dist/envs/gil" ]; then
-    echo "dist: files of goofi are not in their place, or the distribution holds no environments:"
+stray=$stray$(find "$dist" -newer "$home/held")
+if [ -n "$stray" ] || ! ls -d "$home"/.goofi/runtime/*/python/gil > /dev/null; then
+    echo "dist: files of goofi are not in their place, a start wrote into the distribution, or the home holds no environments:"
     echo "$stray"
+    exit 1
+fi
+# What a start makes, goofi makes again: with the home's runtime gone it starts as the first time.
+rm -rf "$home/.goofi/runtime"
+if ! boot "$dist/goofi" || ! grep -q "Creating a Python" "$home/.goofi/boot.log" || ! grep -q "node types:.*signal:DistPython" "$home/.goofi/boot.log"; then
+    cat "$home/.goofi/boot.log"
+    echo "dist: goofi did not start again with the home's runtime gone"
     exit 1
 fi
 echo "dist: passed"

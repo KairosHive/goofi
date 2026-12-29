@@ -108,19 +108,17 @@ pub fn checkout() -> PathBuf {
     manifest.ancestors().nth(2).unwrap_or(manifest).to_path_buf()
 }
 
-/// The runtime this process uses. A distribution's is the home's `runtime`, and its environments
-/// are in itself, beside the Python installs they run. A checkout's is in its `target`, with the
-/// build it belongs to. goofi has files in the home and in the distribution or checkout only.
+/// The runtime this process uses: what goofi makes at a start and can make again. A
+/// distribution's is the home's `runtime`: a start writes nothing into the distribution, which
+/// holds only what goofi cannot make. A checkout's is in its `target`, with the build it belongs
+/// to. goofi has files in the home and in the distribution or checkout only.
 pub fn runtime() -> Runtime {
-    let dist = dist();
-    let root = match dist {
+    let root = match dist() {
         Some(_) => home().join("runtime"),
         None => checkout().join("target").join("goofi-runtime"),
     };
     // Absolutised: a build names its files by path, from a directory of its own.
-    let root = std::path::absolute(&root).unwrap_or(root);
-    let envs = dist.map_or_else(|| root.join(VERSION).join("python"), |dist| dist.root.join("envs"));
-    Runtime { root, envs }
+    Runtime { root: std::path::absolute(&root).unwrap_or(root) }
 }
 
 /// A distribution: one directory with the program and every tool that goofi runs
@@ -231,12 +229,11 @@ pub fn command(tool: Tool) -> std::process::Command {
     std::process::Command::new(self::tool(tool))
 }
 
-/// Everything goofi keeps for itself, bound to one version: build caches and the interpreters,
-/// which a distribution keeps in itself. Only `cache/` outlives a version.
+/// Everything goofi makes for itself at a start, bound to one version: the Python environments,
+/// their bytecode and the build caches. Only `cache/` outlives a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     root: PathBuf,
-    envs: PathBuf,
 }
 
 impl Runtime {
@@ -251,18 +248,23 @@ impl Runtime {
 
     /// The free-threaded venv the embedded interpreter is linked against, and the probe runs on.
     pub fn python_ft(&self) -> PathBuf {
-        self.envs.join("ft")
+        self.versioned().join("python").join("ft")
     }
 
     /// The GIL venv the subprocess tier runs on: for packages that are not free-threading-safe.
     pub fn python_gil(&self) -> PathBuf {
-        self.envs.join("gil")
+        self.versioned().join("python").join("gil")
     }
 
     /// The caches, each `<kind>/<entry>` (the node builds, the probe memos, the VST3 scans, the
     /// plugin caches: `session::sweep_runtime`), and the runtime library's cargo target.
     pub fn build(&self) -> PathBuf {
         self.versioned().join("build")
+    }
+
+    /// The bytecode of every Python that goofi runs (`child::BYTECODE_ENV`).
+    pub fn bytecode(&self) -> PathBuf {
+        self.versioned().join("pycache")
     }
 
     /// What every version shares: the uv cache and the Python installs.

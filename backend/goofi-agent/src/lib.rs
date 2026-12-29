@@ -270,7 +270,7 @@ impl Agents {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        for key in child::EMBEDDED_ONLY {
+        for key in child::EMBEDDED_ONLY.iter().chain(&[child::BYTECODE_ENV]) {
             cmd.env_remove(key);
         }
         cmd.env("TERM", "xterm-256color");

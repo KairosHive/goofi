@@ -391,6 +391,8 @@ fn dist_main(args: &[String]) -> i32 {
 /// that one. A distribution makes its two environments here.
 fn default_subproc_python() -> Result<String, String> {
     let runtime = layout::runtime();
+    // Before the first Python of this start runs, the one that makes an environment.
+    std::env::set_var(goofi_supervisor::child::BYTECODE_ENV, runtime.bytecode());
     if let Some(dist) = layout::dist() {
         python::dist_environments(&dist)?;
     }

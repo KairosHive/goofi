@@ -77,8 +77,10 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
   `uv`, the two Python installs, the goofi wheels, and the node bundles with the runtime library
   and the objects of their Rust nodes. It needs and runs no cargo, rustc, uv,
-  Python, node, npm or git of the machine, and makes its Python environments in itself at its
-  first start with no network. goofi ships no installer.
+  Python, node, npm or git of the machine. It holds only what goofi cannot make again, and no
+  start writes into it: what goofi makes (the Python environments, bytecode, every cache) is in
+  the home's runtime, made at a start and never at an install, and made again when it is gone.
+  goofi ships no installer.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
@@ -130,8 +132,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
-  the runtime (one version's build caches: `~/.goofi/runtime` for a distribution; for a checkout
-  `target/goofi-runtime`, with its interpreters), the session, and each
+  the runtime (what one version makes at a start: the Python environments, their bytecode and
+  the build caches; `~/.goofi/runtime` for a distribution, `target/goofi-runtime` for a
+  checkout, there with its Python installs), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
   The shipped node bundles are files (`layout::bundles`), the checkout's or the distribution's:
   the program holds none.
