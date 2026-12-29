@@ -320,13 +320,11 @@ pub trait Executor {
     fn arrive(&mut self, inbox: usize, wire: usize, frame: &Data) -> bool;
     /// The wires into Array input `inbox` moved: the full set, as `(service, node.slot)`.
     fn rewire(&mut self, _inbox: usize, _wires: &[(ServiceName, String)]) {}
-    /// The live values moved. A param asks for a run only where [`Executor::wakes`] names it:
-    /// `process` runs on the executor's own cause, its clock or a slot's arrival.
+    /// The live values moved. A param never asks for a run by this: `process` runs on the
+    /// executor's own cause, its clock, a slot's arrival or the `common.trigger` pulse.
     fn params_changed(&mut self, _values: &[Param]) -> Ticked {
         Ticked::default()
     }
-    /// The params whose move, or whose pulse, asks for a run: the whole set, by index.
-    fn wakes(&mut self, _params: &[usize]) {}
     /// A computed binding on the whole of `param` evaluated to `frame`, read as a param beside;
     /// an engine that carries a frame per block takes it whole here. True asks for a re-plan.
     fn frame(&mut self, _param: usize, _frame: &Data) -> bool {
@@ -606,7 +604,7 @@ struct Runtime<E: Executor> {
     outs: Vec<Out_>,
     slots: Vec<SlotSub>,
     binds: Vec<Bind>,
-    /// The params whose move asks the executor for a run.
+    /// The params whose move, or whose pulse, asks the executor for a run.
     wakes: Vec<usize>,
     evaluated: IndexMap<ParamKey, Param>,
     errors: IndexMap<ParamKey, String>,
@@ -710,7 +708,6 @@ impl<E: Executor> Runtime<E> {
 
     fn apply(&mut self, d: Desired) {
         self.consts = d.consts;
-        self.exec.wakes(&d.wakes);
         self.wakes = d.wakes;
         let (slots, binds): (Vec<Sub>, Vec<Sub>) = d.subs.into_iter().partition(|s| matches!(s, Sub::Slot { .. }));
         self.apply_slots(slots);
@@ -908,8 +905,20 @@ impl<E: Executor> Runtime<E> {
             }
         }).collect();
         if values != self.values {
+            let runs = self.wakes.iter().any(|&i| self.values.get(i).is_some_and(|was| *was != values[i]));
             self.values = values;
             let ticked = self.exec.params_changed(&self.values);
+            self.absorb(ticked);
+            if runs {
+                self.ask_run();
+            }
+        }
+    }
+
+    /// Ask the executor for one run, as the `common.trigger` pulse does.
+    fn ask_run(&mut self) {
+        if let Some(i) = self.decls.iter().position(|d| d.group == COMMON && d.name == common::TRIGGER) {
+            let ticked = self.exec.pulse(i);
             self.absorb(ticked);
         }
     }
@@ -1043,6 +1052,9 @@ impl<E: Executor> Runtime<E> {
         self.params[i].store(1.0f64.to_bits(), Ordering::Relaxed);
         let ticked = self.exec.pulse(i);
         self.absorb(ticked);
+        if self.wakes.contains(&i) {
+            self.ask_run();
+        }
     }
 
     /// The param a binding is read into: an element binding reads as that one dimension, a scalar
@@ -1124,7 +1136,7 @@ impl<E: Executor> Runtime<E> {
                 }
             }
             if spent {
-                let rest = self.read(i).ok().flatten().filter(|level| scalar(level).is_finite());
+                let rest = self.read(i).ok().flatten();
                 self.evaluated.insert(key.clone(), rest.unwrap_or(Param::Bool { value: false }));
             }
             self.record_error(key, error, pass);

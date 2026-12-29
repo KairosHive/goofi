@@ -43,13 +43,14 @@ fn write_pulsed_nodes(mount: &Path) {
          use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamSpec, Params};
 
          #[derive(Default)]
-struct Once { runs: f64, highs: f64 }
+struct Once { runs: f64, highs: f64, asked: f64 }
 
          impl Node for Once {
              fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
                  self.runs += 1.0;
                  self.highs += f64::from(u8::from(p.bool(\"gate\", \"fire\") == Some(true)));
-                 o.set(\"out\", Data::numbers([self.runs, self.highs]));
+                 self.asked += f64::from(u8::from(p.bool(\"common\", \"trigger\") == Some(true)));
+                 o.set(\"out\", Data::numbers([self.runs, self.highs, self.asked]));
                  Ok(())
     }
 }
@@ -260,7 +261,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     let level = g.add("audio:Level");
     holds(&g, level, 0.25);
     // A pulse crosses each boundary as a level one run long: one `process` of the hosted child,
-    // which the trigger asks for, and one block of the audio thread.
+    // which the trigger asks for and reads true itself, and one block of the audio thread.
     let (once, blip) = (g.add("Once"), g.add("audio:Blip"));
     let probe = g.probe(once, "out");
     let fire = |node: goofi_tests::Uid, param: &str| g.call("node param request", j!({ "node": hex(node), "param": param, "request": "pulse" }));
@@ -269,7 +270,7 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
             fire(once, "gate/fire");
         }
         fire(once, "common/trigger");
-        g.until("the hosted node's run", |_| probe.latest().filter(|d| f32s(d) == [runs, highs]));
+        g.until("the hosted node's run", |_| probe.latest().filter(|d| f32s(d) == [runs, highs, runs]));
     }
     holds(&g, blip, 0.0);
     for blocks in [1.0, 2.0] {

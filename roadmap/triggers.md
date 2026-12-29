@@ -51,6 +51,12 @@ move run a signal node, a frame can be an event, and a playhead fires
   by the last state that played. A machine faster than its thread's wakes loses plays to the
   merge, and so does a reader slower than the plays: the wire is latest-wins, so `kick` then
   `snare` before one receive is `snare` alone, and a gate on `== 'kick'` does not rise.
+- An event is heard by the readers that exist when it happens. At a load the machines' first
+  look and each node's birth are separate threads, so the play of a start state there is heard
+  by the nodes that were born first and by no other. A restart of the position is heard by all.
+- A variable's feed into a node input (`VariableString`) is a fourth reader of the wire, and it
+  holds an event as a level: the node emits the state's name and keeps it. The trigger output
+  of remaining work 3 decides what an input does with an event.
 - A raised pulse waits for its reader with no time limit: a node with a required input missing,
   a shader nobody views and an audio node out of the plan fire when they first run. An audio
   pulse param whose source is a functional is not taken while the ramp fills its region.
@@ -59,7 +65,8 @@ move run a signal node, a frame can be an event, and a playhead fires
 - A gate that names an event beside a level reads them in the order the text names them: name
   the event first, or a reader woken between the two frames reads the event beside the old
   level. A gate that fails at rest (`sm('m').p_trigger[0]`) shows its error until the first
-  event it can read, and holds low between events.
+  event it can read, and holds low between events. A gate that holds state (`gte`) is stepped
+  by both reads of an event.
 - A flagged param whose expression moves with no input (`sin(t)`) runs its node each time it is
   read, and a re-sent node reads it once more.
 - Whether a trigger carries a payload (the machine's attribute values at the instant) or only

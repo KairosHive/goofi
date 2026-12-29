@@ -524,13 +524,13 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     assert_eq!(held(&d), held(&s), "the same instant reached by 2002 steps and by 29 says the same");
     assert_eq!(held(&run(&[0.0, dense[2002]])), held(&d), "or by one");
     // A look that a play fell in carries one event, named by the state that plays last in it and
-    // written after the state; a look with no play carries the rest value.
-    let plays = |writes: &[Vec<(String, Data)>]| -> Vec<String> { writes.iter().map(|w| written(w, "pp.p_trigger")).filter(|t| t.is_event()).map(|t| goofi_tests::text(t).unwrap().to_string()).collect() };
+    // written after the state; a look with no play carries none.
+    let plays = |writes: &[Vec<(String, Data)>]| -> Vec<String> { writes.iter().filter_map(|w| w.iter().find(|(n, _)| n == "pp.p_trigger")).map(|(_, t)| goofi_tests::text(t).filter(|_| t.is_event()).unwrap().to_string()).collect() };
     let dense_plays = plays(&d);
     assert_eq!(dense_plays.len(), 501, "the birth and the 500 arrivals, each on its own look");
     assert!(dense_plays.iter().enumerate().all(|(i, state)| state == ["A", "B"][i % 2]), "{dense_plays:?}");
     assert_eq!(plays(&s).len(), 29, "every sparse look holds a play, and says so once");
-    assert_eq!((d[1].last().unwrap().0.as_str(), goofi_tests::text(written(&d[1], "pp.p_trigger"))), ("pp.p_trigger", Some("")), "at rest, and last");
+    assert_eq!(d[0].last().unwrap().0, "pp.p_trigger", "written last");
     // A state played and left in one look is the one the event names: the playhead's own `state`
     // is by then where it flies to.
     let quick = stepped(j!({ "q": {

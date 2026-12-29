@@ -79,9 +79,11 @@ pub fn in_slots(manifest: &NodeManifest) -> Vec<(&'static str, bool)> {
     manifest.inputs.iter().map(|s| (s.name, s.multi)).collect()
 }
 
-/// Each declared pulse param, by group and name: what a call names the raised ones by.
+/// Each pulse param a node reads, by group and name: what a call names the raised ones by. The
+/// declared ones, and the `common.trigger` every signal node holds.
 pub fn pulses(manifest: &NodeManifest) -> Vec<(&'static str, &'static str)> {
-    manifest.params.iter().filter(|d| matches!(d.spec, ParamSpec::Pulse)).map(|d| (d.group, d.name)).collect()
+    let declared = manifest.params.iter().filter(|d| matches!(d.spec, ParamSpec::Pulse)).map(|d| (d.group, d.name));
+    declared.chain([(crate::COMMON, crate::common::TRIGGER)]).collect()
 }
 
 /// A node behind a [`Call`]: the `Node` the engine runs, marshalled in codec bytes. Its drop

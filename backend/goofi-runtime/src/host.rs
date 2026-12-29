@@ -45,8 +45,6 @@ pub struct HostExecutor {
     /// reads false, and true in the one `process` that takes its raised cell.
     effective: ParamGroups,
     policy: RunPolicy,
-    /// The params whose move, or whose pulse, asks for a run.
-    wakes: Vec<usize>,
     /// Something asked this node to run and it has not run since.
     trigger_pending: bool,
     last_run: Option<Instant>,
@@ -90,7 +88,6 @@ impl HostExecutor {
             values,
             policy: RunPolicy::from_params(&effective),
             effective,
-            wakes: Vec::new(),
             trigger_pending: false,
             last_run: None,
             inputs: manifest.inputs.iter().filter(|s| !s.multi).map(|s| (s.name, None)).collect(),
@@ -346,7 +343,6 @@ impl Executor for HostExecutor {
             if self.values.get(i) == Some(value) {
                 continue;
             }
-            self.trigger_pending |= self.wakes.contains(&i);
             self.effective.entry(d.group.to_string()).or_default().insert(d.name.to_string(), value.clone());
             if d.group == COMMON {
                 repace = true;
@@ -372,10 +368,6 @@ impl Executor for HostExecutor {
         ticked
     }
 
-    fn wakes(&mut self, params: &[usize]) {
-        self.wakes = params.to_vec();
-    }
-
     /// The hook hears a pulse now; `process` reads it true at its next run, which the pulse asks
     /// for where the param runs the node.
     fn pulse(&mut self, param: usize) -> Ticked {
@@ -386,7 +378,6 @@ impl Executor for HostExecutor {
             self.trigger_pending = true;
             return ticked;
         }
-        self.trigger_pending |= self.wakes.contains(&param);
         if self.ensure_initialized() {
             let params = Params::new(&self.effective);
             let node = self.node.as_mut().expect("initialized");

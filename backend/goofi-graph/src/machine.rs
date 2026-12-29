@@ -1040,8 +1040,9 @@ impl Machines {
                     out.push((format!("{ph}_{}", name_of(&machine.attributes, a)), value));
                 }
                 // Last, so a gate that reads the state or an attribute beside it reads this instant's.
-                let struck = head.struck.take().map(|state| Data::text(name_of(&machine.states, &state)).as_event());
-                out.push((format!("{ph}_trigger"), struck.unwrap_or_else(|| Data::text(""))));
+                if let Some(state) = head.struck.take() {
+                    out.push((format!("{ph}_trigger"), Data::text(name_of(&machine.states, &state)).as_event()));
+                }
             }
         }
         self.functionals = used;
