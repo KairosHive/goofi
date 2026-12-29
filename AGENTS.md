@@ -48,6 +48,11 @@ goofi has no production users or data. Revisit this policy before the first prod
   One probe run is not evidence; run five each way.
 - A test failure is a defect. Do not call it a flake, load noise or pre-existing without that proof.
 - When a test or guard fails, fix the code or the fixture. Never widen the assertion to pass.
+- A feature is complete when it works as its user intends, in every case that its own design
+  makes. When the work shows a case that the request did not name, decide it from the intent
+  and build it in the same change. Do not build the literal reading and then ask if the result
+  is correct. Ask only when the intent does not decide the case. Add nothing that the intent
+  does not need.
 - Run the relevant checks before you commit. Builds and clippy must be warning-free; fix warnings
   rather than suppress them. Report failures and skipped checks.
 - Verify audit findings against real callers and upstream guards. Review again after fixes;
@@ -120,8 +125,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars. The manifest carries the patch's id, which names the directory the
   workspace is mounted in, so a patch opens in the same place each time and an agent harness
-  finds its earlier conversations there. A patch whose id a living session holds opens under a
-  new id, which a save writes; a save-as keeps the id.
+  finds its earlier conversations there. A patch whose id another open patch holds opens under a
+  new id, which a save writes; a save-as keeps the id. The open patch, opened again, keeps its
+  id and its directory.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
   the runtime (one version's interpreters and build caches), the session, and the PATH lookup of
   each tool. Nothing else reads a path or tool from the environment. `goofi-init` provisions the

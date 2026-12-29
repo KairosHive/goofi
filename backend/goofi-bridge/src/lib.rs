@@ -160,9 +160,13 @@ pub struct AppState {
     /// Where the open patch lives on disk. Manager-owned rather than per tab, so it rides the
     /// snapshot every client connects with.
     save_path: Arc<Mutex<Option<String>>>,
-    /// Whether the open patch took a new id on its way in, because a living session holds the
-    /// directory of the id its file carries. Lowered by the save that writes the new id.
+    /// Whether a client is still owed the notice that the open patch took a new id on its way
+    /// in. Raised by such a load that no client heard, taken by the first client that connects,
+    /// and lowered by the save that writes the new id.
     displaced: Arc<std::sync::atomic::AtomicBool>,
+    /// The replaced mounts whose release is under way: a harness in one holds its directory until
+    /// it has left.
+    leaving: Arc<Mutex<Vec<goofi_supervisor::worker::Done>>>,
     /// The bound address — ONE owner for every local base url: the session file's `/exec`
     /// url derives from it.
     bound: Arc<Mutex<std::net::SocketAddr>>,
@@ -266,6 +270,7 @@ impl AppState {
             changed: Arc::new(goofi_core::node::DrainWaker::default()),
             save_path: Arc::new(Mutex::new(None)),
             displaced: Arc::default(),
+            leaving: Arc::default(),
             bound: Arc::new(Mutex::new(([127, 0, 0, 1], 8000).into())),
             agents: Arc::new(goofi_agent::Agents::of(hub.id())),
             presence: Arc::new(Mutex::new(presence::Presence::default())),
@@ -329,9 +334,9 @@ impl AppState {
         self.save_path.lock().clone()
     }
 
-    /// Whether the open patch is in a new directory because its own was held when it opened.
-    pub(crate) fn displaced(&self) -> bool {
-        self.displaced.load(std::sync::atomic::Ordering::Relaxed)
+    /// The notice a load left for the first client, taken: it is told once.
+    fn take_displaced(&self) -> bool {
+        self.displaced.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The graph under its lock: the harness's and the CLI's door for a READ. An op is the way
@@ -374,6 +379,26 @@ impl AppState {
         if let Some(finish) = self.mount.lock().take().and_then(|mount| self.reclaim(mount)) {
             finish();
         }
+    }
+
+    /// Run the end of a replaced mount on a thread of its own, and keep the watch on it.
+    pub(crate) fn release(&self, finish: impl FnOnce() + Send + 'static) {
+        if let Ok(worker) = goofi_supervisor::worker::spawn("goofi-reclaim", finish) {
+            let mut leaving = self.leaving.lock();
+            leaving.retain(|done| !done.wait_within(Duration::ZERO));
+            leaving.push(worker.done());
+            self.scope.adopt(worker);
+        }
+    }
+
+    /// Wait for every replaced mount this manager is still releasing, so a patch that opens
+    /// again finds its directory free. `false` when there was none to wait for.
+    pub(crate) fn released(&self) -> bool {
+        let leaving = std::mem::take(&mut *self.leaving.lock());
+        for done in &leaving {
+            done.wait_within(2 * goofi_agent::GRACE);
+        }
+        !leaving.is_empty()
     }
 
     /// Reclaim one mount: its harnesses leave FIRST, and the directory goes only once they are gone,
@@ -424,6 +449,24 @@ impl Mount {
         }
         self.0 = Arc::new(goofi_supervisor::scope::PathLease::new(target));
         true
+    }
+
+    /// Give this mount, the live one, the files `staged` holds in place of its own: the open
+    /// patch, opened again, stays in its directory. Each entry moves by a rename, so the
+    /// directory itself, a watch on it and a working directory in it all stand. What was here
+    /// goes with `staged`. A failure moves back what moved.
+    pub(crate) fn take(&self, staged: &Mount) -> std::io::Result<()> {
+        let (live, new, old) = (self.path(), staged.path(), staged.0.path().join("replaced"));
+        let moved = |from: &std::path::Path, to: &std::path::Path| -> std::io::Result<()> {
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                std::fs::rename(entry.path(), to.join(entry.file_name()))?;
+            }
+            Ok(())
+        };
+        std::fs::create_dir(&old)?;
+        moved(&live, &old).inspect_err(|_| drop(moved(&old, &live)))?;
+        moved(&new, &live).inspect_err(|_| drop(moved(&live, &new).and_then(|()| moved(&old, &live))))
     }
 
     /// What tells this mount from a later one at the same path; it keeps no directory alive.
@@ -1248,6 +1291,7 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
         snap["node_types"] = schemas::catalog_types(&g, schemas::Detail::Palette);
         // The history outlives every socket: a reload finds the undo where it left it.
         snap["history"] = state.history_labels();
+        snap["displaced"] = json!(state.take_displaced());
         Event::Hello(snap).text()
     };
     let doc = {

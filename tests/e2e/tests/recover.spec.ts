@@ -82,6 +82,10 @@ test('a patch whose id a living session holds opens with a notice that one OK di
 		await expect(dialog).toContainText('A copy or a parent of this patch is already open');
 		await dialog.getByTestId('displaced-ok').click();
 		await expect(dialog).toBeHidden();
+		// Told once: the same patch after a reload of the page shows no notice.
+		await page.reload();
+		await waitForApp(page);
+		await expect(dialog).toBeHidden();
 		const opened = (await rawCall(page, 'session status')).result.workspace as string;
 		expect(path.basename(path.dirname(opened))).not.toBe(id);
 	} finally {

@@ -361,7 +361,6 @@ pub fn snapshot(
         "save_path": save_path,
         "unsaved_changes": unsaved,
         // A copy or a parent of the patch was open when it opened: it is in a new directory.
-        "displaced": state.displaced(),
         "viewpoint": g.viewpoint().clone(),
     });
     let (live, stats) = state.beat.lock().snapshot();

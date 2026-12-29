@@ -3531,6 +3531,14 @@ impl Graph {
     pub fn take_refreshed(&mut self) -> Vec<(Uid, ParamKey)> {
         std::mem::take(&mut self.runtime.refreshed)
     }
+    /// Take the open patch down on the way to a load: every node goes and is halted NOW, into the
+    /// workspace being replaced. An engine saves a node's state where it is halted, and the
+    /// archive's own must not be written over.
+    pub fn retire(&mut self) {
+        self.clear();
+        self.halt_gone();
+    }
+
     /// Remove all nodes and links.
     pub fn clear(&mut self) {
         // The nodes go wholesale; the settle reads each removal off the snapshot, halts it and
@@ -3993,10 +4001,7 @@ impl Graph {
         let mut types = HashMap::new();
         drop_held(&mut doc, |_, record| *types.entry(record.type_id.clone()).or_insert_with(|| self.owner_of(&record.type_id).map(|(_, m)| m)));
 
-        self.clear();
-        // The outgoing nodes retire NOW, into the workspace being replaced: an engine saves a
-        // node's state where it is halted, and the archive's own must not be written over.
-        self.halt_gone();
+        self.retire();
         self.set_workspace(workspace);
         // Variables load BEFORE nodes so a node's `variables.*` default-expression resolves at
         // instantiation, IN FILE ORDER. Malformed entries are skipped (best-effort load).

@@ -307,10 +307,33 @@ fn a_patch_opens_in_the_directory_of_its_id_and_one_that_is_held_opens_in_a_new_
     g.add("LFO");
     let (mount, id) = (g.state.mount(), patch_id(&g));
     assert_eq!(mount.parent().unwrap().file_name().unwrap().to_string_lossy(), id, "the directory is named by the id");
+    std::fs::write(mount.join("notes.md"), b"saved").unwrap();
     g.call("session save", j!({ "path": home.to_string_lossy() }));
     // A save-as keeps the id and the directory.
     g.call("session save", j!({ "path": copy.to_string_lossy() }));
     assert_eq!((g.state.mount(), patch_id(&g)), (mount.clone(), id.clone()));
+
+    // Opened again in the manager that holds it, the patch is what the file holds, under the
+    // same id and in the same directory.
+    g.add("LFO");
+    std::fs::write(mount.join("notes.md"), b"edited").unwrap();
+    std::fs::write(mount.join("scratch.txt"), b"never saved").unwrap();
+    let mut ev = g.events();
+    assert_eq!(load(&g, &home)["displaced"], false);
+    assert_eq!(ev.next("graph_replaced")["displaced"], false);
+    assert_eq!((g.state.mount(), patch_id(&g)), (mount.clone(), id.clone()));
+    assert_eq!(g.nodes().len(), 1, "the nodes of the file");
+    assert_eq!(std::fs::read(mount.join("notes.md")).unwrap(), b"saved", "the files of the file");
+    assert!(!mount.join("scratch.txt").exists(), "and none of the files it replaced");
+
+    // One that is refused leaves the open patch as it is, its files too.
+    std::fs::write(mount.join("scratch.txt"), b"work in progress").unwrap();
+    let before = g.doc();
+    let unknown = j!({ "version": 1, "goofi": "by hand", "id": id, "patch": {
+        "nodes": { "aaaaaaaaaaa1": { "type": "NoSuchNode", "name": "lost" } } } });
+    g.refuse("session load", j!({ "content": unknown.to_string() }));
+    assert_eq!((g.doc(), g.state.mount()), (before, mount.clone()));
+    assert_eq!(std::fs::read(mount.join("scratch.txt")).unwrap(), b"work in progress");
 
     // Opened while the first manager holds it: a new id and a new directory, and the load says so.
     let other = Goofi::new();
