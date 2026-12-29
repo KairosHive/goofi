@@ -42,11 +42,11 @@ async fn start_server() -> (tokio::sync::MutexGuard<'static, ()>, Goofi, String,
         let config = concat!(
             // An entry needing shell SYNTAX states `sh -c` itself, because the launcher shell is
             // the user's own — `cmd /C` on Windows, which reads none of it.
-            "[[agents]]\nname = \"_sh\"\ncommand = \"sh\"\n\n",
+            "[[agents]]\nname = \"_sh\"\ncommand = \"sh\"\nenv = { GOOFI_TEST_MARK = \"the entry's own\" }\n\n",
             "[[agents]]\nname = \"_deaf\"\n",
         ).to_string()
             + DEAF
-            + "[[agents]]\nname = \"visible_probe\"\ncommand = \"echo hi\"\n";
+            + "[[agents]]\nname = \"visible_probe\"\ncommand = \"echo hi\"\nenv = { PROBE_KEY = \"kept-on-the-server\" }\n";
         std::fs::write(at, config).expect("the test config");
     });
     let addr = host(&g.serve().await).to_string();
@@ -294,6 +294,7 @@ async fn a_harness_spawns_carries_bytes_both_ways_and_is_reaped_with_the_code_it
                 .any(|e| e["name"] == "visible_probe" && e["command"] == "echo hi")),
             "…and the CONFIG list rides the same shape, so a joining tab offers the buttons: {hello}");
     assert!(!agents.to_string().contains("_sh"), "a `_` test entry is never advertised: {agents}");
+    assert!(!hello.to_string().contains("kept-on-the-server"), "an entry's variables stay on the server: {agents}");
     assert_eq!(hello["payload"]["unsaved_changes"], json!(false), "a spawn dirtied the patch");
     drop(later);
 
@@ -393,8 +394,9 @@ async fn an_agent_carries_its_identity_in_its_environment_and_dies_with_the_patc
     // server's id, its own undo actor, and a `goofi` that resolves — out of the directory the
     // running binary sits in, which goofi puts on PATH.
     term.send(Message::Binary(
-        b"stty -echo; printf 'CWD[%s]S[%s]G[%s]P[%s]EN''D\n' \
-          \"$(pwd -P)\" \"$GOOFI_SESSION\" \"$(command -v goofi)\" \"$PATH\"\n".to_vec().into()))
+        b"stty -echo; printf 'CWD[%s]S[%s]G[%s]P[%s]W[%s]M[%s]EN''D\n' \
+          \"$(pwd -P)\" \"$GOOFI_SESSION\" \"$(command -v goofi)\" \"$PATH\" \
+          \"$GOOFI_WORKSPACE\" \"$GOOFI_TEST_MARK\"\n".to_vec().into()))
         .await.unwrap();
     let said = read_until(&mut term, "END").await;
     // The SESSION's id, which is what the harness plane is keyed by: the binary names its one
@@ -420,6 +422,10 @@ async fn an_agent_carries_its_identity_in_its_environment_and_dies_with_the_patc
     let (workspace, id) = (tail.next().unwrap(), tail.next().unwrap());
     let want = format!("{id}/{workspace}");
     assert!(field(&said, "CWD[").ends_with(&want), "the harness is not in the workspace: {said:?}");
+    // The same directory is spelled in a variable, for a command line that wants the path; and
+    // the variables the config entry sets are the harness's.
+    assert!(field(&said, "W[").replace('\\', "/").ends_with(&want), "{said:?}");
+    assert_eq!(field(&said, "M["), "the entry's own", "{said:?}");
 
     // Replacing the patch reaps the running agents, and the central /mcp stays open.
     let (mut ctl2, _, mut second) = harness(&addr, "_sh").await;

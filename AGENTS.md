@@ -136,8 +136,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   record lives in the session directory and its views are connections to a loopback socket on the
   process that owns its PTY, so any goofi process — the server for its panel and ops, a node on
   either Python tier through `goofi.agent` — spawns, lists, attaches to, types into and stops the
-  same instances through one path. A launch is the config entry's command line in the patch
-  workspace; goofi sets no model and no effort.
+  same instances through one path. A launch is the config entry's command line and variables,
+  run in the patch workspace, which `GOOFI_WORKSPACE` names; goofi adds no flag of its own.
 - `goofi_transport` is the data layer: a `Hub` per session hands every end its slot, door or
   queue by a name derived from the graph. Between nodes a slot is one latest-wins cell of `Arc`
   payloads, never a buffer; a queue is bounded, drops its oldest, never blocks its sender, and

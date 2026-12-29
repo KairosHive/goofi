@@ -119,6 +119,17 @@ directory each time, so the agent finds its earlier conversations about the patc
 goofi agent start claude
 ```
 
+Each agent is an entry in `~/.goofi/config.toml`: a name, a shell command line and, if you want,
+variables for that agent alone. Write the agent's flags in the command line. goofi runs it in the
+patch's workspace directory and sets `GOOFI_WORKSPACE` to that directory.
+
+```toml
+[[agents]]
+name = "claude"
+command = "claude"
+env = { NAME = "value" }
+```
+
 See [Agents](https://goofi.kairos-hive.org/docs/agents/).
 
 ### Write a node

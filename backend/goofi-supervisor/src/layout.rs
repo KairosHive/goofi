@@ -53,12 +53,16 @@ pub fn config_file() -> PathBuf {
     home().join("config.toml")
 }
 
-/// One launchable agent: a display name and the bash command line that starts it. goofi adds
-/// nothing to the line: a model or an effort is the harness's own setting, or a flag written here.
+/// One launchable agent: a display name, the shell command line that starts it, and the variables
+/// set for it alone. goofi adds nothing to the line: a harness's flags are written in it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Agent {
     pub name: String,
     pub command: String,
+    /// Set over the environment goofi runs in. Read from the config and never sent to a client:
+    /// a value may be a key.
+    #[serde(default, skip_serializing)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -69,8 +73,11 @@ struct Config {
 
 /// The compiled-in TEMPLATE — written once by the serve path when no config exists, so the FILE
 /// stays the one owner and a test process never writes into a real home.
-pub const DEFAULT_CONFIG: &str = "# goofi — the agents the app can launch, each a bash command line, run as it stands in the\n\
-    # patch's workspace directory.\n\
+pub const DEFAULT_CONFIG: &str = "# goofi — the agents the app can launch. `command` is a shell command line: write the\n\
+    # harness's flags in it. `env` sets variables for that harness alone:\n\
+    #   env = { NAME = \"value\" }\n\
+    # goofi runs the line in the open patch's workspace directory, and sets GOOFI_WORKSPACE to\n\
+    # that directory.\n\
     [[agents]]\nname = \"claude\"\ncommand = \"claude\"\n\n\
     [[agents]]\nname = \"codex\"\ncommand = \"codex\"\n\n\
     [[agents]]\nname = \"opencode\"\ncommand = \"opencode\"\n\n\

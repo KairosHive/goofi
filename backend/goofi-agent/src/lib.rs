@@ -35,6 +35,10 @@ const TAIL_BYTES: usize = 8192;
 /// The largest frame a peer may announce; a longer length is a broken peer, not an allocation.
 const FRAME_LIMIT: usize = 16 << 20;
 
+/// The variable that names the patch workspace a harness runs in: its working directory, for a
+/// command line or a tool that wants the path spelled.
+pub const WORKSPACE_ENV: &str = "GOOFI_WORKSPACE";
+
 /// How long the owner's workers are joined at shutdown.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
@@ -215,7 +219,8 @@ impl Agents {
 
     /// Launch the config entry `name` on a PTY under a LOGIN shell, with `cwd` as its working
     /// directory and its command line as the config spells it; this process becomes its owner.
-    /// `env` is the parent environment the terminal contract is laid over.
+    /// `env` is the parent environment; the entry's variables and then the terminal contract are
+    /// laid over it.
     pub fn spawn(&self, name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Result<String, String> {
         let (agents, _) = layout::agents();
         let entry = agents.iter().find(|a| a.name == name).ok_or_else(|| {
@@ -227,6 +232,14 @@ impl Agents {
             }
         })?;
         let command = entry.command.clone();
+        // The entry's own variables, over the parent environment.
+        let env: Vec<(OsString, OsString)> = env
+            .iter()
+            .filter(|(k, _)| !k.to_str().is_some_and(|k| entry.env.contains_key(k)))
+            .cloned()
+            .chain(entry.env.iter().map(|(k, v)| (k.into(), v.into())))
+            .collect();
+        let env = env.as_slice();
         let id = session::nonce_hex(6)?;
         let exe = session::sessions().into_iter().find(|s| s.id == self.session).map(|s| s.exe).filter(|e| !e.is_empty())
             .ok_or_else(|| format!("session {} has no record of its binary", self.session))?;
@@ -250,6 +263,7 @@ impl Agents {
         // How the shell finds ITS server: the id names the session file, and the leading PATH
         // entry makes `goofi` this server's own binary.
         cmd.env(session::ENV, &self.session);
+        cmd.env(WORKSPACE_ENV, cwd);
         cmd.env("PATH", prepend_path(&own, env));
         // Git Bash's profile rebuilds PATH from ORIGINAL_PATH when a shell inherited one, and would
         // drop the entry above: an agent's `bash` tool then finds no `goofi`. Lead that one too.
