@@ -23,12 +23,7 @@ fail() {
     exit 1
 }
 # A path as the plan shows it: under the home, from `~`.
-shown() {
-    case $1 in
-        "$HOME"/*) say "~${1#"$HOME"}" ;;
-        *) say "$1" ;;
-    esac
-}
+shown() { case $1 in "$HOME"/*) say "~${1#"$HOME"}" ;; *) say "$1" ;; esac; }
 
 # `answer` is what the user types at `$1`, or `$2` for an empty line and under `-y`. The script
 # itself may be the standard input, so the terminal is asked; the end of its input cancels.
@@ -37,9 +32,7 @@ ask() {
     [ -z "$yes" ] || return 0
     printf '%s' "$1" > /dev/tty
     IFS= read -r answer < /dev/tty || { say && say "  Nothing changed." && exit 0; }
-    case ${answer:=$2} in
-        "~" | "~/"*) answer=$HOME${answer#"~"} ;;
-    esac
+    case ${answer:=$2} in "~" | "~/"*) answer=$HOME${answer#"~"} ;; esac
 }
 # The directory that the command `$1` starts goofi from, if this installer wrote it.
 launched() { sed -n 's|^exec "\(.*\)/goofi" "\$@"$|\1|p' "$1" 2> /dev/null; }
@@ -80,7 +73,7 @@ main() {
         esac
     done
     cyan='' green='' red='' dim='' off='' ok=+ no=x dot=-
-    if [ -t 1 ] && [ -z "${NO_COLOR-}" ] && [ "${TERM-}" != dumb ]; then
+    if [ -t 1 ] && [ -z "${NO_COLOR+set}" ] && [ "${TERM-}" != dumb ]; then
         cyan=$(printf '\033[1;36m') green=$(printf '\033[32m') red=$(printf '\033[1;31m')
         dim=$(printf '\033[2m') off=$(printf '\033[0m')
     fi
@@ -105,9 +98,9 @@ main() {
     # place, else one in the default place.
     bin=$HOME/.local/bin
     case :$PATH: in *":$bin:"*) ;; *":$HOME/bin:"*) bin=$HOME/bin ;; esac
-    command=$(command -v goofi 2> /dev/null) || command=$bin/goofi
-    held=$(launched "$command") || held=
-    [ -z "$held" ] || bin=$(dirname "$command")
+    for command in "$(command -v goofi 2> /dev/null)" "$bin/goofi"; do
+        held=$(launched "$command") && [ -n "$held" ] && bin=$(dirname "$command") && break
+    done
     root=${GOOFI_INSTALL:-${held:-$HOME/.local/share/goofi}} bin=${GOOFI_BIN:-$bin}
 
     while :; do
@@ -138,16 +131,16 @@ main() {
     case $root in /* | [A-Za-z]:*) ;; *) root=$PWD/$root ;; esac
     case $bin in /* | [A-Za-z]:*) ;; *) bin=$PWD/$bin ;; esac
     # Nothing that this installer did not make is replaced or removed.
-    case $root in *[\"\`\$\\]*) fail "a directory name with a quote, a dollar or a backslash is not supported: $root" ;; esac
+    case $root in *[\"\`\$\\]*) fail "write the directory with no quote, dollar or backslash (on Windows, with /): $root" ;; esac
     [ -n "$old" ] || [ ! -e "$root" ] || fail "$root exists and is not a goofi: name another directory"
     [ ! -e "$root.new" ] && [ ! -e "$root.old" ] || fail "$root.new or $root.old exists: remove it, or name another directory"
     { [ ! -e "$bin/goofi" ] && [ ! -L "$bin/goofi" ]; } || [ -n "$(launched "$bin/goofi")" ] || fail "$bin/goofi exists and is not this installer's: name another directory"
-    [ "$bin" != "$root" ] && mkdir -p "$bin" && [ -w "$bin" ] || fail "the command cannot be written in $bin"
+    case $bin/goofi/ in "$root"/*) false ;; esac && mkdir -p "$bin" && [ -w "$bin" ] || fail "the command cannot be written in $bin"
 
     # Unpacked beside its place and moved there whole: a download that fails changes nothing.
     trap 'rm -rf "$root.new"' EXIT
     trap 'exit 1' INT TERM
-    mkdir -p "$root.new"
+    mkdir -p "$root.new" || fail "$root cannot be written"
     [ -t 2 ] && progress=--progress-bar || progress=-sS
     curl -fL "$progress" "$from/goofi-$target.tar.gz" | tar -xzof - -C "$root.new" || fail "could not fetch and unpack $from/goofi-$target.tar.gz"
     [ "$(cat "$root.new/version" 2> /dev/null)" = "$new" ] || fail "the archive at $from is not goofi $new"
@@ -158,10 +151,7 @@ main() {
     printf '#!/bin/sh\nexec "%s/goofi" "$@"\n' "$root" > "$bin/goofi"
     chmod +x "$bin/goofi"
     step "goofi $new is installed"
-    case :$PATH: in
-        *":$bin:"*) note "start it: goofi" ;;
-        *) note "start it: $(shown "$bin/goofi")   ($(shown "$bin") is not on your PATH)" ;;
-    esac
+    [ "$(command -v goofi 2> /dev/null)" = "$bin/goofi" ] && note "start it: goofi" || note "start it: $(shown "$bin/goofi")   (your PATH does not find it)"
     note "its first start makes its Python environments in ~/.goofi"
 }
 
