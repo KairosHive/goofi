@@ -2,7 +2,7 @@
 
 Every text frame on `prompt` is typed into the agent's terminal and submitted, the way a person
 steers it mid-task. `start` launches a new instance of `harness` with `model` and `effort` as its
-flags where the harness takes them (claude and codex take both, opencode a model), and this node
+flags where the harness takes them (opencode takes a model, the others both), and this node
 steers what it started; `instance` picks a running one instead, started here, in an agent panel or
 from the command line. `stop` ends the instance this node steers. Every instance, whoever started
 it, shows in the agent panel and in `goofi agent list`.

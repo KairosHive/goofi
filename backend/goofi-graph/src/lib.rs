@@ -663,6 +663,8 @@ pub struct Graph {
     /// Where a client is LOOKING. Not a doc root — converging it would drag peers and dirty the
     /// patch on mere navigation — but persistence is the other axis, so it rides the `.gfi`.
     viewpoint: serde_json::Value,
+    /// The patch's identity, as the manager that mounted its workspace told it.
+    id: Option<String>,
     runtime: Runtime,
 }
 
@@ -705,6 +707,7 @@ impl Graph {
         Graph {
             patch: patch.clone(),
             viewpoint: serde_json::Value::Null,
+            id: None,
             runtime: Runtime {
                 instance,
                 settled: patch.clone(),
@@ -1663,6 +1666,11 @@ impl Graph {
     /// The client-local viewpoint blob (see the field).
     pub fn viewpoint(&self) -> &serde_json::Value {
         &self.viewpoint
+    }
+
+    /// The identity the manifest carries: the id of the directory the workspace is mounted in.
+    pub fn set_id(&mut self, id: String) {
+        self.id = Some(id);
     }
 
     pub fn set_viewpoint(&mut self, viewpoint: serde_json::Value) {
@@ -3972,6 +3980,7 @@ impl Graph {
         doc::Archive {
             version: doc::MANIFEST_VERSION,
             goofi: env!("CARGO_PKG_VERSION").to_string(),
+            id: self.id.clone(),
             patch,
             viewpoint: (!self.viewpoint.is_null()).then(|| self.viewpoint.clone()),
         }

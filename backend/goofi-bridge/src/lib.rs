@@ -160,6 +160,9 @@ pub struct AppState {
     /// Where the open patch lives on disk. Manager-owned rather than per tab, so it rides the
     /// snapshot every client connects with.
     save_path: Arc<Mutex<Option<String>>>,
+    /// Whether the open patch took a new id on its way in, because a living session holds the
+    /// directory of the id its file carries. Lowered by the save that writes the new id.
+    displaced: Arc<std::sync::atomic::AtomicBool>,
     /// The bound address — ONE owner for every local base url: the session file's `/exec`
     /// url derives from it.
     bound: Arc<Mutex<std::net::SocketAddr>>,
@@ -218,6 +221,7 @@ impl AppState {
         // connects to a fresh backend has the current state at once.
         let (mut graph_val, recorder) = fresh_graph(hub.clone(), clock, render)?;
         graph_val.set_workspace(&dir);
+        graph_val.set_id(mount.id());
         let mut doc = crate::doc::GraphDoc::new();
         doc.apply_projection(graph_val.projection());
         // On the plane before anything reads: the seeded system values are its first frames. Every
@@ -261,6 +265,7 @@ impl AppState {
             workspace_baseline: Arc::new(Mutex::new(workspace_baseline)),
             changed: Arc::new(goofi_core::node::DrainWaker::default()),
             save_path: Arc::new(Mutex::new(None)),
+            displaced: Arc::default(),
             bound: Arc::new(Mutex::new(([127, 0, 0, 1], 8000).into())),
             agents: Arc::new(goofi_agent::Agents::of(hub.id())),
             presence: Arc::new(Mutex::new(presence::Presence::default())),
@@ -324,6 +329,11 @@ impl AppState {
         self.save_path.lock().clone()
     }
 
+    /// Whether the open patch is in a new directory because its own was held when it opened.
+    pub(crate) fn displaced(&self) -> bool {
+        self.displaced.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The graph under its lock: the harness's and the CLI's door for a READ. An op is the way
     /// to change it, and holds the lock through its tail.
     pub fn graph(&self) -> MutexGuard<'_, Graph> {
@@ -358,7 +368,7 @@ impl AppState {
         self.workspace_baseline.lock().remove(rel);
     }
 
-    /// Drop the workspace mount, nonce directory and all, waiting HERE — what teardown wants,
+    /// Drop the workspace mount, its id directory and all, waiting HERE — what teardown wants,
     /// because nothing is waiting on teardown and a thread it left behind would not run.
     pub fn release_mount(&self) {
         if let Some(finish) = self.mount.lock().take().and_then(|mount| self.reclaim(mount)) {
@@ -378,16 +388,52 @@ impl AppState {
     }
 }
 
-/// A workspace mount: `<workspaces>/<session>/<nonce>/workspace`, with the nonce directory leased.
+/// A workspace mount: `<workspaces>/<patch id>/workspace`, the id directory leased and marked with
+/// the session that holds it. The path is the patch's own on this machine, so an agent harness that
+/// indexes its conversations by working directory finds the patch's earlier ones.
 /// Shared, so a save packing the directory keeps it until the pack is done.
 #[derive(Clone)]
 pub(crate) struct Mount(Arc<goofi_supervisor::scope::PathLease>);
 
 impl Mount {
+    /// A mount under a fresh id: a new patch's, and where a load stages before it claims its own.
     fn new(session: &str) -> Result<Mount, String> {
-        let nonce = goofi_supervisor::session::workspace_dir(session).join(nonce_hex()?);
-        let _ = std::fs::create_dir_all(nonce.join("workspace"));
-        Ok(Mount(Arc::new(goofi_supervisor::scope::PathLease::new(nonce))))
+        let dir = goofi_supervisor::session::workspaces_base().join(nonce_hex()?);
+        goofi_supervisor::session::hold_workspace(&dir, session)
+            .and_then(|()| std::fs::create_dir(dir.join("workspace")))
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(Mount(Arc::new(goofi_supervisor::scope::PathLease::new(dir))))
+    }
+
+    /// Move this mount, not yet live, to the directory of the patch id a manifest carries. `false`
+    /// where a living session holds that directory: the mount then keeps its fresh id. What a
+    /// dead session left there goes first, as the boot pass takes it, and so does a directory
+    /// with no holder. Decided and done under the catalog lock, so two sessions cannot both take
+    /// one id.
+    pub(crate) fn claim(&mut self, id: &str) -> bool {
+        use goofi_supervisor::session;
+        let target = session::workspaces_base().join(id);
+        let Ok(_catalog) = session::lock_catalog() else { return false };
+        match session::workspace_holder(&target) {
+            Some(holder) if session::alive(&holder) => return false,
+            Some(dead) => autosave::sweep(&dead, &target),
+            None => session::remove_tree(&target),
+        }
+        if std::fs::rename(self.0.path(), &target).is_err() {
+            return false;
+        }
+        self.0 = Arc::new(goofi_supervisor::scope::PathLease::new(target));
+        true
+    }
+
+    /// What tells this mount from a later one at the same path; it keeps no directory alive.
+    pub(crate) fn token(&self) -> MountToken {
+        Arc::downgrade(&self.0)
+    }
+
+    /// The patch id: the name of the leased directory.
+    pub(crate) fn id(&self) -> String {
+        self.0.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     pub(crate) fn path(&self) -> PathBuf {
@@ -395,7 +441,16 @@ impl Mount {
     }
 }
 
-/// A 128-bit random name, hex — enough to keep two concurrent goofis from colliding.
+pub(crate) type MountToken = std::sync::Weak<goofi_supervisor::scope::PathLease>;
+
+/// The patch id a manifest carries, when it is one goofi minted: 32 hex digits. It becomes a
+/// directory name, so any other text is no id.
+pub(crate) fn patch_id(archive: &goofi_graph::doc::Archive) -> Option<&str> {
+    archive.id.as_deref().filter(|id| id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// A 128-bit random name, hex: a fresh patch id, and enough to keep two concurrent goofis from
+/// colliding.
 pub(crate) fn nonce_hex() -> Result<String, String> {
     goofi_supervisor::session::nonce_hex(16)
 }
@@ -416,7 +471,7 @@ pub fn save_archive(
     extra: &[(String, PathBuf)],
     overwrite: bool,
 ) -> Result<(), String> {
-    // The mount's nonce directory is deleted when the patch closes, so a save into it saves into
+    // The mount's id directory is deleted when the patch closes, so a save into it saves into
     // nothing. Both sides go through `resolve`, or they disagree on what a path means.
     let owned = fsbrowse::resolve(&mount.parent().unwrap_or(mount).to_string_lossy());
     if std::path::Path::new(&fsbrowse::resolve(&target.to_string_lossy())).starts_with(&owned) {

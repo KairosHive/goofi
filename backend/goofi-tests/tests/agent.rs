@@ -417,8 +417,8 @@ async fn an_agent_carries_its_identity_in_its_environment_and_dies_with_the_patc
     // the tail goofi minted is comparable.
     let mount = state.mount();
     let mut tail = mount.components().rev().map(|c| c.as_os_str().to_string_lossy().into_owned());
-    let (workspace, nonce) = (tail.next().unwrap(), tail.next().unwrap());
-    let want = format!("{nonce}/{workspace}");
+    let (workspace, id) = (tail.next().unwrap(), tail.next().unwrap());
+    let want = format!("{id}/{workspace}");
     assert!(field(&said, "CWD[").ends_with(&want), "the harness is not in the workspace: {said:?}");
 
     // Replacing the patch reaps the running agents, and the central /mcp stays open.

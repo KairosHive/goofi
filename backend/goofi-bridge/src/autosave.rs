@@ -29,7 +29,7 @@ const SIDECAR: &str = "autosave.json";
 /// workspace's fingerprint, and the manifest text — so a quiet patch costs a walk and no archive.
 type Stamp = (u64, u64, archive::Fingerprint, String);
 
-/// The directory an autosave lives in: the mount's nonce directory, `patch.yaml` beside `workspace/`.
+/// The directory an autosave lives in: the mount's id directory, `patch.yaml` beside `workspace/`.
 fn dir_of(mount: &Path) -> PathBuf {
     mount.parent().unwrap_or(mount).to_path_buf()
 }
@@ -103,7 +103,9 @@ fn watch(mount: &Path, mode: notify::RecursiveMode) -> bool {
 /// walks, so an ignored file's churn costs a walk and never a write.
 struct Watch {
     changed: Arc<goofi_core::node::DrainWaker>,
-    at: Option<PathBuf>,
+    /// The mount watched and its path. A patch opens at the path of its id each time, so the
+    /// path alone does not tell a mount from the one a load put in its place.
+    at: Option<(crate::MountToken, PathBuf)>,
 }
 
 impl Watch {
@@ -114,8 +116,9 @@ impl Watch {
     }
 
     fn follow(&mut self, state: &AppState) {
-        let mount = state.mount();
-        if self.at.as_ref() == Some(&mount) {
+        let Some(held) = state.hold_mount() else { return };
+        let (token, mount) = (held.token(), held.path());
+        if self.at.as_ref().is_some_and(|(at, _)| at.ptr_eq(&token)) {
             return;
         }
         self.release();
@@ -123,12 +126,12 @@ impl Watch {
             let real = goofi_core::path::canonical(&mount).unwrap_or_else(|_| mount.clone());
             let changed = self.changed.clone();
             MOUNTS.lock().push((mount.clone(), real, Arc::new(move || changed.ring(0))));
-            self.at = Some(mount);
+            self.at = Some((token, mount));
         }
     }
 
     fn release(&mut self) {
-        let Some(old) = self.at.take() else { return };
+        let Some((_, old)) = self.at.take() else { return };
         MOUNTS.lock().retain(|(m, _, _)| *m != old);
         if let Some(w) = WATCHER.lock().as_mut() {
             let _ = w.unwatch(&old);
@@ -209,22 +212,6 @@ fn entry(dir: &Path) -> Value {
     })
 }
 
-/// Every `(session id, nonce directory)` under `base`, sessions filtered by `keep`.
-fn nonces(base: &Path, keep: impl Fn(&str) -> bool) -> Vec<(String, PathBuf)> {
-    let Ok(sessions) = std::fs::read_dir(base) else { return Vec::new() };
-    let mut out = Vec::new();
-    for session in sessions.flatten() {
-        let Some(id) = session.file_name().to_str().map(str::to_string) else { continue };
-        if !session.path().is_dir() || !keep(&id) {
-            continue;
-        }
-        let Ok(dirs) = std::fs::read_dir(session.path()) else { continue };
-        out.extend(dirs.flatten().map(|n| n.path()).filter(|p| p.is_dir()).map(|p| (id.clone(), p)));
-    }
-    out.sort();
-    out
-}
-
 /// Move a tree across filesystems if it must: temp is often one of its own.
 fn move_tree(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(parent) = to.parent() {
@@ -242,36 +229,42 @@ fn goofi_home() -> String {
     goofi_core::path::to_slash(&goofi_supervisor::layout::home())
 }
 
-/// The boot pass over the workspaces: a dead session's directory that carries an autosave is
-/// moved to the recovery base for safekeeping, one that carries none held no unsaved work and
-/// goes. Nothing a living session owns is touched, and an autosave another home's session took
-/// is left for that home's boot.
+/// The boot pass over the workspaces: every directory a dead session held is swept. Nothing a
+/// living session holds is touched: the catalog lock keeps a load from taking a directory between
+/// the look and the sweep.
 pub fn sweep_dead() {
-    let own = goofi_home();
-    for (id, dir) in nonces(&goofi_supervisor::session::workspaces_base(), |id| !goofi_supervisor::session::alive(id)) {
-        let Some(nonce) = dir.file_name() else { continue };
-        if archive::has_manifest(&dir) {
-            if sidecar(&dir)["goofi_home"] != own {
-                continue;
-            }
-            let _ = move_tree(&dir, &goofi_supervisor::layout::recovery().join(&id).join(nonce));
-        } else {
-            let _ = std::fs::remove_dir_all(&dir);
+    let Ok(_catalog) = goofi_supervisor::session::lock_catalog() else { return };
+    for (holder, dir) in goofi_supervisor::session::workspaces() {
+        if !goofi_supervisor::session::alive(&holder) {
+            sweep(&holder, &dir);
         }
-        let _ = std::fs::remove_dir(goofi_supervisor::session::workspace_dir(&id));
     }
 }
 
-/// Every recovery on this machine, oldest session first.
-pub fn recoverable() -> Vec<Value> {
-    nonces(&goofi_supervisor::layout::recovery(), |_| true)
-        .into_iter()
-        .filter(|(_, dir)| archive::has_manifest(dir))
-        .map(|(_, dir)| entry(&dir))
-        .collect()
+/// One workspace directory that the dead session `holder` left: one that carries an autosave is
+/// moved to the recovery base for safekeeping, one that carries none held no unsaved work and
+/// goes. An autosave another home's session took is left for that home's boot.
+pub(crate) fn sweep(holder: &str, dir: &Path) {
+    let Some(name) = dir.file_name() else { return };
+    if !archive::has_manifest(dir) {
+        let _ = std::fs::remove_dir_all(dir);
+    } else if sidecar(dir)["goofi_home"] == goofi_home() {
+        let _ = move_tree(dir, &goofi_supervisor::layout::recovery().join(holder).join(name));
+    }
 }
 
-/// The recovery a caller names, checked: a nonce directory under the recovery base, with an
+/// Every recovery on this machine, `<recovery>/<session>/<patch id>`, in path order.
+pub fn recoverable() -> Vec<Value> {
+    let within = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    let mut kept: Vec<PathBuf> = within(&goofi_supervisor::layout::recovery())
+        .flat_map(|session| within(&session).collect::<Vec<_>>())
+        .filter(|dir| archive::has_manifest(dir))
+        .collect();
+    kept.sort();
+    kept.iter().map(|dir| entry(dir)).collect()
+}
+
+/// The recovery a caller names, checked: a patch's directory under the recovery base, with an
 /// autosave in it. Anything else is refused — this is the one path an op removes wholesale.
 pub fn recovery(workspace: &str) -> Result<PathBuf, String> {
     let dir = PathBuf::from(crate::fsbrowse::resolve(workspace));

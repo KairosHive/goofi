@@ -203,10 +203,10 @@ impl Agents {
     /// The patch workspace of this session: where the manager mounts it, newest first when a load
     /// is mid-swap. What a spawn from a child runs its harness in.
     pub fn workspace(&self) -> Option<PathBuf> {
-        let mut mounts: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(session::workspace_dir(&self.session))
-            .ok()?
-            .flatten()
-            .map(|e| e.path().join("workspace"))
+        let mut mounts: Vec<(std::time::SystemTime, PathBuf)> = session::workspaces()
+            .into_iter()
+            .filter(|(holder, _)| *holder == self.session)
+            .map(|(_, dir)| dir.join("workspace"))
             .filter(|p| p.is_dir())
             .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
             .collect();

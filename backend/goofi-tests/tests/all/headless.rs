@@ -13,6 +13,8 @@ fn a_headless_server_serves_no_layout_op_and_carries_an_arrangement_through() {
     let yaml = full.call("session manifest", j!({}))["yaml"].as_str().unwrap().to_string();
     let authored = full.doc()["arrangement"].clone();
     assert!(authored["tabs"].as_array().is_some_and(|t| t.len() == 2), "{authored}");
+    // Closed before the headless server opens it: a patch its author still holds opens under a new id.
+    drop(full);
 
     let g = Goofi::headless();
 

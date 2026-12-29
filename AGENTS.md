@@ -118,7 +118,10 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   plan carries, and a Python node the tick calls maps it with CUDA where the device shares
   memory. `AUDIO` is the audio engine's alone.
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
-  with metadata sidecars.
+  with metadata sidecars. The manifest carries the patch's id, which names the directory the
+  workspace is mounted in, so a patch opens in the same place each time and an agent harness
+  finds its earlier conversations there. A patch whose id a living session holds opens under a
+  new id, which a save writes; a save-as keeps the id.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
   the runtime (one version's interpreters and build caches), the session, and the PATH lookup of
   each tool. Nothing else reads a path or tool from the environment. `goofi-init` provisions the

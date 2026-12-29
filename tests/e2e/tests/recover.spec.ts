@@ -7,7 +7,7 @@ import { resetPatch, openApp, waitForApp } from '../lib/app';
 import { backendDoc, rawCall } from '../lib/raw';
 
 /** What a goofi that died leaves, once a boot has moved it into its backend's recovery
- * folder: `patch.yaml` beside `workspace/` in a nonce directory of a session nobody holds. */
+ * folder: `patch.yaml` beside `workspace/` in a patch's directory, under a session nobody holds. */
 function crashed(manifest: string, home: string | null): string {
 	const dir = path.join(
 		E2E_HOME, '.goofi', 'recovery',
@@ -62,6 +62,30 @@ test('a crash is offered at the start: one recovery opened as unsaved work, one 
 		expect(fs.readFileSync(path.join(status.workspace, 'notes.md'), 'utf8')).toBe('kept');
 	} finally {
 		for (const dir of [lost, stray]) fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+		await resetPatch(page);
+	}
+});
+
+test('a patch whose id a living session holds opens with a notice that one OK dismisses', async ({ page }) => {
+	await openApp(page);
+	const status = (await rawCall(page, 'session status')).result;
+	// A copy of the patch, open: the workspace directory of its id, held by this very session.
+	const id = crypto.randomBytes(16).toString('hex');
+	const held = path.join(path.dirname(path.dirname(status.workspace)), id);
+	fs.mkdirSync(held);
+	fs.writeFileSync(path.join(held, 'session'), status.instance_id);
+	try {
+		const manifest = JSON.stringify({ version: 1, goofi: 'by hand', id, patch: {} });
+		expect((await rawCall(page, 'session load', { content: manifest })).result.displaced).toBe(true);
+		const dialog = page.getByTestId('displaced-dialog');
+		await expect(dialog).toBeVisible();
+		await expect(dialog).toContainText('A copy or a parent of this patch is already open');
+		await dialog.getByTestId('displaced-ok').click();
+		await expect(dialog).toBeHidden();
+		const opened = (await rawCall(page, 'session status')).result.workspace as string;
+		expect(path.basename(path.dirname(opened))).not.toBe(id);
+	} finally {
+		fs.rmSync(held, { recursive: true, force: true });
 		await resetPatch(page);
 	}
 });

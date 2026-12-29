@@ -38,11 +38,11 @@ op!(Load, "session load", 1, LoadArgs {
                    silent save overwrites; `/patch.gfi` passes false, because the file a browser \
                    upload came from lives on the user's machine and the staged copy this reads is \
                    deleted immediately.",
-    "{ok: true, warnings: string[]} — what the load dropped on the way in, if anything");
+    "{ok: true, warnings: string[], displaced: bool} — `warnings` is what the load dropped on the way in; `displaced` is true where a copy or a parent of the patch is open, so this one opened under a new id and in a new workspace directory");
 
 op!(New, "session new", 0, NoArgs,
     "Replace the open patch with the empty one, losing unsaved work. The undo history is cleared, so this cannot be taken back.",
-    "{ok: true, warnings: string[]} — what the load dropped on the way in, if anything");
+    "{ok: true, warnings: string[], displaced: bool} — `warnings` is what the load dropped on the way in; `displaced` is true where a copy or a parent of the patch is open, so this one opened under a new id and in a new workspace directory");
 
 op!(Recoverable, "session recoverable", 0, NoArgs,
     "Every autosave a goofi that did not shut down cleanly left behind: unsaved work, kept beside the crashed session's workspace. `workspace` is what `session recover` and `session discard` take; `home` is the `.gfi` the patch was saved as, null for one never saved; `at` is when the autosave was taken, in seconds since the epoch.",
@@ -52,7 +52,7 @@ op!(Recover, "session recover", 1, RecoverArgs {
     pub workspace: Option<String>,
 },
     "Replace the open patch with a crash's autosave, losing unsaved work. The recovered patch is UNSAVED work with its old home: a plain Save writes it where the lost session would have. The autosave is removed once it is open.",
-    "{ok: true, warnings: string[]} — what the load dropped on the way in, if anything");
+    "{ok: true, warnings: string[], displaced: bool} — `warnings` is what the load dropped on the way in; `displaced` is true where a copy or a parent of the patch is open, so this one opened under a new id and in a new workspace directory");
 
 op!(Discard, "session discard", 1, DiscardArgs {
     pub workspace: Option<String>,
@@ -129,6 +129,8 @@ impl EffectOp for Save {
         // already-connected peer gets no new snapshot to read it from.
         *state.save_path.lock() = Some(path.clone());
         state.events.send(Event::SavePathChanged { save_path: json!(&path) });
+        // The file now carries the id this patch opened under.
+        state.displaced.store(false, std::sync::atomic::Ordering::Relaxed);
         drop(_g);
         fsbrowse::remember(&path);
         Ok(json!({ "path": path }))
@@ -153,13 +155,17 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
     let agents = goofi_agent::Agents::offered();
     // Every source mounts FRESH and swaps in only once the manifest parsed, so a refused load
     // leaves the open patch untouched. Staged off the lock: its Rust nodes may take seconds.
-    let fresh = crate::Mount::new(state.hub.id())?;
-    let staged = fresh.path();
+    let mut fresh = crate::Mount::new(state.hub.id())?;
     if let Source::File { path, .. } = source {
         goofi_supervisor::progress::report(format!("Opening {}", path.rsplit('/').next().unwrap_or(path)));
     }
-    let (content, from_path, recovered) = crate::stage_load(&staged, &state.custom, source)?;
+    let (content, from_path, recovered) = crate::stage_load(&fresh.path(), &state.custom, source)?;
     let archive = goofi_graph::doc::Archive::parse(&content)?;
+    // The patch opens in the directory of its own id, before anything reads a path under it. An
+    // id a living session holds is a copy or a parent of this patch, open: this one keeps the
+    // fresh id it staged under, and the save that follows writes that id.
+    let displaced = crate::patch_id(&archive).is_some_and(|id| !fresh.claim(id));
+    let staged = fresh.path();
     crate::prebuild(state, &staged);
     // Stopped once the manifest is read, as the load restarts the clock. Its end is SAID here: a
     // type the library lacks can still refuse below, and then no GraphReplaced would carry it.
@@ -191,7 +197,9 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         };
         // Commit, now that nothing left can fail: the loaded patch's workspace becomes the live
         // one, and the replaced mount goes with the harnesses spawned into it.
+        g.set_id(fresh.id());
         let replaced = state.mount.lock().replace(fresh);
+        state.displaced.store(displaced, std::sync::atomic::Ordering::Relaxed);
         // Off this thread wherever there IS a wait: this runs under the graph lock, and a harness
         // that will not leave takes the whole grace — five seconds no op may be held for.
         if let Some(finish) = replaced.and_then(|mount| state.reclaim(mount)) {
@@ -230,7 +238,7 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Palette) });
         // What the load dropped on the way in — a link it could not make, an arrangement it could
         // not render — is said here rather than left unexplained.
-        json!({ "ok": true, "warnings": warnings })
+        json!({ "ok": true, "warnings": warnings, "displaced": displaced })
     };
     if let Some(path) = &opened {
         fsbrowse::remember(path);

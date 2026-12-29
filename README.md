@@ -110,9 +110,10 @@ commands, and so does an MCP client when you start goofi with `--mcp`. See the
 
 ### With a coding agent
 
-goofi starts the coding agent you already use (`claude`, `codex`, `opencode`) in a terminal
-panel beside the canvas. The agent edits the patch with the same commands, and you see each
-change when it occurs.
+goofi starts the coding agent you already use (`claude`, `codex`, `opencode`, `pi`, `hermes`,
+`antigravity`) in a terminal panel beside the canvas. The agent edits the patch with the same
+commands, and you see each change when it occurs. A saved patch opens in the same workspace
+directory each time, so the agent finds its earlier conversations about the patch.
 
 ```bash
 goofi agent start claude

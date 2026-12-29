@@ -145,7 +145,12 @@ links?: { [key in string]: Link }, variables?: { [key in string]: VariableRecord
  * What each plugin keeps with the patch, by plugin id; a plugin this host lacks keeps its own.
  */
 plugins?: { [key in string]: JsonValue }, };
-export type Archive = { version: number, goofi: string, patch: PatchDoc, viewpoint?: JsonValue, };
+export type Archive = { version: number, goofi: string, 
+/**
+ * The patch's identity: it names the workspace directory the patch opens in, so an agent
+ * harness finds the patch in one place every time. A save-as keeps it.
+ */
+id?: string, patch: PatchDoc, viewpoint?: JsonValue, };
 export type Op = { "op": "put", path: Array<string>, value: JsonValue, } | { "op": "del", path: Array<string>, };
 export type ParamShow = { group: string, name: string, any_of: Array<string>, };
 export type ParamRole = { "as": "count", section: string, widget: Widget | null, } | { "as": "member", section: string, base: string, slot: number | null, } | { "as": "feed", slot: string, group: string, };

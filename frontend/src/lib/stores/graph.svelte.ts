@@ -108,6 +108,9 @@ export class GraphStore {
 	links: LinkInfo[] = $derived(linkViews(this.doc));
 	savePath = $state<string | null>(null);
 	unsavedChanges = $state(false);
+	/** Raised by a patch that opened in a new workspace directory because a copy or a parent of
+	 * it is open; lowered when the user acknowledges it. */
+	displaced = $state(false);
 	connected = $state(false);
 	/** Latches on the first connect and never clears — see {@link disconnected}. */
 	private _everConnected = $state(false);
@@ -289,6 +292,7 @@ export class GraphStore {
 					this._sync.reset();
 					this._onWholesaleLoad(ev.payload.doc_version);
 					this.sessionEpoch += 1;
+					this.displaced = !!ev.payload.displaced;
 				}
 				// After the reset: a reloaded tab keeps its actor, and the manager still holds its steps.
 				if (ev.payload.history) history().adopt(ev.payload.history);
@@ -297,6 +301,7 @@ export class GraphStore {
 			case 'graph_replaced':
 				this._replaceSnapshot(ev.payload);
 				this._onWholesaleLoad(ev.payload.doc_version);
+				this.displaced = !!ev.payload.displaced;
 				break;
 			case 'state_update': {
 				const t = (this._rt[ev.payload.node] ??= {});

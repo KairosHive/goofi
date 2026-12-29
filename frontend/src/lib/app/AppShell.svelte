@@ -6,6 +6,7 @@
 	import Toast from '$lib/app/Toast.svelte';
 	import AgentClose from '$lib/app/AgentClose.svelte';
 	import RecoverDialog from '$lib/app/RecoverDialog.svelte';
+	import DisplacedDialog from '$lib/app/DisplacedDialog.svelte';
 	import SyncScreen from '$lib/app/SyncScreen.svelte';
 	import TitleTip from '$lib/app/TitleTip.svelte';
 	import PresenceOverlay from '$lib/app/PresenceOverlay.svelte';
@@ -190,6 +191,7 @@
 	<!-- Shell chrome, not a panel: it asks about an INSTANCE, and asking must not dirty the patch. -->
 	<AgentClose />
 	<RecoverDialog />
+	<DisplacedDialog />
 	<!-- One layer, mounted once, so every `title=` below is reachable without hover. -->
 	<TitleTip />
 	<!-- The one chip that follows whatever is carried beyond its panel, and the one list a drop asks with. -->

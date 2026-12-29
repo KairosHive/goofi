@@ -78,7 +78,10 @@ pub const DEFAULT_CONFIG: &str = "# goofi — the agents the app can launch, eac
     # the agent takes no such option.\n\
     [[agents]]\nname = \"claude\"\ncommand = \"claude\"\nmodel = \"--model {}\"\neffort = \"--effort {}\"\n\n\
     [[agents]]\nname = \"codex\"\ncommand = \"codex\"\nmodel = \"-m {}\"\neffort = \"-c model_reasoning_effort={}\"\n\n\
-    [[agents]]\nname = \"opencode\"\ncommand = \"opencode\"\nmodel = \"-m {}\"\n";
+    [[agents]]\nname = \"opencode\"\ncommand = \"opencode\"\nmodel = \"-m {}\"\n\n\
+    [[agents]]\nname = \"pi\"\ncommand = \"pi\"\nmodel = \"--model {}\"\neffort = \"--thinking {}\"\n\n\
+    [[agents]]\nname = \"hermes\"\ncommand = \"hermes\"\nmodel = \"-m {}\"\neffort = \"--reasoning {}\"\n\n\
+    [[agents]]\nname = \"antigravity\"\ncommand = \"agy\"\nmodel = \"--model {}\"\neffort = \"--effort {}\"\n";
 
 /// Seed the default config, absent-only — the serve path calls this once at start. Whole or
 /// absent, so two first boots cannot tear it for a third reader.

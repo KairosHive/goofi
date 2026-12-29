@@ -167,6 +167,10 @@ pub(crate) fn link_key(out: impl std::fmt::Display, slot_out: &str, inp: impl st
 pub struct Archive {
     pub version: i64,
     pub goofi: String,
+    /// The patch's identity: it names the workspace directory the patch opens in, so an agent
+    /// harness finds the patch in one place every time. A save-as keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub patch: PatchDoc,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewpoint: Option<Value>,

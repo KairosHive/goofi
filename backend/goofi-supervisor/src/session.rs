@@ -44,15 +44,38 @@ pub fn system_dir(id: &str) -> PathBuf {
     system_base().join(id)
 }
 
-/// Where every live session's workspace lives: ephemeral, so the OS temp directory. What a crash
-/// leaves here is moved to `layout::recovery` by the next boot, so it outlives a reboot.
+/// Where every open patch's workspace lives, one directory per patch id: ephemeral, so the OS
+/// temp directory. What a crash leaves here is moved to `layout::recovery` by the next boot, so it
+/// outlives a reboot.
 pub fn workspaces_base() -> PathBuf {
     std::env::temp_dir().join("goofi-workspaces")
 }
 
-/// The workspace directory of session `id`.
-pub fn workspace_dir(id: &str) -> PathBuf {
-    workspaces_base().join(id)
+/// The file in a workspace directory that names the session holding it.
+const HOLDER: &str = "session";
+
+/// Make `dir` a workspace directory that session `id` holds.
+pub fn hold_workspace(dir: &Path, id: &str) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(HOLDER), id)
+}
+
+/// The session that holds the workspace directory `dir`, alive or not. `None` for a directory
+/// that carries no marker.
+pub fn workspace_holder(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join(HOLDER)).ok()
+}
+
+/// Every workspace directory on the machine with the session that holds it, in path order.
+pub fn workspaces() -> Vec<(String, PathBuf)> {
+    let mut held: Vec<(String, PathBuf)> = fs::read_dir(workspaces_base())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((workspace_holder(&e.path())?, e.path())))
+        .collect();
+    held.sort_by(|a, b| a.1.cmp(&b.1));
+    held
 }
 
 /// `bytes` random bytes, hex: the one random source every id and nonce is minted from.
@@ -149,7 +172,8 @@ pub struct Session {
 }
 
 /// Serialize session publication and cleanup so a sweep cannot unlink a lock before it is taken.
-fn lock_catalog() -> io::Result<File> {
+/// It also serializes every decision on who holds a workspace directory with the act that follows.
+pub fn lock_catalog() -> io::Result<File> {
     fs::create_dir_all(system_base())?;
     let file = File::options().read(true).write(true).create(true).truncate(false)
         .open(system_base().join("catalog.lock"))?;
@@ -185,15 +209,13 @@ impl Session {
     }
 
     /// Release what a held session owns: the lock first, so no reader sees it alive while its
-    /// resources go; then its directory, its shared memory, and an empty workspace parent.
+    /// resources go; then its directory and its shared memory.
     pub fn release(&mut self) {
         let Some(lock) = self.lock.take() else { return };
         drop(lock);
         let _ = fs::remove_file(alive_path(&self.id));
         remove_tree(&system_dir(&self.id));
         sweep_shared_memory(|owner| owner == self.id);
-        // A non-empty workspace is somebody's work: `remove_dir` refuses it.
-        let _ = fs::remove_dir(workspace_dir(&self.id));
     }
 }
 
