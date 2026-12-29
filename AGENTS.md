@@ -73,14 +73,18 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 
 - One binary serves the app and acts as its CLI (`goofi help`). It prints the URL without opening
   a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
-  builds with `cargo`, `npm` and `uv` from PATH. A distribution (`goofi dist <dir>`) is one
+  builds with `cargo`, `npm` and `uv` from PATH. A distribution is one
   directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
   `uv`, the two Python installs, the goofi wheels, and the node bundles with the runtime library
   and the objects of their Rust nodes. It needs and runs no cargo, rustc, uv,
   Python, node, npm or git of the machine. It holds only what goofi cannot make again, and no
   start writes into it: what goofi makes (the Python environments, bytecode, every cache) is in
   the home's runtime, made at a start and never at an install, and made again when it is gone.
-  goofi ships no installer.
+  It is a build target, not a command: `goofi-dist <dir>`, a second program of the same cargo
+  build, writes the release files, which are the distribution as one archive and `version`.
+  `install.sh` is the one installer and updater, the same on the three systems: it shows a plan,
+  asks, unpacks the archive and writes one command that starts it. It starts nothing of goofi.
+  The release workflow publishes those files for a tag.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
@@ -224,7 +228,7 @@ cargo test --workspace --no-fail-fast
 npm --prefix frontend run check
 npm --prefix frontend run test
 cd tests/e2e && npm install && npx playwright install chromium && npm run e2e
-target/debug/goofi dist <dir> && tests/dist.sh <dir>   # the distribution and its gate
+target/debug/goofi-dist <dir> && tests/dist.sh <dir>   # the release files and their gate
 ```
 
 Situations share the binary `tests/all` (`cargo test -p goofi-tests <situation>::`). Situations that

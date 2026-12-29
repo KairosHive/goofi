@@ -66,25 +66,34 @@ cargo run -- --load examples/psd-topomap.gfi
 
 The [documentation](https://goofi.kairos-hive.org/docs/) has the full install guide.
 
-### A goofi that needs no tools
+### Install a release
 
-A distribution is one directory that runs on a machine with no Rust toolchain, no uv and no
-Node.js, and uses none that the machine has. It holds the program, the node bundles with their
-Rust nodes built, the Rust compiler for your nodes, uv and both Python interpreters. Make one
-from a checkout:
+A release needs no Rust toolchain, no uv and no Node.js, and uses none that the machine has.
+On Linux (x64), macOS (Apple silicon) and Windows (x64, in Git Bash):
 
 ```bash
-cargo run --release -- dist target/dist
+curl -fsSL https://github.com/KairosHive/goofi/releases/latest/download/install.sh | sh
 ```
 
-Copy `target/dist` to a machine with the same system and start its `goofi`, by its path or by
-name with the directory on PATH: `goofi` is the one program at its top level. goofi never
-writes into that directory. A start makes what it needs in your `~/.goofi` (the Python
-environments first, with no network), and makes it again if you delete it. Python packages of
-the node bundles come from the network, after you approve in the terminal; without them goofi
-starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a
-video recording. goofi keeps files in two places, that directory and your `~/.goofi`, and the
-open patch in the temporary directory.
+The installer shows its plan and asks before it changes anything: proceed, choose other
+directories, or cancel. Run it again to update. It puts the program in `~/.local/share/goofi`
+and one command, `goofi`, in `~/.local/bin`, and it changes nothing else: to remove goofi,
+delete those two. The program directory holds goofi, the node bundles with their Rust nodes
+built, the Rust compiler for your nodes, uv and both Python interpreters, and goofi never
+writes into it. A start makes what it needs in your `~/.goofi` (the Python environments first,
+with no network), and makes it again if you delete it. Python packages of the node bundles
+come from the network, after you approve in the terminal; without them goofi starts, and the
+nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
+goofi keeps files in two places, the program directory and your `~/.goofi`, and the open patch
+in the temporary directory.
+
+A checkout makes the same release files, and the installer takes them from a directory:
+
+```bash
+cargo build --release
+target/release/goofi-dist target/dist
+GOOFI_FROM=file://$PWD/target/dist sh install.sh
+```
 
 ## Examples
 

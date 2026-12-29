@@ -1,0 +1,58 @@
+name: Release
+
+# A tag `v<version>` publishes that version: each system's distribution, built in the release
+# profile and passed through the gate that CI runs, then one release with every file that
+# `install.sh` fetches. A run by hand builds and gates the same, and publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: 'true'
+
+jobs:
+  distribution:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          profile: release
+          targets: --bins --exclude goofi-tests
+      - run: target/release/goofi-dist target/dist && bash tests/dist.sh target/dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          path: target/dist
+          retention-days: 1
+
+  # One release, made whole: `releases/latest` never names a version that lacks a system's archive.
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: distribution
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+          merge-multiple: true
+      - run: |
+          [ "v$(cat files/version)" = "$GITHUB_REF_NAME" ] || { echo "the tag $GITHUB_REF_NAME is not the version $(cat files/version)"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes files/* install.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

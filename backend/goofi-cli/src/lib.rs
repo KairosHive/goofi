@@ -1,6 +1,7 @@
 //! The serve command line: its grammar, and what a bind beyond this machine exposes.
 
 pub mod client;
+pub mod screen;
 
 #[derive(Debug)]
 pub struct Cli {

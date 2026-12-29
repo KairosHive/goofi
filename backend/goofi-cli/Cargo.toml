@@ -24,7 +24,7 @@ goofi-runtime = { path = "../goofi-runtime" }
 goofi-audio = { path = "../engines/goofi-audio" }
 goofi-window = { path = "../goofi-window" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
-# The Python environments a start checks, and what `goofi dist` copies.
+# The Python environments a start checks, and what `goofi-dist` copies.
 goofi-build = { path = "../goofi-build" }
 # The terminal screen goofi draws.
 indicatif = "0.18"

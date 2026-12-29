@@ -10,6 +10,9 @@ inputs:
     default: >-
       --lib --bins --example plugin_host
       --test all --test agent --test audio --test cli --test probe
+  profile:
+    description: The profile of the build, by the name of its directory in `target`.
+    default: debug
 runs:
   using: composite
   steps:
@@ -103,7 +106,7 @@ runs:
     - name: Build (cargo build --workspace ${{ inputs.targets }})
       shell: bash
       run: |
-        cargo build --workspace ${{ inputs.targets }} 2>&1 | tee build.log
+        cargo build --workspace ${{ inputs.profile == 'release' && '--release' || '' }} ${{ inputs.targets }} 2>&1 | tee build.log
         ! grep -n '^warning' build.log
 
     # Main alone saves: a branch reads main's caches, and its own would crowd them out of the
@@ -118,7 +121,7 @@ runs:
     # take, so the tests that follow start warm, however many run at once.
     - name: Boot the node library
       shell: bash
-      run: target/debug/goofi --headless
+      run: target/${{ inputs.profile }}/goofi --headless
       env:
         GOOFI_BOOT_ONLY: "1"
 
@@ -135,7 +138,7 @@ runs:
     - name: Still fresh after the boot
       shell: bash
       run: |
-        cargo build --workspace ${{ inputs.targets }} 2>&1 | tee fresh.log | grep -iE 'stale: changed|Compiling' || true
+        cargo build --workspace ${{ inputs.profile == 'release' && '--release' || '' }} ${{ inputs.targets }} 2>&1 | tee fresh.log | grep -iE 'stale: changed|Compiling' || true
         ! grep -q 'Compiling' fresh.log
       env:
         CARGO_LOG: cargo::core::compiler::fingerprint=info

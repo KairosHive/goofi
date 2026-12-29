@@ -122,7 +122,7 @@ pub fn runtime() -> Runtime {
 }
 
 /// A distribution: one directory with the program and every tool that goofi runs
-/// (`goofi dist` writes one).
+/// (`goofi-dist` writes one).
 #[derive(Clone, Debug)]
 pub struct Dist {
     root: PathBuf,

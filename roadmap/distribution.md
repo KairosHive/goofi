@@ -6,9 +6,10 @@ with Smart App Control (SAC) on.
 
 Status. Two parts are in goofi (see `AGENTS.md`). The base of the node path: `goofi_build`
 compiles a Rust node to objects with one `rustc` call and links them in memory against one
-runtime library. The distribution: `goofi dist <dir>` writes one unsigned directory that
-runs with no tool of the machine, and `tests/dist.sh` is its gate in CI on Linux x64, Windows
-x64 and macOS on Apple silicon. Everything else in this file is a decision of the study
+runtime library. The distribution: `goofi-dist <dir>` writes the release files, one unsigned
+archive of a directory that runs with no tool of the machine; `install.sh` installs and updates
+it; `tests/dist.sh` is the gate of both in CI on Linux x64, Windows x64 and macOS on Apple
+silicon; the release workflow publishes the files for a tag. Everything else in this file is a decision of the study
 (2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its
 long form of this file are on the branch `claude/affectionate-albattani-giwcir`. Commit
 `a954f6a` of this repository holds a cleaned form of three loader parts that were cut from goofi
@@ -55,9 +56,12 @@ not measured again.
 - **Python.** On Windows the release signs every unsigned PE file of both interpreters and of
   the pinned wheel closure, and serves the wheels from one static index. goofi starts a Python
   tool as `python -m <tool>`.
-- **Install.** Windows: a per-user Inno Setup installer and a winget manifest. Linux:
-  `install.sh` from the release page, into `~/.local`, glibc only. macOS: a signed and notarized
-  `Goofi.app` and a cask. `goofi open` starts the server with no console and opens the browser.
+- **Install.** One door now, the same on the three systems: `install.sh` from the release page
+  (`curl | sh`; Git Bash on Windows), into `~/.local`, per user. Every later door is a manifest
+  that names the same archive and runs no step of its own, because goofi makes what it needs in
+  the home at its start: winget (a zip with a portable program), a Scoop bucket, a Homebrew tap
+  or cask, a snap. Later: a signed and notarized `Goofi.app`, and `goofi open`, which starts the
+  server with no console and opens the browser.
 - **Update.** The frontend button calls `update check` and `update apply`, the same ops as the
   CLI. `apply` checks a minisign signature before it parses the manifest and does not touch the
   running version. The launcher tries the new version at the next start and keeps it from the
@@ -101,7 +105,7 @@ The node path. A prototype of each item is on the study branch.
 - **The speed rule**, then rows on a real Windows PC and a real Mac. Open rows above 1.00: the
   audio call 1.02 to 1.04 on Windows on Arm and Linux x64.
 
-Release and install. Only the distribution directory is in goofi.
+Release and install. The distribution, its installer and the release workflow are in goofi.
 
 - The distribution today: the runtime library and the objects of the shipped nodes are files
   of it, unsigned. It holds what goofi cannot make again, and a start writes nothing into it:
@@ -114,10 +118,12 @@ Release and install. Only the distribution directory is in goofi.
 - What the machine must have: the build machine's glibc or a newer one, and its macOS version
   or a newer one (the numpy wheel); `libasound.so.2` on Linux; on Windows the Visual C++
   runtime that the program imports beyond `vcruntime140`.
-- The release job: a release-profile build for each OS, the archive, sign, the Python index
-  with a pinned lock, the component trees, the manifest. The launcher, the version trees, the
-  update ops, the keyring, the kill-point tests.
-- The installers (Inno Setup, `install.sh`, `Goofi.app` and the cask) and the icon start.
+- The release job signs nothing and has run for no tag yet. Open in it: the signature, the
+  Python index with a pinned lock, the component trees, the manifest. The launcher, the version
+  trees, the update ops, the keyring, the kill-point tests.
+- The installer checks no signature and no checksum of its own: it trusts the release page's
+  TLS. It stops no running goofi before an update; Windows refuses the update then.
+- The package manager doors (winget, Scoop, Homebrew, snap), `Goofi.app` and the icon start.
 - The ffmpeg component (a video recording runs PATH's `ffmpeg` today); index wheels for the two
   archive requirements; the refusal message for VST3, ASIO and Python imports; the
   `goofi-devices` udev rule.
@@ -150,6 +156,8 @@ Owner decisions. The study branch gives the reasons and, where it has one, a rec
   AArch64 Linux kernel.
 - The loader on Windows on Arm, an Intel Mac and AArch64 Linux: CI runs Linux x64, Windows x64
   and macOS on Apple silicon; the other three are type-checked only.
-- The install doors with goofi itself, and the update under a power loss.
-- The distribution in the release profile, and on a machine that never held a build: the gate
-  runs a debug build's distribution on the CI runner that built it, with the tools off PATH.
+- The release workflow: no tag was pushed, so no run built the release profile, and no release
+  page served a file to the installer. The installer under a power loss, and in a Git Bash
+  that a person types in: CI runs it with `-y`, and the prompts ran in a Linux pseudo-terminal.
+- The distribution on a machine that never held a build: the gate runs a debug build's
+  distribution on the CI runner that built it, with the tools off PATH.

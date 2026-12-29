@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
-# The gate of a distribution (`goofi dist <dir>`): in a home of its own, on a PATH whose
-# build tools, uv, node, npm, git, pip and python are decoys, and under variables that name a
-# foreign Python and a foreign uv config, it starts three times, builds two Rust nodes the user
-# wrote and loads a Python node. It runs no decoy, reads no site-packages of the user, leaves
-# no directory of those tools in the home, and keeps no cache entry that its last run did not use.
-# It writes nothing into the distribution, and it starts again with what it made in the home gone.
+# The gate of the release files (`goofi-dist <dir>`): `install.sh` installs them in a home of
+# its own, as a user does. Then, on a PATH whose build tools, uv, node, npm, git, pip and python
+# are decoys, and under variables that name a foreign Python and a foreign uv config, goofi
+# starts three times, builds two Rust nodes the user wrote and loads a Python node. It runs no
+# decoy, reads no site-packages of the user, leaves no directory of those tools in the home, and
+# keeps no cache entry that its last run did not use. It writes nothing into the distribution.
+# The installer then updates it, and it starts again with what it made in the home gone.
 #
 #   tests/dist.sh <dir>
 set -euo pipefail
-dist=$(cd "$1" && pwd -P)
+from=file://$(cd "$1" && pwd -P)
 home=$(mktemp -d)
 # A decoy records its call and fails. Windows starts no script by a bare name: there the tools
 # are only absent.
 case "$(uname -s)" in
     Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
-    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows ;;
+    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows from=file:///$(cygpath -m "$1") ;;
 esac
-trap 'chmod -R u+w "$dist"; rm -rf "$home"' EXIT
+trap 'chmod -R u+w "$home"; rm -rf "$home"' EXIT
 
+# Its places are named: the installer would else update a goofi that this machine's PATH holds.
+install() {
+    HOME="$home" GOOFI_INSTALL="$home/.local/share/goofi" GOOFI_BIN="$home/.local/bin" GOOFI_FROM="$from" sh "$(dirname "$0")/../install.sh" -y
+}
+install
+dist=$(cd "$home/.local/share/goofi" && pwd -P) bin=$(cd "$home/.local/bin" && pwd -P)
 mkdir -p "$home/.goofi/custom" "$home/decoy"
 # The distribution holds what goofi cannot make, and no start writes into it: its files are not
 # writable (where the system holds this user to that), and none is dated after this mark.
@@ -77,14 +84,14 @@ if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/
     echo "dist: goofi did not start twice, or made its environments again at the second start"
     exit 1
 fi
-# The third start is by the program's name, with the distribution on PATH for this start alone:
-# `goofi` is the one program at its top level. It builds nothing, and its caches hold what the
+# The third start is by the command the installer wrote, with its directory on PATH for this
+# start alone. It builds nothing, and its caches hold what the
 # run before it used and no more: every memo of the first run, the build of the node that stayed
 # and the second build of the node that changed. The sweep is for a goofi alone: no other runs
 # on this machine.
-if ! (path=$path:$dist && boot goofi) || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
+if ! (path=$path:$bin && boot goofi) || grep -q "Building native node" "$home/.goofi/boot.log" || [ "$probes" = 0 ] || [ "$(memos)" != "$probes" ] || [ "$(caches out)" != 2 ]; then
     cat "$home/.goofi/boot.log"
-    echo "dist: goofi did not start by its name, or the third start built a node, or the caches do not hold what the last run used: $probes memos, $(memos) of them kept; $(caches out) node builds. Does another goofi run?"
+    echo "dist: goofi did not start by its command, or the third start built a node, or the caches do not hold what the last run used: $probes memos, $(memos) of them kept; $(caches out) node builds. Does another goofi run?"
     exit 1
 fi
 cat "$home/.goofi/boot.log"
@@ -116,7 +123,7 @@ if [ -e "$home/decoy/ran" ]; then
 fi
 # goofi keeps files in the distribution and in its home, `.goofi`: not where a tool has its own
 # home or cache, not in a data directory of the system, not at the names that the variables gave.
-stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
+stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
 # objects of the user's nodes alone. A start writes nothing beside a shipped node file.
@@ -127,11 +134,13 @@ if [ -n "$stray" ] || ! ls -d "$home"/.goofi/runtime/*/python/gil > /dev/null; t
     echo "$stray"
     exit 1
 fi
-# What a start makes, goofi makes again: with the home's runtime gone it starts as the first time.
+# The installer updates the goofi that is installed, here one that names an older version. And
+# what a start makes, goofi makes again: with the home's runtime gone it starts as the first time.
+chmod -R u+w "$dist" && echo 0 > "$dist/version" && install
 rm -rf "$home/.goofi/runtime"
-if ! boot "$dist/goofi" || ! grep -q "Creating a Python" "$home/.goofi/boot.log" || ! grep -q "node types:.*signal:DistPython" "$home/.goofi/boot.log"; then
+if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$bin && boot goofi) || ! grep -q "Creating a Python" "$home/.goofi/boot.log" || ! grep -q "node types:.*signal:DistPython" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
-    echo "dist: goofi did not start again with the home's runtime gone"
+    echo "dist: the installer did not update goofi, or goofi did not start again with the home's runtime gone"
     exit 1
 fi
 echo "dist: passed"

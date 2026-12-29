@@ -6,13 +6,11 @@ use std::path::PathBuf;
 
 use goofi_bridge::{serve_app, Config, SPA};
 use goofi_build::python;
+use goofi_cli::screen::{self, say, Screen};
 use goofi_cli::{exposure_warning, parse_args, Cli, DEFAULT_PORT, USAGE};
 use goofi_supervisor::layout;
 use goofi_supervisor::progress::report;
-use screen::{say, Screen};
 
-mod dist;
-mod screen;
 
 fn main() {
     // Bare or flag-first argv serves, as `cargo run` needs; a bare WORD is a command for a running
@@ -27,8 +25,6 @@ fn main() {
         Some("vst3-scan") => std::process::exit(goofi_audio::vst3::scan_main(&argv[1..])),
         // …and its own native node host: a node built after boot runs in a child of this binary.
         Some("host") => std::process::exit(goofi_runtime::hosted::host_main(&argv[1..])),
-        // …and, built in a checkout, the writer of its own distribution.
-        Some("dist") => std::process::exit(dist_main(&argv[1..])),
         Some(first) if first.starts_with('-') => argv,
         Some(_) => std::process::exit(client_main(argv)),
     };
@@ -371,20 +367,6 @@ fn help_main(rest: &[String]) -> i32 {
             1
         }
     }
-}
-
-/// `goofi dist <dir>`: the distribution of this program, on the screen a start draws on.
-fn dist_main(args: &[String]) -> i32 {
-    let screen = Screen::begin();
-    let done = match args {
-        [out] => dist::dist(out.as_ref()),
-        _ => Err("usage: goofi dist <dir>".to_string()),
-    };
-    match &done {
-        Ok(()) => screen.ready("The distribution is written"),
-        Err(e) => screen.failed("goofi wrote no distribution", e),
-    }
-    done.is_err() as i32
 }
 
 /// The interpreter the subprocess tier runs on: the venv the build of a checkout made, and only

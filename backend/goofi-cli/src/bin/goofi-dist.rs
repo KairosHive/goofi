@@ -1,23 +1,53 @@
-//! `goofi dist <dir>`: the distribution (`layout::Dist`) of this program, a checkout's build.
+//! `goofi-dist <dir>`: the release files of the `goofi` built beside this program, a checkout's
+//! build. They are the distribution (`layout::Dist`) as one archive named by the system's
+//! triple, and `version`: what `install.sh` fetches.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use goofi_build::provision::{ensure_wheel, interpreter_library};
 use goofi_build::python::{self, query, run};
+use goofi_cli::screen::Screen;
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::progress;
 
-/// Write the distribution to `out`, which must not exist.
-pub fn dist(out: &Path) -> Result<(), String> {
-    let io = |e: std::io::Error| format!("{}: {e}", out.display());
-    let goofi = std::env::current_exe().map_err(io)?;
-    let beside = goofi.parent().ok_or("this program has no directory")?.to_path_buf();
-    if layout::dist().is_some() {
-        return Err("this program is a distribution: a checkout's build writes one".to_string());
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let screen = Screen::begin();
+    let done = match args.as_slice() {
+        [out] => release(out.as_ref()),
+        _ => Err("usage: goofi-dist <dir>".to_string()),
+    };
+    match &done {
+        Ok(()) => screen.ready("The release files are written"),
+        Err(e) => screen.failed("goofi-dist wrote no release files", e),
     }
+    std::process::exit(done.is_err() as i32)
+}
+
+/// Write the release files to `out`, which must not exist.
+fn release(out: &Path) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("{}: {e}", out.display());
     if out.exists() {
         return Err(format!("{} exists: name a directory that does not", out.display()));
+    }
+    let (name, version) = (format!("goofi-{}", host_triple()?), concat!(env!("CARGO_PKG_VERSION"), "\n"));
+    dist(&out.join(&name))?;
+    progress::report("Packing the archive");
+    std::fs::write(out.join(&name).join("version"), version).map_err(io)?;
+    // Every name is relative to `out`: a tar that reads `C:` as a host sees no drive.
+    let mut tar = Command::new("tar");
+    run(tar.current_dir(out).args(["-czf", &format!("{name}.tar.gz"), "-C", &name, "."]), "pack the archive")?;
+    std::fs::remove_dir_all(out.join(&name)).and_then(|()| std::fs::write(out.join("version"), version)).map_err(io)
+}
+
+/// Write the distribution to `out`.
+fn dist(out: &Path) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("{}: {e}", out.display());
+    let beside = std::env::current_exe().map_err(io)?.parent().ok_or("this program has no directory")?.to_path_buf();
+    let goofi = beside.join(format!("goofi{}", std::env::consts::EXE_SUFFIX));
+    if layout::dist().is_some() || !goofi.is_file() {
+        return Err(format!("no built goofi at {}: a checkout's `cargo build` makes both programs", goofi.display()));
     }
     let (runtime, dist) = (layout::runtime(), layout::Dist::at(out));
     let uv = layout::on_path(Tool::Uv).ok_or("no `uv` on PATH to distribute")?;

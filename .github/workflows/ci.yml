@@ -147,10 +147,11 @@ jobs:
       - name: Situations in binaries of their own
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'macOS' }}
         run: cargo test --workspace --no-fail-fast --test agent --test audio 2>&1 | tee -a situations.log
-      # The distribution of this build, started where no cargo, rustc, uv, node or npm is found.
-      # The built program writes it: a cargo command here would be a second target selection.
+      # The release files of this build, installed by `install.sh` and started where no cargo,
+      # rustc, uv, node or npm is found. A program of the build writes them: a cargo command
+      # here would be a second target selection.
       - name: Distribution
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: target/debug/goofi dist target/dist && bash tests/dist.sh target/dist
+        run: target/debug/goofi-dist target/dist && bash tests/dist.sh target/dist
       - if: failure()
         uses: ./.github/actions/report
