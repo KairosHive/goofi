@@ -38,35 +38,6 @@ const FRAME_LIMIT: usize = 16 << 20;
 /// How long the owner's workers are joined at shutdown.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
-/// The options a launch takes beside the entry's name: each becomes the entry's flag for it.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Launch {
-    pub model: Option<String>,
-    pub effort: Option<String>,
-}
-
-impl Launch {
-    /// The entry's command line with this launch's flags appended. An option the entry has no
-    /// flag for is refused, as is a value that is not one bare word, since it is pasted into a
-    /// shell line unquoted.
-    fn command_line(&self, entry: &layout::Agent) -> Result<String, String> {
-        let mut line = entry.command.clone();
-        for (what, value, template) in [("model", &self.model, &entry.model), ("effort", &self.effort, &entry.effort)] {
-            let Some(value) = value else { continue };
-            let template = template.as_ref().ok_or_else(|| {
-                format!("agent `{}` takes no {what}: its config entry has no `{what}` flag", entry.name)
-            })?;
-            let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '/' | '@');
-            if value.is_empty() || !value.chars().all(word) {
-                return Err(format!("a {what} is one word of letters, digits and `.-_:/@`, not `{value}`"));
-            }
-            line.push(' ');
-            line.push_str(&template.replace("{}", value));
-        }
-        Ok(line)
-    }
-}
-
 /// One instance as its record spells it: what `roster` answers in any process.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Record {
@@ -74,8 +45,6 @@ pub struct Record {
     pub harness: String,
     /// When it was spawned, in milliseconds since the epoch: what the roster is ordered by.
     pub born: u64,
-    #[serde(flatten)]
-    pub launch: Launch,
     /// `running`, `stopping` — a stop asked for but not yet obeyed is its OWN state, for the whole
     /// grace — or `exited`.
     pub state: String,
@@ -245,9 +214,9 @@ impl Agents {
     }
 
     /// Launch the config entry `name` on a PTY under a LOGIN shell, with `cwd` as its working
-    /// directory and `launch`'s options as the entry's flags; this process becomes its owner.
+    /// directory and its command line as the config spells it; this process becomes its owner.
     /// `env` is the parent environment the terminal contract is laid over.
-    pub fn spawn(&self, name: &str, launch: Launch, cwd: &Path, env: &[(OsString, OsString)]) -> Result<String, String> {
+    pub fn spawn(&self, name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Result<String, String> {
         let (agents, _) = layout::agents();
         let entry = agents.iter().find(|a| a.name == name).ok_or_else(|| {
             // The `_`-prefixed test entries are spawnable but never advertised.
@@ -257,7 +226,7 @@ impl Agents {
                 false => format!("unknown agent `{name}` — the config offers: {}", have.join(", ")),
             }
         })?;
-        let command = launch.command_line(entry)?;
+        let command = entry.command.clone();
         let id = session::nonce_hex(6)?;
         let exe = session::sessions().into_iter().find(|s| s.id == self.session).map(|s| s.exe).filter(|e| !e.is_empty())
             .ok_or_else(|| format!("session {} has no record of its binary", self.session))?;
@@ -300,7 +269,6 @@ impl Agents {
                 id: id.clone(),
                 harness: name.to_string(),
                 born: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default(),
-                launch,
                 state: "running".into(),
                 exit_code: None,
                 pid,

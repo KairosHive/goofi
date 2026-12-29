@@ -24,10 +24,9 @@ text. `answer` is the picked label and `probabilities` one per label.
 
 ## Agent
 
-A coding agent in the patch workspace. `start` launches `harness` with `model` and `effort` where
-the harness takes them; `instance` steers a running one instead, whoever started it. Every text
-frame on `prompt` is typed into its terminal and submitted. The instance shows in the agent panel
-like any other.
+A coding agent in the patch workspace. `start` launches `harness`; `instance` steers a running one
+instead, whoever started it. Every text frame on `prompt` is typed into its terminal and submitted.
+The instance shows in the agent panel like any other.
 
 ## VoiceAgent
 
