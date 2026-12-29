@@ -159,7 +159,7 @@ pub fn output(name: impl Into<String>, cmd: &mut Command, within: Duration) -> i
     };
     let collect = |r: Worker<io::Result<Vec<u8>>>| {
         r.join_within(deadline.left())
-            .ok_or_else(&timeout)?
+            .ok_or_else(timeout)?
             .map_err(|_| io::Error::other("the tool output reader panicked"))?
     };
     let (stdout, stderr) = (collect(stdout)?, collect(stderr)?);
