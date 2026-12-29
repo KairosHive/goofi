@@ -31,10 +31,10 @@ fn release(out: &Path) -> Result<(), String> {
     if out.exists() {
         return Err(format!("{} exists: name a directory that does not", out.display()));
     }
-    let (name, version) = (format!("goofi-{}", host_triple()?), concat!(env!("CARGO_PKG_VERSION"), "\n"));
+    let (name, version) = (format!("goofi-{}", host_triple()?), format!("{}\n", layout::VERSION));
     dist(&out.join(&name))?;
     progress::report("Packing the archive");
-    std::fs::write(out.join(&name).join("version"), version).map_err(io)?;
+    std::fs::write(out.join(&name).join("version"), &version).map_err(io)?;
     // Every name is relative to `out`: a tar that reads `C:` as a host sees no drive.
     let mut tar = Command::new("tar");
     run(tar.current_dir(out).args(["-czf", &format!("{name}.tar.gz"), "-C", &name, "."]), "pack the archive")?;
@@ -46,7 +46,7 @@ fn dist(out: &Path) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", out.display());
     let beside = std::env::current_exe().map_err(io)?.parent().ok_or("this program has no directory")?.to_path_buf();
     let goofi = beside.join(format!("goofi{}", std::env::consts::EXE_SUFFIX));
-    if layout::dist().is_some() || !goofi.is_file() {
+    if !goofi.is_file() {
         return Err(format!("no built goofi at {}: a checkout's `cargo build` makes both programs", goofi.display()));
     }
     let (runtime, dist) = (layout::runtime(), layout::Dist::at(out));

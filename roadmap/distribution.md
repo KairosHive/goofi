@@ -7,10 +7,10 @@ with Smart App Control (SAC) on.
 Status. Two parts are in goofi (see `AGENTS.md`). The base of the node path: `goofi_build`
 compiles a Rust node to objects with one `rustc` call and links them in memory against one
 runtime library. The distribution: `goofi-dist <dir>` writes the release files, one unsigned
-archive of a directory that runs with no tool of the machine; `install.sh` installs and updates
-it; `tests/dist.sh` is the gate of both in CI on Linux x64, Windows x64 and macOS on Apple
-silicon; the release workflow publishes the files for a tag. Everything else in this file is a decision of the study
-(2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its
+archive of a directory that runs with no tool of the machine; `install.sh` installs and
+updates it; `tests/dist.sh` is the gate of both in CI on Linux x64, Windows x64 and macOS on
+Apple silicon; the release workflow publishes the files for a tag. Everything else in this
+file is a decision of the study (2026-12-08 to 2026-12-14) and is not built. The study's prototypes, probes, reports and its
 long form of this file are on the branch `claude/affectionate-albattani-giwcir`. Commit
 `a954f6a` of this repository holds a cleaned form of three loader parts that were cut from goofi
 to keep the change small: the capability gate, the unmap with its holds, and a node's own
@@ -58,10 +58,10 @@ not measured again.
   tool as `python -m <tool>`.
 - **Install.** One door now, the same on the three systems: `install.sh` from the release page
   (`curl | sh`; Git Bash on Windows), into `~/.local`, per user. Every later door is a manifest
-  that names the same archive and runs no step of its own, because goofi makes what it needs in
-  the home at its start: winget (a zip with a portable program), a Scoop bucket, a Homebrew tap
-  or cask, a snap. Later: a signed and notarized `Goofi.app`, and `goofi open`, which starts the
-  server with no console and opens the browser.
+  that names an archive of the same distribution and runs no step of its own, because goofi
+  makes what it needs in the home at its start: winget (a zip with a portable program), a Scoop
+  bucket, a Homebrew tap or cask, a snap. Later: a signed and notarized `Goofi.app`, and
+  `goofi open`, which starts the server with no console and opens the browser.
 - **Update.** The frontend button calls `update check` and `update apply`, the same ops as the
   CLI. `apply` checks a minisign signature before it parses the manifest and does not touch the
   running version. The launcher tries the new version at the next start and keeps it from the
@@ -112,7 +112,9 @@ Release and install. The distribution, its installer and the release workflow ar
   the environments, their bytecode and the caches are in the home's runtime, made at a start.
   The Python packages of the node bundles come from the network at a start that a terminal
   approves, and each start asks again until they are there; a distribution that moves, or a
-  home that is wiped, makes the environments again without those packages. The program's
+  home that is wiped, makes the environments again without those packages. A Python of an
+  environment that the user starts by hand writes its bytecode beside the distribution's
+  standard library. The program's
   library search list names the build machine's Python install after the distribution's. No
   licence text of a carried component is in it.
 - What the machine must have: the build machine's glibc or a newer one, and its macOS version
@@ -122,7 +124,8 @@ Release and install. The distribution, its installer and the release workflow ar
   Python index with a pinned lock, the component trees, the manifest. The launcher, the version
   trees, the update ops, the keyring, the kill-point tests.
 - The installer checks no signature and no checksum of its own: it trusts the release page's
-  TLS. It stops no running goofi before an update; Windows refuses the update then.
+  TLS. It stops no running goofi before an update; Windows refuses the update then. Its
+  command is a shell script, which cmd and PowerShell do not start.
 - The package manager doors (winget, Scoop, Homebrew, snap), `Goofi.app` and the icon start.
 - The ffmpeg component (a video recording runs PATH's `ffmpeg` today); index wheels for the two
   archive requirements; the refusal message for VST3, ASIO and Python imports; the

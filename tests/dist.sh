@@ -15,7 +15,7 @@ home=$(mktemp -d)
 # are only absent.
 case "$(uname -s)" in
     Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
-    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows from=file:///$(cygpath -m "$1") ;;
+    *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows from=file:///$(cygpath -am "$1") ;;
 esac
 trap 'chmod -R u+w "$home"; rm -rf "$home"' EXIT
 
@@ -123,7 +123,7 @@ if [ -e "$home/decoy/ran" ]; then
 fi
 # goofi keeps files in the distribution and in its home, `.goofi`: not where a tool has its own
 # home or cache, not in a data directory of the system, not at the names that the variables gave.
-stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
+stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local/share/goofi" -o -path "$home/.local/bin" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
     \( -name .cargo -o -name .rustup -o -name .npm -o -name npm-cache -o -name uv -o -name pip -o -name none -o -name 'goofi*' \) -print)
 # What the distribution ships stays in it: the home's runtime holds no runtime library, and the
 # objects of the user's nodes alone. A start writes nothing beside a shipped node file.

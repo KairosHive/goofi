@@ -75,19 +75,23 @@ On Linux (x64), macOS (Apple silicon) and Windows (x64, in Git Bash):
 curl -fsSL https://github.com/KairosHive/goofi/releases/latest/download/install.sh | sh
 ```
 
-The installer shows its plan and asks before it changes anything: proceed, choose other
-directories, or cancel. Run it again to update. It puts the program in `~/.local/share/goofi`
-and one command, `goofi`, in `~/.local/bin`, and it changes nothing else: to remove goofi,
-delete those two. The program directory holds goofi, the node bundles with their Rust nodes
-built, the Rust compiler for your nodes, uv and both Python interpreters, and goofi never
-writes into it. A start makes what it needs in your `~/.goofi` (the Python environments first,
+A release exists from the first version tag on; before that, make the release files from a
+checkout, as below. The installer shows its plan and asks before it changes anything: proceed,
+choose other directories, or cancel. Run it again to update. It puts the program in
+`~/.local/share/goofi` and one command, `goofi`, in `~/.local/bin` (in `~/bin` where only that
+is on PATH), and it changes nothing else: to remove goofi, delete those two. The command is a
+shell script: on Windows, Git Bash starts it, and cmd or PowerShell start `goofi.exe` in the
+program directory. That directory holds goofi, the node bundles with their Rust nodes built,
+the Rust compiler for your nodes, uv and both Python interpreters, and goofi never writes
+into it. A start makes what it needs in your `~/.goofi` (the Python environments first,
 with no network), and makes it again if you delete it. Python packages of the node bundles
 come from the network, after you approve in the terminal; without them goofi starts, and the
 nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
 goofi keeps files in two places, the program directory and your `~/.goofi`, and the open patch
 in the temporary directory.
 
-A checkout makes the same release files, and the installer takes them from a directory:
+A checkout makes the same release files, and the installer takes them from a directory (in
+Git Bash the URL is `file:///$(cygpath -am target/dist)`):
 
 ```bash
 cargo build --release

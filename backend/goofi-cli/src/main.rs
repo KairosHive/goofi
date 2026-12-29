@@ -11,7 +11,6 @@ use goofi_cli::{exposure_warning, parse_args, Cli, DEFAULT_PORT, USAGE};
 use goofi_supervisor::layout;
 use goofi_supervisor::progress::report;
 
-
 fn main() {
     // Bare or flag-first argv serves, as `cargo run` needs; a bare WORD is a command for a running
     // server, except the doors the client owns. Only the serve arm builds a runtime.
