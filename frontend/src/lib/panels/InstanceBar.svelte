@@ -3,7 +3,7 @@
      at the right end. The strip is the workspace's own tab primitive, so the two read alike. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Tabs, type TabItem } from '$lib/ui';
+	import { Tabs, type TabItem } from '#lib/ui/index.ts';
 
 	let {
 		items,

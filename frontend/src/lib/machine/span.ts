@@ -1,6 +1,6 @@
 /** Seconds as a state's interval and a transition's duration hold them: one count, or a range
  * the machine's seed draws in. */
-import type { Span } from '$lib/api/generated';
+import type { Span } from '#lib/api/generated.ts';
 
 /** A span's two bounds: one count is both. */
 export const boundsOf = (s: Span): [number, number] => (typeof s === 'number' ? [s, s] : [s.min, s.max]);

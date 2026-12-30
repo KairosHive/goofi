@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DataFrame } from '$lib/codec/decode';
+import type { DataFrame } from '#lib/codec/decode.ts';
 
 /** Minimal Worker stand-in: records postMessage, emits inbound. */
 class MockWorker {
@@ -37,7 +37,7 @@ const bind = (
 
 const line = (max: number) => ({
 	dtype: 'array' as const,
-	ndim: [['le', 3]] as [import('$lib/viewers/module').DimCmp, number][],
+	ndim: [['le', 3]] as [import('#lib/viewers/module.ts').DimCmp, number][],
 	reduce: [{ dim: -1, max }]
 });
 

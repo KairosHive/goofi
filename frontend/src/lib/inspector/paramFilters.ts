@@ -1,6 +1,6 @@
 /** Which params a reader is actually interested in, so a plugin's hundreds collapse to the few in play. */
-import { PARAM_MODES, type ParamDescriptor, type ParamMode } from '$lib/api/types';
-import type { NodeInstanceInfo } from '$lib/api/control';
+import { PARAM_MODES, type ParamDescriptor, type ParamMode } from '#lib/api/types.ts';
+import type { NodeInstanceInfo } from '#lib/api/control.ts';
 import type { ParamGroups } from './paramSearch';
 
 /** A node's cleared zero points, keyed `group/name`. Absent for a node nobody has cleared. */

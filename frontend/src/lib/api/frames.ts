@@ -3,8 +3,8 @@
 import { listen, post } from './data';
 import { headOf, streamKey, type FrameHead } from './dataProtocol';
 import { RateMeter } from './rateMeter.svelte';
-import type { DataFrame } from '$lib/codec/decode';
-import type { ViewSpec } from '$lib/viewers/module';
+import type { DataFrame } from '#lib/codec/decode.ts';
+import type { ViewSpec } from '#lib/viewers/module.ts';
 import { flushSync } from 'svelte';
 
 type FrameCallback = (frame: DataFrame) => void;

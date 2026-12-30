@@ -1,8 +1,8 @@
 /** A colormap widget's stops, as the `colormap` list section stores them: each slot an `at`, a
  * `colour` and the `blend` to the next stop. The sampling here is the shader's, so the bar the
  * inspector draws is the map the node reads. */
-import { STOPS } from '$lib/viewers/colormaps';
-import { css } from '$lib/ui/color';
+import { STOPS } from '#lib/viewers/colormaps.ts';
+import { css } from '#lib/ui/color.ts';
 
 export type Blend = 'linear' | 'smooth' | 'step';
 export const BLENDS: readonly Blend[] = ['linear', 'smooth', 'step'];

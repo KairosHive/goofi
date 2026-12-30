@@ -2,9 +2,9 @@
  * worklet. It is on unless the tab's sound button turned it off. A browser starts no sound before
  * a click or a key in the tab, so until one the player waits and the frames are let go. Opus
  * where the browser decodes it, 16-bit PCM where it does not. */
-import playerUrl from '$lib/audio/player.worklet.ts?worker&url';
-import { wsUrl } from '$lib/api/wsUrl';
-import { lazy } from '$lib/lazy';
+import playerUrl from '#lib/audio/player.worklet.ts?worker&url';
+import { wsUrl } from '#lib/api/wsUrl.ts';
+import { lazy } from '#lib/lazy.ts';
 
 /** The browser device's rate and width: the engine's `BROWSER_RATE` and `BROWSER_CHANNELS`. */
 const RATE = 48000;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { ViewerKind } from '$lib/api/vocab';
+import type { ViewerKind } from '#lib/api/vocab.ts';
 import { viewSpecForKind, viewSpecsForKind, resolveKind, isRenderable, resolveSettings } from './registry';
 
 const axes = (kind: ViewerKind, w: number, h: number, settings = {}) =>

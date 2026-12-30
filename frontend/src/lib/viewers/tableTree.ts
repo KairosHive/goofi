@@ -1,4 +1,4 @@
-import type { DataFrame } from '$lib/codec/decode';
+import type { DataFrame } from '#lib/codec/decode.ts';
 
 /** Child (key, frame) pairs of a TABLE frame; empty for a non-table leaf. */
 export function tableChildren(f: DataFrame): [string, DataFrame][] {

@@ -1,11 +1,11 @@
 /** Flat, typed command facade over the store logic the UI uses; paired with `query` for reads. */
-import type { SourcePatch } from '$lib/api/types';
-import { graph } from '$lib/stores/graph.svelte';
-import { selection } from '$lib/stores/selection.svelte';
+import type { SourcePatch } from '#lib/api/types.ts';
+import { graph } from '#lib/stores/graph.svelte.ts';
+import { selection } from '#lib/stores/selection.svelte.ts';
 import { workspace } from 'panelty';
-import { history } from '$lib/stores/history.svelte';
-import type { LinkInfo } from '$lib/api/control';
-import type { Control, Literal } from '$lib/api/generated';
+import { history } from '#lib/stores/history.svelte.ts';
+import type { LinkInfo } from '#lib/api/control.ts';
+import type { Control, Literal } from '#lib/api/generated.ts';
 
 /** The editor panel that viewport/selection verbs default to. */
 function activeEditor(): string | null {

@@ -8,7 +8,7 @@
 <script lang="ts">
 	import { Icon, IconButton } from 'panelty';
 	import type { HTMLAttributes } from 'svelte/elements';
-	import type { Curve } from '$lib/api/generated';
+	import type { Curve } from '#lib/api/generated.ts';
 	import Segmented from './Segmented.svelte';
 	import { PRESETS, curveName, curvePath, fitted, pointsOf, type Point } from './curve';
 	import { clamp, fixed } from './math';

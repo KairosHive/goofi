@@ -3,7 +3,7 @@
      Drawn from the graph store; not cables, and not interactive. -->
 <script lang="ts">
 	import type { Node } from '@xyflow/svelte';
-	import { graph } from '$lib/stores/graph.svelte';
+	import { graph } from '#lib/stores/graph.svelte.ts';
 	import { nodeSurfaceSize } from './nodeMetrics';
 
 	let { nodes, selected }: { nodes: Node[]; selected: string | null } = $props();

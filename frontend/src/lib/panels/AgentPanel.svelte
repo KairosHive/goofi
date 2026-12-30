@@ -1,14 +1,14 @@
 <!-- Agent panel — a terminal on an agent harness running in this patch's workspace. The `Terminal`
-     lives per instance in `$lib/stores/termSession`, so it outlives this panel. -->
+     lives per instance in `#lib/stores/termSession.ts`, so it outlives this panel. -->
 <script lang="ts">
 	import '@xterm/xterm/css/xterm.css';
 	import type { PanelProps } from 'panelty';
-	import { harnesses, harnessLabel } from '$lib/stores/harness.svelte';
-	import { termSession, type TerminalLike } from '$lib/stores/termSession';
-	import { ChoiceGrid, EmptyState, type Choice } from '$lib/ui';
+	import { harnesses, harnessLabel } from '#lib/stores/harness.svelte.ts';
+	import { termSession, type TerminalLike } from '#lib/stores/termSession.ts';
+	import { ChoiceGrid, EmptyState, type Choice } from '#lib/ui/index.ts';
 	import InstanceBar from './InstanceBar.svelte';
 	import { untrack } from 'svelte';
-	import { notify } from '$lib/stores/notify.svelte';
+	import { notify } from '#lib/stores/notify.svelte.ts';
 
 	let { panelId }: PanelProps = $props();
 	const hs = harnesses();

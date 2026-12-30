@@ -1,13 +1,13 @@
 /** The machine as the panel and the inspector read it: a state's decision and the transitions out
  * of it in the order the manager picks among them, the shares of a `random` draw linked so they
  * sum to one, a transition's label, and an edit of several states as one step. */
-import type { Decision, Edge, State } from '$lib/api/generated';
-import type { MachineView } from '$lib/crdt/graphDoc';
-import type { IconName } from '$lib/ui/icons';
-import { graph, type MachineOp } from '$lib/stores/graph.svelte';
-import { history } from '$lib/stores/history.svelte';
-import { notify } from '$lib/stores/notify.svelte';
-import { variableFrame, variableValue } from '$lib/stores/variableValues.svelte';
+import type { Decision, Edge, State } from '#lib/api/generated.ts';
+import type { MachineView } from '#lib/crdt/graphDoc.ts';
+import type { IconName } from '#lib/ui/icons.ts';
+import { graph, type MachineOp } from '#lib/stores/graph.svelte.ts';
+import { history } from '#lib/stores/history.svelte.ts';
+import { notify } from '#lib/stores/notify.svelte.ts';
+import { variableFrame, variableValue } from '#lib/stores/variableValues.svelte.ts';
 import { CARD_H, dotColor } from './layout';
 import { boundsOf, seconds } from './span';
 

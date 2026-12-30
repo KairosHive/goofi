@@ -1,9 +1,9 @@
 <!-- SyncScreen — what the page shows until its replica holds the manager's document: the progress
      a patch load shows, so a reload never draws a patch that is not the manager's. -->
 <script lang="ts">
-	import { graph } from '$lib/stores/graph.svelte';
-	import { consoleStore } from '$lib/stores/console.svelte';
-	import { Bar, Dialog, Progress } from '$lib/ui';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { consoleStore } from '#lib/stores/console.svelte.ts';
+	import { Bar, Dialog, Progress } from '#lib/ui/index.ts';
 
 	const g = graph();
 	const cs = consoleStore();

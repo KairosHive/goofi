@@ -1,4 +1,4 @@
-import type { NodeTypeDecl } from '$lib/api/control';
+import type { NodeTypeDecl } from '#lib/api/control.ts';
 
 /** A type's declaration with every field the client reads, overridden where a test cares. */
 export function typeInfo(over: Partial<NodeTypeDecl> = {}): NodeTypeDecl {

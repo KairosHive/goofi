@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { matchParams, scoreParam, type ParamGroups } from './paramSearch';
-import { floatParam } from '$lib/test/param';
+import { floatParam } from '#lib/test/param.ts';
 
 const param = (doc: string | null = null) => floatParam({ doc });
 

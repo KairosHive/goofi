@@ -4,7 +4,7 @@
 	import { MODULES } from './registry';
 	import type { SettingDescriptor } from './module';
 	import type { ViewBinding } from './viewBinding';
-	import { Field, FieldGrid, Icon, IconButton, NumberInput, Popover, ScrollArea, Select, Toggle } from '$lib/ui';
+	import { Field, FieldGrid, Icon, IconButton, NumberInput, Popover, ScrollArea, Select, Toggle } from '#lib/ui/index.ts';
 
 	let { binding }: { binding: ViewBinding } = $props();
 

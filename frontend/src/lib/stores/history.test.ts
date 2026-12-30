@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { history } from './history.svelte';
 import { notify } from './notify.svelte';
-import { FakeControl } from '$lib/test/fakeControl';
+import { FakeControl } from '#lib/test/fakeControl.ts';
 import { GraphStore } from './graph.svelte';
 
 // The MANAGER owns the history: every write is a step there, and this store mirrors the labels its
