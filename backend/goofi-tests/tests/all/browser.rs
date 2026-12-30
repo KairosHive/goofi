@@ -46,31 +46,6 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
 }
 
 #[tokio::test]
-async fn a_patch_that_took_a_new_id_with_no_tab_open_tells_the_first_tab_and_only_that_one() {
-    use goofi_supervisor::session;
-    let g = Goofi::new();
-    let base = g.serve().await;
-    // A copy of the patch, open: the directory of its id, held by a living session.
-    let id = session::nonce_hex(16).unwrap();
-    let held = session::workspaces_base().join(&id);
-    session::hold_workspace(&held, &goofi_tests::session_id()).unwrap();
-    let copy = j!({ "version": 1, "goofi": "by hand", "id": id, "patch": {} }).to_string();
-
-    // Nobody is connected to hear the load, so the notice waits for the first tab.
-    assert_eq!(g.call("session load", j!({ "content": copy }))["displaced"], true);
-    let (mut first, hello) = Client::connect(&base).await;
-    assert_eq!(hello["displaced"], true, "{hello}");
-    let (_second, hello) = Client::connect(&base).await;
-    assert_eq!(hello["displaced"], false, "the notice is given once: {hello}");
-
-    // A tab that is connected hears the load itself, and a tab that comes later is not told again.
-    assert_eq!(first.call("session load", j!({ "content": copy })).await["displaced"], true);
-    let (_third, hello) = Client::connect(&base).await;
-    assert_eq!(hello["displaced"], false, "{hello}");
-    std::fs::remove_dir_all(&held).unwrap();
-}
-
-#[tokio::test]
 async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_editing_it() {
     let g = Goofi::new();
     g.graph().register_engine(Box::new(goofi_tests::fixtures::LibraryEngine::named("wild", &[goofi_tests::fixtures::UNWINDS])));

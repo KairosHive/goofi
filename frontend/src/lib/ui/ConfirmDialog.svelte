@@ -43,6 +43,8 @@
 		margin: 0;
 		color: var(--text-dim);
 		font-size: var(--fs-small);
+		/* A caller's text keeps its own lines. */
+		white-space: pre-line;
 	}
 	.choices {
 		display: flex;

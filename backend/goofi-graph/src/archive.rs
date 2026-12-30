@@ -189,15 +189,32 @@ pub fn has_manifest(dir: &Path) -> bool {
     dir.join(MANIFEST).is_file()
 }
 
-/// Read the unpacked layout at `dir`: the workspace tree is COPIED to `dest` — `dir` stays whole,
-/// so a load that fails after this leaves the recovery where it was — and the manifest returned.
-pub fn read_unpacked(dir: &Path, dest: &Path) -> Result<String, String> {
-    let manifest = fs::read_to_string(dir.join(MANIFEST)).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let packed = dir.join(WORKSPACE);
-    if packed.is_dir() {
-        copy_tree(&packed, dest)?;
+/// The manifest of a `.gfi`, or of the unpacked layout in a directory. Read alone, because its id
+/// names the directory the workspace is unpacked to.
+pub fn manifest(source: &Path) -> Result<String, String> {
+    let named = |e: String| format!("{}: {e}", source.display());
+    if source.is_dir() {
+        return fs::read_to_string(source.join(MANIFEST)).map_err(|e| named(e.to_string()));
     }
+    let mut manifest = String::new();
+    open(source)?
+        .by_name(MANIFEST)
+        .map_err(|_| named(format!("archive has no {MANIFEST}")))?
+        .read_to_string(&mut manifest)
+        .map_err(|e| named(e.to_string()))?;
     Ok(manifest)
+}
+
+fn open(archive: &Path) -> Result<ZipArchive<File>, String> {
+    let named = |e: String| format!("{}: {e}", archive.display());
+    ZipArchive::new(File::open(archive).map_err(|e| named(e.to_string()))?).map_err(|e| named(format!("not a zip archive ({e})")))
+}
+
+/// Read the unpacked layout at `dir`: the workspace tree is COPIED to `dest` — `dir` stays whole,
+/// so a load that fails after this leaves the recovery where it was.
+pub fn read_unpacked(dir: &Path, dest: &Path) -> Result<(), String> {
+    let packed = dir.join(WORKSPACE);
+    if packed.is_dir() { copy_tree(&packed, dest) } else { Ok(()) }
 }
 
 /// Every file and directory under `from`, copied under `to`, which is made if absent.
@@ -216,17 +233,11 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Unpack a `.gfi`: the workspace tree lands at `dest`, and the manifest text is returned.
+/// Unpack a `.gfi`: the workspace tree lands at `dest`.
 /// `ZipArchive::extract` carries zip's own zip-slip containment — do not hand-roll sanitization.
-pub fn read_gfi(archive: &Path, dest: &Path) -> Result<String, String> {
+pub fn read_gfi(archive: &Path, dest: &Path) -> Result<(), String> {
     let named = |e: String| format!("{}: {e}", archive.display());
-    let file = File::open(archive).map_err(|e| named(e.to_string()))?;
-    let mut zip = ZipArchive::new(file).map_err(|e| named(format!("not a zip archive ({e})")))?;
-    let mut manifest = String::new();
-    zip.by_name(MANIFEST)
-        .map_err(|_| named(format!("archive has no {MANIFEST}")))?
-        .read_to_string(&mut manifest)
-        .map_err(|e| named(e.to_string()))?;
+    let mut zip = open(archive)?;
 
     // Scratch sits beside `dest` (suffix appended, not substituted) so the move below is a same-fs rename.
     let scratch = PathBuf::from({ let mut s = dest.as_os_str().to_owned(); s.push(".unpack"); s });
@@ -242,7 +253,6 @@ pub fn read_gfi(archive: &Path, dest: &Path) -> Result<String, String> {
         fs::create_dir_all(dest) // an archive may legitimately carry no workspace files
     };
     let _ = fs::remove_dir_all(&scratch);
-    moved.map_err(|e| format!("{}: {e}", dest.display()))?;
-    Ok(manifest)
+    moved.map_err(|e| format!("{}: {e}", dest.display()))
 }
 

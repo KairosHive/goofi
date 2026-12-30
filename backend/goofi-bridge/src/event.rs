@@ -51,11 +51,6 @@ impl Broadcaster {
         }
     }
 
-    /// Whether any client is connected to hear an event.
-    pub fn heard(&self) -> bool {
-        self.0.receiver_count() > 0
-    }
-
     pub fn subscribe(&self) -> broadcast::Receiver<EventText> {
         self.0.subscribe()
     }

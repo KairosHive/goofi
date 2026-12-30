@@ -95,6 +95,8 @@ fn a_patch_is_built_saved_and_opened_somewhere_else_unchanged() {
     assert_eq!(g.call("session status", j!({}))["dirty"], false, "a saved patch is clean");
 
     // Opened in an instance that has already held other nodes — a fresh one renumbers to the saved uids.
+    // The first one has let the patch go: opened beside it, the patch would be a copy, unsaved.
+    drop(g);
     let other = Goofi::new();
     for _ in 0..5 {
         other.add("LFO");
@@ -149,7 +151,8 @@ fn only_a_file_gives_a_patch_a_home_a_refused_load_changes_nothing_and_a_broken_
     assert_eq!(save_path(&g).as_deref(), Some(spelled(&path).as_str()));
     // Readable only through `read_gfi` — a bare-YAML write would leave it "not a zip archive".
     let dest = dir.path().join("unpacked");
-    let manifest = goofi_graph::archive::read_gfi(&path, &dest).unwrap();
+    goofi_graph::archive::read_gfi(&path, &dest).unwrap();
+    let manifest = goofi_graph::archive::manifest(&path).unwrap();
     assert!(manifest.contains("LFO"), "the manifest is the serialized patch: {manifest}");
     assert!(dest.is_dir(), "the workspace tree rides along, empty or not");
 
@@ -301,7 +304,10 @@ fn patch_id(g: &Goofi) -> String {
 fn a_patch_opens_in_the_directory_of_its_id_and_one_that_is_held_opens_in_a_new_one() {
     let tmp = tempfile::tempdir().unwrap();
     let (home, copy) = (tmp.path().join("home.gfi"), tmp.path().join("copy.gfi"));
-    let load = |g: &Goofi, path: &std::path::Path| g.call("session load", j!({ "path": path.to_string_lossy() }));
+    // A load of the file, and how many warnings it answers.
+    let load = |g: &Goofi, path: &std::path::Path| {
+        g.call("session load", j!({ "path": path.to_string_lossy() }))["warnings"].as_array().unwrap().len()
+    };
 
     let g = Goofi::new();
     g.add("LFO");
@@ -318,9 +324,7 @@ fn a_patch_opens_in_the_directory_of_its_id_and_one_that_is_held_opens_in_a_new_
     g.add("LFO");
     std::fs::write(mount.join("notes.md"), b"edited").unwrap();
     std::fs::write(mount.join("scratch.txt"), b"never saved").unwrap();
-    let mut ev = g.events();
-    assert_eq!(load(&g, &home)["displaced"], false);
-    assert_eq!(ev.next("graph_replaced")["displaced"], false);
+    assert_eq!(load(&g, &home), 0);
     assert_eq!((g.state.mount(), patch_id(&g)), (mount.clone(), id.clone()));
     assert_eq!(g.nodes().len(), 1, "the nodes of the file");
     assert_eq!(std::fs::read(mount.join("notes.md")).unwrap(), b"saved", "the files of the file");
@@ -335,11 +339,12 @@ fn a_patch_opens_in_the_directory_of_its_id_and_one_that_is_held_opens_in_a_new_
     assert_eq!((g.doc(), g.state.mount()), (before, mount.clone()));
     assert_eq!(std::fs::read(mount.join("scratch.txt")).unwrap(), b"work in progress");
 
-    // Opened while the first manager holds it: a new id and a new directory, and the load says so.
+    // Opened while the first manager holds it: a new id and a new directory. The load warns, and
+    // the patch is unsaved, as no file carries its id.
     let other = Goofi::new();
     let mut ev = other.events();
-    assert_eq!(load(&other, &home)["displaced"], true);
-    assert_eq!(ev.next("graph_replaced")["displaced"], true, "every client is told");
+    assert_eq!(load(&other, &home), 1);
+    assert_eq!(ev.next("graph_replaced")["unsaved_changes"], true);
     let (moved_mount, moved) = (other.state.mount(), patch_id(&other));
     assert_ne!(moved, id);
     assert_eq!(moved_mount.parent().unwrap().file_name().unwrap().to_string_lossy(), moved);
@@ -348,15 +353,13 @@ fn a_patch_opens_in_the_directory_of_its_id_and_one_that_is_held_opens_in_a_new_
     drop(g);
     assert!(!mount.exists(), "the first manager let its directory go");
     let again = Goofi::new();
-    assert_eq!(load(&again, &copy)["displaced"], false);
+    assert_eq!(load(&again, &copy), 0);
     assert_eq!((again.state.mount(), patch_id(&again)), (mount.clone(), id.clone()), "the same place as before");
 
     // The new id reaches the file only with a save: then the file opens where the displaced patch was.
     other.call("session save", j!({}));
     drop(other);
-    let mut ev = again.events();
-    assert_eq!(load(&again, &home)["displaced"], false);
-    assert_eq!(ev.next("graph_replaced")["displaced"], false);
+    assert_eq!(load(&again, &home), 0);
     assert_eq!((again.state.mount(), patch_id(&again)), (moved_mount, moved));
 
     // What a dead session left in the directory is no hold: it goes, and the patch opens there.
@@ -364,20 +367,13 @@ fn a_patch_opens_in_the_directory_of_its_id_and_one_that_is_held_opens_in_a_new_
     goofi_supervisor::session::hold_workspace(mount.parent().unwrap(), &dead).unwrap();
     std::fs::create_dir(&mount).unwrap();
     std::fs::write(mount.join("stale.txt"), b"left behind").unwrap();
-    assert_eq!(load(&again, &copy)["displaced"], false);
+    assert_eq!(load(&again, &copy), 0);
     assert_eq!(again.state.mount(), mount);
     assert!(!mount.join("stale.txt").exists(), "nothing of the dead session's is in the patch");
 
-    // Neither is a directory with no holder, which a removal that did not finish leaves.
-    assert_eq!(load(&again, &home)["displaced"], false);
-    std::fs::create_dir_all(&mount).unwrap();
-    std::fs::write(mount.join("stale.txt"), b"left behind").unwrap();
-    assert_eq!(load(&again, &copy)["displaced"], false);
-    assert!(again.state.mount() == mount && !mount.join("stale.txt").exists());
-
     // An id that is no minted id names no directory: the patch opens under a fresh one.
     let forged = j!({ "version": 1, "goofi": "by hand", "id": "../../elsewhere", "patch": {} });
-    assert_eq!(again.call("session load", j!({ "content": forged.to_string() }))["displaced"], false);
+    again.call("session load", j!({ "content": forged.to_string() }));
     assert_eq!(patch_id(&again).len(), 32, "{}", patch_id(&again));
 }
 

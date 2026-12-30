@@ -60,22 +60,15 @@ pub fn hold_workspace(dir: &Path, id: &str) -> io::Result<()> {
     fs::write(dir.join(HOLDER), id)
 }
 
-/// The session that holds the workspace directory `dir`, alive or not. `None` for a directory
-/// that carries no marker.
+/// The session that holds the workspace directory `dir`, alive or not.
 pub fn workspace_holder(dir: &Path) -> Option<String> {
     fs::read_to_string(dir.join(HOLDER)).ok()
 }
 
-/// Every workspace directory on the machine with the session that holds it, in path order.
+/// Every workspace directory on the machine, with the session that holds it.
 pub fn workspaces() -> Vec<(String, PathBuf)> {
-    let mut held: Vec<(String, PathBuf)> = fs::read_dir(workspaces_base())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| Some((workspace_holder(&e.path())?, e.path())))
-        .collect();
-    held.sort_by(|a, b| a.1.cmp(&b.1));
-    held
+    let dirs = fs::read_dir(workspaces_base()).into_iter().flatten().flatten().map(|e| e.path());
+    dirs.filter_map(|dir| Some((workspace_holder(&dir)?, dir))).collect()
 }
 
 /// `bytes` random bytes, hex: the one random source every id and nonce is minted from.

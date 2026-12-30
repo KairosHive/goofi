@@ -50,8 +50,11 @@
 		const row = recoveries.find((r) => r.workspace === workspace);
 		recoveries = recoveries.filter((r) => r.workspace !== workspace);
 		try {
-			await ctl.call(op, { workspace });
-			if (op === 'session recover') dismissed = true;
+			const answered = await ctl.call<{ warnings?: string[] }>(op, { workspace });
+			if (op === 'session recover') {
+				dismissed = true;
+				notify().warned(answered);
+			}
 		} catch (e) {
 			if (row) recoveries = [...recoveries, row];
 			notify().failure(op === 'session recover' ? 'Recover' : 'Discard', e);

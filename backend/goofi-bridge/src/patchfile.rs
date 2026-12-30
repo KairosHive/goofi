@@ -77,7 +77,8 @@ pub(crate) async fn upload(State(state): State<AppState>, body: Bytes) -> Respon
     };
     let load = crate::blocking(&state, move |s| s.call("session load", json!({ "path": path, "adopt": false }), "upload"));
     match load.await {
-        Ok(_) => (StatusCode::OK, "loaded\n").into_response(),
+        // What the load answers, as an op's caller reads it: its warnings reach the browser.
+        Ok(loaded) => axum::Json(loaded).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e}\n")).into_response(),
     }
 }

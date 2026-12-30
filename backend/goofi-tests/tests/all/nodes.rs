@@ -303,7 +303,9 @@ fn a_node_saved_to_the_private_library_leaves_the_patch_rides_the_archive_and_st
             "the `.gfi` holds the node the patch uses, from the library");
 
     // A machine that HAS the node runs the library's file, and the copy the archive brought is
-    // dropped — one file, so an edit to it reaches this patch too.
+    // dropped — one file, so an edit to it reaches this patch too. The first manager has let the
+    // patch go: opened beside it, the patch would be a copy, unsaved.
+    drop(g);
     let mut opened = Goofi::new();
     opened.state.custom = library.path().to_path_buf();
     opened.call("session load", j!({ "path": target.to_string_lossy() }));

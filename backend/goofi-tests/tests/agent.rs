@@ -430,17 +430,7 @@ async fn an_agent_carries_its_identity_in_its_environment_and_dies_with_the_patc
     // Replacing the patch reaps the running agents, and the central /mcp stays open.
     let (mut ctl2, _, mut second) = harness(&addr, "_sh").await;
     attached(&mut second).await;
-    // One that will not go on the ask keeps its directory for the whole grace.
-    let (_ctl3, _, mut deaf) = harness(&addr, "_deaf").await;
-    read_until(&mut deaf, "armed").await;
-    let kept = tempfile::tempdir().unwrap();
-    let file = kept.path().join("kept.gfi").to_string_lossy().into_owned();
-    call(&mut ctl2, 3, "session save", json!({ "path": file })).await;
     call(&mut ctl2, 4, "session new", json!({})).await;
-    // The patch opened again while its harness is still on its way out: the load waits for the
-    // directory the harness holds, and the patch is back in its own place.
-    assert_eq!(call(&mut ctl2, 7, "session load", json!({ "path": file })).await["displaced"], false);
-    assert_eq!(state.mount(), mount, "the patch is not in the directory of its id");
     let roster = call(&mut ctl2, 5, "agent list", json!({})).await;
     assert_eq!(roster["instances"], json!([]), "the replaced patch's harnesses stayed: {roster}");
     // `read_until` itself is the pin: no exit frame within its deadline panics.

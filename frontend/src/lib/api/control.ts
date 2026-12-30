@@ -138,8 +138,6 @@ export interface GraphSnapshot {
 	node_types?: NodeTypeInfo[];
 	save_path: string | null;
 	unsaved_changes: boolean;
-	/** A copy or a parent of the patch was open when it opened, so it is in a new workspace directory. */
-	displaced?: boolean;
 	/** Where THIS client was last looking — persisted with the patch, never converged to a peer. */
 	viewpoint?: unknown;
 	/** The spawned agent harnesses and the installed ones. */
