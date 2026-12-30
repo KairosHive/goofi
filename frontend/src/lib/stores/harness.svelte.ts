@@ -1,16 +1,16 @@
 /** The manager's agent-harness roster, plus which panel shows which instance. The latter is
  * client-local viewpoint, so nothing here writes panel state or enters undo. */
-import { getControl } from '$lib/api/control';
+import { getControl } from '#lib/api/control.ts';
 import type {
 	Control,
 	ControlEvent,
 	AgentEntry,
 	HarnessInstanceInfo,
 	HarnessRoster
-} from '$lib/api/control';
+} from '#lib/api/control.ts';
 import { endTermSession, liveTermSessions } from './termSession';
 import { notify } from './notify.svelte';
-import { lazy } from '$lib/lazy';
+import { lazy } from '#lib/lazy.ts';
 
 /** How an instance is named wherever it is offered. */
 export function harnessLabel(i: { harness: string; id: string }): string {

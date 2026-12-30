@@ -3,7 +3,7 @@
      than wide runs the time down. The tracks are the patch's, every change one op; what a panel
      hides and how large it draws a track are its own state; the view is no state at all. -->
 <script lang="ts" module>
-	import type { Clip } from '$lib/timeline/model';
+	import type { Clip } from '#lib/timeline/model.ts';
 	/** The last copy, in hand for every timeline panel: a clipboard may refuse its text. */
 	let inHand: Clip | null = null;
 </script>
@@ -11,25 +11,25 @@
 <script lang="ts">
 	import { MOVE_TOLERANCE_PX, asStateObject, beginDrag, createLongPress, workspace, type MenuItem, type PanelProps } from 'panelty';
 	import { untrack } from 'svelte';
-	import { bindViewer } from '$lib/api/frames';
-	import { copyText } from '$lib/clipboard';
-	import type { ArrayData } from '$lib/codec/decode';
-	import type { ViewSpec } from '$lib/viewers/module';
-	import type { Key, Note, Track } from '$lib/api/generated';
-	import { NOTE_NAMES, SCALES } from '$lib/api/vocab';
-	import { draggable, type DragSource, type Outcome } from '$lib/drag';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { history } from '$lib/stores/history.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
-	import { quickPick } from '$lib/stores/quickPick.svelte';
-	import { variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
-	import { GRIDS, beatSeconds, clipOf, contentEnd, gridPath, hiding, keyboard, lanePath, parseClip, partItems, pasted, takePath, ticks, turned, wheelUnit, zoomed, type Keyboard } from '$lib/timeline/model';
-	import PickedMenu from '$lib/timeline/PickedMenu.svelte';
-	import RangeBar from '$lib/timeline/RangeBar.svelte';
-	import TrackRange from '$lib/timeline/TrackRange.svelte';
-	import RenameField from '$lib/inspector/RenameField.svelte';
-	import TrackHead, { notesOf, pitchName, type Port } from '$lib/timeline/TrackHead.svelte';
-	import { Bar, Button, Chip, ConfirmDialog, EmptyState, Icon, IconButton, NumberInput, under, ContextMenu, isAppEvent, clamp, fixed } from '$lib/ui';
+	import { bindViewer } from '#lib/api/frames.ts';
+	import { copyText } from '#lib/clipboard.ts';
+	import type { ArrayData } from '#lib/codec/decode.ts';
+	import type { ViewSpec } from '#lib/viewers/module.ts';
+	import type { Key, Note, Track } from '#lib/api/generated.ts';
+	import { NOTE_NAMES, SCALES } from '#lib/api/vocab.ts';
+	import { draggable, type DragSource, type Outcome } from '#lib/drag/index.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { history } from '#lib/stores/history.svelte.ts';
+	import { notify } from '#lib/stores/notify.svelte.ts';
+	import { quickPick } from '#lib/stores/quickPick.svelte.ts';
+	import { variableValue, watchVariables } from '#lib/stores/variableValues.svelte.ts';
+	import { GRIDS, beatSeconds, clipOf, contentEnd, gridPath, hiding, keyboard, lanePath, parseClip, partItems, pasted, takePath, ticks, turned, wheelUnit, zoomed, type Keyboard } from '#lib/timeline/model.ts';
+	import PickedMenu from '#lib/timeline/PickedMenu.svelte';
+	import RangeBar from '#lib/timeline/RangeBar.svelte';
+	import TrackRange from '#lib/timeline/TrackRange.svelte';
+	import RenameField from '#lib/inspector/RenameField.svelte';
+	import TrackHead, { notesOf, pitchName, type Port } from '#lib/timeline/TrackHead.svelte';
+	import { Bar, Button, Chip, ConfirmDialog, EmptyState, Icon, IconButton, NumberInput, under, ContextMenu, isAppEvent, clamp, fixed } from '#lib/ui/index.ts';
 
 	interface TimelineState {
 		/** The ids of the tracks this panel hides. */

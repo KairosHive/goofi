@@ -1,9 +1,9 @@
 <!-- One control widget, drawn by its kind: what a control panel's cell puts on screen. Values arrive
      as literals; a pad reads its own array. -->
 <script lang="ts">
-	import type { Control, Literal } from '$lib/api/generated';
-	import type { ArrayData } from '$lib/codec/decode';
-	import { ColorPicker, EnvelopePanel, Knob, NumberInput, PaintPad, Select, Slider, TextInput, Toggle } from '$lib/ui';
+	import type { Control, Literal } from '#lib/api/generated.ts';
+	import type { ArrayData } from '#lib/codec/decode.ts';
+	import { ColorPicker, EnvelopePanel, Knob, NumberInput, PaintPad, Select, Slider, TextInput, Toggle } from '#lib/ui/index.ts';
 
 	let {
 		control: c,

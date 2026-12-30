@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeEl, FakeSocket, FakeTerm, stubSockets } from '$lib/test/socket';
+import { FakeEl, FakeSocket, FakeTerm, stubSockets } from '#lib/test/socket.ts';
 
 let mod: typeof import('./termSession');
 let term: FakeTerm;

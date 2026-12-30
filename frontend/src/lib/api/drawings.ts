@@ -1,11 +1,11 @@
 /** The main thread's handles on the worker's surfaces (canvases whose control went to it) and
  * drawings (a viewer's picture on one): each posts what changed and hears what the DOM shows. */
 import { listen, post } from './data';
-import type { DrawBox, DrawnState } from '$lib/viewers/drawing';
-import type { Hover, ProbeBox } from '$lib/viewers/hover';
-import type { ViewerKind } from '$lib/viewers/registry';
-import type { SettingsMap } from '$lib/viewers/module';
-import type { View } from '$lib/plotluck';
+import type { DrawBox, DrawnState } from '#lib/viewers/drawing.ts';
+import type { Hover, ProbeBox } from '#lib/viewers/hover.ts';
+import type { ViewerKind } from '#lib/viewers/registry.ts';
+import type { SettingsMap } from '#lib/viewers/module.ts';
+import type { View } from '#lib/plotluck/index.ts';
 
 let nextId = 1;
 

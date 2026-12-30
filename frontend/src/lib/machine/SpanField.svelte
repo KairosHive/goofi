@@ -3,9 +3,9 @@
      no range. -->
 <script lang="ts">
 	import type { ComponentProps } from 'svelte';
-	import type { Span } from '$lib/api/generated';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import { Segmented } from '$lib/ui';
+	import type { Span } from '#lib/api/generated.ts';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import { Segmented } from '#lib/ui/index.ts';
 	import { numberDescriptor } from './attributes';
 	import { boundsOf } from './span';
 

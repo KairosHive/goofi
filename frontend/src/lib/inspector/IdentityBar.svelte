@@ -2,7 +2,7 @@
      is, with the actions on it and the ✕ that closes the pane the inspector slid in on. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Bar, Icon, IconButton } from '$lib/ui';
+	import { Bar, Icon, IconButton } from '#lib/ui/index.ts';
 
 	let {
 		title,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { MachineView } from '$lib/crdt/graphDoc';
+import type { MachineView } from '#lib/crdt/graphDoc.ts';
 import { course, laneOf, marked, LANE_GAP, type Box } from './geometry';
 
 /** How far `p` lies from the line through `a` and `b`. */

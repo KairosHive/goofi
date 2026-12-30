@@ -2,8 +2,8 @@
 	import { onMount } from 'svelte';
 	import type { PanelProps } from 'panelty';
 	import type { Context, NodeDrag, NodeDrop, Panel } from '../../../../sdk/frontend';
-	import { notify } from '$lib/stores/notify.svelte';
-	import { drag, dropTarget, DropHint, type DropTargetOptions, type Point } from '$lib/drag';
+	import { notify } from '#lib/stores/notify.svelte.ts';
+	import { drag, dropTarget, DropHint, type DropTargetOptions, type Point } from '#lib/drag/index.ts';
 
 	let { panelId, state: panelState, setState, panel, ctx }: PanelProps & { panel: Panel; ctx: Context } = $props();
 	let element: HTMLDivElement;

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { createLongPress } from 'panelty';
-	import { Popover } from '$lib/ui';
+	import { Popover } from '#lib/ui/index.ts';
 	import { nearestTitle } from './titleTip';
 
 	const LINGER_MS = 5000;

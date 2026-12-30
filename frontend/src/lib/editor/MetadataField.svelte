@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Icon } from '$lib/ui';
+	import { Icon } from '#lib/ui/index.ts';
 
 	let { name, body, inline }: { name: string; body: string; inline: string } = $props();
 	const bodyId = $props.id();

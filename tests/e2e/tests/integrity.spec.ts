@@ -205,7 +205,7 @@ test('a patch under construction holds together at every stage', async ({ page }
 });
 
 test('the primitive gallery holds together', async ({ page }) => {
-	// `/dev/ui` renders one sample of every primitive the `$lib/ui` barrel exports. It is served
+	// `/dev/ui` renders one sample of every primitive the `#lib/ui` barrel exports. It is served
 	// only under `--debug`, which is how the fleet spawns.
 	await page.goto('/dev/ui');
 	await expect(page.getByTestId('ui-button-default-md')).toBeVisible();

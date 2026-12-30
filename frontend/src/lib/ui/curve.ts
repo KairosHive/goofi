@@ -1,7 +1,7 @@
 /** An easing curve as the widgets draw and read it: a preset's closed form, or a line of anchor
  * points from (0, 0) to (1, 1), each joined to the next by a cubic bezier. `goofi_core::ease` is
  * the owner; this mirrors it. */
-import type { Curve } from '$lib/api/generated';
+import type { Curve } from '#lib/api/generated.ts';
 import { clamp } from './math';
 
 /** An anchor point: where it is, and its two handles as offsets from it — `[x, y, in_dx, in_dy,

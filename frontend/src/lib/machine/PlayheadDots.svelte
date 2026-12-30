@@ -7,8 +7,8 @@
      eases across a jump. -->
 <script lang="ts">
 	import type { Node } from '@xyflow/svelte';
-	import type { MachineView } from '$lib/crdt/graphDoc';
-	import { watchVariables } from '$lib/stores/variableValues.svelte';
+	import type { MachineView } from '#lib/crdt/graphDoc.ts';
+	import { watchVariables } from '#lib/stores/variableValues.svelte.ts';
 	import { course, laneOf } from './geometry';
 	import { DOCK, DOT, cardBox } from './layout';
 	import { playheadsOf, playheadVariables } from './model';

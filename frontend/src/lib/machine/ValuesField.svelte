@@ -1,11 +1,11 @@
 <!-- The attribute values a state or a transition sets on a playhead that leaves: a param row per
      attribute set, each with its clear, and a menu that adds one of the others at its default. -->
 <script lang="ts">
-	import type { Literal } from '$lib/api/generated';
-	import type { MachineView } from '$lib/crdt/graphDoc';
+	import type { Literal } from '#lib/api/generated.ts';
+	import type { MachineView } from '#lib/crdt/graphDoc.ts';
 	import { type MenuItem } from 'panelty';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import { ContextMenu, Icon, IconButton, under } from '$lib/ui';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import { ContextMenu, Icon, IconButton, under } from '#lib/ui/index.ts';
 	import { descriptorFor, faceIcon, faceOf, literalOf } from './attributes';
 
 	let { m, values, label, doc, viewKey, testid, onSet }: {

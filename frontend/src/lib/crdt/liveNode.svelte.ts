@@ -1,10 +1,10 @@
 /** A node as the editor reads it: ONE stable object per uid, whose fields read the replica, the
  * catalog and the runtime overlay on each access, so a reader re-runs for its own leaf alone. */
-import type { NodeInstanceInfo, NodeTypeDecl, NodeStage, NodeStats, NodeRuntime } from '$lib/api/control';
-import { PARAM_BASE, PARAM_MODES, type ElementSource, type ParamDescriptor, type ParamMode } from '$lib/api/types';
-import { boundaryType } from '$lib/api/vocab';
+import type { NodeInstanceInfo, NodeTypeDecl, NodeStage, NodeStats, NodeRuntime } from '#lib/api/control.ts';
+import { PARAM_BASE, PARAM_MODES, type ElementSource, type ParamDescriptor, type ParamMode } from '#lib/api/types.ts';
+import { boundaryType } from '#lib/api/vocab.ts';
 import { nodesMap, optStr, type Doc, type FacadeFace } from './graphDoc';
-import { ROOT_ID } from '$lib/editor/subpatchScene';
+import { ROOT_ID } from '#lib/editor/subpatchScene.ts';
 import { isObj, obj, type Obj } from './ops';
 
 /** What the runtime planes report about one node — never in the document. */

@@ -1,9 +1,9 @@
 <!-- The node a panel is bound to, as a dropdown: it commits the uid and shows the display name. -->
 <script lang="ts">
-	import { graph } from '$lib/stores/graph.svelte';
+	import { graph } from '#lib/stores/graph.svelte.ts';
 	import { workspace } from 'panelty';
 	import { linkedNodeName } from 'panelty';
-	import { Select } from '$lib/ui';
+	import { Select } from '#lib/ui/index.ts';
 	import { NO_NODE, nodePickList } from './nodeChoices';
 
 	let {

@@ -1,7 +1,7 @@
 /** Descriptor → the inspector control that renders it. The param's TYPE alone decides: the row
  *  wears the same control in every mode, disabled where a source drives it. */
-import type { NumParam, ParamDescriptor } from '$lib/api/types';
-import { ADSR_SHORT } from '$lib/ui/envelope';
+import type { NumParam, ParamDescriptor } from '#lib/api/types.ts';
+import { ADSR_SHORT } from '#lib/ui/envelope.ts';
 
 export type ControlKind = 'pulse' | 'numeric' | 'vector' | 'color' | 'envelope' | 'toggle' | 'select' | 'refresh' | 'text' | 'unknown';
 

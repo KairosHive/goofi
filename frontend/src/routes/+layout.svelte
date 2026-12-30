@@ -4,7 +4,7 @@
 	import '../app.css';
 	import '@xyflow/svelte/dist/style.css';
 	import { onMount } from 'svelte';
-	import { trackKeyboardInset } from '$lib/stores/device';
+	import { trackKeyboardInset } from '#lib/stores/device.ts';
 
 	let { children } = $props();
 
