@@ -45,7 +45,7 @@ You need [rustup](https://rustup.rs), [Node.js](https://nodejs.org) and
 [uv](https://docs.astral.sh/uv/). The audio bindings need more on two systems. Linux:
 `sudo apt install pkg-config libasound2-dev libjack-jackd2-dev`. Windows: LLVM
 (`winget install LLVM.LLVM`), or a build with no ASIO,
-`cargo run --no-default-features --features python`.
+`cargo run --no-default-features`.
 
 ```bash
 git clone https://github.com/KairosHive/goofi.git

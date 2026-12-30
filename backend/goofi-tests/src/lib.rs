@@ -166,7 +166,6 @@ pub fn walled_home() {
         // The suite spawns agents under one known POSIX shell, so a loud profile cannot fail a test.
         #[cfg(unix)]
         std::env::set_var("SHELL", "/bin/sh");
-        #[cfg(feature = "embed")]
         goofi_runtime::python::inproc::configure_embedded();
     });
 }

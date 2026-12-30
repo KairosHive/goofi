@@ -394,7 +394,6 @@ async fn run(
     mut screen: Option<Screen>,
 ) -> i32 {
     // Before ANY use of the embedded interpreter.
-    #[cfg(feature = "python")]
     goofi_runtime::python::inproc::configure_embedded();
 
     let Cli { port, bind, extra_nodes, boot_only, headless, debug, mcp, load: _, help: _ } = cli;
@@ -608,7 +607,6 @@ async fn managed_stop() {
 }
 
 /// The pyo3 param-expression evaluator the graph is booted with.
-#[cfg(feature = "python")]
 fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluator>>, String> {
     let ev = goofi_runtime::python::inproc::PyExprEvaluator::new()
         .map_err(|e| format!("param-expression evaluator unavailable: {e}"))?;
@@ -617,16 +615,11 @@ fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluat
 }
 
 /// Every node directory's requirements, checked against their interpreters before the scan imports
-/// anything. The terminal approves an install; a failed or declined one stops startup. A
-/// distribution has no other way to install them, so it starts without them: a node that needs
-/// a missing package is unavailable, and says which.
-#[cfg(feature = "python")]
+/// anything. The terminal approves an install. goofi starts without one too: a node that needs a
+/// missing package is unavailable, and says which.
 fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String> {
     use std::io::IsTerminal;
-    let without = |why: String, remedy: &str| {
-        if layout::dist().is_none() {
-            return Err(format!("{why}{remedy}"));
-        }
+    let without = |why: String| {
         say(&format!("    {why}: the nodes that need them are unavailable"));
         Ok(())
     };
@@ -652,7 +645,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
                 say(&format!("    {shown} lacks {}", missing.join(", ")));
                 lacking.push((py, reqs.clone()));
             }
-            Err(e) => return without(format!("could not check {shown}: {e}"), ""),
+            Err(e) => return without(format!("could not check {shown}: {e}")),
         }
     }
     if lacking.is_empty() {
@@ -663,7 +656,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         say(&format!("      {}", path.display()));
     }
     if !std::io::stdin().is_terminal() {
-        return without("required Python packages are missing".into(), ": start goofi at a terminal to approve the install");
+        return without("required Python packages are missing, and no terminal is here to approve the install".into());
     }
     let mut answer = String::new();
     screen::suspend(|| {
@@ -672,20 +665,11 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
     })
     .map_err(|e| format!("could not read installation approval: {e}"))?;
     if !answer.trim().eq_ignore_ascii_case("y") {
-        return without("required Python packages were not installed".into(), "");
+        return without("required Python packages were not installed".into());
     }
     for (py, reqs) in lacking {
-        python::install_packages(&py, &reqs).or_else(|e| without(e, ""))?;
+        python::install_packages(&py, &reqs).or_else(without)?;
     }
     Ok(())
-}
-
-#[cfg(not(feature = "python"))]
-fn ensure_packages(_dirs: &[PathBuf], _subproc_python: &str) -> Result<(), String> { Ok(()) }
-
-#[cfg(not(feature = "python"))]
-fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluator>>, String> {
-    goofi_supervisor::progress::note("param expressions are off — rebuild with `--features python` to turn them on");
-    Ok(None)
 }
 

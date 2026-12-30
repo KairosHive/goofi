@@ -19,7 +19,6 @@ mod inspect;
 mod logging;
 mod machine;
 mod nodes;
-#[cfg(feature = "embed")]
 mod param_modulation;
 mod plugins;
 mod python;

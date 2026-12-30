@@ -4,11 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-default = []
-# The in-process Python tier, which LINKS libpython: the build of goofi-pymod provisions it.
-embed = ["dep:pyo3", "dep:goofi_pymod"]
-
 [dependencies]
 bytes = "1"
 goofi-supervisor = { path = "../goofi-supervisor" }
@@ -19,5 +14,6 @@ goofi-codec = { path = "../goofi-codec" }
 goofi-transport = { path = "../goofi-transport" }
 indexmap = "2"
 serde_json = "1"
-goofi_pymod = { path = "../goofi-pymod", package = "goofi-pymod", features = ["host"], optional = true }
-pyo3 = { version = "0.29", features = ["auto-initialize"], optional = true }
+# The in-process Python tier LINKS libpython: the build of goofi-pymod provisions it.
+goofi_pymod = { path = "../goofi-pymod", package = "goofi-pymod", features = ["host"] }
+pyo3 = { version = "0.29", features = ["auto-initialize"] }

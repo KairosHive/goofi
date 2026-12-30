@@ -4,12 +4,10 @@
 pub mod subproc;
 
 /// The in-process tier: `PyNode` and the param-expression evaluator. Links libpython.
-#[cfg(feature = "embed")]
 pub mod inproc;
 
 /// Registers the `goofi` module into the inittab, which must happen BEFORE the interpreter
 /// initializes — so every Python entry point in this crate attaches through [`attach`].
-#[cfg(feature = "embed")]
 mod pyinit {
     use std::sync::Once;
 
@@ -86,7 +84,6 @@ mod pyinit {
     }
 }
 
-#[cfg(feature = "embed")]
 pub(crate) use pyinit::attach;
 
 pub mod catalog;

@@ -1,6 +1,5 @@
 //! Python nodes, driven the way a user drives them: a `.py` file in the patch's workspace, probed,
-//! registered, added to the graph and run — on whichever tier its imports allow. The in-process
-//! tier needs `--features embed`, which LINKS libpython.
+//! registered, added to the graph and run — on whichever tier its imports allow.
 
 use goofi_tests::{f32s, hex, install, require_python, j, text, Goofi, Uid};
 
@@ -241,7 +240,6 @@ class Door(goofi.SignalNode):
     assert_eq!(d.as_str().ok(), Some("yyyynnyyn"));
 }
 
-#[cfg(feature = "embed")]
 mod inproc {
 
     use super::*;
