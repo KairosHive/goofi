@@ -8,8 +8,8 @@ import {
 	paletteTabs,
 	rankNodeTypes
 } from './nodeSearch';
-import type { NodeTypeInfo } from '$lib/api/control';
-import { typeInfo } from '$lib/test/typeInfo';
+import type { NodeTypeInfo } from '#lib/api/control.ts';
+import { typeInfo } from '#lib/test/typeInfo.ts';
 
 const node = (type: string, tags: NodeTypeInfo['tags'], doc = '') =>
 	typeInfo({ type, tags, doc });

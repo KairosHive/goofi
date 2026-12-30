@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { NodeTypeInfo } from '$lib/api/control';
+import type { NodeTypeInfo } from '#lib/api/control.ts';
 import {
 	converter,
 	converts,

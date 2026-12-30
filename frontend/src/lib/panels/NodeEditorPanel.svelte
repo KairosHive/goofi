@@ -2,26 +2,26 @@
      its keyboard shortcuts act only while it is the active panel; app-global ones live in AppShell. -->
 <script lang="ts">
 	import { ControlButton, Position, ViewportPortal, getBezierPath, type Connection, type Edge, type FitViewOptions, type Node, type Viewport } from '@xyflow/svelte';
-	import GoofiNode from '$lib/editor/GoofiNode.svelte';
-	import AddNodeMenu from '$lib/editor/AddNodeMenu.svelte';
-	import PlacementPreview from '$lib/editor/PlacementPreview.svelte';
-	import { GHOST_UID, ghostNode } from '$lib/editor/placementGhost';
-	import FlowCanvas from '$lib/editor/FlowCanvas.svelte';
-	import FlowSurface from '$lib/editor/FlowSurface.svelte';
-	import { provideSurface } from '$lib/viewers/plotHost';
-	import type { SurfaceHandle } from '$lib/api/drawings';
-	import SubpatchZoomExit from '$lib/editor/SubpatchZoomExit.svelte';
-	import ReferenceEdges from '$lib/editor/ReferenceEdges.svelte';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { history } from '$lib/stores/history.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
-	import { ui, slotKey, type SlotClickSeed } from '$lib/stores/ui.svelte';
-	import { seedSlot } from '$lib/editor/seedSlot';
-	import * as rewire from '$lib/editor/rewire';
-	import type { Cable, Edit, End } from '$lib/editor/rewire';
-	import SlotPicker from '$lib/editor/SlotPicker.svelte';
-	import { bareName } from '$lib/editor/typeId';
-	import { selection } from '$lib/stores/selection.svelte';
+	import GoofiNode from '#lib/editor/GoofiNode.svelte';
+	import AddNodeMenu from '#lib/editor/AddNodeMenu.svelte';
+	import PlacementPreview from '#lib/editor/PlacementPreview.svelte';
+	import { GHOST_UID, ghostNode } from '#lib/editor/placementGhost.ts';
+	import FlowCanvas from '#lib/editor/FlowCanvas.svelte';
+	import FlowSurface from '#lib/editor/FlowSurface.svelte';
+	import { provideSurface } from '#lib/viewers/plotHost.ts';
+	import type { SurfaceHandle } from '#lib/api/drawings.ts';
+	import SubpatchZoomExit from '#lib/editor/SubpatchZoomExit.svelte';
+	import ReferenceEdges from '#lib/editor/ReferenceEdges.svelte';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { history } from '#lib/stores/history.svelte.ts';
+	import { notify } from '#lib/stores/notify.svelte.ts';
+	import { ui, slotKey, type SlotClickSeed } from '#lib/stores/ui.svelte.ts';
+	import { seedSlot } from '#lib/editor/seedSlot.ts';
+	import * as rewire from '#lib/editor/rewire.ts';
+	import type { Cable, Edit, End } from '#lib/editor/rewire.ts';
+	import SlotPicker from '#lib/editor/SlotPicker.svelte';
+	import { bareName } from '#lib/editor/typeId.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
 	import { workspace } from 'panelty';
 	import type { PanelProps } from 'panelty';
 	import {
@@ -30,26 +30,26 @@
 		type NodeInstanceInfo,
 		type NodeTypeInfo,
 		type Step
-	} from '$lib/api/control';
-	import { ROOT_ID, childrenOfScope, drawEndpoint as sceneDrawEndpoint } from '$lib/editor/subpatchScene';
-	import { GRID, nodeSurfaceSize } from '$lib/editor/nodeMetrics';
+	} from '#lib/api/control.ts';
+	import { ROOT_ID, childrenOfScope, drawEndpoint as sceneDrawEndpoint } from '#lib/editor/subpatchScene.ts';
+	import { GRID, nodeSurfaceSize } from '#lib/editor/nodeMetrics.ts';
 	import {
 		inputAnchors,
 		nearSlots,
 		sameKeys,
 		SLOT_PROXIMITY_PX,
 		type SlotAnchor
-	} from '$lib/editor/slotProximity';
-	import { eventPoint } from '$lib/editor/eventPoint';
-	import { drag, type DragSource, type DragTag, type Point } from '$lib/drag';
-	import { quickPick } from '$lib/stores/quickPick.svelte';
-	import { serializeClipboard, parseClipboard, fragmentCentre, centroid } from '$lib/editor/clipboard';
-	import { copyText } from '$lib/clipboard';
+	} from '#lib/editor/slotProximity.ts';
+	import { eventPoint } from '#lib/editor/eventPoint.ts';
+	import { drag, type DragSource, type DragTag, type Point } from '#lib/drag/index.ts';
+	import { quickPick } from '#lib/stores/quickPick.svelte.ts';
+	import { serializeClipboard, parseClipboard, fragmentCentre, centroid } from '#lib/editor/clipboard.ts';
+	import { copyText } from '#lib/clipboard.ts';
 	import { registerEditor, unregisterEditor } from './editorCommands';
 	import SidePane from './SidePane.svelte';
-	import Inspector from '$lib/inspector/Inspector.svelte';
+	import Inspector from '#lib/inspector/Inspector.svelte';
 	import { arrayToPath, asStateObject, pathToArray } from 'panelty';
-	import { Button, EmptyState, Icon, Popover, isAppEvent } from '$lib/ui';
+	import { Button, EmptyState, Icon, Popover, isAppEvent } from '#lib/ui/index.ts';
 	import { onMount, tick, untrack } from 'svelte';
 	import { on } from 'svelte/events';
 

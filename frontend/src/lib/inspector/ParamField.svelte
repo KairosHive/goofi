@@ -5,7 +5,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
-	import type { ParamDescriptor, ParamMode, SourcePatch } from '$lib/api/types';
+	import type { ParamDescriptor, ParamMode, SourcePatch } from '#lib/api/types.ts';
 	import {
 		Field,
 		Slider,
@@ -20,17 +20,17 @@
 		Icon,
 		Segmented,
 		ContextMenu
-	} from '$lib/ui';
+	} from '#lib/ui/index.ts';
 	import { createLongPress, type MenuItem } from 'panelty';
-	import { isTextEditingTarget } from '$lib/ui/textEditing';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { selection } from '$lib/stores/selection.svelte';
-	import { drag, dropTarget, takes, type DragSource, type DragTag, type DropTargetOptions } from '$lib/drag';
-	import { stepOf } from '$lib/ui/knob';
+	import { isTextEditingTarget } from '#lib/ui/textEditing.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
+	import { drag, dropTarget, takes, type DragSource, type DragTag, type DropTargetOptions } from '#lib/drag/index.ts';
+	import { stepOf } from '#lib/ui/knob.ts';
 	import { elementName as nameOf, isList, isNumeric, rowPlan, type RowPlan } from './controlKind';
-	import { numValue, numValues } from '$lib/api/types';
-	import { numbersOf } from '$lib/ui';
+	import { numValue, numValues } from '#lib/api/types.ts';
+	import { numbersOf } from '#lib/ui/index.ts';
 	import { modeSegments, sourceForMode } from './paramSeed';
 	import ExprEditor from './expr/ExprEditor.svelte';
 	import MidiLearn from './MidiLearn.svelte';

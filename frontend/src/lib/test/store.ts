@@ -1,6 +1,6 @@
 /** A graph store on a fake control, and the snapshots the manager sends it. */
-import type { GraphSnapshot, NodeTypeDecl } from '$lib/api/control';
-import { GraphStore } from '$lib/stores/graph.svelte';
+import type { GraphSnapshot, NodeTypeDecl } from '#lib/api/control.ts';
+import { GraphStore } from '#lib/stores/graph.svelte.ts';
 import { FakeControl } from './fakeControl';
 import { seed, type DocSeed } from './docSeed';
 import { typeInfo } from './typeInfo';

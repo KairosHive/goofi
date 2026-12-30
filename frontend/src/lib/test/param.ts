@@ -1,4 +1,4 @@
-import { PARAM_BASE, type NumParam, type StringParam, type PulseParam } from '$lib/api/types';
+import { PARAM_BASE, type NumParam, type StringParam, type PulseParam } from '#lib/api/types.ts';
 
 /** Param descriptors with every field the client reads, overridden where a test cares. */
 export const floatParam = (over: Partial<NumParam> = {}): NumParam => ({

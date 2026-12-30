@@ -7,8 +7,8 @@
 <script lang="ts" generics="T">
 	import { beginDrag } from 'panelty';
 	import { onDestroy, type Snippet } from 'svelte';
-	import { Icon, IconButton } from '$lib/ui';
-	import { selection } from '$lib/stores/selection.svelte';
+	import { Icon, IconButton } from '#lib/ui/index.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
 
 	let {
 		subject,

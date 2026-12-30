@@ -280,7 +280,7 @@ pub fn typescript() -> String {
          // a word stays client-side — which component renders a panel type (`panels/register.ts`),\n\
          // and whether a particular array draws (`viewers/registry.ts`). Regenerate by running\n\
          // `cargo test -p goofi-tests contracts::`, which rewrites this file when it drifts.\n\
-         import type {{ IconName }} from '$lib/ui';\n\
+         import type {{ IconName }} from '#lib/ui/index.ts';\n\
          import type {{ ControlKind }} from './generated';\n\
          \n\
          export type PanelTypeId ={panel_ids};\n\

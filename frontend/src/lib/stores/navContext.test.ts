@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { workspace, type Workspace } from 'panelty';
-import { FakeControl } from '$lib/test/fakeControl';
+import { FakeControl } from '#lib/test/fakeControl.ts';
 import { goofiLayoutHost } from './layoutHost';
 import { selection } from './selection.svelte';
 import { captureNavContext, restoreNavContext } from './navContext';

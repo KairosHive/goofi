@@ -5,9 +5,9 @@
 <script lang="ts">
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { createLongPress, type MenuItem } from 'panelty';
-	import { ContextMenu, Icon } from '$lib/ui';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { selection } from '$lib/stores/selection.svelte';
+	import { ContextMenu, Icon } from '#lib/ui/index.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
 	import { machineHover } from './hover.svelte';
 	import { DECISIONS, allToAll, beat, byPosition, chained, connect, machineOp, outgoing, removeStates } from './model';
 	import { CARD_H, CARD_W, dotColor } from './layout';

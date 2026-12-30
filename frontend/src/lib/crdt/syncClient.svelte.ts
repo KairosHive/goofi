@@ -1,6 +1,6 @@
 /** The document driver: follows `doc_state` / `doc_patch` so the replica equals the manager's
  * document. A delta writes only the records it names, so only their readers re-run. */
-import type { Control } from '$lib/api/control';
+import type { Control } from '#lib/api/control.ts';
 import { applyOps, type Op } from './ops';
 import { emptyDoc, type Doc } from './graphDoc';
 

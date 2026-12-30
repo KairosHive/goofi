@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { Icon, IconButton } from '$lib/ui';
-	import { notify } from '$lib/stores/notify.svelte';
-	import { midiLearn } from '$lib/stores/midiLearn.svelte';
+	import { Icon, IconButton } from '#lib/ui/index.ts';
+	import { notify } from '#lib/stores/notify.svelte.ts';
+	import { midiLearn } from '#lib/stores/midiLearn.svelte.ts';
 
 	let { label, target, onLearn, testid = 'param-learn' }: {
 		label: string;

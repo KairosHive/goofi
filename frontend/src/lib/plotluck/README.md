@@ -8,7 +8,7 @@ task. plotluck pays once: every plot is a rectangle and a GPU buffer, a new fram
 and one animation frame draws every visible plot.
 
 ```ts
-import { createRenderer } from '$lib/plotluck';
+import { createRenderer } from '#lib/plotluck/index.ts';
 
 const renderer = createRenderer(); // throws without WebGL2; a worker can own it
 const surface = renderer.surface(canvas); // any canvas, or an OffscreenCanvas handed to the worker

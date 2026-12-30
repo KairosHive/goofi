@@ -1,7 +1,7 @@
 /** Test double for `Control`: it records every `call`, a test drives events with `emit`, and it
  * keeps the manager's per-write history, so a store test sees the undo and redo the manager would. */
-import { historyFeed, type Control, type ControlEvent, type Step } from '$lib/api/control';
-import { WRITE_OPS, type OpName } from '$lib/api/ops';
+import { historyFeed, type Control, type ControlEvent, type Step } from '#lib/api/control.ts';
+import { WRITE_OPS, type OpName } from '#lib/api/ops.ts';
 
 interface Entry {
 	label: string;

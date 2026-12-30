@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { TerminalLike } from '$lib/stores/termSession';
+import type { TerminalLike } from '#lib/stores/termSession.ts';
 
 /** A stand-in for the browser's `WebSocket`. It starts CONNECTING, as a real one does. */
 export class FakeSocket {

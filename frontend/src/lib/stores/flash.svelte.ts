@@ -1,4 +1,4 @@
-import { lazy } from '$lib/lazy';
+import { lazy } from '#lib/lazy.ts';
 
 /** Transient "this just changed" highlight ring on a set of nodes. */
 export class Flash {

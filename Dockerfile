@@ -9,8 +9,8 @@ FROM rust:1-bookworm AS build
 
 # uv and npm are the two tools goofi-init demands; the -dev libraries are its `AUDIO_LIBS`, one per
 # cpal host, and dbus for the real-time grant, compiled in whether or not a demo ever opens a
-# device. Node comes from NodeSource, not apt: bookworm ships 18.20 and the frontend's vite asks
-# for ^20.19 || >=22.12, so an apt node fails the SPA build, which `cargo build` refuses to fall
+# device. Node comes from NodeSource, not apt: bookworm ships 18.20 and the frontend's SvelteKit
+# asks for 22.17 or later, so an apt node fails the SPA build, which `cargo build` refuses to fall
 # back from. 24 rather than 22, matching CI: the lockfile is gitignored, and npm 10 crashes on
 # this manifest without one.
 RUN apt-get update && apt-get install -y --no-install-recommends \

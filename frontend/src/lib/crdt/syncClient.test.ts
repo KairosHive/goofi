@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { FakeControl } from '$lib/test/fakeControl';
+import { FakeControl } from '#lib/test/fakeControl.ts';
 import { SyncClient } from './syncClient.svelte';
 import { nodesMap } from './graphDoc';
 import type { Op } from './ops';

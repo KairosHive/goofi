@@ -1,5 +1,5 @@
 /** What seeds a param's expression: its own value as a Python literal. */
-import { PARAM_MODES, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
+import { PARAM_MODES, type ParamDescriptor, type ParamMode, type SourcePatch } from '#lib/api/types.ts';
 
 export function literalFor(d: ParamDescriptor): string {
 	if (d.type === 'pulse') return 'False';

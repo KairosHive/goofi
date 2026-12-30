@@ -1,11 +1,11 @@
 <script lang="ts">
-	import type { NodeInstanceInfo } from '$lib/api/control';
-	import { bindViewer, dropRate, latestHead } from '$lib/api/frames';
-	import type { FrameHead } from '$lib/api/dataProtocol';
+	import type { NodeInstanceInfo } from '#lib/api/control.ts';
+	import { bindViewer, dropRate, latestHead } from '#lib/api/frames.ts';
+	import type { FrameHead } from '#lib/api/dataProtocol.ts';
 	import { metaEntries, formatMetaValue, formatMetaInline } from './metaFormat';
 	import MetadataField from './MetadataField.svelte';
 	import { nodeStatsRows } from './nodeStats';
-	import { Select, EmptyState } from '$lib/ui';
+	import { Select, EmptyState } from '#lib/ui/index.ts';
 
 	type Props = {
 		node: NodeInstanceInfo;

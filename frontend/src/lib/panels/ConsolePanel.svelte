@@ -1,18 +1,18 @@
 <!-- Application logs and the shared op command interface. -->
 <script lang="ts">
-	import { getControl } from '$lib/api/control';
+	import { getControl } from '#lib/api/control.ts';
 	import type { PanelProps } from 'panelty';
-	import { consoleStore, type ConsoleEntry, type LogLevel } from '$lib/stores/console.svelte';
-	import { selection } from '$lib/stores/selection.svelte';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { errorText } from '$lib/stores/notify.svelte';
+	import { consoleStore, type ConsoleEntry, type LogLevel } from '#lib/stores/console.svelte.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { errorText } from '#lib/stores/notify.svelte.ts';
 	import { linkedNodeName } from 'panelty';
-	import { copyText } from '$lib/clipboard';
+	import { copyText } from '#lib/clipboard.ts';
 	import { estimateRowHeight } from './consoleRowHeight';
 	import NodeSelect from './NodeSelect.svelte';
 	import { workspace } from 'panelty';
-	import { dropTarget, DropHint } from '$lib/drag';
-	import { Bar, Button, Chip, Badge, Icon, IconButton, EmptyState } from '$lib/ui';
+	import { dropTarget, DropHint } from '#lib/drag/index.ts';
+	import { Bar, Button, Chip, Badge, Icon, IconButton, EmptyState } from '#lib/ui/index.ts';
 	import { onDestroy, tick, untrack } from 'svelte';
 
 	let { panelId, state: linkState }: PanelProps = $props();

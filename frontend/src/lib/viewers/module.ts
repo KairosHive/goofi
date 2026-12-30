@@ -1,7 +1,7 @@
 /** What one viewer kind IS to the client: its ask of a frame, its settings, what it draws and
- * how. The vocabulary (kind ids, dtype, drawn dims) is the manager's, in `$lib/api/vocab`. */
-import type { Surface } from '$lib/plotluck';
-import { VIEWER_KINDS, type ViewerKind } from '$lib/api/vocab';
+ * how. The vocabulary (kind ids, dtype, drawn dims) is the manager's, in `#lib/api/vocab.ts`. */
+import type { Surface } from '#lib/plotluck/index.ts';
+import { VIEWER_KINDS, type ViewerKind } from '#lib/api/vocab.ts';
 import type { Drawing } from './drawing';
 
 /** The sample width a viewer can draw; the stream is as narrow as the widest viewer's ask. */

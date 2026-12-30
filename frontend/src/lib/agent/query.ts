@@ -1,18 +1,18 @@
 /** Agent read/introspection surface — paired with `commands`. */
-import { variableValue } from '$lib/stores/variableValues.svelte';
-import { graph } from '$lib/stores/graph.svelte';
-import { listen } from '$lib/stores/listen.svelte';
-import { selection } from '$lib/stores/selection.svelte';
+import { variableValue } from '#lib/stores/variableValues.svelte.ts';
+import { graph } from '#lib/stores/graph.svelte.ts';
+import { listen } from '#lib/stores/listen.svelte.ts';
+import { selection } from '#lib/stores/selection.svelte.ts';
 import { workspace } from 'panelty';
-import { arrivalRate, latestHead } from '$lib/api/frames';
-import type { FrameHead } from '$lib/api/dataProtocol';
+import { arrivalRate, latestHead } from '#lib/api/frames.ts';
+import type { FrameHead } from '#lib/api/dataProtocol.ts';
 import { collectPanels } from 'panelty';
 import { asStateObject, linkedNodeName } from 'panelty';
-import { originShape } from '$lib/viewers/viewMeta';
+import { originShape } from '#lib/viewers/viewMeta.ts';
 
-import type { LinkInfo, NodeInstanceInfo, NodeTypeInfo } from '$lib/api/control';
-import type { VariableView } from '$lib/crdt/graphDoc';
-import type { Literal } from '$lib/api/generated';
+import type { LinkInfo, NodeInstanceInfo, NodeTypeInfo } from '#lib/api/control.ts';
+import type { VariableView } from '#lib/crdt/graphDoc.ts';
+import type { Literal } from '#lib/api/generated.ts';
 
 export interface FrameSummary {
 	dtype: string;

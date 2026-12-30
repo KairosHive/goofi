@@ -1,8 +1,8 @@
 /** Control-plane WebSocket client: typed RPC and event subscription over `/control`. */
-import type { LogBatch } from '$lib/stores/console.svelte';
-import type { ParamDescriptor } from '$lib/api/types';
-import type { OpName } from '$lib/api/ops';
-import type { TAGS } from '$lib/api/vocab';
+import type { LogBatch } from '#lib/stores/console.svelte.ts';
+import type { ParamDescriptor } from '#lib/api/types.ts';
+import type { OpName } from '#lib/api/ops.ts';
+import type { TAGS } from '#lib/api/vocab.ts';
 import { PROTOCOL_VERSION, type Link, type NodeRuntime } from './generated';
 import type { LiveSource } from './paramLive';
 import { wsUrl } from './wsUrl';
@@ -254,7 +254,7 @@ export type ControlEvent =
 	// The whole document — on connect, and again to recover a client that lagged past the ring.
 	| { event: 'doc_state'; payload: { v: number; doc: Record<string, unknown> } }
 	// `from` is the version the delta applies TO, `v` the version it produces.
-	| { event: 'doc_patch'; payload: { from: number; v: number; ops: import('$lib/crdt/ops').Op[] } };
+	| { event: 'doc_patch'; payload: { from: number; v: number; ops: import('#lib/crdt/ops.ts').Op[] } };
 
 type EventHandler = (ev: ControlEvent) => void;
 

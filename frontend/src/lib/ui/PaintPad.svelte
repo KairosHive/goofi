@@ -3,8 +3,8 @@
      door, and the array that comes back is what the sheet then shows. -->
 <script lang="ts">
 	import { Button } from 'panelty';
-	import { SPAN, strokeText } from '$lib/api/drawing';
-	import type { ArrayData } from '$lib/codec/decode';
+	import { SPAN, strokeText } from '#lib/api/drawing.ts';
+	import type { ArrayData } from '#lib/codec/decode.ts';
 
 	let {
 		value,

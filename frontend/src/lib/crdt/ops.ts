@@ -1,6 +1,6 @@
 /** The replica delta: path operations, the browser half of `goofi_bridge::doc`. A path descends
  * the document's maps, `[root, key, …]`; a `put` sets the value there and a `del` removes it. */
-import type { JsonValue, Op } from '$lib/api/generated';
+import type { JsonValue, Op } from '#lib/api/generated.ts';
 
 export type { Op };
 export type Obj = Record<string, unknown>;
