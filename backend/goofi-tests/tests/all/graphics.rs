@@ -113,6 +113,15 @@ fn shaders_render_on_the_gpu() {
     assert!(close(px(&frame, 0, 0), [0.0, 1.0, 0.5, 1.0]), "row 0 is the top: {:?}", px(&frame, 0, 0));
     assert!(close(px(&frame, 3, 3), [1.0, 0.0, 0.5, 1.0]), "and row 3 the bottom: {:?}", px(&frame, 3, 3));
 
+    // Step: a frame that is no picture is the node's fault, until one crosses again.
+    let deep = g.add_ready("signal:Constant");
+    g.set_param(deep, "constant", "shape", "2,2,2,2");
+    g.link(deep, "out", up, "input");
+    let why = g.until("the frame that is no picture to be named", |g| g.error(up));
+    assert!(why.contains("[2, 2, 2, 2]"), "the fault names the shape: {why}");
+    g.link(img, "out", up, "input");
+    g.until("the fault to end at a frame that crosses", |g| g.error(up).is_none().then_some(()));
+
     // Step: a bare read moves a param at control rate, the one door every modulation uses.
     let knob = g.add_ready("_TestScalar");
     g.set_param(knob, "control", "value", 0.5);

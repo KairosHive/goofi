@@ -35,7 +35,6 @@ are under `backend/goofi-tests/examples/`.
 ### Graphics, runtime and recorder
 
 - The render thread waits with no deadline on a node the tick calls (`goofi-graphics/src/half.rs`).
-- An ARRAY the graphics half cannot upload is dropped with no fault (`half.rs`, `arrive`).
 - A child that dies in `process` is spawned again at every run.
 - The `WORKING` encoder cache is never invalidated and stores a candidate index
   (`goofi-record/src/video.rs`).
