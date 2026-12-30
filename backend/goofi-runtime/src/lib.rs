@@ -324,9 +324,10 @@ pub trait Executor {
         Ticked::default()
     }
     /// A computed binding on the whole of `param` evaluated to `frame`, read as a param beside;
-    /// an engine that carries a frame per block takes it whole here. True asks for a re-plan.
-    fn frame(&mut self, _param: usize, _frame: &Data) -> bool {
-        false
+    /// an engine that carries a frame per block takes it whole here. True asks for a re-plan; a
+    /// frame the engine cannot carry is the binding's error.
+    fn frame(&mut self, _param: usize, _frame: &Data) -> Result<bool, String> {
+        Ok(false)
     }
     /// What a bare binding on the whole of `param` holds before this run: a functional, which an
     /// engine with a clock of its own reads at its own instants, or not one.
@@ -1083,11 +1084,11 @@ impl<E: Executor> Runtime<E> {
                     }
                 };
                 let (param, whole) = (b.param, b.elem.is_none());
-                evaluated.map(|frame| {
-                    if whole && self.exec.frame(param, &frame) {
+                evaluated.and_then(|frame| {
+                    if whole && self.exec.frame(param, &frame)? {
                         self.shared.ask_settle();
                     }
-                    Some(goofi_core::control::read(&frame, &target))
+                    Ok(Some(goofi_core::control::read(&frame, &target)))
                 })
             }
         };

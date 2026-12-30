@@ -24,7 +24,8 @@ use crate::{wav, Clock, DEFAULT_DEVICE, NO_DEVICE, RATE};
 pub const INBOX_SEED: usize = 4096;
 /// The longest a frame may play, in seconds: what bounds the ring minted for it.
 pub const LONGEST_FRAME: f64 = 10.0;
-/// A device's or a file's feed holds a second at sixteen channels; a chunk that does not fit is dropped.
+/// A device's or a file's feed holds a second at sixteen channels: a device's chunk that does not
+/// fit is dropped, and a file is read by what the ring lacks.
 pub const DEVICE_RING: usize = RATE as usize * 16;
 /// A tap holds a quarter second of blocks at `width`, what a reader takes between two ticks;
 /// what does not fit is dropped, newest first.
@@ -36,11 +37,12 @@ pub fn tap_ring(width: u16) -> usize {
 pub fn rec_ring(width: u16) -> usize {
     (REC_HEADER + width.max(1) as usize * BLOCK) * (RATE as usize / BLOCK)
 }
-/// The computed results ring holds a few blocks of a few channels; a wider result is dropped.
+/// The computed results ring holds a few blocks of a few channels; a result wider than all of it
+/// is its binding's error.
 pub const BLOCKS_RING: usize = (3 + 8 * BLOCK) * 4;
 /// Notes a port may hold between two blocks.
 pub const NOTE_RING: usize = 1024;
-/// How much of a file one read takes, in frames of the file's own rate.
+/// The most of a file one read takes, in frames of the file's own rate.
 const READ_CHUNK: usize = 2048;
 
 /// A ring's producer as an OS callback holds it: successive streams on one node share it, and a
@@ -212,7 +214,7 @@ impl AudioHalf {
     /// The cells of each Array input: the channel count the plan sizes its port by, and the ring
     /// size the engine mints for it. Read before the half moves to its thread.
     pub fn cells(inboxes: &[Inbox]) -> (Vec<Arc<AtomicU16>>, Vec<Arc<AtomicUsize>>) {
-        (inboxes.iter().map(|i| i.chans.clone()).collect(), inboxes.iter().map(|i| i.wanted.clone()).collect())
+        (inboxes.iter().map(|i| i.crossing.chans.clone()).collect(), inboxes.iter().map(|i| i.wanted.clone()).collect())
     }
 
     pub fn new(mut birth: Birth) -> AudioHalf {
@@ -364,13 +366,13 @@ impl AudioHalf {
             play.error = None;
             play.ended = false;
             play.position = position;
-            play.inbox.pos = 0.0;
+            play.crossing.pos = 0.0;
             let name = named.trim();
             if !name.is_empty() {
                 match wav::Reader::open(&source_path(name)) {
                     Ok(f) if f.frames == 0 => play.error = Some(format!("{} holds no samples", f.path.display())),
                     Ok(f) => {
-                        moved = play.inbox.chans.swap(f.channels, Ordering::Relaxed) != f.channels;
+                        moved = play.crossing.chans.swap(f.channels, Ordering::Relaxed) != f.channels;
                         play.file = Some(f);
                     }
                     Err(e) => play.error = Some(e),
@@ -384,13 +386,16 @@ impl AudioHalf {
                 let at = if reset { 0 } else { (position * file.frames as f64) as u64 };
                 dead = file.seek(at).err();
                 play.ended = false;
-                play.inbox.pos = 0.0;
+                play.crossing.pos = 0.0;
             }
-            // An eighth of a second ahead: enough over a tick, and what a skip waits out.
-            let capacity = play.inbox.ring.buffer().capacity();
-            let want = (rate as usize / 8).saturating_mul(file.channels as usize).min(capacity / 2);
-            while dead.is_none() && capacity - play.inbox.ring.slots() < want {
-                let (got, planar) = match file.read(READ_CHUNK) {
+            // An eighth of a second ahead: enough over a tick, and what a skip waits out. A read is
+            // what the ring lacks in the file's own frames, so a chunk fits at any rate of the file.
+            let capacity = play.crossing.ring.buffer().capacity();
+            let (channels, step) = (file.channels as usize, file.rate as f64 / rate);
+            let want = (rate as usize / 8).saturating_mul(channels).min(capacity / 2);
+            while dead.is_none() && capacity - play.crossing.ring.slots() < want {
+                let lack = (want + play.crossing.ring.slots() - capacity).div_ceil(channels);
+                let (got, planar) = match file.read(((lack as f64 * step).ceil() as usize).clamp(1, READ_CHUNK)) {
                     Ok(chunk) => chunk,
                     Err(e) => {
                         dead = Some(e);
@@ -408,12 +413,14 @@ impl AudioHalf {
                     if !play.ended {
                         play.ended = true;
                         // One quiet chunk, or `fill` holds the last sample it had as an offset.
-                        let quiet = vec![0.0; file.channels as usize * BLOCK];
-                        moved |= enter_planar(&mut play.inbox, file.channels, BLOCK, &quiet, file.rate as f64, rate);
+                        let quiet = vec![0.0; channels * BLOCK];
+                        enter_planar(&mut play.crossing, channels, BLOCK, &quiet, step);
                     }
                     break;
                 }
-                moved |= enter_planar(&mut play.inbox, file.channels, got, &planar, file.rate as f64, rate);
+                if !enter_planar(&mut play.crossing, channels, got, &planar, step) {
+                    dead = Some(format!("{}: {channels} channels at {} Hz do not fit the ring a file plays through", file.path.display(), file.rate));
+                }
             }
         }
         if let Some(e) = dead {
@@ -505,27 +512,34 @@ impl Executor for AudioHalf {
                 _ => {}
             }
         }
-        self.birth.inboxes[inbox].enter(frame, entry).unwrap_or(false)
+        self.birth.inboxes[inbox].enter(frame, entry)
     }
 
-    /// A computed result, `[t]` or `[c, t]`, to the audio thread as one chunk; a moved channel
-    /// count asks for the re-plan that re-sizes its region. A result that holds no number is not sent.
-    fn frame(&mut self, param: usize, frame: &Data) -> bool {
-        let goofi_core::Value::Array(a) = frame.value() else { return false };
-        if a.values().any(|v| !v.is_finite()) {
-            return false;
-        }
+    /// A computed result, `[t]` or `[c, t]`, to the audio thread as one chunk of what a block reads
+    /// of it: per channel its first `BLOCK` samples, or of a shorter one the last, which the block
+    /// glides to. A moved channel count asks for the re-plan that re-sizes its region. A result
+    /// that holds no number is not sent, and one the whole ring cannot hold is refused.
+    fn frame(&mut self, param: usize, frame: &Data) -> Result<bool, String> {
+        let goofi_core::Value::Array(a) = frame.value() else { return Ok(false) };
         let (chans, len) = match a.shape() {
             [t] => (1, *t),
             [c, t] => (*c, *t),
-            _ => return false,
+            _ => return Ok(false),
         };
-        let width = (chans.min(crate::plan::CEILING as usize)) as u16;
-        let moved = chans * len > 0 && self.birth.param_chans[param].swap(width, Ordering::Relaxed) != width;
-        if let Ok(chunk) = self.birth.blocks.write_chunk_uninit(3 + chans * len) {
-            chunk.fill_from_iter([param as f32, chans as f32, len as f32].into_iter().chain(a.values()));
+        if chans * len == 0 || a.values().any(|v| !v.is_finite()) {
+            return Ok(false);
         }
-        moved
+        let width = chans.min(crate::plan::CEILING as usize);
+        let read = if len < BLOCK { len - 1..len } else { 0..BLOCK };
+        let need = 3 + width * read.len();
+        if need > self.birth.blocks.buffer().capacity() {
+            return Err(format!("a result of {:?} is too wide: a param computed per sample takes at most {} channels", a.shape(), (BLOCKS_RING - 3) / BLOCK));
+        }
+        if let Ok(chunk) = self.birth.blocks.write_chunk_uninit(need) {
+            let values = a.values().enumerate().filter(|(i, _)| i / len < width && read.contains(&(i % len))).map(|(_, v)| v);
+            chunk.fill_from_iter([param as f32, width as f32, read.len() as f32].into_iter().chain(values));
+        }
+        Ok(self.birth.param_chans[param].swap(width as u16, Ordering::Relaxed) != width as u16)
     }
 
     /// A functional on a param is rendered by a ramp through the block boundaries ahead; without
@@ -540,7 +554,7 @@ impl Executor for AudioHalf {
 
     fn rewire(&mut self, inbox: usize, wires: &[(String, String)]) {
         if wires.is_empty() {
-            self.birth.inboxes[inbox].pos = 0.0;
+            self.birth.inboxes[inbox].crossing.pos = 0.0;
         }
     }
 
@@ -585,10 +599,10 @@ impl Executor for AudioHalf {
         if let Some(swap) = swap {
             let entry = self.playback.entry(&self.birth.params);
             for (i, ring) in swap.inboxes {
-                self.birth.inboxes[i].ring = ring;
+                self.birth.inboxes[i].crossing.ring = ring;
                 // The frame the old ring could not take enters the one minted for it.
                 if let Some(frame) = self.birth.inboxes[i].pending.take() {
-                    ticked.replan |= self.birth.inboxes[i].enter(&frame, entry).unwrap_or(false);
+                    ticked.replan |= self.birth.inboxes[i].enter(&frame, entry);
                 }
             }
             for (i, ring) in swap.taps {
@@ -614,64 +628,76 @@ impl Executor for AudioHalf {
     }
 }
 
-pub struct Inbox {
+/// A ring's entry: a frame resampled into one chunk headed by its channel count and length.
+struct Crossing {
     ring: rtrb::Producer<f32>,
     chans: Arc<AtomicU16>,
+    /// The fractional input position the next output sample reads, carried across frames.
+    pos: f64,
+}
+
+/// What a frame did at a crossing: whether the channel count moved, the floats its chunk takes,
+/// and whether the ring had room for them.
+struct Entered {
+    moved: bool,
+    need: usize,
+    wrote: bool,
+}
+
+/// An Array input's crossing, into a ring the engine mints to the size of the frames it takes.
+pub struct Inbox {
+    crossing: Crossing,
     /// The ring size the frames ask for, in floats; the engine mints a ring of it at the settle.
     wanted: Arc<AtomicUsize>,
     /// A frame the ring could not take, entered once the ring minted for it arrives.
     pending: Option<Data>,
-    /// The fractional input position the next output sample reads, carried across frames.
-    pos: f64,
 }
 
 impl Inbox {
     pub fn new(ring: rtrb::Producer<f32>) -> Inbox {
         let wanted = Arc::new(AtomicUsize::new(ring.buffer().capacity()));
-        Inbox { ring, chans: Arc::new(AtomicU16::new(1)), wanted, pending: None, pos: 0.0 }
+        Inbox { crossing: Crossing { ring, chans: Arc::new(AtomicU16::new(1)), pos: 0.0 }, wanted, pending: None }
     }
 
-    /// Whether a chunk of `need` floats fits, and whether the ring must be re-minted: for a chunk
-    /// that does not fit, which is held until then, or for one sixteen times smaller than the ring.
-    fn room(&mut self, need: usize, frame: &Data) -> (bool, bool) {
-        let capacity = self.ring.buffer().capacity();
-        let fits = need <= capacity;
-        if !fits {
-            self.pending = Some(frame.clone());
+    /// One frame through the crossing. Answers whether a settle is owed: the channel count moved,
+    /// or the ring must be re-minted, for a chunk it cannot hold or one sixteen times smaller.
+    fn enter(&mut self, frame: &Data, entry: Entry) -> bool {
+        let Some(Entered { moved, need, .. }) = self.crossing.enter(frame, entry) else { return false };
+        let capacity = self.crossing.ring.buffer().capacity();
+        let resize = need > capacity || need.saturating_mul(16) < capacity;
+        if resize {
+            self.wanted.store(need.saturating_mul(4), Ordering::Relaxed);
         }
-        let resize = !fits || need.saturating_mul(16) < capacity;
-        let wanted = need.checked_mul(4).filter(|_| resize);
-        if let Some(wanted) = wanted {
-            self.wanted.store(wanted, Ordering::Relaxed);
-        }
-        (fits, wanted.is_some())
+        // A frame the ring cannot hold is kept for the ring minted for it. So is one that moved the
+        // channel count: the replan it asks for may mint a new ring, and a producer at rest — a
+        // variable — sends no next frame to fill it.
+        self.pending = (moved || need > capacity).then(|| frame.clone());
+        moved || resize
     }
+}
 
+impl Crossing {
     /// Resample one frame at `step` frame samples per audio sample and enter it as one chunk headed
-    /// by its channel count and length. Answers whether the channel count moved or the ring must grow.
-    fn enter(&mut self, frame: &Data, entry: Entry) -> Option<bool> {
+    /// by its channel count and length. `None` for a frame that is nothing the entry takes.
+    fn enter(&mut self, frame: &Data, entry: Entry) -> Option<Entered> {
         let goofi_core::Value::Array(a) = frame.value() else { return None };
         let (mix, range, step, resample) = match entry {
             Entry::Waveform { mix, range, step, resample } => (mix, range, step, resample),
             Entry::Pitches { volts } => {
                 let width = pitch_width(a.shape())?;
                 let n = a.as_bytes().len() / 4;
-                let (fits, resize) = self.room(n + 2, frame);
-                if !fits {
-                    return Some(true);
-                }
-                let chunk = self.ring.write_chunk_uninit(n + 2).ok()?;
-                let values = a.values();
+                let moved = self.chans.swap(1, Ordering::Relaxed) != 1;
+                let Ok(chunk) = self.ring.write_chunk_uninit(n + 2) else { return Some(Entered { moved, need: n + 2, wrote: false }) };
                 let head = [width as f32, (n / width) as f32];
                 // Row 0 is the pitch; row 1, where there is one, stays the phase.
-                let values = values.enumerate().map(|(i, v)| match v.is_finite() {
+                let values = a.values().enumerate().map(|(i, v)| match v.is_finite() {
                     true if volts && i < n / width => goofi_sdk::audio::hz_of(v),
                     true => v,
                     false => 0.0,
                 });
                 chunk.fill_from_iter(head.into_iter().chain(values));
                 self.pos = 0.0;
-                return Some(self.chans.swap(1, Ordering::Relaxed) != 1 || resize);
+                return Some(Entered { moved, need: n + 2, wrote: true });
             }
         };
         let (c, t, lane, stride) = layout(a.shape())?;
@@ -694,12 +720,8 @@ impl Inbox {
         }
         let pos = self.pos;
         let n = ((t as f64 - pos) / step).ceil().max(0.0) as usize;
-        let Some(need) = n.checked_mul(c).and_then(|s| s.checked_add(2)) else { return Some(moved) };
-        let (fits, resize) = self.room(need, frame);
-        if !fits {
-            return Some(true);
-        }
-        if let Ok(chunk) = self.ring.write_chunk_uninit(need) {
+        let need = n.checked_mul(c)?.checked_add(2)?;
+        let wrote = self.ring.write_chunk_uninit(need).map(|chunk| {
             let at = |ch: usize, i: isize| {
                 let v = x[ch * lane + (i.clamp(0, t as isize - 1) as usize) * stride];
                 // A linear map, not a clamp: a pitch in volts past the range is still a pitch.
@@ -725,12 +747,9 @@ impl Inbox {
                 })
             });
             chunk.fill_from_iter([c as f32, n as f32].into_iter().chain(samples));
-        }
-        self.pos = pos + n as f64 * step - t as f64;
-        // A frame that moved the channel count is held: the replan it asks for may mint a new
-        // ring, and a producer at rest — a variable — sends no next frame to fill it.
-        self.pending = moved.then(|| frame.clone());
-        Some(moved || resize)
+            self.pos = pos + n as f64 * step - t as f64;
+        }).is_ok();
+        Some(Entered { moved, need, wrote })
     }
 }
 
@@ -831,7 +850,7 @@ fn record_out(ring: &mut rtrb::Consumer<f32>, cx: &Cx<'_>, out: usize, rate: f64
 /// An `AudioPlayback`'s file: the reader, the crossing that resamples it into the DSP half's
 /// ring, and what the params last asked for.
 struct Play {
-    inbox: Inbox,
+    crossing: Crossing,
     file: Option<wav::Reader>,
     named: Option<String>,
     position: f64,
@@ -841,23 +860,16 @@ struct Play {
 
 impl Play {
     fn new((ring, chans): (rtrb::Producer<f32>, Arc<AtomicU16>)) -> Play {
-        let wanted = Arc::new(AtomicUsize::new(ring.buffer().capacity()));
-        let inbox = Inbox { ring, chans, wanted, pending: None, pos: 0.0 };
-        Play { inbox, file: None, named: None, position: 0.0, ended: false, error: None }
+        Play { crossing: Crossing { ring, chans, pos: 0.0 }, file: None, named: None, position: 0.0, ended: false, error: None }
     }
 }
 
-/// One planar chunk of a file through the crossing every Array input enters by, so a file at its
-/// own rate arrives at the engine's.
-fn enter_planar(inbox: &mut Inbox, channels: u16, frames: usize, planar: &[f32], from: f64, rate: f64) -> bool {
+/// One planar chunk of a file through the crossing every Array input enters by, at `step` of the
+/// file's frames per one of the engine's. Answers whether the ring took it.
+fn enter_planar(crossing: &mut Crossing, channels: usize, frames: usize, planar: &[f32], step: f64) -> bool {
     let bytes: Vec<u8> = planar.iter().flat_map(|v| v.to_le_bytes()).collect();
-    match Data::array_f32(vec![channels as usize, frames], bytes, Meta::new().with_sfreq(Some(from))) {
-        Ok(frame) => {
-            let entry = Entry::Waveform { mix: false, range: None, step: from / rate, resample: Resample::Linear };
-            inbox.enter(&frame, entry).unwrap_or(false)
-        }
-        Err(_) => false,
-    }
+    let entry = Entry::Waveform { mix: false, range: None, step, resample: Resample::Linear };
+    Data::array_f32(vec![channels, frames], bytes, Meta::new()).is_ok_and(|frame| crossing.enter(&frame, entry).is_some_and(|e| e.wrote))
 }
 
 /// Whether a name names a place of its own. `has_root` as well as `is_absolute`, because on

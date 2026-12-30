@@ -492,6 +492,74 @@ fn a_moving_param_glides_across_the_block() {
         ((x[x.len() - 1] - 0.25).abs() < 1e-3).then_some(())
     });
     assert!(jump <= slope, "a computed value: no sample jumps: {jump} per sample");
+
+    // Step: a computed result is the block the audio thread reads of it, and an expression the
+    // evaluator compiles is computed. One longer than a block lands as its first block; one wider
+    // than the ring carries is the binding's error.
+    let wave = g.add("signal:Constant");
+    let wave_name = g.doc()["nodes"][hex(wave)]["name"].as_str().unwrap().to_string();
+    g.set_param(wave, "constant", "value", 0.5);
+    g.set_param(wave, "constant", "shape", "4800");
+    g.call("node param edit", j!({ "node": hex(fader), "param": "gain/gain", "expression": format!("nd('{wave_name}') * 1") }));
+    sounds(&g, "the result at the plan that reads it", |x| x.iter().all(|v| (v - 0.5).abs() < 1e-3));
+    g.set_param(wave, "constant", "value", 0.25);
+    sounds(&g, "a result longer than a block", |x| x.iter().all(|v| (v - 0.25).abs() < 1e-3));
+    g.set_param(wave, "constant", "shape", "64,64");
+    let why = g.until("the result too wide to be named", |g| g.error(fader));
+    assert!(why.contains("at most 32 channels"), "{why}");
+}
+
+/// A 16-bit WAV file of `samples`, interleaved over `channels`, at `rate`.
+fn wav(path: &Path, rate: u32, channels: u16, samples: &[i16]) {
+    let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + data.len() as u32).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    for field in [16, 1 | (channels as u32) << 16, rate, rate * channels as u32 * 2, (channels as u32 * 2) | 16 << 16] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(b"data");
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend(data);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A WAV file sounds at the engine's rate whatever its own, through a ring that is the file's.
+#[test]
+fn a_file_plays_at_the_engines_rate() {
+    let g = Goofi::new();
+    let dir = tempfile::tempdir().unwrap();
+    let play = g.add("AudioPlayback");
+    let out = g.add("AudioOut");
+    g.link(play, "out", out, "input");
+    let named = |name: &str, rate: u32, channels: u16, samples: &[i16]| {
+        let path = dir.path().join(name);
+        wav(&path, rate, channels, samples);
+        g.set_param(play, "play", "file", path.to_string_lossy());
+    };
+
+    // Step: a second of A4 at half the engine's rate sounds as A4, and on past its end.
+    let tone: Vec<i16> = (0..24_000).map(|i| ((i as f64 * 440.0 / 24_000.0 * std::f64::consts::TAU).sin() * 16384.0) as i16).collect();
+    named("tone.wav", 24_000, 1, &tone);
+    sounds(&g, "the file as it loops", |x| near(crossings(x), 88) && (peak(x) - 0.5).abs() < 0.02);
+
+    // Step: the ring is filled from the file with no settle: playing moves nothing in the patch.
+    let settled = g.graph().revision();
+    for _ in 0..10 {
+        goofi_tests::applied(&g);
+        drive(&g, TENTH);
+    }
+    assert!(g.stays(|g| g.graph().revision() == settled), "a playing file asks for no settle");
+
+    // Step: a file far below the engine's rate, a control signal kept as a WAV, plays too: a
+    // chunk is what the ring lacks, however many of the engine's samples one of the file's makes.
+    named("slow.wav", 100, 1, &[16384; 2048]);
+    sounds(&g, "a held half from a file at 100 Hz", |x| x.iter().all(|v| (v - 0.5).abs() < 1e-3));
+
+    // Step: a file one frame of which the ring cannot hold is refused on the param.
+    named("wide.wav", 1, 32, &[0; 64]);
+    let why = g.until("the file too wide to be named", |g| g.error(play));
+    assert!(why.contains("do not fit"), "{why}");
 }
 
 /// One channel of the interleaved device buffer `drive` hands back.

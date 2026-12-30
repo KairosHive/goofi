@@ -24,12 +24,6 @@ are under `backend/goofi-tests/examples/`.
 
 ### Audio
 
-- A playing audio file settles the whole graph every control tick: each chunk is under a sixteenth
-  of the playback ring, `room` reports a resize, and the playback ring's size cell is not in the
-  instance's `wanted` list, so `fit_rings` never clears it (`goofi-audio/src/control.rs`, `Play`).
-- `AudioPlayback` loops for ever on a chunk that never fits its ring (`control.rs`, the fill loop).
-- A computed param wider than `BLOCKS_RING` is dropped with no error on `/control`
-  (`control.rs`, `frame`).
 - `land_device` erases `tried`, so a device that opens and fails cycles open and close
   (`goofi-audio/src/lib.rs`).
 - Growth on the callback: `render_block` grows the fifo, `Inbox::fill` resizes on a channel count
@@ -83,6 +77,10 @@ are under `backend/goofi-tests/examples/`.
   suite: after `node restart` the manifest said the first file closed because `disarmed`, where
   the fixture wants `reborn`. It then passed five times alone and ten times beside twelve busy
   loops.
+- `audio::a_moving_param_glides_across_the_block` failed twice in ten runs beside nineteen other
+  test processes: at "a computed value: no sample jumps", one sample moved 1/64, a whole unit
+  across one block where the step moves three quarters. Not verified: the knob's first frame, the
+  default 0 from before its value lands, reaches the binding.
 
 ### Read, not verified
 
