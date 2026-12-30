@@ -182,8 +182,11 @@ fn tick(state: &AppState, last: &mut Option<Stamp>) {
     // `goofi_home` names the `.goofi` this session ran under: a crash is recovered by THAT home's
     // next boot, and a boot under another leaves it be.
     let sidecar = json!({ "home": state.save_path(), "at": at, "goofi_home": goofi_home() });
-    let written = archive::write_manifest(&dir, &manifest)
-        .and_then(|()| std::fs::write(dir.join(SIDECAR), sidecar.to_string()).map_err(|e| e.to_string()));
+    // The manifest is what makes the directory an autosave, so it comes last: a boot that finds
+    // one finds a whole sidecar beside it.
+    let written = goofi_supervisor::session::write_whole(&dir.join(SIDECAR), sidecar.to_string())
+        .map_err(|e| e.to_string())
+        .and_then(|()| archive::write_manifest(&dir, &manifest));
     if let Err(e) = written {
         goofi_supervisor::log::record(goofi_supervisor::log::Source::component("bridge"), goofi_supervisor::log::Level::Error, None, format!("autosave: {e}"));
         return;
