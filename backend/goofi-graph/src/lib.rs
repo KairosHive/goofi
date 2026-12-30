@@ -2104,7 +2104,7 @@ impl Graph {
     }
 
     /// What the node holds now, as a baseline: per `group/name`, the value and the source, since a
-    /// move from a constant to an expression is a change. A pulse holds no value and is left out.
+    /// move from a constant to an expression is a change, and so is the flag that runs the node.
     pub fn touched_baseline(&self, uid: Uid) -> serde_json::Value {
         let Some(leaf) = self.patch.nodes.get(&uid).and_then(|e| e.leaf()) else {
             return serde_json::json!({});
@@ -2112,9 +2112,6 @@ impl Graph {
         let mut out = serde_json::Map::new();
         for (group, names) in self.typed(leaf).iter() {
             for (name, p) in names {
-                if matches!(p, Param::Pulse) {
-                    continue;
-                }
                 let source = leaf.sources.get(&ParamKey::new(group, name));
                 out.insert(
                     format!("{group}/{name}"),
@@ -2122,6 +2119,7 @@ impl Graph {
                         "value": param_value_json(p),
                         "mode": source.map(|s| s.mode).unwrap_or_default(),
                         "expression": source.map(|s| s.expression.clone()).unwrap_or_default(),
+                        "trigger": source.is_some_and(|s| s.trigger),
                     }),
                 );
             }

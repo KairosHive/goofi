@@ -144,7 +144,7 @@ impl Engine for SignalEngine {
     fn settle(&mut self, view: &GraphView<'_>, changed: &[Uid]) {
         self.dirty = false;
         self.shared.replan.store(false, Ordering::Release);
-        let plane = Plane { kind: None, planned: &|_| false };
+        let plane = Plane { kind: None, planned: &|_, _| false };
         for uid in changed {
             let (Some(handle), Some(nv)) = (self.hosts.get(uid), view.node(*uid)) else { continue };
             let decls = Self::decls_of(nv.manifest);

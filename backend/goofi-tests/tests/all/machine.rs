@@ -433,10 +433,24 @@ fn a_playhead_s_trigger_fires_a_pulse_param_once_each_time_its_state_plays() {
     let level = hears("sm('drum').playhead0_trigger == 'snare' or sm('drum').playhead0_state == 'snare'");
     // A gate that cannot be read at rest holds low there, and rises with each event it can read.
     let first = hears("sm('drum').playhead0_trigger[0] == 's'");
+    // The error of that reading is the gate's, across the events: here on a node nothing runs.
+    let idle = g.add("_TestPulsed");
+    g.call("node param edit", j!({ "node": hex(idle), "param": "gate/fire", "expression": "sm('drum').playhead0_trigger[0] == 's'" }));
+    let fails = |g: &Goofi| !g.graph().param_errors(idle).is_empty();
+    g.until("the idle gate to say what it reads at rest", |g| fails(g).then_some(()));
     // A variable holds a value: one that follows the trigger reads it at rest, and relays nothing.
     g.call("variable entry add", j!({ "name": "desk.hit", "value": "" }));
     g.call("variable entry edit", j!({ "name": "desk.hit", "expression": "sm('drum').playhead0_trigger" }));
     let relay = hears("vars.desk.hit");
+    // The level named before the event: the gate reads the event beside the state written with it.
+    let both = hears("sm('drum').playhead0_state == 'snare' and sm('drum').playhead0_trigger == 'snare'");
+    // An input the trigger feeds holds the event for the one run that reads it.
+    let fed = g.add("_TestFed");
+    let fed_out = g.probe(fed, "out");
+    for (param, value) in [("variable/group", "drum"), ("variable/element", "playhead0_trigger")] {
+        g.call("node param edit", j!({ "node": hex(fed), "param": param, "value": value }));
+    }
+    g.until("the fed node to hold its feed, at rest", |_| fed_out.latest().filter(|d| f32s(d)[1] == 0.0));
     let heard = |what: &str, gate: &goofi_tests::OutputProbe, runs: f32| g.until(&format!("{what} to have run {runs} times"), |_| gate.latest().filter(|d| f32s(d) == [runs, runs - 1.0]));
     let silent = |gate: &goofi_tests::OutputProbe, runs: f32| g.stays(|_| gate.latest().is_some_and(|d| f32s(&d) == [runs, runs - 1.0]));
     // A wire holds the newest frame alone, so each gate is waited for on each play it hears.
@@ -445,21 +459,25 @@ fn a_playhead_s_trigger_fires_a_pulse_param_once_each_time_its_state_plays() {
         heard("the gate on every play", &every, runs);
     };
     jump("snare", 2.0);
-    for gate in [&snare, &level, &first] {
+    for gate in [&snare, &level, &first, &both] {
         heard("a gate on the snare", gate, 2.0);
     }
+    let runs = f32s(&g.until("the fed node to read the play", |_| fed_out.latest().filter(|d| f32s(d)[1] == 1.0)))[0];
+    g.call("node param request", j!({ "node": hex(fed), "param": "common/trigger", "request": "pulse" }));
+    g.until("the fed node's next run to read the input at rest", |_| fed_out.latest().filter(|d| f32s(d) == [runs + 1.0, 1.0]));
     assert_eq!(g.variable("drum.playhead0_trigger"), j!(""), "an event holds no value");
     // A jump to the state it is in plays the state again: one more fire, and no rise of a level
     // that is high already.
     jump("snare", 3.0);
-    for gate in [&snare, &first] {
+    for gate in [&snare, &first, &both] {
         heard("a gate on the snare", gate, 3.0);
     }
     assert!(silent(&level, 2.0), "an event under a level that is high is no rise");
+    assert!(g.stays(fails), "an event that reads leaves the error of the rest standing");
     // The play of `kick` fires the one and not the others: their next run is the next snare's.
     jump("kick", 4.0);
     jump("snare", 5.0);
-    for gate in [&snare, &first] {
+    for gate in [&snare, &first, &both] {
         heard("a gate on the snare", gate, 4.0);
     }
     assert!(silent(&relay, 1.0), "a variable is no relay of an event");

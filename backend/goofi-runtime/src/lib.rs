@@ -67,10 +67,10 @@ pub enum Sub {
 }
 
 /// What an engine's own plan carries, so the runtime subscribes to the rest: the input kind whose
-/// wires are plan edges, and the bindings that are.
+/// wires are plan edges, and the bindings that are, each asked with its own node's params.
 pub struct Plane<'a> {
     pub kind: Option<SlotType>,
-    pub planned: &'a dyn Fn(&BindingView<'_>) -> bool,
+    pub planned: &'a dyn Fn(&[ParamDecl], &BindingView<'_>) -> bool,
 }
 
 /// Everything one node's runtime holds, read off the settled view: the constants per `decls`,
@@ -109,7 +109,7 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
     }
     for (param, d) in decls.iter().enumerate() {
         // A param may carry a binding of its own AND one per element; each is subscribed alone.
-        for b in nv.bindings.iter().filter(|b| b.live && !(plane.planned)(b) && b.key.group == d.group) {
+        for b in nv.bindings.iter().filter(|b| b.live && !(plane.planned)(decls, b) && b.key.group == d.group) {
             let (base, elem) = goofi_core::node::element(&b.key.name);
             if base != d.name {
                 continue;
@@ -125,7 +125,7 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
             .node(r.consumer)
             .filter(|c| c.engine == nv.engine)
             .is_some_and(|c| c.manifest.inputs.iter().any(|i| i.name == s && carried(i))),
-        goofi_core::node::Via::Binding(b) => (plane.planned)(&b),
+        goofi_core::node::Via::Binding(b) => view.node(r.consumer).is_some_and(|c| (plane.planned)(c.manifest.params, &b)),
     };
     let targets = nv
         .manifest
@@ -518,6 +518,7 @@ pub fn spawn<E: Executor + 'static>(
                 slots: Vec::new(),
                 binds: Vec::new(),
                 wakes: Vec::new(),
+                moved: Vec::new(),
                 evaluated: IndexMap::new(),
                 errors: IndexMap::new(),
                 bad_inputs: IndexMap::new(),
@@ -606,6 +607,9 @@ struct Runtime<E: Executor> {
     binds: Vec<Bind>,
     /// The params whose move, or whose pulse, asks the executor for a run.
     wakes: Vec<usize>,
+    /// The params that moved since the last run: a mailbox holds the newest description alone,
+    /// so the order of a move and of a flag is not the runtime's to know.
+    moved: Vec<usize>,
     evaluated: IndexMap<ParamKey, Param>,
     errors: IndexMap<ParamKey, String>,
     /// Per Array inbox whose newest frame did not decode: why. Cleared by a frame that does.
@@ -664,7 +668,8 @@ impl<E: Executor> Runtime<E> {
                 for i in 0..self.binds.len() {
                     if self.binds[i].elem.is_none() {
                         let code = match self.binds[i].expr.inputs() {
-                            Ok(Some(Inputs::Bare(f))) => f.as_functional().map(Arc::from),
+                            // A pulse takes no ramp: its functional is a gate, read with the timed.
+                            Ok(Some(Inputs::Bare(f))) if !matches!(self.target(i), Param::Pulse) => f.as_functional().map(Arc::from),
                             _ => None,
                         };
                         self.exec.functional(self.binds[i].param, code.as_ref());
@@ -905,13 +910,14 @@ impl<E: Executor> Runtime<E> {
             }
         }).collect();
         if values != self.values {
-            let runs = self.wakes.iter().any(|&i| self.values.get(i).is_some_and(|was| *was != values[i]));
+            self.moved.extend((0..values.len()).filter(|&i| self.values.get(i).is_some_and(|was| *was != values[i])));
             self.values = values;
             let ticked = self.exec.params_changed(&self.values);
             self.absorb(ticked);
-            if runs {
-                self.ask_run();
-            }
+        }
+        // A param told to run the node holds a value the last run did not read.
+        if self.wakes.iter().any(|i| self.moved.contains(i)) {
+            self.ask_run();
         }
     }
 
@@ -946,14 +952,20 @@ impl<E: Executor> Runtime<E> {
         let mut touched = Vec::new();
         let mut undecodable = Vec::new();
         for (i, b) in self.binds.iter_mut().enumerate() {
-            for (var, _, subscriber) in &mut b.streams {
-                match subscriber.receive().map(decode) {
-                    Some(Ok(frame)) => {
-                        b.expr.deliver(var, frame);
-                        touched.push(i);
+            // A writer publishes an event last: the sweep that takes one is made once more, so
+            // the gate reads the event beside what was written with it.
+            let mut event = true;
+            while std::mem::take(&mut event) {
+                for (var, _, subscriber) in &mut b.streams {
+                    match subscriber.receive().map(decode) {
+                        Some(Ok(frame)) => {
+                            event |= frame.is_event();
+                            b.expr.deliver(var, frame);
+                            touched.push(i);
+                        }
+                        Some(Err(why)) => undecodable.push((b.key.clone(), format!("`{var}` does not decode: {why}"))),
+                        None => {}
                     }
-                    Some(Err(why)) => undecodable.push((b.key.clone(), format!("`{var}` does not decode: {why}"))),
-                    None => {}
                 }
             }
         }
@@ -1006,6 +1018,7 @@ impl<E: Executor> Runtime<E> {
 
     /// The run: the executor says what goes out on each output, onto the wire and its recording.
     fn tick(&mut self) {
+        self.moved.clear();
         let readers: Vec<bool> = self.outs.iter().map(|o| o.publisher.readers() > 0).collect();
         let recorded: Vec<bool> = self.outs.iter().map(|o| o.record.as_ref().is_some_and(|(_, r)| !r.retired())).collect();
         let cx = Cx {
@@ -1117,7 +1130,7 @@ impl<E: Executor> Runtime<E> {
         let param = b.param;
         let elem = b.elem;
         let target = &self.target(i);
-        let (value, error) = match outcome {
+        let (value, mut error) = match outcome {
             Ok(Some(v)) if !scalar(&v).is_finite() => (None, Some(format!("evaluated to {}", scalar(&v)))),
             Ok(v) => (v, None),
             Err(e) => (None, Some(e)),
@@ -1125,7 +1138,8 @@ impl<E: Executor> Runtime<E> {
         let key = b.key.clone();
         // A source on a pulse is a gate: the RISE is the request, and an unevaluated pass keeps
         // the edge memory. An event the gate read is taken by that read, and the memory the next
-        // rise is measured from is what the gate reads at rest: low where that cannot be read.
+        // rise is measured from is what the gate reads at rest: low where that cannot be read,
+        // and the error of that reading is the gate's.
         if matches!(target, Param::Pulse) {
             let spent = self.binds[i].expr.spend();
             if let Some(level) = value {
@@ -1136,8 +1150,9 @@ impl<E: Executor> Runtime<E> {
                 }
             }
             if spent {
-                let rest = self.read(i).ok().flatten();
-                self.evaluated.insert(key.clone(), rest.unwrap_or(Param::Bool { value: false }));
+                let rest = self.read(i);
+                error = error.or(rest.as_ref().err().cloned());
+                self.evaluated.insert(key.clone(), rest.ok().flatten().unwrap_or(Param::Bool { value: false }));
             }
             self.record_error(key, error, pass);
             return;

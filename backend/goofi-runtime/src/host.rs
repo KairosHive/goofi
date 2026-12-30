@@ -225,6 +225,13 @@ impl HostExecutor {
         self.pulses(cx.params, true);
         let ufreq = self.process_taken(cx, publish);
         self.pulses(cx.params, false);
+        // An event an input held is taken by the run that read it, as a pulse is.
+        let multi = self.multi_wires.values_mut().flat_map(|cells| cells.iter_mut().map(|cell| &mut cell.2));
+        for cell in self.inputs.values_mut().chain(multi) {
+            if let Some(frame) = cell.as_mut().filter(|frame| frame.is_event()) {
+                *frame = frame.spent();
+            }
+        }
         ufreq
     }
 

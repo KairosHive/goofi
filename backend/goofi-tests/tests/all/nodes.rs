@@ -280,6 +280,21 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     // The count is settled: a pulse two blocks long would have gone past it.
     drive(&g, 48_000);
     holds(&g, blip, 2.0);
+    // A source on the pulse is a gate on every engine: its rise is one block, whether it is an
+    // audio output the plan could carry or a functional a ramp could render.
+    g.graph().set_evaluator(std::sync::Arc::new(goofi_runtime::python::inproc::PyExprEvaluator::new().unwrap()));
+    let level_name = g.name(&hex(level));
+    g.call("timeline track add", j!({ "kind": "curve", "name": "high" }));
+    g.call("timeline track edit", j!({ "track": "high", "range": [0.0, 1.0], "keys": [{ "at": 0.0, "value": 1.0 }] }));
+    // Each on a gate of its own: a gate keeps its level across an edit of its source.
+    let ramped = g.add("audio:Blip");
+    for (node, blocks, source) in [(blip, 3.0, format!("nd('{level_name}')")), (ramped, 1.0, "vars.high.value".to_string())] {
+        g.bind(node, "gate", "fire", source);
+        holds(&g, node, blocks);
+        drive(&g, 48_000);
+        holds(&g, node, blocks);
+        g.call("node param edit", j!({ "node": hex(node), "param": "gate/fire", "mode": "constant" }));
+    }
     let why = g.refuse("node param edit", j!({ "node": hex(blip), "param": "gate/fire", "trigger": true }));
     assert!(why.contains("signal node"), "{why}");
     write_rust_node(&mount.join("nodes_signal"), "Twice.rs", "3.0");

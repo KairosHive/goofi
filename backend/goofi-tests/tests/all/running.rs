@@ -355,23 +355,25 @@ fn a_pulse_reads_true_in_one_run_and_a_param_runs_its_node_only_where_it_is_told
     fire("common/trigger");
     counts(2.0, 1.0);
 
-    // A param edit runs nothing, and `trigger` given alone moves no value: the third run is the
-    // first move of the param after it was told to run the node.
+    // A param edit runs nothing. Told to run the node, the param runs it for the move the node
+    // has not read, in whatever order the two reach the node, and for each move after.
     edit("gate/level", j!({ "value": 0.25 }));
+    assert!(g.stays(|_| probe.latest().is_some_and(|d| f32s(&d) == [2.0, 1.0])), "a param not told to runs nothing");
     edit("gate/level", j!({ "trigger": true }));
     assert_eq!(g.doc()["nodes"][hex(n)]["params"]["gate"]["level"]["trigger"], j!(true));
-    edit("gate/level", j!({ "value": 0.5 }));
     counts(3.0, 1.0);
+    edit("gate/level", j!({ "value": 0.5 }));
+    counts(4.0, 1.0);
     // A pulse told to run the node is read by the run it asks for.
     edit("gate/fire", j!({ "trigger": true }));
     fire("gate/fire");
-    counts(4.0, 2.0);
+    counts(5.0, 2.0);
     // Turned off, the record is gone and the param is a value again.
     edit("gate/level", j!({ "trigger": false }));
     assert!(g.doc()["nodes"][hex(n)]["params"]["gate"]["level"]["trigger"].is_null(), "{}", g.doc()["nodes"][hex(n)]["params"]);
     edit("gate/level", j!({ "value": 0.75 }));
     fire("gate/fire");
-    counts(5.0, 3.0);
+    counts(6.0, 3.0);
     let why = g.refuse("node param edit", j!({ "node": hex(n), "param": "gate/level", "trigger": "yes" }));
     assert!(why.contains("expected a boolean"), "{why}");
     // A value given beside the flag is the source from here on, as a value given alone is.
@@ -385,6 +387,11 @@ fn a_pulse_reads_true_in_one_run_and_a_param_runs_its_node_only_where_it_is_told
     assert_eq!(flag(&g), j!(null));
     g.call("redo", j!({}));
     assert_eq!(flag(&g), j!(true));
+    // A clear takes the flag with what the node holds, on a pulse too.
+    edit("gate/fire", j!({ "trigger": true }));
+    g.call("node baseline", j!({ "node": hex(n) }));
+    let base = g.graph().baseline(n).cloned().unwrap();
+    assert_eq!((&base["gate/level"]["trigger"], &base["gate/fire"]["trigger"]), (&j!(true), &j!(true)), "{base}");
 }
 
 #[test]

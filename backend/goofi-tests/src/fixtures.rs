@@ -52,6 +52,7 @@ pub fn register(g: &mut Graph) {
     add(g, manifest("_TestCounter", "emits its own run count", IN_ARRAY, OUT_ARRAY, NO_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestResettable", "counts up, and starts over on a pulse", &[], OUT_ARRAY, RESETTABLE_PARAMS, true), || Box::new(Counter::default()));
     add(g, manifest("_TestPulsed", "emits its run count and how many of those runs read its pulse true", &[], OUT_ARRAY, PULSED_PARAMS, false), || Box::new(Pulsed::default()));
+    add(g, manifest("_TestFed", "emits its run count and how many of those runs read a text on the input a variable feeds", IN_FED, OUT_ARRAY, &goofi_core::node::VARIABLE_FEED, false), || Box::new(Fed::default()));
     add(g, manifest("_TestRequired", "refuses to run without its input", IN_REQUIRED, OUT_ARRAY, NO_PARAMS, false), || Box::new(RequiredCounter::default()));
     add(g, manifest("_TestBus", "three inputs and three outputs, for a layout to wire by slot", IN_BUS, OUT_BUS, NO_PARAMS, false), || Box::new(Sink));
     add(g, manifest("_TestPicker", "a refreshable device list", &[], &[], PICKER_PARAMS, false), || Box::new(Picker));
@@ -68,6 +69,7 @@ pub const fn slot(name: &'static str, kind: SlotType) -> SlotDecl {
 }
 
 static IN_ARRAY: &[SlotDecl] = &[slot("input", SlotType::Array)];
+static IN_FED: &[SlotDecl] = &[slot("value", SlotType::String)];
 static IN_REQUIRED: &[SlotDecl] = &[SlotDecl { required: true, ..slot("input", SlotType::Array) }];
 pub static OUT_ARRAY: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 static NO_PARAMS: &[ParamDecl] = &[];
@@ -357,6 +359,22 @@ static PULSED_PARAMS: &[ParamDecl] = &[
     ParamDecl::new("gate", "fire", ParamSpec::Pulse),
     ParamDecl::new("gate", "level", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain }),
 ];
+
+/// The run count, and how many of those runs read a text on `value`: what a variable feeds is on
+/// the input for as long as the variable holds it, and an event for one run.
+#[derive(Default)]
+struct Fed {
+    runs: u64,
+    highs: u64,
+}
+impl Node for Fed {
+    fn process(&mut self, i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {
+        self.runs += 1;
+        self.highs += u64::from(matches!(i.get("value").map(Data::value), Some(goofi_core::Value::Str(text)) if !text.is_empty()));
+        o.set("out", Data::numbers([self.runs as f64, self.highs as f64]));
+        Ok(())
+    }
+}
 
 /// The same, but its input is REQUIRED.
 #[derive(Default)]

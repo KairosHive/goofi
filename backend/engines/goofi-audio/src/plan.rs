@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use goofi_sdk::audio::BLOCK;
 use goofi_core::SlotType;
 use goofi_runtime::{param_of, scalar_of};
-use goofi_core::node::{BindingView, GraphView, NodeManifest, NodeView, ParamSpec, Uid};
+use goofi_core::node::{BindingView, GraphView, NodeManifest, NodeView, ParamDecl, ParamSpec, Uid};
 
 use crate::Instance;
 
@@ -131,9 +131,11 @@ fn source_of(parts: Vec<(Region, u16)>, own: &[Region], len: &mut usize) -> Sour
 }
 
 /// Whether a binding is a plan edge: a bare reference to a live audio output — a same-engine
-/// stream, so the control half never sees it.
-pub(crate) fn is_edge<V>(b: &BindingView<'_>, live: &HashMap<Uid, V>) -> bool {
-    b.live && b.id.is_none() && b.vars.len() == 1 && b.vars[0].wire().is_some_and(|(p, _)| live.contains_key(&p))
+/// stream, so the control half never sees it. A pulse of `params` has none: its source is a gate
+/// the runtime reads, and the rise raises the scalar.
+pub(crate) fn is_edge<V>(b: &BindingView<'_>, params: &[ParamDecl], live: &HashMap<Uid, V>) -> bool {
+    let pulse = params.iter().any(|d| d.group == b.key.group && d.name == b.key.name && matches!(d.spec, ParamSpec::Pulse));
+    !pulse && b.live && b.id.is_none() && b.vars.len() == 1 && b.vars[0].wire().is_some_and(|(p, _)| live.contains_key(&p))
 }
 
 /// Kahn over port edges and same-engine references; a `feedback()` node reads the previous block.
@@ -161,10 +163,9 @@ pub fn compile(
         let Some(nv) = view.node(*uid) else { continue };
         for (i, d) in inst.manifest.params.iter().enumerate() {
             let bound = nv.bindings.iter().find(|b| b.key.group == d.group && b.key.name == d.name);
-            if let Some(b) = bound.filter(|b| is_edge(b, all)) {
+            if let Some(b) = bound.filter(|b| is_edge(b, inst.manifest.params, all)) {
                 refs.insert((*uid, i), b.vars[0].wire().expect("an edge"));
             } else if bound.is_some_and(|b| b.live && b.id.is_some()) && !matches!(d.spec, ParamSpec::Pulse) {
-                // A pulse's source is a gate the runtime reads: its rise raises the scalar.
                 computed.insert((*uid, i));
             }
         }

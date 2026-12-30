@@ -19,6 +19,7 @@ fn a_patch_is_built_saved_and_opened_somewhere_else_unchanged() {
     g.call("node edit", j!({ "node": hex(osc), "viewer": [{ "slot": "out", "kind": "line", "settings": { "yScale": 2 } }] }));
     g.set_param(buf, "buffer", "size", 128);
     g.link(osc, "out", buf, "input");
+    g.call("node param edit", j!({ "node": hex(osc), "param": "lfo/offset", "trigger": true }));
     g.link(buf, "out", sink, "input");
 
     g.call("variable entry add", j!({ "name": "patch.gain", "value": 2.0 }));
@@ -104,6 +105,7 @@ fn a_patch_is_built_saved_and_opened_somewhere_else_unchanged() {
     let after = other.doc();
     assert_eq!(after["nodes"], before["nodes"],
                "every node came back as it was, uid for uid — facades and ports among them");
+    assert_eq!(after["nodes"][hex(osc)]["params"]["lfo"]["offset"]["trigger"], true, "the flag that runs the node came back");
     assert_eq!(after["links"], before["links"], "and so did every wire, inner ones included");
     assert_eq!(after["variables"], before["variables"]);
     assert_eq!(f32s(&other.snapshot_array("variables/patch.pad")), f32s(&sheet), "the sheet came back whole from `variables/patch.pad.npy`");
