@@ -109,17 +109,21 @@ Release and install. The distribution, its installer and the release workflow ar
 
 - The distribution today: the runtime library and the objects of the shipped nodes are files
   of it, unsigned. It holds what goofi cannot make again, and a start writes nothing into it:
-  the environments, their bytecode and the caches are in the home's runtime, made at a start.
-  The Python packages of the node bundles come from the network at a start that a terminal
-  approves, and each start asks again until they are there; a distribution that moves, or a
-  home that is wiped, makes the environments again without those packages. A Python of an
-  environment that the user starts by hand writes its bytecode beside the distribution's
-  standard library. The program's
-  library search list names the build machine's Python install after the distribution's. No
-  licence text of a carried component is in it.
+  the Python installs and environments, their bytecode and the caches are in the home's runtime,
+  made at a start. The first start of a version fetches the two Pythons (uv's release host,
+  then GitHub) and numpy (PyPI) with the distribution's `uv`, unpinned beyond their versions
+  and with no checksum of goofi's own; a start after it needs no network. A fetched Python has
+  no signature of goofi's: the Python decision above needs the interpreters as a signed
+  component of the release again. The Python packages of the node bundles come
+  from the network at a start that a terminal approves, and each start asks again until they
+  are there; a home that is wiped makes the environments again without those packages. The
+  program's library search list names the build machine's Python install after the
+  distribution's. No licence text of a carried component is in it.
+- The Rust compiler and its standard library are most of the archive that is left. They can be
+  a fetched component too: a pinned and checked download at the first start that builds a node.
 - What the machine must have: the build machine's glibc or a newer one, and its macOS version
-  or a newer one (the numpy wheel); `libasound.so.2` on Linux; on Windows the Visual C++
-  runtime that the program imports beyond `vcruntime140`.
+  or a newer one; `libasound.so.2` on Linux; on Windows the Visual C++ runtime that the program
+  imports beyond `vcruntime140`.
 - The release job signs nothing and has run for no tag yet. Open in it: the signature, the
   Python index with a pinned lock, the component trees, the manifest. The launcher, the version
   trees, the update ops, the keyring, the kill-point tests.

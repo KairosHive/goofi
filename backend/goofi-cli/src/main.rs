@@ -369,13 +369,13 @@ fn help_main(rest: &[String]) -> i32 {
 }
 
 /// The interpreter the subprocess tier runs on: the venv the build of a checkout made, and only
-/// that one. A distribution makes its two environments here.
+/// that one. A distribution makes its two environments here, from the wheels it holds.
 fn default_subproc_python() -> Result<String, String> {
     let runtime = layout::runtime();
     // Before the first Python of this start runs, the one that makes an environment.
     std::env::set_var(goofi_supervisor::child::BYTECODE_ENV, runtime.bytecode());
     if let Some(dist) = layout::dist() {
-        python::dist_environments(&dist)?;
+        python::environments(|label, _| Ok(dist.wheels(label)))?;
     }
     let venv = runtime.python_gil();
     layout::venv_python(&venv)

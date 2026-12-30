@@ -13,7 +13,8 @@ use crate::python::{self, run, uv};
 
 /// A library of the interpreter's install that a program of the build loads from beside itself:
 /// the interpreter and, on Windows, the C runtime it carries. The build places them there, and a
-/// distribution holds them. macOS has none: the program names its library by an absolute path.
+/// distribution holds them. macOS has none in a checkout: the program names its library by an
+/// absolute path, and `goofi-dist` places it.
 pub fn interpreter_library(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     (name.ends_with(".dll") && (name.starts_with("python") || name.starts_with("vcruntime"))) || (name.starts_with("libpython") && name.contains(".so."))
@@ -68,20 +69,16 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
 /// The two environments, the wheel in each and the bundles' packages: from nothing, and again
 /// with no effect.
 fn environments() -> Result<(), String> {
-    let runtime = layout::runtime();
     progress::report("Checking uv");
     require_uv()?;
 
     progress::report("Checking goofi's Python interpreters");
-    let ft = python::ensure_venv(&runtime.python_ft(), python::PYTHON_FT)?;
-    let gil = python::ensure_venv(&runtime.python_gil(), python::PYTHON_GIL)?;
+    let made = python::environments(ensure_wheel)?;
 
     // The bundles' packages at every run, never gated on presence: uv answers a satisfied list
     // in milliseconds.
-    let dirs = layout::bundle_dirs();
-    let (shared, gil_only) = python::requirement_sets(&dirs);
-    for (label, venv, py, reqs) in [("ft", runtime.python_ft(), &ft, &shared), ("gil", runtime.python_gil(), &gil, &gil_only)] {
-        python::install_wheel(&venv, py, &ensure_wheel(label, py)?)?;
+    let (shared, gil_only) = python::requirement_sets(&layout::bundle_dirs());
+    for (label, py, reqs) in [("ft", &made[0], &shared), ("gil", &made[1], &gil_only)] {
         if !reqs.is_empty() {
             progress::report(format!("Installing the node bundles' packages into {label}"));
             python::install_packages(py, reqs)?;

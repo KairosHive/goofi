@@ -75,11 +75,13 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
   builds with `cargo`, `npm` and `uv` from PATH. A distribution is one
   directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
-  `uv`, the two Python installs, the goofi wheels, and the node bundles with the runtime library
+  `uv`, the goofi wheels, and the node bundles with the runtime library
   and the objects of their Rust nodes. It needs and runs no cargo, rustc, uv,
-  Python, node, npm or git of the machine. It holds only what goofi cannot make again, and no
-  start writes into it: what goofi makes (the Python environments, bytecode, every cache) is in
-  the home's runtime, made at a start and never at an install, and made again when it is gone.
+  Python, node, npm or git of the machine. It holds only what goofi cannot make or fetch again,
+  and no start writes into it: what goofi makes (the Python installs and environments, bytecode,
+  every cache) is in the home's runtime, made at a start and never at an install, and made again
+  when it is gone. Its `uv` fetches the two Pythons and numpy for that, so the first start of a
+  version needs the network, and a start after it needs none.
   It is a build target, not a command: `goofi-dist <dir>`, a second program of the same cargo
   build, writes the release files, which are the distribution as one archive and `version`.
   `install.sh` is the one installer and updater, the same on the three systems: it shows a plan,
@@ -136,9 +138,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
-  the runtime (what one version makes at a start: the Python environments, their bytecode and
-  the build caches; `~/.goofi/runtime` for a distribution, `target/goofi-runtime` for a
-  checkout, there with its Python installs), the session, and each
+  the runtime (what one version makes at a start: the Python installs and environments, their
+  bytecode and the build caches; `~/.goofi/runtime` for a distribution, `target/goofi-runtime`
+  for a checkout), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
   The shipped node bundles are files (`layout::bundles`), the checkout's or the distribution's:
   the program holds none.

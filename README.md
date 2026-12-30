@@ -82,11 +82,11 @@ choose other directories, or cancel. Run it again to update. It puts the program
 is on PATH), and it changes nothing else: to remove goofi, delete those two. The command is a
 shell script: on Windows, Git Bash starts it, and cmd or PowerShell start `goofi.exe` in the
 program directory. That directory holds goofi, the node bundles with their Rust nodes built,
-the Rust compiler for your nodes, uv and both Python interpreters, and goofi never writes
-into it. A start makes what it needs in your `~/.goofi` (the Python environments first,
-with no network), and makes it again if you delete it. Python packages of the node bundles
-come from the network, after you approve in the terminal; without them goofi starts, and the
-nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
+the Rust compiler for your nodes and uv, and goofi never writes into it. A start makes what
+it needs in your `~/.goofi`, and makes it again if you delete it. The first start fetches the
+two Python interpreters and numpy for that, so it needs the network; a start after it needs
+none. Python packages of the node bundles come from the network too, after you approve in the
+terminal; without them goofi starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
 goofi keeps files in two places, the program directory and your `~/.goofi`, and the open patch
 in the temporary directory.
 

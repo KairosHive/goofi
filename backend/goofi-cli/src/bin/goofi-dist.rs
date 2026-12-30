@@ -62,11 +62,12 @@ fn dist(out: &Path) -> Result<(), String> {
     copy_files(&sysroot.join("bin"), &bin, |p| p.file_stem().is_some_and(|s| s == "rustc") || p.extension().is_some_and(|x| x == "dll")).map_err(io)?;
     let compiler = |p: &PathBuf| ["librustc_driver", "libLLVM", "libstd-"].iter().any(|lib| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(lib)));
     copy_files(&sysroot.join("lib"), &dist.toolchain().join("lib"), compiler).map_err(io)?;
+    // The standard library, without the sanitizer runtimes: no node is built with one.
     let std = Path::new("lib").join("rustlib").join(host_triple()?).join("lib");
-    copy_tree(&sysroot.join(&std), &dist.toolchain().join(&std)).map_err(io)?;
+    copy_files(&sysroot.join(&std), &dist.toolchain().join(&std), |p| !p.to_string_lossy().contains("_rt.")).map_err(io)?;
     std::fs::copy(&uv, bin.join(uv.file_name().unwrap_or_default())).map_err(io)?;
 
-    progress::report("Copying the SDK crates and the Python installs");
+    progress::report("Copying the SDK crates, the node bundles and the goofi wheels");
     let built = goofi_build::runtime()?;
     std::fs::create_dir_all(dist.sdk()).and_then(|()| std::fs::write(dist.sdk().join("tag"), &built.tag)).map_err(io)?;
     for lib in &built.closure {
@@ -85,28 +86,26 @@ fn dist(out: &Path) -> Result<(), String> {
     }
     for (label, venv) in [("ft", runtime.python_ft()), ("gil", runtime.python_gil())] {
         let py = layout::venv_python(&venv).ok_or(python::REBUILD)?;
-        let named = layout::venv_prefix(&venv).ok_or(python::REBUILD)?;
-        let install = named.canonicalize().map_err(|e| format!("{}: {e}", named.display()))?;
-        let copied = dist.python().join(install.file_name().unwrap_or_default());
-        copy_tree(&install, &copied).map_err(io)?;
         // macOS links the embedded interpreter's library under the absolute name uv gave it at
-        // install, which no search path answers: the copied program is told the copied library.
+        // install, which no search path answers: the library goes beside the copied program, as
+        // the build places it on the other systems, and the program is told that name.
         if cfg!(target_os = "macos") && label == "ft" {
-            let lib = Path::new("lib").join(query(&py, "import sysconfig;print(sysconfig.get_config_var('LDLIBRARY'))").unwrap_or_default());
-            let held = Path::new("@loader_path").join(copied.strip_prefix(out).unwrap_or(&copied)).join(&lib);
+            let named = layout::venv_prefix(&venv).ok_or(python::REBUILD)?;
+            let install = named.canonicalize().map_err(|e| format!("{}: {e}", named.display()))?;
+            let file = query(&py, "import sysconfig;print(sysconfig.get_config_var('LDLIBRARY'))").unwrap_or_default();
+            let lib = Path::new("lib").join(&file);
+            std::fs::copy(install.join(&lib), out.join(&file)).map_err(io)?;
             let mut rename = Command::new("install_name_tool");
             // Either spelling of the install, once each: the tool refuses a name given twice.
             for was in std::collections::BTreeSet::from([&named, &install]) {
-                rename.arg("-change").arg(was.join(&lib)).arg(&held);
+                rename.arg("-change").arg(was.join(&lib)).arg(Path::new("@loader_path").join(&file));
             }
             run(rename.arg(out.join("goofi")), "name the distribution's interpreter library")?;
         }
-        // The wheel and what it needs, as wheels, fetched by the pip of the install itself.
+        // The goofi wheel alone: uv fetches the interpreter and what the wheel needs at a start.
         let wheel = python::wheel_in(&ensure_wheel(label, &py)?)?;
-        let base = query(&py, "import sys;print(sys._base_executable)").ok_or("the interpreter names no base")?;
-        progress::report(format!("Fetching the wheels of {label}"));
-        let mut pip = Command::new(base);
-        run(pip.args(["-m", "pip", "--isolated", "--no-cache-dir", "download", "--only-binary=:all:", "--dest"]).arg(dist.wheels(label)).arg(wheel), "fetch the wheels")?;
+        let held = dist.wheels(label);
+        std::fs::create_dir_all(&held).and_then(|()| std::fs::copy(&wheel, held.join(wheel.file_name().unwrap_or_default()))).map_err(io)?;
     }
     Ok(())
 }

@@ -152,7 +152,7 @@ main() {
     chmod +x "$bin/goofi"
     step "goofi $new is installed"
     [ "$(launched "$(command -v goofi 2> /dev/null)")" = "$root" ] && note "start it: goofi" || note "start it: $(shown "$bin/goofi")   (your PATH does not find it)"
-    note "its first start makes its Python environments in ~/.goofi"
+    note "its first start fetches Python into ~/.goofi: it needs the network"
 }
 
 main "$@"

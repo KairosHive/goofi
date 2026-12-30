@@ -121,8 +121,8 @@ pub fn runtime() -> Runtime {
     Runtime { root: std::path::absolute(&root).unwrap_or(root) }
 }
 
-/// A distribution: one directory with the program and every tool that goofi runs
-/// (`goofi-dist` writes one).
+/// A distribution: one directory with the program and what goofi cannot make or fetch again by
+/// itself (`goofi-dist` writes one).
 #[derive(Clone, Debug)]
 pub struct Dist {
     root: PathBuf,
@@ -144,12 +144,7 @@ impl Dist {
         self.root.join("sdk")
     }
 
-    /// The Python installs, each under the name uv gave it.
-    pub fn python(&self) -> PathBuf {
-        self.root.join("python")
-    }
-
-    /// The goofi wheel for interpreter `label`, and the wheels it needs.
+    /// The goofi wheel for interpreter `label`.
     pub fn wheels(&self, label: &str) -> PathBuf {
         self.root.join("wheels").join(label)
     }
@@ -189,8 +184,8 @@ pub fn dist() -> Option<Dist> {
 }
 
 /// A program goofi runs. A distribution holds `rustc` and `uv`, and those are never the
-/// machine's. It has no use for a build tool (`cargo`, `npm`), and it holds no `ffmpeg`: a video
-/// recording asks the machine.
+/// machine's; its `uv` fetches the two Pythons. It has no use for a build tool (`cargo`, `npm`),
+/// and it holds no `ffmpeg`: a video recording asks the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Cargo,
@@ -229,8 +224,8 @@ pub fn command(tool: Tool) -> std::process::Command {
     std::process::Command::new(self::tool(tool))
 }
 
-/// Everything goofi makes for itself at a start, bound to one version: the Python environments,
-/// their bytecode and the build caches. Only `cache/` outlives a version.
+/// Everything goofi makes for itself at a start, bound to one version: the Python installs and
+/// environments, their bytecode and the build caches. Only `cache/` outlives a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     root: PathBuf,
@@ -256,6 +251,11 @@ impl Runtime {
         self.versioned().join("python").join("gil")
     }
 
+    /// The Python installs that uv fetched for the two environments, each under uv's name for it.
+    pub fn python_installs(&self) -> PathBuf {
+        self.versioned().join("python").join("installs")
+    }
+
     /// The caches, each `<kind>/<entry>` (the node builds, the probe memos, the VST3 scans, the
     /// plugin caches: `session::sweep_runtime`), and the runtime library's cargo target.
     pub fn build(&self) -> PathBuf {
@@ -267,7 +267,7 @@ impl Runtime {
         self.versioned().join("pycache")
     }
 
-    /// What every version shares: the uv cache and the Python installs.
+    /// What every version shares: uv's cache of packages.
     pub fn cache(&self) -> PathBuf {
         self.root.join("cache")
     }

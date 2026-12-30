@@ -2,7 +2,8 @@
 # The gate of the release files (`goofi-dist <dir>`): `install.sh` installs them in a home of
 # its own, as a user does. Then, on a PATH whose build tools, uv, node, npm, git, pip and python
 # are decoys, and under variables that name a foreign Python and a foreign uv config, goofi
-# starts three times, builds two Rust nodes the user wrote and loads a Python node. It runs no
+# starts three times, builds two Rust nodes the user wrote and loads a Python node. Its first
+# start fetches the two Pythons and numpy into the home: the gate needs the network. It runs no
 # decoy, reads no site-packages of the user, leaves no directory of those tools in the home, and
 # keeps no cache entry that its last run did not use. It writes nothing into the distribution.
 # The installer then updates it, and it starts again with what it made in the home gone.
@@ -33,12 +34,6 @@ for tool in cargo rustc rustup cc gcc clang ld uv node npm git pip python python
     printf '#!/bin/sh\necho "$0 $*" >> "%s/decoy/ran"\nexit 1\n' "$home" > "$home/decoy/$tool"
 done
 chmod +x "$home/decoy"/*
-# What a Python that reads the site-packages of the user runs at its start: a decoy too.
-for python in "$dist"/python/*/bin/python3 "$dist"/python/*/python.exe; do
-    [ -x "$python" ] || continue
-    site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -B -c 'import site; print(site.getusersitepackages())' | tr -d '\r')
-    mkdir -p "$site" && echo "open(r'$home/decoy/ran', 'a').write('usercustomize in $site\n')" > "$site/usercustomize.py"
-done
 # Two Rust nodes and a Python node of the user.
 cp "$(dirname "$0")/../backend/goofi-tests/fixtures/plugins/example/nodes/PluginNumber.rs" "$home/.goofi/custom/"
 sed 's/PluginNumber/PluginKept/g' "$home/.goofi/custom/PluginNumber.rs" > "$home/.goofi/custom/PluginKept.rs"
@@ -78,6 +73,14 @@ memos() {
 link=$dist/goofi
 [ -e "$dist/goofi.exe" ] || { link=$home/decoy/goofi-link && ln -s "$dist/goofi" "$link"; }
 boot "$dist/goofi" && probes=$(caches probes) && echo "// changed" >> "$home/.goofi/custom/PluginNumber.rs"
+# What a Python that reads the site-packages of the user runs at its start: a decoy too, for
+# each Python that the first start fetched, and so for every start after it.
+for python in "$home"/.goofi/runtime/*/python/installs/*/bin/python3 "$home"/.goofi/runtime/*/python/installs/*/python.exe; do
+    [ -x "$python" ] || continue
+    site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -B -s -c 'import site; print(site.getusersitepackages())' | tr -d '\r')
+    mkdir -p "$site" && echo "open(r'$home/decoy/ran', 'a').write('usercustomize in $site\n')" > "$site/usercustomize.py"
+done
+[ -n "${site:-}" ] || { echo "dist: the first start left no Python in the home"; exit 1; }
 for memo in "$home"/.goofi/runtime/*/build/probes/*; do [ ! -f "$memo" ] || echo >> "$memo"; done
 if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
@@ -116,11 +119,6 @@ if [ "${lib#*"$dist"/}" = "$lib" ] && [ "$lib" != "$dist" ]; then
     echo "dist: the program loads an interpreter outside the distribution: $lib"
     exit 1
 fi
-if [ -e "$home/decoy/ran" ]; then
-    echo "dist: goofi ran a tool of the machine:"
-    cat "$home/decoy/ran"
-    exit 1
-fi
 # goofi keeps files in the distribution and in its home, `.goofi`: not where a tool has its own
 # home or cache, not in a data directory of the system, not at the names that the variables gave.
 stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local/share/goofi" -o -path "$home/.local/bin" -o -path "$home/decoy" -o -path "$home/AppData/Local/Temp" \) -prune -o \
@@ -135,12 +133,18 @@ if [ -n "$stray" ] || ! ls -d "$home"/.goofi/runtime/*/python/gil > /dev/null; t
     exit 1
 fi
 # The installer updates the goofi that is installed, here one that names an older version. And
-# what a start makes, goofi makes again: with the home's runtime gone it starts as the first time.
+# what a start makes, goofi makes again: with the home's runtime gone it starts as the first
+# time, now with the decoys of the user's site-packages in place.
 chmod -R u+w "$dist" && echo 0 > "$dist/version" && install
 rm -rf "$home/.goofi/runtime"
 if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$bin && boot goofi) || ! grep -q "Creating a Python" "$home/.goofi/boot.log" || ! grep -q "node types:.*signal:DistPython" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
     echo "dist: the installer did not update goofi, or goofi did not start again with the home's runtime gone"
+    exit 1
+fi
+if [ -e "$home/decoy/ran" ]; then
+    echo "dist: goofi ran a tool of the machine:"
+    cat "$home/decoy/ran"
     exit 1
 fi
 echo "dist: passed"

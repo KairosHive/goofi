@@ -21,17 +21,13 @@ pub(crate) const PYTHON_GIL: &str = "3.12.13";
 /// `uv` with the runtime's own cache, credentials and Python installs, before the caller's
 /// arguments: it writes nothing where a uv of the user keeps its state. The listing a dry run
 /// parses must be plain, so colour is off; the caller's config is not read, and the machine's
-/// fetch settings (the other `UV_*` variables) are. A distribution holds its Python installs,
-/// and uv fetches none.
+/// fetch settings (the other `UV_*` variables) are.
 pub fn uv<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
     let runtime = layout::runtime();
     let mut cmd = layout::command(Tool::Uv);
     cmd.args(["--color", "never", "--no-config"]).args(args).env_remove("UV_CONFIG_FILE");
     cmd.env("UV_CACHE_DIR", runtime.cache().join("uv")).env("UV_CREDENTIALS_DIR", runtime.cache().join("uv-credentials"));
-    match layout::dist() {
-        Some(dist) => cmd.env("UV_PYTHON_INSTALL_DIR", dist.python()).env("UV_PYTHON_DOWNLOADS", "never"),
-        None => cmd.env("UV_PYTHON_INSTALL_DIR", runtime.cache().join("python")),
-    };
+    cmd.env("UV_PYTHON_INSTALL_DIR", runtime.python_installs());
     // uv drives a DIFFERENT interpreter: the caller's stdlib kills it with "SRE module mismatch".
     child::EMBEDDED_ONLY.iter().fold(&mut cmd, |cmd, key| cmd.env_remove(key));
     cmd
@@ -60,7 +56,7 @@ pub fn query(py: &Path, code: &str) -> Option<String> {
 
 /// The venv at `venv` on exactly the pinned interpreter, made or remade: a pin that moved
 /// re-provisions, and a venv on another python is not this one.
-pub(crate) fn ensure_venv(venv: &Path, pin: &str) -> Result<PathBuf, String> {
+fn ensure_venv(venv: &Path, pin: &str) -> Result<PathBuf, String> {
     if let Some(py) = layout::venv_python(venv) {
         let spelled = "import sys,sysconfig;print(sys.version.split()[0]+('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))";
         if query(&py, spelled).as_deref() == Some(pin) {
@@ -80,30 +76,23 @@ fn stamp_of(venv: &Path, wheel: &Path) -> (PathBuf, String) {
     (venv.join("goofi-wheel"), made_from)
 }
 
-/// The two environments of a distribution, from the installs and the wheels beside the program,
-/// with no network: a start that finds the stamp of this distribution's wheel does nothing, and
-/// any other makes the environment again.
-pub fn dist_environments(dist: &layout::Dist) -> Result<(), String> {
+/// The two environments, free-threaded then GIL, each on its pinned interpreter and with the
+/// goofi wheel of the directory that `wheels` answers for it: from nothing, and again with no
+/// effect. The build of a checkout makes them, and the start of a distribution. uv fetches an
+/// interpreter and what the wheel needs, so the making needs the network. Answers the interpreters.
+pub fn environments(wheels: impl Fn(&str, &Path) -> Result<PathBuf, String>) -> Result<Vec<PathBuf>, String> {
     let runtime = layout::runtime();
+    let mut made = Vec::new();
     for (label, venv, pin) in [("ft", runtime.python_ft(), PYTHON_FT), ("gil", runtime.python_gil(), PYTHON_GIL)] {
-        let wheel = wheel_in(&dist.wheels(label))?;
-        let (stamp, made_from) = stamp_of(&venv, &wheel);
-        if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {
-            continue;
-        }
-        if venv.exists() {
-            std::fs::remove_dir_all(&venv).map_err(|e| format!("{}: {e}", venv.display()))?;
-        }
         let py = ensure_venv(&venv, pin)?;
-        let mut install = uv(["pip", "install", "--no-index", "--find-links"]);
-        run(install.arg(dist.wheels(label)).arg("--python").arg(&py).arg(&wheel), "install the goofi wheel")?;
-        std::fs::write(&stamp, made_from).map_err(|e| format!("{}: {e}", stamp.display()))?;
+        install_wheel(&venv, &py, &wheels(label, &py)?)?;
+        made.push(py);
     }
-    Ok(())
+    Ok(made)
 }
 
 /// Install the goofi wheel in `wheels` into the environment `venv`, unless it holds that wheel.
-pub(crate) fn install_wheel(venv: &Path, py: &Path, wheels: &Path) -> Result<(), String> {
+fn install_wheel(venv: &Path, py: &Path, wheels: &Path) -> Result<(), String> {
     let wheel = wheel_in(wheels)?;
     let (stamp, made_from) = stamp_of(venv, &wheel);
     if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {
