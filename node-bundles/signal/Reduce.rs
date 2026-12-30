@@ -1,8 +1,8 @@
 //! Reduce — a set of axes becomes one number per position on the others, so those axes and their
 //! labels go.
 
-use goofi_core::{resolve_axis, Data, SlotType};
-use goofi_signal_sdk::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_core::{axis_groups, resolve_axes, Data, SlotType};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Reduce;
@@ -47,31 +47,6 @@ fn position(v: &[f32], beats: fn(f32, f32) -> bool) -> f32 {
     best.map_or(f32::NAN, |b| b as f32)
 }
 
-/// Which of `ndim` axes `spec` names, as comma-separated numbers; empty names every axis.
-fn axes(spec: &str, ndim: usize) -> Result<Vec<bool>, String> {
-    let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return Ok(vec![true; ndim]);
-    }
-    let mut over = vec![false; ndim];
-    for part in parts {
-        let axis: i64 = part.parse().map_err(|_| format!("`axes` takes axis numbers, not `{part}`"))?;
-        over[resolve_axis(axis, ndim)?] = true;
-    }
-    Ok(over)
-}
-
-/// Each element's group — its position on the axes NOT in `over`, flattened — and the group count.
-fn groups(shape: &[usize], over: &[bool]) -> (Vec<usize>, usize) {
-    let len: usize = shape.iter().product();
-    let strides: Vec<usize> = (0..shape.len()).map(|d| shape[d + 1..].iter().product()).collect();
-    let count = (0..shape.len()).filter(|&d| !over[d]).map(|d| shape[d]).product::<usize>().max(1);
-    let of = |i: usize| {
-        (0..shape.len()).filter(|&d| !over[d]).fold(0, |key, d| key * shape[d] + (i / strides[d]) % shape[d])
-    };
-    ((0..len).map(of).collect(), count)
-}
-
 impl Node for Reduce {
     fn process(
         &mut self,
@@ -83,16 +58,16 @@ impl Node for Reduce {
         let d = inp.get("input").ok_or("`input` is required")?;
         let a = d.assert_ndims().at_least(1)?;
         let shape = a.shape();
-        let over = axes(p.str("reduce", "axes").unwrap_or("-1"), shape.len())?;
+        let over = resolve_axes(p.str("reduce", "axes").unwrap_or("-1"), shape.len(), &vec![true; shape.len()])?;
         let mode = p.str("reduce", "mode").unwrap_or("mean");
         if shape.iter().zip(&over).any(|(n, o)| *o && *n == 0) {
             return Err("cannot reduce an axis of no length".to_string().into());
         }
 
-        let (group, count) = groups(shape, &over);
+        let (group, count) = axis_groups(shape, &over);
         let mut members = vec![Vec::new(); count];
-        for (bytes, g) in a.as_bytes().chunks_exact(4).zip(&group) {
-            members[*g].push(f32::from_le_bytes(bytes.try_into().expect("four bytes")));
+        for (v, g) in a.values().zip(&group) {
+            members[*g].push(v);
         }
         let mut buf = Vec::with_capacity(count * 4);
         for lane in &mut members {
@@ -106,42 +81,26 @@ impl Node for Reduce {
             meta = meta.drop_axis(dim, shape_out.len());
             shape_out.remove(dim);
         }
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "reduce",
-        name: "mode",
-        spec: ParamSpec::Str {
-            default: "mean",
-            options: &["mean", "median", "min", "max", "argmin", "argmax", "std", "sum", "norm"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some(
             "How the values along the axis become one: an average, a spread, an extreme, where an \
              extreme lies or a total. `argmin` and `argmax` count over the collapsed axes flattened \
              in order, the first one on a tie.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reduce", "mode", ParamSpec::Str { default: "mean", options: &["mean", "median", "min", "max", "argmin", "argmax", "std", "sum", "norm"], refresh: false, })
     },
     ParamDecl {
-        group: "reduce",
-        name: "axes",
-        spec: ParamSpec::Str { default: "-1", options: &[], refresh: false },
-        expression: None,
         doc: Some(
             "The axes to collapse, as numbers separated by commas, negative from the end. `-1` is \
              time, `-2` channels, `0,1` the first two. Empty collapses the whole array to one value.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reduce", "axes", ParamSpec::Str { default: "-1", options: &[], refresh: false })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -163,4 +122,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Reduce, MANIFEST);
+goofi_sdk::signal::export!(Reduce, MANIFEST);

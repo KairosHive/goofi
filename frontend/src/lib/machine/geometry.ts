@@ -1,3 +1,5 @@
+import type { MachineView } from '$lib/crdt/graphDoc';
+
 /** A transition's course between two state boxes, in FLOW units: a straight line from centre to
  * centre cut at each border, or a loop off the right side when a state re-enters itself. The edge
  * draws it and the playhead dots fly along it, so both agree on every point. */
@@ -15,8 +17,6 @@ export interface Course {
 	length: number;
 	/** The point `s` (0..1) of the way along, by arc length, and the heading there in degrees. */
 	at(s: number): { x: number; y: number; angle: number };
-	/** The `s` of the point nearest `p`. */
-	near(p: { x: number; y: number }): number;
 }
 
 /** A loop's reach beyond its box. */
@@ -38,18 +38,6 @@ function polyline(pts: { x: number; y: number }[], d: string): Course {
 	return {
 		d,
 		length,
-		near(p) {
-			let best = { d2: Infinity, s: 0 };
-			for (let i = 1; i < pts.length; i++) {
-				const a = pts[i - 1];
-				const b = pts[i];
-				const seg = cum[i] - cum[i - 1];
-				const f = seg === 0 ? 0 : Math.min(1, Math.max(0, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (seg * seg)));
-				const d2 = (a.x + (b.x - a.x) * f - p.x) ** 2 + (a.y + (b.y - a.y) * f - p.y) ** 2;
-				if (d2 < best.d2) best = { d2, s: length === 0 ? 0 : (cum[i - 1] + seg * f) / length };
-			}
-			return best.s;
-		},
 		at(s) {
 			const want = Math.min(Math.max(s, 0), 1) * length;
 			let i = 1;
@@ -66,7 +54,6 @@ function polyline(pts: { x: number; y: number }[], d: string): Course {
 /** The course from `from` to `to`, shifted `offset` to its right so two transitions between one
  * pair of boxes run side by side; the same box twice is a loop. */
 export function course(from: Box, to: Box, offset = 0): Course {
-	if (from === to || (from.x === to.x && from.y === to.y && from.w === to.w && from.h === to.h)) return loop(from);
 	const dx = to.x + to.w / 2 - (from.x + from.w / 2);
 	const dy = to.y + to.h / 2 - (from.y + from.h / 2);
 	if (dx === 0 && dy === 0) return loop(from);
@@ -82,11 +69,21 @@ export function course(from: Box, to: Box, offset = 0): Course {
  * so the labels of a pair clear each other on a short line too. */
 export const LANE_GAP = 44;
 
-/** A transition's lane among the `n` between its pair of boxes: how far off the centre line it
- * runs, in the pair's one frame so the two directions take opposite sides. */
-export function lane(k: number, n: number, source: string, target: string): number {
-	const side = source <= target ? 1 : -1;
-	return side * (k - (n - 1) / 2) * LANE_GAP;
+/** Transition `id`'s lane among those drawn between its pair of states, either way: how far off
+ * the centre line its course runs, in the pair's one frame so the two directions take opposite
+ * sides. Its edge is drawn on it, and a playhead in flight on it flies along it; one not drawn,
+ * a `*` transition, has none. */
+export function laneOf(m: { states: MachineView['states']; transitions: Record<string, { from: string; to: string }> }, id: string): number {
+	const t = m.transitions[id];
+	if (!t) return 0;
+	const pair = (u: { from: string; to: string }): string => [u.from, u.to].sort().join('|');
+	const siblings = Object.entries(m.transitions)
+		.filter(([, u]) => u.from in m.states && u.to in m.states && pair(u) === pair(t))
+		.map(([sibling]) => sibling);
+	const k = siblings.indexOf(id);
+	if (k < 0) return 0;
+	const side = t.from <= t.to ? 1 : -1;
+	return side * (k - (siblings.length - 1) / 2) * LANE_GAP;
 }
 
 /** A loop out of the right side and back in, bulging past the box by LOOP_R. */
@@ -112,7 +109,7 @@ function loop(b: Box): Course {
  * as subpaths of the one stroke — so the line and its marks are one object to hover and select. */
 export function marked(c: Course, step = 36, margin = 24, size = 5): string {
 	let d = c.d;
-	for (let along = step; along < c.length - margin; along += step) {
+	for (let along = step; along < Math.min(c.length - margin, step * 4096); along += step) {
 		const { x, y, angle } = c.at(along / c.length);
 		const a = (angle * Math.PI) / 180;
 		const arm = (sx: number, sy: number): string => `${x + sx * Math.cos(a) - sy * Math.sin(a)} ${y + sx * Math.sin(a) + sy * Math.cos(a)}`;

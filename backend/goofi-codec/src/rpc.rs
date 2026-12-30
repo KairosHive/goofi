@@ -1,67 +1,37 @@
-//! The call a node answers across a process boundary: `[entry][now]` then a codec request, and
+//! The call a node answers across a process boundary: `[now]` then a codec request, and
 //! the response. Hosted Rust and subprocess Python children speak exactly this.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use goofi_core::node::ParamGroups;
 use goofi_core::Data;
 
 use crate::{decode_at, decode_owned, encode_into, encoded_len, packed, u16_of, u32_of, Cursor, EncodeError, Out, Segments};
 
-/// Which entry of a node a call is for: the first byte of every call frame.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Entry {
-    Setup = 0,
-    Process = 1,
-    ParamChanged = 2,
-    Refresh = 3,
-    Pulse = 4,
-    /// The node goes: the child releases what it holds, answers, and exits.
-    Stop = 5,
+/// A call frame as the child reads it: `[f64 now LE]`, then the request, which says what it asks.
+pub fn split_call(frame: &[u8]) -> Result<(f64, &[u8]), String> {
+    let (now, request) = frame.split_first_chunk::<8>().ok_or("a call with no clock")?;
+    Ok((f64::from_le_bytes(*now), request))
 }
 
-impl Entry {
-    pub fn from_u8(byte: u8) -> Option<Entry> {
-        [Entry::Setup, Entry::Process, Entry::ParamChanged, Entry::Refresh, Entry::Pulse, Entry::Stop]
-            .into_iter()
-            .find(|e| *e as u8 == byte)
-    }
+/// The request a node's last call is: the child releases what it holds, answers, and exits.
+pub const STOP: &[u8] = &[5];
+
+/// Whether `request` is the [`STOP`] one.
+pub fn is_stop(request: &[&[u8]]) -> bool {
+    request.first().and_then(|run| run.first()) == Some(&STOP[0])
 }
 
-/// A call frame's head, `[u8 entry][f64 now LE]`; the request's runs follow it.
-pub fn call_head(entry: Entry, now: f64) -> [u8; 9] {
-    let mut head = [0u8; 9];
-    head[0] = entry as u8;
-    head[1..].copy_from_slice(&now.to_le_bytes());
-    head
-}
-
-/// A call frame as the child reads it: the entry, its `now`, and the request after them.
-pub fn split_call(frame: &[u8]) -> Result<(Entry, f64, &[u8]), String> {
-    let (&byte, rest) = frame.split_first().ok_or("an empty call")?;
-    let entry = Entry::from_u8(byte).ok_or_else(|| format!("unknown entry {byte}"))?;
-    if rest.len() < 8 {
-        return Err("a call with no clock".into());
-    }
-    Ok((entry, f64::from_le_bytes(rest[..8].try_into().unwrap()), &rest[8..]))
-}
-
-/// The reply to an entry that answers nothing.
+/// The reply to a request that answers nothing.
 pub fn done() -> Vec<u8> {
     let mut out = Vec::new();
     encode_response(&[], &[], &mut out).expect("an empty response encodes");
     out
 }
 
-/// `group -> name -> Param`, spelled out because the codec has no goofi-node dep.
-pub type ParamMap = indexmap::IndexMap<String, indexmap::IndexMap<String, goofi_core::Param>>;
-
 /// The slot entries of a run request: `(slot, source, frame)`, the source empty on a single slot.
 pub type SourcedSlots = Vec<(String, String, Data)>;
-
-/// The bytes a request is: runs of copied bytes around samples handed on by reference.
-pub type Runs<'a> = Vec<Cow<'a, [u8]>>;
 
 /// One named slot's head: `[u16 name_len][name][u16 src_len][src][u32 frame_len]`.
 fn slot_head(name: &str, source: &str, frame_len: usize) -> Result<Vec<u8>, EncodeError> {
@@ -74,22 +44,6 @@ fn slot_head(name: &str, source: &str, frame_len: usize) -> Result<Vec<u8>, Enco
     Ok(out)
 }
 
-/// Append a named-slot list: `[u16 n]` then n × `[u16 name_len][name][u16 src_len][src]
-/// [u32 frame_len][GOOF frame]`; `src` is the `node.slot` a multi-slot frame came from, else empty.
-pub fn encode_slots<'a>(slots: &[(&str, &str, &'a Data)], out: &mut impl Out<'a>) -> Result<(), EncodeError> {
-    let count = u16_of("slot count", slots.len())?;
-    let mut heads = Vec::with_capacity(slots.len());
-    for (name, source, d) in slots {
-        heads.push(slot_head(name, source, encoded_len(d)?)?);
-    }
-    out.put(&count);
-    for (head, (_, _, d)) in heads.iter().zip(slots) {
-        out.put(head);
-        encode_into(d, out)?;
-    }
-    Ok(())
-}
-
 fn read_slot_head<'a>(cur: &mut Cursor<'_, 'a>) -> std::result::Result<(String, String, usize), String> {
     let nlen = cur.u16("slot name length")?;
     let name = std::str::from_utf8(cur.take(nlen, "slot name")?).map_err(|e| e.to_string())?.to_string();
@@ -99,7 +53,7 @@ fn read_slot_head<'a>(cur: &mut Cursor<'_, 'a>) -> std::result::Result<(String, 
     Ok((name, source, flen))
 }
 
-/// Decode the named-slot list written by [`encode_slots`], each frame copied out of the request.
+/// Decode the named-slot list written by [`encode_request`], each frame copied out of the request.
 fn decode_slots(cur: &mut Cursor<'_, '_>) -> std::result::Result<SourcedSlots, String> {
     let n = cur.u16("slot count")?;
     let mut out = Vec::with_capacity(n);
@@ -114,48 +68,57 @@ fn decode_slots(cur: &mut Cursor<'_, '_>) -> std::result::Result<SourcedSlots, S
 /// A decoded request. The params cross ONCE, on the setup, and then only as the one that moved:
 /// the child keeps the map, so a tick, a ⟳ and a pulse carry no params at all.
 pub enum Request {
-    Setup { params: ParamMap },
+    Setup { params: ParamGroups },
     Process { slots: SourcedSlots },
     Param { group: String, name: String, value: goofi_core::Param },
     Refresh { group: String, name: String },
     Pulse { group: String, name: String },
+    Stop,
 }
 
 /// Encode a setup request: `[3][params msgpack]` — the whole map the child seeds from.
-pub fn encode_setup_request(params: &ParamMap) -> Result<Vec<u8>, EncodeError> {
-    let mut out = vec![3u8];
-    out.extend_from_slice(&packed("params", params)?);
-    Ok(out)
+pub fn encode_setup_request(params: &ParamGroups) -> Result<Vec<u8>, EncodeError> {
+    tagged(3, "params", params)
 }
 
-/// Encode a tick request: `[0][slots]`, each slot with its source.
-pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)]) -> Result<Runs<'a>, EncodeError> {
+/// Encode a tick request: `[0][u16 n]` then n × `[u16 name_len][name][u16 src_len][src]
+/// [u32 frame_len][GOOF frame]`; `src` is the `node.slot` a multi-slot frame came from, else empty.
+/// The request is runs of copied bytes around samples handed on by reference.
+pub fn encode_request<'a>(slots: &[(&str, &str, &'a Data)]) -> Result<Vec<Cow<'a, [u8]>>, EncodeError> {
+    let count = u16_of("slot count", slots.len())?;
+    let mut heads = Vec::with_capacity(slots.len());
+    for (name, source, d) in slots {
+        heads.push(slot_head(name, source, encoded_len(d)?)?);
+    }
     let mut out = Segments::default();
     out.put(&[0u8]);
-    encode_slots(slots, &mut out)?;
+    out.put(&count);
+    for (head, (_, _, d)) in heads.iter().zip(slots) {
+        out.put(head);
+        encode_into(d, &mut out)?;
+    }
     Ok(out.finish())
 }
 
 /// Encode one moved param: `[4][(group, name, Param) msgpack]`.
 pub fn encode_param_request(group: &str, name: &str, value: &goofi_core::Param) -> Result<Vec<u8>, EncodeError> {
-    let mut out = vec![4u8];
-    out.extend_from_slice(&packed("param", &(group, name, value))?);
-    Ok(out)
+    tagged(4, "param", &(group, name, value))
 }
 
 /// Encode a refresh request: `[1][(group, name) msgpack]`.
 pub fn encode_refresh_request(group: &str, name: &str) -> Result<Vec<u8>, EncodeError> {
-    encode_keyed_request(1, group, name)
+    tagged(1, "param key", &(group, name))
 }
 
 /// Encode a pulse request: `[2][(group, name) msgpack]`.
 pub fn encode_pulse_request(group: &str, name: &str) -> Result<Vec<u8>, EncodeError> {
-    encode_keyed_request(2, group, name)
+    tagged(2, "param key", &(group, name))
 }
 
-fn encode_keyed_request(tag: u8, group: &str, name: &str) -> Result<Vec<u8>, EncodeError> {
+/// `[tag][value msgpack]`.
+fn tagged<T: serde::Serialize + ?Sized>(tag: u8, what: &str, value: &T) -> Result<Vec<u8>, EncodeError> {
     let mut out = vec![tag];
-    out.extend_from_slice(&packed("param key", &(group, name))?);
+    out.extend_from_slice(&packed(what, value)?);
     Ok(out)
 }
 
@@ -181,6 +144,7 @@ pub fn decode_request(segments: &[&[u8]]) -> std::result::Result<Request, String
             let (group, name, value) = rmp_serde::from_slice(cur.rest()?).map_err(|e| e.to_string())?;
             Ok(Request::Param { group, name, value })
         }
+        5 => Ok(Request::Stop),
         other => Err(format!("unknown request tag {other}")),
     }
 }
@@ -246,9 +210,7 @@ pub fn encode_error_response(msg: &str) -> Vec<u8> {
 
 /// Encode a refresh response: `[2][Option<Vec<String>> msgpack]`.
 pub fn encode_options_response(options: &Option<Vec<String>>) -> Result<Vec<u8>, EncodeError> {
-    let mut out = vec![2u8];
-    out.extend_from_slice(&packed("options", options)?);
-    Ok(out)
+    tagged(2, "options", options)
 }
 
 /// Decode a response, which the outputs then keep: each frame is a view of the reply it came in.

@@ -42,7 +42,7 @@ export default function (plugin) {
 	<div class="failure" role="alert" hidden></div>
 	<div class="stats" hidden></div>
 	<div class="path" data-testid="latency-csv" hidden></div>
-	<p class="hint">Drag the node the tick starts at onto the source row and the node it ends at onto the target row, then start. Each tick of the target writes one line: the patch time it ran, the latest source tick before it, and the milliseconds between.</p>
+	<p class="hint">Drag the node the tick starts at onto the source row and the node it ends at onto the target row, then start. Each frame of the target writes one line: when it left the target, the source frame it was made from, the milliseconds between, and the wait and the run of each hop.</p>
 </div>`;
 			const dot = root.querySelector('.dot');
 			const status = root.querySelector('.status');

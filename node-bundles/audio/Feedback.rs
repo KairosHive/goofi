@@ -1,5 +1,5 @@
-use goofi_audio_sdk::goofi_core::SlotType;
-use goofi_audio_sdk::{AudioNode, Block, Manifest, OutputDecl, SlotDecl, Tag};
+use goofi_sdk::audio::goofi_core::SlotType;
+use goofi_sdk::audio::{AudioNode, Block, Manifest, OutputDecl, SlotDecl, Tag};
 
 static INS: &[SlotDecl] =
     &[SlotDecl { name: "input", kind: SlotType::Audio, trigger_process: false, multi: false, required: false }];
@@ -18,14 +18,9 @@ static MANIFEST: Manifest = Manifest {
 struct Feedback;
 
 impl AudioNode for Feedback {
-    fn prepare(&mut self, _rate: f64) {}
 
     fn process(&mut self, b: &mut Block<'_>) {
-        let input = &b.ins[0];
-        let out = &mut b.outs[0];
-        for c in 0..out.channels() as usize {
-            out.chan_mut(c).copy_from_slice(input.chan(c));
-        }
+        b.pass();
     }
 
     fn feedback(&self) -> bool {
@@ -33,4 +28,4 @@ impl AudioNode for Feedback {
     }
 }
 
-goofi_audio_sdk::export!(Feedback, MANIFEST);
+goofi_sdk::audio::export!(Feedback, MANIFEST);

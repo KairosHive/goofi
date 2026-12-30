@@ -1,10 +1,10 @@
 /** One drawing per viewer of an array kind, in the data worker: its plots on the host's surface, and
  * what the feed shows in the DOM for it (corner labels, placed text, a message, the hover). */
 import type { ArrayData, DataFrame } from '$lib/codec/decode';
-import type { ImagePlot, LinePlot, Plot, Surface } from 'plotluck';
+import type { ImagePlot, LinePlot, Plot, Surface } from '$lib/plotluck';
 import { axisNames, imageProbe, lineProbe, trajectoryProbe, type Drag, type Probe } from './hover';
 import { formatTick } from './format';
-import { makeLUTCache } from './colormaps';
+import { makeLUT } from './colormaps';
 import { lineData, pushImage } from './plotFeed';
 import type { SettingsMap } from './module';
 import type { ViewSummary } from './viewMeta';
@@ -23,7 +23,6 @@ export interface PlacedText {
 	y: number;
 	angle: number;
 	align: 'left' | 'right';
-	color?: string;
 }
 
 /** What the feed shows in the DOM for a drawing, as the worker last reported it. */
@@ -39,31 +38,15 @@ export interface DrawnState {
 	drag: boolean;
 }
 
-export interface Drawing {
-	readonly plots: Plot[];
-	setBackground(hex: string): void;
-	place(x: number, y: number, w: number, h: number, z: number): void;
-	/** Draw `frame` under `settings`; what follows reads off what was drawn. */
-	push(frame: DataFrame, settings: SettingsMap, box: DrawBox): void;
-	/** Drop the picture: the background alone until the next push. */
-	clear(): void;
-	remove(): void;
-	readonly probe: Probe | null;
-	readonly drag: Drag | null;
-	/** The corner labels: top-left, bottom-left, bottom-right; '' leaves a corner empty. */
-	readonly labels: string[];
-	readonly texts: PlacedText[];
-	/** What the picture could not show, in its place. */
-	readonly message: string | null;
-}
-
 /** The shared part: rect, order and background over every plot, and empty DOM state. */
-export abstract class Base implements Drawing {
+export abstract class Drawing {
 	abstract readonly plots: Plot[];
 	probe: Probe | null = null;
 	drag: Drag | null = null;
+	/** The corner labels: top-left, bottom-left, bottom-right; '' leaves a corner empty. */
 	labels: string[] = [];
 	texts: PlacedText[] = [];
+	/** What the picture could not show, in its place. */
 	message: string | null = null;
 	setBackground(hex: string): void {
 		for (const p of this.plots) p.setBackground(hex);
@@ -75,7 +58,9 @@ export abstract class Base implements Drawing {
 			p.setOrder(z + i / this.plots.length);
 		});
 	}
+	/** Draw `frame` under `settings`; what follows reads off what was drawn. */
 	abstract push(frame: DataFrame, settings: SettingsMap, box: DrawBox): void;
+	/** Drop the picture: the background alone until the next push. */
 	clear(): void {
 		for (const p of this.plots) p.clear();
 		this.probe = null;
@@ -89,7 +74,7 @@ export abstract class Base implements Drawing {
 	}
 }
 
-export class LineDrawing extends Base {
+export class LineDrawing extends Drawing {
 	readonly plots: [LinePlot];
 	private applied: SettingsMap | null = null;
 	constructor(surface: Surface) {
@@ -135,7 +120,7 @@ const MAX_PAIRS = 64;
 /** Past this many points the dots along a path would hide it. */
 const MAX_DOTTED = 800;
 
-export class TrajectoryDrawing extends Base {
+export class TrajectoryDrawing extends Drawing {
 	readonly plots: [LinePlot];
 	private applied: SettingsMap | null = null;
 	private dotted = false;
@@ -183,9 +168,8 @@ export class TrajectoryDrawing extends Base {
 	}
 }
 
-export class ImageDrawing extends Base {
+export class ImageDrawing extends Drawing {
 	readonly plots: [ImagePlot];
-	private readonly lutFor = makeLUTCache();
 	private applied: SettingsMap | null = null;
 	constructor(surface: Surface) {
 		super();
@@ -194,7 +178,7 @@ export class ImageDrawing extends Base {
 	push(f: DataFrame, s: SettingsMap): void {
 		const p = this.plots[0];
 		if (s !== this.applied) {
-			p.setSettings({ lut: this.lutFor(String(s.colormap ?? 'gray')), stretch: s.stretch === true });
+			p.setSettings({ lut: makeLUT(String(s.colormap ?? 'gray')), stretch: s.stretch === true });
 			this.applied = s;
 		}
 		pushImage(p, f, s);

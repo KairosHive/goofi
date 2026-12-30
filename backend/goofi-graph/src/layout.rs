@@ -19,18 +19,15 @@ pub enum Contents {
 }
 
 /// The panel type a fresh tab starts with, and the placeholder a split births (which is what keeps
-/// a split from assuming content). Both mirror `model.ts`.
+/// a split from assuming content). Both are generated into the frontend's `vocab.ts`.
 pub const DEFAULT_PANEL_TYPE: &str = "node-editor";
 pub const EMPTY_PANEL_TYPE: &str = "empty";
-/// The first tab's name. Numbered from 1, like every one the client claims after it.
-const DEFAULT_TAB_NAME: &str = "Tab 1";
 
-/// Smallest share a split may hand a child, so a panel can always be grabbed again (`MIN_FRACTION`).
+/// Smallest share a split may hand a child, so a panel can always be grabbed again.
 const MIN_FRACTION: f64 = 0.05;
 
 
-/// A newcomer's share of the slot it is taking over, clamped so neither side becomes ungrabbable —
-/// `insertNodeAtPanel`'s `Math.max(0.05, Math.min(0.95, fraction))`.
+/// A newcomer's share of the slot it is taking over, clamped so neither side becomes ungrabbable.
 fn fraction(ratio: f64) -> Result<f64, String> {
     if !ratio.is_finite() {
         return Err("ratio must be a number between 0 and 1".into());
@@ -57,9 +54,9 @@ impl Axis {
 }
 
 /// Which SIDE of a target a newcomer lands on — the op vocabulary, and the one place it becomes an
-/// axis and a half of the seam. An axis says which way a split runs, never which of its two halves
-/// the newcomer takes, so naming both took two arguments that could disagree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// axis and a half of the seam.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Left,
     Right,
@@ -67,31 +64,8 @@ pub enum Side {
     Bottom,
 }
 
-impl Side {
-    pub fn parse(s: &str) -> Option<Side> {
-        match s {
-            "left" => Some(Side::Left),
-            "right" => Some(Side::Right),
-            "top" => Some(Side::Top),
-            "bottom" => Some(Side::Bottom),
-            _ => None,
-        }
-    }
-    /// The axis a split along this side runs on.
-    pub fn axis(self) -> Axis {
-        match self {
-            Side::Left | Side::Right => Axis::Row,
-            Side::Top | Side::Bottom => Axis::Column,
-        }
-    }
-    /// Whether the newcomer takes the half BEFORE the target on that axis.
-    pub fn before(self) -> bool {
-        matches!(self, Side::Left | Side::Top)
-    }
-}
-
 /// One tab: a labelled root of the arrangement. Its POSITION in [`Layout::tabs`] is its position in
-/// the strip — there is no `order` field to keep in step with it.
+/// the strip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub id: Id,
@@ -183,20 +157,7 @@ impl Default for Layout {
     /// The arrangement a fresh patch opens with: one tab holding one node-editor panel. Also the
     /// fallback a corrupt stored arrangement lands on.
     fn default() -> Layout {
-        let mut l = Layout { tabs: Vec::new(), seq: 0 };
-        let tab = l.mint("tab");
-        let panel = l.mint("panel");
-        l.tabs.push(Tab {
-            id: tab,
-            name: DEFAULT_TAB_NAME.into(),
-            root: Node::Panel {
-                id: panel,
-                size: 1.0,
-                panel_type: DEFAULT_PANEL_TYPE.into(),
-                state: Value::Null,
-            },
-        });
-        l
+        Layout { tabs: Vec::new(), seq: 0 }.add_tab(None, None, None).expect("an empty strip takes a tab").0
     }
 }
 
@@ -206,14 +167,6 @@ impl Layout {
     fn mint(&mut self, prefix: &str) -> Id {
         self.seq += 1;
         format!("{prefix}-{}", self.seq)
-    }
-
-    /// Raise the counter past an id being ADMITTED rather than minted — a revive putting dead ids
-    /// back, or a stored arrangement being read. Every id this arrangement held stays spent.
-    fn spend(&mut self, id: &str) {
-        if let Some(n) = id.rsplit_once('-').and_then(|(_, n)| n.parse::<u64>().ok()) {
-            self.seq = self.seq.max(n);
-        }
     }
 
     /// The tabs, in strip order.
@@ -230,14 +183,7 @@ impl Layout {
     /// The first `Tab n` no tab is wearing. A LABEL is not unique — this only keeps a fresh tab
     /// from arriving under a name already on screen.
     fn free_name(&self) -> String {
-        goofi_core::fresh_name("Tab ", 1, |n| self.tab_named(n).is_some())
-    }
-
-    /// The FIRST tab wearing this label. Two may: a name is not addressing, and the uniqueness it
-    /// used to carry was enforceable only on the way in — a rename's inverse must not refuse, so a
-    /// peer taking the freed name left an arrangement the loader would not open.
-    fn tab_named(&self, name: &str) -> Option<Id> {
-        self.tabs.iter().find(|t| t.name == name).map(|t| t.id.clone())
+        goofi_core::fresh_name("Tab ", 1, |n| self.tabs.iter().any(|t| t.name == n))
     }
 
     pub fn name_of(&self, tab: &str) -> Option<&str> {
@@ -322,15 +268,6 @@ impl Layout {
         self.tabs.iter().flat_map(|t| t.root.walk())
     }
 
-    /// Every id the arrangement holds, its tabs' included.
-    fn ids(&self) -> Vec<Id> {
-        self.tabs
-            .iter()
-            .map(|t| t.id.clone())
-            .chain(self.nodes().map(|n| n.id().to_string()))
-            .collect()
-    }
-
     /// `root` and every descendant. `root` may name a tab, in which case the tab's id leads and its
     /// tree follows.
     fn subtree(&self, root: &str) -> Vec<Id> {
@@ -343,14 +280,6 @@ impl Layout {
                 .map(|n| n.walk().into_iter().map(|x| x.id().to_string()).collect())
                 .unwrap_or_default(),
         }
-    }
-
-    /// Adopt a planned arrangement. A structural plan is the whole next tree, so there is nothing
-    /// to merge and nothing that can half-land; the id counter only ever goes up.
-    pub fn apply(&mut self, next: Layout) {
-        let seq = self.seq.max(next.seq);
-        *self = next;
-        self.seq = seq;
     }
 
     /// Scale a split's children so their sizes sum to 1.
@@ -394,26 +323,25 @@ impl Layout {
     }
 
     /// Put `node` under the split at `parent` at `index`. The newcomer takes an EQUAL share (the
-    /// average of what is there) and the siblings keep their relative proportions.
-    fn attach(&mut self, mut node: Node, parent: &str, index: usize) -> Result<(), String> {
-        let Some(target) = self.node_mut(parent) else {
-            return Err(format!("no such layout entry `{parent}`"));
-        };
-        let Node::Split { children, .. } = target else {
-            return Err(format!(
-                "`{parent}` is a {} — a subtree moves into a split (split a panel first)",
-                target.kind()
-            ));
-        };
+    /// average of what is there) and the siblings keep their relative proportions. The caller has
+    /// checked that `parent` is a split, and a detach elsewhere keeps it one.
+    fn attach(&mut self, mut node: Node, parent: &str, index: usize) {
+        let target = self.node_mut(parent).expect("checked by the caller");
+        let Node::Split { children, .. } = target else { unreachable!("checked by the caller") };
         node.set_size(if children.is_empty() { 1.0 } else { 1.0 / children.len() as f64 });
         children.insert(index.min(children.len()), node);
         Layout::normalize(target);
-        Ok(())
     }
 
-    /// Put `node` beside `target` along `axis` — the ONE place split-or-wrap lives. `node`'s `size`
-    /// is READ as the share it asks for; `wrap` names the id a minted wrapper takes if still free.
-    fn insert_at(&mut self, mut node: Node, target: &str, axis: Axis, before: bool, wrap: Option<&str>) {
+    /// Put `node` on `side` of `target` — the ONE place split-or-wrap lives. `node`'s `size` is READ
+    /// as the share it asks for.
+    fn insert_at(&mut self, mut node: Node, target: &str, side: Side) {
+        let (axis, before) = match side {
+            Side::Left => (Axis::Row, true),
+            Side::Right => (Axis::Row, false),
+            Side::Top => (Axis::Column, true),
+            Side::Bottom => (Axis::Column, false),
+        };
         let Some((tab, at)) = self.path_of(target) else { return };
         let f = node.size();
         if let Some((&mine, up)) = at.split_last() {
@@ -428,18 +356,10 @@ impl Layout {
                 return;
             }
         }
-        let free = wrap.filter(|w| self.node(w).is_none() && self.tab_index(w).is_none());
-        let id = match free {
-            Some(w) => w.to_string(),
-            None => self.mint("split"),
-        };
+        let id = self.mint("split");
         let p = (tab, at);
         let slot = self.at(&p).size();
-        let held = std::mem::replace(
-            self.at_mut(&p),
-            Node::Panel { id: String::new(), size: 0.0, panel_type: String::new(), state: Value::Null },
-        );
-        let mut kept = held;
+        let mut kept = self.at(&p).clone();
         kept.set_size(1.0 - f);
         node.set_size(f);
         let children = if before { vec![node, kept] } else { vec![kept, node] };
@@ -528,11 +448,11 @@ impl Layout {
         }
         let f = fraction(ratio)?;
         let mut next = self.clone();
-        // Lifted first, exactly as `_takeNode` runs before `insertNodeAtPanel`: closing up behind
-        // the source can promote a sibling into the slot the newcomer is about to share.
+        // Lifted first: closing up behind the source can promote a sibling into the slot the
+        // newcomer is about to share.
         let mut moved = next.take(subtree)?;
         moved.set_size(f);
-        next.insert_at(moved, target, side.axis(), side.before(), None);
+        next.insert_at(moved, target, side);
         Ok(next)
     }
 
@@ -650,7 +570,7 @@ impl Layout {
             panel_type: EMPTY_PANEL_TYPE.into(),
             state: Value::Null,
         };
-        next.insert_at(born, panel, side.axis(), side.before(), None);
+        next.insert_at(born, panel, side);
         Ok((next, fresh))
     }
 
@@ -766,7 +686,7 @@ impl Layout {
             children.insert(order_index.min(children.len()), moved);
         } else {
             let moved = next.detach(root)?;
-            next.attach(moved, new_parent, order_index)?;
+            next.attach(moved, new_parent, order_index);
         }
         Ok(next)
     }
@@ -781,9 +701,8 @@ impl Layout {
         Ok(next)
     }
 
-    /// The arrangement as plain JSON — the types' own `Serialize`, so there is no second
-    /// description of the wire. `tabs` is an ARRAY whose order IS the strip order, so a merge-patch
-    /// delta re-sends every tab.
+    /// The arrangement as plain JSON — the types' own `Serialize`. `tabs` is an ARRAY whose order
+    /// IS the strip order, so a merge-patch delta re-sends every tab.
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).unwrap_or_else(|_| Value::Object(Default::default()))
     }
@@ -794,14 +713,16 @@ impl Layout {
         let mut l: Layout = serde_json::from_value(v.clone()).map_err(|e| format!("arrangement: {e}"))?;
         l.validate()?;
         // Every id a stored arrangement carries is SPENT, so a reopened patch never mints one twice.
-        for id in l.ids() {
-            l.spend(&id);
+        let ids = l.tabs.iter().map(|t| t.id.as_str()).chain(l.nodes().map(Node::id));
+        l.seq = ids.filter_map(|id| id.rsplit_once('-')?.1.parse::<u64>().ok()).fold(l.seq, u64::max);
+        if l.seq == u64::MAX {
+            return Err("arrangement: its id counter cannot count on".to_string());
         }
         Ok(l)
     }
 
     /// What a TREE can still get wrong. A duplicate id is the one class a tree admits and a keyed
-    /// map could not; the shapes flattening allowed have no spelling here at all.
+    /// map could not.
     fn validate(&self) -> Result<(), String> {
         if self.tabs.is_empty() {
             return Err("arrangement: no tabs".into());

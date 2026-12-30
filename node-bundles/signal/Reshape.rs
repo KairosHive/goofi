@@ -2,7 +2,7 @@
 //! labels with it; a re-cut cannot, because the entries it makes are not the entries it was given.
 
 use goofi_core::{Axes, Data, Meta, SlotType};
-use goofi_signal_sdk::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Reshape;
@@ -114,37 +114,25 @@ impl Node for Reshape {
             // A re-cut makes entries the input never had, so no label and no rate survives it.
             meta = Meta::new();
         }
-        out.set("out", Data::array_f32(cut, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(cut, buf, meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "reshape",
-        name: "axes",
-        spec: ParamSpec::Str { default: "", options: &[], refresh: false },
-        expression: None,
         doc: Some(
             "The new order of the axes, as their old numbers separated by commas: `1,0` swaps the \
              two axes of a grid. Empty keeps the order.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reshape", "axes", ParamSpec::Str { default: "", options: &[], refresh: false })
     },
     ParamDecl {
-        group: "reshape",
-        name: "shape",
-        spec: ParamSpec::Str { default: "", options: &[], refresh: false },
-        expression: None,
         doc: Some(
             "The shape to re-cut the entries into, separated by commas, with one -1 for the length \
              to work out. Empty keeps the shape.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reshape", "shape", ParamSpec::Str { default: "", options: &[], refresh: false })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -165,4 +153,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Reshape, MANIFEST);
+goofi_sdk::signal::export!(Reshape, MANIFEST);

@@ -70,6 +70,9 @@ struct Contributions {
     ops: Vec<Operation>,
     pre_op: Vec<String>,
     post_op: Vec<String>,
+    /// Whether the package has an `on_state` hook: it is told what the patch keeps for it.
+    #[serde(default)]
+    state: bool,
 }
 
 struct Package {
@@ -100,6 +103,9 @@ struct Service {
     pending: Pending,
     sequence: AtomicU64,
     output: Mutex<Option<BufReader<std::process::ChildStdout>>>,
+    /// The states the patch settled on for this plugin, in order, for the thread that tells it.
+    states: Mutex<Option<mpsc::Sender<Value>>>,
+    settled: Mutex<Option<mpsc::Receiver<Value>>>,
     /// Its stdin writer, its stdout reader and every call thread: joined once the child is stopped.
     scope: goofi_supervisor::scope::Scope,
 }
@@ -140,7 +146,7 @@ fn log(id: &str, message: &str) {
     );
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 80
         && id
@@ -152,9 +158,10 @@ impl Service {
     fn spawn(
         python: &Path,
         sdk: &Path,
+        id: &str,
+        dir: &Path,
         config: Value,
     ) -> Result<(Arc<Self>, Contributions), String> {
-        let id = config["id"].as_str().unwrap_or_default().to_string();
         // stdout is the protocol channel; what the plugin says on stderr is its log.
         let mut child = goofi_supervisor::child::run(
             format!("plugin {id}"),
@@ -162,11 +169,7 @@ impl Service {
                 .args(["-u", "-m", "goofi_plugin"])
                 .arg(config.to_string())
                 .env("PYTHONPATH", sdk)
-                .current_dir(
-                    config["package_dir"]
-                        .as_str()
-                        .ok_or("missing package path")?,
-                ),
+                .current_dir(dir),
         )
         .source(goofi_supervisor::log::Source::component(&format!("plugin:{id}")))
         .stdin_piped()
@@ -175,8 +178,7 @@ impl Service {
         .map_err(|e| format!("start Python: {e}"))?;
         let input = child.stdin.take().ok_or("missing Python stdin")?;
         let output = child.stdout.take().ok_or("missing Python stdout")?;
-        let (tx, rx) = mpsc::channel();
-        let handshake_worker = goofi_supervisor::worker::spawn("goofi-plugin-handshake", move || {
+        let handshake = goofi_supervisor::worker::spawn("goofi-plugin-handshake", move || {
             let mut reader = BufReader::new(output);
             let mut line = String::new();
             let result = reader
@@ -190,18 +192,17 @@ impl Service {
                     serde_json::from_value::<Contributions>(v["ready"].clone())
                         .map_err(|e| e.to_string())
                 });
-            let _ = tx.send((reader, result));
-        });
-        let handshake = rx.recv_timeout(TIMEOUT);
-        if let Ok(worker) = handshake_worker {
-            let _ = worker.join_within(Duration::from_secs(1));
-        }
+            (reader, result)
+        })
+        .ok()
+        .and_then(|worker| worker.join_within(TIMEOUT))
+        .and_then(Result::ok);
         let (reader, contributions) = match handshake {
-            Ok((reader, Ok(contributions))) => (reader, contributions),
+            Some((reader, Ok(contributions))) => (reader, contributions),
             other => {
                 child.stop(Duration::ZERO);
                 return Err(match other {
-                    Ok((_, Err(e))) => e,
+                    Some((_, Err(e))) => e,
                     _ => "plugin startup timed out".into(),
                 });
             }
@@ -209,12 +210,15 @@ impl Service {
         let pending: Pending = Arc::default();
         let replies = pending.clone();
         let (sender, messages) = mpsc::channel::<Value>();
+        let (states, settled) = mpsc::channel::<Value>();
         let service = Arc::new(Self {
             input: Mutex::new(Some(sender)),
             child: Mutex::new(child),
             pending,
             sequence: AtomicU64::new(1),
             output: Mutex::new(Some(reader)),
+            states: Mutex::new(Some(states)),
+            settled: Mutex::new(Some(settled)),
             scope: goofi_supervisor::scope::Scope::default(),
         });
         // Pipe writes can block. Keep them off request threads so the deadline can kill a
@@ -252,6 +256,17 @@ impl Service {
         else {
             return;
         };
+        // A settle only queues a state: the hook runs off the graph lock, one state after another.
+        if let Some(settled) = self.settled.lock().take() {
+            let (service, id) = (self.clone(), plugin_id.clone());
+            self.scope.spawn("goofi-plugin-state", move || {
+                for state in settled {
+                    if let Err(error) = service.request("state", json!({"state": state}), &id) {
+                        log(&id, &format!("on_state: {error}"));
+                    }
+                }
+            });
+        }
         let pending = self.pending.clone();
         let service = self.clone();
         self.scope.spawn("goofi-plugin-stdout", move || {
@@ -303,6 +318,7 @@ impl Service {
             // The service is dead from here: close its input, fail what waits, and leave the
             // join to `kill`, which this thread must not call on itself.
             service.input.lock().take();
+            service.states.lock().take();
             for (_, tx) in pending
                 .lock()
                 .drain()
@@ -354,6 +370,7 @@ impl Service {
     /// its data gets to; a service that stopped answering gets no longer than that.
     fn kill(&self) {
         self.input.lock().take();
+        self.states.lock().take();
         self.child
             .lock()
             .stop(Duration::from_secs(2));
@@ -375,8 +392,7 @@ fn run(command: &mut Command) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{} failed ({}):\n{}{}",
-            command.get_program().to_string_lossy(),
+            "{tool} failed ({}):\n{}{}",
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -387,27 +403,14 @@ fn run(command: &mut Command) -> Result<(), String> {
 impl Plugins {
     /// Discover and prepare packages before the initial node scan.
     pub fn load(state: &mut AppState, home: &Path, python: &Path) -> Result<(), String> {
-        if state.mode.withholds(goofi_init::demo::Module::Plugins) {
-            return Ok(());
-        }
         let home = std::path::absolute(home).map_err(|e| e.to_string())?;
         let home = home.as_path();
-        if !state.plugins.packages.is_empty() {
-            return Err("plugins are already loaded; restart to change packages".into());
-        }
         let sdk = goofi_supervisor::layout::runtime()
             .build()
             .join("plugin-sdk")
             .join(goofi_build::digest([SDK.as_bytes(), MAIN.as_bytes()]));
-        std::fs::create_dir_all(sdk.join("goofi_plugin")).map_err(|e| e.to_string())?;
         for (name, source) in [("__init__.py", SDK), ("__main__.py", MAIN)] {
-            let destination = sdk.join("goofi_plugin").join(name);
-            if !destination.is_file() {
-                let temporary = destination.with_extension(format!("{}.tmp", goofi_supervisor::session::tag()));
-                std::fs::write(&temporary, source)
-                    .and_then(|()| std::fs::rename(temporary, destination))
-                    .map_err(|e| e.to_string())?;
-            }
+            goofi_build::place(&sdk.join("goofi_plugin").join(name), source.as_bytes()).map_err(|e| e.to_string())?;
         }
         let root = home.join("plugins");
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -515,7 +518,21 @@ impl Plugins {
                 }
             }
         }
+        // A patch opened before the services started: each is told what it holds for them.
+        let states = state.graph.lock().plugin_states().clone();
+        if !states.is_empty() {
+            state.plugins.follow(&states);
+        }
         Ok(())
+    }
+
+    /// Tell each service with an `on_state` hook what the settled patch keeps for it.
+    pub fn follow(&self, states: &BTreeMap<String, Value>) {
+        for package in self.packages.iter().filter(|p| p.contributions.state) {
+            if let Some(sender) = package.service.as_ref().and_then(|s| s.states.lock().clone()) {
+                let _ = sender.send(states.get(&package.manifest.id).cloned().unwrap_or(Value::Null));
+            }
+        }
     }
 
     /// Every plugin's op rows, built once at load.
@@ -672,11 +689,7 @@ impl Package {
                 ));
                 let prepared = || -> Result<(), String> {
                     for (relative, bytes) in &sources {
-                        let destination = work.join(relative);
-                        if let Some(parent) = destination.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                        }
-                        std::fs::write(destination, bytes).map_err(|e| e.to_string())?;
+                        goofi_build::place(&work.join(relative), bytes).map_err(|e| e.to_string())?;
                     }
                     let frontend = work.join("frontend");
                     let out = work.join("output");
@@ -733,16 +746,12 @@ impl Package {
                 .arg(python)
                 .env("UV_PROJECT_ENVIRONMENT", &env)
                 .current_dir(&self.root))?;
-            env.join(if cfg!(windows) {
-                "Scripts/python.exe"
-            } else {
-                "bin/python"
-            })
+            goofi_supervisor::layout::venv_python(&env).ok_or("uv sync made no interpreter")?
         } else {
             python.to_path_buf()
         };
         let config = json!({"id": self.manifest.id, "package_dir": self.root, "data_dir": data, "cache_dir": cache});
-        let (service, mut contributions) = Service::spawn(&interpreter, sdk, config)?;
+        let (service, mut contributions) = Service::spawn(&interpreter, sdk, &self.manifest.id, &self.root, config)?;
         for operation in &mut contributions.ops {
             if !operation.name.split(' ').all(valid_id)
                 || !["read", "effect"].contains(&operation.kind.as_str())

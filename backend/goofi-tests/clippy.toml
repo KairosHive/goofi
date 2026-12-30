@@ -1,0 +1,1 @@
+# A test starts threads and runtimes of its own: the rule of the root `clippy.toml` is not applied.

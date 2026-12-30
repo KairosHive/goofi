@@ -1,13 +1,13 @@
 /** Data-plane Web Worker: one WebSocket per (node, slot), each frame decoded on arrival and drawn
  * here; a frame goes to the main thread only where a reader there asked for it. */
 import { decodeData, decodeStamps, isArrayFrame, type DataFrame } from '$lib/codec/decode';
-import { createRenderer, type Renderer, type Surface } from 'plotluck';
+import { createRenderer, type Renderer, type Surface } from '$lib/plotluck';
 import type { DrawBox, Drawing, DrawnState } from '$lib/viewers/drawing';
 import type { ProbeBox } from '$lib/viewers/hover';
 import { isRenderable, makeDrawing, type ViewerKind } from '$lib/viewers/registry';
 import type { SettingsMap } from '$lib/viewers/module';
 import { summaryOf } from '$lib/viewers/viewMeta';
-import { headOf, streamKey, type StreamNews, type ToMain, type ToWorker } from './dataProtocol';
+import { headOf, streamKey, type Drawn, type StreamNews, type ToMain, type ToWorker } from './dataProtocol';
 import { wsUrl } from './wsUrl';
 
 interface SlotState {
@@ -15,7 +15,7 @@ interface SlotState {
 	slot: string;
 	ws: WebSocket | null;
 	url: string;
-	/** Whether a 'sub' has opened the socket; a drawing may attach before the registry settles. */
+	/** Whether a 'spec' has opened the socket; a drawing may attach before the registry settles. */
 	opened: boolean;
 	closed: boolean;
 	reconnectMs: number;
@@ -29,6 +29,9 @@ interface SlotState {
 	drawings: Set<DrawingState>;
 	/** The last decoded frame, replayed to a drawing that attaches. */
 	latest: DataFrame | null;
+	/** The newest frame off the wire, decoded at the next flush, and the stamps that came after it. */
+	pending: ArrayBuffer | null;
+	pendingStamps: Record<string, unknown> | null;
 	/** What the main thread is owed at the next flush, latest-wins. */
 	news: Omit<StreamNews, 'node' | 'slot'> | null;
 	/** Since the last stats report: what the wire delivered, and what arrived over an unflushed frame. */
@@ -59,20 +62,22 @@ let renderer: Renderer | null = null;
 const drawings = new Map<number, DrawingState>();
 /** The page's display rate, declared with every stream's specs; unset until it is measured. */
 let fps: number | undefined;
+/** Whether the page is hidden: a hidden page holds no socket, so the manager serves it nothing. */
+let hidden = false;
 
 const send = (m: ToMain): void => (self as unknown as Worker).postMessage(m);
 
 function sendSpecs(st: SlotState): void {
 	if (!st.ws || st.ws.readyState !== WebSocket.OPEN) return;
 	try {
-		st.ws.send(JSON.stringify({ op: 'view', specs: st.specs, fps }));
+		st.ws.send(JSON.stringify({ specs: st.specs, fps }));
 	} catch {
 		// Closed mid-send; the next (re)connect re-sends from st.specs.
 	}
 }
 
 function openWs(st: SlotState): void {
-	if (st.closed) return;
+	if (st.closed || hidden || st.ws) return;
 	const ws = new WebSocket(st.url);
 	ws.binaryType = 'arraybuffer';
 	st.ws = ws;
@@ -84,8 +89,8 @@ function openWs(st: SlotState): void {
 		if (e.data instanceof ArrayBuffer) arrive(st, e.data);
 	});
 	ws.addEventListener('close', (e) => {
-		st.ws = null;
-		if (st.closed) return;
+		if (st.ws === ws) st.ws = null;
+		if (st.closed || hidden) return;
 		// Terminal app close codes (4000+) can never resolve — don't reconnect.
 		if (e.code >= 4000) {
 			st.closed = true;
@@ -106,19 +111,29 @@ const schedule =
 		? requestAnimationFrame
 		: (fn: () => void): number => setTimeout(fn, 16) as unknown as number;
 const stale = new Set<DrawingState>();
+/** The states a flush's drawings reached, sent with its batch; null outside a flush. */
+let shows: Drawn[] | null = null;
 let painting = false;
 let paints = 0;
-/** Keep the loop armed while a stream is open: a frame asked for after an idle gap is answered at
- * once, which split one tick's streams into two paints, so the loop never lets go between ticks. */
+/** How many flushes in a row may find nothing before the loop lets go. */
+const QUIET = 30;
+let quiet = 0;
+/** An animation frame asked for after an idle gap is answered at once, which splits one tick's
+ * streams into two paints: the loop stays armed between ticks, and a re-arm paints a frame late. */
+const arm =
+	typeof requestAnimationFrame === 'function'
+		? (fn: () => void): number => requestAnimationFrame(() => requestAnimationFrame(fn))
+		: schedule;
 function requestFlush(): void {
 	if (painting) return;
 	painting = true;
-	schedule(paint);
+	arm(paint);
 }
 function paint(): void {
-	flush();
-	if (slots.size === 0 && stale.size === 0) {
+	quiet = flush() ? 0 : quiet + 1;
+	if ((slots.size === 0 && stale.size === 0) || quiet > QUIET) {
 		painting = false;
+		quiet = 0;
 		return;
 	}
 	schedule(paint);
@@ -127,8 +142,16 @@ function invalidate(d: DrawingState): void {
 	stale.add(d);
 	requestFlush();
 }
-function flush(): void {
+/** One flush; whether it found a frame, a drawing or news to act on. */
+function flush(): boolean {
 	let painted = false;
+	let worked = stale.size > 0;
+	const drawn: Drawn[] = (shows = []);
+	for (const st of slots.values()) {
+		if (!st.pending) continue;
+		worked = true;
+		take(st);
+	}
 	for (const d of stale) {
 		if (!d.slot?.latest) continue;
 		// One drawing that cannot draw this frame must not withhold the batch from everyone.
@@ -148,9 +171,12 @@ function flush(): void {
 		batch.push({ node: st.node, slot: st.slot, ...st.news });
 		st.news = null;
 	}
+	shows = null;
 	// Copied, never transferred: the slot keeps the frame to replay to a drawing that attaches.
-	if (batch.length > 0) send({ batch });
+	if (drawn.length > 0) send({ batch, drawn });
+	else if (batch.length > 0) send({ batch });
 	if (painted) paints++;
+	return worked || batch.length > 0;
 }
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 function report(): void {
@@ -162,7 +188,7 @@ function report(): void {
 		st.drops = 0;
 	}
 	if (paints === 0 && streams.length === 0) {
-		// No stream left to count: the next 'sub' starts the timer again.
+		// No stream left to count: the next stream's first 'spec' starts the timer again.
 		if (slots.size === 0 && statsTimer !== null) {
 			clearInterval(statsTimer);
 			statsTimer = null;
@@ -198,7 +224,9 @@ function show(d: DrawingState, state: DrawnState): void {
 	const sig = JSON.stringify(state);
 	if (sig === d.shown) return;
 	d.shown = sig;
-	send({ drawn: { id: d.id, ...state } });
+	const drawn = { id: d.id, ...state };
+	if (shows) shows.push(drawn);
+	else send({ batch: [], drawn: [drawn] });
 }
 
 /** Ask the drawing's probe about the pointer; the readout follows the pointer and the frame alike. */
@@ -225,7 +253,7 @@ function detach(d: DrawingState): void {
 }
 
 // ── messages ─────────────────────────────────────────────────────────────────────────────────
-/** The slot record for a stream, made on first mention: by 'sub', or by a drawing's 'attach'
+/** The slot record for a stream, made on first mention: by 'spec', or by a drawing's 'attach'
  * that lands before the registry has settled its demand. */
 function ensureSlot(node: string, slot: string): SlotState {
 	const k = streamKey(node, slot);
@@ -244,6 +272,8 @@ function ensureSlot(node: string, slot: string): SlotState {
 			heads: false,
 			drawings: new Set(),
 			latest: null,
+			pending: null,
+			pendingStamps: null,
 			news: null,
 			arrivals: 0,
 			drops: 0,
@@ -261,18 +291,15 @@ self.addEventListener('message', (e: MessageEvent) => {
 			fps = m.fps;
 			for (const st of slots.values()) sendSpecs(st);
 			break;
-		case 'sub': {
-			const st = ensureSlot(m.node, m.slot);
-			if (st.opened) break;
-			st.opened = true;
-			st.frames = m.frames;
-			statsTimer ??= setInterval(report, 250);
-			openWs(st);
-			requestFlush();
+		case 'hidden':
+			hidden = m.hidden;
+			for (const st of slots.values()) {
+				if (hidden) st.ws?.close();
+				else if (st.opened) openWs(st);
+			}
 			break;
-		}
 		case 'head': {
-			// The ask can precede the settled tick's 'sub'; the slot it makes is the one 'sub' opens.
+			// The ask can precede the settled tick's 'spec'; the slot it makes is the one 'spec' opens.
 			const st = ensureSlot(m.node, m.slot);
 			if (st.heads) break;
 			st.heads = true;
@@ -281,12 +308,18 @@ self.addEventListener('message', (e: MessageEvent) => {
 			break;
 		}
 		case 'spec': {
-			// A 'sub' always precedes a 'spec', so a spec for an absent slot is a post-unsub straggler.
-			const st = slots.get(streamKey(m.node, m.slot));
-			if (!st) break;
+			// A stream's first spec opens its socket, which sends the specs once it is open.
+			const st = ensureSlot(m.node, m.slot);
 			st.specs = m.specs;
 			st.frames = m.frames;
-			sendSpecs(st);
+			if (st.opened) {
+				sendSpecs(st);
+				break;
+			}
+			st.opened = true;
+			statsTimer ??= setInterval(report, 250);
+			openWs(st);
+			requestFlush();
 			break;
 		}
 		case 'unsub': {
@@ -387,32 +420,56 @@ self.addEventListener('message', (e: MessageEvent) => {
 	}
 });
 
-/** Decode one frame and mark what it changes for the next flush: the drawings it feeds, and the
- * news the main thread is owed (the frame where a reader asked, else its head). */
+/** Keep the newest frame off the wire for the next flush, which decodes it: a frame another
+ * overwrites first is never decoded. Stamps land on the frame they follow. */
 function arrive(st: SlotState, raw: ArrayBuffer): void {
+	let stamps: Record<string, unknown> | null;
+	try {
+		stamps = decodeStamps(raw);
+	} catch {
+		return; // a corrupt frame shouldn't kill the slot
+	}
+	if (stamps) {
+		if (st.pending) st.pendingStamps = { ...st.pendingStamps, ...stamps };
+		else restamp(st, stamps);
+		requestFlush();
+		return;
+	}
+	st.arrivals++;
+	// A frame over one no flush has shown yet is a drop, whoever would have drawn it.
+	if (st.unflushed) st.drops++;
+	st.unflushed = true;
+	st.pending = raw;
+	st.pendingStamps = null;
+	requestFlush();
+}
+
+/** Decode the pending frame and mark what it changes: the drawings it feeds, and the news the
+ * main thread is owed (the frame where a reader asked, else its head). */
+function take(st: SlotState): void {
+	const raw = st.pending;
+	const stamps = st.pendingStamps;
+	st.pending = null;
+	st.pendingStamps = null;
+	if (!raw) return;
 	let frame: DataFrame;
 	try {
-		const stamps = decodeStamps(raw);
-		if (stamps) {
-			if (st.latest) st.latest = { ...st.latest, meta: { ...st.latest.meta, ...stamps } };
-			const n = st.news;
-			if (n?.frame) n.frame = { ...n.frame, meta: { ...n.frame.meta, ...stamps } };
-			else if (n?.head) n.head = { ...n.head, meta: { ...n.head.meta, ...stamps } };
-			else if (st.frames || st.heads) st.news = { stamps: { ...n?.stamps, ...stamps } };
-			requestFlush();
-			return;
-		}
 		frame = decodeData(raw);
 	} catch {
 		return; // a corrupt frame shouldn't kill the slot
 	}
-	st.arrivals++;
 	st.latest = frame;
-	// A frame over one no flush has shown yet is a drop, whoever would have drawn it.
-	if (st.unflushed) st.drops++;
-	st.unflushed = true;
 	for (const d of st.drawings) stale.add(d);
 	if (st.frames) st.news = { frame };
 	else if (st.heads) st.news = { head: headOf(frame) };
-	requestFlush();
+	if (stamps) restamp(st, stamps);
+}
+
+/** A held frame's fresh stamps, on the frame and on whatever news the main thread is owed. */
+function restamp(st: SlotState, stamps: Record<string, unknown>): void {
+	if (st.latest) st.latest = { ...st.latest, meta: { ...st.latest.meta, ...stamps } };
+	const n = st.news;
+	if (n?.frame) n.frame = { ...n.frame, meta: { ...n.frame.meta, ...stamps } };
+	else if (n?.head) n.head = { ...n.head, meta: { ...n.head.meta, ...stamps } };
+	else if (st.frames || st.heads) st.news = { stamps: { ...n?.stamps, ...stamps } };
 }

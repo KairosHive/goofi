@@ -9,11 +9,11 @@ use crate::{autosave, fsbrowse, inspect, schemas, AppState, Caller, Event, Txn};
 
 op!(Status, "session status", 0, NoArgs,
     "The session's identity AND its health: which instance this is, where the patch lives, whether it differs from disk, and every standing error with how long it has stood. One read for `is my patch healthy, and have I saved it`.",
-    "{instance_id, save_path: string | null, workspace, dirty: bool, errors: [{node, path, error, standing}], audio, graphics} — `node` is the name to pass back, `path` where it sits; `audio` and `graphics` carry that engine's clock and counters — `graphics.windows` is how many `Window` nodes have a window open — and are null where the engine is not registered");
+    "{instance_id, save_path: string | null, workspace, dirty: bool, errors: [{node, path, error, standing}], audio, graphics, resources} — `node` is the name to pass back, `path` where it sits; `audio` and `graphics` carry that engine's clock and counters — `graphics.windows` is how many `Window` nodes have a window open — and are null where the engine is not registered; `resources` lists every child, worker, port, path and device the process holds");
 
 op!(State, "session state", 0, NoArgs,
-    "The whole replicated document, exact and ATOMIC: nodes, links, variables and arrangement in one read — what every client mirrors, read without the sync protocol that carries it. ONE `nodes` map carries leaves, sub-patch facades and boundary ports alike, each naming its scope, and a port's inner wire is in `links` like any other cable. Narrowing is the caller's: pipe it through `jq`.",
-    "{nodes, links, variables, arrangement} — nodes and variables keyed by id, links a list.");
+    "The whole replicated document, exact and ATOMIC: nodes, links, variables and arrangement in one read — what every client mirrors, read without the sync protocol that carries it. ONE `nodes` map carries leaves, sub-patch facades and boundary ports alike, each naming its scope, and a port's inner wire is in `links` like any other cable. `types` declares each type the patch uses, as `library list --full` does. Narrowing is the caller's: pipe it through `jq`.",
+    "{types, nodes, links, variables, arrangement} — types, nodes and variables keyed by id, links a list.");
 
 op!(Manifest, "session manifest", 0, NoArgs,
     "The open patch as YAML — the manifest a `.gfi` holds, diffable and versionable.",
@@ -80,9 +80,9 @@ impl ReadOp for Status {
     }
 }
 
-impl ReadOp for State {
-    fn run(tx: &mut Txn, _: NoArgs) -> Result<Value, String> {
-        Ok(tx.state.doc.lock().to_json())
+impl EffectOp for State {
+    fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
+        Ok(state.doc.lock().to_json())
     }
 }
 
@@ -108,10 +108,8 @@ impl EffectOp for Save {
         // baselining after would call a file written during the zip packed, which LOSES an edit.
         let (manifest, extra, packed, revision) = {
             let mut g = state.graph.lock();
-            g.persist();
-            g.persist_variables(&mount)?;
-            let revision = state.doc.lock().version();
-            (g.serialize(), crate::bundled_custom(&g, &state.custom), goofi_graph::archive::fingerprint(&mount), revision)
+            let (manifest, extra) = crate::patchfile::taken(state, &mut g, &mount)?;
+            (manifest, extra, goofi_graph::archive::fingerprint(&mount), state.doc.lock().version())
         };
         crate::save_archive(std::path::Path::new(&path), &manifest, &mount, &extra, a.overwrite.unwrap_or(true))?;
         // Adopted under the graph guard, which orders every commit, and only while the packed patch
@@ -161,9 +159,10 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         goofi_supervisor::progress::report(format!("Opening {}", path.rsplit('/').next().unwrap_or(path)));
     }
     let (content, from_path, recovered) = crate::stage_load(&staged, &state.custom, source)?;
+    let archive = goofi_graph::doc::Archive::parse(&content)?;
     crate::prebuild(state, &staged);
-    // Stopped once the source is staged, as the load restarts the clock. Its end is SAID here: the
-    // manifest can still refuse below, and then no GraphReplaced would carry it.
+    // Stopped once the manifest is read, as the load restarts the clock. Its end is SAID here: a
+    // type the library lacks can still refuse below, and then no GraphReplaced would carry it.
     match state.recorder.stop() {
         Ok(Some(_)) => state.events.send(super::record::record_changed(state)),
         Ok(None) => {}
@@ -181,7 +180,7 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         crate::rescan(state, &mut g, &staged);
         // Parse BEFORE anything is announced or committed.
         goofi_supervisor::progress::report("Starting the patch's nodes");
-        let warnings = match g.load_doc(&content, &staged) {
+        let warnings = match g.load_doc(archive, &staged) {
             Ok(warnings) => warnings,
             Err(e) => {
                 // Refused, so the registry the scan above swapped is re-derived from the mount
@@ -211,10 +210,8 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         // A load fully resets the session: there is nothing to undo across it.
         state.history.lock().clear();
         // A recovery IS unsaved work — that is what it was kept for — and, taken up, it is done
-        // with; a load from a file is exactly what the file holds.
-        if let Some(e) = state.set_dirty(recovered.is_some()) {
-            state.events.send(e);
-        }
+        // with; a load from a file is exactly what the file holds. `graph_replaced` announces it.
+        state.set_dirty(recovered.is_some());
         if let Some(dir) = &recovered {
             let _ = autosave::discard(dir);
         }
@@ -230,10 +227,7 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
             super::host::roster(&state.agents, agents),
         )));
         // The patch brought its own node types, which `graph_replaced` does not carry.
-        state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Full) });
-        if let Some(path) = from_path {
-            state.events.send(Event::SavePathChanged { save_path: json!(path) });
-        }
+        state.events.send(Event::NodeTypes { types: schemas::catalog_types(&g, Detail::Palette) });
         // What the load dropped on the way in — a link it could not make, an arrangement it could
         // not render — is said here rather than left unexplained.
         json!({ "ok": true, "warnings": warnings })
@@ -265,17 +259,13 @@ impl EffectOp for Load {
 
 impl EffectOp for New {
     fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
-        // A demo withholds Load, so the reset is the only way back to the example it was given.
-        match state.load.as_deref().filter(|_| state.mode.demo) {
-            Some(example) => load_file(state, example),
-            None => load_patch(state, &Source::Empty),
-        }
+        load_patch(state, &Source::Empty)
     }
 }
 
-impl ReadOp for Recoverable {
+impl EffectOp for Recoverable {
     /// Every crash's autosave on this machine — read from disk on ask, never mirrored.
-    fn run(_: &mut Txn, _: NoArgs) -> Result<Value, String> {
+    fn run(_: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
         Ok(json!({ "recoveries": autosave::recoverable() }))
     }
 }

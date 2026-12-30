@@ -5,8 +5,7 @@ import { selection } from '$lib/stores/selection.svelte';
 import { workspace } from 'panelty';
 import { history } from '$lib/stores/history.svelte';
 import type { LinkInfo } from '$lib/api/control';
-import type { Literal } from '$lib/api/generated';
-import type { ControlView } from '$lib/crdt/graphDoc';
+import type { Control, Literal } from '$lib/api/generated';
 
 /** The editor panel that viewport/selection verbs default to. */
 function activeEditor(): string | null {
@@ -30,7 +29,7 @@ export const commands = {
 		graph().groupNodes(names, pos),
 	expandInstance: (instId: string): Promise<void> => graph().expandInstance(instId),
 
-	addVariable: (name: string, value: Literal, control?: ControlView): Promise<void> =>
+	addVariable: (name: string, value: Literal, control?: Control): Promise<void> =>
 		graph().addVariable(name, value, control),
 	removeVariable: (name: string): Promise<void> => graph().removeVariable(name),
 

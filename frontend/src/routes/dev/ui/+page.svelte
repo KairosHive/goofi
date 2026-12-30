@@ -12,6 +12,7 @@
 		Slider,
 		Knob,
 		Select,
+		RefreshSelect,
 		TextInput,
 		Toggle,
 		Tabs,
@@ -21,11 +22,11 @@
 		Dialog,
 		Badge,
 		Chip,
-		Combobox,
 		Segmented,
 		StatusDot,
 		EmptyState,
 		Wave,
+		Progress,
 		ChoiceGrid,
 		type IconName,
 		type ButtonVariant,
@@ -59,7 +60,18 @@
 	let swapMode = $state<'number' | 'text' | 'raw'>('number');
 	let swapNum = $state(2);
 	let swapText = $state('sin(x)');
-	let refreshValue = $state('sine');
+	let selectValue = $state('sine');
+	let refreshValue = $state('built-in');
+	let found = $state(['built-in']);
+	let refreshing = $state(false);
+	/** A scan as a node answers one: late, and with one more device than the last. */
+	function scan(): void {
+		refreshing = true;
+		setTimeout(() => {
+			found = [...found, `device ${found.length}`].slice(0, 12);
+			refreshing = false;
+		}, 800);
+	}
 	let textText = $state('hello');
 	let toggled = $state(false);
 
@@ -77,7 +89,6 @@
 
 	let segment = $state('a');
 	let segmentSet = $state<string[]>(['x']);
-	let combo = $state('beta');
 </script>
 
 <main class="gallery">
@@ -158,9 +169,9 @@
 
 	<section>
 		<h2>Field as a disclosure summary (the param row)</h2>
-		<div class="form">
+		<div class="form row-frame">
 			<Field label="frequency" expanded={fieldOpen} onExpand={() => (fieldOpen = !fieldOpen)}>
-				<Slider value={cutoff} onChange={(v) => (cutoff = v)} min={20} max={20000} />
+				<Slider class="lifted" value={cutoff} onChange={(v) => (cutoff = v)} min={20} max={20000} />
 			</Field>
 			{#if fieldOpen}
 				<span class="readout">what the caret revealed</span>
@@ -206,15 +217,13 @@
 	</section>
 
 	<section>
-		<h2>Select (with refresh)</h2>
+		<h2>Select · RefreshSelect</h2>
 		<div class="form">
 			<Field label="waveform">
-				<Select
-					value={refreshValue}
-					onChange={(v) => (refreshValue = v)}
-					options={['sine', 'square', 'saw', 'triangle']}
-					onRefresh={() => {}}
-				/>
+				<Select value={selectValue} onChange={(v) => (selectValue = v)} options={['sine', 'square', 'saw', 'triangle']} />
+			</Field>
+			<Field label="device">
+				<RefreshSelect value={refreshValue} onChange={(v) => (refreshValue = v)} options={found} {refreshing} onRefresh={scan} data-testid="dev-refresh-select" />
 			</Field>
 		</div>
 	</section>
@@ -315,19 +324,6 @@
 	</section>
 
 	<section>
-		<h2>Combobox (a list that typing filters)</h2>
-		<div class="form">
-			<Combobox
-				value={combo}
-				options={() => ['alpha', 'beta', 'gamma', 'delta'].map((label) => ({ label, detail: label.length + ' letters' }))}
-				onCommit={(v) => (combo = v)}
-				placeholder="greek"
-				testid="ui-combobox"
-			/>
-		</div>
-	</section>
-
-	<section>
 		<h2>Segmented (one lit segment, or a lit set — chrome-height)</h2>
 		<div class="form">
 			<Segmented
@@ -384,8 +380,22 @@
 	</section>
 
 	<section>
-		<h2>ChoiceGrid (icon-over-label tiles)</h2>
-		<ChoiceGrid {choices} />
+		<h2>Progress (a wave beside what an operation has said)</h2>
+		<div class="grid">
+			<div style="display: flex; width: 36rem; height: 12rem">
+				<Progress rows={[{ uid: 1, level: 'info', text: 'Scanning the node files' }, { uid: 2, level: 'warning', text: 'One file does not load' }]} />
+			</div>
+			<div style="display: flex; width: 20rem; height: 12rem">
+				<Progress rows={[{ uid: 1, level: 'info', text: 'Opening the patch' }]} failure="The file is not a patch" />
+			</div>
+		</div>
+	</section>
+
+	<section>
+		<h2>ChoiceGrid (icon-over-label tiles, fitted to the box)</h2>
+		<div class="empty-frame">
+			<ChoiceGrid {choices} />
+		</div>
 	</section>
 
 	<section>
@@ -475,6 +485,13 @@
 		gap: var(--space-6);
 		width: 18rem;
 		max-width: 100%;
+	}
+	.row-frame {
+		position: relative;
+		isolation: isolate;
+	}
+	.row-frame :global(.lifted) {
+		position: relative;
 	}
 	.readout {
 		font-size: var(--fs-micro);

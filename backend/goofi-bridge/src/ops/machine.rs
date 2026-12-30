@@ -9,7 +9,7 @@ use crate::machines::Msg;
 use crate::{AppState, Caller, Txn};
 use goofi_core::ease::Curve;
 use goofi_core::Data;
-use goofi_graph::machine::{self, Attribute, AttributeKind, Decision, Machine, Named, Playhead, State, Transition};
+use goofi_graph::machine::{self, Attribute, AttributeKind, Decision, Edge, Machine, Named, Playhead, Span, State, Transition};
 use goofi_graph::Graph;
 use goofi_core::indexmap::IndexMap;
 
@@ -17,19 +17,19 @@ const VALUES: &str = "`values` is `{attribute: literal}`, each a number, a list 
 const ENVELOPES: &str = "`envelopes` is `{attribute: [attack, decay, sustain, release]}` over number attributes the state sets: on a playhead's arrival the attribute plays the envelope times the value — up from 0 over `attack` seconds, down over `decay` seconds to `sustain` (0..1), then down to 0 over `release` seconds; a release of -1 holds the sustain. A transition out eases the attribute from wherever the envelope stands to the next state's value, or to 0 where that state's own envelope plays on it";
 
 op!(List, "machine list", 0, NoArgs,
-    "Every state machine, whole, each record under its id: its name, attributes, states, transitions, playheads and seed. A state's `values` and `envelopes` are keyed by attribute id; a transition's `from` and `to` and a playhead's `start` are state ids. Every other `machine` op names a machine, a state, an attribute or a playhead by its id or by its name. Where a playhead IS right now is its variables: `vars.<playhead>.state` and `.progress`, read through `variable list` like its attributes.",
-    "{machines: {id: {name, attributes: {id: {name, default, kind, curve}}, states: {id: {name, pos, values, envelopes, interval, interval_expression?, mode, noop, weights, expression}}, transitions: {id: {from, to, condition?, duration}}, playheads: {id: {name, color, start}}, seed?}}}");
+    "Every state machine, whole, each record under its id: its name, attributes, states, transitions, playheads and seed. A state's `values` and `envelopes` are keyed by attribute id; a transition's `from` and `to` and a playhead's `start` are state ids. Every other `machine` op names a machine, a state, an attribute or a playhead by its id or by its name. Where a playhead IS right now is its variables: `vars.<machine>.<playhead>_state` and `<playhead>_progress`, read through `variable list` like its attributes.",
+    "{machines: {id: {name, attributes: {id: {name, default, kind, curve}}, states: {id: {name, pos, values, value_expressions?, envelopes, exit_values?, interval, interval_expression?, mode, noop, weights, expression, order}}, transitions: {id: {from, to, condition?, edge, duration, values?, internal}}, playheads: {id: {name, color, start}}, seed?}}}");
 
 op!(Add, "machine add", 1, AddArgs {
     pub name: Option<String>,
 },
-    "Create an empty state machine. Without a name, use the first free machine0/machine1/... name. A machine is a set of states, the transitions between them, and the playheads that travel through them; a playhead writes the values its states hold into the variables `vars.<playhead>.<attribute>`, which any param reads as it reads a control panel's.",
+    "Create a state machine with no state and one playhead, which starts in the first state made. Its name is its variable group, so no other group has it; without a name, use the first free machine0/machine1/... name. A machine is a set of states, the transitions between them, and the playheads that travel through them; a playhead writes the values its states hold into the variables `vars.<machine>.<playhead>_<attribute>`, which any param reads as it reads a control panel's. Two machines may each have a playhead of one name.",
     "{id, name} — the machine as stored");
 
 op!(Remove, "machine remove", 1, RemoveArgs {
     pub machine: String,
 },
-    "Delete a machine, its playheads and their variable groups. A panel showing it shows the first machine left.",
+    "Delete a machine, its playheads and its variable group. A panel showing it shows the first machine left.",
     "{removed: true, name}");
 
 op!(Edit, "machine edit", 1, EditArgs {
@@ -37,7 +37,7 @@ op!(Edit, "machine edit", 1, EditArgs {
     pub to: Option<String>,
     pub seed: Option<u64>,
 },
-    "Change a machine's own settings: `to` renames it — the name is a label, so its id, its playheads and their runs stay as they are; `seed` starts its random draws — a `random` state's decisions — so a run repeats.",
+    "Change a machine's own settings: `to` renames it: its variable group moves with the values it holds and every expression that reads it is rewritten, and its id, its playheads and their runs stay as they are; `seed` starts its random draws — a `random` state's decisions — so a run repeats.",
     "{seed, name}");
 
 op!(AttributeAdd, "machine attribute add", 2, AttributeAddArgs {
@@ -48,7 +48,7 @@ op!(AttributeAdd, "machine attribute add", 2, AttributeAddArgs {
     pub kind: Option<AttributeKind>,
     pub curve: Option<Value>,
 },
-    "Add an attribute: a value every state may set and every playhead carries as `vars.<playhead>.<name>`, or `sm('<playhead>').<name>`. `value` is its default. `kind` is what the attribute is, as a node's param is: `{type: num, vmin, vmax, int?, face?}` holding a number or a list of them (`face` is `plain`, or `color` and `envelope` for four RGBA or ADSR numbers), `{type: bool}` holding 0 or 1, or `{type: string, options?}` holding a text; left out, a number is a `num` in 0..1 and a text a `string`. `curve` is how the attribute eases over a transition's duration: `step`, `linear` (the default), `easing` (slow at both ends), or `{custom: [[x, y, in_dx, in_dy, out_dx, out_dy], …]}`: anchor points from (0, 0) to (1, 1), each further along than the last and joined to the next by a cubic bezier, with its two handles as offsets from it, a handle's x inside the segment it shapes. The inspector draws each with that param's widget, and a playhead's variable wears the control-panel widget nearest it. `state` and `progress` are the machine's own and refused.",
+    "Add an attribute: a value every state may set and every playhead carries as `vars.<machine>.<playhead>_<name>`, or `sm('<machine>').<playhead>_<name>`. `value` is its default. `kind` is what the attribute is, as a node's param is: `{type: num, vmin, vmax, int?, face?}` holding a number or a list of them (`face` is `plain`, or `color` and `envelope` for four RGBA or ADSR numbers), `{type: bool}` holding 0 or 1, or `{type: string, options?}` holding a text; left out, a number is a `num` in 0..1 and a text a `string`. `curve` is how the attribute eases over a transition's duration: `step`, `linear` (the default), `easing` (slow at both ends), or `{custom: [[x, y, in_dx, in_dy, out_dx, out_dy], …]}`: anchor points from (0, 0) to (1, 1), each further along than the last and joined to the next by a cubic bezier, with its two handles as offsets from it, a handle's x inside the segment it shapes. The inspector draws each with that param's widget, and a playhead's variable wears the control-panel widget nearest it. `state` and `progress` are the machine's own and refused.",
     "{id, name, value} — the attribute and its default as stored");
 
 op!(AttributeEdit, "machine attribute edit", 2, AttributeEditArgs {
@@ -76,8 +76,10 @@ op!(StateAdd, "machine state add", 2, StateAddArgs {
     pub pos: Option<[f64; 2]>,
     pub values: Option<Value>,
     pub envelopes: Option<Value>,
+    pub exit_values: Option<Value>,
+    pub value_expressions: Option<std::collections::BTreeMap<String, String>>,
 },
-    "Add a state. Without a name, use the first free state0/state1/... name. `pos` is where its card sits on the canvas, in flow px on its 24 px grid; leave it out and the card goes to the clear cells nearest the machine's others. `values` is `{attribute: literal}`, each a number, a list of numbers (nested for a wider array), a bool or a string; an attribute a state leaves out is kept by a playhead entering it. `envelopes` is `{attribute: [attack, decay, sustain, release]}` over number attributes the state sets: on a playhead's arrival the attribute plays the envelope times the value — up from 0 over `attack` seconds, down over `decay` seconds to `sustain` (0..1), then down to 0 over `release` seconds; a release of -1 holds the sustain. A transition out eases the attribute from wherever the envelope stands to the next state's value, or to 0 where that state's own envelope plays on it.",
+    "Add a state. Without a name, use the first free state0/state1/... name. A playhead with no start, in a machine that had no state, starts in it. `pos` is where its card sits on the canvas, in flow px on its 24 px grid; leave it out and the card goes to the clear cells nearest the machine's others. `values` is `{attribute: literal}`, each a number, a list of numbers (nested for a wider array), a bool or a string; an attribute a state leaves out is kept by a playhead entering it. `envelopes` is `{attribute: [attack, decay, sustain, release]}` over number attributes the state sets: on a playhead's arrival the attribute plays the envelope times the value — up from 0 over `attack` seconds, down over `decay` seconds to `sustain` (0..1), then down to 0 over `release` seconds; a release of -1 holds the sustain. A transition out eases the attribute from wherever the envelope stands to the next state's value, or to 0 where that state's own envelope plays on it. `exit_values` is `{attribute: literal}` as `values` is: what a playhead is set to at the instant it leaves the state, by a transition or a jump, before the transition's own `values` and the flight; a reset sets none. `value_expressions` is `{attribute: expression}` over attributes the state sets: the expression is that attribute's source in the value's place. It is read for the playhead as it lands in the state — at the start of the flight to it, which eases to what it read — and again each time a variable, a node output or a node param it reads moves; what it reads is taken as the attribute's kind holds it, and where it cannot be read the value stands (see `machine transition add` for what an expression reads). An empty text takes the expression away; clearing a value clears its expression.",
     "{id, name} — the state as stored");
 
 op!(StateEdit, "machine state edit", 2, StateEditArgs {
@@ -87,15 +89,19 @@ op!(StateEdit, "machine state edit", 2, StateEditArgs {
     pub pos: Option<[f64; 2]>,
     pub values: Option<Value>,
     pub envelopes: Option<Value>,
-    pub interval: Option<f64>,
+    pub exit_values: Option<Value>,
+    pub value_expressions: Option<std::collections::BTreeMap<String, String>>,
+    #[schemars(with = "Option<Value>")]
+    pub interval: Option<Span>,
     pub interval_expression: Option<String>,
     #[schemars(with = "Option<String>")]
     pub mode: Option<Decision>,
     pub noop: Option<f64>,
     pub weights: Option<std::collections::BTreeMap<String, f64>>,
     pub expression: Option<String>,
+    pub order: Option<Vec<String>>,
 },
-    "Change a state's name, its place, what it sets, and how it decides. `to` renames it and rewrites every `sm('<name>')` of the machine that reads it; a playhead resting in it or flying to it goes on as it was. `values` keys set an attribute each, and a key set to `null` clears that attribute from the state, so a playhead entering it keeps what it holds; an attribute no state sets any more leaves the machine. `envelopes` keys give an attribute an envelope each (see `machine state add`), and a key set to `null` takes it away; clearing a value clears its envelope. A playhead resting in a state decides every `interval` seconds from its arrival (0: once, on arrival; -1: never) — or every `interval_expression` seconds, an expression read for the playhead as each beat is armed, a negative value being never; empty, `interval` holds — which transition out of it to take, by `mode`: `sequence` takes the next transition out in authored order, each playhead remembering its place per state across visits; `random` draws by weight among `noop` (wait one more interval) and `weights` `{transition id: weight}`, which replaces the whole map and in which a transition left out weighs 1; `expression` evaluates `expression` to the index of the transition out to take, a negative index waiting (see `machine transition add` for what an expression reads). A new state draws evenly among its transitions out: `random` with `noop` 0 and no weights, every second. A state with no transition out lands its values again and plays its envelopes every `interval` seconds instead. Previewable: a card drag sends `pos` as a preview.",
+    "Change a state's name, its place, what it sets, and how it decides. `to` renames it and rewrites every `sm('<name>')` of the machine that reads it; a playhead resting in it or flying to it goes on as it was. `values` keys set an attribute each, and a key set to `null` clears that attribute from the state, so a playhead entering it keeps what it holds; an attribute no state sets any more leaves the machine. `envelopes` keys give an attribute an envelope each (see `machine state add`), and a key set to `null` takes it away; clearing a value clears its envelope. A playhead resting in a state decides every `interval` seconds from its arrival (0: once, on arrival; -1: never) — or every `interval_expression` seconds, an expression read for the playhead as each beat is armed, a negative value being never; empty, `interval` holds — which transition out of it to take, by `mode`: `sequence` takes the next transition out in authored order, each playhead remembering its place per state across visits; `random` draws by weight among `noop` (wait one more interval) and `weights` `{transition id: weight}`, which replaces the whole map and in which a transition left out weighs 1; `expression` evaluates `expression` to the index of the transition out to take, a negative index waiting (see `machine transition add` for what an expression reads). A new state draws evenly among its transitions out: `random` with `noop` 0 and no weights, every second. A state with no transition out lands its values again and plays its envelopes every `interval` seconds instead. `interval` is seconds or a range `{min, max}` of seconds: a range is drawn from the machine's seed each time a beat is armed, on arrival and at each beat. `order` is the transition ids that go first, in that order, and replaces the whole list; a transition out that it leaves out follows in the order it was made. `sequence` steps through that order, an `expression` indexes it, and conditions that turn at one instant fall to the first in it. `exit_values` keys set what a playhead leaving the state is set to (see `machine state add`), and a key set to `null` clears one. `value_expressions` keys give a value an expression each, and an empty text takes it away (see `machine state add`). Previewable: a card drag sends `pos` as a preview.",
     "{name}");
 
 op!(Arrange, "machine arrange", 1, ArrangeArgs {
@@ -108,7 +114,7 @@ op!(StateRemove, "machine state remove", 2, StateRemoveArgs {
     pub machine: String,
     pub name: String,
 },
-    "Delete a state and every transition into or out of it, and every attribute no other state sets. A state a playhead starts in refuses: move the playhead first.",
+    "Delete a state and every transition into or out of it, and every attribute no other state sets. A playhead that starts in it starts in another from then on: the first state a transition out of it enters, else the first that enters it, else the state whose card is nearest; a playhead resting in it goes to its start. The last state leaves a start empty, and the next state made takes it.",
     "{removed: true, name}");
 
 op!(TransitionAdd, "machine transition add", 1, TransitionAddArgs {
@@ -116,9 +122,14 @@ op!(TransitionAdd, "machine transition add", 1, TransitionAddArgs {
     pub from: String,
     pub to: String,
     pub condition: Option<String>,
-    pub duration: Option<f64>,
+    #[schemars(with = "Option<String>")]
+    pub edge: Option<Edge>,
+    #[schemars(with = "Option<Value>")]
+    pub duration: Option<Span>,
+    pub values: Option<Value>,
+    pub internal: Option<bool>,
 },
-    "Add a transition from one state to another (`from` may be `*`, any state; `to` may equal `from`, a re-entry that restarts the state's decisions). A playhead takes it when its `from` state's decision picks it (see `machine state edit`), when `machine fire` or the inspector's fire button fires it, or the instant its `condition` turns true: the condition is read for each playhead resting in `from` as it arrives and at every instant the machine settles after — a write to a variable it reads, a playhead's landing, a decision's due — and fires on the turn from false to true, so one already true on arrival waits for the next turn. Several conditions turning true at one instant take the first in authored order; a condition goes before a decision due at the same instant. `sm('A').residents >= 2` fires every resident as a second playhead arrives, `… and me.name == sm('A').playheads[0]` the longest resident alone, `… [-1]` the newest; `sm('A').residents == 1 and sm('A').departures > 0` fires the one left behind as the other leaves. `duration` is seconds (0, instant, is the default): each attribute the entering state sets eases over it by the attribute's own `curve` (see `machine attribute add`), from what the playhead holds now so a redirection is continuous, arrays of one shape elementwise, anything else switching on arrival; an attribute the entering state shapes with an envelope, or one the leaving state's envelope has at rest, moves by that envelope instead (see `machine state add`). An expression is the one Python a param's expression is, over `vars.<group>.<element>`, `nd('<node>')` (its output, `.out.<slot>` or `.params.<group>.<param>`, read as a param reads it; a frame it emits settles the machine), `t` (patch seconds), `np`, `math` and `lfo()`, `nse()` and `qtz()`; a machine's also reads `me` — the playhead it is read for: `me.name`, `me.state`, `me.arrived` and `me.<attribute>` — and `sm('<name>')`: a state's `.residents` (how many playheads rest there), `.playheads` (their names, longest resident first), `.arrivals` and `.departures` (how many arrived there and left it at this instant), or another playhead's record, as `me` is",
+    "Add a transition from one state to another (`from` may be `*`, any state; `to` may equal `from`, a re-entry that restarts the state's decisions). A playhead takes it when its `from` state's decision picks it (see `machine state edit`), when `machine fire` or the inspector's fire button fires it, or the instant its `condition` turns true: the condition is read for each playhead resting in `from` as it arrives and at every instant the machine settles after — a write to a variable it reads, a playhead's landing, a decision's due — and fires on the turn from false to true, so one already true on arrival waits for the next turn. Several conditions turning true at one instant take the first in authored order; a condition goes before a decision due at the same instant. `sm('A').residents >= 2` fires every resident as a second playhead arrives, `… and me.name == sm('A').playheads[0]` the longest resident alone, `… [-1]` the newest; `sm('A').residents == 1 and sm('A').departures > 0` fires the one left behind as the other leaves. `duration` is seconds (1 is the default; 0 is instant): each attribute the entering state sets eases over it by the attribute's own `curve` (see `machine attribute add`), from what the playhead holds now so a redirection is continuous, arrays of one shape elementwise, anything else switching on arrival; an attribute the entering state shapes with an envelope, or one the leaving state's envelope has at rest, moves by that envelope instead (see `machine state add`). An expression is the one Python a param's expression is, over `vars.<group>.<element>`, `nd('<node>')` (its output, `.out.<slot>` or `.params.<group>.<param>`, read as a param reads it; a frame it emits settles the machine), `t` (patch seconds), `np`, `math` and `lfo()`, `nse()` and `qtz()`; a machine's also reads `me` — the playhead it is read for: `me.name`, `me.state`, `me.arrived` and `me.<attribute>` — and `sm('<name>')`: a state's `.residents` (how many playheads rest there), `.playheads` (their names, longest resident first), `.arrivals` and `.departures` (how many arrived there and left it at this instant), or another playhead's record, as `me` is. `edge` is when the condition takes the transition: `rising` (the default), on its turn to true; `falling`, on its turn to false; `change`, on either turn; `level`, at every instant the machine settles while it is true, the arrival included. A condition that cannot be read takes nothing. `duration` is also a range `{min, max}` of seconds, drawn from the machine's seed each time the transition is taken. `values` is `{attribute: literal}`: what a playhead taking the transition is set to as it leaves, after its state's `exit_values`; each attribute the entering state sets then eases from there. `internal` (false by default) makes a transition from a state to itself set its `values` and nothing else: no exit, no entry, and the state's beat and conditions go on; it takes no time",
     "{id} — the transition's id, `t1`, `t2`, …, which every later op addresses it by");
 
 op!(TransitionEdit, "machine transition edit", 2, TransitionEditArgs {
@@ -127,9 +138,14 @@ op!(TransitionEdit, "machine transition edit", 2, TransitionEditArgs {
     pub from: Option<String>,
     pub to: Option<String>,
     pub condition: Option<String>,
-    pub duration: Option<f64>,
+    #[schemars(with = "Option<String>")]
+    pub edge: Option<Edge>,
+    #[schemars(with = "Option<Value>")]
+    pub duration: Option<Span>,
+    pub values: Option<Value>,
+    pub internal: Option<bool>,
 },
-    "Change a transition: any of the fields `machine transition add` takes, the rest kept; an empty `condition` leaves it to its state's decision and the fire button.",
+    "Change a transition: any of the fields `machine transition add` takes, the rest kept; an empty `condition` leaves it to its state's decision and the fire button. A `values` key set to `null` clears that attribute from the transition.",
     "{id}");
 
 op!(TransitionRemove, "machine transition remove", 2, TransitionRemoveArgs {
@@ -143,9 +159,9 @@ op!(PlayheadAdd, "machine playhead add", 2, PlayheadAddArgs {
     pub machine: String,
     pub name: Option<String>,
     pub color: Option<String>,
-    pub start: String,
+    pub start: Option<String>,
 },
-    "Add a playhead, starting in state `start`. Its name is its variable group: `vars.<name>.<attribute>`, or `sm('<name>').<attribute>` for every attribute, and the machine's own `vars.<name>.state` (the state it is in, or is moving to) and `.progress` (0..1 along the transition, 1 at rest); the state a flight left and the second it arrived ride those frames as metadata, for the canvas, not as variables. The group is the machine's: locked whole, written by the machine alone, removed with the playhead. Without a name, use the first free playhead0/playhead1/... name. `color` is what the canvas draws it as.",
+    "Add a playhead, starting in state `start`; left out, in the machine's first state, and in none while the machine has no state: the first state made is then its start. Its name is its own in its machine, and names its entries in the machine's variable group: `vars.<machine>.<name>_<attribute>`, or `sm('<machine>').<name>_<attribute>` for every attribute, and the machine's own `vars.<machine>.<name>_state` (the state it is in, or is moving to) and `<name>_progress` (0..1 along the transition, 1 at rest); the state a flight left, the transition it takes and the second it arrived ride those frames as metadata, for the canvas, not as variables. The group is the machine's: locked whole and written by the machine alone; a playhead's entries go with it. Without a name, use the first free playhead0/playhead1/... name. `color` is what the canvas draws it as.",
     "{id, name} — the playhead as stored");
 
 op!(PlayheadEdit, "machine playhead edit", 2, PlayheadEditArgs {
@@ -155,14 +171,14 @@ op!(PlayheadEdit, "machine playhead edit", 2, PlayheadEditArgs {
     pub color: Option<String>,
     pub start: Option<String>,
 },
-    "Change a playhead's name, colour and/or start state. `to` renames it: its variable group moves with the values it holds, every expression that reads it is rewritten, and its run goes on as it was. The start is where a reset and a load put it.",
+    "Change a playhead's name, colour and/or start state. `to` renames it: its variables move with the values they hold, every expression that reads them is rewritten, and its run goes on as it was. The start is where a reset and a load put it.",
     "{name}");
 
 op!(PlayheadRemove, "machine playhead remove", 2, PlayheadRemoveArgs {
     pub machine: String,
     pub name: String,
 },
-    "Delete a playhead and its variable group.",
+    "Delete a playhead and its variables.",
     "{removed: true, name}");
 
 op!(Fire, "machine fire", 1, FireArgs {
@@ -193,8 +209,8 @@ impl ReadOp for List {
     }
 }
 
-/// `v` as an attribute's value: a number, a list, a bool or a string.
-fn literal(v: Value) -> Result<Data, String> {
+/// `v` as an attribute's or a variable's value: a number, a list, a bool or a string.
+pub(super) fn literal(v: Value) -> Result<Data, String> {
     serde_json::from_value(v.clone()).map_err(|e| format!("`{v}` is not a number, a list, a bool or a string: {e}"))
 }
 
@@ -211,6 +227,14 @@ pub(super) fn id_of<V: Named>(kind: &str, map: &IndexMap<String, V>, given: &str
 
 /// Replace the machine `id` whole with `next`, as one undo step; a weight on a transition that
 /// no longer leaves its state goes with it. The graph follows every name that moved.
+/// A new machine: no state, and one playhead, which has no start until the first state is made.
+/// Its name is its variable group: without one, the first machine0/machine1/... no group has.
+pub(super) fn fresh(g: &mut Graph, name: Option<String>) -> Machine {
+    let name = name.unwrap_or_else(|| goofi_core::fresh_name("machine", 0, |n| g.group_taken(n)));
+    let playhead = Playhead { name: "playhead0".into(), color: String::new(), start: String::new() };
+    Machine { name, playheads: [(g.mint_id("p"), playhead)].into(), ..Machine::default() }
+}
+
 fn set(tx: &mut Txn, id: &str, mut next: Machine) -> Result<(), String> {
     next.prune();
     tx.key(format!("machine {id}"));
@@ -246,6 +270,21 @@ fn envelopes_of(m: &Machine, values: Option<Value>) -> Result<Edits<[f64; 4]>, S
             }
         })
         .collect()
+}
+
+/// Give `state` the expressions an op names, each for a value it sets; an empty text takes one away.
+fn express(attributes: &IndexMap<String, Attribute>, state: &mut State, expressions: Option<std::collections::BTreeMap<String, String>>) -> Result<(), String> {
+    for (attr, text) in expressions.into_iter().flatten() {
+        let id = id_of("attribute", attributes, &attr)?;
+        if text.is_empty() {
+            state.value_expressions.shift_remove(&id);
+        } else if state.values.contains_key(&id) {
+            state.value_expressions.insert(id, text);
+        } else {
+            return Err(format!("state `{}` does not set `{attr}`: give its value with the expression", state.name));
+        }
+    }
+    Ok(())
 }
 
 /// An attribute no state sets any more leaves the machine, and every playhead with it.
@@ -291,19 +330,18 @@ fn parse_curve(v: Value) -> Result<Curve, String> {
 }
 
 impl WriteOp for Add {
+    const LABEL: &str = "Add machine {=name}";
     fn run(tx: &mut Txn, a: AddArgs) -> Result<Value, String> {
-        let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("machine", 0, |n| tx.g.machines().values().any(|m| m.name == n)));
         let id = tx.g.mint_id("m");
-        set(tx, &id, Machine { name: name.clone(), ..Machine::default() })?;
+        let born = fresh(&mut tx.g, a.name);
+        let name = born.name.clone();
+        set(tx, &id, born)?;
         Ok(json!({ "id": id, "name": name }))
-    }
-
-    fn label(_: &AddArgs, o: &Value) -> String {
-        format!("Add machine {}", named(o))
     }
 }
 
 impl WriteOp for Remove {
+    const LABEL: &str = "Remove machine {=name}";
     fn run(tx: &mut Txn, a: RemoveArgs) -> Result<Value, String> {
         let (id, m) = machine_of(&tx.g, &a.machine)?;
         tx.g.set_machine(&id, None)?;
@@ -315,10 +353,6 @@ impl WriteOp for Remove {
             }
         }
         Ok(json!({ "removed": true, "name": m.name }))
-    }
-
-    fn label(_: &RemoveArgs, o: &Value) -> String {
-        format!("Remove machine {}", named(o))
     }
 }
 
@@ -338,6 +372,7 @@ impl WriteOp for Edit {
 }
 
 impl WriteOp for AttributeAdd {
+    const LABEL: &str = "Add attribute {name}";
     fn run(tx: &mut Txn, a: AttributeAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let value = literal(a.value.0)?;
@@ -348,10 +383,6 @@ impl WriteOp for AttributeAdd {
         m.attributes.insert(attr.clone(), Attribute { name: a.name.clone(), default: value.clone(), kind, curve });
         set(tx, &id, m)?;
         Ok(json!({ "id": attr, "name": a.name, "value": value }))
-    }
-
-    fn label(a: &AttributeAddArgs, _: &Value) -> String {
-        format!("Add attribute {}", a.name)
     }
 }
 
@@ -384,6 +415,12 @@ impl WriteOp for AttributeEdit {
                 if !matches!(kind, AttributeKind::Num { .. }) {
                     s.envelopes.shift_remove(&aid);
                 }
+                if let Some(v) = s.exit_values.get_mut(&aid) {
+                    *v = kind.read(v, &default);
+                }
+            }
+            for v in m.transitions.values_mut().filter_map(|t| t.values.get_mut(&aid)) {
+                *v = kind.read(v, &default);
             }
         }
         let out = json!({ "name": m.attributes[&aid].name });
@@ -397,6 +434,7 @@ impl WriteOp for AttributeEdit {
 }
 
 impl WriteOp for AttributeRemove {
+    const LABEL: &str = "Remove attribute {=name}";
     fn run(tx: &mut Txn, a: AttributeRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let aid = id_of("attribute", &m.attributes, &a.name)?;
@@ -408,27 +446,43 @@ impl WriteOp for AttributeRemove {
         set(tx, &id, m)?;
         Ok(json!({ "removed": true, "name": gone.name }))
     }
-
-    fn label(_: &AttributeRemoveArgs, o: &Value) -> String {
-        format!("Remove attribute {}", named(o))
-    }
 }
 
 impl WriteOp for StateAdd {
+    const LABEL: &str = "Add state {=name}";
     fn run(tx: &mut Txn, a: StateAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("state", 0, |n| m.states.values().any(|s| s.name == n)));
         let values = values_of(&m, a.values)?.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
         let envelopes = envelopes_of(&m, a.envelopes)?.into_iter().filter_map(|(k, e)| Some((k, e?))).collect();
-        let pos = a.pos.unwrap_or_else(|| goofi_graph::canvas::place_state(&m));
+        let exit_values = values_of(&m, a.exit_values)?.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+        let mut made = State { name: name.clone(), pos: [0.0; 2], values, envelopes, exit_values, ..State::default() };
+        express(&m.attributes, &mut made, a.value_expressions)?;
+        made.pos = a.pos.unwrap_or_else(|| goofi_graph::canvas::place_state(&m));
         let state = tx.g.mint_id("s");
-        m.states.insert(state.clone(), State { name: name.clone(), pos, values, envelopes, ..State::default() });
+        m.states.insert(state.clone(), made);
+        // The first state made is where a playhead with no start starts.
+        for p in m.playheads.values_mut().filter(|p| p.start.is_empty()) {
+            p.start = state.clone();
+        }
         set(tx, &id, m)?;
         Ok(json!({ "id": state, "name": name }))
     }
+}
 
-    fn label(_: &StateAddArgs, o: &Value) -> String {
-        format!("Add state {}", named(o))
+impl StateEditArgs {
+    /// Whether the edit names anything beside the state's name, place and values.
+    fn decides(&self) -> bool {
+        self.envelopes.is_some()
+            || self.exit_values.is_some()
+            || self.value_expressions.is_some()
+            || self.interval.is_some()
+            || self.interval_expression.is_some()
+            || self.mode.is_some()
+            || self.noop.is_some()
+            || self.weights.is_some()
+            || self.expression.is_some()
+            || self.order.is_some()
     }
 }
 
@@ -436,13 +490,18 @@ impl WriteOp for StateEdit {
     fn run(tx: &mut Txn, a: StateEditArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let sid = id_of("state", &m.states, &a.name)?;
-        if a.to.is_none() && a.pos.is_none() && a.values.is_none() && a.envelopes.is_none() && a.interval.is_none() && a.interval_expression.is_none() && a.mode.is_none() && a.noop.is_none() && a.weights.is_none() && a.expression.is_none() {
-            return Err("nothing to change — give a name, a pos, values, envelopes, interval, interval_expression, mode, noop, weights or expression".into());
+        if a.to.is_none() && a.pos.is_none() && a.values.is_none() && !a.decides() {
+            return Err("nothing to change — give a name, a pos, values, value_expressions, envelopes, exit_values, interval, interval_expression, mode, noop, weights, expression or order".into());
         }
         let values = values_of(&m, a.values)?;
         let envelopes = envelopes_of(&m, a.envelopes)?;
+        let exit_values = values_of(&m, a.exit_values)?;
+        let attributes = m.attributes.clone();
         if let Some(t) = a.weights.iter().flat_map(|w| w.keys()).find(|t| !m.outgoing(&sid).any(|o| o == *t)) {
             return Err(format!("state `{}` weighs `{t}`, which is no transition out of it", m.states[&sid].name));
+        }
+        if let Some(t) = a.order.iter().flatten().find(|t| !m.outgoing(&sid).any(|o| o == *t)) {
+            return Err(format!("state `{}` orders `{t}`, which is no transition out of it", m.states[&sid].name));
         }
         let s = &mut m.states[&sid];
         s.name = a.to.unwrap_or(std::mem::take(&mut s.name));
@@ -457,6 +516,13 @@ impl WriteOp for StateEdit {
             s.weights = w.into_iter().collect();
         }
         s.expression = a.expression.unwrap_or(std::mem::take(&mut s.expression));
+        s.order = a.order.unwrap_or(std::mem::take(&mut s.order));
+        for (attr, v) in exit_values {
+            match v {
+                Some(v) => s.exit_values.insert(attr, v),
+                None => s.exit_values.shift_remove(&attr),
+            };
+        }
         let mut cleared = Vec::new();
         for (attr, v) in values {
             match v {
@@ -466,10 +532,12 @@ impl WriteOp for StateEdit {
                 None => {
                     s.values.shift_remove(&attr);
                     s.envelopes.shift_remove(&attr);
+                    s.value_expressions.shift_remove(&attr);
                     cleared.push(attr);
                 }
             }
         }
+        express(&attributes, s, a.value_expressions)?;
         for (attr, e) in envelopes {
             match e {
                 Some(e) => {
@@ -488,7 +556,7 @@ impl WriteOp for StateEdit {
 
     fn label(a: &StateEditArgs, o: &Value) -> String {
         match (&a.pos, &a.values) {
-            (Some(_), None) if a.to.is_none() && a.envelopes.is_none() && a.interval.is_none() && a.interval_expression.is_none() && a.mode.is_none() && a.noop.is_none() && a.weights.is_none() && a.expression.is_none() => format!("Move state {}", named(o)),
+            (Some(_), None) if a.to.is_none() && !a.decides() => format!("Move state {}", named(o)),
             _ => edited("state", &a.to, o),
         }
     }
@@ -508,21 +576,19 @@ impl WriteOp for Arrange {
 }
 
 impl WriteOp for StateRemove {
+    const LABEL: &str = "Remove state {=name}";
     fn run(tx: &mut Txn, a: StateRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let sid = id_of("state", &m.states, &a.name)?;
-        if let Some(p) = m.playheads.values().find(|p| p.start == sid) {
-            return Err(format!("playhead `{}` starts in `{}` — move it first", p.name, m.states[&sid].name));
+        let heir = m.heir(&sid).cloned().unwrap_or_default();
+        for p in m.playheads.values_mut().filter(|p| p.start == sid) {
+            p.start = heir.clone();
         }
         let gone = m.states.shift_remove(&sid).expect("resolved");
         m.transitions.retain(|_, t| t.from != sid && t.to != sid);
         drop_unset(&mut m, gone.values.into_keys());
         set(tx, &id, m)?;
         Ok(json!({ "removed": true, "name": gone.name }))
-    }
-
-    fn label(_: &StateRemoveArgs, o: &Value) -> String {
-        format!("Remove state {}", named(o))
     }
 }
 
@@ -532,30 +598,34 @@ fn end_of(m: &Machine, given: &str, any: bool) -> Result<String, String> {
 }
 
 impl WriteOp for TransitionAdd {
+    const LABEL: &str = "Add transition {=id}";
     fn run(tx: &mut Txn, a: TransitionAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let transition = goofi_core::fresh_name("t", 1, |n| m.transitions.contains_key(n));
+        let internal = a.internal.unwrap_or(false);
         let t = Transition {
             from: end_of(&m, &a.from, true)?,
             to: end_of(&m, &a.to, false)?,
             condition: a.condition.unwrap_or_default(),
-            duration: a.duration.unwrap_or(0.0),
+            edge: a.edge.unwrap_or_default(),
+            // An internal transition takes no time, so it is born with none.
+            duration: a.duration.unwrap_or(Span::Fixed(if internal { 0.0 } else { 1.0 })),
+            values: values_of(&m, a.values)?.into_iter().filter_map(|(k, v)| Some((k, v?))).collect(),
+            internal,
         };
         m.transitions.insert(transition.clone(), t);
         set(tx, &id, m)?;
         Ok(json!({ "id": transition }))
     }
-
-    fn label(_: &TransitionAddArgs, o: &Value) -> String {
-        format!("Add transition {}", o["id"].as_str().unwrap_or_default())
-    }
 }
 
 impl WriteOp for TransitionEdit {
+    const LABEL: &str = "Edit transition {id}";
     fn run(tx: &mut Txn, a: TransitionEditArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let from = a.from.map(|s| end_of(&m, &s, true)).transpose()?;
         let to = a.to.map(|s| end_of(&m, &s, false)).transpose()?;
+        let values = values_of(&m, a.values)?;
         let t = m.transitions.get_mut(&a.id).ok_or_else(|| format!("no transition `{}`", a.id))?;
         if let Some(from) = from {
             t.from = from;
@@ -569,41 +639,42 @@ impl WriteOp for TransitionEdit {
         if let Some(duration) = a.duration {
             t.duration = duration;
         }
+        t.edge = a.edge.unwrap_or(t.edge);
+        t.internal = a.internal.unwrap_or(t.internal);
+        for (attr, v) in values {
+            match v {
+                Some(v) => t.values.insert(attr, v),
+                None => t.values.shift_remove(&attr),
+            };
+        }
         set(tx, &id, m)?;
         Ok(json!({ "id": a.id }))
-    }
-
-    fn label(a: &TransitionEditArgs, _: &Value) -> String {
-        format!("Edit transition {}", a.id)
     }
 }
 
 impl WriteOp for TransitionRemove {
+    const LABEL: &str = "Remove transition {id}";
     fn run(tx: &mut Txn, a: TransitionRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         m.transitions.shift_remove(&a.id).ok_or_else(|| format!("no transition `{}`", a.id))?;
         set(tx, &id, m)?;
         Ok(json!({ "removed": true }))
     }
-
-    fn label(a: &TransitionRemoveArgs, _: &Value) -> String {
-        format!("Remove transition {}", a.id)
-    }
 }
 
 impl WriteOp for PlayheadAdd {
+    const LABEL: &str = "Add playhead {=name}";
     fn run(tx: &mut Txn, a: PlayheadAddArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
-        let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("playhead", 0, |n| tx.g.group_taken(n)));
-        let start = id_of("state", &m.states, &a.start)?;
+        let name = a.name.unwrap_or_else(|| goofi_core::fresh_name("playhead", 0, |n| m.playheads.values().any(|p| p.name == n) || m.states.values().any(|s| s.name == n)));
+        let start = match a.start {
+            Some(s) => id_of("state", &m.states, &s)?,
+            None => m.states.keys().next().cloned().unwrap_or_default(),
+        };
         let playhead = tx.g.mint_id("p");
         m.playheads.insert(playhead.clone(), Playhead { name: name.clone(), color: a.color.unwrap_or_default(), start });
         set(tx, &id, m)?;
         Ok(json!({ "id": playhead, "name": name }))
-    }
-
-    fn label(_: &PlayheadAddArgs, o: &Value) -> String {
-        format!("Add playhead {}", named(o))
     }
 }
 
@@ -634,16 +705,13 @@ impl WriteOp for PlayheadEdit {
 }
 
 impl WriteOp for PlayheadRemove {
+    const LABEL: &str = "Remove playhead {=name}";
     fn run(tx: &mut Txn, a: PlayheadRemoveArgs) -> Result<Value, String> {
         let (id, mut m) = machine_of(&tx.g, &a.machine)?;
         let pid = id_of("playhead", &m.playheads, &a.name)?;
         let gone = m.playheads.shift_remove(&pid).expect("resolved");
         set(tx, &id, m)?;
         Ok(json!({ "removed": true, "name": gone.name }))
-    }
-
-    fn label(_: &PlayheadRemoveArgs, o: &Value) -> String {
-        format!("Remove playhead {}", named(o))
     }
 }
 

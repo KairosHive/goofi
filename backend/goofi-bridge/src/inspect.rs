@@ -19,45 +19,11 @@ fn label(name: &str) -> String {
     name.replace(['"', '\n'], "'")
 }
 
-/// The direct members of a scope; `None` is the root, which holds everything `scope_of` places
-/// nowhere else.
-fn members(g: &Graph, scope: Option<Uid>) -> Vec<Uid> {
-    match scope {
-        Some(s) => g.scope_members(s),
-        None => g.all_uids().into_iter().filter(|u| g.scope_of(*u).is_none()).collect(),
-    }
-}
-
-/// Which member of `scope` contains `uid` — itself, or the ancestor facade it lives inside.
-fn member_in(g: &Graph, scope: Option<Uid>, uid: Uid) -> Option<Uid> {
-    let mut at = uid;
-    loop {
-        if g.scope_of(at) == scope {
-            return Some(at);
-        }
-        at = g.scope_of(at)?;
-    }
-}
-
-/// A scope's full path from the root, as display names.
-fn scope_path(g: &Graph, scope: Uid) -> String {
-    let mut parts = vec![g.name(scope).unwrap_or("?").to_string()];
-    let mut at = scope;
-    while let Some(parent) = g.scope_of(at) {
-        parts.push(g.name(parent).unwrap_or("?").to_string());
-        at = parent;
-    }
+/// A node's full path from the root, as display names, so a listing says where the node is.
+fn path(g: &Graph, uid: Uid) -> String {
+    let mut parts: Vec<String> = std::iter::successors(Some(uid), |u| g.scope_of(*u)).map(|u| crate::named(g, u)).collect();
     parts.reverse();
     parts.join("/")
-}
-
-/// A node's full path, so an error listing says where the node is.
-fn node_path(g: &Graph, uid: Uid) -> String {
-    let name = g.name(uid).map(str::to_string).unwrap_or_else(|| uid.to_hex());
-    match g.scope_of(uid) {
-        Some(s) => format!("{}/{name}", scope_path(g, s)),
-        None => name,
-    }
 }
 
 /// How long an error has stood, to one decimal of a second.
@@ -78,10 +44,10 @@ pub fn patch(g: &Graph, scope: Option<Uid>) -> Result<String, String> {
     }
     let mut out = format!(
         "scope: {}\n",
-        scope.map_or("root".to_string(), |s| scope_path(g, s)),
+        scope.map_or("root".to_string(), |s| path(g, s)),
     );
 
-    let member = members(g, scope);
+    let member = g.scope_members(scope);
     if member.is_empty() {
         out.push_str("\n(no nodes)\n");
     } else {
@@ -105,7 +71,7 @@ pub fn patch(g: &Graph, scope: Option<Uid>) -> Result<String, String> {
         let mut edges: Vec<String> = Vec::new();
         for l in g.links_view() {
             let (Some(a), Some(b)) =
-                (member_in(g, scope, l.node_out), member_in(g, scope, l.node_in))
+                (g.member_in(scope, l.node_out), g.member_in(scope, l.node_in))
             else {
                 continue;
             };
@@ -135,7 +101,7 @@ pub fn errors(g: &Graph) -> Vec<Value> {
         .map(|uid| {
             serde_json::json!({
                 "node": crate::named(g, uid),
-                "path": node_path(g, uid),
+                "path": path(g, uid),
                 "error": g.last_error(uid).unwrap_or(""),
                 "standing": g.error_age(uid).map(|d| d.as_secs_f64()),
             })
@@ -188,7 +154,7 @@ pub fn node(
     // A port and a facade never run, so they wear no tier and reach no stage; everything else a
     // read says about a node, they answer.
     let runtime = match g.node_tier(uid) {
-        Some(tier) => format!(", {}, stage {}", tier.wire(), g.node_stage(uid)),
+        Some(tier) => format!(", {}, stage {}", tier.as_str(), g.node_stage(uid)),
         None => String::new(),
     };
     let mut out =
@@ -262,7 +228,7 @@ pub fn node(
 pub(crate) fn variable_json(g: &Graph, store: &goofi_core::variables::VariableStore, name: &str, v: &goofi_core::variables::Variable) -> Value {
     // A functional is read at this instant, as every reader reads it.
     let value = match (v.value.as_functional().is_some(), g.evaluator()) {
-        (true, Some(ev)) => goofi_node::at(&*ev, &v.value, g.time().position(), (0.0, 1.0)).unwrap_or_else(|_| v.value.clone()),
+        (true, Some(ev)) => goofi_core::node::at(&*ev, &v.value, g.time().position(), (0.0, 1.0)).unwrap_or_else(|_| v.value.clone()),
         _ => v.value.clone(),
     };
     let mut e = json!({ "name": name, "value": value });
@@ -293,6 +259,7 @@ pub fn variables(g: &Graph) -> Value {
 /// under `text`, since the entry's own `source` is where the TYPE came from.
 pub fn node_source(
     g: &Graph,
+    library: &goofi_runtime::Library,
     ty: &str,
     mount: &Path,
     roots: &[(PathBuf, goofi_graph::Origin)],
@@ -301,21 +268,21 @@ pub fn node_source(
     // A type that could not load, and a boundary port, are entries too: the row the list gives.
     let (engine, mut info) = match g.resolve_type(ty) {
         Ok((engine, entry)) => {
-            let ty = goofi_node::qualify(engine, entry.manifest.type_name);
+            let ty = goofi_core::node::qualify(engine, entry.manifest.type_name);
             (engine.to_string(), crate::schemas::palette_row(g, engine, &ty, Some(entry.manifest), None, crate::schemas::Detail::Full))
         }
         Err(unknown) => {
             let Value::Array(rows) = crate::schemas::catalog_types(g, crate::schemas::Detail::Full) else { return Err(unknown) };
-            let named = |row: &Value| row["type"].as_str().is_some_and(|t| t == ty || goofi_node::bare(t) == ty);
+            let named = |row: &Value| row["type"].as_str().is_some_and(|t| t == ty || goofi_core::node::bare(t) == ty);
             let row = rows.into_iter().find(named).ok_or(unknown)?;
-            let engine = goofi_node::split_type_id(row["type"].as_str().unwrap_or_default()).0.unwrap_or_default().to_string();
+            let engine = goofi_core::node::split_type_id(row["type"].as_str().unwrap_or_default()).0.unwrap_or_default().to_string();
             (engine, row)
         }
     };
     let (engine, ty) = (engine.as_str(), &info["type"].as_str().unwrap_or(ty).to_string());
     // `.rev()` is load-bearing: `rescan` scans the roots forwards and lets each overwrite the
     // last, so a first-match search walks them backwards.
-    let workspace: Vec<PathBuf> = g.engine_ids().into_iter().map(|id| mount.join(goofi_node::folder_of(id))).collect();
+    let workspace: Vec<PathBuf> = g.engine_ids().into_iter().map(|id| mount.join(goofi_core::node::folder_of(id))).collect();
     let word = |o: &goofi_graph::Origin| match o {
         goofi_graph::Origin::Patch => "patch",
         goofi_graph::Origin::Custom => "custom",
@@ -326,15 +293,15 @@ pub fn node_source(
         .filter(|_| g.origin(ty) == Some(&goofi_graph::Origin::Patch))
         .map(|d| (d, "patch"))
         .chain(roots.iter().rev().map(|(d, o)| (d.clone(), word(o))));
-    // The file names the type, so the path re-derives without a registry; the registry says only
-    // whether the patch's folder is where it lives.
+    // The file names the type and says its engine, so the path re-derives without a registry;
+    // the registry says only whether the patch's folder is where it lives.
     let mut files = dirs.into_iter().filter_map(|(dir, provenance)| {
-        Some((crate::node_file_in(&dir, goofi_node::bare(ty), engine)?, provenance))
+        Some((library.find(&dir, goofi_core::node::bare(ty), engine)?, provenance))
     });
     let found = files.next();
     let tier = g.type_tier(ty);
-    info["language"] = json!(tier.map(goofi_node::Isolation::language));
-    info["tier"] = json!(tier.map(goofi_node::Isolation::wire));
+    info["language"] = json!(tier.map(goofi_core::node::Isolation::language));
+    info["tier"] = json!(tier.map(goofi_core::node::Isolation::as_str));
     info["provenance"] = json!(match &found {
         Some((_, p)) => *p,
         None => "no source file under any node root",

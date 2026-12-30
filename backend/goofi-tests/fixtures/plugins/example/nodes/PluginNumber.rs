@@ -1,6 +1,6 @@
 //! A bundled native source used by the plugin session.
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{
+use goofi_sdk::signal::{
     Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, Params, Tag,
 };
 
@@ -16,8 +16,7 @@ impl Node for PluginNumber {
     ) -> NodeResult {
         out.set(
             "out",
-            Data::array_f32(vec![1], 7.0_f32.to_le_bytes().to_vec(), Meta::new())
-                .map_err(|e| e.to_string())?,
+            Data::array_f32(vec![1], 7.0_f32.to_le_bytes().to_vec(), Meta::new())?,
         );
         Ok(())
     }
@@ -33,4 +32,4 @@ static MANIFEST: Manifest = Manifest {
     params: &[],
     producer: true,
 };
-goofi_signal_sdk::export!(PluginNumber, MANIFEST);
+goofi_sdk::signal::export!(PluginNumber, MANIFEST);

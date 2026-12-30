@@ -1,0 +1,107 @@
+//! `goofi.serve()` — the subprocess child loop (wheel only; `extension-module`): read the node
+//! source from stdin and the exchange from the environment, run the node over the same
+//! [`crate::exec`] seam the in-process tier uses, and answer `[now][request]` calls over it.
+
+use std::collections::HashSet;
+
+use goofi_codec::rpc::{decode_request, encode_error_response, encode_options_response, encode_response, is_stop, split_call, Emitted, Request};
+use goofi_core::SrcDtype;
+use pyo3::prelude::*;
+
+use crate::loader::{find_node_class, module_from_source};
+
+
+/// The subprocess entry point (`import goofi; goofi.serve()`); returns only on a fatal error.
+#[pyfunction]
+pub fn serve(py: Python<'_>) -> PyResult<()> {
+    // FIRST, before the user module is even compiled, so a child orphaned during a slow import
+    // still stops instead of reaching the poll loop.
+    goofi_supervisor::child::watch_parent()
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("parent-liveness watcher: {e}")))?;
+
+    let mut source = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut source)
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("no node source on stdin: {e}")))?;
+
+    // A node the graphics tick calls joins that engine here, before its module runs.
+    py.import("goofi")?.getattr("gpu")?.call_method0("connect")?;
+
+    let module = module_from_source(py, "goofi_node_main", &source)?;
+    let instance = find_node_class(py, &module)?.0.call0()?;
+    let out_slots: Vec<String> = crate::introspect::out_slots(&instance.getattr("OUTPUTS")?)?.into_iter().map(|s| s.name).collect();
+    let in_slots: Vec<(String, bool)> =
+        crate::introspect::slots(&instance.getattr("INPUTS")?)?.into_iter().map(|s| (s.name, s.multi)).collect();
+    let in_refs: Vec<(&str, bool)> = in_slots.iter().map(|(name, multi)| (name.as_str(), *multi)).collect();
+    let out_refs: Vec<&str> = out_slots.iter().map(|s| s.as_str()).collect();
+
+    run_loop(py, &instance, &in_refs, &out_refs).map_err(pyo3::exceptions::PyRuntimeError::new_err)
+}
+
+/// Open the child's end of the exchange and answer calls until the parent says stop.
+fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool)], out_slots: &[&str]) -> Result<(), String> {
+    let mut served = goofi_transport::Served::open_from_env()?;
+    let mut warned: HashSet<SrcDtype> = HashSet::new();
+    // The live params, seeded by the setup and moved one at a time: a tick carries none.
+    let mut params = goofi_core::node::ParamGroups::new();
+    // Decode one call → run the node → encode the response. A MALFORMED request is fatal; a node
+    // raise is a per-call error response, which the parent surfaces without respawning the child.
+    let mut handle = |now: f64, body: &[u8]| -> PyResult<Vec<u8>> {
+        let arrived = match decode_request(&[body]).map_err(pyo3::exceptions::PyValueError::new_err)? {
+            // Setup is a call of its own, with the params it seeds; a raise is the engine's to retry.
+            Request::Setup { params: seeded } => {
+                params = seeded;
+                return Ok(match crate::exec::run_setup(py, instance, &params, now) {
+                    Ok(()) => response(&[], &[]),
+                    Err(e) => encode_error_response(&e.to_string()),
+                });
+            }
+            Request::Param { group, name, value } => {
+                params.entry(group).or_default().insert(name, value);
+                return Ok(response(&[], &[]));
+            }
+            Request::Process { slots } => slots,
+            Request::Stop => {
+                crate::exec::run_stop(instance);
+                return Ok(response(&[], &[]));
+            }
+            Request::Refresh { group, name } => {
+                let options = crate::exec::run_refresh(py, instance, &params, &group, &name);
+                return Ok(encode_options_response(&options).unwrap_or_else(|e| encode_error_response(&e.to_string())));
+            }
+            Request::Pulse { group, name } => {
+                return Ok(match crate::exec::run_pulse(py, instance, &params, &group, &name) {
+                    None => response(&[], &[]),
+                    Some(raised) => encode_error_response(&raised),
+                });
+            }
+        };
+        // The wire carries only the frames that arrived, in the order the parent's `present` made them.
+        let present: Vec<(&str, &str, &goofi_core::Data)> = arrived.iter().map(|(name, source, d)| (name.as_str(), source.as_str(), d)).collect();
+        match crate::exec::run_process(py, instance, &params, (in_slots, out_slots), &present, &mut warned, now) {
+            Ok(result) => {
+                let slots: Vec<(&str, Emitted<'_>)> = result.outputs.iter().map(|(n, d)| (n.as_str(), Emitted::Frame(d))).collect();
+                Ok(response(&slots, &result.clear_inputs))
+            }
+            Err(e) => Ok(encode_error_response(&e.to_string())),
+        }
+    };
+    loop {
+        // DETACHED: holding the GIL over the wait would starve a node's own Python threads, and
+        // a receiver thread started in `setup()` is this tier's canonical shape.
+        let Some((seq, body)) = py.detach(|| served.wait(None))? else { continue };
+        let (now, request) = split_call(&body)?;
+        let resp = handle(now, request).map_err(|e| format!("node process: {e}"))?;
+        served.answer(seq, &resp)?;
+        if is_stop(&[request]) {
+            return Ok(());
+        }
+    }
+}
+
+fn response(outputs: &[(&str, Emitted<'_>)], clears: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    match encode_response(outputs, clears, &mut out) {
+        Ok(()) => out,
+        Err(e) => encode_error_response(&e.to_string()),
+    }
+}

@@ -2,15 +2,8 @@
  *  scope's own line. Plain DOM, mounted by `window.ts`; the classes are themed in `theme.ts`. */
 import type { ExprArgInfo, ExprBuiltinInfo } from '$lib/api/vocab';
 
-/** What one option documents: a builtin whole, or a title and a line, maybe about one argument. */
-export type Doc = { builtin: ExprBuiltinInfo } | { title: string; text: string; arg?: ExprArgInfo };
-
-/** An option's one line, for its row. */
-export function brief(doc: Doc): string {
-	return 'builtin' in doc ? doc.builtin.doc : doc.text;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
+/** An element of `tag` wearing `cls`, holding `text` when given. */
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
 	const node = document.createElement(tag);
 	node.className = cls;
 	if (text !== undefined) node.textContent = text;
@@ -71,7 +64,7 @@ export function renderScope(machine: boolean): HTMLElement {
 			'gx-doc-text',
 			machine
 				? 'Python over `me`, this playhead; `sm(\'name\')`, a state or a playhead; `nd(\'name\')`; `vars.<group>.<element>`; `t`; `lfo()`, `nse()`, `qtz()`; `np` and math.'
-				: 'Python over `nd(\'name\')`; `sm(\'playhead\')`; `me`, this node; `vars.<group>.<element>`; `t`; `lfo()`, `nse()`, `qtz()`; `np` and math.'
+				: 'Python over `nd(\'name\')`; `sm(\'machine\')`, what it publishes; `me`, this node; `vars.<group>.<element>`; `t`; `lfo()`, `nse()`, `qtz()`; `np` and math.'
 		)
 	);
 	return root;

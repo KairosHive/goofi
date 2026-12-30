@@ -1,3 +1,5 @@
+import { lazy } from '$lib/lazy';
+
 /** Read-only projection of the backend's log groups. Filters never change counts. */
 export type LogLevel = 'info' | 'warning' | 'error';
 
@@ -25,11 +27,6 @@ export interface ConsoleEntry extends LogGroup {
 	lines: number;
 	/** The searchable text, lowercased once on arrival: what a query's words are matched against. */
 	haystack: string;
-}
-
-export interface ConsoleView {
-	total(): number;
-	get(i: number): ConsoleEntry;
 }
 
 export class ConsoleStore {
@@ -67,12 +64,12 @@ export class ConsoleStore {
 		this.scheduleBump();
 	}
 
-	view(node: string | null, levels: Set<LogLevel>, query: string): ConsoleView {
+	view(node: string | null, levels: Set<LogLevel>, query: string) {
 		const words = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
 		const rows = [...this.groups.values()].filter(
 			(g) => (node === null || g.node === node) && levels.has(g.level) && words.every((word) => g.haystack.includes(word))
 		);
-		return { total: () => rows.length, get: (i) => rows[i] };
+		return { total: () => rows.length, get: (i: number) => rows[i] };
 	}
 
 	/** The log's position now, for `since`. */
@@ -95,5 +92,4 @@ export class ConsoleStore {
 	}
 }
 
-let store: ConsoleStore | undefined;
-export function consoleStore(): ConsoleStore { return store ??= new ConsoleStore(); }
+export const consoleStore = lazy(() => new ConsoleStore());

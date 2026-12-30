@@ -2,6 +2,7 @@
 
 use serde_json::{json, Value};
 
+use super::machine::literal;
 use super::{op, Any, NoArgs, ReadOp, WriteOp};
 use crate::{inspect, Txn};
 use goofi_core::variables::{Control, ControlKind, Lock};
@@ -148,12 +149,8 @@ impl ReadOp for List {
     }
 }
 
-/// `v` as a variable's value: a number, a list, a bool or a string.
-fn literal(v: Value) -> Result<Data, String> {
-    serde_json::from_value(v.clone()).map_err(|e| format!("`{v}` is not a number, a list, a bool or a string: {e}"))
-}
-
 impl WriteOp for EntryAdd {
+    const LABEL: &str = "Add variable {=name}";
     fn run(tx: &mut Txn, a: EntryAddArgs) -> Result<Value, String> {
         let name = match (&a.group, a.name) {
             (Some(_), Some(_)) => return Err("give either name or group".to_string()),
@@ -169,16 +166,12 @@ impl WriteOp for EntryAdd {
         if tx.g.variables().get(&name).is_some() {
             return Err(format!("`{name}` already exists — `variable entry edit` changes it"));
         }
-        let value = match (a.group.is_some(), a.value.map(|v| v.0).filter(|v| !v.is_null())) {
+        let value = match (a.group.is_some(), a.value.map(|v| v.0)) {
             (true, None) => Data::number(0.0),
             (_, val) => literal(val.ok_or("missing value")?)?,
         };
-        tx.g.apply_variable_change(&name, Some(value.clone()), None, a.control)?;
+        tx.g.apply_variable_change(&name, Some(value.clone()), a.control)?;
         Ok(json!({ "name": name, "value": value }))
-    }
-
-    fn label(_: &EntryAddArgs, o: &Value) -> String {
-        format!("Add variable {}", o["name"].as_str().unwrap_or_default())
     }
 }
 
@@ -190,7 +183,7 @@ impl WriteOp for EntryEdit {
         };
         // A control-only edit is what the panel sends when it moves a widget, so the value is optional
         // once a `control` or an `expression` is given — and the entry keeps the one it holds.
-        let value = match a.value.map(|v| v.0).filter(|v| !v.is_null()) {
+        let value = match a.value.map(|v| v.0) {
             Some(val) => Some(literal(val)?),
             None if a.control.is_some() || a.expression.is_some() => None,
             None => return Err("missing value".to_string()),
@@ -198,10 +191,10 @@ impl WriteOp for EntryEdit {
         let stored = value.clone().unwrap_or(held);
         tx.key(format!("variable {name}"));
         if value.is_some() || a.control.is_some() {
-            tx.g.apply_variable_change(&name, value, None, a.control)?;
+            tx.g.apply_variable_change(&name, value, a.control)?;
         }
         if let Some(expression) = a.expression {
-            tx.g.set_variable_expression(&name, Some(expression))?;
+            tx.g.set_variable_expression(&name, expression)?;
         }
         Ok(json!({ "value": stored }))
     }
@@ -216,13 +209,10 @@ impl WriteOp for EntryEdit {
 }
 
 impl WriteOp for EntryRemove {
+    const LABEL: &str = "Remove variable {name}";
     fn run(tx: &mut Txn, a: EntryRemoveArgs) -> Result<Value, String> {
         tx.g.variables().remove(&a.name)?;
         Ok(json!({ "removed": true }))
-    }
-
-    fn label(a: &EntryRemoveArgs, _: &Value) -> String {
-        format!("Remove variable {}", a.name)
     }
 }
 
@@ -233,52 +223,41 @@ fn lock_over(held: Lock, config: Option<bool>, value: Option<bool>) -> Lock {
 }
 
 impl WriteOp for EntryLock {
+    const LABEL: &str = "Lock variable {name}";
     fn run(tx: &mut Txn, a: EntryLockArgs) -> Result<Value, String> {
         let lock = lock_over(tx.g.variables().own_lock(&a.name), a.config, a.value);
         tx.g.variables().set_lock(&a.name, lock)?;
         Ok(json!({ "lock": lock }))
     }
-
-    fn label(a: &EntryLockArgs, _: &Value) -> String {
-        format!("Lock variable {}", a.name)
-    }
 }
 
 impl WriteOp for EntryRename {
+    const LABEL: &str = "Rename variable {name} → {to}";
     fn run(tx: &mut Txn, a: EntryRenameArgs) -> Result<Value, String> {
         tx.g.rename_variable(&a.name, &a.to)?;
         Ok(json!({ "name": a.to }))
     }
-
-    fn label(a: &EntryRenameArgs, _: &Value) -> String {
-        format!("Rename variable {} → {}", a.name, a.to)
-    }
 }
 
 impl WriteOp for GroupAdd {
+    const LABEL: &str = "Add variable group {=group}";
     fn run(tx: &mut Txn, a: GroupAddArgs) -> Result<Value, String> {
         let group = a.group.unwrap_or_else(|| goofi_core::fresh_name("group", 0, |n| tx.g.group_taken(n)));
-        tx.g.add_variable_group(&group, None)?;
+        tx.g.add_variable_group(&group)?;
         Ok(json!({ "group": group }))
-    }
-
-    fn label(_: &GroupAddArgs, o: &Value) -> String {
-        format!("Add variable group {}", o["group"].as_str().unwrap_or_default())
     }
 }
 
 impl WriteOp for GroupRename {
+    const LABEL: &str = "Rename variable group {from} → {to}";
     fn run(tx: &mut Txn, a: GroupRenameArgs) -> Result<Value, String> {
         tx.g.rename_variable_group(&a.from, &a.to)?;
         Ok(json!({ "group": a.to }))
     }
-
-    fn label(a: &GroupRenameArgs, _: &Value) -> String {
-        format!("Rename variable group {} → {}", a.from, a.to)
-    }
 }
 
 impl WriteOp for GroupRemove {
+    const LABEL: &str = "Remove variable group {group}";
     fn run(tx: &mut Txn, a: GroupRemoveArgs) -> Result<Value, String> {
         let members: Vec<String> = tx.g.variables()
             .entries()
@@ -298,21 +277,14 @@ impl WriteOp for GroupRemove {
         }
         Ok(json!({ "removed": true }))
     }
-
-    fn label(a: &GroupRemoveArgs, _: &Value) -> String {
-        format!("Remove variable group {}", a.group)
-    }
 }
 
 impl WriteOp for GroupLock {
+    const LABEL: &str = "Lock variable group {group}";
     fn run(tx: &mut Txn, a: GroupLockArgs) -> Result<Value, String> {
         let lock = lock_over(tx.g.variables().group_lock(&a.group), a.config, a.value);
         tx.g.variables().set_group_lock(&a.group, Some(lock))?;
         Ok(json!({ "lock": lock }))
-    }
-
-    fn label(a: &GroupLockArgs, _: &Value) -> String {
-        format!("Lock variable group {}", a.group)
     }
 }
 
@@ -363,6 +335,7 @@ impl ReadOp for ControlList {
 }
 
 impl WriteOp for ControlAdd {
+    const LABEL: &str = "Add {kind} to {group}";
     fn run(tx: &mut Txn, a: ControlAddArgs) -> Result<Value, String> {
         use goofi_core::variables::{free_cell, is_valid_identifier};
         let group = a.group;
@@ -404,20 +377,17 @@ impl WriteOp for ControlAdd {
             }
         }
         let control: Control = serde_json::from_value(record.clone()).map_err(|e| e.to_string())?;
-        let value = match a.value.map(|v| v.0).filter(|v| !v.is_null()) {
+        let value = match a.value.map(|v| v.0) {
             Some(v) => literal(v)?,
             None => control.born_value(),
         };
-        tx.g.apply_variable_change(&name, Some(value), None, Some(Some(control)))?;
+        tx.g.apply_variable_change(&name, Some(value), Some(Some(control)))?;
         Ok(json!({ "name": name, "control": record }))
-    }
-
-    fn label(a: &ControlAddArgs, _: &Value) -> String {
-        format!("Add {} to {}", a.kind, a.group)
     }
 }
 
 impl WriteOp for ControlEdit {
+    const LABEL: &str = "Edit {group}.{element}";
     fn run(tx: &mut Txn, a: ControlEditArgs) -> Result<Value, String> {
         let name = element_of(&tx.g, &a.group, &a.element)?;
         // The widget as held, read before any rename moves it.
@@ -451,11 +421,11 @@ impl WriteOp for ControlEdit {
             let control: Control = serde_json::from_value(record).map_err(|e| e.to_string())?;
             // A pad re-sized starts clear: its array is the one shape the widget draws.
             let value = (a.resolution.is_some() && control.kind == ControlKind::Paint).then(|| control.born_value());
-            tx.g.apply_variable_change(&target, value, None, Some(Some(control)))?;
+            tx.g.apply_variable_change(&target, value, Some(Some(control)))?;
             changed = true;
         }
         if let Some(expression) = a.expression {
-            tx.g.set_variable_expression(&target, Some(expression))?;
+            tx.g.set_variable_expression(&target, expression)?;
             changed = true;
         }
         if !changed {
@@ -463,21 +433,14 @@ impl WriteOp for ControlEdit {
         }
         Ok(json!({ "name": target }))
     }
-
-    fn label(a: &ControlEditArgs, _: &Value) -> String {
-        format!("Edit {}.{}", a.group, a.element)
-    }
 }
 
 impl WriteOp for ControlRemove {
+    const LABEL: &str = "Remove {group}.{element}";
     fn run(tx: &mut Txn, a: ControlRemoveArgs) -> Result<Value, String> {
         let name = element_of(&tx.g, &a.group, &a.element)?;
         tx.g.variables().remove(&name)?;
         Ok(json!({ "removed": true }))
-    }
-
-    fn label(a: &ControlRemoveArgs, _: &Value) -> String {
-        format!("Remove {}.{}", a.group, a.element)
     }
 }
 
@@ -495,25 +458,22 @@ fn sheet_of(g: &Graph, group: &str, element: &str) -> Result<(String, Data), Str
 }
 
 impl WriteOp for ControlPaint {
+    const LABEL: &str = "Paint {group}.{element}";
     fn run(tx: &mut Txn, a: ControlPaintArgs) -> Result<Value, String> {
         let (name, sheet) = sheet_of(&tx.g, &a.group, &a.element)?;
-        let ops = goofi_core::drawing::parse(&a.ops)?;
+        let ops = crate::drawing::parse(&a.ops)?;
         if ops.is_empty() {
             return Err("no ops to draw".into());
         }
         let goofi_core::Value::Array(held) = sheet.value() else { return Err(format!("`{name}` holds no sheet")) };
         let [h, w, 4] = held.shape() else { return Err(format!("`{name}` holds {:?}, not a sheet", held.shape())) };
         let texels: Vec<f32> = held.values().collect();
-        let drawn = goofi_core::drawing::raster(&texels, *w as u32, *h as u32, &ops)?;
+        let drawn = crate::drawing::raster(&texels, *w as u32, *h as u32, &ops)?;
         let bytes = drawn.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let value = Data::array_f32(vec![*h, *w, 4], bytes, goofi_core::Meta::default()).map_err(|e| e.to_string())?;
+        let value = Data::array_f32(vec![*h, *w, 4], bytes, goofi_core::Meta::default())?;
         tx.key(format!("variable {name}"));
-        tx.g.apply_variable_change(&name, Some(value), None, None)?;
+        tx.g.apply_variable_change(&name, Some(value), None)?;
         Ok(json!({ "ops": ops.len(), "shape": [h, w, 4] }))
-    }
-
-    fn label(a: &ControlPaintArgs, _: &Value) -> String {
-        format!("Paint {}.{}", a.group, a.element)
     }
 }
 

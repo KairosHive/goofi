@@ -2,29 +2,8 @@
 //! its course, and a single population folding into chaos.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, bytes};
 
 /// What each model tracks, and where it starts.
 fn start(model: &str) -> (&'static [&'static str], Vec<f64>) {
@@ -143,7 +122,7 @@ impl Node for Population {
         let coords: Vec<Coord> = names.iter().map(|n| Coord::Str((*n).into())).collect();
         let shape = if block { vec![rank, cols] } else { vec![rank] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(coords)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 
@@ -157,128 +136,46 @@ static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Arra
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "population",
-        name: "model",
-        spec: ParamSpec::Str {
-            default: "lotkavolterra",
-            options: &["lotkavolterra", "rosenzweig", "sir", "seir", "ricker"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some("Predator and prey, the same with a carrying capacity, two epidemics, or one population as a map."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "model", ParamSpec::Str { default: "lotkavolterra", options: &["lotkavolterra", "rosenzweig", "sir", "seir", "ricker"], refresh: false, })
     },
     ParamDecl {
-        group: "population",
-        name: "growth",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 4.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How fast the prey or the population grows. `ricker` folds into chaos above about 2.7."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "growth", ParamSpec::Num { default: &[1.0], min: 0.0, max: 4.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "population",
-        name: "capacity",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.01, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much the environment holds. `rosenzweig` and `ricker` read it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "capacity", ParamSpec::Num { default: &[1.0], min: 0.01, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "population",
-        name: "predation",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Attack rate for the predator models, and the infection rate for the epidemics."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "predation", ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "population",
-        name: "efficiency",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much of what is eaten becomes predator. The epidemics ignore it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "efficiency", ParamSpec::Num { default: &[0.5], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "population",
-        name: "mortality",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Predator death rate, and the recovery rate for the epidemics."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "mortality", ParamSpec::Num { default: &[0.5], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "population",
-        name: "handling",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How long a predator spends on each catch, which is what saturates it. `rosenzweig` alone reads it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "handling", ParamSpec::Num { default: &[0.5], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "population",
-        name: "incubation",
-        spec: ParamSpec::Num { default: &[0.2], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How fast the exposed become infectious. `seir` alone reads it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("population", "incubation", ParamSpec::Num { default: &[0.2], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "dt",
-        spec: ParamSpec::Num { default: &[0.01], min: 1.0e-6, max: 0.5, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Model seconds per step. `ricker` is a map and ignores it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.01], min: 1.0e-6, max: 0.5, int: false, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Start the model over."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Start the model over."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a signal."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -293,4 +190,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Population, MANIFEST);
+goofi_sdk::signal::export!(Population, MANIFEST);

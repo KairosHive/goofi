@@ -1,9 +1,8 @@
 <!-- StatusDot — a flat filled circle whose `tone` colour-codes health; aria-hidden unless an
-     `aria-label` is passed. -->
+     `aria-label` is passed. `--status-dot-size` sets its diameter. -->
 <script module lang="ts">
 	import type { BadgeTone } from './Badge.svelte';
 	export type StatusTone = Extract<BadgeTone, 'success' | 'warning' | 'danger'>;
-	export type StatusDotSize = 'sm' | 'md';
 </script>
 
 <script lang="ts">
@@ -11,14 +10,12 @@
 
 	let {
 		tone,
-		size = 'md',
 		pulse = false,
 		'aria-label': ariaLabel,
 		class: klass = '',
 		...rest
 	}: HTMLAttributes<HTMLSpanElement> & {
 		tone: StatusTone;
-		size?: StatusDotSize;
 		/** Blink instead of resting: a state that is not merely bad but GONE. */
 		pulse?: boolean;
 	} = $props();
@@ -28,7 +25,7 @@
 	{...rest}
 	aria-label={ariaLabel}
 	aria-hidden={ariaLabel ? undefined : true}
-	class={`ui-status-dot t-${tone} s-${size}${pulse ? ' pulse' : ''} ${klass}`.trim()}
+	class={`ui-status-dot t-${tone}${pulse ? ' pulse' : ''} ${klass}`.trim()}
 ></span>
 
 <style>
@@ -36,16 +33,10 @@
 		display: inline-block;
 		background: var(--tone);
 		flex-shrink: 0;
-		width: var(--status-dot-size);
-		height: var(--status-dot-size);
+		width: var(--status-dot-size, 0.5rem);
+		height: var(--status-dot-size, 0.5rem);
 		border-radius: 50%;
 		/* No box-shadow: this dot is a flat disc, never a beacon. */
-	}
-	.ui-status-dot.s-sm {
-		--status-dot-size: 0.5rem;
-	}
-	.ui-status-dot.s-md {
-		--status-dot-size: 0.625rem;
 	}
 	.ui-status-dot.pulse {
 		animation: status-blink 1.1s steps(1, end) infinite;

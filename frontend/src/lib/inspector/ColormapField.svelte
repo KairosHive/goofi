@@ -85,16 +85,11 @@
 			onWrite(next);
 		}
 	}
-	/** A press on the bar where no handle is: a stop opens there, in the colour the map has. */
-	function press(e: MouseEvent): void {
+	/** A stop at `t`, in the colour the map has there: where a press on the bar lands where no handle
+	 * is, or else in the widest gap. */
+	function add(t = widestGap(stops)): void {
 		if (disabled || stops.length >= max) return;
-		const next = inserted(stops, along(e));
-		selected = next.findIndex((s) => !stops.includes(s));
-		onWrite(next);
-	}
-	function add(): void {
-		if (stops.length >= max) return;
-		const next = inserted(stops, widestGap(stops));
+		const next = inserted(stops, t);
 		selected = next.findIndex((s) => !stops.includes(s));
 		onWrite(next);
 	}
@@ -127,25 +122,23 @@
 
 <div {...rest} class="cm-field">
 	<Field label={section} {doc}>
-		<div class="cm-value">
-			<button
-				id={fieldId}
-				type="button"
-				class="cm-bar"
-				bind:this={bar}
-				aria-haspopup="dialog"
-				aria-expanded={open}
-				title={`${stops.length} stops`}
-				style={`--map: ${bg}`}
-				onclick={() => (open = !open)}
-				data-testid="param-colormap"
-			>
-				<span class="cm-ink"></span>
-				{#each stops as stop, i (i)}
-					<span class="cm-tick" style={`left: ${stop.at * 100}%`}></span>
-				{/each}
-			</button>
-		</div>
+		<button
+			id={fieldId}
+			type="button"
+			class="cm-bar"
+			bind:this={bar}
+			aria-haspopup="dialog"
+			aria-expanded={open}
+			title={`${stops.length} stops`}
+			style={`--map: ${bg}`}
+			onclick={() => (open = !open)}
+			data-testid="param-colormap"
+		>
+			<span class="cm-ink"></span>
+			{#each stops as stop, i (i)}
+				<span class="cm-tick" style={`left: ${stop.at * 100}%`}></span>
+			{/each}
+		</button>
 	</Field>
 </div>
 
@@ -172,7 +165,7 @@
 		style={`--map: ${bg}`}
 		class:disabled
 		title={stops.length < max ? 'Press to add a stop here' : undefined}
-		onclick={press}
+		onclick={(e) => add(along(e))}
 		data-testid="colormap-bar"
 	>
 		<span class="cm-ink"></span>
@@ -242,7 +235,7 @@
 			</div>
 		{/each}
 	</div>
-	<Button variant="ghost" size="sm" disabled={disabled || stops.length >= max} onclick={add} data-testid="colormap-add">
+	<Button variant="ghost" size="sm" disabled={disabled || stops.length >= max} onclick={() => add()} data-testid="colormap-add">
 		<Icon name="plus" /> Add stop
 	</Button>
 	{#if current}
@@ -259,16 +252,6 @@
 <style>
 	.cm-field {
 		display: contents;
-	}
-	.cm-value {
-		display: contents;
-	}
-	/* The checkerboard every map sits on, so a thinned stop shows. */
-	.cm-bar,
-	:global(.cm-track),
-	:global(.cm-preset),
-	:global(.cm-swatch) {
-		--check: repeating-conic-gradient(var(--surface-3) 0 25%, var(--surface-1) 0 50%) 0 0 / 10px 10px;
 	}
 	/* The bar is the row's whole value, as a colour's swatch is. */
 	.cm-bar {

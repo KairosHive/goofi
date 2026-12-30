@@ -2,28 +2,31 @@
      editor's and the state machine's, each filling it with its own content. It sits IN the host's
      flow, so the canvas beside it shrinks rather than being covered. It stays mounted and parked at
      zero size when closed, so open and close are the same visible slide; while parked, the ◧ over
-     the canvas is the switch that brings it back. -->
+     the canvas is the switch that brings it back. The content's ✕ DISMISSES, holding only until the
+     selection changes; the ◧ is the standing preference. -->
 <script lang="ts" generics="T">
 	import { beginDrag } from 'panelty';
 	import { onDestroy, type Snippet } from 'svelte';
 	import { Icon, IconButton } from '$lib/ui';
+	import { selection } from '$lib/stores/selection.svelte';
 
 	let {
 		subject,
-		enabled,
-		onClose,
-		onToggle,
+		panelId,
 		children
 	}: {
 		/** What the pane shows; null parks it. */
 		subject: T | null;
-		enabled: boolean;
-		/** The ✕: dismiss this pane until the selection changes. */
-		onClose: () => void;
-		/** The ◧: flip the standing preference. */
-		onToggle: () => void;
-		children: Snippet<[T]>;
+		/** The host panel, whose ◧ and ✕ the selection store holds. */
+		panelId: string;
+		/** The content, given the ✕'s verb. */
+		children: Snippet<[T, () => void]>;
 	} = $props();
+
+	const sel = selection();
+	// The standing ◧ preference MINUS a live ✕ dismissal.
+	const enabled = $derived(sel.inspectorVisibleFor(panelId));
+	const dismiss = (): void => sel.dismissInspectorFor(panelId);
 
 	/** Closing is a real outro, so the last subject stays rendered until the slide finishes. */
 	let rendered = $state<T | null>(null);
@@ -119,7 +122,7 @@
 		data-testid="panel-resize-handle"
 	></div>
 	{#if rendered !== null}
-		{@render children(rendered)}
+		{@render children(rendered, dismiss)}
 	{/if}
 </aside>
 
@@ -132,7 +135,7 @@
 		title={enabled ? 'Hide the inspector' : 'Show the inspector'}
 		aria-pressed={enabled}
 		data-testid="inspector-toggle"
-		onclick={onToggle}
+		onclick={() => sel.setInspector(panelId, !enabled)}
 	>
 		<Icon name="panel-right" />
 	</IconButton>
@@ -243,46 +246,44 @@
 	}
 
 	/* PORTRAIT — the bottom sheet, and the whole of it. The question is asked of the HOST PANEL, not
-	   of the viewport. The `@media all` no-op keeps a touch-only flip a one-line edit. */
-	@media all {
-		@container (orientation: portrait) {
-			.side-panel {
-				--pane-axis: y;
-				--pane-size: clamp(10%, var(--pane-h, 60%), 90%);
-				width: auto;
-				height: var(--pane-size);
-				/* `--kb-inset` is the soft keyboard's overlap, which CSS cannot see. */
-				margin-bottom: var(--kb-inset, 0px);
-				padding-bottom: var(--safe-bottom);
-				border-left: none;
-				border-top: 1px solid var(--border);
-				box-shadow: var(--shadow-sheet);
-			}
-			.side-panel:not(.open) {
-				width: auto;
-				height: 0;
-				padding-bottom: 0;
-			}
-			.resize-handle {
-				left: 0;
-				right: 0;
-				top: -4px;
-				bottom: auto;
-				width: auto;
-				height: 8px;
-				cursor: row-resize;
-			}
-			/* Turning the seam is ALL this branch says about it; how it PAINTS is modality's above. */
-			.resize-handle::after {
-				inset: 3px 0 auto 0;
-				width: var(--grab-len, 100%);
-				height: 2px;
-			}
-			/* The band turns; it leans outward on both geometries, away from the pane's own controls. */
-			@media (hover: none) and (pointer: coarse) {
-				.resize-handle::before {
-					inset: -36px 0 0 0;
-				}
+	   of the viewport. */
+	@container (orientation: portrait) {
+		.side-panel {
+			--pane-axis: y;
+			--pane-size: clamp(10%, var(--pane-h, 60%), 90%);
+			width: auto;
+			height: var(--pane-size);
+			/* `--kb-inset` is the soft keyboard's overlap, which CSS cannot see. */
+			margin-bottom: var(--kb-inset, 0px);
+			padding-bottom: var(--safe-bottom);
+			border-left: none;
+			border-top: 1px solid var(--border);
+			box-shadow: var(--shadow-sheet);
+		}
+		.side-panel:not(.open) {
+			width: auto;
+			height: 0;
+			padding-bottom: 0;
+		}
+		.resize-handle {
+			left: 0;
+			right: 0;
+			top: -4px;
+			bottom: auto;
+			width: auto;
+			height: 8px;
+			cursor: row-resize;
+		}
+		/* Turning the seam is ALL this branch says about it; how it PAINTS is modality's above. */
+		.resize-handle::after {
+			inset: 3px 0 auto 0;
+			width: var(--grab-len, 100%);
+			height: 2px;
+		}
+		/* The band turns; it leans outward on both geometries, away from the pane's own controls. */
+		@media (hover: none) and (pointer: coarse) {
+			.resize-handle::before {
+				inset: -36px 0 0 0;
 			}
 		}
 	}

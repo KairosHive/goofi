@@ -32,10 +32,10 @@ import numpy as np
 from biotuner.metrics import dyad_similarity
 import goofi
 
-C4_HZ = 261.63
+C4_HZ = 261.6255653005986
 
 
-class TimbreControls(goofi.Node):
+class TimbreControls(goofi.SignalNode):
     """A tuning as continuous, bindable synth controls.
 
     Inputs:

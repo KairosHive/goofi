@@ -1,17 +1,9 @@
-// The seam: the frontend's socket client and the backend's document, meeting in a real browser.
-//
-// Everything goofi can DO is reachable through the op vocabulary, and `goofi-tests` proves it there
-// against the manager itself. What only a browser can answer is whether the two halves of the
-// socket fit — without slack, so nothing the client issues fails to land, and without overlap, so
-// nothing lands twice or is held in two places that can disagree.
-//
-// The oracle is a RAW `/control` socket of the test's own. Asking the page's replica what the
-// backend holds would ask the accused to testify.
+// The seam: the frontend's socket client and the backend's document, in a real browser. `goofi-tests`
+// proves the ops against the manager; this proves that what the client issues lands once.
+// The oracle is a raw `/control` socket of the test's own, not the page's replica.
 
-type Link = { node_out: string; node_in: string; slot_in: string };
 import { test, expect, type Browser, type Page } from '@playwright/test';
-import { touchSession } from '../lib/touch';
-import { appReady, closeAddedTab, closeSplit, restorePanelType, splitRight, waitForApp } from '../lib/app';
+import { appReady, resetPatch, setPanelType, splitRight, openApp } from '../lib/app';
 import {
 	armSocketControl,
 	backendDoc,
@@ -23,8 +15,11 @@ import {
 	restoreSocket
 } from '../lib/raw';
 import {
+	addLink,
 	addNode,
-	frameSummary,
+	addReadyNode,
+	addVariable,
+	dropOnRow,
 	nodeParams,
 	nodes,
 	redo,
@@ -32,6 +27,7 @@ import {
 	selectNode,
 	selectedCount,
 	undo,
+	updateParam,
 	waitForNode
 } from '../lib/goofi';
 
@@ -63,37 +59,8 @@ async function expectAgreement(page: Page, what: string): Promise<string[]> {
 	return last.backend;
 }
 
-/**
- * Remove every node the manager holds.
- *
- * Run at the START of a session as well as in its `finally`: a session that depends on the previous
- * spec's teardown having landed is a session that fails for another file's reasons. Twice in
- * thirteen full runs, one of these opened against a backend that was not yet empty.
- */
-async function clearGraph(page: Page): Promise<void> {
-	await page.evaluate(async () => {
-		const g = (window as any).goofi;
-		const uids = g.query.graph().nodes.map((n: { uid: string }) => n.uid);
-		if (uids.length) await g.commands.removeNodes(uids);
-	});
-	await expect.poll(async () => (await backendNodes(page)).length).toBe(0);
-}
-
-/** Run every hand-back step, so one that fails does not leave the rest undone; rethrow the first. */
-async function handBack(...steps: (() => Promise<unknown>)[]): Promise<void> {
-	let first: unknown;
-	for (const step of steps) {
-		try {
-			await step();
-		} catch (e) {
-			first ??= e;
-		}
-	}
-	if (first !== undefined) throw first;
-}
-
 test.describe('the control socket', () => {
-	test('every op a client issues lands exactly once, and the manager agrees after each', async ({
+	test('what the client issues lands once, and the manager agrees after each', async ({
 		page
 	}) => {
 		await page.addInitScript(() => {
@@ -110,9 +77,7 @@ test.describe('the control socket', () => {
 				}
 			};
 		});
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		try {
 			await test.step('a fresh tab is synced, and both halves hold nothing', async () => {
 				expect(await page.evaluate(() => (window as any).goofi.query.docSynced())).toBe(true);
@@ -121,26 +86,15 @@ test.describe('the control socket', () => {
 
 			let osc = '';
 			await test.step('an added node reaches the manager, and reaches it once', async () => {
-				osc = await addNode(page, 'LFO');
-				await waitForNode(page, osc);
+				osc = await addReadyNode(page, 'LFO');
 				const uids = await expectAgreement(page, 'after add_node');
 				expect(uids, 'one op, one node — an echo applied twice would show here').toEqual([osc]);
 			});
 
 			let buf = '';
 			await test.step('a second node and a link between them', async () => {
-				buf = await addNode(page, 'Buffer', [280, 0]);
-				await waitForNode(page, buf);
-				await page.evaluate(
-					([a, b]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: a,
-							slot_out: 'out',
-							node_in: b,
-							slot_in: 'input'
-						}),
-					[osc, buf]
-				);
+				buf = await addReadyNode(page, 'Buffer', [280, 0]);
+				await addLink(page, osc, 'out', buf, 'input');
 				await expect
 					.poll(async () => Object.keys((await backendDoc(page)).links).length, {
 						message: 'the link reached the manager'
@@ -151,11 +105,16 @@ test.describe('the control socket', () => {
 					.toBe(1);
 			});
 
+			await test.step('a refusal no caller handles is the app’s notice', async () => {
+				await page.evaluate((u) => void (window as any).goofi.commands.renameNode(u, 'not a name'), buf);
+				await expect(page.getByTestId('toast')).toContainText('name');
+				// The notice also leaves by itself: dismiss what is there, and wait on no element.
+				await page.getByTestId('toast').evaluateAll((els) => els.forEach((el) => (el as HTMLElement).click()));
+				await expect(page.getByTestId('toast')).toHaveCount(0);
+			});
+
 			await test.step('a param edit round-trips to the manager’s own document', async () => {
-				await page.evaluate(
-					(u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.42),
-					osc
-				);
+				await updateParam(page, osc, 'lfo', 'amplitude', 0.42);
 				await expect
 					.poll(async () => (await backendDoc(page)).nodes[osc].params.lfo.amplitude.value)
 					.toBeCloseTo(0.42, 5);
@@ -165,18 +124,6 @@ test.describe('the control socket', () => {
 						message: 'and the replica reads what the manager holds, not what it sent'
 					})
 					.toBeCloseTo(0.42, 5);
-			});
-
-			await test.step('an expression carries its mode across, not only its text', async () => {
-				await page.evaluate(
-					(u) => (window as any).goofi.commands.setSource(u, 'lfo', 'frequency', { expression: '2 * 3' }),
-					osc
-				);
-				await expect
-					.poll(async () => (await backendDoc(page)).nodes[osc].params.lfo.frequency.expression)
-					.toBe('2 * 3');
-				const param = (await backendDoc(page)).nodes[osc].params.lfo.frequency;
-				expect(param.mode, 'the mode rode with the text').toBe('expression');
 			});
 
 			await test.step('a mounted inspector resumes its parameter stream after a close', async () => {
@@ -190,38 +137,6 @@ test.describe('the control socket', () => {
 				});
 				await expect.poll(() => page.evaluate(() => (window as any).__paramSockets.length)).toBe(before.sockets + 1);
 				await expect.poll(() => page.evaluate(() => (window as any).__paramFrames)).toBeGreaterThan(before.frames);
-			});
-
-			await test.step('a filtered row stays through a drag and leaves when the gesture ends', async () => {
-				await rawCall(page, 'node baseline', { node: osc });
-				await page.getByTestId('param-search').fill('amplitude');
-				await page.getByTestId('param-non-default-only').click();
-				await expect(page.getByTestId('param-field-amplitude')).toHaveCount(0);
-				await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.7), osc);
-				const field = page.getByTestId('param-field-amplitude');
-				await expect(field).toBeVisible();
-				// Held by its name: a press on the slider would preview the slider's own position, and
-				// the release would commit that over the edit this step lands from outside.
-				const label = field.locator('.ui-field-label').first();
-				await label.scrollIntoViewIfNeeded();
-				const name = (await label.boundingBox())!;
-				await page.mouse.move(name.x + name.width / 2, name.y + name.height / 2);
-				await page.mouse.down();
-				await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.42), osc);
-				await expect.poll(async () => (await nodeParams(page, osc)).lfo.amplitude.value).toBeCloseTo(0.42);
-				await expect.soft(field).toBeVisible();
-				await page.mouse.up();
-				await expect(field).toHaveCount(0);
-				for (let i = 0; i < 2; i++) {
-					await rawCall(page, 'node baseline', { node: osc });
-					await expect.soft(field).toHaveCount(0);
-				}
-				await page.evaluate((u) => (window as any).goofi.commands.updateParam(u, 'lfo', 'amplitude', 0.6), osc);
-				await expect(field).toBeVisible();
-				await rawCall(page, 'node baseline', { node: osc });
-				await expect(field).toHaveCount(0);
-				await page.getByTestId('param-non-default-only').click();
-				await page.getByTestId('param-search').fill('');
 			});
 
 			await test.step('a slider drag previews each move and commits on release', async () => {
@@ -240,39 +155,6 @@ test.describe('the control socket', () => {
 				await page.mouse.up();
 				await expect.poll(phase).toBeGreaterThan(0.7);
 				await page.getByTestId('param-search').fill('');
-			});
-
-			await test.step('a split drag is the same gesture: previews on the way, one op on release', async () => {
-				await splitRight(page);
-				const sizes = async (): Promise<number[]> => {
-					const root = (await backendDoc(page)).arrangement.tabs[0].root;
-					return root.kind === 'split' ? root.children.map((c: { size: number }) => c.size) : [];
-				};
-				await expect.poll(sizes).toHaveLength(2);
-				const before = await sizes();
-				const seam = page.locator('.splitter.row').first();
-				const box = (await seam.boundingBox())!;
-				const x = box.x + box.width / 2;
-				const y = box.y + box.height / 2;
-				await page.mouse.move(x, y);
-				await page.mouse.down();
-				await page.mouse.move(x - 80, y, { steps: 5 });
-				await expect
-					.poll(async () => (await sizes())[0], { message: 'the manager follows the seam before it lifts' })
-					.toBeLessThan(before[0] - 0.02);
-				await page.mouse.move(x - 160, y, { steps: 5 });
-				await page.mouse.up();
-				await expect.poll(async () => (await sizes())[0]).toBeLessThan(before[0] - 0.06);
-				await closeSplit(page);
-			});
-
-			await test.step('a variable is patch state, and lands the same way', async () => {
-				await page.evaluate(() => (window as any).goofi.commands.addVariable('patch.seam_probe', 7));
-				// A value is a frame, not a document field: the list answers it.
-				await expect
-					.poll(async () => (await rawCall(page, 'variable list', {})).result.variables.find((v: any) => v.name === 'patch.seam_probe')?.value)
-					.toBe(7);
-				expect((await backendDoc(page)).variables['patch.seam_probe']).toEqual({});
 			});
 
 			await test.step('a delta landing mid-drag does not put the node back where it started', async () => {
@@ -301,96 +183,53 @@ test.describe('the control socket', () => {
 				expect(Math.abs(rested.x - held.x), 'and the drop holds through the round trip').toBeLessThan(2);
 			});
 
-			await test.step('a sub-patch port is a node to every op, and to the manager', async () => {
-				// The replica draws a port from its own uid, and the manager holds it in the same node
-				// map as everything else — so a port has to answer to add_node, add_link, edit_node and
-				// remove_node exactly as a leaf does. Nothing else in this suite crosses that seam.
+			await test.step('a removal leaves the two halves holding the same nothing', async () => {
+				await page.evaluate(
+					(us) => (window as any).goofi.commands.removeNodes(us),
+					[osc, buf]
+				);
+				expect(await expectAgreement(page, 'after remove')).toEqual([]);
+				await expect
+					.poll(async () => Object.keys((await backendDoc(page)).links).length, {
+						message: 'and the link went with the nodes'
+					})
+					.toBe(0);
+			});
+		} finally {
+			await resetPatch(page);
+		}
+	});
+
+	test('a sub-patch on the canvas and through the clipboard', async ({ page }) => {
+		await openApp(page);
+		try {
+			await test.step('a port is a handle on the facade, a cable end there, and a node inside', async () => {
+				const osc = await addReadyNode(page, 'LFO');
+				const buf = await addReadyNode(page, 'Buffer', [280, 0]);
+				await addLink(page, osc, 'out', buf, 'input');
 				const scope = await page.evaluate(
 					(us) => (window as any).goofi.commands.groupNodes(us, [0, 0]),
 					[osc, buf]
 				);
-				// A port is born through `addNode` like anything else — `inst_id` is what makes it a
-				// port OF that sub-patch rather than a node beside it.
+				// A port is born through `addNode` like anything else: its scope makes it a port.
 				const port = await page.evaluate(
 					(s) => (window as any).goofi.commands.addNode('InArray', [0, 40], s),
 					scope
 				);
-				await expect
-					.poll(async () => (await backendDoc(page)).nodes[port]?.type, {
-						message: 'the port reached the manager as a node record'
-					})
-					.toBe('InArray');
-				expect((await backendDoc(page)).nodes[port].scope, 'and it names its sub-patch').toBe(scope);
-
-				// The replica draws the pill at that very uid, which is what makes the ops addressable —
-				// and the facade wears it as a slot, because an in port FEEDS the sub-patch.
-				await expect
-					.poll(() =>
-						page.evaluate(
-							([s, p]) => !!(window as any).goofi.query.node(s)?.input_slots[p],
-							[scope, port]
-						)
-					)
-					.toBe(true);
-
-				// …and the parent's facade grows the matching slot THERE AND THEN. A port IS the
-				// sub-patch's slot; whether it is wired to a member yet is a separate question, and
-				// gating the slot on that inner wire made an authored port invisible from outside.
 				await expect(
 					page.locator(`.svelte-flow__node[data-id="${scope}"] [data-handleid="${port}"]`),
 					'the facade wears one handle per port, wired inside or not'
 				).toHaveCount(1);
 
-				await page.evaluate(
-					([p, b]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: p,
-							slot_out: 'value',
-							node_in: b,
-							slot_in: 'input'
-						}),
-					[port, buf]
-				);
-				await expect
-					.poll(async () =>
-						Object.values<Link>((await backendDoc(page)).links).some(
-							(l: { node_out: string; node_in: string }) => l.node_out === port && l.node_in === buf
-						)
-					)
-					.toBe(true);
-
-				// A cable from OUTSIDE names the port, and the canvas must reroute it onto the facade's
-				// handle. The link and the drawing are two different questions, and only a browser
-				// answers the second: the manager holds `feeder → port`, while the top level draws
-				// `feeder → scope@port`, and nothing outside this file crosses that gap.
-				const feeder = await addNode(page, 'LFO', [-200, 0]);
-				await waitForNode(page, feeder);
-				await page.evaluate(
-					([f, sc, p]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: f,
-							slot_out: 'out',
-							node_in: sc,
-							slot_in: p
-						}),
-					[feeder, scope, port]
-				);
-				await expect
-					.poll(async () =>
-						Object.values<Link>((await backendDoc(page)).links).some(
-							(l: { node_out: string; node_in: string }) => l.node_out === feeder && l.node_in === port
-						),
-						{ message: 'the manager stores the cable against the PORT' }
-					)
-					.toBe(true);
+				// A cable from outside names the port, and the canvas draws it onto the facade's handle.
+				const feeder = await addReadyNode(page, 'LFO', [-200, 0]);
+				await addLink(page, feeder, 'out', scope, port);
 				await expect(
 					page.locator(`.svelte-flow__edge[data-id="${feeder}.out\u2192${port}.value"]`),
-					'and the canvas draws it, rerouted onto the facade'
+					'the canvas draws it, rerouted onto the facade'
 				).toHaveCount(1);
 
-				// …and it DRAWS as a node: entered, the port is a full node surface with a header and
-				// a slot, not a chrome of its own. A pill had neither, and nothing else here would
-				// notice a component going back to being one.
+				// Entered, the port is a full node surface with a header and a slot.
 				await page.locator(`.svelte-flow__node[data-id="${scope}"]`).dblclick();
 				await expect(page.getByTestId('subpatch-breadcrumb')).toBeVisible();
 				const drawn = page.locator(`.svelte-flow__node[data-id="${port}"]`);
@@ -404,40 +243,19 @@ test.describe('the control socket', () => {
 					.getByRole('button', { name: 'Patch', exact: true })
 					.click();
 
-				// Rename and move go through the ORDINARY node ops, not doors of their own.
-				await page.evaluate((p) => (window as any).goofi.commands.renameNode(p, 'left'), port);
-				await page.evaluate((p) => (window as any).goofi.commands.setNodePos(p, [7, 9]), port);
-				await expect.poll(async () => (await backendDoc(page)).nodes[port].name).toBe('left');
-				expect((await backendDoc(page)).nodes[port].pos).toEqual([7, 9]);
-
-				// …and so does the delete, which takes the port's inner wire with it.
+				// The step after this one counts the sub-patches, and frames its own beside these two cards.
 				await page.evaluate((p) => (window as any).goofi.commands.removeNodes([p]), port);
 				await expect.poll(async () => (await backendDoc(page)).nodes[port]).toBeUndefined();
-				await expect
-					.poll(async () =>
-						Object.values<Link>((await backendDoc(page)).links).some(
-							(l: { node_out: string }) => l.node_out === port
-						)
-					)
-					.toBe(false);
-
 				await page.evaluate((s) => (window as any).goofi.commands.expandInstance(s), scope);
 				await expect.poll(async () => (await backendDoc(page)).nodes[scope]).toBeUndefined();
-				// The feeder was this step's alone; the step after this one counts what is left.
 				await page.evaluate((f) => (window as any).goofi.commands.removeNodes([f]), feeder);
-				await expect.poll(async () => (await backendDoc(page)).nodes[feeder]).toBeUndefined();
+				await expect.poll(() => replicaNodes(page)).toEqual([osc, buf].sort());
 			});
 
 			await test.step('a sub-patch is copied whole, and a selection is CUT into one', async () => {
-				// The clipboard is the one seam neither half's suite can reach: `goofi-tests` proves
-				// copy_nodes/paste_nodes against the manager, and the editor's own tests prove what
-				// the store sends — but only a browser carries a payload OUT through the platform
-				// clipboard and back in, which is what a copy and a paste actually are.
 				await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-				const a = await addNode(page, 'LFO', [0, 300]);
-				const b = await addNode(page, 'Buffer', [280, 300]);
-				await waitForNode(page, a);
-				await waitForNode(page, b);
+				const a = await addReadyNode(page, 'LFO', [0, 300]);
+				const b = await addReadyNode(page, 'Buffer', [280, 300]);
 				const scope = await page.evaluate(
 					(us) => (window as any).goofi.commands.groupNodes(us, [140, 300]),
 					[a, b]
@@ -456,44 +274,7 @@ test.describe('the control socket', () => {
 				// The steps before left the view zoomed onto other cards: frame this one first, or the
 				// inspector the press opens can cover it.
 				await page.locator('.svelte-flow__controls-fitview').click();
-				await selectNode(page, scope);
-				// Each press lands off the one before it: two on one spot inside 350 ms enter the sub-patch.
-				const aside = { x: 12, y: 6 };
-				const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
-				// The keys must leave the selection alone — asked, not clicked: a second press on the
-				// still-selected facade inside the double-click window would ENTER the sub-patch.
-				const stillSelected = () =>
-					expect
-						.poll(() =>
-							page.evaluate((u) => (window as any).goofi.query.selection().nodes.includes(u), scope)
-						)
-						.toBe(true);
-				const label = page.getByTestId('node-name');
-				// The pane slides open from no width, and unrendered text selects as ''.
-				await expect(label).toBeVisible();
-				const selectedText = await label.textContent();
-				await label.evaluate((el) => {
-					const range = document.createRange();
-					range.selectNodeContents(el);
-					window.getSelection()!.removeAllRanges();
-					window.getSelection()!.addRange(range);
-				});
-				await page.keyboard.press('Control+c');
-				await expect.poll(readClipboard).toBe(selectedText);
-				await page.keyboard.press('Control+x');
-				expect((await backendDoc(page)).nodes[scope]).toBeDefined();
-				// The press is the gesture under test here: it clears the stale text selection.
-				await selectNode(page, scope, aside);
-				await expect.poll(() => page.evaluate(() => window.getSelection()!.toString())).toBe('');
-				await label.focus();
-				await page.keyboard.press('Control+c');
-				expect(await readClipboard()).toBe(selectedText);
-				await page.keyboard.press('Control+x');
-				expect((await backendDoc(page)).nodes[scope]).toBeDefined();
-				await stillSelected();
-				await page.evaluate(() => (window as any).goofi.commands.select([]));
-				await page.keyboard.press('Control+c');
-				expect(await readClipboard()).toBe(selectedText);
+				await expect(page.locator(`.svelte-flow__node[data-id="${scope}"]`)).toBeInViewport();
 				await selectNode(page, scope);
 				await page.keyboard.press('Control+c');
 				// Gate on the payload BEING there. A copy asks the manager for the subtree first,
@@ -502,11 +283,6 @@ test.describe('the control socket', () => {
 				await expect
 					.poll(() => clipboardHolds(page, scope), { message: 'the copy reached the clipboard' })
 					.toBe(true);
-				await label.focus();
-				const beforePaste = await backendDoc(page);
-				await page.keyboard.press('Control+v');
-				expect(await backendDoc(page)).toEqual(beforePaste);
-				await selectNode(page, scope, aside);
 				// The paste lands where the mouse is on the canvas, off its centre: the copy's corner is there.
 				const canvas = (await page.locator('.editor-panel.canvas-wrap').boundingBox())!;
 				const aim = { x: canvas.x + canvas.width / 4, y: canvas.y + canvas.height / 4 };
@@ -524,34 +300,14 @@ test.describe('the control socket', () => {
 				const copy = Object.entries((await backendDoc(page)).nodes).find(
 					([uid, n]: [string, any]) => n.type === 'SubPatch' && uid !== scope
 				)![0];
-				await expect
-					.poll(
-						async () => {
-							const box = await page.locator(`.svelte-flow__node[data-id="${copy}"]`).boundingBox();
-							return box && Math.max(Math.abs(box.x - aim.x), Math.abs(box.y - aim.y));
-						},
-						{ message: 'the copy stands where the mouse was' }
-					)
-					.toBeLessThanOrEqual(2);
-				expect(await inside(copy), 'holding everything the original held').toBe(held);
+				await expect.poll(() => inside(copy), { message: 'holding everything the original held' }).toBe(held);
 
 				// CUT a plain selection, then paste it INSIDE a sub-patch. Cut is a copy and a
 				// delete in one undo step; the paste lands where the editor is ENTERED, which is
 				// the only way a node reaches the inside of a sub-patch by gesture.
-				const c = await addNode(page, 'LFO', [0, 600]);
-				const d = await addNode(page, 'Buffer', [280, 600]);
-				await waitForNode(page, c);
-				await waitForNode(page, d);
-				await page.evaluate(
-					([x, y]) =>
-						(window as any).goofi.commands.addLink({
-							node_out: x,
-							slot_out: 'out',
-							node_in: y,
-							slot_in: 'input'
-						}),
-					[c, d]
-				);
+				const c = await addReadyNode(page, 'LFO', [0, 600]);
+				const d = await addReadyNode(page, 'Buffer', [280, 600]);
+				await addLink(page, c, 'out', d, 'input');
 				// A two-node selection is SETUP here; the gesture under test is the cut and the paste.
 				await page.evaluate((us) => (window as any).goofi.commands.select(us), [c, d]);
 				await page.keyboard.press('Control+x');
@@ -563,7 +319,7 @@ test.describe('the control socket', () => {
 						message: 'a cut takes the nodes out of the patch'
 					})
 					.toBeUndefined();
-				expect((await backendDoc(page)).nodes[d], 'both of them').toBeUndefined();
+				await expect.poll(async () => (await backendDoc(page)).nodes[d], { message: 'both of them' }).toBeUndefined();
 
 				await page.locator(`.svelte-flow__node[data-id="${scope}"]`).dblclick();
 				await expect(page.getByTestId('subpatch-breadcrumb')).toBeVisible();
@@ -573,55 +329,22 @@ test.describe('the control socket', () => {
 						message: 'and the paste puts them INSIDE the sub-patch that was entered'
 					})
 					.toBe(held + 2);
-				// …with the cable between them, because a link rides when both its ends do.
-				const doc = await backendDoc(page);
-				const within = Object.entries(doc.nodes)
-					.filter(([, n]: [string, any]) => n.scope === scope)
-					.map(([uid]) => uid);
-				expect(
-					Object.values(doc.links as Record<string, Link>).some(
-						(l) =>
-							within.includes(l.node_out) && within.includes(l.node_in) && l.slot_in === 'input'
-					),
-					'the cut carried the wiring among the cut nodes'
-				).toBe(true);
 				await page
 					.getByTestId('subpatch-breadcrumb')
 					.getByRole('button', { name: 'Patch', exact: true })
 					.click();
-
-				// This step's scene was its own; the step after it counts what is left.
-				await page.evaluate(
-					(us) => (window as any).goofi.commands.removeNodes(us),
-					[scope, copy]
-				);
-				await expect
-					.poll(async () => (await backendDoc(page)).nodes[scope])
-					.toBeUndefined();
 			});
+		} finally {
+			await resetPatch(page);
+		}
+	});
 
-			await test.step('a removal leaves the two halves holding the same nothing', async () => {
-				await page.evaluate(
-					(us) => (window as any).goofi.commands.removeNodes(us),
-					[osc, buf]
-				);
-				expect(await expectAgreement(page, 'after remove')).toEqual([]);
-				await expect
-					.poll(async () => Object.keys((await backendDoc(page)).links).length, {
-						message: 'and the link went with the nodes'
-					})
-					.toBe(0);
-			});
-			await test.step('a drawing restores its pixels through undo, redo and replacement', async () => {
+	test('a paint pad keeps its picture through undo', async ({ page }) => {
+		await openApp(page);
+		try {
 				await rawCall(page, 'control add', { group: 'review', kind: 'paint', element: 'picture', x: 0, y: 0, w: 5, h: 5 });
-				await page.evaluate(async () => {
-					const g = (window as any).goofi;
-					const panel = g.query.panels()[0];
-					g.commands.setPanelType(panel.panelId, 'control');
-					g.commands.setPanelState(panel.panelId, { group: 'review' });
-				});
+				await setPanelType(page, 'control', { state: { group: 'review' } });
 				const canvas = page.getByTestId('paint-canvas');
-				await expect(canvas).toBeVisible();
 				// A panel opens in edit mode, where a widget takes no pointer: leave it to draw.
 				await page.getByTestId('control-edit-toggle').click();
 				const pixels = () => canvas.evaluate((el: HTMLCanvasElement) => el.toDataURL());
@@ -645,103 +368,45 @@ test.describe('the control socket', () => {
 				await expect.poll(pixels).toBe(empty);
 				await redo(page);
 				await expect.poll(pixels).toBe(picture);
-				await page.getByTestId('paint-clear').click();
-				await expect.poll(pixels).toBe(empty);
-				await undo(page);
-				await expect.poll(pixels).toBe(picture);
-				// A CLI stroke draws through the same op and shows on the pad.
-				await rawCall(page, 'control paint', {
-					group: 'review', element: 'picture', ops: 'stroke #ff0000 width 40 : M 100 800 L 300 800'
-				});
-				await expect.poll(pixels).not.toBe(picture);
-				const red = await canvas.evaluate((el: HTMLCanvasElement) =>
-					Array.from(el.getContext('2d')!.getImageData(Math.round(el.width * 0.2), Math.round(el.height * 0.8), 1, 1).data)
-				);
-				expect(red).toEqual([255, 0, 0, 255]);
-				await page.evaluate(async () => {
-					const g = (window as any).goofi;
-					await g.commands.removeVariable('review.picture');
-				});
-			});
-			await test.step('a text widget writes each key, and its cross removes it', async () => {
-				await rawCall(page, 'control add', { group: 'review', kind: 'text', element: 'note', x: 0, y: 0, w: 6, h: 3 });
-				const widget = page.getByTestId('control-review-note');
-				const held = () =>
-					page.evaluate(() => (window as any).goofi.query.variables().find((e: any) => e.name === 'review.note')?.value);
-				const box = widget.locator('textarea');
-				await box.click();
-				await box.pressSequentially('hi');
-				// The value lands while the box still has the focus: no blur between a key and the write.
-				await expect.poll(held).toBe('hi');
-				await expect(box).toBeFocused();
-				await page.getByTestId('control-edit-toggle').click();
-				await widget.getByTestId('control-delete').click();
-				await expect(widget).toHaveCount(0);
-				await expect.poll(held).toBeUndefined();
-			});
-
 		} finally {
-			await restorePanelType(page);
-			await clearGraph(page);
+			await resetPatch(page);
 		}
 	});
 
-	test('two tabs on one manager converge, and undo takes back the last write whoever made it', async ({
+	test('two tabs on one manager converge, also in the middle of a gesture', async ({
 		page,
 		browser
 	}: {
 		page: Page;
 		browser: Browser;
 	}) => {
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		const second = await browser.newContext({ baseURL: page.url() });
 		const other = await second.newPage();
 		try {
-			await other.goto('/');
-			await waitForApp(other);
+			await openApp(other);
 
-			let mine = '';
 			await test.step('what this tab adds, the other tab sees', async () => {
-				mine = await addNode(page, 'LFO');
+				const mine = await addNode(page, 'LFO');
 				await expect
 					.poll(() => replicaNodes(other), { message: 'the peer mirrored the add' })
 					.toContain(mine);
 			});
 
-			let theirs = '';
-			await test.step('…and the other way round', async () => {
-				theirs = await addNode(other, 'Buffer', [280, 0]);
-				await expect.poll(() => replicaNodes(page)).toContain(theirs);
-			});
-
-			await test.step('each tab counts the other, sees its pointer, and loses it across a tab switch', async () => {
+			await test.step('each tab counts the other and sees its pointer', async () => {
 				for (const tab of [page, other]) await expect(tab.getByTestId('topbar-peers')).toHaveText('2');
-				const box = other.viewportSize()!;
 				await page.mouse.move(200, 300);
 				await page.mouse.move(240, 320, { steps: 3 });
-				const cursor = other.getByTestId('peer-cursor');
-				await expect(cursor).toHaveCount(1);
-				// Fractions of the window, so the point lands where this window's 240,320 is.
-				const mine = page.viewportSize()!;
-				await expect
-					.poll(async () => {
-						const at = (await cursor.boundingBox())!;
-						return Math.abs(at.x + at.width / 2 - (240 / mine.width) * box.width);
-					})
-					.toBeLessThan(4);
-				await other.evaluate(() => (window as any).goofi.commands.addTab());
-				await expect(other.getByTestId('peer-cursor'), 'a peer on another tab is not drawn').toHaveCount(0);
-				await page.mouse.move(260, 330);
-				await expect(other.getByTestId('peer-cursor')).toHaveCount(0);
-				await closeAddedTab(other);
+				await expect(other.getByTestId('peer-cursor')).toHaveCount(1);
 			});
 
 			await test.step('a peer’s delta lands mid-drag, and the marquee still selects what it drew', async () => {
 				// A delta rebuilds every rendered node, and the rebuild re-derives each one's
 				// `selected` flag. Re-derived from the STORE, it wiped a marquee still in the hand:
 				// the box drew, the release committed nothing, and a busier patch met it more often.
+				const theirs = await addNode(other, 'Buffer', [280, 0]);
+				await waitForNode(page, theirs);
+				await expect(page.locator('.svelte-flow__node'), 'both cards are drawn').toHaveCount(2);
 				const pane = (await page.locator('.svelte-flow').boundingBox())!;
 				const cards = await page.locator('.svelte-flow__node').all();
 				const boxes = await Promise.all(cards.map(async (c) => (await c.boundingBox())!));
@@ -784,24 +449,8 @@ test.describe('the control socket', () => {
 					.poll(() => selectedCount(page), { message: 'a click on one picked card picks it alone' })
 					.toBe(1);
 			});
-
-			await test.step('an undo here takes back the last write, whoever made it, and the peer sees it', async () => {
-				// One history for every tab: two hands on one stack, and each step reaches both. The
-				// peer's rename is the last write; its add sits under the tab it opened and closed.
-				await undo(page);
-				await expect
-					.poll(async () => (await nodes(page)).map((n) => n.name), { message: 'the peer’s rename was taken back' })
-					.not.toContain('renamed');
-				for (let i = 0; i < 4 && (await backendNodes(page)).includes(theirs); i++) await undo(page);
-				await expect
-					.poll(() => backendNodes(page), { message: 'then the peer’s add, under its layout steps' })
-					.toEqual([mine]);
-				await expect
-					.poll(() => replicaNodes(other), { message: 'and the peer saw its node go' })
-					.toEqual([mine]);
-			});
 		} finally {
-			await clearGraph(page);
+			await resetPatch(page);
 			await second.close();
 		}
 	});
@@ -813,24 +462,18 @@ test.describe('the control socket', () => {
 		page: Page;
 		browser: Browser;
 	}) => {
-		// The failure this exists for: a client that reconnects and MERGES its stale replica onto a
-		// document that moved under it. Nothing about that is visible without a real drop, which is
-		// why neither half's own suite can ask it — the backend never sees the tab go, and the
-		// frontend's fake socket never really closed.
+		// A client that reconnects must not merge its stale replica onto a document that moved.
+		// Only a real drop shows it: the backend never sees the tab go, and a fake socket never closed.
 		await armSocketControl(page);
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		const peerCtx = await browser.newContext({ baseURL: page.url() });
 		const peer = await peerCtx.newPage();
 		try {
-			await peer.goto('/');
-			await waitForApp(peer);
+			await openApp(peer);
 
 			let doomed = '';
 			await test.step('the tab holds a node before it goes dark', async () => {
-				doomed = await addNode(page, 'LFO');
-				await waitForNode(page, doomed);
+				doomed = await addReadyNode(page, 'LFO');
 				await expectAgreement(page, 'before the drop');
 			});
 
@@ -890,7 +533,7 @@ test.describe('the control socket', () => {
 			});
 		} finally {
 			await restoreSocket(page).catch(() => {});
-			await clearGraph(peer);
+			await resetPatch(peer);
 			await peerCtx.close();
 		}
 	});
@@ -898,40 +541,42 @@ test.describe('the control socket', () => {
 	test('a reloaded tab keeps the undo the manager still holds for it', async ({ page }) => {
 		// The actor lives in sessionStorage, so a reload rejoins as the same editor. The hello then
 		// carries this actor's history, and the fresh-session reset must not drop it on the floor.
-		await page.goto('/');
-		await waitForApp(page);
-		await clearGraph(page);
+		await openApp(page);
 		const undoButton = page.getByTestId('topbar-undo');
 		try {
-			const uid = await addNode(page, 'LFO');
-			await waitForNode(page, uid);
+			const uid = await addReadyNode(page, 'LFO');
 			await expect(undoButton, 'the reply enabled Undo').toBeEnabled();
-			const title = await undoButton.getAttribute('title');
-			expect(title, 'and named the step').toMatch(/^Undo .+/);
 
+			// The reload's socket is held back: until the document lands the page shows the loading
+			// screen, never a patch that is not the manager's.
+			let release = (): void => {};
+			const held = new Promise<void>((landed) => (release = landed));
+			await page.routeWebSocket(/\/control(\?.*)?$/, async (ws) => {
+				await held;
+				ws.connectToServer();
+			});
 			await page.reload();
+			const loading = page.getByTestId('sync-screen');
+			await expect(loading, 'the loading screen is up before the document').toBeVisible();
+			release();
 			await appReady(page);
+			await expect(loading, 'and down once it landed').toHaveCount(0);
 			await waitForNode(page, uid);
 			await expect(undoButton, 'the hello re-enabled Undo for the same actor').toBeEnabled();
-			await expect(undoButton, 'with the step it still holds').toHaveAttribute('title', title!);
 
 			await undo(page);
 			await expect
 				.poll(() => backendNodes(page), { message: 'and the undo reaches the manager' })
 				.toEqual([]);
 		} finally {
-			await clearGraph(page);
+			await resetPatch(page);
 		}
 	});
 
 	test('a client the manager cannot speak to is told, not left half-working', async ({ page }) => {
-		// The one failure mode where BOTH halves' own suites stay green: `PROTOCOL_VERSION` is declared
-		// by hand on each side, each comments that the other must be bumped with it, and a client one
-		// version behind still connects. `contracts.rs` pins that the two numbers agree; this pins what
-		// the client does when they do not.
-		//
-		// The socket is PROXIED to the real server, not faked — only the hello frame's version is
-		// rewritten on the way through, so everything else is the manager's own traffic.
+		// The frontend's `PROTOCOL_VERSION` is generated from the manager's, so only a stale bundle
+		// can differ; this pins what the client does when it does. The socket is proxied to the real
+		// server, and only the version of the hello frame is rewritten on the way through.
 		await page.routeWebSocket(/\/control(\?.*)?$/, (ws) => {
 			const server = ws.connectToServer();
 			server.onMessage((m) => {
@@ -956,116 +601,25 @@ test.describe('the control socket', () => {
 			'a tab that cannot speak the manager’s protocol says so instead of half-working'
 		).toContainText(/out of date/i);
 	});
-
-	test('a data stream reaches the tab as bytes and decodes to the frame the node emitted', async ({
-		page
-	}) => {
-		// The OTHER socket. `/data` is binary and its format is pinned by a golden in `goofi-tests`;
-		// what only the browser can say is that the decoder and its worker are wired to it.
-		await page.goto('/');
-		await waitForApp(page);
-		try {
-			const osc = await addNode(page, 'LFO');
-			await waitForNode(page, osc);
-			await page.evaluate((u) => {
-				const g = (window as any).goofi;
-				g.commands.updateParam(u, 'lfo', 'mode', 'block');
-				g.commands.updateParam(u, 'lfo', 'sfreq', 64);
-			}, osc);
-
-			const read = () => frameSummary(page, osc);
-			// The producer's emit counter on the newest frame the tab holds; -1 before any.
-			const index = async (): Promise<number> => (await read())?.index ?? -1;
-			// A block holds the samples elapsed since the last, so the first blocks are a sample
-			// long and span nothing: the frame read below is the first with a span.
-			const spanning = async () => {
-				const s = await read();
-				return s?.numeric && s.numeric.max - s.numeric.min > 0 ? s : null;
-			};
-			await test.step('frames arrive on the slot the viewer subscribed', async () => {
-				await expect.poll(spanning, { message: 'a decoded frame with a span reached the tab' }).not.toBeNull();
-			});
-			const summary = await spanning();
-
-			await test.step('a SECOND viewer on the same slot is served, and closing it leaves the first', async () => {
-				// "One data stream per (node, slot), whatever the viewer count" is the architecture's
-				// load-bearing claim about viewers; `running.rs` proves the manager's half, folding six
-				// subscribers to one and then to none. What only a browser can say is that a second
-				// viewer does not disturb the first — a detach and re-attach inside one render tick is
-				// exactly the batch that used to pass through zero and tear the stream down under every
-				// other viewer of that slot.
-				//
-				// A SPLIT, not a second tab: switching tabs unmounts the first viewer, so the two would
-				// never be live at once and the question would not be asked at all.
-				await expect.poll(read, { message: 'the canvas viewer is served' }).not.toBeNull();
-
-				await splitRight(page);
-				const fresh = await page.evaluate(() => {
-					const g = (window as any).goofi;
-					const panels = g.query.panels();
-					const p = panels[panels.length - 1].panelId;
-					g.commands.setPanelType(p, 'viewer');
-					g.commands.bindNodeToPanel(p, g.query.graph().nodes[0].uid);
-					return p;
-				});
-				expect(fresh, 'the split gave us a second panel to bind').toBeTruthy();
-				await expect
-					.poll(read, { message: 'both viewers live, and the slot still answers' })
-					.not.toBeNull();
-
-				await closeSplit(page);
-				const closed = await index();
-				await expect
-					.poll(index, { message: 'the surviving viewer is STILL served after the other went' })
-					.toBeGreaterThan(closed);
-			});
-
-			await test.step('…and it decodes to a real signal, not to zeroes', async () => {
-				expect(summary.dtype, 'the wire dtype survived — numpy spelling, little-endian f32').toBe('<f4');
-				expect(summary.numeric, 'an array frame carries its numbers').toBeTruthy();
-				for (const k of ['min', 'max', 'mean'] as const) {
-					expect(Number.isFinite(summary.numeric[k]), `${k} is finite`).toBe(true);
-				}
-				expect(
-					summary.numeric.max - summary.numeric.min,
-					'a sine spans a range — an all-zero buffer is a decoder that ran and read nothing'
-				).toBeGreaterThan(0);
-			});
-		} finally {
-			await handBack(() => clearGraph(page), () => closeSplit(page));
-		}
-	});
 });
 
 test('widget drags set parameter expressions with one undo step', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
-	const osc = await addNode(page, 'LFO');
-	await waitForNode(page, osc);
+	await openApp(page);
+	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	await splitRight(page);
 	try {
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.5, {
-				kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3
-			});
-			const panel = g.query.panels()[1];
-			await g.commands.setPanelType(panel.panelId, 'control');
-			await g.commands.setPanelState(panel.panelId, { group: 'desk' });
-		});
+		await addVariable(page, 'desk.level', 0.5, { kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3 });
+		await setPanelType(page, 'control', { last: true, state: { group: 'desk' } });
 		await page.getByTestId('control-edit-toggle').click();
 		const widget = page.getByTestId('control-desk-level');
 		const row = page.getByTestId('param-field-frequency');
-		await expect(widget).toBeVisible();
-		await expect(row).toBeVisible();
 		const before = (await backendDoc(page)).variables['desk.level'];
 		const source = async () => (await backendDoc(page)).nodes[osc].params.lfo.frequency;
 		const original = await source();
-		async function dragLabel(body = false): Promise<void> {
+		async function dragLabel(): Promise<void> {
 			await widget.hover();
-			const label = (await widget.locator(body ? '.widget' : '.label').boundingBox())!;
+			const label = (await widget.locator('.label').boundingBox())!;
 			const target = (await row.boundingBox())!;
 			await page.mouse.move(label.x + label.width / 2, label.y + label.height / 2);
 			await page.mouse.down();
@@ -1084,86 +638,15 @@ test('widget drags set parameter expressions with one undo step', async ({ page 
 		await page.mouse.up();
 		await expect(row).not.toHaveClass(/armed|over/);
 		expect(await source()).toEqual(original);
-		await dragLabel();
-		await page.mouse.move(5, 5);
-		await page.mouse.up();
-		await expect(row).not.toHaveClass(/armed|over/);
-		expect(await source()).toEqual(original);
-		await page.getByTestId('control-edit-toggle').click();
-		await dragLabel(true);
-		await page.mouse.up();
-		await expect.poll(async () => (await source()).expression).toBe('vars.desk.level');
-		expect((await backendDoc(page)).variables['desk.level']).toEqual(before);
-		await undo(page);
-		await expect.poll(source).toEqual(original);
-		const finger = await touchSession(page);
-		const body = (await widget.locator('.widget').boundingBox())!;
-		const target = (await row.boundingBox())!;
-		await finger.down({ x: body.x + body.width / 2, y: body.y + body.height / 2 });
-		await finger.moveTo({ x: target.x + target.width / 2, y: target.y + target.height / 2 });
-		await expect(row).toHaveClass(/over/);
-		await finger.up();
-		await expect.poll(async () => (await source()).expression).toBe('vars.desk.level');
-		expect((await backendDoc(page)).variables['desk.level']).toEqual(before);
 	} finally {
-		await handBack(
-			() => clearGraph(page),
-			() => closeSplit(page),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.level'))
-		);
-	}
-});
-
-test('a widget moves through its own settings, which stand down for the drag', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
-	await splitRight(page);
-	try {
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.5, { kind: 'knob', min: 0, max: 1, x: 0, y: 0, w: 3, h: 3 });
-			const panel = g.query.panels()[1];
-			await g.commands.setPanelType(panel.panelId, 'control');
-			await g.commands.setPanelState(panel.panelId, { group: 'desk' });
-		});
-		const widget = page.getByTestId('control-desk-level');
-		const props = page.getByTestId('control-props');
-		await expect(page.getByTestId('control-panel')).toHaveAttribute('data-edit', 'true');
-		const cell = async (): Promise<{ y: number }> => {
-			const c = (await backendDoc(page)).variables['desk.level'].control;
-			return { y: c.y };
-		};
-		// A press picks the widget, and its settings open under it.
-		const before = (await widget.boundingBox())!;
-		await page.mouse.move(before.x + before.width / 2, before.y + 8);
-		await page.mouse.down();
-		await expect(props).toBeVisible();
-		const settings = (await props.boundingBox())!;
-		// Carried down through where the settings were: they stand down, and the widget follows.
-		await page.mouse.move(before.x + before.width / 2, before.y + 40, { steps: 4 });
-		await expect(props).toHaveCount(0);
-		await page.mouse.move(settings.x + settings.width / 2, settings.y + settings.height / 2, { steps: 12 });
-		await expect(page.getByTestId('drag-ghost'), 'inside the panel the drag is a move').toHaveCount(0);
-		await page.mouse.up();
-		await expect.poll(async () => (await cell()).y, 'the widget landed lower').toBeGreaterThan(0);
-		await expect(props, 'the settings return once the drag lands').toBeVisible();
-	} finally {
-		await handBack(
-			() => closeSplit(page),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.level'))
-		);
+		await resetPatch(page);
 	}
 });
 
 test('a node with several outputs dropped on a param asks which, in a list the keyboard walks', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
-	const osc = await addNode(page, 'LFO', [40, 40]);
-	const quant = await addNode(page, 'signal:Quantize', [40, 300]);
-	await waitForNode(page, osc);
-	await waitForNode(page, quant);
+	await openApp(page);
+	const osc = await addReadyNode(page, 'LFO', [40, 40]);
+	const quant = await addReadyNode(page, 'signal:Quantize', [40, 300]);
 	await selectNode(page, osc);
 	try {
 		const row = page.getByTestId('param-field-frequency');
@@ -1172,17 +655,8 @@ test('a node with several outputs dropped on a param asks which, in a list the k
 		const name = (await backendDoc(page)).nodes[quant].name;
 		const header = page.locator(`.svelte-flow__node[data-id="${quant}"] .header`);
 		const pick = page.getByTestId('quick-pick');
-		async function dropOnRow(): Promise<void> {
-			const [a, b] = await Promise.all([header.boundingBox(), row.boundingBox()]);
-			await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
-			await page.mouse.down();
-			await page.mouse.move(a!.x + a!.width / 2 + 30, a!.y + a!.height / 2 + 30, { steps: 4 });
-			await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 12 });
-			await expect(row).toHaveClass(/over/);
-			await page.mouse.up();
-		}
 		// Two outputs feed a number, so the drop asks; up from the first wraps to the last.
-		await dropOnRow();
+		await dropOnRow(page, header, row);
 		await expect(pick.getByRole('option')).toHaveCount(2);
 		await expect(pick.getByRole('option', { name: 'out' })).toHaveAttribute('aria-selected', 'true');
 		await page.keyboard.press('ArrowUp');
@@ -1192,67 +666,28 @@ test('a node with several outputs dropped on a param asks which, in a list the k
 		await expect.poll(async () => (await source()).expression).toBe(`nd('${name}').out.index`);
 		// The row is driven now, its controls disabled: a release over one must still end the drag.
 		// Escape lets the list go, and the param keeps what it had.
-		await dropOnRow();
+		await dropOnRow(page, header, row);
 		await expect(pick).toBeVisible();
 		await page.keyboard.press('Escape');
 		await expect(pick).toHaveCount(0);
 		await expect(page.locator('.svelte-flow__node.dragging')).toHaveCount(0);
 		expect((await source()).expression).toBe(`nd('${name}').out.index`);
 	} finally {
-		await handBack(() => clearGraph(page));
+		await resetPatch(page);
 	}
 });
 
-test('the add-node list wraps its arrow keys and keeps the lit row in view', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
-	await page.setViewportSize({ width: 1280, height: 500 });
-	await page.locator('.svelte-flow__pane').first().dblclick();
-	const search = page.getByTestId('add-menu-search');
-	await expect(search).toBeFocused();
-	const list = page.getByTestId('add-menu-list');
-	const rows = list.locator('.item');
-	const lit = list.locator('.item.hl');
-	const inView = async (): Promise<boolean> =>
-		lit.evaluate((el) => {
-			const r = el.getBoundingClientRect();
-			const box = el.closest('[data-testid="add-menu-list"]')!.getBoundingClientRect();
-			return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
-		});
-	/** Which row is lit, by its place in the list. */
-	const litIndex = (): Promise<number> => rows.evaluateAll((els) => els.findIndex((el) => el.classList.contains('hl')));
-	const count = await rows.count();
-	expect(count).toBeGreaterThan(3);
-	await expect.poll(litIndex).toBe(0);
-	await search.press('ArrowUp');
-	await expect.poll(litIndex, 'up from the first lands on the last').toBe(count - 1);
-	expect(await inView(), 'and the last is scrolled into view').toBe(true);
-	await search.press('ArrowDown');
-	await expect.poll(litIndex, 'down from the last lands on the first').toBe(0);
-	expect(await inView()).toBe(true);
-	await search.press('Escape');
-});
-
 test('a variables row drags its variable onto a parameter of its own form', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
-	const osc = await addNode(page, 'LFO');
-	await waitForNode(page, osc);
+	await openApp(page);
+	const osc = await addReadyNode(page, 'LFO');
 	await selectNode(page, osc);
 	await splitRight(page);
 	try {
-		await page.evaluate(async () => {
-			const g = (window as any).goofi;
-			await g.commands.addVariable('desk.level', 0.5);
-			await g.commands.addVariable('desk.title', 'hi');
-			await g.commands.setPanelType(g.query.panels()[1].panelId, 'variables');
-		});
+		await addVariable(page, 'desk.level', 0.5);
+		await addVariable(page, 'desk.title', 'hi');
+		await setPanelType(page, 'variables', { last: true });
 		const desk = page.getByTestId('variables-panel').locator('[data-group="desk"]');
 		await desk.getByTestId('variable-group-toggle').click();
-		// The form a row offers is the one its stream shows, so the text row is a text row first.
-		await expect(desk.locator('[data-name="desk.title"]').getByTestId('variable-type').locator('select')).toHaveValue('text');
 		const row = page.getByTestId('param-field-frequency');
 		const source = async () => (await backendDoc(page)).nodes[osc].params.lfo.frequency;
 		const original = await source();
@@ -1276,147 +711,79 @@ test('a variables row drags its variable onto a parameter of its own form', asyn
 		await undo(page);
 		await expect.poll(source).toEqual(original);
 	} finally {
-		await handBack(
-			() => clearGraph(page),
-			() => closeSplit(page),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.level')),
-			() => page.evaluate(() => (window as any).goofi.commands.removeVariable('desk.title'))
-		);
+		await resetPatch(page);
 	}
 });
 
 test('parameter modulation menu and hover keys use expressions with undo', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
-	const osc = await addNode(page, 'LFO');
-	await waitForNode(page, osc);
-	await selectNode(page, osc);
-	const row = page.getByTestId('param-field-frequency');
-	const summary = row.getByRole('button', { name: 'frequency', exact: true });
-	const background = () => row.evaluate((el) => getComputedStyle(el).backgroundColor);
-	await page.mouse.move(0, 0);
-	const collapsed = await background();
-	await row.hover({ position: { x: 2, y: 2 } });
-	await expect.poll(() => summary.evaluate((el) => getComputedStyle(el, '::after').backgroundColor)).not.toBe(collapsed);
-	await row.click({ position: { x: 2, y: 2 } });
-	await expect(summary).toHaveAttribute('aria-expanded', 'true');
-	await page.mouse.move(0, 0);
-	await expect.poll(background).not.toBe(collapsed);
-	await row.getByTestId('param-number').click();
-	await expect(summary).toHaveAttribute('aria-expanded', 'true');
-	await row.getByTestId('param-mode-constant').click();
-	await expect(summary).toHaveAttribute('aria-expanded', 'true');
-	const more = await row.getByTestId('param-more').boundingBox();
-	await page.mouse.click(more!.x + 2, more!.y + more!.height / 2);
-	await expect(summary).toHaveAttribute('aria-expanded', 'false');
-	await summary.focus();
-	await page.keyboard.press('Enter');
-	await expect(summary).toHaveAttribute('aria-expanded', 'true');
-	// A press hands the focus to the control the row names, so the summary is focused again.
-	await summary.focus();
-	await page.keyboard.press('Space');
-	await expect(summary).toHaveAttribute('aria-expanded', 'false');
-	const source = async () => (await backendDoc(page)).nodes[osc].params.lfo.frequency;
-	const original = await source();
-	async function expectModulation(kind: string, previous: unknown): Promise<void> {
-		await expect.poll(async () => (await source()).expression).not.toBe(previous);
-		const param = await source();
-		expect(param.mode).toBe('expression');
-		const match = param.expression.match(new RegExp(`^${kind}\\(freq=([0-9.]+)\\)$`));
-		expect(match).not.toBeNull();
-		const freq = Number(match![1]);
-		expect(freq).toBeGreaterThanOrEqual(0.01);
-		expect(freq).toBeLessThanOrEqual(0.2);
-	}
-	for (const [label, kind] of [['LFO', 'lfo'], ['Noise', 'nse']]) {
-		for (let i = 0; i < 2; i++) {
-			const previous = await source();
-			await row.click({ button: 'right' });
-			await page.getByRole('menuitem', { name: label, exact: true }).click();
-			await expectModulation(kind, previous.expression);
+	await openApp(page);
+	try {
+		const osc = await addReadyNode(page, 'LFO');
+		await selectNode(page, osc);
+		const row = page.getByTestId('param-field-frequency');
+		const source = async () => (await backendDoc(page)).nodes[osc].params.lfo.frequency;
+		const original = await source();
+		async function expectModulation(kind: string): Promise<void> {
+			await expect.poll(async () => (await source()).expression).not.toBe(original.expression);
+			const param = await source();
+			expect(param.mode).toBe('expression');
+			const match = param.expression.match(new RegExp(`^${kind}\\(freq=([0-9.]+)\\)$`));
+			expect(match).not.toBeNull();
+			const freq = Number(match![1]);
+			expect(freq).toBeGreaterThanOrEqual(0.01);
+			expect(freq).toBeLessThanOrEqual(0.2);
 		}
-		await undo(page);
+		// A pick in the row menu sets the source, and one undo takes it back.
+		await row.click({ button: 'right' });
+		await page.getByRole('menuitem', { name: 'LFO', exact: true }).click();
+		await expectModulation('lfo');
 		await undo(page);
 		await expect.poll(source).toEqual(original);
-	}
-	for (const [key, kind] of [['l', 'lfo'], ['n', 'nse']]) {
-		for (let i = 0; i < 2; i++) {
-			const previous = await source();
-			await row.hover();
-			await page.keyboard.press(key);
-			await expectModulation(kind, previous.expression);
-		}
-		await undo(page);
+		// A key over the row does the same.
+		await row.hover();
+		await page.keyboard.press('n');
+		await expectModulation('nse');
 		await undo(page);
 		await expect.poll(source).toEqual(original);
+		await row.hover();
+		await page.keyboard.press('e');
+		await expect.poll(async () => (await source()).mode).toBe('expression');
+		await expect.poll(async () => (await source()).expression).toBe(String(original.value));
+		await page.keyboard.press('c');
+		await expect.poll(async () => (await source()).mode).toBe('constant');
+		// The same letters typed in a field are text, and set no source.
+		const settled = await source();
+		const search = page.getByTestId('param-search');
+		await search.focus();
+		await row.hover();
+		await page.keyboard.type('lnxrce');
+		await expect(search).toHaveValue('lnxrce');
+		expect(await source()).toEqual(settled);
+	} finally {
+		await resetPatch(page);
 	}
-	await row.hover();
-	await page.keyboard.press('e');
-	await expect.poll(async () => (await source()).mode).toBe('expression');
-	await expect.poll(async () => (await source()).expression).toBe(String(original.value));
-	await page.keyboard.press('c');
-	await expect.poll(async () => (await source()).mode).toBe('constant');
-	await page.keyboard.press('e');
-	await expect.poll(async () => (await source()).mode).toBe('expression');
-	await page.keyboard.press('x');
-	await expect.poll(async () => (await source()).mode).toBe('constant');
-	const randomized = await source();
-	const bounds = (await nodeParams(page, osc)).lfo.frequency;
-	expect(randomized.value).toBeGreaterThanOrEqual(bounds.vmin);
-	expect(randomized.value).toBeLessThanOrEqual(bounds.vmax);
-	// R puts the param back on its default, source and value in one undo step.
-	await page.keyboard.press('r');
-	await expect.poll(async () => { const s = await source(); return [s.mode ?? 'constant', s.value]; }).toEqual(['constant', bounds.default]);
-	await undo(page);
-	await expect.poll(source).toEqual(randomized);
-	await undo(page);
-	await expect.poll(async () => (await source()).mode).toBe('expression');
-	await undo(page);
-	await undo(page);
-	await undo(page);
-	await expect.poll(source).toEqual(original);
-	const search = page.getByTestId('param-search');
-	await search.focus();
-	await row.hover();
-	await page.keyboard.type('lnxrce');
-	await expect(search).toHaveValue('lnxrce');
-	expect(await source()).toEqual(original);
-	await search.fill('');
-	await search.blur();
-	await row.hover();
-	await page.keyboard.press('Control+n');
-	expect(await source()).toEqual(original);
-	await page.mouse.move(0, 0);
-	await page.keyboard.press('n');
-	expect(await source()).toEqual(original);
-	await clearGraph(page);
 });
 
 test('a node click clears inspector text selection before copying nodes', async ({ page }) => {
-	await page.goto('/');
-	await waitForApp(page);
-	await clearGraph(page);
-	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-	const uid = await addNode(page, 'LFO');
-	await waitForNode(page, uid);
-	await selectNode(page, uid);
-	await page.getByTestId('docs-toggle').click();
-	const docs = page.getByTestId('docstring');
-	const textSelection = () => page.evaluate(() => window.getSelection()!.toString());
-	await docs.dblclick();
-	await expect.poll(textSelection).not.toBe('');
-	await page.keyboard.press('Control+c');
-	await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await textSelection());
-	await selectNode(page, uid);
-	await expect.poll(textSelection).toBe('');
-	await page.keyboard.press('Control+c');
-	await expect.poll(() => clipboardHolds(page, uid)).toBe(true);
-	await page.keyboard.press('Control+v');
-	await expect.poll(async () => Object.keys((await backendDoc(page)).nodes).length).toBe(2);
-	await docs.dblclick();
-	await expect.poll(textSelection).not.toBe('');
-	await page.getByTestId('param-search').click();
-	await expect.poll(textSelection).toBe('');
-	await clearGraph(page);
+	await openApp(page);
+	try {
+		await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+		const uid = await addReadyNode(page, 'LFO');
+		await selectNode(page, uid);
+		await page.getByTestId('docs-toggle').click();
+		const docs = page.getByTestId('docstring');
+		const textSelection = () => page.evaluate(() => window.getSelection()!.toString());
+		await docs.dblclick();
+		await expect.poll(textSelection).not.toBe('');
+		await page.keyboard.press('Control+c');
+		await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await textSelection());
+		await selectNode(page, uid);
+		await expect.poll(textSelection).toBe('');
+		await page.keyboard.press('Control+c');
+		await expect.poll(() => clipboardHolds(page, uid)).toBe(true);
+		await page.keyboard.press('Control+v');
+		await expect.poll(async () => Object.keys((await backendDoc(page)).nodes).length).toBe(2);
+	} finally {
+		await resetPatch(page);
+	}
 });

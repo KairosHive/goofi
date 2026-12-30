@@ -5,7 +5,6 @@ import { REPO_ROOT, REPORTER, WAIT } from './playwright.config';
 const port = Number(process.env.GOOFI_PLUGIN_TEST_PORT ?? 8599);
 export default defineConfig({
 	testDir: './plugin-tests',
-	testMatch: ['session.spec.ts', 'cables.spec.ts', 'latency.spec.ts'],
 	workers: 1,
 	reporter: REPORTER,
 	timeout: 5 * WAIT,

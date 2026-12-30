@@ -2,7 +2,7 @@
 //! of, fastest first, with whatever is left over dropped. Per frame, so it follows a Buffer.
 
 use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Emd;
@@ -116,41 +116,23 @@ impl Node for Emd {
         let buf = stream::unlanes(&shape_out, dim + 1, &modes);
         let names: Vec<Coord> = (1..=count).map(|i| Coord::Str(format!("IMF{i}").into())).collect();
         let meta = d.meta().insert_axis(dim, Axis::coords(names), a.shape().len());
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "emd",
-        name: "count",
-        spec: ParamSpec::Num { default: &[5.0], min: 1.0, max: 10.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many oscillations to pull out, fastest first. What is left over is dropped."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("emd", "count", ParamSpec::Num { default: &[5.0], min: 1.0, max: 10.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "emd",
-        name: "siftings",
-        spec: ParamSpec::Num { default: &[10.0], min: 1.0, max: 100.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many passes each oscillation is refined by. More is cleaner and slower."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("emd", "siftings", ParamSpec::Num { default: &[10.0], min: 1.0, max: 100.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "emd",
-        name: "axis",
-        spec: ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain },
-        expression: None,
         doc: Some("Which axis holds the samples. -1 is time."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("emd", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -171,4 +153,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Emd, MANIFEST);
+goofi_sdk::signal::export!(Emd, MANIFEST);

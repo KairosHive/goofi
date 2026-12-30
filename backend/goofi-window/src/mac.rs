@@ -182,8 +182,6 @@ impl Screen for Platform {
                     let frame: NSRect = msg_send![&**window, contentLayoutRect];
                     let view: Allocated<AnyObject> = msg_send![class!(NSImageView), alloc];
                     let view: Retained<AnyObject> = msg_send![view, initWithFrame: frame];
-                    // Axes independently: the window is always the frame's own size, so this only
-                    // matters while a resize is in flight.
                     // 1 is `NSImageScaleAxesIndependently`; the window is the frame's own size,
                     // so this only shows while a resize is in flight.
                     let _: () = msg_send![&*view, setImageScaling: 1isize];

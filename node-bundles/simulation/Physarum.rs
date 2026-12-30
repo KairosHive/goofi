@@ -2,62 +2,8 @@
 //! the strongest scent, and leaves more behind; the trail spreads and fades. Networks grow.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
 
 #[derive(Default)]
 struct Physarum {
@@ -183,10 +129,10 @@ impl Node for Physarum {
             positions.push(self.y[i] / side as f32);
         }
         let field = Meta::new();
-        out.set("trail", Data::array_f32(vec![side, side], bytes(&self.trail), field).map_err(|e| e.to_string())?);
+        out.set("trail", Data::array_f32(vec![side, side], bytes(&self.trail), field)?);
         let axis = vec![Coord::Str("x".into()), Coord::Str("y".into())];
         let meta = Meta::new().with_channels(Axes::new().with(1, Axis::coords(axis)));
-        out.set("positions", Data::array_f32(vec![agents, 2], bytes(&positions), meta).map_err(|e| e.to_string())?);
+        out.set("positions", Data::array_f32(vec![agents, 2], bytes(&positions), meta)?);
         Ok(())
     }
 
@@ -213,134 +159,53 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "physarum",
-        name: "agents",
-        spec: ParamSpec::Num { default: &[5000.0], min: 1.0, max: 200_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many agents crawl the field."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "agents", ParamSpec::Num { default: &[5000.0], min: 1.0, max: 200_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "size",
-        spec: ParamSpec::Num { default: &[128.0], min: 16.0, max: 512.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Width and height of the scent field in cells. The cost of spreading it grows with the square."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "size", ParamSpec::Num { default: &[128.0], min: 16.0, max: 512.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "speed",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 8.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Cells an agent moves each step."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "speed", ParamSpec::Num { default: &[1.0], min: 0.0, max: 8.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "sensor_distance",
-        spec: ParamSpec::Num { default: &[6.0], min: 0.5, max: 64.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How far ahead an agent smells. Larger makes coarser, straighter veins."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "sensor_distance", ParamSpec::Num { default: &[6.0], min: 0.5, max: 64.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "sensor_angle",
-        spec: ParamSpec::Num { default: &[0.6], min: 0.0, max: 1.6, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How wide apart the left and right senses are, in radians."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "sensor_angle", ParamSpec::Num { default: &[0.6], min: 0.0, max: 1.6, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "turn",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.6, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How sharply an agent turns towards the stronger side, in radians per step."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "turn", ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.6, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "deposit",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much scent an agent leaves where it lands."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "deposit", ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "decay",
-        spec: ParamSpec::Num { default: &[0.08], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much of the field fades each step. This is what stops the network filling in."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "decay", ParamSpec::Num { default: &[0.08], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "diffuse",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much the scent spreads to its neighbours each step."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "diffuse", ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "physarum",
-        name: "wander",
-        spec: ParamSpec::Num { default: &[0.1], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Random turn added every step, which is what breaks a symmetric field."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("physarum", "wander", ParamSpec::Num { default: &[0.1], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds where the agents start and how they wander. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Clear the field and scatter the agents again."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Clear the field and scatter the agents again."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[30.0], min: 1.0, max: 240.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time. The field is a picture, so there is no block mode."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[30.0], min: 1.0, max: 240.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -355,4 +220,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Physarum, MANIFEST);
+goofi_sdk::signal::export!(Physarum, MANIFEST);

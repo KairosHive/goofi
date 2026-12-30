@@ -1,7 +1,7 @@
 //! Service names: pure derivation from the graph's facts, so every end of a wire spells it alike,
 //! and the hub hands both ends the same slot, door or queue by it.
 
-use goofi_node::{BoundVar, EventId, GraphView, Uid, Var};
+use goofi_core::node::{BoundVar, EventId, GraphView, Uid, Var};
 
 use crate::ServiceName;
 
@@ -21,7 +21,7 @@ pub fn service_base(instance: &str, uid: Uid, gen: u64) -> String {
     format!("{instance}_{}_{gen}", uid.to_hex())
 }
 
-/// The one event service a node parks on for its whole life (§3.2).
+/// The one event service a node parks on for its whole life.
 pub fn door_service(base: &str) -> ServiceName {
     format!("goofi_{base}_door")
 }
@@ -56,7 +56,7 @@ pub fn machines_door(instance: &str) -> ServiceName {
 
 /// One node's door, from the view's birth facts.
 pub fn door_of(view: &GraphView<'_>, uid: Uid) -> Option<ServiceName> {
-    let node = view.nodes.get(&uid)?;
+    let node = view.node(uid)?;
     Some(door_service(&service_base(view.instance, uid, node.generation)))
 }
 
@@ -66,11 +66,11 @@ pub fn targets_of<'a>(
     view: &GraphView<'_>,
     producer: Uid,
     slot: &str,
-    ringers: impl IntoIterator<Item = goofi_node::Ringer<'a>>,
+    ringers: impl IntoIterator<Item = goofi_core::node::Ringer<'a>>,
 ) -> Vec<(ServiceName, EventId)> {
     let mut targets: Vec<(ServiceName, EventId)> =
         ringers.into_iter().filter_map(|r| Some((door_of(view, r.consumer)?, r.event_id))).collect();
-    if view.nodes.get(&producer).is_some_and(|n| n.watched.contains(&slot)) {
+    if view.node(producer).is_some_and(|n| n.watched.contains(&slot)) {
         targets.push((view_door_service(view.instance, producer, slot), VIEW_EVENT_ID));
     }
     if view.read_by_machines(producer, slot) {
@@ -81,7 +81,7 @@ pub fn targets_of<'a>(
 
 /// One output slot's data service name, from the view's birth facts.
 pub fn output_of(view: &GraphView<'_>, uid: Uid, slot: &str) -> Option<ServiceName> {
-    let base = if uid == Uid::VARIABLES { variables_base(view.instance) } else { service_base(view.instance, uid, view.nodes.get(&uid)?.generation) };
+    let base = if uid == Uid::VARIABLES { variables_base(view.instance) } else { service_base(view.instance, uid, view.node(uid)?.generation) };
     Some(output_service(&base, slot))
 }
 

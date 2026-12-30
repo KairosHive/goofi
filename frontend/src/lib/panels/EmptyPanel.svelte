@@ -19,8 +19,11 @@
 </script>
 
 <div class="launcher" data-testid="empty-panel">
-	<EmptyState>
-		{#snippet title()}Choose panel content{/snippet}
-		<ChoiceGrid {choices} />
-	</EmptyState>
+	<ChoiceGrid {choices}>
+		{#snippet head()}
+			<EmptyState>
+				{#snippet title()}Choose panel content{/snippet}
+			</EmptyState>
+		{/snippet}
+	</ChoiceGrid>
 </div>

@@ -1,7 +1,7 @@
 /** Test double for `Control`: it records every `call`, a test drives events with `emit`, and it
  * keeps the manager's per-write history, so a store test sees the undo and redo the manager would. */
 import { historyFeed, type Control, type ControlEvent, type Step } from '$lib/api/control';
-import { OP_KINDS, type OpName } from '$lib/api/ops';
+import { WRITE_OPS, type OpName } from '$lib/api/ops';
 
 interface Entry {
 	label: string;
@@ -33,7 +33,7 @@ export class FakeControl implements Control {
 		this._connected = connected;
 	}
 
-	/** The labels the manager would put on a reply. */
+	/** The labels the manager would put on its `history` event. */
 	labels(): { undo: string | null; redo: string | null } {
 		return {
 			undo: this.undoStack.at(-1)?.label ?? null,
@@ -70,12 +70,12 @@ export class FakeControl implements Control {
 			const entry = from.pop();
 			if (entry) to.push(entry);
 			const reply = { changed: !!entry, context: entry?.context ?? null, stale: null, ...this.labels() };
-			historyFeed.labels(this.labels());
+			this.emit({ event: 'history', payload: this.labels() });
 			return Promise.resolve(reply as T);
 		}
-		if (OP_KINDS[op] === 'write' || op === 'compound') {
+		if (WRITE_OPS.has(op) || op === 'compound') {
 			this.step(op, step);
-			historyFeed.labels(this.labels());
+			this.emit({ event: 'history', payload: this.labels() });
 		}
 		return Promise.resolve(this.results.get(op) as T);
 	}
@@ -97,15 +97,6 @@ export class FakeControl implements Control {
 
 	/** Synchronously fan an event out to every `on` listener. */
 	emit(ev: ControlEvent): void {
-		if (ev.event === 'hello' || ev.event === 'graph_replaced') {
-			ev = {
-				...ev,
-				payload: {
-					...ev.payload,
-					record: ev.payload.record ?? { running: false, folder: null, elapsed: null, streams: [], error: null }
-				}
-			};
-		}
 		for (const fn of this.listeners) fn(ev);
 	}
 

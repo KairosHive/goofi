@@ -1,4 +1,4 @@
-// A hand stroke in the text form `control paint` takes; `goofi_core::drawing` owns the format and
+// A hand stroke in the text form `control paint` takes; `goofi_bridge::drawing` owns the format and
 // rasterizes it onto the pad's array. Coordinates, width and softness span `SPAN`.
 
 export const SPAN = 1000;

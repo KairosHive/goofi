@@ -2,66 +2,8 @@
 //! alignment, gravity, oscillators that swarm, and asymmetric attraction between colours.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn signed(&mut self) -> f64 {
-        self.unit() * 2.0 - 1.0
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{Clock, Rng, bytes, square};
 
 /// Whether the box wraps for this model. Gravity and the swarmalators need real distance, so they
 /// bounce off the walls instead.
@@ -206,14 +148,9 @@ impl Node for Swarm {
         let model = p.str("swarm", "model").unwrap_or("boids").to_string();
         let n = p.i64("swarm", "count").unwrap_or(300).clamp(2, 2000) as usize;
         let dims = p.i64("swarm", "dims").unwrap_or(2).clamp(2, 3) as usize;
-        let wired = inp.get("attraction").map(floats).transpose()?;
-        if let Some((shape, _)) = &wired {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("attraction needs a square matrix, got {shape:?}").into());
-            }
-        }
+        let wired = square(inp, "attraction")?;
         let kinds = match &wired {
-            Some((shape, _)) => shape[0].max(1),
+            Some((side, _)) => (*side).max(1),
             None => p.i64("swarm", "species").unwrap_or(4).clamp(1, 16) as usize,
         };
         if self.stale || self.phase.len() != n || self.pos.len() != n * dims || self.kinds != kinds || self.running != model {
@@ -285,10 +222,10 @@ impl Node for Swarm {
         let axis = ["x", "y", "z"][..dims].iter().map(|n| Coord::Str((*n).into())).collect::<Vec<_>>();
         let meta = Meta::new().with_channels(Axes::new().with(1, Axis::coords(axis)));
         let cast = |v: &[f64]| bytes(&v.iter().map(|x| *x as f32).collect::<Vec<f32>>());
-        out.set("positions", Data::array_f32(vec![n, dims], cast(&self.pos), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("velocities", Data::array_f32(vec![n, dims], cast(&self.vel), meta).map_err(|e| e.to_string())?);
-        out.set("phases", Data::array_f32(vec![n], cast(&self.phase), Meta::new()).map_err(|e| e.to_string())?);
-        out.set("order", Data::array_f32(vec![1], bytes(&[order]), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("positions", Data::array_f32(vec![n, dims], cast(&self.pos), meta.clone())?);
+        out.set("velocities", Data::array_f32(vec![n, dims], cast(&self.vel), meta)?);
+        out.set("phases", Data::array_f32(vec![n], cast(&self.phase), Meta::new())?);
+        out.set("order", Data::array_f32(vec![1], bytes(&[order]), Meta::new())?);
         Ok(())
     }
 
@@ -317,171 +254,68 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "swarm",
-        name: "model",
-        spec: ParamSpec::Str {
-            default: "boids",
-            options: &["boids", "vicsek", "gravity", "swarmalators", "particlelife"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some(
             "`boids` flocks, `vicsek` aligns and nothing else, `gravity` pulls, `swarmalators` \
              couples position to phase, `particlelife` reads a matrix of attractions between colours.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "model", ParamSpec::Str { default: "boids", options: &["boids", "vicsek", "gravity", "swarmalators", "particlelife"], refresh: false, })
     },
     ParamDecl {
-        group: "swarm",
-        name: "count",
-        spec: ParamSpec::Num { default: &[300.0], min: 2.0, max: 2000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many particles. Every pair is considered, so the cost grows with the square."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "count", ParamSpec::Num { default: &[300.0], min: 2.0, max: 2000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "dims",
-        spec: ParamSpec::Num { default: &[2.0], min: 2.0, max: 3.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Two dimensions or three. Positions always live in the unit box."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "dims", ParamSpec::Num { default: &[2.0], min: 2.0, max: 3.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "radius",
-        spec: ParamSpec::Num { default: &[0.08], min: 0.001, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How far a particle sees, as a fraction of the box. `gravity` reads it as its softening length."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "radius", ParamSpec::Num { default: &[0.08], min: 0.001, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "separation",
-        spec: ParamSpec::Num { default: &[0.3], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How hard a particle pushes off its neighbours. `particlelife` reads it as the size of the repelling core."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "separation", ParamSpec::Num { default: &[0.3], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "alignment",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much a particle matches its neighbours' heading. `boids` and `vicsek` read it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "alignment", ParamSpec::Num { default: &[1.0], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "cohesion",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Pull towards the neighbours' centre. `swarmalators` reads it as how much phase decides attraction."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "cohesion", ParamSpec::Num { default: &[1.0], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "coupling",
-        spec: ParamSpec::Num { default: &[1.0], min: -5.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Phase coupling for `swarmalators` — negative splits them by phase — and the gravitational constant for `gravity`."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "coupling", ParamSpec::Num { default: &[1.0], min: -5.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "species",
-        spec: ParamSpec::Num { default: &[4.0], min: 1.0, max: 16.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many colours `particlelife` deals out. A wired `attraction` matrix decides instead."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "species", ParamSpec::Num { default: &[4.0], min: 1.0, max: 16.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "speed",
-        spec: ParamSpec::Num { default: &[0.3], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Speed limit, and the fixed speed `vicsek` moves at."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "speed", ParamSpec::Num { default: &[0.3], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "friction",
-        spec: ParamSpec::Num { default: &[0.1], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much of the velocity is lost each step. `particlelife` needs some to settle."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "friction", ParamSpec::Num { default: &[0.1], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "swarm",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.05], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Jitter on the motion. In `vicsek` this is the knob the order-disorder transition sits on."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("swarm", "noise", ParamSpec::Num { default: &[0.05], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "dt",
-        spec: ParamSpec::Num { default: &[0.02], min: 1.0e-4, max: 0.5, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Model seconds per step."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.02], min: 1.0e-4, max: 0.5, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the layout, the colours and the drawn attraction matrix. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Scatter the particles again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Scatter the particles again from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[60.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time. Particle state is a snapshot, so there is no block mode."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -496,4 +330,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Swarm, MANIFEST);
+goofi_sdk::signal::export!(Swarm, MANIFEST);

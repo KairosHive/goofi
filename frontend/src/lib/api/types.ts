@@ -14,6 +14,19 @@ export const VIDEO_QUALITIES = keys<VideoQuality>({ small: 0, high: 0, very_high
 /** What `node param edit` takes beside a value: any subset, and a text given implies its mode. */
 export type SourcePatch = Omit<ParamEntry, 'value'>;
 
+/** Every ParamBase field at its untouched value: a param with no declaration and no source. */
+export const PARAM_BASE: ParamBase = {
+	default: null,
+	doc: null,
+	refreshable: false,
+	mode: 'constant',
+	expression: null,
+	error: null,
+	section: 0,
+	show: [],
+	role: null
+};
+
 type Kind<T extends ParamKind['type']> = ParamBase & Extract<ParamKind, { type: T }>;
 /** A number, or a vector of them: `value` is bare for one dimension and a list for more. */
 export type NumParam = Kind<'num'>;

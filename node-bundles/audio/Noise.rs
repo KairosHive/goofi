@@ -1,26 +1,14 @@
-use goofi_audio_sdk::goofi_core::SlotType;
-use goofi_audio_sdk::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, Lanes, Tag, BLOCK};
+use goofi_sdk::audio::goofi_core::SlotType;
+use goofi_sdk::audio::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, Lanes, Tag, BLOCK};
 
-goofi_audio_sdk::params! {
+goofi_sdk::audio::params! {
     MODE = ParamDecl {
-        group: "noise",
-        name: "mode",
-        spec: ParamSpec::Str { default: "white", options: &["white", "pink"], refresh: false },
-        expression: None,
         doc: Some("`white` is level across the spectrum; `pink` falls with frequency, as most natural sound does"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("noise", "mode", ParamSpec::Str { default: "white", options: &["white", "pink"], refresh: false })
     },
     CHANNELS = ParamDecl {
-        group: "noise",
-        name: "channels",
-        spec: ParamSpec::Num { default: &[1.0], min: 1.0, max: 256.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("how many channels to make; no two of them are alike"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("noise", "channels", ParamSpec::Num { default: &[1.0], min: 1.0, max: 256.0, int: true, options: &[], face: Face::Plain })
     },
 }
 
@@ -87,4 +75,4 @@ impl AudioNode for Noise {
     }
 }
 
-goofi_audio_sdk::export!(Noise, MANIFEST);
+goofi_sdk::audio::export!(Noise, MANIFEST);

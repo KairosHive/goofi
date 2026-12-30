@@ -2,62 +2,13 @@
 //! a phase. A limit cycle, an excitable cell, a double well, and the bifurcation between them.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn signed(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes};
 
 /// The newest value of a wired frame, which is what an external forcing reads as.
 fn newest(d: &Data) -> Result<f64, String> {
     let a = d.as_array()?;
-    let last = a.as_bytes().chunks_exact(4).next_back().ok_or("the drive frame is empty")?;
-    Ok(f32::from_le_bytes(last.try_into().expect("four bytes")) as f64)
+    Ok(a.values().last().ok_or("the drive frame is empty")? as f64)
 }
 
 /// Where each model starts, so a reset lands somewhere the trajectory can leave.
@@ -151,7 +102,7 @@ impl Node for Oscillator {
         let names = vec![Coord::Str("x".into()), Coord::Str("y".into())];
         let shape = if block { vec![2, cols] } else { vec![2] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 
@@ -175,135 +126,53 @@ static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Arra
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "oscillator",
-        name: "model",
-        spec: ParamSpec::Str {
-            default: "vanderpol",
-            options: &["vanderpol", "duffing", "fitzhugh", "stuartlandau", "pendulum"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some(
             "`vanderpol` is a relaxation cycle, `fitzhugh` an excitable neuron, `stuartlandau` the \
              Hopf normal form, `duffing` a double well, `pendulum` the driven damped pendulum.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("oscillator", "model", ParamSpec::Str { default: "vanderpol", options: &["vanderpol", "duffing", "fitzhugh", "stuartlandau", "pendulum"], refresh: false, })
     },
     ParamDecl {
-        group: "oscillator",
-        name: "frequency",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 200.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Roughly how many cycles a second. It scales the whole model's time, not one term."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("oscillator", "frequency", ParamSpec::Num { default: &[1.0], min: 0.0, max: 200.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "oscillator",
-        name: "nonlinearity",
-        spec: ParamSpec::Num { default: &[1.0], min: -2.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "The model's own shape knob: `vanderpol` reads it as mu, `duffing` as the cubic term, \
              `fitzhugh` as how slow the recovery is, `stuartlandau` as lambda — negative for a \
              fixed point, positive for a cycle, and the bifurcation at zero.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("oscillator", "nonlinearity", ParamSpec::Num { default: &[1.0], min: -2.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "oscillator",
-        name: "damping",
-        spec: ParamSpec::Num { default: &[0.2], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Friction. `duffing` and `pendulum` read it; the others set their own."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("oscillator", "damping", ParamSpec::Num { default: &[0.2], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "oscillator",
-        name: "drive",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Amplitude of a periodic forcing, added to whatever the `drive` input carries."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("oscillator", "drive", ParamSpec::Num { default: &[0.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "oscillator",
-        name: "drive_frequency",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 20.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Frequency of that forcing, relative to the oscillator's own."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("oscillator", "drive_frequency", ParamSpec::Num { default: &[1.0], min: 0.0, max: 20.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "oscillator",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Jitter on both state variables, which is what makes an excitable model fire on its own."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("oscillator", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "dt",
-        spec: ParamSpec::Num { default: &[0.005], min: 1.0e-6, max: 0.1, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Model seconds per step. Too large and the integration leaves the cycle."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.005], min: 1.0e-6, max: 0.1, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Nudges the start and seeds the noise. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Start over from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Start over from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a signal."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[500.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[500.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -318,4 +187,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Oscillator, MANIFEST);
+goofi_sdk::signal::export!(Oscillator, MANIFEST);

@@ -1,7 +1,7 @@
-import type { NodeTypeInfo } from '$lib/api/control';
+import type { NodeTypeDecl } from '$lib/api/control';
 
-/** A palette row with every field the client reads, overridden where a test cares. */
-export function typeInfo(over: Partial<NodeTypeInfo> = {}): NodeTypeInfo {
+/** A type's declaration with every field the client reads, overridden where a test cares. */
+export function typeInfo(over: Partial<NodeTypeDecl> = {}): NodeTypeDecl {
 	return {
 		type: 'Thing',
 		tags: [],

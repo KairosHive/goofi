@@ -2,38 +2,8 @@
 //! patch. Exact, not approximate: ten qubits is a thousand amplitudes and costs nothing.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{Rng, bytes, floats};
 
 /// The statevector, split into its real and imaginary halves so no complex type is needed.
 struct State {
@@ -168,10 +138,10 @@ impl Node for Quantum {
         let basis: Vec<Coord> = (0..1usize << qubits).map(|i| Coord::Str(format!("{i:0width$b}", width = qubits).into())).collect();
         let axis = vec![Coord::Str("x".into()), Coord::Str("y".into()), Coord::Str("z".into())];
         let states = Meta::new().with_channels(Axes::new().with(0, Axis::coords(basis)));
-        out.set("probabilities", Data::array_f32(vec![1 << qubits], bytes(&probabilities), states).map_err(|e| e.to_string())?);
+        out.set("probabilities", Data::array_f32(vec![1 << qubits], bytes(&probabilities), states)?);
         let per_qubit = Meta::new().with_channels(Axes::new().with(1, Axis::coords(axis)));
-        out.set("bloch", Data::array_f32(vec![qubits, 3], bytes(&bloch), per_qubit).map_err(|e| e.to_string())?);
-        out.set("entropy", Data::array_f32(vec![1], bytes(&[entropy as f32]), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("bloch", Data::array_f32(vec![qubits, 3], bytes(&bloch), per_qubit)?);
+        out.set("entropy", Data::array_f32(vec![1], bytes(&[entropy as f32]), Meta::new())?);
         Ok(())
     }
 
@@ -192,65 +162,26 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "quantum",
-        name: "qubits",
-        spec: ParamSpec::Num { default: &[6.0], min: 1.0, max: 12.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many qubits. The statevector is two to this power, so 12 is four thousand amplitudes."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantum", "qubits", ParamSpec::Num { default: &[6.0], min: 1.0, max: 12.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "quantum",
-        name: "layers",
-        spec: ParamSpec::Num { default: &[3.0], min: 1.0, max: 12.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many rounds of rotations. More layers reach further into the space."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantum", "layers", ParamSpec::Num { default: &[3.0], min: 1.0, max: 12.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "quantum",
-        name: "angle",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 4.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Scales every rotation. At 0 the circuit does nothing and the state stays at the ground."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantum", "angle", ParamSpec::Num { default: &[1.0], min: 0.0, max: 4.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "quantum",
-        name: "entangle",
-        spec: ParamSpec::Bool { default: true },
-        expression: None,
         doc: Some("Put a ring of controlled-nots between the layers. Without it every qubit stays its own, and `entropy` stays 0."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantum", "entangle", ParamSpec::Bool { default: true })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the per-gate offsets, which is what makes one circuit differ from another."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Draw the circuit again."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
+    ParamDecl { doc: Some("Draw the circuit again."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
 ];
 
 static MANIFEST: Manifest = Manifest {
@@ -264,4 +195,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Quantum, MANIFEST);
+goofi_sdk::signal::export!(Quantum, MANIFEST);

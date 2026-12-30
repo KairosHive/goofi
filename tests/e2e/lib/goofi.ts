@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /** Add a node via the command façade; returns its stable uid. */
 export function addNode(
@@ -10,6 +10,13 @@ export function addNode(
 		([t, p]) => (window as any).goofi.commands.addNode(t, p),
 		[type, pos] as const
 	);
+}
+
+/** Add a node and wait until the replica holds it ([[waitForNode]]); returns its uid. */
+export async function addReadyNode(page: Page, type: string, pos: [number, number] = [0, 0]): Promise<string> {
+	const uid = await addNode(page, type, pos);
+	await waitForNode(page, uid);
+	return uid;
 }
 
 /**
@@ -29,6 +36,18 @@ async function pressNode(page: Page, uid: string, how: 'click' | 'tap', position
 		(u) => ((window as any).goofi.query.selection().nodes as string[]).includes(u),
 		uid
 	);
+}
+
+/** Carry `from` (a node header, a state box) onto a param `row` with the mouse: press at its centre,
+ * jog 30px, move to the row's centre, wait until the row is `lit`, and release. */
+export async function dropOnRow(page: Page, from: Locator, row: Locator, lit = /over/): Promise<void> {
+	const [a, b] = await Promise.all([from.boundingBox(), row.boundingBox()]);
+	await page.mouse.move(a!.x + a!.width / 2, a!.y + a!.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(a!.x + a!.width / 2 + 30, a!.y + a!.height / 2 + 30, { steps: 4 });
+	await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2, { steps: 12 });
+	await expect(row).toHaveClass(lit);
+	await page.mouse.up();
 }
 
 /** Select a node with a mouse click on its card, at its header's centre unless `position` says. */
@@ -63,15 +82,6 @@ export function nodeParams(page: Page, uid: string): Promise<any> {
 	return page.evaluate((u) => (window as any).goofi.query.nodeParams(u), uid);
 }
 
-/** Wait until a node with `uid` is ABSENT from the reactive graph (an undo-of-add / delete
- * round-trip has landed). */
-export async function waitForNoNode(page: Page, uid: string): Promise<void> {
-	await page.waitForFunction(
-		(u) => !((window as any).goofi.query.graph().nodes as Array<{ uid: string }>).some((n) => n.uid === u),
-		uid
-	);
-}
-
 /** Rename a node — a doc write that redraws every card the panel holds. */
 export function renameNode(page: Page, uid: string, name: string): Promise<void> {
 	return page.evaluate(
@@ -97,6 +107,21 @@ export function updateParam(
 		([u, g, n, v]) => (window as any).goofi.commands.updateParam(u, g, n, v),
 		[uid, group, name, value] as const
 	);
+}
+
+/** Add a patch variable, drawn as `control` when set (a doc write). */
+export function addVariable(page: Page, name: string, value: unknown, control?: Record<string, unknown>): Promise<void> {
+	return page.evaluate(([n, v, c]) => (window as any).goofi.commands.addVariable(n, v, c), [name, value, control] as const);
+}
+
+/** Remove a patch variable (a doc write). */
+export function removeVariable(page: Page, name: string): Promise<void> {
+	return page.evaluate((n) => (window as any).goofi.commands.removeVariable(n), name);
+}
+
+/** Link `a`'s output slot to `b`'s input slot (a doc write). */
+export function addLink(page: Page, a: string, slotOut: string, b: string, slotIn: string): Promise<void> {
+	return page.evaluate((l) => (window as any).goofi.commands.addLink(l), { node_out: a, slot_out: slotOut, node_in: b, slot_in: slotIn });
 }
 
 /** Undo the last action. */

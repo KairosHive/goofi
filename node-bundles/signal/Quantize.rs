@@ -3,7 +3,7 @@
 
 use goofi_core::scale::{Recipe, C4_HZ, MAX_DEGREES, NOTES, OCTAVE, PRESET_NAMES};
 use goofi_core::{Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Quantize;
@@ -44,8 +44,7 @@ impl Node for Quantize {
 
         let mut values = Vec::with_capacity(a.as_bytes().len());
         let mut index = Vec::with_capacity(a.as_bytes().len());
-        for x in a.as_bytes().chunks_exact(4) {
-            let v = f32::from_le_bytes(x.try_into().expect("four bytes"));
+        for v in a.values() {
             let (y, i) = match cents_of(v) {
                 Some(cents) => {
                     let (snapped, degree) = recipe.snap(degrees, cents - root);
@@ -58,52 +57,28 @@ impl Node for Quantize {
             index.extend_from_slice(&i.to_le_bytes());
         }
         let shape = a.shape().to_vec();
-        out.set("out", Data::array_f32(shape.clone(), values, d.meta().clone()).map_err(|e| e.to_string())?);
-        out.set("index", Data::array_f32(shape, index, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape.clone(), values, d.meta().clone())?);
+        out.set("index", Data::array_f32(shape, index, d.meta().clone())?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "quantize",
-        name: "scale",
-        spec: ParamSpec::Str { default: "major", options: &PRESET_NAMES, refresh: false },
-        expression: None,
         doc: Some("The scale whose notes a pitch may land on."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantize", "scale", ParamSpec::Str { default: "major", options: &PRESET_NAMES, refresh: false })
     },
     ParamDecl {
-        group: "quantize",
-        name: "root",
-        spec: ParamSpec::Str { default: "C", options: NOTES, refresh: false },
-        expression: None,
         doc: Some("The note the scale starts on."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantize", "root", ParamSpec::Str { default: "C", options: NOTES, refresh: false })
     },
     ParamDecl {
-        group: "quantize",
-        name: "mode",
-        spec: ParamSpec::Str { default: "hz", options: &["hz", "v/oct"], refresh: false },
-        expression: None,
         doc: Some("What a value is: a frequency in Hz, or volts per octave with C4 at 0 V."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantize", "mode", ParamSpec::Str { default: "hz", options: &["hz", "v/oct"], refresh: false })
     },
     ParamDecl {
-        group: "quantize",
-        name: "strength",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How far towards the note each pitch is pulled. Zero passes the signal through."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("quantize", "strength", ParamSpec::Num { default: &[1.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] =
@@ -124,4 +99,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Quantize, MANIFEST);
+goofi_sdk::signal::export!(Quantize, MANIFEST);

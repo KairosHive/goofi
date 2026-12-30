@@ -3,7 +3,7 @@
 
 use goofi_core::texture::{PixelFormat, Pixels, Texture};
 use goofi_core::{Data, Meta, SlotType, Value};
-use goofi_signal_sdk::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamSpec, Params, Role, SlotDecl, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, SlotDecl, Tag};
 
 #[derive(Default)]
 struct VariableTexture;
@@ -23,28 +23,7 @@ impl Node for VariableTexture {
     }
 }
 
-static PARAMS: &[ParamDecl] = &[
-    ParamDecl {
-        group: "variable",
-        name: "group",
-        spec: ParamSpec::Str { default: "", options: &[], refresh: true },
-        expression: None,
-        doc: Some("the variable's group; the list is the patch's groups"),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "variable",
-        name: "element",
-        spec: ParamSpec::Str { default: "", options: &[], refresh: true },
-        expression: None,
-        doc: Some("the variable in that group; the list follows the group chosen"),
-        section: 0,
-        show: &[],
-        role: Some(Role::Feed { slot: "value", group: "group" }),
-    },
-];
+static PARAMS: &[ParamDecl] = &goofi_core::node::VARIABLE_FEED;
 
 static INPUTS: &[SlotDecl] = &[SlotDecl { name: "value", kind: SlotType::Array, trigger_process: true, multi: false, required: false }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Texture }];
@@ -60,4 +39,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(VariableTexture, MANIFEST);
+goofi_sdk::signal::export!(VariableTexture, MANIFEST);

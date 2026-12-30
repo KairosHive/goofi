@@ -15,10 +15,10 @@ export type NodeRecord = { type: string, name: string, pos: [number, number],
 /**
  * The scope this record is a member of; absent is ROOT.
  */
-scope?: string, params: { [key in string]: { [key in string]: ParamEntry } }, viewers?: JsonValue, baseline?: JsonValue, record: Array<RecordedOutput>, };
+scope?: string, params?: { [key in string]: { [key in string]: ParamEntry } }, viewers?: JsonValue, baseline?: JsonValue, record?: Array<RecordedOutput>, };
 export type Link = { node_out: string, slot_out: string, node_in: string, slot_in: string, };
 export type ControlKind = "knob" | "slider" | "number" | "text" | "toggle" | "dropdown" | "paint" | "vector" | "color" | "envelope";
-export type Control = { kind: ControlKind, min?: number, max?: number, step?: number, options: Array<string>, 
+export type Control = { kind: ControlKind, min?: number, max?: number, step?: number, options?: Array<string>, 
 /**
  * A paint pad's side in texels; absent is 128.
  */
@@ -34,6 +34,7 @@ export type Group = { lock: Lock, owner?: Owner, };
 export type AttributeKind = { "type": "num", vmin: number, vmax: number, int: boolean, face: Face, } | { "type": "bool" } | { "type": "string", options?: Array<string>, };
 export type Attribute = { name: string, default: Literal, kind: AttributeKind, curve: Curve, };
 export type Decision = "sequence" | "random" | "expression";
+export type Span = number | { min: number, max: number, };
 export type State = { name: string, pos: [number, number], values?: Record<string, Literal>, 
 /**
  * Per attribute set here, the ADSR that scales its value from a playhead's arrival: attack, decay
@@ -41,10 +42,20 @@ export type State = { name: string, pos: [number, number], values?: Record<strin
  */
 envelopes?: Record<string, [number, number, number, number]>, 
 /**
+ * What a playhead leaving the state takes with it, by attribute id: set as it leaves, before
+ * the transition's own values and the flight.
+ */
+exit_values?: Record<string, Literal>, 
+/**
+ * Per attribute id in `values`, the expression that is its source in the value's place: read
+ * as a playhead lands, and again when what it reads moves. Unreadable, the value stands.
+ */
+value_expressions?: Record<string, string>, 
+/**
  * Seconds between decisions, from arrival; 0 decides once, on arrival; -1 never. With no
  * transition out, each interval lands the values again and plays the envelopes.
  */
-interval: number, 
+interval: Span, 
 /**
  * Python over the machine's scope to the seconds instead, read for the playhead each time a
  * beat is armed: on arrival and at each beat; a negative value is none. Empty, `interval` holds.
@@ -63,8 +74,14 @@ weights: { [key in string]: number },
  * In `expression`: Python over `vars.*`, `nd()`, `me`, `sm()` and `t` to the index of the
  * transition out to take; a negative one waits.
  */
-expression: string, };
+expression: string, 
+/**
+ * The transitions out that go first, by id, in this order: what `sequence` steps through,
+ * an `expression` indexes and a tie of conditions falls to. One left out follows, as made.
+ */
+order: Array<string>, };
 export type Curve = "smooth" | "step" | "linear" | "easing" | { "custom": Array<[number, number, number, number, number, number]> };
+export type Edge = "rising" | "falling" | "change" | "level";
 export type Transition = { 
 /**
  * A state's id, or `*` for any state.
@@ -73,16 +90,26 @@ from: string, to: string,
 /**
  * Python over `vars.*`, `nd()`, `me`, `sm()` and `t`, read for each playhead resting in `from`
  * as it arrives and at every instant the machine settles after: the playhead takes the
- * transition the instant the condition turns true. Empty, the state's decision and a fire
- * alone take it.
+ * transition the instant the condition turns as `edge` says. Empty, the state's decision and
+ * a fire alone take it.
  */
-condition?: string, 
+condition?: string, edge: Edge, 
 /**
  * Seconds; 0 is instant. Each attribute eases over it by its own curve.
  */
-duration: number, };
+duration: Span, 
+/**
+ * What a playhead taking the transition is set to as it leaves, by attribute id: after the
+ * state's exit values, before the flight.
+ */
+values?: Record<string, Literal>, 
+/**
+ * A self-transition that sets its values and nothing else: no exit, no entry, and the
+ * state's beat and conditions go on as they were.
+ */
+internal: boolean, };
 export type Playhead = { name: string, color: string, start: string, };
-export type Machine = { name: string, attributes: { [key in string]: Attribute }, states: { [key in string]: State }, transitions: { [key in string]: Transition }, playheads: { [key in string]: Playhead }, 
+export type Machine = { name: string, attributes?: { [key in string]: Attribute }, states?: { [key in string]: State }, transitions?: { [key in string]: Transition }, playheads?: { [key in string]: Playhead }, 
 /**
  * What the random draws start from; absent is 0.
  */
@@ -113,7 +140,11 @@ nodes: { [key in string]: NodeRecord },
 /**
  * Keyed `out.slot>in.slot`, which is derived from the link and never read back.
  */
-links: { [key in string]: Link }, variables: { [key in string]: VariableRecord }, variable_groups: { [key in string]: Group }, machines: { [key in string]: Machine }, timeline: { [key in string]: Track }, arrangement?: JsonValue, };
+links?: { [key in string]: Link }, variables?: { [key in string]: VariableRecord }, variable_groups?: { [key in string]: Group }, machines?: { [key in string]: Machine }, timeline?: { [key in string]: Track }, arrangement?: JsonValue, 
+/**
+ * What each plugin keeps with the patch, by plugin id; a plugin this host lacks keeps its own.
+ */
+plugins?: { [key in string]: JsonValue }, };
 export type Archive = { version: number, goofi: string, patch: PatchDoc, viewpoint?: JsonValue, };
 export type Op = { "op": "put", path: Array<string>, value: JsonValue, } | { "op": "del", path: Array<string>, };
 export type ParamShow = { group: string, name: string, any_of: Array<string>, };
@@ -144,3 +175,7 @@ refreshable: boolean, mode: Mode, expression: string | null,
  */
 error: string | null, };
 export type ParamKind = { "type": "num", value: number | number[], vmin: number, vmax: number, int: boolean, options: Array<number>, face: Face, } | { "type": "bool", value: boolean, } | { "type": "string", value: string, options: Array<string> | null, } | { "type": "pulse", value: null, };
+/** The control plane's protocol version: a client on another one is told to reload. */
+export const PROTOCOL_VERSION = 7;
+/** Where a node's code runs. Absent for a port and a facade, which run nowhere. */
+export type NodeRuntime = 'native' | 'in-process' | 'subprocess' | 'shader' | 'hosted';

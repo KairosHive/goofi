@@ -2,18 +2,11 @@
 //! frame. Arithmetic folds left in wire order and broadcasts the way numpy does.
 
 use goofi_core::{resolve_axis, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{bytes};
 
 #[derive(Default)]
 struct Operation;
-
-fn floats(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes"))).collect()
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
 
 /// The shape two frames combine into: aligned from the right, a length of one stretches.
 fn broadcast(a: &[usize], b: &[usize]) -> Result<Vec<usize>, String> {
@@ -170,7 +163,7 @@ impl Node for Operation {
         let mode = p.str("operation", "mode").unwrap_or("add");
 
         let frames: Result<Vec<(Vec<usize>, Vec<f32>)>, String> =
-            wires.iter().map(|(_, d)| d.as_array().map(|a| (a.shape().to_vec(), floats(a.as_bytes())))).collect();
+            wires.iter().map(|(_, d)| d.as_array().map(|a| (a.shape().to_vec(), a.values().collect()))).collect();
         let frames = frames?;
 
         let (shape, values) = match mode {
@@ -223,7 +216,7 @@ impl Node for Operation {
                     shape.insert(0, others.len());
                 }
                 let meta = correlation_meta(first.meta(), mode, axis, base.shape().len(), &offsets, &others, wires);
-                out.set("out", Data::array_f32(shape, bytes(&v), meta).map_err(|e| e.to_string())?);
+                out.set("out", Data::array_f32(shape, bytes(&v), meta)?);
                 return Ok(());
             }
             "mean" => {
@@ -261,7 +254,7 @@ impl Node for Operation {
             }
         }
         meta.set_channels(axes);
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 }
@@ -293,44 +286,19 @@ fn correlation_meta(
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "operation",
-        name: "mode",
-        spec: ParamSpec::Str {
-            default: "add",
-            options: &[
-                "add", "subtract", "multiply", "divide", "min", "max", "mean", "matmul",
-                "correlation", "crosscorrelation", "autocorrelation",
-            ],
-            refresh: false,
-        },
-        expression: None,
         doc: Some(
             "What to do with the wires. The arithmetic folds them left in wire order and stretches \
              a length of one to fit; the correlations measure the first wire against each other one.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("operation", "mode", ParamSpec::Str { default: "add", options: &[ "add", "subtract", "multiply", "divide", "min", "max", "mean", "matmul", "correlation", "crosscorrelation", "autocorrelation", ], refresh: false, })
     },
     ParamDecl {
-        group: "operation",
-        name: "axis",
-        spec: ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain },
-        expression: None,
         doc: Some("Which axis the correlations run along; the other modes ignore it. -1 is time."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("operation", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
     },
     ParamDecl {
-        group: "operation",
-        name: "lags",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 100_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How far either way a lagged correlation reaches, in samples; 0 reaches as far as it can."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("operation", "lags", ParamSpec::Num { default: &[0.0], min: 0.0, max: 100_000.0, int: true, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -352,4 +320,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Operation, MANIFEST);
+goofi_sdk::signal::export!(Operation, MANIFEST);

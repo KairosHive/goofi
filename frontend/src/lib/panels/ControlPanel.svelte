@@ -1,20 +1,21 @@
 <!-- Control panel: widgets over ONE group of variables. Every change is a variables op, so the
      manager owns the state and this panel owns only the drawing and the gesture in flight. -->
 <script lang="ts">
-	import { tick } from 'svelte';
 	import type { PanelProps } from 'panelty';
 	import { asStateObject, beginDrag, type MenuItem } from 'panelty';
-	import { ContextMenu } from '$lib/ui';
+	import { ContextMenu, focusSelect } from '$lib/ui';
 	import { selection } from '$lib/stores/selection.svelte';
 	import { graph } from '$lib/stores/graph.svelte';
 	import { history } from '$lib/stores/history.svelte';
 	import { notify } from '$lib/stores/notify.svelte';
-	import type { ControlView, VariableView, LockView } from '$lib/crdt/graphDoc';
+	import type { VariableView, LockView } from '$lib/crdt/graphDoc';
 	import { effectiveLock, isValidIdentifier } from '$lib/crdt/graphDoc';
 	import { drag, draggable, dropTarget, DropHint, type DragSource, type DropTargetOptions, type Outcome, type Point } from '$lib/drag';
 	import MidiLearn from '$lib/inspector/MidiLearn.svelte';
 	import { midiLearn } from '$lib/stores/midiLearn.svelte';
 	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
+	import ParamField from '$lib/inspector/ParamField.svelte';
+	import { controlDescriptor, literalOf } from '$lib/machine/attributes';
 	import {
 		Chip,
 		EmptyState,
@@ -24,20 +25,22 @@
 		NumberInput,
 		Popover,
 		ScrollArea,
-		Segmented,
 		Select,
+		MODE_ATTRS,
 		TextInput,
 		isTextEditingTarget
 	} from '$lib/ui';
-	import type { Literal } from '$lib/api/generated';
+	import type { Control, Literal } from '$lib/api/generated';
 	import { CONTROL_COLUMNS, CONTROL_KINDS } from '$lib/api/vocab';
 	import { variableForm, variableImage, variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
-	import { KIND, bornValue, cellAt, kindFits, movedBy, resizedBy, sameCell, type Cell, type Kind, type Units } from './controlLayout';
+	import { KIND, bornValue, cellAt, kindFits, minRows, movedBy, resizedBy, sameCell, type Cell, type Kind, type Units } from './controlLayout';
 	import ControlWidget from './ControlWidget.svelte';
 	import InstanceBar from './InstanceBar.svelte';
 
 	interface ControlState {
 		group?: string;
+		/** Edit mode, saved with the patch; a panel that never left it is in it. */
+		edit?: boolean;
 	}
 
 	type Value = Literal | null;
@@ -55,14 +58,13 @@
 	const elements = $derived(g.variables.filter((gv) => gv.group === group && gv.control));
 	// Values come over the data plane, one stream per widget drawn.
 	watchVariables(() => elements.map((gv) => gv.name));
-	// Each panel starts in edit mode and owns its mode independently.
-	let editing = $state(true);
-	const edit = $derived(named && editing);
+	const edit = $derived(named && (st.edit ?? true));
 
 	let board: HTMLDivElement | null = $state(null);
 	let wrap: HTMLDivElement | null = $state(null);
 	let picked = $state<string | null>(null);
 	let renaming = $state<string | null>(null);
+	let draft = $state('');
 	const pickedView = $derived(elements.find((el) => el.name === picked) ?? null);
 	// The form hangs off the picked widget's own cell, and follows it wherever a drag lands it.
 	const anchor = $derived.by(() => {
@@ -85,7 +87,7 @@
 	});
 
 	function cellOf(gv: VariableView): Cell {
-		const c = gv.control as ControlView;
+		const c = gv.control as Control;
 		return { x: c.x, y: c.y, w: c.w, h: c.h };
 	}
 
@@ -158,14 +160,10 @@
 		const taken = new Set([...g.variables.map((v) => v.group), ...Object.keys(g.variableGroups), ...tabs.map((t) => t.id)]);
 		let n = 0;
 		while (taken.has(`control${n}`)) n++;
-		try {
-			await history().transaction('Add group', async (step) => {
-				const group = await g.addVariableGroup(`control${n}`, step);
-				await g.setPanelState(props.panelId, { group }, step);
-			});
-		} catch (e) {
-			notify().failure('Add group', e);
-		}
+		await history().attempt('Add group', async (step) => {
+			const group = await g.addVariableGroup(`control${n}`, step);
+			await g.setPanelState(props.panelId, { group }, step);
+		});
 	}
 	/** The group goes with its variables, and this panel moves to the tab beside it — or stays over
 	 * the emptied one — as ONE step, so one undo puts both back. */
@@ -173,28 +171,24 @@
 		const i = tabs.findIndex((t) => t.id === target);
 		const next = tabs[i - 1] ?? tabs[i + 1];
 		const held = g.variables.some((v) => v.group === target) || target in g.variableGroups;
-		try {
-			await history().transaction(`Remove group ${target}`, async (step) => {
-				if (target === group && next) await g.setPanelState(props.panelId, { group: next.id }, step);
-				if (held) await g.removeVariableGroup(target, step);
-			});
-		} catch (e) {
-			notify().failure('Remove group', e);
-		}
+		await history().attempt(`Remove group ${target}`, async (step) => {
+			if (target === group && next) await g.setPanelState(props.panelId, { group: next.id }, step);
+			if (held) await g.removeVariableGroup(target, step);
+		}, 'Remove group');
 	}
 
 	function setEdit(on: boolean): void {
 		picked = null;
 		renaming = null;
-		editing = on;
+		props.setState({ edit: on }, 'authored', on ? 'Edit panel' : 'Done editing');
 	}
 
-	function setControl(gv: VariableView, patch: Partial<ControlView>): void {
-		void g.editControl(group, gv.element, patch).catch(() => {});
+	function setControl(gv: VariableView, patch: Partial<Control>): void {
+		void g.editControl(group, gv.element, patch);
 	}
 
 	function commitValue(gv: VariableView, v: Value): Promise<void> {
-		return v === null ? Promise.resolve() : g.setVariableValue(gv.name, v).catch(() => {});
+		return v === null ? Promise.resolve() : g.setVariableValue(gv.name, v);
 	}
 
 	let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -202,8 +196,11 @@
 		menu = { x, y, items: selection().referenceItems({ variable: name }, `vars.${name}`) };
 	}
 
-	/** The form a widget's expression takes and gives: text for a text widget, a number otherwise. */
-	const tagOf = (c: ControlView): 'text' | 'number' => (KIND[c.kind].draws === 'text' ? 'text' : 'number');
+	/** The form a widget's expression takes and gives: a text, one number, or a list of them. */
+	function tagOf(c: Control): 'text' | 'number' | 'list' {
+		const draws = KIND[c.kind].draws;
+		return draws === 'text' ? 'text' : draws === 'number' || draws === 'any' ? 'number' : 'list';
+	}
 
 	/** What a press on a widget lifts: the variable, carried as `vars.<name>`; in edit mode the
 	 * panel is its home, where the drag is a move. */
@@ -211,7 +208,7 @@
 		if (edit && board) moving = { name: gv.name, from: cellOf(gv), units: unitsOf(board) };
 		return {
 			key: gv.name,
-			tags: [tagOf(gv.control as ControlView)],
+			tags: [tagOf(gv.control as Control)],
 			label: `vars.${gv.name}`,
 			home: edit ? wrap : null,
 			expression: () => `vars.${gv.name}`
@@ -220,7 +217,7 @@
 
 	/** Which presses on a cell count: in edit mode all but its tools, else the label alone. */
 	function allowed(t: Element): boolean {
-		return edit ? !t.closest('.zap, .learn, .rename, .handle') : t.closest('.label') !== null;
+		return edit ? !t.closest('.tools, .rename, .handle') : t.closest('.label') !== null;
 	}
 
 	function press(e: PointerEvent, gv: VariableView): void {
@@ -243,7 +240,10 @@
 		const gv = elements.find((el) => el.name === name);
 		if (!gv || sameCell(to, from)) return;
 		pending = { name, to };
-		void g.editControl(group, gv.element, to).catch(() => (pending = null));
+		void g.editControl(group, gv.element, to).catch((e) => {
+			pending = null;
+			throw e;
+		});
 	}
 
 	// Listened to DIRECTLY, not delegated: a finger's touch is snapped to the nearest element that
@@ -268,9 +268,10 @@
 		e.stopPropagation();
 		e.preventDefault();
 		const [from, units, start] = [cellOf(gv), unitsOf(board), { x: e.clientX, y: e.clientY }];
+		const rows = minRows((gv.control as Control).kind);
 		resizing = { name: gv.name, to: from };
 		beginDrag(e.currentTarget as HTMLElement, e.pointerId, {
-			move: (m) => (resizing = { name: gv.name, to: resizedBy(from, m.clientX - start.x, m.clientY - start.y, units, CONTROL_COLUMNS) }),
+			move: (m) => (resizing = { name: gv.name, to: resizedBy(from, m.clientX - start.x, m.clientY - start.y, units, CONTROL_COLUMNS, rows) }),
 			commit: () => {
 				const r = resizing;
 				resizing = null;
@@ -284,11 +285,11 @@
 	function takesExpression(gv: VariableView): DropTargetOptions {
 		return {
 			id: `${props.panelId}#${gv.name}`,
-			tags: [tagOf(gv.control as ControlView)],
+			tags: [tagOf(gv.control as Control)],
 			accept: (s) => s.key !== gv.name,
 			onDrop: async ({ source, tag, at }) => {
 				const expression = await source.expression?.(tag, at);
-				if (expression) void g.computeControl(group, gv.element, expression).catch(() => {});
+				if (expression) void g.editControl(group, gv.element, { expression });
 			}
 		};
 	}
@@ -311,54 +312,40 @@
 	// A tap bears the widget where the manager places it; a drop bears it where it was let go.
 	async function bear(kind: Kind, point: Point | null): Promise<void> {
 		const cell = point && board ? bornCell(kind, point, unitsOf(board)) : undefined;
-		try {
-			picked = await g.addControl(group, kind, cell);
-		} catch {
-			/* refused */
-		}
+		picked = await g.addControl(group, kind, cell);
 	}
 
 	async function rename(gv: VariableView, raw: string): Promise<void> {
 		renaming = null;
 		const element = raw.trim();
 		if (element === gv.element || !isValidIdentifier(element)) return;
-		try {
-			await g.editControl(group, gv.element, { name: element });
-			if (picked === gv.name) picked = `${group}.${element}`;
-		} catch {
-			/* refused */
-		}
+		await g.editControl(group, gv.element, { name: element });
+		if (picked === gv.name) picked = `${group}.${element}`;
 	}
 
-	async function startRename(gv: VariableView, cell: HTMLElement): Promise<void> {
+	/** The name is edited in place, and the settings its first click opened stand down for it. */
+	function startRename(gv: VariableView): void {
+		picked = null;
+		draft = gv.element;
 		renaming = gv.name;
-		await tick();
-		const input = cell.querySelector<HTMLInputElement>('[data-testid="control-rename"]');
-		input?.focus();
-		input?.select();
 	}
 
 	const learn = (gv: VariableView) => (variable: string, index: number) =>
-		void g.computeControl(group, gv.element, `${variable}[${index}]`).catch(() => {});
+		void g.editControl(group, gv.element, { expression: `${variable}[${index}]` }).catch(() => {});
 
-	// A widget is either set by hand or COMPUTED by an expression. `computing` is the expression
-	// segment lit before one is written, so the editor shows with nothing to show yet.
-	let computingFor = $state<string | null>(null);
-	const computing = $derived(!!pickedView && computingFor === picked && pickedView.expression === undefined);
+	/** The value's row in the settings starts open, so its source shows without a click. */
+	let valueOpen = $state(true);
 
+	/** A widget is set by hand, or COMPUTED by an expression; an empty one hands it back. */
 	function setExpression(pv: VariableView, expression: string): void {
 		if (midiLearn.target === `control:${pv.name}`) midiLearn.stop();
-		computingFor = null;
-		void g.computeControl(group, pv.element, expression).catch(() => {});
+		void g.editControl(group, pv.element, { expression }).catch(() => {});
 	}
-
 </script>
 
-{#if menu}
-	<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-{/if}
+<ContextMenu bind:menu />
 
-<div class="wrap" data-testid="control-panel" data-group={group} data-edit={edit} bind:this={wrap}>
+<div class="panel-wrap" data-testid="control-panel" data-group={group} data-edit={edit} bind:this={wrap}>
 	<InstanceBar testid="control-tabs" items={tabs} active={group} onSelect={pick} onAdd={() => void addGroup()} onRename={nameGroup} onClose={(t) => void removeGroup(t)}>
 		{#snippet end()}
 			<IconButton
@@ -371,26 +358,6 @@
 			>
 		{/snippet}
 	</InstanceBar>
-
-	{#if edit}
-		<div class="strip">
-			<div class="palette" data-testid="control-palette">
-				{#each CONTROL_KINDS as { id: kind } (kind)}
-					<!-- The grip around the chip carries the press: an action needs an element of its own. -->
-					<span class="grip" use:draggable={{ source: () => liftChip(kind), onTap: () => void bear(kind, null), onEnd: () => (chip = null) }}>
-						<Chip
-							tone={chip?.kind === kind ? 'accent' : 'neutral'}
-							data-testid={`control-palette-${kind}`}
-							title="Drag onto the board, or tap to add"
-							onclick={(e) => {
-								if (e.detail === 0) void bear(kind, null);
-							}}>{kind}</Chip
-						>
-					</span>
-				{/each}
-			</div>
-		</div>
-	{/if}
 
 	<ScrollArea>
 		<!-- The sheet fills the scroll area, so a chip let go under the widgets still lands on the board. -->
@@ -408,14 +375,14 @@
 					</div>
 				{/if}
 				{#each elements as gv (gv.name)}
-					{@const c = gv.control as ControlView}
+					{@const c = gv.control as Control}
 					{@const at = placed(gv)}
 					{@const held = effectiveLock(gv, groupLock)}
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 					<div
 						class="cell"
-						class:picked={edit && picked === gv.name}
+						class:picked={picked === gv.name}
 						data-testid={`control-${group}-${gv.element}`}
 						style={`grid-column: ${at.x + 1} / span ${at.w}; grid-row: ${at.y + 1} / span ${at.h}`}
 						tabindex={edit ? 0 : undefined}
@@ -423,6 +390,7 @@
 							source: () => lift(gv),
 							allow: allowed,
 							onPress: (e) => press(e, gv),
+							onTap: () => (picked = gv.name),
 							onHold: (at) => elementMenu(at.x, at.y, gv.name),
 							onEnd: landMove
 						}}
@@ -449,43 +417,50 @@
 								onStroke={(ops) => g.paintControl(group, gv.element, ops)}
 							/>
 						</div>
-						<!-- svelte-ignore a11y_no_static_element_interactions -->
-						<span
-							class="label"
-							title="Drag onto a parameter to set its expression. Double-click to rename"
-							ondblclick={(e) => startRename(gv, (e.currentTarget as HTMLElement).parentElement as HTMLElement)}
-							>{gv.element}</span
-						>
-						{#if renaming === gv.name}
-							<div class="rename">
-								<TextInput
-									inputmode="search"
-									data-testid="control-rename"
-									value={gv.element}
-									autocomplete="off"
-									onChange={(v) => {
-										if (renaming === gv.name) void rename(gv, v);
-									}}
-									onkeydown={(e) => {
-										if (e.key === 'Escape') renaming = null;
-									}}
-								/>
-							</div>
-						{/if}
-						{#if edit}
-							{#if variableForm(gv.name) === 'number'}
-								<div class="learn">
-									<MidiLearn label={gv.element} target={`control:${gv.name}`} testid="control-learn" onLearn={learn(gv)} />
+						<!-- The name's row is the widget's tool row: learn and delete before the name, the corner after. -->
+						<div class="foot">
+							{#if edit}
+								<div class="tools">
+									{#if variableForm(gv.name) === 'number'}
+										<MidiLearn label={gv.element} target={`control:${gv.name}`} testid="control-learn" onLearn={learn(gv)} />
+									{/if}
+									<span class="zap"
+										><IconButton variant="ghost" size="sm" data-testid="control-delete" label={`Delete ${gv.element}`} onclick={() => void g.removeControl(group, gv.element)}
+											><Icon name="x" /></IconButton
+										></span
+									>
 								</div>
 							{/if}
-							<button
-								type="button"
-								class="zap"
-								data-testid="control-delete"
-								title="Delete {gv.element}"
-								aria-label="Delete {gv.element}"
-								onclick={() => void g.removeControl(group, gv.element)}><Icon name="x" /></button
-							>
+							{#if renaming === gv.name}
+								<!-- Native, not `TextInput`: a blur closes the field with the name unchanged too. -->
+								<input
+									{...MODE_ATTRS.search}
+									class="rename"
+									aria-label={`Rename ${gv.element}`}
+									data-testid="control-rename"
+									style={`--chars: ${Math.max(draft.length, 1)}`}
+									value={draft}
+									oninput={(e) => (draft = e.currentTarget.value)}
+									onblur={() => {
+										// Escape and a commit clear the rename first, so the blur of the unmount is a no-op.
+										if (renaming === gv.name) void rename(gv, draft);
+									}}
+									onkeydown={(e) => {
+										if (e.key === 'Enter') e.currentTarget.blur();
+										else if (e.key === 'Escape') renaming = null;
+									}}
+									use:focusSelect
+								/>
+							{:else}
+								<!-- svelte-ignore a11y_no_static_element_interactions -->
+								<span
+									class="label"
+									title="Click for its settings. Drag onto a parameter to set its expression. Double-click to rename"
+									ondblclick={() => startRename(gv)}>{gv.element}</span
+								>
+							{/if}
+						</div>
+						{#if edit}
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
 							<span class="handle" data-testid="control-resize" title="Resize" use:corner={(e) => resize(e, gv)}></span>
 							<DropHint id={`${props.panelId}#${gv.name}`} />
@@ -496,12 +471,31 @@
 		</div>
 	</ScrollArea>
 
+	{#if edit}
+		<div class="palette" data-testid="control-palette">
+			{#each CONTROL_KINDS as { id: kind } (kind)}
+				<!-- The grip around the chip carries the press: an action needs an element of its own. -->
+				<span class="grip" use:draggable={{ source: () => liftChip(kind), onTap: () => void bear(kind, null), onEnd: () => (chip = null) }}>
+					<Chip
+						tone={chip?.kind === kind ? 'accent' : 'neutral'}
+						data-testid={`control-palette-${kind}`}
+						title="Drag onto the board, or tap to add"
+						onclick={(e) => {
+							if (e.detail === 0) void bear(kind, null);
+						}}>{kind}</Chip
+					>
+				</span>
+			{/each}
+		</div>
+	{/if}
+
 	<!-- The settings stand down while a widget is moved or resized: they sit outside the panel, so
 	     a pointer over them would read as carried beyond it, and they hide the board it lands on. -->
-	{#if edit && pickedView && !moving && !resizing}
+	{#if pickedView && !moving && !resizing}
 		{@const pv = pickedView}
-		{@const pc = pv.control as ControlView}
+		{@const pc = pv.control as Control}
 		{@const pheld = effectiveLock(pv, groupLock)}
+		{@const descriptor = controlDescriptor(pc, variableValue(pv.name), pv.expression, pv.error)}
 		{#key `${pv.name}:${placed(pv).x},${placed(pv).y}`}
 			<!-- No catcher: the widget these settings are of is dragged, on the board and onto a param,
 			     while they are open. -->
@@ -539,37 +533,32 @@
 								onChange={(v) => setControl(pv, { kind: v as Kind })}
 							/>
 						</Field>
-						<Field label="source">
-							<Segmented
-								value={pv.expression !== undefined || computing ? 'expression' : 'value'}
-								segments={[
-									{ id: 'value', label: 'value', title: 'Set by hand, on the widget itself', testid: 'control-source-value' },
-									{
-										id: 'expression',
-										label: 'expr',
-										title: "Computed by an expression — a node's output or a MIDI controller's knob copied as it comes, or Python over them. Drop a node onto the widget, learn, or write it",
-										testid: 'control-source-expression'
-									}
-								]}
-								onChange={(id) => (id === 'expression' ? (computingFor = picked) : pv.expression !== undefined ? setExpression(pv, '') : (computingFor = null))}
-								aria-label="source"
-								data-testid="control-source"
+						{#if descriptor}
+							<!-- The value as a param: its face, its source, and every way a param takes one. -->
+							<ParamField
+								paramName={pv.element}
+								label="value"
+								{descriptor}
+								viewKey={`control/${pv.name}`}
+								open={valueOpen}
+								onToggle={() => (valueOpen = !valueOpen)}
+								accept={(source) => source.key !== pv.name}
+								data-testid="control-props-value"
+								onCommit={(v) => commitValue(pv, literalOf(v))}
+								onPreview={(v) => g.previewVariableValue(pv.name, v)}
+								onSetSource={(source) => setExpression(pv, source.expression ?? (source.mode === 'constant' ? '' : (pv.expression ?? '')))}
 							/>
-						</Field>
-						{#if pv.expression !== undefined || computing}
-							<Field label="expression" doc="What computes the widget; a node dropped onto the widget lands here, and learn writes the controller's element">
+						{:else}
+							<Field label="expression" doc="What computes the pad; empty, it is drawn by hand">
 								<ExprEditor
 									value={pv.expression ?? ''}
 									error={pv.error ?? null}
 									onCommit={(e) => setExpression(pv, e)}
 									label={`${pv.element} expression`}
-									placeholder="nd('midi0').out.cc[74]"
+									placeholder="nd('noise0').out"
 									testid="control-props-expression"
 								/>
 							</Field>
-						{/if}
-						{#if pv.error}
-							<p class="error-text" role="alert" data-testid="control-source-error">{pv.error}</p>
 						{/if}
 						{#if variableForm(pv.name) === 'number' || pc.kind === 'vector'}
 							<Field label="range" doc="min, max and step">
@@ -613,32 +602,19 @@
 						onChange={() => {}}
 					/>
 				</div>
-				<span class="label">{chip.kind}</span>
+				<div class="foot"><span class="label">{chip.kind}</span></div>
 			</div>
 		</div>
 	{/if}
 </div>
 
 <style>
-
-	.wrap {
-		display: flex;
-		flex-direction: column;
-		height: 100%;
-		min-height: 0;
-	}
-	.strip {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: var(--space-2) var(--space-4);
-		padding: var(--space-2) var(--space-3);
-		border-bottom: 1px dashed var(--border);
-	}
 	.palette {
 		display: flex;
 		flex-wrap: wrap;
 		gap: var(--space-2);
+		padding: var(--space-2) var(--space-3);
+		border-top: 1px dashed var(--border);
 		touch-action: none;
 	}
 	.grip {
@@ -651,42 +627,12 @@
 		/* Three numbers share one field's row, so each takes its share rather than a fixed width. */
 		--number-width: 100%;
 	}
-	/* A bare red cross over the widget's corner, no box of its own. */
-	.zap {
-		position: absolute;
-		top: 0;
-		right: 0;
-		z-index: 1;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		min-width: var(--hit);
-		min-height: var(--hit);
-		padding: 0;
-		background: transparent;
-		border: none;
-		color: var(--danger);
-		cursor: pointer;
-	}
-	.zap:focus-visible {
-		outline: var(--focus-width) solid var(--focus-ink);
-		outline-offset: -2px;
-	}
-	/* Its blue twin over the other corner; lit while it listens. */
-	.learn {
-		position: absolute;
-		top: 0;
-		left: 0;
-		z-index: 1;
-	}
-
 	.touch-actions {
 		display: none;
 		gap: var(--space-2);
 	}
 	@media (hover: none) and (pointer: coarse) {
-		.learn,
-		.zap {
+		.tools {
 			display: none;
 		}
 		.touch-actions {
@@ -745,6 +691,8 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		/* What a widget cannot fit is cut at its own edge, never drawn over the name. */
+		overflow: hidden;
 		--number-width: 100%;
 	}
 	[data-edit='true'] .widget,
@@ -758,25 +706,61 @@
 	.widget.broken {
 		outline: 1px dashed var(--danger);
 	}
-	.label {
-		touch-action: none;
-		cursor: grab;
+	.foot {
+		display: flex;
+		align-items: center;
+		flex-shrink: 0;
 		height: var(--label-h);
-		line-height: var(--label-h);
-		text-align: center;
+		min-width: 0;
+	}
+	/* The corner's tab takes the row's end. */
+	[data-edit='true'] .foot {
+		padding-right: var(--space-6);
+	}
+	/* The tools are the row's height, the delete in its own red. */
+	.tools {
+		display: flex;
+		flex-shrink: 0;
+		--panelty-hit: var(--label-h);
+	}
+	.zap {
+		display: inline-flex;
+		--panelty-text: var(--danger);
+	}
+	/* The name and its field are as wide as the name, centred in what the tools leave. */
+	.label,
+	.rename {
+		flex: 0 1 auto;
+		min-width: 0;
+		margin-inline: auto;
 		font-family: var(--font-mono);
 		font-size: var(--fs-small);
+		text-align: center;
+	}
+	.label {
+		padding-inline: var(--space-2);
+		touch-action: none;
+		cursor: grab;
+		line-height: var(--label-h);
 		color: var(--text-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+		border-radius: var(--radius-sm);
+	}
+	/* The name is the door to the widget's settings, in either mode. */
+	.label:hover {
+		color: var(--text);
+		background: var(--hover-fill);
 	}
 	.rename {
-		position: absolute;
-		left: var(--space-2);
-		right: var(--space-2);
-		bottom: var(--space-2);
-		z-index: 1;
+		box-sizing: border-box;
+		width: calc(var(--chars) * 1ch + 2 * var(--space-2) + 2px);
+		max-width: 100%;
+		height: var(--label-h);
+		min-height: 0;
+		padding: 0 var(--space-2);
+		border-color: var(--accent);
 	}
 	/* A --hit corner to grab, painted as a small tab so it does not hide the widget. */
 	.handle {

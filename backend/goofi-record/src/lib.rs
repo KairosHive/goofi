@@ -16,18 +16,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use goofi_core::record::VideoQuality;
 use goofi_supervisor::timing::{stamp, stamp_nanos, Time};
-use goofi_node::Uid;
+use goofi_core::node::Uid;
 use goofi_supervisor::sync::{Condvar, Mutex};
-use goofi_supervisor::timing::Event;
+use goofi_supervisor::timing::Pace;
 use goofi_transport::Hub;
 
 pub use manifest::Manifest;
 pub use stream::{Kind, Stream, Timeline};
-pub use worker::Live;
 
 /// What a start and a stop ask of the engines: every control half delivers what it holds, so a
 /// frame rendered before the boundary is on its queue before the file closes; and the audio
@@ -48,16 +47,17 @@ const LEAVE_WAIT: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StreamId {
     pub uid: Uid,
-    pub node: String,
     pub slot: String,
     pub engine: &'static str,
 }
 
-/// One armed output, as the settled graph names it: the queue its frames ride, how deep, how its
-/// frames are dated, and the quality a video of it is encoded at.
+/// One armed output, as the settled graph names it: the node's name, which a file takes at its
+/// opening, the queue its frames ride, how deep, how its frames are dated, and the quality a video
+/// of it is encoded at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Armed {
     pub id: StreamId,
+    pub node: String,
     pub service: String,
     pub depth: usize,
     pub timeline: Timeline,
@@ -73,7 +73,8 @@ pub struct Status {
 
 #[derive(serde::Serialize)]
 pub struct StreamStatus {
-    pub node: String,
+    /// The node's uid, in hex: a rename leaves it as it is.
+    pub uid: String,
     pub slot: String,
     pub engine: &'static str,
     pub file: String,
@@ -99,14 +100,12 @@ pub struct Take {
     pub folder: PathBuf,
     name: String,
     patch: Option<PathBuf>,
-    pub started: f64,
     pub begin: Boundary,
     /// Set by the stop, before the engines are flushed: a frame past it is the next take's.
     pub end: Mutex<Option<Boundary>>,
     /// Raised once the engines have delivered what they held past the end: every frame of this
     /// take is on its queue, and a worker whose queue is empty is done.
     flushed: AtomicBool,
-    stopped_utc: Mutex<Option<SystemTime>>,
     pub closed: Mutex<Vec<manifest::Entry>>,
     /// The manifest versions minted and landed, so a slower writer never lands an older one.
     version: AtomicU64,
@@ -114,11 +113,6 @@ pub struct Take {
 }
 
 impl Take {
-    /// Whether the stop has delivered every frame of this take to the queues.
-    pub fn stopping(&self) -> bool {
-        self.flushed.load(Ordering::Acquire)
-    }
-
     /// Whether a frame dated `at`, numbered `index`, falls inside this take.
     pub fn holds(&self, timeline: Timeline, at: f64, index: Option<u64>) -> bool {
         let end = *self.end.lock();
@@ -156,7 +150,7 @@ pub struct Recorder {
     running: Arc<AtomicBool>,
     encoders: Mutex<Arc<dyn video::Encoders>>,
     engines: Mutex<Option<Arc<dyn Engines>>>,
-    noted: Mutex<Instant>,
+    noted: Mutex<Pace>,
     transition: Mutex<()>,
 }
 
@@ -175,7 +169,7 @@ impl Recorder {
             running: Arc::new(AtomicBool::new(false)),
             encoders: Mutex::new(Arc::new(video::FfmpegEncoders)),
             engines: Mutex::new(None),
-            noted: Mutex::new(Instant::now()),
+            noted: Mutex::new(Pace::new(NOTE_EVERY)),
             transition: Mutex::new(()),
         }
     }
@@ -188,13 +182,6 @@ impl Recorder {
 
     pub fn set_engines(&self, engines: Arc<dyn Engines>) {
         *self.engines.lock() = Some(engines);
-    }
-
-    /// Whether a video stream could be opened at all. `record start` asks it, and refuses only a
-    /// recording that would hold nothing else.
-    pub fn can_encode(&self) -> Result<(), String> {
-        let encoders = self.encoders.lock().clone();
-        encoders.probe()
     }
 
     /// Whether a take runs, as a flag an engine's clock reads without a lock.
@@ -211,12 +198,8 @@ impl Recorder {
         self.take.lock().clone()
     }
 
-    pub(crate) fn encoders(&self) -> Arc<dyn video::Encoders> {
+    pub fn encoders(&self) -> Arc<dyn video::Encoders> {
         self.encoders.lock().clone()
-    }
-
-    pub(crate) fn time(&self) -> &Time {
-        &self.time
     }
 
     /// Park every worker, or let them go. A held recorder's queues fill and overflow at their
@@ -226,10 +209,6 @@ impl Recorder {
         if !held {
             self.poke();
         }
-    }
-
-    pub(crate) fn held(&self) -> bool {
-        self.held.load(Ordering::Acquire)
     }
 
     /// Wake every worker, so one that parks on an empty queue reads what moved.
@@ -255,7 +234,8 @@ impl Recorder {
 
     /// The streams to record, whole: the settled graph's armed outputs. A stream named here and
     /// not before gets a worker on its queue; one no longer named has its worker close its file and
-    /// leave, after what the queue already holds; one named under a new queue is reborn.
+    /// leave, after what the queue already holds; one named under a new queue is reborn. One that
+    /// stays takes the node's name and the quality as they are now, for the next file it opens.
     pub fn arm(self: &Arc<Self>, armed: Vec<Armed>) {
         let mut workers = self.workers.lock();
         let mut departing = self.departing.lock();
@@ -264,7 +244,7 @@ impl Recorder {
             let wanted = armed.iter().find(|a| a.id == id);
             match wanted {
                 Some(a) if a.service == handle.armed.lock().service => {
-                    handle.armed.lock().quality = a.quality;
+                    *handle.armed.lock() = a.clone();
                     workers.insert(id, handle);
                 }
                 Some(_) => departing.push(handle.leave("reborn")),
@@ -329,11 +309,9 @@ impl Recorder {
             folder: folder.clone(),
             name: name.to_string(),
             patch: patch.map(Path::to_path_buf),
-            started,
             begin: Boundary { time: started, block },
             end: Mutex::new(None),
             flushed: AtomicBool::new(false),
-            stopped_utc: Mutex::new(None),
             closed: Mutex::new(Vec::new()),
             version: AtomicU64::new(0),
             landed: Mutex::new(0),
@@ -357,7 +335,6 @@ impl Recorder {
         let engines = self.engines.lock().clone();
         let block = engines.as_ref().and_then(|e| e.audio_blocks()).unwrap_or(u64::MAX);
         *take.end.lock() = Some(Boundary { time: self.time.now(), block });
-        *take.stopped_utc.lock() = Some(self.time.utc());
         if let Some(engines) = engines {
             engines.flush()?;
         }
@@ -397,8 +374,8 @@ impl Recorder {
             name: take.name.clone(),
             patch: take.patch.as_ref().map(|p| p.display().to_string()),
             origin_utc: stamp_nanos(self.time.wall()),
-            started_utc: stamp(self.time.utc_at(take.started)),
-            stopped_utc: take.stopped_utc.lock().map(stamp),
+            started_utc: stamp(self.time.utc_at(take.begin.time)),
+            stopped_utc: take.end.lock().map(|end| stamp(self.time.utc_at(end.time))),
             streams,
         }
     }
@@ -422,10 +399,10 @@ impl Recorder {
     pub(crate) fn note(&self, take: &Take) {
         {
             let mut noted = self.noted.lock();
-            if noted.elapsed() < NOTE_EVERY {
+            if !noted.due() {
                 return;
             }
-            *noted = Instant::now();
+            noted.reset();
         }
         let _ = self.publish(take);
     }
@@ -445,7 +422,7 @@ impl Recorder {
                     return None;
                 }
                 Some(StreamStatus {
-                    node: id.node.clone(),
+                    uid: id.uid.to_hex(),
                     slot: id.slot.clone(),
                     engine: id.engine,
                     file: entry.map(|e| e.file.clone()).unwrap_or_default(),
@@ -459,11 +436,8 @@ impl Recorder {
         Status {
             running: take.is_some(),
             folder: take.as_ref().map(|t| t.folder.clone()),
-            started: take.as_ref().map(|t| t.started),
+            started: take.as_ref().map(|t| t.begin.time),
             streams,
         }
     }
 }
-
-/// The event a worker parks on, held by the recorder to wake it: the queue's own.
-pub(crate) type Wake = Arc<Event>;

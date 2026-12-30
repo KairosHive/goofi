@@ -1,8 +1,8 @@
 //! Scale each table member from its own history.
 
-use goofi_core::normalize::{apply, scale_of, validate, Running};
+use goofi_core::normalize::{apply, scale_with, validate, Running};
 use goofi_core::{indexmap::IndexMap, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Member {
@@ -34,8 +34,7 @@ impl Node for TableNormalize {
             let meta = if unit == "seconds (ufreq)" { d.meta() } else { member.meta() };
             let window = goofi_core::stream::window_count(size, unit, meta)?;
             validate(mode, window)?;
-            let values: Vec<f32> =
-                a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes"))).collect();
+            let values: Vec<f32> = a.values().collect();
             let run = self.seen.entry(name.clone()).or_default();
             if !hold {
                 for x in &values {
@@ -47,12 +46,12 @@ impl Node for TableNormalize {
                 }
             }
             let scale = if window > 0 {
-                scale_of(mode, &run.past)
+                scale_with(mode, &run.past, 0.25)
             } else {
                 run.running.scale(mode)?
             };
             let buf: Vec<u8> = values.iter().flat_map(|x| apply(scale, *x).to_le_bytes()).collect();
-            let frame = Data::array_f32(a.shape().to_vec(), buf, member.meta().clone()).map_err(|e| e.to_string())?;
+            let frame = Data::array_f32(a.shape().to_vec(), buf, member.meta().clone())?;
             scaled.insert(name.clone(), frame);
         }
         out.set("out", Data::table(scaled, d.meta().clone()));
@@ -72,61 +71,28 @@ static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Tabl
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "window",
-        name: "unit",
-        spec: ParamSpec::Str { default: "samples", options: &["samples", "seconds", "seconds (ufreq)"], refresh: false },
-        expression: None,
         doc: Some("What size counts for each member. Seconds uses the member's sfreq or ufreq; seconds (ufreq) uses the table's update rate."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("window", "unit", ParamSpec::Str { default: "samples", options: &["samples", "seconds", "seconds (ufreq)"], refresh: false })
     },
     ParamDecl {
-        group: "normalize",
-        name: "mode",
-        spec: ParamSpec::Str { default: "zscore", options: &["zscore", "minmax", "robust"], refresh: false },
-        expression: None,
         doc: Some(
             "`zscore` measures in standard deviations from the mean, `minmax` maps the past onto \
              0 to 1, and `robust` uses the median and the middle half, which an outlier cannot move.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("normalize", "mode", ParamSpec::Str { default: "zscore", options: &["zscore", "minmax", "robust"], refresh: false })
     },
     ParamDecl {
-        group: "window",
-        name: "size",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 100_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "How many past values each member is measured against. 0 keeps running statistics \
              instead. Robust mode needs a positive size.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("window", "size", ParamSpec::Num { default: &[0.0], min: 0.0, max: 100_000.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "window",
-        name: "hold",
-        spec: ParamSpec::Bool { default: false },
-        expression: None,
         doc: Some("Stop taking in new values and keep scaling by what is already known."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("window", "hold", ParamSpec::Bool { default: false })
     },
-    ParamDecl {
-        group: "window",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Forget every member's statistics and start again."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
+    ParamDecl { doc: Some("Forget every member's statistics and start again."), ..ParamDecl::new("window", "reset", ParamSpec::Pulse) },
 ];
 
 static MANIFEST: Manifest = Manifest {
@@ -140,4 +106,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(TableNormalize, MANIFEST);
+goofi_sdk::signal::export!(TableNormalize, MANIFEST);

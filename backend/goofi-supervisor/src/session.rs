@@ -24,6 +24,9 @@ pub struct Record {
     /// shell's PATH as `goofi`, so that shell reaches THIS server.
     #[serde(default)]
     pub exe: String,
+    /// The version whose runtime tree the session runs on: no other version's boot removes it.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// Where every session's ephemeral directory lives. A FIXED short path, not the user's temp dir:
@@ -84,14 +87,25 @@ pub fn tag() -> String {
     id().map(|id| format!("s{id}")).unwrap_or_else(|| format!("p{}", std::process::id()))
 }
 
+/// Write `bytes` at `path` whole or not at all, in a folder made for it: a part beside it, named
+/// by [`tag`] so no two processes share one, renamed in.
+pub fn write_whole(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}.part", tag()));
+    path.parent().map_or(Ok(()), fs::create_dir_all)?;
+    fs::write(&part, bytes).and_then(|()| fs::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(&part)))
+}
+
 /// Sweep the runtime: every part named by a dead session under the build and shipped trees, and
-/// every other version's tree whole. Cargo's own `target`, `crates` and `sdk` are not walked.
+/// every other version's tree no live session runs on. Cargo's own `target`, `crates` and `sdk`
+/// are not walked.
 pub fn sweep_runtime() {
     let runtime = layout::runtime();
     sweep_dead_parts(&runtime.build(), &["target", "crates", "sdk"], 5);
     sweep_dead_parts(&runtime.shipped(), &[], 5);
     let Ok(entries) = fs::read_dir(runtime.root()) else { return };
-    for entry in entries.flatten() {
+    let used: Vec<String> = sessions().into_iter().map(|s| s.version).collect();
+    for entry in entries.flatten().filter(|e| !used.iter().any(|v| e.file_name() == v.as_str())) {
         if entry.path().is_dir() && runtime.is_other_version(&entry.file_name()) {
             let _ = fs::remove_dir_all(entry.path());
         }
@@ -160,16 +174,6 @@ impl Session {
         Ok(Session { id, lock: Some(lock) })
     }
 
-    /// Join the session `GOOFI_SESSION` names, when a living process holds it.
-    pub fn join_from_env() -> Result<Session, String> {
-        let id = std::env::var(ENV).map_err(|_| format!("{ENV} is not set: not started by goofi"))?;
-        if !alive(&id) {
-            return Err(format!("{ENV}={id} names no live session"));
-        }
-        let _ = ID.set(id.clone());
-        Ok(Session { id, lock: None })
-    }
-
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -200,11 +204,8 @@ impl Drop for Session {
 }
 
 fn write_record(id: &str, url: &str) -> io::Result<()> {
-    let dir = system_dir(id);
-    let part = dir.join("session.json.part");
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    fs::write(&part, serde_json::to_vec_pretty(&Record { id: id.into(), url: url.into(), exe })?)?;
-    fs::rename(&part, dir.join("session.json"))
+    write_whole(&system_dir(id).join("session.json"), serde_json::to_vec_pretty(&Record { id: id.into(), url: url.into(), exe, version: layout::VERSION.into() })?)
 }
 
 /// The lock file of session `id`, beside its directory.
@@ -282,21 +283,17 @@ pub fn shm_prefix(id: &str) -> String {
     format!("g{id}_")
 }
 
-/// Where POSIX shared memory is listed. Linux lists it here; macOS cannot list its namespace,
-/// and a Windows section goes with its last handle, so neither has anything to sweep.
-fn shm_dir() -> PathBuf {
-    PathBuf::from("/dev/shm")
-}
-
 /// The session id a segment name carries, when the name is one of ours.
 fn shm_owner(name: &str) -> Option<&str> {
     let id = name.strip_prefix('g')?.split_once('_')?.0;
     is_id(id).then_some(id)
 }
 
-/// Remove every segment of ours whose owning session `dead` says so of.
+/// Remove every segment of ours whose owning session `dead` says so of. Linux lists POSIX shared
+/// memory in `/dev/shm`; macOS cannot list its namespace, and a Windows section goes with its last
+/// handle, so neither has anything to sweep.
 fn sweep_shared_memory(mut dead: impl FnMut(&str) -> bool) -> usize {
-    let Ok(entries) = fs::read_dir(shm_dir()) else { return 0 };
+    let Ok(entries) = fs::read_dir("/dev/shm") else { return 0 };
     let mut swept = 0;
     for entry in entries.flatten() {
         let name = entry.file_name();

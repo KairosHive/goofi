@@ -2,8 +2,8 @@
 //! the node keeps across ticks, of the frame itself, or of a buffer the frame already is.
 
 use goofi_core::normalize::{apply, scale_with, Scale};
-use goofi_core::{resolve_axis, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Show,
+use goofi_core::{axis_groups, resolve_axes, Data, SlotType};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Show,
     SlotDecl, Tag,
 };
 
@@ -24,35 +24,6 @@ struct Normalize {
     frames: std::collections::VecDeque<Vec<f32>>,
     /// The statistics `hold` froze, kept so the freeze survives the next frame.
     held: Option<Vec<Scale>>,
-}
-
-fn values(bytes: &[u8]) -> Vec<f32> {
-    bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes"))).collect()
-}
-
-/// Which of `ndim` axes `spec` names, as comma-separated numbers; empty names `all` of them.
-fn axes(spec: &str, ndim: usize, all: &[bool]) -> Result<Vec<bool>, String> {
-    let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
-        return Ok(all.to_vec());
-    }
-    let mut over = vec![false; ndim];
-    for part in parts {
-        let axis: i64 = part.parse().map_err(|_| format!("`axes` takes axis numbers, not `{part}`"))?;
-        over[resolve_axis(axis, ndim)?] = true;
-    }
-    Ok(over)
-}
-
-/// Each element's group — its position on the axes NOT in `over`, flattened — and the group count.
-fn groups(shape: &[usize], over: &[bool]) -> (Vec<usize>, usize) {
-    let len: usize = shape.iter().product();
-    let strides: Vec<usize> = (0..shape.len()).map(|d| shape[d + 1..].iter().product()).collect();
-    let count = (0..shape.len()).filter(|&d| !over[d]).map(|d| shape[d]).product::<usize>().max(1);
-    let of = |i: usize| {
-        (0..shape.len()).filter(|&d| !over[d]).fold(0, |key, d| key * shape[d] + (i / strides[d]) % shape[d])
-    };
-    ((0..len).map(of).collect(), count)
 }
 
 /// The scale of every group of `array`, by the strategy and its own params.
@@ -92,7 +63,7 @@ impl Node for Normalize {
     ) -> NodeResult {
         let d = inp.get("input").ok_or("`input` is required")?;
         let a = d.assert_ndims().at_least(1)?;
-        let frame = values(a.as_bytes());
+        let frame: Vec<f32> = a.values().collect();
         let mode = p.str("window", "mode").unwrap_or(BUFFERED);
         let spec = p.str("window", "axes").unwrap_or("");
 
@@ -127,9 +98,9 @@ impl Node for Normalize {
         let over = if elementwise {
             time
         } else {
-            axes(spec, shape.len(), &if mode == BUFFER { time } else { vec![true; shape.len()] })?
+            resolve_axes(spec, shape.len(), &if mode == BUFFER { time } else { vec![true; shape.len()] })?
         };
-        let (group, count) = groups(&shape, &over);
+        let (group, count) = axis_groups(&shape, &over);
         let scales = match &self.held {
             Some(held) if held.len() == count => held.clone(),
             _ => scales(&array, &group, count, p),
@@ -141,7 +112,7 @@ impl Node for Normalize {
             .enumerate()
             .flat_map(|(j, x)| place(*x, scales[group[at + j]], p).to_le_bytes())
             .collect();
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 
@@ -154,134 +125,72 @@ impl Node for Normalize {
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "normalization",
-        name: "strategy",
-        spec: ParamSpec::Str { default: "zscore", options: &["zscore", "robust", "minmax"], refresh: false },
-        expression: None,
         doc: Some(
             "`zscore` measures in standard deviations from the mean, `robust` in quantile spreads \
              from the median, which an outlier cannot move, and `minmax` in the distance between \
              the extremes.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("normalization", "strategy", ParamSpec::Str { default: "zscore", options: &["zscore", "robust", "minmax"], refresh: false })
     },
     ParamDecl {
-        group: "normalization",
-        name: "clip",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 100.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Limit the result to this many standard deviations either side of zero. 0 is no limit."),
-        section: 0,
         show: ZSCORE,
-        role: None,
+        ..ParamDecl::new("normalization", "clip", ParamSpec::Num { default: &[0.0], min: 0.0, max: 100.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "normalization",
-        name: "quantile",
-        spec: ParamSpec::Num { default: &[0.25], min: 0.0, max: 0.5, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "The spread is the distance between this quantile and its mirror above the median: 0.25 \
              is the middle half, 0 the full range.",
         ),
-        section: 0,
         show: ROBUST,
-        role: None,
+        ..ParamDecl::new("normalization", "quantile", ParamSpec::Num { default: &[0.25], min: 0.0, max: 0.5, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "normalization",
-        name: "range",
-        spec: ParamSpec::Num { default: &[0.0, 1.0], min: -1000.0, max: 1000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "Where 0 and 1 of the measure land: for `minmax` the minimum and the maximum, for \
              `robust` the median and one spread above it.",
         ),
-        section: 0,
         show: RANGED,
-        role: None,
+        ..ParamDecl::new("normalization", "range", ParamSpec::Num { default: &[0.0, 1.0], min: -1000.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "window",
-        name: "mode",
-        spec: ParamSpec::Str { default: BUFFERED, options: &[BUFFERED, INSTANT, BUFFER], refresh: false },
-        expression: None,
         doc: Some(
             "Where the statistics come from. `sample (buffered)` keeps the last `size` of input and \
              measures each frame against that buffer, time as its axis 0. `sample (instant)` \
              measures each frame against itself. `buffer` takes a frame that is a buffer already \
              and measures it along its own time.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("window", "mode", ParamSpec::Str { default: BUFFERED, options: &[BUFFERED, INSTANT, BUFFER], refresh: false })
     },
     ParamDecl {
-        group: "window",
-        name: "elementwise",
-        spec: ParamSpec::Bool { default: true },
-        expression: None,
         doc: Some("Give every element its own statistics, over time alone."),
-        section: 0,
         show: TIMED,
-        role: None,
+        ..ParamDecl::new("window", "elementwise", ParamSpec::Bool { default: true })
     },
     ParamDecl {
-        group: "window",
-        name: "axes",
-        spec: ParamSpec::Str { default: "", options: &[], refresh: false },
-        expression: None,
         doc: Some(
             "The axes the statistics are taken over, as numbers separated by commas; every other \
              axis gets statistics of its own. Empty is the whole array, or in `buffer` mode its \
              last axis. `-1` is the last axis; `0,1` the first two.",
         ),
-        section: 0,
         show: BY_AXES,
-        role: None,
+        ..ParamDecl::new("window", "axes", ParamSpec::Str { default: "", options: &[], refresh: false })
     },
     ParamDecl {
-        group: "window",
-        name: "size",
-        spec: ParamSpec::Num { default: &[10.0], min: 0.0, max: 1.0e6, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much of the past the buffer keeps, in `unit`."),
-        section: 0,
         show: KEPT,
-        role: None,
+        ..ParamDecl::new("window", "size", ParamSpec::Num { default: &[10.0], min: 0.0, max: 1.0e6, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "window",
-        name: "unit",
-        spec: ParamSpec::Str { default: "seconds", options: &["seconds", "samples"], refresh: false },
-        expression: None,
         doc: Some("What `size` counts: seconds at the input's update rate, or whole frames."),
-        section: 0,
         show: KEPT,
-        role: None,
+        ..ParamDecl::new("window", "unit", ParamSpec::Str { default: "seconds", options: &["seconds", "samples"], refresh: false })
     },
     ParamDecl {
-        group: "window",
-        name: "hold",
-        spec: ParamSpec::Bool { default: false },
-        expression: None,
         doc: Some("Freeze the statistics where they are, so later data is measured against them."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("window", "hold", ParamSpec::Bool { default: false })
     },
-    ParamDecl {
-        group: "window",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Forget the buffer and any frozen statistics."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
+    ParamDecl { doc: Some("Forget the buffer and any frozen statistics."), ..ParamDecl::new("window", "reset", ParamSpec::Pulse) },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
     name: "input",
@@ -301,4 +210,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Normalize, MANIFEST);
+goofi_sdk::signal::export!(Normalize, MANIFEST);

@@ -2,78 +2,8 @@
 //! left to ring. `spectral_radius` is the one knob that sets how long it remembers.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn signed(&mut self) -> f64 {
-        self.unit() * 2.0 - 1.0
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-/// The frame as it stands NOW: the last column of the last axis, so a block reads as its newest
-/// sample and a vector reads as itself.
-fn newest(shape: &[usize], v: &[f64]) -> Vec<f64> {
-    match shape.len() {
-        0 | 1 => v.to_vec(),
-        _ => {
-            let t = (*shape.last().expect("a shape with a last axis")).max(1);
-            (0..v.len() / t).map(|i| v[i * t + t - 1]).collect()
-        }
-    }
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, newest, square};
 
 fn activate(kind: &str, x: f64) -> f64 {
     match kind {
@@ -151,14 +81,9 @@ impl Reservoir {
 
 impl Node for Reservoir {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-        let matrix = inp.get("connectivity").map(floats).transpose()?;
-        if let Some((shape, _)) = &matrix {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("connectivity needs a square matrix, got {shape:?}").into());
-            }
-        }
+        let matrix = square(inp, "connectivity")?;
         let n = match &matrix {
-            Some((shape, _)) => shape[0],
+            Some((side, _)) => *side,
             None => p.i64("reservoir", "size").unwrap_or(100).clamp(2, 1000) as usize,
         };
         if self.stale || self.x.len() != n {
@@ -209,7 +134,7 @@ impl Node for Reservoir {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("unit{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("state", Data::array_f32(shape, bytes(&states), meta).map_err(|e| e.to_string())?);
+        out.set("state", Data::array_f32(shape, bytes(&states), meta)?);
         Ok(())
     }
 
@@ -236,124 +161,46 @@ static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "state", kind: SlotType::Ar
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "reservoir",
-        name: "size",
-        spec: ParamSpec::Num { default: &[100.0], min: 2.0, max: 1000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many units. A wired `connectivity` matrix decides instead. Cost grows with the square."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "size", ParamSpec::Num { default: &[100.0], min: 2.0, max: 1000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "reservoir",
-        name: "spectral_radius",
-        spec: ParamSpec::Num { default: &[0.95], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How long the pool remembers. Below 1 it forgets; near 1 is the edge of chaos; above 1 it runs away."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "spectral_radius", ParamSpec::Num { default: &[0.95], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "reservoir",
-        name: "leak",
-        spec: ParamSpec::Num { default: &[0.3], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much of each update is new. Lower makes the pool slower than its input."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "leak", ParamSpec::Num { default: &[0.3], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "reservoir",
-        name: "density",
-        spec: ParamSpec::Num { default: &[0.1], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Fraction of the drawn connections that are not zero."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "density", ParamSpec::Num { default: &[0.1], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "reservoir",
-        name: "input_scale",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 20.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How hard the wired input drives the pool."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "input_scale", ParamSpec::Num { default: &[1.0], min: 0.0, max: 20.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "reservoir",
-        name: "bias",
-        spec: ParamSpec::Num { default: &[0.1], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Scale of the per-unit constant offset, which keeps an undriven pool from settling flat."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "bias", ParamSpec::Num { default: &[0.1], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "reservoir",
-        name: "activation",
-        spec: ParamSpec::Str { default: "tanh", options: &["tanh", "sigmoid", "relu"], refresh: false },
-        expression: None,
         doc: Some("The unit's nonlinearity."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "activation", ParamSpec::Str { default: "tanh", options: &["tanh", "sigmoid", "relu"], refresh: false })
     },
     ParamDecl {
-        group: "reservoir",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Noise added to every unit before the nonlinearity."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("reservoir", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the weights and the biases. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Draw the pool again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Draw the pool again from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a signal."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[60.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Updates per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -368,4 +215,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Reservoir, MANIFEST);
+goofi_sdk::signal::export!(Reservoir, MANIFEST);

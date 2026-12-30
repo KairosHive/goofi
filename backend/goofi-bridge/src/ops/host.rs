@@ -1,14 +1,25 @@
-//! The host's own doors: plugins, the filesystem, the log and the agent harnesses. None of
-//! them touches the graph.
+//! The host's own doors: plugins, the filesystem, the log and the agent harnesses. A plugin's
+//! state is the one thing here the patch holds.
 
 use serde_json::{json, Value};
 
-use super::{op, EffectOp, NoArgs, ReadOp};
+use super::{op, Any, EffectOp, NoArgs, ReadOp, WriteOp};
 use crate::{fsbrowse, AppState, Caller, Event, Txn};
 
 op!(PluginList, "plugin list", 0, NoArgs,
     "List installed plugins and their status.",
     "{plugins}");
+
+op!(PluginStateList, "plugin state list", 0, NoArgs,
+    "What each plugin keeps with the patch, by plugin id. The `.gfi` carries it, and an undo takes an edit of it back.",
+    "{states: {<plugin>: any}}");
+
+op!(PluginStateEdit, "plugin state edit", 2, PluginStateEditArgs {
+    pub plugin: String,
+    pub value: Option<Any>,
+},
+    "Keep a JSON value with the patch for a plugin, at most 1 MiB; no `value`, or null, removes the plugin's record. The plugin's `on_state` hook hears what the patch holds after every change: this edit, a load, a new patch, an undo.",
+    "{plugin, state}");
 
 op!(DirStat, "dir stat", 1, DirStatArgs {
     pub path: String,
@@ -61,8 +72,29 @@ impl ReadOp for PluginList {
     }
 }
 
-impl ReadOp for DirStat {
-    fn run(_: &mut Txn, a: DirStatArgs) -> Result<Value, String> {
+impl ReadOp for PluginStateList {
+    fn run(tx: &mut Txn, _: NoArgs) -> Result<Value, String> {
+        Ok(json!({ "states": tx.g.plugin_states() }))
+    }
+}
+
+impl WriteOp for PluginStateEdit {
+    const LABEL: &str = "Edit {plugin} state";
+    fn run(tx: &mut Txn, a: PluginStateEditArgs) -> Result<Value, String> {
+        if !crate::plugins::valid_id(&a.plugin) {
+            return Err(format!("`{}` is not a plugin id", a.plugin));
+        }
+        let state = a.value.map_or(Value::Null, |v| v.0);
+        if state.to_string().len() > 1 << 20 {
+            return Err("a plugin's state is at most 1 MiB".into());
+        }
+        tx.g.set_plugin_state(&a.plugin, state.clone());
+        Ok(json!({ "plugin": a.plugin, "state": state }))
+    }
+}
+
+impl EffectOp for DirStat {
+    fn run(_: &AppState, a: DirStatArgs, _: &Caller) -> Result<Value, String> {
         let path = fsbrowse::resolve(&a.path);
         let kind = match std::fs::metadata(&path) {
             Ok(meta) if meta.is_dir() => "dir",
@@ -74,15 +106,15 @@ impl ReadOp for DirStat {
     }
 }
 
-impl ReadOp for DirList {
-    fn run(_: &mut Txn, a: DirListArgs) -> Result<Value, String> {
+impl EffectOp for DirList {
+    fn run(_: &AppState, a: DirListArgs, _: &Caller) -> Result<Value, String> {
         let sort = fsbrowse::Sort::parse(a.sort.as_deref().unwrap_or("name"))?;
         Ok(fsbrowse::list_dir(a.path.as_deref(), a.hidden.unwrap_or(false), sort, a.reverse.unwrap_or(false)))
     }
 }
 
-impl ReadOp for LogList {
-    fn run(_: &mut Txn, _: NoArgs) -> Result<Value, String> {
+impl EffectOp for LogList {
+    fn run(_: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
         serde_json::to_value(goofi_supervisor::log::since(None)).map_err(|e| e.to_string())
     }
 }
@@ -106,14 +138,50 @@ impl EffectOp for LogWrite {
 
 /// The roster the snapshot seeds and `harness_changed` broadcasts: the session's instances and
 /// the config's launchable list. `offered` is read off the graph lock by the caller.
-pub fn roster(agents: &goofi_agent::Agents, offered: (Vec<goofi_supervisor::layout::Agent>, Option<String>)) -> Value {
-    let (listed, config_error) = offered;
-    json!({ "instances": agents.roster(), "agents": listed, "config_error": config_error })
+pub fn roster(agents: &goofi_agent::Agents, offered: Offered) -> Value {
+    roster_of(&agents.roster(), offered)
 }
 
-impl ReadOp for AgentList {
-    fn run(tx: &mut Txn, _: NoArgs) -> Result<Value, String> {
-        Ok(roster(&tx.state.agents, goofi_agent::Agents::offered()))
+type Offered = (Vec<goofi_supervisor::layout::Agent>, Option<String>);
+
+fn roster_of(instances: &[goofi_agent::Record], (listed, config_error): Offered) -> Value {
+    json!({ "instances": instances, "agents": listed, "config_error": config_error })
+}
+
+/// The roster as the status beat holds it: read from disk when the config or a record moved or
+/// an owner died, and on every beat where no watcher took the paths.
+pub struct Held {
+    moved: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    offered: Offered,
+    instances: Vec<goofi_agent::Record>,
+}
+
+impl Held {
+    pub fn new(agents: &goofi_agent::Agents) -> Held {
+        let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let records = agents.records_dir();
+        let _ = std::fs::create_dir_all(&records);
+        let watched = [records, goofi_supervisor::layout::config_file()].iter().all(|path| {
+            let moved = moved.clone();
+            crate::autosave::watch_path(path, std::sync::Arc::new(move || moved.store(true, std::sync::atomic::Ordering::Release)))
+        });
+        Held { moved: watched.then_some(moved), offered: goofi_agent::Agents::offered(), instances: agents.roster() }
+    }
+
+    /// The roster now.
+    pub fn roster(&mut self, agents: &goofi_agent::Agents) -> Value {
+        let moved = self.moved.as_ref().is_none_or(|moved| moved.swap(false, std::sync::atomic::Ordering::AcqRel));
+        if moved || self.instances.iter().any(|r| !goofi_supervisor::child::alive(r.owner)) {
+            self.offered = goofi_agent::Agents::offered();
+            self.instances = agents.roster();
+        }
+        roster_of(&self.instances, self.offered.clone())
+    }
+}
+
+impl EffectOp for AgentList {
+    fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
+        Ok(roster(&state.agents, goofi_agent::Agents::offered()))
     }
 }
 

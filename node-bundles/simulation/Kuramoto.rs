@@ -2,68 +2,8 @@
 //! graph, so a connectome or a correlation matrix decides who hears whom.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn normal(&mut self) -> f64 {
-        let u = self.unit().max(1e-12);
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-/// One input frame as its shape and its values.
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, square};
 
 #[derive(Default)]
 struct Kuramoto {
@@ -104,15 +44,10 @@ impl Kuramoto {
 
 impl Node for Kuramoto {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-        let matrix = inp.get("coupling").map(floats).transpose()?;
+        let matrix = square(inp, "coupling")?;
         let wired = inp.get("frequencies").map(floats).transpose()?;
-        if let Some((shape, _)) = &matrix {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("coupling needs a square matrix, got {shape:?}").into());
-            }
-        }
         let n = match (&matrix, &wired) {
-            (Some((shape, _)), _) => shape[0],
+            (Some((side, _)), _) => *side,
             (None, Some((_, v))) => v.len(),
             (None, None) => p.i64("kuramoto", "size").unwrap_or(8).clamp(1, 1024) as usize,
         };
@@ -172,10 +107,10 @@ impl Node for Kuramoto {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("osc{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("phases", Data::array_f32(shape.clone(), bytes(&phases), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("waveforms", Data::array_f32(shape, bytes(&waves), meta).map_err(|e| e.to_string())?);
+        out.set("phases", Data::array_f32(shape.clone(), bytes(&phases), meta.clone())?);
+        out.set("waveforms", Data::array_f32(shape, bytes(&waves), meta)?);
         let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("order", Data::array_f32(vec![cols], bytes(&order), scalar).map_err(|e| e.to_string())?);
+        out.set("order", Data::array_f32(vec![cols], bytes(&order), scalar)?);
         Ok(())
     }
 
@@ -206,107 +141,38 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "kuramoto",
-        name: "size",
-        spec: ParamSpec::Num { default: &[8.0], min: 1.0, max: 1024.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many oscillators, when neither input says. A wired input decides instead."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("kuramoto", "size", ParamSpec::Num { default: &[8.0], min: 1.0, max: 1024.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "kuramoto",
-        name: "coupling",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How hard the oscillators pull on each other. Past a threshold set by `spread`, they lock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("kuramoto", "coupling", ParamSpec::Num { default: &[1.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "kuramoto",
-        name: "frequency",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 200.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Mean natural frequency in Hz. The `frequencies` input replaces this and `spread`."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("kuramoto", "frequency", ParamSpec::Num { default: &[1.0], min: 0.0, max: 200.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "kuramoto",
-        name: "spread",
-        spec: ParamSpec::Num { default: &[0.2], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Standard deviation of the natural frequencies. A wider set needs stronger coupling to lock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("kuramoto", "spread", ParamSpec::Num { default: &[0.2], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "kuramoto",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Phase diffusion, which fights the coupling."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("kuramoto", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "dt",
-        spec: ParamSpec::Num { default: &[0.005], min: 1.0e-6, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Model seconds per step. The model runs at `output.sfreq` times this, relative to real time."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.005], min: 1.0e-6, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the phases and the drawn frequencies. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Draw the model again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Draw the model again from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some(
-            "`value` emits the state now, which a param reference reads as a number; \
-             `block` emits every step since the last frame, which is a signal.",
-        ),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Integration steps per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[200.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -321,4 +187,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Kuramoto, MANIFEST);
+goofi_sdk::signal::export!(Kuramoto, MANIFEST);

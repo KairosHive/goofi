@@ -2,29 +2,8 @@
 //! what turns `Reservoir` from a decoration into a predictor, and the error is itself a signal.
 
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-/// The frame as it stands NOW: the last column of the last axis, so a block reads as its newest
-/// sample and a vector reads as itself.
-fn newest(shape: &[usize], v: &[f64]) -> Vec<f64> {
-    match shape.len() {
-        0 | 1 => v.to_vec(),
-        _ => {
-            let t = (*shape.last().expect("a shape with a last axis")).max(1);
-            (0..v.len() / t).map(|i| v[i * t + t - 1]).collect()
-        }
-    }
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{bytes, floats, newest};
 
 #[derive(Default)]
 struct Readout {
@@ -100,9 +79,9 @@ impl Node for Readout {
         }
 
         let cast = |v: &[f64]| bytes(&v.iter().map(|x| *x as f32).collect::<Vec<f32>>());
-        out.set("prediction", Data::array_f32(vec![outputs], cast(&prediction), Meta::new()).map_err(|e| e.to_string())?);
-        out.set("error", Data::array_f32(vec![outputs], cast(&error), Meta::new()).map_err(|e| e.to_string())?);
-        out.set("weights", Data::array_f32(vec![outputs, n], cast(&self.w), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("prediction", Data::array_f32(vec![outputs], cast(&prediction), Meta::new())?);
+        out.set("error", Data::array_f32(vec![outputs], cast(&error), Meta::new())?);
+        out.set("weights", Data::array_f32(vec![outputs, n], cast(&self.w), Meta::new())?);
         Ok(())
     }
 
@@ -132,35 +111,14 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "readout",
-        name: "learning",
-        spec: ParamSpec::Bool { default: true },
-        expression: None,
         doc: Some("Keep training. Turn it off to freeze what it learned and watch the prediction run on alone."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("readout", "learning", ParamSpec::Bool { default: true })
     },
     ParamDecl {
-        group: "readout",
-        name: "regularization",
-        spec: ParamSpec::Num { default: &[1.0], min: 1.0e-6, max: 1000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How cautious the first steps are. Larger learns slower and is steadier on a state with few directions."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("readout", "regularization", ParamSpec::Num { default: &[1.0], min: 1.0e-6, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
-    ParamDecl {
-        group: "readout",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Forget the weights and start training again."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
+    ParamDecl { doc: Some("Forget the weights and start training again."), ..ParamDecl::new("readout", "reset", ParamSpec::Pulse) },
 ];
 
 static MANIFEST: Manifest = Manifest {
@@ -174,4 +132,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Readout, MANIFEST);
+goofi_sdk::signal::export!(Readout, MANIFEST);

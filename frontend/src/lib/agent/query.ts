@@ -4,7 +4,6 @@ import { graph } from '$lib/stores/graph.svelte';
 import { listen } from '$lib/stores/listen.svelte';
 import { selection } from '$lib/stores/selection.svelte';
 import { workspace } from 'panelty';
-import { history } from '$lib/stores/history.svelte';
 import { arrivalRate, latestHead } from '$lib/api/frames';
 import type { FrameHead } from '$lib/api/dataProtocol';
 import { collectPanels } from 'panelty';
@@ -18,6 +17,8 @@ import type { Literal } from '$lib/api/generated';
 export interface FrameSummary {
 	dtype: string;
 	shape?: number[];
+	/** The shape that crossed the wire: `shape` after the reduction this page's viewers asked for. */
+	wire?: number[];
 	/** Element count of the reduced wire array `numeric` covers; `shape` stays the node's TRUE original. */
 	reducedLength?: number;
 	numeric?: { min: number; max: number; mean: number };
@@ -42,6 +43,7 @@ function summarize(head: FrameHead | null): FrameSummary | null {
 		return {
 			dtype: a.dtype,
 			shape,
+			wire: [...a.wireShape],
 			numeric: a.min !== null ? { min: a.min, max: a.max as number, mean: a.mean as number } : undefined,
 			...(reduced ? { reducedLength: a.length } : {}),
 			index
@@ -114,11 +116,7 @@ export const query = {
 				kind: typeof s.kind === 'string' ? s.kind : null,
 				state: s
 			};
-		}),
-
-	canUndo: (): boolean => history().canUndo,
-	canRedo: (): boolean => history().canRedo,
-	undoLabel: (): string | null => history().undoLabel
+		})
 };
 
 export type Query = typeof query;

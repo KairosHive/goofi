@@ -1,27 +1,46 @@
 /** The machine as the panel and the inspector read it: a state's decision and the transitions out
  * of it in the order the manager picks among them, the shares of a `random` draw linked so they
  * sum to one, a transition's label, and an edit of several states as one step. */
-import type { Decision, Literal, Machine, State } from '$lib/api/generated';
+import type { Decision, Edge, State } from '$lib/api/generated';
+import type { MachineView } from '$lib/crdt/graphDoc';
+import type { IconName } from '$lib/ui/icons';
 import { graph, type MachineOp } from '$lib/stores/graph.svelte';
 import { history } from '$lib/stores/history.svelte';
 import { notify } from '$lib/stores/notify.svelte';
-import { variableValue } from '$lib/stores/variableValues.svelte';
+import { variableFrame, variableValue } from '$lib/stores/variableValues.svelte';
+import { CARD_H, dotColor } from './layout';
+import { boundsOf, seconds } from './span';
 
-/** What the canvas hands the score: the selected states, lit as columns and edited together, and
- * the selected transitions, lit as arcs. */
+/** What the canvas hands the score: the selected states, lit as columns, and the selected
+ * transitions. The settings of each, and of every transition of a selected state, are open under the score's rows. */
 export type Subject = { selected: string[]; open: string[] };
 
-export const DECISIONS: { id: Decision; label: string; title: string }[] = [
-	{ id: 'sequence', label: 'seq', title: 'Each interval, the next transition out, in order' },
-	{ id: 'random', label: 'rand', title: 'Each interval, a draw by the shares below; wait is no move' },
-	{ id: 'expression', label: 'expr', title: 'Each interval, the index an expression gives; a negative one waits' }
+export const DECISIONS: { id: Decision; label: string; icon: IconName; title: string }[] = [
+	{ id: 'sequence', label: 'seq', icon: 'list-ordered', title: 'Each interval, the next transition out, in order' },
+	{ id: 'random', label: 'rand', icon: 'dices', title: 'Each interval, a draw by the shares below; wait is no move' },
+	{ id: 'expression', label: 'expr', icon: 'square-function', title: 'Each interval, the index an expression gives; a negative one waits' }
 ];
 
-/** The ids of the transitions out of `state`, in authored order: `*` ones included. */
-export function outgoing(m: Machine, state: string): string[] {
-	return Object.entries(m.transitions)
-		.filter(([, t]) => t.from === state || t.from === '*')
-		.map(([id]) => id);
+/** When a condition takes its transition, as the transition's form offers it. */
+export const EDGES: { id: Edge; label: string; title: string }[] = [
+	{ id: 'rising', label: 'rise', title: 'Taken at the instant the condition turns true' },
+	{ id: 'falling', label: 'fall', title: 'Taken at the instant the condition turns false' },
+	{ id: 'change', label: 'change', title: 'Taken at the instant the condition turns, either way' },
+	{ id: 'level', label: 'while', title: 'Taken at every instant the machine settles while the condition is true, the arrival included' }
+];
+
+/** How often a state decides, in the fewest words: its interval, or what stands in for one. */
+export function beat(s: State): string {
+	const [lo, hi] = boundsOf(s.interval);
+	return s.interval_expression ? 'ƒ' : lo < 0 ? 'never' : hi === 0 ? 'once' : seconds(s.interval, (v) => v.toFixed(2));
+}
+
+/** The ids of the transitions out of `state`, `*` ones included, in the order a decision counts
+ * them: the state's own `order` first, then every other as it was made. */
+export function outgoing(m: MachineView, state: string): string[] {
+	const leaves = (id: string): boolean => m.transitions[id]?.from === state || m.transitions[id]?.from === '*';
+	const first = (m.states[state]?.order ?? []).filter(leaves);
+	return [...first, ...Object.keys(m.transitions).filter((id) => leaves(id) && !first.includes(id))];
 }
 
 /** The draw's shares, the wait first then each transition out: the weights over their total, all
@@ -46,74 +65,102 @@ export function weightsOf(p: number[], out: string[]): { noop: number; weights: 
 	return { noop: p[0], weights: Object.fromEntries(out.map((id, k) => [id, p[k + 1]])) };
 }
 
-/** A transition's part in its state's decision, in a few words for its label: its share of the
- * draw, its turn in the sequence, or its index; '' for a `*` transition, which has no one state. */
-export function decisionText(m: Machine, id: string): string {
+/** The shares each draw in the hand started on, by machine and state: a drag reads from them, so
+ * nothing drifts while its previews move the document. */
+const grips = new Map<string, number[]>();
+
+/** Move share `k` of `state`'s draw to `v`, 0 the wait and then each transition out, the others
+ * keeping their ratio. A preview until `land`, which writes all of them as one edit. */
+export function moveShare(machine: string, m: MachineView, state: string, k: number, v: number, land: boolean): void {
+	const out = outgoing(m, state);
+	const key = `${machine}/${state}`;
+	const base = grips.get(key) ?? shares(m.states[state], out);
+	const next = weightsOf(relink(base, k, v), out);
+	if (land) {
+		grips.delete(key);
+		void machineOp(machine, 'machine state edit', { name: state, ...next });
+	} else {
+		grips.set(key, base);
+		graph().previewState(machine, state, next);
+	}
+}
+
+/** A transition's label: its part in its state's decision (its share of the draw, its turn in the
+ * sequence, or its index; nothing for a `*` transition, which has no one state), then its
+ * duration. A condition shows in the inspector, where it is read whole. */
+export function summary(m: MachineView, id: string): string {
 	const t = m.transitions[id];
 	const s = m.states[t.from];
-	if (!s) return '';
 	const out = outgoing(m, t.from);
 	const k = out.indexOf(id);
-	switch (s.mode) {
-		case 'sequence':
-			return `#${k + 1}`;
-		case 'expression':
-			return `[${k}]`;
-		default:
-			return `${Math.round(shares(s, out)[k + 1] * 100)}%`;
-	}
+	const part = !s ? '' : s.mode === 'sequence' ? `#${k + 1}` : s.mode === 'expression' ? `[${k}]` : `${Math.round(shares(s, out)[k + 1] * 100)}%`;
+	return part + (boundsOf(t.duration)[1] > 0 ? ` ${seconds(t.duration)}` : '');
 }
 
-/** A transition's label: its part in its state's decision, then its duration. A condition shows
- * in the inspector, where it is read whole. */
-export function summary(m: Machine, id: string): string {
-	const t = m.transitions[id];
-	return decisionText(m, id) + (t.duration > 0 ? ` ${t.duration}s` : '');
-}
-
-/** `patch` into each of `ids` through `op`, the id under `key`, as ONE undo step. */
-export async function editEach(machine: string, op: MachineOp, key: 'name' | 'id', ids: string[], patch: Record<string, unknown>): Promise<void> {
+/** `patch` into each of the states `ids`, as ONE undo step. */
+export async function editEach(machine: string, ids: string[], patch: Record<string, unknown>): Promise<void> {
 	const g = graph();
-	try {
-		await history().transaction(op, async (step) => {
-			for (const id of ids) await g.op(op, { machine, [key]: id, ...patch }, step);
-		});
-	} catch (e) {
-		notify().failure(op, e);
-	}
+	await history().attempt('machine state edit', async (step) => {
+		for (const id of ids) await g.op('machine state edit', { machine, name: id, ...patch }, step);
+	});
+}
+
+/** The states `ids` taken out as ONE undo step, each with its own transitions. */
+export async function removeStates(machine: string, ids: string[]): Promise<void> {
+	const g = graph();
+	await history().attempt(ids.length === 1 ? 'Delete state' : `Delete ${ids.length} states`, async (step) => {
+		for (const id of ids) await g.op('machine state remove', { machine, name: id }, step);
+	}, 'Remove state');
 }
 
 /** The id of the state the playhead `p` is in, or is moving to: its `state` variable spells the
  * name; before its first frame, the state it starts in. */
-export function stateOf(m: Machine, p: string): string {
-	const name = variableValue(`${m.playheads[p].name}.state`);
+export function stateOf(m: MachineView, p: string): string {
+	const name = variableValue(playheadVariable(m, m.playheads[p].name, 'state'));
 	return name === null ? m.playheads[p].start : (Object.keys(m.states).find((id) => m.states[id].name === name) ?? '');
 }
 
-/** Whether `values` hold more than one value. */
-export const mixed = (values: unknown[]): boolean => new Set(values.map((v) => JSON.stringify(v))).size > 1;
+/** The variable `m` publishes an element of its playhead `p` as: an entry of the machine's group. */
+export const playheadVariable = (m: MachineView, p: string, element: string): string => `${m.name}.${p}_${element}`;
 
-/** What the states hold for `attr`: the value shown (the first set, else the default), whether
- * any sets it, and whether they differ, unset counting as a value of its own. */
-export function held(m: Machine, ids: string[], attr: string): { value: Literal; set: boolean; mixed: boolean } {
-	const values = ids.map((id) => m.states[id]?.values?.[attr]);
-	const first = values.find((v) => v !== undefined);
-	return { value: first ?? m.attributes[attr].default, set: first !== undefined, mixed: mixed(values) };
+/** The variables a playhead's place is read from: its `state` and its `progress`. */
+export const playheadVariables = (m: MachineView): string[] => Object.values(m.playheads).flatMap(({ name: p }) => [playheadVariable(m, p, 'state'), playheadVariable(m, p, 'progress')]);
+
+/** Every playhead of `m` as its variables tell it: the state it rests in or flies to, the one it
+ * left, how far it is, and when it arrived. Read in a reactive scope, it follows them. */
+export function playheadsOf(m: MachineView) {
+	return Object.entries(m.playheads).map(([id, { name: p, color }], i) => {
+		const [stateVar, progressVar] = [playheadVariable(m, p, 'state'), playheadVariable(m, p, 'progress')];
+		const progress = Number(variableValue(progressVar) ?? 1);
+		// The flight's own frame says where it left from; a jump moves the state frame alone and
+		// a landing the progress frame alone, so the later arrival of the two is the one that holds.
+		const flight = variableFrame(progressVar)?.meta ?? {};
+		const prev = String(flight.prev ?? '');
+		const transition = String(flight.transition ?? '');
+		const arrived = Math.max(Number(flight.arrived ?? 0), Number(variableFrame(stateVar)?.meta.arrived ?? 0));
+		return { id, p, color: dotColor(color, i), state: stateOf(m, id), prev, transition, progress, arrived, flying: prev !== '' && progress < 1 };
+	});
+}
+
+/** One op on `machine`; a refusal is a notice, named by `verb`. */
+export function machineOp(machine: string, op: MachineOp, payload: Record<string, unknown>, verb: string = op): Promise<unknown> {
+	return graph().op(op, { machine, ...payload }).catch((e) => notify().failure(verb, e));
+}
+
+/** The `pairs` a connection adds: each `[from, to]` that is no loop and not wired yet. */
+export function unwired(m: MachineView, pairs: [string, string][]): [string, string][] {
+	const wired = new Set(Object.values(m.transitions).map((t) => `${t.from}>${t.to}`));
+	return pairs.filter(([from, to]) => from !== to && !wired.has(`${from}>${to}`));
 }
 
 /** Transitions `pairs` as ONE step, each `[from, to]`; a pair already wired is left alone. */
-export async function connect(machine: string, m: Machine, pairs: [string, string][], label = 'Connect states'): Promise<void> {
-	const wired = new Set(Object.values(m.transitions).map((t) => `${t.from}>${t.to}`));
-	const fresh = pairs.filter(([from, to]) => from !== to && !wired.has(`${from}>${to}`));
+export async function connect(machine: string, m: MachineView, pairs: [string, string][], label = 'Connect states'): Promise<void> {
+	const fresh = unwired(m, pairs);
 	if (fresh.length === 0) return;
 	const g = graph();
-	try {
-		await history().transaction(label, async (step) => {
-			for (const [from, to] of fresh) await g.op('machine transition add', { machine, from, to }, step);
-		});
-	} catch (e) {
-		notify().failure(label, e);
-	}
+	await history().attempt(label, async (step) => {
+		for (const [from, to] of fresh) await g.op('machine transition add', { machine, from, to }, step);
+	});
 }
 
 /** Every ordered pair among `states`. */
@@ -127,8 +174,8 @@ export const chained = (states: string[], ring = false): [string, string][] => {
 };
 
 /** `states` in reading order on the canvas: by row of their boxes, then left to right. */
-export function byPosition(m: Machine, states: string[], rowHeight = 96): string[] {
-	const row = (s: string): number => Math.round(m.states[s].pos[1] / rowHeight);
+export function byPosition(m: MachineView, states: string[]): string[] {
+	const row = (s: string): number => Math.round(m.states[s].pos[1] / CARD_H);
 	return [...states].sort((a, b) => row(a) - row(b) || m.states[a].pos[0] - m.states[b].pos[0]);
 }
 
@@ -137,19 +184,15 @@ export function byPosition(m: Machine, states: string[], rowHeight = 96): string
 export async function addStates(machine: string, n: number, chain: boolean, after: string | null): Promise<string[]> {
 	const g = graph();
 	const names: string[] = [];
-	try {
-		await history().transaction(n === 1 ? 'Add state' : `Add ${n} states`, async (step) => {
-			for (let i = 0; i < n; i++) {
-				const r = await g.op<{ id: string }>('machine state add', { machine }, step);
-				names.push(r.id);
-			}
-			if (chain) {
-				for (const [from, to] of chained(after ? [after, ...names] : names)) await g.op('machine transition add', { machine, from, to }, step);
-			}
-		});
-	} catch (e) {
-		notify().failure('Add states', e);
-	}
+	await history().attempt(n === 1 ? 'Add state' : `Add ${n} states`, async (step) => {
+		for (let i = 0; i < n; i++) {
+			const r = await g.op<{ id: string }>('machine state add', { machine }, step);
+			names.push(r.id);
+		}
+		if (chain) {
+			for (const [from, to] of chained(after ? [after, ...names] : names)) await g.op('machine transition add', { machine, from, to }, step);
+		}
+	}, 'Add states');
 	return names;
 }
 
@@ -157,16 +200,16 @@ export async function addStates(machine: string, n: number, chain: boolean, afte
 export interface Fragment {
 	kind: 'goofi-machine';
 	states: Record<string, State>;
-	transitions: Machine['transitions'][string][];
+	transitions: MachineView['transitions'][string][];
 }
 
-export function fragmentOf(m: Machine, states: string[]): Fragment {
+export function fragmentOf(m: MachineView, states: string[]): Fragment {
 	const set = new Set(states);
 	const named = <T>(by: Record<string, T> = {}): Record<string, T> => Object.fromEntries(Object.entries(by).map(([a, v]) => [m.attributes[a]?.name ?? a, v]));
 	return {
 		kind: 'goofi-machine',
-		states: Object.fromEntries(states.map((s) => [s, { ...m.states[s], values: named(m.states[s].values), envelopes: named(m.states[s].envelopes) }])),
-		transitions: Object.values(m.transitions).filter((t) => set.has(t.from) && set.has(t.to))
+		states: Object.fromEntries(states.map((s) => [s, { ...m.states[s], values: named(m.states[s].values), envelopes: named(m.states[s].envelopes), exit_values: named(m.states[s].exit_values), value_expressions: named(m.states[s].value_expressions) }])),
+		transitions: Object.values(m.transitions).filter((t) => set.has(t.from) && set.has(t.to)).map((t) => ({ ...t, values: named(t.values) }))
 	};
 }
 
@@ -181,23 +224,19 @@ export function parseFragment(text: string): Fragment | null {
 
 /** The fragment into `machine` as ONE step, each state `offset` from where it was copied, named
  * by the manager and set on this machine's attributes of the same names, the transitions among
- * them rewired to the new ids; the shares of a draw are left to its new transitions. Answers the new ids. */
+ * them rewired to the new ids; a draw's shares and order are left to its new transitions. Answers the new ids. */
 export async function pasteFragment(machine: string, f: Fragment, offset: [number, number]): Promise<string[]> {
 	const g = graph();
 	const renamed = new Map<string, string>();
-	try {
-		await history().transaction('Paste states', async (step) => {
-			for (const [old, s] of Object.entries(f.states)) {
-				const r = await g.op<{ id: string }>('machine state add', { machine, pos: [s.pos[0] + offset[0], s.pos[1] + offset[1]], values: s.values ?? {}, envelopes: s.envelopes ?? {} }, step);
-				renamed.set(old, r.id);
-				await g.op('machine state edit', { machine, name: r.id, interval: s.interval, interval_expression: s.interval_expression ?? '', mode: s.mode, noop: s.noop, expression: s.expression }, step);
-			}
-			for (const t of f.transitions) {
-				await g.op('machine transition add', { machine, from: renamed.get(t.from), to: renamed.get(t.to), condition: t.condition ?? '', duration: t.duration }, step);
-			}
-		});
-	} catch (e) {
-		notify().failure('Paste', e);
-	}
+	await history().attempt('Paste states', async (step) => {
+		for (const [old, s] of Object.entries(f.states)) {
+			const r = await g.op<{ id: string }>('machine state add', { machine, pos: [s.pos[0] + offset[0], s.pos[1] + offset[1]], values: s.values ?? {}, envelopes: s.envelopes ?? {}, exit_values: s.exit_values ?? {}, value_expressions: s.value_expressions ?? {} }, step);
+			renamed.set(old, r.id);
+			await g.op('machine state edit', { machine, name: r.id, interval: s.interval, interval_expression: s.interval_expression ?? '', mode: s.mode, noop: s.noop, expression: s.expression }, step);
+		}
+		for (const t of f.transitions) {
+			await g.op('machine transition add', { machine, from: renamed.get(t.from), to: renamed.get(t.to), condition: t.condition ?? '', edge: t.edge, duration: t.duration, values: t.values ?? {}, internal: t.internal }, step);
+		}
+	}, 'Paste');
 	return [...renamed.values()];
 }

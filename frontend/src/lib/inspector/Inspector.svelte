@@ -8,29 +8,22 @@
 </script>
 
 <script lang="ts">
-	import { numValue, PARAM_MODES, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
+	import { numValue, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
 	import { getControl, type NodeInstanceInfo } from '$lib/api/control';
-	import type { MenuItem } from 'panelty';
-	import { createLongPress } from 'panelty';
-	import { ContextMenu } from '$lib/ui';
 	import { graph, paramLive } from '$lib/stores/graph.svelte';
 	import { ui } from '$lib/stores/ui.svelte';
-	import { selection } from '$lib/stores/selection.svelte';
 	import { notify } from '$lib/stores/notify.svelte';
 	import { isValidName } from '$lib/crdt/graphDoc';
 	import { formatName } from '$lib/editor/categoryColor';
 	import { bareName } from '$lib/editor/typeId';
 	import { nodeHealth } from '$lib/editor/nodeHealth';
-	import { isTextEditingTarget } from '$lib/ui/textEditing';
 	import type { DragSource } from '$lib/drag';
 	import ParamField from './ParamField.svelte';
 	import ColormapField from './ColormapField.svelte';
 	import type { Stop } from './colormap';
 	import IdentityBar from './IdentityBar.svelte';
 	import RenameField from './RenameField.svelte';
-	import { isNumeric } from './controlKind';
-	import { MODE_FACE, sourceForMode } from './paramSeed';
-	import SubPatchInspector from '$lib/editor/SubPatchInspector.svelte';
+	import { modeSegments } from './paramSeed';
 	import MetadataPanel from '$lib/editor/MetadataPanel.svelte';
 	import { matchParams, type ParamHit } from './paramSearch';
 	import {
@@ -73,14 +66,14 @@
 	// for reading: the socket is open only while this form is showing the node.
 	$effect(() => (node ? live.watch(node.uid) : undefined));
 
-	// Each RPC is fire-and-forget with a logged failure, so a rejection is never unhandled.
-	function send(what: string, call: (uid: string) => Promise<unknown>): void {
-		if (node) void call(node.uid).catch((e) => console.warn(`${what} failed`, e));
+	// Each RPC is fire-and-forget: a refusal is the app's notice, as every unhandled one is.
+	function send(call: (uid: string) => Promise<unknown>): void {
+		if (node) void call(node.uid);
 	}
 	const setValue = (group: string, name: string, value: unknown): void =>
-		send('update', (uid) => g.updateParam(uid, group, name, value));
+		send((uid) => g.updateParam(uid, group, name, value));
 	const setSource = (group: string, name: string, source: SourcePatch): void =>
-		send('set source', (uid) => g.setSource(uid, group, name, source));
+		send((uid) => g.setSource(uid, group, name, source));
 
 	// Custom nodes can be saved from the patch or from the library.
 	const savable = $derived.by(() => {
@@ -132,57 +125,6 @@
 	// A row takes a dropped value of its own type from anything but the node it belongs to, so a
 	// drop never binds what the manager would refuse.
 	const notSelf = (source: DragSource): boolean => !(source.tags.includes('node') && source.key === node?.uid);
-	let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
-
-	function modulate(group: string, name: string, kind: 'lfo' | 'nse'): void {
-		const freq = 0.01 + Math.random() * 0.19;
-		setSource(group, name, { expression: `${kind}(freq=${freq})` });
-	}
-
-	/** The expression the app-wide pick gives this param, or null where the param may not take it. */
-	function pickedSource(d: ParamDescriptor): SourcePatch | null {
-		const pick = selection().reference;
-		if (!pick) return null;
-		if ('variable' in pick) {
-			return g.variables.some((v) => v.name === pick.variable) ? { expression: `vars.${pick.variable}` } : null;
-		}
-		const expression = pick.node === node?.uid ? null : g.readFor(pick.node, d.type, pick.slot);
-		return expression ? { expression } : null;
-	}
-
-	/** A row's menu, from a right click or a held touch: LFO and Noise on a numeric row, and the pick. */
-	function rowItems({ group, name, descriptor }: ParamHit): MenuItem[] {
-		const items: MenuItem[] = isNumeric(descriptor)
-			? [
-					{ label: 'LFO', action: () => modulate(group, name, 'lfo') },
-					{ label: 'Noise', action: () => modulate(group, name, 'nse') }
-				]
-			: [];
-		const source = pickedSource(descriptor);
-		if (source) {
-			const label = `Reference selection: ${source.expression}`;
-			items.push({ label, icon: 'circle-dot', action: () => setSource(group, name, source) });
-		}
-		return items;
-	}
-	function rowMenu(x: number, y: number, hit: ParamHit): boolean {
-		const items = rowItems(hit);
-		if (items.length) menu = { x, y, items };
-		return items.length > 0;
-	}
-
-	// One hold for the form: movement cancels it, and the click its release fires is swallowed.
-	let pressed = false;
-	let pressHit: ParamHit | undefined;
-	const press = createLongPress((at) => {
-		pressed = true;
-		if (pressHit) rowMenu(at.clientX, at.clientY, pressHit);
-	});
-	function release(): void {
-		activeParam = null;
-		press.cancel();
-	}
-
 	/** Move between the main value controls in the displayed parameter rows. */
 	function paramTabOrder(el: HTMLElement): { destroy(): void } {
 		const keydown = (event: KeyboardEvent): void => {
@@ -201,50 +143,6 @@
 		};
 		el.addEventListener('keydown', keydown);
 		return { destroy: () => el.removeEventListener('keydown', keydown) };
-	}
-
-	function onParamKey(event: KeyboardEvent): void {
-		if (
-			event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey ||
-			event.altKey || event.shiftKey || event.isComposing || menu || isTextEditingTarget(event.target)
-		) return;
-		const key = event.key;
-		if (!['l', 'n', 'r', 'x', 'c', 'e'].includes(key)) return;
-		// The row under the pointer, or failing that the one holding the focus.
-		const row =
-			document.querySelector<HTMLElement>(`[data-param-form="${formId}"]:hover`) ??
-			(event.target as HTMLElement | null)?.closest<HTMLElement>(`[data-param-form="${formId}"]`) ??
-			null;
-		const hit = rows.find((r) => paramKey(r.group, r.name) === row?.dataset.paramKey);
-		if (!hit) return;
-		const { group, name, descriptor: d } = hit;
-		if (key === 'c' || key === 'e') {
-			event.preventDefault();
-			const mode = key === 'c' ? 'constant' : 'expression';
-			if (d.mode !== mode) setSource(group, name, sourceForMode(d, mode));
-			return;
-		}
-		if (key === 'r') {
-			if (d.type === 'pulse') return;
-			event.preventDefault();
-			send('reset', (uid) => g.resetParam(uid, group, name, zero(d, node?.baseline, group, name)));
-			return;
-		}
-		if (!isNumeric(d)) return;
-		if (key === 'x') {
-			const min = d.int ? Math.ceil(d.vmin) : d.vmin;
-			const max = d.int ? Math.floor(d.vmax) : d.vmax;
-			if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return;
-			event.preventDefault();
-			const draw = (): number => {
-				const fraction = Math.random();
-				return d.int ? Math.min(max, min + Math.floor(fraction * (max - min + 1))) : min * (1 - fraction) + max * fraction;
-			};
-			setValue(group, name, Array.isArray(d.value) ? d.value.map(draw) : draw());
-		} else {
-			event.preventDefault();
-			modulate(group, name, key === 'l' ? 'lfo' : 'nse');
-		}
 	}
 
 	// A group whose every param is hidden has no tab.
@@ -287,7 +185,6 @@
 			filters = SHOW_ALL;
 			activeParam = null;
 			nonDefault = new Map();
-			menu = null; // its items act on the node it opened on
 		}
 	});
 	$effect(() => {
@@ -306,14 +203,12 @@
 			: activeGroup ? Object.entries(n.params[activeGroup]).map(([name, descriptor]) => ({ group: activeGroup, name, descriptor })) : [];
 		return all.filter((r) => admits(filters, r.descriptor, nonDefault, r.group, r.name) && shown(n.params, r.group, r.name) && !inWidget(r));
 	});
-	/** The count of a list section, whose role says what widget draws the list whole. */
-	const countOf = (group: string, section: string): ParamDescriptor | undefined =>
-		Object.values(node?.params?.[group] ?? {}).find((d) => d.role?.as === 'count' && d.role.section === section);
-	/** Whether a row is a slot's member that its section's widget draws, so it has no row of its own. */
+	/** Whether a row is a slot's member that its section's widget draws, so it has no row of its own.
+	 *  A list's count is the param named as its section. */
 	const inWidget = (r: ParamHit): boolean => {
 		const role = r.descriptor.role;
 		if (role?.as !== 'member' || role.slot == null) return false;
-		const count = countOf(r.group, role.section)?.role;
+		const count = node?.params?.[r.group]?.[role.section]?.role;
 		return count?.as === 'count' && count.widget != null;
 	};
 	/** A colormap list's open slots as stops, and whether a hand may set them: the count and every
@@ -371,12 +266,11 @@
 	function dropSlot(): void {
 		const d = drag;
 		drag = null;
-		if (d && d.to !== d.from) send('move slot', (uid) => g.moveListSlot(uid, d.group, d.section, d.from, d.to));
+		if (d && d.to !== d.from) send((uid) => g.moveListSlot(uid, d.group, d.section, d.from, d.to));
 	}
 	/** Whether a slot of the list may go: its count is a hand-set value above its floor. */
 	function canCloseSlot(group: string, section: string): boolean {
-		const params = node?.params?.[group] ?? {};
-		const count = Object.values(params).find((d) => d.role?.as === 'count' && d.role.section === section);
+		const count = node?.params?.[group]?.[section];
 		return count?.type === 'num' && count.mode === 'constant' && numValue(count) > count.vmin;
 	}
 	type Block = { key: string; slot: { section: string; index: number } | null; rows: (ParamHit & { index: number })[] };
@@ -403,20 +297,12 @@
 </script>
 
 <svelte:window
-	onkeydown={onParamKey}
 	onpointerdown={(e) => {
 		const row = (e.target as Element).closest<HTMLElement>('[data-param-key]');
 		activeParam = row?.dataset.paramNode === node?.uid ? row?.dataset.paramKey ?? null : null;
-		pressed = false;
-		const hit = row?.dataset.paramForm === formId ? rows.find((r) => paramKey(r.group, r.name) === row.dataset.paramKey) : undefined;
-		if (e.pointerType !== 'mouse' && hit && rowItems(hit).length) {
-			pressHit = hit;
-			press.start(e);
-		}
 	}}
-	onpointermove={press.move}
-	onpointerup={release}
-	onpointercancel={release}
+	onpointerup={() => (activeParam = null)}
+	onpointercancel={() => (activeParam = null)}
 />
 
 <ScrollArea>
@@ -431,7 +317,7 @@
 				<IdentityBar type={formatName(bareName(node.type))} {onClose}>
 					{#snippet title()}
 						<RenameField value={node.name} valid={isValidName} label="Node name" testid="node-name"
-							onRename={(name) => send('rename', (uid) => g.renameNode(uid, name))} />
+							onRename={(name) => send((uid) => g.renameNode(uid, name))} />
 					{/snippet}
 					{#snippet end()}
 						{#if savable}
@@ -452,7 +338,7 @@
 								label="Open plugin editor"
 								title="Open this plugin's own editor, in a window on the machine goofi runs on"
 								data-testid="inspector-editor"
-								onclick={() => send('editor', (uid) => getControl().call('node editor', { node: uid }))}
+								onclick={() => send((uid) => getControl().call('node editor', { node: uid }))}
 								><Icon name="app-window" /></IconButton
 							>
 						{/if}
@@ -484,7 +370,16 @@
 			{/if}
 
 			{#if node.subpatch}
-				<SubPatchInspector {node} />
+				{@const members = node.subpatch.memberCount}
+				<section class="pf-subpatch" data-testid="subpatch-inspector">
+					<div class="pf-members">
+						<span class="pf-glyph"><Icon name="group" /></span>
+						<Badge tone="accent">{members} member{members === 1 ? '' : 's'}</Badge>
+					</div>
+					<Button variant="ghost" data-testid="subpatch-expand-inspector" onclick={() => send((uid) => g.expandInstance(uid))}
+						>Expand (dissolve into nodes)</Button
+					>
+				</section>
 			{:else}
 				<div class="pf-tools" data-testid="param-filters">
 					<!-- Native, not `TextInput`: this filters per keystroke and owns Escape. -->
@@ -528,18 +423,13 @@
 							title="Take every param's default from what this node holds now. Mappings keep working."
 							data-testid="param-non-default-clear"
 							disabled={changed === 0}
-							onclick={() => send('clear non-default', (uid) => getControl().call('node baseline', { node: uid }))}
+							onclick={() => send((uid) => getControl().call('node baseline', { node: uid }))}
 							><Icon name="eraser" /></IconButton
 						>
 					</div>
 					<Segmented
 						value={filters.sources}
-						segments={PARAM_MODES.map((id) => ({
-							id,
-							...MODE_FACE[id],
-							title: `${MODE_FACE[id].name} — ${FILTER_TITLE[id]}`,
-							testid: `param-${id}-only`
-						}))}
+						segments={modeSegments(FILTER_TITLE, (id) => `param-${id}-only`)}
 						onChange={(id) => (filters = toggleSource(filters, id as ParamMode))}
 					/>
 				</div>
@@ -562,12 +452,6 @@
 					role={tabItems.length > 0 && !searching ? 'tabpanel' : undefined}
 					aria-label={searching ? undefined : (activeGroup ?? undefined)}
 					data-testid="param-rows"
-					onclickcapture={(e) => {
-						if (!pressed) return;
-						pressed = false;
-						e.preventDefault();
-						e.stopPropagation();
-					}}
 				>
 					{#if rows.length === 0}
 						<div class="pf-empty-group" data-testid={searching ? 'param-no-matches' : 'param-empty-group'}>
@@ -588,14 +472,8 @@
 								class:pf-count={role?.as === 'count' && !role.widget}
 								role="group"
 								aria-label={paramName}
-								data-param-form={formId}
 								data-param-node={node?.uid}
 								data-param-key={paramKey(group, paramName)}
-								oncontextmenu={(e) => {
-									if (!rowMenu(e.clientX, e.clientY, { group, name: paramName, descriptor })) return;
-									e.preventDefault();
-									e.stopPropagation();
-								}}
 							>
 								{#if searching}
 									<span class="pf-row-group" data-testid={`param-hit-group-${paramName}`}>{group}</span>
@@ -610,7 +488,7 @@
 										min={descriptor.vmin}
 										max={descriptor.vmax}
 										disabled={!map.held}
-										onWrite={(stops) => send('write stops', (uid) => g.writeListSlots(uid, group, role.section, stops))}
+										onWrite={(stops) => send((uid) => g.writeListSlots(uid, group, role.section, stops))}
 										onPreview={(slot, base, value) => node && g.previewParam(node.uid, group, `${base}_${slot}`, value)}
 										data-testid={`param-field-${paramName}`}
 									/>
@@ -654,8 +532,9 @@
 										onSetSource={(source) => setSource(group, paramName, source)}
 										onCommitElement={(i, v) => setValue(group, `${paramName}[${i}]`, v)}
 										onSetElementSource={(i, source) => setSource(group, `${paramName}[${i}]`, source)}
-										onRefresh={() => send('refresh', (uid) => g.refreshParam(uid, group, paramName))}
-										onPulse={() => send('pulse', (uid) => g.pulse(uid, group, paramName))}
+										onRefresh={() => send((uid) => g.refreshParam(uid, group, paramName))}
+										onPulse={() => send((uid) => g.pulse(uid, group, paramName))}
+										onReset={() => send((uid) => g.resetParam(uid, group, paramName, zero(descriptor, node?.baseline, group, paramName)))}
 									/>
 								{/if}
 							</div>
@@ -696,7 +575,7 @@
 											variant="ghost"
 											size="sm"
 											disabled={!canCloseSlot(group, slot.section)}
-											onclick={() => send('remove slot', (uid) => g.removeListSlot(uid, group, slot.section, slot.index))}
+											onclick={() => send((uid) => g.removeListSlot(uid, group, slot.section, slot.index))}
 											data-testid="param-slot-remove"
 										>
 											<Icon name="x" />
@@ -721,7 +600,7 @@
 						<Button
 							variant="danger"
 							size="sm"
-							onclick={() => send('restart', (uid) => g.restartNode(uid))}
+							onclick={() => send((uid) => g.restartNode(uid))}
 							title="Restart this node (respawn with the same params + links)"
 							data-testid="inspector-restart"><Icon name="refresh-cw" /> Restart</Button
 						>
@@ -732,9 +611,6 @@
 		{/if}
 	</section>
 
-	{#if menu}
-		<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-	{/if}
 
 	<ConfirmDialog
 		open={!!replacing}
@@ -807,6 +683,22 @@
 		flex-direction: column;
 		padding: var(--space-6);
 		background: var(--surface-1);
+	}
+	.pf-subpatch {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-6);
+		min-width: 0;
+		padding: var(--space-6);
+	}
+	.pf-members {
+		display: flex;
+		gap: var(--space-6);
+		align-items: center;
+	}
+	.pf-glyph {
+		font-size: var(--fs-strong);
+		color: var(--accent);
 	}
 	.pf-empty-group {
 		color: var(--text-muted);
@@ -920,13 +812,6 @@
 	.pf-row-group {
 		color: var(--text-muted);
 		font-size: var(--fs-small);
-	}
-	/* The field restates app.css's 16px coarse floor, which its own size would outrank, so focusing
-	   it does not force-zoom iOS. */
-	@media (hover: none) and (pointer: coarse) {
-		.pf-search {
-			font-size: 16px;
-		}
 	}
 	.node-error {
 		padding: var(--space-6);

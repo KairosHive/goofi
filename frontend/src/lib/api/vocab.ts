@@ -3,8 +3,9 @@
 // in the table is a type error here and a teachable refusal there. The BEHAVIOUR keyed off
 // a word stays client-side — which component renders a panel type (`panels/register.ts`),
 // and whether a particular array draws (`viewers/registry.ts`). Regenerate by running
-// `cargo test -p goofi-bridge`, which rewrites this file when it drifts.
+// `cargo test -p goofi-tests contracts::`, which rewrites this file when it drifts.
 import type { IconName } from '$lib/ui';
+import type { ControlKind } from './generated';
 
 export type PanelTypeId =
 	| 'empty'
@@ -79,20 +80,8 @@ export const VIEWER_KINDS: readonly ViewerKindInfo[] = [
 /** The closed vocabulary a node's `tags` come from — the palette facets by it. */
 export const TAGS = ['input', 'output', 'generator', 'transform', 'analysis', 'control', 'image', 'text', 'midi', 'eeg', 'cardio', 'motion', 'music', 'ml', 'connectivity', 'simulation'] as const;
 
-export type ControlKindId =
-	| 'knob'
-	| 'slider'
-	| 'number'
-	| 'text'
-	| 'toggle'
-	| 'dropdown'
-	| 'paint'
-	| 'vector'
-	| 'color'
-	| 'envelope';
-
 export interface ControlKindInfo {
-	readonly id: ControlKindId;
+	readonly id: ControlKind;
 	/** What a widget of this kind draws: one number, a text, an image, a vector, a colour, an envelope, or any frame's truth. */
 	readonly draws: 'number' | 'text' | 'image' | 'vector' | 'color' | 'envelope' | 'any';
 	/** The box it is born in, in grid units. */
@@ -111,7 +100,7 @@ export const CONTROL_KINDS: readonly ControlKindInfo[] = [
 	{ id: 'paint', draws: 'image', w: 8, h: 8 },
 	{ id: 'vector', draws: 'vector', w: 8, h: 2 },
 	{ id: 'color', draws: 'color', w: 2, h: 2 },
-	{ id: 'envelope', draws: 'envelope', w: 8, h: 4 },
+	{ id: 'envelope', draws: 'envelope', w: 8, h: 5 },
 ];
 
 /** How many columns a control panel's grid is, whatever its pixel width. */
@@ -122,10 +111,12 @@ export const CONTROL_COLUMNS = 16;
 export const STATE_FIELDS = ['residents', 'playheads', 'arrivals', 'departures'] as const;
 /** What `me` answers a machine's expression before the playhead's attributes. */
 export const ME_FIELDS = ['name', 'state', 'arrived'] as const;
-/** What a playhead's group holds before its attributes: `sm('playhead').<x>` in a param's expression. */
+/** What a machine's group holds for a playhead before its attributes: `sm('machine').<playhead>_<x>` in a param's expression. */
 export const PLAYHEAD_FIELDS = ['state', 'progress'] as const;
 /** The variable groups goofi owns: each named for life, and no control panel draws one. */
 export const OWN_GROUPS = ['system', 'signal', 'graphics', 'audio', 'clock'] as const;
+/** Python's keywords and goofi's own `variables`: no name an expression reads is one. */
+export const RESERVED = ['variables', 'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'] as const;
 /** The twelve notes by name, from C: what a root is one of. */
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
 /** The named scales, each as the semitones above its root nearest its degrees. */
@@ -176,8 +167,8 @@ export const EXPR_BUILTINS: readonly ExprBuiltinInfo[] = [
 	{ name: 'nd', kind: 'function', scope: 'all', signature: "nd('node')", doc: "A node's output: bare for a node with one output, `.out.<slot>` for one of several, `.params.<group>.<param>` for a param's current value.", pick: 'node', args: [
 		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "the node's display name" },
 	] },
-	{ name: 'sm', kind: 'function', scope: 'node', signature: "sm('playhead').element", doc: "A playhead of a state machine: `.state`, `.progress` or one of its attributes, as the machine publishes them.", pick: 'machine', args: [
-		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "a playhead's name" },
+	{ name: 'sm', kind: 'function', scope: 'node', signature: "sm('machine').playhead_element", doc: "What a state machine publishes for a playhead: `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`.", pick: 'machine', args: [
+		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "a machine's name" },
 	] },
 	{ name: 'sm', kind: 'function', scope: 'machine', signature: "sm('state' | 'playhead')", doc: "A state's census — `.residents`, `.playheads`, `.arrivals`, `.departures` — or another playhead's record, as `me` is.", pick: 'machine', args: [
 		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "a state's or a playhead's name in this machine" },
@@ -257,8 +248,6 @@ export const boundaryType = (type: string): BoundaryTypeInfo | undefined =>
 /** Which output kind may feed which input kind — the manager's one link rule, projected. */
 export const FEEDS: ReadonlySet<string> = new Set(['ARRAY>ARRAY', 'STRING>STRING', 'TABLE>TABLE', 'AUDIO>AUDIO', 'TEXTURE>TEXTURE']);
 export const feeds = (out: SlotDtype, into: SlotDtype): boolean => FEEDS.has(`${out}>${into}`);
-/** The kinds that live inside one engine: a node of that engine reads one as a plan edge. */
-export const ENGINE_LOCAL: ReadonlySet<SlotDtype> = new Set(['AUDIO']);
 
 /** The kind a slot of each dtype opens with, before a viewer has stored one of its own. */
 export const DEFAULT_KIND: Record<SlotDtype, ViewerKind> = {

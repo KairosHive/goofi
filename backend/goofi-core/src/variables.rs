@@ -13,52 +13,25 @@ pub trait Plane: Send + Sync {
     fn retire(&self, name: &str);
 }
 
-/// What a control element is drawn as.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "lowercase")]
-pub enum ControlKind {
-    Knob,
-    Slider,
-    Number,
-    Text,
-    Toggle,
-    Dropdown,
-    Paint,
-    Vector,
-    Color,
-    Envelope,
+crate::vocabulary! {
+    /// What a control element is drawn as, in the order a palette offers the kinds.
+    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+    #[serde(rename_all = "lowercase")]
+    ControlKind {
+        Knob => "knob",
+        Slider => "slider",
+        Number => "number",
+        Text => "text",
+        Toggle => "toggle",
+        Dropdown => "dropdown",
+        Paint => "paint",
+        Vector => "vector",
+        Color => "color",
+        Envelope => "envelope",
+    }
 }
 
 impl ControlKind {
-    /// Every kind, in the order a palette offers them.
-    pub const ALL: [ControlKind; 10] = [
-        ControlKind::Knob,
-        ControlKind::Slider,
-        ControlKind::Number,
-        ControlKind::Text,
-        ControlKind::Toggle,
-        ControlKind::Dropdown,
-        ControlKind::Paint,
-        ControlKind::Vector,
-        ControlKind::Color,
-        ControlKind::Envelope,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ControlKind::Knob => "knob",
-            ControlKind::Slider => "slider",
-            ControlKind::Number => "number",
-            ControlKind::Text => "text",
-            ControlKind::Toggle => "toggle",
-            ControlKind::Dropdown => "dropdown",
-            ControlKind::Paint => "paint",
-            ControlKind::Vector => "vector",
-            ControlKind::Color => "color",
-            ControlKind::Envelope => "envelope",
-        }
-    }
-
     /// What a widget of this kind draws: one `number`, a `text`, an `image` (an `[h, w, 4]` RGBA array
     /// in 0..1), a `vector` (`[n]`), a `color` (`[4]` RGBA in 0..1), an `envelope` (`[4]` ADSR), or `any` frame's truth.
     pub fn draws(self) -> &'static str {
@@ -87,13 +60,16 @@ impl ControlKind {
             ControlKind::Paint => (8.0, 8.0),
             ControlKind::Vector => (8.0, 2.0),
             ControlKind::Color => (2.0, 2.0),
-            ControlKind::Envelope => (8.0, 4.0),
+            ControlKind::Envelope => (8.0, 5.0),
         }
     }
 }
 
 /// How many columns a control panel's grid is, whatever its pixel width.
 pub const CONTROL_COLUMNS: f64 = 16.0;
+
+/// The furthest a widget's box reaches on either axis, in grid units: what bounds a packer's scan.
+pub const CONTROL_REACH: f64 = 4096.0;
 
 /// Where a `w × h` box lands among `taken` boxes `(x, y, w, h)`: the first free cell in reading
 /// order, never off the right edge.
@@ -129,6 +105,7 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
     pub options: Vec<String>,
     /// A paint pad's side in texels; absent is 128.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,6 +121,13 @@ pub struct Control {
 }
 
 impl Control {
+    /// Why this widget's box is no place on the grid: each side a number within the grid's reach.
+    pub fn misplaced(&self) -> Option<String> {
+        let on_grid = |v: f64| v.is_finite() && v.abs() <= CONTROL_REACH;
+        (![self.x, self.y, self.w, self.h].into_iter().all(on_grid))
+            .then(|| format!("a `{}` is placed within {CONTROL_REACH} grid units, not at x {} y {} w {} h {}", self.kind.as_str(), self.x, self.y, self.w, self.h))
+    }
+
     /// Whether this widget can draw `value`, by what its kind draws.
     pub fn fits(&self, value: &Data) -> bool {
         match (self.kind.draws(), value.value()) {
@@ -199,8 +183,8 @@ impl Lock {
 }
 
 /// Who owns a group: a MIDI device, by the port the host lists — the session's fact, never a
-/// patch's, as the group exists while the device is open; a machine, by its id, whose playhead
-/// the group is; or a timeline track, by its id.
+/// patch's, as the group exists while the device is open; a machine, by its id, whose playheads
+/// the group holds; or a timeline track, by its id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum Owner {
@@ -230,7 +214,7 @@ impl Group {
     fn owner(&self) -> &'static str {
         match self.owner {
             Some(Owner::Midi(_)) => "a MIDI device's",
-            Some(Owner::Machine(_)) => "a machine's playhead",
+            Some(Owner::Machine(_)) => "a machine's",
             Some(Owner::Track(_)) => "a timeline track's",
             None => "nobody's",
         }
@@ -345,14 +329,16 @@ pub static SYSTEM_VARIABLES: &[VariableDef] = &[
     VariableDef { name: "clock.length", value: || Data::number(0.0), doc: "The timeline's length in beats: the clock's position restarts from 0 when it reaches it. 0 is endless, the position counts up from the load.", ephemeral: false },
     VariableDef { name: "clock.time", value: || Data::number(0.0), doc: "The clock's position in seconds: what `t` is. `clock set` pauses and places it.", ephemeral: true },
     VariableDef { name: "clock.playing", value: || Data::number(1.0), doc: "Whether the clock's position plays: 0 while it is paused.", ephemeral: true },
+    VariableDef { name: "clock.from", value: || Data::number(0.0), doc: "Where the section the clock's position loops in begins, in seconds; 0 where there is none. `clock set` sets it.", ephemeral: true },
+    VariableDef { name: "clock.to", value: || Data::number(0.0), doc: "Where the section the clock's position loops in ends, in seconds; 0 where there is none. `clock set` sets it.", ephemeral: true },
 ];
 
 /// Python's keywords, plus goofi's own namespace token `variables`. A regex reads each as an
 /// identifier and a parser does not, so a name that is one cannot be an attribute — which is the
 /// position every name here is read in.
-const RESERVED: &[&str] = &[
+pub const RESERVED: &[&str] = &[
     "variables", "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
-    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "variable", "if",
+    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
     "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
     "while", "with", "yield",
 ];
@@ -523,6 +509,7 @@ pub struct VariableStore {
     /// renamed, re-sourced, re-controlled or re-locked, and a value an op set — never by a value
     /// the plane drives. What a settle compares to know the bindings that read the store moved.
     version: u64,
+    config: u64,
     /// Bumped by every value that moved, the plane's included: what autosave compares to know the
     /// values it would write moved.
     moves: u64,
@@ -536,14 +523,25 @@ impl Default for VariableStore {
 
 impl VariableStore {
     pub fn new() -> VariableStore {
-        let mut s = VariableStore { entries: IndexMap::new(), groups: IndexMap::new(), plane: None, watch: None, version: 0, moves: 0 };
-        s.reassert_system();
+        let mut s = VariableStore { entries: IndexMap::new(), groups: IndexMap::new(), plane: None, watch: None, version: 0, config: 0, moves: 0 };
+        s.reconfigured();
+        s.seed_system();
         s
     }
 
-    /// The configuration version: moved by every change to what the store holds.
+    /// The authored version: moved by every change an author made, a value set included.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The configuration version: moved by a change every binding and engine must hear of.
+    pub fn config(&self) -> u64 {
+        self.config
+    }
+
+    fn reconfigured(&mut self) {
+        self.version += 1;
+        self.config += 1;
     }
 
     /// The value version: moved by every value that moved, whoever wrote it.
@@ -559,7 +557,7 @@ impl VariableStore {
     /// says what that holds now. A value that moved goes out on the plane and to the watch; a
     /// variable the snapshot does not hold retires its wire.
     pub fn restore(&mut self, s: &Snapshot) {
-        self.version += 1;
+        self.reconfigured();
         let mut entries = s.entries.clone();
         for (name, held) in &self.entries {
             if is_ephemeral(name) {
@@ -575,12 +573,8 @@ impl VariableStore {
             .collect();
         self.entries = entries;
         self.groups = s.groups.clone();
-        self.moves += moved.len() as u64;
         for name in moved {
-            self.emit(&name, &self.entries[&name].value);
-            if let Some(watch) = &self.watch {
-                watch(&name);
-            }
+            self.moved(&name);
         }
     }
 
@@ -594,6 +588,15 @@ impl VariableStore {
         self.plane = Some(plane);
         for (name, v) in &self.entries {
             self.emit(name, &v.value);
+        }
+    }
+
+    /// Count a stored value that moved, and send it to the plane and the watch.
+    fn moved(&mut self, name: &str) {
+        self.moves += 1;
+        self.emit(name, &self.entries[name].value);
+        if let Some(watch) = &self.watch {
+            watch(name);
         }
     }
 
@@ -611,7 +614,7 @@ impl VariableStore {
 
     /// Back to the seeded store a load starts from, every wire of the old content retired.
     pub fn reset(&mut self) {
-        self.version += 1;
+        self.reconfigured();
         // The system wires stay open: every node's default expression reads one, and a wire
         // reopened under a live reader is a second service. Their values start over in place.
         // A device's group is the session's as well, and stays as the device does.
@@ -621,25 +624,16 @@ impl VariableStore {
             self.entries.shift_remove(name);
         }
         self.groups.retain(|_, rec| matches!(rec.owner, Some(Owner::Midi(_))));
-        self.seed_system(true);
+        self.seed_system();
     }
 
-    /// Back-fill any missing system variable with its default — on construction and after a load —
-    /// and re-lock goofi's own groups. An EPHEMERAL one is overwritten instead: goofi says what it
-    /// holds, never a file.
-    pub fn reassert_system(&mut self) {
-        self.version += 1;
-        self.seed_system(false);
-    }
-
-    fn seed_system(&mut self, all: bool) {
+    /// Give every system variable its default and lock goofi's own groups.
+    fn seed_system(&mut self) {
         for def in SYSTEM_VARIABLES {
-            if all || def.ephemeral || !self.entries.contains_key(def.name) {
-                let mut v = Variable::of((def.value)());
-                v.lock = def.ephemeral.then_some(Lock { config: false, value: true });
-                self.emit(def.name, &v.value);
-                self.entries.insert(def.name.to_string(), v);
-            }
+            let mut v = Variable::of((def.value)());
+            v.lock = def.ephemeral.then_some(Lock { config: false, value: true });
+            self.emit(def.name, &v.value);
+            self.entries.insert(def.name.to_string(), v);
         }
         for group in OWN_GROUPS {
             self.groups.insert(group.to_string(), Group { lock: Lock { config: true, value: false }, ..Group::default() });
@@ -662,15 +656,15 @@ impl VariableStore {
         self.entries.get(name)?.expression.as_deref()
     }
 
-    /// Set or clear the expression a variable is computed by, answering the one it replaced. An
-    /// expression is config.
-    pub fn set_expression(&mut self, name: &str, expression: Option<String>) -> Result<Option<String>, String> {
-        self.version += 1;
+    /// Set the expression a variable is computed by; a blank one clears it. An expression is config.
+    pub fn set_expression(&mut self, name: &str, expression: String) -> Result<(), String> {
         if !self.entries.contains_key(name) {
             return Err(format!("no such variable `{name}`"));
         }
         self.config_locked(name)?;
-        Ok(std::mem::replace(&mut self.entries[name].expression, expression.filter(|e| !e.trim().is_empty())))
+        self.reconfigured();
+        self.entries[name].expression = Some(expression).filter(|e| !e.trim().is_empty());
+        Ok(())
     }
 
     /// The follower's own write: what the expression delivered. A value-locked variable takes
@@ -698,11 +692,7 @@ impl VariableStore {
             return false;
         }
         existing.value = value;
-        self.moves += 1;
-        self.emit(name, &self.entries[name].value);
-        if let Some(watch) = &self.watch {
-            watch(name);
-        }
+        self.moved(name);
         true
     }
 
@@ -723,7 +713,6 @@ impl VariableStore {
     /// Open a device as a group: the device's flag, which locks the group whole, and its entries
     /// at rest. Not a command — the session owns it, as it owns the system group.
     pub fn grab_midi(&mut self, group: &str, port: &str) -> Result<(), String> {
-        self.version += 1;
         if self.has_group(group) {
             return Err(format!("variable group `{group}` already exists"));
         }
@@ -736,7 +725,6 @@ impl VariableStore {
     /// and takes the widget, a new one is born at its value, one not named is retired. The owner's
     /// write, never a command; a group that is somebody else's is refused.
     pub fn claim(&mut self, group: &str, record: Group, entries: Entries) -> Result<(), String> {
-        self.version += 1;
         if !is_valid_identifier(group) || is_own_group(group) {
             return Err(format!("invalid group name `{group}`: {VARIABLE_NAME_RULE}"));
         }
@@ -746,6 +734,7 @@ impl VariableStore {
         if let Some((name, ..)) = entries.iter().find(|(n, ..)| split_variable(n).is_none_or(|(g, _)| g != group)) {
             return Err(format!("invalid variable name `{name}`: {VARIABLE_NAME_RULE}"));
         }
+        self.reconfigured();
         let gone: Vec<String> =
             self.entries.keys().filter(|n| group_of(n) == group && !entries.iter().any(|(e, ..)| e == *n)).cloned().collect();
         for name in &gone {
@@ -767,10 +756,10 @@ impl VariableStore {
 
     /// Close an owned group: its entries retired, its record gone. Nothing if `group` is nobody's.
     pub fn release(&mut self, group: &str) {
-        self.version += 1;
         if !self.owned(group) {
             return;
         }
+        self.reconfigured();
         let gone: Vec<String> = self.entries.keys().filter(|n| group_of(n) == group).cloned().collect();
         for name in &gone {
             self.retire(name);
@@ -782,7 +771,7 @@ impl VariableStore {
     /// An owner's rename: each `(from, to)` entry it holds moves with its value, to a name that is
     /// free, and a group whose entries all left follows them, in its place. Not a command.
     pub fn move_owned(&mut self, moved: &[(String, String)]) {
-        self.version += 1;
+        self.reconfigured();
         for (from, to) in moved.iter().filter(|(from, to)| self.entries.contains_key(from.as_str()) && !self.entries.contains_key(to.as_str())).cloned().collect::<Vec<_>>() {
             self.move_entry(&from, &to);
             let (was, now) = (group_of(&from), group_of(&to));
@@ -823,13 +812,14 @@ impl VariableStore {
 
     /// Set a variable's own lock, answering the one it held. Goofi's own groups' are not a caller's.
     pub fn set_lock(&mut self, name: &str, lock: Lock) -> Result<Lock, String> {
-        self.version += 1;
         if is_own_group(group_of(name)) {
             return Err(format!("`{name}` is goofi's own; its lock is not yours to set"));
         }
-        let Some(v) = self.entries.get_mut(name) else {
+        if !self.entries.contains_key(name) {
             return Err(format!("no such variable `{name}`"));
-        };
+        }
+        self.reconfigured();
+        let v = &mut self.entries[name];
         let old = v.own_lock();
         v.lock = (!lock.is_default()).then_some(lock);
         Ok(old)
@@ -837,7 +827,6 @@ impl VariableStore {
 
     /// Set or remove a group record, answering the previous record for undo.
     pub fn set_group_lock(&mut self, group: &str, lock: Option<Lock>) -> Result<Option<Lock>, String> {
-        self.version += 1;
         if is_own_group(group) {
             return Err(format!("`{group}` is goofi's own; its lock is not yours to set"));
         }
@@ -847,6 +836,7 @@ impl VariableStore {
         if let Some(rec) = self.groups.get(group).filter(|r| r.owned()) {
             return Err(format!("group `{group}` is {}; it is locked whole", rec.owner()));
         }
+        self.reconfigured();
         let old = self.groups.get(group).map(|rec| rec.lock);
         match lock {
             Some(lock) => self.groups.entry(group.to_string()).or_default().lock = lock,
@@ -857,27 +847,21 @@ impl VariableStore {
         Ok(old)
     }
 
-    /// Create an empty group at its saved position.
-    pub fn add_group(&mut self, group: &str, at: Option<usize>) -> Result<(), String> {
-        self.version += 1;
+    /// Create an empty group, last.
+    pub fn add_group(&mut self, group: &str) -> Result<(), String> {
         if !is_valid_identifier(group) {
             return Err(format!("invalid group name `{group}`: {VARIABLE_NAME_RULE}"));
         }
         if self.has_group(group) {
             return Err(format!("variable group `{group}` already exists"));
         }
-        let at = at.unwrap_or(self.groups.len()).min(self.groups.len());
-        self.groups.shift_insert(at, group.to_string(), Group::default());
+        self.reconfigured();
+        self.groups.insert(group.to_string(), Group::default());
         Ok(())
-    }
-
-    pub fn group_index(&self, group: &str) -> Option<usize> {
-        self.groups.get_index_of(group)
     }
 
     /// Remove an empty, unlocked group.
     pub fn remove_group(&mut self, group: &str) -> Result<(), String> {
-        self.version += 1;
         if self.group_lock(group).config || self.group_lock(group).value {
             return Err(format!("variable group `{group}` is locked"));
         }
@@ -885,6 +869,7 @@ impl VariableStore {
             return Err(format!("variable group `{group}` is not empty"));
         }
         self.groups.shift_remove(group).ok_or_else(|| format!("no variable group `{group}`"))?;
+        self.reconfigured();
         Ok(())
     }
 
@@ -903,7 +888,6 @@ impl VariableStore {
     /// Set an existing variable. A change of FORM, an array for a string or back, is what every
     /// expression reading it depends on, so it also needs an unlocked configuration.
     pub fn set(&mut self, name: &str, value: Data) -> Result<(), String> {
-        self.version += 1;
         if is_ephemeral(name) {
             return Err(format!("variable `{name}` is read-only: it is ephemeral, and goofi says what it holds"));
         }
@@ -914,24 +898,26 @@ impl VariableStore {
             return Err(format!("variable `{name}` is computed by `{e}`; clear its expression to set it"));
         }
         let Some(existing) = self.get(name) else { return Err(format!("no such variable `{name}`")) };
-        if existing.dtype_tag() != value.dtype_tag() {
+        let reformed = existing.dtype_tag() != value.dtype_tag();
+        if reformed {
             self.config_locked(name).map_err(|why| {
                 format!("{why}, and it holds {}: {} is {}", control::form(existing), control::text(&value), control::form(&value))
             })?;
         }
-        self.moves += 1;
-        self.emit(name, &value);
-        self.entries[name].value = value;
-        if let Some(watch) = &self.watch {
-            watch(name);
+        // A value of the same form reaches its readers over the plane. One of goofi's own groups
+        // is configuration: the clock, the devices and the rates are read at a settle.
+        if reformed || is_own_group(group_of(name)) {
+            self.reconfigured();
+        } else {
+            self.version += 1;
         }
+        self.entries[name].value = value;
+        self.moved(name);
         Ok(())
     }
 
-    /// Add a NEW user variable, at ordered position `at` (clamped) when given — the re-add a
-    /// delete/rename undo needs. Errors on an invalid name or a collision.
-    pub fn add(&mut self, name: &str, value: Data, at: Option<usize>) -> Result<(), String> {
-        self.version += 1;
+    /// Add a NEW user variable, last. Errors on an invalid name or a collision.
+    pub fn add(&mut self, name: &str, value: Data) -> Result<(), String> {
         if !is_valid_variable_name(name) {
             return Err(format!("invalid variable name `{name}`: {VARIABLE_NAME_RULE}"));
         }
@@ -941,28 +927,20 @@ impl VariableStore {
         if self.group_lock(group_of(name)).config {
             return Err(format!("group `{}` is config-locked", group_of(name)));
         }
-        let at = at.unwrap_or(usize::MAX).min(self.entries.len());
-        self.moves += 1;
-        self.emit(name, &value);
-        self.entries.shift_insert(at, name.to_string(), Variable::of(value));
-        if let Some(watch) = &self.watch {
-            watch(name);
-        }
+        self.reconfigured();
+        self.entries.insert(name.to_string(), Variable::of(value));
+        self.moved(name);
         Ok(())
     }
 
-    /// Ordered position of `name` — a delete's inverse captures it to re-add at the original slot.
-    pub fn index_of(&self, name: &str) -> Option<usize> {
-        self.entries.get_index_of(name)
-    }
 
     /// Remove a variable; errors when it is config-locked or absent.
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
-        self.version += 1;
         if !self.entries.contains_key(name) {
             return Err(format!("no such variable `{name}`"));
         }
         self.config_locked(name)?;
+        self.reconfigured();
         self.entries.shift_remove(name);
         self.retire(name);
         Ok(())
@@ -970,7 +948,6 @@ impl VariableStore {
 
     /// Rename a variable, keeping its ordered position; its own lock travels with it.
     pub fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
-        self.version += 1;
         if !self.entries.contains_key(from) {
             return Err(format!("no such variable `{from}`"));
         }
@@ -984,6 +961,7 @@ impl VariableStore {
         if self.group_lock(group_of(to)).config && group_of(to) != group_of(from) {
             return Err(format!("group `{}` is config-locked", group_of(to)));
         }
+        self.reconfigured();
         self.move_entry(from, to);
         Ok(())
     }
@@ -1001,7 +979,6 @@ impl VariableStore {
     /// is not refused here: a control panel naming it is what makes it a group, and only the graph
     /// sees panels.
     pub fn rename_group(&mut self, from: &str, to: &str) -> Result<Vec<(String, String)>, String> {
-        self.version += 1;
         if !is_valid_identifier(to) {
             return Err(format!("invalid group name `{to}`: {VARIABLE_NAME_RULE}"));
         }
@@ -1025,6 +1002,7 @@ impl VariableStore {
             }
             self.config_locked(old)?;
         }
+        self.reconfigured();
         for (old, new) in &moved {
             self.move_entry(old, new);
         }
@@ -1040,16 +1018,14 @@ impl VariableStore {
         self.groups.contains_key(group) || self.entries.keys().any(|k| group_of(k) == group)
     }
 
-    /// Apply one change: `Some(v)` sets or adds (a NEW variable lands at `at`); `None` leaves the
+    /// Apply one change: `Some(v)` sets or adds (a NEW variable lands last); `None` leaves the
     /// value alone, which is what an edit to the widget beside it means.
     pub fn apply_change(
         &mut self,
         name: &str,
         value: Option<Data>,
-        at: Option<usize>,
         control: Option<Option<Control>>,
     ) -> Result<(), String> {
-        self.version += 1;
         // The widget that will be held must fit the value that will be held, checked before any write.
         let held = value.as_ref().or_else(|| self.get(name)).ok_or_else(|| format!("no such variable `{name}`"))?;
         let widget = match &control {
@@ -1063,13 +1039,17 @@ impl VariableStore {
         if let Some(c) = widget.filter(|c| !c.fits(held)) {
             return Err(c.mismatch(held));
         }
+        if let Some(why) = control.as_ref().and_then(|c| c.as_ref()).and_then(Control::misplaced) {
+            return Err(why);
+        }
         match value {
             Some(v) if self.entries.contains_key(name) => self.set(name, v)?,
-            Some(v) => self.add(name, v, at)?,
+            Some(v) => self.add(name, v)?,
             None => {}
         }
         if let Some(c) = control {
             self.entries[name].control = c;
+            self.reconfigured();
         }
         Ok(())
     }

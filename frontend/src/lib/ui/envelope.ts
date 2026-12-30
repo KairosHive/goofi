@@ -20,18 +20,16 @@ export function readout(i: number, v: number): string {
 	return v < 0 ? '∞' : `${v.toFixed(2)}s`;
 }
 
-/** The outline in a `w × h` box: up over the attack, down to the sustain over the decay, then
- * down over the release; a hold runs at the sustain to the edge. The times share the width. */
-export function envelopePoints([a, d, s, r]: number[], w: number, h: number): [number, number][] {
+/** The outline in a `w × h` box as one SVG polyline path: up over the attack, down to the sustain
+ * over the decay, then down over the release; a hold runs at the sustain to the edge. The times
+ * share the width. */
+export function envelopePath([a, d, s, r]: number[], w: number, h: number): string {
 	const held = r < 0;
 	const times = Math.max(a + d + (held ? 0 : r), 1e-6);
 	const hold = held ? times : times / 3;
 	const k = w / (times + hold);
 	const level = (x: number): number => h - Math.min(1, Math.max(0, x)) * h;
 	const tail: [number, number][] = held ? [[w, level(s)], [w, h]] : [[(a + d + hold) * k, level(s)], [w, h]];
-	return [[0, h], [a * k, level(1)], [(a + d) * k, level(s)], ...tail];
+	const points: [number, number][] = [[0, h], [a * k, level(1)], [(a + d) * k, level(s)], ...tail];
+	return points.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(2)} ${y.toFixed(2)}`).join(' ');
 }
-
-/** `points` as one SVG polyline path. */
-export const pathOf = (points: [number, number][]): string =>
-	points.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(2)} ${y.toFixed(2)}`).join(' ');

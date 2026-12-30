@@ -44,11 +44,8 @@ fn median(sorted: &[f64], at: f64) -> f64 {
     sorted[low] + (sorted[(low + 1).min(sorted.len() - 1)] - sorted[low]) * frac
 }
 
-pub fn scale_of(mode: &str, window: &[f32]) -> Scale {
-    scale_with(mode, window, 0.25)
-}
-
-/// As [`scale_of`], with `robust` spreading between the `quantile` and its mirror above the median.
+/// The scale of `window` by `mode`, with `robust` spreading between the `quantile` and its mirror
+/// above the median.
 pub fn scale_with(mode: &str, window: &[f32], quantile: f64) -> Scale {
     match mode {
         "minmax" => {

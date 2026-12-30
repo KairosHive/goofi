@@ -1,7 +1,7 @@
 //! ToJson — a table becomes JSON text. A table is an object, an array a list, a string a string.
 
 use goofi_core::{Data, Meta, SlotType, Value};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct ToJson;
@@ -75,11 +75,7 @@ impl Writer {
             Value::Functional(_) => return Err("a functional cannot be written as JSON".into()),
             Value::Str(s) => quote(s, out),
             Value::Array(a) => {
-                let values: Vec<f32> = a
-                    .as_bytes()
-                    .chunks_exact(4)
-                    .map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")))
-                    .collect();
+                let values: Vec<f32> = a.values().collect();
                 self.rows(a.shape(), &values, depth, out);
             }
             Value::Table(t) => {
@@ -130,24 +126,12 @@ impl Node for ToJson {
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "json",
-        name: "indent",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 8.0, int: true, options: &[0, 2, 4], face: Face::Plain },
-        expression: None,
         doc: Some("Spaces of indent per level. 0 writes the whole table on one line."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("json", "indent", ParamSpec::Num { default: &[0.0], min: 0.0, max: 8.0, int: true, options: &[0, 2, 4], face: Face::Plain })
     },
     ParamDecl {
-        group: "json",
-        name: "decimals",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 17.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Digits after the point on every number. -1 writes each one in full."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("json", "decimals", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 17.0, int: true, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -169,4 +153,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(ToJson, MANIFEST);
+goofi_sdk::signal::export!(ToJson, MANIFEST);

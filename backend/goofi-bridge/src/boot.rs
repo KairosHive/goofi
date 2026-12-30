@@ -4,8 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use goofi_node::{Isolation, Scanned};
-use goofi_init::demo::Module;
+use goofi_core::node::{Isolation, Scanned};
 use goofi_supervisor::progress::{note, report};
 
 use crate::{AppState, Clock, Mode};
@@ -35,13 +34,12 @@ pub struct Config {
     pub host: Option<PathBuf>,
     pub vst3_dirs: Vec<PathBuf>,
     pub ui: Option<goofi_window::Ui>,
-    pub evaluator: Option<Arc<dyn goofi_node::ExprEvaluator>>,
+    pub evaluator: Option<Arc<dyn goofi_core::node::ExprEvaluator>>,
     /// The plugins home; none loads no plugins.
     pub plugins: Option<PathBuf>,
     /// The `--extra-nodes` roots.
     pub roots: Vec<PathBuf>,
     pub load: Option<PathBuf>,
-    pub demo_base: Option<String>,
     pub requirements: Option<Requirements>,
     pub register: Option<Register>,
 }
@@ -62,7 +60,6 @@ impl Config {
             plugins: None,
             roots: Vec::new(),
             load: None,
-            demo_base: None,
             requirements: None,
             register: None,
         }
@@ -90,7 +87,7 @@ impl Drop for Manager {
 /// Boot: the engines, the plugins, the requirements, the scan, then the workers. An error on the
 /// way shuts down what was started.
 pub fn boot(config: Config) -> Result<Manager, String> {
-    let Config { hub, instance, mode, clock, render, python, host, vst3_dirs, ui, evaluator, plugins, roots, load, demo_base, requirements, register } = config;
+    let Config { hub, instance, mode, clock, render, python, host, vst3_dirs, ui, evaluator, plugins, roots, load, requirements, register } = config;
     report("Starting signal, audio and graphics engines");
     let instance = match instance {
         Some(instance) => instance,
@@ -98,7 +95,6 @@ pub fn boot(config: Config) -> Result<Manager, String> {
     };
     let mut state = AppState::with_instance(hub, instance, mode, clock, render)?;
     state.load = load;
-    state.demo_base = demo_base;
     let mut manager = Manager { state };
     if let (Some(home), Some(python)) = (&plugins, &python) {
         report("Preparing plugins");
@@ -107,6 +103,9 @@ pub fn boot(config: Config) -> Result<Manager, String> {
         }
     }
     manager.state.roots.extend(roots);
+    // Made before anything scans, so the boot scan and every rescan read through the one library.
+    let interpreters = python.clone().map(|python| goofi_runtime::Python::new(python, goofi_runtime::python::catalog::free_threaded()));
+    manager.state.library = Arc::new(goofi_runtime::Library::new(interpreters, host.clone()));
     if let Some(check) = requirements {
         report("Checking node package requirements");
         // Every root the scan reads, the private library included: a node saved there may name
@@ -122,23 +121,10 @@ pub fn boot(config: Config) -> Result<Manager, String> {
         if let Some(register) = register {
             register(&mut g);
         }
-        // Handed to the engines before anything scans, so the boot scan and every rescan share it.
-        if let Some(python) = python {
-            crate::signal_engine(&mut g).set_python(goofi_signal::Python::new(python));
-        }
-        if let Some(host) = &host {
-            crate::signal_engine(&mut g).set_host(host.clone());
-        }
         // One screen for both engines: a plugin's editor and a `Window` node are the same thread.
-        // Withheld, there is none, whatever the host has: a `Window` node is a pass-through.
-        let ui = ui.filter(|_| !mode.withholds(Module::Windows));
         let audio = crate::audio_engine(&mut g);
         audio.set_ui(ui.clone());
-        // With no sound card, the engine is heard in its visitors' browsers alone.
-        if mode.withholds(Module::SoundCard) {
-            audio.browser_only();
-        }
-        if let Some(host) = host.filter(|_| !mode.withholds(Module::Vst3)) {
+        if let Some(host) = host {
             audio.set_vst3(host, vst3_dirs);
         }
         if let Some(graphics) = crate::try_graphics_engine(&mut g) {
@@ -152,7 +138,7 @@ pub fn boot(config: Config) -> Result<Manager, String> {
     let found = {
         let mut g = manager.state.graph.lock();
         let found = crate::rescan(&manager.state, &mut g, &patch).1;
-        g.boot_done();
+        manager.state.library.boot_done();
         found
     };
     let (mut n_native, mut n_in, mut n_sub, mut n_shader, mut n_bad) = (0u32, 0u32, 0u32, 0u32, 0u32);

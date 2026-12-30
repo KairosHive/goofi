@@ -30,7 +30,6 @@ forages per channel, and rows are padded with NaN to the widest held scale as th
 bundle pads.
 """
 
-import time
 
 import numpy as np
 from biotuner.metrics import dyad_similarity
@@ -52,7 +51,7 @@ def similarity(candidate, held, metric, tolerance):
     return float(np.mean(scores))
 
 
-class ScaleForaging(goofi.Node):
+class ScaleForaging(goofi.SignalNode):
     """Hold a tuning, and take a new one only when it is related enough to the last."""
 
     TAGS = ["music", "control"]
@@ -103,7 +102,7 @@ class ScaleForaging(goofi.Node):
             self.held = [None] * rows.shape[0]
             self.last = [0.0] * rows.shape[0]
 
-        now = time.monotonic()
+        now = self.now
         scores = np.full(rows.shape[0], np.nan)
         changed = np.zeros(rows.shape[0])
         for i, row in enumerate(rows):

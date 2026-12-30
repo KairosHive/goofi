@@ -47,32 +47,25 @@ fn prebuild_nodes(started: SystemTime) {
     // The runtime a goofi from this build loads from, so a boot finds what this step built.
     println!("cargo:rerun-if-env-changed={}", goofi_supervisor::layout::RUNTIME_ENV);
     let base = goofi_supervisor::layout::runtime().build();
-    println!("cargo:rerun-if-changed={}", bundles.display());
     let (mut sources, mut artifacts) = (String::new(), String::new());
     let mut key: Vec<Vec<u8>> = Vec::new();
-    for bundle in dirs_under(&bundles) {
-        println!("cargo:rerun-if-changed={}", bundle.display());
-        let name = bundle.file_name().unwrap().to_string_lossy().into_owned();
-        for path in files_under(&bundle) {
-            println!("cargo:rerun-if-changed={}", path.display());
-            let within = path.strip_prefix(&bundle).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
-            sources += &format!("    ({:?}, include_bytes!({:?})),\n", format!("{name}/{within}"), path.display().to_string());
-            key.push(format!("{name}/{within}").into_bytes());
-            key.push(std::fs::read(&path).expect("a bundle file reads"));
-            let Some(sdk) = sdk_of(&path) else { continue };
-            let held = goofi_build::built(sdk, &path, &base).is_ok();
-            let artifact = goofi_build::ensure(sdk, &path, &base)
-                .unwrap_or_else(|why| panic!("the shipped node {} does not build:\n{why}", path.display()));
-            // Watched, so an artifact removed or replaced by hand re-runs this script; one built
-            // here is dated as this run's product, so a build after reads it as current.
-            if !held {
-                date_tree(&artifact, started);
-            }
-            println!("cargo:rerun-if-changed={}", artifact.display());
-            let key = artifact.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
-            let file = artifact.file_name().unwrap().to_string_lossy().into_owned();
-            artifacts += &format!("    ({key:?}, {file:?}, include_bytes!({:?})),\n", artifact.display().to_string());
+    for (name, path) in tree(&bundles) {
+        sources += &row(&name, &path);
+        key.push(name.into_bytes());
+        key.push(std::fs::read(&path).expect("a bundle file reads"));
+        let Some(sdk) = sdk_of(&path) else { continue };
+        let held = goofi_build::built(sdk, &path, &base).is_ok();
+        let artifact = goofi_build::ensure(sdk, &path, &base)
+            .unwrap_or_else(|why| panic!("the shipped node {} does not build:\n{why}", path.display()));
+        // Watched, so an artifact removed or replaced by hand re-runs this script; one built
+        // here is dated as this run's product, so a build after reads it as current.
+        if !held {
+            date_tree(&artifact, started);
         }
+        println!("cargo:rerun-if-changed={}", artifact.display());
+        let key = artifact.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        let file = artifact.file_name().unwrap().to_string_lossy().into_owned();
+        artifacts += &format!("    ({key:?}, {file:?}, include_bytes!({:?})),\n", artifact.display().to_string());
     }
     std::fs::write(
         out.join("shipped.rs"),
@@ -86,41 +79,41 @@ fn prebuild_nodes(started: SystemTime) {
     .expect("write shipped.rs");
 }
 
-/// The SDK a `.rs` node file is built with: the one it names.
+/// The SDK a `.rs` node file is built with: the one whose `export!` it spells.
 fn sdk_of(path: &Path) -> Option<&'static goofi_build::Sdk> {
     if path.extension().is_none_or(|e| e != "rs") {
         return None;
     }
-    match goofi_node::engine_of(path)?.as_str() {
-        "signal" => Some(&goofi_build::SIGNAL),
-        "audio" => Some(&goofi_build::AUDIO),
-        _ => None,
-    }
+    goofi_build::sdk_of(&std::fs::read_to_string(path).ok()?)
 }
 
-/// The directories directly under `dir`, sorted.
 /// Emit `$OUT_DIR/skills.rs`: every file of every `skills/<name>/`, keyed `<name>/<within>`, so a
 /// workspace can be seeded with them and an agent spawned into it reads them from its own cwd.
-/// Sorted by `dirs_under`/`files_under`, so the table is stable across builds.
 fn embed_skills() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills");
-    println!("cargo:rerun-if-changed={}", root.display());
-    let mut files = String::new();
-    for skill in dirs_under(&root) {
-        let name = skill.file_name().unwrap().to_string_lossy().into_owned();
-        println!("cargo:rerun-if-changed={}", skill.display());
-        for path in files_under(&skill) {
-            println!("cargo:rerun-if-changed={}", path.display());
-            let within =
-                path.strip_prefix(&skill).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
-            files += &format!("    ({:?}, include_bytes!({:?})),\n", format!("{name}/{within}"), path.display().to_string());
-        }
-    }
+    let files: String = tree(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills")).iter().map(|(key, path)| row(key, path)).collect();
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("skills.rs");
     std::fs::write(out, format!("pub static SHIPPED_SKILLS: &[(&str, &[u8])] = &[\n{files}];\n"))
         .expect("write skills.rs");
 }
 
+/// Every file of every folder directly under `root`, keyed `<folder>/<within>` and watched with
+/// its folder. Sorted by `dirs_under`/`files_under`, so a table of them is stable across builds.
+fn tree(root: &Path) -> Vec<(String, PathBuf)> {
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut files = Vec::new();
+    for dir in dirs_under(root) {
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        files.extend(files_under(&dir).into_iter().map(|(within, path)| (format!("{name}/{within}"), path)));
+    }
+    files
+}
+
+/// One `(key, bytes)` row of an embedded table.
+fn row(key: &str, path: &Path) -> String {
+    format!("    ({key:?}, include_bytes!({:?})),\n", path.display().to_string())
+}
+
+/// The directories directly under `dir`, sorted.
 fn dirs_under(dir: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> =
         std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
@@ -128,11 +121,14 @@ fn dirs_under(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Every file under `dir` at any depth, sorted, skipping what git skips: `__pycache__` and dot-files.
-fn files_under(dir: &Path) -> Vec<PathBuf> {
+/// Every file under `dir` at any depth, keyed by its slash path within `dir` and sorted by path,
+/// skipping what git skips: `__pycache__` and dot-files. Each directory and file is watched: a
+/// file APPEARING in a directory changes no file's own mtime.
+fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(d) = pending.pop() {
+        println!("cargo:rerun-if-changed={}", d.display());
         for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') || name == "__pycache__" {
@@ -142,11 +138,13 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
             if path.is_dir() {
                 pending.push(path);
             } else {
-                files.push(path);
+                println!("cargo:rerun-if-changed={}", path.display());
+                let within = path.strip_prefix(dir).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                files.push((within, path));
             }
         }
     }
-    files.sort();
+    files.sort_by(|a, b| a.1.cmp(&b.1));
     files
 }
 
@@ -238,28 +236,32 @@ fn newest_mtime(path: &Path, watch: bool) -> Option<SystemTime> {
     newest
 }
 
-/// Emit `$OUT_DIR/spa.rs`: every file under `build/`, keyed by the URL path it is served at, plus
-/// the `HEADLESS_BUILD` stamp that tells an empty table that was asked for from a broken build.
+/// Emit `$OUT_DIR/spa.rs`: every file under `build/`, keyed by the URL path it is served at and
+/// with its gzip where one is worth it, plus the `HEADLESS_BUILD` stamp that tells an empty table
+/// that was asked for from a broken build.
 ///
 /// Every embedded file is watched: `include_bytes!` names an absolute path, so a `build/` rewritten
 /// behind cargo's back would leave this table naming hashed files that are gone.
 fn embed_spa(build: &Path, headless: bool) {
-    let mut files = Vec::new();
-    if !headless {
-        walk(build, build, &mut files);
-        files.sort();
-        println!("cargo:rerun-if-changed={}", build.display());
-        for (_, abs) in &files {
-            println!("cargo:rerun-if-changed={abs}");
-        }
-    }
+    let files = if headless { Vec::new() } else { files_under(build) };
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     let rows: String = files
         .iter()
-        .map(|(url, abs)| format!("    ({url:?}, include_bytes!({abs:?})),\n"))
+        .enumerate()
+        .map(|(i, (url, path))| {
+            let gzip = match gzipped(path) {
+                Some(bytes) => {
+                    let packed = out.join(format!("spa-{i}.gz"));
+                    std::fs::write(&packed, bytes).expect("write a gzipped app file");
+                    format!("Some(include_bytes!({:?}))", packed.display().to_string())
+                }
+                None => "None".to_string(),
+            };
+            format!("    ({url:?}, include_bytes!({:?}), {gzip}),\n", path.display().to_string())
+        })
         .collect();
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("spa.rs");
     std::fs::write(
-        &out,
+        out.join("spa.rs"),
         format!(
             "pub static SPA: Spa = &[\n{rows}];\n\
              /// Built with `GOOFI_HEADLESS`: no app is compiled in, BY REQUEST. An empty [`SPA`] \
@@ -270,17 +272,12 @@ fn embed_spa(build: &Path, headless: bool) {
     .expect("write spa.rs");
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.filter_map(Result::ok) {
-        let path = e.path();
-        if path.is_dir() {
-            // Watched so a file APPEARING in it re-runs this script; no file's own mtime says that.
-            println!("cargo:rerun-if-changed={}", path.display());
-            walk(root, &path, out);
-        } else if let Ok(rel) = path.strip_prefix(root) {
-            let url = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-            out.push((url, path.to_string_lossy().into_owned()));
-        }
-    }
+/// The gzip of a file, when it saves a tenth or more: text does, a font or a picture does not.
+fn gzipped(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let body = std::fs::read(path).expect("read a built app file");
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&body).expect("gzip to memory");
+    let gzip = encoder.finish().expect("gzip to memory");
+    (gzip.len() * 10 <= body.len() * 9).then_some(gzip)
 }

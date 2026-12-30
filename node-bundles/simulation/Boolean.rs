@@ -2,56 +2,8 @@
 //! drawn once; `connections` is the knob the edge of chaos sits on, at about 2.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes};
 
 #[derive(Default)]
 struct Boolean {
@@ -147,9 +99,9 @@ impl Node for Boolean {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("unit{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("state", Data::array_f32(shape, bytes(&states), meta).map_err(|e| e.to_string())?);
+        out.set("state", Data::array_f32(shape, bytes(&states), meta)?);
         let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), scalar).map_err(|e| e.to_string())?);
+        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), scalar)?);
         Ok(())
     }
 
@@ -174,84 +126,30 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "boolean",
-        name: "size",
-        spec: ParamSpec::Num { default: &[64.0], min: 2.0, max: 4096.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many units."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("boolean", "size", ParamSpec::Num { default: &[64.0], min: 2.0, max: 4096.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "boolean",
-        name: "connections",
-        spec: ParamSpec::Num { default: &[2.0], min: 1.0, max: 6.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many units each one reads. 1 freezes, 3 and up is chaos, and 2 is the edge between them."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("boolean", "connections", ParamSpec::Num { default: &[2.0], min: 1.0, max: 6.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "boolean",
-        name: "bias",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How often a drawn rule answers on. Away from 0.5 the network freezes even at high `connections`."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("boolean", "bias", ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "boolean",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 0.5, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Chance a unit flips against its rule, which is what shakes a frozen network."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("boolean", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 0.5, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the wiring, the rules and the starting state. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Draw the network again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Draw the network again from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a raster."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[20.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Updates per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[20.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -266,4 +164,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Boolean, MANIFEST);
+goofi_sdk::signal::export!(Boolean, MANIFEST);

@@ -1,6 +1,5 @@
-//! What a sub-patch IS, stated in the few things its nature forces. A facade and a boundary port
-//! are ordinary node records in the graph's ONE map; membership is `scope_of`'s. What is left here
-//! is the vocabulary: which way a port faces, what a boundary type is called, and the one slot.
+//! The sub-patch vocabulary: which way a port faces, what a boundary type is called, and the one
+//! slot. A facade and a boundary port are ordinary node records; membership is `scope_of`'s.
 
 use goofi_core::SlotType;
 

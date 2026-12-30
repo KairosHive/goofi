@@ -1,10 +1,11 @@
 /** Undo/redo as the manager keeps it: one history for every client, every write a step in it, and
- * this store mirrors the labels the replies and the `history` event put on top. */
+ * this store mirrors the labels the hello, the flips' replies and the `history` event put on top. */
 import { getControl, historyFeed, type Control, type HistoryLabels, type Step } from '$lib/api/control';
 import { asNavContext, captureNavContext, restoreNavContext } from './navContext';
 import { flash } from './flash.svelte';
 import { graph, type GraphStore } from './graph.svelte';
 import { notify } from './notify.svelte';
+import { lazy } from '$lib/lazy';
 
 /** What `undo` and `redo` answer. */
 interface FlipReply extends HistoryLabels {
@@ -28,7 +29,6 @@ export class HistoryStore {
 	private graph: () => GraphStore = graph;
 
 	constructor() {
-		historyFeed.labels = (h) => this.adopt(h);
 		historyFeed.context = captureNavContext;
 	}
 
@@ -38,7 +38,7 @@ export class HistoryStore {
 		this.graph = graph;
 	}
 
-	/** Take the labels a reply, the hello or the `history` event carried. */
+	/** Take the labels a flip's reply, the hello or the `history` event carried. */
 	adopt(h: HistoryLabels): void {
 		this.undoLabel = h.undo;
 		this.redoLabel = h.redo;
@@ -75,14 +75,19 @@ export class HistoryStore {
 		return fn(within ?? { group: `${Date.now()}-${Math.random().toString(36).slice(2)}`, label });
 	}
 
+	/** A transaction whose failure is a notice named by `verb`, and nothing the caller handles. */
+	async attempt(label: string, fn: (step: Step) => Promise<unknown>, verb = label): Promise<void> {
+		try {
+			await this.transaction(label, fn);
+		} catch (e) {
+			notify().failure(verb, e);
+		}
+	}
+
 	/** A new session or a wholesale load: the manager's history is empty, so this mirror is too. */
 	reset(): void {
 		this.adopt({ undo: null, redo: null });
 	}
 }
 
-let _history: HistoryStore | null = null;
-export function history(): HistoryStore {
-	if (!_history) _history = new HistoryStore();
-	return _history;
-}
+export const history = lazy(() => new HistoryStore());

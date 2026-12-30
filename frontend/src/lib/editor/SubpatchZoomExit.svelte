@@ -2,10 +2,10 @@
      resolve, and renders nothing. The threshold is derived live from the content's fit zoom. -->
 <script lang="ts">
 	import { useViewport, useSvelteFlow, useStore, getViewportForBounds } from '@xyflow/svelte';
+	// The exit zoom is measured against the editor's fit framing.
+	import { FIT_OPTIONS, MIN_ZOOM } from './FlowCanvas.svelte';
 
-	// `options` and `minZoom` are the editor's fit framing, which the exit zoom is measured against.
-	type Props = { entered: string | null; options: { maxZoom: number; padding: number }; minZoom: number; onExit: () => void };
-	let { entered, options, minZoom, onExit }: Props = $props();
+	let { entered, onExit }: { entered: string | null; onExit: () => void } = $props();
 
 	const EXIT_RATIO = 0.5; // pop at half the all-node-fit zoom ("50% past fit")
 
@@ -35,7 +35,7 @@
 		if (!w || !h || ids.length === 0) return null;
 		const bounds = getNodesBounds(ids);
 		if (!bounds.width || !bounds.height) return null;
-		return getViewportForBounds(bounds, w, h, minZoom, options.maxZoom, options.padding).zoom;
+		return getViewportForBounds(bounds, w, h, MIN_ZOOM, FIT_OPTIONS.maxZoom, FIT_OPTIONS.padding).zoom;
 	});
 
 	$effect(() => {

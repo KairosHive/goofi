@@ -27,8 +27,8 @@ fn require_python_env() {
 fn copy_interpreter_dlls(py: &Path) {
     let venv = py.parent().and_then(Path::parent);
     let (Some(base), Some(out)) = (venv.and_then(goofi_supervisor::layout::venv_prefix), std::env::var_os("OUT_DIR")) else { return };
-    // OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out`; three levels up is `<target>/<profile>`.
-    let Some(profile_dir) = Path::new(&out).ancestors().nth(3) else { return };
+    // OUT_DIR is under `<target>/<profile>/build`, at a depth that differs between cargo versions.
+    let Some(profile_dir) = Path::new(&out).ancestors().find(|dir| dir.ends_with("build")).and_then(Path::parent) else { return };
     let Ok(entries) = std::fs::read_dir(&base) else { return };
     for dll in entries.flatten().map(|e| e.path()).filter(|p| {
         p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll"))

@@ -2,7 +2,7 @@
 //! A stacked axis takes the sender names, which is the only place a builtin may name an entry.
 
 use goofi_core::{resolve_axis, Axis, Coord, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Join;
@@ -71,7 +71,7 @@ impl Node for Join {
             let bytes: Vec<&[u8]> = arrays.iter().map(|a| a.as_bytes()).collect();
             let buf = interleave(&stacked, axis, &lens, &bytes);
             let meta = first.meta().insert_axis(axis, Axis::coords(coords), ndim);
-            out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+            out.set("out", Data::array_f32(shape_out, buf, meta)?);
             return Ok(());
         }
 
@@ -81,34 +81,22 @@ impl Node for Join {
         let bytes: Vec<&[u8]> = arrays.iter().map(|a| a.as_bytes()).collect();
         let buf = interleave(base.shape(), axis, &lens, &bytes);
         let meta = first.meta().concat(&metas, axis);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "join",
-        name: "mode",
-        spec: ParamSpec::Str { default: "concatenate", options: &["concatenate", "stack"], refresh: false },
-        expression: None,
         doc: Some(
             "`concatenate` lays the frames end to end along an axis they already share; `stack` \
              puts them side by side on a new axis, named after the nodes they came from.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("join", "mode", ParamSpec::Str { default: "concatenate", options: &["concatenate", "stack"], refresh: false })
     },
     ParamDecl {
-        group: "join",
-        name: "axis",
-        spec: ParamSpec::Num { default: &[0.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain },
-        expression: None,
         doc: Some("Which axis to join along, or where the new axis goes when stacking."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("join", "axis", ParamSpec::Num { default: &[0.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -130,4 +118,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Join, MANIFEST);
+goofi_sdk::signal::export!(Join, MANIFEST);

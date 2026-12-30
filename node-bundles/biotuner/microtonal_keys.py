@@ -26,10 +26,10 @@ is pressed beside it.
 import numpy as np
 import goofi
 
-C4_HZ = 261.63
+C4_HZ = 261.6255653005986
 
 
-class MicrotonalKeys(goofi.Node):
+class MicrotonalKeys(goofi.SignalNode):
     """Play a tuning from a MIDI keyboard: one voice per key, one step per key.
 
     Inputs:

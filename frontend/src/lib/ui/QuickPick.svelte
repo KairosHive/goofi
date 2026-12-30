@@ -1,6 +1,6 @@
-<!-- QuickPick — a short list to pick one option from, hung at a point and portalled to <body>: the
-     output a dropped node is read by, the attribute a state offers. Arrow keys walk it, Enter takes
-     the lit row, Escape and a press outside let it go without a pick. -->
+<!-- QuickPick — a short list to pick one option from, hung at a point or beneath an element and
+     portalled to <body>: the output a dropped node is read by, a dropdown's options. Arrow keys walk
+     it, Enter takes the lit row, Escape and a press outside let it go without a pick. -->
 <script lang="ts" module>
 	export interface PickOption {
 		id: string;
@@ -11,43 +11,48 @@
 </script>
 
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { untrack } from 'svelte';
-	import { portal, clampToViewport, overlayViewport } from 'panelty';
-	import Catcher from './Catcher.svelte';
+	import { onMount, tick, untrack } from 'svelte';
+	import { Icon } from 'panelty';
+	import Popover from './Popover.svelte';
 	import { reveal, stepWrapped } from './listNav';
 
 	let {
-		x,
-		y,
+		at,
 		options,
+		selected,
 		onPick,
 		onClose,
 		label,
+		foot,
 		...rest
 	}: HTMLAttributes<HTMLDivElement> & {
-		/** The point the list hangs at, in client pixels. */
-		x: number;
-		y: number;
+		/** Where the list hangs: a point in client pixels, or the element it drops from. */
+		at: HTMLElement | { x: number; y: number };
 		options: PickOption[];
+		/** The option held now: it wears the tick, and the list opens lit on it. */
+		selected?: string;
 		onPick: (id: string) => void;
 		onClose: () => void;
 		/** What is being picked, for the list's accessible name. */
 		label: string;
+		/** What the surface shows under its rows. */
+		foot?: Snippet;
 	} = $props();
 
 	const id = $props.id();
 	let listEl = $state<HTMLDivElement | null>(null);
-	let pos = $state(untrack(() => ({ x, y })));
-	let active = $state(0);
+	/** The lit option, by id: the light stays on its row when the options change under it. */
+	let lit = $state(untrack(() => selected));
+	const active = $derived(Math.max(0, options.findIndex((o) => o.id === lit)));
+	const light = (row: number): void => {
+		lit = options[row]?.id;
+	};
 
-	$effect(() => {
-		if (!listEl) return;
-		const r = listEl.getBoundingClientRect();
-		// The spawn point is a degenerate anchor rect, as the context menu clamps its own.
-		const p = clampToViewport({ left: x, top: y, right: x, bottom: y, width: 0, height: 0 }, { width: r.width, height: r.height }, overlayViewport());
-		pos = { x: p.left, y: p.top };
-		listEl.focus();
+	// After the tick: the surface is hidden until it is placed, and a hidden element takes no focus.
+	onMount(() => {
+		void tick().then(() => listEl?.focus());
 	});
 
 	function onKeydown(e: KeyboardEvent): void {
@@ -55,16 +60,16 @@
 		if (n === 0) return;
 		switch (e.key) {
 			case 'ArrowDown':
-				active = stepWrapped(active, 1, n);
+				light(stepWrapped(active, 1, n));
 				break;
 			case 'ArrowUp':
-				active = stepWrapped(active, -1, n);
+				light(stepWrapped(active, -1, n));
 				break;
 			case 'Home':
-				active = 0;
+				light(0);
 				break;
 			case 'End':
-				active = n - 1;
+				light(n - 1);
 				break;
 			case 'Enter':
 			case ' ':
@@ -76,71 +81,54 @@
 		e.preventDefault();
 		e.stopPropagation();
 	}
-	function onWindowPointerDown(e: PointerEvent): void {
-		if (!listEl?.contains(e.target as Node)) onClose();
-	}
-	function onWindowKeydown(e: KeyboardEvent): void {
-		if (e.key !== 'Escape') return;
-		// Consumed at capture: the open surface is topmost, as every anchored surface here holds.
-		e.stopPropagation();
-		onClose();
-	}
 </script>
 
-<svelte:window onpointerdown={onWindowPointerDown} onkeydowncapture={onWindowKeydown} />
-
-<Catcher />
-
-<div
-	{...rest}
-	bind:this={listEl}
-	class="ui-quickpick thin-scrollbar"
-	style="left:{pos.x}px; top:{pos.y}px"
-	use:portal
-	role="listbox"
-	tabindex="-1"
-	aria-label={label}
-	aria-activedescendant={`${id}-${active}`}
-	onkeydown={onKeydown}
->
-	{#each options as o, i (o.id)}
-		<button
-			type="button"
-			class="row"
-			class:active={i === active}
-			use:reveal={i === active}
-			id={`${id}-${i}`}
-			role="option"
-			aria-selected={i === active}
-			tabindex="-1"
-			onpointermove={() => (active = i)}
-			onclick={() => onPick(o.id)}
-		>
-			<span class="label">{o.label}</span>
-			{#if o.hint}<span class="hint">{o.hint}</span>{/if}
-		</button>
-	{/each}
-</div>
+<Popover {...rest} anchor={at} flip={at instanceof HTMLElement} open onDismiss={onClose} class="ui-quickpick">
+	<div
+		bind:this={listEl}
+		class="list thin-scrollbar"
+		role="listbox"
+		tabindex="-1"
+		aria-label={label}
+		aria-activedescendant={`${id}-${active}`}
+		onkeydown={onKeydown}
+	>
+		{#each options as o, i (o.id)}
+			<button
+				type="button"
+				class="row"
+				class:active={i === active}
+				use:reveal={i === active}
+				id={`${id}-${i}`}
+				role="option"
+				aria-selected={o.id === (selected ?? options[active].id)}
+				tabindex="-1"
+				onpointermove={() => (lit = o.id)}
+				onclick={() => onPick(o.id)}
+			>
+				<span class="label">{o.label}</span>
+				{#if o.hint}<span class="hint">{o.hint}</span>{/if}
+				{#if o.id === selected}<span class="tick"><Icon name="check" /></span>{/if}
+			</button>
+		{/each}
+	</div>
+	{@render foot?.()}
+</Popover>
 
 <style>
-	.ui-quickpick {
-		position: fixed;
-		z-index: var(--z-menu);
-		min-width: 10rem;
-		max-width: 90vw;
-		max-height: calc(100dvh - 12px);
+	:global(.ui-quickpick) {
+		--popover-min-width: 10rem;
+		--popover-pad: 0;
+	}
+	/* 12px for the clamp's two margins, 2px for the border of the surface. */
+	.list {
+		max-height: var(--quickpick-max-height, calc(100dvh - 14px));
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		display: flex;
 		flex-direction: column;
 		gap: 1px;
 		padding: var(--space-2);
-		background: var(--surface-2);
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius-md);
-		box-shadow: var(--shadow-2);
-		color: var(--text);
-		font-size: var(--fs-small);
 		user-select: none;
 		outline: none;
 	}
@@ -165,9 +153,17 @@
 	.label {
 		font-family: var(--font-mono);
 	}
-	.hint {
+	.hint,
+	.tick {
 		margin-left: auto;
 		color: var(--text-muted);
+	}
+	.hint + .tick {
+		margin-left: 0;
+	}
+	.tick {
+		align-self: center;
+		display: flex;
 	}
 	@media (hover: none) and (pointer: coarse) {
 		.row {

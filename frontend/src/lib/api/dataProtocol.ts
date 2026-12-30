@@ -6,7 +6,7 @@ import type { DrawBox, DrawnState } from '$lib/viewers/drawing';
 import type { Hover, ProbeBox } from '$lib/viewers/hover';
 import type { ViewerKind } from '$lib/viewers/registry';
 import type { SettingsMap } from '$lib/viewers/module';
-import type { View } from 'plotluck';
+import type { View } from '$lib/plotluck';
 
 /** What every frame says about itself, for a thread that does not hold the frame. */
 export interface FrameHead {
@@ -34,7 +34,8 @@ export function headOf(f: DataFrame): FrameHead {
 
 export type ToWorker =
 	| { op: 'rate'; fps: number }
-	| { op: 'sub'; node: string; slot: string; frames: boolean }
+	/** The page went out of sight or came back: a hidden page keeps no stream served. */
+	| { op: 'hidden'; hidden: boolean }
 	| { op: 'spec'; node: string; slot: string; specs: ViewSpec[]; frames: boolean }
 	| { op: 'unsub'; node: string; slot: string }
 	/** A reader here asks what the stream's frames say of themselves; heads follow from now on. */
@@ -62,9 +63,12 @@ export interface StreamNews {
 	stamps?: Record<string, unknown>;
 }
 
+/** What a drawing shows in the DOM, by the drawing's id. */
+export type Drawn = { id: number } & DrawnState;
+
 export type ToMain =
-	| { batch: StreamNews[] }
-	| { drawn: { id: number } & DrawnState }
+	/** One flush: each stream's news, and the state of every drawing the flush changed. */
+	| { batch: StreamNews[]; drawn?: Drawn[] }
 	| { hover: { id: number; hover: Hover | null } }
 	| { surface: { id: number; ok: boolean } }
 	| { stats: { paints: number; streams: [string, string, number, number][] } };

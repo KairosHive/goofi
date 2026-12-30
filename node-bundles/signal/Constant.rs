@@ -2,7 +2,7 @@
 //! anywhere in the patch becomes an array of the shape a node downstream wants.
 
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Tag};
 
 #[derive(Default)]
 struct Constant;
@@ -36,31 +36,19 @@ impl Node for Constant {
             return Err(format!("`shape` asks for {count} entries, which is more than 16 million").into());
         }
         let buf: Vec<u8> = (value as f32).to_le_bytes().repeat(count);
-        out.set("out", Data::array_f32(shape, buf, Meta::new()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, Meta::new())?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "constant",
-        name: "value",
-        spec: ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The number every entry carries; in reference mode it follows another node's output."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("constant", "value", ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "constant",
-        name: "shape",
-        spec: ParamSpec::Str { default: "1", options: &[], refresh: false },
-        expression: None,
         doc: Some("The shape to fill, as lengths separated by commas: `1` is one number, `4,64` a grid."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("constant", "shape", ParamSpec::Str { default: "1", options: &[], refresh: false })
     },
 ];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
@@ -75,4 +63,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Constant, MANIFEST);
+goofi_sdk::signal::export!(Constant, MANIFEST);

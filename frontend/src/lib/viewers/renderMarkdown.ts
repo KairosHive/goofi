@@ -13,10 +13,6 @@ function escapeHtml(s: string): string {
 		.replace(/'/g, '&#39;');
 }
 
-function isSafeHref(href: string): boolean {
-	return !DANGEROUS_SCHEME.test(href);
-}
-
 const md = new Marked();
 md.use({
 	renderer: {
@@ -25,14 +21,14 @@ md.use({
 		},
 		link(token: Tokens.Link): string {
 			const inner = this.parser.parseInline(token.tokens);
-			if (!isSafeHref(token.href)) {
+			if (DANGEROUS_SCHEME.test(token.href)) {
 				return inner;
 			}
 			const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
 			return `<a href="${escapeHtml(token.href)}"${title}>${inner}</a>`;
 		},
 		image(token: Tokens.Image): string {
-			if (!isSafeHref(token.href)) {
+			if (DANGEROUS_SCHEME.test(token.href)) {
 				return escapeHtml(token.text);
 			}
 			const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';

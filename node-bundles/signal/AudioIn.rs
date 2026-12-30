@@ -3,16 +3,12 @@
 //! signal node wants, cut from the samples themselves.
 
 use goofi_core::{Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct AudioIn {
     /// The samples no frame has carried yet, one lane per channel.
     held: Vec<Vec<f32>>,
-}
-
-fn read(bytes: &[u8], i: usize) -> f32 {
-    f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("four bytes"))
 }
 
 impl Node for AudioIn {
@@ -27,11 +23,14 @@ impl Node for AudioIn {
         let a = d.assert_ndims().at_least(1)?;
         let shape = a.shape();
         let t = *shape.last().expect("at least one axis");
-        let lanes: usize = shape[..shape.len() - 1].iter().product::<usize>().max(1);
+        let lanes: usize = shape[..shape.len() - 1].iter().product();
         let mode = p.str("audio", "mode").unwrap_or("stream");
         if mode == "stream" {
             self.held.clear();
             out.set("out", d.clone());
+            return Ok(());
+        }
+        if lanes * t == 0 {
             return Ok(());
         }
         let size = goofi_core::stream::window_count(
@@ -41,9 +40,9 @@ impl Node for AudioIn {
         if self.held.len() != lanes {
             self.held = vec![Vec::new(); lanes];
         }
-        let src = a.as_bytes();
+        let src: Vec<f32> = a.values().collect();
         for (l, lane) in self.held.iter_mut().enumerate() {
-            lane.extend((0..t).map(|i| read(src, l * t + i)));
+            lane.extend_from_slice(&src[l * t..(l + 1) * t]);
         }
         let kept = self.held[0].len();
         let mut shape = shape[..shape.len() - 1].to_vec();
@@ -76,44 +75,26 @@ impl Node for AudioIn {
             }
             shape.push(size);
         }
-        out.set("out", Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "audio",
-        name: "unit",
-        spec: ParamSpec::Str { default: "samples", options: &["samples", "seconds"], refresh: false },
-        expression: None,
         doc: Some("Seconds uses the incoming audio sample rate."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("audio", "unit", ParamSpec::Str { default: "samples", options: &["samples", "seconds"], refresh: false })
     },
     ParamDecl {
-        group: "audio",
-        name: "mode",
-        spec: ParamSpec::Str { default: "stream", options: &["stream", "window", "envelope"], refresh: false },
-        expression: None,
         doc: Some(
             "The samples as the tap hands them over, cut into windows of `size`, or the level of \
              every `size` of them.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("audio", "mode", ParamSpec::Str { default: "stream", options: &["stream", "window", "envelope"], refresh: false })
     },
     ParamDecl {
-        group: "audio",
-        name: "size",
-        spec: ParamSpec::Num { default: &[1024.0], min: 0.001, max: 1_000_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Window length, or length behind each level, in the selected unit."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("audio", "size", ParamSpec::Num { default: &[1024.0], min: 0.001, max: 1_000_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] =
@@ -133,4 +114,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(AudioIn, MANIFEST);
+goofi_sdk::signal::export!(AudioIn, MANIFEST);

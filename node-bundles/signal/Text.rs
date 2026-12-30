@@ -2,7 +2,7 @@
 //! number from anywhere in the patch becomes text here, with a Python format spec.
 
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Tag};
 
 #[derive(Default)]
 struct Text;
@@ -22,14 +22,8 @@ impl Node for Text {
 }
 
 static PARAMS: &[ParamDecl] = &[ParamDecl {
-    group: "text",
-    name: "value",
-    spec: ParamSpec::Str { default: "", options: &[], refresh: false },
-    expression: None,
     doc: Some("The text to emit; in expression mode it is an f-string over the rest of the patch."),
-    section: 0,
-    show: &[],
-    role: None,
+    ..ParamDecl::new("text", "value", ParamSpec::Str { default: "", options: &[], refresh: false })
 }];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::String }];
 
@@ -42,4 +36,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Text, MANIFEST);
+goofi_sdk::signal::export!(Text, MANIFEST);

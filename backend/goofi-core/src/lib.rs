@@ -7,8 +7,9 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 pub mod variables;
+pub mod view;
 pub mod control;
-pub mod drawing;
+pub mod node;
 pub mod ease;
 pub mod normalize;
 pub mod path;
@@ -22,23 +23,6 @@ pub mod texture;
 
 pub use indexmap;
 pub use stream::Stream;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GoofiError {
-    Invalid(String),
-}
-
-impl std::fmt::Display for GoofiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            GoofiError::Invalid(m) => write!(f, "invalid Data: {m}"),
-        }
-    }
-}
-
-impl std::error::Error for GoofiError {}
-
-pub type Result<T> = std::result::Result<T, GoofiError>;
 
 /// An ingest-only source dtype, used to cast a foreign array to f32; never stored on a `Data`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -146,37 +130,33 @@ pub fn fresh_name(prefix: &str, start: usize, taken: impl Fn(&str) -> bool) -> S
     (start..).map(|n| format!("{prefix}{n}")).find(|c| !taken(c)).expect("an unbounded counter finds a free name")
 }
 
-/// Reinterpret a foreign little-endian buffer as f32 LE bytes; the flag is false when no cast ran.
-pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<(Vec<u8>, bool)> {
+/// Reinterpret a foreign little-endian buffer as f32 LE bytes.
+pub fn cast_to_f32(src: SrcDtype, bytes: &[u8]) -> Result<Vec<u8>, String> {
     let sz = src.itemsize();
     if !bytes.len().is_multiple_of(sz) {
-        return Err(GoofiError::Invalid(format!(
-            "buffer length {} is not a multiple of {sz}-byte {src:?}",
-            bytes.len()
-        )));
+        return Err(format!("invalid Data: buffer length {} is not a multiple of {sz}-byte {src:?}", bytes.len()));
     }
     if src == SrcDtype::F32 {
-        return Ok((bytes.to_vec(), false));
+        return Ok(bytes.to_vec());
     }
     let n = bytes.len() / sz;
     let mut out = Vec::with_capacity(n * 4);
     for i in 0..n {
         out.extend_from_slice(&src.read_f32(bytes, i).to_le_bytes());
     }
-    Ok((out, true))
+    Ok(out)
 }
 
-/// Warn once per source dtype that `slot`'s output was cast to f32; true on the tick it warns.
-pub fn warn_cast_once(warned: &mut std::collections::HashSet<SrcDtype>, slot: &str, src: SrcDtype) -> bool {
+/// Warn once per source dtype that `slot`'s output was cast to f32.
+pub fn warn_cast_once(warned: &mut std::collections::HashSet<SrcDtype>, slot: &str, src: SrcDtype) {
     if src == SrcDtype::F32 || !warned.insert(src) {
-        return false;
+        return;
     }
     eprintln!(
         "warning: node output slot `{slot}` produced {} — cast to float32 (further {} casts suppressed)",
         src.numpy_name(),
         src.numpy_name(),
     );
-    true
 }
 
 /// A row-major, contiguous f32 LE array, a RANGE of an `Arc`-shared buffer: fan-out is a
@@ -189,11 +169,6 @@ pub struct ArrayStore {
 }
 
 impl ArrayStore {
-    /// Build without normalization — the caller guarantees `buf.len() == nelem * 4`.
-    pub fn new(shape: Vec<usize>, buf: Arc<Vec<u8>>) -> ArrayStore {
-        let samples = 0..buf.len();
-        ArrayStore { shape, buf, samples }
-    }
     /// The samples at `samples` of `buf`, the rest of which is the wire around them: the caller
     /// guarantees the range is within `buf` and `samples.len() == nelem * 4`.
     pub fn view(shape: Vec<usize>, buf: Arc<Vec<u8>>, samples: std::ops::Range<usize>) -> ArrayStore {
@@ -207,7 +182,7 @@ impl ArrayStore {
     }
     /// The samples, each a little-endian f32.
     pub fn values(&self) -> impl Iterator<Item = f32> + '_ {
-        self.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.as_bytes().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b))
     }
     pub fn ndim(&self) -> usize {
         self.shape.len()
@@ -247,9 +222,6 @@ impl Axes {
     pub fn new() -> Axes {
         Axes(Vec::new())
     }
-    pub fn is_empty(&self) -> bool {
-        self.0.iter().all(Axis::is_empty)
-    }
     /// The ONE wire spelling of positional axes: a `dimN` key per labeled dimension. Every
     /// projection (msgpack, Python dict, JSON) maps these pairs into its own value type.
     pub fn dims(&self) -> impl Iterator<Item = (String, &[Coord])> {
@@ -284,41 +256,6 @@ impl Axes {
             }
         }
         Axes(v)
-    }
-
-    /// Remove dimension `dim`; the dimensions above it move down.
-    pub fn dropped(&self, dim: usize) -> Axes {
-        let mut v = self.0.clone();
-        if dim < v.len() {
-            v.remove(dim);
-        }
-        Axes(v)
-    }
-
-    /// Insert `axis` at `dim`; the dimensions from `dim` up move up.
-    pub fn inserted(&self, dim: usize, axis: Axis) -> Axes {
-        let mut v = self.0.clone();
-        if v.len() < dim {
-            v.resize(dim, Axis::default());
-        }
-        v.insert(dim, axis);
-        Axes(v)
-    }
-
-    /// Join `others` onto dimension `dim` in order; one unlabeled input leaves the axis unlabeled,
-    /// because a join never invents a name.
-    pub fn joined(&self, others: &[&Axes], dim: usize) -> Axes {
-        let mut coords = match self.get(dim).and_then(|a| a.coords.clone()) {
-            Some(c) => c.to_vec(),
-            None => return self.clone().with(dim, Axis::default()),
-        };
-        for o in others {
-            match o.get(dim).and_then(|a| a.coords.clone()) {
-                Some(c) => coords.extend(c.iter().cloned()),
-                None => return self.clone().with(dim, Axis::default()),
-            }
-        }
-        self.clone().with(dim, Axis::coords(coords))
     }
 }
 
@@ -388,21 +325,9 @@ impl Default for Meta {
 impl Meta {
     /// A meta with the builtin keys present but unset (`Null`, empty channels).
     pub fn new() -> Meta {
-        let mut m = IndexMap::with_capacity(BUILTIN_KEYS.len());
-        m.insert(META_SFREQ.to_string(), MetaValue::Null);
-        m.insert(META_UFREQ.to_string(), MetaValue::Null);
-        m.insert(META_PROCSTART.to_string(), MetaValue::Null);
-        m.insert(META_PROCEND.to_string(), MetaValue::Null);
-        m.insert(META_INDEX.to_string(), MetaValue::Null);
-        m.insert(META_NODE.to_string(), MetaValue::Null);
-        m.insert(META_SLOT.to_string(), MetaValue::Null);
-        m.insert(META_SOURCE.to_string(), MetaValue::Null);
+        let mut m: IndexMap<String, MetaValue> = BUILTIN_KEYS.iter().map(|k| (k.to_string(), MetaValue::Null)).collect();
         m.insert(META_CHANNELS.to_string(), MetaValue::Axes(Axes::new()));
-        m.insert(META_REDUCED.to_string(), MetaValue::Null);
         Meta(m)
-    }
-    pub fn empty() -> Meta {
-        Meta::new()
     }
 
     /// The value at `key`, or `None` if absent OR present-but-`Null` (an unset builtin).
@@ -425,9 +350,6 @@ impl Meta {
     }
     pub fn ufreq(&self) -> Option<f64> {
         as_f64(self.0.get(META_UFREQ))
-    }
-    pub fn set_ufreq(&mut self, v: Option<f64>) {
-        self.set(META_UFREQ, v.map_or(MetaValue::Null, MetaValue::Float));
     }
     /// Patch seconds when the run that made this frame began.
     pub fn procstart(&self) -> Option<f64> {
@@ -495,14 +417,14 @@ impl Meta {
         self.set_channels(ch);
         self
     }
-    pub fn with(mut self, key: impl Into<String>, v: MetaValue) -> Meta {
-        self.set(key, v);
-        self
-    }
 
     /// An axis removed takes its labels, and the rate goes with it when the axis was the last.
     pub fn drop_axis(&self, dim: usize, ndim: usize) -> Meta {
-        let m = self.clone().with_channels(self.channels().dropped(dim));
+        let mut axes = self.channels().0.clone();
+        if dim < axes.len() {
+            axes.remove(dim);
+        }
+        let m = self.clone().with_channels(Axes(axes));
         if dim + 1 == ndim {
             m.with_sfreq(None)
         } else {
@@ -515,16 +437,28 @@ impl Meta {
         self.clone().with_channels(self.channels().sliced(dim, indices))
     }
 
-    /// A joined axis keeps its labels only while EVERY input carries them, in wire order.
+    /// A joined axis keeps its labels only while EVERY input carries them, in wire order: one
+    /// unlabeled input leaves the axis unlabeled, because a join never invents a name.
     pub fn concat(&self, others: &[&Meta], dim: usize) -> Meta {
-        let axes: Vec<&Axes> = others.iter().map(|m| m.channels()).collect();
-        self.clone().with_channels(self.channels().joined(&axes, dim))
+        let mut coords = Vec::new();
+        for m in std::iter::once(self).chain(others.iter().copied()) {
+            match m.channels().get(dim).and_then(|a| a.coords.as_ref()) {
+                Some(c) => coords.extend(c.iter().cloned()),
+                None => return self.clone().with_channels(self.channels().clone().with(dim, Axis::default())),
+            }
+        }
+        self.clone().with_channels(self.channels().clone().with(dim, Axis::coords(coords)))
     }
 
     /// A new axis, labeled only where the caller can name every entry; it takes the rate away
     /// when it lands last, because the rate belongs to the time axis.
     pub fn insert_axis(&self, dim: usize, axis: Axis, ndim: usize) -> Meta {
-        let m = self.clone().with_channels(self.channels().inserted(dim, axis));
+        let mut axes = self.channels().0.clone();
+        if axes.len() < dim {
+            axes.resize(dim, Axis::default());
+        }
+        axes.insert(dim, axis);
+        let m = self.clone().with_channels(Axes(axes));
         if dim == ndim {
             m.with_sfreq(None)
         } else {
@@ -582,6 +516,11 @@ impl Value {
             Value::Functional(_) => 4,
         }
     }
+
+    /// The name of the kind: `ARRAY`, `STRING`, `TABLE`, `TEXTURE` or `FUNCTIONAL`.
+    pub fn dtype_name(&self) -> &'static str {
+        DTYPE_NAMES[usize::from(self.dtype_tag())]
+    }
 }
 
 #[derive(Debug)]
@@ -602,7 +541,7 @@ impl PartialEq for Data {
 }
 
 /// Non-array frames report an empty shape.
-impl goofi_view::Reducible for Data {
+impl crate::view::Reducible for Data {
     fn dtype_tag(&self) -> u8 {
         self.0.value.dtype_tag()
     }
@@ -615,9 +554,9 @@ impl goofi_view::Reducible for Data {
 }
 
 impl Data {
-    pub fn texture(texture: texture::Texture, meta: Meta) -> std::result::Result<Data, String> {
+    pub fn texture(texture: texture::Texture, meta: Meta) -> Result<Data, String> {
         texture.validate()?;
-        Ok(Data(Arc::new(DataInner { value: Value::Texture(Arc::new(texture)), meta })))
+        Ok(Data::of(Value::Texture(Arc::new(texture)), meta))
     }
 
     pub fn value(&self) -> &Value {
@@ -625,7 +564,7 @@ impl Data {
     }
     /// The same value under `meta`. A texture or a table is shared, never copied.
     pub fn with_meta(&self, meta: Meta) -> Data {
-        Data(Arc::new(DataInner { value: self.0.value.clone(), meta }))
+        Data::of(self.0.value.clone(), meta)
     }
     /// Whether the two are ONE frame — the same allocation, not two that say the same thing.
     pub fn same(&self, other: &Data) -> bool {
@@ -641,10 +580,11 @@ impl Data {
 
     /// A pre-normalized array `Data` (caller guarantees the invariants).
     pub fn array(store: ArrayStore, meta: Meta) -> Data {
-        Data(Arc::new(DataInner {
-            value: Value::Array(store),
-            meta,
-        }))
+        Data::of(Value::Array(store), meta)
+    }
+
+    fn of(value: Value, meta: Meta) -> Data {
+        Data(Arc::new(DataInner { value, meta }))
     }
 
     /// A copy with the engine-owned stamps on — overwritten, never inherited: the run's, where
@@ -655,34 +595,25 @@ impl Data {
         meta.set_procstart(Some(run.procstart));
         meta.set_procend(Some(run.procend));
         meta.set_index(Some(run.index));
-        meta.set_ufreq(run.ufreq);
+        meta.set(META_UFREQ, run.ufreq.map_or(MetaValue::Null, MetaValue::Float));
         meta.0.shift_remove(META_DRIFT);
         meta.set(META_NODE, MetaValue::Str(node.to_string()));
         meta.set(META_SLOT, MetaValue::Str(slot.to_string()));
         meta.set(META_SOURCE, source);
-        Data(Arc::new(DataInner {
-            value: self.0.value.clone(),
-            meta,
-        }))
+        Data::of(self.0.value.clone(), meta)
     }
 
     pub fn string(s: impl Into<Arc<str>>, meta: Meta) -> Data {
-        Data(Arc::new(DataInner {
-            value: Value::Str(s.into()),
-            meta,
-        }))
+        Data::of(Value::Str(s.into()), meta)
     }
 
     pub fn table(map: IndexMap<String, Data>, meta: Meta) -> Data {
-        Data(Arc::new(DataInner {
-            value: Value::Table(Arc::new(map)),
-            meta,
-        }))
+        Data::of(Value::Table(Arc::new(map)), meta)
     }
 
     /// A functional: the marshaled code of a compiled expression of `t`.
     pub fn functional(code: impl Into<Arc<[u8]>>, meta: Meta) -> Data {
-        Data(Arc::new(DataInner { value: Value::Functional(code.into()), meta }))
+        Data::of(Value::Functional(code.into()), meta)
     }
 
     /// The code a functional carries, if this is one.
@@ -694,46 +625,35 @@ impl Data {
     }
 
     /// Build an f32 array `Data`, promoting 0-d to 1-d and validating channel coords.
-    pub fn array_f32(shape: Vec<usize>, buf: Vec<u8>, meta: Meta) -> Result<Data> {
+    pub fn array_f32(shape: Vec<usize>, buf: Vec<u8>, meta: Meta) -> Result<Data, String> {
         let samples = 0..buf.len();
         Data::array_shared(shape, Arc::new(buf), samples, meta)
     }
 
     /// An f32 array `Data` over the `samples` range of a shared buffer, validated as
     /// [`Data::array_f32`] is: what a decoder builds so a frame keeps the bytes it arrived in.
-    pub fn array_shared(shape: Vec<usize>, buf: Arc<Vec<u8>>, samples: std::ops::Range<usize>, meta: Meta) -> Result<Data> {
+    pub fn array_shared(shape: Vec<usize>, buf: Arc<Vec<u8>>, samples: std::ops::Range<usize>, meta: Meta) -> Result<Data, String> {
         // Checked: a garbled shape could otherwise wrap `expect` down onto a short buffer.
         let nelem: usize = shape
             .iter()
             .try_fold(1usize, |a, &d| a.checked_mul(d))
-            .ok_or_else(|| GoofiError::Invalid("array element count overflows usize".into()))?;
+            .ok_or("invalid Data: array element count overflows usize")?;
         let expect = nelem
             .checked_mul(4) // f32 itemsize
-            .ok_or_else(|| GoofiError::Invalid("array byte length overflows usize".into()))?;
+            .ok_or("invalid Data: array byte length overflows usize")?;
         if samples.len() != expect || samples.end > buf.len() {
-            return Err(GoofiError::Invalid(format!(
-                "buffer length {} != nelem {nelem} * 4 = {expect}",
-                samples.len(),
-            )));
+            return Err(format!("invalid Data: buffer length {} != nelem {nelem} * 4 = {expect}", samples.len()));
         }
 
         let shape = if shape.is_empty() { vec![1] } else { shape };
 
         if meta.channels().0.len() > shape.len() {
-            return Err(GoofiError::Invalid(format!(
-                "channels has {} axes, exceeds ndim {}",
-                meta.channels().0.len(),
-                shape.len()
-            )));
+            return Err(format!("invalid Data: channels has {} axes, exceeds ndim {}", meta.channels().0.len(), shape.len()));
         }
         for (dim, axis) in meta.channels().0.iter().enumerate() {
             if let Some(coords) = &axis.coords {
                 if coords.len() != shape[dim] {
-                    return Err(GoofiError::Invalid(format!(
-                        "channels dim{dim} has {} coords, expected {}",
-                        coords.len(),
-                        shape[dim]
-                    )));
+                    return Err(format!("invalid Data: channels dim{dim} has {} coords, expected {}", coords.len(), shape[dim]));
                 }
             }
         }
@@ -742,24 +662,22 @@ impl Data {
     }
 
     /// The texture a `TEXTURE` frame holds.
-    pub fn as_texture(&self) -> std::result::Result<&texture::Texture, String> {
+    pub fn as_texture(&self) -> Result<&texture::Texture, String> {
         match &self.0.value {
             Value::Texture(t) => Ok(t),
-            _ => Err(format!("expected a texture, got {}", DTYPE_NAMES[usize::from(self.dtype_tag())])),
+            _ => Err(format!("expected a texture, got {}", self.value().dtype_name())),
         }
     }
 
     /// A texture frame as the `[H, W, C]` array of its pixels, stamps kept; any other frame as it is.
-    pub fn pixels_as_array(&self) -> std::result::Result<Data, String> {
+    pub fn pixels_as_array(&self) -> Result<Data, String> {
         match &self.0.value {
-            Value::Texture(t) => match &**t {
-                texture::Texture::Pixels(p) => p.to_array(self.0.meta.clone()),
-            },
+            Value::Texture(t) => t.pixels()?.to_array(self.0.meta.clone()),
             _ => Ok(self.clone()),
         }
     }
 
-    pub fn as_array(&self) -> std::result::Result<&ArrayStore, String> {
+    pub fn as_array(&self) -> Result<&ArrayStore, String> {
         match &self.0.value {
             Value::Texture(_) => Err("expected an array, got a texture".into()),
             Value::Array(a) => Ok(a),
@@ -769,7 +687,7 @@ impl Data {
         }
     }
 
-    pub fn as_str(&self) -> std::result::Result<&str, String> {
+    pub fn as_str(&self) -> Result<&str, String> {
         match &self.0.value {
             Value::Texture(_) => Err("expected a string, got a texture".into()),
             Value::Str(s) => Ok(s),
@@ -779,7 +697,7 @@ impl Data {
         }
     }
 
-    pub fn as_table(&self) -> std::result::Result<&IndexMap<String, Data>, String> {
+    pub fn as_table(&self) -> Result<&IndexMap<String, Data>, String> {
         match &self.0.value {
             Value::Texture(_) => Err("expected a table, got a texture".into()),
             Value::Table(t) => Ok(t),
@@ -803,7 +721,7 @@ impl<'a> Ndims<'a> {
         self,
         holds: impl Fn(usize) -> bool,
         want: &str,
-    ) -> std::result::Result<&'a ArrayStore, String> {
+    ) -> Result<&'a ArrayStore, String> {
         let a = self.0.as_array()?;
         if holds(a.ndim()) {
             Ok(a)
@@ -812,20 +730,45 @@ impl<'a> Ndims<'a> {
         }
     }
 
-    pub fn at_least(self, n: usize) -> std::result::Result<&'a ArrayStore, String> {
+    pub fn at_least(self, n: usize) -> Result<&'a ArrayStore, String> {
         self.check(|d| d >= n, &format!("at least {n} dimension(s)"))
     }
 }
 
 /// Resolve a signed axis against a rank the way numpy does; out of range is an error, never a clamp.
 /// Throughout goofi time is the last dimension and channels the second-to-last.
-pub fn resolve_axis(axis: i64, ndim: usize) -> std::result::Result<usize, String> {
+pub fn resolve_axis(axis: i64, ndim: usize) -> Result<usize, String> {
     let n = ndim as i64;
     let resolved = if axis < 0 { n + axis } else { axis };
     if resolved < 0 || resolved >= n {
         return Err(format!("axis {axis} is out of range for {ndim} dimension(s)"));
     }
     Ok(resolved as usize)
+}
+
+/// Which of `ndim` axes `spec` names, as comma-separated numbers; empty names `all` of them.
+pub fn resolve_axes(spec: &str, ndim: usize, all: &[bool]) -> Result<Vec<bool>, String> {
+    let parts: Vec<&str> = spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return Ok(all.to_vec());
+    }
+    let mut over = vec![false; ndim];
+    for part in parts {
+        let axis: i64 = part.parse().map_err(|_| format!("`axes` takes axis numbers, not `{part}`"))?;
+        over[resolve_axis(axis, ndim)?] = true;
+    }
+    Ok(over)
+}
+
+/// Each element's group — its position on the axes NOT in `over`, flattened — and the group count.
+pub fn axis_groups(shape: &[usize], over: &[bool]) -> (Vec<usize>, usize) {
+    let len: usize = shape.iter().product();
+    let strides: Vec<usize> = (0..shape.len()).map(|d| shape[d + 1..].iter().product()).collect();
+    let count = (0..shape.len()).filter(|&d| !over[d]).map(|d| shape[d]).product::<usize>().max(1);
+    let of = |i: usize| {
+        (0..shape.len()).filter(|&d| !over[d]).fold(0, |key, d| key * shape[d] + (i / strides[d]) % shape[d])
+    };
+    ((0..len).map(of).collect(), count)
 }
 
 /// The `Data` kind a slot carries.
@@ -862,11 +805,11 @@ impl SlotType {
         self == into
     }
 
-    /// How a node that makes this kind is written, where ONE engine alone makes it and it never
-    /// crosses the wire. `None` for a kind any engine makes.
+    /// The engine that alone makes this kind, which never crosses the wire. `None` for a kind
+    /// any engine makes.
     pub fn engine_local(self) -> Option<&'static str> {
         match self {
-            SlotType::Audio => Some("audio — an audio node is written against goofi_audio_sdk"),
+            SlotType::Audio => Some("audio"),
             SlotType::Array | SlotType::String | SlotType::Table | SlotType::Texture => None,
         }
     }
@@ -882,31 +825,18 @@ impl SlotType {
     }
 }
 
+crate::vocabulary! {
 /// What four numbers are to their reader: plain, an RGBA colour the inspector picks, or an ADSR
 /// envelope (attack, decay and release in seconds, sustain in 0..1) it draws with four knobs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
-pub enum Face {
-    #[default]
-    Plain,
-    Color,
-    Envelope,
+Face { #[default] Plain => "plain", Color => "color", Envelope => "envelope" }
 }
 
 /// The envelope a widget or an attribute is born with: a short pluck, held at full level.
 pub const ENVELOPE_BORN: [f64; 4] = [0.01, 0.1, 1.0, 0.3];
 
 impl Face {
-    pub const ALL: [Face; 3] = [Face::Plain, Face::Color, Face::Envelope];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Face::Plain => "plain",
-            Face::Color => "color",
-            Face::Envelope => "envelope",
-        }
-    }
-
     /// The dimensions a face fixes: four for a colour or an envelope; none for plain numbers.
     pub fn dims(self) -> Option<usize> {
         match self {
@@ -951,25 +881,8 @@ impl Param {
     pub fn int(value: i64, vmin: i64, vmax: i64) -> Param {
         Param::Num { value: vec![value as f64], vmin: vmin as f64, vmax: vmax as f64, int: true, options: Vec::new(), face: Face::Plain }
     }
-    pub fn vec(value: Vec<f64>, vmin: f64, vmax: f64) -> Param {
-        Param::Num { value, vmin, vmax, int: false, options: Vec::new(), face: Face::Plain }
-    }
-    pub fn color(rgba: [f64; 4]) -> Param {
-        Param::Num { value: rgba.to_vec(), vmin: 0.0, vmax: 1.0, int: false, options: Vec::new(), face: Face::Color }
-    }
-    /// An ADSR envelope; `vmax` bounds the three times in seconds, the sustain is in 0..1.
-    pub fn envelope(adsr: [f64; 4], vmax: f64) -> Param {
-        Param::Num { value: adsr.to_vec(), vmin: 0.0, vmax, int: false, options: Vec::new(), face: Face::Envelope }
-    }
     pub fn boolean(value: bool) -> Param {
         Param::Bool { value }
-    }
-    pub fn str_free(value: impl Into<String>) -> Param {
-        Param::Str {
-            value: value.into(),
-            options: None,
-            refresh: false,
-        }
     }
 
     /// The first dimension of a number; a bool as 0 or 1.
@@ -1089,7 +1002,7 @@ pub fn write_meta_delta(
 pub struct MetaJson<'a>(pub &'a Meta);
 
 impl serde::Serialize for MetaJson<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let kept: Vec<(&String, &MetaValue)> = self.0.iter().filter(|(_, v)| in_json(v)).collect();
         let mut map = s.serialize_map(Some(kept.len()))?;
@@ -1112,7 +1025,7 @@ fn in_json(v: &MetaValue) -> bool {
 }
 
 impl serde::Serialize for MetaValueJson<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::{SerializeMap, SerializeSeq};
         match self.0 {
             MetaValue::Null | MetaValue::Bytes(_) => s.serialize_unit(),
@@ -1152,7 +1065,7 @@ impl serde::Serialize for MetaValueJson<'_> {
 struct CoordsJson<'a>(&'a [Coord]);
 
 impl serde::Serialize for CoordsJson<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = s.serialize_seq(Some(self.0.len()))?;
         for c in self.0 {

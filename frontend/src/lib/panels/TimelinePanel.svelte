@@ -29,7 +29,7 @@
 	import TrackRange from '$lib/timeline/TrackRange.svelte';
 	import RenameField from '$lib/inspector/RenameField.svelte';
 	import TrackHead, { notesOf, pitchName, type Port } from '$lib/timeline/TrackHead.svelte';
-	import { Bar, Button, Chip, ConfirmDialog, EmptyState, Icon, IconButton, NumberInput, under, ContextMenu, isTextEditingTarget, clamp, fixed } from '$lib/ui';
+	import { Bar, Button, Chip, ConfirmDialog, EmptyState, Icon, IconButton, NumberInput, under, ContextMenu, isAppEvent, clamp, fixed } from '$lib/ui';
 
 	interface TimelineState {
 		/** The ids of the tracks this panel hides. */
@@ -56,7 +56,7 @@
 	const vertical = $derived(tall > wide);
 
 	// ---- the clock.
-	watchVariables(() => [...['time', 'playing', 'bpm', 'length'].map((n) => `clock.${n}`), ...Object.values(g.timeline).map((t) => `${t.name}.recording`)]);
+	watchVariables(() => [...['time', 'playing', 'bpm', 'length', 'from', 'to'].map((n) => `clock.${n}`), ...Object.values(g.timeline).map((t) => `${t.name}.recording`)]);
 	function clock(name: string): number {
 		const v = variableValue(`clock.${name}`);
 		return typeof v === 'number' ? v : 0;
@@ -66,21 +66,11 @@
 	const spb = $derived(beatSeconds(clock('bpm')));
 	/** The clock's position, in beats. */
 	const beat = $derived(clock('time') / spb);
-	/** The section the clock loops in, in seconds as the clock holds it: the clock's own, and no
-	 * variable. In beats it is `loop`. */
-	let looped = $state<[number, number] | null>(null);
-	const loop = $derived<[number, number] | null>(looped && [looped[0] / spb, looped[1] / spb]);
+	/** The section the clock loops in, in beats; none where it ends at 0. */
+	const loop = $derived<[number, number] | null>(clock('to') > 0 ? [clock('from') / spb, clock('to') / spb] : null);
 	const steer = (to: { playing?: boolean; time?: number }): void => void g.op('clock set', to).catch(fail('Set clock'));
 	/** Mark the section the clock loops in, from and to in beats; with no length, clear it. */
-	const setLoop = (from: number, to: number): void =>
-		void g
-			.op<{ section: [number, number] | null }>('clock set', { section: [from * spb, to * spb] })
-			.then((r) => (looped = r.section))
-			.catch(fail('Set loop'));
-	void g
-		.op<{ section: [number, number] | null }>('clock set', {})
-		.then((r) => (looped = r.section))
-		.catch(() => {});
+	const setLoop = (from: number, to: number): void => void g.op('clock set', { section: [from * spb, to * spb] }).catch(fail('Set loop'));
 
 	// ---- the view: the beats of the axis this panel looks at.
 	/** Where everything there is ends, in beats: the timeline's length, or without one the tracks'
@@ -253,8 +243,9 @@
 	let stack = $state<HTMLElement | null>(null);
 	function lift(id: string): DragSource {
 		const t = g.timeline[id];
-		const reads = `vars.${t.name}.${t.kind === 'curve' ? 'value' : 'notes'}`;
-		return { key: id, tags: ['number'], label: reads, home: stack, expression: () => reads };
+		const curve = t.kind === 'curve';
+		const reads = `vars.${t.name}.${curve ? 'value' : 'notes'}`;
+		return { key: id, tags: [curve ? 'number' : 'list'], label: reads, home: stack, expression: () => reads };
 	}
 	function place(id: string, outcome: Outcome | null): void {
 		const onto = outcome?.inHome ? document.elementFromPoint(outcome.at.x, outcome.at.y)?.closest<HTMLElement>('[data-track]')?.dataset.track : undefined;
@@ -338,16 +329,12 @@
 	}
 	/** One edit of each of several tracks, as one step of the history. */
 	function editAll(patches: [string, Record<string, unknown>][], label: string): void {
-		if (patches.length === 1) edit(...patches[0]);
-		else if (patches.length > 1) void history().transaction(label, async (step) => {
+		if (patches.length) void history().attempt(label, async (step) => {
 			for (const [track, patch] of patches) await g.op('timeline track edit', { track, ...patch }, step);
-		}).catch(fail('Edit track'));
+		}, 'Edit track');
 	}
 	/** Whether the active panel is this one, and an event outside its text fields and dialogs. */
-	const mine = (e: Event): boolean => {
-		const on = e.target as HTMLElement | null;
-		return !e.defaultPrevented && ws.activePanelId === panelId && !isTextEditingTarget(on) && !on?.closest?.('dialog[open]');
-	};
+	const mine = (e: Event): boolean => ws.activePanelId === panelId && isAppEvent(e);
 	/** The panel's keys: Escape lets a copy in hand go, or picks none; Ctrl+C copies what is
 	 * picked, where no text is selected; Delete takes it out. */
 	function onKeydown(e: KeyboardEvent): void {
@@ -797,9 +784,7 @@
 	</div>
 </div>
 
-{#if menu}
-	<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-{/if}
+<ContextMenu bind:menu />
 {#if opened}
 	{@const [of, t] = [opened.track, g.timeline[opened.track]]}
 	{@const first = held(t)[pickedIn(of)[0]]}
@@ -909,15 +894,13 @@
 		--number-width: max(calc(var(--space-8) * 1.75), var(--hit));
 		--head-pad: var(--space-2);
 		padding: var(--head-pad);
+		/* Between what a track says and its lane stand the bar of what the lane shows and the room a
+		   keyboard has: a note track's keys, or a curve's two limits. */
+		padding-right: calc(var(--keys) + var(--bar) + var(--head-pad));
 		overflow: hidden;
 		font-size: var(--fs-small);
 		color: var(--text-muted);
 		cursor: grab;
-	}
-	/* Between what a track says and its lane stand the bar of what the lane shows and the room a
-	   keyboard has: a note track's keys, or a curve's two limits. */
-	.info {
-		padding-right: calc(var(--keys) + var(--bar) + var(--head-pad));
 	}
 	.range {
 		position: absolute;
@@ -1047,18 +1030,22 @@
 		top: var(--y);
 		width: var(--w);
 		height: var(--h);
+		background: var(--hover-fill);
+		pointer-events: none;
 	}
-	/* A note is inside its cells, clear of the lines at its top and its start. */
+	/* A note is inside its cells, clear of the lines at its top and its start. Its fill is as strong
+	   as its velocity; the shortest still shows. */
 	.note {
 		position: absolute;
 		left: calc(var(--x) + 1px);
 		top: calc(var(--y) + 1px);
 		width: calc(var(--w) - 1px);
 		height: calc(var(--h) - 1px);
-	}
-	.cell {
-		background: var(--hover-fill);
-		pointer-events: none;
+		min-width: var(--note-w-min);
+		min-height: var(--note-h-min);
+		border-radius: var(--radius-sm);
+		background: color-mix(in srgb, var(--accent) calc(var(--v, 1) * 100%), transparent);
+		cursor: grab;
 	}
 	.note.taking {
 		background: var(--danger);
@@ -1074,14 +1061,6 @@
 		width: var(--end-w);
 		height: var(--end-h);
 		cursor: var(--end-cursor);
-	}
-	/* A note's fill is as strong as its velocity; the shortest still shows. */
-	.note {
-		min-width: var(--note-w-min);
-		min-height: var(--note-h-min);
-		border-radius: var(--radius-sm);
-		background: color-mix(in srgb, var(--accent) calc(var(--v, 1) * 100%), transparent);
-		cursor: grab;
 	}
 	svg {
 		position: absolute;
@@ -1257,6 +1236,8 @@
 			--bar: var(--space-8);
 			/* A curve's limits stand in a column this wide, each a press as large as any. */
 			--keys: max(calc(var(--space-8) * 1.5), var(--hit));
+			--end-long: min(var(--space-6), 34%);
+			--grip-thick: var(--space-5);
 		}
 		.ground {
 			isolation: isolate;
@@ -1266,10 +1247,6 @@
 			position: absolute;
 			inset: calc((100% - var(--hit)) / 2);
 			z-index: -1;
-		}
-		.timeline {
-			--end-long: min(var(--space-6), 34%);
-			--grip-thick: var(--space-5);
 		}
 	}
 </style>

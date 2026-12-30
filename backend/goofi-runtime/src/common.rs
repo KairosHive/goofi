@@ -1,7 +1,7 @@
 //! The universal `common` scheduling group and the policy a host node reads off it.
 
 use goofi_core::Param;
-use goofi_node::{Face, param, ExprDecl, ExprMode, NodeManifest, ParamDecl, ParamGroups, ParamSpec};
+use goofi_core::node::{Face, param, ExprDecl, ExprMode, NodeManifest, ParamDecl, ParamGroups, ParamSpec};
 
 use crate::COMMON;
 
@@ -41,7 +41,7 @@ pub const TRIGGER: &str = "trigger";
 /// The universal `common` scheduling group; a fifth param is added here and nowhere else. It may
 /// read the manifest's static shape, but never `m.params` for a `common` key.
 pub fn common_decls(m: &NodeManifest) -> [ParamDecl; 4] {
-    let decl = |name, spec, expression, doc| ParamDecl { group: COMMON, name, spec, expression, doc: Some(doc), section: 0, show: &[], role: None };
+    let decl = |name, spec, expression, doc| ParamDecl { expression, doc: Some(doc), ..ParamDecl::new(COMMON, name, spec) };
     [
         decl(
             "autotrigger",

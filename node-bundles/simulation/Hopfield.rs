@@ -2,66 +2,8 @@
 //! the whole one. `modern` is the dense form, whose update is attention's own.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn signed(&mut self) -> f64 {
-        self.unit() * 2.0 - 1.0
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{Clock, Rng, bytes, floats};
 
 #[derive(Default)]
 struct Hopfield {
@@ -166,10 +108,10 @@ impl Node for Hopfield {
 
         let names: Vec<Coord> = (0..count).map(|m| Coord::Str(format!("pattern{m}").into())).collect();
         let cast = |v: &[f64]| bytes(&v.iter().map(|x| *x as f32).collect::<Vec<f32>>());
-        out.set("state", Data::array_f32(vec![width], cast(&self.state), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("state", Data::array_f32(vec![width], cast(&self.state), Meta::new())?);
         let meta = Meta::new().with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("overlap", Data::array_f32(vec![count], cast(&overlap), meta).map_err(|e| e.to_string())?);
-        out.set("energy", Data::array_f32(vec![1], bytes(&[energy as f32]), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("overlap", Data::array_f32(vec![count], cast(&overlap), meta)?);
+        out.set("energy", Data::array_f32(vec![1], bytes(&[energy as f32]), Meta::new())?);
         Ok(())
     }
 
@@ -199,98 +141,41 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "hopfield",
-        name: "mode",
-        spec: ParamSpec::Str { default: "classic", options: &["classic", "modern"], refresh: false },
-        expression: None,
         doc: Some(
             "`classic` is the 1982 network, which holds about 0.14 memories per unit before they \
              blur; `modern` is the dense associative form, which holds far more and whose update \
              is a softmax over the memories.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hopfield", "mode", ParamSpec::Str { default: "classic", options: &["classic", "modern"], refresh: false })
     },
     ParamDecl {
-        group: "hopfield",
-        name: "size",
-        spec: ParamSpec::Num { default: &[64.0], min: 2.0, max: 4096.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How wide a memory is, when none is wired. A wired `patterns` matrix decides instead."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hopfield", "size", ParamSpec::Num { default: &[64.0], min: 2.0, max: 4096.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "hopfield",
-        name: "patterns",
-        spec: ParamSpec::Num { default: &[4.0], min: 1.0, max: 256.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many memories to draw, when none is wired."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hopfield", "patterns", ParamSpec::Num { default: &[4.0], min: 1.0, max: 256.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "hopfield",
-        name: "beta",
-        spec: ParamSpec::Num { default: &[4.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How sharply the network commits. High makes it snap to one memory; low leaves it between them."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hopfield", "beta", ParamSpec::Num { default: &[4.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "hopfield",
-        name: "clamp",
-        spec: ParamSpec::Num { default: &[0.1], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How hard the `cue` holds the state. 1 pins it to the cue; 0 lets the network run free."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hopfield", "clamp", ParamSpec::Num { default: &[0.1], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "hopfield",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Jitter on the state, which shakes it out of a shallow memory."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hopfield", "noise", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the drawn memories and the starting state. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Draw the memories again and start over."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Draw the memories again and start over."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[30.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Updates per second of real time."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[30.0], min: 1.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -304,4 +189,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Hopfield, MANIFEST);
+goofi_sdk::signal::export!(Hopfield, MANIFEST);

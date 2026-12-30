@@ -11,89 +11,41 @@
 //! stereo input stays stereo and every band filters both sides. `amps` is optional: without it
 //! every band is at full amplitude.
 
-use goofi_audio_sdk::goofi_core::SlotType;
-use goofi_audio_sdk::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Lanes, Tag, BLOCK};
+use goofi_sdk::audio::goofi_core::SlotType;
+use goofi_sdk::audio::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Lanes, Svf, Tag, BLOCK};
 
-goofi_audio_sdk::params! {
+goofi_sdk::audio::params! {
     SHIFT = ParamDecl {
-        group: "band",
-        name: "shift",
-        spec: ParamSpec::Num { default: &[6.0], min: 0.0, max: 12.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("octaves to raise the peaks by to find the bands: an EEG peak is inaudible, and six octaves puts 10 Hz near 640 Hz"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("band", "shift", ParamSpec::Num { default: &[6.0], min: 0.0, max: 12.0, int: false, options: &[], face: Face::Plain })
     },
     Q = ParamDecl {
-        group: "band",
-        name: "q",
-        spec: ParamSpec::Num { default: &[4.0], min: 0.5, max: 20.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("how narrow each band is; it rings longer as it climbs"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("band", "q", ParamSpec::Num { default: &[4.0], min: 0.5, max: 20.0, int: false, options: &[], face: Face::Plain })
     },
     GAIN = ParamDecl {
-        group: "band",
-        name: "gain",
-        spec: ParamSpec::Num { default: &[1.0], min: -4.0, max: 4.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("how much of each band is added to the source. Negative subtracts it, which is a notch."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("band", "gain", ParamSpec::Num { default: &[1.0], min: -4.0, max: 4.0, int: false, options: &[], face: Face::Plain })
     },
     DEPTH = ParamDecl {
-        group: "band",
-        name: "depth",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("how far the sweep moves that gain: 1 swings it from nothing to twice over"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("band", "depth", ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     SWEEP = ParamDecl {
-        group: "band",
-        name: "sweep",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("the sweep as a multiple of the peak's own rate; below 1 to hear a slow breath rather than a tremolo, 0 to hold each band still"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("band", "sweep", ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     GAINBYAMP = ParamDecl {
-        group: "amps",
-        name: "gainByAmp",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("how much a peak's amplitude decides its band's gain: at 1 the spectrum of the signal is the spectrum of the filter"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("amps", "gainByAmp", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     DEPTHBYAMP = ParamDecl {
-        group: "amps",
-        name: "depthByAmp",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("how much it decides the sweep instead: at 1 a loud peak breathes hard and a quiet one sits still"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("amps", "depthByAmp", ParamSpec::Num { default: &[1.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     FLOOR = ParamDecl {
-        group: "amps",
-        name: "floor",
-        spec: ParamSpec::Num { default: &[-60.0], min: -120.0, max: -1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("the amplitude that reads as nothing; everything from here up to 0 dB spreads across the two amounts above"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("amps", "floor", ParamSpec::Num { default: &[-60.0], min: -120.0, max: -1.0, int: false, options: &[], face: Face::Plain })
     },
 }
 
@@ -118,8 +70,7 @@ static MANIFEST: Manifest = Manifest {
 struct BioFilter {
     rate: f32,
     /// One state-variable filter per band per channel, band-major.
-    ic1: Lanes<f32>,
-    ic2: Lanes<f32>,
+    svf: Lanes<Svf>,
     /// Where each band's sweep has reached, in cycles, and what it is worth this sample.
     phase: Lanes<f32>,
     level: Lanes<f32>,
@@ -154,7 +105,7 @@ impl AudioNode for BioFilter {
         let width = out.channels() as usize;
         let rate = self.rate;
         let (phase, level) = (self.phase.fit(bands), self.level.fit(bands));
-        let (ic1s, ic2s) = (self.ic1.fit(bands * width), self.ic2.fit(bands * width));
+        let svfs = self.svf.fit(bands * width);
 
         for i in 0..BLOCK {
             // Each band's sweep advances once a sample, not once a channel.
@@ -171,17 +122,7 @@ impl AudioNode for BioFilter {
                 let x = input.chan(c)[i];
                 let mut y = x;
                 for (bd, g) in level.iter().enumerate() {
-                    // Nyquist is the ceiling `tan` needs: at it the warp is infinite.
-                    let f = (peaks.chan(bd)[i] * octaves).clamp(1.0, 0.45 * rate);
-                    let w = (std::f32::consts::PI * f / rate).tan();
-                    let a1 = 1.0 / (1.0 + w * (w + k));
-                    let (a2, a3) = (w * a1, w * w * a1);
-                    let (ic1, ic2) = (&mut ic1s[bd * width + c], &mut ic2s[bd * width + c]);
-                    let v3 = x - *ic2;
-                    let v1 = a1 * *ic1 + a2 * v3;
-                    let v2 = *ic2 + a2 * *ic1 + a3 * v3;
-                    *ic1 = 2.0 * v1 - *ic1;
-                    *ic2 = 2.0 * v2 - *ic2;
+                    let (v1, _) = svfs[bd * width + c].step(Svf::tune(peaks.chan(bd)[i] * octaves, k, rate), x);
                     y += v1 * *g;
                 }
                 out.chan_mut(c)[i] = y;
@@ -190,4 +131,4 @@ impl AudioNode for BioFilter {
     }
 }
 
-goofi_audio_sdk::export!(BioFilter, MANIFEST);
+goofi_sdk::audio::export!(BioFilter, MANIFEST);

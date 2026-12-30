@@ -26,7 +26,7 @@ mod platform;
 #[path = "mac.rs"]
 mod platform;
 
-pub use raw_window_handle as rwh;
+use raw_window_handle as rwh;
 
 type Job = Box<dyn FnOnce(&mut Host) + Send>;
 type Handler = Box<dyn FnMut()>;
@@ -74,9 +74,7 @@ pub struct Place {
 trait Screen {
     fn waker(&self) -> Arc<dyn Wake>;
     /// The machine's monitors, the primary first. A screen with no desktop has none.
-    fn monitors(&self) -> Vec<Monitor> {
-        Vec::new()
-    }
+    fn monitors(&self) -> Vec<Monitor>;
     /// A window of `size` on `on`, or where the desktop puts it with no monitor; `cover` takes the
     /// whole monitor, without a frame.
     fn create(&mut self, title: &str, size: (u32, u32), on: Option<Monitor>, cover: bool) -> Result<(Id, *mut c_void), String>;
@@ -375,7 +373,7 @@ impl Host {
         let taken = find(&mut self.runloop.borrow_mut()).and_then(Option::take);
         if let Some(mut handler) = taken {
             if let Err(p) = catch_unwind(AssertUnwindSafe(&mut handler)) {
-                goofi_supervisor::log::record(goofi_supervisor::log::Source::component("window"), goofi_supervisor::log::Level::Error, None, format!("a plugin's run-loop handler panicked and is retired: {}", panic_text(p)));
+                goofi_supervisor::log::record(goofi_supervisor::log::Source::component("window"), goofi_supervisor::log::Level::Error, None, format!("a plugin's run-loop handler panicked and is retired: {}", goofi_supervisor::ready::panic_text(&*p, "no message")));
                 return;
             }
             if let Some(slot) = find(&mut self.runloop.borrow_mut()) {
@@ -391,13 +389,6 @@ impl Host {
 pub struct Runloop {
     timers: Vec<Timer>,
     fds: Vec<Fd>,
-}
-
-/// What a panic payload says, when it says anything.
-fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
-    p.downcast_ref::<&str>().map(|s| s.to_string())
-        .or_else(|| p.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "no message".into())
 }
 
 struct Timer {

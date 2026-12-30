@@ -98,9 +98,7 @@
 		g.armed.map((a) => {
 			const node = g.nodeById(a.uid);
 			const label = node?.name ?? a.uid;
-			const st = rec.streams.find(
-				(s) => (s.node === label || s.node === a.uid) && s.slot === a.slot
-			);
+			const st = rec.streams.find((s) => s.uid === a.uid && s.slot === a.slot);
 			return {
 				uid: a.uid,
 				slot: a.slot,
@@ -109,7 +107,7 @@
 				video: node?.output_slots?.[a.slot] === 'TEXTURE',
 				frames: st?.frames ?? 0,
 				dropped: st?.dropped ?? 0,
-				losing: g.dropping.has(`${st?.node ?? label}/${a.slot}`),
+				losing: g.dropping.has(`${a.uid}/${a.slot}`),
 				fill: st?.fill ?? 0,
 				error: st?.error
 			};
@@ -125,20 +123,11 @@
 	}
 </script>
 
-{#if g.demo}
-	<div class="recorder" data-testid="recorder-panel">
-		<EmptyState>
-			{#snippet title()}Recording is off in this demo{/snippet}
-			{#snippet hint()}A public goofi writes no files. Run goofi locally to record.{/snippet}
-		</EmptyState>
-	</div>
-{:else}
-<div class="recorder" data-testid="recorder-panel" use:dropTarget={{ id: panelId, tags: ['node'], onDrop: ({ source, at }) => chooseSlots(source.key, at) }}>
+<div class="panel-wrap" data-testid="recorder-panel" use:dropTarget={{ id: panelId, tags: ['node'], onDrop: ({ source, at }) => chooseSlots(source.key, at) }}>
 	<Bar>
 		{#snippet start()}
 			<StatusDot
 				tone={rec.running ? (dropping ? 'warning' : 'success') : 'danger'}
-				size="sm"
 				pulse={rec.running}
 				title={rec.running ? 'A recording runs' : 'No recording runs'}
 			/>
@@ -202,7 +191,6 @@
 						<div class="stream-status">
 							<StatusDot
 								tone={r.error ? 'danger' : r.losing ? 'warning' : 'success'}
-								size="sm"
 								title={r.error
 									? `Not recorded: ${r.error}`
 									: r.losing
@@ -223,7 +211,7 @@
 							<IconButton
 								variant="ghost"
 								label={`Disarm ${r.label}/${r.slot}`}
-								onclick={() => void g.disarmSlot(r.uid, r.slot).catch(() => {})}
+								onclick={() => void g.disarmSlot(r.uid, r.slot)}
 								><Icon name="x" /></IconButton
 							>
 						</div>
@@ -245,23 +233,11 @@
 
 	<DropHint id={panelId} />
 </div>
-{/if}
 
-{#if nodeMenu}
-	<ContextMenu x={nodeMenu.x} y={nodeMenu.y} items={nodeItems} onClose={() => (nodeMenu = null)} />
-{/if}
-{#if slotMenu}
-	<ContextMenu x={slotMenu.at.x} y={slotMenu.at.y} items={slotItems} closeOnSelect={false} onClose={applySlots} />
-{/if}
+<ContextMenu menu={nodeMenu && { ...nodeMenu, items: nodeItems }} onClose={() => (nodeMenu = null)} />
+<ContextMenu menu={slotMenu && { ...slotMenu.at, items: slotItems }} closeOnSelect={false} onClose={applySlots} />
 
 <style>
-	.recorder {
-		position: relative;
-		display: flex;
-		flex-direction: column;
-		height: 100%;
-		min-height: 0;
-	}
 	.elapsed,
 	.num {
 		font-family: var(--font-mono);

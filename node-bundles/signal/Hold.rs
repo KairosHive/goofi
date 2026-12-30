@@ -8,7 +8,7 @@
 //! smooth as the input is fast — a ramp longer than a few frames of the source is what this is for.
 
 use goofi_core::{Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Hold {
@@ -44,11 +44,7 @@ impl Node for Hold {
         let a = d.as_array()?;
         let ramp = p.f64("hold", "ramp").unwrap_or(0.0).max(0.0);
 
-        let values: Vec<f32> = a
-            .as_bytes()
-            .chunks_exact(4)
-            .map(|x| f32::from_le_bytes(x.try_into().expect("four bytes")))
-            .collect();
+        let values: Vec<f32> = a.values().collect();
         // A frame of a different width is a different signal: there is nothing to glide from.
         let fresh = !self.taken || values.len() != self.to.len();
         if fresh || self.armed {
@@ -64,7 +60,7 @@ impl Node for Hold {
         for v in self.at(c.now, ramp) {
             buf.extend_from_slice(&v.to_le_bytes());
         }
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 
@@ -76,27 +72,15 @@ impl Node for Hold {
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "hold",
-        name: "take",
-        spec: ParamSpec::Pulse,
-        expression: None,
         doc: Some(
             "Catch the input as it is now and hold it. A reference here fires on a rising edge, \
              so a Clock's pulse or a Threshold's decision drives the latch.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hold", "take", ParamSpec::Pulse)
     },
     ParamDecl {
-        group: "hold",
-        name: "ramp",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 600.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How long in seconds to glide to a newly caught value. Zero steps to it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("hold", "ramp", ParamSpec::Num { default: &[0.0], min: 0.0, max: 600.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -118,4 +102,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Hold, MANIFEST);
+goofi_sdk::signal::export!(Hold, MANIFEST);

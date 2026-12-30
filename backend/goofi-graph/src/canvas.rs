@@ -1,7 +1,7 @@
 //! The grid under both canvases, and the manager's answer when nobody names a place: the footprint
 //! a card takes, the packer that fills free cells, and the arrangers that tidy a whole scope.
 
-use goofi_node::Uid;
+use goofi_core::node::Uid;
 use std::collections::HashMap;
 
 use crate::{machine::Machine, subpatch::Dir, Graph};
@@ -32,25 +32,50 @@ fn cells(px: f64) -> i64 {
     (px / GRID).ceil() as i64
 }
 
+/// The furthest cell a place is read as: past any canvas a hand reaches, and far inside what
+/// the packer's sums hold. A position is whatever a caller wrote, so it is no bound of its own.
+const FAR: i64 = 1 << 40;
+
 fn rect_of(pos: [f64; 2], (w, h): (i64, i64)) -> Rect {
-    Rect { x: (pos[0] / GRID).round() as i64, y: (pos[1] / GRID).round() as i64, w, h }
+    let cell = |px: f64| ((px / GRID).round() as i64).clamp(-FAR, FAR);
+    Rect { x: cell(pos[0]), y: cell(pos[1]), w, h }
 }
 
 fn px(x: i64, y: i64) -> [f64; 2] {
     [x as f64 * GRID, y as f64 * GRID]
 }
 
+/// A node's output slots, each with the height it takes in px: the slot, and its viewer where
+/// that is open (the default is open, collapsed on a node with three or more outputs).
+fn output_heights(g: &Graph, uid: Uid) -> Vec<(String, f64)> {
+    let outs = g.slots(uid, Dir::Out);
+    let many = outs.len() >= 3;
+    let height = |slot: &str| {
+        let collapsed = g.viewers(uid).and_then(|v| v.get(slot)?.get("collapsed")?.as_bool());
+        if collapsed.unwrap_or(many) { SLOT } else { SLOT + VIEWER }
+    };
+    outs.into_iter().map(|(k, _, _)| { let h = height(&k); (k, h) }).collect()
+}
+
 /// A node's footprint in cells, from what the document says of it: its slots, and which output
-/// viewers are open (the default is open, collapsed on a node with three or more outputs).
+/// viewers are open.
 pub fn node_size(g: &Graph, uid: Uid) -> (i64, i64) {
     let ins = g.slots(uid, Dir::In).len().max(1);
-    let outs = g.slots(uid, Dir::Out);
-    let open = |slot: &str| {
-        let collapsed = g.viewers(uid).and_then(|v| v.get(slot)?.get("collapsed")?.as_bool());
-        !collapsed.unwrap_or(outs.len() >= 3)
-    };
-    let out_h: f64 = outs.iter().map(|(k, _, _)| if open(k) { SLOT + VIEWER } else { SLOT }).sum();
+    let out_h: f64 = output_heights(g, uid).iter().map(|(_, h)| h).sum();
     (cells(NODE_W), cells(HEADER + out_h.max(ins as f64 * SLOT)))
+}
+
+/// The row of a port in cells, counted from its card's first port: an input by its index, an
+/// output under the slots and viewers above it. A slot the node does not have reads as the first.
+fn port_row(g: &Graph, uid: Uid, slot: &str, dir: Dir) -> i64 {
+    match dir {
+        Dir::In => g.slots(uid, Dir::In).iter().position(|(k, _, _)| k == slot).unwrap_or(0) as i64,
+        Dir::Out => {
+            let outs = output_heights(g, uid);
+            let at = outs.iter().position(|(k, _)| k == slot).unwrap_or(0);
+            cells(outs[..at].iter().map(|(_, h)| h).sum())
+        }
+    }
 }
 
 fn state_size() -> (i64, i64) {
@@ -68,7 +93,8 @@ fn clear_of(taken: &[Rect], r: Rect) -> bool {
 /// The clear place right of `from` in its own row, else down that column, else further right: a
 /// chain of adds runs left to right, and a fan-out stacks under the first.
 fn pack_right(taken: &[Rect], (w, h): (i64, i64), from: Option<Rect>) -> [f64; 2] {
-    let (x0, y0) = from.map_or((0, 0), |f| (f.x + f.w + GAP, f.y));
+    // The packer fills cells at or after the origin: a member before it is packed from there.
+    let (x0, y0) = from.map_or((0, 0), |f| ((f.x + f.w + GAP).max(0), f.y.max(0)));
     for x in x0.. {
         for y in y0..y0 + 400 {
             if clear_of(taken, Rect { x, y, w, h }) {
@@ -101,18 +127,6 @@ fn pack_around(taken: &[Rect], (w, h): (i64, i64)) -> [f64; 2] {
         }
     }
     best.map_or(px(x0, y0), |(_, x, y)| px(x, y))
-}
-
-/// The member of `scope` that holds `uid`: itself, or the facade of the sub-patch it is in.
-fn member_in(g: &Graph, scope: Option<Uid>, uid: Uid) -> Option<Uid> {
-    let mut at = uid;
-    loop {
-        let parent = g.scope_of(at);
-        if parent == scope {
-            return Some(at);
-        }
-        at = parent?;
-    }
 }
 
 /// Where a node of a scope goes when its caller names no place: right of the member added before
@@ -161,9 +175,19 @@ fn forward_edges(n: usize, succ: &dyn Fn(usize) -> Vec<usize>) -> Vec<Vec<usize>
     preds
 }
 
-/// Layers by depth: a column per dataflow depth, each ordered by where its sources landed, so a
-/// cable runs to the right and seldom crosses. Sizes and the answer in cells, per index.
-fn layer(sizes: &[(i64, i64)], preds: &[Vec<usize>]) -> Vec<(i64, i64)> {
+/// One cable between two members, by index, with the row of its port at each end.
+struct Wire {
+    from: usize,
+    out: i64,
+    to: usize,
+    into: i64,
+}
+
+/// Layers by depth: a column per dataflow depth, and in it each member on the row where its lead
+/// cable runs straight, or under the member before it. The lead cable comes from the nearest
+/// column into the topmost input, so the members one node feeds stack in the order of its
+/// outputs. Sizes and the answer in cells, per index; `wires` are the forward ones.
+fn layer(sizes: &[(i64, i64)], preds: &[Vec<usize>], wires: &[Wire]) -> Vec<(i64, i64)> {
     let n = sizes.len();
     let mut depth = vec![usize::MAX; n];
     fn depth_of(i: usize, preds: &[Vec<usize>], depth: &mut [usize]) -> usize {
@@ -178,24 +202,45 @@ fn layer(sizes: &[(i64, i64)], preds: &[Vec<usize>]) -> Vec<(i64, i64)> {
     for i in 0..n {
         depth_of(i, preds, &mut depth);
     }
-    let mut out = vec![(0, 0); n];
-    let mut row = vec![0i64; n];
-    let mut x = 0i64;
     let layers = depth.iter().copied().max().map_or(0, |d| d + 1);
-    for d in 0..layers {
-        let mut members: Vec<usize> = (0..n).filter(|&i| depth[i] == d).collect();
-        let want = |i: usize, row: &[i64]| -> Option<i64> {
-            let ps = &preds[i];
-            (!ps.is_empty()).then(|| ps.iter().map(|&p| row[p]).sum::<i64>() / ps.len() as i64)
-        };
-        members.sort_by_key(|&i| (want(i, &row).unwrap_or(i64::MAX), i));
-        let mut cursor = 0i64;
-        for i in members.iter().copied() {
-            row[i] = want(i, &row).unwrap_or(0).max(cursor);
-            out[i] = (x, row[i]);
+    let columns: Vec<Vec<usize>> = (0..layers).map(|d| (0..n).filter(|&i| depth[i] == d).collect()).collect();
+    let lead_in = |i: usize| wires.iter().filter(|w| w.to == i).min_by_key(|w| (depth[i] - depth[w.from], w.into, w.out, w.from));
+    let lead_out = |i: usize| wires.iter().filter(|w| w.from == i).min_by_key(|w| (w.out, depth[w.to] - depth[i], w.into, w.to));
+    // The row a member wants, then what orders two members that want one row: the port's own.
+    type Want = Option<(i64, i64, i64)>;
+    let hang = |i: usize, row: &[i64]| -> Want { lead_in(i).map(|w| (row[w.from] + w.out - w.into, row[w.from], w.out)) };
+    let reach = |i: usize, row: &[i64]| -> Want { lead_out(i).map(|w| (row[w.to] + w.into - w.out, row[w.to], w.into)) };
+    let stack = |column: &[usize], want: &dyn Fn(usize, &[i64]) -> Want, row: &mut [i64]| {
+        let mut order: Vec<(Want, usize)> = column.iter().map(|&i| (want(i, row), i)).collect();
+        order.sort_by_key(|&(w, i)| (w.is_none(), w, i));
+        let mut cursor = i64::MIN;
+        for (w, i) in order {
+            row[i] = w.map_or(0, |w| w.0).max(cursor);
             cursor = row[i] + sizes[i].1 + GAP;
         }
-        x += members.iter().map(|&i| sizes[i].0).max().unwrap_or(0) + GAP;
+    };
+    // The sources stack in member order and the flow hangs from them; then each source moves to
+    // where its own lead cable runs straight, and the flow hangs from them once more.
+    let mut row = vec![0i64; n];
+    if let Some(sources) = columns.first() {
+        stack(sources, &|_, _| None, &mut row);
+        for pass in 0..2 {
+            for column in &columns[1..] {
+                stack(column, &hang, &mut row);
+            }
+            if pass == 0 {
+                stack(sources, &reach, &mut row);
+            }
+        }
+    }
+    let first = row.iter().copied().min().unwrap_or(0);
+    let mut out = vec![(0, 0); n];
+    let mut x = 0i64;
+    for column in &columns {
+        for &i in column {
+            out[i] = (x, row[i] - first);
+        }
+        x += column.iter().map(|&i| sizes[i].0).max().unwrap_or(0) + GAP;
     }
     out
 }
@@ -231,16 +276,28 @@ fn components(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
     groups
 }
 
+/// The member of `scope` that a link's end lands on, and the slot it wears there: its own, or
+/// the port of the sub-patch that holds it.
+fn end_in(g: &Graph, scope: Option<Uid>, node: Uid, slot: &str) -> Option<(Uid, String)> {
+    let member = g.member_in(scope, node)?;
+    Some((member, if member == node { slot.to_string() } else { node.to_hex() }))
+}
+
 /// Every member of `scope` moved into dataflow layers: `(uid, pos)` for each, in member order.
 /// Each group of wired members is laid out on its own and the groups stack top to bottom, so
 /// two flows never share a column. Only links join a group; a param's expression does not.
 pub fn arrange_scope(g: &Graph, scope: Option<Uid>) -> Vec<(Uid, [f64; 2])> {
-    let members: Vec<Uid> = g.all_uids().into_iter().filter(|u| g.scope_of(*u) == scope).collect();
+    let members: Vec<Uid> = g.scope_members(scope);
     let index: HashMap<Uid, usize> = members.iter().enumerate().map(|(i, u)| (*u, i)).collect();
     let mut succ = vec![Vec::new(); members.len()];
+    let mut wires = Vec::new();
     for l in g.links_view() {
-        let (Some(a), Some(b)) = (member_in(g, scope, l.node_out), member_in(g, scope, l.node_in)) else { continue };
-        if a != b && !succ[index[&a]].contains(&index[&b]) {
+        let (Some((a, out)), Some((b, into))) = (end_in(g, scope, l.node_out, l.slot_out), end_in(g, scope, l.node_in, l.slot_in)) else { continue };
+        if a == b {
+            continue;
+        }
+        wires.push(Wire { from: index[&a], out: port_row(g, a, &out, Dir::Out), to: index[&b], into: port_row(g, b, &into, Dir::In) });
+        if !succ[index[&a]].contains(&index[&b]) {
             succ[index[&a]].push(index[&b]);
         }
     }
@@ -252,7 +309,13 @@ pub fn arrange_scope(g: &Graph, scope: Option<Uid>) -> Vec<(Uid, [f64; 2])> {
         let local_succ = |k: usize| succ[group[k]].iter().map(|j| local[j]).collect();
         let preds = forward_edges(group.len(), &local_succ);
         let local_sizes: Vec<(i64, i64)> = group.iter().map(|&i| sizes[i]).collect();
-        let cells = layer(&local_sizes, &preds);
+        // A back edge of a cycle hangs nothing: its wires are left out as the edge is.
+        let forward: Vec<Wire> = wires
+            .iter()
+            .filter_map(|w| Some(Wire { from: *local.get(&w.from)?, to: *local.get(&w.to)?, ..*w }))
+            .filter(|w| preds[w.to].contains(&w.from))
+            .collect();
+        let cells = layer(&local_sizes, &preds, &forward);
         for (k, &(x, y)) in cells.iter().enumerate() {
             out[group[k]] = px(x, top + y);
         }
@@ -299,10 +362,6 @@ pub fn arrange_machine(m: &Machine) -> Machine {
         }
     }
     let (w, h) = state_size();
-    if n == 1 {
-        next.states[names[0]].pos = px(0, 0);
-        return next;
-    }
     // The smallest ring, grown a cell at a time, on which no two cards meet.
     let ring = |rx: f64| -> Vec<(i64, i64)> {
         let ry = rx * 0.72;

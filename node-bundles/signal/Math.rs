@@ -3,7 +3,7 @@
 //! Shape and meta are untouched.
 
 use goofi_core::{Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 /// Bring `v` inside `[lo, hi]` the way `bound` says, or leave it where it is.
 fn bind(v: f32, lo: f32, hi: f32, bound: &str) -> f32 {
@@ -56,102 +56,53 @@ impl Node for Math {
         let (lo, hi) = if to_low <= to_high { (to_low, to_high) } else { (to_high, to_low) };
 
         let mut buf = Vec::with_capacity(a.as_bytes().len());
-        for x in a.as_bytes().chunks_exact(4) {
-            let v = f32::from_le_bytes(x.try_into().expect("four bytes"));
+        for v in a.values() {
             let v = (v + pre) * mul + post;
             let v = to_low + (v - from_low) * scale;
             buf.extend_from_slice(&bind(v, lo, hi, bound).to_le_bytes());
         }
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "math",
-        name: "pre_add",
-        spec: ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Added to every value before the multiply, which is how you centre a signal."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("math", "pre_add", ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "math",
-        name: "multiply",
-        spec: ParamSpec::Num { default: &[1.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Scales every value; a negative number turns the signal upside down."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("math", "multiply", ParamSpec::Num { default: &[1.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "math",
-        name: "post_add",
-        spec: ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Added to every value after the multiply, which is how you set a baseline."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("math", "post_add", ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "range",
-        name: "from_low",
-        spec: ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The bottom of the range the values are expected to arrive in."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("range", "from_low", ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "range",
-        name: "from_high",
-        spec: ParamSpec::Num { default: &[1.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The top of the range the values are expected to arrive in."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("range", "from_high", ParamSpec::Num { default: &[1.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "range",
-        name: "to_low",
-        spec: ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The bottom of the range they are mapped onto."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("range", "to_low", ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "range",
-        name: "to_high",
-        spec: ParamSpec::Num { default: &[1.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The top of the range they are mapped onto."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("range", "to_high", ParamSpec::Num { default: &[1.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "range",
-        name: "bound",
-        spec: ParamSpec::Str { default: "none", options: &["none", "clamp", "wrap", "fold"], refresh: false },
-        expression: None,
         doc: Some(
             "What happens to a value outside the target range. `clamp` holds it at the edge; \
              `wrap` carries it round to the other end; `fold` halves or doubles it until it lands \
              inside, which is how a spectral peak becomes an audible pitch or an LFO rate. `fold` \
              needs a positive range, and one narrower than an octave cannot hold every value.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("range", "bound", ParamSpec::Str { default: "none", options: &["none", "clamp", "wrap", "fold"], refresh: false })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -173,4 +124,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Math, MANIFEST);
+goofi_sdk::signal::export!(Math, MANIFEST);

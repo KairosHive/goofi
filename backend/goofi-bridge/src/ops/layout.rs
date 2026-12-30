@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use super::{op, EffectOp, PanelType, ReadOp, WriteOp};
 use crate::{inspect, vocab, AppState, Caller, Txn};
-use goofi_graph::machine::Machine;
+use goofi_graph::layout::Side;
 use goofi_graph::{Graph, Uid};
 
 /// What a panel is born over, made in the same step: a control panel's own group, or the
@@ -22,7 +22,8 @@ op!(Inspect, "layout inspect", 1, InspectArgs {
 
 op!(PanelAdd, "layout panel add", 0, PanelAddArgs {
     pub beside: Option<String>,
-    pub side: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub side: Option<Side>,
     pub ratio: Option<f64>,
     pub name: Option<String>,
     pub index: Option<i64>,
@@ -42,7 +43,8 @@ op!(PanelEdit, "layout panel edit", 1, PanelEditArgs {
 op!(Move, "layout move", 1, MoveArgs {
     pub entry: String,
     pub beside: Option<String>,
-    pub side: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub side: Option<Side>,
     pub ratio: Option<f64>,
     #[serde(rename = "in")]
     pub within: Option<String>,
@@ -80,7 +82,7 @@ op!(ViewpointEdit, "layout viewpoint edit", 0, ViewpointEditArgs {
 
 /// Land a layout planner's arrangement, and answer with it drawn as `layout inspect` draws it.
 fn apply_layout(tx: &mut Txn, next: goofi_graph::layout::Layout) -> Result<Value, String> {
-    tx.g.arrangement_mut().apply(next);
+    *tx.g.arrangement_mut() = next;
     Ok(json!({ "text": inspect::layout_tree(&tx.g, None) }))
 }
 
@@ -88,16 +90,6 @@ fn apply_layout(tx: &mut Txn, next: goofi_graph::layout::Layout) -> Result<Value
 fn apply_writes(tx: &mut Txn, writes: &[goofi_graph::layout::Write]) -> Result<Value, String> {
     tx.g.arrangement_mut().set_contents(writes);
     Ok(json!({ "text": inspect::layout_tree(&tx.g, None) }))
-}
-
-/// Which side of a target a newcomer lands on. ONE argument, because an axis and a half are two
-/// halves of one answer; absent defaults right, and a word that is not a side is refused.
-fn parse_side(side: Option<&str>) -> Result<goofi_graph::layout::Side, String> {
-    match side {
-        None => Ok(goofi_graph::layout::Side::Right),
-        Some(v) => goofi_graph::layout::Side::parse(v)
-            .ok_or_else(|| format!("side is `left`, `right`, `top` or `bottom`, not {v}")),
-    }
 }
 
 /// Is `node` something a panel could bind to? A UID, and only a uid: a display name stops resolving
@@ -122,7 +114,7 @@ impl WriteOp for PanelAdd {
         match a.beside.as_deref() {
             // Beside a target, dividing it — the drop on a panel's edge.
             Some(target) => {
-                let side = parse_side(a.side.as_deref())?;
+                let side = a.side.unwrap_or(Side::Right);
                 let (plan, fresh) = tx.g.arrangement().split_panel(target, side, ratio)?;
                 let text = apply_layout(tx, plan)?;
                 let tab = tx.g.arrangement().tab_of(&fresh).unwrap_or_default();
@@ -150,12 +142,11 @@ impl WriteOp for PanelAdd {
 impl WriteOp for PanelEdit {
     fn run(tx: &mut Txn, a: PanelEditArgs) -> Result<Value, String> {
         let ty = a.ty.map(|t| t.0);
-        let panel_state = a.state.filter(|v| !v.is_null());
-        if ty.is_none() && panel_state.is_none() {
+        if ty.is_none() && a.state.is_none() {
             return Err("give a type, a state, or both".into());
         }
         // A panel bound to a node that is not there renders empty and explains nothing.
-        let named = panel_state
+        let named = a.state
             .as_ref()
             .and_then(|s| s.get("node"))
             .and_then(|v| v.as_str())
@@ -172,19 +163,23 @@ impl WriteOp for PanelEdit {
                 tx.g.arrangement().panel_state(&a.panel).and_then(|s| s.get("node")).and_then(|v| v.as_str())
             })
             .and_then(Uid::from_hex);
-        vocab::check_panel(&tx.state.plugins, &tx.g, ty.as_deref(), panel_state.as_ref(), bound)?;
+        vocab::check_panel(&tx.state.plugins, &tx.g, ty.as_deref(), a.state.as_ref(), bound)?;
         // A panel over one of many instances is born over one, in the step that makes it, so no
         // panel ever waits on a name and no client has to mint one — which would fight undo.
-        let named = |key: &str| panel_state.as_ref().and_then(|s| s.get(key)).is_some();
+        let named = |key: &str| a.state.as_ref().and_then(|s| s.get(key)).is_some();
         // What the panel is born over, made in this same step.
         let mut born: Option<Born> = None;
         let instance: Option<(&str, String)> = match ty.as_deref() {
-            // A control panel: a group of its own, `control0`, `control1`, … recorded with it.
-            Some("control") if !named("group") => {
-                let fresh = goofi_core::fresh_name("control", 0, |c| tx.g.group_taken(c));
-                born = Some(Born::Group(fresh.clone()));
-                Some(("group", fresh))
-            }
+            // A control panel: the first group the patch has for one, or a fresh `control0`
+            // recorded with it.
+            Some("control") if !named("group") => Some(("group", match tx.g.first_control_group() {
+                Some(first) => first,
+                None => {
+                    let fresh = goofi_core::fresh_name("control", 0, |c| tx.g.group_taken(c));
+                    born = Some(Born::Group(fresh.clone()));
+                    fresh
+                }
+            })),
             // A machine panel: the first machine the patch has, or a fresh empty one.
             Some("machine") if !named("machine") => Some(("machine", match tx.g.machines().keys().next() {
                 Some(first) => first.clone(),
@@ -198,17 +193,18 @@ impl WriteOp for PanelEdit {
         };
         let panel_state = match instance {
             Some((key, value)) => {
-                let mut s = panel_state.and_then(|s| s.as_object().cloned()).unwrap_or_default();
+                let mut s = a.state.and_then(|s| s.as_object().cloned()).unwrap_or_default();
                 s.insert(key.into(), json!(value));
                 Some(Value::Object(s))
             }
-            None => panel_state,
+            None => a.state,
         };
         let writes = tx.g.arrangement().set_panel(&a.panel, ty.as_deref(), panel_state)?;
         match born {
-            Some(Born::Group(group)) => tx.g.add_variable_group(&group, None)?,
+            Some(Born::Group(group)) => tx.g.add_variable_group(&group)?,
             Some(Born::Machine(id)) => {
-                tx.g.set_machine(&id, Some(Machine { name: "machine0".into(), ..Machine::default() }))?;
+                let born = super::machine::fresh(&mut tx.g, None);
+                tx.g.set_machine(&id, Some(born))?;
             }
             None => {}
         }
@@ -237,7 +233,7 @@ impl WriteOp for Move {
             (Some(_), Some(_)) => return Err("`--beside` and `--in` are two destinations — give one".into()),
             // Beside a target, dividing it; the side defaults right, as a birth's does.
             (Some(target), None) => {
-                let side = parse_side(a.side.as_deref())?;
+                let side = a.side.unwrap_or(Side::Right);
                 (tx.g.arrangement().insert_at_panel(&entry, target, side, ratio)?, entry.clone())
             }
             // Inside a split, at an index — the drop into a container that exists.
@@ -277,14 +273,11 @@ impl WriteOp for Remove {
 }
 
 impl WriteOp for TabEdit {
+    const LABEL: &str = "Rename tab to {name}";
     /// Relabel a TAB — refused for any other kind of id, because an `edit` op edits ONE kind.
     fn run(tx: &mut Txn, a: TabEditArgs) -> Result<Value, String> {
         let writes = tx.g.arrangement().rename_tab(&a.tab, &a.name)?;
         apply_writes(tx, &writes)
-    }
-
-    fn label(a: &TabEditArgs, _: &Value) -> String {
-        format!("Rename tab to {}", a.name)
     }
 }
 
@@ -302,7 +295,7 @@ impl EffectOp for ViewpointEdit {
         state.graph.lock().set_viewpoint(a.value);
         // No projection: the viewpoint is the manifest's alone. The pulse is for the autosave,
         // which takes the new viewpoint on its next tick of an already dirty patch.
-        state.changed.notify();
+        state.changed.ring(0);
         Ok(json!({ "ok": true }))
     }
 }

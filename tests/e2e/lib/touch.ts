@@ -79,9 +79,8 @@ export async function pinch(
 
 /**
  * A point where the flow pane really is the topmost element AND no node card is within a tap target
- * of it. One backend serves this whole worker, so the patch may carry nodes left by an earlier
- * spec — a hardcoded centre point could land on a node card (which must NOT arm the long-press
- * door) and green a test for the wrong reason.
+ * of it. The spec puts its own nodes on the canvas, so a hardcoded centre point could land on a
+ * node card (which must NOT arm the long-press door) and green a test for the wrong reason.
  *
  * `elementFromPoint` answers "is this bare canvas" exactly. A TOUCH does not ask it that way:
  * Chromium applies **touch adjustment**, snapping a tap within roughly a finger's radius onto a
@@ -91,33 +90,26 @@ export async function pinch(
  * a full `--hit` as well as being provably bare.
  */
 export async function emptySpot(page: Page): Promise<TouchPoint> {
-	const spot = await bareSpot(page, [0.25, 0.35, 0.45, 0.55, 0.65, 0.75]);
+	const spot = await page.locator('.svelte-flow__pane').first().evaluate((pane): TouchPoint | null => {
+		const hit = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--hit'));
+		const cards = [...document.querySelectorAll('.svelte-flow__node')].map((n) =>
+			n.getBoundingClientRect()
+		);
+		const clear = (x: number, y: number): boolean =>
+			cards.every(
+				(c) => x < c.left - hit || x > c.right + hit || y < c.top - hit || y > c.bottom + hit
+			);
+		const r = pane.getBoundingClientRect();
+		// Rows of the pane's height in order, each scanned left to right: the first bare, card-clear point.
+		for (const fy of [0.25, 0.35, 0.45, 0.55, 0.65, 0.75]) {
+			for (let fx = 0.2; fx <= 0.8; fx += 0.1) {
+				const x = Math.round(r.left + r.width * fx);
+				const y = Math.round(r.top + r.height * fy);
+				if (document.elementFromPoint(x, y) === pane && clear(x, y)) return { x, y };
+			}
+		}
+		return null;
+	});
 	expect(spot, 'the canvas has some empty space to press on').not.toBeNull();
 	return spot!;
-}
-
-/** Scan `fys` (fractions of the pane's height, in order) for the first bare, card-clear point. */
-async function bareSpot(page: Page, fys: number[]): Promise<TouchPoint | null> {
-	return page.locator('.svelte-flow__pane').first().evaluate(
-		(pane, fys) => {
-			const hit = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--hit'));
-			const cards = [...document.querySelectorAll('.svelte-flow__node')].map((n) =>
-				n.getBoundingClientRect()
-			);
-			const clear = (x: number, y: number): boolean =>
-				cards.every(
-					(c) => x < c.left - hit || x > c.right + hit || y < c.top - hit || y > c.bottom + hit
-				);
-			const r = pane.getBoundingClientRect();
-			for (const fy of fys) {
-				for (let fx = 0.2; fx <= 0.8; fx += 0.1) {
-					const x = Math.round(r.left + r.width * fx);
-					const y = Math.round(r.top + r.height * fy);
-					if (document.elementFromPoint(x, y) === pane && clear(x, y)) return { x, y };
-				}
-			}
-			return null;
-		},
-		fys
-	);
 }

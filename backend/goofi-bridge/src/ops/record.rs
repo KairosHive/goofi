@@ -8,7 +8,7 @@ use goofi_graph::{Graph, Uid};
 
 op!(Status, "record status", 0, NoArgs,
     "Whether a recording runs, where it writes, and every armed stream's health: frames written, frames dropped, and how full its buffer is. The one read a panel, an agent and a test all use.",
-    "{running: bool, folder: string | null, elapsed: number | null, streams: [{node, slot, engine, file, frames, dropped, fill}], error: null} — `error` is what the `record_changed` event puts a failed finalize in; a status read always answers null");
+    "{running: bool, folder: string | null, elapsed: number | null, streams: [{uid, slot, engine, file, frames, dropped, fill}], error: null} — `error` is what the `record_changed` event puts a failed finalize in; a status read always answers null");
 
 op!(Arm, "record arm", 1, ArmArgs {
     pub output: Endpoint,
@@ -44,7 +44,7 @@ op!(Stop, "record stop", 0, NoArgs,
 /// The recorder's name for one armed output slot: the node's identity, plus the engine behind it.
 pub(crate) fn stream_id(g: &Graph, uid: Uid, slot: &str) -> goofi_record::StreamId {
     let engine = g.node_type(uid).and_then(|ty| g.type_engine(&ty)).unwrap_or("signal");
-    goofi_record::StreamId { uid, node: crate::named(g, uid), slot: slot.to_string(), engine }
+    goofi_record::StreamId { uid, slot: slot.to_string(), engine }
 }
 
 /// The slot half of an endpoint, for a label: the node is where the user is looking already.
@@ -138,15 +138,28 @@ impl EffectOp for Start {
         // A recording is many streams across three engines, so a missing video encoder costs the
         // graphics stream alone — unless every armed stream is one, which would record nothing.
         if armed.iter().all(|u| stream_id(&g, *u, "").engine == "graphics") {
-            state.recorder.can_encode()?;
+            state.recorder.encoders().probe()?;
         }
         let root = record_arg(&g, a.root.as_deref(), "root")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(goofi_supervisor::layout::recordings);
         let name = record_arg(&g, a.name.as_deref(), "name").unwrap_or_default();
         let patch = state.save_path().map(std::path::PathBuf::from);
+        // Every armed picture, at the size the settled graph gives it and the quality it is armed at.
+        let mut g = g;
+        let mut pictures = Vec::new();
+        for uid in &armed {
+            let qualities: Vec<_> = g.recorded(*uid).unwrap_or(&[]).iter().map(|output| output.quality).collect();
+            if let Some((size, fps)) = crate::try_graphics_engine(&mut g).and_then(|graphics| graphics.picture(*uid)) {
+                pictures.extend(qualities.into_iter().map(|quality| (size, fps, quality)));
+            }
+        }
         // Capture preparation and the stream drain need the graph to make progress.
         drop(g);
+        // Chosen before the take begins: a trial of the encoders is no part of a take.
+        for (size, fps, quality) in pictures {
+            state.recorder.encoders().prepare(size, fps, quality);
+        }
         let folder = state
             .recorder
             .start(&root, &name, patch.as_deref(), a.annotations.as_ref())

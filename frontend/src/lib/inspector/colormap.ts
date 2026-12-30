@@ -2,6 +2,7 @@
  * `colour` and the `blend` to the next stop. The sampling here is the shader's, so the bar the
  * inspector draws is the map the node reads. */
 import { STOPS } from '$lib/viewers/colormaps';
+import { css } from '$lib/ui/color';
 
 export type Blend = 'linear' | 'smooth' | 'step';
 export const BLENDS: readonly Blend[] = ['linear', 'smooth', 'step'];
@@ -33,8 +34,6 @@ export function sample(stops: Stop[], t: number): number[] {
 	}
 	return stops[n - 1].colour;
 }
-
-const css = (c: number[]): string => `rgba(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)}, ${c[3]})`;
 
 /** The map as a CSS gradient, sampled finely enough that a smooth blend reads as one. */
 export function gradient(stops: Stop[], samples = 64): string {

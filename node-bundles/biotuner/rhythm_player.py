@@ -16,13 +16,12 @@ usual rate that floor is around 30ms, so a grid of 360 positions wants a slow `b
 whole.
 """
 
-import time
 
 import numpy as np
 import goofi
 
 
-class RhythmPlayer(goofi.Node):
+class RhythmPlayer(goofi.SignalNode):
     """Walk a rhythm pattern at a tempo and emit its gates.
 
     Inputs:
@@ -52,11 +51,11 @@ class RhythmPlayer(goofi.Node):
     }
 
     def setup(self):
-        self.started = time.monotonic()
+        self.started = self.now
         self.held = 0.0  # grid positions elapsed, kept across a stop so a pause does not rewind
 
     def pulse_player_restart(self):
-        self.started, self.held = time.monotonic(), 0.0
+        self.started, self.held = self.now, 0.0
 
     def process(self, input):
         p = self.params.player
@@ -69,7 +68,7 @@ class RhythmPlayer(goofi.Node):
         if steps < 1:
             raise ValueError("RhythmPlayer reads a pattern with at least one step")
 
-        now = time.monotonic()
+        now = self.now
         rate = p.bpm * p.stepsPerBeat / 60.0
         if p.running:
             self.held += (now - self.started) * rate

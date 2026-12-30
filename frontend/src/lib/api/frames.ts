@@ -42,20 +42,37 @@ const slots = new Map<string, Slot>();
 export const paints = new RateMeter();
 
 let measured = false;
+/** The longest two animation frames of a painting page stand apart; past it the page was hidden
+ * or held, and the gap is no frame of the display's. */
+const UNPAINTED_MS = 100;
 /** Count animation frames for half a second and declare the display's rate to every socket, so
- * the manager serves no faster than this page can paint. */
+ * the manager serves no faster than this page can paint. A stretch the page painted nothing in
+ * starts the count over: counted in, it would declare a rate of next to nothing, once and for all. */
 function measureDisplayRate(): void {
 	if (measured || typeof requestAnimationFrame !== 'function') return;
 	measured = true;
 	let start = -1;
+	let last = -1;
 	let frames = 0;
 	const step = (t: number): void => {
-		if (start < 0) start = t;
-		else frames++;
+		if (start < 0 || t - last > UNPAINTED_MS) {
+			start = t;
+			frames = 0;
+		} else frames++;
+		last = t;
 		if (t - start >= 500) post({ op: 'rate', fps: Math.round((frames * 1000) / (t - start)) });
 		else requestAnimationFrame(step);
 	};
 	requestAnimationFrame(step);
+}
+
+let watching = false;
+/** Tell the worker when the page goes out of sight and comes back. */
+function watchVisibility(): void {
+	if (watching || typeof document === 'undefined') return;
+	watching = true;
+	document.addEventListener('visibilitychange', () => post({ op: 'hidden', hidden: document.hidden }));
+	if (document.hidden) post({ op: 'hidden', hidden: true });
 }
 
 /** Bring the backend in line with the registry for one stream, read once the tick has SETTLED. */
@@ -68,7 +85,6 @@ function reconcile(node: string, slot: string, k: string, s: Slot): void {
 	const { specs, frames } = demand(s);
 	const want = JSON.stringify({ specs, frames });
 	if (want === s.synced) return;
-	if (s.synced === null) post({ op: 'sub', node, slot, frames });
 	post({ op: 'spec', node, slot, specs, frames });
 	s.synced = want;
 }
@@ -146,6 +162,7 @@ export function bindViewer(
 	cb: FrameCallback | null
 ): () => void {
 	measureDisplayRate();
+	watchVisibility();
 	const k = streamKey(node, slot);
 	const s = ensureSlot(k);
 	const bound = { cb, specs };
@@ -213,11 +230,6 @@ export function arrivalRate(node: string, slot: string): number | null {
 	if (!s) return null;
 	s.arrivals.tick();
 	return s.arrivals.rate;
-}
-
-/** The latest frame for a (node, slot), or null when no reader on this thread holds one. */
-export function latestFrame(node: string, slot: string): DataFrame | null {
-	return slots.get(streamKey(node, slot))?.current ?? null;
 }
 
 /** What the latest frame said of itself: the frame a reader here was given, else the head the

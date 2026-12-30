@@ -21,13 +21,6 @@ impl From<String> for Refusal {
     }
 }
 
-/// The compact line: what a transport with no style of its own says.
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.render(&Style::COMPACT))
-    }
-}
-
 impl Refusal {
     fn teaching(why: String, help: Value) -> Refusal {
         Refusal { why, help: Some(help) }
@@ -164,7 +157,8 @@ fn usage_words(name: &str, spelled: &[String]) -> String {
 
 /// An op's usage line for a person, wrapped: the name painted as a title, its arguments after it.
 fn usage_lines(name: &str, args: &[String], style: &Style) -> String {
-    let lines = text::wrap(&format!("{name} {}", args.join(" ")), style.width);
+    // The name wraps as one word, so the first line holds all of it however narrow the width.
+    let lines = text::wrap(&format!("{} {}", name.replace(' ', "_"), args.join(" ")), style.width);
     lines
         .iter()
         .enumerate()
@@ -365,11 +359,7 @@ fn key_value(_: usize, column: usize) -> Option<Role> {
 
 /// Whether a value fits on one line: a scalar, or a RECORD — an object with no container in it.
 fn flat(v: &Value) -> bool {
-    match v {
-        Value::Array(_) => false,
-        Value::Object(m) => m.values().all(|x| !matches!(x, Value::Array(_) | Value::Object(_))),
-        _ => true,
-    }
+    !v.is_array() && cellable(v)
 }
 
 /// JSON as a caller reads it, with ONE departure from a plain pretty print: a list of flat
@@ -546,10 +536,7 @@ fn strings(v: &Value) -> Vec<String> {
 fn render_help(h: &Value, style: &Style) -> String {
     if let Some(op) = h.get("op") {
         let (name, args, doc, answers) = (text::cell(&op["op"]), strings(&op["args"]), text::cell(&op["doc"]), text::cell(&op["answers"]));
-        let usage = match args.is_empty() {
-            true => format!("`{name}` takes no arguments"),
-            false => format!("`{name}` takes: {}", args.join(" ")),
-        };
+        let usage = usage_words(&name, &args);
         return match style.human {
             false => format!("{usage}\n\n{doc}\n\nanswers: {answers}"),
             true => format!(
@@ -567,13 +554,7 @@ fn render_help(h: &Value, style: &Style) -> String {
         if !style.human {
             let lines: Vec<String> = ops
                 .iter()
-                .map(|o| {
-                    let args = strings(&o["args"]);
-                    match args.is_empty() {
-                        true => format!("  `{}` takes no arguments", text::cell(&o["op"])),
-                        false => format!("  `{}` takes: {}", text::cell(&o["op"]), args.join(" ")),
-                    }
-                })
+                .map(|o| format!("  {}", usage_words(&text::cell(&o["op"]), &strings(&o["args"]))))
                 .chain(doors.iter().map(|d| format!("  `{d}` — the client's own door")))
                 .collect();
             return format!("under `{}`:\n{}", text::cell(&g["word"]), lines.join("\n"));

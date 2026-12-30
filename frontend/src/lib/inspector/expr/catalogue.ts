@@ -30,12 +30,10 @@ export interface CatalogueNode {
 /** A variable, with the form its live value holds when a watcher has it; the document says nothing. */
 export type CatalogueVariable = Pick<VariableView, 'name' | 'group' | 'element'> & { form?: Form };
 
-/** A playhead as a param's `sm('name')` reads it: its machine, and the elements its group holds. */
-export interface CataloguePlayhead {
+/** A machine as a param's `sm('name')` reads it: the entries its group holds, each `<playhead>_<element>`. */
+export interface CatalogueEntries {
 	name: string;
-	machine: string;
-	/** The machine's own four, then one per attribute. */
-	fields: string[];
+	entries: string[];
 }
 
 /** A machine's own scope: what `sm('…')` may name, and what `me`, the playhead, answers. */
@@ -49,7 +47,7 @@ export interface CatalogueMachine {
 export interface ExprCatalogue {
 	nodes: CatalogueNode[];
 	variables: CatalogueVariable[];
-	playheads: CataloguePlayhead[];
+	machines: CatalogueEntries[];
 	/** The editing node's own display name — what `me` reads. */
 	self?: string;
 	/** Set for a machine's expression, where `me` is the playhead and `sm()` a state or a playhead. */
@@ -88,10 +86,9 @@ export function liveCatalogue(g: GraphStore = graph()): ExprCatalogue {
 			const frame = variableFrame(v.name);
 			return { name: v.name, group: v.group, element: v.element, ...(frame ? { form: formOf(frame) } : {}) };
 		}),
-		playheads: Object.entries(g.machineGroups).map(([name, machine]) => ({
-			name,
-			machine: g.machines[machine]?.name ?? machine,
-			fields: [...PLAYHEAD_FIELDS, ...Object.values(g.machines[machine]?.attributes ?? {}).map((a) => a.name)]
+		machines: Object.values(g.machines).map((m) => ({
+			name: m.name,
+			entries: Object.values(m.playheads).flatMap((p) => [...PLAYHEAD_FIELDS, ...Object.values(m.attributes).map((a) => a.name)].map((e) => `${p.name}_${e}`))
 		}))
 	};
 }

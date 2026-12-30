@@ -89,10 +89,10 @@ impl Format for Wav {
         self.bytes / (4 * self.channels as u64)
     }
 
-    /// Whether this file can still take a block of `bytes`. A full file is a new file, never a
-    /// truncated count.
-    fn room_for(&self, bytes: usize) -> bool {
-        self.bytes + bytes as u64 <= CEILING
+    /// Whether this file can still take the block. A full file is a new file, never a truncated
+    /// count.
+    fn room_for(&self, frame: &Frame) -> bool {
+        crate::stream::array(frame).map_or(true, |a| self.bytes + a.as_bytes().len() as u64 <= CEILING)
     }
 
     fn sync(&mut self) -> Result<(), String> {
@@ -100,9 +100,5 @@ impl Format for Wav {
         self.sizes()?;
         self.file.seek(SeekFrom::Start(end)).map_err(|e| e.to_string())?;
         crate::stream::sync_file(&mut self.file)
-    }
-
-    fn finish(&mut self) -> Result<(), String> {
-        self.sync()
     }
 }

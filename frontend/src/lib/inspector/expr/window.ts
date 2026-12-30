@@ -7,7 +7,7 @@ import type { Extension } from '@codemirror/state';
 import { acceptCompletion, completionStatus, currentCompletions, selectedCompletionIndex, setSelectedCompletion, type Completion } from '@codemirror/autocomplete';
 import { MARGIN, overlayViewport } from 'panelty';
 import { docSite, type GoofiCompletion } from './complete';
-import { brief, renderBuiltin, renderScope } from './doc';
+import { el, renderBuiltin, renderScope } from './doc';
 import type { ExprCatalogue } from './catalogue';
 
 /** What the keys decide about the window: Escape dismisses it until Ctrl+Space or a new focus. */
@@ -72,13 +72,6 @@ function mountStyle(): void {
 	document.head.appendChild(style);
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
-	const node = document.createElement(tag);
-	node.className = cls;
-	if (text !== undefined) node.textContent = text;
-	return node;
-}
-
 /** One option's row: its name, its line, its kind. */
 function row(o: Completion): HTMLElement {
 	const doc = (o as GoofiCompletion).doc;
@@ -86,7 +79,7 @@ function row(o: Completion): HTMLElement {
 	li.setAttribute('role', 'option');
 	li.append(
 		el('span', `gx-win-label gx-win-${o.type ?? 'name'}`, o.displayLabel ?? o.label),
-		el('span', 'gx-win-brief', doc ? brief(doc).replace(/`/g, '') : ''),
+		el('span', 'gx-win-brief', doc ? doc.replace(/`/g, '') : ''),
 		el('span', 'gx-win-detail', o.detail ?? '')
 	);
 	return li;

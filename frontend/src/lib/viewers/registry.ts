@@ -1,7 +1,7 @@
 /** The viewer kinds, one module each, and everything the app reads across them: which kind a
  * slot resolves to, its settings with their defaults, its asks, and whether a frame draws. */
 import type { ArrayData } from '$lib/codec/decode';
-import type { Surface } from 'plotluck';
+import type { Surface } from '$lib/plotluck';
 import { DEFAULT_KIND, VIEWER_KINDS, type SlotDtype, type ViewerKind } from '$lib/api/vocab';
 import type { Drawing } from './drawing';
 import { boxAsk, type SettingsMap, type ViewSpec, type ViewerModule } from './module';
@@ -53,10 +53,8 @@ export function resolveSettings(kind: ViewerKind, overrides: SettingsMap | undef
 	return { ...out, ...(overrides ?? {}) };
 }
 
-/** Whether an array of the given shape can be drawn by `kind` under `settings`; a non-array
- * frame always can. */
-export function isRenderable(kind: ViewerKind, spec: ArrayData | null, settings: SettingsMap): boolean {
-	if (!spec) return true;
+/** Whether an array of the given shape can be drawn by `kind` under `settings`. */
+export function isRenderable(kind: ViewerKind, spec: ArrayData, settings: SettingsMap): boolean {
 	const s = spec.shape;
 	const draws = VIEWER_KINDS.find((k) => k.id === kind)?.draws;
 	if (!draws) return true;

@@ -1,0 +1,11 @@
+# A thread starts in `goofi_supervisor::worker` and nowhere else: only there does it get the goofi
+# stack and run its end hooks. `backend/goofi-tests` has its own file and is exempt.
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "use goofi_supervisor::worker::spawn" },
+    { path = "std::thread::Builder::spawn", reason = "use goofi_supervisor::worker::spawn" },
+    { path = "std::thread::scope", reason = "use goofi_supervisor::worker::scope" },
+    { path = "std::thread::Builder::spawn_scoped", reason = "use goofi_supervisor::worker::scope" },
+    { path = "tokio::runtime::Runtime::new", reason = "use goofi_supervisor::worker::runtime" },
+    { path = "tokio::runtime::Builder::new_multi_thread", reason = "use goofi_supervisor::worker::runtime" },
+    { path = "tokio::runtime::Builder::new_current_thread", reason = "use goofi_supervisor::worker::runtime_here" },
+]

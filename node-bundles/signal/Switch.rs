@@ -2,7 +2,7 @@
 //! signal chooses the route.
 
 use goofi_core::{Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Switch;
@@ -29,17 +29,11 @@ impl Node for Switch {
 }
 
 static PARAMS: &[ParamDecl] = &[ParamDecl {
-    group: "switch",
-    name: "index",
-    spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 63.0, int: true, options: &[], face: Face::Plain },
-    expression: None,
     doc: Some(
         "Which wire passes, counted in the order they were connected. In reference mode another \
          node's output chooses the route.",
     ),
-    section: 0,
-    show: &[],
-    role: None,
+    ..ParamDecl::new("switch", "index", ParamSpec::Num { default: &[0.0], min: 0.0, max: 63.0, int: true, options: &[], face: Face::Plain })
 }];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
     name: "input",
@@ -60,4 +54,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Switch, MANIFEST);
+goofi_sdk::signal::export!(Switch, MANIFEST);

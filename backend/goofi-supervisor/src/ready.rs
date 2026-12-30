@@ -27,21 +27,15 @@ struct Cell<T> {
     /// Raised once the outcome is in. An owner that asks every tick reads this and never takes
     /// the lock below while the work is still running on its thread.
     done: AtomicBool,
-    /// `None` until the work is done; a taken result leaves `Some(Taken)` behind.
-    outcome: Mutex<Outcome<T>>,
+    /// `None` until the work is done, and again once the result is taken.
+    outcome: Mutex<Option<Result<T, String>>>,
     /// What to wake once the outcome is in; each once, in the order they asked.
     wake: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
-enum Outcome<T> {
-    Pending,
-    Done(Result<T, String>),
-    Taken,
-}
-
 impl<T> Ready<T> {
     fn new() -> Ready<T> {
-        Ready(Arc::new(Cell { done: AtomicBool::new(false), outcome: Mutex::new(Outcome::Pending), wake: Mutex::new(Vec::new()) }))
+        Ready(Arc::new(Cell { done: AtomicBool::new(false), outcome: Mutex::new(None), wake: Mutex::new(Vec::new()) }))
     }
 
     /// A result that is in from the start: a build refused before it began.
@@ -52,7 +46,7 @@ impl<T> Ready<T> {
     }
 
     fn set(&self, outcome: Result<T, String>) {
-        *self.0.outcome.lock() = Outcome::Done(outcome);
+        *self.0.outcome.lock() = Some(outcome);
         self.0.done.store(true, Ordering::Release);
         for wake in std::mem::take(&mut *self.0.wake.lock()) {
             wake();
@@ -89,15 +83,7 @@ impl<T> Ready<T> {
         if !self.is_ready() {
             return None;
         }
-        let mut outcome = self.0.outcome.lock();
-        match std::mem::replace(&mut *outcome, Outcome::Taken) {
-            Outcome::Done(result) => Some(result),
-            Outcome::Pending => {
-                *outcome = Outcome::Pending;
-                None
-            }
-            Outcome::Taken => None,
-        }
+        self.0.outcome.lock().take()
     }
 }
 
@@ -107,10 +93,7 @@ impl<T: Clone> Ready<T> {
         if !self.is_ready() {
             return None;
         }
-        match &*self.0.outcome.lock() {
-            Outcome::Done(result) => Some(result.clone()),
-            Outcome::Pending | Outcome::Taken => None,
-        }
+        self.0.outcome.lock().clone()
     }
 
     /// The error, if the work failed.
@@ -118,10 +101,7 @@ impl<T: Clone> Ready<T> {
         if !self.is_ready() {
             return None;
         }
-        match &*self.0.outcome.lock() {
-            Outcome::Done(Err(why)) => Some(why.clone()),
-            _ => None,
-        }
+        self.0.outcome.lock().as_ref()?.as_ref().err().cloned()
     }
 }
 
@@ -132,10 +112,10 @@ pub fn prepare<T: Send + 'static>(name: impl Into<String>, work: impl FnOnce() -
     let ready = Ready::new();
     let filled = ready.clone();
     let name = name.into();
-    let spawned = crate::worker::thread(name.clone()).spawn(move || {
+    let spawned = crate::worker::spawn(name.clone(), move || {
         let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
             Ok(outcome) => outcome,
-            Err(payload) => Err(format!("panicked: {}", panic_message(&payload))),
+            Err(payload) => Err(format!("panicked: {}", panic_text(&*payload, "a payload that is not text"))),
         };
         filled.set(outcome);
     });
@@ -145,10 +125,11 @@ pub fn prepare<T: Send + 'static>(name: impl Into<String>, work: impl FnOnce() -
     ready
 }
 
-fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+/// What a caught panic said: the `&str` or `String` it carried, else `unsaid`.
+pub fn panic_text(payload: &(dyn std::any::Any + Send), unsaid: &str) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|s| s.to_string())
         .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a payload that is not text".to_string())
+        .unwrap_or_else(|| unsaid.to_string())
 }

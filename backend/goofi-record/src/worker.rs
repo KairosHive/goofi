@@ -2,15 +2,18 @@
 //! file a frame belongs in and closes the one it no longer fits, and reports what it holds. It
 //! waits on nothing but its queue, so a slow disk or a slow encoder costs this stream alone.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use goofi_core::record::Frame;
 use goofi_supervisor::sync::Mutex;
 use goofi_transport::Receiver;
 
-use crate::stream::{self, Kind, Stream};
-use crate::{manifest, Armed, Recorder, Take, Wake};
+use crate::stream::{Kind, Stream};
+use crate::{manifest, Armed, Recorder, Take};
+
+/// How the reason of a stream that a refused frame ended begins.
+const UNWRITTEN: &str = "the frame could not be written";
 
 /// What a worker says of its stream: the entry of the file it has open, how full its queue is,
 /// and why it could not open one.
@@ -31,7 +34,7 @@ pub(crate) struct Shared {
     /// Why the worker is to leave, once it is: after what its queue already holds.
     pub leave: Mutex<Option<String>>,
     /// The queue's event, which the worker parks on and the recorder rings.
-    pub event: Wake,
+    pub event: Arc<goofi_supervisor::timing::Event>,
 }
 
 pub(crate) struct Handle {
@@ -69,10 +72,10 @@ pub(crate) fn spawn(rec: &Arc<Recorder>, armed: Armed) -> Option<Handle> {
         leave: Mutex::new(None),
         event: receiver.event(),
     });
-    let name = format!("goofi-record {}/{}", armed.id.node, armed.id.slot);
+    let name = format!("goofi-record {}/{}", armed.node, armed.id.slot);
     let armed = Arc::new(Mutex::new(armed));
     let (weak, held, said) = (Arc::downgrade(rec), armed.clone(), shared.clone());
-    let thread = goofi_supervisor::worker::thread(name).spawn(move || run(weak, receiver, held, said)).ok()?;
+    let thread = goofi_supervisor::worker::spawn(name, move || run(weak, receiver, held, said)).ok()?;
     Some(Handle { armed, shared, thread: Some(thread) })
 }
 
@@ -89,7 +92,7 @@ fn run(rec: Weak<Recorder>, mut receiver: Receiver, armed: Arc<Mutex<Armed>>, sh
     let mut dead: Option<u64> = None;
     loop {
         let Some(rec) = rec.upgrade() else { break };
-        if rec.held() {
+        if rec.held.load(Ordering::Acquire) {
             drop(rec);
             receiver.wait();
             continue;
@@ -101,19 +104,16 @@ fn run(rec: Weak<Recorder>, mut receiver: Receiver, armed: Arc<Mutex<Armed>>, sh
         }
         // The queue is empty: what a departure or a stop waited for.
         let leaving = shared.leave.lock().clone();
-        let id = armed.lock().id.clone();
         if let Some(why) = leaving {
-            if let Some(o) = open.take() {
-                close(&rec, &shared, &id, o, &why);
-            }
+            close(&rec, &shared, &mut open, &why);
             rec.finished(&shared, u64::MAX);
             break;
         }
         if let Some(take) = rec.current() {
-            if take.stopping() {
-                if let Some(o) = open.take() {
-                    close(&rec, &shared, &id, o, "stopped");
-                }
+            if take.flushed.load(Ordering::Acquire) {
+                close(&rec, &shared, &mut open, "stopped");
+                // A frame that lands while the file closed is not a second file of this take.
+                dead = Some(take.id);
                 rec.finished(&shared, take.id);
             }
         }
@@ -126,16 +126,14 @@ fn run(rec: Weak<Recorder>, mut receiver: Receiver, armed: Arc<Mutex<Armed>>, sh
 fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Option<Open>, dead: &mut Option<u64>, frame: Frame) {
     let a = armed.lock().clone();
     let Some(take) = rec.current() else {
-        if let Some(o) = open.take() {
-            close(rec, shared, &a.id, o, "stopped");
-        }
+        close(rec, shared, open, "stopped");
         return;
     };
     if open.as_ref().is_some_and(|o| o.take.id != take.id) {
-        close(rec, shared, &a.id, open.take().expect("read above"), "stopped");
+        close(rec, shared, open, "stopped");
     }
     let meta = frame.meta();
-    let at = meta.procstart().unwrap_or_else(|| rec.time().now());
+    let at = meta.procstart().unwrap_or_else(|| rec.time.now());
     if !take.holds(a.timeline, at, meta.index()) || *dead == Some(take.id) {
         return;
     }
@@ -143,29 +141,28 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
     let kind = match Kind::of(&frame, rate, a.quality) {
         Ok(kind) => kind,
         Err(why) => {
-            if let Some(o) = open.take() {
-                close(rec, shared, &a.id, o, &format!("the frame could not be written: {why}"));
-            }
+            close(rec, shared, open, &format!("{UNWRITTEN}: {why}"));
             *dead = Some(take.id);
             return;
         }
     };
     if let Some(o) = open.as_ref() {
-        if !o.stream.takes(&kind, stream::size(&frame)) {
+        if !o.stream.takes(&kind, &frame) {
             let why = o.stream.reopened_because(&kind);
-            close(rec, shared, &a.id, open.take().expect("read above"), why);
+            close(rec, shared, open, why);
         }
     }
     if open.is_none() {
-        let t0_utc = rec.time().utc_at(at);
-        let base = format!("{}-{}__{}Z", a.id.node, a.id.slot, goofi_supervisor::timing::stamp_nanos(t0_utc));
+        let t0_utc = rec.time.utc_at(at);
+        let stem = format!("{}-{}__{}Z", a.node, a.id.slot, goofi_supervisor::timing::stamp_nanos(t0_utc));
         let encoders = rec.encoders();
-        let file = take.free_name(&base, kind.extension(&*encoders));
+        let file = take.free_name(&stem, kind.extension(&*encoders));
         let channels = meta.channels().dims().next().map(|(_, c)| c.len());
-        match Stream::create(&*encoders, &take.folder, file.clone(), kind.clone(), meta.sfreq(), a.timeline, channels, at, t0_utc) {
+        let base = manifest::Entry::base(&a, &file, &kind, meta.sfreq(), channels, at, t0_utc);
+        match Stream::create(&*encoders, &take.folder, kind, base.clone()) {
             Ok(stream) => {
                 let mut live = shared.live.lock();
-                live.entry = Some(stream.entry(&a.id, None, None));
+                live.entry = Some(stream.entry(None, None));
                 live.take = take.id;
                 live.error = None;
                 drop(live);
@@ -175,7 +172,6 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
             // A stream that could not open is an ENTRY, not an absence: a recording says what it
             // was asked for and did not get, or nobody reading it later can tell.
             Err(why) => {
-                let base = manifest::Entry::base(&a.id, &file, &kind, meta.sfreq(), a.timeline, channels, at, t0_utc);
                 take.closed.lock().push(manifest::Entry { closed_because: Some("never opened".into()), error: Some(why.clone()), ..base });
                 shared.live.lock().error = Some(why);
                 *dead = Some(take.id);
@@ -195,23 +191,26 @@ fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Opti
             rec.note(&take);
         }
         Err(why) => {
-            close(rec, shared, &a.id, open.take().expect("read above"), &format!("the frame could not be written: {why}"));
+            close(rec, shared, open, &format!("{UNWRITTEN}: {why}"));
             *dead = Some(take.id);
         }
     }
 }
 
 /// Finish the file — an encoder is waited for here, on this stream's own thread — and file its
-/// entry in the take it was opened in, which may be one that already stopped.
-fn close(rec: &Recorder, shared: &Shared, id: &crate::StreamId, mut open: Open, why: &str) {
+/// entry in the take it was opened in, which may be one that already stopped. Nothing open is
+/// nothing to close.
+fn close(rec: &Recorder, shared: &Shared, open: &mut Option<Open>, why: &str) {
+    let Some(mut open) = open.take() else { return };
     let error = open.stream.finish().err();
-    let entry = open.stream.entry(id, Some(why.to_string()), error);
+    let entry = open.stream.entry(Some(why.to_string()), error);
     // Filed and let go in one step: a status that no longer lists the stream is one whose entry
-    // the manifest already has.
+    // the manifest already has. A stream a refused frame ended stays listed, by its error.
     {
         let mut live = shared.live.lock();
         open.take.closed.lock().push(entry);
         live.entry = None;
+        live.error = why.starts_with(UNWRITTEN).then(|| why.to_string());
     }
     let _ = rec.publish(&open.take);
 }

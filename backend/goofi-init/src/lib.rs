@@ -10,8 +10,8 @@ use std::time::Duration;
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::progress;
 
-pub mod demo;
 pub mod python;
+pub mod screen;
 use python::{answers, query, run, uv};
 
 /// The repo root. Nothing is resolved, so a checkout reached through a symlink stays spelled the
@@ -19,11 +19,6 @@ use python::{answers, query, run, uv};
 pub fn repo_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest.ancestors().nth(2).unwrap_or(manifest).to_path_buf()
-}
-
-/// The generated cargo config. Machine-specific and gitignored.
-fn config_path(root: &Path) -> PathBuf {
-    root.join(".cargo").join("config.toml")
 }
 
 /// The interpreter this build links against, as cargo resolved it — `None` until [`init`] has run.
@@ -37,9 +32,8 @@ pub const RUN_ME: &str = "run `cargo run -p goofi-init` first — it provisions 
                           interpreters in goofi's runtime and the frontend's dependencies \
                           (needs `uv` and `npm` on PATH)";
 
-/// Provision everything, from nothing, idempotently. For a demo, the bundles `demo.toml`
-/// withholds are left out: none of their packages is installed.
-pub fn init(root: &Path, demo: bool) -> Result<(), String> {
+/// Provision everything, from nothing, idempotently.
+pub fn init(root: &Path) -> Result<(), String> {
     let runtime = layout::runtime();
     progress::report("Checking the tools goofi builds with");
     require_uv(&runtime)?;
@@ -61,8 +55,7 @@ pub fn init(root: &Path, demo: bool) -> Result<(), String> {
 
     // The bundles' packages every time, never gated on presence: a bundle added since the last
     // run names new ones, and uv answers a satisfied list in milliseconds.
-    let withheld = |dir: &PathBuf| demo && dir.file_name().is_some_and(|name| demo::demo().bundle(&name.to_string_lossy()));
-    let dirs: Vec<PathBuf> = bundle_dirs(root).into_iter().filter(|dir| !withheld(dir)).collect();
+    let dirs = bundle_dirs(root);
     let (shared, gil_only) = python::requirement_sets(&dirs);
     for (label, py, reqs) in [("ft", &ft, &shared), ("gil", &gil, &gil_only)] {
         if !python::has_goofi(py) {
@@ -81,7 +74,14 @@ pub fn init(root: &Path, demo: bool) -> Result<(), String> {
         progress::report("Installing the frontend's dependencies");
         run(layout::command(Tool::Npm).args(["install", "--no-fund", "--no-audit"]).current_dir(&frontend), "install the frontend's dependencies")?;
     }
-    let (entries, bytes) = sweep_target(&root.join("target"), STALE_AFTER);
+    let build = runtime.build();
+    let swept = [
+        sweep_target(&root.join("target"), STALE_AFTER),
+        sweep_target(&build.join("target"), STALE_AFTER),
+        sweep_entries(&build.join("out"), STALE_AFTER),
+        sweep_entries(&build.join("crates"), STALE_AFTER),
+    ];
+    let (entries, bytes) = swept.iter().fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb));
     if entries > 0 {
         progress::note(format!("removed {entries} build artifacts untouched for {} days ({} MB)", STALE_AFTER.as_secs() / 86_400, bytes >> 20));
     }
@@ -97,25 +97,30 @@ pub const STALE_AFTER: Duration = Duration::from_secs(3 * 86_400);
 /// this takes and it still needs. Answers how many entries went and how many bytes with them.
 pub fn sweep_target(target: &Path, stale: Duration) -> (usize, u64) {
     let Ok(profiles) = std::fs::read_dir(target) else { return (0, 0) };
+    let kinds = profiles.flatten().filter(|p| p.path().is_dir()).flat_map(|profile| {
+        ["incremental", "deps", "build", ".fingerprint"].map(|kind| sweep_entries(&profile.path().join(kind), stale))
+    });
+    kinds.fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
+}
+
+/// Remove every entry of `dir` untouched for `stale`: a node build's `out/<key>` and `crates/<key>`
+/// are never reused once its source or the SDK moves on. Answers entries and bytes removed.
+pub fn sweep_entries(dir: &Path, stale: Duration) -> (usize, u64) {
+    let Ok(artifacts) = std::fs::read_dir(dir) else { return (0, 0) };
     let now = std::time::SystemTime::now();
     let (mut entries, mut bytes) = (0, 0);
-    for profile in profiles.flatten().filter(|p| p.path().is_dir()) {
-        for kind in ["incremental", "deps", "build", ".fingerprint"] {
-            let Ok(artifacts) = std::fs::read_dir(profile.path().join(kind)) else { continue };
-            for artifact in artifacts.flatten() {
-                let path = artifact.path();
-                let touched = artifact.metadata().and_then(|m| m.modified()).ok();
-                let old = touched.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > stale);
-                if !old {
-                    continue;
-                }
-                let size = size_of(&path);
-                let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-                if removed.is_ok() {
-                    entries += 1;
-                    bytes += size;
-                }
-            }
+    for artifact in artifacts.flatten() {
+        let path = artifact.path();
+        let touched = artifact.metadata().and_then(|m| m.modified()).ok();
+        let old = touched.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age > stale);
+        if !old {
+            continue;
+        }
+        let size = size_of(&path);
+        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        if removed.is_ok() {
+            entries += 1;
+            bytes += size;
         }
     }
     (entries, bytes)
@@ -206,7 +211,7 @@ fn require_uv(runtime: &layout::Runtime) -> Result<(), String> {
 /// the lock, by content. A wheel built from these bytes is this wheel, whenever it was built.
 fn wheel_key(root: &Path) -> String {
     let mut sources: Vec<PathBuf> = [
-        "backend/signal/goofi-pymod",
+        "backend/goofi-pymod",
         "backend/goofi-supervisor",
         "backend/goofi-core",
         "backend/goofi-codec",
@@ -231,16 +236,8 @@ fn ensure_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) 
         progress::note(format!("the goofi wheel for {label} is built from these sources already"));
         return Ok(out);
     }
-    build_wheel(root, runtime, label, py)?;
-    std::fs::write(&stamp, key).map_err(|e| format!("{}: {e}", stamp.display()))?;
-    Ok(out)
-}
-
-/// Build the wheel for THIS interpreter into a directory of its own, emptied first, so the wheel
-/// just built is the only file in it. Answers that directory.
-fn build_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) -> Result<PathBuf, String> {
     progress::report(format!("Building the goofi wheel for {label}"));
-    let out = root.join("target").join("wheels").join(label);
+    // Emptied first, so the wheel just built is the only file in it.
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| format!("wheel output directory: {e}"))?;
     run(
@@ -249,12 +246,13 @@ fn build_wheel(root: &Path, runtime: &layout::Runtime, label: &str, py: &Path) -
             .arg("-o")
             .arg(&out)
             .arg("-m")
-            .arg(root.join("backend").join("signal").join("goofi-pymod").join("Cargo.toml"))
+            .arg(root.join("backend").join("goofi-pymod").join("Cargo.toml"))
             // Run from OUTSIDE the repo, or maturin's nested cargo picks `.cargo/config.toml` up
             // and builds against the free-threaded interpreter's home. Hence the absolute paths.
             .current_dir(std::env::temp_dir()),
         "build the goofi wheel",
     )?;
+    std::fs::write(&stamp, key).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(out)
 }
 
@@ -293,7 +291,7 @@ fn write_config(root: &Path, ft: &Path) -> Result<(), String> {
          PYO3_PYTHON = {ft:?}\n\
          {rpath}",
     );
-    let config = config_path(root);
+    let config = root.join(".cargo").join("config.toml");
     if let Some(parent) = config.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }

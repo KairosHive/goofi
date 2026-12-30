@@ -146,19 +146,19 @@ pub fn catalog() -> Value {
         })).collect::<Vec<_>>(),
         "boundary_slot": BOUNDARY_SLOT,
         "scope_type": SCOPE_TYPE,
-        "tags": goofi_node::Tag::ALL.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
+        "tags": goofi_core::node::Tag::ALL.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
         "control_kinds": goofi_core::variables::ControlKind::ALL.iter().map(|k| json!({
             "id": k.as_str(), "draws": k.draws(),
         })).collect::<Vec<_>>(),
         "expression": {
-            "builtins": goofi_node::expr::BUILTINS.iter().map(|b| json!({
+            "builtins": goofi_core::node::expr::BUILTINS.iter().map(|b| json!({
                 "name": b.name, "kind": b.kind, "scope": b.scope, "signature": b.signature, "doc": b.doc,
                 "args": b.args.iter().map(|a| json!({
                     "name": a.name, "kind": a.kind, "default": a.default, "options": a.options, "keyword": a.keyword, "doc": a.doc,
                 })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "math": goofi_node::expr::MATH,
-            "math_constants": goofi_node::expr::MATH_CONSTANTS,
+            "math": goofi_core::node::expr::MATH,
+            "math_constants": goofi_core::node::expr::MATH_CONSTANTS,
         },
     })
 }
@@ -169,12 +169,6 @@ pub fn typescript() -> String {
     let feeds = SlotType::ALL
         .iter()
         .flat_map(|out| SlotType::ALL.iter().filter(|into| out.feeds(**into)).map(move |into| format!("'{}>{}'", out.name(), into.name())))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let local = SlotType::ALL
-        .iter()
-        .filter(|t| t.engine_local().is_some())
-        .map(|t| format!("'{}'", t.name()))
         .collect::<Vec<_>>()
         .join(", ");
     let defaults = SlotType::ALL
@@ -213,8 +207,7 @@ pub fn typescript() -> String {
             )
         })
         .collect::<String>();
-    let tags = goofi_node::Tag::ALL.iter().map(|t| format!("'{}'", t.as_str())).collect::<Vec<_>>().join(", ");
-    let control_ids = goofi_core::variables::ControlKind::ALL.iter().map(|k| format!("\n\t| '{}'", k.as_str())).collect::<String>();
+    let tags = goofi_core::node::Tag::ALL.iter().map(|t| format!("'{}'", t.as_str())).collect::<Vec<_>>().join(", ");
     let controls = goofi_core::variables::ControlKind::ALL
         .iter()
         .map(|k| {
@@ -228,6 +221,7 @@ pub fn typescript() -> String {
     let me_fields = quoted(&goofi_graph::machine::ME_FIELDS);
     let playhead_fields = quoted(&goofi_graph::machine::OWN);
     let own_groups = quoted(&goofi_core::variables::OWN_GROUPS);
+    let reserved = quoted(goofi_core::variables::RESERVED);
     let note_names = quoted(goofi_core::scale::NOTES);
     // Each named scale as the semitones above its root nearest its degrees: what a keyboard marks.
     let scales: String = goofi_core::scale::PRESET_NAMES
@@ -241,7 +235,7 @@ pub fn typescript() -> String {
             format!("\t{name}: [{}],\n", semitones.iter().map(u32::to_string).collect::<Vec<_>>().join(", "))
         })
         .collect();
-    let expr_args = |args: &[goofi_node::expr::Arg]| {
+    let expr_args = |args: &[goofi_core::node::expr::Arg]| {
         args.iter()
             .map(|a| {
                 format!(
@@ -256,7 +250,7 @@ pub fn typescript() -> String {
             })
             .collect::<String>()
     };
-    let builtins = goofi_node::expr::BUILTINS
+    let builtins = goofi_core::node::expr::BUILTINS
         .iter()
         .map(|b| {
             format!(
@@ -271,8 +265,8 @@ pub fn typescript() -> String {
             )
         })
         .collect::<String>();
-    let math = quoted(goofi_node::expr::MATH);
-    let math_constants = quoted(goofi_node::expr::MATH_CONSTANTS);
+    let math = quoted(goofi_core::node::expr::MATH);
+    let math_constants = quoted(goofi_core::node::expr::MATH_CONSTANTS);
     let boundaries = BOUNDARY_TYPES
         .iter()
         .map(|(name, dir, dtype)| {
@@ -285,8 +279,9 @@ pub fn typescript() -> String {
          // in the table is a type error here and a teachable refusal there. The BEHAVIOUR keyed off\n\
          // a word stays client-side — which component renders a panel type (`panels/register.ts`),\n\
          // and whether a particular array draws (`viewers/registry.ts`). Regenerate by running\n\
-         // `cargo test -p goofi-bridge`, which rewrites this file when it drifts.\n\
+         // `cargo test -p goofi-tests contracts::`, which rewrites this file when it drifts.\n\
          import type {{ IconName }} from '$lib/ui';\n\
+         import type {{ ControlKind }} from './generated';\n\
          \n\
          export type PanelTypeId ={panel_ids};\n\
          \n\
@@ -327,10 +322,8 @@ pub fn typescript() -> String {
          /** The closed vocabulary a node's `tags` come from — the palette facets by it. */\n\
          export const TAGS = [{tags}] as const;\n\
          \n\
-         export type ControlKindId ={control_ids};\n\
-         \n\
          export interface ControlKindInfo {{\n\
-         \treadonly id: ControlKindId;\n\
+         \treadonly id: ControlKind;\n\
          \t/** What a widget of this kind draws: one number, a text, an image, a vector, a colour, an envelope, or any frame's truth. */\n\
          \treadonly draws: 'number' | 'text' | 'image' | 'vector' | 'color' | 'envelope' | 'any';\n\
          \t/** The box it is born in, in grid units. */\n\
@@ -349,10 +342,12 @@ pub fn typescript() -> String {
          export const STATE_FIELDS = [{state_fields}] as const;\n\
          /** What `me` answers a machine's expression before the playhead's attributes. */\n\
          export const ME_FIELDS = [{me_fields}] as const;\n\
-         /** What a playhead's group holds before its attributes: `sm('playhead').<x>` in a param's expression. */\n\
+         /** What a machine's group holds for a playhead before its attributes: `sm('machine').<playhead>_<x>` in a param's expression. */\n\
          export const PLAYHEAD_FIELDS = [{playhead_fields}] as const;\n\
          /** The variable groups goofi owns: each named for life, and no control panel draws one. */\n\
          export const OWN_GROUPS = [{own_groups}] as const;\n\
+         /** Python's keywords and goofi's own `variables`: no name an expression reads is one. */\n\
+         export const RESERVED = [{reserved}] as const;\n\
          /** The twelve notes by name, from C: what a root is one of. */\n\
          export const NOTE_NAMES = [{note_names}] as const;\n\
          /** The named scales, each as the semitones above its root nearest its degrees. */\n\
@@ -412,8 +407,6 @@ pub fn typescript() -> String {
          /** Which output kind may feed which input kind — the manager's one link rule, projected. */\n\
          export const FEEDS: ReadonlySet<string> = new Set([{feeds}]);\n\
          export const feeds = (out: SlotDtype, into: SlotDtype): boolean => FEEDS.has(`${{out}}>${{into}}`);\n\
-         /** The kinds that live inside one engine: a node of that engine reads one as a plan edge. */\n\
-         export const ENGINE_LOCAL: ReadonlySet<SlotDtype> = new Set([{local}]);\n\
          \n\
          /** The kind a slot of each dtype opens with, before a viewer has stored one of its own. */\n\
          export const DEFAULT_KIND: Record<SlotDtype, ViewerKind> = {{\n{defaults}}};\n",
@@ -434,7 +427,7 @@ pub fn boundary_catalog(d: crate::schemas::Detail) -> Vec<(String, String, Value
                 "type": name,
                 "doc": format!("Sub-patch {} ({})", dir.name(), dtype.name().to_lowercase()),
             });
-            if d == crate::schemas::Detail::Full {
+            if d != crate::schemas::Detail::Index {
                 info["source"] = json!("builtin");
                 info["tags"] = json!([]);
                 info["available"] = json!(true);
@@ -442,6 +435,8 @@ pub fn boundary_catalog(d: crate::schemas::Detail) -> Vec<(String, String, Value
                 info["input_slots"] = inputs;
                 info["input_multi"] = json!([]);
                 info["output_slots"] = outputs;
+            }
+            if d == crate::schemas::Detail::Full {
                 info["params"] = json!({});
             }
             (String::new(), name.to_string(), info)

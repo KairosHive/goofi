@@ -19,7 +19,7 @@
 	import { isValidIdentifier } from '$lib/crdt/graphDoc';
 	import ParamField from '$lib/inspector/ParamField.svelte';
 	import { numberDescriptor } from '$lib/machine/attributes';
-	import { Disclosure, Field, FieldGrid, Icon, IconButton, NumberInput, Select, TextInput } from '$lib/ui';
+	import { Disclosure, Field, FieldGrid, Icon, IconButton, NumberInput, RefreshSelect, Select, TextInput } from '$lib/ui';
 	import { GRIDS, type Keyboard } from './model';
 
 	let {
@@ -81,7 +81,7 @@
 		</Field>
 	{:else if name === 'record' && t.kind === 'note'}
 		<Field label="input" row doc="The MIDI device a recording takes its notes from; auto is the one there is, or the one picked when it begins">
-			<Select aria-label="Input" data-testid="track-device" value={t.input} options={devices} labels={deviceNames} onRefresh={onRescan} onChange={(input) => onEdit({ input })} />
+			<RefreshSelect aria-label="Input" data-testid="track-device" value={t.input} options={devices} labels={deviceNames} onRefresh={onRescan} onChange={(input) => onEdit({ input })} />
 		</Field>
 	{:else if name === 'record' && t.kind === 'curve'}
 		<!-- A param's source: an expression typed, learned from a MIDI control, or a node, a variable

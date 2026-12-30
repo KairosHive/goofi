@@ -42,7 +42,7 @@ export class ParamLive {
 		const ws = new WebSocket(wsUrl(['params', uid]));
 		held.ws = ws;
 		ws.addEventListener('message', (e: MessageEvent) => {
-			if (held.ws === ws && held.holders > 0) this.receive(String(e.data));
+			if (held.ws === ws && held.holders > 0) this.apply(uid, JSON.parse(String(e.data)));
 		});
 		ws.addEventListener('close', () => {
 			if (held.ws !== ws) return;
@@ -52,11 +52,5 @@ export class ParamLive {
 				if (held.holders > 0) this.connect(uid, held);
 			}, 500);
 		});
-	}
-
-	private receive(text: string): void {
-		const msg = JSON.parse(text) as { node?: string } & Partial<LiveSource>;
-		if (!msg.node) return;
-		this.apply(msg.node, { values: msg.values ?? {}, errors: msg.errors ?? {} });
 	}
 }

@@ -5,7 +5,7 @@ import type { DrawBox, DrawnState } from '$lib/viewers/drawing';
 import type { Hover, ProbeBox } from '$lib/viewers/hover';
 import type { ViewerKind } from '$lib/viewers/registry';
 import type { SettingsMap } from '$lib/viewers/module';
-import type { View } from 'plotluck';
+import type { View } from '$lib/plotluck';
 
 let nextId = 1;
 
@@ -37,8 +37,8 @@ const hoverCbs = new Map<number, (h: Hover | null) => void>();
 listen((m) => {
 	if ('surface' in m) {
 		if (!m.surface.ok) lostCbs.get(m.surface.id)?.();
-	} else if ('drawn' in m) {
-		stateCbs.get(m.drawn.id)?.(m.drawn);
+	} else if ('batch' in m) {
+		for (const d of m.drawn ?? []) stateCbs.get(d.id)?.(d);
 	} else if ('hover' in m) {
 		hoverCbs.get(m.hover.id)?.(m.hover.hover);
 	}

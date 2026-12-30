@@ -8,12 +8,11 @@ import type { EditorState, Extension } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
 import { EXPR_BUILTINS, EXPR_MATH, EXPR_MATH_CONSTANTS, STATE_FIELDS, type ExprArgInfo, type ExprBuiltinInfo } from '$lib/api/vocab';
 import type { CatalogueNode, ExprCatalogue } from './catalogue';
-import type { Doc } from './doc';
 
 /** What a member chain hangs off: `me`, `nd('name')` or `sm('name')`. */
 export type RefTarget = { self: true } | { name: string } | { machine: string };
 
-/** Inside the first argument of `nd(` or `sm(`: a node's name, or a state's or a playhead's. */
+/** Inside the first argument of `nd(` or `sm(`: a node's name, or a machine's; in a machine, a state's or a playhead's. */
 export interface NameContext {
 	kind: 'node' | 'machine';
 	from: number;
@@ -32,7 +31,7 @@ export interface CallSite {
 }
 
 /** An option with the doc its row and the window show. */
-export type GoofiCompletion = Completion & { doc: Doc };
+export type GoofiCompletion = Completion & { doc: string };
 
 export type ExprContext =
 	| NameContext
@@ -61,7 +60,7 @@ function builtinOf(state: EditorState, call: SyntaxNode | null, machine: boolean
 }
 
 /** The builtins a scope reads: the shared ones and the scope's own, one entry per name. */
-export function builtins(machine: boolean): ExprBuiltinInfo[] {
+function builtins(machine: boolean): ExprBuiltinInfo[] {
 	return EXPR_BUILTINS.filter((b) => b.scope === 'all' || b.scope === (machine ? 'machine' : 'node'));
 }
 
@@ -69,66 +68,48 @@ function builtin(name: string, machine: boolean): ExprBuiltinInfo | null {
 	return builtins(machine).find((b) => b.name === name) ?? null;
 }
 
-/** An `ArgList`'s first ACTUAL argument, past the parens/commas and the parser's error markers. */
-function firstArg(argList: SyntaxNode): SyntaxNode | null {
+/** One argument of an `ArgList`: where it starts (past its comma), its first token, and the `=`
+ *  that makes it a keyword argument, if any. */
+interface Arg {
+	start: number;
+	first: SyntaxNode | null;
+	assign: SyntaxNode | null;
+}
+
+/** The arguments of `argList` in order, past the parens, the commas and the parser's error markers. */
+function argsOf(argList: SyntaxNode): Arg[] {
+	const args: Arg[] = [{ start: argList.from + 1, first: null, assign: null }];
 	for (let c = argList.firstChild; c; c = c.nextSibling) {
-		if (c.name !== '(' && c.name !== ')' && c.name !== ',' && c.name !== '⚠') return c;
+		const a = args[args.length - 1];
+		if (c.name === '(' || c.name === ')' || c.name === '⚠') continue;
+		if (c.name === ',') args.push({ start: c.to, first: null, assign: null });
+		else if (!a.first) a.first = c;
+		else if (c.name === 'AssignOp' && a.first.name === 'VariableName') a.assign ??= c;
 	}
-	return null;
+	return args;
+}
+
+/** An `ArgList`'s first ACTUAL argument. */
+function firstArg(argList: SyntaxNode): SyntaxNode | null {
+	return argsOf(argList).find((a) => a.first)?.first ?? null;
 }
 
 /** The arguments written in `argList`, in order: `{ keyword }` for `name=…`, null for a positional. */
 function written(state: EditorState, argList: SyntaxNode): (string | null)[] {
-	const out: (string | null)[] = [];
-	let first: SyntaxNode | null = null;
-	let keyword: string | null = null;
-	const flush = () => {
-		if (first) out.push(keyword);
-		first = null;
-		keyword = null;
-	};
-	for (let c = argList.firstChild; c; c = c.nextSibling) {
-		if (c.name === '(' || c.name === ')' || c.name === '⚠') continue;
-		if (c.name === ',') {
-			flush();
-			continue;
-		}
-		if (!first) first = c;
-		else if (c.name === 'AssignOp' && first.name === 'VariableName') keyword = text(state, first);
-	}
-	flush();
-	return out;
+	return argsOf(argList).flatMap((a) => (a.first ? [a.assign ? text(state, a.first) : null] : []));
 }
 
 /** Which argument of `argList` holds `pos`, as an index, and whether `pos` sits at its very start
  *  (nothing of it written before the cursor); the keyword it was given, if any. */
 function argAt(state: EditorState, argList: SyntaxNode, pos: number): { index: number; keyword: string | null; atStart: boolean; afterAssign: boolean } {
+	const args = argsOf(argList);
 	let index = 0;
-	let first: SyntaxNode | null = null;
-	let keyword: string | null = null;
-	let afterAssign = false;
-	let lastEnd = argList.from + 1;
-	for (let c = argList.firstChild; c; c = c.nextSibling) {
-		if (c.name === '(' || c.name === ')' || c.name === '⚠') continue;
-		if (c.from >= pos) break;
-		if (c.name === ',') {
-			index++;
-			first = null;
-			keyword = null;
-			afterAssign = false;
-			lastEnd = c.to;
-			continue;
-		}
-		if (!first) first = c;
-		else if (c.name === 'AssignOp' && first.name === 'VariableName') {
-			keyword = text(state, first);
-			afterAssign = c.to <= pos;
-		}
-		lastEnd = c.to;
-	}
-	const between = state.doc.sliceString(lastEnd, pos);
-	const atStart = (first === null || first.from >= pos) && /^\s*$/.test(between);
-	return { index, keyword, atStart, afterAssign };
+	while (index + 1 < args.length && args[index + 1].start <= pos) index++;
+	const { start, first, assign } = args[index];
+	const begun = first !== null && first.from < pos;
+	const afterAssign = begun && assign !== null && assign.from < pos;
+	const atStart = !begun && /^\s*$/.test(state.doc.sliceString(start, pos));
+	return { index, keyword: afterAssign ? text(state, first) : null, atStart, afterAssign };
 }
 
 /** The argument of `fn` at a position: the named one, else the `index`th in its signature. */
@@ -311,7 +292,6 @@ const STATE_FIELD_DOC: Record<(typeof STATE_FIELDS)[number], string> = {
 const PLAYHEAD_FIELD_DOC: Record<string, string> = {
 	name: 'the playhead’s name',
 	state: 'the state it rests in, or heads for',
-	prev: 'the state it left, while in flight; empty at rest',
 	progress: 'how far along its flight it is, 0 to 1',
 	arrived: 'the patch second it arrived in its state'
 };
@@ -325,7 +305,7 @@ const NUMPY_NAMES =
 	'unwrap var vstack where zeros';
 
 /** One option with its doc attached for the window. */
-function entry(c: Completion, doc: Doc): GoofiCompletion {
+function entry(c: Completion, doc: string): GoofiCompletion {
 	return { ...c, doc };
 }
 
@@ -346,7 +326,7 @@ function nodeEntry(node: CatalogueNode, ctx: NameContext): Completion {
 	const slots = node.slots.map((s) => `${s.name}: ${s.dtype}`).join(', ');
 	return entry(
 		{ label: node.name, detail, type: 'variable', apply },
-		{ title: `nd('${node.name}')`, text: `A ${node.engine ?? 'port'} node. ${n === 0 ? 'No outputs.' : `Outputs: ${slots}.`} ${multi ? 'Read one as `.out.<slot>`.' : n === 1 ? 'Bare `nd()` is its one output.' : ''}`.trim() }
+		`A ${node.engine ?? 'port'} node. ${n === 0 ? 'No outputs.' : `Outputs: ${slots}.`} ${multi ? 'Read one as `.out.<slot>`.' : n === 1 ? 'Bare `nd()` is its one output.' : ''}`.trim()
 	);
 }
 
@@ -361,22 +341,21 @@ function scopeEntries(cat: ExprCatalogue): Completion[] {
 	const own = builtins(!!cat.machine).map((b) => {
 		const type = b.kind === 'function' ? 'function' : b.kind === 'namespace' ? 'namespace' : 'variable';
 		const base: Completion = { label: b.name, type, detail: b.signature, boost: 90 };
-		const doc: Doc = { builtin: b };
-		if (b.kind === 'function') return entry(snippetCompletion(`${b.name}(#{})`, base), doc);
-		if (b.kind === 'namespace') return entry({ ...base, apply: `${b.name}.` }, doc);
-		return entry(base, doc);
+		if (b.kind === 'function') return entry(snippetCompletion(`${b.name}(#{})`, base), b.doc);
+		if (b.kind === 'namespace') return entry({ ...base, apply: `${b.name}.` }, b.doc);
+		return entry(base, b.doc);
 	});
 	const math = [
-		...EXPR_MATH.map((label) => entry({ label, type: 'function', detail: 'math', boost: 50 }, { title: `${label}()`, text: `Python’s math.${label}, in scope as itself.` })),
-		...EXPR_MATH_CONSTANTS.map((label) => entry({ label, type: 'constant', detail: 'math', boost: 50 }, { title: label, text: `Python’s math.${label}.` }))
+		...EXPR_MATH.map((label) => entry({ label, type: 'function', detail: 'math', boost: 50 }, `Python’s math.${label}, in scope as itself.`)),
+		...EXPR_MATH_CONSTANTS.map((label) => entry({ label, type: 'constant', detail: 'math', boost: 50 }, `Python’s math.${label}.`))
 	];
 	return [...own, ...math];
 }
 
-/** A playhead's fields, under `sm('name').` in a param's expression, or a machine's playhead's. */
+/** A playhead's fields, under `me.` or `sm('playhead').` in a machine's expression. */
 function playheadFields(fields: string[]): Completion[] {
 	return fields.map((label) =>
-		entry({ label, type: 'property', detail: PLAYHEAD_FIELD_DOC[label] ? 'the machine’s own' : 'attribute' }, { title: `.${label}`, text: PLAYHEAD_FIELD_DOC[label] ?? 'An attribute the states set and the transitions ease.' })
+		entry({ label, type: 'property', detail: PLAYHEAD_FIELD_DOC[label] ? 'the machine’s own' : 'attribute' }, PLAYHEAD_FIELD_DOC[label] ?? 'An attribute the states set and the transitions ease.')
 	);
 }
 
@@ -388,7 +367,7 @@ function optionEntries(call: CallSite, quote: string, terminated: boolean): Comp
 	return arg.options.map((o) =>
 		entry(
 			{ label: o, type: 'constant', detail: arg.name, boost: 100, apply: quote ? `${o}${terminated ? '' : quote}` : `${open}${o}${open}` },
-			{ title: `${arg.name}=${open}${o}${open}`, text: `One of \`${arg.name}\`’s ${arg.options.length} options for ${call.fn.name}().`, arg }
+			`One of \`${arg.name}\`’s ${arg.options.length} options for ${call.fn.name}().`
 		)
 	);
 }
@@ -404,53 +383,53 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 			const apply = (label: string) => (open || tail ? `${open}${label}${tail}` : undefined);
 			if (cat.machine) {
 				return [
-					...cat.machine.states.map((label) => entry({ label, detail: 'state', type: 'variable', apply: apply(label) }, { title: `sm('${label}')`, text: 'A state: its census, `.residents`, `.playheads`, `.arrivals` and `.departures`.' })),
-					...cat.machine.playheads.map((label) => entry({ label, detail: 'playhead', type: 'variable', apply: apply(label) }, { title: `sm('${label}')`, text: 'A playhead: its `.name`, `.state`, `.arrived` and one field per attribute.' }))
+					...cat.machine.states.map((label) => entry({ label, detail: 'state', type: 'variable', apply: apply(label) }, 'A state: its census, `.residents`, `.playheads`, `.arrivals` and `.departures`.')),
+					...cat.machine.playheads.map((label) => entry({ label, detail: 'playhead', type: 'variable', apply: apply(label) }, 'A playhead: its `.name`, `.state`, `.arrived` and one field per attribute.'))
 				];
 			}
-			return cat.playheads.map((p) => entry({ label: p.name, detail: `playhead of ${p.machine}`, type: 'variable', apply: apply(p.name) }, { title: `sm('${p.name}')`, text: `A playhead of ${p.machine}: \`.state\`, \`.prev\`, \`.progress\`, \`.arrived\` or an attribute.` }));
+			return cat.machines.map((m) => entry({ label: m.name, detail: 'machine', type: 'variable', apply: apply(m.name) }, 'A state machine: what it publishes for a playhead, `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`.'));
 		}
 		case 'path':
 			if ('machine' in ctx.target) {
 				const name = ctx.target.machine;
 				if (cat.machine) {
 					if (cat.machine.states.includes(name)) {
-						return STATE_FIELDS.map((label) => entry({ label, detail: STATE_FIELD_DOC[label], type: 'property' }, { title: `.${label}`, text: STATE_FIELD_DOC[label] }));
+						return STATE_FIELDS.map((label) => entry({ label, detail: STATE_FIELD_DOC[label], type: 'property' }, STATE_FIELD_DOC[label]));
 					}
 					return cat.machine.playheads.includes(name) ? playheadFields(cat.machine.fields) : [];
 				}
-				const p = cat.playheads.find((p) => p.name === name);
-				return p ? playheadFields(p.fields) : [];
+				const held = cat.machines.find((m) => m.name === name)?.entries ?? [];
+				return held.map((label) => entry({ label, detail: 'playhead', type: 'variable' }, 'What the machine publishes for a playhead: its state, its progress or an attribute.'));
 			}
 			if (cat.machine) {
 				return 'self' in ctx.target ? playheadFields(cat.machine.fields) : [];
 			}
 			return [
-				entry({ label: 'out', type: 'namespace', detail: 'output slots — .out.<slot>', apply: 'out.' }, { title: '.out.<slot>', text: 'One output slot by name. A node with one output needs no slot.' }),
-				entry({ label: 'params', type: 'namespace', detail: 'params — .params.<group>.<param>', apply: 'params.' }, { title: '.params.<group>.<param>', text: 'A param’s current value, as the node holds it.' })
+				entry({ label: 'out', type: 'namespace', detail: 'output slots — .out.<slot>', apply: 'out.' }, 'One output slot by name. A node with one output needs no slot.'),
+				entry({ label: 'params', type: 'namespace', detail: 'params — .params.<group>.<param>', apply: 'params.' }, 'A param’s current value, as the node holds it.')
 			];
 		case 'slot':
-			return (nodeOf(cat, ctx.target)?.slots ?? []).map((s) => entry({ label: s.name, detail: s.dtype, type: 'property' }, { title: `.out.${s.name}`, text: `An output of dtype ${s.dtype}.` }));
+			return (nodeOf(cat, ctx.target)?.slots ?? []).map((s) => entry({ label: s.name, detail: s.dtype, type: 'property' }, `An output of dtype ${s.dtype}.`));
 		case 'group':
 			return (nodeOf(cat, ctx.target)?.params ?? []).map((g) =>
-				entry({ label: g.group, detail: `${g.names.length} param${g.names.length === 1 ? '' : 's'}`, type: 'namespace', apply: `${g.group}.` }, { title: `.params.${g.group}`, text: `Params: ${g.names.join(', ')}.` })
+				entry({ label: g.group, detail: `${g.names.length} param${g.names.length === 1 ? '' : 's'}`, type: 'namespace', apply: `${g.group}.` }, `Params: ${g.names.join(', ')}.`)
 			);
 		case 'param':
 			return (nodeOf(cat, ctx.target)?.params ?? [])
 				.filter((g) => g.group === ctx.group)
-				.flatMap((g) => g.names.map((n) => entry({ label: n, type: 'property' }, { title: `.params.${g.group}.${n}`, text: 'The param’s current value: a number, a list, a bool or a text.' })));
+				.flatMap((g) => g.names.map((n) => entry({ label: n, type: 'property' }, 'The param’s current value: a number, a list, a bool or a text.')));
 		case 'variables': {
 			const counts = new Map<string, number>();
 			for (const v of cat.variables) counts.set(v.group, (counts.get(v.group) ?? 0) + 1);
-			return [...counts].map(([label, n]) => entry({ label, detail: `${n} variable${n === 1 ? '' : 's'}`, type: 'namespace', apply: `${label}.` }, { title: `vars.${label}`, text: `A group of ${n} variable${n === 1 ? '' : 's'}.` }));
+			return [...counts].map(([label, n]) => entry({ label, detail: `${n} variable${n === 1 ? '' : 's'}`, type: 'namespace', apply: `${label}.` }, `A group of ${n} variable${n === 1 ? '' : 's'}.`));
 		}
 		case 'variableGroup':
-			return cat.variables.filter((g) => g.group === ctx.group).map((g) => entry({ label: g.element, detail: g.form ?? 'variable', type: 'variable' }, { title: `vars.${g.name}`, text: g.form ? `Holds a ${g.form} right now.` : 'A variable; its value arrives as a frame.' }));
+			return cat.variables.filter((g) => g.group === ctx.group).map((g) => entry({ label: g.element, detail: g.form ?? 'variable', type: 'variable' }, g.form ? `Holds a ${g.form} right now.` : 'A variable; its value arrives as a frame.'));
 		case 'numpy':
 			return [
-				...NUMPY_NAMES.split(' ').map((label) => entry({ label, type: 'function' }, { title: `np.${label}()`, text: `numpy.${label}.` })),
-				...'e inf nan newaxis pi'.split(' ').map((label) => entry({ label, type: 'constant' }, { title: `np.${label}`, text: `numpy.${label}.` })),
-				...'fft linalg random'.split(' ').map((label) => entry({ label, type: 'namespace', apply: `${label}.` }, { title: `np.${label}`, text: `The numpy.${label} module.` }))
+				...NUMPY_NAMES.split(' ').map((label) => entry({ label, type: 'function' }, `numpy.${label}.`)),
+				...'e inf nan newaxis pi'.split(' ').map((label) => entry({ label, type: 'constant' }, `numpy.${label}.`)),
+				...'fft linalg random'.split(' ').map((label) => entry({ label, type: 'namespace', apply: `${label}.` }, `The numpy.${label} module.`))
 			];
 		case 'argument': {
 			const { call, written } = ctx;
@@ -471,7 +450,7 @@ export function entriesFor(ctx: ExprContext, cat: ExprCatalogue): Completion[] {
 					.map((a) =>
 						entry(
 							{ label: `${a.name}=`, displayLabel: a.name, type: 'property', detail: `${a.kind}${a.default ? ` · ${a.default}` : ''}`, boost: a === call.arg ? 99 : 98, apply: `${a.name}=` },
-							{ title: `${a.name}=`, text: a.doc, arg: a }
+							a.doc
 						)
 					)
 			);
@@ -493,7 +472,7 @@ function pythonEntries(ctx: CompletionContext, from: number): Completion[] {
 		if (!r || r instanceof Promise || r.from !== from) continue;
 		for (const c of r.options) {
 			const kind = c.type === 'keyword' ? 'Python keyword' : source === localCompletionSource ? 'a name in this expression' : `Python ${c.type ?? 'builtin'}`;
-			out.push(entry({ ...c, boost: -1 }, { title: c.label, text: `${kind}.` }));
+			out.push(entry({ ...c, boost: -1 }, `${kind}.`));
 		}
 	}
 	return out;

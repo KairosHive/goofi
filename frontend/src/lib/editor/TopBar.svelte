@@ -12,9 +12,8 @@
 	import { patchName } from '$lib/api/patchFile';
 	import { activeOrOnlyEditor } from '$lib/panels/editorCommands';
 	import { sameKeys } from './slotProximity';
-	import { tick, untrack, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import type { MenuItem } from 'panelty';
-		import PerfHud from './PerfHud.svelte';
 	import { createWidthCache, planOverflow, type OverflowItem } from 'panelty';
 	import { IconButton, Badge, Button, Icon, StatusDot, ContextMenu } from '$lib/ui';
 
@@ -54,6 +53,11 @@
 
 	// A boolean, never raw `p.rate`: it ticks at 4Hz and would re-fire everything tracking it.
 	const hudActive = $derived(p.rate > 0.05);
+	// The app-wide paint rate, ticked off a timer rather than a perpetual rAF.
+	onMount(() => {
+		const id = setInterval(() => p.tick(), 250);
+		return () => clearInterval(id);
+	});
 
 	let menu = $state<{ key: string; x: number; y: number; items: MenuItem[] } | null>(null);
 
@@ -65,21 +69,6 @@
 
 	function saveOptions(): MenuItem[] {
 		return [{ label: 'Save As…', action: onSaveAs }];
-	}
-
-	/** Which of the set this instance is. The server marks it; nothing here derives it. */
-	const example = $derived(g.examples.find((e) => e.current));
-
-	// A whole instance each, so this is a NAVIGATION: nobody else's session is replaced by it.
-	function openExamples(e: MouseEvent): void {
-		const items: MenuItem[] = g.examples.map((x) => ({
-			label: x.label,
-			disabled: x.current,
-			action: () => {
-				location.href = x.url;
-			}
-		}));
-		openMenu(e, 'examples', items, 220);
 	}
 
 	/** Raise the detach-or-kill question, and show the terminal it is about. Writes no layout: a
@@ -128,6 +117,11 @@
 		'topbar-redo',
 		'topbar-undo'
 	]);
+	/** Undo and redo: each a button in the bar, and a row of the overflow menu once it spills. */
+	const steps = $derived([
+		{ id: 'topbar-undo', label: 'Undo', icon: 'undo-2', can: h.canUndo, title: h.undoLabel ? `Undo ${h.undoLabel}` : 'Nothing to undo', run: () => void h.undo() },
+		{ id: 'topbar-redo', label: 'Redo', icon: 'redo-2', can: h.canRedo, title: h.redoLabel ? `Redo ${h.redoLabel}` : 'Nothing to redo', run: () => void h.redo() }
+	] as const);
 	/** The floor under the tab reservation, in tap targets, so a one-tab strip stays hittable. */
 	const TABSLOT_HITS = 2;
 
@@ -200,10 +194,10 @@
 		};
 		const residents =
 			unplanned('topbar-connection') +
+			unplanned('topbar-peers') +
 			unplanned('topbar-agents') +
 			unplanned('topbar-errors') +
-			unplanned('topbar-listen') +
-			unplanned('topbar-examples');
+			unplanned('topbar-listen');
 		const budget =
 			bar.clientWidth -
 			px(bar, 'padding-left') -
@@ -223,9 +217,22 @@
 
 	$effect(() => {
 		const bar = barEl;
-		if (!bar || !zoneEl || !actionsEl) return;
-		const ro = new ResizeObserver(replan);
-		ro.observe(bar);
+		const zone = zoneEl;
+		const actions = actionsEl;
+		if (!bar || !zone || !actions) return;
+		// What the plan measures is what it watches: the bar, each resident of the zone and of its
+		// actions, and each tab. One that comes, goes or changes width replans, whatever moved it.
+		const ro = new ResizeObserver((seen) => {
+			if (seen.some((e) => e.target !== bar)) widthCache.invalidate();
+			replan();
+		});
+		const watch = (): void => {
+			const tabs = bar.querySelector('[data-testid="workspace-tabs"]')?.children ?? [];
+			for (const el of [bar, ...zone.children, ...actions.children, ...tabs]) ro.observe(el);
+		};
+		const mo = new MutationObserver(watch);
+		mo.observe(bar, { childList: true, subtree: true });
+		watch();
 		// `untrack`: replan reads `spilled`, so a tracked call makes this effect its own dependency.
 		untrack(replan);
 		// The first measurement can land before the webfont, which no resize afterwards reports.
@@ -238,24 +245,8 @@
 		return () => {
 			live = false;
 			ro.disconnect();
+			mo.disconnect();
 		};
-	});
-
-	// Content changes width without a resize. The `tick()` lets the sibling tab strip render first;
-	// `strip` is what it draws, so a layout edit inside a tab does not replan.
-	const strip = $derived(`${ws.state.activeWorkspaceId}\n${ws.state.workspaces.map((w) => w.name).join('\n')}`);
-	$effect(() => {
-		void pluginHeaders.entries;
-		void g.savePath;
-		void g.unsavedChanges;
-		void hudActive;
-		void heard;
-		void rec.running;
-		void dropping;
-		void hs.instances.length;
-		void strip;
-		widthCache.invalidate();
-		void tick().then(replan);
 	});
 
 	/** The canvas commands, overflow-resident at every width. They address the active editor — or,
@@ -263,16 +254,7 @@
 	function canvasItems(): MenuItem[] {
 		const ed = activeOrOnlyEditor(sel.activeEditorId);
 		const has = ed?.hasSelection() ?? false;
-		// A demo withholds Load, so this is the only way back to the example it serves — and it
-		// serves one patch to everyone, which is what makes a way back worth having.
-		const reset: MenuItem[] = example
-			? [
-					{ label: `Reset to ${example.label}`, icon: 'refresh-cw', action: () => void g.newPatch() },
-					{ separator: true }
-				]
-			: [];
 		return [
-			...reset,
 			{ label: 'Select all', icon: 'square-dashed', disabled: !ed, action: () => ed?.selectAll() },
 			// Multi-select's only pointer way out: with the mode on, a tap on empty canvas keeps.
 			{ label: 'Clear selection', disabled: !has, action: () => ed?.clearSelection() },
@@ -318,21 +300,10 @@
 				action: () => {}
 			});
 		}
-		if (isSpilled('topbar-undo'))
-			items.push({
-				label: 'Undo',
-				icon: 'undo-2',
-				disabled: !h.canUndo,
-				action: () => void h.undo()
-			});
-		if (isSpilled('topbar-redo'))
-			items.push({ label: 'Redo', icon: 'redo-2', disabled: !h.canRedo, action: () => void h.redo() });
-		if (!g.demo) {
-			if (isSpilled('topbar-save')) items.push({ label: 'Save', icon: 'save', action: onSave });
-			if (isSpilled('topbar-save-caret')) items.push(...saveOptions());
-			if (isSpilled('topbar-load'))
-				items.push({ label: 'Load…', icon: 'folder-open', action: onLoad });
-		}
+		for (const s of steps) if (isSpilled(s.id)) items.push({ label: s.label, icon: s.icon, disabled: !s.can, action: s.run });
+		if (isSpilled('topbar-save')) items.push({ label: 'Save', icon: 'save', action: onSave });
+		if (isSpilled('topbar-save-caret')) items.push(...saveOptions());
+		if (isSpilled('topbar-load')) items.push({ label: 'Load…', icon: 'folder-open', action: onLoad });
 		return items;
 	}
 
@@ -347,28 +318,7 @@
 		<div class="tabslot" bind:this={tabslotEl}>{@render tabs()}</div>
 	{/if}
 
-	<!-- What this instance IS, so a visitor to the public one can see it is not their own. Centred
-	     on the BAR rather than placed in the flow, which the overflow plan measures. -->
-	{#if g.demo}
-		<span
-			class="demo"
-			title="The public demo: one patch, shared by everyone here, and no files"
-			data-testid="topbar-demo">demo</span
-		>
-	{/if}
-
 	<div class="action-zone" bind:this={zoneEl}>
-		<!-- One instance per example, so the set is a set of ADDRESSES and this is a link. -->
-		{#if example}
-			<Button
-				variant="ghost"
-				size="sm"
-				data-testid="topbar-examples"
-				aria-expanded={menu?.key === 'examples'}
-				title="Open another example"
-				onclick={openExamples}>{example.label}<Icon name="chevron-down" /></Button
-			>
-		{/if}
 		<!-- The connection speaks only when it needs attention, and never spills into a menu. -->
 		{#if g.disconnected}
 			<Badge tone="warning" data-testid="topbar-connection">disconnected</Badge>
@@ -410,7 +360,7 @@
 				data-testid="topbar-errors"
 				aria-expanded={menu?.key === 'errors'}
 				title={errored.length === 1 ? 'One node in error' : `${errored.length} nodes in error`}
-				onclick={openErrors}><StatusDot tone="danger" size="sm" />{errored.length}</Button
+				onclick={openErrors}><StatusDot tone="danger" />{errored.length}</Button
 			>
 		{/if}
 		<div class="actions" bind:this={actionsEl}>
@@ -437,7 +387,8 @@
 				class="info hud-info"
 				class:active={hudActive}
 				class:spilled={isSpilled('topbar-hud')}
-				data-testid="topbar-hud"><PerfHud /></span
+				title="Paints per second: how often the page draws a new batch of frames, whatever the stream count. Streams served together paint together, so this reads the viewer cap at rest."
+				data-testid="topbar-hud">{p.rate.toFixed(0)} fps</span
 			>
 			{#if g.savePath || g.unsavedChanges}
 				<span
@@ -449,26 +400,17 @@
 					<span class="path-value">{g.unsavedChanges ? '● ' : ''}{pathName}</span>
 				</span>
 			{/if}
-			<IconButton
-				variant="ghost"
-				data-testid="topbar-undo"
-				class={isSpilled('topbar-undo') ? 'spilled' : ''}
-				disabled={!h.canUndo}
-				title={h.undoLabel ? `Undo ${h.undoLabel}` : 'Nothing to undo'}
-				label="Undo"
-				onclick={() => void h.undo()}><Icon name="undo-2" /></IconButton
-			>
-			<IconButton
-				variant="ghost"
-				data-testid="topbar-redo"
-				class={isSpilled('topbar-redo') ? 'spilled' : ''}
-				disabled={!h.canRedo}
-				title={h.redoLabel ? `Redo ${h.redoLabel}` : 'Nothing to redo'}
-				label="Redo"
-				onclick={() => void h.redo()}><Icon name="redo-2" /></IconButton
-			>
-			<!-- A demo has no patch file to write or read, so neither button is drawn. -->
-			{#if !g.demo}
+			{#each steps as s (s.id)}
+				<IconButton
+					variant="ghost"
+					data-testid={s.id}
+					class={isSpilled(s.id) ? 'spilled' : ''}
+					disabled={!s.can}
+					title={s.title}
+					label={s.label}
+					onclick={s.run}><Icon name={s.icon} /></IconButton
+				>
+			{/each}
 			<!-- `.no-caret` restores Save's right-hand corners once the caret has spilled. -->
 			<div class="split" class:spilled={isSpilled('topbar-save')} class:no-caret={isSpilled('topbar-save-caret')}>
 				<IconButton
@@ -493,7 +435,6 @@
 				label="Load…"
 				onclick={onLoad}><Icon name="folder-open" /></IconButton
 			>
-			{/if}
 		</div>
 		<!-- Resident at every width; its accent is multi-select mode's always-visible tell. -->
 		<IconButton
@@ -508,9 +449,7 @@
 	</div>
 </div>
 
-{#if menu}
-	<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-{/if}
+<ContextMenu bind:menu />
 
 <style>
 	.topbar {
@@ -523,24 +462,6 @@
 		/* No fixed height: the resident --hit-sized controls set it, so it grows on a coarse pointer. */
 		font-size: var(--fs-body);
 		z-index: 10;
-	}
-	/* Out of the flow entirely, so the bar's centre is the bar's, not the leftover between two
-	   boxes whose widths move. It reads, and it is never a target. */
-	.demo {
-		position: absolute;
-		left: 50%;
-		transform: translateX(-50%);
-		font-weight: 700;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		color: var(--text);
-		pointer-events: none;
-	}
-	/* Where the strip fills the bar there is no centre left to stand in. */
-	@media (max-width: 46rem) {
-		.demo {
-			display: none;
-		}
 	}
 	.tabslot {
 		flex: 1 1 auto;
@@ -559,7 +480,13 @@
 		font-size: var(--fs-chrome);
 		flex: 0 0 auto;
 	}
-	/* PerfHud owns the timer behind `hudActive`, so its host stays mounted; hide it while empty. */
+	/* Tabular figures hold the column still as the counter ticks. */
+	.hud-info {
+		font-variant-numeric: tabular-nums;
+		color: var(--text-dim);
+		white-space: nowrap;
+	}
+	/* Hidden while nothing paints. */
 	.hud-info:not(.active) {
 		display: none;
 	}

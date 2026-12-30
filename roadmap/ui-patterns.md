@@ -23,8 +23,6 @@ found by a subagent and is not checked line by line.
 - `ControlPanel.svelte` deletes a widget by a red cross of its own in one layout and by a danger
   `Chip` in the other, and both carry the test id `control-delete`; `control-learn` is on two
   elements too.
-- `ControlPanel.svelte` drops a refused edit with `.catch(() => {})` in seven places, and
-  `RecorderPanel.svelte` in one; every other panel says it with `notify().failure`.
 - A slot of a list param is reordered by pointer handlers of its own (`Inspector.svelte`); every
   other drag is `beginDrag` or `draggable`. (survey)
 - The inspector's param search is a native input for a reason that no longer holds:

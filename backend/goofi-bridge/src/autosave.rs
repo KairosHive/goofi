@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use goofi_supervisor::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use goofi_graph::archive;
 use notify::Watcher;
@@ -25,8 +25,6 @@ const PARK: Duration = Duration::from_secs(86_400);
 /// The sidecar beside the manifest: the patch's home and when the autosave was taken.
 const SIDECAR: &str = "autosave.json";
 
-/// What the last autosave wrote: the manifest and the workspace, so a tick where nothing moved
-/// writes nothing.
 /// What the last autosave wrote from: the graph's revision and the store's value version then, the
 /// workspace's fingerprint, and the manifest text — so a quiet patch costs a walk and no archive.
 type Stamp = (u64, u64, archive::Fingerprint, String);
@@ -38,12 +36,11 @@ fn dir_of(mount: &Path) -> PathBuf {
 
 /// Start the worker; it ends with `state.stopping`, before the mount goes.
 pub(crate) fn spawn(state: AppState) {
-    let owner = state.clone();
-    owner.scope.spawn("goofi-autosave", move || {
+    state.scope.clone().spawn("goofi-autosave", move || {
         let mut last: Option<Stamp> = None;
         let mut watch = Watch::new(&state);
         loop {
-            state.changed.wait_timeout(if watch.at.is_some() { PARK } else { CAP });
+            state.changed.wait_until(Instant::now() + if watch.at.is_some() { PARK } else { CAP });
             // Debounce: wait for a quiet window, but no longer than the cap since the first pulse.
             state.changed.wait_quiet(QUIET, goofi_supervisor::timing::Deadline::within(CAP));
             if state.stopping.stopped() {
@@ -55,15 +52,30 @@ pub(crate) fn spawn(state: AppState) {
     });
 }
 
-/// Every live mount, as given and symlink-free, and the waker its event pulses. ONE watcher serves
+/// What an event under a watched path calls.
+type Hit = Arc<dyn Fn() + Send + Sync>;
+
+/// Every watched path, as given and symlink-free, and what its event calls. ONE watcher serves
 /// them all. FSEvents names the real path: a macOS temp mount is `/var/…`, its events `/private/var/…`.
-static MOUNTS: Mutex<Vec<(PathBuf, PathBuf, Arc<goofi_node::DrainWaker>)>> = Mutex::new(Vec::new());
+static MOUNTS: Mutex<Vec<(PathBuf, PathBuf, Hit)>> = Mutex::new(Vec::new());
 
 /// The process's one watcher, made on first use and again after a refusal: the instances a
 /// machine grants run out while other programs hold them.
 static WATCHER: Mutex<Option<notify::RecommendedWatcher>> = Mutex::new(None);
 
-fn watch(mount: &Path) -> bool {
+/// Call `hit` on every event at `path`, a file or what a directory holds, for the process's
+/// life; whether a watcher took it. A file is watched through its directory, which must exist.
+pub(crate) fn watch_path(path: &Path, hit: Hit) -> bool {
+    let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    if !watch(dir, notify::RecursiveMode::NonRecursive) {
+        return false;
+    }
+    let real = goofi_core::path::canonical(dir).map_or_else(|_| path.to_path_buf(), |real| if dir == path { real } else { real.join(path.file_name().unwrap_or_default()) });
+    MOUNTS.lock().push((path.to_path_buf(), real, hit));
+    true
+}
+
+fn watch(mount: &Path, mode: notify::RecursiveMode) -> bool {
     let mut watcher = WATCHER.lock();
     if watcher.is_none() {
         match notify::recommended_watcher(|event: notify::Result<notify::Event>| {
@@ -71,7 +83,7 @@ fn watch(mount: &Path) -> bool {
                 event.as_ref().map_or(true, |e| e.paths.is_empty() || e.paths.iter().any(|p| at.iter().any(|m| p.starts_with(m))))
             };
             for (_, _, changed) in MOUNTS.lock().iter().filter(|(m, real, _)| hit(&[m, real])) {
-                changed.notify();
+                changed();
             }
         }) {
             Ok(made) => *watcher = Some(made),
@@ -84,13 +96,13 @@ fn watch(mount: &Path) -> bool {
             }
         }
     }
-    watcher.as_mut().is_some_and(|w| w.watch(mount, notify::RecursiveMode::Recursive).is_ok())
+    watcher.as_mut().is_some_and(|w| w.watch(mount, mode).is_ok())
 }
 
 /// This manager's mount on the shared watcher, re-aimed when a load replaces it. The tick then
 /// walks, so an ignored file's churn costs a walk and never a write.
 struct Watch {
-    changed: Arc<goofi_node::DrainWaker>,
+    changed: Arc<goofi_core::node::DrainWaker>,
     at: Option<PathBuf>,
 }
 
@@ -107,9 +119,10 @@ impl Watch {
             return;
         }
         self.release();
-        if watch(&mount) {
+        if watch(&mount, notify::RecursiveMode::Recursive) {
             let real = goofi_core::path::canonical(&mount).unwrap_or_else(|_| mount.clone());
-            MOUNTS.lock().push((mount.clone(), real, self.changed.clone()));
+            let changed = self.changed.clone();
+            MOUNTS.lock().push((mount.clone(), real, Arc::new(move || changed.ring(0))));
             self.at = Some(mount);
         }
     }
@@ -232,24 +245,21 @@ fn goofi_home() -> String {
 /// The boot pass over the workspaces: a dead session's directory that carries an autosave is
 /// moved to the recovery base for safekeeping, one that carries none held no unsaved work and
 /// goes. Nothing a living session owns is touched, and an autosave another home's session took
-/// is left for that home's boot. Answers how many went either way.
-pub fn sweep_dead() -> usize {
-    let mut swept = 0;
+/// is left for that home's boot.
+pub fn sweep_dead() {
     let own = goofi_home();
     for (id, dir) in nonces(&goofi_supervisor::session::workspaces_base(), |id| !goofi_supervisor::session::alive(id)) {
         let Some(nonce) = dir.file_name() else { continue };
-        let done = if archive::has_manifest(&dir) {
+        if archive::has_manifest(&dir) {
             if sidecar(&dir)["goofi_home"] != own {
                 continue;
             }
-            move_tree(&dir, &goofi_supervisor::layout::recovery().join(&id).join(nonce)).is_ok()
+            let _ = move_tree(&dir, &goofi_supervisor::layout::recovery().join(&id).join(nonce));
         } else {
-            std::fs::remove_dir_all(&dir).is_ok()
-        };
-        swept += usize::from(done);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         let _ = std::fs::remove_dir(goofi_supervisor::session::workspace_dir(&id));
     }
-    swept
 }
 
 /// Every recovery on this machine, oldest session first.

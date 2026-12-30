@@ -4,7 +4,7 @@
 
 use goofi_core::reduce::{note_reduced, origin_of, reduce_axis};
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 /// Rec. 709 luminance, over whatever of R, G and B the frame has.
 const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -59,7 +59,7 @@ impl Node for GraphicsIn {
                 Some(bytes) => {
                     let mut meta = d.meta().clone();
                     note_reduced(&mut meta, &noted);
-                    Data::array_f32(shape, bytes, meta).map_err(|e| e.to_string())?
+                    Data::array_f32(shape, bytes, meta)?
                 }
             };
             out.set("out", frame);
@@ -82,41 +82,25 @@ impl Node for GraphicsIn {
         let mut meta = Meta::new();
         note_reduced(&mut meta, &noted);
         let buf: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        out.set("out", Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "graphics",
-        name: "mode",
-        spec: ParamSpec::Str {
-            default: "pixels",
-            options: &["pixels", "gray", "rows", "columns"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some(
             "The texels as they came, their brightness, or the profile that brightness draws \
              down the frame or across it.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("graphics", "mode", ParamSpec::Str { default: "pixels", options: &["pixels", "gray", "rows", "columns"], refresh: false, })
     },
     ParamDecl {
-        group: "graphics",
-        name: "size",
-        spec: ParamSpec::Num { default: &[256.0], min: 0.0, max: 16384.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "The most texels either picture axis keeps, averaged into blocks. Zero takes the \
              frame as it was rendered, which is every texel of it.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("graphics", "size", ParamSpec::Num { default: &[256.0], min: 0.0, max: 16384.0, int: true, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] =
@@ -136,4 +120,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(GraphicsIn, MANIFEST);
+goofi_sdk::signal::export!(GraphicsIn, MANIFEST);

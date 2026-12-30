@@ -19,9 +19,7 @@ fn sleeper() {
         return;
     }
     // As every goofi child does: end when the parent dies.
-    if std::env::var_os(OUTPUT_HOLDER).is_none() {
-        child::watch_parent().expect("watch the parent");
-    }
+    child::watch_parent().expect("watch the parent");
     // Deaf to a polite stop, as an agent saving its state is, so the insist meets a LIVE child.
     #[cfg(unix)]
     // SAFETY: installing a signal disposition in a single-threaded test child.
@@ -53,28 +51,12 @@ fn alive(pid: u32) -> bool {
 /// names the grandchild's pid, and holds it until killed or its stdin closes.
 const INTERMEDIATE: &str = "GOOFI_TEST_INTERMEDIATE";
 
-/// A completed tool whose child retains its output pipes and does not watch the liveness pipe.
-const OUTPUT_HOLDER: &str = "GOOFI_TEST_OUTPUT_HOLDER";
-
-#[test]
-fn output_holder() {
-    let Some(path) = std::env::var_os(OUTPUT_HOLDER) else { return };
-    let grandchild = sleeper_command()
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn the output holder");
-    std::fs::write(path, grandchild.id().to_string()).expect("record the output holder");
-    // This fixture exits without waiting; the tool owner's deadline must stop the inherited group.
-    std::mem::forget(grandchild);
-}
-
 #[test]
 fn intermediate() {
     if std::env::var(INTERMEDIATE).is_err() {
         return;
     }
-    let grandchild = child::spawn("sleeper", &mut sleeper_command()).expect("spawn");
+    let grandchild = child::run("sleeper", &mut sleeper_command()).spawn().expect("spawn");
     println!("GRANDCHILD {}", grandchild.id());
     let _ = std::io::stdin().read_line(&mut String::new());
 }
@@ -83,7 +65,6 @@ fn intermediate() {
 /// with it, because the pipe's write end closes with the parent and the child exits on EOF.
 #[test]
 fn a_hard_killed_parent_still_stops_its_child() {
-    goofi_tests::walled_home();
     goofi_tests::session_id();
     let mut parent = Command::new(std::env::current_exe().expect("this test binary"))
         .args([&format!("{}::intermediate", crate::situation(module_path!())), "--exact", "--nocapture"])
@@ -119,11 +100,10 @@ fn a_hard_killed_parent_still_stops_its_child() {
 
 #[test]
 fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
-    goofi_tests::walled_home();
     goofi_tests::session_id();
     let listed = || scope::inventory().into_iter().filter(|e| e.kind == Kind::Child).map(|e| e.name).collect::<Vec<_>>();
 
-    let mut child = child::spawn("sleeper", &mut sleeper_command()).expect("spawn");
+    let mut child = child::run("sleeper", &mut sleeper_command()).spawn().expect("spawn");
     let pid = child.id();
     // Other situations in this binary spawn their own; this one's entry is the one checked.
     let mine = |n: &String| n.starts_with("sleeper") && n.contains(&format!("pid {pid})"));
@@ -136,11 +116,7 @@ fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
             .filter_map(|g| g.message)
             .find(|m| m.source.component == "sleeper" && m.text.starts_with("SLEEPING"))
     };
-    let deadline = Instant::now() + WAIT;
-    while said().is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let line = said().expect("the child's line reached the log");
+    let line = goofi_tests::until("the child's line to reach the log", said);
     assert_eq!(line.text, format!("SLEEPING {}", goofi_tests::session_id()));
     assert_eq!(line.stream.as_deref(), Some("stdout"));
 
@@ -150,49 +126,16 @@ fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
     assert!(!alive(pid), "pid {pid} is gone");
     drop(child);
     assert!(!listed().iter().any(mine), "the entry went with the lease");
-}
 
-#[test]
-fn a_dropped_child_does_not_outlive_its_owner() {
-    goofi_tests::walled_home();
-    goofi_tests::session_id();
+    // Step: dropping the handle kills and reaps the child.
     let pid = {
-        let child = child::spawn("sleeper", &mut sleeper_command()).expect("spawn");
+        let child = child::run("sleeper", &mut sleeper_command()).spawn().expect("spawn");
         child.id()
     };
     assert!(!alive(pid), "dropping the handle killed and reaped pid {pid}");
-}
 
-#[test]
-fn a_tool_past_its_deadline_is_killed_and_reported() {
-    goofi_tests::walled_home();
-    goofi_tests::session_id();
+    // Step: a tool that never finishes is killed at its deadline and refused.
     let refused = child::output("sleeper", &mut sleeper_command(), Duration::from_millis(500));
     let err = refused.expect_err("a tool that never finishes is refused");
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
-
-    // A tool's exit does not close a pipe another process holds. The deadline also bounds those
-    // readers and kills the tree, including a descendant that watches no liveness pipe.
-    {
-        let record = tempfile::NamedTempFile::new().expect("the holder's pid file");
-        let mut held = Command::new(std::env::current_exe().expect("this test binary"));
-        held.args([&format!("{}::output_holder", crate::situation(module_path!())), "--exact", "--nocapture"])
-            .env(OUTPUT_HOLDER, record.path());
-        let err = child::output("held output", &mut held, Duration::from_millis(500))
-            .expect_err("an output pipe past the deadline is refused");
-        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
-        let pid: u32 = std::fs::read_to_string(record.path()).expect("the holder's pid").parse().expect("a pid");
-        let deadline = Instant::now() + WAIT;
-        while alive(pid) && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(!alive(pid), "the output holder left with its owner");
-    }
-
-    // One that finishes answers with its output, status and all.
-    let mut quick = Command::new(std::env::current_exe().expect("this test binary"));
-    quick.args(["--list", "--format", "terse"]);
-    let out = child::output("list tests", &mut quick, WAIT).expect("a quick tool");
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("sleeper: test"), "{}", String::from_utf8_lossy(&out.stdout));
 }

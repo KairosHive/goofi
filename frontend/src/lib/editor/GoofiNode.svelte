@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import { dtypeColor } from './categoryColor';
-	import { engineColor } from './typeId';
+	import { engineOf, familyColor } from './typeId';
 	import SlotViewer from '$lib/viewers/SlotViewer.svelte';
 	import { isSlotExpanded } from '$lib/viewers/inlineView';
 	import { ui } from '$lib/stores/ui.svelte';
@@ -108,7 +108,7 @@
 	class:booting={isBooting}
 	class:undo-flash={flashing}
 	class:ghost={data.ghost}
-	style="min-height: calc(var(--node-header) + {minBody} * var(--node-u)); --engine: {engineColor(node?.type ?? '')};"
+	style="min-height: calc(var(--node-header) + {minBody} * var(--node-u)); --engine: {familyColor(engineOf(node?.type ?? ''))};"
 	data-testid={data.ghost ? 'placement-ghost' : node?.subpatch ? 'subpatch-node' : undefined}
 >
 	<!-- Clipped to the rounded node shape, so nothing inside it needs to round itself. -->
@@ -124,7 +124,7 @@
 			/>
 			<span class="name">{label}</span>
 			{#if isBooting}
-				<span class="boot-label" data-testid="boot-label">{health.label}</span>
+				<span class="boot-label" data-testid="boot-label">{health.title}</span>
 			{:else if rateLabel}
 				<span class="rate" title={rateTitle}>{rateLabel}</span>
 			{/if}
@@ -198,9 +198,7 @@
 	</div>
 </div>
 
-{#if menu}
-	<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => (menu = null)} />
-{/if}
+<ContextMenu bind:menu />
 
 <style>
 	.driving {
@@ -356,7 +354,6 @@
 		display: grid;
 		place-items: center;
 		height: var(--node-u);
-		pointer-events: auto;
 		cursor: pointer;
 	}
 	/* The handle is a POINT on the node border at the slot's centre, drawn as the pill (::before)

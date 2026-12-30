@@ -3,7 +3,7 @@
 
 use goofi_core::indexmap::IndexMap;
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Table;
@@ -45,17 +45,11 @@ impl Node for Table {
 }
 
 static PARAMS: &[ParamDecl] = &[ParamDecl {
-    group: "table",
-    name: "keys",
-    spec: ParamSpec::Str { default: "", options: &[], refresh: false },
-    expression: None,
     doc: Some(
         "The key for each wire, comma-separated, over the arrays and then the strings. A wire \
          with no key here takes the name of the node it comes from.",
     ),
-    section: 0,
-    show: &[],
-    role: None,
+    ..ParamDecl::new("table", "keys", ParamSpec::Str { default: "", options: &[], refresh: false })
 }];
 static INPUTS: &[SlotDecl] = &[
     SlotDecl { name: "arrays", kind: SlotType::Array, trigger_process: true, multi: true, required: false },
@@ -73,4 +67,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Table, MANIFEST);
+goofi_sdk::signal::export!(Table, MANIFEST);

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Show, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, Show, SlotDecl, Tag};
 
 const WELCH: &[Show] = &[Show { param: "mode", any_of: &["welch"] }];
 use rustfft::{num_complex::Complex32, FftPlanner};
@@ -17,22 +17,6 @@ impl Default for Psd {
     fn default() -> Psd {
         Psd { planner: FftPlanner::new() }
     }
-}
-
-/// A periodic cosine window: `a0 - a1·cos(x) + a2·cos(2x)`, which covers the three on offer.
-fn window(kind: &str, n: usize) -> Vec<f32> {
-    let (a0, a1, a2) = match kind {
-        "hamming" => (0.54, 0.46, 0.0),
-        "blackman" => (0.42, 0.5, 0.08),
-        "hann" => (0.5, 0.5, 0.0),
-        _ => return vec![1.0; n],
-    };
-    (0..n)
-        .map(|i| {
-            let x = std::f64::consts::TAU * i as f64 / n as f64;
-            (a0 - a1 * x.cos() + a2 * (2.0 * x).cos()) as f32
-        })
-        .collect()
 }
 
 impl Node for Psd {
@@ -72,7 +56,7 @@ impl Node for Psd {
         };
 
         let bins = seg / 2 + 1;
-        let taper = window(taper, seg);
+        let taper = stream::window(taper, seg);
         // Dividing by `sfreq · Σw²` makes the result a DENSITY: the segment length cannot move a peak.
         let norm = 1.0 / (sfreq as f32 * taper.iter().map(|w| w * w).sum::<f32>());
         let fft = self.planner.plan_fft_forward(seg);
@@ -119,108 +103,57 @@ impl Node for Psd {
         meta.set_channels(axes);
         meta.set_sfreq(None);
         let buf = stream::unlanes(&shape_out, dim, &spectra);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "psd",
-        name: "mode",
-        spec: ParamSpec::Str { default: "welch", options: &["fft", "welch"], refresh: false },
-        expression: None,
         doc: Some(
             "`welch` averages the spectra of overlapping segments, which is steadier; `fft` takes \
              the whole run as one segment, which is sharper and noisier.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("psd", "mode", ParamSpec::Str { default: "welch", options: &["fft", "welch"], refresh: false })
     },
     ParamDecl {
-        group: "psd",
-        name: "window",
-        spec: ParamSpec::Str {
-            default: "hann",
-            options: &["hann", "hamming", "blackman", "rectangular"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some(
             "Taper applied to each segment. It stops a peak from smearing across the spectrum; \
              `rectangular` keeps the samples as they are.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("psd", "window", ParamSpec::Str { default: "hann", options: &["hann", "hamming", "blackman", "rectangular"], refresh: false, })
     },
     ParamDecl {
-        group: "psd",
-        name: "axis",
-        spec: ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain },
-        expression: None,
         doc: Some("Which axis holds the samples. -1 is time."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("psd", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
     },
     ParamDecl {
-        group: "psd",
-        name: "unit",
-        spec: ParamSpec::Str {
-            default: "fraction",
-            options: &["fraction", "seconds", "samples", "seconds (ufreq)"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some("What `segment` and `overlap` count in. `fraction` is a share of the frame."),
-        section: 0,
         show: WELCH,
-        role: None,
+        ..ParamDecl::new("psd", "unit", ParamSpec::Str { default: "fraction", options: &["fraction", "seconds", "samples", "seconds (ufreq)"], refresh: false, })
     },
     ParamDecl {
-        group: "psd",
-        name: "segment",
-        spec: ParamSpec::Num { default: &[0.4], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How long one segment is. A longer segment tells frequencies apart better."),
-        section: 0,
         show: WELCH,
-        role: None,
+        ..ParamDecl::new("psd", "segment", ParamSpec::Num { default: &[0.4], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "psd",
-        name: "overlap",
-        spec: ParamSpec::Num { default: &[0.3], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "How much of a segment the next one repeats, in `unit`. More overlap is steadier and \
              slower; at a full segment the hop is one sample.",
         ),
-        section: 0,
         show: WELCH,
-        role: None,
+        ..ParamDecl::new("psd", "overlap", ParamSpec::Num { default: &[0.3], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "psd",
-        name: "low",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 10_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The lowest frequency to keep, in Hz."),
         section: 1,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("psd", "low", ParamSpec::Num { default: &[0.0], min: 0.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "psd",
-        name: "high",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 10_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The highest frequency to keep, in Hz. 0 keeps every bin above `low`."),
         section: 1,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("psd", "high", ParamSpec::Num { default: &[0.0], min: 0.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -241,4 +174,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Psd, MANIFEST);
+goofi_sdk::signal::export!(Psd, MANIFEST);

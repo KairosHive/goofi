@@ -1,12 +1,12 @@
 /** The control panel's geometry in GRID units, never pixels: the panel's width sets a unit.
  * The drag law that turns a widget lives with the widget, in `$lib/ui/knob`. */
 
-import { CONTROL_KINDS, type ControlKindId, type ControlKindInfo } from '$lib/api/vocab';
-import type { Literal } from '$lib/api/generated';
+import { CONTROL_KINDS, type ControlKindInfo } from '$lib/api/vocab';
+import type { ControlKind, Literal } from '$lib/api/generated';
 import type { Form } from '$lib/stores/variableValues.svelte';
 import { ENVELOPE_BORN } from '$lib/ui/envelope';
 
-export type Kind = ControlKindId;
+export type Kind = ControlKind;
 /** Each widget kind's value type and the box it is born in, by id. */
 export const KIND = Object.fromEntries(CONTROL_KINDS.map((k) => [k.id, k])) as Record<Kind, ControlKindInfo>;
 
@@ -78,8 +78,15 @@ export function movedBy(origin: Cell, dx: number, dy: number, units: Units, colu
 	return inside(snap({ ...origin, x: origin.x + dx / units.x, y: origin.y + dy / units.y }), columns);
 }
 
-/** The cell a resize drag lands on. The origin's x and y stay: a resize moves the far edge only. */
-export function resizedBy(origin: Cell, dx: number, dy: number, units: Units, columns: number): Cell {
+/** The fewest rows a widget of `kind` resizes to: one row holds the name alone, and an envelope
+ * stands its shape on four knobs and their numbers. */
+export function minRows(kind: Kind): number {
+	return kind === 'envelope' ? 5 : 2;
+}
+
+/** The cell a resize drag lands on, never under `rows` tall. The origin's x and y stay: a resize
+ * moves the far edge only. */
+export function resizedBy(origin: Cell, dx: number, dy: number, units: Units, columns: number, rows: number): Cell {
 	const cell = snap({ ...origin, w: origin.w + dx / units.x, h: origin.h + dy / units.y });
-	return { ...cell, w: Math.min(cell.w, columns - cell.x) };
+	return { ...cell, w: Math.min(cell.w, columns - cell.x), h: Math.max(cell.h, rows) };
 }

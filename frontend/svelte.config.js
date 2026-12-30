@@ -7,13 +7,8 @@ const config = {
 	kit: {
 		adapter: adapter({
 			fallback: 'index.html',
-			pages: 'build',
-			assets: 'build',
 			strict: false
-		}),
-		alias: {
-			$lib: 'src/lib'
-		}
+		})
 	}
 };
 

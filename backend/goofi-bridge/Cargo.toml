@@ -4,28 +4,31 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# goofi-init owns the one line the build script prints when provisioning is missing; none of these
-# has a build script of its own, so provisioning cannot depend on the build it provisions.
+# goofi-init owns the one line the build script prints when provisioning is missing; it has no
+# build script of its own, so provisioning cannot depend on the build it provisions.
 [build-dependencies]
 goofi-init = { path = "../goofi-init" }
 # The node pipeline, run here over the shipped folders so the artifacts ship inside the binary.
 goofi-build = { path = "../goofi-build" }
-goofi-node = { path = "../goofi-node" }
 # Where the pipeline's output goes: the same runtime a goofi from this build reads.
 goofi-supervisor = { path = "../goofi-supervisor" }
+# The gzip of each app file, made once here and not per request.
+flate2 = "1"
 
 [dependencies]
+goofi-runtime = { path = "../goofi-runtime" }
+# The paint pad's raster.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 goofi-supervisor = { path = "../goofi-supervisor" }
-goofi-audio = { path = "../audio/goofi-audio" }
+goofi-audio = { path = "../engines/goofi-audio" }
 goofi-window = { path = "../goofi-window" }
-goofi-graphics = { path = "../graphics/goofi-graphics" }
+goofi-graphics = { path = "../engines/goofi-graphics" }
 goofi-core = { path = "../goofi-core" }
 goofi-codec = { path = "../goofi-codec" }
-goofi-node = { path = "../goofi-node" }
 goofi-graph = { path = "../goofi-graph" }
 goofi-record = { path = "../goofi-record" }
-goofi-signal = { path = "../signal/goofi-signal" }
-goofi-signal-sdk = { path = "../signal/goofi-signal-sdk" }
+goofi-signal = { path = "../engines/goofi-signal" }
+goofi-sdk = { path = "../goofi-sdk" }
 goofi-transport = { path = "../goofi-transport" }
 # The harness plane the agent ops and `/term` are doors onto.
 goofi-agent = { path = "../goofi-agent" }
@@ -33,11 +36,9 @@ goofi-agent = { path = "../goofi-agent" }
 goofi-build = { path = "../goofi-build" }
 # The uv a plugin's backend environment is synced with.
 goofi-init = { path = "../goofi-init" }
-goofi-view = { path = "../goofi-view" }
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 futures-util = "0.3"
-# The mount nonce only has to be unguessable-enough to keep two concurrent goofis apart.
 notify = "8"
 serde = { version = "1", features = ["derive"] }
 # A palette row lists its pages in the manifest's declared order, so the map keeps insertion order.

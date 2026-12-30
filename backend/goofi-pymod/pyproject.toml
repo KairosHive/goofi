@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "goofi"
+# Taken from Cargo.toml, which takes it from the workspace.
+dynamic = ["version"]
+requires-python = ">=3.8"
+# A node's `Data` is a numpy array on the Python side, so no interpreter can run a goofi node without it.
+dependencies = ["numpy"]
+
+[tool.maturin]
+module-name = "goofi"
+features = ["extension-module"]
+manifest-path = "Cargo.toml"

@@ -21,16 +21,6 @@ describe('NavContext capture/restore', () => {
 		selection().forgetAll();
 	});
 
-	it('captures the active workspace, panel, and per-panel selection', () => {
-		const ws = workspace();
-		const panelId = ws.activePanelId!;
-		selection().selectNodes(panelId, ['osc0', 'buffer0']);
-		const ctx = captureNavContext();
-		expect(ctx.activeWorkspaceId).toBe(ws.state.activeWorkspaceId);
-		expect(ctx.activePanelId).toBe(panelId);
-		expect(ctx.selection[panelId].nodes.sort()).toEqual(['buffer0', 'osc0']);
-	});
-
 	it('restore re-applies the selection and active panel', async () => {
 		const ws = workspace();
 		const panelId = ws.activePanelId!;

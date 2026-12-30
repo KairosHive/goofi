@@ -1,4 +1,4 @@
-//! The host executor: a node behind the host SDK's `Node`, run when its inputs or its own
+//! The host executor: a node behind `goofi_sdk::node::Node`, run when its inputs or its own
 //! schedule ask and held to its rate cap. Its params are the runtime's values, its faults are the
 //! node's own, and what it emits is a frame the runtime puts on the wire.
 
@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use goofi_core::{Data, MetaValue, Param};
-use goofi_host_sdk::{Inputs, Node, NodeCtx, NodeError, NodeResult, Outputs};
-use goofi_node::{NodeManifest, NodeStage, ParamDecl, ParamGroups, ParamKey, Params};
+use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeError, NodeResult, Outputs};
+use goofi_core::node::{NodeManifest, NodeStage, ParamDecl, ParamGroups, ParamKey, Params};
 use indexmap::IndexMap;
 
 use crate::{Cx, Executor, Fault, Out, RunPolicy, Ticked, COMMON};
@@ -20,11 +20,11 @@ const SETUP_RETRY: Duration = Duration::from_secs(1);
 const UFREQ_EMA_ALPHA: f64 = 0.2;
 
 /// How a node's instance is BUILT, deferred so the building happens on the node's own thread. A
-/// Python node's construction executes its module, and `Graph::add_node` holds the graph mutex.
+/// Python node's construction executes its module, and `Graph::create_node` holds the graph mutex.
 pub type NodeBuild = Box<dyn FnOnce(&ParamGroups) -> Box<dyn Node> + Send>;
 
 fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(goofi_node::panic_message)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(goofi_core::node::panic_message)
 }
 
 fn fold_panic(panicked: String) -> NodeResult {
@@ -90,7 +90,7 @@ impl HostExecutor {
             last_run: None,
             inputs: manifest.inputs.iter().filter(|s| !s.multi).map(|s| (s.name, None)).collect(),
             multi_wires: manifest.inputs.iter().filter(|s| s.multi).map(|s| (s.name, Vec::new())).collect(),
-            ctx: NodeCtx::new(),
+            ctx: NodeCtx::default(),
             emits: 0,
             meter: goofi_supervisor::timing::RateMeter::default(),
             initialized: false,
@@ -99,11 +99,6 @@ impl HostExecutor {
         };
         exec.initialize();
         exec
-    }
-
-    /// When the cap next admits a run: one period after the last one. `None` means now.
-    fn due(&self) -> Option<Instant> {
-        Some(self.last_run? + Duration::from_secs_f64(self.policy.period()?))
     }
 
     /// The initialization gate: a node whose `setup()` failed is UNINITIALIZED, so nothing runs
@@ -184,7 +179,7 @@ impl HostExecutor {
 
     /// The present frames on each `multi` slot, in wire order — absent wires dropped, so a node
     /// sees only the frames that actually arrived.
-    fn materialize_multis(&self) -> goofi_host_sdk::MultiFrames {
+    fn materialize_multis(&self) -> goofi_sdk::node::MultiFrames {
         self.multi_wires
             .iter()
             .map(|(slot, cells)| {
@@ -253,18 +248,24 @@ impl HostExecutor {
         });
         match result {
             Ok(()) => {
+                self.fault = None;
+                // Nothing emitted: no meta to stamp, and the meter moves only on a productive emit.
+                if outputs.values().all(Option::is_none) {
+                    return None;
+                }
                 // The engine's own meta goes on before anything leaves the node — there is no
                 // second stamping site. The clock is read once the run is over: its `procend`.
-                let procend = cx.time.now();
-                let source = self.source();
-                let ufreq = stamp_meta(&mut outputs, cx.now, procend, &cx.uid.to_hex(), source, &mut self.emits, &mut self.meter);
-                for (i, (_, frame)) in outputs.iter().enumerate() {
+                // A gap in `index` means a frame was LOST; `ufreq` is the node's own EMA of the
+                // inter-emit interval, inverted, `None` until the second emit, and never inherited.
+                let run = goofi_core::Run { procstart: cx.now, procend: cx.time.now(), index: self.emits, ufreq: self.meter.note(cx.now, UFREQ_EMA_ALPHA) };
+                self.emits += 1;
+                let (node, source) = (cx.uid.to_hex(), self.source());
+                for (i, (slot, frame)) in outputs.iter().enumerate() {
                     if let Some(frame) = frame {
-                        publish(i, Out::Frame(frame));
+                        publish(i, Out::Frame(&frame.with_stamps(&run, &node, slot, source.clone())));
                     }
                 }
-                self.fault = None;
-                ufreq
+                run.ufreq
             }
             Err(e) => {
                 self.fault = Some(Fault::Process(e.0));
@@ -293,8 +294,9 @@ impl Executor for HostExecutor {
         false
     }
 
-    /// A surviving wire keeps its frame, and a wire that left takes its frame with it; a single
-    /// slot with no wire left holds no frame, or a node keeps running on a producer it left.
+    /// A surviving wire keeps its frame, and a wire that left takes its frame with it. A single
+    /// slot is told only when its wires moved, and it does not know which wire its frame came
+    /// from: it holds no frame after that, or a node keeps running on a producer it left.
     fn rewire(&mut self, inbox: usize, wires: &[(String, String)]) {
         let Some(decl) = self.manifest.inputs.get(inbox) else { return };
         if let Some(cells) = self.multi_wires.get_mut(decl.name) {
@@ -306,7 +308,7 @@ impl Executor for HostExecutor {
                     (service.clone(), source.clone(), held)
                 })
                 .collect();
-        } else if wires.is_empty() {
+        } else {
             self.inputs.insert(decl.name, None);
         }
     }
@@ -385,7 +387,13 @@ impl Executor for HostExecutor {
     /// are held to the rate cap, read fresh so a cap edited mid-park takes effect on the spot.
     /// `last_run` is in the past, so answering it is "due now".
     fn next_wake(&self, last_run: Instant) -> Option<Instant> {
-        (self.policy.autotrigger || self.trigger_pending).then(|| self.due().unwrap_or(last_run))
+        if !(self.policy.autotrigger || self.trigger_pending) {
+            return None;
+        }
+        let (Some(last), Some(period)) = (self.last_run, self.policy.period()) else { return Some(last_run) };
+        // A period no wait can count, as a cap next to nothing gives, is no wake of its own: a
+        // ring or a new cap is the next one.
+        Duration::try_from_secs_f64(period).ok().and_then(|period| last.checked_add(period))
     }
 
     fn run(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Ticked {
@@ -407,34 +415,6 @@ impl Executor for HostExecutor {
     fn stage(&self) -> NodeStage {
         if self.initialized { NodeStage::Ready } else { NodeStage::Setup }
     }
-}
-
-/// Stamp the engine-owned meta on every frame just emitted, and answer the node's measured rate.
-/// `procstart`, `procend` and `index` are this run's: the patch seconds it began and ended at, and
-/// the node's count of emits, so a gap in the index means a frame was LOST. `ufreq` is the node's
-/// own EMA, never inherited.
-fn stamp_meta(
-    outputs: &mut IndexMap<&'static str, Option<Data>>,
-    procstart: f64,
-    procend: f64,
-    node: &str,
-    source: MetaValue,
-    emits: &mut u64,
-    meter: &mut goofi_supervisor::timing::RateMeter,
-) -> Option<f64> {
-    // Nothing emitted → no meta to stamp, and the meter only advances on a productive emit.
-    if outputs.values().all(|o| o.is_none()) {
-        return None;
-    }
-    // The smoothed inter-emit interval, inverted: `None` until the second emit.
-    let run = goofi_core::Run { procstart, procend, index: *emits, ufreq: meter.note(procstart, UFREQ_EMA_ALPHA) };
-    *emits += 1;
-    for (slot, d) in outputs.iter_mut() {
-        if let Some(d) = d {
-            *d = d.with_stamps(&run, node, slot, source.clone());
-        }
-    }
-    run.ufreq
 }
 
 /// An input frame as a `source` entry names it, off its own stamps: the node and output it came

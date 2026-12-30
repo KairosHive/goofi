@@ -2,66 +2,8 @@
 //! Neurons sit in space, wire preferentially to their neighbours, and a spike takes time to arrive.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    fn signed(&mut self) -> f64 {
-        self.unit() * 2.0 - 1.0
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats};
 
 /// Each model in its own units: where it rests, where it fires, and the current that means "one".
 struct Cell {
@@ -278,10 +220,10 @@ impl Node for Spiking {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("n{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("potentials", Data::array_f32(shape.clone(), bytes(&potentials), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("spikes", Data::array_f32(shape, bytes(&spikes), meta).map_err(|e| e.to_string())?);
+        out.set("potentials", Data::array_f32(shape.clone(), bytes(&potentials), meta.clone())?);
+        out.set("spikes", Data::array_f32(shape, bytes(&spikes), meta)?);
         let scalar = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("rate", Data::array_f32(vec![cols], bytes(&rate), scalar).map_err(|e| e.to_string())?);
+        out.set("rate", Data::array_f32(vec![cols], bytes(&rate), scalar)?);
         Ok(())
     }
 
@@ -312,197 +254,77 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "neuron",
-        name: "model",
-        spec: ParamSpec::Str { default: "lif", options: &["lif", "izhikevich", "adex"], refresh: false },
-        expression: None,
         doc: Some(
             "`lif` leaks and fires, `izhikevich` bursts and chatters, `adex` adapts. \
              `potentials` is reported the same way for all three: 0 at rest, 1 at threshold.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("neuron", "model", ParamSpec::Str { default: "lif", options: &["lif", "izhikevich", "adex"], refresh: false })
     },
     ParamDecl {
-        group: "neuron",
-        name: "drive",
-        spec: ParamSpec::Num { default: &[1.0], min: -2.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Background current every neuron gets. Around 1 is enough to fire; below it the network needs its input."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("neuron", "drive", ParamSpec::Num { default: &[1.0], min: -2.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "neuron",
-        name: "threshold",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.05, max: 3.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Scales the firing threshold. Lower makes the network twitchier."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("neuron", "threshold", ParamSpec::Num { default: &[1.0], min: 0.05, max: 3.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "neuron",
-        name: "tau",
-        spec: ParamSpec::Num { default: &[20.0], min: 0.1, max: 200.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Membrane time constant in milliseconds. `izhikevich` sets its own."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("neuron", "tau", ParamSpec::Num { default: &[20.0], min: 0.1, max: 200.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "neuron",
-        name: "refractory",
-        spec: ParamSpec::Num { default: &[2.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Milliseconds a neuron stays silent after it fires, which caps its rate."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("neuron", "refractory", ParamSpec::Num { default: &[2.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "neuron",
-        name: "adaptation",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How much each spike tires the neuron. `lif` has no adaptation and ignores it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("neuron", "adaptation", ParamSpec::Num { default: &[1.0], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "neuron",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.05], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Jitter on the current, which is what keeps a quiet network from being exactly still."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("neuron", "noise", ParamSpec::Num { default: &[0.05], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "network",
-        name: "size",
-        spec: ParamSpec::Num { default: &[200.0], min: 2.0, max: 20_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many neurons. Cost grows with this times `fan_in`."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("network", "size", ParamSpec::Num { default: &[200.0], min: 2.0, max: 20_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "network",
-        name: "fan_in",
-        spec: ParamSpec::Num { default: &[12.0], min: 1.0, max: 64.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many neurons each one listens to."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("network", "fan_in", ParamSpec::Num { default: &[12.0], min: 1.0, max: 64.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "network",
-        name: "dims",
-        spec: ParamSpec::Num { default: &[2.0], min: 1.0, max: 3.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many dimensions the neurons are laid out in, which is what distance and delay are measured in."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("network", "dims", ParamSpec::Num { default: &[2.0], min: 1.0, max: 3.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "network",
-        name: "locality",
-        spec: ParamSpec::Num { default: &[4.0], min: 0.0, max: 30.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How strongly a neuron prefers its neighbours. 0 wires the network at random."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("network", "locality", ParamSpec::Num { default: &[4.0], min: 0.0, max: 30.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "network",
-        name: "inhibitory",
-        spec: ParamSpec::Num { default: &[0.2], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Fraction of neurons whose every synapse subtracts instead of adds."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("network", "inhibitory", ParamSpec::Num { default: &[0.2], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "network",
-        name: "weight",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Gain on every synapse. This is the knob between a silent network and a seizing one."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("network", "weight", ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "network",
-        name: "delay",
-        spec: ParamSpec::Num { default: &[5.0], min: 0.0, max: 100.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Milliseconds a spike takes to cross the whole layout. Distance sets each synapse's share of it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("network", "delay", ParamSpec::Num { default: &[5.0], min: 0.0, max: 100.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "dt",
-        spec: ParamSpec::Num { default: &[0.0005], min: 1.0e-6, max: 0.01, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Model seconds per step. Half a millisecond suits all three models."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.0005], min: 1.0e-6, max: 0.01, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the layout, the wiring and the noise. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Wire the network again from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Wire the network again from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a spike raster."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[2000.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time. At the default `sim.dt` this runs the network in real time."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[2000.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -517,4 +339,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Spiking, MANIFEST);
+goofi_sdk::signal::export!(Spiking, MANIFEST);

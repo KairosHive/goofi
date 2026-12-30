@@ -33,8 +33,7 @@ SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
 def data_dir():
     """goofi's persistent data for this bundle, where MaterialSpace looks for built spaces."""
     home = pathlib.Path(os.environ.get("GOOFI_HOME") or pathlib.Path.home()) / ".goofi"
-    here, before = home / "plugin-data" / "texture" / "spaces", home / "plugin-data" / "latent-texture" / "spaces"
-    return before if before.is_dir() and not here.is_dir() else here  # spaces built by the latent-texture plugin
+    return home / "plugin-data" / "texture" / "spaces"
 
 
 def built_path(folder):
@@ -151,7 +150,7 @@ def as_picture(value, name):
     return np.clip(np.nan_to_num(x.astype(np.float32, copy=False)), 0.0, 1.0)
 
 
-class MaterialEncoder(goofi.Node):
+class MaterialEncoder(goofi.SignalNode):
     """Place a picture in a material space as the IP-Adapter's eye sees it, or build a space from a folder."""
 
     TAGS = ["image", "ml", "analysis"]

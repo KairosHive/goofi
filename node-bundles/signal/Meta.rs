@@ -1,7 +1,7 @@
 //! Meta — write the rate or the labels a frame carries, for a source that does not know its own.
 
 use goofi_core::{resolve_axis, Axis, Coord, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]
 struct Meta;
@@ -34,44 +34,26 @@ impl Node for Meta {
             let axes = meta.channels().clone().with(axis, Axis::coords(coords));
             meta.set_channels(axes);
         }
-        out.set("out", Data::array_f32(a.shape().to_vec(), a.as_bytes().to_vec(), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), a.as_bytes().to_vec(), meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "meta",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 100_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The sample rate to write onto the frame, in Hz. 0 keeps whatever it arrived with."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("meta", "sfreq", ParamSpec::Num { default: &[0.0], min: 0.0, max: 100_000.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "meta",
-        name: "labels",
-        spec: ParamSpec::Str { default: "", options: &[], refresh: false },
-        expression: None,
         doc: Some(
             "Names for the entries along the chosen axis, separated by commas, one per entry. \
              Empty keeps the labels the frame arrived with.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("meta", "labels", ParamSpec::Str { default: "", options: &[], refresh: false })
     },
     ParamDecl {
-        group: "meta",
-        name: "axis",
-        spec: ParamSpec::Num { default: &[0.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain },
-        expression: None,
         doc: Some("Which axis the labels name, negative from the end."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("meta", "axis", ParamSpec::Num { default: &[0.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -93,4 +75,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Meta, MANIFEST);
+goofi_sdk::signal::export!(Meta, MANIFEST);

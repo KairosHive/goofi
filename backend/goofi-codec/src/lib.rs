@@ -11,7 +11,6 @@ use std::borrow::Cow;
 
 pub mod rpc;
 use std::hash::Hasher;
-use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -85,38 +84,27 @@ impl<'a> Out<'a> for Vec<u8> {
     }
 }
 
+/// `value` packed into `out` piece by piece: a texture's pixels are never gathered first.
+fn stream<'a, T: serde::Serialize + ?Sized>(what: &str, value: &T, out: &mut impl Out<'a>) -> Result<(), EncodeError> {
+    struct Pieces<'o, O>(&'o mut O);
+    impl<'a, O: Out<'a>> std::io::Write for Pieces<'_, O> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.put(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    rmp_serde::encode::write(&mut Pieces(out), value).map_err(|e| EncodeError::Serialize(format!("{what}: {e}")))
+}
+
 /// A sink that only counts: how a frame's length is known before its loan is taken.
 struct Count(usize);
 
 impl<'a> Out<'a> for Count {
     fn put(&mut self, bytes: &[u8]) {
         self.0 += bytes.len();
-    }
-}
-
-/// A sink over uninitialised memory, sized by [`encoded_len`] beforehand.
-pub struct Fill<'m> {
-    buf: &'m mut [MaybeUninit<u8>],
-    at: usize,
-}
-
-impl<'m> Fill<'m> {
-    pub fn new(buf: &'m mut [MaybeUninit<u8>]) -> Fill<'m> {
-        Fill { buf, at: 0 }
-    }
-    /// Every byte of the loan was written — the one state in which it may be sent.
-    pub fn full(&self) -> bool {
-        self.at == self.buf.len()
-    }
-}
-
-impl<'a, 'm> Out<'a> for Fill<'m> {
-    fn put(&mut self, bytes: &[u8]) {
-        let end = self.at + bytes.len();
-        // SAFETY: `MaybeUninit<u8>` and `u8` share a layout, and the range is bounds-checked.
-        let dst = &mut self.buf[self.at..end];
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst.as_mut_ptr() as *mut u8, bytes.len()) };
-        self.at = end;
     }
 }
 
@@ -202,7 +190,8 @@ enum Body<'a> {
     /// [`array_head_bytes`], then the samples themselves.
     Array { head: Vec<u8>, samples: &'a [u8] },
     Str(&'a [u8]),
-    Texture(Vec<u8>),
+    /// The texture, and the length its packed form takes.
+    Texture { texture: &'a goofi_core::texture::Texture, len: usize },
     Functional(&'a [u8]),
     /// Per entry: the key's length, the value frame's length, and that frame's length as bytes.
     Table { map: &'a indexmap::IndexMap<String, Data>, count: [u8; 4], heads: Vec<([u8; 2], usize, [u8; 4])> },
@@ -211,7 +200,11 @@ enum Body<'a> {
 impl<'a> Body<'a> {
     fn of(d: &'a Data) -> Result<Body<'a>, EncodeError> {
         Ok(match d.value() {
-            Value::Texture(t) => Body::Texture(packed("texture", &**t)?),
+            Value::Texture(t) => {
+                let mut count = Count(0);
+                stream("texture", &**t, &mut count)?;
+                Body::Texture { texture: t, len: count.0 }
+            }
             Value::Array(store) => Body::Array { head: array_head_bytes(b"<f4", store.shape())?, samples: store.as_bytes() },
             Value::Str(s) => Body::Str(s.as_bytes()),
             Value::Functional(code) => Body::Functional(code),
@@ -230,7 +223,7 @@ impl<'a> Body<'a> {
         match self {
             Body::Array { head, samples } => head.len() + samples.len(),
             Body::Str(s) | Body::Functional(s) => s.len(),
-            Body::Texture(t) => t.len(),
+            Body::Texture { len, .. } => *len,
             Body::Table { map, heads, .. } => 4 + map.keys().zip(heads).map(|(k, (_, len, _))| 2 + k.len() + 4 + len).sum::<usize>(),
         }
     }
@@ -242,7 +235,7 @@ impl<'a> Body<'a> {
                 out.put_samples(samples);
             }
             Body::Str(s) | Body::Functional(s) => out.put(s),
-            Body::Texture(t) => out.put(&t),
+            Body::Texture { texture, .. } => stream("texture", texture, out)?,
             Body::Table { map, count, heads } => {
                 out.put(&count);
                 for ((key, value), (klen, _, vlen)) in map.iter().zip(heads) {
@@ -314,10 +307,21 @@ pub fn content_hash(d: &Data) -> Result<u64, EncodeError> {
 }
 
 /// A 64-bit hash of the stamps alone, the other half of [`content_hash`].
-pub fn stamp_hash(d: &Data) -> Result<u64, EncodeError> {
+pub fn stamp_hash(meta: &goofi_core::Meta) -> Result<u64, EncodeError> {
     let mut h = Xxh3::new();
-    h.write(&pack(stamps(d.meta()))?);
+    h.write(&pack(stamps(meta))?);
     Ok(h.finish())
+}
+
+/// [`content_hash`] and [`stamp_hash`] of an encoded frame, read off its bytes, with its meta.
+pub fn wire_hashes(frame: &[u8]) -> std::result::Result<(u64, u64, goofi_core::Meta), String> {
+    let (tag, meta, body) = split_frame(frame)?;
+    let meta = parse_meta(meta)?;
+    let mut h = Xxh3::new();
+    h.write_u8(tag);
+    h.write(&pack(said(&meta, false)).map_err(|e| e.to_string())?);
+    h.write(body);
+    Ok((h.finish(), stamp_hash(&meta).map_err(|e| e.to_string())?, meta))
 }
 
 /// The stamps of `meta` as a frame of their own, under [`STAMPS_TAG`].
@@ -325,25 +329,22 @@ pub fn encode_stamps(meta: &goofi_core::Meta) -> Result<Vec<u8>, EncodeError> {
     frame(STAMPS_TAG, pack(stamps(meta))?, Vec::new())
 }
 
-/// Whether `frame` is a stamps frame: its meta is read with [`frame_meta`], and it has no data.
-pub fn is_stamps(frame: &[u8]) -> bool {
-    split_frame(frame).is_ok_and(|(tag, _, _)| tag == STAMPS_TAG)
-}
-
 fn stamps(meta: &goofi_core::Meta) -> Vec<(Mp, Mp)> {
     carried(meta).into_iter().filter(|(k, _)| k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k))).collect()
 }
 
-fn hash_into(d: &Data, h: &mut Xxh3, root: bool) -> Result<(), EncodeError> {
-    h.write_u8(d.dtype_tag());
-    let mut said: Vec<(Mp, Mp)> = carried(d.meta())
-        .into_iter()
-        .filter(|(k, _)| !root || !k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k)))
-        .collect();
+/// What `meta` says, the stamps only `with_stamps`, and the channels last.
+fn said(meta: &goofi_core::Meta, with_stamps: bool) -> Vec<(Mp, Mp)> {
+    let mut said: Vec<(Mp, Mp)> = carried(meta).into_iter().filter(|(k, _)| with_stamps || !k.as_str().is_some_and(|k| STAMP_KEYS.contains(&k))).collect();
     // By key, so a frame that sets the same keys in another order says the same thing.
     said.sort_by(|(a, _), (b, _)| a.as_str().cmp(&b.as_str()));
-    said.push((Mp::from(META_CHANNELS), channels_to_mp(d.meta().channels())));
-    h.write(&pack(said)?);
+    said.push((Mp::from(META_CHANNELS), channels_to_mp(meta.channels())));
+    said
+}
+
+fn hash_into(d: &Data, h: &mut Xxh3, root: bool) -> Result<(), EncodeError> {
+    h.write_u8(d.dtype_tag());
+    h.write(&pack(said(d.meta(), !root))?);
     match d.value() {
         Value::Texture(t) => h.write(&packed("texture", &**t)?),
         Value::Array(store) => {
@@ -510,17 +511,6 @@ fn read_array_head<'a>(cur: &mut Cursor<'_, 'a>) -> std::result::Result<(&'a [u8
     Ok((dtype, shape))
 }
 
-/// An array body's shape and its samples, BORROWED. The engine's own arrays are `<f4` already, so
-/// a recorder appends the bytes it was handed; a foreign dtype answers `None` and takes [`decode`].
-pub fn array_view(body: &[u8]) -> Option<(Vec<usize>, &[u8])> {
-    let (dtype, shape, samples) = array_head(body)?;
-    if dtype != b"<f4" {
-        return None;
-    }
-    let bytes = shape.iter().try_fold(4usize, |n, &d| n.checked_mul(d))?;
-    (samples.len() == bytes).then_some((shape, samples))
-}
-
 /// Decode a GOOF frame into a `Data`. The inverse of [`encode`].
 pub fn decode(frame: &[u8]) -> std::result::Result<Data, String> {
     decode_owned(frame.to_vec())
@@ -639,10 +629,10 @@ fn decode_array_body(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::M
     let samples = body.start + cur.off..body.end;
     // The shape×4 overflow guard lives in `array_shared`, deliberately.
     if src == goofi_core::SrcDtype::F32 {
-        return Data::array_shared(shape, buf.clone(), samples, meta).map_err(|e| e.to_string());
+        return Data::array_shared(shape, buf.clone(), samples, meta);
     }
-    let (f32_bytes, _did_cast) = goofi_core::cast_to_f32(src, &buf[samples]).map_err(|e| e.to_string())?;
-    Data::array_f32(shape, f32_bytes, meta).map_err(|e| e.to_string())
+    let f32_bytes = goofi_core::cast_to_f32(src, &buf[samples])?;
+    Data::array_f32(shape, f32_bytes, meta)
 }
 
 fn decode_table(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::Meta, depth: usize) -> std::result::Result<Data, String> {
@@ -666,7 +656,7 @@ fn decode_table(buf: &Arc<Vec<u8>>, body: Range<usize>, meta: goofi_core::Meta, 
 
 /// Parse the msgpack meta map written by [`pack_meta`] back into a typed `Meta`.
 fn parse_meta(bytes: &[u8]) -> std::result::Result<goofi_core::Meta, String> {
-    let mut meta = goofi_core::Meta::empty();
+    let mut meta = goofi_core::Meta::new();
     if bytes.is_empty() {
         return Ok(meta);
     }

@@ -12,7 +12,7 @@ export interface DataFrame {
 }
 
 export interface ArrayData {
-	/** numpy dtype string, e.g. '<f4', '<i8', '|u1'. */
+	/** numpy dtype string: '<f4' or '|u1'. */
 	dtype: string;
 	shape: number[];
 	/** Linear element buffer in row-major order. */
@@ -42,10 +42,8 @@ export function decodeStamps(buf: ArrayBuffer): Record<string, unknown> | null {
 	return readMeta(view, HEADER_SIZE, view.getUint32(5, true));
 }
 
-export function decodeData(buf: ArrayBuffer | Uint8Array): DataFrame {
-	const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	return decodeInto(view, 0);
+export function decodeData(buf: ArrayBuffer): DataFrame {
+	return decodeInto(new DataView(buf), 0);
 }
 
 function decodeInto(view: DataView, off: number): DataFrame {
@@ -119,24 +117,16 @@ function readTypedArray(
 	byteOffset: number,
 	nBytes: number
 ): Float32Array | Uint8Array {
-	const bo = dtypeStr.charAt(0);
-	if (bo === '>') {
-		throw new Error(`Big-endian arrays unsupported: ${dtypeStr}`);
-	}
-	const tail = bo === '<' || bo === '=' || bo === '|' ? dtypeStr.slice(1) : dtypeStr;
-	const kind = tail.charAt(0);
-	const itemsize = parseInt(tail.slice(1), 10);
-	const count = nBytes / itemsize;
 	// The reducer's 8-bit hop for an image viewer: bytes need no alignment, so the view sits on the
 	// message buffer itself.
-	if (kind + itemsize === 'u1') return new Uint8Array(buffer, byteOffset, count);
+	if (dtypeStr === '|u1') return new Uint8Array(buffer, byteOffset, nBytes);
 	// A frame's samples start on the boundary, so an f32 view sits on the message buffer too; a
 	// frame nested in a table may not, and is sliced into a buffer of its own.
-	if (kind + itemsize === 'f4' && byteOffset % ALIGN === 0) return new Float32Array(buffer, byteOffset, count);
+	if (dtypeStr === '<f4' && byteOffset % ALIGN === 0) return new Float32Array(buffer, byteOffset, nBytes / 4);
 	const slice = buffer.slice(byteOffset, byteOffset + nBytes);
-	if (kind + itemsize === 'f4') return new Float32Array(slice, 0, count);
+	if (dtypeStr === '<f4') return new Float32Array(slice, 0, nBytes / 4);
 	// The reducer's half-float hop for a line viewer, widened here so nothing downstream changes.
-	if (kind + itemsize === 'f2') return expandHalf(slice, count);
+	if (dtypeStr === '<f2') return expandHalf(slice, nBytes / 2);
 	throw new Error(`Unsupported numpy dtype: ${dtypeStr} (the wire is f32, and u8 or f16 on the viewer hop)`);
 }
 

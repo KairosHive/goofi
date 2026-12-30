@@ -1,16 +1,10 @@
-use goofi_audio_sdk::goofi_core::SlotType;
-use goofi_audio_sdk::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Tag, BLOCK};
+use goofi_sdk::audio::goofi_core::SlotType;
+use goofi_sdk::audio::{Face, AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec, SlotDecl, Tag, BLOCK};
 
-goofi_audio_sdk::params! {
+goofi_sdk::audio::params! {
     GAIN = ParamDecl {
-        group: "gain",
-        name: "gain",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("what every sample is multiplied by; 1 leaves the signal as it is"),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("gain", "gain", ParamSpec::Num { default: &[1.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
 }
 
@@ -30,7 +24,6 @@ static MANIFEST: Manifest = Manifest {
 struct Gain;
 
 impl AudioNode for Gain {
-    fn prepare(&mut self, _rate: f64) {}
 
     fn process(&mut self, b: &mut Block<'_>) {
         let input = &b.ins[0];
@@ -47,4 +40,4 @@ impl AudioNode for Gain {
     }
 }
 
-goofi_audio_sdk::export!(Gain, MANIFEST);
+goofi_sdk::audio::export!(Gain, MANIFEST);

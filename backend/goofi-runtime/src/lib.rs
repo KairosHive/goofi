@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goofi_core::{Data, Param, SlotType};
-use goofi_node::mailbox::Inputs;
-use goofi_node::{
+use goofi_core::node::mailbox::Inputs;
+use goofi_core::node::{
     BindingId, BindingView, DrainWaker, EvalCtx, EventId, ExprEvaluator, Expression, GraphView, NodeFault, NodeManifest,
     NodeStage, NodeView, ParamDecl, ParamGroups, ParamKey, Status, Uid, Var,
 };
 use goofi_supervisor::sync::Mutex;
 use goofi_transport::{
-    door_service, output_service, record_depth, record_service, take_where, Doorbell, Halt, Hub, Listener, Payload,
+    door_service, output_service, record_depth, record_service, take_where, Door, Doorbell, Halt, Hub, Payload,
     Publisher, Sender, ServiceName, Subscriber,
 };
 use indexmap::IndexMap;
@@ -23,8 +23,12 @@ use indexmap::IndexMap;
 mod common;
 pub mod host;
 pub mod hosted;
+mod library;
+pub mod loaded;
+pub mod python;
 
 pub use common::*;
+pub use library::{Library, Python};
 pub use host::{HostExecutor, NodeBuild};
 
 /// The pace of the paced duties: an executor's tick, a binding with no stream re-evaluated, a
@@ -62,21 +66,20 @@ pub enum Sub {
 }
 
 /// What an engine's own plan carries, so the runtime subscribes to the rest: the input kind whose
-/// wires are plan edges, the bindings that are, and whether the runtime records the outputs.
+/// wires are plan edges, and the bindings that are.
 pub struct Plane<'a> {
     pub kind: Option<SlotType>,
     pub planned: &'a dyn Fn(&BindingView<'_>) -> bool,
-    pub records: bool,
 }
 
 /// Everything one node's runtime holds, read off the settled view: the constants per `decls`,
 /// the wires and bindings it subscribes, the doors each output rings, and the armed slots.
 pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[ParamDecl], plane: &Plane<'_>) -> Desired {
-    let carried = |s: &goofi_node::SlotDecl| plane.kind == Some(s.kind);
+    let carried = |s: &goofi_core::node::SlotDecl| plane.kind == Some(s.kind);
     let consts = decls.iter().map(|d| param_of(nv.params, d)).collect();
     // A feed param names a variable: that variable's wire enters the slot the role names.
-    let feeds: Vec<(&str, String)> = goofi_node::feed_decls(nv.manifest)
-        .filter_map(|(slot, group, d)| Some((slot, goofi_node::feed_name(nv.params, group, d)?)))
+    let feeds: Vec<(&str, String)> = goofi_core::node::feed_decls(nv.manifest)
+        .filter_map(|(slot, group, d)| Some((slot, goofi_core::node::feed_name(nv.params, group, d)?)))
         .filter(|(_, name)| view.variables.contains(name))
         .collect();
     let mut subs = Vec::new();
@@ -88,7 +91,7 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
         let mut wire = 0;
         for (producer, out) in view.wires_into(uid, s.name) {
             if let Some(service) = goofi_transport::output_of(view, producer, out) {
-                let source = match (s.multi, view.nodes.get(&producer)) {
+                let source = match (s.multi, view.node(producer)) {
                     (true, Some(p)) => format!("{}.{out}", p.name),
                     _ => String::new(),
                 };
@@ -106,7 +109,7 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
     for (param, d) in decls.iter().enumerate() {
         // A param may carry a binding of its own AND one per element; each is subscribed alone.
         for b in nv.bindings.iter().filter(|b| b.live && !(plane.planned)(b) && b.key.group == d.group) {
-            let (base, elem) = goofi_node::element(&b.key.name);
+            let (base, elem) = goofi_core::node::element(&b.key.name);
             if base != d.name {
                 continue;
             }
@@ -116,13 +119,12 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
     }
     // A ring would wake a same-engine consumer for what its plan already carries; a consumer on
     // another engine subscribes to the wire whatever its slot's kind.
-    let rides = |r: &goofi_node::Ringer<'_>| match r.via {
-        goofi_node::Via::Slot(s) => view
-            .nodes
-            .get(&r.consumer)
+    let rides = |r: &goofi_core::node::Ringer<'_>| match r.via {
+        goofi_core::node::Via::Slot(s) => view
+            .node(r.consumer)
             .filter(|c| c.engine == nv.engine)
             .is_some_and(|c| c.manifest.inputs.iter().any(|i| i.name == s && carried(i))),
-        goofi_node::Via::Binding(b) => (plane.planned)(b),
+        goofi_core::node::Via::Binding(b) => (plane.planned)(&b),
     };
     let targets = nv
         .manifest
@@ -130,7 +132,7 @@ pub fn desired_of(view: &GraphView<'_>, uid: Uid, nv: &NodeView<'_>, decls: &[Pa
         .iter()
         .map(|o| goofi_transport::targets_of(view, uid, o.name, view.ringers(uid, o.name).into_iter().filter(|r| !rides(r))))
         .collect();
-    let record = if plane.records { nv.recorded.iter().map(|o| (o.slot.clone(), o.serial)).collect() } else { Vec::new() };
+    let record = nv.recorded.iter().map(|o| (o.slot.clone(), o.serial)).collect();
     Desired { consts, subs, targets, record }
 }
 
@@ -157,28 +159,26 @@ impl Shared {
         let paced = matches!(status, Status::ParamValues { .. } | Status::Ufreq { .. } | Status::FrameShare { .. });
         self.reports.lock().push((uid, born, status));
         if !paced {
-            self.waker.notify();
+            self.waker.ring(0);
         }
     }
 
     /// Ask the engine for a settle, and wake the drain that runs one.
     pub fn ask_settle(&self) {
         self.replan.store(true, Ordering::Release);
-        self.waker.notify();
+        self.waker.ring(0);
     }
 
-    /// Hand the engine's own pending statuses and every runtime's reports to `apply`, and answer
-    /// how many. ONE lock over the reports, so nothing lands between a read and a clear.
-    /// Apply the engine's own `pending`, then what the halves said — only the halves `current`
-    /// still names: a halted half can speak once more, after its uid was reborn, and that is the corpse's.
-    pub fn drain(&self, pending: &mut Vec<(Uid, Status)>, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) -> usize {
+    /// Hand the engine's own `pending`, then what the halves said, to `apply`, and answer how many.
+    /// ONE lock over the reports, so nothing lands between a read and a clear. Only the halves
+    /// `current` still names count: a halted half can speak once more, after its uid was reborn,
+    /// and that is the corpse's.
+    pub fn drain(&self, pending: &mut Vec<(Uid, Status)>, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
         let mut all = std::mem::take(pending);
         all.extend(self.reports.lock().drain(..).filter(|(uid, born, _)| current(*uid, *born)).map(|(uid, _, status)| (uid, status)));
-        let n = all.len();
         for (uid, status) in all {
             apply(uid, status);
         }
-        n
     }
 }
 
@@ -260,8 +260,6 @@ fn reaches_itself(start: Uid, inbound: &HashMap<Uid, Vec<Uid>>, within: &[Uid]) 
 
 /// This run's settled state, as [`Executor::run`] reads it.
 pub struct Cx<'a> {
-    /// The live typed value per declared param — a constant, or what its binding last evaluated to.
-    pub values: &'a [Param],
     /// The record value per declared param.
     pub consts: &'a [Param],
     /// The live scalar per declared param, as a DSP thread reads it.
@@ -318,11 +316,6 @@ pub struct Ticked {
 pub trait Executor {
     /// A frame arrived on wire `wire` of Array input `inbox`; `true` asks for a settle.
     fn arrive(&mut self, inbox: usize, wire: usize, frame: &Data) -> bool;
-    /// Whether only the NEWEST frame on an input matters: yes is handed one per pass, and no (an
-    /// executor that accumulates every sample, as audio's resampling inbox does) is handed all.
-    fn latest_only(&self) -> bool {
-        false
-    }
     /// The wires into Array input `inbox` moved: the full set, as `(service, node.slot)`.
     fn rewire(&mut self, _inbox: usize, _wires: &[(ServiceName, String)]) {}
     /// The live values moved. A param never asks for a run: `process` runs on the executor's
@@ -424,11 +417,11 @@ impl Handle {
         fresh
     }
 
-    pub fn request(&self, request: goofi_node::Request) {
+    pub fn request(&self, request: goofi_core::node::Request) {
         let mut mail = self.mail.lock();
         match request.kind {
-            goofi_node::RequestKind::Refresh => mail.refresh.push(request.key),
-            goofi_node::RequestKind::Pulse => mail.pulse.push(request.key),
+            goofi_core::node::RequestKind::Refresh => mail.refresh.push(request.key),
+            goofi_core::node::RequestKind::Pulse => mail.pulse.push(request.key),
         }
         drop(mail);
         self.bell.ring(0);
@@ -457,8 +450,6 @@ pub struct Spawn {
     /// segment.
     pub engine: &'static str,
     pub uid: Uid,
-    /// The instance, which names the recorder's one door.
-    pub instance: String,
     pub base: String,
     pub manifest: &'static NodeManifest,
     /// The params as the engine counts them: the consts, the atomics and every binding index.
@@ -486,57 +477,69 @@ pub fn spawn<E: Executor + 'static>(
         .map(|out| Out_ { publisher: hub.publisher(&output_service(&spawn.base, out.name), false), bells: Vec::new(), record: None })
         .collect();
     let hub = hub.clone();
-    let mail = Arc::new(Mutex::new(Mail::default()));
+    // A node is born with its refreshable lists read once, as a ⟳ would read them.
+    let refresh = spawn
+        .decls
+        .iter()
+        .filter(|d| matches!(d.spec, goofi_core::node::ParamSpec::Str { refresh: true, .. }))
+        .map(|d| ParamKey::new(d.group, d.name))
+        .collect();
+    let mail = Arc::new(Mutex::new(Mail { refresh, ..Mail::default() }));
     let halt = Arc::new(Halt::default());
     let (thread_mail, thread_halt) = (mail.clone(), halt.clone());
-    goofi_supervisor::worker::thread(format!("goofi-{}-{}", spawn.engine, spawn.manifest.type_name))
-        .spawn(move || {
-            goofi_supervisor::log::set_source(goofi_supervisor::log::Source {
-                component: spawn.engine.into(),
-                node: Some(spawn.uid.to_hex()),
-            });
-            // The executor is BUILT in here too: a factory that panics must still release the
-            // halt, or the exit waits its whole ceiling on a node that never started.
-            let inner = thread_halt.clone();
-            inner.wear();
-            let posted = thread_mail.clone();
-            let run = AssertUnwindSafe(move || {
-                let runtime = Runtime {
-                    uid: spawn.uid,
-                    born,
-                    engine: spawn.engine,
-                    base: spawn.base,
-                    manifest: spawn.manifest,
-                    decls: spawn.decls,
-                    time: spawn.time.clone(),
-                    params: spawn.params,
-                    consts: Vec::new(),
-                    values: Vec::new(),
-                    outs,
-                    retired: Vec::new(),
-                    slots: Vec::new(),
-                    binds: Vec::new(),
-                    evaluated: IndexMap::new(),
-                    errors: IndexMap::new(),
-                    bad_inputs: IndexMap::new(),
-                    fault: None,
-                    stage: NodeStage::Setup,
-                    pulsed: Vec::new(),
-                    shared,
-                    mail: thread_mail,
-                    last_run: Instant::now(),
-                    last_measured: None,
-                    listener,
-                    exec: make(),
-                    hub,
-                };
-                runtime.run(&inner);
-            });
-            let _ = std::panic::catch_unwind(run);
-            *posted.lock() = Mail { closed: true, ..Mail::default() };
-            thread_halt.release();
-        })
-        .map_err(|e| format!("could not start the node's runtime thread: {e}"))?;
+    goofi_supervisor::worker::spawn(format!("goofi-{}-{}", spawn.engine, spawn.manifest.type_name), move || {
+        goofi_supervisor::log::set_source(goofi_supervisor::log::Source {
+            component: spawn.engine.into(),
+            node: Some(spawn.uid.to_hex()),
+        });
+        // The executor is BUILT in here too: a factory that panics must still release the
+        // halt, or the exit waits its whole ceiling on a node that never started.
+        let inner = thread_halt.clone();
+        inner.wear();
+        let posted = thread_mail.clone();
+        let (said, uid, clock) = (shared.clone(), spawn.uid, spawn.time.clone());
+        let run = AssertUnwindSafe(move || {
+            let runtime = Runtime {
+                uid: spawn.uid,
+                born,
+                engine: spawn.engine,
+                base: spawn.base,
+                manifest: spawn.manifest,
+                decls: spawn.decls,
+                time: spawn.time.clone(),
+                params: spawn.params,
+                consts: Vec::new(),
+                values: Vec::new(),
+                outs,
+                retired: Vec::new(),
+                slots: Vec::new(),
+                binds: Vec::new(),
+                evaluated: IndexMap::new(),
+                errors: IndexMap::new(),
+                bad_inputs: IndexMap::new(),
+                fault: None,
+                stage: NodeStage::Setup,
+                pulsed: Vec::new(),
+                shared,
+                mail: thread_mail,
+                last_run: Instant::now(),
+                last_measured: None,
+                listener,
+                exec: make(),
+                hub,
+            };
+            runtime.run(&inner);
+        });
+        // The loop unwound, and the thread ends here: the fault is the last thing it says, or
+        // the node reads as a healthy one that emits nothing.
+        if let Err(payload) = std::panic::catch_unwind(run) {
+            let msg = format!("the node's runtime stopped: {}", goofi_core::node::panic_message(payload));
+            said.report(uid, born, Status::Fault { fault: Some(NodeFault::Process { msg, since: clock.now() }) });
+        }
+        *posted.lock() = Mail { closed: true, ..Mail::default() };
+        thread_halt.release();
+    })
+    .map_err(|e| format!("could not start the node's runtime thread: {e}"))?;
     Ok(Handle { born, mail, halt, bell, last: Mutex::new(None) })
 }
 
@@ -612,7 +615,7 @@ struct Runtime<E: Executor> {
     last_run: Instant,
     /// When the rate was last REPORTED, which is not when it was last measured.
     last_measured: Option<Instant>,
-    listener: Listener,
+    listener: Arc<Door>,
     exec: E,
     /// Queues a newer arming replaced, each kept until the recorder has let go of it.
     retired: Vec<Sender>,
@@ -1002,7 +1005,6 @@ impl<E: Executor> Runtime<E> {
         let readers: Vec<bool> = self.outs.iter().map(|o| o.publisher.readers() > 0).collect();
         let recorded: Vec<bool> = self.outs.iter().map(|o| o.record.as_ref().is_some_and(|(_, r)| !r.retired())).collect();
         let cx = Cx {
-            values: &self.values,
             consts: &self.consts,
             params: &self.params,
             readers: &readers,
@@ -1075,7 +1077,7 @@ impl<E: Executor> Runtime<E> {
                 let b = &self.binds[i];
                 let evaluated = match (self.shared.evaluator.lock().clone(), inputs) {
                     (None, _) => Err("no expression evaluator available".to_string()),
-                    (Some(ev), Inputs::Bare(frame)) => goofi_node::at(&*ev, &frame, self.time.position(), range).map_err(|e| e.0),
+                    (Some(ev), Inputs::Bare(frame)) => goofi_core::node::at(&*ev, &frame, self.time.position(), range).map_err(|e| e.0),
                     (Some(ev), Inputs::Computed(locals)) => {
                         ev.eval(b.expr.id.expect("computed"), &EvalCtx { locals: &locals, t: self.time.position(), range, state: Some(&b.expr.state) }).map_err(|e| e.0)
                     }
@@ -1165,7 +1167,7 @@ pub fn scalar(p: &Param) -> f64 {
 
 /// The record's value for one declared param, the declared default where the record has none.
 pub fn param_of(params: &ParamGroups, d: &ParamDecl) -> Param {
-    goofi_node::param(params, d.group, d.name).cloned().unwrap_or_else(|| d.spec.to_param())
+    goofi_core::node::param(params, d.group, d.name).cloned().unwrap_or_else(|| d.spec.to_param())
 }
 
 pub fn scalar_of(params: &ParamGroups, d: &ParamDecl) -> f64 {
@@ -1175,7 +1177,7 @@ pub fn scalar_of(params: &ParamGroups, d: &ParamDecl) -> f64 {
 /// How many dimensions a declared param has.
 pub fn dims_of(d: &ParamDecl) -> usize {
     match d.spec {
-        goofi_node::ParamSpec::Num { default, .. } => default.len().max(1),
+        goofi_core::node::ParamSpec::Num { default, .. } => default.len().max(1),
         _ => 1,
     }
 }

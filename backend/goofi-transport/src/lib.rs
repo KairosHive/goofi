@@ -26,10 +26,6 @@ pub use slot::*;
 /// A service name: a wire's identity, which is why a payload carries no source uid.
 pub type ServiceName = String;
 
-/// The id a door is rung with: `0` is a control message; `1..=64` an input slot, the slots past
-/// 63 sharing 64; `65..=128` an `nd()` channel; the rest a door's own.
-pub use goofi_node::EventId;
-
 /// The per-session registry: every slot, door and queue by name, made by whichever end asks
 /// first and gone when the last end lets go.
 pub struct Hub {
@@ -83,14 +79,9 @@ impl Hub {
         Subscriber::new(Self::entry(&self.slots, name, slot::Cell::default))
     }
 
-    /// How many readers a slot has right now: its demand, as its producer reads it.
-    pub fn readers(&self, name: &str) -> usize {
-        self.slots.lock().get(name).and_then(std::sync::Weak::upgrade).map_or(0, |cell| cell.readers())
-    }
-
     /// The door `name` names: parked on by its owner, rung by anyone holding it.
     pub fn door(&self, name: &str) -> Arc<Door> {
-        Self::entry(&self.doors, name, || Door::new(name))
+        Self::entry(&self.doors, name, Door::new)
     }
 
     /// A producer's end of a queue `depth` frames deep: an armed slot's, feeding the recorder.
@@ -102,11 +93,6 @@ impl Hub {
     /// engine, so whichever comes first makes the same queue.
     pub fn receiver(&self, name: &str, depth: usize) -> Receiver {
         Receiver::new(Self::entry(&self.queues, name, || queue::Queue::new(depth)))
-    }
-
-    /// A fresh exchange number: what names its mailboxes, unique for the session.
-    pub(crate) fn next_exchange(&self) -> u64 {
-        self.exchanges.fetch_add(1, Ordering::Relaxed)
     }
 }
 
@@ -132,7 +118,7 @@ pub fn wait_released<'a>(halts: impl Iterator<Item = &'a Halt>) -> bool {
     let deadline = goofi_supervisor::timing::Deadline::within(SHUTDOWN_WAIT);
     let mut all = true;
     for halt in halts {
-        all &= halt.wait_released_until(deadline.instant());
+        all &= halt.released.wait_until(deadline.instant());
     }
     all
 }
@@ -179,9 +165,5 @@ impl Halt {
     /// Whether the halt the calling thread wears, if any, was raised.
     pub fn worn_stopped() -> bool {
         WORN.with(|w| w.borrow().as_ref().is_some_and(|h| h.stopped()))
-    }
-    /// Park until released or `deadline`; whether it was released.
-    pub fn wait_released_until(&self, deadline: Instant) -> bool {
-        self.released.wait_until(deadline)
     }
 }

@@ -1,6 +1,6 @@
 /** What one viewer kind IS to the client: its ask of a frame, its settings, what it draws and
  * how. The vocabulary (kind ids, dtype, drawn dims) is the manager's, in `$lib/api/vocab`. */
-import type { Surface } from 'plotluck';
+import type { Surface } from '$lib/plotluck';
 import { VIEWER_KINDS, type ViewerKind } from '$lib/api/vocab';
 import type { Drawing } from './drawing';
 
@@ -17,7 +17,7 @@ export interface AxisReduce {
 }
 
 /** Per-viewer ViewSpec: a compatibility predicate plus a reduction request. The wire shape
- * mirrors Rust `goofi_view::ViewSpec`; `ndim` is a conjunction. */
+ * mirrors Rust `goofi_core::view::ViewSpec`; `ndim` is a conjunction. */
 export interface ViewSpec {
 	dtype: ViewDtype;
 	ndim: [DimCmp, number][];
@@ -47,7 +47,6 @@ export interface SettingDescriptor {
 export type SettingsMap = Record<string, SettingValue>;
 
 export interface ViewerModule {
-	readonly id: ViewerKind;
 	/** Its cog menu, in order. */
 	readonly settings: SettingDescriptor[];
 	/** What one viewer `w`×`h` device px wide asks of a frame it draws, under `settings`. */
@@ -65,7 +64,6 @@ export interface ViewerModule {
 export function drawnNdim(kind: ViewerKind): [DimCmp, number][] {
 	const d = VIEWER_KINDS.find((k) => k.id === kind)?.draws;
 	if (!d) return [];
-	if (d[0] === d[1]) return [['eq', d[1]]];
 	return d[0] === 0 ? [['le', d[1]]] : [['ge', d[0]], ['le', d[1]]];
 }
 

@@ -3,7 +3,8 @@
 //! change bends the wave from where it sits and never jumps it.
 
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, ExprDecl, ExprMode, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Show, Tag};
+use goofi_sdk::signal::sim::Clock;
+use goofi_sdk::signal::{Face, ExprDecl, ExprMode, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Show, Tag};
 
 /// The waveform's value at `t` cycles in `[0, 1)`, in `[-1, 1]`.
 fn wave(kind: &str, t: f64, duty: f64) -> f64 {
@@ -36,10 +37,8 @@ struct LFO {
     phase: f64,
     /// `ctx.now` at the last `value` emit — what the next advance measures from.
     last: Option<f64>,
-    /// `ctx.now` at the first block — block pacing is measured from here.
-    start: Option<f64>,
-    /// Samples emitted since `start`; counting keeps the block size drift-free.
-    emitted: u64,
+    /// The samples a block owes.
+    clock: Clock,
 }
 
 impl LFO {
@@ -74,13 +73,10 @@ impl Node for LFO {
         let sample = |phase: f64| ((wave(kind, (phase + skew).rem_euclid(1.0), duty) * amp + offset) as f32).to_le_bytes();
 
         let (shape, buf, meta) = if block {
-            let start = *self.start.get_or_insert(c.now);
-            let total = (sfreq * (c.now - start)).round().max(0.0) as u64;
-            let n = total.saturating_sub(self.emitted) as usize;
+            let n = self.clock.due(c.now, sfreq);
             if n == 0 {
                 return Ok(());
             }
-            self.emitted = total;
             // Each sample advances the phase by one sample period at the frequency of the moment.
             let mut buf = Vec::with_capacity(n * 4);
             for _ in 0..n {
@@ -92,7 +88,7 @@ impl Node for LFO {
             self.last = Some(c.now);
             (vec![1], sample(self.advance(freq * elapsed)).to_vec(), Meta::new())
         };
-        out.set("out", Data::array_f32(shape, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, buf, meta)?);
         Ok(())
     }
 
@@ -100,8 +96,7 @@ impl Node for LFO {
         // A new rate or mode re-anchors the pacing; the old count measures a gone clock. The
         // phase stays where it is, so the wave continues across the switch.
         if key.group == "lfo" && (key.name == "mode" || key.name == "sfreq") {
-            self.start = None;
-            self.emitted = 0;
+            self.clock = Clock::default();
             self.last = None;
         }
         Ok(())
@@ -113,102 +108,53 @@ const BLOCK: &[Show] = &[Show { param: "mode", any_of: &["block"] }];
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "lfo",
-        name: "waveform",
-        spec: ParamSpec::Str { default: "sine", options: &["sine", "triangle", "sawtooth", "square"], refresh: false },
-        expression: None,
         doc: Some("Shape of one cycle."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("lfo", "waveform", ParamSpec::Str { default: "sine", options: &["sine", "triangle", "sawtooth", "square"], refresh: false })
     },
     ParamDecl {
-        group: "lfo",
-        name: "frequency",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.1, max: 100.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Cycles per second. A change bends the wave from where it sits; it does not restart."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("lfo", "frequency", ParamSpec::Num { default: &[1.0], min: 0.1, max: 100.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "lfo",
-        name: "amplitude",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.1, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Peak value: the wave swings between minus this and plus this, before `offset`."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("lfo", "amplitude", ParamSpec::Num { default: &[1.0], min: 0.1, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "lfo",
-        name: "offset",
-        spec: ParamSpec::Num { default: &[0.0], min: -10.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Added to every sample, so the wave can swing around a value other than zero."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("lfo", "offset", ParamSpec::Num { default: &[0.0], min: -10.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "lfo",
-        name: "phase",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Shift of the read point, in cycles; 0.25 reads a quarter turn ahead of the oscillator."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("lfo", "phase", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "lfo",
-        name: "duty",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Fraction of the cycle the square wave spends high."),
-        section: 0,
         show: SQUARE,
-        role: None,
+        ..ParamDecl::new("lfo", "duty", ParamSpec::Num { default: &[0.5], min: 0.0, max: 1.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "lfo",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
         doc: Some(
             "`value` emits one sample per update, which a param reference reads as a number; \
              `block` emits the samples elapsed at `sfreq`, which is a signal.",
         ),
         section: 1,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("lfo", "mode", ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false })
     },
     ParamDecl {
-        group: "lfo",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[250.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Sample rate within an emitted block, in Hz."),
         section: 1,
         show: BLOCK,
-        role: None,
+        ..ParamDecl::new("lfo", "sfreq", ParamSpec::Num { default: &[250.0], min: 1.0, max: 10_000.0, int: false, options: &[], face: Face::Plain })
     },
     // A manifest's own `common.*` is never overwritten by the universal declaration, and the
     // universal default is uncapped — which makes a block one sample long.
     ParamDecl {
-        group: "common",
-        name: "max_frequency",
-        spec: ParamSpec::Num { default: &[30.0], min: 0.0, max: 1000.0, int: false, options: &[], face: Face::Plain },
         expression: Some(ExprDecl { source: "vars.signal.default_ufreq", mode: ExprMode::On }),
         doc: Some(
             "How many frames a second to emit. Bound to the patch's `default_ufreq` variable, so \
              editing that variable re-rates every generator at once.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("common", "max_frequency", ParamSpec::Num { default: &[30.0], min: 0.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
@@ -223,4 +169,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(LFO, MANIFEST);
+goofi_sdk::signal::export!(LFO, MANIFEST);

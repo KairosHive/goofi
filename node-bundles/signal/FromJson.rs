@@ -3,7 +3,7 @@
 
 use goofi_core::indexmap::IndexMap;
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, Params, SlotDecl, Tag};
+use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, Params, SlotDecl, Tag};
 
 #[derive(Default)]
 struct FromJson;
@@ -185,7 +185,7 @@ fn frame(j: Json) -> Result<Data, String> {
             Some(dims) => {
                 let mut buf = Vec::new();
                 flatten(&other, &mut buf);
-                Data::array_f32(dims, buf, Meta::new()).map_err(|e| e.to_string())
+                Data::array_f32(dims, buf, Meta::new())
             }
             // A list of strings, or a ragged one, is no array: it comes through keyed by position.
             None => {
@@ -235,4 +235,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(FromJson, MANIFEST);
+goofi_sdk::signal::export!(FromJson, MANIFEST);

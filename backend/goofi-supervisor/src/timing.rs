@@ -142,11 +142,14 @@ impl Time {
 
     /// How long until the position next stands at `at`, or restarts, where that is sooner: what a
     /// wait toward a deadline of the position parks for. None while it is paused, and for a
-    /// position it never reaches.
+    /// position it never reaches, or one further off than a wait can count.
     pub fn until(&self, at: f64) -> Option<Duration> {
         let now = self.position();
         let at = self.looped().map_or(at, |(start, length)| at.min(start + length));
-        (self.playing() && at.is_finite()).then(|| Duration::from_secs_f64((at - now).max(0.0)))
+        if !(self.playing() && at.is_finite()) {
+            return None;
+        }
+        Duration::try_from_secs_f64((at - now).max(0.0)).ok()
     }
 
     /// The wall time the patch began at — the one UTC a recording's manifest states, so nothing
@@ -155,13 +158,9 @@ impl Time {
         *self.wall.lock()
     }
 
-    /// The UTC of now, anchored ONCE at the origin and advanced by the monotonic clock. An NTP
-    /// step moves `SystemTime::now()` and does not move this, which is what aligns two files.
-    pub fn utc(&self) -> SystemTime {
-        self.utc_at(self.now())
-    }
-
-    /// The UTC a patch second falls on.
+    /// The UTC a patch second falls on, anchored ONCE at the origin and advanced by the monotonic
+    /// clock. An NTP step moves `SystemTime::now()` and does not move this, which is what aligns
+    /// two files.
     pub fn utc_at(&self, seconds: f64) -> SystemTime {
         self.wall() + Duration::from_secs_f64(seconds.max(0.0))
     }
@@ -357,11 +356,6 @@ impl Event {
         }
     }
 
-    /// Park for at most `within`.
-    pub fn wait_for(&self, within: Duration) -> Woken {
-        self.wait_until(Instant::now() + within)
-    }
-
     /// Park until no ring has come for `quiet`, or `cap` passes: a debounce. Every id rung on
     /// the way is in the answer.
     pub fn wait_quiet(&self, quiet: Duration, cap: Deadline) -> Woken {
@@ -388,10 +382,6 @@ pub struct Pace {
 impl Pace {
     pub fn new(period: Duration) -> Pace {
         Pace { period, next: Instant::now() + period }
-    }
-
-    pub fn period(&self) -> Duration {
-        self.period
     }
 
     /// Change the period; the next deadline is a period from now.
@@ -507,15 +497,28 @@ pub fn sleep_until(deadline: Instant) {
     }
 }
 
-/// Park until `socket` has bytes to read, or `deadline` passes; whether it is readable. The
-/// socket's own timeout is never set: on Linux that is a tick-granular wait.
+/// Connect to `addr`, or fail as timed out once `within` passes.
+pub fn connect(addr: &std::net::SocketAddr, within: Duration) -> std::io::Result<std::net::TcpStream> {
+    std::net::TcpStream::connect_timeout(addr, within)
+}
+
+/// Bound each read and each write on `socket` to `each`: one that waits longer fails as timed out.
+pub fn bound(socket: &std::net::TcpStream, each: Duration) -> std::io::Result<()> {
+    socket.set_read_timeout(Some(each))?;
+    socket.set_write_timeout(Some(each))
+}
+
+/// Park until `socket` has bytes to read, or `deadline` passes; whether it is readable. With no
+/// deadline the wait ends on bytes alone. The socket's own timeout is never set.
 #[cfg(unix)]
-pub fn wait_readable(socket: &impl std::os::fd::AsRawFd, deadline: Instant) -> std::io::Result<bool> {
+pub fn wait_readable(socket: &impl std::os::fd::AsRawFd, deadline: Option<Instant>) -> std::io::Result<bool> {
     let mut fds = libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
         // `poll` takes whole milliseconds; rounded up, so a wait never ends early.
-        let ms = left.as_millis().min(i32::MAX as u128) as i32 + i32::from(!left.subsec_nanos().is_multiple_of(1_000_000));
+        let ms = deadline.map_or(-1, |deadline| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            left.as_millis().min(i32::MAX as u128 - 1) as i32 + i32::from(!left.subsec_nanos().is_multiple_of(1_000_000))
+        });
         // SAFETY: one pollfd, for the call's duration.
         let n = unsafe { libc::poll(&mut fds, 1, ms) };
         if n < 0 {
@@ -531,18 +534,19 @@ pub fn wait_readable(socket: &impl std::os::fd::AsRawFd, deadline: Instant) -> s
 
 /// As on Unix, through WinSock's `select`.
 #[cfg(windows)]
-pub fn wait_readable(socket: &impl std::os::windows::io::AsRawSocket, deadline: Instant) -> std::io::Result<bool> {
+pub fn wait_readable(socket: &impl std::os::windows::io::AsRawSocket, deadline: Option<Instant>) -> std::io::Result<bool> {
     use windows_sys::Win32::Networking::WinSock::{select, FD_SET, SOCKET_ERROR, TIMEVAL};
     let raw = socket.as_raw_socket() as usize;
-    let left = deadline.saturating_duration_since(Instant::now());
-    let micros = left.as_micros().min(i64::MAX as u128) as i64;
-    let tv = TIMEVAL { tv_sec: (micros / 1_000_000) as i32, tv_usec: (micros % 1_000_000) as i32 };
+    let tv = deadline.map(|deadline| {
+        let micros = deadline.saturating_duration_since(Instant::now()).as_micros().min(i64::MAX as u128) as i64;
+        TIMEVAL { tv_sec: (micros / 1_000_000) as i32, tv_usec: (micros % 1_000_000) as i32 }
+    });
     // SAFETY: an FD_SET holding one socket, and a timeval, for the call's duration.
     unsafe {
         let mut set: FD_SET = std::mem::zeroed();
         set.fd_count = 1;
         set.fd_array[0] = raw;
-        let n = select(0, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &tv);
+        let n = select(0, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), tv.as_ref().map_or(std::ptr::null(), |tv| tv));
         if n == SOCKET_ERROR {
             return Err(std::io::Error::last_os_error());
         }

@@ -3,7 +3,7 @@
 //! `Psd` frame it takes: `[.., F]` with the frequencies on its last axis.
 
 use goofi_core::{stream, Axes, Coord, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 /// specparam's private settings, at their defaults.
 const AP_PERCENTILE_THRESH: f64 = 0.025;
@@ -23,11 +23,10 @@ pub struct Settings {
     pub peak_threshold: f64,
 }
 
-/// One fitted spectrum: the aperiodic params (offset, [knee,] exponent), the gaussians as
-/// (cf, pw, bw), and both components in log10 power over the fitted frequencies.
+/// One fitted spectrum: the aperiodic params (offset, [knee,] exponent), and both components in
+/// log10 power over the fitted frequencies.
 pub struct Fit {
     pub aperiodic: Vec<f64>,
-    pub gaussians: Vec<[f64; 3]>,
     pub ap_fit: Vec<f64>,
     pub peak_fit: Vec<f64>,
 }
@@ -739,12 +738,11 @@ pub fn fit_spectrum(freqs: &[f64], powers: &[f64], s: &Settings) -> Result<Fit, 
     let temp = robust_ap_fit(freqs, powers, s.knee)?;
     let temp_fit = aperiodic(freqs, &temp);
     let flat: Vec<f64> = powers.iter().zip(&temp_fit).map(|(p, a)| p - a).collect();
-    let gaussians_fit = fit_peaks(freqs, &flat, s)?;
-    let peak_fit = gaussians(freqs, &gaussians_fit.concat());
+    let peak_fit = gaussians(freqs, &fit_peaks(freqs, &flat, s)?.concat());
     let peak_rm: Vec<f64> = powers.iter().zip(&peak_fit).map(|(p, g)| p - g).collect();
     let ap = simple_ap_fit(freqs, &peak_rm, ap_guess(freqs, &peak_rm, s.knee))?;
     let ap_fit = aperiodic(freqs, &ap);
-    Ok(Fit { aperiodic: ap, gaussians: gaussians_fit, ap_fit, peak_fit })
+    Ok(Fit { aperiodic: ap, ap_fit, peak_fit })
 }
 
 #[derive(Default)]
@@ -812,84 +810,46 @@ impl Node for Specparam {
         shape_out[dim] = kept.len();
         let component_meta = d.meta().keep(dim, &kept).with_sfreq(None);
         let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-        out.set("offset", Data::array_f32(scalar_shape.clone(), bytes(&offset), scalar_meta.clone()).map_err(|e| e.to_string())?);
-        out.set("exponent", Data::array_f32(scalar_shape, bytes(&exponent), scalar_meta).map_err(|e| e.to_string())?);
-        out.set("aperiodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &ap_fits), component_meta.clone()).map_err(|e| e.to_string())?);
-        out.set("periodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &peak_fits), component_meta).map_err(|e| e.to_string())?);
+        out.set("offset", Data::array_f32(scalar_shape.clone(), bytes(&offset), scalar_meta.clone())?);
+        out.set("exponent", Data::array_f32(scalar_shape, bytes(&exponent), scalar_meta)?);
+        out.set("aperiodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &ap_fits), component_meta.clone())?);
+        out.set("periodic", Data::array_f32(shape_out.clone(), stream::unlanes(&shape_out, dim, &peak_fits), component_meta)?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "specparam",
-        name: "mode",
-        spec: ParamSpec::Str { default: "fixed", options: &["fixed", "knee"], refresh: false },
-        expression: None,
         doc: Some("`knee` adds a bend where the 1/f slope flattens at low frequency; the `aperiodic` component carries it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("specparam", "mode", ParamSpec::Str { default: "fixed", options: &["fixed", "knee"], refresh: false })
     },
     ParamDecl {
-        group: "specparam",
-        name: "freq_min",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 1000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Lowest frequency fitted, in Hz."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("specparam", "freq_min", ParamSpec::Num { default: &[1.0], min: 0.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "specparam",
-        name: "freq_max",
-        spec: ParamSpec::Num { default: &[30.0], min: 0.0, max: 1000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Highest frequency fitted, in Hz."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("specparam", "freq_max", ParamSpec::Num { default: &[30.0], min: 0.0, max: 1000.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "specparam",
-        name: "max_peaks",
-        spec: ParamSpec::Num { default: &[6.0], min: 1.0, max: 20.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Peaks to fit at most."),
         section: 1,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("specparam", "max_peaks", ParamSpec::Num { default: &[6.0], min: 1.0, max: 20.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "specparam",
-        name: "peak_threshold",
-        spec: ParamSpec::Num { default: &[2.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How far a peak must rise over the flattened spectrum to count, in standard deviations of it."),
         section: 1,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("specparam", "peak_threshold", ParamSpec::Num { default: &[2.0], min: 0.0, max: 10.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "specparam",
-        name: "peak_width_min",
-        spec: ParamSpec::Num { default: &[0.5], min: 0.0, max: 100.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Narrowest peak fitted, in Hz."),
         section: 1,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("specparam", "peak_width_min", ParamSpec::Num { default: &[0.5], min: 0.0, max: 100.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "specparam",
-        name: "peak_width_max",
-        spec: ParamSpec::Num { default: &[12.0], min: 0.0, max: 512.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Widest peak fitted, in Hz."),
         section: 1,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("specparam", "peak_width_max", ParamSpec::Num { default: &[12.0], min: 0.0, max: 512.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl { name: "psd", kind: SlotType::Array, trigger_process: true, multi: false, required: true }];
@@ -909,4 +869,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Specparam, MANIFEST);
+goofi_sdk::signal::export!(Specparam, MANIFEST);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { axisNames, imageProbe, lineProbe, trajectoryProbe } from './hover';
+import { imageProbe, lineProbe, trajectoryProbe } from './hover';
 import type { ArrayData } from '$lib/codec/decode';
 
 const axes = { logX: false, logY: false };
@@ -26,19 +26,6 @@ describe('lineProbe', () => {
 		const probe = lineProbe({ rows, base: 0 }, range, axes, { x: null, series: null });
 		expect(probe(30, 20, box)).toBeNull();
 		expect(lineProbe({ rows: [[1]] }, { ...range, scalar: true }, axes, { x: null, series: null })(5, 5, box)).toBeNull();
-	});
-
-	it('shows a numeric axis name to the tick precision', () => {
-		const probe = lineProbe({ rows, base: 0 }, range, axes, {
-			x: Array.from({ length: 11 }, (_, i) => `${i}.123456789`),
-			series: null
-		});
-		expect(probe(31, 71, box)!.lines).toEqual([['0'], ['0.300'], ['x 3.12']]);
-	});
-
-	it('reads axis names a producer sent as numbers', () => {
-		expect(axisNames({ channels: { dim0: [3.5, 'Cz', 7] } }, 0)).toEqual(['3.5', 'Cz', '7']);
-		expect(axisNames({ channels: { dim0: 'none' } }, 0)).toBeNull();
 	});
 
 	it('follows decimated positions and an unnamed index', () => {

@@ -2,7 +2,7 @@
 //! or a closed Catmull-Rom curve through all of them. `position` counts in frames and loops.
 
 use goofi_core::{Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 /// A frame named by its sender's stamps: the run index and when that run ended.
 type Stamp = (Option<u64>, Option<f64>);
@@ -11,10 +11,6 @@ type Stamp = (Option<u64>, Option<f64>);
 #[derive(Default)]
 struct Morph {
     made_of: Option<(Vec<Stamp>, f64, String)>,
-}
-
-fn floats(bytes: &[u8]) -> impl Iterator<Item = f32> + '_ {
-    bytes.chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().expect("four bytes")))
 }
 
 /// The weights of the frame before, the two around and the one after a point `s` into a gap.
@@ -74,12 +70,12 @@ impl Node for Morph {
                 continue;
             }
             let a = wires[(k + step).rem_euclid(n as i64) as usize].1.as_array()?;
-            for (m, v) in mix.iter_mut().zip(floats(a.as_bytes())) {
+            for (m, v) in mix.iter_mut().zip(a.values()) {
                 *m += weight * v;
             }
         }
         let bytes = mix.iter().flat_map(|v| v.to_le_bytes()).collect();
-        out.set("out", Data::array_f32(shape, bytes, wires[0].1.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes, wires[0].1.meta().clone())?);
         self.made_of = Some((frames, position, curve.to_owned()));
         Ok(())
     }
@@ -87,45 +83,21 @@ impl Node for Morph {
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "morph",
-        name: "position",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 64.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Where along the wired frames to be, in frames: 1.5 is halfway from the second to the third, and the list loops."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("morph", "position", ParamSpec::Num { default: &[0.0], min: 0.0, max: 64.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "morph",
-        name: "curve",
-        spec: ParamSpec::Str { default: "linear", options: &["linear", "spline"], refresh: false },
-        expression: None,
         doc: Some("`linear` mixes the two nearest frames; `spline` runs one smooth Catmull-Rom loop through all of them."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("morph", "curve", ParamSpec::Str { default: "linear", options: &["linear", "spline"], refresh: false })
     },
     // On by default: the frames are held, and it is `position` that moves between them.
     ParamDecl {
-        group: "common",
-        name: "autotrigger",
-        spec: ParamSpec::Bool { default: true },
-        expression: None,
         doc: Some("Run on the node's own clock, so a moving `position` morphs between the held frames."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("common", "autotrigger", ParamSpec::Bool { default: true })
     },
     ParamDecl {
-        group: "common",
-        name: "max_frequency",
-        spec: ParamSpec::Num { default: &[30.0], min: 0.1, max: 240.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Rate cap: frames a second at most."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("common", "max_frequency", ParamSpec::Num { default: &[30.0], min: 0.1, max: 240.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -147,4 +119,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Morph, MANIFEST);
+goofi_sdk::signal::export!(Morph, MANIFEST);

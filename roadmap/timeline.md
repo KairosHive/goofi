@@ -18,7 +18,7 @@ group, written by the machines' thread), a note track as a port of the audio `Mi
   thousand is refused, and the take is lost; an edit by an op has no such ceiling, and a curve
   past what compiles plays nothing and says nothing. Whether a curve becomes a table a reader
   looks up. A curve of thousands of keyframes is compiled again on every edit of any track.
-- A control panel that draws a playhead's or a track's group is not re-aimed when the owner is
+- A control panel that draws a machine's or a track's group is not re-aimed when the owner is
   renamed.
 - A note reaches `MidiIn` at the block after the machines' thread wakes for it, as a device's
   note does. Whether the thread sends a note ahead, stamped with the instant it falls on, so

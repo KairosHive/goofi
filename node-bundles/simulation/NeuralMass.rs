@@ -2,62 +2,8 @@
 //! by a connectome. Jansen-Rit is the model an alpha rhythm comes out of.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn signed(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats, square};
 
 /// How many state variables one population carries.
 fn rank(model: &str) -> usize {
@@ -147,14 +93,9 @@ impl Node for NeuralMass {
     fn process(&mut self, inp: &Inputs<'_>, out: &mut Outputs<'_>, c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
         let model = p.str("mass", "model").unwrap_or("jansenrit").to_string();
         let vars = rank(&model);
-        let matrix = inp.get("connectivity").map(floats).transpose()?;
-        if let Some((shape, _)) = &matrix {
-            if shape.len() != 2 || shape[0] != shape[1] {
-                return Err(format!("connectivity needs a square matrix, got {shape:?}").into());
-            }
-        }
+        let matrix = square(inp, "connectivity")?;
         let n = match &matrix {
-            Some((shape, _)) => shape[0],
+            Some((side, _)) => *side,
             None => p.i64("mass", "size").unwrap_or(1).clamp(1, 512) as usize,
         };
         if self.stale || self.running != model || self.state.len() != n * vars {
@@ -226,7 +167,7 @@ impl Node for NeuralMass {
         let names: Vec<Coord> = (0..n).map(|i| Coord::Str(format!("region{i}").into())).collect();
         let shape = if block { vec![n, cols] } else { vec![n] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 
@@ -252,120 +193,48 @@ static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Arra
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "mass",
-        name: "model",
-        spec: ParamSpec::Str { default: "jansenrit", options: &["jansenrit", "wilsoncowan", "wongwang"], refresh: false },
-        expression: None,
         doc: Some(
             "`jansenrit` makes a cortical rhythm in the alpha band, `wilsoncowan` an excitatory and \
              inhibitory pair, `wongwang` the slow decision variable used in whole-brain work.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("mass", "model", ParamSpec::Str { default: "jansenrit", options: &["jansenrit", "wilsoncowan", "wongwang"], refresh: false })
     },
     ParamDecl {
-        group: "mass",
-        name: "size",
-        spec: ParamSpec::Num { default: &[1.0], min: 1.0, max: 512.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many populations, when nothing is wired. A `connectivity` matrix decides instead."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("mass", "size", ParamSpec::Num { default: &[1.0], min: 1.0, max: 512.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "mass",
-        name: "coupling",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How hard the network drives each population. With one population it does nothing."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("mass", "coupling", ParamSpec::Num { default: &[1.0], min: 0.0, max: 50.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "mass",
-        name: "drive",
-        spec: ParamSpec::Num { default: &[1.5], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Background input every population gets, added to whatever the `input` slot carries."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("mass", "drive", ParamSpec::Num { default: &[1.5], min: 0.0, max: 5.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "mass",
-        name: "gain",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.1, max: 3.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How steep the model's firing-rate curve is. Steeper swings harder for the same input."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("mass", "gain", ParamSpec::Num { default: &[1.0], min: 0.1, max: 3.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "mass",
-        name: "noise",
-        spec: ParamSpec::Num { default: &[0.7], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "Jitter on the input, as a fraction of `drive`. These rhythms are a resonance driven \
              by a fluctuating input: at 0 the model falls onto a slower cycle of its own.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("mass", "noise", ParamSpec::Num { default: &[0.7], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "dt",
-        spec: ParamSpec::Num { default: &[0.001], min: 1.0e-6, max: 0.01, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Model seconds per step. Jansen-Rit needs a millisecond or less."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.001], min: 1.0e-6, max: 0.01, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the starting state and the noise. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Start the network over from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Start the network over from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the state now; `block` emits every step since the last frame, which is a signal."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[1000.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[1000.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -380,4 +249,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(NeuralMass, MANIFEST);
+goofi_sdk::signal::export!(NeuralMass, MANIFEST);

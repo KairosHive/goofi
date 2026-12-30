@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use super::{op, Any, EffectOp, Endpoint, NodeRef, ParamAddr, ReadOp, WriteOp};
-use crate::{inspect, named, param_state_update, schemas, vocab, AppState, Caller, Event, Txn};
+use crate::{inspect, named, schemas, vocab, AppState, Caller, Txn};
 use goofi_graph::{Graph, Uid};
 
 op!(State, "node state", 1, StateArgs {
@@ -44,7 +44,7 @@ op!(Edit, "node edit", 1, EditArgs {
     "Edit a node's own record: rename it, move it, set viewers — any of them, in one step and one undo. An omitted field is left alone. Params are `node param edit`'s. A sub-patch boundary port takes every field: its name is in the one namespace nd() reads, so a collision is refused exactly as a leaf's is, and its `value` slot takes a viewer exactly as a leaf's output does.\n\n\
                    A `name` is a letter then letters or digits, and not a Python keyword, for every kind of node. An expression reads a name as an ATTRIBUTE — a sub-patch's slot in `nd('chain').out.drain` — so one that cannot be read there breaks every source naming it, and the rewrite that follows the NEXT rename can no longer find what it broke.\n\n\
                    Each `--viewer` is one slot's inline view, `{\"slot\": \"out\", \"kind\": …, \"settings\": …}`, merged slot by slot so only the slots named move; `{\"slot\": \"out\", \"clear\": true}` removes that slot's stored view. `kind` is one of: {viewer_kinds}.",
-    "{ok: true}");
+    "{ok: true, name} — the node's name as it now stands");
 
 op!(ParamEdit, "node param edit", 2, ParamEditArgs {
     pub node: NodeRef,
@@ -61,7 +61,7 @@ op!(ParamRequest, "node param request", 2, ParamRequestArgs {
     pub param: ParamAddr,
     pub request: String,
 },
-    "One request to a node's own thread, addressed `group/param`: `refresh` asks a refreshable string param (a device or stream picker) to re-enumerate its options — read them back with `node state`; `pulse` fires a pulse param once: a reset, a trigger, a clear. A request holds no value, so it is never an edit of the document, and this reply only says it was dispatched.",
+    "One request to a node's own thread, addressed `group/param`: `refresh` asks a refreshable string param (a device or stream picker) to re-enumerate its options — read them back with `node state`; a node is born with each such list read once, and a refresh of an audio device picker tries a device that failed its open once more; `pulse` fires a pulse param once: a reset, a trigger, a clear. A request holds no value, so it is never an edit of the document, and this reply only says it was dispatched.",
     "{ok: true} — the request was dispatched to the node's own thread");
 
 op!(Remove, "node remove", 1, RemoveArgs {
@@ -98,15 +98,15 @@ op!(NodesInspect, "nodes inspect", 1, NodesInspectArgs {
 op!(NodesCopy, "nodes copy", 1, NodesCopyArgs {
     pub nodes: Vec<NodeRef>,
 },
-    "Read `nodes` and everything they hold — a sub-patch's members, their ports and the nested sub-patches below them, to any depth — as a self-contained fragment. A link rides only when BOTH its ends are in the fragment. The shape is the `.gfi`'s own, so a fragment is a patch's worth of nodes in the format a patch is written in, and `nodes paste` is what puts one back.",
-    "{doc: {nodes, links}} — the fragment: node records keyed by uid, links keyed by `out.slot>in.slot`");
+    "Read `nodes` and everything they hold — a sub-patch's members, their ports and the nested sub-patches below them, to any depth — as a fragment. `links` holds the cables with BOTH ends in the fragment; `inputs` holds the cables that feed it from a node outside. The shape is the `.gfi`'s own beside `inputs` and `origin`, so a fragment is a patch's worth of nodes in the format a patch is written in, and `nodes paste` is what puts one back.",
+    "{doc: {nodes, links, inputs, origin}} — the fragment: node records keyed by uid, links keyed by `out.slot>in.slot`, each outside cable as a link with its source's `name`, and the patch it was read from");
 
 op!(NodesPaste, "nodes paste", 0, NodesPasteArgs {
     pub doc: Value,
     pub pos: Option<[f64; 2]>,
     pub inst_id: Option<NodeRef>,
 },
-    "Add a `nodes copy` fragment on FRESH uids and fresh names, so it lands beside whatever it was copied from rather than colliding with it. `pos` shifts the whole fragment by that offset; `inst_id` puts its roots inside that sub-patch, absent = root. A record naming a scope that is IN the fragment keeps the shape it was copied with. One command, so it is one undo step.",
+    "Add a `nodes copy` fragment on FRESH uids and fresh names, so it lands beside whatever it was copied from rather than colliding with it. `pos` shifts the whole fragment by that offset; `inst_id` puts its roots inside that sub-patch, absent = root. A record naming a scope that is IN the fragment keeps the shape it was copied with. Every input keeps its cable: a source in the fragment is its copy, a source outside is the original node. An outside cable is dropped in another patch, or where the target sub-patch cannot reach its source. One command, so it is one undo step.",
     "{rename: {old_uid: new_uid}, warnings: string[]} — every record's uid in the fragment mapped to the one it was created at, and what the paste dropped");
 
 op!(NodesGroup, "nodes group", 1, NodesGroupArgs {
@@ -119,7 +119,7 @@ op!(NodesGroup, "nodes group", 1, NodesGroupArgs {
 op!(NodesArrange, "nodes arrange", 0, NodesArrangeArgs {
     pub inst_id: Option<NodeRef>,
 },
-    "Lay out every node of one scope by dataflow: each group of linked nodes on its own, the groups stacked top to bottom in the order of their first node, so two flows never share rows. In a group, a column per depth, left to right, each ordered by where its sources landed. Only links join a group; a param expression does not. All on the canvas's 24 px grid with clear cells between. `inst_id` names the sub-patch; absent = root. The ◇ button on the canvas is this op. One undo step.",
+    "Lay out every node of one scope by dataflow: each group of linked nodes on its own, the groups stacked top to bottom in the order of their first node, so two flows never share rows. In a group, a column per depth, left to right. In a column a node sits on the row where its lead cable runs level, port to port: the cable from the nearest column into its topmost wired input. Nodes that want one place stack downward, so what one node feeds stacks in the order of its outputs. Only links join a group; a param expression does not. All on the canvas's 24 px grid with clear cells between. `inst_id` names the sub-patch; absent = root. The ◇ button on the canvas is this op. One undo step.",
     "{moved: n} — how many nodes changed place");
 
 op!(NodesUngroup, "nodes ungroup", 1, NodesUngroupArgs {
@@ -218,18 +218,6 @@ fn range_json(s: &goofi_core::ArrayStore) -> Value {
     }
 }
 
-/// A chosen name is refused when it collides or when an expression could not read it as an
-/// attribute, so a caller told nothing cannot get a node under a name it never asked for.
-fn check_name(g: &Graph, name: &str, except: Option<Uid>) -> Result<(), String> {
-    if g.name_taken(name, except) {
-        return Err(format!("the name `{name}` is taken"));
-    }
-    if !goofi_core::variables::is_valid_name(name) {
-        return Err(format!("`{name}` is not a legal name: {}", goofi_core::variables::NAME_RULE));
-    }
-    Ok(())
-}
-
 impl WriteOp for Add {
     fn run(tx: &mut Txn, a: AddArgs) -> Result<Value, String> {
         // A CHOSEN uid and name, so a caller reconstructing a known graph keeps its uid-keyed
@@ -237,7 +225,7 @@ impl WriteOp for Add {
         let restore = a.member_uid.and_then(|m| Uid::from_hex(&m.0));
         let name = a.name.filter(|n| !n.is_empty());
         if let Some(n) = &name {
-            check_name(&tx.g, n, None)?;
+            tx.g.check_name(n, None)?;
         }
         // Never silently rooted on a bad `inst_id`: the canvas draws only the entered scope, so a
         // rooted node would be invisible exactly where the user placed it.
@@ -253,8 +241,6 @@ impl WriteOp for Add {
             let bag = param_entries_bag(&entries)?;
             tx.g.apply_params(uid, &bag)?;
         }
-        // A bare uid: the node itself arrives via the doc mirror.
-        tx.emit(Event::NodeAdded { uid: uid.to_hex() });
         // The REPLY answers a caller with no doc replica. Read off the GRAPH, not a manifest: a
         // facade and a port have none.
         let slots = |v: Vec<(String, String, goofi_core::SlotType)>| {
@@ -270,7 +256,7 @@ impl WriteOp for Add {
     }
 
     fn label(a: &AddArgs, _: &Value) -> String {
-        format!("Add {}", goofi_node::split_type_id(&a.ty).1)
+        format!("Add {}", goofi_core::node::split_type_id(&a.ty).1)
     }
 }
 
@@ -301,11 +287,6 @@ fn param_entries_bag(list: &[Value]) -> Result<Value, String> {
 impl WriteOp for Edit {
     fn run(tx: &mut Txn, a: EditArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
-        // The rename command tolerates a collision as a no-op so a stale replay converges; the
-        // user-facing error therefore belongs here, at the forward RPC.
-        if let Some(n) = &a.name {
-            check_name(&tx.g, n, Some(uid))?;
-        }
         // Viewer entries MERGE slot by slot into the whole blob the record holds. Only the PATCH
         // is checked: a stale slot already stored is inert.
         let viewers = match &a.viewer {
@@ -396,17 +377,12 @@ impl WriteOp for ParamEdit {
     fn run(tx: &mut Txn, a: ParamEditArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
         let (group, name) = a.param.split()?;
-        let mut entry = serde_json::Map::new();
         let given = [
             ("value", a.value.map(|v| v.0)),
             ("expression", a.expression.map(Value::String)),
             ("mode", a.mode.map(Value::String)),
         ];
-        for (key, v) in given {
-            if let Some(v) = v.filter(|v| !v.is_null()) {
-                entry.insert(key.into(), v);
-            }
-        }
+        let entry: serde_json::Map<String, Value> = given.into_iter().filter_map(|(key, v)| Some((key.to_string(), v?))).collect();
         // A value rides the doc patch and its error the live plane; a source edit changes the
         // descriptor, which only the echo carries.
         let describes = entry.keys().any(|k| k != "value");
@@ -421,7 +397,7 @@ impl WriteOp for ParamEdit {
         }
         Ok(json!({
             "value": tx.g.params(uid)
-                .and_then(|p| goofi_node::param_dim(&p, &group, &name))
+                .and_then(|p| goofi_core::node::param_dim(&p, &group, &name))
                 .map(|p| goofi_graph::param_value_json(&p)),
             "error": tx.g.param_source(uid, &group, &name).and_then(|s| s.error),
         }))
@@ -440,7 +416,7 @@ impl EffectOp for ParamRequest {
     /// NOT a command: a request holds no state, so there is nothing to undo. A refresh's options
     /// do not ride the reply: `node state` reports them once the hook has run.
     fn run(state: &AppState, a: ParamRequestArgs, _: &Caller) -> Result<Value, String> {
-        let kind: goofi_node::RequestKind = serde_json::from_value(json!(a.request))
+        let kind: goofi_core::node::RequestKind = serde_json::from_value(json!(a.request))
             .map_err(|_| "`request` is `refresh` or `pulse`".to_string())?;
         {
             let mut g = state.graph.lock();
@@ -448,7 +424,7 @@ impl EffectOp for ParamRequest {
             let (group, name) = a.param.split()?;
             g.request(uid, &group, &name, kind)?;
         }
-        if kind == goofi_node::RequestKind::Refresh {
+        if kind == goofi_core::node::RequestKind::Refresh {
             crate::resync_and_broadcast(state);
         }
         Ok(json!({ "ok": true }))
@@ -456,30 +432,24 @@ impl EffectOp for ParamRequest {
 }
 
 impl WriteOp for Remove {
+    const LABEL: &str = "Delete {=name}";
     fn run(tx: &mut Txn, a: RemoveArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
         // A uid naming nothing succeeds; the reply says which of the two happened.
         let name = named(&tx.g, uid);
-        let existed = tx.g.remove_entry(uid)?;
+        let existed = tx.g.remove_entry(uid);
         Ok(json!({ "removed": existed, "name": name }))
-    }
-
-    fn label(_: &RemoveArgs, o: &Value) -> String {
-        format!("Delete {}", o["name"].as_str().unwrap_or_default())
     }
 }
 
 impl WriteOp for Baseline {
+    const LABEL: &str = "Clear non-default on {=name}";
     fn run(tx: &mut Txn, a: BaselineArgs) -> Result<Value, String> {
         let uid = a.node.resolve(&tx.g)?;
         let baseline = tx.g.touched_baseline(uid);
         tx.g.set_node_baseline(uid, baseline)?;
         let cleared = tx.g.baseline(uid).and_then(|b| b.as_object()).map_or(0, serde_json::Map::len);
         Ok(json!({ "ok": true, "cleared": cleared, "name": named(&tx.g, uid) }))
-    }
-
-    fn label(_: &BaselineArgs, o: &Value) -> String {
-        format!("Clear non-default on {}", o["name"].as_str().unwrap_or_default())
     }
 }
 
@@ -491,7 +461,7 @@ impl EffectOp for Restart {
             let uid = a.node.resolve(&g)?;
             g.restart_node(uid)?;
             // Pushed at once, so the red border lifts on the click rather than on the sweep.
-            state.events.send(param_state_update(&g, uid, &[]));
+            state.events.send(crate::node_stage(&g, uid));
         }
         crate::resync_and_broadcast(state);
         Ok(json!({ "ok": true }))
@@ -520,7 +490,7 @@ impl ReadOp for NodesInspect {
 impl ReadOp for NodesCopy {
     fn run(tx: &mut Txn, a: NodesCopyArgs) -> Result<Value, String> {
         let uids = NodeRef::resolve_all(&a.nodes, &tx.g)?;
-        Ok(json!({ "doc": tx.g.fragment(&tx.g.subtree_of(&uids)) }))
+        Ok(json!({ "doc": tx.g.copy(&tx.g.subtree_of(&uids)) }))
     }
 }
 
@@ -528,12 +498,11 @@ impl WriteOp for NodesPaste {
     const LABEL: &str = "Paste nodes";
     fn run(tx: &mut Txn, a: NodesPasteArgs) -> Result<Value, String> {
         let scope = a.inst_id.map(|s| s.resolve(&tx.g)).transpose()?;
-        let doc = serde_json::from_value(a.doc).map_err(|e| format!("doc: {e}"))?;
-        let (doc, warnings) = tx.g.admit(doc)?;
-        let rename = tx.g.import_fragment(&doc, scope, a.pos.unwrap_or([0.0, 0.0]))?;
-        for uid in rename.values() {
-            tx.emit(Event::NodeAdded { uid: uid.clone() });
-        }
+        let mut fragment: goofi_graph::doc::Fragment = serde_json::from_value(a.doc).map_err(|e| format!("doc: {e}"))?;
+        let mut warnings;
+        (fragment.doc, warnings) = tx.g.admit(fragment.doc)?;
+        let rename = tx.g.import_fragment(&fragment.doc, scope, a.pos.unwrap_or([0.0, 0.0]))?;
+        warnings.extend(tx.g.link_inputs(&fragment, &rename));
         Ok(json!({ "rename": rename, "warnings": warnings }))
     }
 }

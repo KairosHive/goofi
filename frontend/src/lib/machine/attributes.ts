@@ -1,24 +1,27 @@
 /** An attribute as a node's param: the faces the inspector offers, and the descriptor that draws a
  * value with the param widget of the attribute's kind. */
-import type { Attribute, AttributeKind, Literal } from '$lib/api/generated';
-import type { ParamDescriptor } from '$lib/api/types';
+import type { Attribute, AttributeKind, Control, Literal } from '$lib/api/generated';
+import { PARAM_BASE, type ParamDescriptor } from '$lib/api/types';
 import { KIND, bornValue } from '$lib/panels/controlLayout';
+import type { IconName } from '$lib/ui/icons';
 
 export type Face = 'number' | 'vector' | 'color' | 'envelope' | 'toggle' | 'text' | 'select';
 
 const num = (face: 'plain' | 'color' | 'envelope', vmax = 1): AttributeKind => ({ type: 'num', vmin: 0, vmax, int: false, face });
 
-/** Every face, with the kind and the default an attribute is born with when it takes it: the
- * defaults are the control panel's, so a widget placed anywhere starts the same. */
-export const FACES: { id: Face; kind: AttributeKind; born: Literal }[] = [
-	{ id: 'number', kind: num('plain'), born: bornValue(KIND.knob) },
-	{ id: 'vector', kind: num('plain'), born: bornValue(KIND.vector) },
-	{ id: 'color', kind: num('color'), born: bornValue(KIND.color) },
-	{ id: 'envelope', kind: num('envelope', 10), born: bornValue(KIND.envelope) },
-	{ id: 'toggle', kind: { type: 'bool' }, born: bornValue(KIND.toggle) },
-	{ id: 'text', kind: { type: 'string' }, born: bornValue(KIND.text) },
-	{ id: 'select', kind: { type: 'string', options: ['a', 'b'] }, born: 'a' }
+/** Every face, with its icon and the kind and the default an attribute is born with when it takes
+ * it: the defaults are the control panel's, so a widget placed anywhere starts the same. */
+export const FACES: { id: Face; icon: IconName; kind: AttributeKind; born: Literal }[] = [
+	{ id: 'number', icon: 'hash', kind: num('plain'), born: bornValue(KIND.knob) },
+	{ id: 'vector', icon: 'chart-column', kind: num('plain'), born: bornValue(KIND.vector) },
+	{ id: 'color', icon: 'palette', kind: num('color'), born: bornValue(KIND.color) },
+	{ id: 'envelope', icon: 'activity', kind: num('envelope', 10), born: bornValue(KIND.envelope) },
+	{ id: 'toggle', icon: 'toggle-left', kind: { type: 'bool' }, born: bornValue(KIND.toggle) },
+	{ id: 'text', icon: 'type', kind: { type: 'string' }, born: bornValue(KIND.text) },
+	{ id: 'select', icon: 'list', kind: { type: 'string', options: ['a', 'b'] }, born: 'a' }
 ];
+/** The icon of the face `id`. */
+export const faceIcon = (id: Face): IconName => FACES.find((f) => f.id === id)!.icon;
 
 /** The face an attribute wears, from its kind and the shape of its default. */
 export function faceOf(a: Attribute): Face {
@@ -29,19 +32,14 @@ export function faceOf(a: Attribute): Face {
 	return Array.isArray(a.default) && a.default.length > 1 ? 'vector' : 'number';
 }
 
+/** The form an attribute's value has for a drag: a text, one number, or a list of them. */
+export function formOf(a: Attribute): 'number' | 'list' | 'text' {
+	const face = faceOf(a);
+	return face === 'text' || face === 'select' ? 'text' : face === 'vector' || face === 'color' || face === 'envelope' ? 'list' : 'number';
+}
+
 /** The part of a constant param's descriptor that is the same for every literal. */
-const constant = (fallback: Literal | null) => ({
-	doc: null,
-	default: fallback,
-	section: 0,
-	show: [],
-	role: null,
-	refreshable: false,
-	mode: 'constant' as const,
-	expression: null,
-	triggers: false,
-	error: null
-});
+const constant = (fallback: Literal | null) => ({ ...PARAM_BASE, default: fallback });
 
 /** A bare number as a param with a slider over `vmin..vmax`: a transition's or a state's setting,
  * driven by `expression` where one is given. */
@@ -50,11 +48,10 @@ export function numberDescriptor(value: number, vmin: number, vmax: number, fall
 	return { ...constant(fallback), ...source, type: 'num', value, vmin, vmax, int: false, options: [], face: 'plain' };
 }
 
-/** Four ADSR numbers as a constant envelope param, its times up to `vmax` seconds and its
- * release down to -1, the hold: a state's
- * envelope over one of its attributes. */
-export function envelopeDescriptor(value: number[], vmax: number): ParamDescriptor {
-	return { ...constant(null), type: 'num', value, vmin: -1, vmax, int: false, options: [], face: 'envelope' };
+/** Four ADSR numbers as a constant envelope param, its times up to 10 seconds as the envelope
+ * face's, and its release down to -1, the hold: a state's envelope over one of its attributes. */
+export function envelopeDescriptor(value: number[]): ParamDescriptor {
+	return { ...constant(null), type: 'num', value, vmin: -1, vmax: 10, int: false, options: [], face: 'envelope' };
 }
 
 /** `value` of attribute `a` as a constant param, for ParamField to draw. */
@@ -69,6 +66,22 @@ export function descriptorFor(a: Attribute, value: Literal): ParamDescriptor {
 		default:
 			return { ...base, type: 'string', value: String(value), options: k.options ?? null };
 	}
+}
+
+/** A control widget's value as a param, driven by `expression` where the manager computes it;
+ * null for a pad, whose sheet no param face draws. */
+export function controlDescriptor(c: Control, value: Literal | null, expression?: string, error?: string): ParamDescriptor | null {
+	const draws = KIND[c.kind].draws;
+	if (draws === 'image') return null;
+	const kind: AttributeKind =
+		draws === 'text'
+			? { type: 'string', options: c.kind === 'dropdown' ? (c.options ?? []) : undefined }
+			: draws === 'any'
+				? { type: 'bool' }
+				: { ...num(draws === 'color' || draws === 'envelope' ? draws : 'plain', draws === 'envelope' ? 10 : 1), ...(draws === 'color' ? {} : { vmin: c.min ?? 0, vmax: c.max ?? (draws === 'envelope' ? 10 : 1) }) };
+	const held = value ?? bornValue(KIND[c.kind]);
+	const d = descriptorFor({ name: '', default: held, kind, curve: 'linear' } as Attribute, held);
+	return expression === undefined ? d : ({ ...d, mode: 'expression', expression, error: error ?? null } as ParamDescriptor);
 }
 
 /** What a param widget's commit becomes in the document: a bool is the number it reads as. */

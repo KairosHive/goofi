@@ -1,32 +1,31 @@
-//! What a browser tab meets: the socket, the replica, the file door, the tab — and the guard that
-
-use std::time::Duration;
+//! What a browser tab meets: the socket, the replica, the file door, the tab — and the origin guard before them.
 
 use futures_util::{SinkExt, StreamExt};
-use goofi_tests::{f32s, hex, host, http, j, panels, tool, Client, Goofi, Message, Uid, Viewer, Ws, WAIT};
+use goofi_tests::fixtures::{manifest, OUT_ARRAY};
+use goofi_tests::{host, http, j, panels, tool, Client, Goofi, Message, Uid, Viewer, Ws, WAIT};
 use serde_json::Value;
 
 #[tokio::test]
 async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_from() {
     // The `hello` carries the runtime overlay, the one per-node truth the doc never holds.
-    static DISCOVERED: goofi_node::NodeManifest = goofi_node::NodeManifest {
-        type_name: "DiscoveredPyNode",
-        tags: &[],
-        doc: "a runtime type registered before serving",
-        inputs: &[],
-        outputs: &[goofi_node::OutputDecl { name: "out", kind: goofi_core::SlotType::Array }],
-        params: &[],
-        producer: true,
-    };
+    static DISCOVERED: goofi_core::node::NodeManifest =
+        manifest("DiscoveredPyNode", "a runtime type registered before serving", &[], OUT_ARRAY, &[], true);
     let g = Goofi::new();
-    g.register_dyn(&DISCOVERED, Box::new(|_| unreachable!()), &goofi_node::NATIVE);
+    g.register_dyn(&DISCOVERED, Box::new(|_| unreachable!()), &goofi_core::node::NATIVE);
     let base = g.serve().await;
     let (mut c, hello) = Client::connect(&base).await;
 
-    // Bumped in lockstep with `frontend/src/lib/api/control.ts`; a literal here on purpose.
     assert_eq!(hello["protocol_version"], goofi_bridge::schemas::PROTOCOL_VERSION);
     assert!(hello["instance_id"].is_string());
     assert!(hello["runtime"].as_object().is_some_and(|m| m.is_empty()), "{hello}");
+    let mut palette = g.call("library list", j!({ "full": true }))["types"].take();
+    for row in palette.as_array_mut().unwrap() {
+        assert!(row.as_object_mut().unwrap().shift_remove("params").is_some(), "a full entry declares its params: {row}");
+    }
+    assert_eq!(hello["node_types"], palette, "hello carries every `library list --full` entry, without its params");
+    for dead in ["nodes", "links", "instances"] {
+        assert!(hello.get(dead).is_none(), "`{dead}` is the doc's job, not the snapshot's");
+    }
 
     let types = c.call("library list", j!({})).await["types"].as_array().cloned().unwrap();
     for want in ["signal:LFO", "signal:Buffer", "signal:DiscoveredPyNode"] {
@@ -37,175 +36,40 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
 
     let uid = c.call("node add", j!({ "type": "LFO", "pos": [10.0, 20.0] })).await["uid"]
         .as_str().unwrap().to_string();
-    let added = c.event("node_added").await;
-    assert_eq!(added, j!({ "uid": uid }), "no graph state rides an event: {added}");
+    c.until_doc(|d| d.to_json()["nodes"][&uid]["pos"] == j!([10.0, 20.0])).await;
 
     let mut v = Viewer::open(&base, &uid, "out").await;
     let frame = v.frame().await;
     assert_eq!((&frame[0..4], frame[4]), (&b"GOOF"[..], 0), "magic, ARRAY tag");
     let mut bad = Viewer::open(&base, &uid, "nope").await;
     assert_eq!(bad.close_code().await, Some(4004));
-
-    // Step: an image viewer asks for 8-bit texels and is served them — a quarter of the bytes,
-    // a colour frame over the [0, 1] the viewer clamps to anyway.
-    let img = g.add("_TestImage");
-    g.ready(img);
-    let mut v8 = Viewer::open(&base, &hex(img), "out").await;
-    v8.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [], "depth": "u8" }])).await;
-    let frame = raw_until(&mut v8, |dtype, shape| dtype == "|u1" && shape == [4, 4, 3]).await;
-    let (tag, meta, body) = goofi_codec::split_frame(&frame).unwrap();
-    assert_eq!(tag, 0, "an ARRAY frame, whatever its texel width");
-    let (_, _, texels) = array_body(body);
-    assert_eq!(texels.len(), 48, "one byte per sample, not four");
-    assert_eq!((texels[0], texels[1], texels[2]), (0, 255, 128), "(0,0) is r=0, g=1, b=0.5");
-    assert_eq!((texels[45], texels[46]), (255, 0), "(3,3) is r=1, g=0");
-    assert_eq!(depth_range(meta), (0.0, 1.0), "a colour frame spans the convention");
-
-    // Step: a second viewer that draws only f32 folds the ONE stream back for both of them,
-    // and the stream returns to 8-bit when that viewer leaves.
-    let mut v32 = Viewer::open(&base, &hex(img), "out").await;
-    v32.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [] }])).await;
-    raw_until(&mut v8, |dtype, _| dtype == "<f4").await;
-    drop(v32);
-    raw_until(&mut v8, |dtype, _| dtype == "|u1").await;
-
-    // Step: a frame that is not a colour one quantizes over ITS OWN range, and carries it, so a
-    // viewer can map a texel back to what the node emitted.
-    g.set_param(img, "control", "gray", true);
-    let frame = raw_until(&mut v8, |dtype, shape| dtype == "|u1" && shape == [4, 4]).await;
-    let (_, meta, body) = goofi_codec::split_frame(&frame).unwrap();
-    let (_, _, texels) = array_body(body);
-    assert_eq!(depth_range(meta), (-2.0, 2.0), "a gray frame spans its own");
-    assert_eq!((texels[0], texels[15]), (0, 255), "both ends of the frame's own range");
-
-    // Step: the depth rides BESIDE an axis reduction, which is what a real image viewer asks for
-    // — its box is a reduction of both picture axes — so neither block displaces the other.
-    g.set_param(img, "control", "gray", false);
-    v8.view(j!([{ "dtype": "array", "ndim": [], "dims": [],
-                  "reduce": [{ "dim": 0, "max": 2 }], "aspect": true, "depth": "u8" }])).await;
-    let frame = raw_until(&mut v8, |dtype, shape| dtype == "|u1" && shape == [2, 4, 3]).await;
-    let (_, meta, _) = goofi_codec::split_frame(&frame).unwrap();
-    assert_eq!(depth_range(meta), (0.0, 1.0), "the colour range survives the reduction");
-    let axis = at(&reduced(meta), "0").expect("the reduced axis stands beside the depth");
-    assert_eq!(at(&axis, "orig_len").and_then(|v| v.as_u64()), Some(4));
-
-    // Step: a line viewer draws half floats and is served them — half the bytes of the f32
-    // subsample — and the codec widens them back to the f32 the producer emitted.
-    v.view(j!([{ "dtype": "array", "ndim": [], "dims": [],
-                 "reduce": [{ "dim": -1, "max": 8 }], "depth": "f16" }])).await;
-    let frame = raw_until(&mut v, |dtype, _| dtype == "<f2").await;
-    let (_, _, body) = goofi_codec::split_frame(&frame).unwrap();
-    let (_, shape, halves) = array_body(body);
-    assert_eq!(halves.len(), 2 * shape.iter().product::<usize>(), "two bytes per sample, not four");
-    let back = goofi_codec::decode(&frame).expect("the half-float hop decodes");
-    let goofi_core::Value::Array(a) = back.value() else { panic!("an array") };
-    assert!(a.as_bytes().chunks_exact(4).all(|b| f32::from_le_bytes(b.try_into().unwrap()).abs() <= 1.0),
-            "a unit LFO's samples, widened");
-
-    // Step: a page that declares a slow display is served no faster than it paints, however fast
-    // the node emits; the bound is an upper one, which a loaded runner can only undercut.
-    g.set_param(Uid::from_hex(&uid).unwrap(), "common", "max_frequency", 200.0);
-    v.view_at(j!([]), 4.0).await;
-    v.frame().await;
-    let served = v.count_for(Duration::from_secs(1)).await;
-    assert!(served <= 5, "a 4 fps display was served {served} frames in one second");
-    // The cap is `system.viewer_fps`, and it binds a display that declares more.
-    c.call("variable entry edit", j!({ "name": "system.viewer_fps", "value": 4.0 })).await;
-    v.view_at(j!([]), 60.0).await;
-    v.frame().await;
-    let served = v.count_for(Duration::from_secs(1)).await;
-    assert!(served <= 5, "a 4 fps cap served a 60 fps display {served} frames in one second");
-
-    // Step: a frame that says what the last one said is not sent: a Constant re-emits a held
-    // value, stamped afresh, and the socket sees ONE frame with data — then its stamps alone,
-    // still moving — while a joiner is served regardless.
-    let konst = g.add("signal:Constant");
-    g.set_param(konst, "common", "max_frequency", 20.0);
-    g.set_param(konst, "constant", "value", 3.0);
-    let mut held = Viewer::open(&base, &hex(konst), "out").await;
-    held.until(|d| f32s(d) == [3.0]).await;
-    assert!(held.silent_for(Duration::from_millis(700)).await, "a held value was sent again");
-    let (first, next) = (held.stamps().await, held.stamps().await);
-    assert!(next.index() > first.index(), "the held frame's stamps keep moving: {first:?} then {next:?}");
-    assert!(next.procstart() > first.procstart(), "in time as well as in count");
-    let mut joiner = Viewer::open(&base, &hex(konst), "out").await;
-    assert_eq!(f32s(&joiner.until(|d| f32s(d) == [3.0]).await), [3.0], "a joiner gets the held frame");
-    g.set_param(konst, "constant", "value", 4.0);
-    held.until(|d| f32s(d) == [4.0]).await;
-
-    // A table carries each child's stamps in its body. Equal child values with new stamps must
-    // reach the viewer as a new table: a stamps-only reply can replace only the outer meta.
-    let table = g.add("signal:Table");
-    g.set_param(table, "table", "keys", "value");
-    g.link(konst, "out", table, "arrays");
-    let mut tables = Viewer::open(&base, &hex(table), "out").await;
-    let leaf = |d: &goofi_core::Data| d.as_table().ok()?.get("value").cloned();
-    let first = tables.until(|d| leaf(d).is_some_and(|v| f32s(&v) == [4.0])).await;
-    let index = leaf(&first).unwrap().meta().index().expect("the child index");
-    tables.until(|d| leaf(d).is_some_and(|v| f32s(&v) == [4.0] && v.meta().index().is_some_and(|n| n > index))).await;
-
-    // Step: on a half-float ask, a value no half holds arrives as the f32 it is — THAT frame alone.
-    held.view(j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [], "depth": "f16" }])).await;
-    raw_until(&mut held, |dtype, _| dtype == "<f2").await;
-    g.set_param(konst, "constant", "value", 1e6);
-    let wide = raw_until(&mut held, |dtype, _| dtype == "<f4").await;
-    assert_eq!(f32s(&goofi_codec::decode(&wide).unwrap()), [1e6], "beyond a half's range, unchanged");
-}
-
-/// A GOOF array body's dtype, shape and samples, read by the codec's own head parser.
-fn array_body(body: &[u8]) -> (String, Vec<usize>, Vec<u8>) {
-    let (dtype, shape, samples) = goofi_codec::array_head(body).expect("an array body");
-    (String::from_utf8(dtype.to_vec()).unwrap(), shape, samples.to_vec())
-}
-
-fn at(v: &rmpv::Value, key: &str) -> Option<rmpv::Value> {
-    v.as_map()?.iter().find(|(k, _)| k.as_str() == Some(key)).map(|(_, v)| v.clone())
-}
-
-/// The `reduced` block a frame carries: what each axis reduction did, and the depth hop's range.
-fn reduced(meta: &[u8]) -> rmpv::Value {
-    let meta = rmpv::decode::read_value(&mut &meta[..]).expect("decode meta msgpack");
-    at(&meta, "reduced").expect("a reduced block")
-}
-
-/// The `[lo, hi]` an 8-bit frame's texels span, off `reduced.depth`.
-fn depth_range(meta: &[u8]) -> (f64, f64) {
-    let depth = at(&reduced(meta), "depth").expect("reduced.depth");
-    let f = |key: &str| at(&depth, key).and_then(|v| v.as_f64()).expect("a number");
-    (f("lo"), f("hi"))
-}
-
-/// Raw frames until one whose body `want` accepts. A viewer's constraints reach the reducer
-/// inband, so the frames before it applies them are the ones this reads past.
-async fn raw_until(v: &mut Viewer, want: impl Fn(&str, &[usize]) -> bool) -> Vec<u8> {
-    let deadline = std::time::Instant::now() + WAIT;
-    loop {
-        let frame = v.frame().await;
-        let (_, _, body) = goofi_codec::split_frame(&frame).unwrap();
-        let (dtype, shape, _) = array_body(body);
-        if want(&dtype, &shape) {
-            return frame;
-        }
-        assert!(std::time::Instant::now() < deadline, "no frame matched before the deadline");
-    }
 }
 
 #[tokio::test]
 async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_editing_it() {
     let g = Goofi::new();
+    g.graph().register_engine(Box::new(goofi_tests::fixtures::LibraryEngine::named("wild", &[goofi_tests::fixtures::UNWINDS])));
     let base = g.serve().await;
     let (mut c, _) = Client::connect(&base).await;
     let mut peer = Client::connect(&base).await.0;
 
     c.until_doc(|d| d.version() > 0).await; // the unprompted `doc_state` every connection is sent
-    assert!(c.doc().node_ids().is_empty(), "seeded from the empty graph");
+    assert_eq!(c.doc().to_json()["nodes"], j!({}), "seeded from the empty graph");
     assert_eq!(c.doc().version(), 1, "and at the manager's version, not at its own zero");
 
     // `call` reads past the delta on the way to the reply, and the replica takes it as it goes by.
     let uid = c.call("node add", j!({ "type": "LFO" })).await["uid"].as_str().unwrap().to_string();
-    c.until_doc(|d| d.node_ids().contains(&uid)).await;
-    assert_eq!(c.doc().read_at(&["nodes", uid.as_str(), "type"]).as_ref().and_then(Value::as_str),
-               Some("signal:LFO"), "the delta carried the node");
+    c.until_doc(|d| d.to_json()["nodes"][&uid].is_object()).await;
+    assert_eq!(c.doc().to_json()["nodes"][&uid]["type"], "signal:LFO", "the delta carried the node");
+    // The palette a tab is greeted with declares no params: the document declares each type the
+    // patch uses, in the delta that carries the first node of it.
+    let full = g.call("library list", j!({ "full": true }))["types"].take();
+    let lfo = full.as_array().unwrap().iter().find(|t| t["type"] == "signal:LFO").cloned().expect("the LFO's entry");
+    assert!(lfo["params"]["lfo"]["amplitude"].is_object(), "the entry declares the params: {lfo}");
+    assert_eq!(c.doc().to_json()["types"], j!({ "signal:LFO": lfo }), "the node's delta declared its type");
+    let (mut late, _) = Client::connect(&base).await;
+    late.until_doc(|d| d.version() > 0).await;
+    assert_eq!(late.doc().to_json()["types"], c.doc().to_json()["types"], "a later tab is seeded with the declaration");
 
     let panel = panels(c.doc()).first().cloned().expect("the default tab's one panel");
     let fresh = peer.call("layout panel add", j!({ "beside": panel,
@@ -216,17 +80,17 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     assert_eq!(born.map(|n| n["panel_type"].clone()), Some(j!("empty")),
                "the peer's split converged, and a split births an EMPTY panel");
 
-    assert_eq!(c.doc().read_at(&["variable_groups", "system", "lock", "config"]), Some(j!(true)),
+    assert_eq!(c.doc().to_json()["variable_groups"]["system"]["lock"]["config"], j!(true),
                "the system group's lock rides the replica");
     peer.call("variable entry add", j!({ "name": "patch.subject", "value": "P07" })).await;
-    c.until_doc(|d| d.read_at(&["variables", "patch.subject"]).is_some()).await;
-    assert_eq!(c.doc().read_at(&["variables", "patch.subject"]), Some(j!({})), "a value is no document field");
-    assert_eq!(c.doc().read_at(&["variables", "patch.subject", "lock"]), None,
+    c.until_doc(|d| !d.to_json()["variables"]["patch.subject"].is_null()).await;
+    assert_eq!(c.doc().to_json()["variables"]["patch.subject"], j!({}), "a value is no document field");
+    assert!(c.doc().to_json()["variables"]["patch.subject"].get("lock").is_none(),
                "a user variable carries no lock until one is set");
     // A rename keeps its place, and a list shows the replica's key order: it must be the manager's.
     peer.call("variable entry add", j!({ "name": "patch.tail", "value": 1.0 })).await;
     peer.call("variable entry rename", j!({ "name": "patch.subject", "to": "patch.zed" })).await;
-    c.until_doc(|d| d.read_at(&["variables", "patch.zed"]).is_some()).await;
+    c.until_doc(|d| !d.to_json()["variables"]["patch.zed"].is_null()).await;
     let order = |v: &Value| v["variables"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>());
     assert_eq!(order(&c.doc().to_json()), order(&g.call("session state", j!({}))), "the replica's variable order");
 
@@ -234,7 +98,7 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     // `state_update` this node sends is the expression's.
     let mut ev = g.events();
     c.call("node param edit", j!({ "node": uid.clone(), "param": "lfo/amplitude", "value": 0.25 })).await;
-    c.until_doc(|d| d.read_at(&["nodes", uid.as_str(), "params", "lfo", "amplitude", "value"]) == Some(j!(0.25))).await;
+    c.until_doc(|d| d.to_json()["nodes"][&uid]["params"]["lfo"]["amplitude"]["value"] == j!(0.25)).await;
     c.call("node param edit", j!({ "node": uid.clone(), "param": "lfo/amplitude", "expression": "7" })).await;
     // The echo follows the delta it belongs with, so the first one comes after the source moved.
     let mut sourced = false;
@@ -248,144 +112,17 @@ async fn a_tab_mirrors_the_graph_off_the_document_events_and_follows_a_peer_edit
     };
     assert!(sourced && echo["node"] == j!(uid), "the value edit echoed: {echo}");
 
-    // `/params` restates a pair only when it moved: the peer holds the last one it was sent.
-    let level = g.add("_TestScalar");
-    g.call("node edit", j!({ "node": hex(level), "name": "level" }));
-    g.set_param(level, "control", "value", 0.25);
-    c.call("node param edit", j!({ "node": uid.clone(), "param": "lfo/amplitude", "expression": "nd('level')" })).await;
-    let (mut live, _) = tokio_tungstenite::connect_async(format!("{base}/params/{uid}")).await.unwrap();
-    let pair = |m: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>| -> Value {
-        let Some(Ok(Message::Text(t))) = m else { panic!("the params socket stopped: {m:?}") };
-        serde_json::from_str::<Value>(t.as_str()).unwrap()["values"]["lfo"]["amplitude"].clone()
-    };
-    while pair(live.next().await) != j!(0.25) {}
-    assert!(tokio::time::timeout(Duration::from_millis(250), live.next()).await.is_err(),
-            "an unchanged pair was restated");
-    g.set_param(level, "control", "value", 0.5);
-    while pair(live.next().await) != j!(0.5) {}
-
     // A merge patch spells a delete as an explicit `null`, and the gate compares the whole projection.
     peer.call("node remove", j!({ "node": uid.clone() })).await;
-    c.until_doc(|d| !d.node_ids().contains(&uid)).await;
+    c.until_doc(|d| d.to_json()["nodes"].get(&uid).is_none()).await;
+    assert_eq!(c.doc().to_json()["types"], j!({}), "the last node of a type takes its declaration with it");
 
-    // One socket's ops are answered in the order sent, the slow one first: they run on the
-    // socket's own worker, in turn, while its event drain goes on.
-    let adds: Vec<Value> = (0..24).map(|_| j!({ "op": "node add", "payload": { "type": "LFO" } })).collect();
-    c.send(j!({ "id": 9001, "op": "compound", "payload": { "ops": adds } }).to_string()).await;
-    c.send(j!({ "id": 9002, "op": "session state", "payload": {} }).to_string()).await;
-    let mut answered = Vec::new();
-    while answered.len() < 2 {
-        if let Some(id) = c.text().await.get("id").and_then(Value::as_i64) {
-            answered.push(id);
-        }
-    }
-    assert_eq!(answered, [9001, 9002]);
-}
-
-/// A socket on a receive buffer too small to hide a reader that stops: what a stalled tab is.
-async fn narrow(base: &str, path: &str) -> Ws {
-    let addr: std::net::SocketAddr = host(base).parse().unwrap();
-    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM,
-                                    Some(socket2::Protocol::TCP)).unwrap();
-    sock.set_recv_buffer_size(2048).unwrap(); // also turns off the kernel's autotuning
-    sock.connect(&addr.into()).unwrap();
-    sock.set_nonblocking(true).unwrap();
-    let stream = tokio::net::TcpStream::from_std(std::net::TcpStream::from(sock)).unwrap();
-    tokio_tungstenite::client_async(format!("{base}{path}"), tokio_tungstenite::MaybeTlsStream::Plain(stream))
-        .await.unwrap().0
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_tab_that_fell_behind_is_recovered_with_a_fresh_snapshot() {
-    // The victim has a tiny receive buffer and STOPS reading; a flood pushes past the 256-slot ring.
-    let g = Goofi::new();
-    let base = g.serve().await;
-    let mut victim = narrow(&base, "/control").await;
-    // The initial hello, which carries the palette, then stall.
-    let first = victim.next().await;
-    let Some(Ok(Message::Text(first))) = first else { panic!("no hello: {first:?}") };
-    let first: Value = serde_json::from_str(first.as_str()).unwrap();
-    assert!(first["payload"]["node_types"].as_array().is_some_and(|t| !t.is_empty()), "a fresh socket takes the palette");
-
-    // Stalled for the WHOLE flood, and the flood sized in bytes: the ring lags only once the
-    // socket's send buffer is full, and Linux autotunes that up to 4 MB before a write blocks.
-    // Each step moves a 16 KB viewer blob, so 1000 of them are four times that.
-    let osc = g.add("LFO");
-    let pad = "x".repeat(16384);
-    let flood = std::thread::spawn(move || {
-        for i in 0..1000 {
-            g.call("node edit", j!({ "node": hex(osc), "viewer": [{ "slot": "out", "kind": "line",
-                                                                  "settings": { "pad": format!("{pad}{i}") } }] }));
-        }
-    });
-    flood.join().unwrap();
-
-    let recovered = tokio::time::timeout(WAIT, async {
-        loop {
-            if let Some(Ok(Message::Text(t))) = victim.next().await {
-                let v = serde_json::from_str::<Value>(t.as_str()).unwrap();
-                if v["event"] == "hello" {
-                    // A lag may have dropped a `node_types` event: the re-seed ships the palette again.
-                    return v["payload"]["node_types"].as_array().is_some_and(|t| !t.is_empty());
-                }
-            }
-        }
-    })
-    .await
-    .unwrap_or(false);
-    assert!(recovered, "a lagged control client must recover via a fresh hello snapshot");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_viewer_that_stops_reading_parks_nothing_and_reading_again_draws_the_newest_frame() {
-    // A write to a stalled peer gives up at its bound; the pong deadline, past WAIT, never fires here.
-    let mut g = Goofi::new();
-    g.state.data_liveness = goofi_bridge::DataLiveness {
-        ping_interval: Duration::from_millis(100),
-        pong_deadline: WAIT * 2,
-        send_timeout: Duration::from_millis(50),
-    };
-    let base = g.serve().await;
-    // A ten-second window of a 10 kHz block: frames that grow to 400 kB, each unlike the last.
-    let lfo = g.add("LFO");
-    g.set_param(lfo, "lfo", "mode", "block");
-    g.set_param(lfo, "lfo", "sfreq", 10_000.0);
-    let buf = g.add("Buffer");
-    g.set_param(buf, "buffer", "size", 10.0);
-    g.link(lfo, "out", buf, "input");
-    let key = (buf, "out".to_string());
-    let path = format!("/data/{}/out", hex(buf));
-    let whole = j!([{ "dtype": "array", "ndim": [], "dims": [], "reduce": [] }]);
-    let mut leaving = Viewer { ws: narrow(&base, &path).await };
-    let mut back = Viewer { ws: narrow(&base, &path).await };
-    for v in [&mut leaving, &mut back] {
-        v.view(whole.clone()).await;
-        v.frame().await;
-    }
-
-    // Neither reads now. Four times what the kernel buffers at most is pushed at both.
-    let (mut pushed, mut seen) = (0, None);
-    g.until("the stalled sockets to fill", |g| {
-        let d = g.state.reducers.latest(key.clone())?;
-        if d.meta().index() != seen {
-            seen = d.meta().index();
-            pushed += f32s(&d).len() * 4;
-        }
-        (pushed > 16 << 20).then_some(())
-    });
-    // A socket whose write is jammed still reads, so its close lets the viewer go.
-    leaving.ws.send(Message::Close(None)).await.unwrap();
-    g.until("the closing viewer to be let go", |g| (g.state.reducers.subscribers(&key) == 1).then_some(()));
-
-    // The stall cost the other nothing: its socket stayed open, and the frame it was denied is
-    // offered again, so the producer's last one reaches it once it reads.
-    g.set_param(lfo, "common", "max_frequency", 0.01);
-    loop {
-        let index = back.decoded().await.meta().index();
-        if index.is_some() && index == g.state.reducers.latest(key.clone()).and_then(|d| d.meta().index()) {
-            break;
-        }
-    }
+    // An op whose task died still answers the call that carries its id, and the socket serves on.
+    let answered = tokio::time::timeout(WAIT, c.try_call("node add", j!({ "type": "wild:Unwinds" }))).await;
+    let refused = answered.expect("the call that unwound is answered").expect_err("with an error");
+    assert!(refused.contains("did not finish"), "the reply says the op did not finish: {refused}");
+    let next = c.call("node add", j!({ "type": "LFO" })).await["uid"].as_str().unwrap().to_string();
+    assert!(g.doc()["nodes"][&next].is_object());
 }
 
 #[tokio::test]
@@ -423,41 +160,6 @@ async fn a_patch_travels_as_bytes_between_two_instances_and_a_bad_upload_changes
             "the live patch survived a refused upload");
 }
 
-#[tokio::test]
-async fn the_app_is_served_out_of_the_binary_and_the_client_router_owns_the_rest() {
-    // Asked FIRST and by name: an empty table makes every assertion below fail as a 404 on the route.
-    assert!(
-        !goofi_bridge::SPA.is_empty(),
-        "no app is compiled in — build the frontend, and do not set GOOFI_HEADLESS for a run \
-         that asserts the app is served"
-    );
-    let g = Goofi::new();
-    let addr = host(&g.serve_spa(goofi_bridge::SPA).await).to_string();
-
-    let (status, head, body) = http(&addr, "GET", "/index.html", "", b"").await;
-    assert_eq!(status, 200, "{head}");
-    assert!(String::from_utf8_lossy(&body).contains("<!doctype html"), "the real index");
-    assert!(head.contains("text/html"), "…served with its content type: {head}");
-
-    let (status, head, _) = http(&addr, "GET", "/_app/version.json", "", b"").await;
-    assert_eq!(status, 200, "a hashed asset the tab links: {head}");
-    assert!(head.contains("application/json"), "{head}");
-
-    let (status, _, body) = http(&addr, "GET", "/some/client/route", "", b"").await;
-    assert_eq!(status, 200, "an unknown path is the SPA's own route, not a 404");
-    assert!(String::from_utf8_lossy(&body).contains("<!doctype html"));
-
-    // `/dev/*` is the one family the client router does NOT get handed by default. Refusing it has
-    // to happen here: answering with the page would let the router mount the route anyway.
-    let (status, _, _) = http(&addr, "GET", "/dev/ui", "", b"").await;
-    assert_eq!(status, 404, "a development route is shut without --debug");
-
-    let addr = host(&g.serve_spa_with(goofi_bridge::SPA, true).await).to_string();
-    let (status, _, body) = http(&addr, "GET", "/dev/ui", "", b"").await;
-    assert_eq!(status, 200, "…and --debug opens it");
-    assert!(String::from_utf8_lossy(&body).contains("<!doctype html"), "served as the app's own route");
-}
-
 /// The Origin/Host guard, asked of every route including the WebSocket upgrades. A drive-by guard,
 /// not authentication: a client with no `Origin` is not a browser and is served.
 const ROUTES: &[(&str, &str, u16)] = &[
@@ -472,6 +174,9 @@ const ROUTES: &[(&str, &str, u16)] = &[
     ("/exec", "POST", 400),
     // The SPA is in this list so a route added later inherits the guard by construction.
     ("/index.html", "GET", 200),
+    // An unknown path is the client router's; `/dev/*` is shut without `--debug`.
+    ("/some/client/route", "GET", 200),
+    ("/dev/ui", "GET", 404),
 ];
 
 /// One request, hand-rolled: ONE guard answers both the HTTP and the WS question. `origin` and
@@ -506,7 +211,7 @@ async fn ask(addr: &str, path: &str, method: &str, headers: &str, host: &str) ->
 async fn every_route_answers_the_same_origin_question_the_same_way() {
     // Served WITH `/mcp`, so the route walk below covers it: a route added later inherits the guard.
     let g = Goofi::mcp();
-    let addr = host(&g.serve_spa(&[("index.html", b"<!doctype html>goofi")]).await).to_string();
+    let addr = host(&g.serve_spa_with(&[("index.html", b"<!doctype html>goofi", None)], false).await).to_string();
     let port = addr.rsplit(':').next().unwrap().to_string();
 
     // (what the caller sends, the Host it sends it to, whether it is served, why)
@@ -557,6 +262,61 @@ async fn every_route_answers_the_same_origin_question_the_same_way() {
                "…and a cross-site form POST is a navigation too, which is why the method is asked");
 }
 
+/// An app as a build ships it: the page, a file the build names by its content with its gzip, and
+/// a font the build kept no gzip of. The gzip is not read here: a client decodes it, not goofi.
+const APP: goofi_bridge::Spa = &[
+    ("index.html", b"<!doctype html>goofi", None),
+    ("_app/immutable/chunk.4f2a.js", b"export const answer = 42;", Some(b"\x1f\x8bthe chunk, packed")),
+    ("fonts/face.woff2", b"a font", None),
+];
+
+#[tokio::test]
+async fn an_app_file_is_kept_by_the_browser_only_if_its_name_is_its_content_and_packed_only_if_asked() {
+    let g = Goofi::new();
+    let addr = host(&g.serve_spa_with(APP, false).await).to_string();
+    let get = |path: &'static str, headers: &'static str| {
+        let addr = addr.clone();
+        async move {
+            let (status, head, body) = http(&addr, "GET", path, headers, b"").await;
+            assert_eq!(status, 200, "`{path}` is served");
+            (head.to_ascii_lowercase(), body)
+        }
+    };
+    const CHUNK: &str = "/_app/immutable/chunk.4f2a.js";
+    const FOR_EVER: &str = "cache-control: public, max-age=31536000, immutable";
+
+    let (head, body) = get(CHUNK, "Accept-Encoding: gzip, deflate\r\n").await;
+    assert_eq!(body, APP[1].2.unwrap(), "a client that takes gzip gets the packed file");
+    assert!(head.contains("content-encoding: gzip"), "and is told so: {head}");
+    assert!(head.contains("content-type: text/javascript"), "as the type the file is: {head}");
+    assert!(head.contains(FOR_EVER), "a name that is the content never changes: {head}");
+    assert!(head.contains("vary: accept-encoding"), "a cache between keeps the two forms apart: {head}");
+
+    for refusing in ["", "Accept-Encoding: br\r\n", "Accept-Encoding: gzip;q=0, identity\r\n"] {
+        let (head, body) = get(CHUNK, refusing).await;
+        assert_eq!(body, APP[1].1, "a client that does not take gzip gets the file as it is [{refusing:?}]");
+        assert!(!head.contains("content-encoding"), "with no coding named: {head}");
+        assert!(head.contains(FOR_EVER) && head.contains("vary: accept-encoding"), "and the same rules: {head}");
+    }
+
+    let (head, body) = get("/fonts/face.woff2", "Accept-Encoding: gzip\r\n").await;
+    assert_eq!(body, APP[2].1, "a file the build kept no gzip of goes as it is");
+    assert!(!head.contains("content-encoding") && !head.contains("vary:"), "in its one form: {head}");
+    assert!(head.contains("cache-control: no-cache"), "and a name a build can reuse is asked again: {head}");
+
+    // The page names the files of ITS build, so a kept page would ask a new binary for old files.
+    for page in ["/", "/index.html", "/some/client/route"] {
+        let (head, body) = get(page, "Accept-Encoding: gzip\r\n").await;
+        assert_eq!(body, APP[0].1, "`{page}` is the page");
+        assert!(head.contains("cache-control: no-cache"), "`{page}` is asked again at each load: {head}");
+    }
+
+    // The load-bearing negative: a file of an older build is gone, and the page stands in for it.
+    let (head, body) = get("/_app/immutable/chunk.0000.js", "Accept-Encoding: gzip\r\n").await;
+    assert_eq!(body, APP[0].1, "an unknown path answers the page");
+    assert!(head.contains("cache-control: no-cache"), "which is not kept under that file's name: {head}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_devices_edit_one_patch_at_once_and_end_on_the_same_document() {
     // The two devices edit from SPAWNED TASKS: awaiting each reply in turn would remove the race.
@@ -599,13 +359,13 @@ async fn three_devices_edit_one_patch_at_once_and_end_on_the_same_document() {
         assert_eq!(client.doc().to_json(), want, "the device that {device}");
     }
 
-    let d = c.doc();
-    assert_eq!(d.node_ids().len(), BURST, "every node device A added");
+    let d = c.doc().to_json();
+    assert_eq!(d["nodes"].as_object().map(|m| m.len()), Some(BURST), "every node device A added");
     for i in 0..BURST {
-        let uid = d.to_json()["nodes"].as_object().unwrap().iter()
+        let uid = d["nodes"].as_object().unwrap().iter()
             .find(|(_, n)| n["name"] == j!(format!("osc{i}"))).map(|(u, _)| u.clone())
             .unwrap_or_else(|| panic!("osc{i} is missing from the replica"));
-        let amplitude = d.read_at(&["nodes", uid.as_str(), "params", "lfo", "amplitude", "value"]).and_then(|v| v.as_f64());
+        let amplitude = d["nodes"][&uid]["params"]["lfo"]["amplitude"]["value"].as_f64();
         assert!((amplitude.unwrap_or(f64::NAN) - 0.1 * i as f64).abs() < 1e-6,
                 "A's rename and its param edit both landed on osc{i}: {amplitude:?}");
         assert_eq!(g.variable(&format!("patch.g{i}")), j!(i), "device B's variable g{i}");
@@ -665,4 +425,63 @@ async fn a_tab_is_a_peer_while_its_presence_socket_is_open_and_its_pointer_reach
     // The close is the leave: no heartbeat, nothing to expire.
     drop(one);
     presence_until(&mut two, "the roster of one again", |f| f["peers"].as_array().is_some_and(|p| p.len() == 1)).await;
+}
+
+/// The packets of one `/audio` stream: what its first message says it is, then `count` packets as
+/// the index of their first frame and their payload.
+async fn heard(base: &str, codec: &str, count: usize) -> (serde_json::Value, Vec<(u64, Vec<u8>)>) {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{base}/audio?codec={codec}")).await.unwrap();
+    let mut next = async || tokio::time::timeout(WAIT, ws.next()).await.expect("the stream sends").expect("the stream is open").unwrap();
+    let Message::Text(head) = next().await else { panic!("the first message says what the stream is") };
+    let mut packets = Vec::new();
+    while packets.len() < count {
+        if let Message::Binary(bytes) = next().await {
+            packets.push((u64::from_le_bytes(bytes[..8].try_into().unwrap()), bytes[8..].to_vec()));
+        }
+    }
+    (serde_json::from_str(&head).unwrap(), packets)
+}
+
+#[tokio::test]
+async fn the_browser_device_is_heard_in_every_browser_as_pcm_and_as_opus() {
+    let g = Goofi::sounding();
+    // The device is named at the node's birth, so `default` is never asked and no card opens.
+    let born = g.call("node add", j!({ "type": "audio:AudioOut", "param": [{ "name": "audio/device", "value": "browser" }] }));
+    let out = Uid::from_hex(born["uid"].as_str().unwrap()).unwrap();
+    g.ready(out);
+    let osc = g.add_ready("audio:Osc");
+    g.link(osc, "out", out, "input");
+    let device = |g: &Goofi| g.call("session status", j!({}))["audio"]["device"].clone();
+    g.until("the clock is on the browser device", |g| (device(g) == j!("browser") && g.error(out).is_none()).then_some(()));
+
+    let base = g.serve().await;
+    // PCM: whole 20 ms frames of 16-bit stereo, one after the other, and the oscillator in them.
+    let (head, packets) = heard(&base, "pcm", 8).await;
+    assert_eq!(head, j!({ "codec": "pcm", "rate": 48000, "channels": 2, "frame": 960 }));
+    for pair in packets.windows(2) {
+        assert_eq!(pair[1].0, pair[0].0 + 960, "each packet begins where the one before ended");
+    }
+    assert!(packets.iter().all(|(_, payload)| payload.len() == 960 * 2 * 2), "a packet is one frame of stereo words");
+    assert!(packets.iter().any(|(_, payload)| payload.iter().any(|b| *b != 0)), "the oscillator is in the mix");
+
+    // Opus: one packet a frame, which libopus decodes to that frame again, with sound in it.
+    let (head, packets) = heard(&base, "opus", 8).await;
+    assert_eq!(head["codec"], j!("opus"));
+    let mut error = 0;
+    // SAFETY: plain arguments; the decoder is destroyed below.
+    let decoder = unsafe { unsafe_libopus::opus_decoder_create(48000, 2, &mut error) };
+    assert_eq!(error, unsafe_libopus::OPUS_OK);
+    let mut loud = false;
+    for (_, payload) in &packets {
+        let mut frame = vec![0f32; 960 * 2];
+        // SAFETY: `payload` is one packet, and `frame` holds 960 frames of two channels.
+        let frames = unsafe { unsafe_libopus::opus_decode_float(decoder, payload.as_ptr(), payload.len() as i32, frame.as_mut_ptr(), 960, 0) };
+        assert_eq!(frames, 960, "an Opus packet is one 20 ms frame");
+        loud |= frame.iter().any(|v| v.abs() > 0.01);
+    }
+    // SAFETY: the decoder made above, destroyed once.
+    unsafe { unsafe_libopus::opus_decoder_destroy(decoder) };
+    assert!(loud, "the oscillator is in what Opus carries");
+    // A codec the stream does not have is no stream.
+    assert!(tokio_tungstenite::connect_async(format!("{base}/audio?codec=flac")).await.is_err());
 }

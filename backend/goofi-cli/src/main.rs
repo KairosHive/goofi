@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use goofi_bridge::{serve_app, Config, HEADLESS_BUILD, SPA};
 use goofi_cli::{exposure_warning, parse_args, Cli, DEFAULT_PORT, USAGE};
 use goofi_supervisor::layout;
-use goofi_screen::{say, Screen};
+use goofi_init::screen::{say, Screen};
 use goofi_supervisor::progress::report;
 
 
@@ -41,8 +41,7 @@ fn main() {
         Err(_) => (None, None),
     };
     let serve = move || {
-        tokio::runtime::Builder::new_multi_thread()
-            .thread_stack_size(goofi_supervisor::worker::STACK)
+        goofi_supervisor::worker::runtime()
             .enable_all()
             .build()
             .expect("the serve runtime")
@@ -50,14 +49,13 @@ fn main() {
     };
     // Where a display answers, the main thread is the window thread; the server runs beside it on a
     // goofi thread (a Windows main-thread stack is too small), and its death ends the process.
-    let served = goofi_supervisor::worker::thread("goofi-serve")
-        .spawn(|| {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(serve)).is_err() {
-                release_session();
-                std::process::exit(101);
-            }
-        })
-        .expect("the serve thread");
+    let served = goofi_supervisor::worker::spawn("goofi-serve", || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(serve)).is_err() {
+            release_session();
+            std::process::exit(101);
+        }
+    })
+    .expect("the serve thread");
     if let Some(windows) = windows {
         windows.run();
     }
@@ -77,7 +75,6 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     // The three doors meet here, once: a binary built headless has no app to serve at all.
     cli.headless |= env_flag("GOOFI_HEADLESS") || HEADLESS_BUILD;
     cli.debug |= env_flag("GOOFI_DEBUG");
-    cli.demo |= env_flag("GOOFI_DEMO");
     cli.mcp |= env_flag("GOOFI_MCP");
     cli.boot_only = env_flag("GOOFI_BOOT_ONLY");
     if cli.help {
@@ -92,8 +89,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
              GOOFI_HEADLESS=1 in the environment is --headless; setting it for the BUILD leaves \
              the app out of the binary entirely. GOOFI_DEBUG=1 is --debug, which opens `/dev/*` \
              — the UI primitive gallery and the other development surfaces. GOOFI_LOAD is --load, \
-             the patch to open at start; on a demo it is what `session new` returns to, and \
-             GOOFI_DEMO_BASE names where that set's other examples answer. GOOFI_MCP=1 is --mcp, \
+             the patch to open at start. GOOFI_MCP=1 is --mcp, \
              which serves the MCP endpoint at /mcp. GOOFI_BOOT_ONLY=1 boots the node library and \
              exits, serving nothing.",
         );
@@ -102,24 +98,24 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     let shutdown = watch_shutdown();
     goofi_supervisor::process::fine_timer();
     let screen = Screen::begin();
-    goofi_screen::banner(goofi_screen::Color::Cyan, concat!("v", env!("CARGO_PKG_VERSION")));
+    goofi_init::screen::banner(goofi_init::screen::Color::Cyan, concat!("v", env!("CARGO_PKG_VERSION")));
     report("Checking the Python environment");
     let python = match default_subproc_python() {
         Ok(p) => p,
-        Err(e) => refuse(screen, &e),
+        Err(e) => std::process::exit(refused(&mut Some(screen), &e)),
     };
     if !cli.boot_only {
         if let Err(e) = goofi_supervisor::log::capture_stdio() {
-            refuse(screen, &format!("Could not capture application output: {e}"));
+            std::process::exit(refused(&mut Some(screen), &format!("Could not capture application output: {e}")));
         }
     }
-    let mode = goofi_bridge::Mode { headless: cli.headless, demo: cli.demo, mcp: cli.mcp };
+    let mode = goofi_bridge::Mode { headless: cli.headless, mcp: cli.mcp };
     report("Cleaning up after earlier sessions");
     // The session is held BEFORE the engines exist: every slot, door and exchange they open is
     // its. What dead sessions left is swept once it is held, so the sweep can never take this one.
     let (session, hub) = match hold_session() {
         Ok(held) => held,
-        Err(e) => refuse(screen, &format!("Could not hold a session: {e}")),
+        Err(e) => std::process::exit(refused(&mut Some(screen), &format!("Could not hold a session: {e}"))),
     };
     let swept = goofi_supervisor::session::sweep_dead();
     goofi_supervisor::progress::note(match (swept.directories, swept.segments) {
@@ -129,7 +125,6 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     let mut config = Config::new(hub, mode, goofi_bridge::Clock::Internal, goofi_bridge::Clock::Internal);
     config.instance = Some(session);
     config.load = cli.load.clone().or_else(|| named_env("GOOFI_LOAD")).map(PathBuf::from);
-    config.demo_base = named_env("GOOFI_DEMO_BASE");
     let window = ui.clone();
     let code = run(cli, python, config, async { let _ = shutdown.await; }, ui, Some(screen)).await;
     // The shutdown above unmade every plugin, editor and window. Each module then exits on the
@@ -146,17 +141,10 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     std::process::exit(code);
 }
 
-/// Startup stops before a session exists: the failed step and why, then exit.
-fn refuse(screen: Screen, error: &str) -> ! {
-    screen.failed("goofi could not start", error);
-    std::process::exit(1);
-}
-
-/// The end of a startup that holds a session: the failed step and why, and the exit code.
+/// The end of a failed startup: the failed step and why, and the exit code.
 fn refused(screen: &mut Option<Screen>, error: &str) -> i32 {
-    match screen.take() {
-        Some(screen) => screen.failed("goofi could not start", error),
-        None => say(&format!("  {error}")),
+    if let Some(screen) = screen.take() {
+        screen.failed("goofi could not start", error);
     }
     1
 }
@@ -174,7 +162,7 @@ fn style() -> goofi_bridge::text::Style {
         Some("compact") => false,
         _ => terminal,
     };
-    let color = human && goofi_screen::colored();
+    let color = human && goofi_init::screen::colored();
     let width = terminal_size::terminal_size()
         .map(|(w, _)| w.0 as usize)
         .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
@@ -185,7 +173,7 @@ fn style() -> goofi_bridge::text::Style {
 /// Send lines to the resolved server and print each entry — decoded NPY bytes when the result
 /// carries them, the text in this shell's style otherwise, or the raw JSON under `--json`.
 fn forward(lines: &[String], json: bool) -> i32 {
-    let target = match goofi_client::resolve_target() {
+    let target = match goofi_cli::client::resolve_target() {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{e}");
@@ -193,7 +181,7 @@ fn forward(lines: &[String], json: bool) -> i32 {
         }
     };
     let style = style();
-    match goofi_client::exec_styled(&target.url, lines, None, style.human, style.width, style.color) {
+    match goofi_cli::client::exec(&target.url, lines, style) {
         Ok(entries) => {
             use std::io::Write;
             let mut out = std::io::stdout().lock();
@@ -208,9 +196,9 @@ fn forward(lines: &[String], json: bool) -> i32 {
                     }
                     // A human's text as this terminal shows it; NPY bytes and compact text verbatim.
                     false if style.human && e["result"].get("npy_b64").is_none() => {
-                        goofi_screen::fit(&String::from_utf8_lossy(&goofi_client::rendered(e))).into_owned().into_bytes()
+                        goofi_init::screen::fit(&String::from_utf8_lossy(&goofi_cli::client::rendered(e))).into_owned().into_bytes()
                     }
-                    false => goofi_client::rendered(e),
+                    false => goofi_cli::client::rendered(e),
                 };
                 let _ = out.write_all(&bytes);
             }
@@ -237,14 +225,6 @@ fn client_main(mut words: Vec<String>) -> i32 {
         (Some("session"), Some("list")) => return print_sessions(json),
         (Some("completions"), shell) => return print_completions(shell),
         (Some("op"), Some("complete")) => return complete_line(&words[2..]),
-        (Some("agent"), Some("term")) => {
-            eprintln!("`agent term` is not built yet — the app's agent panel serves the terminal.");
-            return 1;
-        }
-        (Some("plugin"), _) => {
-            eprintln!("`plugin` is not built yet — the word is reserved for plugin ops.");
-            return 1;
-        }
         _ => {}
     }
     forward(&[shell_words::join(words.iter().map(String::as_str))], json)
@@ -254,9 +234,9 @@ fn client_main(mut words: Vec<String>) -> i32 {
 /// registry. Quiet on every failure: a completion must never print into a half-typed line.
 fn complete_line(rest: &[String]) -> i32 {
     let line = rest.first().map(String::as_str).unwrap_or_default();
-    if let Ok(target) = goofi_client::resolve_target() {
+    if let Ok(target) = goofi_cli::client::resolve_target() {
         let cmd = shell_words::join(["op", "complete", line]);
-        if let Ok(entries) = goofi_client::exec(&target.url, &[cmd], None) {
+        if let Ok(entries) = goofi_cli::client::exec(&target.url, &[cmd], goofi_bridge::text::Style::COMPACT) {
             if let Some(text) = entries.first().and_then(|e| e["text"].as_str()) {
                 println!("{text}");
                 return 0;
@@ -334,8 +314,8 @@ fn client_stdin(rest: &[String]) -> i32 {
 }
 
 fn print_sessions(json: bool) -> i32 {
-    let rows = goofi_client::list();
-    let current = std::env::var("GOOFI_SESSION").ok();
+    let rows = goofi_supervisor::session::sessions();
+    let current = std::env::var(goofi_supervisor::session::ENV).ok();
     let current = |s: &goofi_supervisor::session::Record| current.as_deref() == Some(&s.id);
     if json {
         let rows: Vec<serde_json::Value> = rows
@@ -355,7 +335,7 @@ fn print_sessions(json: bool) -> i32 {
         .map(|s| vec![s.id.clone(), s.url.clone(), if current(s) { "← GOOFI_SESSION".to_string() } else { String::new() }])
         .collect();
     match style.human {
-        true => println!("{}", goofi_screen::fit(&goofi_bridge::text::table(&table, 0, &style, |_, j| (j == 0).then_some(goofi_bridge::text::Role::Name)))),
+        true => println!("{}", goofi_init::screen::fit(&goofi_bridge::text::table(&table, 0, &style, |_, j| (j == 0).then_some(goofi_bridge::text::Role::Name)))),
         false => table.iter().for_each(|r| println!("{}", r.iter().filter(|c| !c.is_empty()).cloned().collect::<Vec<_>>().join("  "))),
     }
     0
@@ -367,15 +347,15 @@ fn print_sessions(json: bool) -> i32 {
 fn help_main(rest: &[String]) -> i32 {
     let mut rest = rest.to_vec();
     take_json(&mut rest); // help is text; the flag is not a word to look up
-    let rows = goofi_client::list();
+    let rows = goofi_supervisor::session::sessions();
     let style = style();
-    let resolved = goofi_client::resolve_target().ok();
+    let resolved = goofi_cli::client::resolve_target().ok();
     let Some(live) = resolved.as_ref().or(rows.first()) else {
         let words: Vec<String> = std::iter::once("help".to_string()).chain(rest.clone()).collect();
         match goofi_bridge::phrase::help(&goofi_bridge::ops::table(goofi_bridge::Mode::default()), &words) {
             Some(h) => {
-                println!("{}", goofi_screen::fit("no running server — the built-in index answers; `goofi` starts one."));
-                println!("{}", goofi_screen::fit(&goofi_bridge::phrase::render(&h, &style)));
+                println!("{}", goofi_init::screen::fit("no running server — the built-in index answers; `goofi` starts one."));
+                println!("{}", goofi_init::screen::fit(&goofi_bridge::phrase::render(&h, &style)));
                 return 0;
             }
             None => {
@@ -386,10 +366,10 @@ fn help_main(rest: &[String]) -> i32 {
     };
     let words: Vec<&str> =
         std::iter::once("help").chain(rest.iter().map(String::as_str)).collect();
-    match goofi_client::exec_styled(&live.url, &[shell_words::join(words)], None, style.human, style.width, style.color) {
+    match goofi_cli::client::exec(&live.url, &[shell_words::join(words)], style) {
         Ok(entries) => {
             for e in &entries {
-                println!("{}", goofi_screen::fit(e["text"].as_str().unwrap_or_default()));
+                println!("{}", goofi_init::screen::fit(e["text"].as_str().unwrap_or_default()));
             }
             0
         }
@@ -419,9 +399,10 @@ async fn run(
     mut screen: Option<Screen>,
 ) -> i32 {
     // Before ANY use of the embedded interpreter.
-    configure_embedded();
+    #[cfg(feature = "python")]
+    goofi_runtime::python::inproc::configure_embedded();
 
-    let Cli { port, bind, extra_nodes, boot_only, headless, debug, demo, mcp, load: _, help: _ } = cli;
+    let Cli { port, bind, extra_nodes, boot_only, headless, debug, mcp, load: _, help: _ } = cli;
     let port = port.unwrap_or(DEFAULT_PORT);
 
     config.plugins = Some(layout::home());
@@ -445,10 +426,8 @@ async fn run(
         Err(error) => return refused(&mut screen, &error),
     };
     let state = &manager.state;
-    if !state.mode.withholds(goofi_init::demo::Module::SoundCard) {
-        report("Checking audio hosts");
-        goofi_supervisor::progress::note(format!("{}{}", goofi_audio::hosts(), goofi_audio::NO_ASIO_NOTE));
-    }
+    report("Checking audio hosts");
+    goofi_supervisor::progress::note(format!("{}{}", goofi_audio::hosts(), goofi_audio::NO_ASIO_NOTE));
 
     let code = if boot_only {
         let names = goofi_bridge::catalog_type_names(&state.graph());
@@ -492,16 +471,18 @@ async fn run(
                 state.set_bound(addr);
                 // Only a real server writes into the home: its record, and the config seed.
                 layout::seed_config();
-                record_url(&state.local_url());
                 // The OPENABLE spelling, as the session file records it — `http://0.0.0.0` is
                 // not an address a browser can visit.
                 let url = state.local_url();
+                if let Some(session) = SESSION.lock().as_ref() {
+                    session.record_url(&url);
+                }
                 if let Some(screen) = screen.take() {
                     screen.ready("goofi is ready");
                 }
                 say("");
-                goofi_screen::url(&url);
-                if mcp && !state.mode.withholds(goofi_init::demo::Module::Mcp) {
+                goofi_init::screen::url(&url);
+                if mcp {
                     say(&format!("    MCP endpoint → {url}/mcp"));
                 }
                 let spa = if headless { &[][..] } else { SPA };
@@ -511,9 +492,6 @@ async fn run(
                 } else {
                     facts.push(format!("open {url} in a browser to use it"));
                 }
-                if demo {
-                    facts.push("demo: without the ops, modules, bundles and nodes that demo.toml names".to_string());
-                }
                 if let Some(patch) = &state.load {
                     facts.push(format!("opened {}", patch.display()));
                 }
@@ -522,19 +500,19 @@ async fn run(
                 }
                 facts.push("Ctrl+C to stop".to_string());
                 for fact in facts {
-                    say(&format!("    {}", goofi_screen::dim(&fact)));
+                    say(&format!("    {}", goofi_init::screen::dim(&fact)));
                 }
                 say("");
                 // Last, so it is the line still on screen.
-                if let Some(warning) = exposure_warning(&bind).filter(|_| !demo) {
-                    say(&goofi_screen::warn(&warning));
+                if let Some(warning) = exposure_warning(&bind) {
+                    say(&goofi_init::screen::warn(&warning));
                 }
                 // The stop is here, not in `serve_app`, whose other callers serve forever.
                 tokio::select! {
                     served = serve_app(listener, state.clone(), spa, debug) => match served {
                         Ok(()) => 0,
                         Err(e) => {
-                            say(&goofi_screen::warn(&format!("  server error: {e}")));
+                            say(&goofi_init::screen::warn(&format!("  server error: {e}")));
                             1
                         }
                     },
@@ -544,13 +522,13 @@ async fn run(
         }
     };
     drop(screen);
-    say(&format!("  {} Stopping engines {}", goofi_screen::dim("⋯"), goofi_screen::dim("· press Ctrl+C again to force exit")));
+    say(&format!("  {} Stopping engines {}", goofi_init::screen::dim("⋯"), goofi_init::screen::dim("· press Ctrl+C again to force exit")));
     if state.recorder.running() {
-        say(&format!("  {} Draining recording {}", goofi_screen::dim("⋯"), goofi_screen::dim("· waiting for queued frames to reach disk")));
+        say(&format!("  {} Draining recording {}", goofi_init::screen::dim("⋯"), goofi_init::screen::dim("· waiting for queued frames to reach disk")));
     }
     // The manager releases what it holds, in its one order; the window loop is the process's.
     drop(manager);
-    say(&format!("  {} Stopped", goofi_screen::mark(true)));
+    say(&format!("  {} Stopped", goofi_init::screen::mark(true)));
     code
 }
 
@@ -573,17 +551,11 @@ fn release_session() {
     }
 }
 
-fn record_url(url: &str) {
-    if let Some(session) = SESSION.lock().as_ref() {
-        session.record_url(url);
-    }
-}
-
 /// The first signal to stop stops the server the orderly way; a second forces.
 fn watch_shutdown() -> tokio::sync::oneshot::Receiver<()> {
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    goofi_supervisor::worker::thread("goofi-signals").spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
+    goofi_supervisor::worker::spawn("goofi-signals", move || {
+        goofi_supervisor::worker::runtime_here()
             .enable_all()
             .build()
             .expect("the signal runtime")
@@ -643,20 +615,12 @@ async fn managed_stop() {
 
 /// The pyo3 param-expression evaluator the graph is booted with.
 #[cfg(feature = "python")]
-fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_node::ExprEvaluator>>, String> {
-    let ev = goofi_python::inproc::PyExprEvaluator::new()
+fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluator>>, String> {
+    let ev = goofi_runtime::python::inproc::PyExprEvaluator::new()
         .map_err(|e| format!("param-expression evaluator unavailable: {e}"))?;
     goofi_supervisor::progress::note("the evaluator runs on free-threaded Python");
     Ok(Some(std::sync::Arc::new(ev)))
 }
-
-#[cfg(feature = "python")]
-fn configure_embedded() {
-    goofi_python::inproc::configure_embedded();
-}
-
-#[cfg(not(feature = "python"))]
-fn configure_embedded() {}
 
 /// Every node directory's requirements, checked against their interpreters before the scan imports
 /// anything. The terminal approves an install; a failed or declined one stops startup.
@@ -699,7 +663,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         return Err(format!("required Python packages are missing and no terminal can approve installation; {}", goofi_init::RUN_ME));
     }
     let mut answer = String::new();
-    goofi_screen::suspend(|| {
+    goofi_init::screen::suspend(|| {
         let _ = goofi_supervisor::log::terminal_line("    Install missing packages now? [y/N]");
         std::io::stdin().read_line(&mut answer)
     })
@@ -717,7 +681,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
 fn ensure_packages(_dirs: &[PathBuf], _subproc_python: &str) -> Result<(), String> { Ok(()) }
 
 #[cfg(not(feature = "python"))]
-fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_node::ExprEvaluator>>, String> {
+fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluator>>, String> {
     goofi_supervisor::progress::note("param expressions are off — rebuild with `--features python` to turn them on");
     Ok(None)
 }

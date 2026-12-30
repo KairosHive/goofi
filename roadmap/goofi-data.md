@@ -18,8 +18,10 @@ is not chosen yet.
 
 - **Shared components, no dependency on goofi.** goofi and goofi-data build on the same
   components, and neither program depends on the other. A shared component is a standalone unit
-  with a standardized interface. `panelty` and `plotluck` are independent repositories in this
-  spirit already. The recorder and the data transport are the next two; more will be identified.
+  with a standardized interface. `panelty` is an independent repository in this spirit already;
+  `plotluck` lives in goofi's frontend library (`frontend/src/lib/plotluck`) and imports nothing
+  from the rest of it. The recorder and the data transport are the next two; more will be
+  identified.
 - **The recorder is shared.** goofi-data incorporates the recorder crate to record data inside
   goofi-data directly.
 - **The data transport is shared.** goofi-data incorporates the data transport crate as its direct
@@ -195,7 +197,7 @@ These are work in the goofi repository, needed by goofi-data and built with it.
 
 - **The one transport crate.** `goofi_transport` has slots, queues, doors and the exchange (a
   shared-memory mailbox each way and a loopback doorbell, called by request and reply) now, and
-  depends on `goofi_supervisor` (timing, session, sync), `goofi_core` and `goofi_node`. It becomes
+  depends on `goofi_supervisor` (timing, session, sync), and `goofi_core`. It becomes
   the one API: a connection between two points, queued or unqueued, its mode detected from their
   processes, with the packet, the channels and the Python bindings. The exchange and the `rpc`
   call frames of `goofi_codec` go. The browser data plane (the GOOF frame, behind the reducer)

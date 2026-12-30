@@ -1,5 +1,7 @@
 //! The serve command line: its grammar, and what a bind beyond this machine exposes.
 
+pub mod client;
+
 #[derive(Debug)]
 pub struct Cli {
     /// `None` until `--port` names one; [`DEFAULT_PORT`] otherwise.
@@ -14,9 +16,6 @@ pub struct Cli {
     pub headless: bool,
     /// Open `/dev/*`, the development surfaces. Also set by `GOOFI_DEBUG` in the environment.
     pub debug: bool,
-    /// A PUBLIC goofi: it withholds what `demo.toml` names. Also set
-    /// by `GOOFI_DEMO` in the environment. Not a sandbox.
-    pub demo: bool,
     /// Serve `/mcp`. Also set by `GOOFI_MCP` in the environment.
     pub mcp: bool,
     /// A patch to open before the first client connects. Also `GOOFI_LOAD` in the environment.
@@ -33,7 +32,6 @@ impl Default for Cli {
             boot_only: false,
             headless: false,
             debug: false,
-            demo: false,
             mcp: false,
             load: None,
             help: false,
@@ -42,7 +40,7 @@ impl Default for Cli {
 }
 
 pub const USAGE: &str = "usage: goofi [--port N] [--bind HOST] \
-     [--extra-nodes DIR] [--headless] [--debug] [--demo] [--mcp] [--load PATCH]";
+     [--extra-nodes DIR] [--headless] [--debug] [--mcp] [--load PATCH]";
 
 /// The port with no door naming one.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -62,7 +60,6 @@ pub fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<Cli, String
             "--extra-nodes" => cli.extra_nodes.push(need(args.next())?),
             "--headless" => cli.headless = true,
             "--debug" => cli.debug = true,
-            "--demo" => cli.demo = true,
             "--mcp" => cli.mcp = true,
             "--load" => cli.load = Some(need(args.next())?),
             "-h" | "--help" => cli.help = true,

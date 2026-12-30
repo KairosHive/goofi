@@ -2,6 +2,7 @@
  * are window fractions, so a peer's point lands in the same panel on any screen. */
 import { workspace } from 'panelty';
 import { wsUrl } from '$lib/api/wsUrl';
+import { lazy } from '$lib/lazy';
 
 export interface Peer {
 	id: number;
@@ -38,14 +39,13 @@ export class PresenceStore {
 		this.connect();
 		const move = (e: PointerEvent) => this.queue({ x: e.clientX / window.innerWidth, y: e.clientY / window.innerHeight });
 		const leave = () => this.queue(null);
-		window.addEventListener('pointermove', move);
-		document.addEventListener('pointerleave', leave);
-		window.addEventListener('blur', leave);
+		const stop = new AbortController();
+		window.addEventListener('pointermove', move, { signal: stop.signal });
+		document.addEventListener('pointerleave', leave, { signal: stop.signal });
+		window.addEventListener('blur', leave, { signal: stop.signal });
 		return () => {
 			this.stopped = true;
-			window.removeEventListener('pointermove', move);
-			document.removeEventListener('pointerleave', leave);
-			window.removeEventListener('blur', leave);
+			stop.abort();
 			if (this.retry) clearTimeout(this.retry);
 			cancelAnimationFrame(this.frame);
 			this.ws?.close();
@@ -93,7 +93,4 @@ export class PresenceStore {
 	}
 }
 
-let store: PresenceStore | null = null;
-export function presence(): PresenceStore {
-	return (store ??= new PresenceStore());
-}
+export const presence = lazy(() => new PresenceStore());

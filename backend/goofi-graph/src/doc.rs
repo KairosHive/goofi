@@ -24,17 +24,46 @@ pub struct PatchDoc {
     pub nodes: IndexMap<String, NodeRecord>,
     /// Keyed `out.slot>in.slot`, which is derived from the link and never read back.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub links: IndexMap<String, Link>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub variables: IndexMap<String, VariableRecord>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub variable_groups: IndexMap<String, Group>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub machines: IndexMap<String, crate::machine::Machine>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub timeline: IndexMap<String, crate::timeline::Track>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrangement: Option<Value>,
+    /// What each plugin keeps with the patch, by plugin id; a plugin this host lacks keeps its own.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
+    pub plugins: IndexMap<String, Value>,
+}
+
+/// What a copy reads and a paste takes: the records, and the cables that feed them from outside.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Fragment {
+    #[serde(flatten)]
+    pub doc: PatchDoc,
+    /// The graph the copy was read from: the one place its outside cables are restored.
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<InputLink>,
+}
+
+/// A cable into a fragment from a node outside it, and that node's name to know it by.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InputLink {
+    #[serde(flatten)]
+    pub link: Link,
+    pub name: String,
 }
 
 /// One variable as the document carries it: `{control?, expression?, lock?}`. The replica carries no
@@ -69,12 +98,14 @@ pub struct NodeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    #[ts(optional = nullable)]
     pub params: IndexMap<String, IndexMap<String, ParamEntry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewers: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
     pub record: Vec<RecordedOutput>,
 }
 

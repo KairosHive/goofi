@@ -1,5 +1,8 @@
 /** Node geometry, mirroring the `--node-*` custom properties in `app.css` so the connector
  * overlay can place ports without measuring the DOM. Keep the two in step. */
+import type { NodeInstanceInfo } from '$lib/api/control';
+import { isSlotExpanded } from '$lib/viewers/inlineView';
+
 export const NODE = {
 	width: 233,
 	header: 36,
@@ -35,12 +38,9 @@ export function inputPorts(slots: string[]): { slot: string; top: number }[] {
 }
 
 /** The rendered size of a node's surface box, the snap geometry's fallback until Svelte Flow
- * has measured the node. `outputExpanded[i]` is whether output slot i's inline viewer is open. */
-export function nodeSurfaceSize(
-	inputUnitsTotal: number,
-	outputExpanded: boolean[]
-): { width: number; height: number } {
-	const slotsStack = outputExpanded.reduce((h, open) => h + slotHeight(open), 0);
-	const inputBody = Math.max(inputUnitsTotal, 1) * NODE.unit;
+ * has measured the node: the taller of its input body and its output slots, each open or closed. */
+export function nodeSurfaceSize(node: NodeInstanceInfo | null | undefined): { width: number; height: number } {
+	const slotsStack = Object.keys(node?.output_slots ?? {}).reduce((h, s) => h + slotHeight(isSlotExpanded(node, s)), 0);
+	const inputBody = inputUnits(Object.keys(node?.input_slots ?? {})) * NODE.unit;
 	return { width: NODE.width, height: NODE.header + Math.max(slotsStack, inputBody) };
 }

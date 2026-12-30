@@ -72,9 +72,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 ## Architecture
 
 - One binary serves the app and acts as its CLI (`goofi help`). It prints the URL without opening
-  a browser; `--headless` serves only the API; `--demo` withholds what `demo.toml` names; `--mcp`
-  mounts `/mcp`, off by default. goofi is development-only: it builds with `cargo`, `npm` and `uv`
-  from PATH, and ships no installer.
+  a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. goofi is
+  development-only: it builds with `cargo`, `npm` and `uv` from PATH, and ships no installer.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
@@ -83,14 +82,15 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - Signal nodes schedule themselves; audio and graphics have their own clocks. Node processing
   does not run under the graph lock. Cross-engine transport is latest-wins shared memory.
 - The audio engine's clock is one output device: a sound card, or `browser`, a paced clock with no
-  card whose mix `/audio` sends to every browser as Opus or PCM. A demo has that device alone.
+  card whose mix `/audio` sends to every browser as Opus or PCM.
 - Params have one active source: constant or expression. Values use `/params/<node>`; errors use
   `/control`. Viewer demand must not change engine scheduling.
 - The state machines and the timeline are one snapshot root, stepped by one thread
   (`goofi-machines`) on the clock's position. A record there (a machine, a state, an attribute,
   a playhead, a track) is keyed by a minted id and its name is an attribute: an op takes either,
-  and a rename moves the name and nothing of the run. A playhead and a track each own a group of
-  variables. A track's times are beats. A curve track is one functional of `t`,
+  and a rename moves the name and nothing of the run. A machine and a track each own a group of
+  variables; a machine's holds `<playhead>_<element>` for each of its playheads, so a playhead's
+  name is its machine's alone. A track's times are beats. A curve track is one functional of `t`,
   `vars.<track>.value`; a note track holds
   the velocities at the position, and is a MIDI port of the audio `MidiIn`
   (`goofi_audio::TrackPorts`). A recording into a track is taken on that thread from the
@@ -103,19 +103,27 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   Input clearing takes effect after a successful process call and before the next input drain.
 - Pitch is Hz on the signal plane and volts per octave on the audio plane (0 V is C4). Scales
   come from `goofi_core::scale`.
-- Rust nodes are `.rs` files built against an engine SDK. `goofi_build` opens every dynamic library
-  and reads its entry symbols. A signal node built after the boot scan runs hosted in
-  `goofi host`, over the exchange the Python subprocess tier uses; audio loads its library
-  in-process. The graphics engine runs `.wgsl` shaders.
+- Rust nodes are `.rs` files built against `goofi_sdk`, which has one module for each engine.
+  `goofi_build` opens every dynamic library and reads its entry symbols. A signal node built after
+  the boot scan runs hosted in `goofi host`, over the exchange the Python subprocess tier uses;
+  audio loads its library in-process. The graphics engine runs `.wgsl` shaders, and Python or Rust
+  nodes: the render thread calls such a node at its place in the tick and waits.
+- A node declares its engine in its own language: a Python class by its base (`goofi.SignalNode`,
+  `goofi.GraphicsNode`), a Rust file by the `goofi_sdk` module whose `export!` it spells, and a
+  `.wgsl` file is a graphics node. `goofi_runtime::Library` is the one reader of node files: it
+  answers each file's declaration in one schema, and an engine registers from that through
+  `Engine::register`.
 - A node's engine is its clock, not its kinds. A `TEXTURE` slot carries a texture frame on every
   wire, and a node of any engine makes or reads one; between two shaders it is a GPU texture the
-  plan carries. `AUDIO` is the audio engine's alone.
+  plan carries, and a Python node the tick calls maps it with CUDA where the device shares
+  memory. `AUDIO` is the audio engine's alone.
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
   the runtime (one version's interpreters and build caches), the session, and the PATH lookup of
   each tool. Nothing else reads a path or tool from the environment. `goofi-init` provisions the
-  runtime and removes `target/` artifacts untouched for three days.
+  runtime and removes build artifacts untouched for three days: the repo's `target/` and the
+  runtime's node builds.
 - A session (`goofi_supervisor::session`) owns every ephemeral resource; its lock is the one
   aliveness answer. Children, long-lived threads, scratch paths and devices are minted through
   `goofi_supervisor::{child, worker, scope}`, and listed by `session status`. A child's output
@@ -134,12 +142,12 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   loopback doorbell.
 - `goofi_supervisor::timing` is the one time module: the patch clock (`Time`), and every way
   anything waits, paces or measures (`Event`, `Deadline`, `Pace`, `Grid`, `RateMeter`,
-  `sleep_until`, `wait_readable`). Nothing else sleeps in a loop, sets a socket timeout, rounds
-  a deadline to a tick or keeps a clock of its own. `Time` has two readings. The run time counts
-  from the load and never stops: every stamp, recording and tie reads it, and it is a node's
-  `now`. The position plays from the load and can pause, jump, restart at a length (the
-  `clock` variables) and loop in a section (`clock set`): an expression's `t`, a functional, the machines and the
-  timeline read it. A pause stops the position alone; the engines run on.
+  `sleep_until`, `wait_readable`). Nothing else sleeps in a loop, sets a socket timeout, rounds a
+  deadline to a tick or keeps a clock of its own. `Time` has two readings. The run time counts from
+  the load and never stops: every stamp, recording and tie reads it, and it is a node's `now`. The
+  position plays from the load and can pause, jump, restart at a length (the `clock` variables) and
+  loop in a section (`clock set`): an expression's `t`, a functional, the machines and the timeline
+  read it. A pause stops the position alone; the engines run on.
 - `goofi_supervisor::ready` is how a component is built: compilation and configuration (a node's
   instantiation and `prepare`, a shader's pipeline, a device's open) run through `ready::prepare`
   on a thread of their own, the system keeps running on what it has, and the owner takes the
@@ -165,7 +173,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 
 ## Node authoring
 
-- Write a node in Rust against the engine SDK. Use Python only when the algorithm is too complex
+- Write a node in Rust against `goofi_sdk`. Use Python only when the algorithm is too complex
   to port and an efficient Python package already implements it.
 - The main param group holds every primary configuration option of the node; auxiliary params go
   in other groups. Part a group into sections by meaning (the Python list-of-dicts form, the Rust

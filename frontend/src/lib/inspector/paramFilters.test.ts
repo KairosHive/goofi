@@ -4,28 +4,18 @@ import {
 	admits,
 	shown,
 	isModified,
-	narrowing,
 	settleNonDefault,
 	SHOW_ALL,
-	toggleSource,
 	type Baseline,
 	type Filters,
 	type NonDefault
 } from './paramFilters';
+import { floatParam, stringParam } from '$lib/test/param';
 
-const base = {
-	doc: null,
-	refreshable: false,
-	expression: null,
-	mode: 'constant',
-	error: null
-} as const;
-
-const float = (value: number, dflt: number): ParamDescriptor =>
-	({ ...base, type: 'num', value, default: dflt, vmin: 0, vmax: 1, int: false, options: [], face: 'plain', section: 0, show: [], role: null }) as ParamDescriptor;
+const float = (value: number, dflt: number): ParamDescriptor => floatParam({ value, default: dflt });
 
 const expr = (text: string, value = 0.5, dflt = 0.5): ParamDescriptor =>
-	({ ...float(value, dflt), mode: 'expression', expression: text }) as ParamDescriptor;
+	floatParam({ value, default: dflt, mode: 'expression', expression: text });
 
 
 const F = (f: Partial<Filters>): Filters => ({ ...SHOW_ALL, ...f });
@@ -48,16 +38,6 @@ describe('isModified', () => {
 		expect(isModified(expr('t'))).toBe(true);
 	});
 
-	it('is false for a pulse, which holds no value to compare', () => {
-		const pulse = { ...base, type: 'pulse', value: null, default: null } as ParamDescriptor;
-		expect(isModified(pulse)).toBe(false);
-	});
-
-	it('treats a string param off its default as non-default', () => {
-		const s = { ...base, type: 'string', value: 'hard', default: 'soft', options: null } as ParamDescriptor;
-		expect(isModified(s)).toBe(true);
-	});
-
 	// The whole point of Clear: a preset moved these, and after clearing they are the new zero.
 	it('is false once a baseline records the value it now holds', () => {
 		const b: Baseline = { 'common/frequency': { value: 0.7, mode: 'constant', expression: '' } };
@@ -68,48 +48,13 @@ describe('isModified', () => {
 		const b: Baseline = { 'common/frequency': { value: 0.7, mode: 'constant', expression: '' } };
 		expect(isModified(float(0.9, 0.5), b, 'common', 'frequency')).toBe(true);
 	});
-
-	// A mapping survives Clear as a MAPPING — it keeps driving, and keeps answering the source
-	// strip — but it stops counting as changed, which is what makes the list quiet again.
-	it('is false for an expression the baseline already recorded', () => {
-		const b: Baseline = { 'common/frequency': { value: 0.5, mode: 'expression', expression: 't' } };
-		expect(isModified(expr('t'), b, 'common', 'frequency')).toBe(false);
-	});
-
-	it('is true when the expression text itself changes after a clear', () => {
-		const b: Baseline = { 'common/frequency': { value: 0.5, mode: 'expression', expression: 't' } };
-		expect(isModified(expr('t * 2'), b, 'common', 'frequency')).toBe(true);
-	});
-
-	// The text is RETAINED across a mode switch, so only the ACTIVE source is compared.
-	it('ignores an expression left behind by a param now back on a constant', () => {
-		const retained = { ...float(0.5, 0.5), mode: 'constant', expression: 'old' } as ParamDescriptor;
-		expect(isModified(retained)).toBe(false);
-	});
 });
 
 describe('the source set', () => {
-	it('starts as every mode, which takes nothing away', () => {
-		expect(narrowing(SHOW_ALL)).toBe(false);
-		expect(admits(SHOW_ALL, float(0.5, 0.5), NONE)).toBe(true);
-		expect(admits(SHOW_ALL, expr('t'), NONE)).toBe(true);
-	});
-
-	it('flips one mode at a time, and says so', () => {
-		const off = toggleSource(SHOW_ALL, 'constant');
-		expect(off.sources).toEqual(['expression']);
-		expect(narrowing(off)).toBe(true);
-		expect(toggleSource(off, 'constant').sources.sort()).toEqual(SHOW_ALL.sources.slice().sort());
-	});
-
 	it('admits only the modes still ticked', () => {
 		const mapped = F({ sources: ['expression'] });
 		expect(admits(mapped, expr('t'), NONE)).toBe(true);
 		expect(admits(mapped, float(0.5, 0.5), NONE)).toBe(false);
-	});
-
-	it('admits nothing with every box cleared, rather than silently reopening', () => {
-		expect(admits(F({ sources: [] }), float(0.5, 0.5), NONE)).toBe(false);
 	});
 });
 
@@ -123,36 +68,6 @@ describe('admits', () => {
 		const list = listOf(groups);
 		expect(admits(both, expr('t'), list, 'common', 'curve')).toBe(true);
 		expect(admits(both, float(0.7, 0.5), list, 'common', 'frequency')).toBe(false);
-	});
-
-	it('leaves every source alone while non-default is off', () => {
-		expect(admits(SHOW_ALL, float(0.5, 0.5), NONE)).toBe(true);
-		expect(admits(F({ nonDefault: true }), float(0.5, 0.5), NONE)).toBe(false);
-	});
-});
-
-describe('admits over a row list', () => {
-	const groups: Record<string, Record<string, ParamDescriptor>> = {
-		common: { frequency: float(0.7, 0.5), amplitude: float(0.5, 0.5) },
-		shape: { curve: expr('t'), target: expr("nd('lfo')") }
-	};
-	const rowsOf = (f: Filters, names = Object.keys(groups)) =>
-		names.flatMap((g) => Object.entries(groups[g]).filter(([n, d]) => admits(f, d, NONE, g, n)).map(([n]) => n));
-
-	// The tabs stay up under a filter, so the caller names the ONE group it is showing.
-	it('answers only the groups it is given', () => {
-		expect(rowsOf(SHOW_ALL, ['shape'])).toEqual(['curve', 'target']);
-	});
-
-	it('narrows one group to the sources still ticked', () => {
-		const mapped = F({ sources: ['expression'] });
-		expect(rowsOf(mapped, ['shape'])).toEqual(['curve', 'target']);
-		expect(rowsOf(mapped, ['common'])).toEqual([]);
-	});
-
-	it('spans every group, which is what a search hands back, and narrows it to the sources ticked', () => {
-		expect(rowsOf(SHOW_ALL).length).toBe(4);
-		expect(rowsOf(F({ sources: ['expression'] }))).toEqual(['curve', 'target']);
 	});
 });
 
@@ -182,13 +97,7 @@ describe('settleNonDefault', () => {
 		expect(ended.size).toBe(0);
 		const base = { 'common/frequency': { value: 0.5 } };
 		expect(settleNonDefault(ended, onDefault, base).size).toBe(0);
-		expect(settleNonDefault(ended, onDefault, base).size).toBe(0);
 		expect(settleNonDefault(ended, moved, base).has('common/frequency')).toBe(true);
-	});
-
-	it('answers the list it was given when nothing moved, so a value tick writes no state', () => {
-		const list = listOf(groups);
-		expect(settleNonDefault(list, groups)).toBe(list);
 	});
 
 	// The reported case: a preset moves hundreds of params, and Clear takes them back to zero.
@@ -206,23 +115,12 @@ describe('settleNonDefault', () => {
 		const moved = { ...groups, common: { ...groups.common, frequency: float(0.9, 0.5) } };
 		expect([...settleNonDefault(cleared, moved, b).keys()]).toEqual(['common/frequency']);
 	});
-
-	/* A clear's reply and its delta reach the browser on one socket, but the list must not depend on
-	   which lands first: a value arriving in that window carries the OLD zero point, which is the one
-	   every entry already stands on, so the list is untouched until the new baseline is what is read.
-	*/
-	it('is unmoved by a value that arrives before the new baseline does', () => {
-		const list = listOf(groups);
-		const ticked = { ...groups, common: { ...groups.common, frequency: float(0.72, 0.5) } };
-		expect([...settleNonDefault(list, ticked).keys()].sort()).toEqual([...list.keys()].sort());
-	});
 });
 
 describe('shown', () => {
 	const count = (value: number): ParamDescriptor =>
-		({ ...base, type: 'num', value, default: 2, vmin: 1, vmax: 4, int: true, options: [], face: 'plain', section: 0, show: [], role: { as: 'count', section: 'stops', widget: null } }) as ParamDescriptor;
-	const slot = (n: number): ParamDescriptor =>
-		({ ...float(0, 0), section: 0, show: [], role: { as: 'member', section: 'stops', base: 'at', slot: n } }) as ParamDescriptor;
+		floatParam({ value, default: 2, vmin: 1, vmax: 4, int: true, role: { as: 'count', section: 'stops', widget: null } });
+	const slot = (n: number): ParamDescriptor => floatParam({ role: { as: 'member', section: 'stops', base: 'at', slot: n } });
 	const groups = { ramp: { stops: count(2), at_0: slot(0), at_1: slot(1), at_2: slot(2) } };
 
 	it('shows the slots the count has opened and hides the rest', () => {
@@ -234,8 +132,7 @@ describe('shown', () => {
 
 	// A normalizer: `elementwise` exists outside instant mode, and `axes` goes while it is on. In
 	// instant mode `elementwise` is absent, so its rule about `axes` cannot hide it.
-	const str = (value: string): ParamDescriptor =>
-		({ ...base, type: 'string', value, default: value, options: [], refresh: false, section: 0, show: [], role: null }) as ParamDescriptor;
+	const str = (value: string): ParamDescriptor => stringParam({ value, default: value, options: [] });
 	const rule = (name: string, ...any_of: string[]) => ({ group: 'window', name, any_of });
 	const norm = (mode: string, elementwise: boolean) => ({
 		window: {

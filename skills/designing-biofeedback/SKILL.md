@@ -80,6 +80,6 @@ volume are the cheapest modulations and the ones that read as a bar in disguise.
 
 - Walk the chain from feature to stimulus and name the latency at each step. Under 3 s total.
 - Freeze the feature; nothing salient moves.
-- Drive the feature by hand (a `signal:Variable` in its place) across its range; the stimulus
+- Drive the feature by hand (a `signal:VariableArray` in its place) across its range; the stimulus
   goes from one clearly different state to another, both of them good to look at or listen to.
 - The direction is right: more of the target makes more of the target's character.

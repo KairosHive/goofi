@@ -105,6 +105,29 @@
 	}
 </script>
 
+{#snippet strip(name: string, max: number, step: number, value: number, set: (v: number) => void)}
+	<input
+		class="ui-color-strip"
+		type="range"
+		min="0"
+		{max}
+		{step}
+		{disabled}
+		aria-label={name}
+		data-testid={`color-${name}`}
+		{value}
+		onpointerdown={() => (dragging = true)}
+		oninput={(e) => {
+			set(Number(e.currentTarget.value));
+			preview();
+		}}
+		onchange={(e) => {
+			set(Number(e.currentTarget.value));
+			commit();
+		}}
+	/>
+{/snippet}
+
 <div {...rest} class={`ui-color-panel ${klass}`.trim()}>
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
@@ -122,48 +145,10 @@
 	<!-- Each strip is a track the thumb overhangs: the input runs a thumb's width past both ends, so
 	     the thumb's centre reaches the track's edges rather than stopping a half-thumb short. -->
 	<div class="ui-color-track ui-color-hue">
-		<input
-			class="ui-color-strip"
-			type="range"
-			min="0"
-			max="360"
-			step="1"
-			{disabled}
-			aria-label="hue"
-			data-testid="color-hue"
-			value={hue}
-			onpointerdown={() => (dragging = true)}
-			oninput={(e) => {
-				hue = Number(e.currentTarget.value);
-				preview();
-			}}
-			onchange={(e) => {
-				hue = Number(e.currentTarget.value);
-				commit();
-			}}
-		/>
+		{@render strip('hue', 360, 1, hue, (v) => (hue = v))}
 	</div>
 	<div class="ui-color-track ui-color-alpha" style={`--ink: ${css([...held.slice(0, 3), 1])}`}>
-		<input
-			class="ui-color-strip"
-			type="range"
-			min="0"
-			max="1"
-			step="0.01"
-			{disabled}
-			aria-label="alpha"
-			data-testid="color-alpha"
-			value={alpha}
-			onpointerdown={() => (dragging = true)}
-			oninput={(e) => {
-				alpha = Number(e.currentTarget.value);
-				preview();
-			}}
-			onchange={(e) => {
-				alpha = Number(e.currentTarget.value);
-				commit();
-			}}
-		/>
+		{@render strip('alpha', 1, 0.01, alpha, (v) => (alpha = v))}
 	</div>
 	<div class="ui-color-text">
 		{#if eyedropper}
@@ -190,7 +175,6 @@
 				<NumberInput
 					value={Math.round(held[i] * (i < 3 ? 255 : 100))}
 					onChange={(v) => take(held.map((c, k) => (k === i ? unit(v / (i < 3 ? 255 : 100)) : c)))}
-					step={1}
 					data-testid={`color-channel-${i}`}
 				/>
 			</label>
@@ -204,10 +188,6 @@
 		flex-direction: column;
 		gap: var(--space-3);
 		width: 100%;
-	}
-	/* A checkerboard under the ink, so the alpha shows on the strip. */
-	.ui-color-alpha {
-		--check: repeating-conic-gradient(var(--surface-3) 0 25%, var(--surface-1) 0 50%) 0 0 / 10px 10px;
 	}
 	/* Square-cornered: the purest colour sits in the top-right pixel, which a radius would cut off. */
 	.ui-color-square {

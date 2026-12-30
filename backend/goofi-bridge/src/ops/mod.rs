@@ -46,15 +46,17 @@ pub trait ReadOp: Op {
 
 /// A write: it runs on the transaction and routes every mutation through the history.
 pub trait WriteOp: Op {
-    /// The history entry's label: what an undo button says it takes back.
+    /// The history entry's label, what an undo button says it takes back: a template that reads
+    /// `{key}` from the args and `{=key}` from the result. Empty where `label` composes it.
     const LABEL: &'static str = "";
     fn run(tx: &mut Txn, a: Self::Args) -> Result<Value, String>;
     fn label(_: &Self::Args, _: &Value) -> String {
-        Self::LABEL.into()
+        String::new()
     }
 }
 
-/// An effect: it holds what it needs itself and owns its consequences.
+/// An effect: it holds what it needs itself and owns its consequences. A read of the host, a
+/// disk or a device, is one too: it waits on no graph lock and holds none.
 pub trait EffectOp: Op {
     fn run(cx: &AppState, a: Self::Args, caller: &Caller) -> Result<Value, String>;
 }
@@ -164,7 +166,7 @@ impl Row {
         }
     }
 
-    /// The arguments as JSON Schema — what an MCP client or a form reads.
+    /// The arguments as JSON Schema — the payload a script or an agent sends as JSON.
     pub fn schema(&self) -> Value {
         match self.args {
             ArgSpec::Typed(schema) => schema().to_value(),
@@ -265,7 +267,13 @@ fn erased_read<T: ReadOp>(tx: &mut Txn, v: &Value) -> Result<Value, String> {
 fn erased_write<T: WriteOp>(tx: &mut Txn, v: &Value) -> Result<Value, String> {
     let a = args_of::<T>(v)?;
     let out = T::run(tx, a.clone()).map_err(refusal::<T>)?;
-    tx.label(T::label(&a, &out));
+    let part = |(i, part): (usize, &'static str)| match (i % 2, part.strip_prefix('=')) {
+        (0, _) => part,
+        (_, Some(key)) => out[key].as_str().unwrap_or_default(),
+        (_, None) => v[part].as_str().unwrap_or_default(),
+    };
+    let label = if T::LABEL.is_empty() { T::label(&a, &out) } else { T::LABEL.split(['{', '}']).enumerate().map(part).collect() };
+    tx.label(label);
     Ok(out)
 }
 
@@ -394,15 +402,19 @@ use Entry::{Group, Leaf};
 pub static TREE: &[Entry] = &[
     Group("plugin", "installed plugin services and UI", &[
         Leaf(read::<host::PluginList>()),
+        Group("state", "what a plugin keeps with the patch", &[
+            Leaf(read::<host::PluginStateList>()),
+            Leaf(write::<host::PluginStateEdit>()),
+        ]),
     ]),
     Group("session", "the goofi instance as a whole — identity, the open patch, save and load", &[
         Leaf(read::<session::Status>()),
-        Leaf(read::<session::State>()),
+        Leaf(effect::<session::State>()),
         Leaf(read::<session::Manifest>()),
         Leaf(effect::<session::Save>()),
         Leaf(effect::<session::Load>()),
         Leaf(effect::<session::New>()),
-        Leaf(read::<session::Recoverable>()),
+        Leaf(effect::<session::Recoverable>()),
         Leaf(effect::<session::Recover>()),
         Leaf(effect::<session::Discard>()),
     ]),
@@ -454,7 +466,7 @@ pub static TREE: &[Entry] = &[
         Leaf(write::<machine::Remove>()),
         Leaf(write::<machine::Edit>()),
         Leaf(write::<machine::Arrange>()),
-        Group("attribute", "one attribute — a value every state may set, carried by every playhead as `vars.<playhead>.<attribute>`", &[
+        Group("attribute", "one attribute — a value every state may set, carried by every playhead as `vars.<machine>.<playhead>_<attribute>`", &[
             Leaf(write::<machine::AttributeAdd>()),
             Leaf(write::<machine::AttributeEdit>()),
             Leaf(write::<machine::AttributeRemove>()),
@@ -492,7 +504,7 @@ pub static TREE: &[Entry] = &[
         ]),
     ]),
     Group("midi", "the MIDI devices on the variable bus — a port the patch reads is a group, open while it is read", &[
-        Leaf(read::<midi::List>()),
+        Leaf(effect::<midi::List>()),
         Leaf(effect::<midi::Learn>()),
     ]),
     Group("control", "a control panel: one group of variables drawn as widgets, and the door that edits them", &[
@@ -509,11 +521,11 @@ pub static TREE: &[Entry] = &[
         Leaf(effect::<library::Refresh>()),
     ]),
     Group("dir", "the goofi host's filesystem", &[
-        Leaf(read::<host::DirStat>()),
-        Leaf(read::<host::DirList>()),
+        Leaf(effect::<host::DirStat>()),
+        Leaf(effect::<host::DirList>()),
     ]),
     Group("log", "application messages", &[
-        Leaf(read::<host::LogList>()),
+        Leaf(effect::<host::LogList>()),
         Leaf(effect::<host::LogWrite>()),
     ]),
     Group("op", "the vocabulary itself", &[
@@ -522,11 +534,11 @@ pub static TREE: &[Entry] = &[
         Leaf(read::<history::OpComplete>()),
     ]),
     Group("guide", "what an agent reads first: the orientation, then the skill for its task", &[
-        Leaf(read::<guide::List>()),
-        Leaf(read::<guide::Get>()),
+        Leaf(effect::<guide::List>()),
+        Leaf(effect::<guide::Get>()),
     ]),
     Group("agent", "the agent harnesses goofi launches", &[
-        Leaf(read::<host::AgentList>()),
+        Leaf(effect::<host::AgentList>()),
         Leaf(effect::<host::AgentStart>()),
         Leaf(effect::<host::AgentStop>()),
     ]),
@@ -561,9 +573,9 @@ pub static TREE: &[Entry] = &[
     ]),
 ];
 
-/// The phrases the CLIENT owns — the door words, and the future `plugin` prefix. Never
-/// registrable, and prefix-free with the registry: the contracts invariant checks both together.
-pub static RESERVED: &[&str] = &["help", "session list", "agent term", "completions"];
+/// The phrases the CLIENT owns — the door words. Never registrable, and prefix-free with the
+/// registry: the contracts invariant checks both together.
+pub static RESERVED: &[&str] = &["help", "session list", "completions"];
 
 /// The flat rows the tree spells, collected once per process — what the socket, `op list` and
 /// the generated `OpName` union read. A leaf filed under the wrong group is refused here.
@@ -589,40 +601,33 @@ pub fn registry() -> &'static [Row] {
     })
 }
 
-/// The row for `name`, if the op exists.
-pub fn find(name: &str) -> Option<&'static Row> {
-    registry().iter().find(|o| o.name == name)
-}
-
 /// The rows one server serves. A mode does not REGISTER what it withholds — the one spelling of
 /// each mode, so `op list`, the phrase resolver and the MCP all shrink with it.
 pub fn table(mode: crate::Mode) -> Vec<Row> {
-    let demo = goofi_init::demo::demo();
     registry()
         .iter()
-        .filter(|o| !mode.headless || !(o.name == "layout" || o.name.starts_with("layout ")))
-        .filter(|o| !mode.demo || !demo.op(o.name))
+        .filter(|o| !mode.headless || !o.name.starts_with("layout "))
         .copied()
         .collect()
 }
 
-/// The frontend's `OpName` union and each op's kind, generated from the registry and checked
-/// into the tree.
+/// The frontend's `OpName` union and the ops that are writes, generated from the registry and
+/// checked into the tree.
 pub fn typescript() -> String {
     let names: Vec<String> =
         registry().iter().map(|o| format!("\t| '{}'", o.name)).collect();
-    let kinds: Vec<String> =
-        registry().iter().map(|o| format!("\t'{}': '{}'", o.name, o.handler.name())).collect();
+    let writes: Vec<String> =
+        registry().iter().filter(|o| o.handler.is_write()).map(|o| format!("\t'{}'", o.name)).collect();
     format!(
         "// GENERATED from backend/goofi-bridge/src/ops/mod.rs — do not edit by hand.\n\
          // The manager's op registry is the only place an op name is declared: naming one that is\n\
          // not in it is a type error here and an `unknown op` refusal there. Regenerate by running\n\
          // `cargo test -p goofi-tests contracts::`, which rewrites this file when it drifts.\n\
          export type OpName =\n\t| `plugin ${{string}}`\n{};\n\n\
-         /** A write is a history step; a read touches nothing; an effect owns its consequences. */\n\
-         export const OP_KINDS: Record<string, 'read' | 'write' | 'effect'> = {{\n{}\n}};\n",
+         /** The writes: each is a history step. */\n\
+         export const WRITE_OPS: ReadonlySet<OpName> = new Set([\n{}\n]);\n",
         names.join("\n"),
-        kinds.join(",\n")
+        writes.join(",\n")
     )
 }
 

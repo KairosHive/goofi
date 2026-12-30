@@ -728,6 +728,7 @@ version = "1.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
 dependencies = [
+ "crc32fast",
  "miniz_oxide",
  "zlib-rs",
 ]
@@ -910,16 +911,13 @@ version = "3.0.0"
 dependencies = [
  "audio_thread_priority",
  "cpal",
- "goofi-audio-sdk",
  "goofi-build",
- "goofi-codec",
  "goofi-core",
- "goofi-node",
  "goofi-runtime",
+ "goofi-sdk",
  "goofi-supervisor",
  "goofi-transport",
  "goofi-window",
- "indexmap",
  "libc",
  "libdbus-sys",
  "libloading 0.8.9",
@@ -931,22 +929,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "goofi-audio-sdk"
-version = "3.0.0"
-dependencies = [
- "goofi-build",
- "goofi-core",
- "goofi-node",
- "libloading 0.8.9",
-]
-
-[[package]]
 name = "goofi-bridge"
 version = "3.0.0"
 dependencies = [
  "anstyle",
  "axum",
  "base64",
+ "flate2",
  "futures-util",
  "goofi-agent",
  "goofi-audio",
@@ -956,13 +945,12 @@ dependencies = [
  "goofi-graph",
  "goofi-graphics",
  "goofi-init",
- "goofi-node",
  "goofi-record",
+ "goofi-runtime",
+ "goofi-sdk",
  "goofi-signal",
- "goofi-signal-sdk",
  "goofi-supervisor",
  "goofi-transport",
- "goofi-view",
  "goofi-window",
  "midir",
  "notify",
@@ -970,6 +958,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shell-words",
+ "tiny-skia",
  "tokio",
  "toml",
  "ts-rs",
@@ -989,18 +978,12 @@ dependencies = [
 name = "goofi-cli"
 version = "3.0.0"
 dependencies = [
+ "base64",
  "goofi-audio",
  "goofi-bridge",
- "goofi-client",
  "goofi-core",
- "goofi-graphics",
  "goofi-init",
- "goofi-node",
- "goofi-python",
- "goofi-record",
  "goofi-runtime",
- "goofi-screen",
- "goofi-signal",
  "goofi-supervisor",
  "goofi-transport",
  "goofi-window",
@@ -1008,16 +991,6 @@ dependencies = [
  "shell-words",
  "terminal_size",
  "tokio",
-]
-
-[[package]]
-name = "goofi-client"
-version = "3.0.0"
-dependencies = [
- "base64",
- "goofi-core",
- "goofi-supervisor",
- "serde_json",
 ]
 
 [[package]]
@@ -1039,11 +1012,9 @@ version = "3.0.0"
 dependencies = [
  "dunce",
  "goofi-supervisor",
- "goofi-view",
  "indexmap",
  "serde",
  "serde_json",
- "tiny-skia",
  "ts-rs",
 ]
 
@@ -1052,10 +1023,8 @@ name = "goofi-graph"
 version = "3.0.0"
 dependencies = [
  "goofi-core",
- "goofi-node",
  "goofi-record",
  "goofi-supervisor",
- "goofi-view",
  "indexmap",
  "serde",
  "serde_json",
@@ -1069,16 +1038,17 @@ dependencies = [
 name = "goofi-graphics"
 version = "3.0.0"
 dependencies = [
+ "ash",
  "bytes",
  "goofi-codec",
  "goofi-core",
- "goofi-node",
  "goofi-runtime",
+ "goofi-sdk",
  "goofi-supervisor",
  "goofi-transport",
- "goofi-view",
  "goofi-window",
  "half",
+ "libc",
  "naga",
  "pollster",
  "serde",
@@ -1086,38 +1056,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "goofi-host-sdk"
-version = "3.0.0"
-dependencies = [
- "goofi-build",
- "goofi-codec",
- "goofi-core",
- "goofi-node",
- "indexmap",
- "libloading 0.8.9",
-]
-
-[[package]]
 name = "goofi-init"
 version = "3.0.0"
 dependencies = [
- "goofi-screen",
+ "console",
  "goofi-supervisor",
- "serde",
+ "indicatif",
  "sha2",
- "toml",
-]
-
-[[package]]
-name = "goofi-node"
-version = "3.0.0"
-dependencies = [
- "goofi-core",
- "goofi-supervisor",
- "goofi-view",
- "indexmap",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1129,28 +1074,9 @@ dependencies = [
  "goofi-core",
  "goofi-supervisor",
  "goofi-transport",
- "indexmap",
  "pyo3",
  "pythonize",
  "serde_json",
-]
-
-[[package]]
-name = "goofi-python"
-version = "3.0.0"
-dependencies = [
- "goofi-build",
- "goofi-core",
- "goofi-host-sdk",
- "goofi-node",
- "goofi-pymod",
- "goofi-runtime",
- "goofi-supervisor",
- "goofi-transport",
- "indexmap",
- "pyo3",
- "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -1158,7 +1084,6 @@ name = "goofi-record"
 version = "3.0.0"
 dependencies = [
  "goofi-core",
- "goofi-node",
  "goofi-supervisor",
  "goofi-transport",
  "serde",
@@ -1173,41 +1098,34 @@ dependencies = [
  "goofi-build",
  "goofi-codec",
  "goofi-core",
- "goofi-host-sdk",
- "goofi-node",
+ "goofi-pymod",
+ "goofi-sdk",
  "goofi-supervisor",
  "goofi-transport",
  "indexmap",
+ "libloading 0.8.9",
+ "pyo3",
+ "serde_json",
 ]
 
 [[package]]
-name = "goofi-screen"
+name = "goofi-sdk"
 version = "3.0.0"
 dependencies = [
- "console",
- "goofi-supervisor",
- "indicatif",
+ "goofi-codec",
+ "goofi-core",
+ "indexmap",
 ]
 
 [[package]]
 name = "goofi-signal"
 version = "3.0.0"
 dependencies = [
- "goofi-build",
  "goofi-core",
- "goofi-node",
- "goofi-python",
  "goofi-runtime",
- "goofi-signal-sdk",
+ "goofi-sdk",
  "goofi-supervisor",
  "goofi-transport",
-]
-
-[[package]]
-name = "goofi-signal-sdk"
-version = "3.0.0"
-dependencies = [
- "goofi-host-sdk",
 ]
 
 [[package]]
@@ -1219,6 +1137,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
  "windows-sys 0.61.2",
 ]
@@ -1232,33 +1151,24 @@ dependencies = [
  "futures-util",
  "goofi-agent",
  "goofi-audio",
- "goofi-audio-sdk",
  "goofi-bridge",
  "goofi-cli",
- "goofi-client",
  "goofi-codec",
  "goofi-core",
  "goofi-graph",
- "goofi-graphics",
  "goofi-init",
- "goofi-node",
- "goofi-python",
  "goofi-record",
  "goofi-runtime",
+ "goofi-sdk",
  "goofi-signal",
- "goofi-signal-sdk",
  "goofi-supervisor",
  "goofi-transport",
- "goofi-view",
  "goofi-window",
- "indexmap",
  "libc",
- "midir",
  "pyo3",
  "rmpv",
  "serde_json",
  "serde_yaml_ng",
- "socket2",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -1273,25 +1183,15 @@ dependencies = [
  "arc-swap",
  "bytes",
  "goofi-core",
- "goofi-node",
  "goofi-supervisor",
  "libc",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "goofi-view"
-version = "3.0.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "goofi-window"
 version = "3.0.0"
 dependencies = [
- "goofi-core",
  "goofi-supervisor",
  "libc",
  "objc2",

@@ -44,6 +44,7 @@ struct Cut {
     links: bool,
     arrangement: bool,
     machines: bool,
+    plugins: bool,
     variables: Vec<String>,
     groups: bool,
 }
@@ -60,6 +61,7 @@ impl Cut {
         self.links |= !Arc::ptr_eq(&p.links, &q.links);
         self.arrangement |= !Arc::ptr_eq(&p.arrangement, &q.arrangement);
         self.machines |= !Arc::ptr_eq(&p.stepped, &q.stepped);
+        self.plugins |= !Arc::ptr_eq(&p.plugins, &q.plugins);
         let (names, groups) = before.variables.differing(&after.variables);
         for name in names {
             if !self.variables.contains(&name) {
@@ -76,6 +78,7 @@ impl Cut {
             links: self.links && !other.links,
             arrangement: self.arrangement && !other.arrangement,
             machines: self.machines && !other.machines,
+            plugins: self.plugins && !other.plugins,
             variables: self.variables.iter().filter(|n| !other.variables.contains(n)).cloned().collect(),
             groups: self.groups && !other.groups,
         }
@@ -102,6 +105,9 @@ impl Cut {
         if self.machines {
             into.patch.stepped = from.patch.stepped.clone();
         }
+        if self.plugins {
+            into.patch.plugins = from.patch.plugins.clone();
+        }
         into.variables.take(&from.variables, &self.variables, self.groups);
     }
 }
@@ -114,6 +120,9 @@ struct Preview {
     before: Snapshot,
     cut: Cut,
 }
+
+/// How many steps back the history holds; the oldest goes when one more lands.
+pub const PAST: usize = 200;
 
 #[derive(Default)]
 pub struct History {
@@ -131,10 +140,6 @@ pub struct Flip {
 }
 
 impl History {
-    pub fn new() -> History {
-        History::default()
-    }
-
     pub fn clear(&mut self) {
         self.past.clear();
         self.future.clear();
@@ -159,6 +164,9 @@ impl History {
             }
         }
         self.past.push(Entry { step, before });
+        if self.past.len() > PAST {
+            self.past.remove(0);
+        }
     }
 
     /// A drag's step landed, `before` to `after`: the first step keeps the way back, which is the
@@ -213,15 +221,7 @@ impl History {
     /// Take back the actor's drags in flight — what its socket's close does, and what an undo or
     /// a redo does first. Answers whether anything moved.
     pub fn end_previews(&mut self, g: &mut Graph, actor: &str) -> bool {
-        let mut mine = Vec::new();
-        let mut i = 0;
-        while i < self.previews.len() {
-            if self.previews[i].actor == actor {
-                mine.push(self.previews.remove(i));
-            } else {
-                i += 1;
-            }
-        }
+        let mine: Vec<_> = self.previews.extract_if(.., |p| p.actor == actor).collect();
         if mine.is_empty() {
             return false;
         }
@@ -235,23 +235,19 @@ impl History {
 
     /// Put back the snapshot from before the last step; `changed` is false with nothing to undo.
     pub fn undo(&mut self, g: &mut Graph, actor: &str) -> Flip {
-        let reverted = self.end_previews(g, actor);
-        let Some(entry) = self.past.pop() else { return Flip { changed: reverted, context: Value::Null } };
-        let now = self.committed(g.snapshot());
-        g.restore(&entry.before);
-        let after = g.snapshot();
-        let mut moved = Cut::default();
-        moved.widen(&now, &after);
-        self.rebase(&after, &moved);
-        let context = entry.step.context.clone();
-        self.future.push(Entry { before: now, ..entry });
-        Flip { changed: true, context }
+        self.flip(g, actor, true)
     }
 
     /// Put back the snapshot the last undo took away; `changed` is false with nothing to redo.
     pub fn redo(&mut self, g: &mut Graph, actor: &str) -> Flip {
+        self.flip(g, actor, false)
+    }
+
+    /// Swap in the newest entry of one stack, and push what it replaced onto the other.
+    fn flip(&mut self, g: &mut Graph, actor: &str, back: bool) -> Flip {
         let reverted = self.end_previews(g, actor);
-        let Some(entry) = self.future.pop() else { return Flip { changed: reverted, context: Value::Null } };
+        let popped = if back { self.past.pop() } else { self.future.pop() };
+        let Some(entry) = popped else { return Flip { changed: reverted, context: Value::Null } };
         let now = self.committed(g.snapshot());
         g.restore(&entry.before);
         let after = g.snapshot();
@@ -259,7 +255,8 @@ impl History {
         moved.widen(&now, &after);
         self.rebase(&after, &moved);
         let context = entry.step.context.clone();
-        self.past.push(Entry { before: now, ..entry });
+        let other = if back { &mut self.future } else { &mut self.past };
+        other.push(Entry { before: now, ..entry });
         Flip { changed: true, context }
     }
 

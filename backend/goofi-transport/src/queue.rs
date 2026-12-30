@@ -10,18 +10,17 @@
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use goofi_core::record::Frame;
 use goofi_supervisor::timing::Event;
 
 /// How many frames an engine's armed slots queue ahead of the recorder. Signal: a second of ticks
 /// at the default cap. Audio: a block is a 64-frame slice, so about a second and a third. Graphics:
-/// a readback is megabytes, so a few, and a drop shows as a gap in the frame numbers.
+/// a readback is megabytes, so only what an encoder's start holds back: half a second at 60 fps.
 pub fn record_depth(engine: &str) -> usize {
     match engine {
         "audio" => 1024,
-        "graphics" => 4,
+        "graphics" => 32,
         _ => 64,
     }
 }
@@ -185,11 +184,6 @@ impl Receiver {
     /// Park until a send or a poke.
     pub fn wait(&self) {
         self.queue.event.wait();
-    }
-
-    /// Park until a send, a poke or `deadline`; whether anything rang.
-    pub fn wait_until(&self, deadline: Instant) -> bool {
-        !self.queue.event.wait_until(deadline).is_empty()
     }
 
     /// The event the receiver parks on, for whoever must wake it without sending.

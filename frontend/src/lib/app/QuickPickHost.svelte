@@ -8,5 +8,5 @@
 
 {#if picks.pending}
 	{@const p = picks.pending}
-	<QuickPick x={p.at.x} y={p.at.y} options={p.options} label={p.label} onPick={(id) => picks.settle(id)} onClose={() => picks.settle(null)} data-testid="quick-pick" />
+	<QuickPick at={p.at} options={p.options} label={p.label} onPick={(id) => picks.settle(id)} onClose={() => picks.settle(null)} data-testid="quick-pick" />
 {/if}

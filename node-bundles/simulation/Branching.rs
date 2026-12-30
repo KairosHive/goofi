@@ -2,62 +2,8 @@
 //! at exactly 1 the avalanches have no size of their own, and that is criticality.
 
 use goofi_core::{Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Default for Rng {
-    fn default() -> Rng {
-        Rng::new(0)
-    }
-}
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn floats(d: &Data) -> Result<(Vec<usize>, Vec<f64>), String> {
-    let a = d.as_array()?;
-    let v = a.as_bytes().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes")) as f64).collect();
-    Ok((a.shape().to_vec(), v))
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes, floats};
 
 #[derive(Default)]
 struct Branching {
@@ -154,10 +100,10 @@ impl Node for Branching {
         }
 
         let states: Vec<f32> = self.active.iter().map(|on| *on as u8 as f32).collect();
-        out.set("state", Data::array_f32(vec![n], bytes(&states), Meta::new()).map_err(|e| e.to_string())?);
+        out.set("state", Data::array_f32(vec![n], bytes(&states), Meta::new())?);
         let meta = Meta::new().with_sfreq(block.then_some(sfreq));
-        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), meta.clone()).map_err(|e| e.to_string())?);
-        out.set("avalanche", Data::array_f32(vec![cols], bytes(&avalanche), meta).map_err(|e| e.to_string())?);
+        out.set("activity", Data::array_f32(vec![cols], bytes(&activity), meta.clone())?);
+        out.set("avalanche", Data::array_f32(vec![cols], bytes(&avalanche), meta)?);
         Ok(())
     }
 
@@ -185,97 +131,37 @@ static OUTPUTS: &[OutputDecl] = &[
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "branching",
-        name: "branching",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 3.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "How many units one active unit wakes on average. Below 1 every avalanche dies out, \
              above 1 it takes the network, and at 1 the sizes follow a power law.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("branching", "branching", ParamSpec::Num { default: &[1.0], min: 0.0, max: 3.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "branching",
-        name: "size",
-        spec: ParamSpec::Num { default: &[1024.0], min: 2.0, max: 100_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many units. A larger network shows the power law over more decades."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("branching", "size", ParamSpec::Num { default: &[1024.0], min: 2.0, max: 100_000.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "branching",
-        name: "connections",
-        spec: ParamSpec::Num { default: &[8.0], min: 1.0, max: 64.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How many units one can wake. `branching` is shared out between them."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("branching", "connections", ParamSpec::Num { default: &[8.0], min: 1.0, max: 64.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "branching",
-        name: "drive",
-        spec: ParamSpec::Num { default: &[0.0005], min: 0.0, max: 0.1, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Chance a silent unit wakes on its own, which is what starts each avalanche. The `drive` input adds to it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("branching", "drive", ParamSpec::Num { default: &[0.0005], min: 0.0, max: 0.1, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "branching",
-        name: "refractory",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 100.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps a unit stays silent after it fires. Zero lets one unit sustain itself for ever."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("branching", "refractory", ParamSpec::Num { default: &[1.0], min: 0.0, max: 100.0, int: true, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Seeds the wiring and the draws. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Wire the network again and silence it."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Wire the network again and silence it."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the step now; `block` emits every step since the last frame, which is a signal."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[60.0], min: 1.0, max: 2000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[60.0], min: 1.0, max: 2000.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 
@@ -290,4 +176,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Branching, MANIFEST);
+goofi_sdk::signal::export!(Branching, MANIFEST);

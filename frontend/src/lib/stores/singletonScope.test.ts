@@ -1,23 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/* The read-the-source guard for ONE mistake, because it is invisible in every other way.
- *
- * Every app-wide store here is a LAZY singleton: `notify()`/`flash()`/… construct the instance on
- * first call. Calling one for the first time from inside a `$derived` therefore creates its `$state`
- * signals inside that derived's tracking scope, and writes from outside never re-run it. The store
- * is set, the surface is dead, and nothing fails: `notify.test.ts` passes against the store while
- * the toast it feeds shows nothing (which is exactly what shipped — a failed save AND the undo/redo
- * replay failure were both silent). Whether a given site is live depends only on which component
- * happens to mount first, so it is not reviewable case by case.
- *
- * The rule is therefore positional and mechanical: reach the singleton at component-script top
- * level (`const n = notify();`), the way every other consumer already does, and read fields off
- * that in the derived. `$effect` is deliberately NOT scanned — an effect is a reaction that re-runs
- * on a write like any other, so constructing there is merely unidiomatic, not broken.
- */
+/* Every app-wide store is a lazy singleton. One first called inside a `$derived` creates its
+ * `$state` inside that derived's tracking scope, and outside writes never re-run it: the surface
+ * is dead and nothing fails. So the rule is read from the source: reach the singleton at the top
+ * level of the component script. `$effect` is not scanned, because an effect re-runs on a write. */
 
 /** This app's source — every file the rule is enforced ON. */
 const SRC = fileURLToPath(new URL('../..', import.meta.url));
@@ -27,13 +16,10 @@ const SRC = fileURLToPath(new URL('../..', import.meta.url));
 const DEP = fileURLToPath(new URL('../../../node_modules/panelty/src', import.meta.url));
 
 /** Every `x.svelte` / `x.svelte.ts` / `x.ts` under a tree, tests excluded. */
-function sources(dir: string, out: string[] = []): string[] {
-	for (const entry of readdirSync(dir)) {
-		const path = join(dir, entry);
-		if (statSync(path).isDirectory()) sources(path, out);
-		else if (/\.(svelte|ts)$/.test(path) && !path.endsWith('.test.ts')) out.push(path);
-	}
-	return out;
+function sources(dir: string): string[] {
+	return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+		.filter((f) => /\.(svelte|ts)$/.test(f) && !f.endsWith('.test.ts'))
+		.map((f) => join(dir, f));
 }
 
 /** The lazy-singleton accessors, read from the stores themselves so a new one is covered the day it
@@ -42,6 +28,8 @@ function accessors(files: string[]): string[] {
 	const found = new Set<string>();
 	for (const file of files) {
 		const src = readFileSync(file, 'utf8');
+		for (const m of src.matchAll(/export const (\w+) = lazy\(/g)) found.add(m[1]);
+		// panelty spells its accessor by hand.
 		for (const m of src.matchAll(/export function (\w+)\(\)[^{]*\{\s*if \(!(\w+)\) \2 = new/g)) {
 			found.add(m[1]);
 		}

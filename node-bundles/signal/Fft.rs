@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use goofi_core::{resolve_axis, Axis, Coord, Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_core::{resolve_axis, stream, Axis, Coord, Data, SlotType};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 use rustfft::{num_complex::Complex32, FftPlanner};
 
 struct Fft {
@@ -17,22 +17,6 @@ impl Default for Fft {
     }
 }
 
-/// A periodic cosine window: `a0 - a1·cos(x) + a2·cos(2x)`, which covers the three on offer.
-fn window(kind: &str, n: usize) -> Vec<f32> {
-    let (a0, a1, a2) = match kind {
-        "hamming" => (0.54, 0.46, 0.0),
-        "blackman" => (0.42, 0.5, 0.08),
-        "hann" => (0.5, 0.5, 0.0),
-        _ => return vec![1.0; n],
-    };
-    (0..n)
-        .map(|i| {
-            let x = std::f64::consts::TAU * i as f64 / n as f64;
-            (a0 - a1 * x.cos() + a2 * (2.0 * x).cos()) as f32
-        })
-        .collect()
-}
-
 impl Fft {
     fn forward(&mut self, d: &Data, dim: usize, polar: bool, taper: &str, out: &mut Outputs<'_>) -> NodeResult {
         let a = d.as_array()?;
@@ -43,7 +27,7 @@ impl Fft {
         }
         let bins = t / 2 + 1;
         let (outer, inner) = (shape[..dim].iter().product::<usize>(), shape[dim + 1..].iter().product::<usize>());
-        let taper = window(taper, t);
+        let taper = stream::window(taper, t);
         let fft = self.planner.plan_fft_forward(t);
         let src = a.as_bytes();
         let read = |o: usize, k: usize, i: usize| {
@@ -88,7 +72,7 @@ impl Fft {
         let meta = d.meta().insert_axis(dim, Axis::coords(Arc::from(parts)), shape.len());
         let axes = meta.channels().clone().with(dim + 1, freqs);
         let meta = meta.with_channels(axes).with_sfreq(None);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 
@@ -143,7 +127,7 @@ impl Fft {
         let meta = d.meta().drop_axis(dim, shape.len());
         let axes = meta.channels().clone().with(dim, Axis::default());
         let meta = meta.with_channels(axes).with_sfreq(sfreq);
-        out.set("out", Data::array_f32(shape_out, buf, meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape_out, buf, meta)?);
         Ok(())
     }
 }
@@ -171,50 +155,26 @@ impl Node for Fft {
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "fft",
-        name: "mode",
-        spec: ParamSpec::Str { default: "forward", options: &["forward", "inverse"], refresh: false },
-        expression: None,
         doc: Some("`forward` turns samples into bins; `inverse` turns the same bins back into samples."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("fft", "mode", ParamSpec::Str { default: "forward", options: &["forward", "inverse"], refresh: false })
     },
     ParamDecl {
-        group: "fft",
-        name: "form",
-        spec: ParamSpec::Str { default: "polar", options: &["polar", "complex"], refresh: false },
-        expression: None,
         doc: Some(
             "How each bin's pair of numbers reads: `polar` as a size and an angle, `complex` as a \
              real and an imaginary part. An inverse must be told the same form the forward wrote.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("fft", "form", ParamSpec::Str { default: "polar", options: &["polar", "complex"], refresh: false })
     },
     ParamDecl {
-        group: "fft",
-        name: "window",
-        spec: ParamSpec::Str { default: "none", options: &["none", "hann", "hamming", "blackman"], refresh: false },
-        expression: None,
         doc: Some(
             "Taper applied before a forward transform, which stops a peak from smearing across the \
              spectrum. An inverse ignores it.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("fft", "window", ParamSpec::Str { default: "none", options: &["none", "hann", "hamming", "blackman"], refresh: false })
     },
     ParamDecl {
-        group: "fft",
-        name: "axis",
-        spec: ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain },
-        expression: None,
         doc: Some("Which axis holds the samples going forward, or the bins coming back. -1 is time."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("fft", "axis", ParamSpec::Num { default: &[-1.0], min: -8.0, max: 7.0, int: true, options: &[-2, -1, 0, 1, 2], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -236,4 +196,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Fft, MANIFEST);
+goofi_sdk::signal::export!(Fft, MANIFEST);

@@ -1,10 +1,10 @@
 /** One value per channel on the scalp, or the connectivity between channels: a topomap, a ring of
  * chords, or the electrodes in 3-D, turned by a drag. A field plot under paths; names are DOM text. */
 import type { ArrayData, DataFrame } from '$lib/codec/decode';
-import { extent, paths, seriesColor, type FieldPlot, type PathBuilder, type PathPlot, type Rgba, type Surface } from 'plotluck';
+import { extent, paths, seriesRgba, type FieldPlot, type PathBuilder, type PathPlot, type Rgba, type Surface } from '$lib/plotluck';
 import { project, type Camera } from './brain3d';
-import { makeLUTCache } from './colormaps';
-import { Base, type DrawBox, type PlacedText } from './drawing';
+import { makeLUT } from './colormaps';
+import { Drawing, type DrawBox, type PlacedText } from './drawing';
 import { electrodeAt, HEAD_RADIUS, lift } from './eegLayout';
 import { formatTick } from './format';
 import { axisNames, type Drag, type Probe } from './hover';
@@ -103,11 +103,12 @@ export function brainMode(settings: SettingsMap, ndim: number): BrainMode {
 	return ndim <= 1 ? 'topomap' : 'ring';
 }
 
-export class BrainDrawing extends Base {
+export class BrainDrawing extends Drawing {
 	readonly plots: [FieldPlot, PathPlot];
 	private readonly field: FieldPlot;
 	private readonly path: PathPlot;
-	private readonly lutFor = makeLUTCache();
+	// The colormap's LUT, made when the settings change.
+	private lut!: Uint8Array;
 	private applied: SettingsMap | null = null;
 	private last: { frame: DataFrame; settings: SettingsMap; box: DrawBox } | null = null;
 	// Turned by the drag and kept while the viewer lives; it is a view, not a setting.
@@ -119,7 +120,6 @@ export class BrainDrawing extends Base {
 	// The points the last ring or 3-D paint placed, in layout px, for the hover to name.
 	private placed: { name: string; x: number; y: number; i: number }[] = [];
 	private edges: Edge[] = [];
-	private names: string[] = [];
 
 	constructor(surface: Surface) {
 		super();
@@ -139,7 +139,8 @@ export class BrainDrawing extends Base {
 		const arr = frame.data as ArrayData;
 		const mode = brainMode(settings, arr.shape.length);
 		if (settings !== this.applied) {
-			this.field.setSettings({ lut: this.lutFor(String(settings.colormap ?? 'magma')), bands: settings.contours ? 10 : 0 });
+			this.lut = makeLUT(String(settings.colormap ?? 'magma'));
+			this.field.setSettings({ lut: this.lut, bands: settings.contours ? 10 : 0 });
 			this.applied = settings;
 		}
 		this.message = null;
@@ -151,10 +152,8 @@ export class BrainDrawing extends Base {
 			if (matrix.channels.length < 2) return this.fail('need ≥ 2 recognized channels');
 			this.field.clear();
 			this.edges = this.edgesOf(arr, matrix, settings);
-			this.names = matrix.channels.map((c) => c.name);
-			const L = this.lutFor(String(settings.colormap ?? 'magma'));
-			if (mode === 'ring') this.paintRing(matrix.channels, box, L);
-			else this.paint3d(matrix.channels, settings, box, L);
+			if (mode === 'ring') this.paintRing(matrix.channels, box, this.lut);
+			else this.paint3d(matrix.channels, settings, box, this.lut);
 		}
 		this.probe = mode === 'topomap' ? this.topomapProbe : this.pointProbe;
 		this.drag = mode === '3d' ? this.rotate : null;
@@ -319,7 +318,7 @@ export class BrainDrawing extends Base {
 			p.stroke(
 				[(cx + dx * radius) / w, (cy + dy * radius) / h, (cx + dx * (radius + block * 1.5)) / w, (cy + dy * (radius + block * 1.5)) / h],
 				block,
-				seriesColor(k)
+				seriesRgba(k)
 			);
 			// Text reads outward on the right half and is flipped on the left, never upside down.
 			const flip = dx < 0;
@@ -335,7 +334,7 @@ export class BrainDrawing extends Base {
 		if (!near) return null;
 		const e = this.strongest(near.i);
 		const lines = [[near.name]];
-		if (e) lines.unshift([formatTick(e.value)], [this.names[e.a === near.i ? e.b : e.a]]);
+		if (e) lines.unshift([formatTick(e.value)], [this.placed[e.a === near.i ? e.b : e.a].name]);
 		return { mark: { x: near.x, y: near.y, r: 4 }, lines };
 	};
 

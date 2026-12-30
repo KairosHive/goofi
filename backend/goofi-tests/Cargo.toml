@@ -3,39 +3,33 @@ name = "goofi-tests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# Nothing depends on this crate; it holds the suite and the harness the suite runs on. Its one
+# Nothing depends on this crate; it holds the suite and the harness the suite runs on. Its
 # binary is the scanner the harness hands the audio engine, a stand-in for `goofi`'s own door.
 publish = false
 
 [features]
-# Forwards to goofi-python's, which LINKS libpython. On by default: goofi-cli's `python` feature
+# Forwards to goofi-runtime's, which LINKS libpython. On by default: goofi-cli's `python` feature
 # turns the same crates' `embed` on in every workspace build, so the suite agrees with it.
 default = ["embed"]
-embed = ["goofi-python/embed", "goofi-signal/embed", "dep:pyo3"]
+embed = ["goofi-runtime/embed", "dep:pyo3"]
 
 [dependencies]
 goofi-supervisor = { path = "../goofi-supervisor" }
 goofi-bridge = { path = "../goofi-bridge" }
-goofi-client = { path = "../goofi-client" }
 goofi-core = { path = "../goofi-core" }
 goofi-init = { path = "../goofi-init" }
 goofi-codec = { path = "../goofi-codec" }
 goofi-graph = { path = "../goofi-graph" }
 goofi-record = { path = "../goofi-record" }
-goofi-signal = { path = "../signal/goofi-signal" }
-goofi-signal-sdk = { path = "../signal/goofi-signal-sdk" }
-goofi-audio-sdk = { path = "../audio/goofi-audio-sdk" }
-goofi-audio = { path = "../audio/goofi-audio" }
+goofi-sdk = { path = "../goofi-sdk" }
+goofi-audio = { path = "../engines/goofi-audio" }
+goofi-signal = { path = "../engines/goofi-signal" }
 goofi-window = { path = "../goofi-window" }
-goofi-graphics = { path = "../graphics/goofi-graphics" }
-goofi-node = { path = "../goofi-node" }
 goofi-transport = { path = "../goofi-transport" }
 goofi-agent = { path = "../goofi-agent" }
 goofi-runtime = { path = "../goofi-runtime" }
-goofi-view = { path = "../goofi-view" }
 # The manager side of both Python tiers. `subproc` is unconditional — it only SPAWNS an
 # interpreter — so its suite runs in the default build.
-goofi-python = { path = "../signal/goofi-python" }
 # The embed-only suites drive the interpreter directly (module hygiene, bootstrap order).
 pyo3 = { version = "0.29", features = ["auto-initialize"], optional = true }
 serde_json = "1"
@@ -47,8 +41,6 @@ tokio = { version = "1", features = ["sync", "rt", "net", "time", "io-util"] }
 # The `Client` below IS a WebSocket client — the transport suite's half of the harness.
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
-# The MIDI situations play a virtual port, in the suite and from `midikeys` for the browser suite.
-midir = "0.11"
 
 # The latency probes and the parity benchmark live here, beside the OutputProbe they drive; the
 # Python two need the embedded interpreter, so they skip unless `embed` is on.
@@ -71,19 +63,9 @@ bytes = "1"
 unsafe-libopus = "0.2"
 # A `.gfi` no goofi would write: the session scenario makes one by hand to prove the load's refusal.
 zip = { version = "8.6", default-features = false }
-# The Meta map type the codec round-trips.
-indexmap = "2"
 # The golden compares msgpack meta SEMANTICALLY — the two encoders are free to order a map
 # differently, and only a decoded comparison can say so.
 rmpv = "1"
-# Pin a tiny SO_RCVBUF on a test client so a stalled reader deterministically lags the broadcast
-# ring, instead of the OS silently autotuning a huge buffer.
-socket2 = "0.6"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
-
-# Its Tripper patches `sys` for the whole interpreter, so no other in-process node may share its process.
-[[test]]
-name = "python_gil_tripwire"
-required-features = ["embed"]

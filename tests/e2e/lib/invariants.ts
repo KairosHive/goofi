@@ -1,5 +1,4 @@
 import { expect, type Page } from '@playwright/test';
-import { animationsDone } from './geometry';
 
 /**
  * Structural rules a rendered goofi must obey, whatever it looks like.
@@ -12,21 +11,6 @@ import { animationsDone } from './geometry';
  * They are applied by SWEEPING the scene, never by naming elements, so a panel added next year is
  * covered the day it renders.
  */
-export interface Violation {
-	rule: string;
-	where: string;
-	detail: string;
-}
-
-/** A short, stable description of an element, for a failure message. */
-const DESCRIBE = `(el) => {
-	const id = el.id ? '#' + el.id : '';
-	const tid = el.getAttribute('data-testid');
-	const cls = typeof el.className === 'string' && el.className
-		? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.')
-		: '';
-	return el.tagName.toLowerCase() + id + (tid ? '[' + tid + ']' : '') + cls;
-}`;
 
 /**
  * Every structural violation in the scene as it currently stands.
@@ -34,14 +18,21 @@ const DESCRIBE = `(el) => {
  * `slack` absorbs sub-pixel layout: a box measured at 100.4 against a 100 parent is rounding, not
  * an overflow.
  */
-export async function sweep(page: Page, slack = 1.5): Promise<Violation[]> {
+async function sweep(page: Page, slack = 1.5) {
 	return page.evaluate(
-		([slack, describeSrc]) => {
-			const describe = eval(describeSrc as string) as (el: Element) => string;
+		(s) => {
+			// A short, stable description of an element, for a failure message.
+			const describe = (el: Element): string => {
+				const id = el.id ? '#' + el.id : '';
+				const tid = el.getAttribute('data-testid');
+				const cls = typeof el.className === 'string' && el.className
+					? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.')
+					: '';
+				return el.tagName.toLowerCase() + id + (tid ? '[' + tid + ']' : '') + cls;
+			};
 			const out: { rule: string; where: string; detail: string }[] = [];
 			const add = (rule: string, el: Element, detail: string) =>
 				out.push({ rule, where: describe(el), detail });
-			const s = slack as number;
 
 			const doc = document.scrollingElement as HTMLElement;
 			if (doc.scrollWidth > doc.clientWidth + s) {
@@ -135,7 +126,7 @@ export async function sweep(page: Page, slack = 1.5): Promise<Violation[]> {
 				// mouse would demand 28px of a 20px icon button the design intends.
 				// A text field under 16px makes mobile Safari zoom the page on focus — a platform fact,
 				// not a design value, which is why a number appears here at all.
-				if (coarse && el.matches('input, select, textarea') && !el.closest('.canvas-wrap')) {
+				if (coarse && el.matches('input, select, textarea')) {
 					const fs = parseFloat(cs.fontSize);
 					if (fs < 16) {
 						add('a field a finger focuses does not zoom the page', el, `font-size ${fs}px under 16`);
@@ -148,7 +139,7 @@ export async function sweep(page: Page, slack = 1.5): Promise<Violation[]> {
 			}
 			return out;
 		},
-		[slack, DESCRIBE] as const
+		slack
 	);
 }
 
@@ -159,7 +150,14 @@ export async function sweep(page: Page, slack = 1.5): Promise<Violation[]> {
  * the sweep is polled; infinite animations are not waited for, so a spinner cannot hold it open.
  */
 export async function expectIntact(page: Page, scene: string, slack?: number): Promise<void> {
-	await animationsDone(page);
+	await page.evaluate(() =>
+		Promise.all(
+			document
+				.getAnimations()
+				.filter((a) => a.effect?.getTiming().iterations !== Infinity)
+				.map((a) => a.finished.catch(() => undefined))
+		)
+	);
 	await expect
 		.poll(
 			async () => (await sweep(page, slack)).map((v) => `  [${v.rule}] ${v.where}: ${v.detail}`).join('\n'),

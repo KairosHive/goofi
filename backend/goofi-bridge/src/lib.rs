@@ -4,7 +4,7 @@
 pub mod boot;
 mod event;
 mod txn;
-pub use event::{Broadcaster, Event};
+pub use event::{Broadcaster, Event, EventText};
 pub use txn::Txn;
 pub use boot::{boot, Config, Manager};
 pub mod autosave;
@@ -12,6 +12,7 @@ pub mod phrase;
 pub mod text;
 /// The control-plane document and its deltas — shape-agnostic.
 pub mod doc;
+mod drawing;
 mod fsbrowse;
 mod inspect;
 mod mcp;
@@ -36,7 +37,7 @@ use std::sync::{Arc, MutexGuard};
 use goofi_supervisor::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use goofi_node::{ScannedType, Stamp};
+use goofi_core::node::{ScannedType, Stamp};
 use goofi_core::indexmap::IndexMap;
 
 /// How long a closing socket waits for the peer's own close before it drops the connection.
@@ -53,9 +54,6 @@ use goofi_graph::archive::Fingerprint;
 use goofi_graph::{Graph, Uid};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
-
-/// Where the development surfaces live. One literal, so the gate and the app agree on the prefix.
-pub const DEV_ROUTE_PREFIX: &str = "/dev/";
 
 /// The actor for a caller that names none — what a preview's drag is keyed by.
 pub const DEFAULT_ACTOR: &str = "default";
@@ -81,9 +79,9 @@ impl Caller {
     }
 }
 
-/// The built SPA as it ships: a URL path and its bytes, compiled into the binary. Empty when the
-/// crate was built without a frontend, which [`HEADLESS_BUILD`] says whether anyone asked for.
-pub type Spa = &'static [(&'static str, &'static [u8])];
+/// The built SPA as it ships: a URL path, its bytes, and their gzip where the build kept one.
+/// Empty when the crate was built without a frontend, which [`HEADLESS_BUILD`] says was asked for.
+pub type Spa = &'static [(&'static str, &'static [u8], Option<&'static [u8]>)];
 include!(concat!(env!("OUT_DIR"), "/spa.rs"));
 
 /// The doors this server opens, decided once at start and never again.
@@ -91,18 +89,8 @@ include!(concat!(env!("OUT_DIR"), "/spa.rs"));
 pub struct Mode {
     /// The API alone: no app is served, and the layout group leaves the vocabulary.
     pub headless: bool,
-    /// A PUBLIC goofi: it withholds what `demo.toml` names. It is NOT a sandbox — a param
-    /// expression is still Python.
-    pub demo: bool,
     /// Serve `/mcp`. Off unless asked: a door with no auth that only an MCP client needs.
     pub mcp: bool,
-}
-
-impl Mode {
-    /// Whether this server withholds `module`: a demo withholds the ones `demo.toml` names.
-    pub fn withholds(&self, module: goofi_init::demo::Module) -> bool {
-        self.demo && goofi_init::demo::demo().module(module)
-    }
 }
 
 #[derive(Clone)]
@@ -113,12 +101,8 @@ pub struct AppState {
     pub(crate) graph: Arc<Mutex<Graph>>,
     /// What this instance serves, one owner: the op table, the routes and the engines read it.
     pub mode: Mode,
-    /// The patch `--load` named, opened before the first client connects. A demo reads it as the
-    /// visitor's reset too, having no Load to find the file again.
+    /// The patch `--load` named, opened before the first client connects.
     pub load: Option<PathBuf>,
-    /// Where a public set's other examples answer. Unset everywhere else, which is what withholds
-    /// the chooser.
-    pub demo_base: Option<String>,
     pub events: Broadcaster,
     pub instance_id: Arc<str>,
     /// The op rows THIS instance serves — headless leaves the layout group out.
@@ -159,6 +143,8 @@ pub struct AppState {
     /// The private node library `$GOOFI_HOME/.goofi/custom/`, the ONE root goofi writes into. It beats a
     /// shipped node and loses to the open patch's own file.
     pub custom: PathBuf,
+    /// The one reader of node files: what every scan registers from.
+    pub library: Arc<goofi_runtime::Library>,
     /// What the last scan found, by type name → the file's stamp: the baseline the next [`rescan`]
     /// diffs against, and the only list it removes from.
     node_index: Arc<Mutex<std::collections::BTreeMap<String, Seen>>>,
@@ -170,7 +156,7 @@ pub struct AppState {
     workspace_baseline: Arc<Mutex<Fingerprint>>,
     /// Pulsed whenever what the autosave keeps may have moved: a settle, a dirty transition, a
     /// workspace file. The autosave parks on it; nothing polls.
-    changed: Arc<goofi_node::DrainWaker>,
+    changed: Arc<goofi_core::node::DrainWaker>,
     /// Where the open patch lives on disk. Manager-owned rather than per tab, so it rides the
     /// snapshot every client connects with.
     save_path: Arc<Mutex<Option<String>>>,
@@ -241,7 +227,7 @@ impl AppState {
         let midi = Arc::new(midi::Midi::new(graph_val.variable_store()));
         let listen = listen::Listen::new(audio_engine(&mut graph_val).outlet());
         let graph = Arc::new(Mutex::new(graph_val));
-        record::attach(&recorder, &graph);
+        recorder.set_engines(Arc::new(record::Engines(Arc::downgrade(&graph))));
         let (follow_tx, follow_rx) = std::sync::mpsc::channel();
         let (machines, machines_rx) = machines::Driver::new(&hub, &mut graph.lock());
         graph.lock().variable_store().lock().set_watch(machines.watch());
@@ -254,7 +240,6 @@ impl AppState {
             instance_id: Arc::from(instance.as_str()),
             mode,
             load: None,
-            demo_base: None,
             ops: Arc::new(ops::table(mode)),
             doc: Arc::new(Mutex::new(doc)),
             dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -266,14 +251,15 @@ impl AppState {
             settled: Arc::new(tokio::sync::watch::channel(0).0),
             live: Arc::new(LiveHub::default()),
             beat: Arc::new(Mutex::new(Readings::default())),
-            history: Arc::new(Mutex::new(goofi_graph::History::new())),
+            history: Arc::default(),
             data_liveness: DataLiveness::DEFAULT,
-            roots: materialise_shipped(mode),
+            roots: materialise_shipped(),
             custom: goofi_supervisor::layout::custom_nodes(),
+            library: Arc::new(goofi_runtime::Library::new(None, None)),
             node_index: Arc::new(Mutex::new(Default::default())),
             mount: Arc::new(Mutex::new(Some(mount))),
             workspace_baseline: Arc::new(Mutex::new(workspace_baseline)),
-            changed: Arc::new(goofi_node::DrainWaker::default()),
+            changed: Arc::new(goofi_core::node::DrainWaker::default()),
             save_path: Arc::new(Mutex::new(None)),
             bound: Arc::new(Mutex::new(([127, 0, 0, 1], 8000).into())),
             agents: Arc::new(goofi_agent::Agents::of(hub.id())),
@@ -302,7 +288,7 @@ impl AppState {
         self.stop_recording();
         self.stopping.stop();
         // Parked workers read the stop when they wake.
-        self.changed.notify();
+        self.changed.ring(0);
         self.variables.poke();
         self.midi.release_all();
         self.listen.close();
@@ -336,14 +322,6 @@ impl AppState {
     /// Where the open patch lives on disk, if anywhere.
     pub(crate) fn save_path(&self) -> Option<String> {
         self.save_path.lock().clone()
-    }
-
-    /// The examples a public set offers, this instance's own among them. The patch file's STEM is the
-    /// slug, so one image serves every example and only `--load` differs.
-    pub(crate) fn examples(&self) -> Option<Value> {
-        let base = self.demo_base.as_deref()?;
-        let stem = self.load.as_deref().and_then(std::path::Path::file_stem);
-        Some(schemas::examples(base, stem.and_then(|s| s.to_str())))
     }
 
     /// The graph under its lock: the harness's and the CLI's door for a READ. An op is the way
@@ -507,8 +485,8 @@ fn routes(state: AppState) -> Router {
     Router::new()
         .route(
             "/control",
-            any(|ws: WebSocketUpgrade, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>, State(state): State<AppState>| async move {
-                ws.on_upgrade(move |socket| handle_control(socket, state, q.get("actor").cloned()))
+            any(|ws: WebSocketUpgrade, State(state): State<AppState>| async {
+                ws.on_upgrade(move |socket| handle_control(socket, state))
             }),
         )
         // One node's evaluated params, at a readout's pace — opened by whatever is DISPLAYING them.
@@ -550,43 +528,27 @@ fn routes(state: AppState) -> Router {
         .merge(host_routes(state))
 }
 
-/// The routes that reach the host rather than the graph. One a mode withholds is ABSENT, not
-/// refused: there is no handler to answer from.
+/// The routes that reach the host rather than the graph. `/mcp` unasked answers 404 itself:
+/// left out, the app's fallback would answer it with the page.
 fn host_routes(state: AppState) -> Router {
-    use goofi_init::demo::Module;
-    let mode = state.mode;
-    let mut router = Router::new();
-    if !mode.withholds(Module::PatchFile) {
-        // The body limit is lifted: axum caps at 2 MB and a patch with a workspace is larger.
-        router = router.route(
-            "/patch.gfi",
-            get(patchfile::download)
-                .post(patchfile::upload)
-                .layer(axum::extract::DefaultBodyLimit::disable()),
-        );
-    }
-    if !mode.withholds(Module::Exec) {
+    let mcp = match state.mode.mcp {
+        true => post(mcp::endpoint),
+        false => any(|| async { axum::http::StatusCode::NOT_FOUND }),
+    };
+    // The body limit is lifted: axum caps at 2 MB and a patch with a workspace is larger.
+    let patch = get(patchfile::download).post(patchfile::upload).layer(axum::extract::DefaultBodyLimit::disable());
+    // A spawned harness's terminal: binary frames are PTY bytes, text frames JSON control.
+    let term = any(|Path(instance): Path<String>, ws: WebSocketUpgrade, State(state): State<AppState>| async {
+        ws.on_upgrade(move |socket| handle_term(socket, state, instance))
+    });
+    Router::new()
+        .route("/patch.gfi", patch)
         // The CLI's door: the same lines, parse and batch semantics as `goofi_exec`.
-        router = router.route("/exec", post(exec_endpoint));
-    }
-    if !mode.withholds(Module::Plugins) {
-        router = router.route("/plugins/{id}/{*file}", get(plugins::asset));
-    }
-    if !mode.withholds(Module::Terminal) {
-        // A spawned harness's terminal: binary frames are PTY bytes, text frames JSON control.
-        router = router.route(
-            "/term/{instance}",
-            any(|Path(instance): Path<String>,
-                 ws: WebSocketUpgrade,
-                 State(state): State<AppState>| async {
-                ws.on_upgrade(move |socket| handle_term(socket, state, instance))
-            }),
-        );
-    }
-    if mode.mcp && !mode.withholds(Module::Mcp) {
-        router = router.route("/mcp", post(mcp::endpoint));
-    }
-    router.with_state(state)
+        .route("/exec", post(exec_endpoint))
+        .route("/plugins/{id}/{*file}", get(plugins::asset))
+        .route("/term/{instance}", term)
+        .route("/mcp", mcp)
+        .with_state(state)
 }
 
 /// How often the drained reports are broadcast — the event rate, distinct from the drain, which
@@ -606,7 +568,7 @@ pub(crate) enum Measure {
 }
 
 impl Measure {
-    fn of(g: &goofi_graph::Graph, uid: goofi_node::Uid) -> Option<Measure> {
+    fn of(g: &goofi_graph::Graph, uid: goofi_core::node::Uid) -> Option<Measure> {
         g.node_frame_share(uid).map(Measure::FrameShare).or_else(|| g.node_ufreq(uid).map(Measure::Rate))
     }
 
@@ -684,9 +646,7 @@ impl LiveHub {
         let mut watches = self.watches.lock();
         watches.retain(|_, w| w.receiver_count() > 0);
         for (uid, w) in watches.iter() {
-            let mut pair = live_pair(g, *uid);
-            pair["node"] = json!(uid.to_hex());
-            let text = pair.to_string();
+            let text = live_pair(g, *uid).to_string();
             w.send_if_modified(|held| if *held == text { false } else { *held = text; true });
         }
     }
@@ -708,18 +668,16 @@ fn logged() -> &'static tokio::sync::watch::Sender<u64> {
 /// dirty only for a node that changed its own state, and FORGETS a uid on removal so a stale error
 /// cannot outlive its node.
 pub fn spawn_workers(state: &AppState) {
-    let owner = state.clone();
     let state = state.clone();
-    let (graph, events) = (state.graph.clone(), state.events.clone());
-    owner.scope.spawn("goofi-status-drain", move || {
-        let waker = graph.lock().drain_waker();
-        let period = BROADCAST_PERIOD;
+    state.scope.clone().spawn("goofi-status-drain", move || {
+        let waker = state.graph.lock().drain_waker();
         // A node's stage changes on its own thread, with no RPC to ride on. It carries the error
         // too, because a facade HAS health and never reports one.
         let mut last: HashMap<String, NodeState> = HashMap::new();
-        let mut broadcast = goofi_supervisor::timing::Pace::new(period);
+        let mut broadcast = goofi_supervisor::timing::Pace::new(BROADCAST_PERIOD);
         let mut live = goofi_supervisor::timing::Pace::new(LIVE_PERIOD);
-        let mut last_roster = ops::host::roster(&state.agents, goofi_agent::Agents::offered());
+        let mut held = ops::host::Held::new(&state.agents);
+        let mut last_roster = held.roster(&state.agents);
         loop {
             // Parked until a report lands or a pace comes due — pacing, not polling.
             waker.wait_until(broadcast.next().min(live.next()));
@@ -728,12 +686,12 @@ pub fn spawn_workers(state: &AppState) {
             }
             let due = broadcast.due();
             let (edits, collected) = {
-                let mut g = graph.lock();
+                let mut g = state.graph.lock();
                 // Readers derive from settled state: a drain that moved none owes them no wake.
                 let epoch = g.epoch();
                 let was = epoch.load(std::sync::atomic::Ordering::Acquire);
-                let drained = g.drain_status();
-                if drained.staged || epoch.load(std::sync::atomic::Ordering::Acquire) != was {
+                let staged = g.drain_status();
+                if staged || epoch.load(std::sync::atomic::Ordering::Acquire) != was {
                     state.settled_now();
                 }
                 if live.due() {
@@ -759,7 +717,7 @@ pub fn spawn_workers(state: &AppState) {
                         let err = g.last_error(u).map(str::to_string);
                         // The tier rides the TRANSITION channel, not the snapshot alone: a node
                         // added after connecting is in no snapshot, and a demotion changes it live.
-                        let tier = g.node_tier(u).map(goofi_node::Isolation::wire);
+                        let tier = g.node_tier(u).map(goofi_core::node::Isolation::as_str);
                         stages.push((hex, leaves.contains(&u), (g.node_generation(u), g.node_stage(u), err, tier)));
                     }
                     let refreshed: Vec<Event> = refreshed
@@ -774,7 +732,7 @@ pub fn spawn_workers(state: &AppState) {
             };
             // A knob turned in a plugin's own window is authoring, and enters by the door every
             // other author uses — its own actor, so a tab's undo never takes a window's edit.
-            let (authored, projected): (Vec<_>, Vec<_>) = edits.into_iter().partition(|e| e.origin == goofi_node::Origin::Authored);
+            let (authored, projected): (Vec<_>, Vec<_>) = edits.into_iter().partition(|e| e.origin == goofi_core::node::Origin::Authored);
             for e in authored {
                 let payload = json!({ "node": e.uid.to_hex(), "param": format!("{}/{}", e.key.group, e.key.name), "value": goofi_graph::param_value_json(&e.value) });
                 let _ = state.call("node param edit", payload, "editor");
@@ -783,14 +741,13 @@ pub fn spawn_workers(state: &AppState) {
             // patch changes only when the plugin changed it, not when a load restored it.
             if !projected.is_empty() {
                 let mut changed = false;
-                let mut g = graph.lock();
+                let mut g = state.graph.lock();
                 for e in projected {
                     let moved = g.project_param(e.uid, &e.key, e.value).unwrap_or(false);
-                    changed |= moved && e.origin == goofi_node::Origin::Changed;
+                    changed |= moved && e.origin == goofi_core::node::Origin::Changed;
                 }
                 let (doc, projection) = settle_and_project(&state, &mut g);
                 drop(g);
-                state.settled_now();
                 let outbox: Vec<Event> = if changed { state.set_dirty(true).into_iter().collect() } else { Vec::new() };
                 reconcile_and_broadcast(&state, doc, projection, outbox);
             }
@@ -800,27 +757,27 @@ pub fn spawn_workers(state: &AppState) {
             broadcast.reset();
             // The harness plane is the session's, not this process's: an instance another process
             // spawned, or one of its own that exited, shows up here.
-            let roster = ops::host::roster(&state.agents, goofi_agent::Agents::offered());
+            let roster = held.roster(&state.agents);
             if roster != last_roster {
-                events.send(Event::HarnessChanged(roster.clone()));
+                state.events.send(Event::HarnessChanged(roster.clone()));
                 last_roster = roster;
             }
             for ev in refreshed {
-                events.send(ev);
+                state.events.send(ev);
             }
             // A running recording re-announces itself on this beat: its elapsed time and buffer
             // health advance with no op to ride on.
             if state.recorder.running() {
-                events.send(ops::record::record_changed(&state));
+                state.events.send(ops::record::record_changed(&state));
             }
             // What moved since the last beat, each node's pair whole; a new client is seeded with
             // the beat itself, so nothing here is a delta it had to have heard.
             let (pairs, stats) = state.beat.lock().advance(live.into_iter().collect(), measures.into_iter().collect());
             if !pairs.is_empty() {
-                events.send(Event::ParamValues { nodes: Value::Object(pairs) });
+                state.events.send(Event::ParamValues { nodes: Value::Object(pairs) });
             }
             if !stats.is_empty() {
-                events.send(Event::NodeStats { stats: Value::Object(stats) });
+                state.events.send(Event::NodeStats { stats: Value::Object(stats) });
             }
             last.retain(|h, _| stages.iter().any(|(s, ..)| s == h));
             for (node, leaf, now) in stages {
@@ -834,11 +791,10 @@ pub fn spawn_workers(state: &AppState) {
                     if let Some(text) = &now.2 {
                         goofi_supervisor::log::record(goofi_supervisor::log::Source { component: "node".into(), node: Some(node.clone()) }, goofi_supervisor::log::Level::Error, None, text.clone());
                     }
-                    events.send(Event::Error { node: node.clone(), error: now.2.clone() });
                 }
                 let ev =
                     json!({ "node": &node, "stage": now.1, "error": &now.2, "runtime": now.3 });
-                events.send(Event::NodeStage(ev));
+                state.events.send(Event::NodeStage(ev));
                 last.insert(node, now);
             }
         }
@@ -871,22 +827,22 @@ type NodeState = (u64, &'static str, Option<String>, Option<&'static str>);
 /// The full router, optionally serving the SPA on the fallback; `dev_routes` opens `/dev/*`. The
 /// [`origin`] guard goes on LAST, so it wraps every route, the WebSocket upgrades included.
 pub fn app(state: AppState, spa: Spa, dev_routes: bool) -> Router {
-    let mode = state.mode;
     let base = routes(state);
     let served = if spa.is_empty() {
         base
     } else {
-        base.fallback(move |uri| serve_spa_file(uri, dev_routes))
+        base.fallback(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| serve_spa_file(spa, uri, headers, dev_routes))
     };
-    served.layer(axum::middleware::from_fn_with_state(mode, origin::guard))
+    served.layer(axum::middleware::from_fn(origin::guard))
 }
 
 /// One embedded file, or the page itself for anything else: the client router owns every route
 /// under `/`, so an unknown path is one of ITS routes and not a 404.
-async fn serve_spa_file(uri: axum::http::Uri, dev_routes: bool) -> Response {
+async fn serve_spa_file(spa: Spa, uri: axum::http::Uri, headers: axum::http::HeaderMap, dev_routes: bool) -> Response {
+    use axum::http::{header, HeaderValue};
     // The client router owns unknown paths, so withholding a dev route means refusing it HERE —
     // handing back the page would let the router mount it anyway.
-    if !dev_routes && uri.path().starts_with(DEV_ROUTE_PREFIX) {
+    if !dev_routes && uri.path().starts_with("/dev/") {
         return axum::response::IntoResponse::into_response((
             axum::http::StatusCode::NOT_FOUND,
             "development routes are off — start with --debug (or GOOFI_DEBUG=1) to open them",
@@ -894,18 +850,43 @@ async fn serve_spa_file(uri: axum::http::Uri, dev_routes: bool) -> Response {
     }
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    let (name, body) = match SPA.iter().find(|(p, _)| *p == path) {
-        Some(&(p, b)) => (p, b),
-        None => match SPA.iter().find(|(p, _)| *p == "index.html") {
-            Some(&(p, b)) => (p, b),
+    let file = |name: &str| spa.iter().find(|(p, _, _)| *p == name);
+    // The build names a file under `IMMUTABLE` by its content, so a browser can keep it for ever.
+    // The page that stands in for an unknown path is never such a file, whatever the path asked.
+    let (&(name, body, gzip), cache) = match file(path) {
+        Some(found) if path.starts_with(IMMUTABLE) => (found, "public, max-age=31536000, immutable"),
+        Some(found) => (found, "no-cache"),
+        None => match file("index.html") {
+            Some(page) => (page, "no-cache"),
             None => return axum::response::IntoResponse::into_response(
                 (axum::http::StatusCode::NOT_FOUND, "no frontend build")),
         },
     };
-    axum::response::IntoResponse::into_response((
-        [(axum::http::header::CONTENT_TYPE, content_type(name))],
-        body,
-    ))
+    let packed = gzip.filter(|_| takes_gzip(&headers));
+    let mut response = axum::response::IntoResponse::into_response((
+        [(header::CONTENT_TYPE, content_type(name)), (header::CACHE_CONTROL, cache)],
+        packed.unwrap_or(body),
+    ));
+    if gzip.is_some() {
+        response.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if packed.is_some() {
+        response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    response
+}
+
+/// Where the frontend build puts the files it names by their content.
+const IMMUTABLE: &str = "_app/immutable/";
+
+/// Whether the request's `Accept-Encoding` lists gzip, and not at a weight of zero.
+fn takes_gzip(headers: &axum::http::HeaderMap) -> bool {
+    let listed = headers.get_all(axum::http::header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok());
+    listed.flat_map(|v| v.split(',')).any(|coding| {
+        let mut parts = coding.split(';').map(str::trim);
+        let named = parts.next().is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
+        named && !parts.any(|p| p.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()) == Some(0.0))
+    })
 }
 
 /// The types the built bundle contains, plus what a `static/` asset may add; anything else is
@@ -966,24 +947,12 @@ pub fn seed_skills(mount: &std::path::Path) {
 }
 
 /// The shipped bundles, written once into the runtime, keyed by the embed's content, beside the
-/// artifacts goofi's build made, so a shipped node loads with no toolchain. A demo has a tree of
-/// its own, without the bundles and the node types `demo.toml` names.
-fn materialise_shipped(mode: Mode) -> Vec<PathBuf> {
+/// artifacts goofi's build made, so a shipped node loads with no toolchain.
+fn materialise_shipped() -> Vec<PathBuf> {
     let runtime = goofi_supervisor::layout::runtime();
-    let demo = mode.demo.then(goofi_init::demo::demo);
-    let key = match demo {
-        Some(d) => goofi_build::digest(std::iter::once(SHIPPED_KEY).chain(d.bundles.iter().chain(&d.nodes).map(String::as_str)).map(str::as_bytes)),
-        None => SHIPPED_KEY.to_string(),
-    };
-    let tree = runtime.shipped().join(key);
-    let withheld = |rel: &str, bytes: &[u8]| {
-        let Some(demo) = demo else { return false };
-        let path = std::path::Path::new(rel);
-        let node = || Some((goofi_node::engine_in(path, std::str::from_utf8(bytes).ok()?)?, goofi_node::type_name_of(path)?));
-        demo.bundle(rel.split('/').next().unwrap_or(rel)) || node().is_some_and(|(engine, name)| demo.node(&engine, &name))
-    };
+    let tree = runtime.shipped().join(SHIPPED_KEY);
     let mut roots = Vec::new();
-    for (rel, bytes) in SHIPPED_SOURCES.iter().filter(|(rel, bytes)| !withheld(rel, bytes)) {
+    for (rel, bytes) in SHIPPED_SOURCES {
         goofi_build::write_if_changed(&tree.join(rel), bytes);
         let bundle = tree.join(rel.split('/').next().unwrap_or(rel));
         if !roots.contains(&bundle) {
@@ -997,28 +966,19 @@ fn materialise_shipped(mode: Mode) -> Vec<PathBuf> {
     roots
 }
 
-/// The file in `dir` that names `bare` for `engine`. The type name IS the stem, so a path
-/// re-derives with no registry — the ONE resolver a save, a pack, a load and `library get` share.
-pub(crate) fn node_file_in(dir: &std::path::Path, bare: &str, engine: &str) -> Option<PathBuf> {
-    std::fs::read_dir(dir).ok()?.filter_map(Result::ok).map(|e| e.path()).find(|p| {
-        goofi_node::type_name_of(p).as_deref() == Some(bare)
-            && goofi_node::engine_of(p).as_deref() == Some(engine)
-    })
-}
-
 /// Every private-library file the patch's own nodes need, as a workspace-relative slash path and
 /// the file behind it — what a `.gfi` carries, so it opens where no such library exists.
-pub fn bundled_custom(g: &Graph, custom: &std::path::Path) -> Vec<(String, PathBuf)> {
+pub fn bundled_custom(state: &AppState, g: &Graph) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     for uid in g.node_uids() {
         let Some(ty) = g.node_type(uid) else { continue };
         if g.origin(&ty) != Some(&goofi_graph::Origin::Custom) {
             continue;
         }
-        let (Some(engine), bare) = goofi_node::split_type_id(&ty) else { continue };
-        let Some(path) = node_file_in(custom, bare, engine) else { continue };
+        let (Some(engine), bare) = goofi_core::node::split_type_id(&ty) else { continue };
+        let Some(path) = state.library.find(&state.custom, bare, engine) else { continue };
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        let rel = format!("{}/{name}", goofi_node::folder_of(engine));
+        let rel = format!("{}/{name}", goofi_core::node::folder_of(engine));
         if !out.iter().any(|(at, _)| *at == rel) {
             out.push((rel, path));
         }
@@ -1029,61 +989,40 @@ pub fn bundled_custom(g: &Graph, custom: &std::path::Path) -> Vec<(String, PathB
 /// Drop the copies a `.gfi` carried that the private library already holds BYTE FOR BYTE, so the
 /// library keeps the one copy. One that DIFFERS stays, and wins the name as any patch file does.
 fn adopt_custom(mount: &std::path::Path, custom: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(custom) else { return };
-    for lib in entries.filter_map(Result::ok).map(|e| e.path()) {
-        let (Some(ty), Some(engine)) = (goofi_node::type_name_of(&lib), goofi_node::engine_of(&lib))
-        else {
-            continue;
-        };
-        let Some(theirs) = node_file_in(&mount.join(goofi_node::folder_of(&engine)), &ty, &engine)
-        else {
-            continue;
-        };
-        if let (Ok(a), Ok(b)) = (std::fs::read(&lib), std::fs::read(&theirs)) {
-            if a == b {
-                let _ = std::fs::remove_file(&theirs);
+    let Ok(folders) = std::fs::read_dir(mount) else { return };
+    for folder in folders.filter_map(Result::ok).map(|e| e.path()).filter(|p| goofi_core::node::engine_of_folder(p).is_some()) {
+        let Ok(carried) = std::fs::read_dir(&folder) else { continue };
+        for theirs in carried.filter_map(Result::ok).map(|e| e.path()).filter(|p| goofi_core::node::type_name_of(p).is_some()) {
+            let Some(name) = theirs.file_name() else { continue };
+            if let (Ok(a), Ok(b)) = (std::fs::read(custom.join(name)), std::fs::read(&theirs)) {
+                if a == b {
+                    let _ = std::fs::remove_file(&theirs);
+                }
             }
         }
     }
 }
 
+/// Every folder a scan reads, in precedence order: the roots outside the patch, then the
+/// patch's own workspace, whose node wins a shared name.
+fn scan_dirs(state: &AppState, engines: &[&'static str], patch: &std::path::Path) -> Vec<(PathBuf, goofi_graph::Origin)> {
+    let workspace = engines.iter().map(|id| (patch.join(goofi_core::node::folder_of(id)), goofi_graph::Origin::Patch));
+    state.node_roots().into_iter().chain(workspace).collect()
+}
+
 /// Everything a scan would wait on, done BEFORE the graph lock is taken: every `.rs` node file
-/// is built and each engine's own preparation (a Python probe) runs, for the caller who asked.
+/// is built and every `.py` file probed, for the caller who asked.
 pub fn prebuild(state: &AppState, patch: &std::path::Path) {
-    let roots: Vec<PathBuf> = state.node_roots().into_iter().map(|(d, _)| d).collect();
-    let (sdks, prepared) = {
-        let g = state.graph.lock();
-        let sdks: Vec<(&'static str, &'static goofi_build::Sdk)> =
-            g.rust_sdks().into_iter().filter_map(|(id, sdk)| goofi_build::sdk(sdk).map(|s| (id, s))).collect();
-        let dirs = roots.iter().cloned().chain(g.engine_ids().into_iter().map(|id| patch.join(goofi_node::folder_of(id))));
-        // A root that is no directory is nothing to prepare, as the scan itself reads it.
-        let prepared: Vec<_> = dirs.filter(|d| d.is_dir()).flat_map(|d| g.prepare(&d)).collect();
-        (sdks, prepared)
-    };
-    let base = goofi_supervisor::layout::runtime().build();
-    let dirs = roots.into_iter().chain(sdks.iter().map(|(id, _)| patch.join(goofi_node::folder_of(id))));
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else { continue };
-        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
-            if path.extension().is_none_or(|e| e != "rs") || goofi_node::type_name_of(&path).is_none() {
-                continue;
-            }
-            let engine = goofi_node::engine_of(&path);
-            if let Some((_, sdk)) = sdks.iter().find(|(id, _)| Some(*id) == engine.as_deref()) {
-                let _ = goofi_build::ensure(sdk, &path, &base);
-            }
-        }
-    }
-    for work in prepared {
-        work();
-    }
+    let engines = state.graph.lock().engine_ids();
+    let dirs: Vec<PathBuf> = scan_dirs(state, &engines, patch).into_iter().map(|(dir, _)| dir).collect();
+    state.library.prepare(&dirs);
 }
 
 /// A graph with every engine this machine has, and the one recorder its armed outputs queue to.
 pub fn fresh_graph(hub: Arc<goofi_transport::Hub>, clock: Clock, render: Clock) -> Result<(Graph, Arc<goofi_record::Recorder>), String> {
     let mut g = Graph::new(goofi_supervisor::session::fresh_id()?);
     let recorder = Arc::new(goofi_record::Recorder::new(g.time(), hub.clone()));
-    let signal = goofi_signal::SignalEngine::new(hub.clone(), g.instance().to_string(), g.time(), g.drain_waker())?;
+    let signal = goofi_signal::SignalEngine::new(hub.clone(), g.instance().to_string(), g.time(), g.drain_waker());
     g.register_engine(Box::new(signal));
     g.register_engine(Box::new(goofi_audio::AudioEngine::new(hub.clone(), g.instance().to_string(), g.time(), g.drain_waker(), clock)?));
     match goofi_graphics::GraphicsEngine::open(hub, g.instance().to_string(), g.time(), g.drain_waker(), render, recorder.running_flag()) {
@@ -1093,12 +1032,7 @@ pub fn fresh_graph(hub: Arc<goofi_transport::Hub>, clock: Clock, render: Clock) 
     Ok((g, recorder))
 }
 
-/// The graphics engine registered in `g` — its external clock is the door a test renders through.
-pub fn graphics_engine(g: &mut Graph) -> &mut goofi_graphics::GraphicsEngine {
-    try_graphics_engine(g).expect("the graphics engine is registered")
-}
-
-/// …or nothing, where no GPU adapter answered.
+/// The graphics engine registered in `g`, or nothing where no GPU adapter answered.
 pub fn try_graphics_engine(g: &mut Graph) -> Option<&mut goofi_graphics::GraphicsEngine> {
     g.engine_mut("graphics").and_then(|e| e.as_any_mut().downcast_mut())
 }
@@ -1108,27 +1042,6 @@ pub use goofi_supervisor::timing::Clock;
 /// The audio engine registered in `g` — its external clock is the concrete door a test drives.
 pub fn audio_engine(g: &mut Graph) -> &mut goofi_audio::AudioEngine {
     g.engine_mut("audio").and_then(|e| e.as_any_mut().downcast_mut()).expect("the audio engine is registered")
-}
-
-/// The signal engine registered in `g` — the composition root's reach to its concrete doors.
-pub fn signal_engine(g: &mut Graph) -> &mut goofi_signal::SignalEngine {
-    goofi_signal::SignalEngine::of(g.engine_mut("signal").expect("the signal engine is registered"))
-        .expect("the `signal` registration is the signal engine")
-}
-
-/// Register a signal type built in this process AND clear its greyed row — the one owner of that
-/// pairing: a name must never hold a live registration and an unavailable row at once.
-pub fn register_dyn_type(
-    g: &mut Graph,
-    manifest: &'static goofi_node::NodeManifest,
-    factory: goofi_signal_sdk::NodeFactory,
-    tier: &'static goofi_node::IsolationCell,
-) -> bool {
-    let replaced = signal_engine(g).register_dyn_type(manifest, factory, tier);
-    let ty = goofi_node::qualify("signal", manifest.type_name);
-    g.forget_unavailable(&ty);
-    g.add_patch_type(&ty);
-    replaced
 }
 
 /// One output slot's data service name — the resolver over the graph's own birth facts, a
@@ -1155,7 +1068,7 @@ pub fn catalog_type_names(g: &Graph) -> Vec<String> {
     g.library_entries()
         .into_iter()
         .filter(|(_, l)| !l.manifest.type_name.starts_with('_'))
-        .map(|(engine, l)| goofi_node::qualify(engine, l.manifest.type_name))
+        .map(|(engine, l)| goofi_core::node::qualify(engine, l.manifest.type_name))
         .chain(g.unavailable_types().map(|(name, _)| name.to_string()))
         .collect()
 }
@@ -1182,11 +1095,9 @@ pub fn rescan(
     let mut found: std::collections::BTreeMap<String, Seen> = Default::default();
     let mut origins: std::collections::HashMap<String, goofi_graph::Origin> = Default::default();
     let mut outcomes = Vec::new();
-    let workspace: Vec<PathBuf> = g.engine_ids().into_iter().map(|id| patch.join(goofi_node::folder_of(id))).collect();
-    let roots = (state.node_roots().into_iter())
-        .chain(workspace.into_iter().map(|d| (d, goofi_graph::Origin::Patch)));
-    for (root, origin) in roots {
-        for t in g.scan_root(&root) {
+    for (root, origin) in scan_dirs(state, &g.engine_ids(), patch) {
+        let files = state.library.read(&root);
+        for t in g.scan_root(&root, &files) {
             origins.insert(t.type_name.clone(), origin.clone());
             found.insert(t.type_name.clone(), (Some(root.clone()), t.stamp));
             outcomes.push(t);
@@ -1261,12 +1172,16 @@ async fn exec_endpoint(State(state): State<AppState>, body: String) -> Response 
 /// the sockets must keep being polled meanwhile.
 pub(crate) async fn blocking<T: Send + 'static>(state: &AppState, work: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static) -> Result<T, String> {
     let state = state.clone();
-    tokio::task::spawn_blocking(move || work(&state)).await.unwrap_or_else(|e| Err(format!("the task died: {e}")))
+    tokio::task::spawn_blocking(move || work(&state)).await.unwrap_or_else(|e| Err(unfinished(e)))
+}
+
+/// What a caller is told when the task that ran its op unwound.
+fn unfinished(e: tokio::task::JoinError) -> String {
+    format!("the op did not finish: {e}")
 }
 
 /// Seed (or re-seed) a control socket: the hello snapshot, then the whole document; false when a
 /// send fails. The filesystem reads happen BEFORE the graph lock, which the status drain waits on.
-/// A fresh socket takes the palette too; a re-seed's client holds it, and `node_types` moves it.
 async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, state: &AppState) -> bool {
     let unsaved = state.is_dirty();
     let saved_at = state.save_path();
@@ -1275,7 +1190,7 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
         let g = state.graph.lock();
         let mut snap = schemas::snapshot(&g, state, true, unsaved, saved_at.as_deref(), roster);
         // A lag may have dropped a `node_types` event, so a re-seed carries the palette too.
-        snap["node_types"] = schemas::catalog_types(&g, schemas::Detail::Full);
+        snap["node_types"] = schemas::catalog_types(&g, schemas::Detail::Palette);
         // The history outlives every socket: a reload finds the undo where it left it.
         snap["history"] = state.history_labels();
         Event::Hello(snap).text()
@@ -1290,7 +1205,10 @@ async fn seed(tx: &mut futures_util::stream::SplitSink<WebSocket, Message>, stat
 /// The least time between two log batches on one control socket.
 const LOG_PACE: std::time::Duration = std::time::Duration::from_millis(100);
 
-async fn handle_control(socket: WebSocket, state: AppState, named: Option<String>) {
+/// The most requests one control socket holds behind the op in flight; one more is refused.
+const QUEUE: usize = 1024;
+
+async fn handle_control(socket: WebSocket, state: AppState) {
     let (mut tx, mut rx) = socket.split();
 
     // Subscribe BEFORE snapshotting the document: in the other order a peer's edit lands in
@@ -1327,17 +1245,18 @@ async fn handle_control(socket: WebSocket, state: AppState, named: Option<String
     let (mut log_owed, mut log_due) = (false, tokio::time::Instant::now());
     // The op in flight, run off this task: a load builds nodes for seconds, and the log lines
     // and events it raises meanwhile must reach the client that asked. One at a time, in order.
-    let mut pending: Option<tokio::task::JoinHandle<Option<String>>> = None;
+    // Beside it, the request's id: a task that died has no reply of its own to carry it.
+    let mut pending: Option<(Value, tokio::task::JoinHandle<Option<String>>)> = None;
     // What arrived while one ran, in order; a preview waiting here is replaced by a newer one of
     // its key, so a drag never replays the sizes it went through.
     let mut queue: std::collections::VecDeque<Request> = std::collections::VecDeque::new();
     // Whose socket this is: the last actor it presented, whose drags in flight end with it.
-    let mut actor: Option<String> = named;
+    let mut actor = DEFAULT_ACTOR.to_string();
     loop {
         if pending.is_none() {
             if let Some(req) = queue.pop_front() {
-                let state = state.clone();
-                pending = Some(tokio::task::spawn_blocking(move || dispatch(&state, req)));
+                let (state, id) = (state.clone(), req.id.clone());
+                pending = Some((id, tokio::task::spawn_blocking(move || dispatch(&state, req))));
             }
         }
         tokio::select! {
@@ -1356,9 +1275,15 @@ async fn handle_control(socket: WebSocket, state: AppState, named: Option<String
                     }
                 }
             },
-            replied = async { pending.as_mut().unwrap().await }, if pending.is_some() => {
-                pending = None;
-                if let Ok(Some(reply)) = replied {
+            replied = async { (&mut pending.as_mut().unwrap().1).await }, if pending.is_some() => {
+                let id = pending.take().map(|(id, _)| id);
+                // An op whose task died is answered as one that failed: the caller waits on the
+                // reply that carries its id, and nothing else ends that wait.
+                let reply = match replied {
+                    Ok(reply) => reply,
+                    Err(e) => id.filter(Value::is_number).map(|id| json!({ "id": id, "error": unfinished(e) }).to_string()),
+                };
+                if let Some(reply) = reply {
                     if tx.send(Message::Text(reply.into())).await.is_err() {
                         break;
                     }
@@ -1366,13 +1291,29 @@ async fn handle_control(socket: WebSocket, state: AppState, named: Option<String
             },
             incoming = rx.next() => match incoming {
                 Some(Ok(Message::Text(t))) => {
-                    let Ok(req) = serde_json::from_str::<Request>(&t) else { continue };
-                    if !req.caller.actor.is_empty() {
-                        actor = Some(req.caller.actor.clone());
-                    }
-                    match req.preview.as_ref().and_then(|k| queue.iter().position(|q| q.preview.as_ref() == Some(k))) {
-                        Some(i) => queue[i] = req,
-                        None => queue.push_back(req),
+                    // What is no request, or one more than the socket queues, is answered so: a
+                    // caller waits on the reply that carries its id.
+                    let req = serde_json::from_str::<Request>(&t).map_err(|e| format!("not a request: {e}"));
+                    let req = req.and_then(|r| if queue.len() < QUEUE { Ok(r) } else { Err(format!("`{}` is refused: {QUEUE} requests wait on this socket", r.op)) });
+                    match req {
+                        Ok(req) => {
+                            if !req.caller.actor.is_empty() {
+                                actor.clone_from(&req.caller.actor);
+                            }
+                            match req.preview.as_ref().and_then(|k| queue.iter().position(|q| q.preview.as_ref() == Some(k))) {
+                                Some(i) => queue[i] = req,
+                                None => queue.push_back(req),
+                            }
+                        }
+                        Err(why) => {
+                            let id = serde_json::from_str::<Value>(&t).ok().map(|v| v["id"].clone()).filter(Value::is_number);
+                            let reply = id.map(|id| json!({ "id": id, "error": why }).to_string());
+                            if let Some(reply) = reply {
+                                if tx.send(Message::Text(reply.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => break,
@@ -1381,7 +1322,7 @@ async fn handle_control(socket: WebSocket, state: AppState, named: Option<String
             },
             broadcasted = events.recv() => match broadcasted {
                 Ok(e) => {
-                    if tx.send(Message::Text(e.into())).await.is_err() {
+                    if tx.send(Message::Text(e)).await.is_err() {
                         break;
                     }
                 }
@@ -1396,10 +1337,7 @@ async fn handle_control(socket: WebSocket, state: AppState, named: Option<String
             },
         }
     }
-    if let Some(actor) = actor {
-        let state = state.clone();
-        let _ = tokio::task::spawn_blocking(move || state.end_previews(&actor)).await;
-    }
+    let _ = tokio::task::spawn_blocking(move || state.end_previews(&actor)).await;
     farewell(tx, rx, 1000, "").await;
 }
 
@@ -1439,24 +1377,26 @@ impl AppState {
         if was == dirty {
             return None;
         }
-        self.changed.notify();
+        self.changed.ring(0);
         Some(Event::UnsavedChanges { unsaved_changes: dirty })
     }
 }
 
-/// A per-node `state_update` event with a node's options and error. `refreshed` names the params
-/// whose refresh completed, sent on EVERY outcome, or the button spins on.
+/// A per-node `state_update` event with a node's options. `refreshed` names the params whose
+/// refresh completed, sent on EVERY outcome, or the button spins on.
 pub(crate) fn param_state_update(g: &Graph, peer: Uid, refreshed: &[(&str, &str)]) -> Event {
-    let Value::Object(mut body) = schemas::runtime_json(g, peer) else {
-        unreachable!("runtime_json builds an object")
-    };
-    body.insert("node".into(), json!(peer.to_hex()));
-    body.insert("options".into(), schemas::node_options(g, peer));
-    body.insert(
-        "refreshed_params".into(),
-        refreshed.iter().map(|(g, n)| json!([g, n])).collect(),
-    );
-    Event::StateUpdate(Value::Object(body))
+    Event::StateUpdate(json!({
+        "node": peer.to_hex(),
+        "options": schemas::node_options(g, peer),
+        "refreshed_params": refreshed.iter().map(|(g, n)| json!([g, n])).collect::<Vec<_>>(),
+    }))
+}
+
+/// A node's stage, error and runtime, pushed at once: the status sweep sends the same event later.
+pub(crate) fn node_stage(g: &Graph, uid: Uid) -> Event {
+    let mut stage = schemas::runtime_json(g, uid);
+    stage["node"] = json!(uid.to_hex());
+    Event::NodeStage(stage)
 }
 
 /// How a read NAMES a node: the display name, which is what every op takes back. A uid is the
@@ -1488,7 +1428,7 @@ impl AppState {
         self.call_as(op, payload, &Caller::new(actor), true)
     }
 
-    /// What the next undo and redo would take back — what a write reply and the hello carry.
+    /// What the next undo and redo would take back — what the hello carries.
     pub fn history_labels(&self) -> Value {
         let (undo, redo) = self.history.lock().labels();
         json!({ "undo": undo, "redo": redo })
@@ -1546,8 +1486,8 @@ fn empty_payload() -> Value {
     json!({})
 }
 
-/// Run a request; `{id, result, history?}` or `{id, error}` out. A request with no numeric `id`
-/// wants no reply; a reply to a step the history took carries the actor's undo and redo.
+/// Run a request; `{id, result}` or `{id, error}` out. A request with no numeric `id` wants no
+/// reply.
 fn dispatch(state: &AppState, req: Request) -> Option<String> {
     let Request { id, op, payload, preview, mut caller } = req;
     // Absent actor ⇒ the one shared actor, so a caller that presents none still works.
@@ -1555,10 +1495,8 @@ fn dispatch(state: &AppState, req: Request) -> Option<String> {
         caller.actor = DEFAULT_ACTOR.to_string();
     }
     let result = state.call_as(&op, payload, &caller, preview.is_some());
-    let steps = state.find_op(&op).is_some_and(|o| o.handler.is_write() || o.moves_history());
     match id {
         Value::Number(_) => Some(match result {
-            Ok(r) if steps => json!({ "id": id, "result": r, "history": state.history_labels() }).to_string(),
             Ok(r) => json!({ "id": id, "result": r }).to_string(),
             Err(e) => json!({ "id": id, "error": e }).to_string(),
         }),
@@ -1577,18 +1515,25 @@ pub(crate) fn history_event(history: &goofi_graph::History) -> Event {
 pub(crate) fn settle_and_project<'a>(state: &'a AppState, g: &mut Graph) -> (MutexGuard<'a, crate::doc::GraphDoc>, goofi_graph::Projection) {
     g.settle();
     let marks = g.take_marks();
+    // A settle is the one place an arming, a disarm, a rebirth or a quality change becomes settled state.
     if marks.armed {
-        record::follow(state, g);
+        state.recorder.arm(record::armed(g));
     }
-    state.changed.notify();
+    state.changed.ring(0);
+    let moved = marks.types;
     sync_followers(state, g, marks);
     state.live.fill(g);
-    (state.doc.lock(), g.projection())
+    let doc = state.doc.lock();
+    let mut projection = g.projection();
+    projection.types = schemas::declared_types(g, doc.types(), moved);
+    (doc, projection)
 }
 
-/// Take the document to what `projection` says and broadcast the delta, then `outbox` behind it,
-/// under the document guard: nothing a later tail says can overtake what this one said.
+/// Wake the readers of settled state, then take the document to what `projection` says and
+/// broadcast the delta, then `outbox` behind it, under the document guard: nothing a later tail
+/// says can overtake what this one said.
 pub(crate) fn reconcile_and_broadcast(state: &AppState, mut doc: MutexGuard<crate::doc::GraphDoc>, projection: goofi_graph::Projection, outbox: Vec<Event>) {
+    state.settled_now();
     let from = doc.version();
     if let Some(ops) = doc.apply_projection(projection) {
         state.events.send(Event::DocPatch { from, v: doc.version(), ops });
@@ -1603,15 +1548,14 @@ pub(crate) fn reconcile_and_broadcast(state: &AppState, mut doc: MutexGuard<crat
 /// the value is written into the store — which publishes it — under the store's lock alone. The
 /// manager writing, so no undo entry, no dirty mark, and no document.
 fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Followed>) {
-    let owner = state.clone();
-    owner.scope.spawn("goofi-follower", move || {
+    state.scope.clone().spawn("goofi-follower", move || {
         let (store, time) = {
             let g = state.graph.lock();
             (g.variable_store(), g.time())
         };
         let mut pace = goofi_supervisor::timing::Grid::new();
-        let mut held: IndexMap<String, goofi_node::Expression> = IndexMap::new();
-        let mut evaluator: Option<Arc<dyn goofi_node::ExprEvaluator>> = None;
+        let mut held: IndexMap<String, goofi_core::node::Expression> = IndexMap::new();
+        let mut evaluator: Option<Arc<dyn goofi_core::node::ExprEvaluator>> = None;
         loop {
             // A bounded wait, so the stop is read between batches; a timed expression runs on it.
             let first = match rx.recv_timeout(state.reducers.cap_interval()) {
@@ -1635,13 +1579,12 @@ fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Follow
                     reducer::Followed::Desired(wanted, ev) => {
                         evaluator = ev;
                         let previous = std::mem::take(&mut held);
-                        for f in wanted {
-                            let mut expr = goofi_node::Expression::new(f.rewritten, f.id, f.vars);
-                            if let Some(p) = previous.get(&f.name) {
+                        for (name, mut expr) in wanted {
+                            if let Some(p) = previous.get(&name) {
                                 expr.carry(p, |var| p.vars.contains_key(var));
                             }
-                            held.insert(f.name.clone(), expr);
-                            touched.push(f.name);
+                            held.insert(name.clone(), expr);
+                            touched.push(name);
                         }
                     }
                     reducer::Followed::Frame { variable, var, frame } => {
@@ -1654,20 +1597,20 @@ fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Follow
             }
             // An expression of the time follows it every interval: one computed with no stream
             // behind it, or one that reads a functional.
-            touched.extend(held.iter().filter(|(_, e)| e.holds_functional() || e.id.is_some() && e.vars.values().all(|m| matches!(m.value(), Some(goofi_node::Local::Value(_))))).map(|(n, _)| n.clone()));
+            touched.extend(held.iter().filter(|(_, e)| e.holds_functional() || e.id.is_some() && e.vars.values().all(|m| matches!(m.value(), Some(goofi_core::node::Local::Value(_))))).map(|(n, _)| n.clone()));
             touched.sort();
             touched.dedup();
             let t = time.position();
             for name in touched {
                 let Some(expr) = held.get(&name) else { continue };
                 let value = match expr.inputs() {
-                    Ok(Some(goofi_node::mailbox::Inputs::Bare(frame))) => match (&evaluator, frame.as_functional()) {
-                        (Some(ev), Some(_)) => goofi_node::at(&**ev, &frame, t, (0.0, 1.0)).map_err(|e| e.0),
+                    Ok(Some(goofi_core::node::mailbox::Inputs::Bare(frame))) => match (&evaluator, frame.as_functional()) {
+                        (Some(ev), Some(_)) => goofi_core::node::at(&**ev, &frame, t, (0.0, 1.0)).map_err(|e| e.0),
                         (None, Some(_)) => Err("no expression evaluator available".to_string()),
                         (_, None) => Ok(frame),
                     },
-                    Ok(Some(goofi_node::mailbox::Inputs::Computed(locals))) => match (&evaluator, expr.id) {
-                        (Some(ev), Some(id)) => ev.eval(id, &goofi_node::EvalCtx { locals: &locals, t, range: (0.0, 1.0), state: None }).map_err(|e| e.0),
+                    Ok(Some(goofi_core::node::mailbox::Inputs::Computed(locals))) => match (&evaluator, expr.id) {
+                        (Some(ev), Some(id)) => ev.eval(id, &goofi_core::node::EvalCtx { locals: &locals, t, range: (0.0, 1.0), state: Some(&expr.state) }).map_err(|e| e.0),
                         _ => Err("no expression evaluator available".to_string()),
                     },
                     Ok(None) => continue,
@@ -1682,8 +1625,8 @@ fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Follow
     });
 }
 
-/// Hand the follower every variable expression, the reducers every slot one reads and the
-/// machines their model, from settled state — each on the mark that says its input moved.
+/// Hand the follower every variable expression, the reducers every slot one reads, the machines
+/// their model and the plugins their state, from settled state — each on the mark that says its input moved.
 fn sync_followers(state: &AppState, g: &Graph, marks: goofi_graph::Marks) {
     if marks.machines {
         state.machines.configure(g);
@@ -1691,6 +1634,9 @@ fn sync_followers(state: &AppState, g: &Graph, marks: goofi_graph::Marks) {
     if marks.groups {
         let (closed, _) = state.midi.resync(g);
         drop(closed);
+    }
+    if marks.plugins {
+        state.plugins.follow(g.plugin_states());
     }
     if !marks.ringers {
         return;
@@ -1701,16 +1647,16 @@ fn sync_followers(state: &AppState, g: &Graph, marks: goofi_graph::Marks) {
         let vars = b.vars.iter().map(|v| {
             let (var, resolved) = match v {
                 // The reducer brings the frame; the follower subscribes to nothing itself.
-                goofi_node::BoundVar::Stream { var, producer, slot, .. } => {
+                goofi_core::node::BoundVar::Stream { var, producer, slot, .. } => {
                     taps.entry((*producer, slot.to_string())).or_default().push(reducer::Tap { variable: b.name.to_string(), var: var.clone() });
-                    (var, goofi_node::Var::Stream { service: String::new() })
+                    (var, goofi_core::node::Var::Stream { service: String::new() })
                 }
-                goofi_node::BoundVar::Value { var, value } => (var, goofi_node::Var::Value(value.clone())),
-                goofi_node::BoundVar::Missing { var, reason } => (var, goofi_node::Var::Missing(reason.clone())),
+                goofi_core::node::BoundVar::Value { var, value } => (var, goofi_core::node::Var::Value(value.clone())),
+                goofi_core::node::BoundVar::Missing { var, reason } => (var, goofi_core::node::Var::Missing(reason.clone())),
             };
             (var.clone(), resolved)
         });
-        wanted.push(reducer::Following { name: b.name.to_string(), rewritten: b.rewritten.to_string(), id: b.id, vars: vars.collect() });
+        wanted.push((b.name.to_string(), goofi_core::node::Expression::new(b.rewritten.to_string(), b.id, vars)));
     }
     state.reducers.follow(reducer::Followed::Desired(wanted, g.evaluator()));
     state.reducers.set_taps(taps);
@@ -1728,8 +1674,7 @@ const MIDI_POLL_ABSENT: Duration = Duration::from_secs(60);
 /// The MIDI watch: the host's ports asked for on a clock, the devices the patch reads opened and
 /// the ones it stopped reading — or a learn ran out on — closed, each move broadcast.
 fn spawn_midi(state: AppState) {
-    let owner = state.clone();
-    owner.scope.spawn("goofi-midi", move || {
+    state.scope.clone().spawn("goofi-midi", move || {
         while !state.stopping.stopped() {
             let absent = state.midi.probe().is_some();
             if resync_midi(&state) {
@@ -1759,7 +1704,6 @@ pub(crate) fn resync_and_broadcast(state: &AppState) {
     let mut g = state.graph.lock();
     let (doc, projection) = settle_and_project(state, &mut g);
     drop(g);
-    state.settled_now();
     reconcile_and_broadcast(state, doc, projection, Vec::new());
 }
 
@@ -1841,14 +1785,6 @@ async fn farewell(
     }
     // The peer's own close is what says it read everything; the bound is for one that never sends it.
     let _ = tokio::time::timeout(FAREWELL, async { while rx.next().await.is_some() {} }).await;
-}
-
-/// The inband `{op:"view", specs:[…], fps}` a page sends to declare what it draws. Latest-wins.
-#[derive(serde::Deserialize)]
-struct ViewMsg {
-    op: String,
-    #[serde(flatten)]
-    declared: reducer::Declared,
 }
 
 /// How a bounded `/data` write ended: delivered, given up on (peer stalled past the bound), or
@@ -2026,14 +1962,13 @@ async fn handle_data(socket: WebSocket, state: AppState, node: String, slot: Str
                 Some(Ok(Message::Close(_))) | None => break,
                 Some(Err(_)) => break,
                 Some(Ok(Message::Text(t))) => {
-                    if let Ok(m) = serde_json::from_str::<ViewMsg>(t.as_str()) {
-                        if m.op == "view" {
-                            // Held, because a re-subscribe onto another physical slot has to carry
-                            // this viewer's constraints with it or it asks for full resolution.
-                            declared = m.declared;
-                            if let Some(k) = &key {
-                                state.reducers.declare(k, conn, declared.clone());
-                            }
+                    // The page's `{specs, fps}`, latest-wins. Held, because a re-subscribe onto
+                    // another physical slot has to carry this viewer's constraints with it or it
+                    // asks for full resolution.
+                    if let Ok(d) = serde_json::from_str::<reducer::Declared>(t.as_str()) {
+                        declared = d;
+                        if let Some(k) = &key {
+                            state.reducers.declare(k, conn, declared.clone());
                         }
                     }
                 }

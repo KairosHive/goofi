@@ -2,7 +2,7 @@
 //! Its output is what a `reset` or a `trigger` pulse elsewhere in the patch references.
 
 use goofi_core::{Data, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 /// One element's decision, when it last changed, and how long the comparison has disagreed.
 #[derive(Clone, Copy, Default)]
@@ -41,8 +41,7 @@ impl Node for Threshold {
             self.states = vec![State::default(); count];
         }
         let mut buf = Vec::with_capacity(count * 4);
-        for (x, state) in a.as_bytes().chunks_exact(4).zip(&mut self.states) {
-            let v = f32::from_le_bytes(x.try_into().expect("four bytes"));
+        for (v, state) in a.values().zip(&mut self.states) {
             // The band is crossed from whichever side the state is on, so noise at the level
             // cannot rattle the decision.
             let past = if state.high { v > level - band } else { v > level + band };
@@ -62,78 +61,42 @@ impl Node for Threshold {
             let emit = if edge_only { rose } else { state.high };
             buf.extend_from_slice(&if emit { 1.0f32 } else { 0.0f32 }.to_le_bytes());
         }
-        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone()).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(a.shape().to_vec(), buf, d.meta().clone())?);
         Ok(())
     }
 }
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "threshold",
-        name: "mode",
-        spec: ParamSpec::Str { default: "above", options: &["above", "below"], refresh: false },
-        expression: None,
         doc: Some("Whether the decision is true above the level or below it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("threshold", "mode", ParamSpec::Str { default: "above", options: &["above", "below"], refresh: false })
     },
     ParamDecl {
-        group: "threshold",
-        name: "level",
-        spec: ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("The value the signal is compared against."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("threshold", "level", ParamSpec::Num { default: &[0.0], min: -1.0e9, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "threshold",
-        name: "hysteresis",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0e9, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "How far past the level the signal must go to switch back, so noise sitting on the \
              level cannot rattle the decision.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("threshold", "hysteresis", ParamSpec::Num { default: &[0.0], min: 0.0, max: 1.0e9, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "threshold",
-        name: "edge",
-        spec: ParamSpec::Bool { default: false },
-        expression: None,
         doc: Some("Emit one only on the update where the decision turns true, rather than while it holds."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("threshold", "edge", ParamSpec::Bool { default: false })
     },
     ParamDecl {
-        group: "threshold",
-        name: "dwell",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 3600.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some(
             "How long in seconds the comparison must keep saying the same thing before the \
              decision follows it, so a brief excursion past the level is not a state. It delays \
              the release as well as the onset.",
         ),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("threshold", "dwell", ParamSpec::Num { default: &[0.0], min: 0.0, max: 3600.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "threshold",
-        name: "hold",
-        spec: ParamSpec::Num { default: &[0.0], min: 0.0, max: 3600.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("How long in seconds a decision stays before it is allowed to switch again."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("threshold", "hold", ParamSpec::Num { default: &[0.0], min: 0.0, max: 3600.0, int: false, options: &[], face: Face::Plain })
     },
 ];
 static INPUTS: &[SlotDecl] = &[SlotDecl {
@@ -155,4 +118,4 @@ static MANIFEST: Manifest = Manifest {
     producer: false,
 };
 
-goofi_signal_sdk::export!(Threshold, MANIFEST);
+goofi_sdk::signal::export!(Threshold, MANIFEST);

@@ -2,50 +2,8 @@
 //! `c` scale each system's own canonical constants, so 1 is always the textbook figure.
 
 use goofi_core::{Axes, Axis, Coord, Data, Meta, SlotType};
-use goofi_signal_sdk::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
-
-/// xorshift64*, which needs no dependency and is far beyond what a model asks of it.
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: i64) -> Rng {
-        let base = if seed < 0 {
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x2545_f491, |d| d.as_nanos() as u64)
-        } else {
-            seed as u64
-        };
-        Rng(base.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn signed(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
-    }
-}
-
-/// The steps a frame owes, counted from the start so the model cannot drift, and capped at a
-/// second's worth so a stalled frame does not become a freeze.
-#[derive(Default)]
-struct Clock {
-    start: Option<f64>,
-    done: u64,
-}
-
-impl Clock {
-    fn due(&mut self, now: f64, sfreq: f64) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let total = (sfreq * (now - start)).round().max(0.0) as u64;
-        let n = total.saturating_sub(self.done).min(sfreq.ceil() as u64);
-        self.done = total;
-        n as usize
-    }
-}
-
-fn bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_le_bytes()).collect()
-}
+use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamKey, Params, ParamSpec, Tag};
+use goofi_sdk::signal::sim::{MODE, Clock, Rng, bytes};
 
 /// What one system IS: its rank, where it starts, the size it grows to, and whether time is
 /// continuous. The constants are folded into `flow` and `map` below.
@@ -195,7 +153,7 @@ impl Node for Attractor {
         let names: Vec<Coord> = ["x", "y", "z"][..s.rank].iter().map(|n| Coord::Str((*n).into())).collect();
         let shape = if block { vec![s.rank, cols] } else { vec![s.rank] };
         let meta = Meta::new().with_sfreq(block.then_some(sfreq)).with_channels(Axes::new().with(0, Axis::coords(names)));
-        out.set("out", Data::array_f32(shape, bytes(&values), meta).map_err(|e| e.to_string())?);
+        out.set("out", Data::array_f32(shape, bytes(&values), meta)?);
         Ok(())
     }
 
@@ -230,108 +188,38 @@ static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Arra
 
 static PARAMS: &[ParamDecl] = &[
     ParamDecl {
-        group: "attractor",
-        name: "system",
-        spec: ParamSpec::Str {
-            default: "lorenz",
-            options: &["lorenz", "rossler", "chua", "thomas", "aizawa", "halvorsen", "henon", "ikeda", "logistic", "standard"],
-            refresh: false,
-        },
-        expression: None,
         doc: Some("Which system. The first six are flows integrated at `dt`; the last four are maps, which ignore it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("attractor", "system", ParamSpec::Str { default: "lorenz", options: &["lorenz", "rossler", "chua", "thomas", "aizawa", "halvorsen", "henon", "ikeda", "logistic", "standard"], refresh: false, })
     },
     ParamDecl {
-        group: "attractor",
-        name: "a",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Scales the system's first canonical constant. 1 is the textbook figure."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("attractor", "a", ParamSpec::Num { default: &[1.0], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "attractor",
-        name: "b",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Scales the second canonical constant; a system with only one ignores it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("attractor", "b", ParamSpec::Num { default: &[1.0], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "attractor",
-        name: "c",
-        spec: ParamSpec::Num { default: &[1.0], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Scales the third canonical constant; a system with fewer ignores it."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("attractor", "c", ParamSpec::Num { default: &[1.0], min: 0.0, max: 2.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "dt",
-        spec: ParamSpec::Num { default: &[0.01], min: 1.0e-6, max: 0.1, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Model seconds per step, for the flows. Too large and the integration leaves the attractor."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "dt", ParamSpec::Num { default: &[0.01], min: 1.0e-6, max: 0.1, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "sim",
-        name: "seed",
-        spec: ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Nudges the starting point. Negative takes a fresh one from the clock."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("sim", "seed", ParamSpec::Num { default: &[-1.0], min: -1.0, max: 1_000_000.0, int: true, options: &[], face: Face::Plain })
     },
+    ParamDecl { doc: Some("Start over from the seed."), ..ParamDecl::new("sim", "reset", ParamSpec::Pulse) },
+    MODE,
     ParamDecl {
-        group: "sim",
-        name: "reset",
-        spec: ParamSpec::Pulse,
-        expression: None,
-        doc: Some("Start over from the seed."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "mode",
-        spec: ParamSpec::Str { default: "value", options: &["value", "block"], refresh: false },
-        expression: None,
-        doc: Some("`value` emits the point now; `block` emits every step since the last frame, which is a signal."),
-        section: 0,
-        show: &[],
-        role: None,
-    },
-    ParamDecl {
-        group: "output",
-        name: "sfreq",
-        spec: ParamSpec::Num { default: &[500.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain },
-        expression: None,
         doc: Some("Steps per second of real time, and the sample rate of an emitted block."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "sfreq", ParamSpec::Num { default: &[500.0], min: 1.0, max: 20_000.0, int: false, options: &[], face: Face::Plain })
     },
     ParamDecl {
-        group: "output",
-        name: "normalize",
-        spec: ParamSpec::Bool { default: true },
-        expression: None,
         doc: Some("Divide by the system's own size, so every system reads roughly within -1 to 1 and modulates a param directly."),
-        section: 0,
-        show: &[],
-        role: None,
+        ..ParamDecl::new("output", "normalize", ParamSpec::Bool { default: true })
     },
 ];
 
@@ -346,4 +234,4 @@ static MANIFEST: Manifest = Manifest {
     producer: true,
 };
 
-goofi_signal_sdk::export!(Attractor, MANIFEST);
+goofi_sdk::signal::export!(Attractor, MANIFEST);

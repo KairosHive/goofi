@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use goofi_core::{Data, MetaValue};
 use goofi_graph::Uid;
-use goofi_tests::{j, Goofi, OutputProbe};
+use goofi_tests::{j, percentile, Goofi, OutputProbe};
 
 /// The input frame a frame was made from, on its one input: the producer's index and the
 /// instant the frame left it.
@@ -50,16 +50,9 @@ impl Recent {
     }
 }
 
-fn percentile(sorted: &[f64], p: f64) -> f64 {
-    if sorted.is_empty() {
-        return f64::NAN;
-    }
-    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
-}
-
 fn build(len: i64, hops: usize, cap: f64) -> (Goofi, Uid, Vec<Uid>, Vec<OutputProbe>) {
     let g = Goofi::new();
-    g.graph().set_evaluator(std::sync::Arc::new(goofi_python::inproc::PyExprEvaluator::new().expect("the evaluator")));
+    g.graph().set_evaluator(std::sync::Arc::new(goofi_runtime::python::inproc::PyExprEvaluator::new().expect("the evaluator")));
     g.call("variable entry edit", j!({ "name": "signal.default_ufreq", "value": cap }));
     let src = g.add("_TestConst");
     g.set_param(src, "constant", "length", len);
@@ -128,13 +121,7 @@ fn measure(label: &str, len: i64, hops: usize, cap: f64, window: Duration) {
     }
     let emitted = index(last).saturating_sub(first);
     let rate = emitted as f64 / t.elapsed().as_secs_f64();
-    e2e.sort_by(f64::total_cmp);
-    let p50 = |v: &Vec<f64>| {
-        let mut v = v.clone();
-        v.sort_by(f64::total_cmp);
-        percentile(&v, 0.5)
-    };
-    let per_hop: Vec<String> = hop_wait.iter().zip(&hop_run).map(|(w, r)| format!("{:.0}+{:.0}", p50(w), p50(r))).collect();
+    let per_hop: Vec<String> = hop_wait.iter().zip(&hop_run).map(|(w, r)| format!("{:.0}+{:.0}", percentile(w, 0.5), percentile(r, 0.5))).collect();
     println!(
         "{label:<36} {rate:>8.0} frames/s   e2e p50 {:>7.0} µs  p90 {:>7.0} µs  p99 {:>7.0} µs  (n={})  hop p50 wait+run: {}",
         percentile(&e2e, 0.5),

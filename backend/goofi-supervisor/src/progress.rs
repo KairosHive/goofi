@@ -1,7 +1,7 @@
 //! Progress a library reports and a binary shows: one sink the binary installs. With none
 //! installed a step is still logged, and nothing is drawn.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// One step of a boot or a load as the startup screen draws it.
@@ -27,7 +27,8 @@ pub fn set_sink(sink: impl Fn(Progress) + Send + Sync + 'static) -> Result<(), S
     SINK.set(Box::new(sink)).map_err(|_| "the progress sink is already set".to_string())
 }
 
-fn send(p: Progress) {
+/// Show `p` on the installed sink, if any.
+pub fn show(p: Progress) {
     if let Some(sink) = SINK.get() {
         sink(p);
     }
@@ -37,25 +38,9 @@ fn send(p: Progress) {
 pub fn report(message: impl Into<String>) {
     let message = message.into();
     crate::log::record(crate::log::Source::component("goofi"), crate::log::Level::Info, None, message.clone());
-    send(Progress::Report(message));
+    show(Progress::Report(message));
 }
 
 pub fn note(message: impl Into<String>) {
-    send(Progress::Note(message.into()));
-}
-
-pub fn scanning(folder: &Path, files: usize) {
-    send(Progress::Scanning(folder.to_path_buf(), files));
-}
-
-pub fn reading(file: &Path) {
-    send(Progress::Reading(file.to_path_buf()));
-}
-
-pub fn scanned(folder: &Path, file: &Path) {
-    send(Progress::Scanned(folder.to_path_buf(), file.to_path_buf()));
-}
-
-pub fn indexed(folder: &Path, nodes: usize, unavailable: usize) {
-    send(Progress::Indexed(folder.to_path_buf(), nodes, unavailable));
+    show(Progress::Note(message.into()));
 }

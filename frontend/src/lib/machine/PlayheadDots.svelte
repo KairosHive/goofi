@@ -1,39 +1,27 @@
 <!-- Every playhead as a coloured dot: at rest on its state's top edge, in the order it arrived;
-     in flight along the transition's course from the state it left to `.state` at `.progress`. Where
-     it came from and when it arrived are no variables: they ride the `state` and `progress` frames
+     in flight along the course of the transition it takes, on that transition's lane, from the state
+     it left to `.state` at `.progress`. Where it came from, how and when it arrived are no variables: they ride the `state` and `progress` frames
      as metadata, each frame carrying the facts as of its own write. Rendered inside
      a front ViewportPortal, so flow units are its pixels. A glide between two frames of ONE flight
      keeps it smooth at the cap; a new course, or coming to rest, is a new element, so a dot never
      eases across a jump. -->
 <script lang="ts">
 	import type { Node } from '@xyflow/svelte';
-	import type { Machine } from '$lib/api/generated';
-	import { variableFrame, variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
-	import { course } from './geometry';
-	import { DOCK, DOT, cardBox, dotColor } from './layout';
-	import { stateOf } from './model';
+	import type { MachineView } from '$lib/crdt/graphDoc';
+	import { watchVariables } from '$lib/stores/variableValues.svelte';
+	import { course, laneOf } from './geometry';
+	import { DOCK, DOT, cardBox } from './layout';
+	import { playheadsOf, playheadVariables } from './model';
 
-	let { m, nodes }: { m: Machine; nodes: Node[] } = $props();
-	const names = $derived(Object.values(m.playheads).map((p) => p.name));
-	watchVariables(() => names.flatMap((p) => [`${p}.state`, `${p}.progress`]));
+	let { m, nodes }: { m: MachineView; nodes: Node[] } = $props();
+	watchVariables(() => playheadVariables(m));
 
-	const where = $derived(
-		Object.entries(m.playheads).map(([id, { name: p, color }], i) => {
-			const state = stateOf(m, id);
-			const progress = Number(variableValue(`${p}.progress`) ?? 1);
-			// The flight's own frame says where it left from; a jump moves the state frame alone and
-			// a landing the progress frame alone, so the later arrival of the two is the one that holds.
-			const flight = variableFrame(`${p}.progress`)?.meta ?? {};
-			const prev = String(flight.prev ?? '');
-			const arrived = Math.max(Number(flight.arrived ?? 0), Number(variableFrame(`${p}.state`)?.meta.arrived ?? 0));
-			return { id, p, color: dotColor(color, i), state, prev, progress, arrived, flying: prev !== '' && progress < 1 };
-		})
-	);
+	const where = $derived(playheadsOf(m));
 
 	// Who rests where: the machine stamps each arrival, so a state's residents dock in that order.
 	const order = $derived.by(() => {
 		const docked: Record<string, string[]> = {};
-		for (const w of [...where].filter((w) => !w.flying).sort((a, b) => a.arrived - b.arrived || names.indexOf(a.p) - names.indexOf(b.p))) {
+		for (const w of [...where].filter((w) => !w.flying).sort((a, b) => a.arrived - b.arrived)) {
 			(docked[w.state] ??= []).push(w.p);
 		}
 		return docked;
@@ -48,13 +36,13 @@
 		}
 		const from = cardBox(nodes, w.prev);
 		if (!from) return { x: to.x + DOCK.x, y: to.y };
-		const { x, y } = course(from, to).at(w.progress);
+		const { x, y } = course(from, to, laneOf(m, w.transition)).at(w.progress);
 		return { x, y };
 	}
 </script>
 
 <div class="dots" data-testid="playhead-dots">
-	{#each where as w (`${w.id}:${w.flying ? `${w.prev}>${w.state}` : `rest:${w.state}`}`)}
+	{#each where as w (`${w.id}:${w.flying ? w.transition : `rest:${w.state}`}`)}
 		{@const p = at(w)}
 		{#if p}
 			<div

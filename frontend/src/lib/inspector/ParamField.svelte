@@ -1,29 +1,37 @@
 <!-- One param row, every part of it named by `rowPlan`: the face control, disabled when a source
      drives it, and the open region with the list or the entries, the source editor and the foot.
-     A row with no descriptor has no face: its label and `more` alone, as a transition's row is. -->
+     A row with no descriptor has no face: its label and `more` alone, as a transition's row is.
+     A row that takes a source owns its menu, its hover keys and its drops, wherever it is drawn. -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { HTMLAttributes } from 'svelte/elements';
-	import { PARAM_MODES, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
+	import type { ParamDescriptor, ParamMode, SourcePatch } from '$lib/api/types';
 	import {
 		Field,
 		Slider,
 		ColorPicker,
-		EnvelopePicker,
+		EnvelopePanel,
 		NumberInput,
 		Toggle,
 		Select,
+		RefreshSelect,
 		TextInput,
 		Button,
 		Icon,
-		Segmented
+		Segmented,
+		ContextMenu
 	} from '$lib/ui';
+	import { createLongPress, type MenuItem } from 'panelty';
+	import { isTextEditingTarget } from '$lib/ui/textEditing';
 	import { ui } from '$lib/stores/ui.svelte';
+	import { graph } from '$lib/stores/graph.svelte';
+	import { selection } from '$lib/stores/selection.svelte';
 	import { drag, dropTarget, takes, type DragSource, type DragTag, type DropTargetOptions } from '$lib/drag';
 	import { stepOf } from '$lib/ui/knob';
-	import { elementName as nameOf, isNumeric, rowPlan, type RowPlan } from './controlKind';
+	import { elementName as nameOf, isList, isNumeric, rowPlan, type RowPlan } from './controlKind';
 	import { numValue, numValues } from '$lib/api/types';
-	import { MODE_FACE, sourceForMode } from './paramSeed';
+	import { numbersOf } from '$lib/ui';
+	import { modeSegments, sourceForMode } from './paramSeed';
 	import ExprEditor from './expr/ExprEditor.svelte';
 	import MidiLearn from './MidiLearn.svelte';
 
@@ -42,12 +50,12 @@
 		onSetElementSource,
 		onRefresh,
 		onPulse,
+		onReset,
 		refreshing = false,
 		selfName,
 		machine,
 		accept,
 		viewKey = '',
-		literal = false,
 		...rest
 	}: HTMLAttributes<HTMLDivElement> & {
 		paramName: string;
@@ -65,13 +73,15 @@
 		onCommit: (value: unknown) => unknown;
 		/** A step of a drag on the value, ahead of its commit. */
 		onPreview?: (value: number | number[]) => unknown;
-		/** Absent on a literal row, which takes no source. */
+		/** Absent on a literal row — a machine attribute's value — with no source to pick, trigger or learn. */
 		onSetSource?: (source: SourcePatch) => void;
 		/** One element of a vector: its literal into its dimension, and its own source. */
 		onCommitElement?: (index: number, value: number) => unknown;
 		onSetElementSource?: (index: number, source: SourcePatch) => void;
 		onRefresh?: () => void;
 		onPulse?: () => void;
+		/** Put the value back where it started: what the `r` key asks for. */
+		onReset?: () => void;
 		refreshing?: boolean;
 		/** The node's display name, handed to the expression editor as `me`. */
 		selfName?: string;
@@ -81,31 +91,12 @@
 		accept?: (source: DragSource) => boolean;
 		/** `uid/group/name`, under which a colour's view (picker or vector) is remembered. */
 		viewKey?: string;
-		/** A value alone — a machine attribute's — with no source to pick, trigger or learn. */
-		literal?: boolean;
 	} = $props();
 
 	const learnId = $props.id();
 	const uiStore = ui();
 	let row = $state<HTMLDivElement>();
 	const engine = drag();
-	/** The form the row takes a dropped value in: text for a string, a number for the rest. */
-	const tag = $derived<DragTag>(descriptor?.type === 'string' ? 'text' : 'number');
-	const target = $derived<DropTargetOptions | null>(
-		literal || !descriptor
-			? null
-			: {
-					tags: [tag],
-					accept,
-					onDrop: async ({ source, tag, at }) => {
-						const expression = await source.expression?.(tag, at);
-						if (expression) onSetSource?.({ expression });
-					}
-				}
-	);
-	const armed = $derived(target !== null && engine.source !== null && takes(target, engine.source) !== null);
-	const over = $derived(row !== undefined && engine.isOver(row));
-
 	let ownOpen = $state(false);
 	const open = $derived(onToggle ? opened === true : ownOpen);
 	function toggle(): void {
@@ -114,9 +105,27 @@
 	}
 
 	/** A row with nothing of its own to show. */
-	const NONE: Omit<RowPlan, 'face'> & { face: null } = { face: null, viewSwitch: false, disabled: false, list: false, elements: false, source: false, foot: false };
+	const NONE: Omit<RowPlan, 'face'> & { face: null } = { face: null, viewSwitch: false, individual: false, disabled: false, list: false, elements: false, source: false, foot: false };
 	/** Every part the row shows, from the descriptor and the reader's view; see `rowPlan`. */
-	const plan = $derived(descriptor ? rowPlan(descriptor, { individual: uiStore.paramView[viewKey] === 'individual', sources: !literal }) : NONE);
+	const plan = $derived(descriptor ? rowPlan(descriptor, { individual: uiStore.paramView[viewKey] === 'individual', sources: onSetSource !== undefined, entrySources: onSetElementSource !== undefined }) : NONE);
+	/** The form the row takes a dropped value in: a text, one number, or a list for a whole vector. */
+	const tag = $derived<DragTag>(descriptor?.type === 'string' ? 'text' : descriptor && isList(descriptor) ? 'list' : 'number');
+	/** What lands a dropped value's expression: the whole's source, or one entry's. */
+	const lands = (set: (source: SourcePatch) => void): DropTargetOptions['onDrop'] => async ({ source, tag, at }) => {
+		const expression = await source.expression?.(tag, at);
+		if (expression) set({ expression });
+	};
+	/** The row is one target while it has one source; opened as entries, each entry is its own. */
+	const target = $derived<DropTargetOptions | null>(
+		!onSetSource || !descriptor || plan.elements ? null : { tags: [tag], accept, onDrop: lands((s) => onSetSource?.(s)) }
+	);
+	const armed = $derived(target !== null && engine.source !== null && takes(target, engine.source) !== null);
+	const over = $derived(row !== undefined && engine.isOver(row));
+	/** Entry `i` as a target of one number, on the face (`face`) or on its open row (`row`). */
+	const entryId = (i: number, where: 'face' | 'row'): string => `${learnId}:${where}:${i}`;
+	const entryTarget = (i: number, where: 'face' | 'row'): DropTargetOptions | null =>
+		plan.elements ? { id: entryId(i, where), tags: ['number'], accept, onDrop: lands((s) => onSetElementSource?.(i, s)) } : null;
+
 	/** Whether the label has anything to open. */
 	const openable = $derived(plan.list || plan.elements || plan.source || plan.foot || more !== undefined);
 	const dims = $derived(descriptor && isNumeric(descriptor) ? numValues(descriptor).length : 1);
@@ -130,12 +139,6 @@
 		if (!el || mode === el.mode) return;
 		const seed = { ...descriptor, value: numValues(num!)[i], expression: el.expression } as ParamDescriptor;
 		onSetElementSource?.(i, sourceForMode(seed, mode));
-	}
-	/** A typed `[a, b, c, d]`, or bare numbers apart; short lists fill with zero, long ones are cut. */
-	function parseList(text: string): number[] | null {
-		const parts = text.replace(/[[\]]/g, '').split(/[,\s]+/).filter(Boolean).map(Number);
-		if (parts.length === 0 || parts.some((n) => !Number.isFinite(n))) return null;
-		return Array.from({ length: dims }, (_, i) => parts[i] ?? 0);
 	}
 
 	// `step` uses the declared bounds, so the arrow keys move in rungs that fit the range.
@@ -156,18 +159,127 @@
 	function choose(mode: ParamMode): void {
 		if (descriptor && mode !== descriptor.mode) onSetSource?.(sourceForMode(descriptor, mode));
 	}
+
+	const g = graph();
+	function modulate(kind: 'lfo' | 'nse'): void {
+		onSetSource?.({ expression: `${kind}(freq=${0.01 + Math.random() * 0.19})` });
+	}
+	/** The expression the app-wide pick gives this row, or null where the row may not take it. */
+	function pickedSource(d: ParamDescriptor): SourcePatch | null {
+		const pick = selection().reference;
+		if (!pick) return null;
+		if ('variable' in pick) {
+			const held = g.variables.some((v) => v.name === pick.variable) && (accept?.({ key: pick.variable, tags: [tag] }) ?? true);
+			return held ? { expression: `vars.${pick.variable}` } : null;
+		}
+		const expression = (accept?.({ key: pick.node, tags: ['node'] }) ?? true) ? g.readFor(pick.node, d.type, pick.slot) : null;
+		return expression ? { expression } : null;
+	}
+	/** The row's menu, from a right click or a held touch: LFO and Noise on a numeric row, and the pick. */
+	function menuItems(): MenuItem[] {
+		if (!descriptor || !onSetSource) return [];
+		const items: MenuItem[] = isNumeric(descriptor)
+			? [
+					{ label: 'LFO', action: () => modulate('lfo') },
+					{ label: 'Noise', action: () => modulate('nse') }
+				]
+			: [];
+		const source = pickedSource(descriptor);
+		if (source) items.push({ label: `Reference selection: ${source.expression}`, icon: 'circle-dot', action: () => onSetSource(source) });
+		return items;
+	}
+	let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+	function openMenu(x: number, y: number): boolean {
+		const items = menuItems();
+		if (items.length) menu = { x, y, items };
+		return items.length > 0;
+	}
+	// One hold for the row: movement cancels it, and the click its release fires is swallowed.
+	let held = false;
+	const press = createLongPress((at) => {
+		held = true;
+		openMenu(at.clientX, at.clientY);
+	});
+
+	/** The hover keys: c and e pick the source, l and n modulate, x draws a value, r resets. They
+	 * act on the row under the pointer, or failing that the one holding the focus. */
+	function onKey(event: KeyboardEvent): void {
+		const d = descriptor;
+		if (!onSetSource || !d || !row || menu) return;
+		if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing) return;
+		const key = event.key;
+		if (!['l', 'n', 'r', 'x', 'c', 'e'].includes(key) || isTextEditingTarget(event.target)) return;
+		const hovered = row.matches(':hover') && !row.querySelector('.pf-param:hover');
+		const focused = (event.target as Element | null)?.closest?.('.pf-param') === row && !document.querySelector('.pf-param:hover');
+		if (!hovered && !focused) return;
+		if (key === 'c' || key === 'e') {
+			event.preventDefault();
+			choose(key === 'c' ? 'constant' : 'expression');
+		} else if (key === 'r') {
+			if (d.type === 'pulse' || !onReset) return;
+			event.preventDefault();
+			onReset();
+		} else if (!isNumeric(d)) {
+			return;
+		} else if (key === 'x') {
+			const min = d.int ? Math.ceil(d.vmin) : d.vmin;
+			const max = d.int ? Math.floor(d.vmax) : d.vmax;
+			if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) return;
+			event.preventDefault();
+			const draw = (): number => {
+				const fraction = Math.random();
+				return d.int ? Math.min(max, min + Math.floor(fraction * (max - min + 1))) : min * (1 - fraction) + max * fraction;
+			};
+			onCommit(Array.isArray(d.value) ? d.value.map(draw) : draw());
+		} else {
+			event.preventDefault();
+			modulate(key === 'l' ? 'lfo' : 'nse');
+		}
+	}
 </script>
 
-<div class="pf-param" bind:this={row} use:dropTarget={target} class:armed class:over class:open {...rest}>
+<svelte:window onkeydown={onKey} />
+
+<ContextMenu bind:menu />
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+	class="pf-param"
+	bind:this={row}
+	use:dropTarget={target}
+	class:armed
+	class:over
+	class:open
+	{...rest}
+	oncontextmenu={(e) => {
+		if (!openMenu(e.clientX, e.clientY)) return;
+		e.preventDefault();
+		e.stopPropagation();
+	}}
+	onpointerdown={(e) => {
+		held = false;
+		if (e.pointerType !== 'mouse' && menuItems().length) press.start(e);
+	}}
+	onpointermove={press.move}
+	onpointerup={press.cancel}
+	onpointercancel={press.cancel}
+	onclickcapture={(e) => {
+		if (!held) return;
+		held = false;
+		e.preventDefault();
+		e.stopPropagation();
+	}}
+>
 	<!-- Which face a vector wears, L or I: one list with one source (a colour's picker over it), or
-	     one row per entry with a source each. It sits at the row's end in both, so it stays put. -->
+	     one row per entry with a source each; an envelope's numbers, as one list or a field per
+	     stage under its knobs. It sits at the row's end in both, so it stays put. -->
 	{#snippet viewSwitch()}
 		<Segmented
 			class="pf-view"
-			value={plan.elements ? 'individual' : 'list'}
+			value={plan.individual ? 'individual' : 'list'}
 			segments={[
-				{ id: 'list', label: 'L', name: 'List', title: 'List — the values as one list, with one source for all', testid: 'param-view-list' },
-				{ id: 'individual', label: 'I', name: 'Individual', title: 'Individual — one row per entry, each with a source of its own', testid: 'param-view-individual' }
+				{ id: 'list', label: 'L', name: 'List', title: 'List — the values as one list', testid: 'param-view-list' },
+				{ id: 'individual', label: 'I', name: 'Individual', title: 'Individual — one field per entry', testid: 'param-view-individual' }
 			]}
 			onChange={(v) => {
 				if (v === 'individual') uiStore.paramView[viewKey] = 'individual';
@@ -182,7 +294,6 @@
 		{label}
 		doc={descriptor?.doc ?? undefined}
 		expanded={open}
-		stretchSummary
 		onExpand={openable ? toggle : undefined}
 	>
 		<!-- `display: contents` so the face inherits WITHOUT laying out: Field requires paired controls to
@@ -200,13 +311,15 @@
 					data-param-edit
 					data-testid="param-color"
 				/>
-				{@render viewSwitch()}
+				{#if plan.viewSwitch}{@render viewSwitch()}{/if}
 			{:else if num && plan.face === 'envelope'}
-				<!-- A range that admits -1 lets the release hold. -->
-				<EnvelopePicker
+				<!-- The whole editor, on the row: a range that admits -1 lets the release hold. -->
+				<EnvelopePanel
+					class="pf-envelope"
 					value={numValues(num)}
 					max={num.vmax}
 					hold={num.vmin < 0}
+					fields={plan.individual ? 'entries' : 'list'}
 					onChange={onCommit}
 					onInput={onPreview}
 					disabled={plan.disabled}
@@ -220,15 +333,17 @@
 				     the whole vector. -->
 				<div class="pf-vector" data-testid="param-vector">
 					{#each numValues(num) as held, i (i)}
-						<NumberInput
-							class="pf-fill"
-							value={held}
-							onChange={(v) => onCommit(withDim(i, v))}
-							{step}
-							disabled={elementDisabled(i)}
-							data-param-edit
-							data-testid={`param-number-${i}`}
-						/>
+						{@const id = entryId(i, 'face')}
+						<div class="pf-fill pf-entry" use:dropTarget={entryTarget(i, 'face')} class:armed={engine.takes(id) !== null} class:over={engine.isOver(id)}>
+							<NumberInput
+								value={held}
+								onChange={(v) => onCommit(withDim(i, v))}
+								{step}
+								disabled={elementDisabled(i)}
+								data-param-edit
+								data-testid={`param-number-${i}`}
+							/>
+						</div>
 					{/each}
 				</div>
 				{#if plan.viewSwitch}{@render viewSwitch()}{/if}
@@ -276,12 +391,20 @@
 					{options}
 					value={String(descriptor.value)}
 					onChange={onCommit}
-					onRefresh={descriptor.refreshable ? onRefresh : undefined}
-					{refreshing}
 					disabled={driven}
-					refreshTestid="param-refresh"
 					data-param-edit
 					data-testid="param-select"
+				/>
+			{:else if plan.face === 'refresh'}
+				<RefreshSelect
+					{options}
+					value={String(descriptor.value)}
+					onChange={onCommit}
+					onRefresh={() => onRefresh?.()}
+					{refreshing}
+					disabled={driven}
+					data-param-edit
+					data-testid="param-refresh"
 				/>
 			{:else if plan.face === 'text'}
 				<TextInput
@@ -314,7 +437,8 @@
 				<div class="pf-elements" data-testid="param-elements">
 					{#each numValues(num) as held, i (i)}
 						{@const el = elements[i]}
-						<div class="pf-element" data-testid={`param-element-${i}`}>
+						{@const id = entryId(i, 'row')}
+						<div class="pf-element" data-testid={`param-element-${i}`} use:dropTarget={entryTarget(i, 'row')} class:armed={engine.takes(id) !== null} class:over={engine.isOver(id)}>
 							<div class="pf-element-row">
 								<span class="pf-element-name">{elementName(i)}</span>
 								<NumberInput
@@ -330,12 +454,7 @@
 								<Segmented
 									value={el?.mode ?? 'constant'}
 									bad={!!el?.error}
-									segments={PARAM_MODES.map((id) => ({
-										id,
-										...MODE_FACE[id],
-										title: `${MODE_FACE[id].name} — ${MODE_TITLE[id]}`,
-										testid: `param-element-mode-${id}-${i}`
-									}))}
+									segments={modeSegments(MODE_TITLE, (id) => `param-element-mode-${id}-${i}`)}
 									onChange={(m) => chooseElement(i, m as ParamMode)}
 									aria-label={`${paramName} ${elementName(i)} source`}
 								/>
@@ -347,22 +466,10 @@
 								/>
 							</div>
 							{#if el?.mode === 'expression'}
-								<ExprEditor
-									{selfName}
-									{machine}
-									value={el.expression ?? ''}
-									error={el.error}
-									onCommit={(expression) => onSetElementSource?.(i, { expression })}
-									label={`${paramName} ${elementName(i)} expression`}
-									placeholder="nd('oscillator0').out.data.mean()"
-									testid={`param-element-expr-${i}`}
-								/>
+								{@render exprField(el.expression, el.error, (expression) => onSetElementSource?.(i, { expression }), `${paramName} ${elementName(i)} expression`, `param-element-expr-${i}`)}
 							{/if}
 							{#if el?.error}
-								<div class="src-error" title={el.error}>
-									<span class="prefix"><Icon name="triangle-alert" /></span>
-									<span class="msg">{el.error}</span>
-								</div>
+								{@render errorLine(el.error)}
 							{/if}
 						</div>
 					{/each}
@@ -374,7 +481,7 @@
 					class="pf-list"
 					value={`[${numValues(num).map((v) => Number(v.toFixed(4))).join(', ')}]`}
 					onChange={(text) => {
-						const list = parseList(text);
+						const list = numbersOf(text, dims);
 						if (list) onCommit(list);
 					}}
 					disabled={plan.disabled}
@@ -385,28 +492,14 @@
 			{/if}
 			{#if plan.source && descriptor}
 				<div class="src-region">
-					<ExprEditor
-						{selfName}
-						{machine}
-						value={descriptor.expression ?? ''}
-						error={descriptor.error}
-						onCommit={(expression) => onSetSource?.({ expression })}
-						label={`${paramName} expression`}
-						placeholder="nd('oscillator0').out.data.mean()"
-						testid="param-expr-input"
-					/>
+					{@render exprField(descriptor.expression, descriptor.error, (expression) => onSetSource?.({ expression }), `${paramName} expression`, 'param-expr-input')}
 				</div>
 			{/if}
 			{#if plan.foot && descriptor}
 			<Segmented
 				value={descriptor.mode}
 				bad={!!descriptor.error}
-				segments={PARAM_MODES.map((id) => ({
-					id,
-					...MODE_FACE[id],
-					title: `${MODE_FACE[id].name} — ${MODE_TITLE[id]}`,
-					testid: `param-mode-${id}`
-				}))}
+				segments={modeSegments(MODE_TITLE, (id) => `param-mode-${id}`)}
 				onChange={(m) => choose(m as ParamMode)}
 				aria-label={`${paramName} source`}
 				data-testid="param-mode"
@@ -421,12 +514,20 @@
 	<!-- Shown whether or not the source is unfolded: the value beside it is the literal standing in,
 	     and a failure is not a readout. -->
 	{#if driven && descriptor?.error}
-		<div class="src-error" title={descriptor.error} data-testid="param-source-error">
-			<span class="prefix"><Icon name="triangle-alert" /></span>
-			<span class="msg">{descriptor.error}</span>
-		</div>
+		{@render errorLine(descriptor.error, 'param-source-error')}
 	{/if}
 </div>
+
+{#snippet exprField(value: string | null, error: string | null, onCommit: (expression: string) => void, label: string, testid: string)}
+	<ExprEditor {selfName} {machine} value={value ?? ''} {error} {onCommit} {label} placeholder="nd('oscillator0').out.data.mean()" {testid} />
+{/snippet}
+
+{#snippet errorLine(error: string, testid?: string)}
+	<div class="src-error" title={error} data-testid={testid}>
+		<span class="prefix"><Icon name="triangle-alert" /></span>
+		<span class="msg">{error}</span>
+	</div>
+{/snippet}
 
 <style>
 	.pf-param {
@@ -450,11 +551,15 @@
 	}
 	/* An `outline` rather than a border: a row that becomes a target must not move the rows under it.
 	   It draws inside the box, which is the drop area, so the outlines of adjacent rows never overlap. */
-	.pf-param.armed {
+	.pf-param.armed,
+	.pf-entry.armed,
+	.pf-element.armed {
 		outline: 1px dashed var(--border-strong);
 		outline-offset: -1px;
 	}
-	.pf-param.over {
+	.pf-param.over,
+	.pf-entry.over,
+	.pf-element.over {
 		outline: 1px solid var(--accent);
 		background: var(--accent-fill);
 	}
@@ -474,8 +579,6 @@
 		background: var(--surface-3);
 		border-color: var(--border-strong);
 	}
-	/* The switches sit at the row's end, under the widget they act on; the reading they explain
-	   leads the row. */
 	/* The note sits after the face, muted, and takes the slack where there is no face. */
 	.pf-note {
 		flex: 1 1 auto;
@@ -528,6 +631,16 @@
 	.pf-value :global(.pf-view) {
 		flex: 0 0 auto;
 	}
+	/* An envelope takes the room the row has, at the height its shape and knobs need. */
+	.pf-value :global(.pf-envelope) {
+		flex: 1 1 12rem;
+		width: auto;
+		height: auto;
+		pointer-events: auto;
+	}
+	.pf-value :global(.pf-envelope > .ui-envelope-shape) {
+		flex: 0 0 2.5rem;
+	}
 	.pf-vector {
 		flex: 1 1 auto;
 		min-width: 0;
@@ -536,10 +649,14 @@
 		--number-width: 100%;
 	}
 	/* A number that shares its row: the picker's bar fills the row, so its numbers do too. */
-	.pf-vector :global(.pf-fill),
+	.pf-vector .pf-fill,
 	.pf-element-row :global(.pf-fill) {
 		flex: 1 1 0;
 		min-width: 0;
+	}
+	.pf-entry {
+		display: flex;
+		border-radius: var(--radius-sm);
 	}
 	.pf-elements {
 		flex: 1 1 100%;

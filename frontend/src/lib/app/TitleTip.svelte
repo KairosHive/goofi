@@ -47,7 +47,8 @@
 	onMount(() => {
 		// Capture throughout: a control that stops propagation on pointerdown would otherwise never
 		// be askable, and the click must be caught before its target to be swallowed at all.
-		const opts = { capture: true } as const;
+		const stop = new AbortController();
+		const opts = { capture: true, signal: stop.signal };
 		window.addEventListener('pointerdown', onPointerDown, opts);
 		window.addEventListener('pointermove', press.move, opts);
 		window.addEventListener('pointerup', press.cancel, opts);
@@ -55,12 +56,7 @@
 		window.addEventListener('click', onClick, opts);
 		window.addEventListener('scroll', hide, opts);
 		return () => {
-			window.removeEventListener('pointerdown', onPointerDown, opts);
-			window.removeEventListener('pointermove', press.move, opts);
-			window.removeEventListener('pointerup', press.cancel, opts);
-			window.removeEventListener('pointercancel', press.cancel, opts);
-			window.removeEventListener('click', onClick, opts);
-			window.removeEventListener('scroll', hide, opts);
+			stop.abort();
 			press.cancel(); // a press in flight must not fire into an unmounted layer
 			if (lingerTimer) clearTimeout(lingerTimer);
 		};

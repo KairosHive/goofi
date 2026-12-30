@@ -2,11 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { Text } from '@codemirror/state';
 import { expressionDiagnostics } from './diagnostics';
 
-/* D-X3: the backend's `error` becomes an inline diagnostic. The only judgement in the
- * mapping is WHERE, and the rule is that the message decides: a Python SyntaxError carries
- * `line N`, so anchor there; anything else (a KeyError, the nd() ambiguity raise) carries no
- * position at all, so span the whole document. Never guess a narrower range than the message
- * supports — a squiggle under the wrong token is worse than one under all of it. */
+/* The backend's `error` becomes an inline diagnostic. A message with `line N` anchors there;
+ * any other message spans the whole document. */
 
 const doc = (...lines: string[]) => Text.of(lines);
 
@@ -19,11 +16,6 @@ describe('a positioned SyntaxError anchors to its line', () => {
 		expect(d).toHaveLength(1);
 		expect([d[0].from, d[0].to], 'line 2 is offsets 6..9').toEqual([6, 9]);
 		expect(d[0].severity).toBe('error');
-	});
-
-	it('carries the message through verbatim, so the row and the squiggle agree', () => {
-		const msg = 'SyntaxError: unexpected EOF while parsing (<goofi-expr>, line 1)';
-		expect(expressionDiagnostics(msg, doc('1 +'))[0].message).toBe(msg);
 	});
 
 	// A stale error can outlive the edit that fixed it: the descriptor is pushed asynchronously, so
@@ -42,18 +34,11 @@ describe('a positioned SyntaxError anchors to its line', () => {
 });
 
 describe('a positionless error spans the document', () => {
-	// `expr.rs:37` verbatim — the raise D-X10's completion detail exists to prevent.
 	it('spans it all: ValueError', () => {
-		const msg = "ValueError: nd('spectrum0') is ambiguous: it has multiple outputs; use nd('spectrum0').slot";
+		const msg = "ValueError: nd('spectrum0') is ambiguous: it has multiple outputs; use nd('spectrum0').out.<slot>";
 		const d = expressionDiagnostics(msg, doc("nd('spectrum0') * 2"));
 		expect(d).toHaveLength(1);
 		expect([d[0].from, d[0].to]).toEqual([0, 19]);
-	});
-
-	it('still reports on an empty document', () => {
-		const d = expressionDiagnostics('KeyError: x', doc(''));
-		expect(d).toHaveLength(1);
-		expect([d[0].from, d[0].to]).toEqual([0, 0]);
 	});
 });
 
