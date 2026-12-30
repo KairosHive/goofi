@@ -1,8 +1,8 @@
 <!-- One node of the recursive TABLE tree; a nested TABLE recurses via <svelte:self>. -->
 <script lang="ts">
-	import type { DataFrame } from '$lib/codec/decode';
+	import type { DataFrame } from '#lib/codec/decode.ts';
 	import { leafSummary, tableChildren } from './tableTree';
-	import { Badge, Icon } from '$lib/ui';
+	import { Badge, Icon } from '#lib/ui/index.ts';
 	import Self from './TableTree.svelte';
 
 	type Props = { name: string; frame: DataFrame; decimals: number; depth?: number };

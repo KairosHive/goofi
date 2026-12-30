@@ -4,14 +4,14 @@
      draw. Each attribute eases by its own curve. It is five rows on the grid the forms share. The
      pointer on it lights the transition. -->
 <script lang="ts">
-	import type { MachineView } from '$lib/crdt/graphDoc';
+	import type { MachineView } from '#lib/crdt/graphDoc.ts';
 	import { type MenuItem } from 'panelty';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import type { MachineOp } from '$lib/stores/graph.svelte';
-	import { watchVariables } from '$lib/stores/variableValues.svelte';
-	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
-	import type { Edge } from '$lib/api/generated';
-	import { Button, Field, Icon, Segmented, Toggle, under, ContextMenu } from '$lib/ui';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import type { MachineOp } from '#lib/stores/graph.svelte.ts';
+	import { watchVariables } from '#lib/stores/variableValues.svelte.ts';
+	import ExprEditor from '#lib/inspector/expr/ExprEditor.svelte';
+	import type { Edge } from '#lib/api/generated.ts';
+	import { Button, Field, Icon, Segmented, Toggle, under, ContextMenu } from '#lib/ui/index.ts';
 	import { numberDescriptor } from './attributes';
 	import { machineHover } from './hover.svelte';
 	import { EDGES, machineOp, moveShare, outgoing, playheadVariable, shares, stateOf, summary } from './model';

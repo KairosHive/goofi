@@ -2,8 +2,8 @@
 	/** The editor's plot surface: one canvas under the node cards, following the camera in flow
 	 * units so a flow-unit rect lands 1:1 on device pixels. Render inside <SvelteFlow>. */
 	import { useStore } from '@xyflow/svelte';
-	import type { SurfaceHandle } from '$lib/api/drawings';
-	import { mountSurface, type SurfaceMount } from '$lib/viewers/plotHost';
+	import type { SurfaceHandle } from '#lib/api/drawings.ts';
+	import { mountSurface, type SurfaceMount } from '#lib/viewers/plotHost.ts';
 
 	let { surface = $bindable(null) }: { surface: SurfaceHandle | null } = $props();
 	const store = useStore();

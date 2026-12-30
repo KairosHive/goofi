@@ -1,7 +1,7 @@
-import { bindViewer } from '$lib/api/frames';
-import type { ViewSpec } from '$lib/viewers/module';
-import type { ArrayData } from '$lib/codec/decode';
-import { graph } from '$lib/stores/graph.svelte';
+import { bindViewer } from '#lib/api/frames.ts';
+import type { ViewSpec } from '#lib/viewers/module.ts';
+import type { ArrayData } from '#lib/codec/decode.ts';
+import { graph } from '#lib/stores/graph.svelte.ts';
 
 /** One pending MIDI mapping across widgets and parameters. A learn opens every port the host
  * lists, as the manager's groups, and listens to each entry over `/data/variables/<name>` as any

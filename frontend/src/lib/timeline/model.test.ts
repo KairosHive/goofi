@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Track } from '$lib/api/generated';
-import type { Curve, Key } from '$lib/api/generated';
-import { curveAt } from '$lib/ui/curve';
+import type { Track } from '#lib/api/generated.ts';
+import type { Curve, Key } from '#lib/api/generated.ts';
+import { curveAt } from '#lib/ui/curve.ts';
 import { barPlace, barPoint, beatSeconds, clipOf, contentEnd, gridPath, keyboard, lanePath, parseClip, pasted, shapeOf, takePath, ticks, turned, zoomed, type Part } from './model';
 
 const notes: Track = { name: 'keys', input: '', kind: 'note', notes: [{ at: 2, length: 2, pitch: 90, velocity: 1 }] };

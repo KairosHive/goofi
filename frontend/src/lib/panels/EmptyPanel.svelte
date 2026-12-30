@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { listPanelTypes, type PanelProps } from 'panelty';
 	import { workspace } from 'panelty';
-	import { EMPTY_PANEL_TYPE } from '$lib/api/vocab';
-	import { ChoiceGrid, EmptyState, type Choice } from '$lib/ui';
+	import { EMPTY_PANEL_TYPE } from '#lib/api/vocab.ts';
+	import { ChoiceGrid, EmptyState, type Choice } from '#lib/ui/index.ts';
 
 	let { panelId }: PanelProps = $props();
 	const ws = workspace();

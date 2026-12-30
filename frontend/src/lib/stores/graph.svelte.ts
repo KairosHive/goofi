@@ -1,6 +1,6 @@
 /** Central reactive graph state, backed by the control WS. The store owns the only writes, so a
  * component just reads its `$state` fields. */
-import type { ParamDescriptor, VideoQuality } from '$lib/api/types';
+import type { ParamDescriptor, VideoQuality } from '#lib/api/types.ts';
 import {
 	getControl,
 	type Control,
@@ -11,17 +11,17 @@ import {
 	type NodeTypeInfo,
 	type RecordStatus,
 	type Step
-} from '$lib/api/control';
-import type { OpName } from '$lib/api/ops';
-import { feeds, type SlotDtype } from '$lib/api/vocab';
-import { sameStats } from '$lib/editor/nodeStats';
+} from '#lib/api/control.ts';
+import type { OpName } from '#lib/api/ops.ts';
+import { feeds, type SlotDtype } from '#lib/api/vocab.ts';
+import { sameStats } from '#lib/editor/nodeStats.ts';
 import { consoleStore } from './console.svelte';
 import { selection } from './selection.svelte';
 import { workspace } from 'panelty';
-import type { SlotView } from '$lib/viewers/inlineView';
+import type { SlotView } from '#lib/viewers/inlineView.ts';
 import { history } from './history.svelte';
-import { SyncClient } from '$lib/crdt/syncClient.svelte';
-import type { Op } from '$lib/crdt/ops';
+import { SyncClient } from '#lib/crdt/syncClient.svelte.ts';
+import type { Op } from '#lib/crdt/ops.ts';
 import {
 	linkViews,
 	nodesMap,
@@ -38,14 +38,14 @@ import {
 	type VariableView,
 	type LockView,
 	type MachineView
-} from '$lib/crdt/graphDoc';
-import type { Control as PanelControl, Literal, Span, Track } from '$lib/api/generated';
-import type { Cell } from '$lib/panels/controlLayout';
-import { liveNode, type RuntimeOverlay, type ViewSources } from '$lib/crdt/liveNode.svelte';
-import { ParamLive, type LiveSource } from '$lib/api/paramLive';
-import type { SourcePatch } from '$lib/api/types';
-import type { GraphFragment } from '$lib/editor/clipboard';
-import { lazy } from '$lib/lazy';
+} from '#lib/crdt/graphDoc.ts';
+import type { Control as PanelControl, Literal, Span, Track } from '#lib/api/generated.ts';
+import type { Cell } from '#lib/panels/controlLayout.ts';
+import { liveNode, type RuntimeOverlay, type ViewSources } from '#lib/crdt/liveNode.svelte.ts';
+import { ParamLive, type LiveSource } from '#lib/api/paramLive.ts';
+import type { SourcePatch } from '#lib/api/types.ts';
+import type { GraphFragment } from '#lib/editor/clipboard.ts';
+import { lazy } from '#lib/lazy.ts';
 
 /** Lift a ⟳ spinner after this long when a node never reports the refresh done. Generous: an
  * LSL resolve blocks the node's ctrl thread ~4s. */

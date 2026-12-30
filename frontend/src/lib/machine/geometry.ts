@@ -1,4 +1,4 @@
-import type { MachineView } from '$lib/crdt/graphDoc';
+import type { MachineView } from '#lib/crdt/graphDoc.ts';
 
 /** A transition's course between two state boxes, in FLOW units: a straight line from centre to
  * centre cut at each border, or a loop off the right side when a state re-enters itself. The edge

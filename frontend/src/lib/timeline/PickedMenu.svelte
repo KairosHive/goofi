@@ -3,8 +3,8 @@
      and a change is every picked one's. Here too are the way to copy what is picked, and the way
      to take a keyframe out: a click takes a note out, and picks a keyframe. -->
 <script lang="ts">
-	import type { Key, Note, Track } from '$lib/api/generated';
-	import { Button, CurvePicker, Field, FieldGrid, Icon, NumberInput, Popover, Select } from '$lib/ui';
+	import type { Key, Note, Track } from '#lib/api/generated.ts';
+	import { Button, CurvePicker, Field, FieldGrid, Icon, NumberInput, Popover, Select } from '#lib/ui/index.ts';
 	import { shapeOf } from './model';
 	import { pitchName } from './TrackHead.svelte';
 

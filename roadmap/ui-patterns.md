@@ -1,6 +1,6 @@
 # UI patterns
 
-An audit of every panel against `$lib/ui` and `panelty`. Shipped: `FieldGrid` (the grid a block
+An audit of every panel against `#lib/ui` and `panelty`. Shipped: `FieldGrid` (the grid a block
 of `Field row`s stands on, six users), `under` (where a menu drops from its button, five users),
 `Catcher` (the layer under every
 popover, pick list and context menu that takes the press which closes it, so that press does

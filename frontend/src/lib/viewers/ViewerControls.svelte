@@ -3,7 +3,7 @@
 	import ViewerSettingsMenu from './ViewerSettingsMenu.svelte';
 	import { ARRAY_KINDS, pinnedKind, type ViewerKind } from './registry';
 	import type { ViewBinding } from './viewBinding';
-	import { Select } from '$lib/ui';
+	import { Select } from '#lib/ui/index.ts';
 
 	let { dtype, binding }: { dtype: string; binding: ViewBinding } = $props();
 </script>

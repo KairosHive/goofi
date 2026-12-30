@@ -1,5 +1,5 @@
 <!-- A Python expression with goofi's completions — a param's, or a machine's; it reads the graph
-     store, so it is not in $lib/ui. -->
+     store, so it is not in #lib/ui. -->
 <script lang="ts">
 	import type { ExprEditorHandle } from './editor';
 	import { liveCatalogue, machineCatalogue } from './catalogue';

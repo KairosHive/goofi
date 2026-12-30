@@ -3,19 +3,19 @@
 <script lang="ts">
 	import type { PanelProps } from 'panelty';
 	import { asStateObject, beginDrag, type MenuItem } from 'panelty';
-	import { ContextMenu, focusSelect } from '$lib/ui';
-	import { selection } from '$lib/stores/selection.svelte';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { history } from '$lib/stores/history.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
-	import type { VariableView, LockView } from '$lib/crdt/graphDoc';
-	import { effectiveLock, isValidIdentifier } from '$lib/crdt/graphDoc';
-	import { drag, draggable, dropTarget, DropHint, type DragSource, type DropTargetOptions, type Outcome, type Point } from '$lib/drag';
-	import MidiLearn from '$lib/inspector/MidiLearn.svelte';
-	import { midiLearn } from '$lib/stores/midiLearn.svelte';
-	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import { controlDescriptor, literalOf } from '$lib/machine/attributes';
+	import { ContextMenu, focusSelect } from '#lib/ui/index.ts';
+	import { selection } from '#lib/stores/selection.svelte.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { history } from '#lib/stores/history.svelte.ts';
+	import { notify } from '#lib/stores/notify.svelte.ts';
+	import type { VariableView, LockView } from '#lib/crdt/graphDoc.ts';
+	import { effectiveLock, isValidIdentifier } from '#lib/crdt/graphDoc.ts';
+	import { drag, draggable, dropTarget, DropHint, type DragSource, type DropTargetOptions, type Outcome, type Point } from '#lib/drag/index.ts';
+	import MidiLearn from '#lib/inspector/MidiLearn.svelte';
+	import { midiLearn } from '#lib/stores/midiLearn.svelte.ts';
+	import ExprEditor from '#lib/inspector/expr/ExprEditor.svelte';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import { controlDescriptor, literalOf } from '#lib/machine/attributes.ts';
 	import {
 		Chip,
 		EmptyState,
@@ -29,10 +29,10 @@
 		MODE_ATTRS,
 		TextInput,
 		isTextEditingTarget
-	} from '$lib/ui';
-	import type { Control, Literal } from '$lib/api/generated';
-	import { CONTROL_COLUMNS, CONTROL_KINDS } from '$lib/api/vocab';
-	import { variableForm, variableImage, variableValue, watchVariables } from '$lib/stores/variableValues.svelte';
+	} from '#lib/ui/index.ts';
+	import type { Control, Literal } from '#lib/api/generated.ts';
+	import { CONTROL_COLUMNS, CONTROL_KINDS } from '#lib/api/vocab.ts';
+	import { variableForm, variableImage, variableValue, watchVariables } from '#lib/stores/variableValues.svelte.ts';
 	import { KIND, bornValue, cellAt, kindFits, minRows, movedBy, resizedBy, sameCell, type Cell, type Kind, type Units } from './controlLayout';
 	import ControlWidget from './ControlWidget.svelte';
 	import InstanceBar from './InstanceBar.svelte';

@@ -1,6 +1,6 @@
 /** The window's doc: the builtin the cursor sits in with the argument at the cursor marked, or the
  *  scope's own line. Plain DOM, mounted by `window.ts`; the classes are themed in `theme.ts`. */
-import type { ExprArgInfo, ExprBuiltinInfo } from '$lib/api/vocab';
+import type { ExprArgInfo, ExprBuiltinInfo } from '#lib/api/vocab.ts';
 
 /** An element of `tag` wearing `cls`, holding `text` when given. */
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {

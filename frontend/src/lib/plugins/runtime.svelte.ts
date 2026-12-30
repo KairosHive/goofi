@@ -1,7 +1,7 @@
 /** Load plugin frontends while the workspace is available. */
 import { registerPanel } from 'panelty';
-import { getControl } from '$lib/api/control';
-import { notify } from '$lib/stores/notify.svelte';
+import { getControl } from '#lib/api/control.ts';
+import { notify } from '#lib/stores/notify.svelte.ts';
 import PluginPanel from './PluginPanel.svelte';
 import type { Component } from 'svelte';
 import type { PanelProps } from 'panelty';

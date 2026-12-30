@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ParamDescriptor } from '$lib/api/types';
+import type { ParamDescriptor } from '#lib/api/types.ts';
 import {
 	admits,
 	shown,
@@ -10,7 +10,7 @@ import {
 	type Filters,
 	type NonDefault
 } from './paramFilters';
-import { floatParam, stringParam } from '$lib/test/param';
+import { floatParam, stringParam } from '#lib/test/param.ts';
 
 const float = (value: number, dflt: number): ParamDescriptor => floatParam({ value, default: dflt });
 

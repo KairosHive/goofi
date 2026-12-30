@@ -11,15 +11,15 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.6",
-    "@sveltejs/kit": "^2.8.1",
+    "@sveltejs/adapter-static": "^4.0.2",
+    "@sveltejs/kit": "^3.7.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.0",
     "@types/node": "^26.2.0",
     "happy-dom": "^21.0.4",
-    "svelte": "^5.46.4",
-    "svelte-check": "^4.0.5",
+    "svelte": "^5.57.2",
+    "svelte-check": "^4.7.5",
     "typescript": "^6.0.3",
-    "vite": "^8.2.2",
+    "vite": "^8.4.0",
     "vitest": "^4.1.7"
   },
   "dependencies": {
@@ -38,5 +38,8 @@
     "@xyflow/svelte": "^1.0.0",
     "marked": "^18.0.5",
     "panelty": "0.1.4"
+  },
+  "imports": {
+    "#lib/*": "./src/lib/*"
   }
 }

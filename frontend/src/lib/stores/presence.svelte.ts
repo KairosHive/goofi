@@ -1,8 +1,8 @@
 /** Who else is in this patch, and where their pointers are: one `/presence` socket per tab. Pointers
  * are window fractions, so a peer's point lands in the same panel on any screen. */
 import { workspace } from 'panelty';
-import { wsUrl } from '$lib/api/wsUrl';
-import { lazy } from '$lib/lazy';
+import { wsUrl } from '#lib/api/wsUrl.ts';
+import { lazy } from '#lib/lazy.ts';
 
 export interface Peer {
 	id: number;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { imageProbe, lineProbe, trajectoryProbe } from './hover';
-import type { ArrayData } from '$lib/codec/decode';
+import type { ArrayData } from '#lib/codec/decode.ts';
 
 const axes = { logX: false, logY: false };
 const box = { w: 100, h: 100, tol: 10, pad: 0 };

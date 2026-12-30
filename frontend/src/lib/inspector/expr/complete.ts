@@ -6,7 +6,7 @@ import { globalCompletion, localCompletionSource, pythonLanguage } from '@codemi
 import { snippetCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete';
 import type { EditorState, Extension } from '@codemirror/state';
 import type { SyntaxNode } from '@lezer/common';
-import { EXPR_BUILTINS, EXPR_MATH, EXPR_MATH_CONSTANTS, STATE_FIELDS, type ExprArgInfo, type ExprBuiltinInfo } from '$lib/api/vocab';
+import { EXPR_BUILTINS, EXPR_MATH, EXPR_MATH_CONSTANTS, STATE_FIELDS, type ExprArgInfo, type ExprBuiltinInfo } from '#lib/api/vocab.ts';
 import type { CatalogueNode, ExprCatalogue } from './catalogue';
 
 /** What a member chain hangs off: `me`, `nd('name')` or `sm('name')`. */

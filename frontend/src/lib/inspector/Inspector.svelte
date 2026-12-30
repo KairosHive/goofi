@@ -8,23 +8,23 @@
 </script>
 
 <script lang="ts">
-	import { numValue, type ParamDescriptor, type ParamMode, type SourcePatch } from '$lib/api/types';
-	import { getControl, type NodeInstanceInfo } from '$lib/api/control';
-	import { graph, paramLive } from '$lib/stores/graph.svelte';
-	import { ui } from '$lib/stores/ui.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
-	import { isValidName } from '$lib/crdt/graphDoc';
-	import { formatName } from '$lib/editor/categoryColor';
-	import { bareName, engineOf } from '$lib/editor/typeId';
-	import { nodeHealth } from '$lib/editor/nodeHealth';
-	import type { DragSource } from '$lib/drag';
+	import { numValue, type ParamDescriptor, type ParamMode, type SourcePatch } from '#lib/api/types.ts';
+	import { getControl, type NodeInstanceInfo } from '#lib/api/control.ts';
+	import { graph, paramLive } from '#lib/stores/graph.svelte.ts';
+	import { ui } from '#lib/stores/ui.svelte.ts';
+	import { notify } from '#lib/stores/notify.svelte.ts';
+	import { isValidName } from '#lib/crdt/graphDoc.ts';
+	import { formatName } from '#lib/editor/categoryColor.ts';
+	import { bareName, engineOf } from '#lib/editor/typeId.ts';
+	import { nodeHealth } from '#lib/editor/nodeHealth.ts';
+	import type { DragSource } from '#lib/drag/index.ts';
 	import ParamField from './ParamField.svelte';
 	import ColormapField from './ColormapField.svelte';
 	import type { Stop } from './colormap';
 	import IdentityBar from './IdentityBar.svelte';
 	import RenameField from './RenameField.svelte';
 	import { modeSegments } from './paramSeed';
-	import MetadataPanel from '$lib/editor/MetadataPanel.svelte';
+	import MetadataPanel from '#lib/editor/MetadataPanel.svelte';
 	import { matchParams, type ParamHit } from './paramSearch';
 	import {
 		admits,
@@ -50,7 +50,7 @@
 		MODE_ATTRS,
 		ScrollArea,
 		Segmented
-	} from '$lib/ui';
+	} from '#lib/ui/index.ts';
 
 	let { node, onClose }: {
 		node: NodeInstanceInfo | null;

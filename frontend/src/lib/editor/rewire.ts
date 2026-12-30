@@ -1,7 +1,7 @@
 /** The cable gestures as arithmetic on links: what a drop onto a cable, a swap or an unplug
  *  removes and adds. Pure, so the canvas only reads a plan and runs it. */
-import type { LinkInfo, NodeTypeInfo } from '$lib/api/control';
-import { feeds, type SlotDtype } from '$lib/api/vocab';
+import type { LinkInfo, NodeTypeInfo } from '#lib/api/control.ts';
+import { feeds, type SlotDtype } from '#lib/api/vocab.ts';
 
 /** One end of a cable: a slot of a node, and the kind it carries. */
 export interface End {

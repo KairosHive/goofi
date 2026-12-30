@@ -1,6 +1,6 @@
 /** One live xterm `Terminal` and `/term` socket per harness instance, both kept OUTSIDE the panel
  * so a close and re-open loses nothing. `TerminalLike` narrows xterm to the calls this drives. */
-import { wsUrl } from '$lib/api/wsUrl';
+import { wsUrl } from '#lib/api/wsUrl.ts';
 
 export interface TerminalLike {
 	open(el: HTMLElement): void;

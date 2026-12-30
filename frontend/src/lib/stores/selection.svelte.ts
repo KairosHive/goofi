@@ -1,10 +1,10 @@
 /** Graph selection, keyed per editor panel; a selection is replaced, never mutated in place. */
 import { graph } from './graph.svelte';
-import type { NodeInstanceInfo } from '$lib/api/control';
-import { sameKeys } from '$lib/editor/slotProximity';
+import type { NodeInstanceInfo } from '#lib/api/control.ts';
+import { sameKeys } from '#lib/editor/slotProximity.ts';
 import type { MenuItem } from 'panelty';
-import { copyText } from '$lib/clipboard';
-import { lazy } from '$lib/lazy';
+import { copyText } from '#lib/clipboard.ts';
+import { lazy } from '#lib/lazy.ts';
 
 /** What a param may take as its source: a control element, or one node's output slot. */
 export type ReferencePick = { variable: string } | { node: string; slot: string };

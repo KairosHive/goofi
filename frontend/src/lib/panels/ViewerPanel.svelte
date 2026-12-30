@@ -2,17 +2,17 @@
      viewer instance; the data stream is still shared (one WS per node+slot). -->
 <script lang="ts">
 	import type { PanelProps } from 'panelty';
-	import type { NodeInstanceInfo } from '$lib/api/control';
+	import type { NodeInstanceInfo } from '#lib/api/control.ts';
 	import NodeLinkedPanel from './NodeLinkedPanel.svelte';
-	import ViewerFeed from '$lib/viewers/ViewerFeed.svelte';
-	import ViewerControls from '$lib/viewers/ViewerControls.svelte';
-	import { viewBinding, type ViewBinding } from '$lib/viewers/viewBinding';
-	import type { SlotView } from '$lib/viewers/inlineView';
+	import ViewerFeed from '#lib/viewers/ViewerFeed.svelte';
+	import ViewerControls from '#lib/viewers/ViewerControls.svelte';
+	import { viewBinding, type ViewBinding } from '#lib/viewers/viewBinding.ts';
+	import type { SlotView } from '#lib/viewers/inlineView.ts';
 	import { asStateObject } from 'panelty';
 	import { workspace } from 'panelty';
-	import { Select } from '$lib/ui';
-	import type { SurfaceHandle } from '$lib/api/drawings';
-	import { mountSurface, provideAnchor, provideSurface } from '$lib/viewers/plotHost';
+	import { Select } from '#lib/ui/index.ts';
+	import type { SurfaceHandle } from '#lib/api/drawings.ts';
+	import { mountSurface, provideAnchor, provideSurface } from '#lib/viewers/plotHost.ts';
 
 	let props: PanelProps = $props();
 	const ws = workspace();

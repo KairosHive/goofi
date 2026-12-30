@@ -1,4 +1,4 @@
-/** The soft keyboard's overlap of the layout viewport, published as `--kb-inset` so `$lib/ui`
+/** The soft keyboard's overlap of the layout viewport, published as `--kb-inset` so `#lib/ui/index.ts`
  * primitives can read it without importing a store. */
 
 /** Keep `--kb-inset` current; returns the listener removal. */

@@ -1,8 +1,8 @@
 /* The timeline's arithmetic: what the panel draws its tracks by, apart from the drawing. */
-import type { Curve, Key, Note, Track } from '$lib/api/generated';
-import { NOTE_NAMES, SCALES } from '$lib/api/vocab';
-import { curveAt } from '$lib/ui/curve';
-import { clamp, fixed } from '$lib/ui/math';
+import type { Curve, Key, Note, Track } from '#lib/api/generated.ts';
+import { NOTE_NAMES, SCALES } from '#lib/api/vocab.ts';
+import { curveAt } from '#lib/ui/curve.ts';
+import { clamp, fixed } from '#lib/ui/math.ts';
 
 /** How a panel draws a note track's keyboard, its own and no part of the track: the pitches from
  * its lowest to its highest, the scale and the root it marks and a note lands on, and the grid a
