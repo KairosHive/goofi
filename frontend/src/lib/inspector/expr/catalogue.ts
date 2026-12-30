@@ -1,10 +1,10 @@
 /** What the expression completion source knows about the patch: node names, output slots,
  *  variables, and the state machines' playheads and states. */
-import { ME_FIELDS, PLAYHEAD_FIELDS } from '$lib/api/vocab';
-import { graph, type GraphStore } from '$lib/stores/graph.svelte';
-import type { VariableView } from '$lib/crdt/graphDoc';
-import { engineOf } from '$lib/editor/typeId';
-import { formOf, variableFrame, type Form } from '$lib/stores/variableValues.svelte';
+import { ME_FIELDS, PLAYHEAD_FIELDS } from '#lib/api/vocab.ts';
+import { graph, type GraphStore } from '#lib/stores/graph.svelte.ts';
+import type { VariableView } from '#lib/crdt/graphDoc.ts';
+import { engineOf } from '#lib/editor/typeId.ts';
+import { formOf, variableFrame, type Form } from '#lib/stores/variableValues.svelte.ts';
 
 export interface CatalogueSlot {
 	name: string;

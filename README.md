@@ -57,7 +57,7 @@ Open the printed URL (the default is <http://127.0.0.1:8000>). To start with an 
 cargo run -- --load examples/psd-topomap.gfi
 ```
 
-The [documentation](https://goofi.kairos-hive.org/docs/) has the full install guide.
+The [documentation](https://goofi.kairos-hive.org/docs/install/) has the full install guide.
 
 ## Examples
 

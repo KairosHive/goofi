@@ -1,12 +1,12 @@
 /** What crosses between the main thread and `dataWorker.ts`, both ways, and how a head is made. */
-import type { ArrayData, DataFrame, DataType } from '$lib/codec/decode';
-import type { ViewSpec } from '$lib/viewers/module';
-import { summaryOf, type ViewSummary } from '$lib/viewers/viewMeta';
-import type { DrawBox, DrawnState } from '$lib/viewers/drawing';
-import type { Hover, ProbeBox } from '$lib/viewers/hover';
-import type { ViewerKind } from '$lib/viewers/registry';
-import type { SettingsMap } from '$lib/viewers/module';
-import type { View } from '$lib/plotluck';
+import type { ArrayData, DataFrame, DataType } from '#lib/codec/decode.ts';
+import type { ViewSpec } from '#lib/viewers/module.ts';
+import { summaryOf, type ViewSummary } from '#lib/viewers/viewMeta.ts';
+import type { DrawBox, DrawnState } from '#lib/viewers/drawing.ts';
+import type { Hover, ProbeBox } from '#lib/viewers/hover.ts';
+import type { ViewerKind } from '#lib/viewers/registry.ts';
+import type { SettingsMap } from '#lib/viewers/module.ts';
+import type { View } from '#lib/plotluck/index.ts';
 
 /** What every frame says about itself, for a thread that does not hold the frame. */
 export interface FrameHead {

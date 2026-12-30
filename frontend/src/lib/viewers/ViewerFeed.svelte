@@ -1,14 +1,14 @@
 <!-- The viewer body: a lazily-subscribed Data frame, drawn in the worker on the host's plot
      surface for every array kind and by a component here for the text kinds. Padding is the caller's. -->
 <script lang="ts">
-	import { bindViewer } from '$lib/api/frames';
-	import { createDrawing, type DrawingHandle } from '$lib/api/drawings';
-	import { isStringFrame, type DataFrame } from '$lib/codec/decode';
+	import { bindViewer } from '#lib/api/frames.ts';
+	import { createDrawing, type DrawingHandle } from '#lib/api/drawings.ts';
+	import { isStringFrame, type DataFrame } from '#lib/codec/decode.ts';
 	import StringViewer from './StringViewer.svelte';
 	import TableViewer from './TableViewer.svelte';
 	import HighDimFallback from './HighDimFallback.svelte';
 	import type { ViewBinding } from './viewBinding';
-	import { EmptyState } from '$lib/ui';
+	import { EmptyState } from '#lib/ui/index.ts';
 	import { untrack } from 'svelte';
 	import { offsetIn, useAnchor, useSurface } from './plotHost';
 	import type { DrawnState } from './drawing';

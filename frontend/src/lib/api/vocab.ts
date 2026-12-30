@@ -4,7 +4,7 @@
 // a word stays client-side — which component renders a panel type (`panels/register.ts`),
 // and whether a particular array draws (`viewers/registry.ts`). Regenerate by running
 // `cargo test -p goofi-tests contracts::`, which rewrites this file when it drifts.
-import type { IconName } from '$lib/ui';
+import type { IconName } from '#lib/ui/index.ts';
 import type { ControlKind } from './generated';
 
 export type PanelTypeId =

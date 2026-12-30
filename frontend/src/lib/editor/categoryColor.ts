@@ -1,4 +1,4 @@
-import { DEFAULT_KIND } from '$lib/api/vocab';
+import { DEFAULT_KIND } from '#lib/api/vocab.ts';
 
 /** Map a goofi DataType (ARRAY/STRING/TABLE/…) to a CSS color variable. */
 export function dtypeColor(dtype: string | undefined | null): string {

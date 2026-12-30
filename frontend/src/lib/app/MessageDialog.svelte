@@ -1,8 +1,8 @@
 <!-- MessageDialog — the app's general dialog: the title, the text and the buttons a caller set as
      `notify().dialog`. A button closes the dialog, then runs its own callback. -->
 <script lang="ts">
-	import { notify, type DialogButton } from '$lib/stores/notify.svelte';
-	import { Button, ConfirmDialog } from '$lib/ui';
+	import { notify, type DialogButton } from '#lib/stores/notify.svelte.ts';
+	import { Button, ConfirmDialog } from '#lib/ui/index.ts';
 
 	const n = notify();
 

@@ -4,11 +4,11 @@
      finger that stays put, and a row leaves on the click, so a repeat never asks twice. -->
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { getControl, type Recovery } from '$lib/api/control';
-	import { patchName } from '$lib/api/patchFile';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { notify } from '$lib/stores/notify.svelte';
-	import { Button, ConfirmDialog, Icon, IconButton } from '$lib/ui';
+	import { getControl, type Recovery } from '#lib/api/control.ts';
+	import { patchName } from '#lib/api/patchFile.ts';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { notify } from '#lib/stores/notify.svelte.ts';
+	import { Button, ConfirmDialog, Icon, IconButton } from '#lib/ui/index.ts';
 
 	const g = graph();
 	const ctl = getControl();

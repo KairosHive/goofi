@@ -1,4 +1,4 @@
-<!-- /dev/ui — a gallery of every `$lib/ui` primitive; the e2e integrity sweep reads the page. -->
+<!-- /dev/ui — a gallery of every `#lib/ui/index.ts` primitive; the e2e integrity sweep reads the page. -->
 <script lang="ts">
 	import {
 		Button,
@@ -35,7 +35,7 @@
 		type BadgeTone,
 		type StatusTone,
 		type Choice
-	} from '$lib/ui';
+	} from '#lib/ui/index.ts';
 
 	const choices: Choice[] = [
 		{ id: 'wave', label: 'Waveform', icon: 'activity', choose: () => {} },

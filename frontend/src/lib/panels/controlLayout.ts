@@ -1,10 +1,10 @@
 /** The control panel's geometry in GRID units, never pixels: the panel's width sets a unit.
- * The drag law that turns a widget lives with the widget, in `$lib/ui/knob`. */
+ * The drag law that turns a widget lives with the widget, in `#lib/ui/knob.ts`. */
 
-import { CONTROL_KINDS, type ControlKindInfo } from '$lib/api/vocab';
-import type { ControlKind, Literal } from '$lib/api/generated';
-import type { Form } from '$lib/stores/variableValues.svelte';
-import { ENVELOPE_BORN } from '$lib/ui/envelope';
+import { CONTROL_KINDS, type ControlKindInfo } from '#lib/api/vocab.ts';
+import type { ControlKind, Literal } from '#lib/api/generated.ts';
+import type { Form } from '#lib/stores/variableValues.svelte.ts';
+import { ENVELOPE_BORN } from '#lib/ui/envelope.ts';
 
 export type Kind = ControlKind;
 /** Each widget kind's value type and the box it is born in, by id. */

@@ -1,3 +1,5 @@
+import adapter from '@sveltejs/adapter-static';
+import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
 
@@ -6,7 +8,12 @@ const BRIDGE = process.env.GOOFI_BRIDGE ?? 'http://127.0.0.1:8000';
 const ROUTES = ['/control', '/params', '/presence', '/audio', '/data', '/patch.gfi', '/exec', '/plugins', '/term'];
 
 export default defineConfig({
-	plugins: [sveltekit()],
+	plugins: [
+		sveltekit({
+			preprocess: vitePreprocess(),
+			adapter: adapter({ fallback: 'index.html', strict: false })
+		})
+	],
 	// panelty ships TypeScript source, which the dependency optimizer cannot compile.
 	optimizeDeps: { exclude: ['panelty'] },
 	server: {

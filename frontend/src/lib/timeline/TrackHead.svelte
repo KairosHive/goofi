@@ -1,7 +1,7 @@
 <!-- What a track says about itself, beside its lane: its name and the button to its menu, then its
      settings in named sections that fold. -->
 <script lang="ts" module>
-	import { NOTE_NAMES, SCALES } from '$lib/api/vocab';
+	import { NOTE_NAMES, SCALES } from '#lib/api/vocab.ts';
 
 	/** A MIDI input port the host lists, and the variable group it is read as. */
 	export interface Port {
@@ -15,11 +15,11 @@
 </script>
 
 <script lang="ts">
-	import type { Track } from '$lib/api/generated';
-	import { isValidIdentifier } from '$lib/crdt/graphDoc';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import { numberDescriptor } from '$lib/machine/attributes';
-	import { Disclosure, Field, FieldGrid, Icon, IconButton, NumberInput, RefreshSelect, Select, TextInput } from '$lib/ui';
+	import type { Track } from '#lib/api/generated.ts';
+	import { isValidIdentifier } from '#lib/crdt/graphDoc.ts';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import { numberDescriptor } from '#lib/machine/attributes.ts';
+	import { Disclosure, Field, FieldGrid, Icon, IconButton, NumberInput, RefreshSelect, Select, TextInput } from '#lib/ui/index.ts';
 	import { GRIDS, type Keyboard } from './model';
 
 	let {

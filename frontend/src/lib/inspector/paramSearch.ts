@@ -1,5 +1,5 @@
-import type { ParamDescriptor } from '$lib/api/types';
-import type { NodeInstanceInfo } from '$lib/api/control';
+import type { ParamDescriptor } from '#lib/api/types.ts';
+import type { NodeInstanceInfo } from '#lib/api/control.ts';
 
 export type ParamHit = { group: string; name: string; descriptor: ParamDescriptor };
 

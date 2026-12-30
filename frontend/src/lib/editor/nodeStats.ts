@@ -1,5 +1,5 @@
 /** Pure formatting of a node's execution telemetry. */
-import type { NodeStats } from '$lib/api/control';
+import type { NodeStats } from '#lib/api/control.ts';
 
 /** Tick cadence, e.g. `12.4` / `1000`. */
 function fmtRate(ups: number): string {

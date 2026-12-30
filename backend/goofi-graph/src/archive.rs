@@ -241,7 +241,8 @@ pub fn read_gfi(archive: &Path, dest: &Path) -> Result<(), String> {
 
     // Scratch sits beside `dest` (suffix appended, not substituted) so the move below is a same-fs rename.
     let scratch = PathBuf::from({ let mut s = dest.as_os_str().to_owned(); s.push(".unpack"); s });
-    if let Some(clash) = case_clash(zip.file_names()) {
+    let names: Vec<_> = zip.file_names().collect::<Result<_, _>>().map_err(|e| named(e.to_string()))?;
+    if let Some(clash) = case_clash(names.iter().map(|name| name.as_ref())) {
         return Err(named(clash));
     }
     let _ = fs::remove_dir_all(&scratch);

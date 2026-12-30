@@ -1,4 +1,4 @@
-import type { ArrayData } from '$lib/codec/decode';
+import type { ArrayData } from '#lib/codec/decode.ts';
 import { reportedDtype, sampleRange, toUnit } from './depth';
 
 export interface ViewSummary {

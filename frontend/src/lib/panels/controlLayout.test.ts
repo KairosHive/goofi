@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { cellAt, movedBy, resizedBy, sameCell, snap, type Cell } from './controlLayout';
-import { turnedBy } from '$lib/ui/knob';
+import { turnedBy } from '#lib/ui/knob.ts';
 
 /* The control panel's decisions, driven the way the component drives them. The component cannot
  * mount in vitest, so everything that DECIDES lives here and everything that draws lives there. */

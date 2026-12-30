@@ -1,7 +1,7 @@
 <!-- PresenceOverlay — the other browsers' pointers on this tab, over the whole window. It takes no
      pointer events and dirties nothing: a peer's point is where they are, not a thing in the patch. -->
 <script lang="ts">
-	import { presence } from '$lib/stores/presence.svelte';
+	import { presence } from '#lib/stores/presence.svelte.ts';
 
 	const p = presence();
 </script>

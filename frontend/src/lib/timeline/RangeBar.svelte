@@ -8,7 +8,7 @@
      axis. -->
 <script lang="ts">
 	import { beginDrag } from 'panelty';
-	import { clamp } from '$lib/ui';
+	import { clamp } from '#lib/ui/index.ts';
 	import { NARROWEST_VIEW, barPlace, barPoint } from './model';
 
 	let {

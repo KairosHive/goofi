@@ -4,10 +4,10 @@
 	import { slotView, isSlotExpanded } from './inlineView';
 	import { drawsOnSurface } from './registry';
 	import { viewBinding } from './viewBinding';
-	import { graph } from '$lib/stores/graph.svelte';
-	import { dtypeColor } from '$lib/editor/categoryColor';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import { dtypeColor } from '#lib/editor/categoryColor.ts';
 	import { useViewport } from '@xyflow/svelte';
-	import type { NodeInstanceInfo } from '$lib/api/control';
+	import type { NodeInstanceInfo } from '#lib/api/control.ts';
 
 	// `label` overrides the displayed slot name for a sub-patch portal; the handle id stays `slot`.
 	type Props = { node: NodeInstanceInfo; slot: string; dtype: string; label?: string };

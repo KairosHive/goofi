@@ -4,15 +4,15 @@
      across them. Its transitions have their own forms under these; the
      attributes are the score's rows, the playheads its list. The pointer on it lights the state. -->
 <script lang="ts">
-	import type { Decision } from '$lib/api/generated';
-	import type { MachineView } from '$lib/crdt/graphDoc';
-	import { isValidIdentifier } from '$lib/crdt/graphDoc';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import RenameField from '$lib/inspector/RenameField.svelte';
-	import { graph, type MachineOp } from '$lib/stores/graph.svelte';
-	import { watchVariables } from '$lib/stores/variableValues.svelte';
-	import ExprEditor from '$lib/inspector/expr/ExprEditor.svelte';
-	import { Badge, Button, Field, FieldGrid, Icon, IconButton, Segmented } from '$lib/ui';
+	import type { Decision } from '#lib/api/generated.ts';
+	import type { MachineView } from '#lib/crdt/graphDoc.ts';
+	import { isValidIdentifier } from '#lib/crdt/graphDoc.ts';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import RenameField from '#lib/inspector/RenameField.svelte';
+	import { graph, type MachineOp } from '#lib/stores/graph.svelte.ts';
+	import { watchVariables } from '#lib/stores/variableValues.svelte.ts';
+	import ExprEditor from '#lib/inspector/expr/ExprEditor.svelte';
+	import { Badge, Button, Field, FieldGrid, Icon, IconButton, Segmented } from '#lib/ui/index.ts';
 	import { numberDescriptor } from './attributes';
 	import { machineHover } from './hover.svelte';
 	import { DECISIONS, machineOp, moveShare, outgoing, playheadVariable, removeStates, shares, stateOf } from './model';

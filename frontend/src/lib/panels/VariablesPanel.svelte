@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { PanelProps } from 'panelty';
-	import { graph } from '$lib/stores/graph.svelte';
-	import type { Literal } from '$lib/api/generated';
-	import { effectiveLock, groupedVariables, isValidIdentifier, type VariableView } from '$lib/crdt/graphDoc';
-	import { variableForm, variableValue, watchVariables, type Form } from '$lib/stores/variableValues.svelte';
-	import { Button, Icon, IconButton, MODE_ATTRS, NumberInput, ScrollArea, Select, TextInput, focusSelect } from '$lib/ui';
-	import { draggable, type DragSource } from '$lib/drag';
+	import { graph } from '#lib/stores/graph.svelte.ts';
+	import type { Literal } from '#lib/api/generated.ts';
+	import { effectiveLock, groupedVariables, isValidIdentifier, type VariableView } from '#lib/crdt/graphDoc.ts';
+	import { variableForm, variableValue, watchVariables, type Form } from '#lib/stores/variableValues.svelte.ts';
+	import { Button, Icon, IconButton, MODE_ATTRS, NumberInput, ScrollArea, Select, TextInput, focusSelect } from '#lib/ui/index.ts';
+	import { draggable, type DragSource } from '#lib/drag/index.ts';
 
 	let {}: PanelProps = $props();
 	const g = graph();

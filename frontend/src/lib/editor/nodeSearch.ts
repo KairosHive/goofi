@@ -1,5 +1,5 @@
 /** The add-node menu's facets, and the ranking of its search on the bare name. */
-import type { NodeTypeInfo } from '$lib/api/control';
+import type { NodeTypeInfo } from '#lib/api/control.ts';
 import { bareName, engineOf } from './typeId';
 import { nodeTypeSource } from './nodeTypeSource';
 

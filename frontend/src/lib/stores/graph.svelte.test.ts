@@ -1,16 +1,16 @@
 /** The graph store as a replica: what it draws comes from the document and the manager's events. */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { flushSync } from 'svelte';
-import { SCOPE_TYPE, BOUNDARY_SLOT, boundaryType } from '$lib/api/vocab';
-import { ROOT_ID } from '$lib/editor/subpatchScene';
-import type { NodeTypeDecl } from '$lib/api/control';
-import { slotView, isSlotExpanded } from '$lib/viewers/inlineView';
-import { liveCatalogue, machineCatalogue } from '$lib/inspector/expr/catalogue';
-import { fragmentOf, stateOf } from '$lib/machine/model';
-import { FakeControl } from '$lib/test/fakeControl';
-import { seed, type DocSeed } from '$lib/test/docSeed';
-import { arrayType, boot, snapshot } from '$lib/test/store';
-import { floatParam, pulseParam } from '$lib/test/param';
+import { SCOPE_TYPE, BOUNDARY_SLOT, boundaryType } from '#lib/api/vocab.ts';
+import { ROOT_ID } from '#lib/editor/subpatchScene.ts';
+import type { NodeTypeDecl } from '#lib/api/control.ts';
+import { slotView, isSlotExpanded } from '#lib/viewers/inlineView.ts';
+import { liveCatalogue, machineCatalogue } from '#lib/inspector/expr/catalogue.ts';
+import { fragmentOf, stateOf } from '#lib/machine/model.ts';
+import { FakeControl } from '#lib/test/fakeControl.ts';
+import { seed, type DocSeed } from '#lib/test/docSeed.ts';
+import { arrayType, boot, snapshot } from '#lib/test/store.ts';
+import { floatParam, pulseParam } from '#lib/test/param.ts';
 import { GraphStore } from './graph.svelte';
 import { history } from './history.svelte';
 

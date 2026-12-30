@@ -1,11 +1,11 @@
 <!-- An attribute of the machine, for every state: its name, kind, range or options, default, the
      curve it eases by on a transition, and its removal. Opened from its row's head in the score. -->
 <script lang="ts">
-	import type { Attribute } from '$lib/api/generated';
-	import { isValidIdentifier } from '$lib/crdt/graphDoc';
-	import ParamField from '$lib/inspector/ParamField.svelte';
-	import type { MachineOp } from '$lib/stores/graph.svelte';
-	import { Button, CurvePicker, Field, FieldGrid, NumberInput, Select, TextInput, Toggle } from '$lib/ui';
+	import type { Attribute } from '#lib/api/generated.ts';
+	import { isValidIdentifier } from '#lib/crdt/graphDoc.ts';
+	import ParamField from '#lib/inspector/ParamField.svelte';
+	import type { MachineOp } from '#lib/stores/graph.svelte.ts';
+	import { Button, CurvePicker, Field, FieldGrid, NumberInput, Select, TextInput, Toggle } from '#lib/ui/index.ts';
 	import { FACES, descriptorFor, faceOf, literalOf, type Face } from './attributes';
 	import { machineOp } from './model';
 

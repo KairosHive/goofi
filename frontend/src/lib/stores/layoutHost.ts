@@ -1,9 +1,9 @@
 /** goofi's `LayoutHost` — the one place a layout gesture becomes a manager op plus its undo step. */
 import type { Direction, LayoutHost, TabRef } from 'panelty';
 import { history } from './history.svelte';
-import { getControl, type Control, type Step } from '$lib/api/control';
-import type { OpName } from '$lib/api/ops';
-import { lazy } from '$lib/lazy';
+import { getControl, type Control, type Step } from '#lib/api/control.ts';
+import type { OpName } from '#lib/api/ops.ts';
+import { lazy } from '#lib/lazy.ts';
 
 /** What a placement answers: the entry it placed, and the tab it landed on. */
 interface Placed {

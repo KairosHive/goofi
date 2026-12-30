@@ -1,4 +1,4 @@
-import { lazy } from '$lib/lazy';
+import { lazy } from '#lib/lazy.ts';
 
 /** What a rejection says: its message, or the value itself. */
 export function errorText(e: unknown): string {

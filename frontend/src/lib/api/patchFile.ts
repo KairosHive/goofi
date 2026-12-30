@@ -1,6 +1,6 @@
 /** `/patch.gfi` — the patch as a file the BROWSER carries, reaching locations a containerised
  * backend cannot. A copy out and a copy in, never touching `savePath`. */
-import { errorText } from '$lib/stores/notify.svelte';
+import { errorText } from '#lib/stores/notify.svelte.ts';
 
 export const PATCH_FILE_URL = '/patch.gfi';
 

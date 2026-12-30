@@ -1,7 +1,7 @@
 /** Node geometry, mirroring the `--node-*` custom properties in `app.css` so the connector
  * overlay can place ports without measuring the DOM. Keep the two in step. */
-import type { NodeInstanceInfo } from '$lib/api/control';
-import { isSlotExpanded } from '$lib/viewers/inlineView';
+import type { NodeInstanceInfo } from '#lib/api/control.ts';
+import { isSlotExpanded } from '#lib/viewers/inlineView.ts';
 
 export const NODE = {
 	width: 233,

@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { harnesses, harnessLabel } from '$lib/stores/harness.svelte';
-	import { detachTermSession } from '$lib/stores/termSession';
+	import { harnesses, harnessLabel } from '#lib/stores/harness.svelte.ts';
+	import { detachTermSession } from '#lib/stores/termSession.ts';
 	import { workspace } from 'panelty';
-	import { Button, ConfirmDialog } from '$lib/ui';
+	import { Button, ConfirmDialog } from '#lib/ui/index.ts';
 
 	const hs = harnesses();
 	const ws = workspace();
