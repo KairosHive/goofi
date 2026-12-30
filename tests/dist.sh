@@ -18,7 +18,8 @@ case "$(uname -s)" in
     Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
     *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows from=file:///$(cygpath -am "$1") ;;
 esac
-trap 'chmod -R u+w "$home"; rm -rf "$home"' EXIT
+# The home goes at the end, or the gate says what stayed: a file that a process still holds.
+trap 'chmod -R u+w "$home" && rm -rf "$home" || { echo "dist: $home was not removed:"; find "$home" | head -20; exit 1; }' EXIT
 
 # Its places are named: the installer would else update a goofi that this machine's PATH holds.
 install() {
