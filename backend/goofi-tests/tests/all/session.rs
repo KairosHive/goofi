@@ -95,6 +95,8 @@ fn a_patch_is_built_saved_and_opened_somewhere_else_unchanged() {
     assert_eq!(g.call("session status", j!({}))["dirty"], false, "a saved patch is clean");
 
     // Opened in an instance that has already held other nodes — a fresh one renumbers to the saved uids.
+    // The first one has let the patch go: opened beside it, the patch would be a copy, unsaved.
+    drop(g);
     let other = Goofi::new();
     for _ in 0..5 {
         other.add("LFO");
@@ -149,7 +151,8 @@ fn only_a_file_gives_a_patch_a_home_a_refused_load_changes_nothing_and_a_broken_
     assert_eq!(save_path(&g).as_deref(), Some(spelled(&path).as_str()));
     // Readable only through `read_gfi` — a bare-YAML write would leave it "not a zip archive".
     let dest = dir.path().join("unpacked");
-    let manifest = goofi_graph::archive::read_gfi(&path, &dest).unwrap();
+    goofi_graph::archive::read_gfi(&path, &dest).unwrap();
+    let manifest = goofi_graph::archive::manifest(&path).unwrap();
     assert!(manifest.contains("LFO"), "the manifest is the serialized patch: {manifest}");
     assert!(dest.is_dir(), "the workspace tree rides along, empty or not");
 
@@ -266,20 +269,112 @@ fn the_file_browser_answers_a_path_the_way_save_and_load_take_it() {
                format!("{here}/also-missing"));
 }
 
-/// The autosave beside the mount, once it exists: the recovery's nonce directory.
+/// The autosave beside the mount, once it exists: the patch's id directory.
 fn autosave_dir(g: &Goofi) -> std::path::PathBuf {
     g.state.mount().parent().unwrap().to_path_buf()
 }
 
-/// A copy of `dir` as a session nobody holds left it: what a crash leaves, minted for a test that
-/// cannot let go of its own session's lock. Answers the nonce directory, and where the next boot
-/// moves it to for safekeeping, both as goofi spells them.
-fn crashed_copy(dir: &std::path::Path) -> (String, String) {
+/// A workspace directory under a fresh name that a session nobody holds left: what a crash leaves,
+/// minted for a test that cannot let go of its own session's lock. Answers the dead session's id
+/// and the directory.
+fn left_by_a_dead_session() -> (String, std::path::PathBuf) {
     let id = goofi_supervisor::session::fresh_id().unwrap();
-    let dead = goofi_supervisor::session::workspace_dir(&id).join(dir.file_name().unwrap());
+    let dir = goofi_supervisor::session::workspaces_base().join(goofi_supervisor::session::nonce_hex(16).unwrap());
+    goofi_supervisor::session::hold_workspace(&dir, &id).unwrap();
+    (id, dir)
+}
+
+/// A copy of `dir` as a dead session left it. Answers the copy, and where the next boot moves it
+/// to for safekeeping, both as goofi spells them.
+fn crashed_copy(dir: &std::path::Path) -> (String, String) {
+    let (id, dead) = left_by_a_dead_session();
     goofi_graph::archive::copy_tree(dir, &dead).unwrap();
-    let kept = goofi_supervisor::layout::recovery().join(&id).join(dir.file_name().unwrap());
+    goofi_supervisor::session::hold_workspace(&dead, &id).unwrap();
+    let kept = goofi_supervisor::layout::recovery().join(&id).join(dead.file_name().unwrap());
     (goofi_core::path::to_slash(&dead), goofi_core::path::to_slash(&kept))
+}
+
+/// The patch id the manifest of `g` carries.
+fn patch_id(g: &Goofi) -> String {
+    let yaml = g.call("session manifest", j!({}))["yaml"].as_str().unwrap().to_string();
+    serde_yaml_ng::from_str::<Value>(&yaml).unwrap()["id"].as_str().expect("the manifest carries an id").to_string()
+}
+
+#[test]
+fn a_patch_opens_in_the_directory_of_its_id_and_one_that_is_held_opens_in_a_new_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, copy) = (tmp.path().join("home.gfi"), tmp.path().join("copy.gfi"));
+    // A load of the file, and how many warnings it answers.
+    let load = |g: &Goofi, path: &std::path::Path| {
+        g.call("session load", j!({ "path": path.to_string_lossy() }))["warnings"].as_array().unwrap().len()
+    };
+
+    let g = Goofi::new();
+    g.add("LFO");
+    let (mount, id) = (g.state.mount(), patch_id(&g));
+    assert_eq!(mount.parent().unwrap().file_name().unwrap().to_string_lossy(), id, "the directory is named by the id");
+    std::fs::write(mount.join("notes.md"), b"saved").unwrap();
+    g.call("session save", j!({ "path": home.to_string_lossy() }));
+    // A save-as keeps the id and the directory.
+    g.call("session save", j!({ "path": copy.to_string_lossy() }));
+    assert_eq!((g.state.mount(), patch_id(&g)), (mount.clone(), id.clone()));
+
+    // Opened again in the manager that holds it, the patch is what the file holds, under the
+    // same id and in the same directory.
+    g.add("LFO");
+    std::fs::write(mount.join("notes.md"), b"edited").unwrap();
+    std::fs::write(mount.join("scratch.txt"), b"never saved").unwrap();
+    assert_eq!(load(&g, &home), 0);
+    assert_eq!((g.state.mount(), patch_id(&g)), (mount.clone(), id.clone()));
+    assert_eq!(g.nodes().len(), 1, "the nodes of the file");
+    assert_eq!(std::fs::read(mount.join("notes.md")).unwrap(), b"saved", "the files of the file");
+    assert!(!mount.join("scratch.txt").exists(), "and none of the files it replaced");
+
+    // One that is refused leaves the open patch as it is, its files too.
+    std::fs::write(mount.join("scratch.txt"), b"work in progress").unwrap();
+    let before = g.doc();
+    let unknown = j!({ "version": 1, "goofi": "by hand", "id": id, "patch": {
+        "nodes": { "aaaaaaaaaaa1": { "type": "NoSuchNode", "name": "lost" } } } });
+    g.refuse("session load", j!({ "content": unknown.to_string() }));
+    assert_eq!((g.doc(), g.state.mount()), (before, mount.clone()));
+    assert_eq!(std::fs::read(mount.join("scratch.txt")).unwrap(), b"work in progress");
+
+    // Opened while the first manager holds it: a new id and a new directory. The load warns, and
+    // the patch is unsaved, as no file carries its id.
+    let other = Goofi::new();
+    let mut ev = other.events();
+    assert_eq!(load(&other, &home), 1);
+    assert_eq!(ev.next("graph_replaced")["unsaved_changes"], true);
+    let (moved_mount, moved) = (other.state.mount(), patch_id(&other));
+    assert_ne!(moved, id);
+    assert_eq!(moved_mount.parent().unwrap().file_name().unwrap().to_string_lossy(), moved);
+
+    // Released, the directory is the patch's again: the file and its copy both open there.
+    drop(g);
+    assert!(!mount.exists(), "the first manager let its directory go");
+    let again = Goofi::new();
+    assert_eq!(load(&again, &copy), 0);
+    assert_eq!((again.state.mount(), patch_id(&again)), (mount.clone(), id.clone()), "the same place as before");
+
+    // The new id reaches the file only with a save: then the file opens where the displaced patch was.
+    other.call("session save", j!({}));
+    drop(other);
+    assert_eq!(load(&again, &home), 0);
+    assert_eq!((again.state.mount(), patch_id(&again)), (moved_mount, moved));
+
+    // What a dead session left in the directory is no hold: it goes, and the patch opens there.
+    let (dead, _) = left_by_a_dead_session();
+    goofi_supervisor::session::hold_workspace(mount.parent().unwrap(), &dead).unwrap();
+    std::fs::create_dir(&mount).unwrap();
+    std::fs::write(mount.join("stale.txt"), b"left behind").unwrap();
+    assert_eq!(load(&again, &copy), 0);
+    assert_eq!(again.state.mount(), mount);
+    assert!(!mount.join("stale.txt").exists(), "nothing of the dead session's is in the patch");
+
+    // An id that is no minted id names no directory: the patch opens under a fresh one.
+    let forged = j!({ "version": 1, "goofi": "by hand", "id": "../../elsewhere", "patch": {} });
+    again.call("session load", j!({ "content": forged.to_string() }));
+    assert_eq!(patch_id(&again).len(), 32, "{}", patch_id(&again));
 }
 
 #[test]
@@ -326,7 +421,7 @@ fn unsaved_work_is_autosaved_beside_the_mount_and_a_crash_leaves_it_for_the_next
     let names: Vec<&str> = listed["recoveries"].as_array().unwrap().iter().map(|r| r["workspace"].as_str().unwrap()).collect();
     assert!(names.contains(&recover.as_str()) && names.contains(&discard.as_str()), "both offered: {listed}");
     assert!(!names.contains(&elsewhere.as_str()), "and not the other home's: {listed}");
-    std::fs::remove_dir_all(std::path::Path::new(&foreign).parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(&foreign).unwrap();
     let entry = listed["recoveries"].as_array().unwrap().iter().find(|r| r["workspace"] == recover).unwrap();
     assert_eq!(entry["home"], j!(spelled(&home)), "the home the save gave the patch");
     assert!(entry["at"].as_f64().unwrap() > 0.0, "when it was taken");
@@ -358,12 +453,12 @@ fn unsaved_work_is_autosaved_beside_the_mount_and_a_crash_leaves_it_for_the_next
 
     // The boot pass: a dead session's directory with no autosave held nothing and goes. A clean
     // shutdown leaves neither.
-    let husk = goofi_supervisor::session::workspace_dir(&goofi_supervisor::session::fresh_id().unwrap()).join("nonce");
+    let (_, husk) = left_by_a_dead_session();
     std::fs::create_dir_all(husk.join("workspace")).unwrap();
     std::fs::write(husk.join("workspace").join("AGENTS.md"), b"seeded").unwrap();
     let _booted = Goofi::new();
-    assert!(!husk.parent().unwrap().exists(), "a husk goes at boot, its session directory with it");
-    let nonce = autosave_dir(&g);
+    assert!(!husk.exists(), "a husk goes at boot");
+    let held = autosave_dir(&g);
     drop(g);
-    assert!(!nonce.exists(), "a clean shutdown releases the mount, autosave and all");
+    assert!(!held.exists(), "a clean shutdown releases the mount, autosave and all");
 }

@@ -38,7 +38,7 @@ op!(Load, "session load", 1, LoadArgs {
                    silent save overwrites; `/patch.gfi` passes false, because the file a browser \
                    upload came from lives on the user's machine and the staged copy this reads is \
                    deleted immediately.",
-    "{ok: true, warnings: string[]} — what the load dropped on the way in, if anything");
+    "{ok: true, warnings: string[]} — what the load dropped on the way in, if anything, and the notice of a patch that opened under a new id because a copy or a parent of it is open");
 
 op!(New, "session new", 0, NoArgs,
     "Replace the open patch with the empty one, losing unsaved work. The undo history is cleared, so this cannot be taken back.",
@@ -52,7 +52,7 @@ op!(Recover, "session recover", 1, RecoverArgs {
     pub workspace: Option<String>,
 },
     "Replace the open patch with a crash's autosave, losing unsaved work. The recovered patch is UNSAVED work with its old home: a plain Save writes it where the lost session would have. The autosave is removed once it is open.",
-    "{ok: true, warnings: string[]} — what the load dropped on the way in, if anything");
+    "{ok: true, warnings: string[]} — what the load dropped on the way in, if anything, and the notice of a patch that opened under a new id because a copy or a parent of it is open");
 
 op!(Discard, "session discard", 1, DiscardArgs {
     pub workspace: Option<String>,
@@ -146,20 +146,26 @@ pub(crate) enum Source {
     Recover(String),
 }
 
+/// What a load warns of when a living session holds the directory of the patch's id.
+const COPY_OPEN: &str = "A copy or a parent of this patch is already open, so this one opened under a new id, in a new workspace directory. Agent conversations from previous sessions are not kept.";
+
 /// The core every patch replacement shares, so nothing after the read can drift between the
 /// sources.
 fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
     // Read OFF the graph lock, as the hello does: the roster's config half is a disk read.
     let agents = goofi_agent::Agents::offered();
-    // Every source mounts FRESH and swaps in only once the manifest parsed, so a refused load
-    // leaves the open patch untouched. Staged off the lock: its Rust nodes may take seconds.
-    let fresh = crate::Mount::new(state.hub.id())?;
-    let staged = fresh.path();
     if let Source::File { path, .. } = source {
         goofi_supervisor::progress::report(format!("Opening {}", path.rsplit('/').next().unwrap_or(path)));
     }
-    let (content, from_path, recovered) = crate::stage_load(&staged, &state.custom, source)?;
-    let archive = goofi_graph::doc::Archive::parse(&content)?;
+    let archive = goofi_graph::doc::Archive::parse(&crate::manifest_of(source)?)?;
+    // The patch opens in the directory of its id; one a living session holds opens under a fresh
+    // id, which a save writes. The mount swaps in only once the load is through, so a refused load
+    // leaves the open patch untouched. Staged off the lock: its Rust nodes may take seconds.
+    let (fresh, held) = crate::Mount::open(crate::patch_id(&archive), state.hub.id())?;
+    // The holder is the open patch itself, opened again: it takes the staged files below.
+    let own = state.hold_mount().filter(|live| held && crate::patch_id(&archive) == Some(live.id().as_str()));
+    let mut staged = fresh.path();
+    let (from_path, recovered) = crate::stage_load(&staged, &state.custom, source)?;
     crate::prebuild(state, &staged);
     // Stopped once the manifest is read, as the load restarts the clock. Its end is SAID here: a
     // type the library lacks can still refuse below, and then no GraphReplaced would carry it.
@@ -180,7 +186,21 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         crate::rescan(state, &mut g, &staged);
         // Parse BEFORE anything is announced or committed.
         goofi_supervisor::progress::report("Starting the patch's nodes");
-        let warnings = match g.load_doc(archive, &staged) {
+        let mut in_place = false;
+        let loaded = (|| {
+            // The refusal comes first, so it leaves the patch as it is; then its nodes halt into
+            // the files that go. Where a file cannot move, the load goes on as one of a held patch.
+            if let Some(live) = &own {
+                g.admit(archive.patch.clone())?;
+                g.retire();
+                if live.take(&fresh).is_ok() {
+                    (in_place, staged) = (true, live.path());
+                    crate::rescan(state, &mut g, &staged);
+                }
+            }
+            g.load_doc(archive, &staged)
+        })();
+        let mut warnings = match loaded {
             Ok(warnings) => warnings,
             Err(e) => {
                 // Refused, so the registry the scan above swapped is re-derived from the mount
@@ -189,12 +209,23 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
                 return Err(e);
             }
         };
+        let displaced = held && !in_place;
+        if displaced {
+            warnings.push(COPY_OPEN.into());
+        }
         // Commit, now that nothing left can fail: the loaded patch's workspace becomes the live
-        // one, and the replaced mount goes with the harnesses spawned into it.
-        let replaced = state.mount.lock().replace(fresh);
+        // one, and the replaced mount goes with the harnesses spawned into it. The open patch
+        // opened again keeps its mount; the staging one goes with the files it took out.
+        let gone = match in_place {
+            true => Some(fresh),
+            false => {
+                g.set_id(fresh.id());
+                state.mount.lock().replace(fresh)
+            }
+        };
         // Off this thread wherever there IS a wait: this runs under the graph lock, and a harness
         // that will not leave takes the whole grace — five seconds no op may be held for.
-        if let Some(finish) = replaced.and_then(|mount| state.reclaim(mount)) {
+        if let Some(finish) = gone.and_then(|mount| state.reclaim(mount)) {
             state.scope.spawn("goofi-reclaim", finish);
         }
         // Projected HERE, so the snapshot names the version the loaded document is at, and a
@@ -210,8 +241,10 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
         // A load fully resets the session: there is nothing to undo across it.
         state.history.lock().clear();
         // A recovery IS unsaved work — that is what it was kept for — and, taken up, it is done
-        // with; a load from a file is exactly what the file holds. `graph_replaced` announces it.
-        state.set_dirty(recovered.is_some());
+        // with; so is a fresh id no file carries. Any other load is exactly what the file holds.
+        // `graph_replaced` announces it.
+        let unsaved = recovered.is_some() || displaced;
+        state.set_dirty(unsaved);
         if let Some(dir) = &recovered {
             let _ = autosave::discard(dir);
         }
@@ -222,7 +255,7 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
             &g,
             state,
             false,
-            recovered.is_some(),
+            unsaved,
             from_path.as_deref(),
             super::host::roster(&state.agents, agents),
         )));

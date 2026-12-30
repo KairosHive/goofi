@@ -50,14 +50,12 @@ op!(LogWrite, "log write", 1, LogWriteArgs {
 
 op!(AgentList, "agent list", 0, NoArgs,
     "The agents the config offers to launch, and the ones goofi has running.",
-    "{instances: [{id, harness, model, effort, state, exit_code, pid, owner, port, born}], agents: [{name, command, model, effort}], config_error: string | null} — an instance's `owner` is the goofi process whose PTY it runs on; an agent's `model` and `effort` are the flag templates its config entry gives, null where it takes no such option");
+    "{instances: [{id, harness, state, exit_code, pid, owner, port, born}], agents: [{name, command}], config_error: string | null} — an instance's `owner` is the goofi process whose PTY it runs on");
 
 op!(AgentStart, "agent start", 1, AgentStartArgs {
     pub name: String,
-    pub model: Option<String>,
-    pub effort: Option<String>,
 },
-    "Launch a config-listed agent on a PTY with the patch workspace as its cwd, under a login shell — a command that cannot launch fails on the PTY itself. `--model` and `--effort` are appended as the flags the config entry names for them, and refused on an entry that names none. Read its terminal at /term/<instance_id>. An unknown name is refused with the config's list.",
+    "Launch a config-listed agent on a PTY with the patch workspace as its cwd, under a login shell — a command that cannot launch fails on the PTY itself. The command line is the config entry's, as it stands. Read its terminal at /term/<instance_id>. An unknown name is refused with the config's list.",
     "{instance_id: string}");
 
 op!(AgentStop, "agent stop", 1, AgentStopArgs {
@@ -192,8 +190,7 @@ impl EffectOp for AgentStart {
         let id = {
             let mount = state.mount.lock();
             let dir = mount.as_ref().map(crate::Mount::path).unwrap_or_default();
-            let launch = goofi_agent::Launch { model: a.model, effort: a.effort };
-            state.agents.spawn(&a.name, launch, &dir, &goofi_agent::parent_env())?
+            state.agents.spawn(&a.name, &dir, &goofi_agent::parent_env())?
         };
         state.events.send(Event::HarnessChanged(roster(&state.agents, goofi_agent::Agents::offered())));
         Ok(json!({ "instance_id": id }))

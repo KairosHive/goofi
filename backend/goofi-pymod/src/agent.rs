@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use goofi_agent::{Agents, Launch};
+use goofi_agent::Agents;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
@@ -12,16 +12,15 @@ fn plane() -> PyResult<&'static Agents> {
     PLANE.get_or_init(Agents::current).as_ref().map_err(|e| PyRuntimeError::new_err(e.clone()))
 }
 
-/// The agents the config offers to launch: `[{name, command, model, effort}]`, each flag a
-/// template with `{}` for the value, `None` where the harness takes no such option.
+/// The agents the config offers to launch: `[{name, command}]`.
 #[pyfunction]
 fn agents(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let (offered, _) = Agents::offered();
     pythonize::pythonize(py, &offered).map(Bound::unbind).map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
-/// Every instance of the session, in spawn order: `[{id, harness, model, effort, state,
-/// exit_code, pid, owner, port, born}]`.
+/// Every instance of the session, in spawn order: `[{id, harness, state, exit_code, pid,
+/// owner, port, born}]`.
 #[pyfunction]
 fn roster(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let plane = plane()?;
@@ -29,15 +28,14 @@ fn roster(py: Python<'_>) -> PyResult<Py<PyAny>> {
     pythonize::pythonize(py, &records).map(Bound::unbind).map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
-/// Launch the config entry `name` in the patch workspace, with `model` and `effort` as its
-/// flags where the entry has them; this node's process owns it. Answers the instance id.
+/// Launch the config entry `name` in the patch workspace; this node's process owns it. Answers
+/// the instance id.
 #[pyfunction]
-#[pyo3(signature = (name, model=None, effort=None))]
-fn spawn(py: Python<'_>, name: String, model: Option<String>, effort: Option<String>) -> PyResult<String> {
+fn spawn(py: Python<'_>, name: String) -> PyResult<String> {
     let plane = plane()?;
     py.detach(|| {
         let cwd = plane.workspace().ok_or_else(|| "the session has no patch workspace to run an agent in".to_string())?;
-        plane.spawn(&name, Launch { model, effort }, &cwd, &goofi_agent::parent_env())
+        plane.spawn(&name, &cwd, &goofi_agent::parent_env())
     })
     .map_err(PyRuntimeError::new_err)
 }

@@ -7,7 +7,7 @@ import { resetPatch, openApp, waitForApp } from '../lib/app';
 import { backendDoc, rawCall } from '../lib/raw';
 
 /** What a goofi that died leaves, once a boot has moved it into its backend's recovery
- * folder: `patch.yaml` beside `workspace/` in a nonce directory of a session nobody holds. */
+ * folder: `patch.yaml` beside `workspace/` in a patch's directory, under a session nobody holds. */
 function crashed(manifest: string, home: string | null): string {
 	const dir = path.join(
 		E2E_HOME, '.goofi', 'recovery',
@@ -62,6 +62,35 @@ test('a crash is offered at the start: one recovery opened as unsaved work, one 
 		expect(fs.readFileSync(path.join(status.workspace, 'notes.md'), 'utf8')).toBe('kept');
 	} finally {
 		for (const dir of [lost, stray]) fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+		await resetPatch(page);
+	}
+});
+
+test('a patch whose id a living session holds opens with the warning of its load in a dialog, once', async ({ page }) => {
+	await openApp(page);
+	const status = (await rawCall(page, 'session status')).result;
+	// A copy of the patch, open: the workspace directory of its id, held by this very session.
+	const id = crypto.randomBytes(16).toString('hex');
+	const held = path.join(path.dirname(path.dirname(status.workspace)), id);
+	fs.mkdirSync(held);
+	fs.writeFileSync(path.join(held, 'session'), status.instance_id);
+	const lost = crashed(JSON.stringify({ version: 1, goofi: 'by hand', id, patch: {} }), null);
+	try {
+		await page.reload();
+		await waitForApp(page);
+		await page.getByTestId('recover-entry').getByRole('button', { name: 'Unsaved patch' }).click();
+		const dialog = page.getByTestId('message-dialog');
+		await expect(dialog).toContainText('A copy or a parent of this patch is already open');
+		await dialog.getByRole('button', { name: 'OK' }).click();
+		await expect(dialog).toBeHidden();
+		const opened = (await rawCall(page, 'session status')).result.workspace as string;
+		expect(path.basename(path.dirname(opened))).not.toBe(id);
+		// Said once, by the load: a reload of the page shows no dialog.
+		await page.reload();
+		await waitForApp(page);
+		await expect(dialog).toBeHidden();
+	} finally {
+		for (const dir of [held, path.dirname(lost)]) fs.rmSync(dir, { recursive: true, force: true });
 		await resetPatch(page);
 	}
 });

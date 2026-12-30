@@ -663,6 +663,8 @@ pub struct Graph {
     /// Where a client is LOOKING. Not a doc root — converging it would drag peers and dirty the
     /// patch on mere navigation — but persistence is the other axis, so it rides the `.gfi`.
     viewpoint: serde_json::Value,
+    /// The patch's identity, as the manager that mounted its workspace told it.
+    id: Option<String>,
     runtime: Runtime,
 }
 
@@ -705,6 +707,7 @@ impl Graph {
         Graph {
             patch: patch.clone(),
             viewpoint: serde_json::Value::Null,
+            id: None,
             runtime: Runtime {
                 instance,
                 settled: patch.clone(),
@@ -1663,6 +1666,11 @@ impl Graph {
     /// The client-local viewpoint blob (see the field).
     pub fn viewpoint(&self) -> &serde_json::Value {
         &self.viewpoint
+    }
+
+    /// The identity the manifest carries: the id of the directory the workspace is mounted in.
+    pub fn set_id(&mut self, id: String) {
+        self.id = Some(id);
     }
 
     pub fn set_viewpoint(&mut self, viewpoint: serde_json::Value) {
@@ -3523,6 +3531,14 @@ impl Graph {
     pub fn take_refreshed(&mut self) -> Vec<(Uid, ParamKey)> {
         std::mem::take(&mut self.runtime.refreshed)
     }
+    /// Take the open patch down on the way to a load: every node goes and is halted NOW, into the
+    /// workspace being replaced. An engine saves a node's state where it is halted, and the
+    /// archive's own must not be written over.
+    pub fn retire(&mut self) {
+        self.clear();
+        self.halt_gone();
+    }
+
     /// Remove all nodes and links.
     pub fn clear(&mut self) {
         // The nodes go wholesale; the settle reads each removal off the snapshot, halts it and
@@ -3972,6 +3988,7 @@ impl Graph {
         doc::Archive {
             version: doc::MANIFEST_VERSION,
             goofi: env!("CARGO_PKG_VERSION").to_string(),
+            id: self.id.clone(),
             patch,
             viewpoint: (!self.viewpoint.is_null()).then(|| self.viewpoint.clone()),
         }
@@ -3984,10 +4001,7 @@ impl Graph {
         let mut types = HashMap::new();
         drop_held(&mut doc, |_, record| *types.entry(record.type_id.clone()).or_insert_with(|| self.owner_of(&record.type_id).map(|(_, m)| m)));
 
-        self.clear();
-        // The outgoing nodes retire NOW, into the workspace being replaced: an engine saves a
-        // node's state where it is halted, and the archive's own must not be written over.
-        self.halt_gone();
+        self.retire();
         self.set_workspace(workspace);
         // Variables load BEFORE nodes so a node's `variables.*` default-expression resolves at
         // instantiation, IN FILE ORDER. Malformed entries are skipped (best-effort load).

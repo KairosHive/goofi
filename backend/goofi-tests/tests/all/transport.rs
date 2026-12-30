@@ -100,8 +100,8 @@ fn what_a_crash_left_behind_is_gone_by_the_next_start() {
     assert!(goofi_supervisor::session::alive(&id), "the child holds its session while it lives");
     assert!(system.is_dir(), "its ephemeral directory stands");
     assert!(goofi_supervisor::session::sessions().iter().any(|s| s.id == id), "listed from any home");
-    let workspace = goofi_supervisor::session::workspace_dir(&id).join("nonce");
-    std::fs::create_dir_all(&workspace).unwrap();
+    let workspace = goofi_supervisor::session::workspaces_base().join(format!("held-by-{id}"));
+    goofi_supervisor::session::hold_workspace(&workspace, &id).unwrap();
     goofi_supervisor::session::sweep_dead();
     goofi_bridge::autosave::sweep_dead();
     assert!(system.is_dir() && workspace.is_dir(), "a sweep from this home left the live session alone");

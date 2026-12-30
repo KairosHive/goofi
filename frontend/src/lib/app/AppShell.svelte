@@ -6,6 +6,7 @@
 	import Toast from '#lib/app/Toast.svelte';
 	import AgentClose from '#lib/app/AgentClose.svelte';
 	import RecoverDialog from '#lib/app/RecoverDialog.svelte';
+	import MessageDialog from '#lib/app/MessageDialog.svelte';
 	import SyncScreen from '#lib/app/SyncScreen.svelte';
 	import TitleTip from '#lib/app/TitleTip.svelte';
 	import PresenceOverlay from '#lib/app/PresenceOverlay.svelte';
@@ -67,13 +68,13 @@
 	// succeeds; a failure stays in the dialog with its log, so the rejection reaches it.
 	async function onFsPick(pickedPath: string, overwrite = false): Promise<void> {
 		if (fsMode === 'save') await g.save(pickedPath, overwrite);
-		else if (fsMode === 'load') await getControl().call('session load', { path: pickedPath });
+		else if (fsMode === 'load') notify().warned(await getControl().call('session load', { path: pickedPath }));
 		fsMode = null;
 	}
 
 	/** Upload a `.gfi` from the user's own machine, for what the backend's browser cannot reach. */
 	async function onFsFilePick(file: File): Promise<void> {
-		await uploadPatch(file);
+		notify().warned(await uploadPatch(file));
 		fsMode = null;
 	}
 
@@ -190,6 +191,7 @@
 	<!-- Shell chrome, not a panel: it asks about an INSTANCE, and asking must not dirty the patch. -->
 	<AgentClose />
 	<RecoverDialog />
+	<MessageDialog />
 	<!-- One layer, mounted once, so every `title=` below is reachable without hover. -->
 	<TitleTip />
 	<!-- The one chip that follows whatever is carried beyond its panel, and the one list a drop asks with. -->

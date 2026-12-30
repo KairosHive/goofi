@@ -48,6 +48,11 @@ goofi has no production users or data. Revisit this policy before the first prod
   One probe run is not evidence; run five each way.
 - A test failure is a defect. Do not call it a flake, load noise or pre-existing without that proof.
 - When a test or guard fails, fix the code or the fixture. Never widen the assertion to pass.
+- A feature is complete when it works as its user intends, in every case that its own design
+  makes. When the work shows a case that the request did not name, decide it from the intent
+  and build it in the same change. Do not build the literal reading and then ask if the result
+  is correct. Ask only when the intent does not decide the case. Add nothing that the intent
+  does not need.
 - Run the relevant checks before you commit. Builds and clippy must be warning-free; fix warnings
   rather than suppress them. Report failures and skipped checks.
 - Verify audit findings against real callers and upstream guards. Review again after fixes;
@@ -118,7 +123,11 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   plan carries, and a Python node the tick calls maps it with CUDA where the device shares
   memory. `AUDIO` is the audio engine's alone.
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
-  with metadata sidecars.
+  with metadata sidecars. The manifest carries the patch's id, which names the directory the
+  workspace is mounted in, so a patch opens in the same place each time and an agent harness
+  finds its earlier conversations there. A patch whose id another open patch holds opens under a
+  new id, which a save writes; a save-as keeps the id. The open patch, opened again, keeps its
+  id and its directory.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
   the runtime (one version's interpreters and build caches), the session, and the PATH lookup of
   each tool. Nothing else reads a path or tool from the environment. `goofi-init` provisions the
@@ -133,7 +142,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   record lives in the session directory and its views are connections to a loopback socket on the
   process that owns its PTY, so any goofi process — the server for its panel and ops, a node on
   either Python tier through `goofi.agent` — spawns, lists, attaches to, types into and stops the
-  same instances through one path. Launch options are the config entry's flag templates.
+  same instances through one path. A launch is the config entry's command line and variables,
+  run in the patch workspace, which `GOOFI_WORKSPACE` names; goofi adds no flag of its own.
 - `goofi_transport` is the data layer: a `Hub` per session hands every end its slot, door or
   queue by a name derived from the graph. Between nodes a slot is one latest-wins cell of `Arc`
   payloads, never a buffer; a queue is bounded, drops its oldest, never blocks its sender, and

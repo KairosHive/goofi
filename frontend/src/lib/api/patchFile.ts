@@ -13,9 +13,10 @@ export function downloadPatch(): void {
 	window.location.href = PATCH_FILE_URL;
 }
 
-/** Replace the open patch with an archive the user picked. Rejects with the SERVER's message,
- * which names the real fault; a refused upload leaves the open patch untouched. */
-export async function uploadPatch(file: Blob): Promise<void> {
+/** Replace the open patch with an archive the user picked, and answer what the load answered.
+ * Rejects with the SERVER's message, which names the real fault; a refused upload leaves the open
+ * patch untouched. */
+export async function uploadPatch(file: Blob): Promise<{ warnings?: string[] }> {
 	let res: Response;
 	try {
 		res = await fetch(PATCH_FILE_URL, { method: 'POST', body: file });
@@ -27,4 +28,5 @@ export async function uploadPatch(file: Blob): Promise<void> {
 		const detail = (await res.text().catch(() => '')).trim();
 		throw new Error(detail || `${res.status} ${res.statusText}`);
 	}
+	return res.json();
 }

@@ -110,12 +110,24 @@ commands, and so does an MCP client when you start goofi with `--mcp`. See the
 
 ### With a coding agent
 
-goofi starts the coding agent you already use (`claude`, `codex`, `opencode`) in a terminal
-panel beside the canvas. The agent edits the patch with the same commands, and you see each
-change when it occurs.
+goofi starts the coding agent you already use (`claude`, `codex`, `opencode`, `pi`, `hermes`,
+`antigravity`) in a terminal panel beside the canvas. The agent edits the patch with the same
+commands, and you see each change when it occurs. A saved patch opens in the same workspace
+directory each time, so the agent finds its earlier conversations about the patch.
 
 ```bash
 goofi agent start claude
+```
+
+Each agent is an entry in `~/.goofi/config.toml`: a name, a shell command line and, if you want,
+variables for that agent alone. Write the agent's flags in the command line. goofi runs it in the
+patch's workspace directory and sets `GOOFI_WORKSPACE` to that directory.
+
+```toml
+[[agents]]
+name = "claude"
+command = "claude"
+env = { NAME = "value" }
 ```
 
 See [Agents](https://goofi.kairos-hive.org/docs/agents/).
