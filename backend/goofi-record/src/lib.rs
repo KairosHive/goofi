@@ -328,16 +328,15 @@ impl Recorder {
 
     /// End the take: the boundary is set, the engines deliver what they hold, every worker writes
     /// what falls inside and closes its file, and the manifest is finalized. `Ok(None)` is a
-    /// recorder that was not running; a manifest that could not be written is the error.
+    /// recorder that was not running. The take ends whatever goes wrong: a manifest that could
+    /// not be written is the error, and so is an engine that refused to deliver.
     pub fn stop(&self) -> Result<Option<PathBuf>, String> {
         let _transition = self.transition.lock();
         let Some(take) = self.current() else { return Ok(None) };
         let engines = self.engines.lock().clone();
         let block = engines.as_ref().and_then(|e| e.audio_blocks()).unwrap_or(u64::MAX);
         *take.end.lock() = Some(Boundary { time: self.time.now(), block });
-        if let Some(engines) = engines {
-            engines.flush()?;
-        }
+        let delivered = engines.map_or(Ok(()), |engines| engines.flush());
         take.flushed.store(true, Ordering::Release);
         // Every worker armed NOW is owed a wait; one that leaves meanwhile reports itself gone.
         let waited: Vec<Arc<worker::Shared>> = self.workers.lock().values().map(|h| h.shared.clone()).collect();
@@ -348,7 +347,7 @@ impl Recorder {
         *self.take.lock() = None;
         self.running.store(false, Ordering::Release);
         self.publish(&take)?;
-        Ok(Some(take.folder.clone()))
+        delivered.map(|()| Some(take.folder.clone())).map_err(|e| format!("the take is closed without what an engine still held: {e}"))
     }
 
     /// Stop, send every worker away and wait for them: the manager's last word to the recorder.

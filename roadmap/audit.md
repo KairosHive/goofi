@@ -12,8 +12,6 @@ are under `backend/goofi-tests/examples/`.
   (`goofi-bridge/src/lib.rs`, the end of `handle_control`): one that lands after it would stay
   applied with no history entry. 200 cut drags did not reproduce it, because the op reaches the
   graph lock first. A fixture needs a way to hold an op before that lock.
-- `Recorder::stop` returns at a flush that refuses with the end boundary set and the take still
-  current (`goofi-record/src/lib.rs`, `goofi-bridge/src/record.rs`).
 - A load refused for a type the library lacks has already stopped a running recording
   (`ops/session.rs`, `load_patch`): that refusal needs the staged scan under the graph lock, and
   the stop flushes the engines through the same lock.

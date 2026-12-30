@@ -163,15 +163,7 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
     crate::prebuild(state, &staged);
     // Stopped once the manifest is read, as the load restarts the clock. Its end is SAID here: a
     // type the library lacks can still refuse below, and then no GraphReplaced would carry it.
-    match state.recorder.stop() {
-        Ok(Some(_)) => state.events.send(super::record::record_changed(state)),
-        Ok(None) => {}
-        Err(e) => {
-            let mut ended = super::record::record_state(state);
-            ended["error"] = json!(format!("the recording could not be finalized: {e}"));
-            state.events.send(Event::RecordChanged(ended));
-        }
-    }
+    let _ = super::record::stop(state);
     let opened = from_path.clone();
     let result = {
         let mut g = state.graph.lock();
