@@ -166,6 +166,8 @@ struct Health {
     /// unit. Not `last_error`, which a later process failure would overwrite.
     setup_error: Option<String>,
     last_error: Option<String>,
+    /// Whether `last_error` is of a node that its engine limits for failing run after run.
+    limited: bool,
     /// The derived error and WHEN it first read that way — re-stamped only when the message
     /// changes, so the instant is its onset: a settling pipeline reads differently from a broken one.
     error_since: Option<(String, Instant)>,
@@ -1751,6 +1753,12 @@ impl Graph {
     pub fn last_error(&self, uid: Uid) -> Option<&str> {
         // A facade runs nothing, so its health is its members': the first errored descendant.
         self.subtree_of(&[uid]).into_iter().filter(|u| self.is_leaf(*u)).find_map(|u| entry_error(self.runtime.bindings.get(&u), self.health(u)))
+    }
+
+    /// Whether the node, or for a facade one of its members, fails run after run and is held to one
+    /// run a second ([`goofi_core::node::Strikes`]).
+    pub fn limited(&self, uid: Uid) -> bool {
+        self.subtree_of(&[uid]).into_iter().any(|u| self.health(u).is_some_and(|h| h.limited))
     }
 
     /// How long this node's CURRENT error has been standing, or `None` when it is healthy. The
@@ -4250,9 +4258,13 @@ fn apply_status_to(
             None => {
                 health.setup_error = None;
                 health.last_error = None;
+                health.limited = false;
             }
             Some(goofi_core::node::NodeFault::Setup { msg, .. }) => health.setup_error = Some(msg),
-            Some(goofi_core::node::NodeFault::Process { msg, .. }) => health.last_error = Some(msg),
+            Some(fault) => {
+                health.limited = matches!(fault, goofi_core::node::NodeFault::Limited { .. });
+                health.last_error = Some(fault.msg().to_owned());
+            }
         },
         // One record for what the instance reported, bound param or not. On the binding it would
         // outlive the instance, since a reborn node has nothing to announce clearing.

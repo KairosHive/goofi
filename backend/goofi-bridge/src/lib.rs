@@ -714,11 +714,9 @@ pub fn spawn_workers(state: &AppState) {
                         if let Some(measure) = Measure::of(g, u) {
                             measures.push((hex.clone(), measure));
                         }
-                        let err = g.last_error(u).map(str::to_string);
                         // The tier rides the TRANSITION channel, not the snapshot alone: a node
                         // added after connecting is in no snapshot, and a demotion changes it live.
-                        let tier = g.node_tier(u).map(goofi_core::node::Isolation::as_str);
-                        stages.push((hex, leaves.contains(&u), (g.node_generation(u), g.node_stage(u), err, tier)));
+                        stages.push((hex, leaves.contains(&u), (g.node_generation(u), schemas::runtime_json(g, u))));
                     }
                     let refreshed: Vec<Event> = refreshed
                         .into_iter()
@@ -787,13 +785,14 @@ pub fn spawn_workers(state: &AppState) {
                 }
                 // The console is a transcript of REPORTS from a node that runs; a rebirth at a uid
                 // is a transition whatever its predecessor last said.
-                if leaf && prev.map_or(now.2.is_some(), |p| p.0 != now.0 || p.2 != now.2) {
-                    if let Some(text) = &now.2 {
-                        goofi_supervisor::log::record(goofi_supervisor::log::Source { component: "node".into(), node: Some(node.clone()) }, goofi_supervisor::log::Level::Error, None, text.clone());
+                let error = &now.1["error"];
+                if leaf && prev.map_or(!error.is_null(), |p| p.0 != now.0 || p.1["error"] != *error) {
+                    if let Some(text) = error.as_str() {
+                        goofi_supervisor::log::record(goofi_supervisor::log::Source { component: "node".into(), node: Some(node.clone()) }, goofi_supervisor::log::Level::Error, None, text.to_string());
                     }
                 }
-                let ev =
-                    json!({ "node": &node, "stage": now.1, "error": &now.2, "runtime": now.3 });
+                let mut ev = now.1.clone();
+                ev["node"] = json!(&node);
                 state.events.send(Event::NodeStage(ev));
                 last.insert(node, now);
             }
@@ -820,9 +819,9 @@ fn live_pair(g: &Graph, uid: Uid) -> Value {
     })
 }
 
-/// What the state sweep diffs per node: generation, stage, last error, and the tier it runs on.
-/// A change in any of them is one `node_stage` event.
-type NodeState = (u64, &'static str, Option<String>, Option<&'static str>);
+/// What the state sweep diffs per node: its generation and its `runtime_json`. A change in either
+/// is one `node_stage` event.
+type NodeState = (u64, Value);
 
 /// The full router, optionally serving the SPA on the fallback; `dev_routes` opens `/dev/*`. The
 /// [`origin`] guard goes on LAST, so it wraps every route, the WebSocket upgrades included.

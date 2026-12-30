@@ -559,7 +559,7 @@ impl Engine for GraphicsEngine {
         }
         faults.extend(self.troubled.iter().filter(|(u, _)| self.live.contains_key(u)).map(|(u, w)| (*u, w.clone())));
         let since = self.time.now();
-        self.pending.extend(self.faults.settle(faults, since));
+        self.pending.extend(self.faults.settle(faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))), since));
         self.ask(runtime::Cmd::Plan(plan));
         if !self.pending.is_empty() {
             self.links.shared.waker.ring(0);

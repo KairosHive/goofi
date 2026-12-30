@@ -328,12 +328,13 @@ pub fn catalog_types(g: &Graph, d: Detail) -> Value {
     Value::Array(items.into_iter().map(|(_, _, v)| v).collect())
 }
 
-/// The `{stage, error, runtime}` triple, ONE spelling for every wire site that carries it.
+/// A node's `{stage, error, limited, runtime}`, ONE spelling for every wire site that carries it.
 /// `runtime` is absent for a port and a facade, which run nowhere — as `stage` is for inspect.
 pub(crate) fn runtime_json(g: &Graph, uid: Uid) -> Value {
     json!({
         "stage": g.node_stage(uid),
         "error": g.last_error(uid),
+        "limited": g.limited(uid),
         "runtime": g.node_tier(uid).map(goofi_core::node::Isolation::as_str),
     })
 }

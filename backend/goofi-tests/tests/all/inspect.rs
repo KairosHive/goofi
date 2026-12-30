@@ -74,6 +74,10 @@ names: a node's mermaid id is its name, which every op takes.
     assert_eq!(errs[0]["path"], "testfail0");
     assert_eq!(errs[0]["error"], "the sensor is unplugged");
     assert!(errs[0]["standing"].as_f64().is_some(), "and how long it has stood: {health}");
+    // A node that fails run after run is held to one run a second, and both reads say so.
+    g.until("the limit to be said", |g| (g.call("session status", j!({}))["errors"][0]["limited"] == true).then_some(()));
+    let said = g.call("node state", j!({ "node": "testfail0" }));
+    assert!(said["text"].as_str().unwrap().contains("held to one run a second"), "{said}");
 
     // A sub-patch scope draws its boundary ports as the nodes they are.
     assert_eq!(

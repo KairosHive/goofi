@@ -553,6 +553,13 @@ impl Goofi {
         g.node_stage(node).to_string()
     }
 
+    /// Whether a node fails run after run and is held to one run a second.
+    pub fn limited(&self, node: Uid) -> bool {
+        let mut g = self.state.graph();
+        g.drain_status();
+        g.limited(node)
+    }
+
     /// A node's standing error, if it has one.
     pub fn error(&self, node: Uid) -> Option<String> {
         let mut g = self.state.graph();

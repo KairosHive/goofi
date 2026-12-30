@@ -26,10 +26,11 @@ fn path(g: &Graph, uid: Uid) -> String {
     parts.join("/")
 }
 
-/// How long an error has stood, to one decimal of a second.
+/// How long an error has stood, to one decimal of a second, and whether its node is limited for it.
 fn age(g: &Graph, uid: Uid) -> String {
+    let held = if g.limited(uid) { ", held to one run a second" } else { "" };
     match g.error_age(uid) {
-        Some(d) => format!(" — for {:.1}s", d.as_secs_f64()),
+        Some(d) => format!(" — for {:.1}s{held}", d.as_secs_f64()),
         None => String::new(),
     }
 }
@@ -104,6 +105,7 @@ pub fn errors(g: &Graph) -> Vec<Value> {
                 "path": path(g, uid),
                 "error": g.last_error(uid).unwrap_or(""),
                 "standing": g.error_age(uid).map(|d| d.as_secs_f64()),
+                "limited": g.limited(uid),
             })
         })
         .collect()

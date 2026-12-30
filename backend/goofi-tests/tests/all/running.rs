@@ -1,7 +1,8 @@
 //! The graph in use: nodes run, stream, fail, recover, and pace themselves — with no tick anywhere.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use goofi_tests::fixtures::Latch;
 use goofi_tests::{eventually, f32s, Goofi, Viewer, ep, hex, j};
@@ -116,6 +117,11 @@ fn a_chain_runs_streams_and_follows_the_params_edited_under_it() {
 fn each_way_a_node_can_fail_is_reported_and_none_of_them_stops_the_patch() {
     // Containment: `setup` runs under the graph mutex the bridge unwraps, so a panic must not poison it.
     let g = Goofi::new();
+    let mut said = g.events();
+    let (runs, mended) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let made = (runs.clone(), mended.clone());
+    g.register_dyn(&FRAGILE, Box::new(move |_| Box::new(Fragile { runs: made.0.clone(), mended: made.1.clone() })), &goofi_core::node::NATIVE);
+    let fragile = g.add("_TestFragile");
     let bad = g.add("_TestFail");
     let panics = g.add("_TestPanic");
     g.set_param(panics, "common", "max_frequency", 20.0);
@@ -135,7 +141,23 @@ fn each_way_a_node_can_fail_is_reported_and_none_of_them_stops_the_patch() {
     // `_TestSetupFail` emits from `process`, so a frame is proof that it ran after setup refused.
     assert!(g.probe(unborn, "out").latest().is_none(), "process must not run against a failed setup");
     g.until("the healthy chain to keep streaming", |_| probe.latest().map(|_| ()));
-    assert_eq!(g.nodes().len(), 5, "and the control plane still answers");
+    assert_eq!(g.nodes().len(), 6, "and the control plane still answers");
+
+    // A node that fails run after run is limited, and says so.
+    g.until("the failing node to be limited", |g| g.limited(fragile).then_some(()));
+    assert!(runs.load(Ordering::SeqCst) >= 5, "five failed runs in a row limit a node");
+    g.until("the limit to reach the clients", |_| Some(said.next("node_stage")).filter(|ev| ev["node"] == hex(fragile) && ev["limited"] == true));
+    assert!(!g.limited(osc), "a node that runs is not limited");
+    // Limited, it runs once a second: three more runs take two seconds. A ceiling on the runs,
+    // so a slow machine passes it by more.
+    let began = Instant::now();
+    let from = runs.load(Ordering::SeqCst);
+    g.until("three more runs", |_| (runs.load(Ordering::SeqCst) >= from + 3).then_some(()));
+    let more = runs.load(Ordering::SeqCst) - from;
+    assert!(more as f64 <= began.elapsed().as_secs_f64() + 1.5, "{more} runs in {:?}", began.elapsed());
+    // The first run that succeeds ends the limit and the error together.
+    mended.store(true, Ordering::SeqCst);
+    g.until("a run that succeeds to lift the limit", |g| (!g.limited(fragile) && g.error(fragile).is_none()).then_some(()));
 
     // A required input refuses to run on a hole and says so; fed, the node runs and the error clears.
     let need = g.add("_TestRequired");
@@ -148,6 +170,22 @@ fn each_way_a_node_can_fail_is_reported_and_none_of_them_stops_the_patch() {
     g.link(src, "out", need, "input");
     g.until("the fed node to run", |_| fed.latest().map(|_| ()));
     assert!(g.until("the error to clear", |g| g.error(need).is_none().then_some(true)));
+}
+
+/// A node that fails each run until the test mends it, and counts its runs.
+static FRAGILE: goofi_core::node::NodeManifest =
+    goofi_tests::fixtures::manifest("_TestFragile", "fails until it is mended", &[], goofi_tests::fixtures::OUT_ARRAY, &[], true);
+
+struct Fragile {
+    runs: Arc<AtomicUsize>,
+    mended: Arc<AtomicBool>,
+}
+impl goofi_sdk::node::Node for Fragile {
+    fn process(&mut self, _i: &goofi_sdk::node::Inputs<'_>, _o: &mut goofi_sdk::node::Outputs<'_>,
+               _c: &mut goofi_sdk::node::NodeCtx, _p: &goofi_core::node::Params<'_>) -> goofi_sdk::node::NodeResult {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        if self.mended.load(Ordering::SeqCst) { Ok(()) } else { Err("the cable is loose".into()) }
+    }
 }
 
 /// A node whose FIRST instance fails to boot and whose second succeeds, so a restart shows as recovery.

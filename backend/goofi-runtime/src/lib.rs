@@ -185,17 +185,16 @@ impl Shared {
 /// What a scheduled engine's nodes are faulted with, and the deltas a settle owes the graph. The
 /// engine states the WHOLE current set each settle; this answers only what moved.
 #[derive(Default)]
-pub struct Faults(IndexMap<Uid, String>);
+pub struct Faults(IndexMap<Uid, Fault>);
 
 impl Faults {
-    pub fn settle(&mut self, now: impl IntoIterator<Item = (Uid, String)>, since: f64) -> Vec<(Uid, Status)> {
-        let now: IndexMap<Uid, String> = now.into_iter().collect();
+    pub fn settle(&mut self, now: impl IntoIterator<Item = (Uid, Fault)>, since: f64) -> Vec<(Uid, Status)> {
+        let now: IndexMap<Uid, Fault> = now.into_iter().collect();
         let mut out: Vec<(Uid, Status)> =
             self.0.keys().filter(|u| !now.contains_key(*u)).map(|u| (*u, Status::Fault { fault: None })).collect();
-        for (uid, msg) in &now {
-            if self.0.get(uid) != Some(msg) {
-                let fault = Some(NodeFault::Process { msg: msg.clone(), since });
-                out.push((*uid, Status::Fault { fault }));
+        for (uid, fault) in &now {
+            if self.0.get(uid) != Some(fault) {
+                out.push((*uid, Status::Fault { fault: Some(fault.clone().at(since)) }));
             }
         }
         self.0 = now;
@@ -292,11 +291,22 @@ pub enum Out<'a> {
 }
 
 /// What is wrong with the executor's node: its `setup` failed and nothing runs until a retry
-/// succeeds, or a run did.
+/// succeeds, or a run did, or so many in a row did that the node is limited.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
     Setup(String),
     Process(String),
+    Limited(String),
+}
+
+impl Fault {
+    pub fn at(self, since: f64) -> NodeFault {
+        match self {
+            Fault::Setup(msg) => NodeFault::Setup { msg, since },
+            Fault::Process(msg) => NodeFault::Process { msg, since },
+            Fault::Limited(msg) => NodeFault::Limited { msg, since },
+        }
+    }
 }
 
 /// What one call into an [`Executor`] changed. The errors are the WHOLE current set for the keys
@@ -983,8 +993,7 @@ impl<E: Executor> Runtime<E> {
         }
         let since = self.time.now();
         let fault = match self.exec.fault() {
-            Some(Fault::Setup(msg)) => Some(NodeFault::Setup { msg, since }),
-            Some(Fault::Process(msg)) => Some(NodeFault::Process { msg, since }),
+            Some(fault) => Some(fault.at(since)),
             None => self
                 .bad_inputs
                 .first()

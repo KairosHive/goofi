@@ -11,7 +11,7 @@
 	import { selection } from '$lib/stores/selection.svelte';
 	import { graph, readExpression } from '$lib/stores/graph.svelte';
 	import { nodeHealth } from './nodeHealth';
-	import { StatusDot, ContextMenu } from '$lib/ui';
+	import { Icon, StatusDot, ContextMenu } from '$lib/ui';
 	import { formatNodeLoad } from './nodeStats';
 	import type { NodeInstanceInfo } from '$lib/api/control';
 	import { provideAnchor } from '$lib/viewers/plotHost';
@@ -139,6 +139,12 @@
 		{/if}
 	</div>
 
+	{#if node?.limited}
+		<span class="limited" data-testid="node-limited" title="This node fails at each run. It runs one time each second until a run is successful.">
+			<Icon name="triangle-alert" />
+		</span>
+	{/if}
+
 	{#if driving.length}
 		<div class="driving" data-testid="node-control-chips">
 			{#each driving as name (name)}<span class="chip" title="A param reads vars.{name}">{name}</span>{/each}
@@ -209,6 +215,16 @@
 		gap: 3px;
 		margin-bottom: 3px;
 		pointer-events: none;
+	}
+	/* On the corner, outside the clip, so the header keeps its rate. */
+	.limited {
+		position: absolute;
+		top: -7px;
+		right: -7px;
+		z-index: 1;
+		display: grid;
+		font-size: 14px;
+		color: var(--warning);
 	}
 	.chip {
 		font-size: 9px;

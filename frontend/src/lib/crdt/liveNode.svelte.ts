@@ -11,6 +11,7 @@ import { isObj, obj, type Obj } from './ops';
 export interface RuntimeOverlay {
 	error?: string | null;
 	stage?: NodeStage;
+	limited?: boolean;
 	/** Which tier the node's type currently runs on; the GIL tripwire can demote a Python type. */
 	runtime?: NodeRuntime;
 	stats?: NodeStats | null;
@@ -145,6 +146,7 @@ export function liveNode(uid: string, cx: ViewSources): NodeInstanceInfo {
 		// A leaf is `creating` until its own thread says otherwise; a virtual node runs nothing, so
 		// it is born at the stage the backend already answers for it.
 		stage: () => cx.runtime(uid)?.stage ?? (virtual() ? 'ready' : 'creating'),
+		limited: () => cx.runtime(uid)?.limited ?? false,
 		runtime: () => cx.runtime(uid)?.runtime,
 		stats: () => cx.runtime(uid)?.stats ?? null,
 		subpatch: () => {

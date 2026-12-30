@@ -59,6 +59,8 @@ pub struct HostExecutor {
     initialized: bool,
     /// Until when a setup that failed is not tried again on a wake.
     retry: Option<goofi_supervisor::timing::Deadline>,
+    /// The failed `process` calls in a row: limited, the node runs once a `HOLD`.
+    strikes: goofi_core::node::Strikes,
     fault: Option<Fault>,
 }
 
@@ -95,6 +97,7 @@ impl HostExecutor {
             meter: goofi_supervisor::timing::RateMeter::default(),
             initialized: false,
             retry: None,
+            strikes: Default::default(),
             fault,
         };
         exec.initialize();
@@ -249,6 +252,7 @@ impl HostExecutor {
         match result {
             Ok(()) => {
                 self.fault = None;
+                self.strikes.note(true);
                 // Nothing emitted: no meta to stamp, and the meter moves only on a productive emit.
                 if outputs.values().all(Option::is_none) {
                     return None;
@@ -268,10 +272,15 @@ impl HostExecutor {
                 run.ufreq
             }
             Err(e) => {
-                self.fault = Some(Fault::Process(e.0));
+                self.fault = Some(if self.strikes.note(false) { Fault::Limited(e.0) } else { Fault::Process(e.0) });
                 None
             }
         }
+    }
+
+    /// Until when a limited node does not run again.
+    fn held(&self) -> Option<Instant> {
+        self.last_run.filter(|_| self.strikes.limited()).map(|last| last + goofi_core::node::HOLD)
     }
 }
 
@@ -385,23 +394,30 @@ impl Executor for HostExecutor {
 
     /// An autotriggering node always wants to run; any other when something triggered it; both
     /// are held to the rate cap, read fresh so a cap edited mid-park takes effect on the spot.
-    /// `last_run` is in the past, so answering it is "due now".
+    /// `last_run` is in the past, so answering it is "due now". A limited node is held past both.
     fn next_wake(&self, last_run: Instant) -> Option<Instant> {
         if !(self.policy.autotrigger || self.trigger_pending) {
             return None;
         }
-        let (Some(last), Some(period)) = (self.last_run, self.policy.period()) else { return Some(last_run) };
+        let held = self.held();
+        let (Some(last), Some(period)) = (self.last_run, self.policy.period()) else { return Some(held.unwrap_or(last_run)) };
         // A period no wait can count, as a cap next to nothing gives, is no wake of its own: a
         // ring or a new cap is the next one.
-        Duration::try_from_secs_f64(period).ok().and_then(|period| last.checked_add(period))
+        let paced = Duration::try_from_secs_f64(period).ok().and_then(|period| last.checked_add(period))?;
+        Some(held.map_or(paced, |held| held.max(paced)))
     }
 
     fn run(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Ticked {
+        let mut ticked = Ticked::default();
+        // A limited node takes no run before its hold ends, whoever asks: what asked is still
+        // pending for the run the hold ends with.
+        if self.held().is_some_and(|until| Instant::now() < until) {
+            return ticked;
+        }
         // The frame that asked for this run has been seen; holding it would fire the node twice
         // the moment it recovers. Consumed whether or not the run itself gets as far as `process`.
         self.trigger_pending = false;
         self.last_run = Some(Instant::now());
-        let mut ticked = Ticked::default();
         if self.ensure_initialized_paced() {
             ticked.ufreq = self.process(cx, publish);
         }

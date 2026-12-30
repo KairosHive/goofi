@@ -59,7 +59,7 @@ use control::{AudioHalf, AudioShared};
 use goofi_runtime::{Desired, Handle, Plane, Shared};
 use nodes::{audio_in, audio_out, Class};
 use plan::Plan;
-use runtime::{Fault, Frames, Msg, Playback, Retired, Runtime, Slot, OVERRUNS};
+use runtime::{Fault, Frames, Msg, Playback, Retired, Runtime, Slot};
 
 /// The rate until a device names one.
 pub(crate) const RATE: f64 = 48_000.0;
@@ -522,8 +522,10 @@ pub struct AudioEngine {
     workspace: Option<PathBuf>,
     /// A workspace that turned over, swept of dead blobs at the first settled state after it.
     sweep: bool,
-    /// Nodes the audio thread put out of the plan — a panic, or the watchdog — until a restart.
+    /// Nodes that could not be made, out of the plan until a restart.
     disabled: HashMap<Uid, String>,
+    /// What the audio thread last said of each node whose `process` fails.
+    failing: HashMap<Uid, goofi_runtime::Fault>,
     faults: goofi_runtime::Faults,
     pending: Vec<(Uid, Status)>,
     dirty: bool,
@@ -596,6 +598,7 @@ impl AudioEngine {
             workspace: None,
             sweep: false,
             disabled: HashMap::new(),
+            failing: HashMap::new(),
             opening: None,
             faults: goofi_runtime::Faults::default(),
             pending: Vec::new(),
@@ -749,8 +752,8 @@ impl AudioEngine {
         }
     }
 
-    /// What the audio thread handed back is dropped here, where dropping may take time — and a
-    /// node it put out of the plan is recorded, for the settle this asks for to name and re-plan.
+    /// What the audio thread handed back is dropped here, where dropping may take time — and what
+    /// a node's `process` did wrong is recorded, for the settle this asks for to report.
     fn discard_retired(&mut self) {
         while let Ok(retired) = self.outbox.pop() {
             match retired {
@@ -767,13 +770,19 @@ impl AudioEngine {
                 Retired::Rings(rings) => drop(rings),
                 Retired::Slab(slab) => drop(slab),
                 Retired::Faulted { uid, serial, fault } => {
-                    if self.live.get(&uid).is_some_and(|i| i.serial == serial) {
+                    let fault = fault.map(|(fault, limited)| {
                         let msg = match fault {
                             Fault::Panic(msg) => msg,
-                            Fault::Overrun => format!("process overran its budget {OVERRUNS} blocks in a row"),
+                            Fault::Overrun => format!("process overran its budget {} blocks in a row", goofi_core::node::STRIKES),
                             Fault::NotANumber => "process put out a value that is not a number".to_string(),
                         };
-                        self.disabled.insert(uid, msg);
+                        if limited { goofi_runtime::Fault::Limited(msg) } else { goofi_runtime::Fault::Process(msg) }
+                    });
+                    if self.live.get(&uid).is_some_and(|i| i.serial == serial) && self.failing.get(&uid) != fault.as_ref() {
+                        match fault {
+                            Some(fault) => self.failing.insert(uid, fault),
+                            None => self.failing.remove(&uid),
+                        };
                         self.dirty = true;
                     }
                 }
@@ -1194,11 +1203,12 @@ impl Engine for AudioEngine {
             taps: tap_in,
             recs: rec_in,
             armed: armed.clone(),
-            dead: false,
-            overruns: 0,
+            strikes: Default::default(),
+            ran: 0,
             cost: None,
             spent: spent.clone(),
-            fault: None,
+            news: None,
+            told: false,
         };
         let twin = make(nodes::Birth { chans, ..Default::default() });
         let shown = plugin.map(|d| d.params.iter().map(|k| k.default).collect()).unwrap_or_default();
@@ -1224,6 +1234,7 @@ impl Engine for AudioEngine {
             self.returning.remove(&uid);
             self.free.push(inst.idx);
             self.disabled.remove(&uid);
+            self.failing.remove(&uid);
             self.faults.forget(uid);
             self.pending.retain(|(u, _)| *u != uid);
             self.dirty = true;
@@ -1305,6 +1316,7 @@ impl Engine for AudioEngine {
         let out: HashSet<Uid> = self.disabled.keys().chain(self.live.iter().filter(|(_, i)| i.making.is_some()).map(|(u, _)| u)).copied().collect();
         let (plan, looped) = plan::compile(view, &self.live, &silent, &out);
         faults.extend(looped);
+        let faults = faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))).chain(self.failing.clone());
         let since = self.time.now();
         self.pending.extend(self.faults.settle(faults, since));
         self.fit_rings(&plan);

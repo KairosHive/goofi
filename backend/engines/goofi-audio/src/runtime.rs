@@ -8,12 +8,9 @@ use goofi_supervisor::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use goofi_sdk::audio::{cross, AudioNode, Block, Port, PortMut, BLOCK, MAX_PORTS};
-use goofi_core::node::{NodeManifest, ParamSpec, Uid};
+use goofi_core::node::{NodeManifest, ParamSpec, Strikes, Uid, HOLD};
 
 use crate::plan::{Plan, Source, Stage, SILENCE};
-
-/// Blocks in a row a node may exceed its budget before it leaves the plan.
-pub const OVERRUNS: u8 = 8;
 
 /// Blocks of wall time one block's `process` is given. A node near ONE block is heavy, not broken:
 /// a plugin measured at 1.3-2.0ms against a 1.33ms block crossed the line on 127 of 57330 blocks
@@ -52,16 +49,20 @@ pub struct Slot {
     pub recs: Vec<rtrb::Producer<f32>>,
     /// One per output: whether it is armed, as the last settle found it.
     pub armed: Arc<[AtomicBool]>,
-    /// Out of the plan: it panicked or the watchdog took it, and its outputs are zero until the
-    /// settle that re-plans without it.
-    pub dead: bool,
-    pub overruns: u8,
+    /// The failed `process` calls in a row: a panic, a value that is not a number, a block over
+    /// its budget. Limited, the node runs once a `HOLD` of the audio clock and is silent between.
+    pub strikes: Strikes,
+    /// The block of the last `process`.
+    pub ran: u64,
     /// What the watchdog takes one `process` to cost in place of the wall time it took, when stated.
     pub cost: Option<Duration>,
     /// What every `process` so far cost, read off the control thread for `session status`.
     pub spent: Arc<Spent>,
-    /// What this block's run found wrong, for the audio thread to send once the level is done.
-    pub fault: Option<Fault>,
+    /// What this block's run changed, for the audio thread to send once the level is done: the
+    /// fault and whether it limits the node, or `None` for the run that ended one.
+    pub news: Option<Option<(Fault, bool)>>,
+    /// Whether the engine holds a fault of this node.
+    pub told: bool,
 }
 
 impl Slot {
@@ -752,7 +753,7 @@ pub enum Msg {
     Save { idx: usize, serial: u64 },
 }
 
-/// Why a node left the plan.
+/// What a node's `process` did wrong.
 pub enum Fault {
     Panic(String),
     Overrun,
@@ -767,13 +768,13 @@ pub struct Rings {
     pub recs: Vec<(usize, rtrb::Producer<f32>)>,
 }
 
-/// What comes back to be dropped off the audio thread — and what it put out of the plan.
+/// What comes back to be dropped off the audio thread — and what a node's run did wrong.
 pub enum Retired {
     Slot(Slot),
     Rings(Rings),
     Plan(Plan, Vec<f32>),
     Slab(Vec<Option<Slot>>),
-    Faulted { uid: Uid, serial: u64, fault: Fault },
+    Faulted { uid: Uid, serial: u64, fault: Option<(Fault, bool)> },
     Saved { uid: Uid, type_name: &'static str, bytes: Vec<u8> },
 }
 
@@ -935,12 +936,15 @@ impl Runtime {
         for &to in &self.plan.levels {
             let level = Level { stages: &self.plan.stages[from..to], slab, arena, n, epoch, budget: self.budget };
             self.pool.run(&level, to - from);
-            // Pushed here, by the one thread that owns the outbox. Dead only once the fault is on
-            // its way: a full outbox means it faults again next block.
+            // Pushed here, by the one thread that owns the outbox. A full outbox loses the word,
+            // and the node's next run says it again.
             for stage in &self.plan.stages[from..to] {
                 let Some(slot) = self.slab[stage.idx].as_mut().filter(|s| s.serial == stage.serial) else { continue };
-                if let Some(fault) = slot.fault.take() {
-                    slot.dead = self.outbox.push(Retired::Faulted { uid: slot.uid, serial: slot.serial, fault }).is_ok();
+                if let Some(fault) = slot.news.take() {
+                    let faulted = fault.is_some();
+                    if self.outbox.push(Retired::Faulted { uid: slot.uid, serial: slot.serial, fault }).is_ok() {
+                        slot.told = faulted;
+                    }
                 }
             }
             from = to;
@@ -1081,31 +1085,37 @@ unsafe fn run_stage(stage: &Stage, slot: &mut Slot, arena: Arena, n: u64, epoch:
             scalars,
         };
         let started = Instant::now();
-        (if slot.dead { None } else { Some(catch_unwind(AssertUnwindSafe(|| slot.node.process(&mut block)))) }, started)
+        // `budget` is `BUDGET` blocks long, so this counts a `HOLD` of the audio clock.
+        let held = slot.strikes.limited() && budget.as_secs_f64() * (n.wrapping_sub(slot.ran) as f64) < (HOLD * BUDGET).as_secs_f64();
+        (if held { None } else { Some(catch_unwind(AssertUnwindSafe(|| slot.node.process(&mut block)))) }, started)
     };
     // The outputs again, now the node is done with them: judged, silenced if need be, published.
     let mut outs = carve(arena, &wants[..stage.outs.len()]);
-    if ran.is_some() {
+    let called = ran.is_some();
+    if called {
         slot.spent.add(started.elapsed());
     }
     let fault = match ran {
         None => None,
         Some(Err(p)) => Some(Fault::Panic(goofi_core::node::panic_message(p))),
         Some(Ok(())) if (0..stage.outs.len()).any(|k| outs.peek(k).iter().any(|v| !v.is_finite())) => Some(Fault::NotANumber),
-        Some(Ok(())) if slot.cost.unwrap_or_else(|| started.elapsed()) > budget => {
-            slot.overruns = slot.overruns.saturating_add(1);
-            (slot.overruns >= OVERRUNS).then_some(Fault::Overrun)
-        }
-        Some(Ok(())) => {
-            slot.overruns = 0;
-            None
-        }
+        Some(Ok(())) if slot.cost.unwrap_or_else(|| started.elapsed()) > budget => Some(Fault::Overrun),
+        Some(Ok(())) => None,
     };
-    let faulted = fault.is_some();
-    slot.fault = fault;
+    // One block over its budget is heavy, not broken: it sounds, and is said once it limits.
+    let broke = matches!(fault, Some(Fault::Panic(_) | Fault::NotANumber));
+    if called {
+        slot.ran = n;
+        let limited = slot.strikes.note(fault.is_none());
+        slot.news = match fault {
+            Some(fault) if broke || limited => Some(Some((fault, limited))),
+            Some(_) => None,
+            None => slot.told.then_some(None),
+        };
+    }
     for (k, (_, channels)) in stage.outs.iter().enumerate() {
         let out = outs.take(k);
-        if slot.dead || faulted {
+        if broke || slot.strikes.limited() {
             out.fill(0.0);
         }
         if let Some(tap) = slot.taps.get_mut(k) {

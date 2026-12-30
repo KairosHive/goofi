@@ -318,18 +318,39 @@ fn a_patch_sounds_under_the_external_clock() {
     sounds(&g, "the quarter to join the half", |x| (level(x) - 0.75).abs() < 0.01);
 
     // Step: a panic in `process` is caught at the boundary, never the process's end: the node
-    // faults with its own words, leaves the plan so the chain reads silence where it was, and a
-    // restart brings it back.
+    // faults with its own words and the chain reads silence where it was. Failing block after
+    // block, it is held to one `process` a second of the audio clock.
+    let calls = |g: &Goofi, uid: Uid| {
+        let nodes = g.call("session status", j!({}))["audio"]["nodes"].clone();
+        nodes.as_array().unwrap().iter().find(|n| n["uid"] == hex(uid)).expect("a live node is counted")["blocks"].as_u64().unwrap()
+    };
     g.set_param(trap, "trap", "arm", true);
     g.until("the panic to be named", |g| {
         drive(g, TENTH);
-        state(g, trap).contains("panic: armed").then_some(())
+        (state(g, trap).contains("panic: armed") && g.limited(trap)).then_some(())
     });
     sounds(&g, "the quarter to leave the sum", |x| (level(x) - 0.5).abs() < 0.01);
+    let before = calls(&g, trap);
+    drive(&g, 20 * TENTH);
+    let held = calls(&g, trap) - before;
+    assert!((1..=2).contains(&held), "two seconds of blocks run a limited node once a second: {held}");
+    // The first block it renders again ends the hold and the fault, with no restart.
     g.set_param(trap, "trap", "arm", false);
-    g.call("node restart", j!({ "node": hex(trap) }));
-    g.until("the restarted node to be clean", |g| (!state(g, trap).contains("panic")).then_some(()));
     sounds(&g, "the quarter to rejoin", |x| (level(x) - 0.75).abs() < 0.01);
+    g.until("the fault to clear", |g| (!state(g, trap).contains("panic") && !g.limited(trap)).then_some(()));
+
+    // Step: a block over its budget still sounds; block after block over it, the node is held the
+    // same way, silent, until a block fits again.
+    let cost = |g: &Goofi, cost: Option<std::time::Duration>| assert!(goofi_bridge::audio_engine(&mut g.graph()).state_cost(trap, cost));
+    cost(&g, Some(std::time::Duration::from_secs(1)));
+    g.until("the overrun to be named", |g| {
+        drive(g, TENTH);
+        (state(g, trap).contains("overran its budget") && g.limited(trap)).then_some(())
+    });
+    sounds(&g, "the slow node to be silent", |x| (level(x) - 0.5).abs() < 0.01);
+    cost(&g, None);
+    sounds(&g, "the node that fits again to rejoin", |x| (level(x) - 0.75).abs() < 0.01);
+    g.until("the overrun to clear", |g| (!state(g, trap).contains("overran") && !g.limited(trap)).then_some(()));
 
     // Step: what a node keeps beyond its params rides its blob in the workspace — past a
     // restart, into an archive and back over the live patch, and through a delete and its undo.
