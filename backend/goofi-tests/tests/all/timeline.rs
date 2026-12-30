@@ -68,7 +68,7 @@ fn a_track_writes_its_group_at_the_clocks_position() {
     let manifest = g.call("session manifest", j!({}))["yaml"].as_str().unwrap().to_string();
     assert!(manifest.contains("timeline:") && !manifest.contains("keys.notes"), "{manifest}");
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
-    let files: Vec<String> = (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().to_string()).collect();
+    let files: Vec<String> = (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned()).collect();
     assert!(!files.iter().any(|f| f.contains("keys.notes")), "the file carries no value its owner derives: {files:?}");
     let other = Goofi::new();
     other.graph().set_evaluator(Arc::new(PyExprEvaluator::new().unwrap()));
