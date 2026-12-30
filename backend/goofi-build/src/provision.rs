@@ -139,7 +139,7 @@ pub fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
     // the repo, where no `.cargo/config.toml` gives that description again.
     crate::clean(&mut maturin);
     maturin.arg("--target-dir").arg(layout::runtime().build().join("target")).current_dir(std::env::temp_dir());
-    run(&mut maturin, "build the goofi wheel", python::LONG_WAIT)?;
+    run(&mut maturin, "build the goofi wheel")?;
     std::fs::write(&stamp, key).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(out)
 }

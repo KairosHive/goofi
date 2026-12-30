@@ -381,6 +381,24 @@ impl Drop for Service {
     }
 }
 
+/// One build tool, `uv`, to completion, or killed at a ceiling a stuck fetch cannot hold a load
+/// past. It is a child of the serving session, in a group of its own, where
+/// `goofi_build::python::run` starts a tool that ends with the terminal.
+fn run(command: &mut Command) -> Result<(), String> {
+    let tool = command.get_program().to_string_lossy().into_owned();
+    let output = goofi_supervisor::child::output(format!("plugin build: {tool}"), command, BUILD_WAIT).map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{tool} failed ({}):\n{}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
 impl Plugins {
     /// Discover and prepare packages before the initial node scan.
     pub fn load(state: &mut AppState, home: &Path, python: &Path) -> Result<(), String> {
@@ -679,8 +697,10 @@ impl Package {
             let key = goofi_build::digest([project.as_slice(), lock.as_slice(), identity.as_bytes()]);
             let env = build.join("plugin-envs").join(format!("{}-{key}", self.manifest.id));
             goofi_supervisor::session::used(&env);
-            let mut sync = goofi_build::python::uv(["sync", "--locked", "--no-install-project", "--python"]);
-            goofi_build::python::run(sync.arg(python).env("UV_PROJECT_ENVIRONMENT", &env).current_dir(&self.root), "sync the plugin's environment", BUILD_WAIT)?;
+            run(goofi_build::python::uv(["sync", "--locked", "--no-install-project", "--python"])
+                .arg(python)
+                .env("UV_PROJECT_ENVIRONMENT", &env)
+                .current_dir(&self.root))?;
             goofi_supervisor::layout::venv_python(&env).ok_or("uv sync made no interpreter")?
         } else {
             python.to_path_buf()

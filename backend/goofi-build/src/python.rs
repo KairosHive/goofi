@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::{child, progress};
@@ -34,14 +33,10 @@ pub fn uv<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
     cmd
 }
 
-/// How long a slow tool may run: the packages of the node bundles over a slow link, or the
-/// packing of a distribution, are tens of minutes, never longer.
-pub const LONG_WAIT: Duration = Duration::from_secs(3600);
-
-/// Run `cmd` to completion within `within` with its output held, or say what could not be done
-/// and the last lines the tool printed about it.
-pub fn run(cmd: &mut Command, what: &str, within: Duration) -> Result<(), String> {
-    let out = child::output(what, cmd.stdin(Stdio::null()), within).map_err(|e| format!("could not {what}: {e}"))?;
+/// Run `cmd` to completion with its output held, or say what could not be done and the last
+/// lines the tool printed about it.
+pub fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("could not {what}: {e}"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -70,7 +65,7 @@ fn ensure_venv(venv: &Path, pin: &str) -> Result<PathBuf, String> {
         let _ = std::fs::remove_dir_all(venv);
     }
     progress::report(format!("Creating a Python {pin} environment"));
-    run(uv(["venv", "--managed-python", "--python", pin]).arg(venv), &format!("create {}", venv.display()), LONG_WAIT)?;
+    run(uv(["venv", "--managed-python", "--python", pin]).arg(venv), &format!("create {}", venv.display()))?;
     layout::venv_python(venv).ok_or_else(|| format!("`uv venv` left no interpreter in {}", venv.display()))
 }
 
@@ -104,7 +99,7 @@ fn install_wheel(venv: &Path, py: &Path, wheels: &Path) -> Result<(), String> {
         return Ok(());
     }
     progress::report("Installing the goofi wheel");
-    run(uv(["pip", "install", "--python"]).arg(py).arg("--reinstall").arg(wheel), "install the goofi wheel", LONG_WAIT)?;
+    run(uv(["pip", "install", "--python"]).arg(py).arg("--reinstall").arg(wheel), "install the goofi wheel")?;
     std::fs::write(&stamp, made_from).map_err(|e| format!("{}: {e}", stamp.display()))
 }
 
@@ -165,5 +160,5 @@ pub fn missing_packages(py: &Path, reqs: &[PathBuf]) -> Result<Vec<String>, Stri
 
 /// Install `reqs` into `py`.
 pub fn install_packages(py: &Path, reqs: &[PathBuf]) -> Result<(), String> {
-    run(&mut pip_install(py, reqs, false)?, &format!("install {}", names(reqs)), LONG_WAIT)
+    run(&mut pip_install(py, reqs, false)?, &format!("install {}", names(reqs)))
 }

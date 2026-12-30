@@ -37,7 +37,7 @@ fn release(out: &Path) -> Result<(), String> {
     std::fs::write(out.join(&name).join("version"), &version).map_err(io)?;
     // Every name is relative to `out`: a tar that reads `C:` as a host sees no drive.
     let mut tar = Command::new("tar");
-    run(tar.current_dir(out).args(["-czf", &format!("{name}.tar.gz"), "-C", &name, "."]), "pack the archive", python::LONG_WAIT)?;
+    run(tar.current_dir(out).args(["-czf", &format!("{name}.tar.gz"), "-C", &name, "."]), "pack the archive")?;
     std::fs::remove_dir_all(out.join(&name)).and_then(|()| std::fs::write(out.join("version"), version)).map_err(io)
 }
 
@@ -100,7 +100,7 @@ fn dist(out: &Path) -> Result<(), String> {
             for was in std::collections::BTreeSet::from([&named, &install]) {
                 rename.arg("-change").arg(was.join(&lib)).arg(Path::new("@loader_path").join(&file));
             }
-            run(rename.arg(out.join("goofi")), "name the distribution's interpreter library", python::LONG_WAIT)?;
+            run(rename.arg(out.join("goofi")), "name the distribution's interpreter library")?;
         }
         // The goofi wheel alone: uv fetches the interpreter and what the wheel needs at a start.
         let wheel = python::wheel_in(&ensure_wheel(label, &py)?)?;
