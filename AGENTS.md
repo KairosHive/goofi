@@ -72,8 +72,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 ## Architecture
 
 - One binary serves the app and acts as its CLI (`goofi help`). It prints the URL without opening
-  a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. goofi is
-  development-only: it builds with `cargo`, `npm` and `uv` from PATH, and ships no installer.
+  a browser; `--headless` serves only the API; `--demo` withholds what `demo.toml` names; `--mcp`
+  mounts `/mcp`, off by default. goofi is development-only: it builds with `cargo`, `npm` and `uv`
+  from PATH, and ships no installer.
 - The manager owns the graph and document. Browser documents are read-only replicas, updated with
   versioned path operations (`put`, `del`). The patch is a value: a write copies the one record it
   touches, a settle reads what a batch changed off the two snapshots, and the document is patched
@@ -82,7 +83,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - Signal nodes schedule themselves; audio and graphics have their own clocks. Node processing
   does not run under the graph lock. Cross-engine transport is latest-wins shared memory.
 - The audio engine's clock is one output device: a sound card, or `browser`, a paced clock with no
-  card whose mix `/audio` sends to every browser as Opus or PCM.
+  card whose mix `/audio` sends to every browser as Opus or PCM. A demo has that device alone.
 - Params have one active source: constant or expression. Values use `/params/<node>`; errors use
   `/control`. Viewer demand must not change engine scheduling.
 - The state machines and the timeline are one snapshot root, stepped by one thread
@@ -206,3 +207,15 @@ cd tests/e2e && npm install && npx playwright install chromium && npm run e2e
 
 Situations share the binary `tests/all` (`cargo test -p goofi-tests <situation>::`). Situations that
 set process-wide environment have their own (`--test <situation>`).
+
+## The demo branch
+
+This branch is `main` and the public demo mode: `demo.toml`, `--demo`, the readers of
+`Mode::withholds`, the demo states of the app, `tests/all/demo.rs`, the `Dockerfile` and its
+`.dockerignore`. `main` has none of these. The Railway services of the public demo build each
+push to this branch.
+
+- To update it, merge `main` into it. Never push `main` to it, and never force-push.
+- `git diff main demo` is the demo mode and nothing else. Resolve a conflict to that result.
+- Decide each new op, route, module, bundle and node type that `main` brings: a thing that
+  reaches the host, or that the image cannot run, gets a line in `demo.toml`.

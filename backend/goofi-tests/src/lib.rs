@@ -217,6 +217,12 @@ impl Goofi {
         Goofi::with_mode(goofi_bridge::Mode { headless: true, ..Default::default() })
     }
 
+    /// Boot a PUBLIC one: no host-facing ops, and the audio engine on its own clock, as the binary
+    /// runs it. That clock opens the browser device alone, so no test here reaches a sound card.
+    pub fn demo() -> Goofi {
+        Goofi::boot(goofi_bridge::Mode { demo: true, ..Default::default() }, goofi_bridge::Clock::Internal, goofi_bridge::Clock::External, None)
+    }
+
     /// Boot one that serves `/mcp`, as `--mcp` does; the default serves none.
     pub fn mcp() -> Goofi {
         Goofi::with_mode(goofi_bridge::Mode { mcp: true, ..Default::default() })

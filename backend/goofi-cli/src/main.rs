@@ -75,6 +75,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     // The three doors meet here, once: a binary built headless has no app to serve at all.
     cli.headless |= env_flag("GOOFI_HEADLESS") || HEADLESS_BUILD;
     cli.debug |= env_flag("GOOFI_DEBUG");
+    cli.demo |= env_flag("GOOFI_DEMO");
     cli.mcp |= env_flag("GOOFI_MCP");
     cli.boot_only = env_flag("GOOFI_BOOT_ONLY");
     if cli.help {
@@ -89,7 +90,8 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
              GOOFI_HEADLESS=1 in the environment is --headless; setting it for the BUILD leaves \
              the app out of the binary entirely. GOOFI_DEBUG=1 is --debug, which opens `/dev/*` \
              — the UI primitive gallery and the other development surfaces. GOOFI_LOAD is --load, \
-             the patch to open at start. GOOFI_MCP=1 is --mcp, \
+             the patch to open at start; on a demo it is what `session new` returns to, and \
+             GOOFI_DEMO_BASE names where that set's other examples answer. GOOFI_MCP=1 is --mcp, \
              which serves the MCP endpoint at /mcp. GOOFI_BOOT_ONLY=1 boots the node library and \
              exits, serving nothing.",
         );
@@ -109,7 +111,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
             std::process::exit(refused(&mut Some(screen), &format!("Could not capture application output: {e}")));
         }
     }
-    let mode = goofi_bridge::Mode { headless: cli.headless, mcp: cli.mcp };
+    let mode = goofi_bridge::Mode { headless: cli.headless, demo: cli.demo, mcp: cli.mcp };
     report("Cleaning up after earlier sessions");
     // The session is held BEFORE the engines exist: every slot, door and exchange they open is
     // its. What dead sessions left is swept once it is held, so the sweep can never take this one.
@@ -125,6 +127,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
     let mut config = Config::new(hub, mode, goofi_bridge::Clock::Internal, goofi_bridge::Clock::Internal);
     config.instance = Some(session);
     config.load = cli.load.clone().or_else(|| named_env("GOOFI_LOAD")).map(PathBuf::from);
+    config.demo_base = named_env("GOOFI_DEMO_BASE");
     let window = ui.clone();
     let code = run(cli, python, config, async { let _ = shutdown.await; }, ui, Some(screen)).await;
     // The shutdown above unmade every plugin, editor and window. Each module then exits on the
@@ -402,7 +405,7 @@ async fn run(
     #[cfg(feature = "python")]
     goofi_runtime::python::inproc::configure_embedded();
 
-    let Cli { port, bind, extra_nodes, boot_only, headless, debug, mcp, load: _, help: _ } = cli;
+    let Cli { port, bind, extra_nodes, boot_only, headless, debug, demo, mcp, load: _, help: _ } = cli;
     let port = port.unwrap_or(DEFAULT_PORT);
 
     config.plugins = Some(layout::home());
@@ -426,8 +429,10 @@ async fn run(
         Err(error) => return refused(&mut screen, &error),
     };
     let state = &manager.state;
-    report("Checking audio hosts");
-    goofi_supervisor::progress::note(format!("{}{}", goofi_audio::hosts(), goofi_audio::NO_ASIO_NOTE));
+    if !state.mode.withholds(goofi_init::demo::Module::SoundCard) {
+        report("Checking audio hosts");
+        goofi_supervisor::progress::note(format!("{}{}", goofi_audio::hosts(), goofi_audio::NO_ASIO_NOTE));
+    }
 
     let code = if boot_only {
         let names = goofi_bridge::catalog_type_names(&state.graph());
@@ -482,7 +487,7 @@ async fn run(
                 }
                 say("");
                 goofi_init::screen::url(&url);
-                if mcp {
+                if mcp && !state.mode.withholds(goofi_init::demo::Module::Mcp) {
                     say(&format!("    MCP endpoint → {url}/mcp"));
                 }
                 let spa = if headless { &[][..] } else { SPA };
@@ -491,6 +496,9 @@ async fn run(
                     facts.push("headless: the API only, no app served".to_string());
                 } else {
                     facts.push(format!("open {url} in a browser to use it"));
+                }
+                if demo {
+                    facts.push("demo: without the ops, modules, bundles and nodes that demo.toml names".to_string());
                 }
                 if let Some(patch) = &state.load {
                     facts.push(format!("opened {}", patch.display()));
@@ -504,7 +512,7 @@ async fn run(
                 }
                 say("");
                 // Last, so it is the line still on screen.
-                if let Some(warning) = exposure_warning(&bind) {
+                if let Some(warning) = exposure_warning(&bind).filter(|_| !demo) {
                     say(&goofi_init::screen::warn(&warning));
                 }
                 // The stop is here, not in `serve_app`, whose other callers serve forever.

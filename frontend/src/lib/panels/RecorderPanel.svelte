@@ -123,6 +123,14 @@
 	}
 </script>
 
+{#if g.demo}
+	<div class="panel-wrap" data-testid="recorder-panel">
+		<EmptyState>
+			{#snippet title()}Recording is off in this demo{/snippet}
+			{#snippet hint()}A public goofi writes no files. Run goofi locally to record.{/snippet}
+		</EmptyState>
+	</div>
+{:else}
 <div class="panel-wrap" data-testid="recorder-panel" use:dropTarget={{ id: panelId, tags: ['node'], onDrop: ({ source, at }) => chooseSlots(source.key, at) }}>
 	<Bar>
 		{#snippet start()}
@@ -233,6 +241,7 @@
 
 	<DropHint id={panelId} />
 </div>
+{/if}
 
 <ContextMenu menu={nodeMenu && { ...nodeMenu, items: nodeItems }} onClose={() => (nodeMenu = null)} />
 <ContextMenu menu={slotMenu && { ...slotMenu.at, items: slotItems }} closeOnSelect={false} onClose={applySlots} />

@@ -19,6 +19,26 @@ pub(crate) fn example_list() -> Value {
     serde_json::from_str::<Value>(EXAMPLES).expect("the compiled example manifest")["examples"].take()
 }
 
+/// One row per example: where it answers under `base`, and which of them is `current`.
+pub(crate) fn examples(base: &str, current: Option<&str>) -> Value {
+    let base = base.trim_end_matches('/');
+    let manifest: Value = serde_json::from_str(EXAMPLES).expect("the compiled example manifest");
+    manifest["examples"]
+        .as_array()
+        .expect("the manifest lists examples")
+        .iter()
+        .map(|e| {
+            let slug = e["slug"].as_str().unwrap_or_default();
+            json!({
+                "slug": slug,
+                "label": e["label"],
+                "url": format!("{base}/{slug}"),
+                "current": Some(slug) == current,
+            })
+        })
+        .collect()
+}
+
 /// A param descriptor's shared half: the declaration's help and default, and the source record's
 /// state. An empty source text is `null`, and a param with no record is a constant.
 #[derive(Serialize, TS)]
@@ -367,6 +387,10 @@ pub fn snapshot(
     snap["node_stats"] = stats;
     if with_protocol {
         snap["protocol_version"] = json!(PROTOCOL_VERSION);
+        snap["demo"] = json!(state.mode.demo);
+        if let Some(examples) = state.examples() {
+            snap["examples"] = examples;
+        }
     }
     snap
 }

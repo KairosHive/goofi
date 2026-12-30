@@ -11,6 +11,7 @@ mod children;
 mod clock;
 mod codec_golden;
 mod contracts;
+mod demo;
 mod editing;
 mod engines;
 mod graphics;

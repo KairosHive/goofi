@@ -4,7 +4,8 @@
 # binary's rpath, and the binary looks for its two venvs in its runtime. Both stages name one
 # runtime, /opt/goofi, and the runtime stage carries the venvs and the interpreters they point at.
 
-FROM rust:1.97.1-bookworm AS build
+# The stable toolchain, as on `main`, which pins none.
+FROM rust:1-bookworm AS build
 
 # uv and npm are the two tools goofi-init demands; the -dev libraries are its `AUDIO_LIBS`, one per
 # cpal host, and dbus for the real-time grant, compiled in whether or not a demo ever opens a
