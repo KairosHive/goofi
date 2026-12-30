@@ -24,8 +24,6 @@ are under `backend/goofi-tests/examples/`.
 
 ### Audio
 
-- `land_device` erases `tried`, so a device that opens and fails cycles open and close
-  (`goofi-audio/src/lib.rs`).
 - Growth on the callback: `render_block` grows the fifo, `Inbox::fill` resizes on a channel count
   that grew, `output_stream` resizes scratch when the device buffer grows, `midi_in` resizes its
   voices, the RTKit claim allocates, and `apply` drops a `Retired` value there when the outbox
@@ -81,6 +79,10 @@ are under `backend/goofi-tests/examples/`.
   test processes: at "a computed value: no sample jumps", one sample moved 1/64, a whole unit
   across one block where the step moves three quarters. Not verified: the knob's first frame, the
   default 0 from before its value lands, reaches the binding.
+- A process that opened and closed the `browser` device in a loop for a minute ended with a
+  segmentation fault, once in eleven runs, six of them under gdb. The loop was the device cycle
+  that is now fixed, so nothing reaches it; the cause in the paced clock's open and close is not
+  found.
 
 ### Read, not verified
 

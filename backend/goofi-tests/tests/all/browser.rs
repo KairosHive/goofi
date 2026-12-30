@@ -484,4 +484,12 @@ async fn the_browser_device_is_heard_in_every_browser_as_pcm_and_as_opus() {
     assert!(loud, "the oscillator is in what Opus carries");
     // A codec the stream does not have is no stream.
     assert!(tokio_tungstenite::connect_async(format!("{base}/audio?codec=flac")).await.is_err());
+
+    // Step: a device that does not open is tried once. The node holds the refusal, and the clock
+    // is back on the device before it, where it stays.
+    g.set_param(out, "audio", "device", "no such card");
+    g.until("the refusal on the node and the clock back on the browser device", |g| {
+        (g.error(out).is_some_and(|e| e.contains("no such card")) && device(g) == j!("browser")).then_some(())
+    });
+    assert!(g.stays(|g| device(g) == j!("browser")), "a refused device is not opened again");
 }

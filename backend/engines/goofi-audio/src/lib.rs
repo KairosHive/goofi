@@ -489,9 +489,8 @@ pub struct AudioEngine {
     device: Option<DeviceClock>,
     /// The open under way, on a thread of its own; the settle that finds it answered takes it.
     opening: Option<Opening>,
-    /// The name and buffer size last tried and what they answered: a pair that failed is not tried
-    /// again until one moves.
-    tried: Option<(String, u32, Option<String>)>,
+    /// The name and buffer size that refused their open, and why: not tried again until one moves.
+    refused: Option<(String, u32, String)>,
     /// Whether the platform has a default output that answers, asked on a thread of its own for
     /// one node: an AudioOut that loads on `default` asks again.
     default_card: Option<DefaultCard>,
@@ -564,7 +563,7 @@ impl AudioEngine {
             time,
             clock,
             device: None,
-            tried: None,
+            refused: None,
             default_card: None,
             stats,
             outlet: Arc::new(Outlet::new()),
@@ -876,35 +875,38 @@ impl AudioEngine {
     }
 
     /// Switch the output stream to `wanted`, the old one stopped first. A name that will not open
-    /// is tried once: the previous clock reopens, and the error stands until the name moves.
+    /// is tried once: the previous clock reopens, and the error stands until the name or the
+    /// buffer size moves.
     fn follow(&mut self, wanted: Option<&str>) -> Option<String> {
+        let buffer = self.audio.buffer();
+        self.refused.take_if(|(name, at, _)| Some(name.as_str()) != wanted || *at != buffer);
+        if let Some((.., error)) = &self.refused {
+            return Some(error.clone());
+        }
         if self.device.as_ref().map(|d| d.name.as_str()) == wanted {
             return None;
         }
         let Some(name) = wanted else {
             self.close();
-            self.tried = None;
             self.opening = None;
             return None;
         };
-        if let Some((tried, buffer, error)) = &self.tried {
-            if tried == name && *buffer == self.audio.buffer() {
-                return error.clone();
-            }
+        if !self.opening.as_ref().is_some_and(|o| o.name == name && o.buffer == buffer) {
+            let previous = self.close();
+            self.open(name, previous);
         }
-        if self.opening.as_ref().is_some_and(|o| o.name == name && o.buffer == self.audio.buffer()) {
-            return None;
-        }
-        // The open runs on a thread of its own and the settle goes on: a device takes seconds to
-        // answer, and the graph is not held for them. The clock lands at the settle after.
-        let previous = self.close();
+        None
+    }
+
+    /// Open `name` on a thread of its own, and the settle goes on: a device takes seconds to
+    /// answer, and the graph is not held for them. The clock lands at the settle after.
+    fn open(&mut self, name: &str, previous: Option<String>) {
         let (runtime, stats, waker, buffer, outlet) = (self.runtime.clone(), self.stats.clone(), self.shared.waker.clone(), self.audio.buffer(), self.outlet.clone());
         let device = name.to_string();
         let clock = goofi_supervisor::ready::prepare(format!("goofi-audio-open {name}"), move || DeviceClock::open(&device, buffer, runtime, stats, waker, outlet));
         let drain = self.shared.waker.clone();
         clock.on_ready(move || drain.ring(0));
         self.opening = Some(Opening { name: name.to_string(), buffer, clock, previous });
-        None
     }
 
     /// Every node whose making answered: its slot to the audio thread, whole, prepared again
@@ -936,8 +938,8 @@ impl AudioEngine {
         }
     }
 
-    /// The device that answered its open, cut in and playing; one that refused is remembered as
-    /// tried, and the device before it is asked back.
+    /// The device that answered its open, cut in and playing; one that refused is remembered,
+    /// and the device before it is asked back.
     fn land_device(&mut self) {
         let Some(outcome) = self.opening.as_ref().and_then(|o| o.clock.take()) else { return };
         let Opening { name, buffer, previous, .. } = self.opening.take().expect("read above");
@@ -946,12 +948,11 @@ impl AudioEngine {
                 self.retune(rate, clock.channels);
                 clock.play();
                 self.device = Some(clock);
-                self.tried = Some((name, buffer, None));
             }
             Err(error) => {
-                self.tried = Some((name, buffer, Some(error)));
+                self.refused = Some((name, buffer, error));
                 if let Some(previous) = previous {
-                    self.follow(Some(&previous));
+                    self.open(&previous, None);
                 }
             }
         }
@@ -1346,11 +1347,9 @@ impl Engine for AudioEngine {
         // A stream that died is closed here, and its name tried once more at the settle this asks for.
         if self.stats.dead.swap(false, Ordering::Acquire) {
             self.close();
-            self.tried = None;
             self.dirty = true;
         }
-        if self.audio.retry.swap(false, Ordering::Acquire) && self.tried.as_ref().is_some_and(|(_, _, error)| error.is_some()) {
-            self.tried = None;
+        if self.audio.retry.swap(false, Ordering::Acquire) && self.refused.take().is_some() {
             self.dirty = true;
         }
         self.shared.drain(&mut self.pending, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply);
