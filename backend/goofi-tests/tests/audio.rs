@@ -476,10 +476,11 @@ fn a_moving_param_glides_across_the_block() {
         assert!(jump <= slope, "{what}: no sample jumps: {jump} per sample");
     }
 
-    // Step: a computed value takes the same glide.
-    let knob = g.add("_TestConst");
+    // Step: a computed value takes the same glide. The knob is born at its value: a frame at its
+    // default that lands after the bind is a move of its own, a whole unit across one block.
+    let born = g.call("node add", j!({ "type": "_TestConst", "param": [{ "name": "constant/value", "value": 1.0 }] }));
+    let knob = Uid::from_hex(born["uid"].as_str().unwrap()).unwrap();
     let knob_name = g.doc()["nodes"][hex(knob)]["name"].as_str().unwrap().to_string();
-    g.set_param(knob, "constant", "value", 1.0);
     g.call("node param edit", j!({ "node": hex(fader), "param": "gain/gain", "expression": format!("nd('{knob_name}')") }));
     goofi_tests::applied(&g);
     assert_eq!(g.error(fader), None, "the knob binds");

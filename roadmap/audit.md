@@ -67,10 +67,6 @@ are under `backend/goofi-tests/examples/`.
   suite: after `node restart` the manifest said the first file closed because `disarmed`, where
   the fixture wants `reborn`. It then passed five times alone and ten times beside twelve busy
   loops.
-- `audio::a_moving_param_glides_across_the_block` failed twice in ten runs beside nineteen other
-  test processes: at "a computed value: no sample jumps", one sample moved 1/64, a whole unit
-  across one block where the step moves three quarters. Not verified: the knob's first frame, the
-  default 0 from before its value lands, reaches the binding.
 - A process that opened and closed the `browser` device in a loop for a minute ended with a
   segmentation fault, once in eleven runs, six of them under gdb. The loop was the device cycle
   that is now fixed, so nothing reaches it; the cause in the paced clock's open and close is not
