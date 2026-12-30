@@ -39,11 +39,6 @@ are under `backend/goofi-tests/examples/`.
 - The `WORKING` encoder cache is never invalidated and stores a candidate index
   (`goofi-record/src/video.rs`).
 
-### Supervisor and tools
-
-- `goofi-init` sweeps `target/` by mtime without cargo's build lock.
-- The `cargo --version` probe has no timeout (`goofi-build/src/lib.rs`).
-
 ### Frontend
 
 - The data worker treats every 4000+ close as permanent, but the backend sends 4004 whenever a

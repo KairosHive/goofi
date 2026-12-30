@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{LazyLock, OnceLock};
 use goofi_supervisor::layout::{self, Tool};
 use goofi_supervisor::sync::Mutex;
@@ -123,9 +122,7 @@ pub fn ensure(sdk: &Sdk, source: &Path, base: &Path) -> Result<PathBuf, String> 
 }
 
 fn build(sdk: &Sdk, source: &Path, base: &Path, key: &str, artifact: &Path) -> Result<PathBuf, String> {
-    let Some(mut cmd) = cargo() else {
-        return Err("needs `cargo` to build — install a Rust toolchain, or use a shipped node".into());
-    };
+    let mut cmd = layout::command(Tool::Cargo);
     static BUILDING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = BUILDING.lock();
     if artifact.is_file() {
@@ -152,8 +149,10 @@ fn build(sdk: &Sdk, source: &Path, base: &Path, key: &str, artifact: &Path) -> R
         }
     }
     cmd.env("CARGO_TARGET_DIR", base.join("target"));
-    let output = goofi_supervisor::child::output(format!("cargo build {crate_name}"), &mut cmd, BUILD_WAIT)
-        .map_err(|e| format!("could not run cargo: {e}"))?;
+    let output = goofi_supervisor::child::output(format!("cargo build {crate_name}"), &mut cmd, BUILD_WAIT).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "needs `cargo` to build — install a Rust toolchain, or use a shipped node".to_string(),
+        _ => format!("could not run cargo: {e}"),
+    })?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -166,12 +165,6 @@ fn build(sdk: &Sdk, source: &Path, base: &Path, key: &str, artifact: &Path) -> R
         .and_then(|bytes| place(artifact, &bytes))
         .map_err(|e| format!("built, but could not place {}: {e}", artifact.display()))?;
     Ok(artifact.to_path_buf())
-}
-
-/// PATH's cargo, when it answers.
-fn cargo() -> Option<Command> {
-    let answers = layout::command(Tool::Cargo).arg("--version").output().ok().filter(|o| o.status.success());
-    answers.map(|_| layout::command(Tool::Cargo))
 }
 
 /// The embedded SDK, written out under `base` — each file only when its bytes differ, so an

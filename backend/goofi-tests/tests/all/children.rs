@@ -139,3 +139,22 @@ fn a_child_is_listed_while_it_lives_and_leaves_when_stopped() {
     let err = refused.expect_err("a tool that never finishes is refused");
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
 }
+
+/// The provisioning sweep works under cargo's own build lock: a profile that a build holds keeps
+/// every artifact, and one that no build holds loses what is stale.
+#[test]
+fn the_sweep_leaves_a_profile_that_a_build_holds() {
+    let target = tempfile::tempdir().unwrap();
+    let profile = target.path().join("debug");
+    std::fs::create_dir_all(profile.join("deps")).unwrap();
+    let old = std::fs::File::create(profile.join("deps").join("old.rlib")).unwrap();
+    old.set_len(3).unwrap();
+    old.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+    let stale = Duration::from_secs(1);
+
+    let build = std::fs::File::create(profile.join(".cargo-lock")).unwrap();
+    build.lock().unwrap();
+    assert_eq!(goofi_init::sweep_target(target.path(), stale), (0, 0), "a build holds the profile");
+    build.unlock().unwrap();
+    assert_eq!(goofi_init::sweep_target(target.path(), stale), (1, 3), "no build holds it");
+}
