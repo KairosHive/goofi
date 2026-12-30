@@ -37,8 +37,8 @@ tokio-tungstenite = "0.30"
 futures-util = "0.3"
 
 [dev-dependencies]
-# The serve command line the binary parses.
-goofi-cli = { path = "../goofi-cli" }
+# The serve command line the binary parses. No default feature: the suite does not decide ASIO.
+goofi-cli = { path = "../goofi-cli", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 tempfile = "3"
 # The frame type a reducer subscription yields.

@@ -646,7 +646,7 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
                 say(&format!("    {shown} lacks {}", missing.join(", ")));
                 lacking.push((py, reqs.clone()));
             }
-            Err(e) => return without(format!("could not check {shown}: {e}")),
+            Err(e) => return without(format!("Could not check {shown}: {e}")),
         }
     }
     if lacking.is_empty() {
@@ -657,15 +657,18 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         say(&format!("      {}", path.display()));
     }
     if !std::io::stdin().is_terminal() {
-        return without("required Python packages are missing, and no terminal is here to approve the install".into());
+        return without("Required Python packages are missing, and no terminal is here to approve the install".into());
     }
     let mut answer = String::new();
     let read = screen::suspend(|| {
         let _ = goofi_supervisor::log::terminal_line("    Install missing packages now? [y/N]");
         std::io::stdin().read_line(&mut answer)
     });
-    if read.is_err() || !answer.trim().eq_ignore_ascii_case("y") {
-        return without("required Python packages were not installed".into());
+    if let Err(e) = read {
+        return without(format!("Could not read the answer: {e}"));
+    }
+    if !answer.trim().eq_ignore_ascii_case("y") {
+        return without("Required Python packages were not installed".into());
     }
     for (py, reqs) in lacking {
         python::install_packages(&py, &reqs).or_else(without)?;
