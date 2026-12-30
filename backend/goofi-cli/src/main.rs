@@ -410,7 +410,7 @@ async fn run(
     config.python = Some(subproc_python);
     report("Preparing parameter expressions");
     config.evaluator = match evaluator() {
-        Ok(evaluator) => evaluator,
+        Ok(evaluator) => Some(evaluator),
         Err(error) => return refused(&mut screen, &error),
     };
     let manager = match goofi_bridge::boot(config) {
@@ -607,11 +607,11 @@ async fn managed_stop() {
 }
 
 /// The pyo3 param-expression evaluator the graph is booted with.
-fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluator>>, String> {
+fn evaluator() -> Result<std::sync::Arc<dyn goofi_core::node::ExprEvaluator>, String> {
     let ev = goofi_runtime::python::inproc::PyExprEvaluator::new()
         .map_err(|e| format!("param-expression evaluator unavailable: {e}"))?;
     goofi_supervisor::progress::note("the evaluator runs on free-threaded Python");
-    Ok(Some(std::sync::Arc::new(ev)))
+    Ok(std::sync::Arc::new(ev))
 }
 
 /// Every node directory's requirements, checked against their interpreters before the scan imports
@@ -620,7 +620,8 @@ fn evaluator() -> Result<Option<std::sync::Arc<dyn goofi_core::node::ExprEvaluat
 fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String> {
     use std::io::IsTerminal;
     let without = |why: String| {
-        say(&format!("    {why}: the nodes that need them are unavailable"));
+        say(&format!("    {why}"));
+        say("    A node that needs a missing package is unavailable");
         Ok(())
     };
     let (shared, gil_only) = python::requirement_sets(dirs);
@@ -659,12 +660,11 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
         return without("required Python packages are missing, and no terminal is here to approve the install".into());
     }
     let mut answer = String::new();
-    screen::suspend(|| {
+    let read = screen::suspend(|| {
         let _ = goofi_supervisor::log::terminal_line("    Install missing packages now? [y/N]");
         std::io::stdin().read_line(&mut answer)
-    })
-    .map_err(|e| format!("could not read installation approval: {e}"))?;
-    if !answer.trim().eq_ignore_ascii_case("y") {
+    });
+    if read.is_err() || !answer.trim().eq_ignore_ascii_case("y") {
         return without("required Python packages were not installed".into());
     }
     for (py, reqs) in lacking {

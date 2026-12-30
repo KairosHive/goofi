@@ -11,7 +11,7 @@ use goofi_core::probe::Introspection;
 use goofi_supervisor::sync::Mutex;
 
 /// The interpreters a file is probed and run with. The subprocess one is the caller's; the
-/// free-threaded one is the one this build links, if any, and it is what runs a file in-process.
+/// free-threaded one is the one this build links, and it is what runs a file in-process.
 #[derive(Clone, Debug)]
 pub struct Python {
     pub subproc: String,

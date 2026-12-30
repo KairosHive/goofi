@@ -1,7 +1,7 @@
 //! The `goofi` Python package: an abi3 cdylib wheel for subprocess GIL pythons, and an
 //! rlib linked into the free-threaded host via `pyo3::append_to_inittab!(goofi)`.
 
-// An empty crate under no features, so the default python-free workspace build stays green.
+// An empty crate under no features: the host and the wheel each turn one on.
 #![cfg(any(feature = "extension-module", feature = "host"))]
 
 mod agent;

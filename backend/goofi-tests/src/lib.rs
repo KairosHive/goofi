@@ -1130,7 +1130,7 @@ pub fn install_all(g: &Goofi, engine: &str, files: &[(&str, &str)]) -> Vec<Strin
 }
 
 /// The one-variable evaluator a modulation step needs: its first variable's frame, whole, which
-/// the reader coerces as it does any frame. No interpreter, so a scenario runs in the default suite.
+/// the reader coerces as it does any frame.
 #[derive(Default)]
 pub struct FirstVar {
     compiles: std::sync::atomic::AtomicUsize,

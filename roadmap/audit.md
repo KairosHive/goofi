@@ -90,8 +90,7 @@ A position near 1e17 s (the machines thread), an evaluator with no bound on its 
 stream the host invalidates, the record publish version, a markdown `href`, `agent send` on a
 full PTY, a VST3 scan failure kept for the session, a failed Python probe kept, no panic
 containment on the manager's own threads, the ffmpeg probe under the recorder's lock, node
-removal waiting 500 ms a node, the machines thread's `logged` set, the autosave sidecar's plain
-write.
+removal waiting 500 ms a node, the machines thread's `logged` set.
 
 ## Cost: what still recomputes whole
 

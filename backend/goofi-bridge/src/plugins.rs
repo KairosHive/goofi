@@ -382,8 +382,8 @@ impl Drop for Service {
 }
 
 /// One build tool, `uv`, to completion, or killed at a ceiling a stuck fetch cannot hold a load
-/// past. It is a child of the serving session, in a group of its own, where
-/// `goofi_build::python::run` starts a tool that ends with the terminal.
+/// past. It is a child of the serving session. `goofi_build::python::run` is for a tool of the
+/// terminal, which a Ctrl+C ends.
 fn run(command: &mut Command) -> Result<(), String> {
     let tool = command.get_program().to_string_lossy().into_owned();
     let output = goofi_supervisor::child::output(format!("plugin build: {tool}"), command, BUILD_WAIT).map_err(|e| e.to_string())?;
