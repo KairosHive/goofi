@@ -18,8 +18,9 @@ case "$(uname -s)" in
     Darwin | Linux) path=$home/decoy:/usr/bin:/bin ;;
     *) home=$(cygpath -m "$home") path=/c/Windows/System32:/c/Windows from=file:///$(cygpath -am "$1") ;;
 esac
-# The home goes at the end, or the gate says which step could not finish and what stayed.
-trap 'chmod -R u+w "$home" 2>&1 | tail -5 || echo "dist: chmod ended with $?"; rm -rf "$home" 2>&1 | tail -5 || { echo "dist: rm ended with $?, and left:"; find "$home" | sed -n 1,20p; exit 1; }' EXIT
+# The home goes at the end. The distribution is read-only during the starts, and a removal
+# needs it writable: an early end gives that back.
+trap '[ ! -d "$home/.local/share/goofi" ] || chmod -R u+w "$home/.local/share/goofi"; rm -rf "$home"' EXIT
 
 # Its places are named: the installer would else update a goofi that this machine's PATH holds.
 install() {
