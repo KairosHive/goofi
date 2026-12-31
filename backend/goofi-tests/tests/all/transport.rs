@@ -399,3 +399,84 @@ mod shared_frames {
         }
     }
 }
+
+/// TEMPORARY PROBE, removed by the next commit: what this system answers to each way of mapping
+/// a POSIX shared memory object, five times each, printed past the test harness's capture.
+#[cfg(unix)]
+#[test]
+fn probe_what_a_private_mapping_of_a_shared_memory_object_answers() {
+    use std::ffi::CString;
+    const LEN: usize = 1 << 20;
+    #[cfg(target_os = "macos")]
+    extern "C" {
+        static mach_task_self_: u32;
+        #[allow(clippy::too_many_arguments)]
+        fn mach_vm_remap(target: u32, address: *mut u64, size: u64, mask: u64, flags: i32, source: u32, from: u64, copy: u32, cur: *mut i32, max: *mut i32, inherit: u32) -> i32;
+    }
+    let errno = || std::io::Error::last_os_error().to_string();
+    // SAFETY: every call below is on a descriptor or a mapping this function made, of LEN bytes.
+    let map = |fd: i32, prot: i32, how: i32| unsafe {
+        let at = libc::mmap(std::ptr::null_mut(), LEN, prot, how, fd, 0);
+        if at == libc::MAP_FAILED { Err(errno()) } else { Ok(at as *mut u8) }
+    };
+    // Whether a write to the view stays out of the object, and whether a later write to the
+    // object shows in a page of the view that nobody wrote.
+    let behaves = |view: *mut u8, object: *mut u8| unsafe {
+        *object = 1;
+        *object.add(8192) = 1;
+        let reads = *view == 1;
+        *view = 7;
+        let own = *object == 1;
+        *object.add(8192) = 2;
+        format!("ok: reads the object {reads}, a write stays its own {own}, a later write to the object shows in an unwritten page {}", *view.add(8192) == 2)
+    };
+    let rw = libc::PROT_READ | libc::PROT_WRITE;
+    let mut said: Vec<(&str, String)> = Vec::new();
+    for round in 0..5 {
+        let name = CString::new(format!("/gfp{:x}r{round}", std::process::id())).unwrap();
+        // SAFETY: a valid C string; the descriptors are closed and the name unlinked below.
+        let (made, again) = unsafe {
+            let made = libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600);
+            assert!(made >= 0 && libc::ftruncate(made, LEN as libc::off_t) == 0, "the object is made: {}", errno());
+            (made, libc::shm_open(name.as_ptr(), libc::O_RDWR, 0))
+        };
+        said.push(("private, as the first mapping of the object", map(made, rw, libc::MAP_PRIVATE).map(|_| "ok".to_string()).unwrap_or_else(|e| e)));
+        let object = map(made, rw, libc::MAP_SHARED);
+        said.push(("shared (control)", object.clone().map(|_| "ok".to_string()).unwrap_or_else(|e| e)));
+        let object = object.expect("the shared mapping");
+        said.push(("private, read and write, a second descriptor (what goofi asks)", map(again, rw, libc::MAP_PRIVATE).map(|view| behaves(view, object)).unwrap_or_else(|e| e)));
+        said.push(("private, read only", map(again, libc::PROT_READ, libc::MAP_PRIVATE).map(|_| "ok".to_string()).unwrap_or_else(|e| e)));
+        #[cfg(target_os = "macos")]
+        // SAFETY: a remap of the mapping above into this task, at an address the kernel picks.
+        unsafe {
+            let (mut at, mut cur, mut max) = (0u64, 0i32, 0i32);
+            let answer = mach_vm_remap(mach_task_self_, &mut at, LEN as u64, 0, 1, mach_task_self_, object as u64, 1, &mut cur, &mut max, 1);
+            let text = if answer == 0 { format!("protection {cur}/{max}, {}", behaves(at as *mut u8, object)) } else { format!("kern_return {answer}") };
+            said.push(("mach_vm_remap with copy, of the shared mapping", text));
+        }
+        let path = std::env::temp_dir().join(format!("gfp{:x}r{round}", std::process::id()));
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).expect("a file");
+        file.set_len(LEN as u64).expect("its length");
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+        let of_file = map(fd, rw, libc::MAP_SHARED).and_then(|object| map(fd, rw, libc::MAP_PRIVATE).map(|view| behaves(view, object)));
+        said.push(("private, of a regular file (control)", of_file.unwrap_or_else(|e| e)));
+        let _ = std::fs::remove_file(&path);
+        // SAFETY: closing and unlinking what this round made; the mappings go with the process.
+        unsafe {
+            libc::close(made);
+            libc::close(again);
+            libc::shm_unlink(name.as_ptr());
+        }
+    }
+    let mut lines = format!("\nPROBE {} {}\n", std::env::consts::OS, std::env::consts::ARCH);
+    let mut kinds: Vec<&str> = said.iter().map(|(kind, _)| *kind).collect();
+    kinds.dedup();
+    kinds.truncate(said.len() / 5);
+    for kind in kinds {
+        let answers: Vec<&String> = said.iter().filter(|(k, _)| *k == kind).map(|(_, a)| a).collect();
+        let same = answers.iter().all(|a| *a == answers[0]);
+        lines += &format!("PROBE {kind}: {} of 5 the same: {}\n", if same { 5 } else { 0 }, answers[0]);
+    }
+    // SAFETY: the bytes of a live string, to this process's standard error.
+    unsafe { libc::write(2, lines.as_ptr().cast(), lines.len()) };
+}
