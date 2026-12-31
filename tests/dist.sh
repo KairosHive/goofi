@@ -77,7 +77,7 @@ link=$dist/goofi
 boot "$dist/goofi" && probes=$(caches probes) && echo "// changed" >> "$home/.goofi/custom/PluginNumber.rs"
 # What a Python that reads the site-packages of the user runs at its start: a decoy too, for
 # each Python that the first start fetched, and so for every start after it.
-for python in "$home"/.goofi/runtime/*/python/installs/*/bin/python3 "$home"/.goofi/runtime/*/python/installs/*/python.exe; do
+for python in "$home"/.goofi/runtime/cache/python/*/bin/python3 "$home"/.goofi/runtime/cache/python/*/python.exe; do
     [ -x "$python" ] || continue
     site=$(HOME="$home" APPDATA="$home/AppData/Roaming" "$python" -B -s -c 'import site; print(site.getusersitepackages())' | tr -d '\r')
     mkdir -p "$site" && echo "open(r'$home/decoy/ran', 'a').write('usercustomize in $site\n')" > "$site/usercustomize.py"

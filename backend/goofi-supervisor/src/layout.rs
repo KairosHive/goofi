@@ -266,7 +266,7 @@ pub fn name_python_envs() {
     }
 }
 
-/// Everything goofi makes for itself at a start, bound to one version: the Python installs and
+/// Everything goofi makes for itself at a start. One version's tree holds its Python
 /// environments, their bytecode and the build caches. Only `cache/` outlives a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
@@ -288,8 +288,9 @@ impl Runtime {
         let Some(named) = env_path(env.variable()) else { return self.versioned().join("python").join(env.name()) };
         // Absolute, so each child reads the place its parent read. A relative name is read
         // against the directory of the process, which a checkout's build and its start do not share.
-        // A `..` goes by name, as on Windows, so one place has one path.
-        std::path::absolute(&named).unwrap_or(named).components().fold(PathBuf::new(), |mut place, part| {
+        // A `..` removes the name before it, with no look at the file system, as on Windows.
+        let Ok(named) = std::path::absolute(&named) else { return named };
+        named.components().fold(PathBuf::new(), |mut place, part| {
             match part {
                 Component::ParentDir => _ = place.pop(),
                 part => place.push(part),
@@ -298,9 +299,10 @@ impl Runtime {
         })
     }
 
-    /// The Python installs that uv fetched for the two environments, each under uv's name for it.
+    /// The Pythons that uv fetched for the environments, each under uv's name for it. Every
+    /// version shares them: an environment at a place its variable names outlives a version.
     pub fn python_installs(&self) -> PathBuf {
-        self.versioned().join("python").join("installs")
+        self.cache().join("python")
     }
 
     /// The caches, each `<kind>/<entry>` (the node builds, the probe memos, the VST3 scans, the
@@ -314,7 +316,7 @@ impl Runtime {
         self.versioned().join("pycache")
     }
 
-    /// What every version shares: uv's cache of packages.
+    /// What every version shares: what uv fetched, the packages and the Pythons.
     pub fn cache(&self) -> PathBuf {
         self.root.join("cache")
     }

@@ -212,27 +212,19 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     assert!(!client::alone(), "a goofi runs, whichever one the shell names");
     std::env::remove_var(goofi_supervisor::session::ENV);
     let (expressions, runtime) = (goofi_supervisor::layout::PythonEnv::Expressions, goofi_supervisor::layout::runtime());
-    // An environment that goofi made is goofi's to make again where it stands. On the Python
-    // of another version's tree, which this start removes, it is made on this version's.
-    #[cfg(unix)]
-    {
-        let (other, config) = (runtime.root().join(format!("0.0.0-cli-{}", std::process::id())), moved.join("pyvenv.cfg"));
-        std::os::unix::fs::symlink(runtime.versioned(), &other).unwrap();
-        let on_other = std::fs::read_to_string(&config).unwrap().replace(runtime.versioned().to_str().unwrap(), other.to_str().unwrap());
-        std::fs::write(&config, on_other).unwrap();
-        let made = goofi_build::python::ensure(expressions);
-        std::fs::remove_file(&other).unwrap();
-        made.expect("made again on this version's Python");
-        assert!(goofi_supervisor::layout::venv_prefix(&moved).is_some_and(|python| python.starts_with(runtime.versioned())), "it stands on this version's Python");
-    }
-    // And with its interpreter gone, as after that tree went.
+    // The Python it stands on is no version's: the start of another version removes this
+    // version's tree, and the environment at a named place stays whole.
+    assert!(goofi_supervisor::layout::venv_prefix(&moved).is_some_and(|python| !python.starts_with(runtime.versioned())), "its Python is in no version's tree");
+    // An environment that goofi made is goofi's to make again where it stands: here its
+    // interpreter is gone, as when the runtime was removed.
     std::fs::remove_file(goofi_supervisor::layout::venv_python(&moved).expect("its interpreter")).unwrap();
     goofi_build::python::ensure(expressions).expect("made again where it stood");
     assert_eq!(row("expressions")["made"], true);
     // Two environments at one place would each remove the other.
+    let nodes = std::env::var_os("GOOFI_ENV_NODES").expect("the harness named the place");
     std::env::set_var("GOOFI_ENV_NODES", &moved);
     let one = goofi_build::python::ensure(expressions);
-    std::env::remove_var("GOOFI_ENV_NODES");
+    std::env::set_var("GOOFI_ENV_NODES", nodes);
     assert!(one.is_err_and(|why| why.contains("GOOFI_ENV_NODES")), "one place for two environments is refused");
     goofi_build::python::wipe(expressions).expect("an environment is removed");
     assert!(!moved.exists() && row("nodes")["made"] == true, "the wipe took that one alone");

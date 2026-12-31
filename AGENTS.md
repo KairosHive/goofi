@@ -146,8 +146,9 @@ Several sessions work in one checkout of `main`. A change you did not make is so
 - A `.gfi` patch is an archive of its document and workspace. Recordings are native data files
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
-  the runtime (what one version makes at a start: the Python installs and environments, their
-  bytecode and the build caches; `~/.goofi/runtime` for a distribution, `target/goofi-runtime`
+  the runtime (what goofi makes at a start: one version's Python environments, bytecode and
+  build caches, and what `uv` fetched for every version, the packages and the Pythons;
+  `~/.goofi/runtime` for a distribution, `target/goofi-runtime`
   for a checkout), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
   The shipped node bundles are files (`layout::bundles`), the checkout's or the distribution's:

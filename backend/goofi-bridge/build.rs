@@ -41,9 +41,9 @@ fn prebuild_nodes(started: SystemTime) {
     let program = std::env::var_os("RUSTC").and_then(|rustc| said(std::process::Command::new(rustc)));
     let library = said(goofi_supervisor::layout::command(goofi_supervisor::layout::Tool::Rustc));
     if program.is_none() || program != library {
-        let named = |said: &Option<String>| said.as_deref().and_then(|text| text.lines().next()).unwrap_or("none that answers").to_string();
+        let named = |compiler: &Option<String>| compiler.as_deref().and_then(|text| text.lines().next()).unwrap_or("none that answers").to_string();
         panic!(
-            "one compiler must build the program and the runtime library of native nodes: cargo builds the program with {}, and PATH's rustc, which builds the library, is {}. Unset RUSTC, or put that rustc first on PATH.",
+            "one compiler must build the program and the runtime library of native nodes: cargo builds the program with {}, and PATH's rustc, which builds the library, is {}. Unset RUSTC, or put cargo's rustc first on PATH.",
             named(&program),
             named(&library)
         );

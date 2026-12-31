@@ -67,8 +67,9 @@ pub fn interpreter(env: PythonEnv) -> Result<PathBuf, String> {
 /// The environment `env`, from nothing and again with no effect: a venv on exactly its pinned
 /// interpreter, with what it is made to hold. That is numpy for the expressions, and for the
 /// nodes the goofi wheel, a distribution's own or built from the checkout. One that goofi made
-/// is made again when its pin moved; what goofi did not make stays. uv fetches the interpreter
-/// and the packages, so the making needs the network. Answers the interpreter.
+/// is made again when its interpreter is gone or is not the pinned one; what goofi did not make
+/// stays, and two environments at one place are refused. uv fetches the interpreter and the
+/// packages, so the making needs the network. Answers the interpreter.
 pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
     let (runtime, pin) = (layout::runtime(), pin(env));
     let venv = runtime.python(env);
@@ -76,9 +77,7 @@ pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
         return Err(format!("{} and {} name one place, {}: each environment has its own", env.variable(), other.variable(), venv.display()));
     }
     let spelled = "import sys,sysconfig;print(sys.version.split()[0]+('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))";
-    // The Python of another version's tree goes with that tree at this start.
-    let leaves = layout::venv_prefix(&venv).is_some_and(|python| python.starts_with(runtime.root()) && !python.starts_with(runtime.versioned()));
-    let held = layout::venv_python(&venv).filter(|py| !leaves && query(py, spelled).as_deref() == Some(pin));
+    let held = layout::venv_python(&venv).filter(|py| query(py, spelled).as_deref() == Some(pin));
     let py = match held {
         Some(py) => py,
         None => {
