@@ -65,19 +65,23 @@ pub fn interpreter(env: PythonEnv) -> Result<PathBuf, String> {
 }
 
 /// The environment `env`, from nothing and again with no effect: a venv on exactly its pinned
-/// interpreter (a pin that moved makes again one that goofi made), with what it is made to
-/// hold. That is numpy
-/// for the expressions, and for the nodes the goofi wheel, a distribution's own or built from
-/// the checkout. uv fetches the interpreter and the packages, so the making needs the network.
-/// Answers the interpreter.
+/// interpreter, with what it is made to hold. That is numpy for the expressions, and for the
+/// nodes the goofi wheel, a distribution's own or built from the checkout. One that goofi made
+/// is made again when its pin moved; what goofi did not make stays. uv fetches the interpreter
+/// and the packages, so the making needs the network. Answers the interpreter.
 pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
-    let (venv, pin) = (layout::runtime().python(env), pin(env));
+    let (runtime, pin) = (layout::runtime(), pin(env));
+    let venv = runtime.python(env);
+    if let Some(other) = PythonEnv::ALL.into_iter().find(|other| *other != env && runtime.python(*other) == venv) {
+        return Err(format!("{} and {} name one place, {}: each environment has its own", env.variable(), other.variable(), venv.display()));
+    }
     let spelled = "import sys,sysconfig;print(sys.version.split()[0]+('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))";
-    let held = layout::venv_python(&venv).filter(|py| query(py, spelled).as_deref() == Some(pin));
+    // The Python of another version's tree goes with that tree at this start.
+    let leaves = layout::venv_prefix(&venv).is_some_and(|python| python.starts_with(runtime.root()) && !python.starts_with(runtime.versioned()));
+    let held = layout::venv_python(&venv).filter(|py| !leaves && query(py, spelled).as_deref() == Some(pin));
     let py = match held {
         Some(py) => py,
         None => {
-            // What goofi made, it makes again. What it did not make stays, at the user's word.
             if own(&venv) {
                 wipe(env)?;
             } else if holds(&venv) {
@@ -139,7 +143,7 @@ fn own(venv: &Path) -> bool {
 fn kept(env: PythonEnv, venv: &Path) -> String {
     let (at, variable) = (venv.display(), env.variable());
     match venv.join("pyvenv.cfg").is_file() {
-        true => format!("{at} is a Python environment that goofi did not make: remove it, as `goofi env wipe {}` does, or name another place in {variable}", env.name()),
+        true => format!("{at} is a Python environment that this goofi did not make: remove it, as `goofi env wipe {}` does, or name another place in {variable}", env.name()),
         false => format!("{at} holds files and is no Python environment: goofi does not remove it. Name an empty place in {variable}"),
     }
 }

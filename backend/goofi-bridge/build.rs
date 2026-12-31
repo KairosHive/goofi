@@ -35,15 +35,20 @@ fn date_tree(path: &Path, at: SystemTime) {
 /// build tag of that library. A shipped node that does not compile fails THIS build, so goofi
 /// never ships a node it cannot load.
 fn prebuild_nodes(started: SystemTime) {
-    let runtime = goofi_build::runtime().unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
-    // A frame crosses between the program and that library as it lies in memory (the node
-    // boundary of `goofi_sdk`): one compiler lays it out for both.
+    // A frame crosses between the program and the runtime library as it lies in memory (the
+    // node boundary of `goofi_sdk`): one compiler lays it out for both.
     let said = |mut rustc: std::process::Command| rustc.arg("-vV").output().ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
     let program = std::env::var_os("RUSTC").and_then(|rustc| said(std::process::Command::new(rustc)));
     let library = said(goofi_supervisor::layout::command(goofi_supervisor::layout::Tool::Rustc));
     if program.is_none() || program != library {
-        panic!("cargo builds the program with one rustc and PATH names another for the runtime library of native nodes; one compiler must build both.\ncargo's: {program:?}\nPATH's: {library:?}");
+        let named = |said: &Option<String>| said.as_deref().and_then(|text| text.lines().next()).unwrap_or("none that answers").to_string();
+        panic!(
+            "one compiler must build the program and the runtime library of native nodes: cargo builds the program with {}, and PATH's rustc, which builds the library, is {}. Unset RUSTC, or put that rustc first on PATH.",
+            named(&program),
+            named(&library)
+        );
     }
+    let runtime = goofi_build::runtime().unwrap_or_else(|why| panic!("the runtime library of native nodes does not build:\n{why}"));
     // The build tag is of these crates, the lock and the workspace manifest, so a change of one
     // runs this again.
     let checkout = goofi_supervisor::layout::checkout();

@@ -2,7 +2,7 @@
 //! distribution or the checkout the program runs from, and the session (`crate::session`). Each
 //! override is read PER CALL, so a child is scoped by its environment alone.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The goofi version a runtime tree is bound to.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -285,9 +285,17 @@ impl Runtime {
 
     /// Where `env` is: where its variable says, else in this version's tree.
     pub fn python(&self, env: PythonEnv) -> PathBuf {
+        let Some(named) = env_path(env.variable()) else { return self.versioned().join("python").join(env.name()) };
         // Absolute, so each child reads the place its parent read. A relative name is read
         // against the directory of the process, which a checkout's build and its start do not share.
-        env_path(env.variable()).map(|named| std::path::absolute(&named).unwrap_or(named)).unwrap_or_else(|| self.versioned().join("python").join(env.name()))
+        // A `..` goes by name, as on Windows, so one place has one path.
+        std::path::absolute(&named).unwrap_or(named).components().fold(PathBuf::new(), |mut place, part| {
+            match part {
+                Component::ParentDir => _ = place.pop(),
+                part => place.push(part),
+            }
+            place
+        })
     }
 
     /// The Python installs that uv fetched for the two environments, each under uv's name for it.
