@@ -3,10 +3,8 @@
 //! holds it, for itself and for a child that reads it. [`Pool::place`] is the one decision of
 //! how an array crosses.
 
-use std::alloc::Layout;
 use std::any::Any;
 use std::collections::HashMap;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -94,50 +92,18 @@ impl Lease {
     }
 }
 
-/// What a child reads a request from, and never writes. A message's bytes are a copy in the
-/// child's own memory. A frame is read where it lies, in a segment the child cannot write: the
-/// session's process holds the frame for as long as the child has this loan ([`Pool::settle`]).
-pub struct Loan {
-    ptr: NonNull<u8>,
+/// A frame a child reads where it lies, in a segment it cannot write. The session's process
+/// holds the frame for as long as the child has this loan ([`Pool::kept`]).
+struct Loan {
+    segment: Arc<Segment>,
+    place: Place,
     len: usize,
-    /// A frame's segment and its place; `None` for the copy of a message, which the drop frees.
-    lent: Option<(Arc<Segment>, Place)>,
-}
-
-// SAFETY: memory nobody writes while this loan lives.
-unsafe impl Send for Loan {}
-unsafe impl Sync for Loan {}
-
-/// What a copy is aligned to, so numpy reads its samples where they lie.
-const ALIGN: usize = 64;
-
-impl Loan {
-    /// `bytes`, copied into memory of its own.
-    pub fn copy_of(bytes: &[u8]) -> Loan {
-        let layout = Layout::from_size_align(bytes.len().max(1), ALIGN).expect("a message's layout");
-        // SAFETY: a non-zero layout; the copy fills what is read.
-        let ptr = unsafe {
-            let ptr = NonNull::new(std::alloc::alloc(layout)).unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.as_ptr(), bytes.len());
-            ptr
-        };
-        Loan { ptr, len: bytes.len(), lent: None }
-    }
 }
 
 impl Memory for Loan {
     fn bytes(&self) -> &[u8] {
-        // SAFETY: `len` bytes this loan owns, or of a frame the session's process holds for it.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
-    }
-}
-
-impl Drop for Loan {
-    fn drop(&mut self) {
-        if self.lent.is_none() {
-            // SAFETY: the layout `copy_of` allocated with.
-            unsafe { std::alloc::dealloc(self.ptr.as_ptr(), Layout::from_size_align(self.len.max(1), ALIGN).expect("a message's layout")) };
-        }
+        // SAFETY: inside the segment's capacity, which `Pool::open` checked.
+        unsafe { std::slice::from_raw_parts(self.segment.as_ptr().add(HEADER + named(&self.place).2), self.len) }
     }
 }
 
@@ -156,8 +122,8 @@ pub struct Pool {
     opened: Mutex<HashMap<(u64, u64), Entry>>,
     /// The session's: the highest serial read of each child's pool, for [`Pool::forget`].
     read: Mutex<HashMap<u64, u64>>,
-    /// A child's: the frames it reads where they lie, and what its last answer placed, which it
-    /// holds until the session's process has read the answer.
+    /// A child's: the frames it reads where they lie, and the frames of its own that its last
+    /// answer placed, which it holds until the session's process has read the answer.
     borrowed: Mutex<Vec<Arc<Loan>>>,
     placed: Mutex<Vec<Arc<dyn Memory>>>,
 }
@@ -298,7 +264,7 @@ impl Pool {
             return Some(place_of(shared.pool, shared.serial, at));
         }
         // What a child reads where it lies, the session's process still holds.
-        let (pool, serial, start) = named(&any.downcast_ref::<Loan>()?.lent.as_ref()?.1);
+        let (pool, serial, start) = named(&any.downcast_ref::<Loan>()?.place);
         Some(place_of(pool, serial, start + at))
     }
 
@@ -310,10 +276,10 @@ impl Pool {
 
     /// A child's answer is written: the places of the frames it still reads where they lie, which
     /// the session's process holds for it until an answer names them no more.
-    pub(crate) fn settle(&self) -> Vec<u8> {
+    pub(crate) fn kept(&self) -> Vec<Place> {
         let mut borrowed = self.borrowed.lock();
         borrowed.retain(|loan| Arc::strong_count(loan) > 1);
-        borrowed.iter().flat_map(|loan| loan.lent.as_ref().expect("a frame's loan").1).collect()
+        borrowed.iter().map(|loan| loan.place).collect()
     }
 }
 
@@ -334,7 +300,9 @@ impl Carrier for Pool {
                 (twin.clone(), self.located(twin, 0)?)
             }
         };
-        if self.id != SESSION {
+        // A child keeps a frame of its own until the session's process has read the answer. A
+        // frame it read where it lies, that process holds already.
+        if self.id != SESSION && named(&place).0 == self.id {
             self.placed.lock().push(memory);
         }
         Some(place)
@@ -358,9 +326,7 @@ impl Carrier for Pool {
             holders(&segment).fetch_add(1, Ordering::AcqRel);
             return Ok((Arc::new(Shared { segment, pool, serial }), at));
         }
-        // SAFETY: inside the segment's capacity, checked above.
-        let ptr = NonNull::new(unsafe { segment.as_ptr().add(HEADER + at) }).expect("a mapping");
-        let loan = Arc::new(Loan { ptr, len, lent: Some((segment, *place)) });
+        let loan = Arc::new(Loan { segment, place: *place, len });
         self.borrowed.lock().push(loan.clone());
         Ok((loan, 0))
     }

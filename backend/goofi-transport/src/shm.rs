@@ -63,14 +63,13 @@ mod imp {
     /// the descriptor no longer.
     fn mapped(fd: libc::c_int, len: usize, name: &str, owner: bool, write: bool) -> Result<Segment, String> {
         let access = libc::PROT_READ | if write { libc::PROT_WRITE } else { 0 };
-        // SAFETY: a mapping of a descriptor sized to at least `len`, which is closed after it.
-        let ptr = unsafe {
-            let ptr = libc::mmap(std::ptr::null_mut(), len, access, libc::MAP_SHARED, fd, 0);
-            libc::close(fd);
-            ptr
-        };
-        if ptr == libc::MAP_FAILED {
-            return Err(format!("mmap {name}: {}", std::io::Error::last_os_error()));
+        // SAFETY: a mapping of a descriptor sized to at least `len`.
+        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, access, libc::MAP_SHARED, fd, 0) };
+        let refused = (ptr == libc::MAP_FAILED).then(std::io::Error::last_os_error);
+        // SAFETY: closing what the caller opened.
+        unsafe { libc::close(fd) };
+        if let Some(refused) = refused {
+            return Err(format!("mmap {name}: {refused}"));
         }
         let ptr = NonNull::new(ptr as *mut u8).ok_or_else(|| "mmap answered null".to_string())?;
         Ok(Segment { ptr, len, name: name.to_string(), owner: owner.into() })

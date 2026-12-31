@@ -190,7 +190,8 @@ class Smooth(goofi.SignalNode):
 ```
 
 An input's array is read-only, because its other readers share it. A node that writes it copies
-it first: `x = data.data.copy()`.
+it first: `x = data.data.copy()`. Give a copy also to a library that writes without a look at
+numpy's flag, such as a tensor from `torch.from_numpy`: a write through it stops the node's process.
 
 Run `goofi library refresh`, and `signal:Smooth` is in the node list. A Rust file is an audio,
 signal or graphics node, and a `.wgsl` file is a shader node. See

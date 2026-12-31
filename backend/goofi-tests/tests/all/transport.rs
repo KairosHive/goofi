@@ -225,9 +225,6 @@ mod shared_frames {
     use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
     use goofi_tests::f32s;
 
-    /// One at a time: each reads what the session's segments hold between its own calls.
-    static ALONE: goofi_supervisor::sync::Mutex<()> = goofi_supervisor::sync::Mutex::new(());
-
     /// How many values a frame has for each way it crosses to a child: in the message, and in a
     /// segment, where the child reads it.
     const SIZES: [usize; 2] = [3, LONG];
@@ -258,17 +255,22 @@ mod shared_frames {
         out.expect("an output")
     }
 
-    /// How many segments of the session the pool `pool` has made. Linux lists them; no other
-    /// system does.
+    /// The names of the session `id`'s segments, after its prefix: a frame's is its pool (`m`,
+    /// the session's own, or a child's number and `p`) and its serial. Linux lists them; no
+    /// other system does.
+    fn names(id: &str) -> Option<Vec<String>> {
+        let prefix = goofi_supervisor::session::shm_prefix(id);
+        let all = std::fs::read_dir("/dev/shm").ok()?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
+        Some(all.filter_map(|name| name.strip_prefix(&prefix).map(str::to_string)).collect())
+    }
+
+    /// How many segments of the session the pool `pool` has made.
     fn segments(pool: u64) -> Option<usize> {
-        let prefix = format!("{}{pool:x}p", goofi_supervisor::session::shm_prefix(&goofi_tests::session_id()));
-        let names = std::fs::read_dir("/dev/shm").ok()?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned());
-        Some(names.filter(|name| name.starts_with(&prefix)).count())
+        Some(names(&goofi_tests::session_id())?.iter().filter(|name| name.starts_with(&format!("{pool:x}p"))).count())
     }
 
     #[test]
     fn a_node_reads_its_input_where_it_lies_and_writes_a_copy_of_it() {
-        let _alone = ALONE.lock();
         let mut writes = child("        x = data.data\n        x *= 2\n        return {'out': x}");
         let mut copies = child("        x = data.data.copy()\n        x *= 2\n        return {'out': x}");
         let mut hands_back = child("        return {'out': data}");
@@ -286,34 +288,55 @@ mod shared_frames {
 
     #[test]
     fn an_input_a_node_keeps_stays_as_it_came_and_its_segment_is_free_when_the_node_lets_go() {
-        let _alone = ALONE.lock();
-        // A session of its own, so that its pool's segments are this situation's alone.
+        // A session of its own, so that its segments are this situation's alone.
         goofi_tests::session_id();
         let _sole = goofi_tests::sole_session();
         let session = goofi_supervisor::session::Session::hold().expect("a session");
         let hub = std::sync::Arc::new(goofi_transport::Hub::new(session.id()));
-        // Each call answers the input of the call before it, and keeps its own. Each frame is
-        // gone here before the next is made: only the node reads the kept one.
-        let mut node = child_in(hub.clone(), "        kept, self.kept = self.kept, data.data\n        return {'out': data.data if kept is None else kept}");
-        let mut last = None;
-        for round in 0..8 {
-            let input = frame(LONG, round as f32 * 10.0);
-            let out = run(&mut node, &input);
-            assert_eq!(f32s(&out), last.unwrap_or_else(|| f32s(&input)), "round {round} answers the frame of the round before");
-            last = Some(f32s(&input));
+        // How many segments each pool of the session has made, where the system lists them.
+        let made = || {
+            let mut made = std::collections::BTreeMap::<String, usize>::new();
+            for name in names(session.id())? {
+                if let Some(pool) = name.find(['m', 'p']) {
+                    *made.entry(name[..=pool].to_string()).or_default() += 1;
+                }
+            }
+            Some(made)
+        };
+        // A frame a node hands back is free when its readers here are gone: the next one lies
+        // in its segment.
+        let mut hands_back = child_in(hub.clone(), "        return {'out': data}");
+        for round in 0..4 {
+            let input = frame(LONG, round as f32);
+            assert_eq!(f32s(&run(&mut hands_back, &input)), f32s(&input), "round {round} hands its frame back");
         }
-        // Linux lists the names; no other system does. The kept frame's segment and one more: a
-        // segment the node let go of holds the next frame.
-        let prefix = format!("{}m", goofi_supervisor::session::shm_prefix(session.id()));
-        if let Ok(names) = std::fs::read_dir("/dev/shm") {
-            let made = names.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix)).count();
-            assert!((1..=2).contains(&made), "the session's pool made {made} segments for eight frames");
+        if let Some(made) = made() {
+            assert_eq!(made.values().copied().collect::<Vec<_>>(), [1], "four frames handed back lay in one segment: {made:?}");
+        }
+        // A node that keeps every third input through three answers, and answers the one it
+        // keeps. Each frame is gone here before the next is made: only the node reads it then.
+        // The frames are this process's, and then those another child made.
+        let mut keeps = child_in(hub.clone(), "        if self.kept is None or self.kept[0] == 3:\n            self.kept = [0, data.data]\n        self.kept[0] += 1\n        return {'out': self.kept[1]}");
+        let mut makes = child_in(hub.clone(), "        return {'out': data.data + 1}");
+        for through in [false, true] {
+            let mut kept = Vec::new();
+            for round in 0..9 {
+                let input = frame(LONG, round as f32 * 10.0);
+                let input = if through { run(&mut makes, &input) } else { input };
+                if round % 3 == 0 {
+                    kept = f32s(&input);
+                }
+                assert_eq!(f32s(&run(&mut keeps, &input)), kept, "round {round} answers the frame the node keeps (through a child: {through})");
+            }
+        }
+        // The kept frame's segment and one for the next frame, in every pool.
+        if let Some(made) = made() {
+            assert!(made.values().all(|segments| *segments <= 2), "a frame the node let go of left its segment free: {made:?}");
         }
     }
 
     #[test]
     fn one_child_reads_the_frame_another_made() {
-        let _alone = ALONE.lock();
         let mut first = child("        return {'out': data.data + 1}");
         let mut second = child("        return {'out': data.data.astype(np.float64) * 3}");
         for round in 0..10 {
@@ -333,7 +356,6 @@ mod shared_frames {
 
     #[test]
     fn a_session_that_ends_leaves_no_segment_it_read_of_a_child() {
-        let _alone = ALONE.lock();
         // A session of its own, after the process's: a pool that closes ends every frame of
         // its session, and a sweep takes the names of a session nobody holds.
         goofi_tests::session_id();
@@ -345,10 +367,7 @@ mod shared_frames {
         let out = run(&mut node, &frame(LONG, 1.0));
         drop(node);
         hub.pool().close();
-        // Linux lists the names; no other system does.
-        let prefix = goofi_supervisor::session::shm_prefix(&id);
-        if let Ok(names) = std::fs::read_dir("/dev/shm") {
-            let left: Vec<_> = names.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with(&prefix)).collect();
+        if let Some(left) = names(&id) {
             assert!(left.is_empty(), "the session's names are gone: {left:?}");
         }
         assert_eq!(f32s(&out)[..2], [2.0, 3.0], "and a frame still held reads on");

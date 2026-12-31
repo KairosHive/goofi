@@ -38,6 +38,15 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
     run_loop(py, &instance, &in_refs, &out_refs).map_err(pyo3::exceptions::PyRuntimeError::new_err)
 }
 
+/// What a call raised, and where a library refused a write to a read-only array (numpy says
+/// `read-only`, OpenCV `readonly`), how a node writes an input.
+fn hinted(raised: String) -> String {
+    if !raised.contains("read-only") && !raised.contains("readonly") {
+        return raised;
+    }
+    format!("{}. An input's array is read-only: to write it, copy it first, as in `x = data.data.copy()`", raised.trim_end())
+}
+
 /// Open the child's end of the exchange and answer calls until the parent says stop.
 fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool)], out_slots: &[&str]) -> Result<(), String> {
     let mut served = goofi_transport::Served::open_from_env()?;
@@ -93,7 +102,7 @@ fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool
                 let slots: Vec<(&str, Emitted<'_>)> = result.outputs.iter().map(|(n, d)| (n.as_str(), Emitted::Frame(d))).collect();
                 Ok(response(&slots, &result.clear_inputs))
             }
-            Err(e) => Ok(encode_error_response(&e.to_string())),
+            Err(e) => Ok(encode_error_response(&hinted(e.to_string()))),
         }
     };
     loop {

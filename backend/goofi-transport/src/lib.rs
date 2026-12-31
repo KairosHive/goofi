@@ -21,7 +21,7 @@ pub mod slot;
 pub use door::*;
 pub use exchange::*;
 pub use names::*;
-pub use pool::{Lease, Loan, Pool, SHARE_MIN};
+pub use pool::{Lease, Pool, SHARE_MIN};
 pub use queue::*;
 pub use slot::*;
 

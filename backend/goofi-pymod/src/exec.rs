@@ -102,16 +102,6 @@ pub fn run_process(
     Ok(Ran { outputs, clear_inputs })
 }
 
-/// What `process` raised, and where numpy refused a write to a read-only array, how a node
-/// writes an input: the array of every frame is read-only.
-fn hinted(py: Python<'_>, raised: PyErr) -> PyErr {
-    let text = raised.value(py).to_string();
-    if !text.contains("read-only") {
-        return raised;
-    }
-    PyErr::from_type(raised.get_type(py), format!("{text}. The array of a frame is read-only: to write an input, copy it first, as in `x = data.data.copy()`"))
-}
-
 fn process_outputs(
     py: Python<'_>,
     instance: &Bound<'_, PyAny>,
@@ -141,7 +131,7 @@ fn process_outputs(
             }
         }
     }
-    let ret = instance.call_method("process", (), Some(&kwargs)).map_err(|raised| hinted(py, raised))?;
+    let ret = instance.call_method("process", (), Some(&kwargs))?;
     if ret.is_none() {
         return Ok(Vec::new());
     }

@@ -2,15 +2,17 @@
 //! between the two processes. Neither side polls: the child rings when it stands, and each side
 //! rings once it has written.
 
+use std::alloc::Layout;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goofi_core::{Carrier, Memory, Place};
+use goofi_core::{Carrier, Memory};
 
 use crate::link::{self, Line};
 use crate::shm::{segment_len, Segment, HEADER};
-use crate::pool::{Loan, Pool};
+use crate::pool::Pool;
 use crate::Hub;
 
 /// What a child reads to find its parent: `<session>;<exchange>;<port>;<token>`.
@@ -180,7 +182,7 @@ pub struct Exchange {
     pool: Arc<Pool>,
     number: u64,
     /// The frames the child's last answer said it still reads where they lie, each held.
-    kept: Vec<(Place, Arc<dyn Memory>)>,
+    kept: Vec<Arc<dyn Memory>>,
 }
 
 impl Drop for Exchange {
@@ -238,19 +240,12 @@ impl Exchange {
     }
 
     /// Take the end off an answer: the places of the frames the child still reads where they
-    /// lie, and how many bytes they are. This process holds each from the call that sent it,
-    /// whose caller holds it still, until an answer names it no more.
+    /// lie, and how many bytes they are. This process holds each until an answer names it no
+    /// more. Each is there to hold: the answer before named it, or the call's sender has it.
     fn keep(&mut self, answer: &mut Vec<u8>) -> Result<(), String> {
         let mut end = |len: usize| answer.len().checked_sub(len).map(|at| answer.split_off(at)).ok_or("an answer shorter than its end");
         let len = u32::from_le_bytes(end(4)?.try_into().expect("four bytes")) as usize;
-        let mut held = std::mem::take(&mut self.kept);
-        for place in end(len)?.as_chunks::<24>().0 {
-            let memory = match held.iter().position(|(at, _)| at == place) {
-                Some(at) => held.swap_remove(at).1,
-                None => self.pool.open(place, 0)?.0,
-            };
-            self.kept.push((*place, memory));
-        }
+        self.kept = end(len)?.as_chunks::<24>().0.iter().map(|place| Ok(self.pool.open(place, 0)?.0)).collect::<Result<_, String>>()?;
         Ok(())
     }
 
@@ -289,8 +284,45 @@ fn check(child: &mut goofi_supervisor::child::Child, by: Option<Instant>) -> Res
     }
 }
 
-/// A request as a child takes it: its number, and its bytes in memory the child may write.
+/// A request as a child takes it: its number, and its bytes in memory of the child's own.
 pub type Asked = (u32, Arc<dyn Memory>);
+
+/// A request's bytes, copied out of the mailbox into memory aligned so numpy reads its samples
+/// where they lie.
+struct Copied(NonNull<u8>, usize);
+
+// SAFETY: memory of its own that nobody writes.
+unsafe impl Send for Copied {}
+unsafe impl Sync for Copied {}
+
+impl Copied {
+    fn layout(len: usize) -> Layout {
+        Layout::from_size_align(len.max(1), 64).expect("a message's layout")
+    }
+
+    fn of(bytes: &[u8]) -> Copied {
+        // SAFETY: a non-zero layout; the copy fills what is read.
+        unsafe {
+            let ptr = NonNull::new(std::alloc::alloc(Self::layout(bytes.len()))).unwrap_or_else(|| std::alloc::handle_alloc_error(Self::layout(bytes.len())));
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.as_ptr(), bytes.len());
+            Copied(ptr, bytes.len())
+        }
+    }
+}
+
+impl Memory for Copied {
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the bytes `of` copied.
+        unsafe { std::slice::from_raw_parts(self.0.as_ptr(), self.1) }
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        // SAFETY: the layout `of` allocated with.
+        unsafe { std::alloc::dealloc(self.0.as_ptr(), Self::layout(self.1)) };
+    }
+}
 
 /// The child's end of an [`Exchange`]: the newest request not yet answered, and its answer.
 pub struct Served {
@@ -328,7 +360,7 @@ impl Served {
     /// not a request.
     pub fn wait(&mut self) -> Result<Asked, String> {
         loop {
-            let read = self.request.read(|frame| Arc::new(Loan::copy_of(frame)) as Arc<dyn Memory>)?;
+            let read = self.request.read(|frame| Arc::new(Copied::of(frame)) as Arc<dyn Memory>)?;
             if let Some(request) = read.filter(|(seq, _)| self.answered != Some(*seq)) {
                 self.pool.asked();
                 return Ok(request);
@@ -343,8 +375,9 @@ impl Served {
         let seq_bytes = seq.to_le_bytes();
         // The answer ends with the frames this child still reads where they lie. Once it is read,
         // the segment of every other frame of the call is free to hold the next one.
-        let kept = self.pool.settle();
-        self.reply.write(&[&seq_bytes[..], reply, &kept, &(kept.len() as u32).to_le_bytes()])?;
+        let kept = self.pool.kept();
+        let kept = kept.as_flattened();
+        self.reply.write(&[&seq_bytes[..], reply, kept, &(kept.len() as u32).to_le_bytes()])?;
         self.answered = Some(seq);
         self.line.ring(ANSWERED).map_err(|e| format!("the doorbell: {e}"))
     }
