@@ -16,6 +16,9 @@ pub const LIVENESS_ENV: &str = "GOOFI_PARENT_PIPE";
 /// inherits them, so a host's path never reaches a node's interpreter.
 pub const EMBEDDED_ONLY: [&str; 3] = ["PYTHONHOME", "PYTHONEXECUTABLE", "PYTHONPATH"];
 
+/// Names a Python node's file to the child that runs its source, which is that module's `__file__`.
+pub const NODE_FILE_ENV: &str = "GOOFI_NODE_FILE";
+
 /// Names `Runtime::bytecode` to every Python of a serving goofi, set once before the first runs:
 /// none writes a `__pycache__` beside a source, which may be a distribution's. The user's shell
 /// does not get it.

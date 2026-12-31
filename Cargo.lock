@@ -1169,7 +1169,6 @@ dependencies = [
  "goofi-transport",
  "goofi-window",
  "libc",
- "pyo3",
  "rmpv",
  "serde_json",
  "serde_yaml_ng",

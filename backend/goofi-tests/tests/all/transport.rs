@@ -177,7 +177,7 @@ mod shared_frames {
     /// A Python node in a child of the node environment's interpreter, running `process`.
     fn child(process: &str) -> RemoteNode {
         goofi_tests::walled_home();
-        let python = goofi_supervisor::layout::venv_python(&goofi_supervisor::layout::runtime().python_gil()).expect("the node environment");
+        let python = goofi_supervisor::layout::venv_python(&goofi_supervisor::layout::runtime().python(goofi_supervisor::layout::PythonEnv::Nodes)).expect("the node environment");
         let source = format!(
             "import goofi\nimport numpy as np\nclass Probe(goofi.SignalNode):\n    INPUTS = {{'data': goofi.DataType.ARRAY}}\n    OUTPUTS = {{'out': goofi.DataType.ARRAY}}\n    def setup(self):\n        self.kept = None\n    def process(self, data):\n{process}\n"
         );

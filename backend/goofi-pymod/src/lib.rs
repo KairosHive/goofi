@@ -1,5 +1,5 @@
-//! The `goofi` Python package: an abi3 cdylib wheel for subprocess GIL pythons, and an
-//! rlib linked into the free-threaded host via `pyo3::append_to_inittab!(goofi)`.
+//! The `goofi` Python package: an abi3 cdylib wheel for the nodes' interpreter, and an rlib
+//! whose conversions the host's expression evaluator calls.
 
 // An empty crate under no features: the host and the wheel each turn one on.
 #![cfg(any(feature = "extension-module", feature = "host"))]
@@ -25,7 +25,7 @@ fn home() -> String {
     goofi_supervisor::layout::home().to_string_lossy().into_owned()
 }
 
-/// The `goofi` Python module; `pub` so the host can `append_to_inittab!` it.
+/// The `goofi` Python module.
 #[pymodule]
 pub fn goofi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let source = std::ffi::CString::new(include_str!("geometry.py"))?;

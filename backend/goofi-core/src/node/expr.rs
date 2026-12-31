@@ -195,7 +195,7 @@ pub struct Arg {
 }
 
 /// One name the evaluator injects into every expression, as the editor documents it. The harness
-/// in `goofi_runtime::python::inproc::expr` defines each; the python situation holds the two together.
+/// in `goofi_runtime::python::expr` defines each; the python situation holds the two together.
 #[derive(Clone, Copy)]
 pub struct Builtin {
     pub name: &'static str,

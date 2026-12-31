@@ -2,7 +2,7 @@
 
 use goofi_core::{control, Param};
 use goofi_core::node::{EvalCtx, ExprEvaluator};
-use goofi_runtime::python::inproc::PyExprEvaluator;
+use goofi_runtime::python::PyExprEvaluator;
 
 /// What `source` evaluates to once, at `t` on a target of `range`.
 fn once(evaluator: &PyExprEvaluator, source: &str, t: f64, range: (f64, f64)) -> Result<goofi_core::Data, goofi_core::node::ExprError> {
@@ -74,7 +74,7 @@ fn modulation_uses_the_current_target_range_and_coordinate() {
 }
 
 /// The harness's functions as the editor documents them: `goofi_core::node::expr::BUILTINS` is what the
-/// completion offers, and the Python in `goofi_runtime::python::inproc::expr` is what runs, so the two are
+/// completion offers, and the Python in `goofi_runtime::python::expr` is what runs, so the two are
 /// held together here — names, keyword-only arguments, every option, and the math names.
 #[test]
 fn the_documented_builtins_are_the_harness_and_its_waveforms_scales_and_modes_run() {

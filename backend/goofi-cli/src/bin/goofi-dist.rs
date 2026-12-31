@@ -8,7 +8,7 @@ use std::process::Command;
 use goofi_build::provision::{ensure_wheel, interpreter_library};
 use goofi_build::python::{self, query, run};
 use goofi_cli::screen::Screen;
-use goofi_supervisor::layout::{self, Tool};
+use goofi_supervisor::layout::{self, PythonEnv, Tool};
 use goofi_supervisor::progress;
 
 fn main() {
@@ -67,7 +67,7 @@ fn dist(out: &Path) -> Result<(), String> {
     copy_files(&sysroot.join(&std), &dist.toolchain().join(&std), |p| !p.to_string_lossy().contains("_rt.")).map_err(io)?;
     std::fs::copy(&uv, bin.join(uv.file_name().unwrap_or_default())).map_err(io)?;
 
-    progress::report("Copying the SDK crates, the node bundles and the goofi wheels");
+    progress::report("Copying the SDK crates, the node bundles and the goofi wheel");
     let built = goofi_build::runtime()?;
     std::fs::create_dir_all(dist.sdk()).and_then(|()| std::fs::write(dist.sdk().join("tag"), &built.tag)).map_err(io)?;
     for lib in &built.closure {
@@ -84,29 +84,27 @@ fn dist(out: &Path) -> Result<(), String> {
         let objects = goofi_build::built(sdk, &node).map_err(|why| format!("{}: {why}: build goofi again", node.display()))?;
         copy_tree(&objects, &dist.build().join(objects.strip_prefix(&base).unwrap_or(&objects))).map_err(io)?;
     }
-    for (label, venv) in [("ft", runtime.python_ft()), ("gil", runtime.python_gil())] {
-        let py = layout::venv_python(&venv).ok_or(python::REBUILD)?;
-        // macOS links the embedded interpreter's library under the absolute name uv gave it at
-        // install, which no search path answers: the library goes beside the copied program, as
-        // the build places it on the other systems, and the program is told that name.
-        if cfg!(target_os = "macos") && label == "ft" {
-            let named = layout::venv_prefix(&venv).ok_or(python::REBUILD)?;
-            let install = named.canonicalize().map_err(|e| format!("{}: {e}", named.display()))?;
-            let file = query(&py, "import sysconfig;print(sysconfig.get_config_var('LDLIBRARY'))").unwrap_or_default();
-            let lib = Path::new("lib").join(&file);
-            std::fs::copy(install.join(&lib), out.join(&file)).map_err(io)?;
-            let mut rename = Command::new("install_name_tool");
-            // Either spelling of the install, once each: the tool refuses a name given twice.
-            for was in std::collections::BTreeSet::from([&named, &install]) {
-                rename.arg("-change").arg(was.join(&lib)).arg(Path::new("@loader_path").join(&file));
-            }
-            run(rename.arg(out.join("goofi")), "name the distribution's interpreter library")?;
+    // macOS links the embedded interpreter's library under the absolute name uv gave it at
+    // install, which no search path answers: the library goes beside the copied program, as the
+    // build places it on the other systems, and the program is told that name.
+    if cfg!(target_os = "macos") {
+        let venv = runtime.python(PythonEnv::Expressions);
+        let named = layout::venv_prefix(&venv).ok_or("the expressions' environment names no install")?;
+        let install = named.canonicalize().map_err(|e| format!("{}: {e}", named.display()))?;
+        let file = query(&python::interpreter(PythonEnv::Expressions)?, "import sysconfig;print(sysconfig.get_config_var('LDLIBRARY'))").unwrap_or_default();
+        let lib = Path::new("lib").join(&file);
+        std::fs::copy(install.join(&lib), out.join(&file)).map_err(io)?;
+        let mut rename = Command::new("install_name_tool");
+        // Either spelling of the install, once each: the tool refuses a name given twice.
+        for was in std::collections::BTreeSet::from([&named, &install]) {
+            rename.arg("-change").arg(was.join(&lib)).arg(Path::new("@loader_path").join(&file));
         }
-        // The goofi wheel alone: uv fetches the interpreter and what the wheel needs at a start.
-        let wheel = python::wheel_in(&ensure_wheel(label, &py)?)?;
-        let held = dist.wheels(label);
-        std::fs::create_dir_all(&held).and_then(|()| std::fs::copy(&wheel, held.join(wheel.file_name().unwrap_or_default()))).map_err(io)?;
+        run(rename.arg(out.join("goofi")), "name the distribution's interpreter library")?;
     }
+    // The goofi wheel alone: uv fetches the interpreters and what the wheel needs at a start.
+    let wheel = python::wheel_in(&ensure_wheel(&python::interpreter(PythonEnv::Nodes)?)?)?;
+    let held = dist.wheels();
+    std::fs::create_dir_all(&held).and_then(|()| std::fs::copy(&wheel, held.join(wheel.file_name().unwrap_or_default()))).map_err(io)?;
     Ok(())
 }
 

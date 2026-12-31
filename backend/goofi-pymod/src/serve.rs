@@ -1,6 +1,6 @@
-//! `goofi.serve()` — the subprocess child loop (wheel only; `extension-module`): read the node
-//! source from stdin and the exchange from the environment, run the node over the same
-//! [`crate::exec`] seam the in-process tier uses, and answer `[now][request]` calls over it.
+//! `goofi.serve()` — the child loop of a Python node (wheel only; `extension-module`): read the
+//! node source from stdin and the exchange from the environment, run the node through
+//! [`crate::exec`], and answer `[now][request]` calls over it.
 
 use std::collections::HashSet;
 
@@ -26,7 +26,8 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
     // A node the graphics tick calls joins that engine here, before its module runs.
     py.import("goofi")?.getattr("gpu")?.call_method0("connect")?;
 
-    let module = module_from_source(py, "goofi_node_main", &source)?;
+    let file = std::env::var(goofi_supervisor::child::NODE_FILE_ENV).ok();
+    let module = module_from_source(py, "goofi_node_main", file.as_deref(), &source)?;
     let instance = find_node_class(py, &module)?.0.call0()?;
     let out_slots: Vec<String> = crate::introspect::out_slots(&instance.getattr("OUTPUTS")?)?.into_iter().map(|s| s.name).collect();
     let in_slots: Vec<(String, bool)> =

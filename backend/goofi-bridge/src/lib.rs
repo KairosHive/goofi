@@ -716,7 +716,7 @@ pub fn spawn_workers(state: &AppState) {
                         }
                         let err = g.last_error(u).map(str::to_string);
                         // The tier rides the TRANSITION channel, not the snapshot alone: a node
-                        // added after connecting is in no snapshot, and a demotion changes it live.
+                        // added after connecting is in no snapshot, and a rescan can change it.
                         let tier = g.node_tier(u).map(goofi_core::node::Isolation::as_str);
                         stages.push((hex, leaves.contains(&u), (g.node_generation(u), g.node_stage(u), err, tier)));
                     }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use goofi_core::node::{Body, DrainWaker, Engine, GraphView, Isolation, IsolationCell, LibraryEntry, NodeFile, NodeManifest, ParamGroups, Read, Scanned, Status, Uid};
+use goofi_core::node::{Body, DrainWaker, Engine, GraphView, Isolation, LibraryEntry, NodeFile, NodeManifest, ParamGroups, Read, Scanned, Status, Uid};
 use goofi_runtime::{Handle, HostExecutor, Plane, Shared};
 
 /// A [`goofi_sdk::node::NodeFactory`] shared with the node's own thread, which is where the build happens.
@@ -14,7 +14,7 @@ type SharedFactory = Arc<dyn Fn(&ParamGroups) -> Box<dyn goofi_sdk::node::Node> 
 /// A registered type: its manifest, its tier cell and how an instance is built.
 pub(crate) struct DynType {
     manifest: &'static NodeManifest,
-    isolation: &'static IsolationCell,
+    isolation: Isolation,
     factory: SharedFactory,
 }
 
@@ -50,24 +50,24 @@ impl SignalEngine {
         &mut self,
         manifest: &'static NodeManifest,
         factory: goofi_sdk::node::NodeFactory,
-        isolation: &'static IsolationCell,
+        isolation: Isolation,
     ) -> bool {
         let name = manifest.type_name;
         self.dyn_types.insert(name, DynType { manifest, isolation, factory: Arc::from(factory) }).is_some()
     }
 
-    /// A Python node on the tier its imports allow, and a Rust node that names `goofi_sdk::signal`,
-    /// in this process or in a child.
+    /// A Python node, in a child, and a Rust node that names `goofi_sdk::signal`, in this process
+    /// or in a child.
     fn load(&mut self, file: &NodeFile, read: &Read) -> Result<(bool, Isolation), String> {
         let manifest = goofi_core::node::manifest_of(&file.type_name, &read.intro)?;
         let (factory, tier) = match &read.body {
-            Body::Python { source, interpreter } => {
-                goofi_runtime::python::catalog::factory(self.hub.clone(), manifest, source.clone(), interpreter.clone(), read.intro.gil_safe)
+            Body::Python { file, source, interpreter } => {
+                (goofi_runtime::python::subproc::factory(self.hub.clone(), manifest, file, source.clone(), interpreter.clone()), Isolation::Subprocess)
             }
             Body::Rust { artifact, host } => goofi_runtime::hosted::factory(self.hub.clone(), artifact.clone(), host.clone(), manifest)?,
             body => return Err(format!("the signal engine runs Python and Rust nodes, not {}", body.language())),
         };
-        Ok((self.register_dyn_type(manifest, factory, tier), tier.get()))
+        Ok((self.register_dyn_type(manifest, factory, tier), tier))
     }
 
     /// The params as this engine counts them: the author's, then the universal `common` group.

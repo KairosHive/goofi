@@ -1,87 +1,35 @@
-//! Probe-based discovery over the real `goofi` extension, with the runtime's interpreters. It
-//! FAILS with an actionable message rather than skipping.
+//! Probe-based discovery over the real `goofi` extension, with the nodes' interpreter. It FAILS
+//! with an actionable message rather than skipping.
 
 use std::path::Path;
 
-use goofi_core::node::Isolation;
+use goofi_supervisor::layout::{self, PythonEnv};
 use goofi_tests::answers;
 
-/// What the library's read of one file answers, as these tests ask it.
-struct Found {
-    manifest: &'static goofi_core::node::NodeManifest,
-    gil_safe: bool,
-}
-
-enum Discovery {
-    Found(Found),
-    Unavailable { type_name: String, reason: String },
-    Skip,
-}
-
-/// Read the fixture `file` through the library with `py` alone: as the in-process interpreter for
-/// that tier. The probe memo is this process's own.
-fn discover_one(file: &str, py: &str, tier: Isolation) -> Discovery {
-    let free_threaded = (tier == Isolation::InProcess).then(|| py.to_string());
-    let python = goofi_runtime::Python { subproc: py.to_string(), free_threaded, memo: memo() };
-    let Some(file) = goofi_runtime::Library::new(Some(python), None).read_one(&fixtures().join(file)) else { return Discovery::Skip };
-    let declared = file.read.and_then(|read| Ok(Found { manifest: goofi_core::node::manifest_of(&file.type_name, &read.intro)?, gil_safe: read.intro.gil_safe }));
-    match declared {
-        Ok(found) => Discovery::Found(found),
-        Err(reason) => Discovery::Unavailable { type_name: file.type_name, reason },
-    }
+/// What the library's read of the fixture `file` answers: its manifest, or its type and why it
+/// is unavailable. The probe memo is this process's own.
+fn discover_one(file: &str, py: &str) -> Result<&'static goofi_core::node::NodeManifest, (String, String)> {
+    let python = goofi_runtime::Python { interpreter: py.to_string(), memo: memo() };
+    let file = goofi_runtime::Library::new(Some(python), None).read_one(&fixtures().join(file)).unwrap_or_else(|| panic!("{file} is a node file"));
+    let declared = file.read.and_then(|read| goofi_core::node::manifest_of(&file.type_name, &read.intro));
+    declared.map_err(|reason| (file.type_name, reason))
 }
 
 /// What the fixture `file` declares, or a panic naming it.
-fn found(file: &str, py: &str, tier: Isolation) -> Found {
-    match discover_one(file, py, tier) {
-        Discovery::Found(found) => found,
-        _ => panic!("{file} must discover"),
-    }
+fn found(file: &str, py: &str) -> &'static goofi_core::node::NodeManifest {
+    discover_one(file, py).unwrap_or_else(|(_, reason)| panic!("{file} must discover: {reason}"))
 }
 
 /// The type the fixture `file` names and why it is unavailable, or a panic naming it.
-fn unavailable(file: &str, py: &str, tier: Isolation) -> (String, String) {
-    match discover_one(file, py, tier) {
-        Discovery::Unavailable { type_name, reason } => (type_name, reason),
-        _ => panic!("{file} must be Unavailable, not Found and not skipped"),
-    }
+fn unavailable(file: &str, py: &str) -> (String, String) {
+    discover_one(file, py).err().unwrap_or_else(|| panic!("{file} must be unavailable"))
 }
 
-/// A runtime venv's interpreter, where the build made it.
-fn venv(dir: std::path::PathBuf) -> Option<String> {
-    goofi_supervisor::layout::venv_python(&dir).map(|p| p.to_string_lossy().into_owned())
-}
-
-fn ft_venv() -> Option<String> {
-    venv(goofi_supervisor::layout::runtime().python_ft())
-}
-
-fn gil_venv() -> Option<String> {
-    venv(goofi_supervisor::layout::runtime().python_gil())
-}
-
-/// The first of the runtime's interpreters that can `import goofi`.
+/// The nodes' interpreter, where the build made it.
 fn test_python() -> String {
-    let cands: Vec<String> = ft_venv().into_iter().chain(gil_venv()).collect();
-    cands.iter().find(|c| answers(c, "import goofi")).cloned().unwrap_or_else(|| panic!(
-        "no python with `goofi` importable (tried {cands:?})"
-    ))
-}
-
-/// The FREE-THREADED interpreter (the in-process tier's host), for the routing gate's SAFE half.
-fn ft_python() -> String {
-    // Free-threaded builds are exactly the ones where sys._is_gil_enabled() is False.
-    let ft = "import sys; sys.exit(0 if not sys._is_gil_enabled() else 1)";
-    ft_venv().filter(|c| answers(c, ft)).unwrap_or_else(|| panic!(
-        "no free-threaded python found"
-    ))
-}
-
-/// The GIL interpreter (the subprocess tier's host) — the runtime's `gil` venv.
-fn gil_python() -> String {
-    gil_venv().filter(|p| answers(p, "import goofi")).unwrap_or_else(|| panic!(
-        "no GIL python with goofi importable"
-    ))
+    let venv = layout::runtime().python(PythonEnv::Nodes);
+    let py = layout::venv_python(&venv).map(|p| p.to_string_lossy().into_owned());
+    py.filter(|py| answers(py, "import goofi")).unwrap_or_else(|| panic!("no python with `goofi` importable in {}", venv.display()))
 }
 
 fn fixtures() -> std::path::PathBuf {
@@ -96,18 +44,18 @@ fn memo() -> std::path::PathBuf {
 #[test]
 fn discovers_a_valid_node_with_declarations() {
     let py = test_python();
-    let d = found("negate.py", &py, Isolation::Subprocess);
-    assert_eq!(d.manifest.type_name, "Negate");
-    assert_eq!(d.manifest.doc, "Negate the input.");
-    assert_eq!(d.manifest.inputs[0].name, "data");
-    assert_eq!(d.manifest.outputs[0].name, "out");
-    assert!(!d.manifest.producer, "a node that does not declare itself a producer is not one");
-    assert!(found("producer.py", &py, Isolation::InProcess).manifest.producer, "the class attribute reached the manifest");
+    let d = found("negate.py", &py);
+    assert_eq!(d.type_name, "Negate");
+    assert_eq!(d.doc, "Negate the input.");
+    assert_eq!(d.inputs[0].name, "data");
+    assert_eq!(d.outputs[0].name, "out");
+    assert!(!d.producer, "a node that does not declare itself a producer is not one");
+    assert!(found("producer.py", &py).producer, "the class attribute reached the manifest");
 
     // A bare `DataType` is triggering and not required; `InputSlot` sets each without the other.
-    let d = found("declared.py", &py, Isolation::Subprocess);
+    let d = found("declared.py", &py);
     let slot = |name: &str| {
-        d.manifest.inputs.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("slot {name}"))
+        d.inputs.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("slot {name}"))
     };
     assert!(!slot("bare").required && slot("bare").trigger_process, "a bare DataType declares nothing");
     assert!(slot("needed").required && slot("needed").trigger_process, "required does not touch trigger");
@@ -115,23 +63,22 @@ fn discovers_a_valid_node_with_declarations() {
 
     // `doc=` and `show=` cross the probe for every param kind. A list of dicts is a group's
     // sections; `4` and `True` compare as text.
-    let d = found("documented.py", &py, Isolation::Subprocess);
+    let d = found("documented.py", &py);
     let doc = |name: &str| {
-        d.manifest
-            .params
+        d.params
             .iter()
             .find(|p| p.name == name)
             .unwrap_or_else(|| panic!("param `{name}` discovered"))
             .doc
     };
     assert_eq!(doc("count"), Some("how many"));
-    let count = d.manifest.params.iter().find(|p| p.name == "count").unwrap();
+    let count = d.params.iter().find(|p| p.name == "count").unwrap();
     assert!(matches!(count.spec, goofi_core::node::ParamSpec::Num { int: true, options: &[1, 2, 4, 8], .. }));
     assert_eq!(doc("gain"), Some("how loud"));
     assert_eq!(doc("enabled"), Some("whether to run"));
     assert_eq!(doc("mode"), Some("which mode"));
     assert_eq!(doc("reset"), Some("start over"));
-    let layout: Vec<_> = d.manifest.params.iter()
+    let layout: Vec<_> = d.params.iter()
         .map(|p| (p.name, p.section, p.show.first().map(|s| (s.param, s.any_of))))
         .collect();
     assert_eq!(layout, [
@@ -167,28 +114,12 @@ fn a_file_that_declares_no_node_or_a_bad_one_is_unavailable_for_its_own_reason()
     let py = test_python();
     // A file that imports CLEANLY and simply declares no node is Unavailable too, and for a reason
     // of its own — the palette must be able to say which of the two happened.
-    let (type_name, reason) = unavailable("no_node.py", &py, Isolation::Subprocess);
+    let (type_name, reason) = unavailable("no_node.py", &py);
     assert_eq!(type_name, "NoNode");
     assert!(!reason.is_empty(), "a file with no node says so rather than greying out blank");
     // A slot an expression could not read as an attribute — `in` is a keyword — greys the type out
     // with the slot quoted, so a bad name cannot enter through a Python node.
-    let (type_name, reason) = unavailable("bad_slot.py", &py, Isolation::Subprocess);
+    let (type_name, reason) = unavailable("bad_slot.py", &py);
     assert_eq!(type_name, "BadSlot");
     assert!(reason.contains("slot `in`") && reason.contains("letters or digits"), "{reason}");
-}
-
-#[test]
-fn the_probe_is_the_gil_routing_gate_and_samples_after_the_whole_import() {
-    // `Discovered.gil_safe` is the ONE oracle deciding which tier a Python node runs on; a wrong
-    // answer either quarantines a fast node or re-enables the GIL for every in-process node.
-    let ft = found("negate.py", &ft_python(), Isolation::InProcess);
-    assert!(ft.gil_safe, "a free-threaded probe whose imports left the GIL disabled → in-process tier");
-
-    let gil = found("negate.py", &gil_python(), Isolation::Subprocess);
-    assert!(!gil.gil_safe, "a GIL interpreter can never host in-process → subprocess tier");
-
-    // The GIL state is read after the module has been IMPORTED: a C extension built without
-    // free-threading support re-enables it, and sampled earlier such a node routes to the wrong tier.
-    let flip = found("gil_flip.py", &ft_python(), Isolation::InProcess);
-    assert!(!flip.gil_safe, "an import that re-enabled the GIL must route to the subprocess tier");
 }

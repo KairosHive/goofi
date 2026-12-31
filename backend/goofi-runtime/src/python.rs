@@ -1,32 +1,48 @@
-//! The manager side of both Python node tiers, behind one `Node` trait.
+//! The manager side of Python. A node runs in a child interpreter of its own ([`subproc`]); the
+//! embedded free-threaded interpreter evaluates param expressions and nothing else.
 
-/// The subprocess tier: `RemoteNode` and the exchange round trip to a child interpreter.
 pub mod subproc;
 
-/// The in-process tier: `PyNode` and the param-expression evaluator. Links libpython.
-pub mod inproc;
+mod expr;
 
-/// Registers the `goofi` module into the inittab, which must happen BEFORE the interpreter
-/// initializes — so every Python entry point in this crate attaches through [`attach`].
+pub use expr::PyExprEvaluator;
+
+/// What a launch does for Python, before any use of it. It names each environment's place in
+/// its variable, for every child. And it hands the EMBEDDED interpreter its home and its program:
+/// pyo3 links `libpython` from the BASE install of the expressions' environment, which is told by
+/// `PYTHONHOME`. The program is the environment's: `site` then takes its site-packages and no
+/// other, and a `python` on PATH or a site-packages of the user has no part.
+pub fn configure_embedded() {
+    use goofi_supervisor::layout::{self, PythonEnv};
+    layout::name_python_envs();
+    // goofi runs its own interpreter, whatever Python the caller's shell names.
+    goofi_supervisor::child::EMBEDDED_ONLY.iter().for_each(|key| std::env::remove_var(key));
+    let venv = layout::runtime().python(PythonEnv::Expressions);
+    if let Some(home) = layout::venv_prefix(&venv) {
+        std::env::set_var("PYTHONHOME", home);
+    }
+    if let Some(python) = layout::venv_python(&venv) {
+        std::env::set_var("PYTHONEXECUTABLE", python);
+    }
+}
+
+/// Every use of the embedded interpreter attaches through [`attach`].
 mod pyinit {
-    use std::sync::Once;
-
-    use goofi_pymod::goofi as goofi_module;
     use pyo3::prelude::*;
 
-    fn ensure_goofi_module() {
-        static INIT: Once = Once::new();
-        INIT.call_once(|| {
-            pyo3::append_to_inittab!(goofi_module);
-            // The first import of `signal` claims a SIGINT the C runtime still has at SIG_DFL.
-            // On Windows that is always so, and the runtime's console handler would then swallow
-            // Ctrl+C before goofi's. Import it once here, on the thread that initializes Python,
-            // and give SIGINT back.
-            #[cfg(windows)]
-            Python::attach(|py| {
-                let _ = py.run(c"import signal\nsignal.signal(signal.SIGINT, signal.SIG_DFL)", None, None);
+    /// The first import of `signal` claims a SIGINT the C runtime still has at SIG_DFL. On
+    /// Windows that is always so, and the runtime's console handler would then swallow Ctrl+C
+    /// before goofi's. Import it once, on the thread that initializes Python, and give SIGINT back.
+    fn keep_sigint() {
+        #[cfg(windows)]
+        {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| {
+                Python::attach(|py| {
+                    let _ = py.run(c"import signal\nsignal.signal(signal.SIGINT, signal.SIG_DFL)", None, None);
+                });
             });
-        });
+        }
     }
 
     /// A thread's Python state, made at its first attach and kept until the thread ends. Without
@@ -59,13 +75,12 @@ mod pyinit {
         }
     }
 
-    /// `Python::attach` preceded by the one-time inittab registration, on a thread that holds
-    /// its Python state.
+    /// `Python::attach` on a thread that holds its Python state.
     pub(crate) fn attach<F, R>(f: F) -> R
     where
         F: for<'py> FnOnce(Python<'py>) -> R,
     {
-        ensure_goofi_module();
+        keep_sigint();
         HELD.with(|held| {
             let mut held = held.borrow_mut();
             if held.is_none() {
@@ -85,5 +100,3 @@ mod pyinit {
 }
 
 pub(crate) use pyinit::attach;
-
-pub mod catalog;

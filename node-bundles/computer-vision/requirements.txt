@@ -1,0 +1,6 @@
+# MediaPipe is a TensorFlow Lite runtime behind a C extension. `mediapipe` brings
+# `opencv-contrib-python` itself, and it is named here as well because Flow and Segment import
+# `cv2` on their own account rather than through MediaPipe; and Flow wants the contrib build in
+# particular, for DIS optical flow.
+mediapipe
+opencv-contrib-python

@@ -113,16 +113,16 @@ impl Library {
     fn python(&self, path: &Path) -> Result<Read, Failed> {
         let intro = self.probe(path)?;
         let source = std::fs::read_to_string(path).map_err(|e| (format!("{}: {e}", path.display()), Some(intro.engine.clone())))?;
-        let interpreter = self.python.as_ref().map(|python| python.subproc.clone()).unwrap_or_default();
-        Ok(Read { intro, body: Body::Python { source, interpreter } })
+        let interpreter = self.python.as_ref().map(|python| python.interpreter.clone()).unwrap_or_default();
+        Ok(Read { intro, body: Body::Python { file: path.to_path_buf(), source, interpreter } })
     }
 
-    /// What the probe of `path` decided, asked once per content and set of interpreters.
+    /// What the probe of `path` decided, asked once per content and interpreter.
     fn probe(&self, path: &Path) -> Result<Arc<Introspection>, Failed> {
         let Some(python) = &self.python else {
             return Err(("no Python interpreter provisioned".into(), None));
         };
-        let Some(key) = probe::probe_key(path, &python.interpreters()) else {
+        let Some(key) = probe::probe_key(path, &python.interpreter) else {
             return Err((format!("{} cannot be read", path.display()), None));
         };
         if let Some(known) = self.probed.lock().get(&key) {

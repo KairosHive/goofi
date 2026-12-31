@@ -11,7 +11,7 @@ import { isObj, obj, type Obj } from './ops';
 export interface RuntimeOverlay {
 	error?: string | null;
 	stage?: NodeStage;
-	/** Which tier the node's type currently runs on; the GIL tripwire can demote a Python type. */
+	/** Which tier the node's type runs on. */
 	runtime?: NodeRuntime;
 	stats?: NodeStats | null;
 	/** Refreshed StringParam options (device/stream pickers), over the catalog's. */

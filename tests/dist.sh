@@ -129,7 +129,7 @@ stray=$(find "$home" \( -path "$home/.goofi" -o -path "$home/.local/share/goofi"
 # objects of the user's nodes alone. A start writes nothing beside a shipped node file.
 stray=$stray$(find "$home/.goofi/runtime" -path '*/build/rt' -print -o -path '*/build/out/*/*' -prune ! -name 'Plugin*' -print)
 stray=$stray$(find "$dist" -newer "$home/held")
-if [ -n "$stray" ] || ! ls -d "$home"/.goofi/runtime/*/python/gil > /dev/null; then
+if [ -n "$stray" ] || ! ls -d "$home"/.goofi/runtime/*/python/nodes > /dev/null; then
     echo "dist: files of goofi are not in their place, a start wrote into the distribution, or the home holds no environments:"
     echo "$stray"
     exit 1

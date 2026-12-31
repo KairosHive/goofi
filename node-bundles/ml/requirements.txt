@@ -1,0 +1,3 @@
+# Decoder runs a trained model rather than training one, so it takes the runtime and not the
+# framework — and onnxruntime picks up CUDA or DirectML where the machine has them.
+onnxruntime

@@ -10,40 +10,22 @@ use std::time::Duration;
 use goofi_core::probe::Introspection;
 use goofi_supervisor::sync::Mutex;
 
-/// The interpreters a file is probed and run with. The subprocess one is the caller's; the
-/// free-threaded one is the one this build links, and it is what runs a file in-process: with
-/// none, a file is probed with the subprocess one alone.
+/// The interpreter a file is probed and run with: the nodes' environment's.
 #[derive(Clone, Debug)]
 pub struct Python {
-    pub subproc: String,
-    pub free_threaded: Option<String>,
+    pub interpreter: String,
     /// Where a probe's answer outlives the process: in the build dir, beside the built nodes.
     pub memo: PathBuf,
 }
 
 impl Python {
-    pub fn new(subproc: String, free_threaded: Option<String>) -> Python {
+    pub fn new(interpreter: String) -> Python {
         let memo = goofi_supervisor::layout::runtime().build().join("probes");
-        Python { subproc, free_threaded, memo }
+        Python { interpreter, memo }
     }
 
-    pub fn interpreters(&self) -> Vec<&str> {
-        std::iter::once(self.subproc.as_str()).chain(self.free_threaded.as_deref()).collect()
-    }
-
-    /// The GIL gate: a file whose imports keep the GIL disabled answers `gil_safe` and runs
-    /// in-process, any other in a subprocess. One interpreter per probe: re-enabling the GIL
-    /// is one-way.
     pub(crate) fn probe(&self, path: &Path) -> Result<Introspection, super::Failed> {
-        if let Some(ft) = self.free_threaded.as_deref() {
-            // A re-enabled GIL falls through to the subprocess tier, as a failed probe does.
-            if let Ok(intro) = introspect_memoised(path, ft, &self.memo) {
-                if intro.gil_safe {
-                    return Ok(intro);
-                }
-            }
-        }
-        introspect_memoised(path, &self.subproc, &self.memo).map(|intro| Introspection { gil_safe: false, ..intro })
+        introspect_memoised(path, &self.interpreter, &self.memo)
     }
 }
 
@@ -104,16 +86,15 @@ finally:
     goofi_core::node::parse_introspection(&json).map_err(|e| (format!("malformed introspection: {e}"), None))
 }
 
-/// What decides a probe's answer, hashed: goofi's version, the file's bytes, and each interpreter
+/// What decides a probe's answer, hashed: goofi's version, the file's bytes, and the interpreter
 /// with what it has installed — the names of the distributions in its site-packages, so an
 /// installed dependency re-probes the file that lacked it, while an environment provisioned
 /// again from the same requirements answers from the memo. `None` only for a file that cannot
 /// be read.
-pub fn probe_key(path: &Path, pythons: &[&str]) -> Option<String> {
+pub fn probe_key(path: &Path, python: &str) -> Option<String> {
     let file = std::fs::read(path).ok()?;
-    let installed: Vec<String> = pythons.iter().map(|python| installed(Path::new(python))).collect();
-    let interpreters = pythons.iter().zip(&installed).flat_map(|(python, held)| [python.as_bytes(), held.as_bytes()]);
-    Some(goofi_build::digest([env!("CARGO_PKG_VERSION").as_bytes(), file.as_slice()].into_iter().chain(interpreters)))
+    let held = installed(Path::new(python));
+    Some(goofi_build::digest([env!("CARGO_PKG_VERSION").as_bytes(), file.as_slice(), python.as_bytes(), held.as_bytes()]))
 }
 
 /// What `python`'s environment holds, as one string: its `pyvenv.cfg` (the interpreter's version
@@ -147,7 +128,7 @@ fn installed(python: &Path) -> String {
 /// basename shared with another bundle — and a memo of one outlives its cause silently. Failing is
 /// also the cheap case, since an import that is going to raise raises on the first module.
 fn introspect_memoised(path: &Path, python: &str, memo: &Path) -> Result<Introspection, super::Failed> {
-    let Some(key) = probe_key(path, &[python]) else { return introspect(path, python) };
+    let Some(key) = probe_key(path, python) else { return introspect(path, python) };
     let entry = memo.join(format!("{key}.json"));
     // A memo from before a declaration named its engine is not an answer.
     let kept = std::fs::read_to_string(&entry).ok().and_then(|s| serde_json::from_str::<Introspection>(&s).ok());

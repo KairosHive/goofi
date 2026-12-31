@@ -144,9 +144,9 @@ impl Dist {
         self.root.join("sdk")
     }
 
-    /// The goofi wheel for interpreter `label`.
-    pub fn wheels(&self, label: &str) -> PathBuf {
-        self.root.join("wheels").join(label)
+    /// The directory of the goofi wheel, which the nodes' environment takes.
+    pub fn wheels(&self) -> PathBuf {
+        self.root.join("wheels")
     }
 
     /// The node bundles, as the checkout names them.
@@ -224,6 +224,45 @@ pub fn command(tool: Tool) -> std::process::Command {
     std::process::Command::new(self::tool(tool))
 }
 
+/// A Python environment goofi owns: made at a build or a start, and made again when it is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PythonEnv {
+    /// Where the embedded interpreter evaluates param expressions: free-threaded, with numpy alone.
+    Expressions,
+    /// Where the child of a Python node runs: the goofi wheel and the packages of every node.
+    Nodes,
+}
+
+impl PythonEnv {
+    pub const ALL: [PythonEnv; 2] = [PythonEnv::Expressions, PythonEnv::Nodes];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PythonEnv::Expressions => "expressions",
+            PythonEnv::Nodes => "nodes",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<PythonEnv> {
+        PythonEnv::ALL.into_iter().find(|env| env.name() == name)
+    }
+
+    /// The variable that names where the environment is: the user's choice, else what a launch
+    /// writes for its children ([`name_python_envs`]).
+    pub fn variable(self) -> String {
+        format!("GOOFI_ENV_{}", self.name().to_uppercase())
+    }
+}
+
+/// Write where each environment is into this process's variables, the user's choice as it is:
+/// every child of a goofi reads its environments' places there.
+pub fn name_python_envs() {
+    let runtime = runtime();
+    for env in PythonEnv::ALL {
+        std::env::set_var(env.variable(), runtime.python(env));
+    }
+}
+
 /// Everything goofi makes for itself at a start, bound to one version: the Python installs and
 /// environments, their bytecode and the build caches. Only `cache/` outlives a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,14 +280,9 @@ impl Runtime {
         self.root.join(VERSION)
     }
 
-    /// The free-threaded venv the embedded interpreter is linked against, and the probe runs on.
-    pub fn python_ft(&self) -> PathBuf {
-        self.versioned().join("python").join("ft")
-    }
-
-    /// The GIL venv the subprocess tier runs on: for packages that are not free-threading-safe.
-    pub fn python_gil(&self) -> PathBuf {
-        self.versioned().join("python").join("gil")
+    /// Where `env` is: where its variable says, else in this version's tree.
+    pub fn python(&self, env: PythonEnv) -> PathBuf {
+        env_path(&env.variable()).unwrap_or_else(|| self.versioned().join("python").join(env.name()))
     }
 
     /// The Python installs that uv fetched for the two environments, each under uv's name for it.

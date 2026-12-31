@@ -13,7 +13,7 @@ def run(*args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--python', required=True, help='goofi GIL interpreter, or a standalone test interpreter')
+    parser.add_argument('--python', required=True, help="the interpreter of goofi's nodes environment, or a standalone test interpreter")
     parser.add_argument('--root', required=True, type=Path, help='FluxRT checkout path')
     options = parser.parse_args()
     packages = json.loads(subprocess.check_output([options.python, '-c',

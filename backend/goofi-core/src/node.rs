@@ -397,15 +397,13 @@ pub fn at(ev: &dyn ExprEvaluator, frame: &Data, t: f64, range: (f64, f64)) -> Re
 
 vocabulary! {
 /// Where a node type's code actually runs. This is the ONE owner of that fact: the palette shows
-/// it, the per-node runtime overlay reports it, and a Python type's factory BUILDS from it.
+/// it and the per-node runtime overlay reports it.
 /// Its word is the wire name: `inspect_type`'s `tier` and the per-node runtime overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 Isolation {
     /// Compiled into the binary, on the engine's own threads.
     Native => "native",
-    /// Python, in the embedded free-threaded interpreter.
-    InProcess => "in-process",
-    /// Python, in a subprocess with its own GIL.
+    /// Python, in a child interpreter of its own.
     Subprocess => "subprocess",
     /// A `.wgsl` file, run on the GPU by the graphics engine.
     Shader => "shader",
@@ -419,49 +417,11 @@ impl Isolation {
     pub fn language(self) -> &'static str {
         match self {
             Isolation::Native | Isolation::Hosted => "rust",
-            Isolation::InProcess | Isolation::Subprocess => "python",
+            Isolation::Subprocess => "python",
             Isolation::Shader => "wgsl",
         }
     }
-    /// Back from the byte an [`IsolationCell`] holds. Searched, so a tier added to `ALL` needs no
-    /// arm here.
-    fn from_u8(v: u8) -> Isolation {
-        Isolation::ALL.iter().copied().find(|i| *i as u8 == v).unwrap_or(Isolation::Native)
-    }
 }
-
-/// A type's [`Isolation`], shared by its `NodeClass`/`DynType` registration and captured by
-/// each running node at birth.
-/// It is interior-mutable for one reason: a Python node that re-enables the GIL at RUNTIME is only
-/// discovered to be subprocess-bound after its import already passed the probe, and demoting the
-/// type is what the next `restart_node` reads.
-#[derive(Debug)]
-pub struct IsolationCell(std::sync::atomic::AtomicU8);
-
-impl IsolationCell {
-    pub const fn new(i: Isolation) -> IsolationCell {
-        IsolationCell(std::sync::atomic::AtomicU8::new(i as u8))
-    }
-    /// A cell of its own, for a manifest built at runtime rather than declared in a `static`.
-    pub fn leak(i: Isolation) -> &'static IsolationCell {
-        Box::leak(Box::new(IsolationCell::new(i)))
-    }
-    pub fn get(&self) -> Isolation {
-        Isolation::from_u8(self.0.load(std::sync::atomic::Ordering::Relaxed))
-    }
-    /// Returns whether this changed anything, so a caller can report a demotion exactly once.
-    pub fn set(&self, i: Isolation) -> bool {
-        self.0.swap(i as u8, std::sync::atomic::Ordering::Relaxed) != i as u8
-    }
-}
-
-/// The cell every native node points at. Shared because a native tier is fixed — only a Python
-/// type, whose cell is leaked per type at discovery, is ever written.
-pub static NATIVE: IsolationCell = IsolationCell::new(Isolation::Native);
-/// A Rust node registered after boot runs hosted, since a library once loaded is never unloaded.
-pub static HOSTED: IsolationCell = IsolationCell::new(Isolation::Hosted);
-/// Every graphics node is one, so the engine advertises this rather than minting a cell per class.
-pub static SHADER: IsolationCell = IsolationCell::new(Isolation::Shader);
 
 pub struct SlotDecl {
     pub name: &'static str,

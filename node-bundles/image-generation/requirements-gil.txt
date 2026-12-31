@@ -1,3 +1,0 @@
-# Match the OpenCV distribution used by the computer-vision bundle.
-opencv-contrib-python
-torch>=2.6

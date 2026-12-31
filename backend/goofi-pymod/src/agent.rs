@@ -1,4 +1,4 @@
-//! `goofi.agent` — the session's harness plane from a node, on either tier: the agents the
+//! `goofi.agent` — the session's harness plane from a node: the agents the
 //! config offers, the instances running, and the spawn, the entry and the stop of one.
 
 use std::sync::OnceLock;

@@ -1,12 +1,12 @@
-//! What a development checkout needs that cargo cannot provide: the two Python interpreters,
-//! from the `uv` on PATH, with the goofi wheel built from source. The build of goofi-pymod runs
+//! What a development checkout needs that cargo cannot provide: the Python environments, from
+//! the `uv` on PATH, with the goofi wheel built from source. The build of goofi-pymod runs
 //! it ([`build`]), so every cargo command provisions what it builds against. It checks no system
 //! library: the crate that binds one names it, in its own build script.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use goofi_supervisor::layout;
+use goofi_supervisor::layout::{self, PythonEnv};
 use goofi_supervisor::progress;
 
 use crate::python::{self, run, uv};
@@ -33,7 +33,7 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
     let lock = std::fs::create_dir_all(runtime.root()).and_then(|()| std::fs::File::create(runtime.root().join(".provision")));
     let _held = lock.and_then(|file| file.lock().map(|()| file)).map_err(|e| format!("{}: {e}", runtime.root().display()))?;
     environments()?;
-    let base = layout::venv_prefix(&runtime.python_ft()).ok_or("the free-threaded environment names no install")?;
+    let base = layout::venv_prefix(&runtime.python(PythonEnv::Expressions)).ok_or("the expressions' environment names no install")?;
     let lib = base.join(if cfg!(windows) { "libs" } else { "lib" });
     println!("cargo:rustc-link-search=native={}", lib.display());
     // OUT_DIR is under `<target>/<profile>/build`, at a depth that differs between cargo versions.
@@ -54,8 +54,8 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
     }
     // What a provision reads, and an environment that is gone. A bundle's new requirements file
     // is the start's to find: it asks at a terminal for what is missing.
-    let (_, requirements) = python::requirement_sets(&layout::bundle_dirs());
-    let made = [runtime.python_ft(), runtime.python_gil()].map(|venv| venv.join("pyvenv.cfg"));
+    let requirements = python::requirements(&layout::bundle_dirs());
+    let made = PythonEnv::ALL.map(|env| runtime.python(env).join("pyvenv.cfg"));
     // An environment or an install that this run made is its product: no later run dates it.
     for product in made.iter().chain(&found).filter(|made| std::fs::metadata(made).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
         let _ = date(product);
@@ -63,34 +63,24 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
     for watched in wheel_sources().iter().chain(&requirements).chain(&made) {
         println!("cargo:rerun-if-changed={}", watched.display());
     }
-    Ok(())
-}
-
-/// The two environments, the wheel in each and the bundles' packages: from nothing, and again
-/// with no effect.
-fn environments() -> Result<(), String> {
-    progress::report("Checking uv");
-    require_uv()?;
-
-    progress::report("Checking goofi's Python interpreters");
-    let made = python::environments(ensure_wheel)?;
-
-    // The bundles' packages at every run, never gated on presence: uv answers a satisfied list
-    // in milliseconds.
-    let (shared, gil_only) = python::requirement_sets(&layout::bundle_dirs());
-    for (label, py, reqs) in [("ft", &made[0], &shared), ("gil", &made[1], &gil_only)] {
-        if !reqs.is_empty() {
-            progress::report(format!("Installing the node bundles' packages into {label}"));
-            python::install_packages(py, reqs)?;
-        }
+    for env in PythonEnv::ALL {
+        println!("cargo:rerun-if-env-changed={}", env.variable());
     }
     Ok(())
 }
 
+/// Every environment, with the bundles' packages: from nothing, and again with no effect.
+fn environments() -> Result<(), String> {
+    progress::report("Checking uv");
+    require_uv()?;
+    progress::report("Checking goofi's Python environments");
+    PythonEnv::ALL.into_iter().try_for_each(|env| python::create(env).map(drop))
+}
+
 fn require_uv() -> Result<(), String> {
     uv(["--version"]).output().is_ok_and(|out| out.status.success()).then_some(()).ok_or_else(|| {
-        "goofi needs a working `uv` on PATH — it owns the Python interpreters the node tiers run \
-         on. Install it from https://docs.astral.sh/uv/ and re-run."
+        "goofi needs a working `uv` on PATH — it owns the Python interpreters goofi runs on. \
+         Install it from https://docs.astral.sh/uv/ and re-run."
             .to_string()
     })
 }
@@ -115,20 +105,20 @@ fn wheel_sources() -> Vec<PathBuf> {
     sources
 }
 
-/// The wheel for THIS interpreter: the one under `target/wheels/<label>` when it was built from
-/// these very sources, else built now. Answers its directory.
-pub fn ensure_wheel(label: &str, py: &Path) -> Result<PathBuf, String> {
+/// The wheel, for the nodes' interpreter `py`: the one under `target/wheels` when it was built
+/// from these very sources, else built now. Answers its directory.
+pub fn ensure_wheel(py: &Path) -> Result<PathBuf, String> {
     let root = layout::checkout();
-    let out = root.join("target").join("wheels").join(label);
+    let out = root.join("target").join("wheels");
     let key = tree_key(&wheel_sources());
     let stamp = out.join("built-from");
     let held = std::fs::read_to_string(&stamp).is_ok_and(|k| k == key)
         && std::fs::read_dir(&out).is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "whl"))));
     if held {
-        progress::note(format!("the goofi wheel for {label} is built from these sources already"));
+        progress::note("the goofi wheel is built from these sources already");
         return Ok(out);
     }
-    progress::report(format!("Building the goofi wheel for {label}"));
+    progress::report("Building the goofi wheel");
     // Emptied first, so the wheel just built is the only file in it.
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| format!("wheel output directory: {e}"))?;

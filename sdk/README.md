@@ -202,8 +202,9 @@ Return a cleanup function from activation to release timers and other resources.
 ## Nodes
 
 `nodes/` is scanned as an ordinary bundle. Rust files use the existing engine SDK and build cache;
-Python files use the existing node execution tiers. No manifest list duplicates the directory.
-Put Python **node** dependencies in the bundle's existing requirements files under `nodes/`.
+a Python file runs as every Python node does, in a child of the `nodes` environment. No manifest
+list duplicates the directory.
+Put Python **node** dependencies in the bundle's `requirements.txt` under `nodes/`.
 Backend `pyproject.toml` dependencies belong to its private service environment and do not install
 packages into node interpreters.
 

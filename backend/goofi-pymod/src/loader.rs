@@ -1,43 +1,15 @@
 //! Loading a node module + finding its node class — the one implementation the
-//! discovery probe and the in-process executor share.
+//! discovery probe and a node's child share.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyModule, PyType};
 
 use crate::node::Node;
 
-/// Held while a node module's body runs, so no two run at once.
-///
-/// A package whose `__init__` imports its submodules and whose submodules import back through the
-/// package is legal under the GIL — a partially initialized module is visible — and deadlocks
-/// without one: two threads entering the cycle at different points each hold the module lock the
-/// other wants, and CPython raises `_DeadlockError` rather than hanging. biotuner is such a
-/// package, and goofi hosts whatever the user installed, so this is the host's to prevent.
-///
-/// Only the FIRST import of a package can cycle; after it the module is in `sys.modules` and every
-/// later import is a lookup. A node body is where a node's imports first run, so serializing the
-/// bodies is enough — and it costs nothing after, since nothing here is on the frame path.
-fn one_at_a_time(py: Python<'_>) -> std::sync::MutexGuard<'static, ()> {
-    static BODIES: goofi_supervisor::sync::Mutex<()> = goofi_supervisor::sync::Mutex::new(());
-    loop {
-        match BODIES.try_lock() {
-            Some(held) => return held,
-            // A guard cannot cross `detach`, so waiting and holding are two steps: block DETACHED
-            // until it is free, then race for it attached. Waiting attached is what must not
-            // happen — the GIL tripwire can turn the GIL back on, and a waiter holding it would
-            // stop the very thread it waits for.
-            None => py.detach(|| drop(BODIES.lock())),
-        }
-    }
-}
-
-/// Compile a node module from an in-memory source string (the host factory path).
-pub fn module_from_source<'py>(
-    py: Python<'py>,
-    name: &str,
-    source: &str,
-) -> PyResult<Bound<'py, PyModule>> {
-    compile(py, name, &format!("{name}.py"), source)
+/// Compile a node module from an in-memory source string: what a node's child is given, with
+/// the file it was read from as the module's `__file__`.
+pub fn module_from_source<'py>(py: Python<'py>, name: &str, file: Option<&str>, source: &str) -> PyResult<Bound<'py, PyModule>> {
+    compile(py, name, file.unwrap_or(&format!("{name}.py")), source)
 }
 
 /// Compile the node module of the file at `path` (the probe path). From its text, as the host
@@ -51,7 +23,6 @@ pub fn module_from_path<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py,
 }
 
 fn compile<'py>(py: Python<'py>, name: &str, file: &str, source: &str) -> PyResult<Bound<'py, PyModule>> {
-    let _bodies = one_at_a_time(py);
     PyModule::from_code(
         py,
         std::ffi::CString::new(source)?.as_c_str(),

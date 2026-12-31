@@ -178,4 +178,4 @@ export type ParamKind = { "type": "num", value: number | number[], vmin: number,
 /** The control plane's protocol version: a client on another one is told to reload. */
 export const PROTOCOL_VERSION = 7;
 /** Where a node's code runs. Absent for a port and a facade, which run nowhere. */
-export type NodeRuntime = 'native' | 'in-process' | 'subprocess' | 'shader' | 'hosted';
+export type NodeRuntime = 'native' | 'subprocess' | 'shader' | 'hosted';

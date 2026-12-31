@@ -1,22 +1,26 @@
-//! goofi's two Python interpreters: the pinned venvs uv makes (`Runtime::python_ft`,
-//! `python_gil`), the goofi wheel in each, and the bundles' packages. A checkout's build provisions
-//! with these; the binary checks with them, and a distribution's binary provisions with them too.
+//! goofi's Python environments ([`PythonEnv`]): each a venv uv makes on a pinned interpreter. One
+//! path makes, fills, lists and wipes them all: the build of a checkout, the start of a
+//! distribution and the `env` ops call it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use goofi_supervisor::layout::{self, Tool};
+use goofi_supervisor::layout::{self, PythonEnv, Tool};
 use goofi_supervisor::{child, progress};
 
-/// What to do where an environment is missing, so the wording exists once.
-pub const REBUILD: &str = "build goofi again (`cargo build`): the build provisions the Python environments";
+/// The interpreter of `env`, in uv's spelling. The expressions' is free-threaded, the one the
+/// program embeds, and `.cargo/pyo3.cfg` describes it to pyo3. The nodes' has the GIL, which
+/// every package has a wheel for.
+pub fn pin(env: PythonEnv) -> &'static str {
+    match env {
+        PythonEnv::Expressions => "3.14.6t",
+        PythonEnv::Nodes => "3.12.13",
+    }
+}
 
-/// The free-threaded interpreter, in uv's spelling: the embedded one, and the in-process tier.
-/// `.cargo/pyo3.cfg` describes it to pyo3.
-pub(crate) const PYTHON_FT: &str = "3.14.6t";
-
-/// The GIL interpreter the subprocess tier runs on, for packages with no free-threaded wheel.
-pub(crate) const PYTHON_GIL: &str = "3.12.13";
+/// What an expression reads besides the standard library. A node's environment takes numpy as
+/// the goofi wheel's dependency.
+const NUMPY: &str = "numpy>=2,<3";
 
 /// `uv` with the runtime's own cache, credentials and Python installs, before the caller's
 /// arguments: it writes nothing where a uv of the user keeps its state. The listing a dry run
@@ -54,47 +58,104 @@ pub fn query(py: &Path, code: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// The venv at `venv` on exactly the pinned interpreter, made or remade: a pin that moved
-/// re-provisions, and a venv on another python is not this one.
-fn ensure_venv(venv: &Path, pin: &str) -> Result<PathBuf, String> {
-    if let Some(py) = layout::venv_python(venv) {
-        let spelled = "import sys,sysconfig;print(sys.version.split()[0]+('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))";
-        if query(&py, spelled).as_deref() == Some(pin) {
-            return Ok(py);
+/// The interpreter of `env` as it stands, or why there is none.
+pub fn interpreter(env: PythonEnv) -> Result<PathBuf, String> {
+    let venv = layout::runtime().python(env);
+    layout::venv_python(&venv).ok_or_else(|| format!("no interpreter in {}: make the environment with `goofi env create {}`", venv.display(), env.name()))
+}
+
+/// The environment `env`, from nothing and again with no effect: a venv on exactly its pinned
+/// interpreter (a pin that moved makes it again), with what it is made to hold. That is numpy
+/// for the expressions, and for the nodes the goofi wheel, a distribution's own or built from
+/// the checkout. uv fetches the interpreter and the packages, so the making needs the network.
+/// Answers the interpreter.
+pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
+    let (venv, pin) = (layout::runtime().python(env), pin(env));
+    let spelled = "import sys,sysconfig;print(sys.version.split()[0]+('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''))";
+    let held = layout::venv_python(&venv).filter(|py| query(py, spelled).as_deref() == Some(pin));
+    let py = match held {
+        Some(py) => py,
+        None => {
+            wipe(env)?;
+            progress::report(format!("Creating the Python {pin} environment for {}", env.name()));
+            run(uv(["venv", "--managed-python", "--python", pin]).arg(&venv), &format!("create {}", venv.display()))?;
+            layout::venv_python(&venv).ok_or_else(|| format!("`uv venv` left no interpreter in {}", venv.display()))?
         }
-        let _ = std::fs::remove_dir_all(venv);
+    };
+    match env {
+        // uv answers a satisfied requirement without the network.
+        PythonEnv::Expressions => install(env, &[NUMPY.to_string()], false)?,
+        PythonEnv::Nodes => {
+            let wheels = match layout::dist() {
+                Some(dist) => dist.wheels(),
+                None => crate::provision::ensure_wheel(&py)?,
+            };
+            install_wheel(&venv, &py, &wheel_in(&wheels)?)?;
+        }
     }
-    progress::report(format!("Creating a Python {pin} environment"));
-    run(uv(["venv", "--managed-python", "--python", pin]).arg(venv), &format!("create {}", venv.display()))?;
-    layout::venv_python(venv).ok_or_else(|| format!("`uv venv` left no interpreter in {}", venv.display()))
+    Ok(py)
+}
+
+/// [`ensure`], and for the nodes the packages that the node bundles name: what a build of a
+/// checkout and `env create` make with nobody to ask. Answers the interpreter.
+pub fn create(env: PythonEnv) -> Result<PathBuf, String> {
+    let py = ensure(env)?;
+    let requirements = requirements(&layout::bundle_dirs());
+    if env == PythonEnv::Nodes && !requirements.is_empty() {
+        // At every run, never gated on presence: uv answers a satisfied list in milliseconds.
+        progress::report("Installing the node bundles' packages");
+        install_packages(&py, &requirements)?;
+    }
+    Ok(py)
+}
+
+/// Bring `packages` of `env` to the newest version their requirements allow, or with none
+/// everything [`create`] makes it hold.
+pub fn update(env: PythonEnv, packages: &[String]) -> Result<(), String> {
+    match (packages.is_empty(), env) {
+        (false, _) => install(env, packages, true),
+        (true, PythonEnv::Expressions) => install(env, &[NUMPY.to_string()], true),
+        (true, PythonEnv::Nodes) => {
+            let mut cmd = pip_install(&interpreter(env)?, &requirements(&layout::bundle_dirs()), false)?;
+            run(cmd.args(["--upgrade", NUMPY]), "update the nodes' packages")
+        }
+    }
+}
+
+/// Remove `env` whole. A start, a build or [`ensure`] makes it again.
+pub fn wipe(env: PythonEnv) -> Result<(), String> {
+    let venv = layout::runtime().python(env);
+    match std::fs::remove_dir_all(&venv) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", venv.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Install `packages` into `env`, each as `uv pip install` spells one; with `upgrade`, to the
+/// newest version its requirement allows.
+pub fn install(env: PythonEnv, packages: &[String], upgrade: bool) -> Result<(), String> {
+    let mut cmd = uv(["pip", "install", "--python"]);
+    cmd.arg(interpreter(env)?).args(upgrade.then_some("--upgrade")).args(packages);
+    run(&mut cmd, &format!("install {} into {}", packages.join(", "), env.name()))
+}
+
+/// What `env` holds, as uv lists it: `[{name, version}]`, and with `outdated` only what has a
+/// newer version, with `latest_version` (asked of the index).
+pub fn packages(env: PythonEnv, outdated: bool) -> Result<serde_json::Value, String> {
+    let mut cmd = uv(["pip", "list", "--format", "json", "--python"]);
+    cmd.arg(interpreter(env)?).args(outdated.then_some("--outdated"));
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("could not run uv: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("uv could not list {}: {}", env.name(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("uv's list of {}: {e}", env.name()))
 }
 
 /// What an environment holds of the goofi wheel it was made from, as `goofi-wheel` in it: the
 /// wheel's file. A wheel built again is another, so the environment takes it.
-fn stamp_of(venv: &Path, wheel: &Path) -> (PathBuf, String) {
+fn install_wheel(venv: &Path, py: &Path, wheel: &Path) -> Result<(), String> {
     let made_from = format!("{} {:?}", wheel.display(), std::fs::metadata(wheel).and_then(|m| Ok((m.len(), m.modified()?))).ok());
-    (venv.join("goofi-wheel"), made_from)
-}
-
-/// The two environments, free-threaded then GIL, each on its pinned interpreter and with the
-/// goofi wheel of the directory that `wheels` answers for it: from nothing, and again with no
-/// effect. The build of a checkout makes them, and the start of a distribution. uv fetches an
-/// interpreter and what the wheel needs, so the making needs the network. Answers the interpreters.
-pub fn environments(wheels: impl Fn(&str, &Path) -> Result<PathBuf, String>) -> Result<Vec<PathBuf>, String> {
-    let runtime = layout::runtime();
-    let mut made = Vec::new();
-    for (label, venv, pin) in [("ft", runtime.python_ft(), PYTHON_FT), ("gil", runtime.python_gil(), PYTHON_GIL)] {
-        let py = ensure_venv(&venv, pin)?;
-        install_wheel(&venv, &py, &wheels(label, &py)?)?;
-        made.push(py);
-    }
-    Ok(made)
-}
-
-/// Install the goofi wheel in `wheels` into the environment `venv`, unless it holds that wheel.
-fn install_wheel(venv: &Path, py: &Path, wheels: &Path) -> Result<(), String> {
-    let wheel = wheel_in(wheels)?;
-    let (stamp, made_from) = stamp_of(venv, &wheel);
+    let stamp = venv.join("goofi-wheel");
     if std::fs::read_to_string(&stamp).is_ok_and(|held| held == made_from) {
         return Ok(());
     }
@@ -113,16 +174,9 @@ pub fn wheel_in(wheels: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no goofi wheel in {}", wheels.display()))
 }
 
-/// The `requirements.txt` files of `dirs`, asked of both interpreters, and those plus every
-/// `requirements-gil.txt` (no free-threaded wheel), asked of the subprocess interpreter alone.
-pub fn requirement_sets(dirs: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let shared = named_in(dirs, "requirements.txt");
-    let gil = shared.iter().cloned().chain(named_in(dirs, "requirements-gil.txt")).collect();
-    (shared, gil)
-}
-
-fn named_in(dirs: &[PathBuf], file: &str) -> Vec<PathBuf> {
-    dirs.iter().map(|d| d.join(file)).filter(|p| p.is_file()).collect()
+/// The `requirements.txt` file of each of `dirs` that has one: what its nodes import.
+pub fn requirements(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter().map(|d| d.join("requirements.txt")).filter(|p| p.is_file()).collect()
 }
 
 fn pip_install(py: &Path, reqs: &[PathBuf], dry_run: bool) -> Result<Command, String> {

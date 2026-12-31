@@ -2,7 +2,7 @@
 
 latent-lab's texture mapping (`composite.py`), the three modes a single shader pass cannot do. Each
 needs the whole picture at once (a Poisson solve, a guided filter's box sums, a stroke traced through
-the frame), so they run here on the CPU, in goofi's own free-threaded Python. The modes that work
+the frame), so they run here on the CPU. The modes that work
 pixel by pixel run on the GPU with the graphics nodes (README, "From TextureMap").
 
 - blend. A mixed-gradient Poisson solve. At each pixel the stronger edge wins, the picture's or the
@@ -40,8 +40,8 @@ POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="texture-transfer")
 
 
 def channels(fn, a):
-    """`fn` on each channel of a picture [h, w, c] at once, stacked back: goofi runs this node in its
-    free-threaded Python, where the threads run side by side."""
+    """`fn` on each channel of a picture [h, w, c] at once, stacked back: numpy and scipy let go of
+    the GIL inside them, so the threads run side by side."""
     return np.stack(list(POOL.map(lambda c: fn(a[..., c]), range(a.shape[2]))), -1)
 
 

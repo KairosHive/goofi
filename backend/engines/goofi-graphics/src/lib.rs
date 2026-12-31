@@ -180,14 +180,15 @@ impl GraphicsEngine {
         let scan::Kind::Node(runs) = &class.kind else { return None };
         // Where the device shares memory, the child learns the door to join and the device to match.
         let door = cells.node.as_ref().and_then(|meeting| meeting.door.as_ref()).zip(self.gpu.shares);
-        let env: Vec<(&'static str, String)> = door
+        let mut env: Vec<(&'static str, String)> = door
             .map(|(door, uuid)| vec![(share::DOOR, door.name().to_string()), (share::DEVICE, uuid.iter().map(|byte| format!("{byte:02x}")).collect())])
             .unwrap_or_default();
         let (hub, params) = (self.hub.clone(), params.clone());
         let (manifest, decls) = (class.manifest, decls_of(class));
         let make: goofi_runtime::NodeBuild = match runs {
-            scan::Runs::Python { interpreter, source } => {
+            scan::Runs::Python { file, interpreter, source } => {
                 let (interpreter, source) = (interpreter.clone(), source.clone());
+                env.push(goofi_runtime::python::subproc::named(file));
                 Box::new(move |_| {
                     let child = goofi_runtime::python::subproc::subproc_in(hub, interpreter, source, env);
                     Box::new(goofi_runtime::python::subproc::RemoteNode::new(child, goofi_runtime::loaded::in_slots(manifest)))

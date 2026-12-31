@@ -316,9 +316,9 @@ class PromptMask(goofi.SignalNode):
 
 
 # ---- the shared worker ------------------------------------------------------------------------
-# `python prompt_mask.py --serve` holds the prompt models for every AdaptiveMask in a patch. goofi
-# runs AdaptiveMask inside its own free-threaded Python, which has no torch, so the masks that are
-# given a prompt send their pictures here, one process for all of them, started by the first.
+# `python prompt_mask.py --serve` holds the prompt models for an AdaptiveMask, in a process of
+# its own that the first prompt starts: the node's masks that are given a prompt send their
+# pictures here, and the node's own process loads no model.
 
 IDLE = 600.0  # seconds without a request before the worker leaves, giving its memory back
 

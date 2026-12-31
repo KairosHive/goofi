@@ -2,13 +2,13 @@
 //! holds zero op knowledge: it resolves WHICH server, sends the line, prints the answer.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use goofi_bridge::{serve_app, Config, SPA};
 use goofi_build::python;
 use goofi_cli::screen::{self, say, Screen};
 use goofi_cli::{exposure_warning, parse_args, Cli, DEFAULT_PORT, USAGE};
-use goofi_supervisor::layout;
+use goofi_supervisor::layout::{self, PythonEnv};
 use goofi_supervisor::progress::report;
 
 fn main() {
@@ -71,8 +71,7 @@ async fn serve_main(rest: Vec<String>, ui: Option<goofi_window::Ui>) {
              \n  \
              Scans every --extra-nodes ROOT — a folder of node files, `.py` and `.rs` — and then the \
              open patch's own workspace, which wins a shared type name. \
-             Each node is routed in-process if free-threading-safe, else to a subprocess on \
-             the GIL interpreter in goofi's runtime.\n  \
+             A Python node runs in a child of the nodes' environment (`goofi env list`).\n  \
              --debug opens `/dev/*`, the UI primitive gallery and the other development \
              surfaces. --mcp serves the MCP endpoint at /mcp. GOOFI_BOOT_ONLY=1 in the \
              environment boots the node library and exits, serving nothing.",
@@ -213,9 +212,30 @@ fn client_main(mut words: Vec<String>) -> i32 {
         (Some("session"), Some("list")) => return print_sessions(json),
         (Some("completions"), shell) => return print_completions(shell),
         (Some("op"), Some("complete")) => return complete_line(&words[2..]),
+        (Some("env"), Some(_)) if goofi_cli::client::resolve_target().is_err() => return env_op(&words, json),
         _ => {}
     }
     forward(&[shell_words::join(words.iter().map(String::as_str))], json)
+}
+
+/// An `env` op with no goofi to send it to. The environments are the machine's, so this process
+/// runs the op itself: a goofi whose environment is broken does not start, and this mends it.
+fn env_op(words: &[String], json: bool) -> i32 {
+    let (ops, style) = (goofi_bridge::ops::table(goofi_bridge::Mode::default()), style());
+    let parsed = goofi_bridge::phrase::parse(&ops, &shell_words::join(words.iter().map(String::as_str)));
+    let result = match parsed {
+        Ok((op, args)) => goofi_bridge::ops::env::run(op.name, args).unwrap_or_else(|| Err(format!("`{}` needs a running goofi", op.name))),
+        Err(refusal) => Err(refusal.render(&style)),
+    };
+    match result {
+        Ok(result) if json => println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default()),
+        Ok(result) => println!("{}", goofi_bridge::phrase::render(&result, &style)),
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    }
+    0
 }
 
 /// The completion callback: a running server answers with its LIVE vocabulary, else the built-in
@@ -368,19 +388,18 @@ fn help_main(rest: &[String]) -> i32 {
     }
 }
 
-/// The interpreter the subprocess tier runs on: the venv the build of a checkout made, and only
-/// that one. A distribution makes its two environments here, from the wheels it holds.
+/// The interpreter a Python node's child runs on: the nodes' environment's. The build of a
+/// checkout made the environments; a distribution makes them here, at its start.
 fn default_subproc_python() -> Result<String, String> {
     let runtime = layout::runtime();
     // Before the first Python of this start runs, the one that makes an environment.
     std::env::set_var(goofi_supervisor::child::BYTECODE_ENV, runtime.bytecode());
-    if let Some(dist) = layout::dist() {
-        python::environments(|label, _| Ok(dist.wheels(label)))?;
+    if layout::dist().is_some() {
+        for env in PythonEnv::ALL {
+            python::ensure(env)?;
+        }
     }
-    let venv = runtime.python_gil();
-    layout::venv_python(&venv)
-        .map(|p| p.display().to_string())
-        .ok_or_else(|| format!("no interpreter in {} — {}", venv.display(), python::REBUILD))
+    python::interpreter(PythonEnv::Nodes).map(|py| py.display().to_string())
 }
 
 /// Everything the process does once it holds a session, returning its exit code:
@@ -394,7 +413,7 @@ async fn run(
     mut screen: Option<Screen>,
 ) -> i32 {
     // Before ANY use of the embedded interpreter.
-    goofi_runtime::python::inproc::configure_embedded();
+    goofi_runtime::python::configure_embedded();
 
     let Cli { port, bind, extra_nodes, boot_only, headless, debug, mcp, load: _, help: _ } = cli;
     let port = port.unwrap_or(DEFAULT_PORT);
@@ -608,52 +627,30 @@ async fn managed_stop() {
 
 /// The pyo3 param-expression evaluator the graph is booted with.
 fn evaluator() -> Result<std::sync::Arc<dyn goofi_core::node::ExprEvaluator>, String> {
-    let ev = goofi_runtime::python::inproc::PyExprEvaluator::new()
+    let ev = goofi_runtime::python::PyExprEvaluator::new()
         .map_err(|e| format!("param-expression evaluator unavailable: {e}"))?;
     goofi_supervisor::progress::note("the evaluator runs on free-threaded Python");
     Ok(std::sync::Arc::new(ev))
 }
 
-/// Every node directory's requirements, checked against their interpreters before the scan imports
-/// anything. The terminal approves an install. goofi starts without one too: a node that needs a
-/// missing package is unavailable, and says which.
-fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String> {
+/// Every node directory's requirements, checked against the nodes' interpreter before the scan
+/// imports anything. The terminal approves an install. goofi starts without one too: a node that
+/// needs a missing package is unavailable, and says which.
+fn ensure_packages(dirs: &[PathBuf], python: &str) -> Result<(), String> {
     use std::io::IsTerminal;
     let without = |why: String| {
         say(&format!("    {why}"));
         say("    A node that needs a missing package is unavailable");
         Ok(())
     };
-    let (shared, gil_only) = python::requirement_sets(dirs);
-    if gil_only.is_empty() {
-        return Ok(());
-    }
-    let runtime = layout::runtime();
-    let interpreters = [
-        (layout::venv_python(&runtime.python_ft()), &shared),
-        (Some(PathBuf::from(subproc_python)), &gil_only),
-    ];
-    let mut lacking = Vec::new();
-    for (py, reqs) in interpreters {
-        if reqs.is_empty() {
-            continue;
-        }
-        let py = py.ok_or_else(|| format!("missing Python environment; {}", python::REBUILD))?;
-        let shown = py.strip_prefix(runtime.root()).unwrap_or(&py).display().to_string();
-        match python::missing_packages(&py, reqs) {
-            Ok(missing) if missing.is_empty() => {}
-            Ok(missing) => {
-                say(&format!("    {shown} lacks {}", missing.join(", ")));
-                lacking.push((py, reqs.clone()));
-            }
-            Err(e) => return without(format!("Could not check {shown}: {e}")),
-        }
-    }
-    if lacking.is_empty() {
-        return Ok(());
+    let requirements = python::requirements(dirs);
+    match python::missing_packages(Path::new(python), &requirements) {
+        Ok(missing) if missing.is_empty() => return Ok(()),
+        Ok(missing) => say(&format!("    The nodes' environment lacks {}", missing.join(", "))),
+        Err(e) => return without(format!("Could not check the nodes' environment: {e}")),
     }
     say("    Requirements files:");
-    for path in &gil_only {
+    for path in &requirements {
         say(&format!("      {}", path.display()));
     }
     if !std::io::stdin().is_terminal() {
@@ -670,9 +667,6 @@ fn ensure_packages(dirs: &[PathBuf], subproc_python: &str) -> Result<(), String>
     if !answer.trim().eq_ignore_ascii_case("y") {
         return without("Required Python packages were not installed".into());
     }
-    for (py, reqs) in lacking {
-        python::install_packages(&py, &reqs).or_else(without)?;
-    }
-    Ok(())
+    python::install_packages(Path::new(python), &requirements).or_else(without)
 }
 

@@ -190,5 +190,29 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     let hlen = u16::from_le_bytes([npy[8], npy[9]]) as usize;
     assert!((npy.len() - 10 - hlen).is_multiple_of(4) && npy.len() > 10 + hlen, "a whole f32 payload");
 
+    // goofi's Python environments, through the same door. One that its variable moves is made
+    // at that place and wiped at that place, and the other stays as it was.
+    let row = |name: &str| {
+        let envs: serde_json::Value = serde_json::from_str(&ok(&url, "env list")).unwrap();
+        envs["envs"].as_array().unwrap().iter().find(|e| e["name"] == name).cloned().unwrap_or_else(|| panic!("no `{name}` in {envs}"))
+    };
+    assert!(row("nodes")["made"] == true && row("expressions")["made"] == true, "the build made both");
+    let moved = tmp.join("expressions elsewhere");
+    std::env::set_var("GOOFI_ENV_EXPRESSIONS", &moved);
+    assert_eq!(row("expressions")["path"].as_str(), moved.to_str(), "the variable names the place");
+    assert_eq!(row("expressions")["made"], false);
+    ok(&url, "env create expressions");
+    assert_eq!(row("expressions")["made"], true, "made where the variable says");
+    assert!(ok(&url, "env packages expressions").contains("numpy"), "with what goofi needs in it");
+    ok(&url, "env wipe expressions");
+    assert!(!moved.exists() && row("nodes")["made"] == true, "the wipe took that one alone");
+    let why = client::exec(&url, &lines(&["env wipe nothing"]), Style::COMPACT).unwrap_err();
+    assert!(why.contains("expressions") && why.contains("nodes"), "the refusal names what there is: {why}");
+    std::env::remove_var("GOOFI_ENV_EXPRESSIONS");
+    // A shell with no goofi to ask runs an `env` op itself, and no other op.
+    let alone = goofi_bridge::ops::env::run("env list", serde_json::json!({})).expect("an env op").expect("the list");
+    assert_eq!(alone["envs"].as_array().map(Vec::len), Some(2), "{alone}");
+    assert!(goofi_bridge::ops::env::run("node add", serde_json::json!({})).is_none());
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

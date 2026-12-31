@@ -91,7 +91,7 @@ runs:
         restore-keys: |
           goofi-runtime-${{ runner.os }}-
 
-    # The goofi wheels, which the build makes in release with LTO and reuses by content key.
+    # The goofi wheel, which the build makes in release with LTO and reuses by content key.
     - id: wheels
       uses: actions/cache/restore@v4
       with:

@@ -316,7 +316,7 @@ export class GraphStore {
 				t.stage = ev.payload.stage;
 				if (ev.payload.error !== undefined) t.error = ev.payload.error ?? null;
 				// The tier arrives here as well as on the snapshot: a node added after connecting
-				// is in no snapshot, and a GIL demotion moves it while the session is live.
+				// is in no snapshot, and a rescan can move its type to another tier.
 				if (ev.payload.runtime !== undefined) t.runtime = ev.payload.runtime ?? undefined;
 				break;
 			}

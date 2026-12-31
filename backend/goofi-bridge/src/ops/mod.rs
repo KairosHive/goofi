@@ -2,6 +2,7 @@
 //! its typed `Args` are the validation on every transport, and its row is built from it once.
 
 pub mod clock;
+pub mod env;
 pub mod guide;
 pub mod history;
 pub mod host;
@@ -532,6 +533,14 @@ pub static TREE: &[Entry] = &[
         Leaf(read::<history::OpList>()),
         Leaf(read::<history::OpVocabulary>()),
         Leaf(read::<history::OpComplete>()),
+    ]),
+    Group("env", "the Python environments goofi owns", &[
+        Leaf(effect::<env::List>()),
+        Leaf(effect::<env::Packages>()),
+        Leaf(effect::<env::Create>()),
+        Leaf(effect::<env::Wipe>()),
+        Leaf(effect::<env::Install>()),
+        Leaf(effect::<env::Update>()),
     ]),
     Group("guide", "what an agent reads first: the orientation, then the skill for its task", &[
         Leaf(effect::<guide::List>()),

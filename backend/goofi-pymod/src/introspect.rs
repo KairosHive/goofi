@@ -1,5 +1,5 @@
 //! `goofi.introspect(path)` — the discovery probe: import a node module in THIS interpreter,
-//! and return its declaration constants and GIL state as [`goofi_core::probe`] JSON.
+//! and return its declaration constants as [`goofi_core::probe`] JSON.
 
 use goofi_core::probe::{Introspection, OutSlot, Param, Slot};
 use pyo3::prelude::*;
@@ -10,19 +10,11 @@ use crate::params::{BoolParam, ColorParam, DataType, Declared, EnvelopeParam, In
 
 #[pyfunction]
 pub fn introspect(py: Python<'_>, path: &str) -> PyResult<String> {
-    // The import must precede the GIL sample: a node's declaration-time imports can re-enable
-    // the GIL process-wide, and the routing gate has to see that.
     let module = module_from_path(py, path)?;
     let (cls, engine) = find_node_class(py, &module)?;
 
     let intro = Introspection {
         engine: engine.to_string(),
-        gil_safe: !py
-            .import("sys")?
-            .getattr("_is_gil_enabled")
-            .and_then(|f| f.call0())
-            .and_then(|v| v.extract::<bool>())
-            .unwrap_or(true),
         // `cleandoc`, not `trim`: a docstring's body carries the class's own indentation, and a
         // node doc is read as text — its first line is the nutshell, the rest the detail.
         doc: py

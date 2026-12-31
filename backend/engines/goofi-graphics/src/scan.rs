@@ -22,8 +22,8 @@ pub enum Kind {
 
 /// What runs a node the tick calls.
 pub enum Runs {
-    /// A Python file's source, and the interpreter of the child that runs it.
-    Python { interpreter: String, source: String },
+    /// A Python file, its source, and the interpreter of the child that runs it.
+    Python { file: std::path::PathBuf, interpreter: String, source: String },
     /// A Rust library, in this process or in a child.
     Rust(Arc<goofi_sdk::node::NodeFactory>),
 }
@@ -61,7 +61,7 @@ pub struct Class {
     /// The buffers this type carries between two ticks, in the order the prelude binds them.
     pub state: Vec<String>,
     pub kind: Kind,
-    pub isolation: &'static goofi_core::node::IsolationCell,
+    pub isolation: goofi_core::node::Isolation,
 }
 
 impl Class {
@@ -97,7 +97,7 @@ impl GraphicsEngine {
                     Some(s) => self.stamps.insert(name.clone(), s),
                     None => self.stamps.remove(name),
                 };
-                Scanned::Registered { isolation: self.classes[name].isolation.get(), replaced }
+                Scanned::Registered { isolation: self.classes[name].isolation, replaced }
             }
             Err(reason) => {
                 self.stamps.remove(name);
@@ -113,7 +113,7 @@ impl GraphicsEngine {
             let intro = shader::complete(&read.intro)?;
             let manifest = goofi_core::node::manifest_of(type_name, &intro)?;
             let shader = shader(manifest, source, &intro.state)?;
-            return Ok(Arc::new(Class { manifest, feedback: intro.feedback, window: intro.window, state: intro.state, kind: Kind::Shader(shader), isolation: &goofi_core::node::SHADER }));
+            return Ok(Arc::new(Class { manifest, feedback: intro.feedback, window: intro.window, state: intro.state, kind: Kind::Shader(shader), isolation: goofi_core::node::Isolation::Shader }));
         }
         let manifest = goofi_core::node::manifest_of(type_name, &read.intro)?;
         if manifest.outputs.len() != 1 || manifest.outputs[0].kind != goofi_core::SlotType::Texture {
@@ -127,9 +127,9 @@ impl GraphicsEngine {
                 let (factory, tier) = goofi_runtime::hosted::factory(self.hub.clone(), artifact.clone(), host.clone(), manifest)?;
                 (Runs::Rust(Arc::new(factory)), tier)
             }
-            Body::Python { source, interpreter } => {
-                let runs = Runs::Python { interpreter: interpreter.clone(), source: source.clone() };
-                (runs, goofi_core::node::IsolationCell::leak(goofi_core::node::Isolation::Subprocess))
+            Body::Python { file, source, interpreter } => {
+                let runs = Runs::Python { file: file.clone(), interpreter: interpreter.clone(), source: source.clone() };
+                (runs, goofi_core::node::Isolation::Subprocess)
             }
             Body::Shader { .. } => unreachable!("a shader returned above"),
         };

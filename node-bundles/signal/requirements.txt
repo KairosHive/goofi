@@ -4,3 +4,5 @@ python-osc
 python-rtmidi
 scipy
 websockets
+# WebRTC send and receive, with its H.264, VP8 and Opus codecs.
+aiortc

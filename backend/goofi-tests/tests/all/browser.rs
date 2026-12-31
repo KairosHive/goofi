@@ -11,7 +11,7 @@ async fn a_tab_is_greeted_with_the_session_frame_and_the_palette_it_can_build_fr
     static DISCOVERED: goofi_core::node::NodeManifest =
         manifest("DiscoveredPyNode", "a runtime type registered before serving", &[], OUT_ARRAY, &[], true);
     let g = Goofi::new();
-    g.register_dyn(&DISCOVERED, Box::new(|_| unreachable!()), &goofi_core::node::NATIVE);
+    g.register_dyn(&DISCOVERED, Box::new(|_| unreachable!()), goofi_core::node::Isolation::Native);
     let base = g.serve().await;
     let (mut c, hello) = Client::connect(&base).await;
 

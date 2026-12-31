@@ -28,12 +28,12 @@ pub const fn manifest(
 
 fn add(g: &mut Graph, manifest: NodeManifest, make: fn() -> Box<dyn Node>) {
     let manifest: &'static NodeManifest = Box::leak(Box::new(manifest));
-    register_dyn(g, manifest, Box::new(move |_| make()), &goofi_core::node::NATIVE);
+    register_dyn(g, manifest, Box::new(move |_| make()), goofi_core::node::Isolation::Native);
 }
 
 /// Register a signal type built in this process and clear its greyed row: a name must never hold
 /// a live registration and an unavailable row at once.
-pub fn register_dyn(g: &mut Graph, manifest: &'static NodeManifest, factory: goofi_sdk::node::NodeFactory, tier: &'static goofi_core::node::IsolationCell) {
+pub fn register_dyn(g: &mut Graph, manifest: &'static NodeManifest, factory: goofi_sdk::node::NodeFactory, tier: goofi_core::node::Isolation) {
     let signal: &mut goofi_signal::SignalEngine = g.engine_mut("signal").and_then(|e| e.as_any_mut().downcast_mut()).expect("the signal engine is registered");
     signal.register_dyn_type(manifest, factory, tier);
     let ty = goofi_core::node::qualify("signal", manifest.type_name);
@@ -104,7 +104,7 @@ impl LibraryEngine {
             .map(|name| {
                 let name: &'static str = Box::leak(name.to_string().into_boxed_str());
                 let m = manifest(name, "a name a second engine also offers", &[], OUT_ARRAY, NO_PARAMS, true);
-                LibraryEntry { manifest: Box::leak(Box::new(m)), isolation: &goofi_core::node::NATIVE }
+                LibraryEntry { manifest: Box::leak(Box::new(m)), isolation: goofi_core::node::Isolation::Native }
             })
             .collect();
         LibraryEngine { id, types, pending: Vec::new(), shown: Arc::default(), born: Arc::default() }
@@ -218,7 +218,7 @@ impl Latch {
     pub fn busy(&self, g: &crate::Goofi, type_name: &'static str) {
         let gate = self.0.clone();
         let m = manifest(type_name, "every run waits at a latch", &[], OUT_ARRAY, NO_PARAMS, true);
-        g.register_dyn(Box::leak(Box::new(m)), Box::new(move |_| Box::new(Busy(gate.clone()))), &goofi_core::node::NATIVE);
+        g.register_dyn(Box::leak(Box::new(m)), Box::new(move |_| Box::new(Busy(gate.clone()))), goofi_core::node::Isolation::Native);
     }
 
     /// Register `type_name`, an echo whose build waits here.
@@ -228,7 +228,7 @@ impl Latch {
         g.register_dyn(Box::leak(Box::new(m)), Box::new(move |_| {
             gate.pass();
             Box::new(Echo)
-        }), &goofi_core::node::NATIVE);
+        }), goofi_core::node::Isolation::Native);
     }
 }
 

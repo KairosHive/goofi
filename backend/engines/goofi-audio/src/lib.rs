@@ -14,7 +14,7 @@ use goofi_sdk::audio::{AudioNode, BLOCK, MAX_PORTS};
 use goofi_core::{Param, SlotType};
 use goofi_core::node::{
     DrainWaker, Edit, EditorAction, Engine, GraphView, LibraryEntry, NodeManifest, NodeView,
-    ParamGroups, ParamKey, Status, Uid, NATIVE,
+    Isolation, ParamGroups, ParamKey, Status, Uid,
 };
 
 mod chanmap;
@@ -1040,7 +1040,7 @@ impl Engine for AudioEngine {
     }
 
     fn library(&self) -> Vec<LibraryEntry> {
-        self.classes.values().map(|c| LibraryEntry { manifest: c.manifest, isolation: &NATIVE }).collect()
+        self.classes.values().map(|c| LibraryEntry { manifest: c.manifest, isolation: Isolation::Native }).collect()
     }
 
     fn register(&mut self, file: &goofi_core::node::NodeFile, read: &goofi_core::node::Read) -> goofi_core::node::Scanned {

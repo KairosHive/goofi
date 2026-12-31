@@ -35,11 +35,9 @@ or an EEG map feeds `AdaptiveMask.field`.
 
 ## Light and heavy nodes
 
-goofi runs a Python node inside its own process when the node's imports leave the free-threaded
-interpreter free of the GIL, and in a Python process of its own otherwise. AdaptiveMask,
-TextureTransfer and MaterialSpace import only numpy, scipy and PIL (`requirements.txt`), so they run
-inside goofi at no memory cost of their own, and any number of them fit in a patch. The three model
-nodes import torch (`requirements-gil.txt`) and each takes a process. With the CUDA build of torch,
+goofi runs every Python node in a Python process of its own. AdaptiveMask, TextureTransfer and
+MaterialSpace import only numpy, scipy and PIL, so the process of one holds no torch. The three
+model nodes import torch. With the CUDA build of torch,
 measured on this laptop, a process commits about 1.6 GB on import, and a PromptMask about 5.5 to
 6.4 GB once its models have cut a picture. Windows has to hold that within its commit limit (RAM
 plus page file), and goofi.exe dies without a message when the limit is reached.
@@ -55,14 +53,14 @@ Pretrained models load on first use, from the Hugging Face cache when they are t
 
 ### CUDA
 
-goofi's GIL Python comes with a CPU build of torch. The command below installs the CUDA build of
+goofi's `nodes` environment comes with a CPU build of torch. The command below installs the CUDA build of
 the same version, 2.15.0+cu132, which needs a driver for CUDA 13.2 or later. Close goofi first, since its
 Python processes hold torch's files open. Run it again after anything reinstalls goofi's runtime,
-since that brings back the CPU build. From the repository root of a checkout (in a distribution
-the interpreter is `envs\gil\Scripts\python.exe` and uv is `toolchain\bin\uv.exe`):
+since that brings back the CPU build. From the repository root of a checkout (`goofi env list`
+shows where the environment is; in a distribution uv is `toolchain\bin\uv.exe`):
 
 ```powershell
-uv pip install --python "target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe" "torch==2.15.0" --index-url https://download.pytorch.org/whl/cu132 --reinstall-package torch
+uv pip install --python "target\goofi-runtime\3.0.0\python\nodes\Scripts\python.exe" "torch==2.15.0" --index-url https://download.pytorch.org/whl/cu132 --reinstall-package torch
 ```
 
 The model nodes pick CUDA when torch reports it and fall back to the CPU otherwise. On the CPU, SAM 2
@@ -87,10 +85,11 @@ with `combine` (and, or, but not) chains layers, and `fade` grades the result ac
 `transition` glides any change of setting over that many seconds.
 
 By `prompt`, Grounding DINO and SAM 2.1 (`sam 2`) or CLIPSeg (`clipseg`) cut out what the words
-name. The prompt goes to one worker process shared by every AdaptiveMask in goofi,
-`prompt_mask.py --serve` in goofi's GIL Python. The first prompt starts it and the model loads by
+name. The prompt goes to a worker process of the node, `prompt_mask.py --serve`. The first
+prompt starts it and the model loads by
 itself while the status reads "loading" (about 20 s for CLIPSeg, 20 to 60 s for SAM 2). The worker
-commits about 1.8 GB with CLIPSeg on the CPU and about 6 GB with SAM 2 on CUDA, once for all masks.
+commits about 1.8 GB with CLIPSeg on the CPU and about 6 GB with SAM 2 on CUDA, for each AdaptiveMask
+that has a prompt.
 It leaves when goofi closes or after ten minutes without a prompt, and logs to
 `.goofi/plugin-data/texture/prompt-worker.log`.
 
@@ -270,13 +269,13 @@ Against the lab's own code at its 384 px reference frame, on synthetic pictures.
 | TextureTransfer | blend, guided, flow against `composite.py` | mean gap below 0.0001 |
 | PromptMask | SAM 2's cut of a drawn disc against the disc | 99.7% of pixels |
 | PromptMask | its mask into AdaptiveMask's region | 99.9% of pixels kept |
-| AdaptiveMask | two prompted masks in goofi's free-threaded Python, clipseg on the CPU | one worker, 1.8 GB, ready in 20 s, the disc on 98.8% of pixels |
+| AdaptiveMask | two prompted masks of one node, clipseg on the CPU | one worker, 1.8 GB, ready in 20 s, the disc on 98.8% of pixels |
 | MaterialSpace | tour of 6 against the lab's `flights.photographs` | the same 6 photographs |
 | MaterialSpace | a photograph of the set placed by MaterialEncoder | found first, weight 0.90 to 0.999 |
 | SpaceDraw | three archive stops and a place between two | four distinct drawings, mean gap 0.16 between stops |
 
 Times on this laptop (RTX 4090 Laptop GPU, Core Ultra 9 185H), 512 px working frame. The light
-nodes were timed in goofi's free-threaded Python, where they run. A live frame is a new picture
+nodes were timed inside goofi's process, before every Python node took a process of its own. A live frame is a new picture
 each time, as from a camera.
 
 | node | time a frame |

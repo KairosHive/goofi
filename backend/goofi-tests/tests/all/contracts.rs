@@ -88,12 +88,6 @@ fn every_op_and_vocabulary_row_is_well_formed_documented_and_reachable() {
         }
     }
 
-    // A tier crosses its shared cell as a byte, and must come back as itself.
-    for tier in goofi_core::node::Isolation::ALL {
-        let cell = goofi_core::node::IsolationCell::new(*tier);
-        assert_eq!(cell.get().as_str(), tier.as_str(), "`{}` does not survive its cell", tier.as_str());
-    }
-
     // The generator emits TS string literals with NO escaping, so a quote or newline breaks the file.
     let mut seen = HashSet::new();
     for (id, doc) in vocab::PANEL_TYPES.iter().map(|p| (p.id, p.doc))

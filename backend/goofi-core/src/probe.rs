@@ -8,9 +8,6 @@ pub struct Introspection {
     /// `graphics` for a shader. `serde(default)`: a shader's header does not state it.
     #[serde(default)]
     pub engine: String,
-    /// `serde(default)`: a node file whose language has no GIL — a `.wgsl` — says nothing.
-    #[serde(default)]
-    pub gil_safe: bool,
     #[serde(default)]
     pub doc: String,
     /// The palette tags the node declares, from the one closed vocabulary.

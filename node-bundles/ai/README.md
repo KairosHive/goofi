@@ -4,7 +4,7 @@ Language models, speech, vision foundation models and the patch's coding agents 
 pydantic-ai where it has a layer for the task, and through the provider's own SDK where it does
 not; a key is the provider's own environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GEMINI_API_KEY`, `XAI_API_KEY`, `TYPESAFE_API_KEY`, `ELEVENLABS_API_KEY`), and a local server that
-speaks the OpenAI API stands in through `base_url`. The bundle runs on the subprocess tier.
+speaks the OpenAI API stands in through `base_url`.
 
 ## LLM
 

@@ -136,9 +136,9 @@ Use the current installed source for a node that is already available.
 - Rust bundles use ordinary Cargo packages/workspaces, dependency declarations and lockfiles.
   goofi supplies the SDK binding for the running version. Authors need no absolute path to a
   goofi checkout. Bundles must work without unrelated bundles being checked out.
-- Python requirements use the existing shared environments. Support `requirements.txt` and
-  `requirements-gil.txt`; do not create bundle-specific environments. Report dependency
-  conflicts and preparation failures.
+- Python requirements use the shared `nodes` environment: one `requirements.txt` for each
+  bundle; do not create bundle-specific environments. Report dependency conflicts and
+  preparation failures.
 - Helpers, assets and dependencies must work from their bundle context. Source and dependency
   changes must take effect after preparation. Keep generated artifacts in the runtime.
 - A bundle can include `examples/*.gfi`. List examples with the bundle; the public demo offers

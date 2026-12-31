@@ -6,7 +6,6 @@ import type { NodeInstanceInfo, NodeRuntime } from '$lib/api/control';
  * token is `<language>.<where>`, both halves two letters, so the pill's width never moves. */
 const RUNTIME: Record<NodeRuntime, { token: string; title: string }> = {
 	native: { token: 'rs.ip', title: 'Rust, in-process' },
-	'in-process': { token: 'py.ip', title: 'Python, in-process' },
 	subprocess: { token: 'py.sp', title: 'Python, in a subprocess' },
 	shader: { token: 'wg.gp', title: 'WGSL, on the GPU' },
 	hosted: { token: 'rs.sp', title: 'Rust, in a subprocess' }

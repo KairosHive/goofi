@@ -104,8 +104,7 @@ pub fn boot(config: Config) -> Result<Manager, String> {
     }
     manager.state.roots.extend(roots);
     // Made before anything scans, so the boot scan and every rescan read through the one library.
-    let interpreters = python.clone().map(|python| goofi_runtime::Python::new(python, goofi_runtime::python::catalog::free_threaded()));
-    manager.state.library = Arc::new(goofi_runtime::Library::new(interpreters, host.clone()));
+    manager.state.library = Arc::new(goofi_runtime::Library::new(python.clone().map(goofi_runtime::Python::new), host.clone()));
     if let Some(check) = requirements {
         report("Checking node package requirements");
         // Every root the scan reads, the private library included: a node saved there may name
@@ -141,7 +140,7 @@ pub fn boot(config: Config) -> Result<Manager, String> {
         manager.state.library.boot_done();
         found
     };
-    let (mut n_native, mut n_in, mut n_sub, mut n_shader, mut n_bad) = (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut n_native, mut n_sub, mut n_shader, mut n_bad) = (0u32, 0u32, 0u32, 0u32);
     for t in found {
         match t.outcome {
             Scanned::Registered { isolation, replaced } => {
@@ -152,7 +151,6 @@ pub fn boot(config: Config) -> Result<Manager, String> {
                 match isolation {
                     // Nothing at boot is hosted: a hosted node is one authored later.
                     Isolation::Native | Isolation::Hosted => n_native += 1,
-                    Isolation::InProcess => n_in += 1,
                     Isolation::Subprocess => n_sub += 1,
                     Isolation::Shader => n_shader += 1,
                 }
@@ -164,9 +162,9 @@ pub fn boot(config: Config) -> Result<Manager, String> {
         }
     }
     let bad = if n_bad > 0 { format!(", {n_bad} unavailable") } else { String::new() };
-    let total = n_native + n_in + n_sub + n_shader;
+    let total = n_native + n_sub + n_shader;
     note(format!("Node library: {total} available{bad}"));
-    note(format!("{n_native} native, {n_in} in-process, {n_sub} subprocess, {n_shader} shaders"));
+    note(format!("{n_native} native, {n_sub} subprocess, {n_shader} shaders"));
     crate::spawn_workers(&manager.state);
     Ok(manager)
 }

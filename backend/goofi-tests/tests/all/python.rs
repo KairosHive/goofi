@@ -1,5 +1,5 @@
 //! Python nodes, driven the way a user drives them: a `.py` file in the patch's workspace, probed,
-//! registered, added to the graph and run — on whichever tier its imports allow.
+//! registered, added to the graph and run in a child of its own.
 
 use goofi_tests::{f32s, hex, install, require_python, j, text, Goofi, Uid};
 
@@ -203,7 +203,7 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
     .unwrap();
 
     let memo = tempfile::tempdir().unwrap();
-    let python = goofi_runtime::Python { subproc: py.py.clone(), free_threaded: None, memo: memo.path().to_path_buf() };
+    let python = goofi_runtime::Python { interpreter: py.py.clone(), memo: memo.path().to_path_buf() };
     let file = goofi_runtime::Library::new(Some(python), None).read_one(&path).expect("the file names a node type");
     assert_eq!((file.type_name.as_str(), file.engine.as_str()), ("NeedsScipy", "signal"), "a file whose import fails still says its engine");
     let reason = file.read.as_ref().err().expect("a node with a missing import must not probe as loadable");
@@ -240,124 +240,53 @@ class Door(goofi.SignalNode):
     assert_eq!(d.as_str().ok(), Some("yyyynnyyn"));
 }
 
-mod inproc {
+#[test]
+fn a_python_node_runs_in_the_environment_that_its_variable_names_and_knows_its_file() {
+    let _py = require_python();
+    let g = Goofi::new();
+    install(&g, "where.py", r#"
+import os, sys
+import goofi
+class Where(goofi.SignalNode):
+    OUTPUTS = {"out": goofi.DataType.STRING}
+    PRODUCER = True
+    def process(self):
+        named = os.path.samefile(os.environ["GOOFI_ENV_NODES"], sys.prefix)
+        return f"{named} {os.path.isdir(os.environ['GOOFI_ENV_EXPRESSIONS'])} {os.path.basename(__file__)} {os.path.isfile(__file__)}"
+"#);
+    let node = g.add("Where");
+    let probe = g.probe(node, "out");
+    free_run(&g, node, 50.0);
+    let d = g.until("the node's first frame or an error", |g| probe.latest().map(Ok).or_else(|| g.error(node).map(Err))).expect("the answers, not an error");
+    assert_eq!(d.as_str().ok(), Some("True True where.py True"));
+}
 
-    use super::*;
-    use goofi_core::{Data, Meta, Param, Value};
-    use goofi_core::node::{ParamGroups, Params};
-    use goofi_sdk::node::{MultiFrames, Node, NodeCtx};
-    use goofi_runtime::python::inproc::PyNode;
-    use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
-    use goofi_core::indexmap::IndexMap;
-
-    /// Run one node once with `data` on its single slot, one frame per source on its multi slot
-    /// `input`, and params, reading back `out`. Below the graph: what is compared is the MARSHALLING.
-    fn once(node: &mut dyn Node, input: Option<Data>, sources: &[&str], params: &ParamGroups)
-        -> (goofi_sdk::node::NodeResult, Option<Data>) {
-        let multis = MultiFrames::from([("input", sources.iter().map(|s| (s.to_string(), frame())).collect())]);
-        goofi_tests::run_once(node, &[("data", input)], &multis, params)
-    }
-
-    fn frame() -> Data {
-        let bytes: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|x| x.to_le_bytes()).collect();
-        Data::array_f32(vec![3], bytes, Meta::new().with_sfreq(Some(250.0))).unwrap()
-    }
-
-    /// The interpreter the subprocess half of a parity test spawns.
-    fn subproc_python() -> String {
-        goofi_runtime::python::catalog::free_threaded().expect("no FT interpreter in the runtime")
-    }
-
-    /// One authored node exercised by both tiers. Its int32 output makes both run the shared
-    /// cast-to-f32 and carry-input-meta paths.
-    const PARITY: &str = r#"
+#[test]
+fn a_python_node_runs_with_no_input_and_answers_whole_numbers_as_floats_under_its_input_meta() {
+    let _py = require_python();
+    let g = Goofi::new();
+    install(&g, "whole.py", r#"
 import goofi
 import numpy as np
-class Parity(goofi.SignalNode):
+class Whole(goofi.SignalNode):
     INPUTS = {"data": goofi.DataType.ARRAY}
     OUTPUTS = {"out": goofi.DataType.ARRAY}
-    PARAMS = {"gain": {"factor": goofi.NumParam(1, 0, 100, int=True)}}
-    def setup(self):
-        self._base = 10
     def process(self, data):
         if data is None:
             return {"out": np.array([-1.0], dtype=np.float32)}
-        return {"out": (data.data * self.params.gain.factor + self._base).astype(np.int32)}
-"#;
+        return {"out": (data.data * 3).astype(np.int32)}
+"#);
+    let node = g.add("Whole");
+    let probe = g.probe(node, "out");
+    free_run(&g, node, 50.0);
+    // The call carries only the slots that hold a frame, and the child gives the rest as None.
+    g.until("the node's own answer to an absent input", |_| probe.latest().filter(|d| f32s(d) == [-1.0]));
 
-    #[test]
-    fn one_source_run_on_both_tiers_produces_the_same_frame() {
-        goofi_tests::walled_home();
-        let py = subproc_python();
-        let mut params = ParamGroups::new();
-        params.insert("gain".into(), IndexMap::from([("factor".to_string(), Param::int(3, 0, 100))]));
-
-        // Both tiers seed params and run setup before the first process call.
-        let mut here = PyNode::from_source(PARITY, vec![("data", false)], vec!["out"]).expect("PyNode");
-        here.setup(&mut NodeCtx::default(), &Params::new(&params)).expect("in-process setup");
-        let (_, a) = once(&mut here, Some(frame()), &[], &params);
-        let mut there = RemoteNode::new(subproc_in(goofi_tests::hub(), &py, PARITY, Vec::new()), vec![("data", false)]);
-        there.setup(&mut NodeCtx::default(), &Params::new(&params)).expect("subprocess setup");
-        let (_, b) = once(&mut there, Some(frame()), &[], &params);
-
-        let (a, b) = (a.expect("in-process frame"), b.expect("subprocess frame"));
-        assert_eq!(f32s(&a), f32s(&b), "the two tiers must produce identical values");
-        assert_eq!(f32s(&a), vec![13.0, 16.0, 19.0], "shared cast + param + setup base");
-        assert_eq!((a.meta().sfreq(), b.meta().sfreq()), (Some(250.0), Some(250.0)),
-                   "identical carried meta");
-        match (a.value(), b.value()) {
-            (Value::Array(sa), Value::Array(sb)) => assert_eq!(sa.shape(), sb.shape()),
-            _ => panic!("both tiers must return arrays"),
-        }
-
-        // The subprocess wire carries only the slots that HOLD a frame, so the child widens it back.
-        let (a_res, a) = once(&mut here, None, &[], &params);
-        let (b_res, b) = once(&mut there, None, &[], &params);
-        assert!(a_res.is_ok(), "in-process tier errored on an absent input: {:?}", a_res.err());
-        assert!(b_res.is_ok(), "subprocess tier errored on an absent input: {:?}", b_res.err());
-        let a = a.expect("in-process emitted nothing — `process` was not called with None");
-        let b = b.expect("subprocess emitted nothing — `process` was not called with None");
-        assert_eq!(f32s(&a), f32s(&b), "the tiers must answer an absent input identically");
-        assert_eq!(f32s(&a), vec![-1.0], "both took the node's own `data is None` branch");
-    }
-
-    #[test]
-    fn several_python_nodes_run_at_once_inside_the_live_graph() {
-        goofi_tests::walled_home();
-        assert!(!PyNode::gil_enabled().unwrap(), "the interpreter must be free-threaded");
-        // Each first run waits inside `process` until all four are there, on a barrier every
-        // instance's module finds on `sys`: a serialized tier never lets the second one in.
-        const MEETING: &str = r#"
-import sys, threading
-import goofi
-class Meeting(goofi.SignalNode):
-    INPUTS = {"data": goofi.DataType.ARRAY}
-    OUTPUTS = {"out": goofi.DataType.ARRAY}
-    def process(self, data):
-        if not getattr(self, "met", False):
-            sys.__dict__.setdefault("_goofi_meeting", threading.Barrier(4)).wait()
-            self.met = True
-        return {"out": data.data * 2.0}
-"#;
-        static IN: &[goofi_core::node::SlotDecl] = &[goofi_tests::fixtures::slot("data", goofi_core::SlotType::Array)];
-        static MEETING_TIER: goofi_core::node::IsolationCell =
-            goofi_core::node::IsolationCell::new(goofi_core::node::Isolation::InProcess);
-        static MANIFEST: goofi_core::node::NodeManifest = goofi_tests::fixtures::manifest(
-            "Meeting", "meets three siblings inside its first run", IN, goofi_tests::fixtures::OUT_ARRAY, &[], false);
-
-        let g = Goofi::new();
-        g.register_dyn(&MANIFEST, Box::new(|_| {
-            Box::new(PyNode::from_source(MEETING, vec![("data", false)], vec!["out"]).expect("PyNode"))
-        }), &MEETING_TIER);
-        let src = g.add("_TestCounter");
-        let meeting: Vec<_> = (0..4).map(|_| g.add("Meeting")).collect();
-        let probes: Vec<_> = meeting.iter().map(|u| g.probe(*u, "out")).collect();
-        for u in &meeting {
-            g.link(src, "out", *u, "data");
-        }
-        for p in &probes {
-            g.until("all four inside `process` at once, and each to emit", |_| p.latest());
-        }
-        assert!(!PyNode::gil_enabled().unwrap(), "the GIL must stay disabled");
-    }
+    let osc = g.add("LFO");
+    g.set_param(osc, "lfo", "sfreq", 64.0);
+    g.set_param(osc, "lfo", "mode", "block");
+    g.link(osc, "out", node, "data");
+    let whole = g.until("a frame under the input's meta", |_| probe.latest().filter(|d| d.meta().sfreq() == Some(64.0)));
+    assert!(f32s(&whole).iter().all(|v| v.fract() == 0.0 && v.abs() <= 3.0), "the int32 array came as floats: {:?}", f32s(&whole));
+    assert!(g.error(node).is_none(), "{:?}", g.error(node));
 }

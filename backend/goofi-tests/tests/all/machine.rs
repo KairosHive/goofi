@@ -9,7 +9,7 @@ use goofi_core::Data;
 use goofi_graph::expr_rewrite::Target;
 use goofi_graph::machine::Machines;
 use goofi_core::node::Local;
-use goofi_runtime::python::inproc::PyExprEvaluator;
+use goofi_runtime::python::PyExprEvaluator;
 use goofi_tests::{f32s, hex, j, number, Goofi};
 use serde_json::Value;
 

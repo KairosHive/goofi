@@ -87,6 +87,10 @@ it needs in your `~/.goofi`, and makes it again if you delete it. The first star
 two Python interpreters and numpy for that, so it needs the network; a start after it needs
 none. Python packages of the node bundles come from the network too, after you approve in the
 terminal; without them goofi starts, and the nodes that need them are unavailable. `ffmpeg` on PATH is needed only for a video recording.
+goofi owns two Python environments: `expressions` for param expressions, and `nodes`, where
+every Python node runs in a process of its own. `goofi env list` shows where they are,
+`goofi env install nodes <package>` adds a package, and `goofi help env` lists the rest; these
+work with no goofi running too. `GOOFI_ENV_EXPRESSIONS` or `GOOFI_ENV_NODES` moves one.
 goofi keeps files in two places, the program directory and your `~/.goofi`, and the open patch
 in the temporary directory.
 

@@ -109,7 +109,6 @@ pub fn describe(
 ) -> String {
     let intro = probe::Introspection {
         engine: engine.to_string(),
-        gil_safe: true,
         doc: doc.to_string(),
         tags: tags.iter().map(|t| t.as_str().to_string()).collect(),
         producer,

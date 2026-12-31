@@ -21,12 +21,12 @@ pub fn factory(
     artifact: PathBuf,
     host: Option<PathBuf>,
     manifest: &'static NodeManifest,
-) -> Result<(goofi_sdk::node::NodeFactory, &'static goofi_core::node::IsolationCell), String> {
+) -> Result<(goofi_sdk::node::NodeFactory, goofi_core::node::Isolation), String> {
     Ok(match host {
-        Some(host) => (Box::new(move |_| Box::new(node(hub.clone(), host.clone(), artifact.clone(), manifest))), &goofi_core::node::HOSTED),
+        Some(host) => (Box::new(move |_| Box::new(node(hub.clone(), host.clone(), artifact.clone(), manifest))), goofi_core::node::Isolation::Hosted),
         None => {
             let loaded = unsafe { crate::loaded::Loaded::open(goofi_build::load(&artifact)?.as_ref()) }?;
-            (Box::new(move |_| loaded.instantiate(manifest)), &goofi_core::node::NATIVE)
+            (Box::new(move |_| loaded.instantiate(manifest)), goofi_core::node::Isolation::Native)
         }
     })
 }

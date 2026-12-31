@@ -14,8 +14,8 @@ whatever it reads or makes.
   render thread calls and waits for.
 - **The tick waits for a node.** A node that overruns the frame period holds the frame, as a slow
   shader does, and its share of the frame says so. Its `setup` runs off the tick.
-- **A tick node runs in a child process.** The libraries that use CUDA need the interpreter with
-  the GIL, so there is one tier. The node's half builds it and runs it; the render thread and the
+- **A tick node runs in a child process**, as every Python node does. The node's half builds it
+  and runs it; the render thread and the
   half meet at the node's place in the tick (`half::Meeting`).
 - **A shader input fed from another engine uploads per consumer.** Fan-out from one signal
   texture to several shaders uploads once for each. A GPU frame makes that a GPU copy.

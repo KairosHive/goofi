@@ -148,7 +148,7 @@ impl Engine for Skeleton {
     }
 
     fn library(&self) -> Vec<LibraryEntry> {
-        vec![LibraryEntry { manifest: self.class, isolation: &goofi_core::node::NATIVE }]
+        vec![LibraryEntry { manifest: self.class, isolation: goofi_core::node::Isolation::Native }]
     }
 
     fn insert(

@@ -254,34 +254,9 @@ class Unwired(ValueError):
     """A source or a fade reads an input that has no wire. The layer then selects nothing."""
 
 
-def worker_script():
-    """`prompt_mask.py` beside this file. goofi compiles a node it runs in-process from its source,
-    with no folder in `__file__`, so the bundle is looked for where goofi has it: `node-bundles`
-    in the distribution or the checkout that this interpreter is in."""
-    here = pathlib.Path(globals().get("__file__") or "")
-    if here.is_absolute() and (here.parent / "prompt_mask.py").is_file():
-        return here.parent / "prompt_mask.py"
-    for above in pathlib.Path(sys.prefix).parents:
-        if (above / "node-bundles/texture/prompt_mask.py").is_file():
-            return above / "node-bundles/texture/prompt_mask.py"
-    raise ValueError("A prompt needs prompt_mask.py from goofi's texture bundle, and it is not in the "
-                     "node-bundles of this goofi")
-
-
-def runtime_python():
-    """goofi's GIL Python, the one that has torch, beside the free-threaded one this node runs in."""
-    exe = pathlib.Path("Scripts", "python.exe") if os.name == "nt" else pathlib.Path("bin", "python")
-    roots = [pathlib.Path(sys.prefix).parent, pathlib.Path(sys.base_prefix).parent,
-             pathlib.Path(sys.executable).resolve().parent.parent.parent]
-    for root in roots:
-        if (root / "gil" / exe).is_file():
-            return root / "gil" / exe
-    raise ValueError("A prompt needs goofi's GIL Python, which has torch, and it is not beside this one")
-
-
 class Worker:
-    """The one prompt worker of this goofi, shared by every AdaptiveMask: `prompt_mask.py --serve` in
-    goofi's GIL Python, holding SAM 2 with Grounding DINO and CLIPSeg. The first prompt starts it, the
+    """The prompt worker of this node: `prompt_mask.py --serve` beside this file, a process that
+    holds SAM 2 with Grounding DINO and CLIPSeg. The first prompt starts it, the
     model it needs loads by itself in the background, and until it is in the layer waits. It leaves
     when goofi closes, or after ten minutes without a prompt, and the next prompt starts it again."""
 
@@ -304,7 +279,7 @@ class Worker:
         env = dict(os.environ, OPENBLAS_NUM_THREADS="1", PYTHONUNBUFFERED="1")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with open(log_dir / "prompt-worker.log", "ab") as log:
-            self.proc = subprocess.Popen([str(runtime_python()), str(worker_script()), "--serve"],
+            self.proc = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name("prompt_mask.py")), "--serve"],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env,
                                          creationflags=flags)
 
@@ -352,13 +327,6 @@ class Worker:
         answer = self.ask({"op": "cut", "key": key, "img": np.ascontiguousarray(img, dtype=np.float32),
                            "words": list(words), "model": model, "sure": sure, "at": at, "every": every})
         return answer["cut"], answer["found"]
-
-
-def shared_worker():
-    """The one Worker of this goofi. Every AdaptiveMask loads this file afresh, so the worker is kept
-    where all of them find it."""
-    holder = sys.modules.setdefault("goofi_texture_prompt_worker", types.ModuleType("goofi_texture_prompt_worker"))
-    return holder.__dict__.setdefault("worker", Worker())
 
 
 def words_of(text):
@@ -595,7 +563,7 @@ class AdaptiveMask(goofi.SignalNode):
         self.result = None
         self.sent = 0.0
         self.travel = Transition()
-        self.prompts = shared_worker()
+        self.prompts = Worker()
         self.found = None
         self.loading = False
 

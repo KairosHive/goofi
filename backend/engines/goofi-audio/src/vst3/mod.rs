@@ -457,7 +457,6 @@ fn introspection(vendor: &str, class: &ClassInfo) -> (probe::Introspection, Vec<
         feedback: false,
         window: false,
         state: Vec::new(),
-        gil_safe: true,
         doc,
         tags: vec![tag.as_str().to_string()],
         producer: false,

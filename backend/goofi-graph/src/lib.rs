@@ -9,7 +9,7 @@ use goofi_core::{control, Data, Param};
 use goofi_core::node::{
     Edit, EditorAction,
     BindingView, BoundVar, DrainWaker, Edge, Engine, EventId, ExprMode, GraphView, Isolation,
-    IsolationCell, LibraryEntry, NodeManifest, NodeView, ParamDecl, ParamGroups, ParamKey,
+    LibraryEntry, NodeManifest, NodeView, ParamDecl, ParamGroups, ParamKey,
     Status,
 };
 use indexmap::IndexMap;
@@ -51,9 +51,8 @@ enum Kind {
 #[derive(Clone)]
 struct Leaf {
     manifest: &'static NodeManifest,
-    /// The type's cell, captured at birth — shared per type, so a runtime demotion of a Python
-    /// type reads through here too.
-    isolation: &'static IsolationCell,
+    /// The tier of the node's type, as its engine registered it.
+    isolation: Isolation,
     /// The id of the engine whose library resolved this node's type — its runtime authority.
     engine: &'static str,
     /// The param RECORD — the literals `serialize` writes, every param of the class. An evaluated
@@ -1738,12 +1737,12 @@ impl Graph {
 
     /// The tier `uid`'s instance runs on — a leaf alone wears one.
     pub fn node_tier(&self, uid: Uid) -> Option<Isolation> {
-        self.leaf(uid).map(|e| e.isolation.get())
+        self.leaf(uid).map(|e| e.isolation)
     }
 
     /// A TYPE's tier, from whichever engine's library advertises it.
     pub fn type_tier(&self, type_name: &str) -> Option<Isolation> {
-        self.resolve_type(type_name).ok().map(|(_, l)| l.isolation.get())
+        self.resolve_type(type_name).ok().map(|(_, l)| l.isolation)
     }
 
     /// Derived fresh on read, so a binding that recovers on a node which never runs again still

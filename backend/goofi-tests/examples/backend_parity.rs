@@ -1,17 +1,14 @@
-//! Backend-parity benchmark: the same `x*2+1` workload through native Rust, in-process FT Python
-//! and subprocess Python, in one engine.
+//! Backend-parity benchmark: the same `x*2+1` workload through native Rust and a Python child,
+//! in one engine.
 //!   cargo run -p goofi-tests --example backend_parity --release
 
 use std::time::Duration;
 
 use goofi_core::{Data, SlotType, Value};
-use goofi_core::node::{Isolation, IsolationCell, NodeManifest, Params, SlotDecl};
+use goofi_core::node::{Isolation, NodeManifest, Params, SlotDecl};
 use goofi_sdk::node::{Inputs, Node, NodeCtx, NodeFactory, NodeResult, Outputs};
-use goofi_runtime::python::inproc::PyNode;
 use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
 use goofi_tests::fixtures::{manifest, slot, OUT_ARRAY};
-
-static BENCH_TIER: IsolationCell = IsolationCell::new(Isolation::InProcess);
 
 /// The identical workload every backend computes.
 const PY_SRC: &str = concat!(
@@ -47,13 +44,12 @@ impl Node for NativeMul {
 
 static IN: &[SlotDecl] = &[slot("data", SlotType::Array)];
 static NATIVE_M: NodeManifest = manifest("bench_native", "", IN, OUT_ARRAY, &[], false);
-static FTPY_M: NodeManifest = manifest("bench_ftpy", "", IN, OUT_ARRAY, &[], false);
 static SUBPY_M: NodeManifest = manifest("bench_subpy", "", IN, OUT_ARRAY, &[], false);
 
 /// Fan `n` nodes off one _TestConst and measure the rate each sustains, counted from
 /// `meta["index"]`, plus whether every error channel stayed clean.
 fn bench(manifest: &'static NodeManifest, factory: NodeFactory, len: i64, n: usize, window: Duration) -> (f64, bool) {
-    let (mut g, nodes, probes) = goofi_tests::fan_out(manifest, factory, &BENCH_TIER, len, n, Duration::from_secs(3));
+    let (mut g, nodes, probes) = goofi_tests::fan_out(manifest, factory, Isolation::Native, len, n, Duration::from_secs(3));
     // 0.5*2+1 = 2.0.
     for (&node, probe) in nodes.iter().zip(&probes) {
         let frame = probe.expect_frame(&mut g, "the backend to emit");
@@ -74,11 +70,7 @@ fn bench(manifest: &'static NodeManifest, factory: NodeFactory, len: i64, n: usi
 fn main() {
     let len: i64 = 1024;
     let python = goofi_tests::require_python().py;
-    let backends: [(&str, &'static NodeManifest); 3] = [
-        ("1. native Rust", &NATIVE_M),
-        ("2. in-process FT Python", &FTPY_M),
-        ("3. subprocess Python", &SUBPY_M),
-    ];
+    let backends: [(&str, &'static NodeManifest); 2] = [("1. native Rust", &NATIVE_M), ("2. Python child", &SUBPY_M)];
 
     println!("Backend parity — x*2+1 on a length-{len} f32 array, in the one engine.\n");
     println!("{:<26} {:>16} {:>18}   stability", "backend", "1 node", "8-node fan-out");
@@ -95,11 +87,8 @@ fn main() {
 
     println!(
         "\nInterpretation: native is the RT ceiling and holds its per-node rate under fan-out (one\n\
-         thread each, no contention). In-process FT Python is fast for ONE node but the 8-node\n\
-         fan-out exposes the free-threaded biased-refcount penalty across threads. The subprocess\n\
-         tier pays a fixed round-trip but its separate interpreters DON'T contend, so it scales\n\
-         near-flat — the empirical basis for routing hot fine-grained work to native/FT and\n\
-         GIL-unsafe-or-heavy work to the subprocess tier."
+         thread each, no contention). A Python child pays a fixed round-trip, and its separate\n\
+         interpreters do not contend, so it scales near-flat."
     );
 }
 
@@ -107,7 +96,6 @@ fn main() {
 fn rebuild(m: &'static NodeManifest, python: &str) -> NodeFactory {
     match m.type_name {
         "bench_native" => Box::new(|_| Box::new(NativeMul) as Box<dyn Node>),
-        "bench_ftpy" => Box::new(|_| Box::new(PyNode::from_source(PY_SRC, vec![("data", false)], vec!["out"]).expect("PyNode")) as Box<dyn Node>),
         _ => {
             let py = python.to_string();
             Box::new(move |_| Box::new(RemoteNode::new(subproc_in(goofi_tests::hub(), py.clone(), PY_SRC, Vec::new()), vec![("data", false)])) as Box<dyn Node>)

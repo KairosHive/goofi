@@ -75,7 +75,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   a browser; `--headless` serves only the API; `--mcp` mounts `/mcp`, off by default. A checkout
   builds with `cargo`, `npm` and `uv` from PATH. A distribution is one
   directory (`layout::Dist`): the program, `rustc` with the standard library, the SDK crates,
-  `uv`, the goofi wheels, and the node bundles with the runtime library
+  `uv`, the goofi wheel, and the node bundles with the runtime library
   and the objects of their Rust nodes. It needs and runs no cargo, rustc, uv,
   Python, node, npm or git of the machine. It holds only what goofi cannot make or fetch again,
   and no start writes into it: what goofi makes (the Python installs and environments, bytecode,
@@ -123,9 +123,17 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   `rt`; a distribution holds the SDK rlibs and runs no cargo. No library of a node is made,
   an image stays mapped for the life of the process, and an object with thread-local data of
   its own is refused. A signal node built after the boot scan runs hosted in `goofi host`, over
-  the exchange the Python subprocess tier uses; audio links its objects in-process. The
+  the exchange a Python node's child uses; audio links its objects in-process. The
   graphics engine runs `.wgsl` shaders, and Python or Rust nodes: the render thread calls such
   a node at its place in the tick and waits.
+- goofi owns two Python environments (`layout::PythonEnv`). `expressions` holds numpy alone: the
+  embedded free-threaded interpreter evaluates param expressions in it and runs no node.
+  `nodes` holds the goofi wheel and every package a node names, each bundle in its one
+  `requirements.txt`: every Python node runs there, in a child of its own. `goofi_build::python`
+  is the one code that makes, fills, lists and wipes an environment, through `uv`; a build, a
+  start and the `env` ops call it, and an `env` op runs with no goofi running. An environment
+  is where its variable says (`GOOFI_ENV_EXPRESSIONS`, `GOOFI_ENV_NODES`), else in the runtime,
+  and a launch writes each place into its variable for every child.
 - A node declares its engine in its own language: a Python class by its base (`goofi.SignalNode`,
   `goofi.GraphicsNode`), a Rust file by the `goofi_sdk` module whose `export!` it spells, and a
   `.wgsl` file is a graphics node. `goofi_runtime::Library` is the one reader of node files: it
@@ -146,7 +154,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   the program holds none.
   goofi keeps files in two places, the home and the distribution or checkout, and the patch
   workspace and the session in the temporary directory.
-  Nothing else reads a path or tool from the environment. A checkout's cargo build provisions
+  Nothing else reads a path or tool from the process environment. A checkout's cargo build provisions
   the runtime (`goofi_build::provision`, the build script of `goofi-pymod`): pyo3 compiles from the
   committed `.cargo/pyo3.cfg`, so no step comes before `cargo run`. A start of the program is the one sweep (`session::sweep_runtime`), before
   it reads a cache: every cache of the runtime is `<kind>/<entry>` and its reader dates the entry
@@ -159,8 +167,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   release order.
 - `goofi_agent` is the harness plane, the session's rather than one process's: an instance's
   record lives in the session directory and its views are connections to a loopback socket on the
-  process that owns its PTY, so any goofi process — the server for its panel and ops, a node on
-  either Python tier through `goofi.agent` — spawns, lists, attaches to, types into and stops the
+  process that owns its PTY, so any goofi process — the server for its panel and ops, a Python
+  node through `goofi.agent` — spawns, lists, attaches to, types into and stops the
   same instances through one path. Launch options are the config entry's flag templates.
 - `goofi_transport` is the data layer: a `Hub` per session hands every end its slot, door or
   queue by a name derived from the graph. Between nodes a slot is one latest-wins cell of `Arc`
@@ -199,7 +207,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   Keep workspace layout and cable-drag behavior unless a redesign is requested. `panelty` owns
   panel mechanics; change it upstream. UI tokens live in `:root`; panels size by container
   queries; UI primitives do not import stores.
-- A cargo build after a Python API change builds and installs both wheels. Do not canonicalize
+- A cargo build after a Python API change builds and installs the wheel. Do not canonicalize
   venv interpreter paths.
 
 ## Node authoring

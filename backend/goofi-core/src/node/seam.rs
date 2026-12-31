@@ -12,7 +12,7 @@ use crate::Param;
 use indexmap::IndexMap;
 
 use crate::node::{
-    BindingId, ExprEvaluator, Isolation, IsolationCell, NodeManifest, ParamDecl, ParamGroups,
+    BindingId, ExprEvaluator, Isolation, NodeManifest, ParamDecl, ParamGroups,
     ParamKey, Status, Uid,
 };
 
@@ -83,9 +83,8 @@ pub struct Read {
 pub enum Body {
     /// A `.wgsl` file's whole text.
     Shader { source: String },
-    /// A `.py` file's text, and the interpreter of the child that runs it out of process. Its
-    /// declaration's `gil_safe` says whether it may run in this process instead.
-    Python { source: String, interpreter: String },
+    /// A `.py` file, its text, and the interpreter of the child that runs it.
+    Python { file: std::path::PathBuf, source: String, interpreter: String },
     /// An `.rs` file's built library. `host` is the executable whose child runs a library built
     /// after boot, and none for a library this process opened.
     Rust { artifact: std::path::PathBuf, host: Option<std::path::PathBuf> },
@@ -263,8 +262,7 @@ pub type EditorAction = Box<dyn FnOnce() -> Result<bool, String> + Send>;
 #[derive(Clone, Copy)]
 pub struct LibraryEntry {
     pub manifest: &'static NodeManifest,
-    /// The display tier's live cell — a Python type's runtime demotion reads through it.
-    pub isolation: &'static IsolationCell,
+    pub isolation: Isolation,
 }
 
 /// What a node is asked to do once, on its own thread, and stores nothing of. The `node param

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use goofi_runtime::python::inproc::PyExprEvaluator;
+use goofi_runtime::python::PyExprEvaluator;
 use goofi_tests::{hex, j, number, Goofi};
 use serde_json::Value;
 

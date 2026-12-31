@@ -21,13 +21,13 @@ into `$GOOFI_HOME/.goofi/models/realesr-general-x4v3.pth` and verifies its
 SHA-256 checksum. Later starts read that file. Set `model/weights` to an
 absolute path to use another copy of the same checkpoint.
 
-The node requires an NVIDIA GPU and CUDA-enabled PyTorch in goofi's GIL
-interpreter. The bundle declares PyTorch, and normal setup installs its CPU
-build. On Windows, install the CUDA build from the repository root of a checkout (in a
-distribution the interpreter is `envs\gil\Scripts\python.exe` and uv is `toolchain\bin\uv.exe`):
+The node requires an NVIDIA GPU and CUDA-enabled PyTorch in goofi's `nodes`
+environment. The bundle declares PyTorch, and normal setup installs its CPU
+build. On Windows, install the CUDA build from the repository root of a checkout (`goofi env list`
+shows where the environment is; in a distribution uv is `toolchain\bin\uv.exe`):
 
 ```powershell
-$py = "target\goofi-runtime\3.0.0\python\gil\Scripts\python.exe"
+$py = "target\goofi-runtime\3.0.0\python\nodes\Scripts\python.exe"
 uv pip install --python $py "torch==2.15.0+cu132" --index-url https://download.pytorch.org/whl/cu132
 ```
 

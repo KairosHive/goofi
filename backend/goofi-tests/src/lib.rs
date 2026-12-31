@@ -166,7 +166,7 @@ pub fn walled_home() {
         // The suite spawns agents under one known POSIX shell, so a loud profile cannot fail a test.
         #[cfg(unix)]
         std::env::set_var("SHELL", "/bin/sh");
-        goofi_runtime::python::inproc::configure_embedded();
+        goofi_runtime::python::configure_embedded();
     });
 }
 
@@ -444,7 +444,7 @@ impl Goofi {
         &self,
         manifest: &'static goofi_core::node::NodeManifest,
         factory: goofi_sdk::node::NodeFactory,
-        tier: &'static goofi_core::node::IsolationCell,
+        tier: goofi_core::node::Isolation,
     ) {
         fixtures::register_dyn(&mut self.state.graph(), manifest, factory, tier);
     }
@@ -1070,9 +1070,8 @@ pub fn require_python() -> Tier {
         return Tier { py, _lock };
     }
     panic!(
-        "no python with goofi + numpy in {}: {}",
-        goofi_supervisor::layout::runtime().python_gil().display(),
-        goofi_build::python::REBUILD
+        "no python with goofi + numpy in {}: build goofi again (`cargo build`), which provisions the Python environments",
+        goofi_supervisor::layout::runtime().python(goofi_supervisor::layout::PythonEnv::Nodes).display()
     );
 }
 
@@ -1082,7 +1081,7 @@ fn find_python() -> Option<String> {
     static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     FOUND
         .get_or_init(|| {
-            let venv = goofi_supervisor::layout::runtime().python_gil();
+            let venv = goofi_supervisor::layout::runtime().python(goofi_supervisor::layout::PythonEnv::Nodes);
             let py = goofi_supervisor::layout::venv_python(&venv).map(|p| p.to_string_lossy().into_owned());
             py.filter(|py| answers(py, "import goofi, numpy"))
         })
@@ -1212,7 +1211,7 @@ pub fn echo_chain(g: &Goofi, n: usize) -> Uid {
 pub fn fan_out(
     manifest: &'static goofi_core::node::NodeManifest,
     factory: goofi_sdk::node::NodeFactory,
-    tier: &'static goofi_core::node::IsolationCell,
+    tier: goofi_core::node::Isolation,
     len: i64,
     n: usize,
     warm: Duration,
