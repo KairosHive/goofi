@@ -950,8 +950,10 @@ impl<E: Executor> Runtime<E> {
             self.shared.ask_settle();
         }
         let mut touched = Vec::new();
+        let mut events = Vec::new();
         let mut undecodable = Vec::new();
         for (i, b) in self.binds.iter_mut().enumerate() {
+            let gate = matches!(self.consts[b.param], Param::Pulse);
             // A writer publishes an event last: the sweep that takes one is made once more, so
             // the gate reads the event beside what was written with it.
             let mut event = true;
@@ -959,8 +961,15 @@ impl<E: Executor> Runtime<E> {
                 for (var, _, subscriber) in &mut b.streams {
                     match subscriber.receive().map(decode) {
                         Some(Ok(frame)) => {
-                            event |= frame.is_event();
-                            b.expr.deliver(var, frame);
+                            // An event is a gate's to read once, with its rest behind it. A value
+                            // takes it at rest, and so does a gate that holds nothing of the
+                            // stream yet: its first frame is of before it came.
+                            let heard = gate && frame.is_event() && b.expr.vars.get(var).is_some_and(|held| held.value().is_some());
+                            if heard {
+                                events.push((i, var.clone(), frame.rest()));
+                                event = true;
+                            }
+                            b.expr.deliver(var, if heard { frame } else { frame.rest() });
                             touched.push(i);
                         }
                         Some(Err(why)) => undecodable.push((b.key.clone(), format!("`{var}` does not decode: {why}"))),
@@ -978,6 +987,11 @@ impl<E: Executor> Runtime<E> {
             if self.binds[i].expr.id.is_none() || matches!(self.consts[param], Param::Pulse) || self.wakes.contains(&param) {
                 self.evaluate(i, &mut pass);
             }
+        }
+        // The gate falls behind each event it read, so the next one is a rise again.
+        for (i, var, rest) in events {
+            self.binds[i].expr.deliver(&var, rest);
+            self.evaluate(i, &mut pass);
         }
         for (key, why) in undecodable {
             self.record_error(key, Some(why), &mut pass);
@@ -1081,24 +1095,14 @@ impl<E: Executor> Runtime<E> {
     }
 
     /// Read one binding now: a bare source as its frame, a computed one through the evaluator at
-    /// this instant, and a source with nothing arrived leaves the literal standing. An event is
-    /// a gate's to take; to a value it reads at rest.
+    /// this instant, and a source with nothing arrived leaves the literal standing.
     fn evaluate(&mut self, i: usize, pass: &mut Pass) {
-        let outcome = self.read(i);
-        self.land(i, outcome, pass);
-    }
-
-    /// What one binding reads now, as its target takes it.
-    fn read(&mut self, i: usize) -> Result<Option<Param>, String> {
         let target = self.target(i);
-        if !matches!(target, Param::Pulse) {
-            self.binds[i].expr.spend();
-        }
         let range = match &target {
             Param::Num { vmin, vmax, .. } => (*vmin, *vmax),
             _ => (0.0, 1.0),
         };
-        match self.binds[i].expr.inputs() {
+        let outcome = match self.binds[i].expr.inputs() {
             Err(e) => Err(e),
             Ok(None) => Ok(None),
             Ok(Some(Inputs::Bare(frame))) if frame.as_functional().is_none() => Ok(Some(goofi_core::control::read(&frame, &target))),
@@ -1120,7 +1124,8 @@ impl<E: Executor> Runtime<E> {
                     Some(goofi_core::control::read(&frame, &target))
                 })
             }
-        }
+        };
+        self.land(i, outcome, pass);
     }
 
     /// One binding's value into its atomic — the literal when nothing has arrived or it cannot be
@@ -1130,29 +1135,20 @@ impl<E: Executor> Runtime<E> {
         let param = b.param;
         let elem = b.elem;
         let target = &self.target(i);
-        let (value, mut error) = match outcome {
+        let (value, error) = match outcome {
             Ok(Some(v)) if !scalar(&v).is_finite() => (None, Some(format!("evaluated to {}", scalar(&v)))),
             Ok(v) => (v, None),
             Err(e) => (None, Some(e)),
         };
         let key = b.key.clone();
-        // A source on a pulse is a gate: the RISE is the request, and an unevaluated pass keeps
-        // the edge memory. An event the gate read is taken by that read, and the memory the next
-        // rise is measured from is what the gate reads at rest: low where that cannot be read,
-        // and the error of that reading is the gate's.
+        // A source on a pulse is a gate: the RISE is the request. A gate that cannot be read is
+        // low, and one with nothing arrived keeps the edge memory.
         if matches!(target, Param::Pulse) {
-            let spent = self.binds[i].expr.spend();
-            if let Some(level) = value {
-                let high = level.as_bool() == Some(true);
-                let was_high = self.evaluated.insert(key.clone(), level).and_then(|p| p.as_bool()).unwrap_or(false);
-                if high && !was_high {
+            if let Some(level) = value.or(error.is_some().then_some(Param::Bool { value: false })) {
+                let was_high = self.evaluated.insert(key.clone(), level.clone()).and_then(|p| p.as_bool()).unwrap_or(false);
+                if !was_high && level.as_bool() == Some(true) {
                     self.raise(param);
                 }
-            }
-            if spent {
-                let rest = self.read(i);
-                error = error.or(rest.as_ref().err().cloned());
-                self.evaluated.insert(key.clone(), rest.ok().flatten().unwrap_or(Param::Bool { value: false }));
             }
             self.record_error(key, error, pass);
             return;

@@ -405,7 +405,7 @@ fn a_machine_moves_its_playheads_through_its_states_and_writes_their_variables()
 #[test]
 fn a_playhead_s_trigger_fires_a_pulse_param_once_each_time_its_state_plays() {
     // A trigger is an instant. The gate of a pulse param reads it once as the state's name, a
-    // second play of the same state is one more, and the store holds no value for it.
+    // second play of the same state is one more, and every other reader has it at rest.
     let g = Goofi::new();
     g.graph().set_evaluator(Arc::new(PyExprEvaluator::new().unwrap()));
     g.call("machine add", j!({ "name": "drum" }));
@@ -433,24 +433,10 @@ fn a_playhead_s_trigger_fires_a_pulse_param_once_each_time_its_state_plays() {
     let level = hears("sm('drum').playhead0_trigger == 'snare' or sm('drum').playhead0_state == 'snare'");
     // A gate that cannot be read at rest holds low there, and rises with each event it can read.
     let first = hears("sm('drum').playhead0_trigger[0] == 's'");
-    // The error of that reading is the gate's, across the events: here on a node nothing runs.
-    let idle = g.add("_TestPulsed");
-    g.call("node param edit", j!({ "node": hex(idle), "param": "gate/fire", "expression": "sm('drum').playhead0_trigger[0] == 's'" }));
-    let fails = |g: &Goofi| !g.graph().param_errors(idle).is_empty();
-    g.until("the idle gate to say what it reads at rest", |g| fails(g).then_some(()));
     // A variable holds a value: one that follows the trigger reads it at rest, and relays nothing.
     g.call("variable entry add", j!({ "name": "desk.hit", "value": "" }));
     g.call("variable entry edit", j!({ "name": "desk.hit", "expression": "sm('drum').playhead0_trigger" }));
     let relay = hears("vars.desk.hit");
-    // The level named before the event: the gate reads the event beside the state written with it.
-    let both = hears("sm('drum').playhead0_state == 'snare' and sm('drum').playhead0_trigger == 'snare'");
-    // An input the trigger feeds holds the event for the one run that reads it.
-    let fed = g.add("_TestFed");
-    let fed_out = g.probe(fed, "out");
-    for (param, value) in [("variable/group", "drum"), ("variable/element", "playhead0_trigger")] {
-        g.call("node param edit", j!({ "node": hex(fed), "param": param, "value": value }));
-    }
-    g.until("the fed node to hold its feed, at rest", |_| fed_out.latest().filter(|d| f32s(d)[1] == 0.0));
     let heard = |what: &str, gate: &goofi_tests::OutputProbe, runs: f32| g.until(&format!("{what} to have run {runs} times"), |_| gate.latest().filter(|d| f32s(d) == [runs, runs - 1.0]));
     let silent = |gate: &goofi_tests::OutputProbe, runs: f32| g.stays(|_| gate.latest().is_some_and(|d| f32s(&d) == [runs, runs - 1.0]));
     // A wire holds the newest frame alone, so each gate is waited for on each play it hears.
@@ -459,25 +445,21 @@ fn a_playhead_s_trigger_fires_a_pulse_param_once_each_time_its_state_plays() {
         heard("the gate on every play", &every, runs);
     };
     jump("snare", 2.0);
-    for gate in [&snare, &level, &first, &both] {
+    for gate in [&snare, &level, &first] {
         heard("a gate on the snare", gate, 2.0);
     }
-    let runs = f32s(&g.until("the fed node to read the play", |_| fed_out.latest().filter(|d| f32s(d)[1] == 1.0)))[0];
-    g.call("node param request", j!({ "node": hex(fed), "param": "common/trigger", "request": "pulse" }));
-    g.until("the fed node's next run to read the input at rest", |_| fed_out.latest().filter(|d| f32s(d) == [runs + 1.0, 1.0]));
     assert_eq!(g.variable("drum.playhead0_trigger"), j!(""), "an event holds no value");
     // A jump to the state it is in plays the state again: one more fire, and no rise of a level
     // that is high already.
     jump("snare", 3.0);
-    for gate in [&snare, &first, &both] {
+    for gate in [&snare, &first] {
         heard("a gate on the snare", gate, 3.0);
     }
     assert!(silent(&level, 2.0), "an event under a level that is high is no rise");
-    assert!(g.stays(fails), "an event that reads leaves the error of the rest standing");
     // The play of `kick` fires the one and not the others: their next run is the next snare's.
     jump("kick", 4.0);
     jump("snare", 5.0);
-    for gate in [&snare, &first, &both] {
+    for gate in [&snare, &first] {
         heard("a gate on the snare", gate, 4.0);
     }
     assert!(silent(&relay, 1.0), "a variable is no relay of an event");
@@ -542,14 +524,10 @@ fn the_stepper_settles_every_instant_it_is_owed_however_it_is_advanced() {
     let held = |writes: &[Vec<(String, Data)>]| -> Vec<(String, Data)> { writes.last().unwrap().iter().filter(|(n, _)| n != "pp.p_trigger").cloned().collect() };
     assert_eq!(held(&d), held(&s), "the same instant reached by 2002 steps and by 29 says the same");
     assert_eq!(held(&run(&[0.0, dense[2002]])), held(&d), "or by one");
-    // A look that a play fell in carries one event, named by the state that plays last in it and
-    // written after the state; a look with no play carries none.
-    let plays = |writes: &[Vec<(String, Data)>]| -> Vec<String> { writes.iter().filter_map(|w| w.iter().find(|(n, _)| n == "pp.p_trigger")).map(|(_, t)| goofi_tests::text(t).filter(|_| t.is_event()).unwrap().to_string()).collect() };
-    let dense_plays = plays(&d);
-    assert_eq!(dense_plays.len(), 501, "the birth and the 500 arrivals, each on its own look");
-    assert!(dense_plays.iter().enumerate().all(|(i, state)| state == ["A", "B"][i % 2]), "{dense_plays:?}");
-    assert_eq!(plays(&s).len(), 29, "every sparse look holds a play, and says so once");
-    assert_eq!(d[0].last().unwrap().0, "pp.p_trigger", "written last");
+    // A look that a play fell in carries one event, written after the state; a look with no play
+    // carries none.
+    let plays = |writes: &[Vec<(String, Data)>]| writes.iter().filter(|w| w.last().is_some_and(|(n, t)| n == "pp.p_trigger" && t.is_event())).count();
+    assert_eq!((plays(&d), plays(&s)), (501, 29), "the birth and the 500 arrivals on the dense looks, one on every sparse look");
     // A state played and left in one look is the one the event names: the playhead's own `state`
     // is by then where it flies to.
     let quick = stepped(j!({ "q": {

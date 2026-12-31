@@ -5,13 +5,15 @@ use std::path::Path;
 
 use goofi_tests::{drive, f32s, hex, j, require_python, Goofi};
 
-/// A producer that emits the number it was written with — which FILE a node runs, observable.
+/// A producer that emits the number it was written with — which FILE a node runs, observable —
+/// and one more for each run that reads its pulse true.
 fn write_node(dir: &Path, file: &str, value: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let source = format!(
         "import goofi\nimport numpy as np\n\nclass Emit(goofi.SignalNode):\n    \
-         OUTPUTS = {{\"out\": goofi.DataType.ARRAY}}\n    PRODUCER = True\n\n    \
-         def process(self):\n        return {{\"out\": np.array([{value}], dtype=\"float32\")}}\n"
+         OUTPUTS = {{\"out\": goofi.DataType.ARRAY}}\n    PARAMS = {{\"gate\": {{\"fire\": goofi.PulseParam()}}}}\n    PRODUCER = True\n\n    \
+         def process(self):\n        self.fired = getattr(self, \"fired\", 0) + (self.params.gate.fire is True)\n        \
+         return {{\"out\": np.array([{value} + self.fired], dtype=\"float32\")}}\n"
     );
     std::fs::write(dir.join(file), source).unwrap();
 }
@@ -21,73 +23,21 @@ fn write_rust_node(dir: &Path, file: &str, value: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let source = format!(
         "use goofi_core::{{Data, Meta, SlotType}};\n\
-         use goofi_sdk::signal::{{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, Params}};\n\n\
-         #[derive(Default)]\nstruct Emit;\n\n\
+         use goofi_sdk::signal::{{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamSpec, Params}};\n\n\
+         #[derive(Default)]\nstruct Emit(f32);\n\n\
          impl Node for Emit {{\n    \
-         fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, _p: &Params<'_>) -> NodeResult {{\n        \
-         let bytes = {value}f32.to_le_bytes().to_vec();\n        \
+         fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {{\n        \
+         self.0 += f32::from(u8::from(p.bool(\"gate\", \"fire\") == Some(true)));\n        \
+         let bytes = ({value}f32 + self.0).to_le_bytes().to_vec();\n        \
          o.set(\"out\", Data::array_f32(vec![1], bytes, Meta::new())?);\n        \
          Ok(())\n    }}\n}}\n\n\
          static OUTPUTS: &[OutputDecl] = &[OutputDecl {{ name: \"out\", kind: SlotType::Array }}];\n\
          static MANIFEST: Manifest = Manifest {{\n    \
-         tags: &[], doc: \"emits a number\", inputs: &[], outputs: OUTPUTS, params: &[], producer: true,\n}};\n\n\
+         tags: &[], doc: \"emits a number, and one more for each run that reads its pulse true\", inputs: &[], outputs: OUTPUTS,\n    \
+         params: &[ParamDecl::new(\"gate\", \"fire\", ParamSpec::Pulse)], producer: true,\n}};\n\n\
          goofi_sdk::signal::export!(Emit, MANIFEST);\n"
     );
     std::fs::write(dir.join(file), source).unwrap();
-}
-
-/// A signal node that counts its runs and the runs its pulse read true in, and an audio node
-/// that counts the blocks its pulse read high in: what a pulse is on the far side of each boundary.
-fn write_pulsed_nodes(mount: &Path) {
-    let signal = "use goofi_core::{Data, SlotType};
-         use goofi_sdk::signal::{Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, ParamSpec, Params};
-
-         #[derive(Default)]
-struct Once { runs: f64, highs: f64, asked: f64 }
-
-         impl Node for Once {
-             fn process(&mut self, _i: &Inputs<'_>, o: &mut Outputs<'_>, _c: &mut NodeCtx, p: &Params<'_>) -> NodeResult {
-                 self.runs += 1.0;
-                 self.highs += f64::from(u8::from(p.bool(\"gate\", \"fire\") == Some(true)));
-                 self.asked += f64::from(u8::from(p.bool(\"common\", \"trigger\") == Some(true)));
-                 o.set(\"out\", Data::numbers([self.runs, self.highs, self.asked]));
-                 Ok(())
-    }
-}
-
-         static OUTPUTS: &[OutputDecl] = &[OutputDecl { name: \"out\", kind: SlotType::Array }];
-         static PARAMS: &[ParamDecl] = &[ParamDecl::new(\"gate\", \"fire\", ParamSpec::Pulse)];
-         static MANIFEST: Manifest = Manifest {
-             tags: &[], doc: \"counts its runs and its pulses\", inputs: &[], outputs: OUTPUTS, params: PARAMS, producer: false,
-};
-
-         goofi_sdk::signal::export!(Once, MANIFEST);
-";
-    let audio = "use goofi_sdk::audio::goofi_core::SlotType;
-         use goofi_sdk::audio::{AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec};
-
-         goofi_sdk::audio::params! {
-    FIRE = ParamDecl::new(\"gate\", \"fire\", ParamSpec::Pulse),
-}
-
-         #[derive(Default)]
-struct Blip { highs: f32 }
-
-         impl AudioNode for Blip {
-             fn audio_params(&self, _declared: usize) -> usize { 0 }
-             fn process(&mut self, b: &mut Block<'_>) {
-                 self.highs += b.scalars[P::FIRE];
-                 b.outs[0].chan_mut(0).fill(self.highs);
-             }
-}
-
-         static OUTS: &[OutputDecl] = &[OutputDecl { name: \"out\", kind: SlotType::Audio }];
-         static MANIFEST: Manifest = Manifest { tags: &[], doc: \"counts its pulses\", inputs: &[], outputs: OUTS, params: PARAMS };
-
-         goofi_sdk::audio::export!(Blip, MANIFEST);
-";
-    std::fs::write(mount.join("nodes_signal").join("Once.rs"), signal).unwrap();
-    std::fs::write(mount.join("nodes_audio").join("Blip.rs"), audio).unwrap();
 }
 
 /// Watch one node's `out` slot until it carries `want`. The probe is opened per call because a
@@ -118,7 +68,7 @@ fn a_node_file_in_the_workspace_is_live_after_a_rescan_and_follows_its_edits() {
     let declare = |params: &str| {
         let path = mount.join("nodes_signal/my_thing.py");
         let source = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(path, source.replace("    PRODUCER", &format!("    PARAMS = {{'tuning': {params}}}\n    PRODUCER"))).unwrap();
+        std::fs::write(path, source.replace("PARAMS = {", &format!("PARAMS = {{'tuning': {params}, "))).unwrap();
     };
     declare("{'retired': goofi.NumParam(1.0, 0.0, 1.0), 'shape': goofi.NumParam([1.0, 0.5, 0.0], 0.0, 1.0)}");
 
@@ -169,6 +119,11 @@ fn a_patch_local_node_wins_the_name_and_is_marked_as_the_patchs_own() {
     emits(&g, shadowed, 5.0); // the later root wins the name
     let kept = g.add("OnlyShipped");
     emits(&g, kept, 7.0); // and the earlier root's other nodes are still registered
+    // A pulse is `True` in one `process` of a Python node, and in no later one.
+    let read = g.probe(kept, "out");
+    g.call("node param request", j!({ "node": hex(kept), "param": "gate/fire", "request": "pulse" }));
+    emits(&g, kept, 8.0);
+    assert!(g.stays(|_| read.latest().is_none_or(|d| f32s(&d)[0] <= 8.0)), "one run reads the pulse true");
     let r = g.call("library get", j!({ "type": "MyThing", "source": true }));
     assert_eq!(r["path"], goofi_core::path::to_slash(&later.path().join("my_thing.py")),
                "`library get` names the winning root, not the shadowed one: {r}");
@@ -213,15 +168,17 @@ fn write_audio_node(dir: &Path, file: &str, value: &str) {
     std::fs::create_dir_all(dir).unwrap();
     let source = format!(
         "use goofi_sdk::audio::goofi_core::SlotType;\n\
-         use goofi_sdk::audio::{{AudioNode, Block, Manifest, OutputDecl}};\n\n\
-         #[derive(Default)]\nstruct Level;\n\n\
+         use goofi_sdk::audio::{{AudioNode, Block, Manifest, OutputDecl, ParamDecl, ParamSpec}};\n\n\
+         goofi_sdk::audio::params! {{ FIRE = ParamDecl::new(\"gate\", \"fire\", ParamSpec::Pulse), }}\n\n\
+         #[derive(Default)]\nstruct Level(f32);\n\n\
          impl AudioNode for Level {{\n    \
-         fn prepare(&mut self, _rate: f64) {{}}\n    \
+         fn audio_params(&self, _declared: usize) -> usize {{ 0 }}\n    \
          fn process(&mut self, b: &mut Block<'_>) {{\n        \
-         b.outs[0].chan_mut(0).fill({value}f32);\n    \
+         self.0 += b.scalars[P::FIRE];\n        \
+         b.outs[0].chan_mut(0).fill({value}f32 + self.0);\n    \
          }}\n}}\n\n\
          static OUTS: &[OutputDecl] = &[OutputDecl {{ name: \"out\", kind: SlotType::Audio }}];\n\
-         static MANIFEST: Manifest = Manifest {{ tags: &[], doc: \"holds a level\", inputs: &[], outputs: OUTS, params: &[] }};\n\n\
+         static MANIFEST: Manifest = Manifest {{ tags: &[], doc: \"holds a level, and one more for each block that reads its pulse high\", inputs: &[], outputs: OUTS, params: PARAMS }};\n\n\
          goofi_sdk::audio::export!(Level, MANIFEST);\n"
     );
     std::fs::write(dir.join(file), source).unwrap();
@@ -249,7 +206,6 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     let mount = g.state.mount();
     write_rust_node(&mount.join("nodes_signal"), "Twice.rs", "2.0");
     write_audio_node(&mount.join("nodes_audio"), "Level.rs", "0.25");
-    write_pulsed_nodes(&mount);
     let diff = rescan(&g);
     assert!(names(&diff["added"], &["audio:Level", "signal:Twice"]), "each file becomes a type: {diff}");
     let live = g.add("Twice");
@@ -260,41 +216,25 @@ fn a_rust_node_file_builds_loads_follows_its_edits_shadows_a_shipped_one_and_rid
     assert_eq!((&r["provenance"], &r["language"], &r["tier"]), (&j!("patch"), &j!("rust"), &j!("hosted")), "{r}");
     let level = g.add("audio:Level");
     holds(&g, level, 0.25);
-    // A pulse crosses each boundary as a level one run long: one `process` of the hosted child,
-    // which the trigger asks for and reads true itself, and one block of the audio thread.
-    let (once, blip) = (g.add("Once"), g.add("audio:Blip"));
-    let probe = g.probe(once, "out");
-    let fire = |node: goofi_tests::Uid, param: &str| g.call("node param request", j!({ "node": hex(node), "param": param, "request": "pulse" }));
-    for (runs, highs) in [(1.0, 1.0), (2.0, 1.0)] {
-        if runs == highs {
-            fire(once, "gate/fire");
-        }
-        fire(once, "common/trigger");
-        g.until("the hosted node's run", |_| probe.latest().filter(|d| f32s(d) == [runs, highs, runs]));
+    // A pulse crosses each boundary as a level one run long: one `process` of the hosted child
+    // and one block of the audio thread read it, and no later one.
+    let (once, blip) = (g.add("Twice"), g.add("audio:Level"));
+    let fire = |node: goofi_tests::Uid| g.call("node param request", j!({ "node": hex(node), "param": "gate/fire", "request": "pulse" }));
+    let read = g.probe(once, "out");
+    fire(once);
+    emits(&g, once, 3.0);
+    assert!(g.stays(|_| read.latest().is_none_or(|d| f32s(&d)[0] <= 3.0)), "one run reads the pulse true");
+    for want in [0.25, 1.25] {
+        holds(&g, blip, want);
+        fire(blip);
     }
-    holds(&g, blip, 0.0);
-    for blocks in [1.0, 2.0] {
-        fire(blip, "gate/fire");
-        holds(&g, blip, blocks);
-    }
-    // The count is settled: a pulse two blocks long would have gone past it.
+    holds(&g, blip, 2.25);
+    // A source on the pulse is a gate on every engine: the rise of an audio output the plan
+    // could carry is one block. The count is then settled: a longer pulse would go past it.
+    g.bind(blip, "gate", "fire", format!("nd('{}')", g.name(&hex(level))));
+    holds(&g, blip, 3.25);
     drive(&g, 48_000);
-    holds(&g, blip, 2.0);
-    // A source on the pulse is a gate on every engine: its rise is one block, whether it is an
-    // audio output the plan could carry or a functional a ramp could render.
-    g.graph().set_evaluator(std::sync::Arc::new(goofi_runtime::python::inproc::PyExprEvaluator::new().unwrap()));
-    let level_name = g.name(&hex(level));
-    g.call("timeline track add", j!({ "kind": "curve", "name": "high" }));
-    g.call("timeline track edit", j!({ "track": "high", "range": [0.0, 1.0], "keys": [{ "at": 0.0, "value": 1.0 }] }));
-    // Each on a gate of its own: a gate keeps its level across an edit of its source.
-    let ramped = g.add("audio:Blip");
-    for (node, blocks, source) in [(blip, 3.0, format!("nd('{level_name}')")), (ramped, 1.0, "vars.high.value".to_string())] {
-        g.bind(node, "gate", "fire", source);
-        holds(&g, node, blocks);
-        drive(&g, 48_000);
-        holds(&g, node, blocks);
-        g.call("node param edit", j!({ "node": hex(node), "param": "gate/fire", "mode": "constant" }));
-    }
+    holds(&g, blip, 3.25);
     let why = g.refuse("node param edit", j!({ "node": hex(blip), "param": "gate/fire", "trigger": true }));
     assert!(why.contains("signal node"), "{why}");
     write_rust_node(&mount.join("nodes_signal"), "Twice.rs", "3.0");

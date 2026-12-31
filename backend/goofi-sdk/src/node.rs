@@ -127,7 +127,8 @@ pub trait Node: Send {
         ctx: &mut NodeCtx,
         p: &Params<'_>,
     ) -> NodeResult;
-    /// React to a param edit; the engine replays it per declared param at initialization.
+    /// React to a param edit; the engine replays it per declared param at initialization. A
+    /// pulse's reading comes by here too, as it turns true for one `process` and false for the next.
     fn on_param_changed(&mut self, _key: &ParamKey, _v: &Param) -> NodeResult {
         Ok(())
     }

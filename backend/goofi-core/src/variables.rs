@@ -688,10 +688,8 @@ impl VariableStore {
 
     fn move_value(&mut self, name: &str, value: Data) -> bool {
         // An event is an instant: it goes out to whoever listens, and the entry stays at rest.
-        if value.is_event() {
-            if self.entries.contains_key(name) {
-                self.emit(name, &value);
-            }
+        if value.is_event() && self.entries.contains_key(name) {
+            self.emit(name, &value);
             return false;
         }
         let Some(existing) = self.entries.get_mut(name) else { return false };

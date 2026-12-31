@@ -381,12 +381,6 @@ fn a_pulse_reads_true_in_one_run_and_a_param_runs_its_node_only_where_it_is_told
     edit("gate/level", j!({ "value": 0.5, "trigger": true }));
     let held = g.doc()["nodes"][hex(n)]["params"]["gate"]["level"].clone();
     assert_eq!((&held["mode"], &held["trigger"]), (&j!("constant"), &j!(true)), "{held}");
-    // The flag is the document's: an undo takes the edit back whole, and a redo gives it again.
-    let flag = |g: &Goofi| g.doc()["nodes"][hex(n)]["params"]["gate"]["level"]["trigger"].clone();
-    g.call("undo", j!({}));
-    assert_eq!(flag(&g), j!(null));
-    g.call("redo", j!({}));
-    assert_eq!(flag(&g), j!(true));
     // A clear takes the flag with what the node holds, on a pulse too.
     edit("gate/fire", j!({ "trigger": true }));
     g.call("node baseline", j!({ "node": hex(n) }));

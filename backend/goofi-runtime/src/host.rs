@@ -206,13 +206,17 @@ impl HostExecutor {
         if inputs.is_empty() { MetaValue::Null } else { MetaValue::Map(inputs) }
     }
 
-    /// Every pulse param as this run reads it: with `take`, true where its cell was raised, which
-    /// lowers the cell; without, false again.
-    fn pulses(&mut self, cells: &[std::sync::atomic::AtomicU64], take: bool) {
+    /// Every pulse param as this run reads it: true where its cell was raised, which lowers the
+    /// cell. A run takes them as it takes what asked for it, whether or not it gets as far as
+    /// `process`. A node that keeps its own params hears a reading that turned as it hears any
+    /// param that moved.
+    fn pulses(&mut self, cells: &[std::sync::atomic::AtomicU64]) {
         for (i, d) in self.decls.iter().enumerate().filter(|(_, d)| matches!(d.spec, ParamSpec::Pulse)) {
-            let value = take && cells.get(i).is_some_and(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) != 0);
-            if let Some(read) = self.effective.get_mut(d.group).and_then(|g| g.get_mut(d.name)) {
-                *read = Param::Bool { value };
+            let value = Param::Bool { value: cells.get(i).is_some_and(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) != 0) };
+            let read = self.effective.get_mut(d.group).and_then(|g| g.get_mut(d.name));
+            if let (Some(read), Some(node)) = (read.filter(|read| **read != value), self.node.as_mut()) {
+                *read = value;
+                let _ = guard(|| node.on_param_changed(&ParamKey::new(d.group, d.name), read));
             }
         }
     }
@@ -222,20 +226,6 @@ impl HostExecutor {
             self.fault = Some(Fault::Process(format!("required input slot `{slot}` has no data")));
             return None;
         }
-        self.pulses(cx.params, true);
-        let ufreq = self.process_taken(cx, publish);
-        self.pulses(cx.params, false);
-        // An event an input held is taken by the run that read it, as a pulse is.
-        let multi = self.multi_wires.values_mut().flat_map(|cells| cells.iter_mut().map(|cell| &mut cell.2));
-        for cell in self.inputs.values_mut().chain(multi) {
-            if let Some(frame) = cell.as_mut().filter(|frame| frame.is_event()) {
-                *frame = frame.spent();
-            }
-        }
-        ufreq
-    }
-
-    fn process_taken(&mut self, cx: &Cx<'_>, publish: &mut dyn FnMut(usize, Out<'_>)) -> Option<f64> {
         self.ctx.take_cleared_inputs();
         self.ctx.now = cx.now;
         let multis = self.materialize_multis();
@@ -432,6 +422,7 @@ impl Executor for HostExecutor {
         self.last_run = Some(Instant::now());
         let mut ticked = Ticked::default();
         if self.ensure_initialized_paced() {
+            self.pulses(cx.params);
             ticked.ufreq = self.process(cx, publish);
         }
         ticked

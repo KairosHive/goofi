@@ -512,9 +512,9 @@
 				data-testid="param-mode"
 			/>
 			{#if triggers}
-				<span class="pf-runs" style={runs ? '--panelty-text: var(--accent)' : undefined}><IconButton variant="ghost" size="sm" aria-pressed={runs} data-testid="param-trigger"
+				<IconButton variant="ghost" size="sm" style={runs ? '--panelty-btn-ink: var(--accent)' : ''} aria-pressed={runs} data-testid="param-trigger"
 					label={runs ? `The node runs each time ${paramName} ${moves}. Press to stop that` : `Run the node each time ${paramName} ${moves}`}
-					onclick={() => onSetSource?.({ trigger: !runs })}><Icon name="play" /></IconButton></span>
+					onclick={() => onSetSource?.({ trigger: !runs })}><Icon name="play" /></IconButton>
 			{/if}
 			{#if num}
 				<MidiLearn label={paramName} target={`param:${learnId}`}
@@ -542,10 +542,6 @@
 {/snippet}
 
 <style>
-	/* The run switch's ink while it is on, through the button's colour hook. */
-	.pf-runs {
-		display: inline-flex;
-	}
 	.pf-param {
 		position: relative;
 		display: flex;

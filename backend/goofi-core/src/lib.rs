@@ -308,7 +308,7 @@ pub const META_CHANNELS: &str = "channels";
 pub const META_DRIFT: &str = "drift";
 pub const META_REDUCED: &str = "reduced";
 /// Set on an EVENT: a frame that says an instant, not a level. The gate of a pulse param reads it
-/// once and takes it; to any other reader of a binding it is at rest. Never inherited.
+/// once; a value reads it at rest. Never inherited.
 pub const META_EVENT: &str = "event";
 const BUILTIN_KEYS: [&str; 10] =
     [META_SFREQ, META_UFREQ, META_PROCSTART, META_PROCEND, META_INDEX, META_NODE, META_SLOT, META_SOURCE, META_CHANNELS, META_REDUCED];
@@ -622,9 +622,10 @@ impl Data {
         matches!(self.0.meta.get(META_EVENT), Some(MetaValue::Bool(true)))
     }
 
-    /// What an event reads as once it is taken: its kind at rest, an empty text or a zero.
-    pub fn spent(&self) -> Data {
+    /// The frame as a level: an event at rest, an empty text or a zero, and any other as it is.
+    pub fn rest(&self) -> Data {
         match self.0.value {
+            _ if !self.is_event() => self.clone(),
             Value::Str(_) => Data::text(""),
             _ => Data::number(0.0),
         }
