@@ -3,12 +3,13 @@
 //! rings once it has written.
 
 use std::alloc::Layout;
+use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goofi_core::{Carrier, Memory};
+use goofi_core::{Carrier, Memory, Place};
 
 use crate::link::{self, Line};
 use crate::shm::{segment_len, Segment, HEADER};
@@ -182,7 +183,7 @@ pub struct Exchange {
     pool: Arc<Pool>,
     number: u64,
     /// The frames the child's last answer said it still reads where they lie, each held.
-    kept: Vec<Arc<dyn Memory>>,
+    kept: HashMap<Place, Arc<dyn Memory>>,
 }
 
 impl Drop for Exchange {
@@ -199,7 +200,7 @@ impl Exchange {
         let reply = Mailbox::make(hub.id(), exchange, 'a', 0, FIRST_CAPACITY)?;
         let host = link::Host::open()?;
         let env = format!("{};{exchange};{};{}", hub.id(), host.port(), host.token());
-        Ok(Exchange { request, reply, host, line: None, env, seq: 0, pool: hub.pool().clone(), number: exchange, kept: Vec::new() })
+        Ok(Exchange { request, reply, host, line: None, env, seq: 0, pool: hub.pool().clone(), number: exchange, kept: HashMap::new() })
     }
 
     /// The value of [`ENV`] the child reads.
@@ -241,11 +242,18 @@ impl Exchange {
 
     /// Take the end off an answer: the places of the frames the child still reads where they
     /// lie, and how many bytes they are. This process holds each until an answer names it no
-    /// more. Each is there to hold: the answer before named it, or the call's sender has it.
+    /// more. One the answer before did not name is there to open: the call's sender has it.
     fn keep(&mut self, answer: &mut Vec<u8>) -> Result<(), String> {
         let mut end = |len: usize| answer.len().checked_sub(len).map(|at| answer.split_off(at)).ok_or("an answer shorter than its end");
         let len = u32::from_le_bytes(end(4)?.try_into().expect("four bytes")) as usize;
-        self.kept = end(len)?.as_chunks::<24>().0.iter().map(|place| Ok(self.pool.open(place, 0)?.0)).collect::<Result<_, String>>()?;
+        let mut before = std::mem::take(&mut self.kept);
+        for place in end(len)?.as_chunks::<24>().0 {
+            let held = match before.remove(place) {
+                Some(held) => held,
+                None => self.pool.open(place, 0)?.0,
+            };
+            self.kept.insert(*place, held);
+        }
         Ok(())
     }
 
@@ -373,8 +381,8 @@ impl Served {
 
     pub fn answer(&mut self, seq: u32, reply: &[u8]) -> Result<(), String> {
         let seq_bytes = seq.to_le_bytes();
-        // The answer ends with the frames this child still reads where they lie. Once it is read,
-        // the segment of every other frame of the call is free to hold the next one.
+        // The answer ends with the frames this child still reads where they lie, those it
+        // places among them. The session's process holds each on, and lets every other one go.
         let kept = self.pool.kept();
         let kept = kept.as_flattened();
         self.reply.write(&[&seq_bytes[..], reply, kept, &(kept.len() as u32).to_le_bytes()])?;

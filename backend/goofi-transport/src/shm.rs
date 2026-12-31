@@ -112,8 +112,9 @@ mod imp {
             let len = unsafe {
                 let mut st: libc::stat = std::mem::zeroed();
                 if libc::fstat(fd, &mut st) != 0 {
+                    let refused = std::io::Error::last_os_error();
                     libc::close(fd);
-                    return Err(format!("fstat {name}: {}", std::io::Error::last_os_error()));
+                    return Err(format!("fstat {name}: {refused}"));
                 }
                 st.st_size as usize
             };

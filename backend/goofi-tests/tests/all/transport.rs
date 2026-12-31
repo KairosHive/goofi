@@ -241,12 +241,17 @@ mod shared_frames {
     }
 
     fn child_in(hub: std::sync::Arc<goofi_transport::Hub>, process: &str) -> RemoteNode {
+        RemoteNode::new(spawned(hub, process), vec![("data", false)])
+    }
+
+    /// The child itself, to call with requests and to read its answers when the situation says.
+    fn spawned(hub: std::sync::Arc<goofi_transport::Hub>, process: &str) -> goofi_runtime::hosted::Spawned {
         goofi_tests::walled_home();
         let python = goofi_supervisor::layout::venv_python(&goofi_supervisor::layout::runtime().python(goofi_supervisor::layout::PythonEnv::Nodes)).expect("the node environment");
         let source = format!(
             "import goofi\nimport numpy as np\nclass Probe(goofi.SignalNode):\n    INPUTS = {{'data': goofi.DataType.ARRAY}}\n    OUTPUTS = {{'out': goofi.DataType.ARRAY}}\n    def setup(self):\n        self.kept = None\n    def process(self, data):\n{process}\n"
         );
-        RemoteNode::new(subproc_in(hub, python.display().to_string(), source, Vec::new()), vec![("data", false)])
+        subproc_in(hub, python.display().to_string(), source, Vec::new())
     }
 
     fn run(node: &mut RemoteNode, input: &Data) -> Data {
@@ -328,11 +333,45 @@ mod shared_frames {
                 }
                 assert_eq!(f32s(&run(&mut keeps, &input)), kept, "round {round} answers the frame the node keeps (through a child: {through})");
             }
+            // The node reads the frame it keeps where it lies: this process's pool holds that
+            // segment for it, and one for the next frame.
+            if let (false, Some(made)) = (through, made()) {
+                assert_eq!(made["m"], 2, "the kept frame lies in this process's pool: {made:?}");
+            }
         }
         // The kept frame's segment and one for the next frame, in every pool.
         if let Some(made) = made() {
             assert!(made.values().all(|segments| *segments <= 2), "a frame the node let go of left its segment free: {made:?}");
         }
+    }
+
+    #[test]
+    fn a_frame_a_node_lets_go_of_as_it_answers_it_is_held_until_the_answer_is_read() {
+        use goofi_codec::rpc;
+        use goofi_runtime::loaded::Call;
+        // A session of its own, so that its pool holds this situation's frames alone.
+        goofi_tests::session_id();
+        let _sole = goofi_tests::sole_session();
+        let session = goofi_supervisor::session::Session::hold().expect("a session");
+        let hub = std::sync::Arc::new(goofi_transport::Hub::new(session.id()));
+        // Each call answers the frame of the call before it, which the node then keeps no more.
+        let mut child = spawned(hub.clone(), "        last, self.kept = self.kept, data\n        return {'out': data if last is None else last}");
+        child.call(0.0, &[&rpc::encode_setup_request(&ParamGroups::new()).expect("a setup")]).expect("the setup's answer");
+        let mut ask = |frame: &Data| {
+            let request = rpc::encode_request(&[("data", "", frame)], &**hub.pool()).expect("a request");
+            child.call(0.0, &request.iter().map(|run| &**run).collect::<Vec<_>>()).expect("an answer")
+        };
+        let first = frame(LONG, 1.0);
+        let was = f32s(&first);
+        ask(&first);
+        drop(first);
+        // The answer names the first frame, and nothing here has it. Before the answer is read,
+        // another thread's frame takes a segment nobody holds.
+        let answer = ask(&frame(LONG, 50.0));
+        let _other = hub.pool().copy(&vec![0; LONG * 4]).expect("a frame");
+        let Ok(rpc::Response::Process(answer)) = rpc::decode_response(answer, &**hub.pool()) else { panic!("the node did not run: {}", goofi_tests::said()) };
+        let [(_, rpc::Output::Frame(out))] = &answer.outputs[..] else { panic!("one frame is the answer") };
+        assert_eq!(f32s(out), was, "the frame the node answered is as it came");
     }
 
     #[test]

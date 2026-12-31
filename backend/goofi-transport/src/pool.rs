@@ -92,8 +92,8 @@ impl Lease {
     }
 }
 
-/// A frame a child reads where it lies, in a segment it cannot write. The session's process
-/// holds the frame for as long as the child has this loan ([`Pool::kept`]).
+/// A frame a child reads where it lies, and never writes. The session's process holds the
+/// frame for as long as the child has this loan ([`Pool::kept`]).
 struct Loan {
     segment: Arc<Segment>,
     place: Place,
@@ -122,8 +122,8 @@ pub struct Pool {
     opened: Mutex<HashMap<(u64, u64), Entry>>,
     /// The session's: the highest serial read of each child's pool, for [`Pool::forget`].
     read: Mutex<HashMap<u64, u64>>,
-    /// A child's: the frames it reads where they lie, and the frames of its own that its last
-    /// answer placed, which it holds until the session's process has read the answer.
+    /// A child's: the frames it reads where they lie, and what its last answer placed, which it
+    /// holds until the session's process has read the answer.
     borrowed: Mutex<Vec<Arc<Loan>>>,
     placed: Mutex<Vec<Arc<dyn Memory>>>,
 }
@@ -263,7 +263,8 @@ impl Pool {
         if let Some(shared) = any.downcast_ref::<Shared>() {
             return Some(place_of(shared.pool, shared.serial, at));
         }
-        // What a child reads where it lies, the session's process still holds.
+        // What a child reads where it lies: the answer that places it names it, so the session's
+        // process holds it on.
         let (pool, serial, start) = named(&any.downcast_ref::<Loan>()?.place);
         Some(place_of(pool, serial, start + at))
     }
@@ -300,9 +301,7 @@ impl Carrier for Pool {
                 (twin.clone(), self.located(twin, 0)?)
             }
         };
-        // A child keeps a frame of its own until the session's process has read the answer. A
-        // frame it read where it lies, that process holds already.
-        if self.id != SESSION && named(&place).0 == self.id {
+        if self.id != SESSION {
             self.placed.lock().push(memory);
         }
         Some(place)

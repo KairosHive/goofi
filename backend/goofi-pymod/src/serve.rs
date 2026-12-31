@@ -38,10 +38,10 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
     run_loop(py, &instance, &in_refs, &out_refs).map_err(pyo3::exceptions::PyRuntimeError::new_err)
 }
 
-/// What a call raised, and where a library refused a write to a read-only array (numpy says
-/// `read-only`, OpenCV `readonly`), how a node writes an input.
+/// What a call raised, and where a library refused a write to a read-only array, in numpy's
+/// words or in OpenCV's, how a node writes an input.
 fn hinted(raised: String) -> String {
-    if !raised.contains("read-only") && !raised.contains("readonly") {
+    if !raised.contains("is read-only") && !raised.contains("marked as readonly") {
         return raised;
     }
     format!("{}. An input's array is read-only: to write it, copy it first, as in `x = data.data.copy()`", raised.trim_end())
@@ -99,7 +99,12 @@ fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool
         let present: Vec<(&str, &str, &goofi_core::Data)> = arrived.iter().map(|(name, source, d)| (name.as_str(), source.as_str(), d)).collect();
         match crate::exec::run_process(py, instance, &params, (in_slots, out_slots), &present, &mut warned, now) {
             Ok(result) => {
-                let slots: Vec<(&str, Emitted<'_>)> = result.outputs.iter().map(|(n, d)| (n.as_str(), Emitted::Frame(d))).collect();
+                // An output that IS an input crosses as that input's name: the parent still holds it.
+                let emitted = |d| match present.iter().position(|(.., input)| input.same(d)) {
+                    Some(at) => Emitted::Input { slot: present[at].0, index: present[..at].iter().filter(|(slot, ..)| *slot == present[at].0).count() },
+                    None => Emitted::Frame(d),
+                };
+                let slots: Vec<(&str, Emitted<'_>)> = result.outputs.iter().map(|(n, d)| (n.as_str(), emitted(d))).collect();
                 Ok(response(&slots, &result.clear_inputs))
             }
             Err(e) => Ok(encode_error_response(&hinted(e.to_string()))),
