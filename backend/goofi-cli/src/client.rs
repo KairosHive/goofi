@@ -37,6 +37,12 @@ pub fn resolve_target() -> Result<Record, String> {
     }
 }
 
+/// Whether no goofi runs: the one case in which a shell runs an `env` op itself. With one
+/// running, or several, the op is that goofi's to answer or [`resolve_target`]'s to refuse.
+pub fn alone() -> bool {
+    session::sessions().is_empty()
+}
+
 /// Send `lines` to `url`'s `/exec`, the text of each entry laid out in `style`. One line executes
 /// directly, several are one batch; a refusal is the server's own message. Each entry is the
 /// wire's own `{result, text}`.

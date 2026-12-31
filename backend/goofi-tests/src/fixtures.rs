@@ -28,14 +28,14 @@ pub const fn manifest(
 
 fn add(g: &mut Graph, manifest: NodeManifest, make: fn() -> Box<dyn Node>) {
     let manifest: &'static NodeManifest = Box::leak(Box::new(manifest));
-    register_dyn(g, manifest, Box::new(move |_| make()), goofi_core::node::Isolation::Native);
+    register_dyn(g, manifest, Box::new(move |_| make()));
 }
 
 /// Register a signal type built in this process and clear its greyed row: a name must never hold
 /// a live registration and an unavailable row at once.
-pub fn register_dyn(g: &mut Graph, manifest: &'static NodeManifest, factory: goofi_sdk::node::NodeFactory, tier: goofi_core::node::Isolation) {
+pub fn register_dyn(g: &mut Graph, manifest: &'static NodeManifest, factory: goofi_sdk::node::NodeFactory) {
     let signal: &mut goofi_signal::SignalEngine = g.engine_mut("signal").and_then(|e| e.as_any_mut().downcast_mut()).expect("the signal engine is registered");
-    signal.register_dyn_type(manifest, factory, tier);
+    signal.register_dyn_type(manifest, factory, goofi_core::node::Isolation::Native);
     let ty = goofi_core::node::qualify("signal", manifest.type_name);
     g.forget_unavailable(&ty);
     g.add_patch_type(&ty);
@@ -218,7 +218,7 @@ impl Latch {
     pub fn busy(&self, g: &crate::Goofi, type_name: &'static str) {
         let gate = self.0.clone();
         let m = manifest(type_name, "every run waits at a latch", &[], OUT_ARRAY, NO_PARAMS, true);
-        g.register_dyn(Box::leak(Box::new(m)), Box::new(move |_| Box::new(Busy(gate.clone()))), goofi_core::node::Isolation::Native);
+        g.register_dyn(Box::leak(Box::new(m)), Box::new(move |_| Box::new(Busy(gate.clone()))));
     }
 
     /// Register `type_name`, an echo whose build waits here.
@@ -228,7 +228,7 @@ impl Latch {
         g.register_dyn(Box::leak(Box::new(m)), Box::new(move |_| {
             gate.pass();
             Box::new(Echo)
-        }), goofi_core::node::Isolation::Native);
+        }));
     }
 }
 

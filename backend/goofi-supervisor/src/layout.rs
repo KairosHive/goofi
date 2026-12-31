@@ -249,8 +249,11 @@ impl PythonEnv {
 
     /// The variable that names where the environment is: the user's choice, else what a launch
     /// writes for its children ([`name_python_envs`]).
-    pub fn variable(self) -> String {
-        format!("GOOFI_ENV_{}", self.name().to_uppercase())
+    pub fn variable(self) -> &'static str {
+        match self {
+            PythonEnv::Expressions => "GOOFI_ENV_EXPRESSIONS",
+            PythonEnv::Nodes => "GOOFI_ENV_NODES",
+        }
     }
 }
 
@@ -282,7 +285,8 @@ impl Runtime {
 
     /// Where `env` is: where its variable says, else in this version's tree.
     pub fn python(&self, env: PythonEnv) -> PathBuf {
-        env_path(&env.variable()).unwrap_or_else(|| self.versioned().join("python").join(env.name()))
+        // Absolute: a build, a start and each child read it from a directory of their own.
+        env_path(env.variable()).map(|named| std::path::absolute(&named).unwrap_or(named)).unwrap_or_else(|| self.versioned().join("python").join(env.name()))
     }
 
     /// The Python installs that uv fetched for the two environments, each under uv's name for it.

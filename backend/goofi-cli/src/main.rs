@@ -212,7 +212,7 @@ fn client_main(mut words: Vec<String>) -> i32 {
         (Some("session"), Some("list")) => return print_sessions(json),
         (Some("completions"), shell) => return print_completions(shell),
         (Some("op"), Some("complete")) => return complete_line(&words[2..]),
-        (Some("env"), Some(_)) if goofi_cli::client::resolve_target().is_err() => return env_op(&words, json),
+        (Some("env"), Some(_)) if goofi_cli::client::alone() => return env_op(&words, json),
         _ => {}
     }
     forward(&[shell_words::join(words.iter().map(String::as_str))], json)
@@ -399,6 +399,7 @@ fn default_subproc_python() -> Result<String, String> {
             python::ensure(env)?;
         }
     }
+    python::interpreter(PythonEnv::Expressions)?;
     python::interpreter(PythonEnv::Nodes).map(|py| py.display().to_string())
 }
 
@@ -486,7 +487,7 @@ async fn run(
                 // The OPENABLE spelling, as the session file records it — `http://0.0.0.0` is
                 // not an address a browser can visit.
                 let url = state.local_url();
-                if let Some(session) = SESSION.lock().as_ref() {
+                if let Some((session, _)) = SESSION.lock().as_ref() {
                     session.record_url(&url);
                 }
                 if let Some(screen) = screen.take() {
@@ -545,20 +546,23 @@ async fn run(
 }
 
 /// The session this process holds, from `hold_session` to its release on every exit path.
-static SESSION: goofi_supervisor::sync::Mutex<Option<goofi_supervisor::session::Session>> = goofi_supervisor::sync::Mutex::new(None);
+type Held = (goofi_supervisor::session::Session, std::sync::Arc<goofi_transport::Hub>);
+static SESSION: goofi_supervisor::sync::Mutex<Option<Held>> = goofi_supervisor::sync::Mutex::new(None);
 
 /// Hold the process's session and make the hub every slot and door is found through.
 fn hold_session() -> Result<(String, std::sync::Arc<goofi_transport::Hub>), String> {
     let session = goofi_supervisor::session::Session::hold()?;
     let hub = std::sync::Arc::new(goofi_transport::Hub::new(session.id()));
     let id = session.id().to_string();
-    *SESSION.lock() = Some(session);
+    *SESSION.lock() = Some((session, hub.clone()));
     Ok((id, hub))
 }
 
 /// Idempotent: the first exit path to get here releases; the rest find nothing.
 fn release_session() {
-    if let Some(mut session) = SESSION.lock().take() {
+    if let Some((mut session, hub)) = SESSION.lock().take() {
+        // The pool unlinks its own segments: not every system lists them for the sweep.
+        hub.pool().close();
         session.release();
     }
 }

@@ -31,8 +31,7 @@ const FIRST_CAPACITY: usize = 64 * 1024;
 /// session's prefix, which the session sweep removes a crash's leftovers by, and short, for
 /// macOS's 31-character limit on them.
 fn segment_name(session: &str, exchange: u64, side: char, generation: u64) -> String {
-    let prefix = if cfg!(windows) { "Local\\" } else { "/" };
-    format!("{prefix}{}{exchange}{side}{generation}", goofi_supervisor::session::shm_prefix(session))
+    crate::shm::name(session, &format!("{exchange}{side}{generation}"))
 }
 
 /// The header words of a mailbox segment: `[capacity][seq][len][moved]`, then the message. `seq`
@@ -305,22 +304,18 @@ impl Served {
         Ok(Served { request, reply, line, answered: None, pool: Arc::new(Pool::of_child(session, exchange)) })
     }
 
-    /// Wait for a request, up to `within` when given, then the newest one: latest wins, and the
-    /// one already answered is not a request.
-    pub fn wait(&mut self, within: Option<Duration>) -> Result<Option<Asked>, String> {
-        let deadline = within.map(|within| Instant::now() + within);
+    /// Wait for a request, then the newest one: latest wins, and the one already answered is
+    /// not a request.
+    pub fn wait(&mut self) -> Result<Asked, String> {
         loop {
             let read = self.request.read(|frame| Arc::new(Loan::copy_of(frame)) as Arc<dyn Memory>)?;
             if let Some(request) = read.filter(|(seq, _)| self.answered != Some(*seq)) {
                 self.pool.asked();
-                return Ok(Some(request));
+                return Ok(request);
             }
             // An idle child still lets go of what it holds for a frame that does not come.
             let trim = self.pool.trim();
-            let rang = self.line.wait_until(trim.map_or(deadline, |trim| Some(deadline.map_or(trim, |deadline| deadline.min(trim))))).map_err(|e| format!("the doorbell: {e}"))?;
-            if rang.is_empty() && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Ok(None);
-            }
+            self.line.wait_until(trim).map_err(|e| format!("the doorbell: {e}"))?;
         }
     }
 

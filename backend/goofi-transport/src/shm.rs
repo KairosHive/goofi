@@ -13,14 +13,18 @@ pub(crate) fn segment_len(capacity: usize) -> usize {
     HEADER + capacity
 }
 
+/// `rest` under the session's prefix, which the session sweep removes a crash's leftovers by.
+pub(crate) fn name(session: &str, rest: &str) -> String {
+    let prefix = if cfg!(windows) { "Local\\" } else { "/" };
+    format!("{prefix}{}{rest}", goofi_supervisor::session::shm_prefix(session))
+}
+
 /// A mapped segment. `len` is the whole mapping, header included.
 pub(crate) struct Segment {
     ptr: NonNull<u8>,
     len: usize,
-    /// What a private view is mapped from.
-    #[cfg(unix)]
-    fd: libc::c_int,
-    /// The name an owner unlinks; a Windows section goes with its last handle, unnamed.
+    /// The name an owner unlinks, and a private view is mapped from; a Windows section goes
+    /// with its last handle, unnamed.
     #[cfg(unix)]
     name: String,
     /// Whether this value's drop unlinks the name: its maker's does, and the session's for a
@@ -85,12 +89,12 @@ mod imp {
         NonNull::new(ptr as *mut u8).ok_or_else(|| "mmap answered null".to_string())
     }
 
-    /// `fd`, mapped shared, as a segment that keeps it; a failure closes it.
+    /// `fd`, mapped shared, as a segment; the mapping needs the descriptor no longer.
     fn mapped(fd: libc::c_int, len: usize, name: &str, owner: bool) -> Result<Segment, String> {
-        map(fd, len, libc::MAP_SHARED).map(|ptr| Segment { ptr, len, fd, name: name.to_string(), owner: owner.into() }).inspect_err(|_| {
-            // SAFETY: closing what the caller opened.
-            unsafe { libc::close(fd) };
-        })
+        let ptr = map(fd, len, libc::MAP_SHARED);
+        // SAFETY: closing what the caller opened.
+        unsafe { libc::close(fd) };
+        Ok(Segment { ptr: ptr?, len, name: name.to_string(), owner: owner.into() })
     }
 
     impl Segment {
@@ -138,9 +142,19 @@ mod imp {
             mapped(fd, len, name, false)
         }
 
-        /// A view of the whole segment that is this process's own.
+        /// A view of the whole segment that is this process's own. Its holder keeps the name
+        /// for as long as a frame in it is read.
         pub(crate) fn private(&self) -> Result<Private, String> {
-            Ok(Private { ptr: map(self.fd, self.len, libc::MAP_PRIVATE)?, len: self.len })
+            let c = cname(&self.name)?;
+            // SAFETY: a valid C string; the descriptor is closed once the view is mapped.
+            let fd = unsafe { libc::shm_open(c.as_ptr(), libc::O_RDWR, 0) };
+            if fd < 0 {
+                return Err(format!("shm_open {}: {}", self.name, std::io::Error::last_os_error()));
+            }
+            let ptr = map(fd, self.len, libc::MAP_PRIVATE);
+            // SAFETY: closing what this function opened.
+            unsafe { libc::close(fd) };
+            Ok(Private { ptr: ptr?, len: self.len })
         }
 
         /// Whether this value's drop unlinks the name, from here on.
@@ -164,12 +178,8 @@ mod imp {
 
     impl Drop for Segment {
         fn drop(&mut self) {
-            // SAFETY: the mapping and the descriptor this value made, released once; an owner's
-            // name unlinked once.
-            unsafe {
-                libc::munmap(self.ptr.as_ptr() as *mut libc::c_void, self.len);
-                libc::close(self.fd);
-            }
+            // SAFETY: the mapping this value made, released once; an owner's name unlinked once.
+            unsafe { libc::munmap(self.ptr.as_ptr() as *mut libc::c_void, self.len) };
             if self.owner.load(std::sync::atomic::Ordering::Acquire) {
                 Segment::unlink(&self.name);
             }

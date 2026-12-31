@@ -440,13 +440,8 @@ impl Goofi {
     }
 
     /// Register a node type with a per-instance factory, as a scan registers a discovered one.
-    pub fn register_dyn(
-        &self,
-        manifest: &'static goofi_core::node::NodeManifest,
-        factory: goofi_sdk::node::NodeFactory,
-        tier: goofi_core::node::Isolation,
-    ) {
-        fixtures::register_dyn(&mut self.state.graph(), manifest, factory, tier);
+    pub fn register_dyn(&self, manifest: &'static goofi_core::node::NodeManifest, factory: goofi_sdk::node::NodeFactory) {
+        fixtures::register_dyn(&mut self.state.graph(), manifest, factory);
     }
 
     /// The LEAF node uids in the replicated projection, sorted. One map carries every entity, so
@@ -1203,51 +1198,4 @@ pub fn echo_chain(g: &Goofi, n: usize) -> Uid {
     }
     g.ready(prev);
     src
-}
-
-/// A graph whose `_TestConst` of `len` elements at 0.5 feeds `n` nodes of `manifest`, with a probe
-/// on each `out` and every producer's rate cap lifted. Its status drains for `warm`: a link
-/// attaches over a sequence that advances on acks, so nothing flows until then.
-pub fn fan_out(
-    manifest: &'static goofi_core::node::NodeManifest,
-    factory: goofi_sdk::node::NodeFactory,
-    tier: goofi_core::node::Isolation,
-    len: i64,
-    n: usize,
-    warm: Duration,
-) -> (goofi_graph::Graph, Vec<Uid>, Vec<OutputProbe>) {
-    let (mut g, _) = goofi_bridge::fresh_graph(hub(), goofi_bridge::Clock::External, goofi_bridge::Clock::External).unwrap();
-    fixtures::register(&mut g);
-    // Every producer's rate cap is `vars.signal.default_ufreq`; the patch default measures 30 Hz.
-    g.apply_variable_change("signal.default_ufreq", Some(goofi_core::Data::number(1e6)), None).unwrap();
-    fixtures::register_dyn(&mut g, manifest, factory, tier);
-    let src = g.create_node("_TestConst", None, "", None, None).unwrap();
-    g.update_param(src, "constant", "value", goofi_core::Param::float(0.5, -1e9, 1e9)).unwrap();
-    g.update_param(src, "constant", "length", goofi_core::Param::int(len, 1, 10_000_000)).unwrap();
-    let mut nodes = Vec::new();
-    let mut probes = Vec::new();
-    for _ in 0..n {
-        let node = g.create_node(manifest.type_name, None, "", None, None).unwrap();
-        g.settle();
-        probes.push(OutputProbe::open(&hub(), &g, node, "out"));
-        g.add_link(src, "out", node, "data").unwrap();
-        nodes.push(node);
-    }
-    let start = Instant::now();
-    while start.elapsed() < warm {
-        g.drain_status();
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    (g, nodes, probes)
-}
-
-/// The frames a second each node behind `probes` sustains over `window`, counted from
-/// `meta["index"]` rather than from the frames a probe catches: a probe is latest-wins, one deep.
-pub fn rate(g: &mut goofi_graph::Graph, probes: &[OutputProbe], what: &str, window: Duration) -> f64 {
-    let index = |g: &mut goofi_graph::Graph, p: &OutputProbe| p.expect_frame(g, what).meta().index().unwrap_or(0);
-    let first: Vec<u64> = probes.iter().map(|p| index(g, p)).collect();
-    let t = Instant::now();
-    std::thread::sleep(window);
-    let emitted: u64 = probes.iter().zip(&first).map(|(p, start)| index(g, p).saturating_sub(*start)).sum();
-    emitted as f64 / probes.len() as f64 / t.elapsed().as_secs_f64()
 }

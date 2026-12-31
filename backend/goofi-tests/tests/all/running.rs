@@ -180,7 +180,7 @@ async fn a_restart_recovers_a_node_and_the_viewer_follows_it_to_its_new_home() {
     let builds = Arc::new(AtomicUsize::new(0));
     g.register_dyn(&FLAKY, Box::new(move |_| {
         Box::new(Flaky { generation: builds.fetch_add(1, Ordering::SeqCst) as f32, n: 0.0 })
-    }), goofi_core::node::Isolation::Native);
+    }));
     let base = g.serve().await;
     let uid = g.add("_TestFlaky");
     // Paced, so the run count steps in ones: an uncapped producer laps its own viewer.

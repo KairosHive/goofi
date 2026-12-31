@@ -122,9 +122,13 @@ pub fn update(env: PythonEnv, packages: &[String]) -> Result<(), String> {
     }
 }
 
-/// Remove `env` whole. A start, a build or [`ensure`] makes it again.
+/// Remove `env` whole. A start, a build or [`ensure`] makes it again. Its variable can name any
+/// directory, so one that holds files and is no environment is refused.
 pub fn wipe(env: PythonEnv) -> Result<(), String> {
     let venv = layout::runtime().python(env);
+    if !venv.join("pyvenv.cfg").is_file() && std::fs::read_dir(&venv).is_ok_and(|mut held| held.next().is_some()) {
+        return Err(format!("{} holds files and is no Python environment: goofi does not remove it. Name an empty place in {}", venv.display(), env.variable()));
+    }
     match std::fs::remove_dir_all(&venv) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", venv.display())),
         _ => Ok(()),

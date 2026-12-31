@@ -98,17 +98,20 @@ pub fn probe_key(path: &Path, python: &str) -> Option<String> {
 }
 
 /// What `python`'s environment holds, as one string: its `pyvenv.cfg` (the interpreter's version
-/// and base) and the sorted `.dist-info` names of its site-packages. Read once per interpreter
-/// per process: a scan asks it for every file.
+/// and base) and the sorted `.dist-info` names of its site-packages. A scan asks it for every
+/// file, so it is read once per interpreter and again when the site-packages changed.
 fn installed(python: &Path) -> String {
-    static READ: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
-    if let Some(known) = READ.lock().get(python) {
+    /// A listing, with the modification time of the site-packages it was read from.
+    type Listing = (Option<std::time::SystemTime>, String);
+    static READ: LazyLock<Mutex<HashMap<PathBuf, Listing>>> = LazyLock::new(Default::default);
+    let venv = python.parent().and_then(Path::parent);
+    let site = venv.and_then(goofi_supervisor::layout::site_packages);
+    let changed = site.as_ref().and_then(|site| std::fs::metadata(site).and_then(|m| m.modified()).ok());
+    if let Some((_, known)) = READ.lock().get(python).filter(|(at, _)| *at == changed) {
         return known.clone();
     }
-    let venv = python.parent().and_then(Path::parent);
     let config = venv.and_then(|v| std::fs::read_to_string(v.join("pyvenv.cfg")).ok()).unwrap_or_default();
-    let mut dists: Vec<String> = venv
-        .and_then(goofi_supervisor::layout::site_packages)
+    let mut dists: Vec<String> = site
         .and_then(|site| std::fs::read_dir(site).ok())
         .into_iter()
         .flatten()
@@ -118,7 +121,7 @@ fn installed(python: &Path) -> String {
         .collect();
     dists.sort();
     let answer = format!("{config}\n{}", dists.join("\n"));
-    READ.lock().insert(python.to_path_buf(), answer.clone());
+    READ.lock().insert(python.to_path_buf(), (changed, answer.clone()));
     answer
 }
 

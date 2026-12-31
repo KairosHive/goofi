@@ -50,9 +50,8 @@ fn capacity(segment: &Segment) -> usize {
 }
 
 fn name(session: &str, pool: u64, serial: u64) -> String {
-    let prefix = if cfg!(windows) { "Local\\" } else { "/" };
     let pool = if pool == SESSION { "m".to_string() } else { format!("{pool:x}p") };
-    format!("{prefix}{}{pool}{serial:x}", goofi_supervisor::session::shm_prefix(session))
+    crate::shm::name(session, &format!("{pool}{serial:x}"))
 }
 
 fn place_of(pool: u64, serial: u64, at: usize) -> Place {
@@ -143,12 +142,13 @@ impl Loan {
             return;
         }
         self.written.store(true, Ordering::Release);
-        // SAFETY: each address is inside the private view; a write of the byte read copies its page.
+        // SAFETY: each address is inside the private view. The exchange of a byte for itself
+        // writes it, which copies its page, and loses no write of a thread of the node. An
+        // atomic `or 0` would not do: the compiler makes a read of it.
         for at in (0..self.len).step_by(4096) {
-            unsafe {
-                let byte = self.ptr.as_ptr().add(at);
-                byte.write_volatile(byte.read_volatile());
-            }
+            let byte = unsafe { std::sync::atomic::AtomicU8::from_ptr(self.ptr.as_ptr().add(at)) };
+            let held = byte.load(Ordering::Relaxed);
+            let _ = byte.compare_exchange(held, held, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
 }
@@ -300,7 +300,7 @@ impl Pool {
     /// This pool's process ends: unlink the segments it made. One of a child's that the
     /// session's process still reads keeps its name for the next child that is sent the frame,
     /// and is the session's to unlink ([`Pool::forget`]).
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         self.placed.lock().clear();
         for (serial, entry) in self.made.lock().drain() {
             let read = self.id != SESSION && holders(&entry.segment).load(Ordering::Acquire) > 0;

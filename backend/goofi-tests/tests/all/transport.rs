@@ -153,7 +153,7 @@ fn the_stale_sweep_takes_what_cargo_left_and_nothing_of_a_distribution_in_target
 }
 
 #[test]
-fn a_frame_a_rust_node_of_this_process_hands_on_lies_where_its_sender_made_it() {
+fn a_frame_a_rust_node_of_this_process_hands_on_is_the_frame_its_sender_made() {
     use goofi_core::node::ParamGroups;
     use goofi_core::{Data, Meta, Param};
     // The shipped Delay, linked into this process as a boot scan links it.
@@ -168,7 +168,7 @@ fn a_frame_a_rust_node_of_this_process_hands_on_lies_where_its_sender_made_it() 
     let mut node = factory(&ParamGroups::new());
 
     // One update back: the second run answers the frame of the first, which is not its input,
-    // so it crosses the node's boundary in and out as an array.
+    // so it crosses the node's boundary in and out.
     let mut params = ParamGroups::new();
     let unit = Param::Str { value: "updates".into(), options: None, refresh: false };
     params.insert("delay".into(), [("size".to_string(), Param::float(1.0, 0.0, 1.0e7)), ("unit".to_string(), unit)].into());
@@ -182,8 +182,7 @@ fn a_frame_a_rust_node_of_this_process_hands_on_lies_where_its_sender_made_it() 
     run(&first);
     let out = run(&second);
     assert_eq!(goofi_tests::f32s(&out), [1.0, 1.0], "the frame of one update back");
-    let memory = |d: &Data| d.as_array().unwrap().memory().0.clone();
-    assert!(std::sync::Arc::ptr_eq(&memory(&out), &memory(&first)), "the node's answer is the memory the first frame was made in, not a copy");
+    assert!(out.same(&first), "the node's answer is the first frame itself: no part of it was sent or made again");
 }
 
 /// Frames in shared memory: what crosses to a child as the place it lies in, and back.
@@ -297,6 +296,8 @@ mod shared_frames {
         let between = run(&mut first, &input);
         drop(first);
         assert_eq!(f32s(&run(&mut second, &between)), f32s(&input).iter().map(|v| (v + 1.0) * 3.0).collect::<Vec<_>>(), "a frame whose maker is gone");
+        let mut third = child("        return {'out': data.data * 1}");
+        assert_eq!(f32s(&run(&mut third, &between)), f32s(&between), "and a child that never read its maker's segment opens it");
     }
 
     #[test]

@@ -173,12 +173,15 @@ B bindings, K plugin params.
 
 ### Signal
 
-- An in-process native node pays the codec on every run, for the head and the meta of each
-  frame: `CodecNode` encodes the request, the library decodes it, encodes the reply into an
-  unreserved `Vec`, and the host parses the meta again; `encoded_len` packs each meta a second
-  time; `with_stamps` clones an `IndexMap` per output. About 190 µs a run at 200 Hz on ten
-  chained `Math` nodes (measured before an array crossed as its memory). Pack the meta once,
-  and make the stamps typed fields with `source` an `Arc`.
+- An in-process native node pays the codec on every run for the request and the reply around
+  its frames (the slot names, the sources, the clears), and `with_stamps` clones an `IndexMap`
+  per output. About 190 µs a run at 200 Hz on ten chained `Math` nodes was measured before a
+  frame crossed whole. Make the stamps typed fields with `source` an `Arc`.
+- `goofi_core::stream::Stream` moves its window on every push, and each of its four users
+  (`Delay`, `Filter`, `Cycle`, `FreqShift`) makes lanes of the result again: about three
+  windows and four frames of bytes a frame where one of each does (read, not measured). Hold
+  the lanes.
+- About ten shipped nodes collect an input they only read (`a.values().collect()`).
 
 ### Audio
 

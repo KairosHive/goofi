@@ -11,7 +11,7 @@ use super::{op, EffectOp, NoArgs, Op};
 use crate::{AppState, Caller};
 
 op!(List, "env list", 0, NoArgs,
-    "goofi's Python environments: `expressions`, where param expressions are evaluated, and `nodes`, where the child of a Python node runs. Each is where its variable says (`GOOFI_ENV_EXPRESSIONS`, `GOOFI_ENV_NODES`, read when goofi starts), else in goofi's runtime. A start writes each place into its variable, for every child of goofi.",
+    "goofi's Python environments: `expressions`, where param expressions are evaluated, and `nodes`, where the child of a Python node runs. Each is where its variable says (`GOOFI_ENV_EXPRESSIONS`, `GOOFI_ENV_NODES`), else in goofi's runtime. A start writes each place into its variable, for every child of goofi.",
     "{envs: [{name, path, variable, python, made}]} — `python` is the interpreter version the environment is made on, `made` whether it is there");
 
 op!(Packages, "env packages", 1, PackagesArgs {
@@ -29,7 +29,7 @@ op!(Create, "env create", 1, EnvArgs {
     "{env, path}");
 
 op!(Wipe, "env wipe", 1, EnvArgs,
-    "Remove an environment whole. `env create`, the next build of a checkout or the next start of an installed goofi makes it again; until then no Python node is available without `nodes`.",
+    "Remove an environment whole, with no goofi running: a goofi that runs uses its environments. `env create`, the next build of a checkout or the next start of an installed goofi makes it again.",
     "{env, path}");
 
 op!(Install, "env install", 2, InstallArgs {
@@ -78,6 +78,10 @@ fn create(a: EnvArgs) -> Result<Value, String> {
 
 fn wipe(a: EnvArgs) -> Result<Value, String> {
     let env = named(&a.env)?;
+    // The interpreter and each node's child run from it, and a file in use stops a removal half way.
+    if !goofi_supervisor::session::sessions().is_empty() {
+        return Err(format!("a running goofi uses its environments: stop it, then run `goofi env wipe {}`", env.name()));
+    }
     python::wipe(env).map(|()| place(env))
 }
 
@@ -122,7 +126,7 @@ stateless! {
     List => list, false;
     Packages => packages, false;
     Create => create, true;
-    Wipe => wipe, true;
+    Wipe => wipe, false;
     Install => install, true;
     Update => update, true;
 }

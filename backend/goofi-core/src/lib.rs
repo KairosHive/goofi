@@ -180,59 +180,60 @@ impl Memory for Vec<u8> {
 /// Where a sender says an array's samples lie, for the receiver of a [`Carrier`] to open.
 pub type Place = [u8; 24];
 
-/// How an array crosses a boundary without its samples: the sender says where they lie, and
-/// the receiver reads them there. `goofi_transport` decides which arrays, by who reads them
-/// and how long they are.
+/// How a frame crosses a boundary without its bytes: the sender says where it is, and the
+/// receiver reads it there. A boundary inside one process hands the frame over whole; one
+/// between processes places an array's samples, and `goofi_transport` decides which arrays, by
+/// who reads them and how long they are. The default is neither: every byte is sent.
 pub trait Carrier: Send + Sync {
+    /// Where the receiver takes `frame` as it is; `None` to send it in its parts.
+    fn hand(&self, _frame: &Data) -> Option<Place> {
+        None
+    }
+    /// The frame a sender handed over.
+    fn take(&self, _place: &Place) -> Result<Data, String> {
+        Err("a frame handed over, read where nothing holds it".into())
+    }
     /// Where `store`'s samples lie for the receiver; `None` to send the samples themselves.
-    fn place(&self, store: &ArrayStore) -> Option<Place>;
+    fn place(&self, _store: &ArrayStore) -> Option<Place> {
+        None
+    }
     /// The memory a sender placed `len` bytes of samples in, and where in it they start.
-    fn open(&self, place: &Place, len: usize) -> Result<(Arc<dyn Memory>, usize), String>;
+    fn open(&self, _place: &Place, _len: usize) -> Result<(Arc<dyn Memory>, usize), String> {
+        Err("a frame that names shared memory, read where there is none".into())
+    }
     /// A call and its answer are read: let go of what was held for them.
     fn done(&self) {}
 }
 
-/// The boundary with no memory in common, a file or a socket: every sample is sent.
+/// The boundary with no memory in common, a file or a socket: every byte is sent.
 pub struct Copied;
 
-impl Carrier for Copied {
-    fn place(&self, _: &ArrayStore) -> Option<Place> {
-        None
-    }
-    fn open(&self, _: &Place, _: usize) -> Result<(Arc<dyn Memory>, usize), String> {
-        Err("a frame that names shared memory, read where there is none".into())
-    }
-}
+impl Carrier for Copied {}
 
-/// The boundary inside one process: an array crosses as the memory it lies in, which its
-/// receiver shares. It holds what a call and its answer placed until the call is [`done`].
+/// The boundary inside one process: a frame of any kind crosses as itself, which its receiver
+/// shares. It holds what a call and its answer handed over until the call is [`done`].
 ///
 /// [`done`]: Carrier::done
 #[derive(Default)]
-pub struct Local(std::sync::Mutex<Vec<(Arc<dyn Memory>, usize)>>);
+pub struct Local(std::sync::Mutex<Vec<Data>>);
 
 impl Local {
-    fn held(&self) -> std::sync::MutexGuard<'_, Vec<(Arc<dyn Memory>, usize)>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<Data>> {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 impl Carrier for Local {
-    fn place(&self, store: &ArrayStore) -> Option<Place> {
+    fn hand(&self, frame: &Data) -> Option<Place> {
         let mut held = self.held();
-        held.push((store.buf.clone(), store.samples.start));
+        held.push(frame.clone());
         let mut place = Place::default();
         place[..8].copy_from_slice(&(held.len() as u64 - 1).to_le_bytes());
         Some(place)
     }
-    fn open(&self, place: &Place, len: usize) -> Result<(Arc<dyn Memory>, usize), String> {
+    fn take(&self, place: &Place) -> Result<Data, String> {
         let index = u64::from_le_bytes(place[..8].try_into().expect("eight bytes")) as usize;
-        let held = self.held();
-        let (memory, at) = held.get(index).ok_or("a frame that names memory its call did not send")?;
-        if at.checked_add(len).is_none_or(|end| end > memory.bytes().len()) {
-            return Err("a frame longer than the memory it names".into());
-        }
-        Ok((memory.clone(), *at))
+        self.held().get(index).cloned().ok_or_else(|| "a frame that its call did not hand over".into())
     }
     fn done(&self) {
         self.held().clear();
@@ -769,7 +770,7 @@ impl Data {
     /// A texture frame as the `[H, W, C]` array of its pixels, stamps kept; any other frame as it is.
     pub fn pixels_as_array(&self) -> Result<Data, String> {
         match &self.0.value {
-            Value::Texture(t) => t.pixels()?.to_array(self.0.meta.clone()),
+            Value::Texture(t) => t.to_array(self.0.meta.clone()),
             _ => Ok(self.clone()),
         }
     }

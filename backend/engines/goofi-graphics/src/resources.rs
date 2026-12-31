@@ -394,8 +394,8 @@ pub(crate) enum Made<'a> {
 
 impl<'a> Made<'a> {
     pub(crate) fn of(pixels: &'a goofi_core::texture::Pixels) -> Made<'a> {
-        if pixels.format == goofi_core::texture::PixelFormat::Rgba8 && pixels.stride == pixels.width as usize * 4 {
-            return Made::Bytes(&pixels.bytes, (pixels.width, pixels.height));
+        if let std::borrow::Cow::Borrowed(bytes) = pixels.to_rgba8() {
+            return Made::Bytes(bytes, (pixels.width, pixels.height));
         }
         Made::Texels(Upload::pixels(pixels))
     }
@@ -521,7 +521,7 @@ impl Upload {
         let unit = p.format.bytes_per_channel();
         let width = p.width as usize;
         let (texel, texels) = if unit == 1 {
-            (Texel::Byte, p.to_rgba8())
+            (Texel::Byte, p.to_rgba8().into_owned())
         } else {
             let mut texels = Vec::with_capacity(width * p.height as usize * 8);
             for row in p.bytes.chunks_exact(p.stride) {
@@ -553,19 +553,20 @@ impl Upload {
         if h == 0 || w == 0 || h > crate::plan::MAX_SIZE as usize || w > crate::plan::MAX_SIZE as usize {
             return None;
         }
-        let x: Vec<f32> = a.values().collect();
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-        for v in x.iter().filter(|v| v.is_finite()) {
-            lo = lo.min(*v);
-            hi = hi.max(*v);
+        for v in a.values().filter(|v| v.is_finite()) {
+            lo = lo.min(v);
+            hi = hi.max(v);
         }
         let (lo, hi) = if lo.is_finite() { (lo, hi) } else { (0.0, 1.0) };
         let scale = 2f32.powi((lo.abs().max(hi.abs()).log2().floor() - 14.0).max(0.0) as i32);
         let over = |v: f32| v / scale;
         texels.clear();
         texels.reserve(h * w * 8);
-        for i in 0..h * w {
-            let s = &x[i * c..(i + 1) * c];
+        let mut values = a.values();
+        for _ in 0..h * w {
+            let mut s = [0.0; 4];
+            s[..c].iter_mut().zip(&mut values).for_each(|(s, v)| *s = v);
             let rgba = match c {
                 1 => [over(s[0]), over(s[0]), over(s[0]), 1.0],
                 2 => [over(s[0]), over(s[0]), over(s[0]), s[1]],

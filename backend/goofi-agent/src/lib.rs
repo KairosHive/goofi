@@ -270,7 +270,9 @@ impl Agents {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        for key in child::EMBEDDED_ONLY.iter().chain(&[child::BYTECODE_ENV]) {
+        // A shell starts other programs, another goofi and a build of one too: none takes this
+        // goofi's interpreter settings or environments for its own.
+        for key in child::EMBEDDED_ONLY.iter().chain(&[child::BYTECODE_ENV]).chain(&layout::PythonEnv::ALL.map(layout::PythonEnv::variable)) {
             cmd.env_remove(key);
         }
         cmd.env("TERM", "xterm-256color");

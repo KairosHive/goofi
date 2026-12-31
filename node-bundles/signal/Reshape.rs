@@ -74,9 +74,10 @@ impl Node for Reshape {
         let perm = permutation(p.str("reshape", "axes").unwrap_or(""), shape.len())?;
 
         let moved: Vec<usize> = perm.iter().map(|&at| shape[at]).collect();
-        let src = a.as_bytes();
-        let mut buf = vec![0u8; src.len()];
-        if perm.iter().enumerate().any(|(at, &from)| at != from) {
+        // The samples in the permuted order; an order that moves none leaves them where they lie.
+        let reordered = perm.iter().enumerate().any(|(at, &from)| at != from).then(|| {
+            let src = a.as_bytes();
+            let mut buf = vec![0u8; src.len()];
             // Strides of the SOURCE, read in the permuted order, so one walk fills the output.
             let mut stride = vec![1usize; shape.len()];
             for at in (0..shape.len().saturating_sub(1)).rev() {
@@ -95,9 +96,8 @@ impl Node for Reshape {
                     index[k] = 0;
                 }
             }
-        } else {
-            buf.copy_from_slice(src);
-        }
+            buf
+        });
 
         let mut meta = d.meta().clone();
         let mut axes = Axes::new();
@@ -114,7 +114,11 @@ impl Node for Reshape {
             // A re-cut makes entries the input never had, so no label and no rate survives it.
             meta = Meta::new();
         }
-        out.set("out", Data::array_f32(cut, buf, meta)?);
+        let (memory, samples) = a.memory();
+        out.set("out", match reordered {
+            Some(buf) => Data::array_f32(cut, buf, meta)?,
+            None => Data::array_shared(cut, memory.clone(), samples, meta)?,
+        });
         Ok(())
     }
 }

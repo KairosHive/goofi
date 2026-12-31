@@ -154,6 +154,9 @@ pub fn encode(d: &Data) -> Result<Vec<u8>, EncodeError> {
 /// The tag of an array frame whose body ends in a [`Place`] where its samples would stand: what
 /// a [`Carrier`] with memory in common sends, and no file or socket ever holds.
 const PLACED_TAG: u8 = 5;
+/// The tag of a frame that is a [`Place`] alone: where a [`Carrier`] of one process holds the
+/// frame itself.
+const HANDED_TAG: u8 = 6;
 
 /// A frame ready to write, its every length checked: a frame is never built, then copied, and
 /// a length the wire has no field for is refused before the first byte.
@@ -166,8 +169,12 @@ pub(crate) struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    /// `d`'s frame. `carrier` is asked once of each array whether it crosses as its place.
+    /// `d`'s frame. `carrier` is asked once whether the frame crosses whole, and else once of
+    /// each array whether it crosses as its place.
     pub(crate) fn of(d: &'a Data, carrier: &dyn Carrier) -> Result<Frame<'a>, EncodeError> {
+        if let Some(place) = carrier.hand(d) {
+            return Ok(Frame { tag: HANDED_TAG, len: body_at(0) + place.len(), meta: Vec::new(), body: Body::Placed { head: Vec::new(), place } });
+        }
         let meta = pack_meta(d)?;
         let body = Body::of(d, carrier)?;
         u32_of("meta", meta.len())?;
@@ -205,7 +212,8 @@ fn body_at(meta_len: usize) -> usize {
 enum Body<'a> {
     /// [`array_head_bytes`], then the samples themselves.
     Array { head: Vec<u8>, samples: &'a [u8] },
-    /// [`array_head_bytes`], then where the samples lie.
+    /// An array's [`array_head_bytes`], then where its samples lie; or no head, and where the
+    /// whole frame is held.
     Placed { head: Vec<u8>, place: Place },
     Str(&'a [u8]),
     /// The texture, and the length its packed form takes.
@@ -558,8 +566,11 @@ pub(crate) fn decode_at(buf: &Arc<dyn Memory>, at: Range<usize>, depth: usize, c
     let bytes = buf.bytes();
     let frame = bytes.get(at.clone()).ok_or("a frame beyond its buffer")?;
     let (tag, meta, body) = split_at(frame)?;
-    let meta = parse_meta(&frame[meta])?;
     let body = at.start + body.start..at.start + body.end;
+    if tag == HANDED_TAG {
+        return carrier.take(bytes[body].try_into().map_err(|_| "a frame handed over with no place")?);
+    }
+    let meta = parse_meta(&frame[meta])?;
     match tag {
         0 => decode_array_body(buf, body, meta),
         1 => {

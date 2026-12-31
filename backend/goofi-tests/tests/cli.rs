@@ -204,8 +204,22 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     ok(&url, "env create expressions");
     assert_eq!(row("expressions")["made"], true, "made where the variable says");
     assert!(ok(&url, "env packages expressions").contains("numpy"), "with what goofi needs in it");
-    ok(&url, "env wipe expressions");
+    // A goofi that runs uses its environments: a wipe is for a shell with none running, and
+    // a shell that names a goofi that is not there is not that shell.
+    let why = client::exec(&url, &lines(&["env wipe expressions"]), Style::COMPACT).unwrap_err();
+    assert!(why.contains("stop it") && moved.exists(), "{why}");
+    std::env::set_var(goofi_supervisor::session::ENV, "no such goofi");
+    assert!(!client::alone(), "a goofi runs, whichever one the shell names");
+    std::env::remove_var(goofi_supervisor::session::ENV);
+    let expressions = goofi_supervisor::layout::PythonEnv::Expressions;
+    goofi_build::python::wipe(expressions).expect("an environment is removed");
     assert!(!moved.exists() && row("nodes")["made"] == true, "the wipe took that one alone");
+    // The variable can name any directory: one that holds files and is no environment stays.
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("notes.txt"), "mine").unwrap();
+    let why = goofi_build::python::wipe(expressions).unwrap_err();
+    assert!(why.contains("no Python environment") && moved.join("notes.txt").exists(), "{why}");
+    assert!(goofi_build::python::ensure(expressions).is_err() && moved.join("notes.txt").exists(), "nor does the making of one remove it");
     let why = client::exec(&url, &lines(&["env wipe nothing"]), Style::COMPACT).unwrap_err();
     assert!(why.contains("expressions") && why.contains("nodes"), "the refusal names what there is: {why}");
     std::env::remove_var("GOOFI_ENV_EXPRESSIONS");

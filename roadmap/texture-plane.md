@@ -50,8 +50,10 @@ whatever it reads or makes.
    child): `graphics:VideoFile` at 1440x1920 holds 38 to 64% of a 60 Hz frame, against 10 to
    13% through shared memory. A node that read a 1920x1080 shader output took 268 to 288 ms a
    tick; that was before the codec stopped packing a texture twice, and is not measured since.
-   What is left: an input's readback converts `f16` to `f32` on the CPU, and each direction
-   copies the frame into the exchange and out of it.
+   What is left: an input's readback converts `f16` to `f32` on the CPU, and the pixels cross
+   to a child in the message, five copies in and five out (read, not measured). They belong
+   in a segment, as an array's samples do: one store for the bytes of both, which
+   `Carrier::place` takes.
 3. **`signal:NdiOut` as a reader of the engine.** It reads a texture as `float32` pixels and
    makes bytes of them on the CPU. The engine's 8-bit readback (what the recorder takes) would
    give it the bytes; a tick node would hold the frame for the conversion instead.

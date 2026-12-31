@@ -204,7 +204,8 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
 
     let memo = tempfile::tempdir().unwrap();
     let python = goofi_runtime::Python { interpreter: py.py.clone(), memo: memo.path().to_path_buf() };
-    let file = goofi_runtime::Library::new(Some(python), None).read_one(&path).expect("the file names a node type");
+    let library = goofi_runtime::Library::new(Some(python), None);
+    let file = library.read_one(&path).expect("the file names a node type");
     assert_eq!((file.type_name.as_str(), file.engine.as_str()), ("NeedsScipy", "signal"), "a file whose import fails still says its engine");
     let reason = file.read.as_ref().err().expect("a node with a missing import must not probe as loadable");
     assert!(reason.contains(&module), "the reason names the module: {reason}");
@@ -213,6 +214,17 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
     assert_eq!(row["available"], false, "{row}");
     assert!(row["doc"].as_str().unwrap().contains(&module), "{row}");
     g.refuse("node add", j!({ "type": "NeedsScipy" }));
+
+    // The package comes, as an install puts it: the same library reads the environment again.
+    let venv = std::path::Path::new(&py.py).parent().and_then(|bin| bin.parent()).expect("the interpreter's environment");
+    let site = goofi_supervisor::layout::site_packages(venv).expect("its site-packages");
+    let (code, dist) = (site.join(format!("{module}.py")), site.join(format!("{module}-1.0.dist-info")));
+    std::fs::write(&code, "").unwrap();
+    std::fs::create_dir(&dist).unwrap();
+    let loads = library.read_one(&path).expect("the file names a node type").read.map(drop);
+    std::fs::remove_file(&code).unwrap();
+    std::fs::remove_dir(&dist).unwrap();
+    loads.expect("a node whose package came loads at the next read");
 }
 
 #[test]

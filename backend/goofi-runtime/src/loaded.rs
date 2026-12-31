@@ -25,8 +25,8 @@ impl Loaded {
         Ok(Loaded { vtable: image.vtable::<VTable>("goofi_host_node")? })
     }
 
-    /// A fresh instance of the type `manifest` declares, in this process: an array crosses to
-    /// it and back as the memory it lies in.
+    /// A fresh instance of the type `manifest` declares, in this process: a frame crosses to
+    /// it and back as itself.
     pub fn instantiate(&self, manifest: &'static NodeManifest) -> Box<dyn Node> {
         Box::new(CodecNode::new(self.raw(Arc::new(Local::default())), in_slots(manifest)))
     }
@@ -152,7 +152,7 @@ impl<C: Call> Node for CodecNode<C> {
         self.seed(ctx.now, p)?;
         let present = present(self.in_slots.iter().copied(), inp);
         let carrier = self.call.carrier();
-        let request = goofi_codec::rpc::encode_request(&present, &*carrier).map_err(|e| NodeError(e.to_string()))?;
+        let request = goofi_codec::rpc::encode_request(&present, &*carrier).inspect_err(|_| carrier.done()).map_err(|e| NodeError(e.to_string()))?;
         match self.call(ctx.now, &request.iter().map(|r| &**r).collect::<Vec<_>>()) {
             Ok(Response::Process(result)) => apply(result, inp, out, ctx),
             other => Self::done(other),

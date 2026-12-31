@@ -99,7 +99,7 @@ fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool
     loop {
         // DETACHED: holding the GIL over the wait would starve a node's own Python threads, and
         // a receiver thread started in `setup()` is this tier's canonical shape.
-        let Some((seq, call)) = py.detach(|| served.wait(None))? else { continue };
+        let (seq, call) = py.detach(|| served.wait())?;
         let (now, request) = split_call(call.bytes())?;
         // Every frame of the request is gone by the answer, but what the node kept.
         let resp = handle(now, &call, call.bytes().len() - request.len()).map_err(|e| format!("node process: {e}"))?;

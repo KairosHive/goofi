@@ -179,7 +179,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   one decision of how: a short one in the message, a long one as its place in a segment of the
   sender's `Pool`. A process reuses a segment nobody holds and lets an idle one go. The session's
   process holds what it reads; a child holds nothing, and its input is its own to write. To a
-  Rust node of the same process the carrier is `Local`: an array crosses as the memory it lies in.
+  Rust node of the same process the carrier is `Local`: a frame of any kind crosses as itself.
 - `goofi_supervisor::timing` is the one time module: the patch clock (`Time`), and every way
   anything waits, paces or measures (`Event`, `Deadline`, `Pace`, `Grid`, `RateMeter`,
   `sleep_until`, `wait_readable`). Nothing else sleeps in a loop, sets a socket timeout, rounds a

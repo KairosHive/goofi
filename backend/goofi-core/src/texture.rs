@@ -50,10 +50,14 @@ impl Pixels {
         Ok(())
     }
 
-    /// The pixels as tight-packed 8-bit RGBA, row 0 the top: what a video encoder takes.
-    pub fn to_rgba8(&self) -> Vec<u8> {
+    /// The pixels as tight-packed 8-bit RGBA, row 0 the top: what a video encoder takes. Pixels
+    /// that are that already are read where they lie.
+    pub fn to_rgba8(&self) -> std::borrow::Cow<'_, [u8]> {
         let (channels, unit) = (self.format.channels(), self.format.bytes_per_channel());
         let row = self.width as usize * channels * unit;
+        if self.format == PixelFormat::Rgba8 && self.stride == row {
+            return (&self.bytes[..]).into();
+        }
         let mut rgba = Vec::with_capacity(self.width as usize * self.height as usize * 4);
         for line in self.bytes.chunks_exact(self.stride) {
             for pixel in line[..row].chunks_exact(channels * unit) {
@@ -69,22 +73,39 @@ impl Pixels {
                 }
             }
         }
-        rgba
+        rgba.into()
     }
+}
 
-    /// The pixels as the `[H, W, C]` array of values in 0..1 a reader of numbers takes, under `meta`.
-    pub fn to_array(&self, meta: crate::Meta) -> Result<crate::Data, String> {
-        let (channels, unit) = (self.format.channels(), self.format.bytes_per_channel());
-        let row = self.width as usize * channels * unit;
-        let mut buf = Vec::with_capacity(self.width as usize * self.height as usize * channels * 4);
-        for line in self.bytes.chunks_exact(self.stride) {
+impl Texture {
+    /// The pixels as the `[H, W, C]` array of values in 0..1 a reader of numbers takes, under
+    /// `meta`. Tight float pixels are that array already, and it shares them.
+    pub fn to_array(self: &std::sync::Arc<Texture>, meta: crate::Meta) -> Result<crate::Data, String> {
+        let p = self.pixels()?;
+        let (channels, unit) = (p.format.channels(), p.format.bytes_per_channel());
+        let row = p.width as usize * channels * unit;
+        let shape = vec![p.height as usize, p.width as usize, channels];
+        if unit == 4 && p.stride == row {
+            return crate::Data::array_shared(shape, self.clone(), 0..p.bytes.len(), meta);
+        }
+        let mut buf = Vec::with_capacity(p.width as usize * p.height as usize * channels * 4);
+        for line in p.bytes.chunks_exact(p.stride) {
             match unit {
                 1 => buf.extend(line[..row].iter().flat_map(|v| (f32::from(*v) / 255.0).to_le_bytes())),
                 _ => buf.extend_from_slice(&line[..row]),
             }
         }
-        let shape = vec![self.height as usize, self.width as usize, channels];
         crate::Data::array_f32(shape, buf, meta)
+    }
+}
+
+/// A pixel texture is the memory its pixels lie in.
+impl crate::Memory for Texture {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Texture::Pixels(p) => &p.bytes,
+            Texture::Shared(_) => &[],
+        }
     }
 }
 

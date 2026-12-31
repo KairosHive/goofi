@@ -146,7 +146,7 @@ fn serve(artifact: &Path) -> Result<(), String> {
     let mut served = Served::open_from_env()?;
     let mut raw = loaded.raw(served.pool().clone());
     loop {
-        let Some((seq, body)) = served.wait(None)? else { continue };
+        let (seq, body) = served.wait()?;
         let call = rpc::split_call(body.bytes());
         let reply = match &call {
             Ok((now, request)) => raw.call(*now, &[request]).unwrap_or_else(|e| rpc::encode_error_response(&e)),
