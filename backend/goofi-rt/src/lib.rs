@@ -149,6 +149,12 @@ pub mod tag {
     include!(concat!(env!("OUT_DIR"), "/tag.rs"));
 }
 
+/// How this build lays a frame out, for the program that opens it ([`goofi_core::LAYOUT`]).
+#[no_mangle]
+pub extern "C" fn goofi_rt_layout() -> u64 {
+    goofi_core::LAYOUT
+}
+
 /// The name of this build's tag symbol, for the build step that writes a node wrapper and for
 /// the loader that checks an object's tag.
 #[no_mangle]

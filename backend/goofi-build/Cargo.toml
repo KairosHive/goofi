@@ -8,6 +8,8 @@ license.workspace = true
 # exists.
 [dependencies]
 goofi-supervisor = { path = "../goofi-supervisor" }
+# The layout number of a frame: the runtime library is opened only where it has this program's.
+goofi-core = { path = "../goofi-core" }
 # A plug-in of another vendor (VST3) is a library the system loads; a node never is.
 libloading = "0.8"
 sha2 = "0.10"

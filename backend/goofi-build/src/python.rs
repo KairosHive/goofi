@@ -58,6 +58,13 @@ pub fn query(py: &Path, code: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// What `env list` says of `env`: where it is, the variable that names the place, the
+/// interpreter it is made on, and whether it is there.
+pub fn describe(env: PythonEnv) -> serde_json::Value {
+    let path = layout::runtime().python(env);
+    serde_json::json!({ "name": env.name(), "path": path, "variable": env.variable(), "python": pin(env), "made": layout::venv_python(&path).is_some() })
+}
+
 /// The interpreter of `env` as it stands, or why there is none.
 pub fn interpreter(env: PythonEnv) -> Result<PathBuf, String> {
     let venv = layout::runtime().python(env);
@@ -106,8 +113,8 @@ pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
 }
 
 /// [`ensure`], and for the nodes the packages that the node bundles name: what a build of a
-/// checkout and `env create` make with nobody to ask. Answers the interpreter.
-pub fn create(env: PythonEnv) -> Result<PathBuf, String> {
+/// checkout and `env create` make with nobody to ask.
+pub fn create(env: PythonEnv) -> Result<(), String> {
     let py = ensure(env)?;
     let requirements = requirements(&layout::bundle_dirs());
     if env == PythonEnv::Nodes && !requirements.is_empty() {
@@ -115,7 +122,7 @@ pub fn create(env: PythonEnv) -> Result<PathBuf, String> {
         progress::report("Installing the node bundles' packages");
         install_packages(&py, &requirements)?;
     }
-    Ok(py)
+    Ok(())
 }
 
 /// Bring `packages` of `env` to the newest version their requirements allow, or with none
@@ -167,6 +174,9 @@ pub fn wipe(env: PythonEnv) -> Result<(), String> {
 /// Install `packages` into `env`, each as `uv pip install` spells one; with `upgrade`, to the
 /// newest version its requirement allows.
 pub fn install(env: PythonEnv, packages: &[String], upgrade: bool) -> Result<(), String> {
+    if packages.is_empty() {
+        return Err("name at least one package".into());
+    }
     let mut cmd = uv(["pip", "install", "--python"]);
     cmd.arg(interpreter(env)?).args(upgrade.then_some("--upgrade")).args(packages);
     run(&mut cmd, &format!("install {} into {}", packages.join(", "), env.name()))

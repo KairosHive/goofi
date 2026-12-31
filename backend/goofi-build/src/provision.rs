@@ -78,7 +78,7 @@ fn environments() -> Result<(), String> {
     progress::report("Checking uv");
     require_uv()?;
     progress::report("Checking goofi's Python environments");
-    PythonEnv::ALL.into_iter().try_for_each(|env| python::create(env).map(drop))
+    PythonEnv::ALL.into_iter().try_for_each(python::create)
 }
 
 fn require_uv() -> Result<(), String> {

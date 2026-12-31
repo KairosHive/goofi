@@ -632,6 +632,23 @@ pub struct DataInner {
 #[derive(Clone, Debug)]
 pub struct Data(Arc<DataInner>);
 
+/// How this build lays out what crosses to a native node as a Rust value: the size and the
+/// alignment of each type a frame is made of, folded into one number. The program and the
+/// runtime library are two builds of this crate, and a node is loaded only where both have the
+/// same number. Equal numbers do not prove an equal order inside another crate's type.
+pub const LAYOUT: u64 = {
+    macro_rules! laid {
+        ($($of:ty),*) => { [$(size_of::<$of>(), align_of::<$of>()),*] };
+    }
+    let laid = laid!(DataInner, Value, ArrayStore, Meta, MetaValue, Axis, Coord, texture::Texture, IndexMap<String, Data>, Local);
+    let (mut folded, mut at) = (0xcbf2_9ce4_8422_2325_u64, 0);
+    while at < laid.len() {
+        folded = (folded ^ laid[at] as u64).wrapping_mul(0x0100_0000_01b3);
+        at += 1;
+    }
+    folded
+};
+
 /// Equal by VALUE, the stamps aside: what a variable asks when a write arrives.
 impl PartialEq for Data {
     fn eq(&self, other: &Data) -> bool {

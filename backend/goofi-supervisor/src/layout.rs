@@ -243,8 +243,9 @@ impl PythonEnv {
         }
     }
 
-    pub fn named(name: &str) -> Option<PythonEnv> {
-        PythonEnv::ALL.into_iter().find(|env| env.name() == name)
+    pub fn named(name: &str) -> Result<PythonEnv, String> {
+        let none = || format!("no environment `{name}`: there is {}", PythonEnv::ALL.map(PythonEnv::name).join(" and "));
+        PythonEnv::ALL.into_iter().find(|env| env.name() == name).ok_or_else(none)
     }
 
     /// The variable that names where the environment is: the user's choice, else what a launch

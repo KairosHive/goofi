@@ -489,6 +489,13 @@ fn opened_runtime(tag: &str) -> Result<&'static objload::Runtime, String> {
     let library = library_path(&shipped(), tag);
     used(&library);
     let rt = objload::Runtime::open(&[library]).map_err(|e| format!("the runtime library: {e}"))?;
+    // A frame crosses to a node as a Rust value, so the library must lay it out as this program does.
+    // SAFETY: `goofi_rt_layout` is `extern "C" fn() -> u64`.
+    let (ours, theirs) = (goofi_core::LAYOUT, rt.symbol("goofi_rt_layout").map(|f| unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> u64>(f)() }));
+    if theirs != Some(ours) {
+        let theirs = theirs.map_or("none".to_string(), |number| format!("{number:x}"));
+        return Err(format!("the runtime library lays a frame out in another way than this goofi (its number is {theirs}, and {ours:x} here): the two builds differ in a flag or a feature of a crate that a frame is made of"));
+    }
     Ok(RUNTIME.get_or_init(|| rt))
 }
 
