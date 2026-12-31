@@ -42,9 +42,9 @@ The audio node contract is `sdk/README.md` and the code.
 - **Two heavy plugins at 128 frames exceed the period on a power-limited laptop.** 2026-10-15:
   under a build beside a browser the i9-13900HX held every core at ~2 GHz and Vital cost 1657 and
   858 µs per 64-frame block (750 and 400 µs on the quiet machine), 100% late on P-cores at `RR` 80.
-  Seating cannot buy back a halved clock; the patch's answer is `audio.buffer_size` 256. Open:
-  whether `late` should raise a status the UI shows, with the per-node costs `session status`
-  already carries.
+  Seating cannot buy back a halved clock; the patch's answer is `audio.buffer_size` 256. A node
+  that takes more than a block wears `slow`. Open: whether `late` should raise a status the UI
+  shows when no one node does.
 - **`MidiIn` reads notes, bend and the sustain pedal** (`nodes/midi_in.rs`). Other CCs and
   aftertouch are absent, and a note-on for a held note moves its voice's velocity, not its
   envelope. A note lands at block start, up to 1.3 ms late; sample-accurate placement needs the

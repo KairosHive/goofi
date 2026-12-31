@@ -1391,7 +1391,7 @@ pub(crate) fn param_state_update(g: &Graph, peer: Uid, refreshed: &[(&str, &str)
     }))
 }
 
-/// A node's stage, error, limit and runtime, pushed at once: the status sweep sends the same event later.
+/// A node's stage, error, warning and runtime, pushed at once: the status sweep sends the same event later.
 pub(crate) fn node_stage(g: &Graph, uid: Uid) -> Event {
     let mut stage = schemas::runtime_json(g, uid);
     stage["node"] = json!(uid.to_hex());

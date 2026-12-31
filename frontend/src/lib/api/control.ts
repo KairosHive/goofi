@@ -47,9 +47,9 @@ export interface ScanDiff {
 	removed: string[];
 }
 
+export type NodeWarning = 'limited' | 'slow';
 /** What a node measures of its runs: its rate on its own pace, or, for a node the graphics tick
  * runs, the fraction of the frame period its pass took. */
-export type NodeWarning = 'limited' | 'slow';
 export type NodeStats = { updates_per_second: number } | { frame_share: number };
 
 export interface NodeInstanceInfo

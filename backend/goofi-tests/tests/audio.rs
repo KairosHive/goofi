@@ -355,12 +355,12 @@ fn a_patch_sounds_under_the_external_clock() {
         graph.warning(trap)
     };
     cost(&g, Some(std::time::Duration::from_secs(1)));
-    g.until("the slow node to wear the warning", |g| (warning(g, true) == Some("slow")).then_some(()));
-    assert!(state(&g, trap).contains("warning: slow"), "and to say so: {}", state(&g, trap));
+    let slow = Some(goofi_graph::Warning::Slow);
+    g.until("the slow node to wear the warning and say so", |g| (warning(g, true) == slow && state(g, trap).contains("warning: slow")).then_some(()));
     sounds(&g, "the slow node to sound on", |x| (level(x) - 0.75).abs() < 0.01);
     assert!(g.error(trap).is_none(), "a slow node has no fault");
     g.until("the warning to end on a clock that stands", |g| warning(g, false).is_none().then_some(()));
-    g.until("the warning again when the blocks run", |g| (warning(g, true) == Some("slow")).then_some(()));
+    g.until("the warning again when the blocks run", |g| (warning(g, true) == slow).then_some(()));
     cost(&g, None);
     g.until("the warning to end when the blocks fit again", |g| warning(g, true).is_none().then_some(()));
 

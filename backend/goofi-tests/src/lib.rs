@@ -557,7 +557,7 @@ impl Goofi {
     pub fn limited(&self, node: Uid) -> bool {
         let mut g = self.state.graph();
         g.drain_status();
-        g.warning(node) == Some("limited")
+        g.warning(node) == Some(goofi_graph::Warning::Limited)
     }
 
     /// A node's standing error, if it has one.
