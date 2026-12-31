@@ -912,8 +912,9 @@ impl AudioEngine {
         // A moved buffer size is a new open of the same name.
         let open = self.device.as_ref().is_some_and(|d| d.name == name && d.buffer == buffer);
         if !open && !self.opening.as_ref().is_some_and(|o| o.name == name && o.buffer == buffer) {
-            let previous = self.close().filter(|previous| previous != name);
-            self.open(name, previous);
+            // The device to go back to plays, or an open in flight was to bring or leave it.
+            let previous = self.close().or_else(|| self.opening.take().map(|o| o.previous.unwrap_or(o.name)));
+            self.open(name, previous.filter(|previous| previous != name));
         }
         None
     }
@@ -970,7 +971,8 @@ impl AudioEngine {
                 self.device = Some(clock);
             }
             Err(error) => {
-                self.refused = Some((name, buffer, error));
+                // The refusal of the name the patch asks for stands, not the one of the way back.
+                self.refused.get_or_insert((name, buffer, error));
                 if let Some(previous) = previous {
                     self.open(&previous, None);
                 }
@@ -1246,6 +1248,7 @@ impl Engine for AudioEngine {
             self.free.push(inst.idx);
             self.disabled.remove(&uid);
             self.failing.remove(&uid);
+            self.planned.retain(|(u, _)| *u != uid);
             self.faults.forget(uid);
             self.dirty = true;
         }

@@ -204,6 +204,18 @@ fn shaders_render_on_the_gpu() {
     g.link(c, "out", torn, "a");
     let left = g.until("the loop's fault to end", |g| Some(g.error(torn)).filter(|why| !why.as_deref().is_some_and(|why| why.contains("its own output"))));
     assert!(left.as_deref().is_some_and(|why| why.contains("[2, 2, 2, 2]")), "the frame that is no picture is the fault still: {left:?}");
+    // The engine's fault keeps its age while the fault under it ends, and that end is kept too.
+    g.link(torn, "out", torn, "a");
+    g.until("the node wired to itself to say so again", |g| g.error(torn).filter(|why| why.contains("its own output")));
+    let named = std::time::Instant::now();
+    g.link(img, "out", torn, "b");
+    let stands = |g: &Goofi| {
+        let since = named.elapsed();
+        g.graph().error_age(torn).is_some_and(|age| age >= since)
+    };
+    assert!(g.stays(stands), "a fault that ends under the engine's does not start its age again");
+    g.link(c, "out", torn, "a");
+    g.until("the node with no fault left", |g| g.error(torn).is_none().then_some(()));
 
     // Step: a node nobody reads renders nothing, which is what makes an idle patch free.
     let stages = |g: &Goofi| g.call("session status", j!({}))["graphics"]["stages"].as_u64().unwrap();

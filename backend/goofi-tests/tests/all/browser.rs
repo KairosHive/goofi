@@ -498,4 +498,10 @@ async fn the_browser_device_is_heard_in_every_browser_as_pcm_and_as_opus() {
         let audio = g.call("session status", j!({}))["audio"].clone();
         (audio["device"] == "browser" && audio["period"] == 512).then_some(())
     });
+    // A name that moves while an open is in flight keeps the device to go back to.
+    g.set_param(out, "audio", "device", "no card one");
+    g.set_param(out, "audio", "device", "no card two");
+    g.until("the clock back on the browser device after two names", |g| {
+        (g.error(out).is_some_and(|e| e.contains("no card two")) && device(g) == j!("browser")).then_some(())
+    });
 }

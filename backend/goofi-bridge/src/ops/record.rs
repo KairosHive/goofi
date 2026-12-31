@@ -182,7 +182,7 @@ pub(crate) fn stop(state: &AppState) -> Result<Option<std::path::PathBuf>, Strin
     let stopped = state.recorder.stop();
     if !matches!(stopped, Ok(None)) {
         let mut ended = record_state(state);
-        ended["error"] = stopped.as_ref().err().map_or(Value::Null, |e| json!(format!("the recording could not be finalized: {e}")));
+        ended["error"] = stopped.as_ref().err().map_or(Value::Null, |e| json!(format!("the recording stopped with an error: {e}")));
         state.events.send(Event::RecordChanged(ended));
     }
     stopped

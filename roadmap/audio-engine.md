@@ -13,10 +13,10 @@ The audio node contract is `sdk/README.md` and the code.
   choosing the worker scheduling and buffer policy. Remove the `audio_thread_priority` git patch
   (`dav0dea`, `goofi-direct-first`, `Cargo.toml [patch.crates-io]`) when upstream provides
   direct-first Linux promotion.
-- **A device switch, a rate change and a stream loss run only under `Clock::Internal`**, which only
-  `goofi-cli` constructs for audio; every test boots audio under `Clock::External`. A rate change and a stream loss
-  (`DeviceNotAvailable` in the error callback) are unexercised. Windows and macOS callbacks are
-  unmeasured, as is RT priority against the control thread's graph lock under a knob drag.
+- **A rate change and a stream loss run only under `Clock::Internal`** and on a card, which no
+  test opens. Both (`DeviceNotAvailable` in the error callback) are unexercised. Windows and macOS
+  callbacks are unmeasured, as is RT priority against the control thread's graph lock under a knob
+  drag.
 - **A machine with no output device** faults every `AudioOut` and renders nothing. A real-time
   self-clock for a device-less machine is open; the graphics ticker thread under `Clock::Internal`
   (`goofi-graphics/src/lib.rs`) is the precedent.

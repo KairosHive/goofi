@@ -182,9 +182,9 @@ impl Shared {
 
 /// The faults the nodes of a scheduled engine wear, and what the graph is owed of them. The engine
 /// states the WHOLE set of its own faults each settle, each with when it began. A half's fault for
-/// its node passes here too. The graph hears one after the other, so neither source clears the
-/// other's: the engine's is said again over each word of the half, and the half's again when the
-/// engine's ends.
+/// its node passes here too, so neither source clears the other's. The engine's fault stands over
+/// the half's, which shows again when the engine's ends. A setup error is the one word of a half
+/// that the graph keeps beside the engine's fault, so it and its end pass.
 #[derive(Default)]
 pub struct Faults {
     engine: IndexMap<Uid, (Fault, f64)>,
@@ -221,11 +221,18 @@ impl Faults {
         self.owed.drain(..).for_each(|(uid, status)| apply(uid, status));
         shared.drain(current, &mut |uid, status| {
             let Status::Fault { fault } = &status else { return apply(uid, status) };
-            self.half.remove(&uid);
-            self.half.extend(fault.clone().map(|fault| (uid, fault)));
-            apply(uid, status);
-            if let Some((fault, since)) = self.engine.get(&uid) {
-                apply(uid, Status::Fault { fault: Some(fault.clone().at(*since)) });
+            let setup = |fault: &Option<NodeFault>| matches!(fault, Some(NodeFault::Setup { .. }));
+            let was = match fault {
+                Some(fault) => self.half.insert(uid, fault.clone()),
+                None => self.half.remove(&uid),
+            };
+            match self.engine.get(&uid) {
+                Some((engine, since)) if setup(&was) && !setup(fault) => {
+                    apply(uid, Status::Fault { fault: None });
+                    apply(uid, Status::Fault { fault: Some(engine.clone().at(*since)) });
+                }
+                Some(_) if !setup(fault) => {}
+                _ => apply(uid, status),
             }
         });
     }
