@@ -351,7 +351,8 @@ impl AudioHalf {
     }
 
     /// The file, from settled state: a moved name opens, a moved `position` or a `reset` skips, and
-    /// the ring is kept a second ahead. A name that will not open stands as an error until it moves.
+    /// the ring is kept an eighth of a second ahead. A name that will not open stands as an error
+    /// until it moves.
     fn playback(&mut self, cx: &Cx<'_>) -> (Option<String>, bool) {
         let rate = self.birth.audio.rate();
         let named = text(cx.consts, audio_playback::P::FILE);

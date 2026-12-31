@@ -122,7 +122,6 @@ pub fn ensure(sdk: &Sdk, source: &Path, base: &Path) -> Result<PathBuf, String> 
 }
 
 fn build(sdk: &Sdk, source: &Path, base: &Path, key: &str, artifact: &Path) -> Result<PathBuf, String> {
-    let mut cmd = layout::command(Tool::Cargo);
     static BUILDING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = BUILDING.lock();
     if artifact.is_file() {
@@ -134,6 +133,7 @@ fn build(sdk: &Sdk, source: &Path, base: &Path, key: &str, artifact: &Path) -> R
     // target, so a build never reads back what a concurrent process placed there.
     let crate_name = format!("goofi_node_{}_{}", stem_of(source).to_lowercase(), &key[..12]);
     generate(sdk, source, &sdk_root(base), &crate_dir, &crate_name)?;
+    let mut cmd = layout::command(Tool::Cargo);
     cmd.args(["build", "--release", "--message-format", "short", "--color", "never"]).current_dir(&crate_dir);
     // A nested cargo must not inherit the outer build's own knobs — `OUT_DIR`, encoded rustflags,
     // a target triple — only the jobserver, the home, and the machine's own fetch settings.
