@@ -159,6 +159,7 @@ works on the CPU where it does not:
 - The memory behind an input holds that picture for one `process` call. Copy the tensor to keep
   it for a later call.
 - `process` that returns `None` keeps the last picture. A raise is the node's error, and the
-  last picture stays.
+  last picture stays. After five raises in a row the tick calls the node one time each second,
+  until a call returns.
 - The node runs in a child process of the subprocess interpreter. Load a model in `setup`: the
   tick passes the stage by until `setup` is done.

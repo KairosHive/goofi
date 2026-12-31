@@ -342,6 +342,7 @@ fn a_patch_sounds_under_the_external_clock() {
     // Step: a block over its budget still sounds; block after block over it, the node is held the
     // same way, silent, until a block fits again.
     let cost = |g: &Goofi, cost: Option<std::time::Duration>| assert!(goofi_bridge::audio_engine(&mut g.graph()).state_cost(trap, cost));
+    let settled = g.graph().revision();
     cost(&g, Some(std::time::Duration::from_secs(1)));
     g.until("the overrun to be named", |g| {
         drive(g, TENTH);
@@ -351,6 +352,7 @@ fn a_patch_sounds_under_the_external_clock() {
     cost(&g, None);
     sounds(&g, "the node that fits again to rejoin", |x| (level(x) - 0.75).abs() < 0.01);
     g.until("the overrun to clear", |g| (!state(g, trap).contains("overran") && !g.limited(trap)).then_some(()));
+    assert_eq!(g.graph().revision(), settled, "what a run did wrong, and its end, ask for no settle");
 
     // Step: what a node keeps beyond its params rides its blob in the workspace — past a
     // restart, into an archive and back over the live patch, and through a delete and its undo.

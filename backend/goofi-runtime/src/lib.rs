@@ -180,12 +180,14 @@ impl Shared {
     }
 }
 
-/// The one fault a node of a scheduled engine wears, and what the graph is owed of it. The engine
-/// states the WHOLE set of its own faults each settle. A half's fault for its node passes here
-/// too: the engine's stands over it, and the half's shows again when the engine's ends.
+/// The faults the nodes of a scheduled engine wear, and what the graph is owed of them. The engine
+/// states the WHOLE set of its own faults each settle, each with when it began. A half's fault for
+/// its node passes here too. The graph hears one after the other, so neither source clears the
+/// other's: the engine's is said again over each word of the half, and the half's again when the
+/// engine's ends.
 #[derive(Default)]
 pub struct Faults {
-    engine: IndexMap<Uid, Fault>,
+    engine: IndexMap<Uid, (Fault, f64)>,
     half: HashMap<Uid, NodeFault>,
     owed: Vec<(Uid, Status)>,
 }
@@ -193,12 +195,16 @@ pub struct Faults {
 impl Faults {
     /// Whether the graph is owed a drain.
     pub fn settle(&mut self, now: impl IntoIterator<Item = (Uid, Fault)>, since: f64) -> bool {
-        let now: IndexMap<Uid, Fault> = now.into_iter().collect();
-        self.owed.extend(self.engine.keys().filter(|u| !now.contains_key(*u)).map(|u| (*u, Status::Fault { fault: self.half.get(u).cloned() })));
-        for (uid, fault) in &now {
-            if self.engine.get(uid) != Some(fault) {
-                self.owed.push((*uid, Status::Fault { fault: Some(fault.clone().at(since)) }));
+        let mut now: IndexMap<Uid, (Fault, f64)> = now.into_iter().map(|(uid, fault)| (uid, (fault, since))).collect();
+        for (uid, (fault, began)) in &mut now {
+            match self.engine.get(uid) {
+                Some((was, at)) if was == fault => *began = *at,
+                _ => self.owed.push((*uid, Status::Fault { fault: Some(fault.clone().at(since)) })),
             }
+        }
+        for uid in self.engine.keys().filter(|uid| !now.contains_key(*uid)) {
+            self.owed.push((*uid, Status::Fault { fault: None }));
+            self.owed.extend(self.half.get(uid).map(|fault| (*uid, Status::Fault { fault: Some(fault.clone()) })));
         }
         self.engine = now;
         !self.owed.is_empty()
@@ -214,14 +220,13 @@ impl Faults {
     pub fn drain(&mut self, shared: &Shared, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
         self.owed.drain(..).for_each(|(uid, status)| apply(uid, status));
         shared.drain(current, &mut |uid, status| {
-            if let Status::Fault { fault } = &status {
-                self.half.remove(&uid);
-                self.half.extend(fault.clone().map(|fault| (uid, fault)));
-                if self.engine.contains_key(&uid) {
-                    return;
-                }
-            }
+            let Status::Fault { fault } = &status else { return apply(uid, status) };
+            self.half.remove(&uid);
+            self.half.extend(fault.clone().map(|fault| (uid, fault)));
             apply(uid, status);
+            if let Some((fault, since)) = self.engine.get(&uid) {
+                apply(uid, Status::Fault { fault: Some(fault.clone().at(*since)) });
+            }
         });
     }
 }

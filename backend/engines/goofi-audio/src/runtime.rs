@@ -54,7 +54,7 @@ pub struct Slot {
     pub strikes: Strikes,
     /// The block of the last `process`.
     pub ran: u64,
-    /// What the watchdog takes one `process` to cost in place of the wall time it took, when stated.
+    /// What the budget takes one `process` to cost in place of the wall time it took, when stated.
     pub cost: Option<Duration>,
     /// What every `process` so far cost, read off the control thread for `session status`.
     pub spent: Arc<Spent>,

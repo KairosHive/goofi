@@ -392,4 +392,13 @@ fn a_python_node_runs_on_the_graphics_tick() {
     // The first run that succeeds ends the limit and the error together.
     g.set_param(fed, "look", "fail", false);
     ticked(&g, "a run that succeeds to lift the limit", |g| (!g.limited(fed) && g.error(fed).is_none()).then_some(()));
+
+    // Step: a setup that failed and then ran is gone from a node that the engine faults: what the
+    // node says is the engine's fault, not the error that ended.
+    let born = g.call("node add", j!({ "type": "graphics:TextureTick", "param": [{ "name": "look/unready", "value": true }] }));
+    let late = Uid::from_hex(born["uid"].as_str().unwrap()).unwrap();
+    ticked(&g, "the setup that failed", |g| g.error(late).filter(|why| why.contains("not ready")));
+    g.link(late, "out", late, "image");
+    g.set_param(late, "look", "unready", false);
+    ticked(&g, "the loop to be what the node says", |g| g.error(late).filter(|why| why.contains("its own output")));
 }

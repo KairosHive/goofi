@@ -526,6 +526,8 @@ pub struct AudioEngine {
     disabled: HashMap<Uid, String>,
     /// What the audio thread last said of each node whose `process` fails.
     failing: HashMap<Uid, goofi_runtime::Fault>,
+    /// What the last settle faulted, stated again when the audio thread's word moves.
+    planned: Vec<(Uid, goofi_runtime::Fault)>,
     faults: goofi_runtime::Faults,
     dirty: bool,
     last: Plan,
@@ -598,6 +600,7 @@ impl AudioEngine {
             sweep: false,
             disabled: HashMap::new(),
             failing: HashMap::new(),
+            planned: Vec::new(),
             opening: None,
             faults: goofi_runtime::Faults::default(),
             dirty: false,
@@ -751,8 +754,9 @@ impl AudioEngine {
     }
 
     /// What the audio thread handed back is dropped here, where dropping may take time — and what
-    /// a node's `process` did wrong is recorded, for the settle this asks for to report.
+    /// a node's `process` did wrong is stated, with no settle: the plan does not read it.
     fn discard_retired(&mut self) {
+        let mut moved = false;
         while let Ok(retired) = self.outbox.pop() {
             match retired {
                 Retired::Slot(slot) => {
@@ -771,7 +775,7 @@ impl AudioEngine {
                     let fault = fault.map(|(fault, limited)| {
                         let msg = match fault {
                             Fault::Panic(msg) => msg,
-                            Fault::Overrun => format!("process overran its budget {} blocks in a row", goofi_core::node::STRIKES),
+                            Fault::Overrun => "process overran its budget".to_string(),
                             Fault::NotANumber => "process put out a value that is not a number".to_string(),
                         };
                         if limited { goofi_runtime::Fault::Limited(msg) } else { goofi_runtime::Fault::Process(msg) }
@@ -781,10 +785,20 @@ impl AudioEngine {
                             Some(fault) => self.failing.insert(uid, fault),
                             None => self.failing.remove(&uid),
                         };
-                        self.dirty = true;
+                        moved = true;
                     }
                 }
             }
+        }
+        if moved {
+            self.state_faults();
+        }
+    }
+
+    /// State every fault: what a node's last run was, and over it what keeps a node out of the plan.
+    fn state_faults(&mut self) {
+        if self.faults.settle(self.failing.clone().into_iter().chain(self.planned.clone()), self.time.now()) {
+            self.shared.waker.ring(0);
         }
     }
 
@@ -890,16 +904,15 @@ impl AudioEngine {
         if let Some((.., error)) = &self.refused {
             return Some(error.clone());
         }
-        if self.device.as_ref().map(|d| d.name.as_str()) == wanted {
-            return None;
-        }
         let Some(name) = wanted else {
             self.close();
             self.opening = None;
             return None;
         };
-        if !self.opening.as_ref().is_some_and(|o| o.name == name && o.buffer == buffer) {
-            let previous = self.close();
+        // A moved buffer size is a new open of the same name.
+        let open = self.device.as_ref().is_some_and(|d| d.name == name && d.buffer == buffer);
+        if !open && !self.opening.as_ref().is_some_and(|o| o.name == name && o.buffer == buffer) {
+            let previous = self.close().filter(|previous| previous != name);
             self.open(name, previous);
         }
         None
@@ -1292,14 +1305,9 @@ impl Engine for AudioEngine {
             faults.extend(strays.map(|(uid, _)| (*uid, format!("the ASIO driver is `{held}`, and only one loads at a time"))));
         }
         if owns_devices(self.clock) {
-            // A moved buffer size is a new open of the same name: the clock closes so `follow`
-            // reopens it.
             let buffer = view.variables.get("audio.buffer_size").map_or(0.0, goofi_core::control::number_of);
             let buffer = if buffer.is_finite() && buffer >= 0.0 { buffer.round() as u32 } else { 0 };
             self.audio.buffer.store(buffer, Ordering::Relaxed);
-            if self.device.as_ref().is_some_and(|d| d.buffer != buffer) {
-                self.close();
-            }
             // While the platform is being asked what `default` is, it is not opened: the answer
             // rings a settle, and that one follows it.
             let asking = card.is_none() && clock.as_deref() == Some(DEFAULT_DEVICE);
@@ -1313,18 +1321,13 @@ impl Engine for AudioEngine {
         let out: HashSet<Uid> = self.disabled.keys().chain(self.live.iter().filter(|(_, i)| i.making.is_some()).map(|(u, _)| u)).copied().collect();
         let (plan, looped) = plan::compile(view, &self.live, &silent, &out);
         faults.extend(looped);
-        // What keeps a node out of the plan is said over what its last run was.
-        let faults = self.failing.clone().into_iter().chain(faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))));
-        let since = self.time.now();
-        let owed = self.faults.settle(faults, since);
+        self.planned = faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))).collect();
+        self.state_faults();
         self.fit_rings(&plan);
         if plan != self.last {
             let arena = vec![0.0; plan.arena_len];
             self.send(Msg::Plan { plan: plan.clone(), arena });
             self.last = plan;
-        }
-        if owed {
-            self.shared.waker.ring(0);
         }
     }
 
