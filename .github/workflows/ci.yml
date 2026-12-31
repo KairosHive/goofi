@@ -133,10 +133,6 @@ jobs:
         uses: ./.github/actions/setup
         with:
           targets: ${{ matrix.os != 'macos-latest' && '--bins --exclude goofi-tests' || '--lib --bins --example plugin_host --test all --test agent --test audio --test cli --test probe' }}
-      # TEMPORARY, for one run: what each way to a frame's bytes costs on this system.
-      - name: View cost
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: cargo run -p goofi-transport --example view_cost
       # The situations a platform can answer differently: processes and PTYs (children, agent),
       # paths (session), the node loader (nodes), dynamic libraries (plugins),
       # the Python child (python), the exchange (transport) and the audio host (audio). A filter
