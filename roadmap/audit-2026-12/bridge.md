@@ -1,6 +1,6 @@
 # Bridge: server, ops and surfaces
 
-113 findings: 53 defects, 29 structure, 23 consistency and UX, 8 tests and docs. Estimated net size change: +152 lines. The summary and the method are in [README.md](README.md).
+113 findings: 53 defects, 29 structure, 23 consistency and UX, 8 tests and docs. Estimated net size change: +152 lines.
 
 ## Defects
 

@@ -1,6 +1,6 @@
 # Frontend: panels, machine and timeline
 
-122 findings: 55 defects, 27 structure, 38 consistency and UX, 2 tests and docs. Estimated net size change: +76 lines. The summary and the method are in [README.md](README.md).
+122 findings: 55 defects, 27 structure, 38 consistency and UX, 2 tests and docs. Estimated net size change: +76 lines.
 
 ## Defects
 

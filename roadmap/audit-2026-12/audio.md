@@ -1,6 +1,6 @@
 # Audio engine
 
-65 findings: 41 defects, 17 structure, 5 consistency and UX, 2 tests and docs. Estimated net size change: +110 lines. The summary and the method are in [README.md](README.md).
+65 findings: 41 defects, 17 structure, 5 consistency and UX, 2 tests and docs. Estimated net size change: +110 lines.
 
 ## Defects
 

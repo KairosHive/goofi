@@ -1,6 +1,6 @@
 # Graph, document, machines and timeline
 
-107 findings: 51 defects, 39 structure, 13 consistency and UX, 4 tests and docs. Estimated net size change: -106 lines. The summary and the method are in [README.md](README.md).
+107 findings: 51 defects, 39 structure, 13 consistency and UX, 4 tests and docs. Estimated net size change: -106 lines.
 
 ## Defects
 

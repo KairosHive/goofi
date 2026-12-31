@@ -1,6 +1,6 @@
 # Rust situations and browser suite
 
-74 findings: 15 defects, 32 structure, 2 consistency and UX, 25 tests and docs. Estimated net size change: -1281 lines. The summary and the method are in [README.md](README.md).
+74 findings: 15 defects, 32 structure, 2 consistency and UX, 25 tests and docs. Estimated net size change: -1281 lines.
 
 ## Defects
 

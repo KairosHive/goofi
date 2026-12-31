@@ -1,6 +1,6 @@
 # Core data model, SDK, codec, transport, runtime and Python module
 
-82 findings: 39 defects, 27 structure, 11 consistency and UX, 5 tests and docs. Estimated net size change: -158 lines. The summary and the method are in [README.md](README.md).
+82 findings: 39 defects, 27 structure, 11 consistency and UX, 5 tests and docs. Estimated net size change: -158 lines.
 
 ## Defects
 

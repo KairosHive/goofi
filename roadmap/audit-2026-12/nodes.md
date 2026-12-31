@@ -1,6 +1,6 @@
 # Node bundles
 
-290 findings: 126 defects, 68 structure, 69 consistency and UX, 27 tests and docs. Estimated net size change: -4315 lines. The summary and the method are in [README.md](README.md).
+290 findings: 126 defects, 68 structure, 69 consistency and UX, 27 tests and docs. Estimated net size change: -4315 lines.
 
 ## Defects
 

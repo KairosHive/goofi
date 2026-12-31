@@ -1,6 +1,6 @@
 # Graphics engine and recorder
 
-41 findings: 19 defects, 16 structure, 6 consistency and UX, 0 tests and docs. Estimated net size change: +68 lines. The summary and the method are in [README.md](README.md).
+41 findings: 19 defects, 16 structure, 6 consistency and UX, 0 tests and docs. Estimated net size change: +68 lines.
 
 ## Defects
 

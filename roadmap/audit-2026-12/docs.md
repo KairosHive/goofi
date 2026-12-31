@@ -1,6 +1,6 @@
 # Docs, plugins, SDK and CI
 
-30 findings: 9 defects, 5 structure, 3 consistency and UX, 13 tests and docs. Estimated net size change: -10 lines. The summary and the method are in [README.md](README.md).
+30 findings: 9 defects, 5 structure, 3 consistency and UX, 13 tests and docs. Estimated net size change: -10 lines.
 
 ## Defects
 

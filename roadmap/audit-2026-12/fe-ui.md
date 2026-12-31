@@ -1,6 +1,6 @@
 # Frontend: UI primitives, shell and styles
 
-47 findings: 19 defects, 6 structure, 20 consistency and UX, 2 tests and docs. Estimated net size change: +10 lines. The summary and the method are in [README.md](README.md).
+47 findings: 19 defects, 6 structure, 20 consistency and UX, 2 tests and docs. Estimated net size change: +10 lines.
 
 ## Defects
 

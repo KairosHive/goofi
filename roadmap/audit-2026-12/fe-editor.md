@@ -1,6 +1,6 @@
 # Frontend: node editor and inspector
 
-81 findings: 30 defects, 27 structure, 22 consistency and UX, 2 tests and docs. Estimated net size change: -62 lines. The summary and the method are in [README.md](README.md).
+81 findings: 30 defects, 27 structure, 22 consistency and UX, 2 tests and docs. Estimated net size change: -62 lines.
 
 ## Defects
 

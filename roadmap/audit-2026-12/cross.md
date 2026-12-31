@@ -1,6 +1,6 @@
 # Cross-cutting: more than one area
 
-144 findings: 29 defects, 54 structure, 57 consistency and UX, 4 tests and docs. Estimated net size change: -1059 lines. The summary and the method are in [README.md](README.md).
+144 findings: 29 defects, 54 structure, 57 consistency and UX, 4 tests and docs. Estimated net size change: -1059 lines.
 
 ## Defects
 

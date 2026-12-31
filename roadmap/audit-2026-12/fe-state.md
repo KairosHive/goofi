@@ -1,6 +1,6 @@
 # Frontend: stores, replica, API and viewers
 
-75 findings: 33 defects, 18 structure, 21 consistency and UX, 3 tests and docs. Estimated net size change: -60 lines. The summary and the method are in [README.md](README.md).
+75 findings: 33 defects, 18 structure, 21 consistency and UX, 3 tests and docs. Estimated net size change: -60 lines.
 
 ## Defects
 

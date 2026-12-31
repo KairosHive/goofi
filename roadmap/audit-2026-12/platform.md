@@ -1,6 +1,6 @@
 # Supervisor, agent harness, init, CLI and window
 
-55 findings: 31 defects, 14 structure, 8 consistency and UX, 2 tests and docs. Estimated net size change: +57 lines. The summary and the method are in [README.md](README.md).
+55 findings: 31 defects, 14 structure, 8 consistency and UX, 2 tests and docs. Estimated net size change: +57 lines.
 
 ## Defects
 
