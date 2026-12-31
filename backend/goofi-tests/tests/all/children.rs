@@ -147,6 +147,7 @@ fn the_sweep_leaves_a_profile_that_a_build_holds() {
     let target = tempfile::tempdir().unwrap();
     let profile = target.path().join("debug");
     std::fs::create_dir_all(profile.join("deps")).unwrap();
+    std::fs::create_dir_all(target.path().join("doc")).unwrap();
     let old = std::fs::File::create(profile.join("deps").join("old.rlib")).unwrap();
     old.set_len(3).unwrap();
     old.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
@@ -157,4 +158,5 @@ fn the_sweep_leaves_a_profile_that_a_build_holds() {
     assert_eq!(goofi_init::sweep_target(target.path(), stale), (0, 0), "a build holds the profile");
     build.unlock().unwrap();
     assert_eq!(goofi_init::sweep_target(target.path(), stale), (1, 3), "no build holds it");
+    assert!(!target.path().join("doc").join(".cargo-lock").exists(), "a directory that is no profile gets no lock");
 }

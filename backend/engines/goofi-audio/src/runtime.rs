@@ -14,7 +14,7 @@ use crate::plan::{Plan, Source, Stage, SILENCE};
 
 /// Blocks of wall time one block's `process` is given. A node near ONE block is heavy, not broken:
 /// a plugin measured at 1.3-2.0ms against a 1.33ms block crossed the line on 127 of 57330 blocks
-/// and cost no underrun at all, so a budget with no margin ejects on the scheduler's noise.
+/// and cost no underrun at all, so a budget with no margin faults on the scheduler's noise.
 pub const BUDGET: u32 = 4;
 
 /// Publish one complete frame, or drop it if the ring is full: the header and the samples land

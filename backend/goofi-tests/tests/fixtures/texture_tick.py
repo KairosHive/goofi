@@ -1,3 +1,5 @@
+import time
+
 import goofi
 import numpy as np
 
@@ -11,7 +13,7 @@ class TextureTick(goofi.GraphicsNode):
 
     def process(self, image):
         if self.params.look.fail:
-            raise RuntimeError('asked to fail')
+            raise RuntimeError(f'asked to fail at {time.monotonic_ns()}')
         if image is None:
             return None
         gain = self.params.look.gain

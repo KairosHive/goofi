@@ -123,7 +123,6 @@ pub struct GraphicsEngine {
     faults: goofi_runtime::Faults,
     ui: Option<goofi_window::Ui>,
     windows: HashMap<Uid, Opened>,
-    pending: Vec<(Uid, Status)>,
     dirty: bool,
     /// What the render thread found a stage could not do, as it last said it; taken at settle,
     /// kept here, and settled as a fault like any other.
@@ -267,7 +266,6 @@ impl GraphicsEngine {
             faults: goofi_runtime::Faults::default(),
             ui: None,
             windows: HashMap::new(),
-            pending: Vec::new(),
             dirty: false,
             troubled: HashMap::new(),
             sizes: HashMap::new(),
@@ -517,7 +515,6 @@ impl Engine for GraphicsEngine {
             drop(inst);
             self.faults.forget(uid);
             self.troubled.remove(&uid);
-            self.pending.retain(|(u, _)| *u != uid);
             self.dirty = true;
         }
     }
@@ -559,15 +556,15 @@ impl Engine for GraphicsEngine {
         }
         faults.extend(self.troubled.iter().filter(|(u, _)| self.live.contains_key(u)).map(|(u, w)| (*u, w.clone())));
         let since = self.time.now();
-        self.pending.extend(self.faults.settle(faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))), since));
+        let owed = self.faults.settle(faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))), since);
         self.ask(runtime::Cmd::Plan(plan));
-        if !self.pending.is_empty() {
+        if owed {
             self.links.shared.waker.ring(0);
         }
     }
 
     fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) {
-        self.links.shared.drain(&mut self.pending, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply);
+        self.faults.drain(&self.links.shared, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply);
     }
 
     fn request(&mut self, uid: Uid, request: goofi_core::node::Request) {

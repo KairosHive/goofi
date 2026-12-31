@@ -527,7 +527,6 @@ pub struct AudioEngine {
     /// What the audio thread last said of each node whose `process` fails.
     failing: HashMap<Uid, goofi_runtime::Fault>,
     faults: goofi_runtime::Faults,
-    pending: Vec<(Uid, Status)>,
     dirty: bool,
     last: Plan,
 }
@@ -601,7 +600,6 @@ impl AudioEngine {
             failing: HashMap::new(),
             opening: None,
             faults: goofi_runtime::Faults::default(),
-            pending: Vec::new(),
             dirty: false,
             last: Plan::default(),
             hub,
@@ -649,7 +647,7 @@ impl AudioEngine {
     }
 
     /// Take each `process` of `uid`'s current occupant to cost `cost`, not the wall time it took, so
-    /// a test judges the watchdog without racing the scheduler; `None` measures again. Answers
+    /// a test judges the budget without racing the scheduler; `None` measures again. Answers
     /// whether the occupant was there to take it: a node reports ready just before its slot lands.
     pub fn state_cost(&mut self, uid: Uid, cost: Option<Duration>) -> bool {
         let Some(&Instance { idx, serial, .. }) = self.live.get(&uid) else { return false };
@@ -1236,7 +1234,6 @@ impl Engine for AudioEngine {
             self.disabled.remove(&uid);
             self.failing.remove(&uid);
             self.faults.forget(uid);
-            self.pending.retain(|(u, _)| *u != uid);
             self.dirty = true;
         }
     }
@@ -1316,16 +1313,17 @@ impl Engine for AudioEngine {
         let out: HashSet<Uid> = self.disabled.keys().chain(self.live.iter().filter(|(_, i)| i.making.is_some()).map(|(u, _)| u)).copied().collect();
         let (plan, looped) = plan::compile(view, &self.live, &silent, &out);
         faults.extend(looped);
-        let faults = faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))).chain(self.failing.clone());
+        // What keeps a node out of the plan is said over what its last run was.
+        let faults = self.failing.clone().into_iter().chain(faults.into_iter().map(|(uid, why)| (uid, goofi_runtime::Fault::Process(why))));
         let since = self.time.now();
-        self.pending.extend(self.faults.settle(faults, since));
+        let owed = self.faults.settle(faults, since);
         self.fit_rings(&plan);
         if plan != self.last {
             let arena = vec![0.0; plan.arena_len];
             self.send(Msg::Plan { plan: plan.clone(), arena });
             self.last = plan;
         }
-        if !self.pending.is_empty() {
+        if owed {
             self.shared.waker.ring(0);
         }
     }
@@ -1359,12 +1357,13 @@ impl Engine for AudioEngine {
         // A stream that died is closed here, and its name tried once more at the settle this asks for.
         if self.stats.dead.swap(false, Ordering::Acquire) {
             self.close();
+            self.refused = None;
             self.dirty = true;
         }
         if self.audio.retry.swap(false, Ordering::Acquire) && self.refused.take().is_some() {
             self.dirty = true;
         }
-        self.shared.drain(&mut self.pending, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply);
+        self.faults.drain(&self.shared, &|u, born| self.live.get(&u).is_some_and(|i| i.control.born() == born), apply);
     }
 
     /// A refresh runs on the node's own thread, never under the graph lock.

@@ -64,8 +64,8 @@ The audio node contract is `sdk/README.md` and the code.
   exists until a node needs one.
 - **Drift between two devices** for `AudioIn`, and between hosts in one patch (a WASAPI capture
   beside an ASIO output is allowed): measure before any correction is built.
-- **Watchdog tuning.** `OVERRUNS = 8` blocks over `BUDGET` (`runtime.rs`); a node that runs at
-  exactly the budget flaps in and out; `BUDGET` rests on one plugin measurement; `OVERRUNS` is untuned.
+- **Budget tuning.** A node that runs at exactly `BUDGET` (`runtime.rs`) is over it on some blocks
+  and not on others; `BUDGET` rests on one plugin measurement.
 - **The shipped set, the owner's to settle.** Builtins: `AudioIn`, `AudioOut`, `AudioPlayback`,
   `MidiIn`, plus VST3; `node-bundles/audio` adds `Osc`, `Noise`, `Env`, `Filter`, `BandFilter`,
   `BandFollow`, `FreqShift`, `Delay`, `Feedback`, `Reverb`, `Gain`, `Slew`, `Limiter`, `Mixdown`,

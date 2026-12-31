@@ -49,6 +49,9 @@ const COUNT: &str = "/* goofi\n{ \"doc\": \"counts a tenth a tick in a buffer of
 /// How far apart two pictures are in red, beside the red of each.
 const APART: &str = "/* goofi\n{ \"doc\": \"two pictures side by side\", \"inputs\": [{\"name\": \"a\", \"kind\": \"TEXTURE\"}, {\"name\": \"b\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let x = textureSample(a, samp, uv); let y = textureSample(b, samp, uv); return vec4f(abs(x.r - y.r), x.r, y.r, 1.0); }\n";
 
+/// A picture, beside an array it does not read.
+const TORN: &str = "/* goofi\n{ \"doc\": \"a picture beside an array\", \"inputs\": [{\"name\": \"a\", \"kind\": \"TEXTURE\"}, {\"name\": \"b\", \"kind\": \"ARRAY\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { return textureSample(a, samp, uv); }\n";
+
 const HALF: &str = "/* goofi\n{ \"doc\": \"half of the input\", \"inputs\": [{\"name\": \"input\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let c = textureSample(input, samp, uv); return vec4f(c.rgb * 0.5, c.a); }\n";
 
 const QUARTER: &str = "/* goofi\n{ \"doc\": \"a quarter of the input\", \"inputs\": [{\"name\": \"input\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let c = textureSample(input, samp, uv); return vec4f(c.rgb * 0.25, c.a); }\n";
@@ -113,12 +116,16 @@ fn shaders_render_on_the_gpu() {
     assert!(close(px(&frame, 0, 0), [0.0, 1.0, 0.5, 1.0]), "row 0 is the top: {:?}", px(&frame, 0, 0));
     assert!(close(px(&frame, 3, 3), [1.0, 0.0, 0.5, 1.0]), "and row 3 the bottom: {:?}", px(&frame, 3, 3));
 
-    // Step: a frame that is no picture is the node's fault, until one crosses again.
+    // Step: a frame that is no picture is the node's fault, until its wire goes or one crosses again.
     let deep = g.add_ready("signal:Constant");
     g.set_param(deep, "constant", "shape", "2,2,2,2");
     g.link(deep, "out", up, "input");
     let why = g.until("the frame that is no picture to be named", |g| g.error(up));
     assert!(why.contains("[2, 2, 2, 2]"), "the fault names the shape: {why}");
+    g.call("link remove", j!({ "from": ep(hex(deep), "out"), "to": ep(hex(up), "input") }));
+    g.until("the fault to end with its wire", |g| g.error(up).is_none().then_some(()));
+    g.link(deep, "out", up, "input");
+    g.until("the frame that is no picture to be named again", |g| g.error(up));
     g.link(img, "out", up, "input");
     g.until("the fault to end at a frame that crosses", |g| g.error(up).is_none().then_some(()));
 
@@ -183,6 +190,20 @@ fn shaders_render_on_the_gpu() {
     drawn(&g, half, "the last good file runs on", |d| close(px(d, 0, 0), [0.0625, 0.125, 0.25, 1.0]));
     std::fs::write(dir.join("Half.wgsl"), QUARTER).unwrap();
     g.call("library refresh", j!({}));
+
+    // Step: a node wears one fault. The engine's stands over the one its own thread found, and
+    // that one shows again when the engine's ends: neither clears the other.
+    std::fs::write(dir.join("Torn.wgsl"), TORN).unwrap();
+    g.call("library refresh", j!({}));
+    let torn = g.add_ready("graphics:Torn");
+    g.link(c, "out", torn, "a");
+    g.link(deep, "out", torn, "b");
+    g.until("the array that is no picture to be named", |g| g.error(torn).filter(|why| why.contains("[2, 2, 2, 2]")));
+    g.link(torn, "out", torn, "a");
+    g.until("the node wired to itself to say so", |g| g.error(torn).filter(|why| why.contains("its own output")));
+    g.link(c, "out", torn, "a");
+    let left = g.until("the loop's fault to end", |g| Some(g.error(torn)).filter(|why| !why.as_deref().is_some_and(|why| why.contains("its own output"))));
+    assert!(left.as_deref().is_some_and(|why| why.contains("[2, 2, 2, 2]")), "the frame that is no picture is the fault still: {left:?}");
 
     // Step: a node nobody reads renders nothing, which is what makes an idle patch free.
     let stages = |g: &Goofi| g.call("session status", j!({}))["graphics"]["stages"].as_u64().unwrap();
@@ -351,4 +372,24 @@ fn a_python_node_runs_on_the_graphics_tick() {
     let (source, fed) = (g.add_ready("signal:TexturePython"), g.add_ready("graphics:TextureTick"));
     g.link(source, "out", fed, "image");
     drawn(&g, fed, "a signal node's picture through the tick node", |d| shape(d) == vec![2, 3, 4] && close(px(d, 0, 0), [0.25, 0.5, 0.75, 0.5]));
+
+    // Step: a node that fails tick after tick is limited, and the tick calls it once a hold. Its
+    // error names when each run began; two runs with one between are a hold apart on any machine.
+    let _read = g.probe(fed, "out");
+    g.set_param(fed, "look", "fail", true);
+    ticked(&g, "the failing tick node to be limited", |g| g.limited(fed).then_some(()));
+    let mut runs: Vec<u64> = Vec::new();
+    ticked(&g, "three more runs of it", |g| {
+        let why = g.error(fed)?;
+        let at = why.split("fail at ").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        runs.extend((runs.last() != Some(&at)).then_some(at));
+        (runs.len() > 3).then_some(())
+    });
+    for run in runs.windows(3) {
+        let apart = std::time::Duration::from_nanos(run[2] - run[0]);
+        assert!(apart >= goofi_core::node::HOLD, "the tick ran a limited node again after {apart:?}");
+    }
+    // The first run that succeeds ends the limit and the error together.
+    g.set_param(fed, "look", "fail", false);
+    ticked(&g, "a run that succeeds to lift the limit", |g| (!g.limited(fed) && g.error(fed).is_none()).then_some(()));
 }

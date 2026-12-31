@@ -67,7 +67,7 @@ pub const fn slot(name: &'static str, kind: SlotType) -> SlotDecl {
 }
 
 static IN_ARRAY: &[SlotDecl] = &[slot("input", SlotType::Array)];
-static IN_REQUIRED: &[SlotDecl] = &[SlotDecl { required: true, ..slot("input", SlotType::Array) }];
+pub static IN_REQUIRED: &[SlotDecl] = &[SlotDecl { required: true, ..slot("input", SlotType::Array) }];
 pub static OUT_ARRAY: &[OutputDecl] = &[OutputDecl { name: "out", kind: SlotType::Array }];
 static NO_PARAMS: &[ParamDecl] = &[];
 static IN_BUS: &[SlotDecl] = &[slot("a", SlotType::Array), slot("b", SlotType::Array), slot("c", SlotType::Array)];

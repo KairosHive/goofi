@@ -4252,20 +4252,19 @@ fn apply_status_to(
             // lifts its spinner off the echo. A node with no hook for the param answers `None`.
             refreshed.push((uid, key));
         }
-        Status::Fault { fault } => match fault {
-            // A clean run clears Setup/Process/Boot together and never touches a binding
-            // error, which only that binding evaluating successfully clears.
-            None => {
-                health.setup_error = None;
-                health.last_error = None;
-                health.limited = false;
+        Status::Fault { fault } => {
+            health.limited = matches!(fault, Some(goofi_core::node::NodeFault::Limited { .. }));
+            match fault {
+                // A clean run clears Setup/Process/Boot together and never touches a binding
+                // error, which only that binding evaluating successfully clears.
+                None => {
+                    health.setup_error = None;
+                    health.last_error = None;
+                }
+                Some(goofi_core::node::NodeFault::Setup { msg, .. }) => health.setup_error = Some(msg),
+                Some(fault) => health.last_error = Some(fault.msg().to_owned()),
             }
-            Some(goofi_core::node::NodeFault::Setup { msg, .. }) => health.setup_error = Some(msg),
-            Some(fault) => {
-                health.limited = matches!(fault, goofi_core::node::NodeFault::Limited { .. });
-                health.last_error = Some(fault.msg().to_owned());
-            }
-        },
+        }
         // One record for what the instance reported, bound param or not. On the binding it would
         // outlive the instance, since a reborn node has nothing to announce clearing.
         Status::BindingErrors { errors } => {

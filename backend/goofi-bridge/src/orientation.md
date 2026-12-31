@@ -31,7 +31,8 @@ batch; the NPY pipe and `--json` are the shell's alone.
 
 `goofi nodes inspect` draws one scope as mermaid: no argument is the root, a sub-patch narrows.
 `goofi session status` lists every standing error with its age (0.2 s may clear itself, 30 s will
-not) and says where the patch is saved. `goofi node state <node>` is the cheap peek: params,
+not; `limited` is a node held to one run a second after five failed runs in a row) and says where
+the patch is saved. `goofi node state <node>` is the cheap peek: params,
 whether each output emits, the error; `--no-params`/`--no-error` drop a section, `--slot` narrows
 to one output. `nothing emitted yet` in place of a rate is the first thing to look for.
 `goofi node snapshot <node>/<slot>` answers an ARRAY's latest frame as shape and range (silence vs

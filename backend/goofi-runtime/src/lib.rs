@@ -169,40 +169,60 @@ impl Shared {
         self.waker.ring(0);
     }
 
-    /// Hand the engine's own `pending`, then what the halves said, to `apply`, and answer how many.
-    /// ONE lock over the reports, so nothing lands between a read and a clear. Only the halves
-    /// `current` still names count: a halted half can speak once more, after its uid was reborn,
-    /// and that is the corpse's.
-    pub fn drain(&self, pending: &mut Vec<(Uid, Status)>, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
-        let mut all = std::mem::take(pending);
-        all.extend(self.reports.lock().drain(..).filter(|(uid, born, _)| current(*uid, *born)).map(|(uid, _, status)| (uid, status)));
-        for (uid, status) in all {
+    /// Hand what the halves said to `apply`. ONE lock over the reports, so nothing lands between a
+    /// read and a clear. Only the halves `current` still names count: a halted half can speak once
+    /// more, after its uid was reborn, and that is the corpse's.
+    pub fn drain(&self, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
+        let said: Vec<_> = self.reports.lock().drain(..).filter(|(uid, born, _)| current(*uid, *born)).collect();
+        for (uid, _, status) in said {
             apply(uid, status);
         }
     }
 }
 
-/// What a scheduled engine's nodes are faulted with, and the deltas a settle owes the graph. The
-/// engine states the WHOLE current set each settle; this answers only what moved.
+/// The one fault a node of a scheduled engine wears, and what the graph is owed of it. The engine
+/// states the WHOLE set of its own faults each settle. A half's fault for its node passes here
+/// too: the engine's stands over it, and the half's shows again when the engine's ends.
 #[derive(Default)]
-pub struct Faults(IndexMap<Uid, Fault>);
+pub struct Faults {
+    engine: IndexMap<Uid, Fault>,
+    half: HashMap<Uid, NodeFault>,
+    owed: Vec<(Uid, Status)>,
+}
 
 impl Faults {
-    pub fn settle(&mut self, now: impl IntoIterator<Item = (Uid, Fault)>, since: f64) -> Vec<(Uid, Status)> {
+    /// Whether the graph is owed a drain.
+    pub fn settle(&mut self, now: impl IntoIterator<Item = (Uid, Fault)>, since: f64) -> bool {
         let now: IndexMap<Uid, Fault> = now.into_iter().collect();
-        let mut out: Vec<(Uid, Status)> =
-            self.0.keys().filter(|u| !now.contains_key(*u)).map(|u| (*u, Status::Fault { fault: None })).collect();
+        self.owed.extend(self.engine.keys().filter(|u| !now.contains_key(*u)).map(|u| (*u, Status::Fault { fault: self.half.get(u).cloned() })));
         for (uid, fault) in &now {
-            if self.0.get(uid) != Some(fault) {
-                out.push((*uid, Status::Fault { fault: Some(fault.clone().at(since)) }));
+            if self.engine.get(uid) != Some(fault) {
+                self.owed.push((*uid, Status::Fault { fault: Some(fault.clone().at(since)) }));
             }
         }
-        self.0 = now;
-        out
+        self.engine = now;
+        !self.owed.is_empty()
     }
 
     pub fn forget(&mut self, uid: Uid) {
-        self.0.shift_remove(&uid);
+        self.engine.shift_remove(&uid);
+        self.half.remove(&uid);
+        self.owed.retain(|(u, _)| *u != uid);
+    }
+
+    /// Hand `apply` what the settles owe, then what the halves said: see [`Shared::drain`].
+    pub fn drain(&mut self, shared: &Shared, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
+        self.owed.drain(..).for_each(|(uid, status)| apply(uid, status));
+        shared.drain(current, &mut |uid, status| {
+            if let Status::Fault { fault } = &status {
+                self.half.remove(&uid);
+                self.half.extend(fault.clone().map(|fault| (uid, fault)));
+                if self.engine.contains_key(&uid) {
+                    return;
+                }
+            }
+            apply(uid, status);
+        });
     }
 }
 

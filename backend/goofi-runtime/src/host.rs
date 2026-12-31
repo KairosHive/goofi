@@ -272,7 +272,8 @@ impl HostExecutor {
                 run.ufreq
             }
             Err(e) => {
-                self.fault = Some(if self.strikes.note(false) { Fault::Limited(e.0) } else { Fault::Process(e.0) });
+                self.strikes.note(false);
+                self.fault = Some(Fault::Process(e.0));
                 None
             }
         }
@@ -424,8 +425,12 @@ impl Executor for HostExecutor {
         ticked
     }
 
+    /// A limited node's fault says so, whatever its words: the limit is read where the hold is.
     fn fault(&self) -> Option<Fault> {
-        self.fault.clone()
+        match &self.fault {
+            Some(Fault::Process(why)) if self.strikes.limited() => Some(Fault::Limited(why.clone())),
+            fault => fault.clone(),
+        }
     }
 
     fn stage(&self) -> NodeStage {
