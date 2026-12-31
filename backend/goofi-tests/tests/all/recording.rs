@@ -421,3 +421,33 @@ fn a_recording_played_back_and_recorded_again_holds_the_same_data() {
         assert_eq!(taken(&stream_file(&g, &second, *uid, "out")), taken(file), "{kind}: the stream played back and recorded again is the stream recorded");
     }
 }
+
+/// A stop ends the take whatever an engine answers: the files close, the manifest is final, every
+/// client hears why, and the recorder is free for the next take.
+#[test]
+fn a_stop_that_an_engine_refuses_still_ends_the_take() {
+    struct Refusing;
+    impl goofi_record::Engines for Refusing {
+        fn flush(&self) -> Result<(), String> {
+            Err("an engine is away".into())
+        }
+        fn audio_blocks(&self) -> Option<u64> {
+            None
+        }
+    }
+    let g = goofi_tests::Goofi::new();
+    g.state.recorder.set_engines(std::sync::Arc::new(Refusing));
+    let src = g.add("_TestConst");
+    g.set_param(src, "common", "max_frequency", 100.0);
+    g.call("record arm", j!({ "output": goofi_tests::ep(goofi_tests::hex(src), "out") }));
+    let root = tempfile::tempdir().unwrap();
+    let folder = start(&g, j!({ "root": root.path() }));
+    let mut events = g.events();
+    assert!(g.refuse("record stop", j!({})).contains("an engine is away"));
+    assert_eq!(g.call("record status", j!({}))["running"], j!(false), "the take ended");
+    // A running take says its progress on the same event, and one of those may be on its way.
+    let said = g.until("the end to be said", |_| Some(events.next("record_changed")).filter(|said| said["running"] == j!(false)));
+    assert!(said["error"].as_str().is_some_and(|e| e.contains("an engine is away")), "and its error is said: {said}");
+    assert!(manifest_at(&folder)["stopped_utc"].is_string(), "the manifest is final");
+    start(&g, j!({ "root": root.path() }));
+}

@@ -12,8 +12,6 @@ are under `backend/goofi-tests/examples/`.
   (`goofi-bridge/src/lib.rs`, the end of `handle_control`): one that lands after it would stay
   applied with no history entry. 200 cut drags did not reproduce it, because the op reaches the
   graph lock first. A fixture needs a way to hold an op before that lock.
-- `Recorder::stop` returns at a flush that refuses with the end boundary set and the take still
-  current (`goofi-record/src/lib.rs`, `goofi-bridge/src/record.rs`).
 - A load refused for a type the library lacks has already stopped a running recording
   (`ops/session.rs`, `load_patch`): that refusal needs the staged scan under the graph lock, and
   the stop flushes the engines through the same lock.
@@ -24,14 +22,6 @@ are under `backend/goofi-tests/examples/`.
 
 ### Audio
 
-- A playing audio file settles the whole graph every control tick: each chunk is under a sixteenth
-  of the playback ring, `room` reports a resize, and the playback ring's size cell is not in the
-  instance's `wanted` list, so `fit_rings` never clears it (`goofi-audio/src/control.rs`, `Play`).
-- `AudioPlayback` loops for ever on a chunk that never fits its ring (`control.rs`, the fill loop).
-- A computed param wider than `BLOCKS_RING` is dropped with no error on `/control`
-  (`control.rs`, `frame`).
-- `land_device` erases `tried`, so a device that opens and fails cycles open and close
-  (`goofi-audio/src/lib.rs`).
 - Growth on the callback: `render_block` grows the fifo, `Inbox::fill` resizes on a channel count
   that grew, `output_stream` resizes scratch when the device buffer grows, `midi_in` resizes its
   voices, the RTKit claim allocates, and `apply` drops a `Retired` value there when the outbox
@@ -42,16 +32,8 @@ are under `backend/goofi-tests/examples/`.
 
 ### Graphics, runtime and recorder
 
-- The render thread waits with no deadline on a node the tick calls (`goofi-graphics/src/half.rs`).
-- An ARRAY the graphics half cannot upload is dropped with no fault (`half.rs`, `arrive`).
-- A child that dies in `process` is spawned again at every run.
 - The `WORKING` encoder cache is never invalidated and stores a candidate index
   (`goofi-record/src/video.rs`).
-
-### Supervisor and tools
-
-- `goofi-init` sweeps `target/` by mtime without cargo's build lock.
-- The `cargo --version` probe has no timeout (`goofi-build/src/lib.rs`).
 
 ### Frontend
 
@@ -83,6 +65,9 @@ are under `backend/goofi-tests/examples/`.
   suite: after `node restart` the manifest said the first file closed because `disarmed`, where
   the fixture wants `reborn`. It then passed five times alone and ten times beside twelve busy
   loops.
+- A process that opened and closed the `browser` device in a loop for a minute ended with a
+  segmentation fault, once in eleven runs, six of them under gdb. The loop was the device cycle
+  that is now fixed. A device switch still opens and closes that clock; the cause is not found.
 
 ### Read, not verified
 
@@ -186,9 +171,10 @@ B bindings, K plugin params.
 
 ### Audio
 
-- `Pool::run` waits for every helper with no bound, and the overrun check runs after `process`
-  returns. Any level of two or more stages unparks helpers, with no cost threshold. Both wait
-  for the pool's measured crossover.
+- `Pool::run` waits for every helper with no bound, and a node's cost is counted after `process`
+  returns: a `process` of more than a second is `slow` only in the seconds where a block ends.
+  Any level of two or more stages unparks helpers, with no cost threshold. Both wait for the
+  pool's measured crossover.
 - Every output of every stage is written to its tap ring each block, read or not, and the
   control half drains it before it checks `readers`: the audio thread reads the slot's reader
   count itself. A MidiIn at 4 voices holds about 4.8 MB of rings (estimate).

@@ -10,8 +10,8 @@
 	import { createLongPress, type MenuItem } from 'panelty';
 	import { selection } from '#lib/stores/selection.svelte.ts';
 	import { graph, readExpression } from '#lib/stores/graph.svelte.ts';
-	import { nodeHealth } from './nodeHealth';
-	import { StatusDot, ContextMenu } from '#lib/ui/index.ts';
+	import { nodeHealth, WARNING } from './nodeHealth';
+	import { Icon, StatusDot, ContextMenu } from '#lib/ui/index.ts';
 	import { formatNodeLoad } from './nodeStats';
 	import type { NodeInstanceInfo } from '#lib/api/control.ts';
 	import { provideAnchor } from '#lib/viewers/plotHost.ts';
@@ -139,6 +139,12 @@
 		{/if}
 	</div>
 
+	{#if node?.warning}
+		<span class="warning" data-testid="node-warning" title={WARNING[node.warning]}>
+			<Icon name="triangle-alert" />
+		</span>
+	{/if}
+
 	{#if driving.length}
 		<div class="driving" data-testid="node-control-chips">
 			{#each driving as name (name)}<span class="chip" title="A param reads vars.{name}">{name}</span>{/each}
@@ -209,6 +215,16 @@
 		gap: 3px;
 		margin-bottom: 3px;
 		pointer-events: none;
+	}
+	/* On the corner, outside the clip, so the header keeps its rate. */
+	.warning {
+		position: absolute;
+		top: -7px;
+		right: -7px;
+		z-index: 1;
+		display: grid;
+		font-size: 14px;
+		color: var(--warning);
 	}
 	.chip {
 		font-size: 9px;

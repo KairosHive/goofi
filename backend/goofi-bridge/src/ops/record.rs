@@ -171,10 +171,21 @@ impl EffectOp for Start {
 
 impl EffectOp for Stop {
     fn run(state: &AppState, _: NoArgs, _: &Caller) -> Result<Value, String> {
-        let folder = state.recorder.stop()?.ok_or("no recording runs")?;
-        state.events.send(record_changed(state));
+        let folder = stop(state)?.ok_or("no recording runs")?;
         Ok(json!({ "folder": folder.to_string_lossy() }))
     }
+}
+
+/// End the take and say what the recorder is now: it is stopped whatever the stop answers, and an
+/// error rides the event.
+pub(crate) fn stop(state: &AppState) -> Result<Option<std::path::PathBuf>, String> {
+    let stopped = state.recorder.stop();
+    if !matches!(stopped, Ok(None)) {
+        let mut ended = record_state(state);
+        ended["error"] = stopped.as_ref().err().map_or(Value::Null, |e| json!(format!("the recording stopped with an error: {e}")));
+        state.events.send(Event::RecordChanged(ended));
+    }
+    stopped
 }
 
 /// The session's recording state — RUNTIME, so it rides this read and the event, never the document.

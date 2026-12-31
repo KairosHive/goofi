@@ -153,7 +153,7 @@ impl Engine for SignalEngine {
     }
 
     fn drain(&mut self, apply: &mut dyn FnMut(Uid, Status)) {
-        self.shared.drain(&mut Vec::new(), &|u, born| self.hosts.get(&u).is_some_and(|h| h.born() == born), apply);
+        self.shared.drain(&|u, born| self.hosts.get(&u).is_some_and(|h| h.born() == born), apply);
     }
 
     fn request(&mut self, uid: Uid, request: goofi_core::node::Request) {

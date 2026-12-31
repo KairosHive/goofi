@@ -158,6 +158,16 @@ pub struct Marks {
     pub types: bool,
 }
 
+/// Why a node wears a warning: `Limited`, it fails run after run and is held to one run a second
+/// ([`goofi_core::node::Strikes`]); `Slow`, its engine finds that its runs take more time than the
+/// clock gives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Warning {
+    Limited,
+    Slow,
+}
+
 /// What the running instance reports about itself — a one-way projection with two writers by
 /// construction: a BIRTH replaces the whole struct, and the status drain mutates it after.
 #[derive(Default)]
@@ -166,6 +176,10 @@ struct Health {
     /// unit. Not `last_error`, which a later process failure would overwrite.
     setup_error: Option<String>,
     last_error: Option<String>,
+    /// Whether `last_error` is of a node that its engine limits for failing run after run.
+    limited: bool,
+    /// The engine finds the node slow, as its last share said.
+    slow: bool,
     /// The derived error and WHEN it first read that way — re-stamped only when the message
     /// changes, so the instant is its onset: a settling pipeline reads differently from a broken one.
     error_since: Option<(String, Instant)>,
@@ -1751,6 +1765,12 @@ impl Graph {
     pub fn last_error(&self, uid: Uid) -> Option<&str> {
         // A facade runs nothing, so its health is its members': the first errored descendant.
         self.subtree_of(&[uid]).into_iter().filter(|u| self.is_leaf(*u)).find_map(|u| entry_error(self.runtime.bindings.get(&u), self.health(u)))
+    }
+
+    /// Why the node, or for a facade one of its members, wears a warning. `Limited` comes first.
+    pub fn warning(&self, uid: Uid) -> Option<Warning> {
+        let of = |h: &Health| if h.limited { Some(Warning::Limited) } else { h.slow.then_some(Warning::Slow) };
+        self.subtree_of(&[uid]).into_iter().filter_map(|u| self.health(u).and_then(of)).min()
     }
 
     /// How long this node's CURRENT error has been standing, or `None` when it is healthy. The
@@ -3504,12 +3524,23 @@ impl Graph {
         {
             let Runtime { instances, refreshed, engines, bindings, .. } = &mut self.runtime;
             let nodes = &self.patch.nodes;
+            let mut told = Vec::new();
             let mut apply = |uid: Uid, status: Status| {
                 staged |= matches!(status, Status::Stage { .. });
-                apply_status_to(nodes, bindings, instances, refreshed, uid, status)
+                told.push(uid);
+                apply_status_to(nodes, instances, refreshed, uid, status)
             };
             for e in engines.iter_mut() {
                 e.drain(&mut apply);
+            }
+            // Stamp when the error first read the way the drain left it: the instant is its
+            // onset, and a word said and taken back in one drain moves none.
+            for uid in told {
+                let Some(health) = instances.get_mut(&uid).map(|i| &mut i.health) else { continue };
+                let current = entry_error(bindings.get(&uid), Some(health)).map(str::to_string);
+                if health.error_since.as_ref().map(|(m, _)| m.as_str()) != current.as_deref() {
+                    health.error_since = current.map(|m| (m, Instant::now()));
+                }
             }
         }
         // A direct driver has no bridge to settle for it, and the drain-side settle lands what
@@ -4222,7 +4253,6 @@ fn pick_output<'a, T>(
 /// the drain can hold the engines and the node map apart.
 fn apply_status_to(
     nodes: &IndexMap<Uid, Arc<NodeEntry>>,
-    bindings: &HashMap<Uid, HashMap<ParamKey, Binding>>,
     instances: &mut HashMap<Uid, Instance>,
     refreshed: &mut Vec<(Uid, ParamKey)>,
     uid: Uid,
@@ -4233,7 +4263,7 @@ fn apply_status_to(
     match status {
         Status::Stage { stage } => health.stage = stage.as_str(),
         Status::Ufreq { hz } => health.ufreq = Some(hz),
-        Status::FrameShare { share } => health.frame_share = Some(share),
+        Status::FrameShare { share, slow } => (health.frame_share, health.slow) = (Some(share), slow),
         // The options are the node's answer to a refresh. They land in the health
         // OVERLAY, never a reply or the record: the RPC that asked has already returned.
         Status::RefreshOptions { key, options } => {
@@ -4244,16 +4274,19 @@ fn apply_status_to(
             // lifts its spinner off the echo. A node with no hook for the param answers `None`.
             refreshed.push((uid, key));
         }
-        Status::Fault { fault } => match fault {
-            // A clean run clears Setup/Process/Boot together and never touches a binding
-            // error, which only that binding evaluating successfully clears.
-            None => {
-                health.setup_error = None;
-                health.last_error = None;
+        Status::Fault { fault } => {
+            health.limited = matches!(fault, Some(goofi_core::node::NodeFault::Limited { .. }));
+            match fault {
+                // A clean run clears Setup/Process/Boot together and never touches a binding
+                // error, which only that binding evaluating successfully clears.
+                None => {
+                    health.setup_error = None;
+                    health.last_error = None;
+                }
+                Some(goofi_core::node::NodeFault::Setup { msg, .. }) => health.setup_error = Some(msg),
+                Some(fault) => health.last_error = Some(fault.msg().to_owned()),
             }
-            Some(goofi_core::node::NodeFault::Setup { msg, .. }) => health.setup_error = Some(msg),
-            Some(goofi_core::node::NodeFault::Process { msg, .. }) => health.last_error = Some(msg),
-        },
+        }
         // One record for what the instance reported, bound param or not. On the binding it would
         // outlive the instance, since a reborn node has nothing to announce clearing.
         Status::BindingErrors { errors } => {
@@ -4275,12 +4308,6 @@ fn apply_status_to(
             };
             health.evaluated = evaluated.into_iter().filter(|(key, _)| !pulse(key)).collect();
         }
-    }
-    // Stamp when the error first read the way it does now — re-stamped only when the message
-    // changes, so the instant is its onset.
-    let current = entry_error(bindings.get(&uid), Some(health)).map(str::to_string);
-    if health.error_since.as_ref().map(|(m, _)| m.as_str()) != current.as_deref() {
-        health.error_since = current.map(|m| (m, Instant::now()));
     }
 }
 

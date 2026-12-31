@@ -540,18 +540,19 @@ impl Upload {
     /// A frame as RGBA texels, unclamped. `[N]` is one row; `[H, W]` is gray; `[H, W, C]` fills
     /// the channels it has, with alpha 1 where it has none. The alpha is an opacity and stays as
     /// it is; the values are over the scale that brings the frame's largest under 2^15.
-    pub fn of(frame: &Data, mut texels: Vec<u8>) -> Option<Upload> {
-        let Value::Array(a) = frame.value() else { return None };
+    pub fn of(frame: &Data, mut texels: Vec<u8>) -> Result<Upload, String> {
+        let Value::Array(a) = frame.value() else { return Err("only an array or a texture is a picture".into()) };
         let (h, w, c) = match *a.shape() {
             [n] => (1, n, 1),
             [h, w] => (h, w, 1),
             [h, w, c] if (1..=4).contains(&c) => (h, w, c),
-            _ => return None,
+            _ => (0, 0, 0),
         };
         // A texture the device cannot make invalidates the whole frame's command buffer, so a
         // frame past the limit is no upload at all.
-        if h == 0 || w == 0 || h > crate::plan::MAX_SIZE as usize || w > crate::plan::MAX_SIZE as usize {
-            return None;
+        let side = 1..=crate::plan::MAX_SIZE as usize;
+        if !side.contains(&h) || !side.contains(&w) {
+            return Err(format!("an array of {:?} is no picture: one is a row, a gray image or an image of up to four channels, each side {side:?} texels", a.shape()));
         }
         let x: Vec<f32> = a.values().collect();
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -578,6 +579,6 @@ impl Upload {
             );
         }
         let layout = crate::montage::layout_of(frame);
-        Some(Upload { width: w as u32, height: h as u32, texels, texel: Texel::Half, lo: over(lo), hi: over(hi), scale, channels: c as u32, layout })
+        Ok(Upload { width: w as u32, height: h as u32, texels, texel: Texel::Half, lo: over(lo), hi: over(hi), scale, channels: c as u32, layout })
     }
 }

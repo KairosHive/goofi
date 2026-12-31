@@ -318,18 +318,51 @@ fn a_patch_sounds_under_the_external_clock() {
     sounds(&g, "the quarter to join the half", |x| (level(x) - 0.75).abs() < 0.01);
 
     // Step: a panic in `process` is caught at the boundary, never the process's end: the node
-    // faults with its own words, leaves the plan so the chain reads silence where it was, and a
-    // restart brings it back.
+    // faults with its own words and the chain reads silence where it was. Failing block after
+    // block, it is held to one `process` a second of the audio clock.
+    let calls = |g: &Goofi, uid: Uid| {
+        let nodes = g.call("session status", j!({}))["audio"]["nodes"].clone();
+        nodes.as_array().unwrap().iter().find(|n| n["uid"] == hex(uid)).expect("a live node is counted")["blocks"].as_u64().unwrap()
+    };
     g.set_param(trap, "trap", "arm", true);
+    let settled = g.graph().revision();
     g.until("the panic to be named", |g| {
         drive(g, TENTH);
-        state(g, trap).contains("panic: armed").then_some(())
+        (state(g, trap).contains("panic: armed") && g.limited(trap)).then_some(())
     });
     sounds(&g, "the quarter to leave the sum", |x| (level(x) - 0.5).abs() < 0.01);
+    let before = calls(&g, trap);
+    drive(&g, 20 * TENTH);
+    let held = calls(&g, trap) - before;
+    assert!((1..=2).contains(&held), "two seconds of blocks run a limited node once a second: {held}");
+    assert_eq!(g.graph().revision(), settled, "what a run did wrong asks for no settle");
+    // The first block it renders again ends the hold and the fault, with no restart.
     g.set_param(trap, "trap", "arm", false);
-    g.call("node restart", j!({ "node": hex(trap) }));
-    g.until("the restarted node to be clean", |g| (!state(g, trap).contains("panic")).then_some(()));
+    let settled = g.graph().revision();
     sounds(&g, "the quarter to rejoin", |x| (level(x) - 0.75).abs() < 0.01);
+    g.until("the fault to clear", |g| (!state(g, trap).contains("panic") && !g.limited(trap)).then_some(()));
+    assert_eq!(g.graph().revision(), settled, "nor does its end");
+
+    // Step: a node that takes longer than its block is no fault. It sounds on, and when it is slow
+    // across a second it wears the warning, until its blocks fit again.
+    let cost = |g: &Goofi, cost: Option<std::time::Duration>| assert!(goofi_bridge::audio_engine(&mut g.graph()).state_cost(trap, cost));
+    let warning = |g: &Goofi, run: bool| {
+        if run {
+            drive(g, TENTH);
+        }
+        let mut graph = g.graph();
+        graph.drain_status();
+        graph.warning(trap)
+    };
+    cost(&g, Some(std::time::Duration::from_secs(1)));
+    let slow = Some(goofi_graph::Warning::Slow);
+    g.until("the slow node to wear the warning and say so", |g| (warning(g, true) == slow && state(g, trap).contains("warning: slow")).then_some(()));
+    sounds(&g, "the slow node to sound on", |x| (level(x) - 0.75).abs() < 0.01);
+    assert!(g.error(trap).is_none(), "a slow node has no fault");
+    g.until("the warning to end on a clock that stands", |g| warning(g, false).is_none().then_some(()));
+    g.until("the warning again when the blocks run", |g| (warning(g, true) == slow).then_some(()));
+    cost(&g, None);
+    g.until("the warning to end when the blocks fit again", |g| warning(g, true).is_none().then_some(()));
 
     // Step: what a node keeps beyond its params rides its blob in the workspace — past a
     // restart, into an archive and back over the live patch, and through a delete and its undo.
@@ -476,10 +509,11 @@ fn a_moving_param_glides_across_the_block() {
         assert!(jump <= slope, "{what}: no sample jumps: {jump} per sample");
     }
 
-    // Step: a computed value takes the same glide.
-    let knob = g.add("_TestConst");
+    // Step: a computed value takes the same glide. The knob is born at its value: a frame at its
+    // default that lands after the bind is a move of its own, a whole unit across one block.
+    let born = g.call("node add", j!({ "type": "_TestConst", "param": [{ "name": "constant/value", "value": 1.0 }] }));
+    let knob = Uid::from_hex(born["uid"].as_str().unwrap()).unwrap();
     let knob_name = g.doc()["nodes"][hex(knob)]["name"].as_str().unwrap().to_string();
-    g.set_param(knob, "constant", "value", 1.0);
     g.call("node param edit", j!({ "node": hex(fader), "param": "gain/gain", "expression": format!("nd('{knob_name}')") }));
     goofi_tests::applied(&g);
     assert_eq!(g.error(fader), None, "the knob binds");
@@ -492,6 +526,74 @@ fn a_moving_param_glides_across_the_block() {
         ((x[x.len() - 1] - 0.25).abs() < 1e-3).then_some(())
     });
     assert!(jump <= slope, "a computed value: no sample jumps: {jump} per sample");
+
+    // Step: a computed result is the block the audio thread reads of it, and an expression the
+    // evaluator compiles is computed. One longer than a block lands as its first block; one wider
+    // than the ring carries is the binding's error.
+    let wave = g.add("signal:Constant");
+    let wave_name = g.doc()["nodes"][hex(wave)]["name"].as_str().unwrap().to_string();
+    g.set_param(wave, "constant", "value", 0.5);
+    g.set_param(wave, "constant", "shape", "4800");
+    g.call("node param edit", j!({ "node": hex(fader), "param": "gain/gain", "expression": format!("nd('{wave_name}') * 1") }));
+    sounds(&g, "the result at the plan that reads it", |x| x.iter().all(|v| (v - 0.5).abs() < 1e-3));
+    g.set_param(wave, "constant", "value", 0.25);
+    sounds(&g, "a result longer than a block", |x| x.iter().all(|v| (v - 0.25).abs() < 1e-3));
+    g.set_param(wave, "constant", "shape", "64,64");
+    let why = g.until("the result too wide to be named", |g| g.error(fader));
+    assert!(why.contains("at most 32 channels"), "{why}");
+}
+
+/// A 16-bit WAV file of `samples`, interleaved over `channels`, at `rate`.
+fn wav(path: &Path, rate: u32, channels: u16, samples: &[i16]) {
+    let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + data.len() as u32).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    for field in [16, 1 | (channels as u32) << 16, rate, rate * channels as u32 * 2, (channels as u32 * 2) | 16 << 16] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(b"data");
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend(data);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A WAV file sounds at the engine's rate whatever its own, through a ring that is the file's.
+#[test]
+fn a_file_plays_at_the_engines_rate() {
+    let g = Goofi::new();
+    let dir = tempfile::tempdir().unwrap();
+    let play = g.add("AudioPlayback");
+    let out = g.add("AudioOut");
+    g.link(play, "out", out, "input");
+    let named = |name: &str, rate: u32, channels: u16, samples: &[i16]| {
+        let path = dir.path().join(name);
+        wav(&path, rate, channels, samples);
+        g.set_param(play, "play", "file", path.to_string_lossy());
+    };
+
+    // Step: a second of A4 at half the engine's rate sounds as A4, and on past its end.
+    let tone: Vec<i16> = (0..24_000).map(|i| ((i as f64 * 440.0 / 24_000.0 * std::f64::consts::TAU).sin() * 16384.0) as i16).collect();
+    named("tone.wav", 24_000, 1, &tone);
+    sounds(&g, "the file as it loops", |x| near(crossings(x), 88) && (peak(x) - 0.5).abs() < 0.02);
+
+    // Step: the ring is filled from the file with no settle: playing moves nothing in the patch.
+    let settled = g.graph().revision();
+    for _ in 0..10 {
+        goofi_tests::applied(&g);
+        drive(&g, TENTH);
+    }
+    assert!(g.stays(|g| g.graph().revision() == settled), "a playing file asks for no settle");
+
+    // Step: a file far below the engine's rate, a control signal kept as a WAV, plays too: a
+    // chunk is what the ring lacks, however many of the engine's samples one of the file's makes.
+    named("slow.wav", 100, 1, &[16384; 2048]);
+    sounds(&g, "a held half from a file at 100 Hz", |x| x.iter().all(|v| (v - 0.5).abs() < 1e-3));
+
+    // Step: a file one frame of which the ring cannot hold is refused on the param.
+    named("wide.wav", 1, 32, &[0; 64]);
+    let why = g.until("the file too wide to be named", |g| g.error(play));
+    assert!(why.contains("do not fit"), "{why}");
 }
 
 /// One channel of the interleaved device buffer `drive` hands back.

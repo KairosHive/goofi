@@ -5,7 +5,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { closeAddedTab, closeSplit, splitRight, openApp, resetPatch } from '../lib/app';
 import { expectIntact } from '../lib/invariants';
-import { addLink, addReadyNode, frameSummary, selectNode } from '../lib/goofi';
+import { addLink, addReadyNode, frameSummary, selectNode, updateParam } from '../lib/goofi';
 import { rawCall } from '../lib/raw';
 
 /** Open the panel header menu, reveal its content submenu, and answer every row it shows. */
@@ -58,6 +58,23 @@ test('a patch under construction holds together at every stage', async ({ page }
 		await test.step('a viewer streaming real frames', async () => {
 			await expect.poll(() => frameSummary(page, buf), { message: 'frames reached the tab' }).not.toBeNull();
 			await expectIntact(page, 'a streaming viewer');
+		});
+
+		await test.step('a node that fails run after run wears a warning sign on its top right corner', async () => {
+			const bad = await addReadyNode(page, 'Reshape', [320, 220]);
+			await updateParam(page, bad, 'reshape', 'shape', '0');
+			await addLink(page, osc, 'out', bad, 'input');
+			const card = page.locator(`.svelte-flow__node[data-id="${bad}"] .goofi-node`);
+			const sign = card.getByTestId('node-warning');
+			await expect(sign).toBeVisible();
+			// ON the corner: the sign's box holds the card's top right point.
+			const [box, at] = [(await card.boundingBox())!, (await sign.boundingBox())!];
+			const corner = { x: box.x + box.width, y: box.y };
+			expect(at.x <= corner.x && corner.x <= at.x + at.width && at.y <= corner.y && corner.y <= at.y + at.height, 'the sign holds the corner').toBe(true);
+			await expectIntact(page, 'a limited node');
+			// The run that succeeds takes the sign away.
+			await updateParam(page, bad, 'reshape', 'shape', '');
+			await expect(sign).toHaveCount(0);
 		});
 
 		await test.step('the inspector open over it, with every param group rendered', async () => {

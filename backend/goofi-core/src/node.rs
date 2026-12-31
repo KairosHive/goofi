@@ -517,13 +517,35 @@ NodeStage { Setup => "setup", Ready => "ready" }
 pub enum NodeFault {
     Setup { msg: String, since: f64 },
     Process { msg: String, since: f64 },
+    /// A process fault of a node that [`Strikes`] limits.
+    Limited { msg: String, since: f64 },
 }
 
 impl NodeFault {
     pub fn msg(&self) -> &str {
         match self {
-            NodeFault::Setup { msg, .. } | NodeFault::Process { msg, .. } => msg,
+            NodeFault::Setup { msg, .. } | NodeFault::Process { msg, .. } | NodeFault::Limited { msg, .. } => msg,
         }
+    }
+}
+
+/// A node's failed runs in a row. At [`STRIKES`] of them the node is limited to one run a
+/// [`HOLD`], until a run succeeds: the one rule every engine keeps for a node that keeps failing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Strikes(u32);
+
+pub const STRIKES: u32 = 5;
+pub const HOLD: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Strikes {
+    /// Count one run's outcome, and answer whether the node is limited now.
+    pub fn note(&mut self, ok: bool) -> bool {
+        self.0 = if ok { 0 } else { self.0.saturating_add(1) };
+        self.limited()
+    }
+
+    pub fn limited(&self) -> bool {
+        self.0 >= STRIKES
     }
 }
 
@@ -537,9 +559,10 @@ pub enum Status {
     Fault { fault: Option<NodeFault> },
     /// The node's measured update rate (`meta["ufreq"]`) — a measurement, so it alone is paced.
     Ufreq { hz: f64 },
-    /// How much of its engine's frame period the node's run took, as a fraction: what a node
-    /// the graphics tick runs measures in place of a rate. Paced like one.
-    FrameShare { share: f64 },
+    /// How much of its engine's period the node's run took, as a fraction: what a node of a
+    /// clocked engine measures in place of a rate, and whether its engine finds it slow. Paced
+    /// like one.
+    FrameShare { share: f64, slow: bool },
     /// The answer to a refresh request; `None` when the node implements no hook for it.
     RefreshOptions { key: ParamKey, options: Option<Vec<String>> },
     /// Per-binding errors, `None` where one cleared.

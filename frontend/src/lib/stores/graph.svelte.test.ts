@@ -224,6 +224,12 @@ describe('nodes built from the doc, with descriptors from the declaration of the
 		});
 		expect(g.nodeById('n1')?.stage).toBe('error');
 		expect(g.nodeById('n1')?.error).toContain('ModuleNotFoundError');
+
+		// a node that fails run after run says so, and the run that succeeds takes it back
+		fc.emit({ event: 'node_stage', payload: { node: 'n1', stage: 'ready', error: 'boom', warning: 'limited' } });
+		expect(g.nodeById('n1')?.warning).toBe('limited');
+		fc.emit({ event: 'node_stage', payload: { node: 'n1', stage: 'ready', error: null, warning: null } });
+		expect(g.nodeById('n1')?.warning).toBeNull();
 	});
 });
 

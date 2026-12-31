@@ -169,41 +169,65 @@ impl Shared {
         self.waker.ring(0);
     }
 
-    /// Hand the engine's own `pending`, then what the halves said, to `apply`, and answer how many.
-    /// ONE lock over the reports, so nothing lands between a read and a clear. Only the halves
-    /// `current` still names count: a halted half can speak once more, after its uid was reborn,
-    /// and that is the corpse's.
-    pub fn drain(&self, pending: &mut Vec<(Uid, Status)>, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
-        let mut all = std::mem::take(pending);
-        all.extend(self.reports.lock().drain(..).filter(|(uid, born, _)| current(*uid, *born)).map(|(uid, _, status)| (uid, status)));
-        for (uid, status) in all {
+    /// Hand what the halves said to `apply`. ONE lock over the reports, so nothing lands between a
+    /// read and a clear. Only the halves `current` still names count: a halted half can speak once
+    /// more, after its uid was reborn, and that is the corpse's.
+    pub fn drain(&self, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
+        let said: Vec<_> = self.reports.lock().drain(..).filter(|(uid, born, _)| current(*uid, *born)).collect();
+        for (uid, _, status) in said {
             apply(uid, status);
         }
     }
 }
 
-/// What a scheduled engine's nodes are faulted with, and the deltas a settle owes the graph. The
-/// engine states the WHOLE current set each settle; this answers only what moved.
+/// The faults the nodes of a scheduled engine wear, and what the graph is owed of them. The engine
+/// states the WHOLE set of its own faults each settle, each with when it began. A half's fault for
+/// its node passes here too. The graph hears one after the other, so neither source clears the
+/// other's: the engine's is said again over each word of the half, and the half's again when the
+/// engine's ends.
 #[derive(Default)]
-pub struct Faults(IndexMap<Uid, String>);
+pub struct Faults {
+    engine: IndexMap<Uid, (Fault, f64)>,
+    half: HashMap<Uid, NodeFault>,
+    owed: Vec<(Uid, Status)>,
+}
 
 impl Faults {
-    pub fn settle(&mut self, now: impl IntoIterator<Item = (Uid, String)>, since: f64) -> Vec<(Uid, Status)> {
-        let now: IndexMap<Uid, String> = now.into_iter().collect();
-        let mut out: Vec<(Uid, Status)> =
-            self.0.keys().filter(|u| !now.contains_key(*u)).map(|u| (*u, Status::Fault { fault: None })).collect();
-        for (uid, msg) in &now {
-            if self.0.get(uid) != Some(msg) {
-                let fault = Some(NodeFault::Process { msg: msg.clone(), since });
-                out.push((*uid, Status::Fault { fault }));
+    /// Whether the graph is owed a drain.
+    pub fn settle(&mut self, now: impl IntoIterator<Item = (Uid, Fault)>, since: f64) -> bool {
+        let mut now: IndexMap<Uid, (Fault, f64)> = now.into_iter().map(|(uid, fault)| (uid, (fault, since))).collect();
+        for (uid, (fault, began)) in &mut now {
+            match self.engine.get(uid) {
+                Some((was, at)) if was == fault => *began = *at,
+                _ => self.owed.push((*uid, Status::Fault { fault: Some(fault.clone().at(since)) })),
             }
         }
-        self.0 = now;
-        out
+        for uid in self.engine.keys().filter(|uid| !now.contains_key(*uid)) {
+            self.owed.push((*uid, Status::Fault { fault: None }));
+            self.owed.extend(self.half.get(uid).map(|fault| (*uid, Status::Fault { fault: Some(fault.clone()) })));
+        }
+        self.engine = now;
+        !self.owed.is_empty()
     }
 
     pub fn forget(&mut self, uid: Uid) {
-        self.0.shift_remove(&uid);
+        self.engine.shift_remove(&uid);
+        self.half.remove(&uid);
+        self.owed.retain(|(u, _)| *u != uid);
+    }
+
+    /// Hand `apply` what the settles owe, then what the halves said: see [`Shared::drain`].
+    pub fn drain(&mut self, shared: &Shared, current: &dyn Fn(Uid, u64) -> bool, apply: &mut dyn FnMut(Uid, Status)) {
+        self.owed.drain(..).for_each(|(uid, status)| apply(uid, status));
+        shared.drain(current, &mut |uid, status| {
+            let Status::Fault { fault } = &status else { return apply(uid, status) };
+            self.half.remove(&uid);
+            self.half.extend(fault.clone().map(|fault| (uid, fault)));
+            apply(uid, status);
+            if let Some((fault, since)) = self.engine.get(&uid) {
+                apply(uid, Status::Fault { fault: Some(fault.clone().at(*since)) });
+            }
+        });
     }
 }
 
@@ -292,11 +316,22 @@ pub enum Out<'a> {
 }
 
 /// What is wrong with the executor's node: its `setup` failed and nothing runs until a retry
-/// succeeds, or a run did.
+/// succeeds, or a run did, or so many in a row did that the node is limited.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
     Setup(String),
     Process(String),
+    Limited(String),
+}
+
+impl Fault {
+    pub fn at(self, since: f64) -> NodeFault {
+        match self {
+            Fault::Setup(msg) => NodeFault::Setup { msg, since },
+            Fault::Process(msg) => NodeFault::Process { msg, since },
+            Fault::Limited(msg) => NodeFault::Limited { msg, since },
+        }
+    }
 }
 
 /// What one call into an [`Executor`] changed. The errors are the WHOLE current set for the keys
@@ -310,6 +345,8 @@ pub struct Ticked {
     pub ufreq: Option<f64>,
     /// The fraction of its engine's frame period the node's run took, where the engine times it.
     pub frame_share: Option<f64>,
+    /// The engine finds the node slow: its runs take more time than the clock gives them.
+    pub slow: bool,
 }
 
 /// The engine's half of a node's runtime: what an arrival becomes, and what goes out.
@@ -324,9 +361,10 @@ pub trait Executor {
         Ticked::default()
     }
     /// A computed binding on the whole of `param` evaluated to `frame`, read as a param beside;
-    /// an engine that carries a frame per block takes it whole here. True asks for a re-plan.
-    fn frame(&mut self, _param: usize, _frame: &Data) -> bool {
-        false
+    /// an engine that carries a frame per block takes it whole here. True asks for a re-plan; a
+    /// frame the engine cannot carry is the binding's error.
+    fn frame(&mut self, _param: usize, _frame: &Data) -> Result<bool, String> {
+        Ok(false)
     }
     /// What a bare binding on the whole of `param` holds before this run: a functional, which an
     /// engine with a clock of its own reads at its own instants, or not one.
@@ -892,7 +930,7 @@ impl<E: Executor> Runtime<E> {
         if ticked.replan {
             self.shared.ask_settle();
         }
-        let measured = [ticked.ufreq.map(|hz| Status::Ufreq { hz }), ticked.frame_share.map(|share| Status::FrameShare { share })];
+        let measured = [ticked.ufreq.map(|hz| Status::Ufreq { hz }), ticked.frame_share.map(|share| Status::FrameShare { share, slow: ticked.slow })];
         let now = Instant::now();
         if measured.iter().any(Option::is_some) && self.last_measured.is_none_or(|t| now - t >= UFREQ_REPORT) {
             self.last_measured = Some(now);
@@ -982,8 +1020,7 @@ impl<E: Executor> Runtime<E> {
         }
         let since = self.time.now();
         let fault = match self.exec.fault() {
-            Some(Fault::Setup(msg)) => Some(NodeFault::Setup { msg, since }),
-            Some(Fault::Process(msg)) => Some(NodeFault::Process { msg, since }),
+            Some(fault) => Some(fault.at(since)),
             None => self
                 .bad_inputs
                 .first()
@@ -1083,11 +1120,11 @@ impl<E: Executor> Runtime<E> {
                     }
                 };
                 let (param, whole) = (b.param, b.elem.is_none());
-                evaluated.map(|frame| {
-                    if whole && self.exec.frame(param, &frame) {
+                evaluated.and_then(|frame| {
+                    if whole && self.exec.frame(param, &frame)? {
                         self.shared.ask_settle();
                     }
-                    Some(goofi_core::control::read(&frame, &target))
+                    Ok(Some(goofi_core::control::read(&frame, &target)))
                 })
             }
         };

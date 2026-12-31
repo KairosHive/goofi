@@ -234,6 +234,7 @@ export class GraphStore {
 			const own = target(uid);
 			own.stage = rt.stage;
 			own.error = rt.error ?? null;
+			own.warning = rt.warning;
 			own.runtime = rt.runtime;
 		}
 		// The readings come whole: a node they leave out holds none now.
@@ -315,6 +316,7 @@ export class GraphStore {
 				const t = (this._rt[ev.payload.node] ??= {});
 				t.stage = ev.payload.stage;
 				if (ev.payload.error !== undefined) t.error = ev.payload.error ?? null;
+				t.warning = ev.payload.warning;
 				// The tier arrives here as well as on the snapshot: a node added after connecting
 				// is in no snapshot, and a GIL demotion moves it while the session is live.
 				if (ev.payload.runtime !== undefined) t.runtime = ev.payload.runtime ?? undefined;

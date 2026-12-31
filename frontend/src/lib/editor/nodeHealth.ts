@@ -1,6 +1,6 @@
 /** The one derivation of a node's status dot, so every surface that draws one agrees. */
 import type { StatusTone } from '#lib/ui/index.ts';
-import type { NodeInstanceInfo, NodeRuntime } from '#lib/api/control.ts';
+import type { NodeInstanceInfo, NodeRuntime, NodeWarning } from '#lib/api/control.ts';
 
 /** The compact runtime token the status pill carries, and the long form for its tooltip. Every
  * token is `<language>.<where>`, both halves two letters, so the pill's width never moves. */
@@ -50,3 +50,9 @@ export function nodeHealth(node: Partial<Pick<NodeInstanceInfo, 'error' | 'stage
 		return done({ kind: 'booting', tone: 'warning', title: node.stage === 'creating' ? 'creating…' : 'setting up…', ...base });
 	return done({ kind: 'ok', tone: 'success', title: 'running', ...base });
 }
+
+/** What the warning sign on a node's corner says, by the warning its runtime carries. */
+export const WARNING: Record<NodeWarning, string> = {
+	limited: 'This node fails at each run. It runs one time each second until a run is successful.',
+	slow: "This node is slow. Its runs take more time than its engine's clock gives them."
+};

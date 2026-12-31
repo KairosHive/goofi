@@ -47,6 +47,7 @@ export interface ScanDiff {
 	removed: string[];
 }
 
+export type NodeWarning = 'limited' | 'slow';
 /** What a node measures of its runs: its rate on its own pace, or, for a node the graphics tick
  * runs, the fraction of the frame period its pass took. */
 export type NodeStats = { updates_per_second: number } | { frame_share: number };
@@ -69,6 +70,9 @@ export interface NodeInstanceInfo
 	error: string | null;
 	/** Lifecycle stage; absent until the node reports one. */
 	stage?: NodeStage;
+	/** `limited`: the node fails run after run, and runs once a second until a run succeeds.
+	 * `slow`: its engine finds that its runs take more time than the clock gives them. */
+	warning?: NodeWarning | null;
 	/** Where this node's code runs; absent for a port and a facade, which run nowhere. */
 	runtime?: NodeRuntime;
 	/** Rolling execution telemetry, absent until the node's first `node_stats` event. */
@@ -130,7 +134,7 @@ export interface GraphSnapshot {
 	/** The undo and redo on top of the manager's one history, carried on `hello` alone. */
 	history?: HistoryLabels;
 	/** Per-node runtime state, seeded here because its live stream pushes only transitions. */
-	runtime: Record<string, { stage?: NodeStage; error?: string | null; runtime?: NodeRuntime }>;
+	runtime: Record<string, { stage?: NodeStage; error?: string | null; warning?: NodeWarning | null; runtime?: NodeRuntime }>;
 	/** The last status beat's readings, whole; `param_values` and `node_stats` then send what moved. */
 	param_values?: Record<string, LiveSource>;
 	node_stats?: Record<string, NodeStats>;
@@ -218,7 +222,7 @@ export type ControlEvent =
 	  }
 	| {
 			event: 'node_stage';
-			payload: { node: string; stage: NodeStage; error?: string | null; runtime?: NodeRuntime | null };
+			payload: { node: string; stage: NodeStage; error?: string | null; warning?: NodeWarning | null; runtime?: NodeRuntime | null };
 	  }
 	// Every node's rate, one message per period.
 	| { event: 'node_stats'; payload: { stats: Record<string, NodeStats> } }

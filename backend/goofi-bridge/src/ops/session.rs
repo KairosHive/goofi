@@ -9,7 +9,7 @@ use crate::{autosave, fsbrowse, inspect, schemas, AppState, Caller, Event, Txn};
 
 op!(Status, "session status", 0, NoArgs,
     "The session's identity AND its health: which instance this is, where the patch lives, whether it differs from disk, and every standing error with how long it has stood. One read for `is my patch healthy, and have I saved it`.",
-    "{instance_id, save_path: string | null, workspace, dirty: bool, errors: [{node, path, error, standing}], audio, graphics, resources} — `node` is the name to pass back, `path` where it sits; `audio` and `graphics` carry that engine's clock and counters — `graphics.windows` is how many `Window` nodes have a window open — and are null where the engine is not registered; `resources` lists every child, worker, port, path and device the process holds");
+    "{instance_id, save_path: string | null, workspace, dirty: bool, errors: [{node, path, error, standing, warning}], audio, graphics, resources} — `node` is the name to pass back, `path` where it sits, `warning` is `limited` where it failed five runs in a row and is held to one run a second; `audio` and `graphics` carry that engine's clock and counters — `graphics.windows` is how many `Window` nodes have a window open — and are null where the engine is not registered; `resources` lists every child, worker, port, path and device the process holds");
 
 op!(State, "session state", 0, NoArgs,
     "The whole replicated document, exact and ATOMIC: nodes, links, variables and arrangement in one read — what every client mirrors, read without the sync protocol that carries it. ONE `nodes` map carries leaves, sub-patch facades and boundary ports alike, each naming its scope, and a port's inner wire is in `links` like any other cable. `types` declares each type the patch uses, as `library list --full` does. Narrowing is the caller's: pipe it through `jq`.",
@@ -163,15 +163,7 @@ fn load_patch(state: &AppState, source: &Source) -> Result<Value, String> {
     crate::prebuild(state, &staged);
     // Stopped once the manifest is read, as the load restarts the clock. Its end is SAID here: a
     // type the library lacks can still refuse below, and then no GraphReplaced would carry it.
-    match state.recorder.stop() {
-        Ok(Some(_)) => state.events.send(super::record::record_changed(state)),
-        Ok(None) => {}
-        Err(e) => {
-            let mut ended = super::record::record_state(state);
-            ended["error"] = json!(format!("the recording could not be finalized: {e}"));
-            state.events.send(Event::RecordChanged(ended));
-        }
-    }
+    let _ = super::record::stop(state);
     let opened = from_path.clone();
     let result = {
         let mut g = state.graph.lock();

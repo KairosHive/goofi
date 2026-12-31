@@ -484,4 +484,24 @@ async fn the_browser_device_is_heard_in_every_browser_as_pcm_and_as_opus() {
     assert!(loud, "the oscillator is in what Opus carries");
     // A codec the stream does not have is no stream.
     assert!(tokio_tungstenite::connect_async(format!("{base}/audio?codec=flac")).await.is_err());
+
+    // Step: a device that does not open is tried once. The node holds the refusal, and the clock
+    // is back on the device before it, where it stays.
+    g.set_param(out, "audio", "device", "no such card");
+    g.until("the refusal on the node and the clock back on the browser device", |g| {
+        (g.error(out).is_some_and(|e| e.contains("no such card")) && device(g) == j!("browser")).then_some(())
+    });
+    assert!(g.stays(|g| device(g) == j!("browser")), "a refused device is not opened again");
+    // A buffer size that moves tries the name once more, and the clock comes back the same way.
+    g.call("variable entry edit", j!({ "name": "audio.buffer_size", "value": 512 }));
+    g.until("the clock back on the browser device at the new size", |g| {
+        let audio = g.call("session status", j!({}))["audio"].clone();
+        (audio["device"] == "browser" && audio["period"] == 512).then_some(())
+    });
+    // A name that moves while an open is in flight keeps the device to go back to.
+    g.set_param(out, "audio", "device", "no card one");
+    g.set_param(out, "audio", "device", "no card two");
+    g.until("the clock back on the browser device after two names", |g| {
+        (g.error(out).is_some_and(|e| e.contains("no card two")) && device(g) == j!("browser")).then_some(())
+    });
 }

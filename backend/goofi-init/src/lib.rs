@@ -94,11 +94,15 @@ pub const STALE_AFTER: Duration = Duration::from_secs(3 * 86_400);
 /// Remove every artifact under `target/<profile>/{incremental,deps,build,.fingerprint}` that no
 /// build has touched for `stale`. Cargo never removes a superseded one, so a hash that moved on —
 /// a feature set, a profile, a dependency — leaves its whole output behind; cargo rebuilds what
-/// this takes and it still needs. Answers how many entries went and how many bytes with them.
+/// this takes and it still needs. A profile is swept under cargo's own build lock, so one that a
+/// build holds is left whole, and so is a directory that cargo never locked. Answers how many
+/// entries went and how many bytes with them.
 pub fn sweep_target(target: &Path, stale: Duration) -> (usize, u64) {
     let Ok(profiles) = std::fs::read_dir(target) else { return (0, 0) };
     let kinds = profiles.flatten().filter(|p| p.path().is_dir()).flat_map(|profile| {
-        ["incremental", "deps", "build", ".fingerprint"].map(|kind| sweep_entries(&profile.path().join(kind), stale))
+        let lock = std::fs::File::options().write(true).open(profile.path().join(".cargo-lock"));
+        let free = lock.as_ref().is_ok_and(|lock| lock.try_lock().is_ok());
+        ["incremental", "deps", "build", ".fingerprint"].map(|kind| if free { sweep_entries(&profile.path().join(kind), stale) } else { (0, 0) })
     });
     kinds.fold((0, 0), |(n, b), (en, eb)| (n + en, b + eb))
 }
