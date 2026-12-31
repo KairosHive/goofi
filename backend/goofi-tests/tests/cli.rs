@@ -212,6 +212,11 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     assert!(!client::alone(), "a goofi runs, whichever one the shell names");
     std::env::remove_var(goofi_supervisor::session::ENV);
     let expressions = goofi_supervisor::layout::PythonEnv::Expressions;
+    // An environment that goofi made is goofi's to make again where it stands: here its
+    // interpreter is gone, as when the Python under it went with the tree of another version.
+    std::fs::remove_file(goofi_supervisor::layout::venv_python(&moved).expect("its interpreter")).unwrap();
+    goofi_build::python::ensure(expressions).expect("made again where it stood");
+    assert_eq!(row("expressions")["made"], true);
     goofi_build::python::wipe(expressions).expect("an environment is removed");
     assert!(!moved.exists() && row("nodes")["made"] == true, "the wipe took that one alone");
     // The variable can name any directory: one that holds files and is no environment stays.
@@ -220,12 +225,18 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     let why = goofi_build::python::wipe(expressions).unwrap_err();
     assert!(why.contains("no Python environment") && moved.join("notes.txt").exists(), "{why}");
     assert!(goofi_build::python::ensure(expressions).is_err() && moved.join("notes.txt").exists(), "nor does the making of one remove it");
-    // Nor an environment of another Python: there its removal is the user's word.
+    // The same directory, named by a path that goes through goofi's environments and out again.
+    let runtime = goofi_supervisor::layout::runtime();
+    let beside = moved.strip_prefix(runtime.root().parent().unwrap()).expect("the scratch is beside the runtime");
+    std::env::set_var("GOOFI_ENV_EXPRESSIONS", runtime.versioned().join("python").join("../../..").join(beside));
+    assert!(goofi_build::python::wipe(expressions).is_err() && moved.join("notes.txt").exists(), "a path through goofi's tree is no place in it");
+    std::env::set_var("GOOFI_ENV_EXPRESSIONS", &moved);
+    // Nor an environment that goofi did not make: there its removal is the user's word.
     std::fs::write(moved.join("pyvenv.cfg"), "").unwrap();
     let why = goofi_build::python::ensure(expressions).unwrap_err();
     assert!(why.contains("env wipe expressions") && moved.join("notes.txt").exists(), "{why}");
-    // In goofi's own tree all is goofi's: what a making left half done goes.
-    let own = goofi_supervisor::layout::runtime().versioned().join("python").join("half made");
+    // Among goofi's own environments all is goofi's: what a making left half done goes.
+    let own = runtime.versioned().join("python").join(format!("half made {}", std::process::id()));
     std::env::set_var("GOOFI_ENV_EXPRESSIONS", &own);
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("lib"), "").unwrap();

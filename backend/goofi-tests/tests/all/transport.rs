@@ -340,8 +340,11 @@ mod shared_frames {
     #[test]
     fn a_session_that_ends_leaves_no_segment_it_read_of_a_child() {
         let _alone = ALONE.lock();
-        // A session of its own: a pool that closes ends every frame of its session.
-        let id = format!("{:016x}", 0xfeed_u64 << 48 | u64::from(std::process::id()));
+        // A session of its own, held as this process holds its one: a pool that closes ends
+        // every frame of its session, and a sweep takes the names of a session nobody holds.
+        let _process = goofi_tests::hub();
+        let session = goofi_supervisor::session::Session::hold().expect("a session");
+        let id = session.id().to_string();
         let hub = std::sync::Arc::new(goofi_transport::Hub::new(&id));
         let mut node = child_in(hub.clone(), "        return {'out': data.data + 1}");
         let out = run(&mut node, &frame(LONG, 1.0));

@@ -1,7 +1,8 @@
 //! The C boundary a built host node crosses: one `extern "C"` call over codec
 //! bytes, the shim that puts an author's [`Node`] behind it, and the two macros a node file and
 //! its generated crate spell. Code and plain data cross, and the host's [`Carrier`]: through
-//! it a frame is read where it lies, so both sides are one compiler's build of one source.
+//! it a frame is read where it lies. That holds while the program and the runtime library lay
+//! a frame out alike: they are of one source, and the program's build refuses a second compiler.
 
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};

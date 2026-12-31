@@ -65,7 +65,8 @@ pub fn interpreter(env: PythonEnv) -> Result<PathBuf, String> {
 }
 
 /// The environment `env`, from nothing and again with no effect: a venv on exactly its pinned
-/// interpreter (a pin that moved makes it again), with what it is made to hold. That is numpy
+/// interpreter (a pin that moved makes again one that goofi made), with what it is made to
+/// hold. That is numpy
 /// for the expressions, and for the nodes the goofi wheel, a distribution's own or built from
 /// the checkout. uv fetches the interpreter and the packages, so the making needs the network.
 /// Answers the interpreter.
@@ -76,12 +77,11 @@ pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
     let py = match held {
         Some(py) => py,
         None => {
-            // A place the variable names is the user's: goofi makes an environment there, and
-            // removes what it finds there only at their word.
+            // What goofi made, it makes again. What it did not make stays, at the user's word.
             if own(&venv) {
                 wipe(env)?;
             } else if holds(&venv) {
-                return Err(format!("{} holds no Python {pin} environment: remove it with `goofi env wipe {}`, or name another place in {}", venv.display(), env.name(), env.variable()));
+                return Err(kept(env, &venv));
             }
             progress::report(format!("Creating the Python {pin} environment for {}", env.name()));
             run(uv(["venv", "--managed-python", "--python", pin]).arg(&venv), &format!("create {}", venv.display()))?;
@@ -128,9 +128,20 @@ pub fn update(env: PythonEnv, packages: &[String]) -> Result<(), String> {
     }
 }
 
-/// Whether `venv` is in goofi's own tree, where all that is there is goofi's to remove.
+/// Whether goofi made what is at `venv`, which is then goofi's to remove: a place among its
+/// own environments, or an environment on a Python that goofi fetched.
 fn own(venv: &Path) -> bool {
-    venv.starts_with(layout::runtime().versioned())
+    let runtime = layout::runtime();
+    venv.parent() == Some(&runtime.versioned().join("python")) || layout::venv_prefix(venv).is_some_and(|python| python.starts_with(runtime.root()))
+}
+
+/// Why what goofi did not make stays at the place that the variable of `env` names.
+fn kept(env: PythonEnv, venv: &Path) -> String {
+    let (at, variable) = (venv.display(), env.variable());
+    match venv.join("pyvenv.cfg").is_file() {
+        true => format!("{at} is a Python environment that goofi did not make: remove it, as `goofi env wipe {}` does, or name another place in {variable}", env.name()),
+        false => format!("{at} holds files and is no Python environment: goofi does not remove it. Name an empty place in {variable}"),
+    }
 }
 
 fn holds(dir: &Path) -> bool {
@@ -138,11 +149,11 @@ fn holds(dir: &Path) -> bool {
 }
 
 /// Remove `env` whole; [`ensure`] makes it again. Its variable can name any directory, so
-/// outside goofi's own tree one that holds files and is no environment is refused.
+/// one that holds files and is neither an environment nor goofi's own is refused.
 pub fn wipe(env: PythonEnv) -> Result<(), String> {
     let venv = layout::runtime().python(env);
     if !own(&venv) && !venv.join("pyvenv.cfg").is_file() && holds(&venv) {
-        return Err(format!("{} holds files and is no Python environment: goofi does not remove it. Name an empty place in {}", venv.display(), env.variable()));
+        return Err(kept(env, &venv));
     }
     match std::fs::remove_dir_all(&venv) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", venv.display())),

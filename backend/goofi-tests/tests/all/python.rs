@@ -202,8 +202,24 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
     )
     .unwrap();
 
+    // An environment of the test's own, which reads the packages of the real one: a package
+    // comes there, and nothing is written into the real one.
+    let real = std::path::Path::new(&py.py).parent().and_then(|bin| bin.parent()).expect("the interpreter's environment");
+    let packages = goofi_supervisor::layout::site_packages(real).expect("its site-packages");
+    let scratch = tempfile::tempdir().unwrap();
+    let interpreter = scratch.path().join(std::path::Path::new(&py.py).strip_prefix(real).unwrap());
+    let site = scratch.path().join(packages.strip_prefix(real).unwrap());
+    std::fs::create_dir_all(interpreter.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::copy(real.join("pyvenv.cfg"), scratch.path().join("pyvenv.cfg")).unwrap();
+    std::fs::write(site.join("real.pth"), packages.to_string_lossy().as_bytes()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&py.py, &interpreter).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(&py.py, &interpreter).unwrap();
+
     let memo = tempfile::tempdir().unwrap();
-    let python = goofi_runtime::Python { interpreter: py.py.clone(), memo: memo.path().to_path_buf() };
+    let python = goofi_runtime::Python { interpreter: interpreter.display().to_string(), memo: memo.path().to_path_buf() };
     let library = goofi_runtime::Library::new(Some(python), None);
     let file = library.read_one(&path).expect("the file names a node type");
     assert_eq!((file.type_name.as_str(), file.engine.as_str()), ("NeedsScipy", "signal"), "a file whose import fails still says its engine");
@@ -216,15 +232,11 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
     g.refuse("node add", j!({ "type": "NeedsScipy" }));
 
     // The package comes, as an install puts it: the same library reads the environment again.
-    let venv = std::path::Path::new(&py.py).parent().and_then(|bin| bin.parent()).expect("the interpreter's environment");
-    let site = goofi_supervisor::layout::site_packages(venv).expect("its site-packages");
-    // An empty directory is a package with no code: the interpreter writes nothing beside it.
-    let (package, dist) = (site.join(&module), site.join(format!("{module}-1.0.dist-info")));
-    let made = std::fs::create_dir(&package).and_then(|()| std::fs::create_dir(&dist));
-    let loads = library.read_one(&path).map(|file| file.read.map(drop));
-    let _ = (std::fs::remove_dir(&package), std::fs::remove_dir(&dist));
-    made.expect("the package is written");
-    loads.expect("the file names a node type").expect("a node whose package came loads at the next read");
+    // An empty directory is a package with no code.
+    std::fs::create_dir(site.join(&module)).unwrap();
+    std::fs::create_dir(site.join(format!("{module}-1.0.dist-info"))).unwrap();
+    let loads = library.read_one(&path).expect("the file names a node type").read.map(drop);
+    loads.expect("a node whose package came loads at the next read");
 }
 
 #[test]

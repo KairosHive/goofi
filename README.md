@@ -91,8 +91,8 @@ goofi owns two Python environments: `expressions` for param expressions, and `no
 every Python node runs in a process of its own. `goofi env list` shows where they are,
 `goofi env install nodes <package>` adds a package, and `goofi help env` lists the rest; these
 work with no goofi running too, and `goofi env wipe` only then. `GOOFI_ENV_EXPRESSIONS` or
-`GOOFI_ENV_NODES` moves one: goofi makes it at the path you name, and removes what is there only
-by `goofi env wipe`.
+`GOOFI_ENV_NODES` moves one: goofi makes it at the path you name, and removes there by itself
+only an environment that it made.
 goofi keeps files in two places, the program directory and your `~/.goofi`, and the open patch
 in the temporary directory.
 
