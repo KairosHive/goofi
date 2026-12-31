@@ -49,6 +49,8 @@ export interface ElementSource {
 export type ParamDescriptor = ((ParamBase & ParamKind) | UnknownParam) & {
 	/** A vector's elements, each with a source of its own; absent on a scalar. */
 	elements?: ElementSource[];
+	/** Whether a move of the param runs its node: a signal node's param alone. */
+	trigger?: boolean;
 };
 
 /** A number's dimensions, bare or listed, as a list. */

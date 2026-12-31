@@ -26,6 +26,17 @@ const listOf = (groups: Parameters<typeof settleNonDefault>[1], b?: Baseline): N
 const NONE: NonDefault = new Map();
 
 describe('isModified', () => {
+	it('is true for a param told to run its node, whatever it holds', () => {
+		expect(isModified({ ...float(0.5, 0.5), trigger: true })).toBe(true);
+	});
+
+	it('is false once a clear recorded the flag, on a pulse too', () => {
+		const base = { 'g/level': { value: 0.5, mode: 'constant', expression: '', trigger: true }, 'g/fire': { trigger: true } };
+		expect(isModified({ ...float(0.5, 0.5), trigger: true }, base, 'g', 'level')).toBe(false);
+		expect(isModified({ type: 'pulse', trigger: true } as ParamDescriptor, base, 'g', 'fire')).toBe(false);
+		expect(isModified(float(0.5, 0.5), base, 'g', 'level')).toBe(true);
+	});
+
 	it('is false for a param still sitting on its declared default', () => {
 		expect(isModified(float(0.5, 0.5))).toBe(false);
 	});

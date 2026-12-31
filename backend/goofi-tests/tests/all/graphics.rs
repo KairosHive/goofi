@@ -49,6 +49,9 @@ const COUNT: &str = "/* goofi\n{ \"doc\": \"counts a tenth a tick in a buffer of
 /// How far apart two pictures are in red, beside the red of each.
 const APART: &str = "/* goofi\n{ \"doc\": \"two pictures side by side\", \"inputs\": [{\"name\": \"a\", \"kind\": \"TEXTURE\"}, {\"name\": \"b\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let x = textureSample(a, samp, uv); let y = textureSample(b, samp, uv); return vec4f(abs(x.r - y.r), x.r, y.r, 1.0); }\n";
 
+/// How many ticks read the pulse high, in red.
+const FIRED: &str = "/* goofi\n{ \"doc\": \"counts the ticks that read its pulse high\", \"state\": [\"acc\"],\n  \"params\": [{\"group\": \"gate\", \"name\": \"fire\", \"kind\": \"pulse\"}] }\n*/\nfn at(uv: vec2f) -> vec2i { return vec2i(floor(uv * resolution)); }\nfn next_acc(uv: vec2f) -> vec4f {\n    if frame == 0u { return vec4f(0.0, 0.0, 0.0, 1.0); }\n    return vec4f(textureLoad(acc, at(uv), 0).r + f32(p.fire), 0.0, 0.0, 1.0);\n}\nfn shade(uv: vec2f) -> vec4f { return vec4f(textureLoad(acc, at(uv), 0).rgb, 1.0); }\n";
+
 const HALF: &str = "/* goofi\n{ \"doc\": \"half of the input\", \"inputs\": [{\"name\": \"input\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let c = textureSample(input, samp, uv); return vec4f(c.rgb * 0.5, c.a); }\n";
 
 const QUARTER: &str = "/* goofi\n{ \"doc\": \"a quarter of the input\", \"inputs\": [{\"name\": \"input\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let c = textureSample(input, samp, uv); return vec4f(c.rgb * 0.25, c.a); }\n";
@@ -165,6 +168,19 @@ fn shaders_render_on_the_gpu() {
     std::fs::write(dir.join("Half.wgsl"), QUARTER).unwrap();
     assert_eq!(g.call("library refresh", j!({}))["changed"], j!(["graphics:Half"]));
     drawn(&g, half, "a quarter, after the reload", |d| close(px(d, 0, 0), [0.0625, 0.125, 0.25, 1.0]));
+
+    // Step: a pulse is one tick long in a shader: each fire is read high by one tick and no more.
+    std::fs::write(dir.join("Fired.wgsl"), FIRED).unwrap();
+    assert_eq!(g.call("library refresh", j!({}))["added"], j!(["graphics:Fired"]));
+    let fired = g.add_ready("graphics:Fired");
+    for ticks in [0.0, 1.0, 2.0] {
+        if ticks > 0.0 {
+            g.call("node param request", j!({ "node": hex(fired), "param": "gate/fire", "request": "pulse" }));
+        }
+        drawn(&g, fired, "the ticks that read the pulse", |d| px(d, 0, 0)[0] == ticks);
+        render(&g, 30);
+        drawn(&g, fired, "the same count, ticks later", |d| px(d, 0, 0)[0] == ticks);
+    }
 
     // Step: the file breaks UNDER a running node. The type greys and a restart is refused, but the
     // instance keeps the pipeline it was born with and draws on.

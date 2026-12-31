@@ -1589,7 +1589,8 @@ fn spawn_follower(state: AppState, rx: std::sync::mpsc::Receiver<reducer::Follow
                     }
                     reducer::Followed::Frame { variable, var, frame } => {
                         if let Some(expr) = held.get_mut(&variable) {
-                            expr.deliver(&var, frame);
+                            // A variable holds a value: an event its expression names reads at rest.
+                            expr.deliver(&var, frame.rest());
                             touched.push(variable);
                         }
                     }

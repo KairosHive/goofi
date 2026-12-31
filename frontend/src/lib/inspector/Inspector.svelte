@@ -15,7 +15,7 @@
 	import { notify } from '#lib/stores/notify.svelte.ts';
 	import { isValidName } from '#lib/crdt/graphDoc.ts';
 	import { formatName } from '#lib/editor/categoryColor.ts';
-	import { bareName } from '#lib/editor/typeId.ts';
+	import { bareName, engineOf } from '#lib/editor/typeId.ts';
 	import { nodeHealth } from '#lib/editor/nodeHealth.ts';
 	import type { DragSource } from '#lib/drag/index.ts';
 	import ParamField from './ParamField.svelte';
@@ -525,6 +525,7 @@
 										viewKey={`${node?.uid}/${group}/${paramName}`}
 										{descriptor}
 										accept={notSelf}
+										triggers={node != null && engineOf(node.type) === 'signal'}
 										data-testid={`param-field-${paramName}`}
 										refreshing={node != null && g.isRefreshing(node.uid, group, paramName)}
 										onCommit={(v) => setValue(group, paramName, v)}

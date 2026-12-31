@@ -130,7 +130,7 @@ pub fn rewrite(source: &str) -> Result<(String, Vec<VarRef>), ExprError> {
         }
         let Some((field, at)) = field else {
             return Err(ExprError(format!(
-                "sm('{}') needs an entry here: `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`",
+                "sm('{}') needs an entry here: `.<playhead>_state`, `.<playhead>_progress`, `.<playhead>_trigger` or `.<playhead>_<attribute>`",
                 call.name
             )));
         };

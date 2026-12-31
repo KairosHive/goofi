@@ -85,6 +85,11 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   card whose mix `/audio` sends to every browser as Opus or PCM.
 - Params have one active source: constant or expression. Values use `/params/<node>`; errors use
   `/control`. Viewer demand must not change engine scheduling.
+- A trigger is a raised pulse param, and its one reader takes it for one run: the next `process`
+  of a signal node, one audio block, one shader tick. Fires before that run merge into one. An
+  event is a frame with the `event` meta: the gate of a pulse param reads it once, a value param
+  and a variable read it at rest, and an input takes the frame as it comes. No store holds it. A source on a pulse param is a gate the runtime
+  reads, on every engine. A param edit never runs a signal node unless the param's `trigger` is on.
 - The state machines and the timeline are one snapshot root, stepped by one thread
   (`goofi-machines`) on the clock's position. A record there (a machine, a state, an attribute,
   a playhead, a track) is keyed by a minted id and its name is an attribute: an op takes either,

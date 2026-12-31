@@ -14,6 +14,7 @@ fn once(evaluator: &PyExprEvaluator, source: &str, t: f64, range: (f64, f64)) ->
 
 #[test]
 fn modulation_uses_the_current_target_range_and_coordinate() {
+    goofi_tests::walled_home();
     let evaluator = PyExprEvaluator::new().unwrap();
     let evaluate = |source: &str, t: f64, lo: f64, hi: f64| once(&evaluator, source, t, (lo, hi)).map(|d| control::number_of(&d));
     for (t, expected) in [(0.0, 4.0), (0.25, 6.0), (0.75, 2.0)] {
@@ -78,6 +79,7 @@ fn modulation_uses_the_current_target_range_and_coordinate() {
 /// held together here — names, keyword-only arguments, every option, and the math names.
 #[test]
 fn the_documented_builtins_are_the_harness_and_its_waveforms_scales_and_modes_run() {
+    goofi_tests::walled_home();
     let evaluator = PyExprEvaluator::new().unwrap();
     let evaluate = |source: &str| once(&evaluator, source, 0.0, (0.0, 1.0));
     let number = |source: &str| evaluate(source).map(|d| control::number_of(&d));

@@ -307,6 +307,9 @@ pub const META_CHANNELS: &str = "channels";
 /// it. Only an engine that counts rather than reads sets it.
 pub const META_DRIFT: &str = "drift";
 pub const META_REDUCED: &str = "reduced";
+/// Set on an EVENT: a frame that says an instant, not a level. The gate of a pulse param reads it
+/// once; a value reads it at rest. Never inherited.
+pub const META_EVENT: &str = "event";
 const BUILTIN_KEYS: [&str; 10] =
     [META_SFREQ, META_UFREQ, META_PROCSTART, META_PROCEND, META_INDEX, META_NODE, META_SLOT, META_SOURCE, META_CHANNELS, META_REDUCED];
 
@@ -597,6 +600,7 @@ impl Data {
         meta.set_index(Some(run.index));
         meta.set(META_UFREQ, run.ufreq.map_or(MetaValue::Null, MetaValue::Float));
         meta.0.shift_remove(META_DRIFT);
+        meta.0.shift_remove(META_EVENT);
         meta.set(META_NODE, MetaValue::Str(node.to_string()));
         meta.set(META_SLOT, MetaValue::Str(slot.to_string()));
         meta.set(META_SOURCE, source);
@@ -605,6 +609,26 @@ impl Data {
 
     pub fn string(s: impl Into<Arc<str>>, meta: Meta) -> Data {
         Data::of(Value::Str(s.into()), meta)
+    }
+
+    /// The frame as an event: see [`META_EVENT`].
+    pub fn as_event(&self) -> Data {
+        let mut meta = self.0.meta.clone();
+        meta.set(META_EVENT, MetaValue::Bool(true));
+        Data::of(self.0.value.clone(), meta)
+    }
+
+    pub fn is_event(&self) -> bool {
+        matches!(self.0.meta.get(META_EVENT), Some(MetaValue::Bool(true)))
+    }
+
+    /// The frame as a level: an event at rest, an empty text or a zero, and any other as it is.
+    pub fn rest(&self) -> Data {
+        match self.0.value {
+            _ if !self.is_event() => self.clone(),
+            Value::Str(_) => Data::text(""),
+            _ => Data::number(0.0),
+        }
     }
 
     pub fn table(map: IndexMap<String, Data>, meta: Meta) -> Data {

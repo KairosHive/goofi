@@ -225,7 +225,7 @@ pub static BUILTINS: &[Builtin] = &[
     ], doc: "A node's output: bare for a node with one output, `.out.<slot>` for one of several, `.params.<group>.<param>` for a param's current value." },
     Builtin { name: "sm", kind: "function", scope: "node", signature: "sm('machine').playhead_element", pick: Some("machine"), args: &[
         Arg { name: "name", kind: "string", default: None, options: &[], keyword: false, doc: "a machine's name" },
-    ], doc: "What a state machine publishes for a playhead: `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`." },
+    ], doc: "What a state machine publishes for a playhead: `.<playhead>_state`, `.<playhead>_progress`, `.<playhead>_<attribute>`, or `.<playhead>_trigger`, an event that fires a pulse param each time the playhead's state plays." },
     Builtin { name: "sm", kind: "function", scope: "machine", signature: "sm('state' | 'playhead')", pick: Some("machine"), args: &[
         Arg { name: "name", kind: "string", default: None, options: &[], keyword: false, doc: "a state's or a playhead's name in this machine" },
     ], doc: "A state's census — `.residents`, `.playheads`, `.arrivals`, `.departures` — or another playhead's record, as `me` is." },

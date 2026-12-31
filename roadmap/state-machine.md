@@ -10,7 +10,8 @@ its last commit `89e1bfba` held the specification of the triggers below in its
 ## Remaining work
 
 - `event {name}` and `always` triggers with a `machine event` op; a transition's `condition`
-  is the guard of each.
+  is the guard of each. A playhead sends a trigger (`<playhead>_trigger`, `roadmap/triggers.md`);
+  this is the half that reads one.
 - The settings of a ranged duration: beside the range toggle, the `min` and `max` labels wrap
   above their sliders.
 - A self-loop's label on the canvas overlaps the label of another transition that leaves the

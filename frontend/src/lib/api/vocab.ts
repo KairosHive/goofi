@@ -112,7 +112,7 @@ export const STATE_FIELDS = ['residents', 'playheads', 'arrivals', 'departures']
 /** What `me` answers a machine's expression before the playhead's attributes. */
 export const ME_FIELDS = ['name', 'state', 'arrived'] as const;
 /** What a machine's group holds for a playhead before its attributes: `sm('machine').<playhead>_<x>` in a param's expression. */
-export const PLAYHEAD_FIELDS = ['state', 'progress'] as const;
+export const PLAYHEAD_FIELDS = ['state', 'progress', 'trigger'] as const;
 /** The variable groups goofi owns: each named for life, and no control panel draws one. */
 export const OWN_GROUPS = ['system', 'signal', 'graphics', 'audio', 'clock'] as const;
 /** Python's keywords and goofi's own `variables`: no name an expression reads is one. */
@@ -167,7 +167,7 @@ export const EXPR_BUILTINS: readonly ExprBuiltinInfo[] = [
 	{ name: 'nd', kind: 'function', scope: 'all', signature: "nd('node')", doc: "A node's output: bare for a node with one output, `.out.<slot>` for one of several, `.params.<group>.<param>` for a param's current value.", pick: 'node', args: [
 		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "the node's display name" },
 	] },
-	{ name: 'sm', kind: 'function', scope: 'node', signature: "sm('machine').playhead_element", doc: "What a state machine publishes for a playhead: `.<playhead>_state`, `.<playhead>_progress` or `.<playhead>_<attribute>`.", pick: 'machine', args: [
+	{ name: 'sm', kind: 'function', scope: 'node', signature: "sm('machine').playhead_element", doc: "What a state machine publishes for a playhead: `.<playhead>_state`, `.<playhead>_progress`, `.<playhead>_<attribute>`, or `.<playhead>_trigger`, an event that fires a pulse param each time the playhead's state plays.", pick: 'machine', args: [
 		{ name: 'name', kind: 'string', default: null, options: [], keyword: false, doc: "a machine's name" },
 	] },
 	{ name: 'sm', kind: 'function', scope: 'machine', signature: "sm('state' | 'playhead')", doc: "A state's census — `.residents`, `.playheads`, `.arrivals`, `.departures` — or another playhead's record, as `me` is.", pick: 'machine', args: [

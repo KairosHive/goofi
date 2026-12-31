@@ -132,11 +132,12 @@ fn param_line(p: &goofi_core::Param, source: Option<&goofi_graph::SourceInfo>) -
     let error = |s: &goofi_graph::SourceInfo| {
         s.error.as_ref().map(|e| format!(" [error: {e}]")).unwrap_or_default()
     };
+    let runs = if source.is_some_and(|s| s.state.trigger) { " [runs the node]" } else { "" };
     match source {
         Some(s) if s.state.mode == goofi_graph::Mode::Expression => {
-            format!("expr: {} → {value}{}", s.state.expression, error(s))
+            format!("expr: {} → {value}{}{runs}", s.state.expression, error(s))
         }
-        _ => format!("{value} ({ty})"),
+        _ => format!("{value} ({ty}){runs}"),
     }
 }
 
