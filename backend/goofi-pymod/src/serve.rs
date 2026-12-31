@@ -38,10 +38,11 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
     run_loop(py, &instance, &in_refs, &out_refs).map_err(pyo3::exceptions::PyRuntimeError::new_err)
 }
 
-/// What a call raised, and where a library refused a write to a read-only array, in numpy's
-/// words or in OpenCV's, how a node writes an input.
+/// What a call raised, and where it is the refusal of a write to a read-only array, in the
+/// words of numpy, of Python's buffers or of OpenCV, how a node writes an input.
 fn hinted(raised: String) -> String {
-    if !raised.contains("is read-only") && !raised.contains("marked as readonly") {
+    let numpy = raised.starts_with("ValueError") && raised.contains("is read-only");
+    if !numpy && !raised.contains("read-only memory") && !raised.contains("marked as readonly") {
         return raised;
     }
     format!("{}. An input's array is read-only: to write it, copy it first, as in `x = data.data.copy()`", raised.trim_end())
@@ -115,7 +116,7 @@ fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool
         // a receiver thread started in `setup()` is this tier's canonical shape.
         let (seq, call) = py.detach(|| served.wait())?;
         let (now, request) = split_call(call.bytes())?;
-        // Every frame of the request is gone by the answer, but what the node kept.
+        // Every frame of the request is gone by the answer, but what the node kept or answered.
         let resp = handle(now, &call, call.bytes().len() - request.len()).map_err(|e| format!("node process: {e}"))?;
         served.answer(seq, &resp)?;
         if is_stop(&[request]) {

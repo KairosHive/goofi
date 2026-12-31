@@ -246,14 +246,15 @@ impl Exchange {
     fn keep(&mut self, answer: &mut Vec<u8>) -> Result<(), String> {
         let mut end = |len: usize| answer.len().checked_sub(len).map(|at| answer.split_off(at)).ok_or("an answer shorter than its end");
         let len = u32::from_le_bytes(end(4)?.try_into().expect("four bytes")) as usize;
-        let mut before = std::mem::take(&mut self.kept);
+        let mut kept = HashMap::new();
         for place in end(len)?.as_chunks::<24>().0 {
-            let held = match before.remove(place) {
-                Some(held) => held,
+            let held = match self.kept.get(place) {
+                Some(held) => held.clone(),
                 None => self.pool.open(place, 0)?.0,
             };
-            self.kept.insert(*place, held);
+            kept.insert(*place, held);
         }
+        self.kept = kept;
         Ok(())
     }
 

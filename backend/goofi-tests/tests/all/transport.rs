@@ -241,15 +241,19 @@ mod shared_frames {
     }
 
     fn child_in(hub: std::sync::Arc<goofi_transport::Hub>, process: &str) -> RemoteNode {
-        RemoteNode::new(spawned(hub, process), vec![("data", false)])
+        RemoteNode::new(spawned(hub, DATA, process), vec![("data", false)])
     }
 
-    /// The child itself, to call with requests and to read its answers when the situation says.
-    fn spawned(hub: std::sync::Arc<goofi_transport::Hub>, process: &str) -> goofi_runtime::hosted::Spawned {
+    /// The one input most of these nodes have: its declaration, and its name in `process`.
+    const DATA: (&str, &str) = ("'data': goofi.DataType.ARRAY", "data");
+
+    /// The child itself, with `inputs`, to call with requests and to read its answers when the
+    /// situation says.
+    fn spawned(hub: std::sync::Arc<goofi_transport::Hub>, (inputs, names): (&str, &str), process: &str) -> goofi_runtime::hosted::Spawned {
         goofi_tests::walled_home();
         let python = goofi_supervisor::layout::venv_python(&goofi_supervisor::layout::runtime().python(goofi_supervisor::layout::PythonEnv::Nodes)).expect("the node environment");
         let source = format!(
-            "import goofi\nimport numpy as np\nclass Probe(goofi.SignalNode):\n    INPUTS = {{'data': goofi.DataType.ARRAY}}\n    OUTPUTS = {{'out': goofi.DataType.ARRAY}}\n    def setup(self):\n        self.kept = None\n    def process(self, data):\n{process}\n"
+            "import goofi\nimport numpy as np\nclass Probe(goofi.SignalNode):\n    INPUTS = {{{inputs}}}\n    OUTPUTS = {{'out': goofi.DataType.ARRAY}}\n    def setup(self):\n        self.kept = None\n    def process(self, {names}):\n{process}\n"
         );
         subproc_in(hub, python.display().to_string(), source, Vec::new())
     }
@@ -355,7 +359,7 @@ mod shared_frames {
         let session = goofi_supervisor::session::Session::hold().expect("a session");
         let hub = std::sync::Arc::new(goofi_transport::Hub::new(session.id()));
         // Each call answers the frame of the call before it, which the node then keeps no more.
-        let mut child = spawned(hub.clone(), "        last, self.kept = self.kept, data\n        return {'out': data if last is None else last}");
+        let mut child = spawned(hub.clone(), DATA, "        last, self.kept = self.kept, data\n        return {'out': data if last is None else last}");
         child.call(0.0, &[&rpc::encode_setup_request(&ParamGroups::new()).expect("a setup")]).expect("the setup's answer");
         let mut ask = |frame: &Data| {
             let request = rpc::encode_request(&[("data", "", frame)], &**hub.pool()).expect("a request");
@@ -372,6 +376,19 @@ mod shared_frames {
         let Ok(rpc::Response::Process(answer)) = rpc::decode_response(answer, &**hub.pool()) else { panic!("the node did not run: {}", goofi_tests::said()) };
         let [(_, rpc::Output::Frame(out))] = &answer.outputs[..] else { panic!("one frame is the answer") };
         assert_eq!(f32s(out), was, "the frame the node answered is as it came");
+    }
+
+    #[test]
+    fn a_frame_of_a_slot_of_many_that_a_node_answers_is_that_frame() {
+        let slots = ("'first': goofi.DataType.ARRAY, 'many': goofi.InputSlot(goofi.DataType.ARRAY, multi=True)", "first, many");
+        let mut node = RemoteNode::new(spawned(goofi_tests::hub(), slots, "        return {'out': many[1][1]}"), vec![("first", false), ("many", true)]);
+        for len in SIZES {
+            let [first, second, third] = [1.0, 2.0, 3.0].map(|value| frame(len, value));
+            let many = [("many", vec![("x.out".to_string(), second), ("y.out".to_string(), third.clone())])].into_iter().collect();
+            let (result, out) = goofi_tests::run_once(&mut node, &[("first", Some(first))], &many, &ParamGroups::new());
+            result.unwrap_or_else(|e| panic!("the node did not run: {}; {}", e.0, goofi_tests::said()));
+            assert!(out.expect("an output").same(&third), "the answer is the slot's second frame itself ({len} values)");
+        }
     }
 
     #[test]
