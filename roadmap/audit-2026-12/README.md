@@ -33,11 +33,17 @@ Nothing in the code was changed. Each finding is a lead for a decision, not a de
   at an account usage limit after 3 of 69 auditors, and the plan was cut: one auditor for a unit
   where two were planned, no sweep for touch and accessibility, no completeness critic, no gap
   probes, no second pass.
-- The session model checked six high-severity defects against the code by hand: the reducer
+- The session model checked ten findings against the code by hand, six of them high: the reducer
   lock order (`reducer.rs:529`), the origin guard (`origin.rs:41`), the vector element sources
   (`goofi-graph/src/lib.rs:3792`), `Threshold` hysteresis, the slot-click add on a multi input
-  (`NodeEditorPanel.svelte:1099`), and the non-default filter (`paramFilters.ts:40`). All six
-  hold as the entries state them.
+  (`NodeEditorPanel.svelte:1099`), the non-default filter (`paramFilters.ts:40`), the CI warning
+  gate (`setup/action.yml:121`), the machine seed (`machine.rs:1275`), the text recording escape
+  (`stream.rs:262`), and `help <group>`, which was also run. All ten hold as the entries state them.
+- A second, independent check on the session model tried to refute the 38 other findings that
+  the first verifier rated high: 27 by reading, 11 with a standalone calculation also. All 38
+  hold, some with a correction that the entry states. It rates 5 of them high, 31 medium and 2 low, so
+  the first verifiers rated severity too high. This report uses the second severity where one
+  exists. Expect the same inflation in the medium entries, which had no second check.
 - The line estimates are estimates. No fix was written.
 - Not examined: behaviour on Windows and macOS, real audio devices, a hardware GPU, and the
   Python packages behind the nodes.
@@ -65,80 +71,84 @@ One finding comes from the baseline itself. No lockfile ships, so a fresh `npm i
 
 ## Totals
 
-The auditors reported 1563 findings. The verifiers confirmed 1199, corrected 269, refuted 75 and found 20 already in `roadmap/`. Refuted and tracked findings are not in this report. 142 findings were a second report of the same site and are merged. 1326 findings remain: 44 high, 452 medium, 830 low.
+The auditors reported 1563 findings. The verifiers confirmed 1199, corrected 269, refuted 75 and found 20 already in `roadmap/`. Refuted and tracked findings are not in this report. 142 findings were a second report of the same site and are merged. 1326 findings remain: 8 high, 486 medium, 832 low.
 
 The estimated net size change of all fixes is -6578 lines: -11042 removed and +4464 added. Each number is an estimate by a verifier, not a measurement. A few node-bundle and test items make most of the removal.
 
 | Area | File | Findings | Defects | Structure | Consistency and UX | Tests and docs | High | Est. lines |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Graph, document, machines and timeline | [graph.md](graph.md) | 107 | 51 | 39 | 13 | 4 | 4 | -106 |
+| Graph, document, machines and timeline | [graph.md](graph.md) | 107 | 51 | 39 | 13 | 4 | 2 | -106 |
 | Bridge: server, ops and surfaces | [bridge.md](bridge.md) | 113 | 53 | 29 | 23 | 8 | 1 | +152 |
-| Core data model, SDK, codec, transport, runtime and Python module | [core.md](core.md) | 82 | 39 | 27 | 11 | 5 | 2 | -158 |
+| Core data model, SDK, codec, transport, runtime and Python module | [core.md](core.md) | 82 | 39 | 27 | 11 | 5 | 0 | -158 |
 | Supervisor, agent harness, init, CLI and window | [platform.md](platform.md) | 55 | 31 | 14 | 8 | 2 | 0 | +57 |
-| Audio engine | [audio.md](audio.md) | 65 | 41 | 17 | 5 | 2 | 3 | +110 |
+| Audio engine | [audio.md](audio.md) | 65 | 41 | 17 | 5 | 2 | 0 | +110 |
 | Graphics engine and recorder | [graphics-record.md](graphics-record.md) | 41 | 19 | 16 | 6 | 0 | 0 | +68 |
-| Frontend: node editor and inspector | [fe-editor.md](fe-editor.md) | 81 | 30 | 27 | 22 | 2 | 4 | -62 |
-| Frontend: panels, machine and timeline | [fe-panels.md](fe-panels.md) | 122 | 55 | 27 | 38 | 2 | 1 | +76 |
-| Frontend: stores, replica, API and viewers | [fe-state.md](fe-state.md) | 75 | 33 | 18 | 21 | 3 | 1 | -60 |
-| Frontend: UI primitives, shell and styles | [fe-ui.md](fe-ui.md) | 47 | 19 | 6 | 20 | 2 | 1 | +10 |
-| Node bundles | [nodes.md](nodes.md) | 290 | 126 | 68 | 69 | 27 | 19 | -4315 |
-| Rust situations and browser suite | [tests.md](tests.md) | 74 | 15 | 32 | 2 | 25 | 2 | -1281 |
+| Frontend: node editor and inspector | [fe-editor.md](fe-editor.md) | 81 | 30 | 27 | 22 | 2 | 1 | -62 |
+| Frontend: panels, machine and timeline | [fe-panels.md](fe-panels.md) | 122 | 55 | 27 | 38 | 2 | 0 | +76 |
+| Frontend: stores, replica, API and viewers | [fe-state.md](fe-state.md) | 75 | 33 | 18 | 21 | 3 | 0 | -60 |
+| Frontend: UI primitives, shell and styles | [fe-ui.md](fe-ui.md) | 47 | 19 | 6 | 20 | 2 | 0 | +10 |
+| Node bundles | [nodes.md](nodes.md) | 290 | 126 | 68 | 69 | 27 | 2 | -4315 |
+| Rust situations and browser suite | [tests.md](tests.md) | 74 | 15 | 32 | 2 | 25 | 0 | -1281 |
 | Docs, plugins, SDK and CI | [docs.md](docs.md) | 30 | 9 | 5 | 3 | 13 | 0 | -10 |
-| Cross-cutting: more than one area | [cross.md](cross.md) | 144 | 29 | 54 | 57 | 4 | 6 | -1059 |
+| Cross-cutting: more than one area | [cross.md](cross.md) | 144 | 29 | 54 | 57 | 4 | 2 | -1059 |
 
 Structure is duplication, abstraction, dead code and simplification. A finding from a cross-cutting sweep is in the file of its area when all its sites are in one area, and in `cross.md` when they are not.
 
 ## High-severity findings
 
-### Defects
+These are the findings that are high after the second check. A second, independent agent on the
+session model tried to refute each finding that the first verifier rated high, and gave its own
+severity. The session model read six of them by hand and rated them itself.
 
-- `admit` drops every vector element's expression on load and on paste. `backend/goofi-graph/src/lib.rs:3792` — `graph-core-S1` ([graph.md](graph.md))
-- Grouping a node whose multi input has several outside cables keeps only the last. `backend/goofi-graph/src/lib.rs:2438` — `graph-core-D2` ([graph.md](graph.md))
-- Undo drops a MIDI group opened after the snapshot; the device stays dead. `backend/goofi-core/src/variables.rs:559` — `graph-doc-F1` ([graph.md](graph.md))
-- A save that waits behind a load writes the new patch into the old file. `backend/goofi-bridge/src/ops/session.rs:99` — `graph-doc-F3` ([graph.md](graph.md))
-- `node snapshot` of a functional slot can deadlock the manager against its reducer. `backend/goofi-bridge/src/reducer.rs:529` — `bridge-server-F1` ([bridge.md](bridge.md))
-- A computed or timed source on `common.trigger` never fires an idle signal node. `backend/goofi-runtime/src/lib.rs:962` — `runtime-F1` ([core.md](core.md))
-- Runtime holds the engine-wide evaluator lock across every expression evaluation. `backend/goofi-runtime/src/lib.rs:1078` — `x-concurrency-X1` ([core.md](core.md))
-- `AudioOut` with `channels: 1` plays on every device channel, not on channel 1. `backend/engines/goofi-audio/src/runtime.rs:977` — `audio-engine-F1` ([audio.md](audio.md))
-- A `Feedback` node is always one channel wide, so a stereo loop loses its right channel. `backend/engines/goofi-audio/src/plan.rs:200` — `audio-engine-F2` ([audio.md](audio.md))
-- A refused device name makes the clock close and reopen the working device for ever. `backend/engines/goofi-audio/src/lib.rs:949` — `audio-engine-F3` ([audio.md](audio.md))
-- A plain node click keeps the selected cables, so Delete removes unrelated cables. `frontend/src/lib/stores/selection.svelte.ts:108` — `fe-node-editor-D3` ([fe-editor.md](fe-editor.md))
-- Flow's click-connect is on: two slot clicks at different times make an unwanted cable. `frontend/src/lib/editor/FlowCanvas.svelte:139` — `fe-node-editor-D1` ([fe-editor.md](fe-editor.md))
-- Every vector, colour and envelope param always reads as non-default. `frontend/src/lib/inspector/paramFilters.ts:40` — `fe-inspector-F2` ([fe-editor.md](fe-editor.md))
-- A press on a completion inside a popover closes the popover. `frontend/src/lib/ui/Popover.svelte:82` — `fe-inspector-F3` ([fe-editor.md](fe-editor.md))
-- A ruler press past the loop puts the clock at the folded place. `frontend/src/lib/panels/TimelinePanel.svelte:117` — `fe-timeline-F1` ([fe-panels.md](fe-panels.md))
-- Hover under Log X names the next bin: the coordinate is read off by one. `frontend/src/lib/viewers/hover.ts:105` — `fe-viewers-F1` ([fe-state.md](fe-state.md))
-- A cancelled touch on `Slider` commits the browser-snapped value, so a scroll edits the param. `frontend/src/lib/ui/Slider.svelte:65` — `fe-ui-F1` ([fe-ui.md](fe-ui.md))
-- `FreqShift` jumps in phase at every change of `frequency`. `node-bundles/signal/FreqShift.rs:47` — `nodes-signal-a-N2` ([nodes.md](nodes.md))
-- `FreqShift` takes its Hilbert window from the chunk length, so small chunks leak. `node-bundles/signal/FreqShift.rs:38` — `nodes-signal-a-N3` ([nodes.md](nodes.md))
-- `FromJson` hand-writes a JSON parser that hangs, overflows and rejects valid text. `node-bundles/signal/FromJson.rs:11` — `nodes-signal-a-N8` ([nodes.md](nodes.md))
-- `Spiking` in `value` mode reports only the last of about 67 steps, so most spikes are lost. `node-bundles/simulation/Spiking.rs:210` — `nodes-audio-sim-N2` ([nodes.md](nodes.md))
-- `Oscillator` runs 2.5 times faster than its `frequency` says at the defaults. `node-bundles/simulation/Oscillator.rs:85` — `nodes-audio-sim-N3` ([nodes.md](nodes.md))
-- `Threshold` inverts its hysteresis in `below` mode, so a value at the level flips every run. `node-bundles/signal/Threshold.rs:47` — `nodes-signal-b-N1` ([nodes.md](nodes.md))
-- One OSC message with a mixed payload, or the address `/`, stops `OscIn` until `clear`. `node-bundles/signal/osc_in.py:69` — `nodes-signal-b-N4` ([nodes.md](nodes.md))
-- `SpeechToText` loses the audio that arrives while a transcription request runs. `node-bundles/ai/speech_to_text.py:64` — `nodes-eeg-ml-ai-N1` ([nodes.md](nodes.md))
-- `Onnx` collapses every free dimension to 1 when a model has two or more. `node-bundles/ml/onnx.py:154` — `nodes-eeg-ml-ai-N3` ([nodes.md](nodes.md))
-- `GraphMetrics` reads strong edges as long distances for betweenness. `node-bundles/eeg/graph_metrics.py:79` — `nodes-eeg-ml-ai-N7` ([nodes.md](nodes.md))
-- An empty landmark frame leaves the last figure on screen in Skeleton. `node-bundles/computer-vision/pose_estimation.py:166` — `nodes-shaders-N3` ([nodes.md](nodes.md))
-- A failed run clears its own error on the next tick and is never tried again. `node-bundles/texture/texture_transfer.py:285` — `nodes-texture-N2` ([nodes.md](nodes.md))
-- `Tuning` `diss_curve` weights the curve with raw dB amplitudes. `node-bundles/biotuner/tuning.py:103` — `nodes-biotuner-N1` ([nodes.md](nodes.md))
-- `TuningReduction` `denom` keeps the most complex degrees. `node-bundles/biotuner/tuning_reduction.py:20` — `nodes-biotuner-N2` ([nodes.md](nodes.md))
-- `Host` is never checked when `Origin` is absent, so DNS rebinding reads GET routes. `backend/goofi-bridge/src/origin.rs:41` — `x-security-X1` ([cross.md](cross.md))
-- Adding a node from a multi input deletes every cable on that input. `frontend/src/lib/panels/NodeEditorPanel.svelte:1099` — `x-principles-X1` ([cross.md](cross.md))
-- Simulation nodes emit zero activity in value mode when no step is due. `node-bundles/simulation/Boolean.rs:57` — `x-node-shared-X1` ([cross.md](cross.md))
-- Graphics universal size params vanish when a live type's file breaks. `backend/engines/goofi-graphics/src/lib.rs:449` — `x-engine-symmetry-X1` ([cross.md](cross.md))
+- **bug** — `admit` drops every vector element's expression on load and on paste. `backend/goofi-graph/src/lib.rs:3792` — `graph-core-S1` ([graph.md](graph.md))
+- **bug** — Grouping a node whose multi input has several outside cables keeps only the last. `backend/goofi-graph/src/lib.rs:2438` — `graph-core-D2` ([graph.md](graph.md))
+- **race** — `node snapshot` of a functional slot can deadlock the manager against its reducer. `backend/goofi-bridge/src/reducer.rs:529` — `bridge-server-F1` ([bridge.md](bridge.md))
+- **bug** — Flow's click-connect is on: two slot clicks at different times make an unwanted cable. `frontend/src/lib/editor/FlowCanvas.svelte:139` — `fe-node-editor-D1` ([fe-editor.md](fe-editor.md))
+- **bug** — `SpeechToText` loses the audio that arrives while a transcription request runs. `node-bundles/ai/speech_to_text.py:64` — `nodes-eeg-ml-ai-N1` ([nodes.md](nodes.md))
+- **bug** — `Tuning` `diss_curve` weights the curve with raw dB amplitudes. `node-bundles/biotuner/tuning.py:103` — `nodes-biotuner-N1` ([nodes.md](nodes.md))
+- **bug** — Adding a node from a multi input deletes every cable on that input. `frontend/src/lib/panels/NodeEditorPanel.svelte:1099` — `x-principles-X1` ([cross.md](cross.md))
+- **ux** — Loading a patch discards unsaved work with no question. `frontend/src/lib/fs/FsBrowser.svelte:155` — `x-ux-flows-X2` ([cross.md](cross.md)), est. +25 lines
 
-### Structure, UX and other
+### Rated high by the first verifier, lower by the second check
 
-- RibbonSpace carries a private LFO per param: 60 params that expressions already give. `node-bundles/inception/RibbonSpace.wgsl:245` — `nodes-shaders-N1` ([nodes.md](nodes.md)), est. -540 lines
-- The VST3 fixture plugin keeps an editor, presets, MIDI and three variants no situation uses. `backend/goofi-tests/fixtures/vst3/src/lib.rs:1` — `tests-harness-T2` ([tests.md](tests.md)), est. -400 lines
-- AdaptiveMask runs its own prompt worker process, and that worker cannot start inside goofi. `node-bundles/texture/adaptive_mask.py:261` — `nodes-texture-N1` ([nodes.md](nodes.md)), est. -400 lines
-- A hand-written 300-line skeleton engine retests what the real audio engine situation proves. `backend/goofi-tests/tests/all/engines.rs:20` — `tests-harness-T1` ([tests.md](tests.md)), est. -330 lines
-- Node declarations repeat slot, axis and planner literals that SDK constructors could hold. `backend/goofi-core/src/node.rs:462` — `nodes-signal-a-N24` ([nodes.md](nodes.md)), est. -230 lines
-- Nine simulation nodes repeat one block/value shell; three more share only the clock, seed and reset. `backend/goofi-sdk/src/node/sim.rs:46` — `x-node-shared-X2` ([cross.md](cross.md)), est. -180 lines
-- A default MaterialSpace fetches from private repositories and asks again every tick. `node-bundles/texture/material_space.py:80` — `nodes-texture-N3` ([nodes.md](nodes.md)), est. -60 lines
-- `Harmonicity` tension cost grows as `n_harm` to the power of the peak count. `node-bundles/biotuner/harmonicity.py:95` — `nodes-biotuner-N4` ([nodes.md](nodes.md)), est. +5 lines
-- Loading a patch discards unsaved work with no question. `frontend/src/lib/fs/FsBrowser.svelte:155` — `x-ux-flows-X2` ([cross.md](cross.md)), est. +25 lines
+Each of these holds. The second check judged the effect smaller, or the path less common. The reason is in the entry.
+
+- medium · bug — Undo drops a MIDI group opened after the snapshot; the device stays dead. `backend/goofi-core/src/variables.rs:559` — `graph-doc-F1` ([graph.md](graph.md))
+- medium · race — A save that waits behind a load writes the new patch into the old file. `backend/goofi-bridge/src/ops/session.rs:99` — `graph-doc-F3` ([graph.md](graph.md))
+- medium · bug — A computed or timed source on `common.trigger` never fires an idle signal node. `backend/goofi-runtime/src/lib.rs:962` — `runtime-F1` ([core.md](core.md))
+- medium · race — Runtime holds the engine-wide evaluator lock across every expression evaluation. `backend/goofi-runtime/src/lib.rs:1078` — `x-concurrency-X1` ([core.md](core.md))
+- medium · bug — `AudioOut` with `channels: 1` plays on every device channel, not on channel 1. `backend/engines/goofi-audio/src/runtime.rs:977` — `audio-engine-F1` ([audio.md](audio.md))
+- medium · bug — A `Feedback` node is always one channel wide, so a stereo loop loses its right channel. `backend/engines/goofi-audio/src/plan.rs:200` — `audio-engine-F2` ([audio.md](audio.md))
+- medium · bug — A refused device name makes the clock close and reopen the working device for ever. `backend/engines/goofi-audio/src/lib.rs:949` — `audio-engine-F3` ([audio.md](audio.md))
+- medium · bug — A plain node click keeps the selected cables, so Delete removes unrelated cables. `frontend/src/lib/stores/selection.svelte.ts:108` — `fe-node-editor-D3` ([fe-editor.md](fe-editor.md))
+- medium · bug — Every vector, colour and envelope param always reads as non-default. `frontend/src/lib/inspector/paramFilters.ts:40` — `fe-inspector-F2` ([fe-editor.md](fe-editor.md))
+- medium · bug — A press on a completion inside a popover closes the popover. `frontend/src/lib/ui/Popover.svelte:82` — `fe-inspector-F3` ([fe-editor.md](fe-editor.md))
+- medium · bug — A ruler press past the loop puts the clock at the folded place. `frontend/src/lib/panels/TimelinePanel.svelte:117` — `fe-timeline-F1` ([fe-panels.md](fe-panels.md))
+- medium · bug — Hover under Log X names the next bin: the coordinate is read off by one. `frontend/src/lib/viewers/hover.ts:105` — `fe-viewers-F1` ([fe-state.md](fe-state.md))
+- medium · bug — A cancelled touch on `Slider` commits the browser-snapped value, so a scroll edits the param. `frontend/src/lib/ui/Slider.svelte:65` — `fe-ui-F1` ([fe-ui.md](fe-ui.md))
+- medium · bug — `FreqShift` jumps in phase at every change of `frequency`. `node-bundles/signal/FreqShift.rs:47` — `nodes-signal-a-N2` ([nodes.md](nodes.md))
+- medium · bug — `FreqShift` takes its Hilbert window from the chunk length, so small chunks leak. `node-bundles/signal/FreqShift.rs:38` — `nodes-signal-a-N3` ([nodes.md](nodes.md))
+- medium · bug — `FromJson` hand-writes a JSON parser that hangs, overflows and rejects valid text. `node-bundles/signal/FromJson.rs:11` — `nodes-signal-a-N8` ([nodes.md](nodes.md))
+- medium · bug — `Spiking` in `value` mode reports only the last of about 67 steps, so most spikes are lost. `node-bundles/simulation/Spiking.rs:210` — `nodes-audio-sim-N2` ([nodes.md](nodes.md))
+- medium · bug — `Oscillator` runs 2.5 times faster than its `frequency` says at the defaults. `node-bundles/simulation/Oscillator.rs:85` — `nodes-audio-sim-N3` ([nodes.md](nodes.md))
+- medium · bug — `Threshold` inverts its hysteresis in `below` mode, so a value at the level flips every run. `node-bundles/signal/Threshold.rs:47` — `nodes-signal-b-N1` ([nodes.md](nodes.md))
+- medium · bug — One OSC message with a mixed payload, or the address `/`, stops `OscIn` until `clear`. `node-bundles/signal/osc_in.py:69` — `nodes-signal-b-N4` ([nodes.md](nodes.md))
+- medium · bug — `Onnx` collapses every free dimension to 1 when a model has two or more. `node-bundles/ml/onnx.py:154` — `nodes-eeg-ml-ai-N3` ([nodes.md](nodes.md))
+- medium · bug — `GraphMetrics` reads strong edges as long distances for betweenness. `node-bundles/eeg/graph_metrics.py:79` — `nodes-eeg-ml-ai-N7` ([nodes.md](nodes.md))
+- medium · bug — An empty landmark frame leaves the last figure on screen in Skeleton. `node-bundles/computer-vision/pose_estimation.py:166` — `nodes-shaders-N3` ([nodes.md](nodes.md))
+- medium · error-handling — A failed run clears its own error on the next tick and is never tried again. `node-bundles/texture/texture_transfer.py:285` — `nodes-texture-N2` ([nodes.md](nodes.md))
+- medium · bug — `TuningReduction` `denom` keeps the most complex degrees. `node-bundles/biotuner/tuning_reduction.py:20` — `nodes-biotuner-N2` ([nodes.md](nodes.md))
+- medium · security — `Host` is never checked when `Origin` is absent, so DNS rebinding reads GET routes. `backend/goofi-bridge/src/origin.rs:41` — `x-security-X1` ([cross.md](cross.md))
+- medium · bug — Simulation nodes emit zero activity in value mode when no step is due. `node-bundles/simulation/Boolean.rs:57` — `x-node-shared-X1` ([cross.md](cross.md))
+- medium · bug — Graphics universal size params vanish when a live type's file breaks. `backend/engines/goofi-graphics/src/lib.rs:449` — `x-engine-symmetry-X1` ([cross.md](cross.md))
+- low · abstraction — Node declarations repeat slot, axis and planner literals that SDK constructors could hold. `backend/goofi-core/src/node.rs:462` — `nodes-signal-a-N24` ([nodes.md](nodes.md)), est. -230 lines
+- medium · simplification — RibbonSpace carries a private LFO per param: 60 params that expressions already give. `node-bundles/inception/RibbonSpace.wgsl:245` — `nodes-shaders-N1` ([nodes.md](nodes.md)), est. -540 lines
+- medium · principle — AdaptiveMask runs its own prompt worker process, and that worker cannot start inside goofi. `node-bundles/texture/adaptive_mask.py:261` — `nodes-texture-N1` ([nodes.md](nodes.md)), est. -400 lines
+- medium · ux — A default MaterialSpace fetches from private repositories and asks again every tick. `node-bundles/texture/material_space.py:80` — `nodes-texture-N3` ([nodes.md](nodes.md)), est. -60 lines
+- medium · perf — `Harmonicity` tension cost grows as `n_harm` to the power of the peak count. `node-bundles/biotuner/harmonicity.py:95` — `nodes-biotuner-N4` ([nodes.md](nodes.md)), est. +5 lines
+- medium · dead-code — The VST3 fixture plugin keeps an editor, presets, MIDI and three variants no situation uses. `backend/goofi-tests/fixtures/vst3/src/lib.rs:1` — `tests-harness-T2` ([tests.md](tests.md)), est. -400 lines
+- medium · duplication — A hand-written 300-line skeleton engine retests what the real audio engine situation proves. `backend/goofi-tests/tests/all/engines.rs:20` — `tests-harness-T1` ([tests.md](tests.md)), est. -330 lines
+- low · duplication — Nine simulation nodes repeat one block/value shell; three more share only the clock, seed and reset. `backend/goofi-sdk/src/node/sim.rs:46` — `x-node-shared-X2` ([cross.md](cross.md)), est. -180 lines
 
 ## Themes
 
