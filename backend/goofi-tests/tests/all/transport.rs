@@ -477,6 +477,74 @@ fn probe_what_a_private_mapping_of_a_shared_memory_object_answers() {
         let same = answers.iter().all(|a| *a == answers[0]);
         lines += &format!("PROBE {kind}: {} of 5 the same: {}\n", if same { 5 } else { 0 }, answers[0]);
     }
+    // What a reader pays for memory of its own of each size: a copy out to fresh memory against
+    // a view of its own, with every page read, and with every page written. Median of seven.
+    for mb in [1usize, 4, 16, 64] {
+        let len = mb << 20;
+        let name = CString::new(format!("/gfp{:x}c{mb}", std::process::id())).unwrap();
+        // SAFETY: a valid C string; a shared mapping of `len` bytes, filled so that every page is there.
+        let (fd, object) = unsafe {
+            let fd = libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600);
+            assert!(fd >= 0 && libc::ftruncate(fd, len as libc::off_t) == 0, "the object is made: {}", errno());
+            let object = libc::mmap(std::ptr::null_mut(), len, rw, libc::MAP_SHARED, fd, 0);
+            assert!(object != libc::MAP_FAILED, "{}", errno());
+            std::ptr::write_bytes(object as *mut u8, 1, len);
+            (fd, object as *mut u8)
+        };
+        // SAFETY: `at` is `len` bytes that this function mapped or allocated.
+        let touch = |at: *mut u8, write: bool| unsafe {
+            let (mut sum, mut i) = (0u8, 0);
+            while i < len {
+                if write { *at.add(i) = 3 } else { sum = sum.wrapping_add(*at.add(i)) }
+                i += 4096;
+            }
+            std::hint::black_box(sum);
+        };
+        // SAFETY: a view of the object's `len` bytes that is this process's own, unmapped below.
+        let view = || unsafe {
+            #[cfg(target_os = "macos")]
+            {
+                let (mut at, mut cur, mut max) = (0u64, 0i32, 0i32);
+                assert_eq!(mach_vm_remap(mach_task_self_, &mut at, len as u64, 0, 1, mach_task_self_, object as u64, 1, &mut cur, &mut max, 1), 0);
+                at as *mut u8
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let at = libc::mmap(std::ptr::null_mut(), len, rw, libc::MAP_PRIVATE, fd, 0);
+                assert!(at != libc::MAP_FAILED, "{}", errno());
+                at as *mut u8
+            }
+        };
+        let median = |run: &dyn Fn()| {
+            let mut took: Vec<f64> = (0..7).map(|_| { let t = std::time::Instant::now(); run(); t.elapsed().as_secs_f64() * 1e6 }).collect();
+            took.sort_by(f64::total_cmp);
+            took[3]
+        };
+        // SAFETY: `len` bytes copied into a fresh allocation of `len` bytes.
+        let copied = |write: bool| unsafe {
+            let mut own = Vec::<u8>::with_capacity(len);
+            std::ptr::copy_nonoverlapping(object, own.as_mut_ptr(), len);
+            own.set_len(len);
+            touch(own.as_mut_ptr(), write);
+        };
+        // SAFETY: the view is unmapped once it was touched.
+        let viewed = |write: bool| unsafe {
+            let at = view();
+            touch(at, write);
+            libc::munmap(at.cast(), len);
+        };
+        let line = format!(
+            "PROBE cost {mb} MB: copy out and read {:.0} us, copy out and write {:.0} us, view and read {:.0} us, view and write {:.0} us\n",
+            median(&|| copied(false)), median(&|| copied(true)), median(&|| viewed(false)), median(&|| viewed(true))
+        );
+        lines += &line;
+        // SAFETY: unmapping, closing and unlinking what this round made.
+        unsafe {
+            libc::munmap(object.cast(), len);
+            libc::close(fd);
+            libc::shm_unlink(name.as_ptr());
+        }
+    }
     // SAFETY: the bytes of a live string, to this process's standard error.
     unsafe { libc::write(2, lines.as_ptr().cast(), lines.len()) };
 }
