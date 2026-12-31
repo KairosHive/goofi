@@ -24,7 +24,7 @@ use crate::objload::{a64, up, Arch, Buf};
 const STUB: usize = 16;
 
 /// The words of a refusal of a name of the runtime that the image's place does not reach: a
-/// fact of where the system put the image, not of its objects. `image::load_plan` answers it
+/// fact of where the system put the image, not of its objects. `Image::load` answers it
 /// with the one refusal of no room in reach (`image::no_room`), on every system.
 pub(crate) const UNREACHED: &str = "of the runtime is out of reach of the image";
 /// What a symbol a relocation names is, once the objects are seen together.
@@ -90,7 +90,6 @@ pub struct Plan<'a> {
     /// Every global definition, name to (object, symbol): the first one, which is the copy a
     /// linker keeps of a definition that may repeat.
     globals: HashMap<&'a str, (u32, u32)>,
-    /// What each symbol a kept relocation names is, by object and symbol.
     /// What each name that no object defines is, in the order the relocations bind them
     /// (`Symbol::note` holds the place).
     bound: Vec<Bound>,

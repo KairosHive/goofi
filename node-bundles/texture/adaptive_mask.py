@@ -38,12 +38,12 @@ Pictures arrive as [h, w, 3] (or 4, or grey [h, w]), in 0..1 or 0..255. A stack 
 read as its first picture. Maps and masks arrive as [h, w], or as a picture whose first channel is
 read, at any size.
 
-It runs inside goofi's own Python on numpy, scipy and PIL, with no process or memory of its own.
-A prompt goes to one shared worker process that holds the models for every AdaptiveMask in goofi.
-The first prompt starts it and it loads the model by itself (about 5 GB, once, however many masks
-prompt). It leaves when goofi closes, or after ten minutes without a prompt. Every pixel knob is
-set in a 384 px frame and scales with the frame it runs in, so a working size of 256 and one of
-1024 cut the same mask.
+A mask is numpy, scipy and PIL alone. A prompt goes to a worker process that holds the models for
+this node: the first prompt starts it and it loads the model by itself, about 5 GB for each
+AdaptiveMask that prompts. To share one cut-out among several masks, wire one PromptMask into the
+`region` of each. The worker leaves with the node, or after ten minutes without a prompt. Every
+pixel knob is set in a 384 px frame and scales with the frame it runs in, so a working size of 256
+and one of 1024 cut the same mask.
 """
 
 import hashlib
@@ -258,7 +258,7 @@ class Worker:
     """The prompt worker of this node: `prompt_mask.py --serve` beside this file, a process that
     holds SAM 2 with Grounding DINO and CLIPSeg. The first prompt starts it, the
     model it needs loads by itself in the background, and until it is in the layer waits. It leaves
-    when goofi closes, or after ten minutes without a prompt, and the next prompt starts it again."""
+    with the node, or after ten minutes without a prompt, and the next prompt starts it again."""
 
     def __init__(self):
         self.proc = None
@@ -476,8 +476,8 @@ class AdaptiveMask(goofi.SignalNode):
                 "model": goofi.StringParam("sam 2", READERS, show=PROMPTED, doc="Who reads the prompt. sam 2 cuts out "
                                            "each thing named with a sharp edge (Grounding DINO and SAM 2.1, 0.9 GB, "
                                            "fetched once). clipseg gives a soft map that also knows surfaces such as wet "
-                                           "or rough (0.6 GB). The first prompt starts one worker process that every "
-                                           "AdaptiveMask shares, about 5 GB once, and the model loads by itself."),
+                                           "or rough (0.6 GB). The first prompt starts a worker process for this node, "
+                                           "about 5 GB, and the model loads by itself."),
                 "confidence": goofi.NumParam(0.3, 0.0, 1.0, show=PROMPTED, doc="How sure the model must be that a thing "
                                              "(with sam 2) or a place (with clipseg) is what the prompt names. Lower "
                                              "takes more. The status shows sam 2's score for each thing found."),

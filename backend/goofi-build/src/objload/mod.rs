@@ -6,10 +6,9 @@
 //! one dynamic library), then against the C symbols it lends and those of the process.
 //!
 //! One reader for each object format (`elf`: Linux; `coff`: Windows; `macho`: macOS; x86-64 and
-//! AArch64 each) turns the bytes into one model (`model`). One pipeline (`plan::Plan`: bind,
-//! keep what the entries reach, lay out, relocate into a buffer for a given address) does the
-//! rest for every format. The `os` part (memory, page protection, instruction
-//! cache, unwind registration) is each system's own.
+//! AArch64 each) turns the bytes into one model (`model`). One pipeline (`plan::Plan`: bind, lay
+//! out, relocate into a buffer for a given address) does the rest for every format. The `os`
+//! part (memory, page protection, instruction cache, unwind registration) is each system's own.
 
 mod coff;
 mod elf;

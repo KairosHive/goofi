@@ -315,7 +315,7 @@ class PromptMask(goofi.SignalNode):
         return self.result
 
 
-# ---- the shared worker ------------------------------------------------------------------------
+# ---- the worker -------------------------------------------------------------------------------
 # `python prompt_mask.py --serve` holds the prompt models for an AdaptiveMask, in a process of
 # its own that the first prompt starts: the node's masks that are given a prompt send their
 # pictures here, and the node's own process loads no model.
