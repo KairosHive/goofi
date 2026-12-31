@@ -110,8 +110,9 @@ Release and install. The distribution, its installer and the release workflow ar
 - The distribution today: the runtime library and the objects of the shipped nodes are files
   of it, unsigned. It holds what goofi cannot make again, and a start writes nothing into it:
   the Python installs and environments, their bytecode and the caches are in the home's runtime,
-  made at a start. The first start of a version fetches the two Pythons (uv's release host,
-  then GitHub) and numpy (PyPI) with the distribution's `uv`, unpinned beyond their versions
+  made at a start. The first start in a home fetches the two Pythons (uv's release host,
+  then GitHub), and the first start of a version numpy (PyPI), with the distribution's `uv`.
+  Nothing removes the Python of an old pin. The fetches are unpinned beyond their versions
   and with no checksum of goofi's own; a start after it needs no network. A fetched Python has
   no signature of goofi's: the Python decision above needs the interpreters as a signed
   component of the release again. The Python packages of the node bundles come

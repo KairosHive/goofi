@@ -267,7 +267,7 @@ pub fn name_python_envs() {
 }
 
 /// Everything goofi makes for itself at a start. One version's tree holds its Python
-/// environments, their bytecode and the build caches. Only `cache/` outlives a version.
+/// environments, their bytecode and the build caches. `cache/` and `python/` outlive a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     root: PathBuf,
@@ -301,8 +301,9 @@ impl Runtime {
 
     /// The Pythons that uv fetched for the environments, each under uv's name for it. Every
     /// version shares them: an environment at a place its variable names outlives a version.
+    /// An environment stands on one, so this is no cache; the Python of an old pin stays.
     pub fn python_installs(&self) -> PathBuf {
-        self.cache().join("python")
+        self.root.join("python")
     }
 
     /// The caches, each `<kind>/<entry>` (the node builds, the probe memos, the VST3 scans, the
@@ -316,15 +317,15 @@ impl Runtime {
         self.versioned().join("pycache")
     }
 
-    /// What every version shares: what uv fetched, the packages and the Pythons.
+    /// What every version shares and can lose: uv's cache of packages.
     pub fn cache(&self) -> PathBuf {
         self.root.join("cache")
     }
 
-    /// Whether an entry of the root is another version's tree: not this version's, and not the
-    /// cache every version shares.
+    /// Whether an entry of the root is another version's tree: not this version's, and not
+    /// what every version shares.
     pub fn is_other_version(&self, name: &std::ffi::OsStr) -> bool {
-        name != VERSION && name != "cache"
+        name != VERSION && name != "cache" && name != "python"
     }
 }
 

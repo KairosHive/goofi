@@ -56,11 +56,13 @@ pub fn build(out_dir: &Path) -> Result<(), String> {
     // is the start's to find: it asks at a terminal for what is missing.
     let requirements = python::requirements(&layout::bundle_dirs());
     let made = PythonEnv::ALL.map(|env| runtime.python(env).join("pyvenv.cfg"));
+    // The Python that each stands on: an environment whose Python is gone is made again too.
+    let pythons = PythonEnv::ALL.map(|env| layout::venv_prefix(&runtime.python(env)).unwrap_or_default().join(if cfg!(windows) { "python.exe" } else { "bin/python3" }));
     // An environment or an install that this run made is its product: no later run dates it.
-    for product in made.iter().chain(&found).filter(|made| std::fs::metadata(made).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
+    for product in made.iter().chain(&pythons).chain(&found).filter(|made| std::fs::metadata(made).and_then(|m| m.modified()).is_ok_and(|at| at > started)) {
         let _ = date(product);
     }
-    for watched in wheel_sources().iter().chain(&requirements).chain(&made) {
+    for watched in wheel_sources().iter().chain(&requirements).chain(&made).chain(&pythons) {
         println!("cargo:rerun-if-changed={}", watched.display());
     }
     for env in PythonEnv::ALL {

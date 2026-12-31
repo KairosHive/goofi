@@ -135,7 +135,7 @@ pub fn update(env: PythonEnv, packages: &[String]) -> Result<(), String> {
 /// own environments, or an environment on a Python that goofi fetched.
 fn own(venv: &Path) -> bool {
     let runtime = layout::runtime();
-    venv.parent() == Some(&runtime.versioned().join("python")) || layout::venv_prefix(venv).is_some_and(|python| python.starts_with(runtime.root()))
+    venv.parent() == Some(&runtime.versioned().join("python")) || layout::venv_prefix(venv).is_some_and(|python| python.starts_with(runtime.python_installs()))
 }
 
 /// Why what goofi did not make stays at the place that the variable of `env` names.

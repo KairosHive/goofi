@@ -147,7 +147,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
   the runtime (what goofi makes at a start: one version's Python environments, bytecode and
-  build caches, and what `uv` fetched for every version, the packages and the Pythons;
+  build caches, and for every version what `uv` fetched, a cache of packages and the Pythons;
   `~/.goofi/runtime` for a distribution, `target/goofi-runtime`
   for a checkout), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
@@ -160,7 +160,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   committed `.cargo/pyo3.cfg`, so no step comes before `cargo run`. A start of the program is the one sweep (`session::sweep_runtime`), before
   it reads a cache: every cache of the runtime is `<kind>/<entry>` and its reader dates the entry
   it reads. A distribution keeps what its last run used and no more; a checkout keeps a cache
-  entry, cargo's artifacts and the test scratch for thirty days.
+  entry, cargo's artifacts and the test scratch for thirty days. What `uv` fetched is not swept.
 - A session (`goofi_supervisor::session`) owns every ephemeral resource; its lock is the one
   aliveness answer. Children, long-lived threads, scratch paths and devices are minted through
   `goofi_supervisor::{child, worker, scope}`, and listed by `session status`. A child's output
