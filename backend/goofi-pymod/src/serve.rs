@@ -38,10 +38,10 @@ pub fn serve(py: Python<'_>) -> PyResult<()> {
     run_loop(py, &instance, &in_refs, &out_refs).map_err(pyo3::exceptions::PyRuntimeError::new_err)
 }
 
-/// What a call raised, and where it is the refusal of a write to a read-only array, in the
-/// words of numpy, of Python's buffers or of OpenCV, how a node writes an input.
+/// What a call raised, and where it is the refusal to write a read-only array or to make it
+/// writable, in the words of numpy, of Python's buffers or of OpenCV, how a node writes an input.
 fn hinted(raised: String) -> String {
-    let numpy = raised.starts_with("ValueError") && raised.contains("is read-only");
+    let numpy = raised.starts_with("ValueError") && (raised.contains("is read-only") || raised.contains("WRITEABLE flag"));
     if !numpy && !raised.contains("read-only memory") && !raised.contains("marked as readonly") {
         return raised;
     }
@@ -92,7 +92,7 @@ fn run_loop(py: Python<'_>, instance: &Bound<'_, PyAny>, in_slots: &[(&str, bool
             Request::Pulse { group, name } => {
                 return Ok(match crate::exec::run_pulse(py, instance, &params, &group, &name) {
                     None => response(&[], &[]),
-                    Some(raised) => encode_error_response(&raised),
+                    Some(raised) => encode_error_response(&hinted(raised)),
                 });
             }
         };

@@ -198,10 +198,11 @@ impl Pool {
         Ok(lease.share())
     }
 
-    /// The segment `serial` of `pool`, mapped: this pool's own, or one opened and kept while it is
-    /// read. Only the session's process counts who holds one, so only it may write another's.
+    /// The segment `serial` of `pool`, mapped to read a frame: the session's own, or one opened
+    /// and kept while it is read. Only the session's process counts who holds one, so a child
+    /// opens every one read-only, its own too: no write of a node reaches a frame it was sent.
     fn segment(&self, pool: u64, serial: u64) -> Result<Arc<Segment>, String> {
-        if pool == self.id {
+        if pool == SESSION && self.id == SESSION {
             return self.made.lock().get(&serial).map(|entry| entry.segment.clone()).ok_or_else(|| "a frame in a segment its pool let go".to_string());
         }
         self.trim();

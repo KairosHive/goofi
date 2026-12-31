@@ -392,6 +392,19 @@ mod shared_frames {
     }
 
     #[test]
+    fn a_write_that_looks_at_no_flag_stops_the_node_and_reaches_no_frame_it_was_sent() {
+        // A write at the array's address, as a library makes that numpy's flag does not stop.
+        let writes = "        import ctypes\n        if len(data.data) == 1:\n            return {'out': np.ones(100000, np.float32)}\n        ctypes.memset(data.data.__array_interface__['data'][0], 0, 4)\n        return {'out': data}";
+        for own in [true, false] {
+            let mut node = child(writes);
+            let sent = if own { run(&mut node, &frame(1, 1.0)) } else { frame(LONG, 1.0) };
+            let (stopped, _) = goofi_tests::run_once(&mut node, &[("data", Some(sent.clone()))], &Default::default(), &ParamGroups::new());
+            assert!(stopped.is_err(), "the write stops the node (a frame the node made: {own})");
+            assert_eq!(f32s(&sent)[0], 1.0, "and the frame is as it was (a frame the node made: {own})");
+        }
+    }
+
+    #[test]
     fn one_child_reads_the_frame_another_made() {
         let mut first = child("        return {'out': data.data + 1}");
         let mut second = child("        return {'out': data.data.astype(np.float64) * 3}");
