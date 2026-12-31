@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use goofi_core::record::Frame;
+use goofi_core::Data;
 use goofi_core::Value;
 
 use crate::stream::{Added, Format};
@@ -33,9 +33,8 @@ impl Csv {
 impl Format for Csv {
     /// One frame as one row. A column the frame does not hold is empty rather than absent, so
     /// every row has the same width as the header.
-    fn write(&mut self, frame: &Frame, at: f64) -> Result<Added, String> {
-        let Frame::Data(d) = frame else { return Err("the frame is not the shape this stream holds".into()) };
-        let Value::Table(map) = d.value() else { return Err("the frame is not the shape this stream holds".into()) };
+    fn write(&mut self, frame: &Data, at: f64) -> Result<Added, String> {
+        let Value::Table(map) = frame.value() else { return Err("the frame is not the shape this stream holds".into()) };
         let mut row = vec![at.to_string()];
         for column in &self.columns {
             row.push(map.get(column).map(|child| quoted(&cell(child))).unwrap_or_default());

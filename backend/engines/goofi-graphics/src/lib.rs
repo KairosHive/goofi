@@ -468,7 +468,7 @@ impl Engine for GraphicsEngine {
         let cells = Arc::new(half::Cells {
             params: goofi_runtime::cells_of(params, &decls).into(),
             uploads: (0..manifest.inputs.len()).map(|_| Mailbox::new()).collect(),
-            spent: Stack::new(),
+            spent: Arc::default(),
             uploaded: (0..manifest.inputs.len()).map(|_| AtomicU64::new(0)).collect(),
             readers: AtomicBool::new(false),
             tap: Mailbox::new(),
@@ -494,7 +494,8 @@ impl Engine for GraphicsEngine {
         let shared = cells.clone();
         let size = manifest.params.len();
         let node = self.node_build(&class, params, &cells);
-        let make = move || GraphicsHalf::new(shared, size, node.map(|build| build()));
+        let gpu = self.gpu.clone();
+        let make = move || GraphicsHalf::new(shared, gpu, size, node.map(|build| build()));
         let control = match goofi_runtime::spawn(&self.hub, spawn, self.links.shared.clone(), make) {
             Ok(handle) => handle,
             Err(e) => return Some(e),

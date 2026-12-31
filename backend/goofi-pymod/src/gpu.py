@@ -208,11 +208,20 @@ def cuda(array):
 
 
 def tensor(source, device=None):
-    """A torch tensor of a texture's picture: on its CUDA memory with no copy, or of its pixels."""
+    """A torch tensor of a texture's picture: on its CUDA memory with no copy, or a copy of its pixels.
+
+    torch has no tensor that refuses a write, and the pixels are shared with their other readers.
+    """
+    import warnings
+
     import torch
 
-    made = source.torch() if isinstance(source, Cuda) else torch.from_numpy(source)
-    return made if device is None else made.to(device)
+    if isinstance(source, Cuda):
+        made = source.torch()
+        return made if device is None else made.to(device)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*not writable")
+        return torch.from_numpy(source).to("cpu" if device is None else device, copy=True)
 
 
 def connect():

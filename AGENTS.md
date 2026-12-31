@@ -176,12 +176,15 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   payloads, never a buffer; a queue is bounded, drops its oldest, never blocks its sender, and
   only the recorder reads one. A door is a `goofi_supervisor::timing::Event`. A child (a hosted
   Rust node, a Python subprocess) is called over an exchange: shared-memory mailboxes and a
-  loopback doorbell. An array crosses through a `goofi_core::Carrier`, and `Pool::place` is the
-  one decision of how: a short one in the message, a long one as its place in a segment of the
-  sender's `Pool`. A process reuses a segment nobody holds and lets an idle one go. Every process
+  loopback doorbell. The bytes of an array or a texture are one `goofi_core::Store`, which crosses
+  through a `goofi_core::Carrier`, and `Pool::place` is the one decision of how: a short one in
+  the message, a long one as its place in a segment of the sender's `Pool`. A process reuses a segment nobody holds and lets an idle one go. Every process
   reads a frame where it lies; the session's process holds what it reads, and what a child reads
-  for as long as the child keeps it. A frame's array is read-only: a node copies an input to
-  write it. To a Rust node of the same process the carrier is `Local`: a frame of any kind
+  for as long as the child keeps it. A frame's bytes are read-only: a node copies an input to
+  write it. A frame crosses to another engine in one copy at most, made on the node's thread and
+  never on an engine's clock: to the GPU as the bytes it is, which a pass there turns into the
+  engine's texels; from the GPU as the buffer the device wrote; to the audio thread as the
+  resampled frame it plays, handed over whole and handed back. To a Rust node of the same process the carrier is `Local`: a frame of any kind
   crosses as itself.
 - `goofi_supervisor::timing` is the one time module: the patch clock (`Time`), and every way
   anything waits, paces or measures (`Event`, `Deadline`, `Pace`, `Grid`, `RateMeter`,

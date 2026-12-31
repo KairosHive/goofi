@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use goofi_core::record::Frame;
+use goofi_core::Data;
 
 use crate::stream::{Added, Format};
 
@@ -67,7 +67,7 @@ impl Wav {
 impl Format for Wav {
     /// One PLANAR block, as the engine renders it, interleaved into the only order a wav has —
     /// into a buffer of its own, so a block costs no allocation.
-    fn write(&mut self, frame: &Frame, _at: f64) -> Result<Added, String> {
+    fn write(&mut self, frame: &Data, _at: f64) -> Result<Added, String> {
         let a = crate::stream::array(frame)?;
         let (planar, channels) = (a.as_bytes(), *a.shape().first().unwrap_or(&1));
         let samples = planar.len() / (4 * channels.max(1));
@@ -91,7 +91,7 @@ impl Format for Wav {
 
     /// Whether this file can still take the block. A full file is a new file, never a truncated
     /// count.
-    fn room_for(&self, frame: &Frame) -> bool {
+    fn room_for(&self, frame: &Data) -> bool {
         crate::stream::array(frame).map_or(true, |a| self.bytes + a.as_bytes().len() as u64 <= CEILING)
     }
 

@@ -14,7 +14,8 @@ use std::hash::Hasher;
 use std::ops::Range;
 use std::sync::Arc;
 
-use goofi_core::{Carrier, Coord, Copied, Data, Memory, MetaValue, Place, Value, META_CHANNELS, META_INDEX, META_PROCEND, META_PROCSTART, META_SOURCE, META_UFREQ};
+use goofi_core::texture::{PixelFormat, Pixels, Shared, SharedTexel, Texture};
+use goofi_core::{Carrier, Coord, Copied, Data, Memory, MetaValue, Place, Store, Value, META_CHANNELS, META_INDEX, META_PROCEND, META_PROCSTART, META_SOURCE, META_UFREQ};
 use rmpv::Value as Mp;
 use xxhash_rust::xxh3::Xxh3;
 
@@ -84,30 +85,6 @@ impl<'a> Out<'a> for Vec<u8> {
     }
 }
 
-/// `value` packed into `out` piece by piece: a texture's pixels are never gathered first.
-fn stream<'a, T: serde::Serialize + ?Sized>(what: &str, value: &T, out: &mut impl Out<'a>) -> Result<(), EncodeError> {
-    struct Pieces<'o, O>(&'o mut O);
-    impl<'a, O: Out<'a>> std::io::Write for Pieces<'_, O> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.put(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    rmp_serde::encode::write(&mut Pieces(out), value).map_err(|e| EncodeError::Serialize(format!("{what}: {e}")))
-}
-
-/// A sink that only counts: how a streamed part's length is known before it is written.
-struct Count(usize);
-
-impl<'a> Out<'a> for Count {
-    fn put(&mut self, bytes: &[u8]) {
-        self.0 += bytes.len();
-    }
-}
-
 /// A run of bytes that may hand samples on BY REFERENCE: a request crosses the node boundary as
 /// these, concatenated, so a big input is never copied into it. Small samples ride the copy.
 #[derive(Default)]
@@ -151,12 +128,13 @@ pub fn encode(d: &Data) -> Result<Vec<u8>, EncodeError> {
     Ok(out)
 }
 
-/// The tag of an array frame whose body ends in a [`Place`] where its samples would stand: what
-/// a [`Carrier`] with memory in common sends, and no file or socket ever holds.
-const PLACED_TAG: u8 = 5;
+/// Set in the tag of an array's or a texture's frame whose body ends in a [`Place`] where its
+/// samples or pixels would stand: what a [`Carrier`] with memory in common sends, and no file or
+/// socket ever holds.
+const PLACED: u8 = 0x40;
 /// The tag of a frame that is a [`Place`] alone: where a [`Carrier`] of one process holds the
 /// frame itself.
-const HANDED_TAG: u8 = 6;
+const HANDED_TAG: u8 = 5;
 
 /// A frame ready to write, its every length checked: a frame is never built, then copied, and
 /// a length the wire has no field for is refused before the first byte.
@@ -179,7 +157,7 @@ impl<'a> Frame<'a> {
         let body = Body::of(d, carrier)?;
         u32_of("meta", meta.len())?;
         u32_of("body", body.len())?;
-        let tag = if matches!(body, Body::Placed { .. }) { PLACED_TAG } else { d.dtype_tag() };
+        let tag = d.dtype_tag() | if matches!(body, Body::Placed { .. }) { PLACED } else { 0 };
         Ok(Frame { tag, len: body_at(meta.len()) + body.len(), meta, body })
     }
 
@@ -210,36 +188,29 @@ fn body_at(meta_len: usize) -> usize {
 
 /// A frame's body, its every length known.
 enum Body<'a> {
-    /// [`array_head_bytes`], then the samples themselves.
-    Array { head: Vec<u8>, samples: &'a [u8] },
-    /// An array's [`array_head_bytes`], then where its samples lie; or no head, and where the
-    /// whole frame is held.
+    /// What stands before the bytes, [`array_head_bytes`] or [`texture_head_bytes`] or nothing,
+    /// then the bytes themselves.
+    Whole { head: Vec<u8>, bytes: &'a [u8] },
+    /// The same head, then where those bytes lie; or no head, and where the whole frame is held.
     Placed { head: Vec<u8>, place: Place },
-    Str(&'a [u8]),
-    /// The texture, and the length its packed form takes.
-    Texture { texture: &'a goofi_core::texture::Texture, len: usize },
-    Functional(&'a [u8]),
     /// Per entry: the key and its length, the value's frame and its length.
     Table { count: [u8; 4], entries: Vec<([u8; 2], &'a str, [u8; 4], Frame<'a>)> },
 }
 
 impl<'a> Body<'a> {
     fn of(d: &'a Data, carrier: &dyn Carrier) -> Result<Body<'a>, EncodeError> {
+        let stored = |head, store: &'a Store| match carrier.place(store) {
+            Some(place) => Body::Placed { head, place },
+            None => Body::Whole { head, bytes: store },
+        };
         Ok(match d.value() {
-            Value::Texture(t) => {
-                let mut count = Count(0);
-                stream("texture", &**t, &mut count)?;
-                Body::Texture { texture: t, len: count.0 }
-            }
-            Value::Array(store) => {
-                let head = array_head_bytes(b"<f4", store.shape())?;
-                match carrier.place(store) {
-                    Some(place) => Body::Placed { head, place },
-                    None => Body::Array { head, samples: store.as_bytes() },
-                }
-            }
-            Value::Str(s) => Body::Str(s.as_bytes()),
-            Value::Functional(code) => Body::Functional(code),
+            Value::Texture(t) => match &**t {
+                Texture::Pixels(p) => stored(texture_head_bytes(t)?, &p.bytes),
+                Texture::Shared(_) => Body::Whole { head: texture_head_bytes(t)?, bytes: &[] },
+            },
+            Value::Array(array) => stored(array_head_bytes(b"<f4", array.shape())?, array.store()),
+            Value::Str(s) => Body::Whole { head: Vec::new(), bytes: s.as_bytes() },
+            Value::Functional(code) => Body::Whole { head: Vec::new(), bytes: code },
             Value::Table(map) => {
                 let mut entries = Vec::with_capacity(map.len());
                 for (key, value) in map.iter() {
@@ -253,26 +224,22 @@ impl<'a> Body<'a> {
 
     fn len(&self) -> usize {
         match self {
-            Body::Array { head, samples } => head.len() + samples.len(),
+            Body::Whole { head, bytes } => head.len() + bytes.len(),
             Body::Placed { head, place } => head.len() + place.len(),
-            Body::Str(s) | Body::Functional(s) => s.len(),
-            Body::Texture { len, .. } => *len,
             Body::Table { entries, .. } => 4 + entries.iter().map(|(_, key, _, frame)| 2 + key.len() + 4 + frame.len).sum::<usize>(),
         }
     }
 
     fn write(self, out: &mut impl Out<'a>) -> Result<(), EncodeError> {
         match self {
-            Body::Array { head, samples } => {
+            Body::Whole { head, bytes } => {
                 out.put(&head);
-                out.put_samples(samples);
+                out.put_samples(bytes);
             }
             Body::Placed { head, place } => {
                 out.put(&head);
                 out.put(&place);
             }
-            Body::Str(s) | Body::Functional(s) => out.put(s),
-            Body::Texture { texture, .. } => stream("texture", texture, out)?,
             Body::Table { count, entries } => {
                 out.put(&count);
                 for (klen, key, vlen, frame) in entries {
@@ -383,7 +350,10 @@ fn hash_into(d: &Data, h: &mut Xxh3, root: bool) -> Result<(), EncodeError> {
     h.write_u8(d.dtype_tag());
     h.write(&pack(said(d.meta(), !root))?);
     match d.value() {
-        Value::Texture(t) => h.write(&packed("texture", &**t)?),
+        Value::Texture(t) => {
+            h.write(&texture_head_bytes(t)?);
+            t.pixels().iter().flat_map(|p| p.rows()).for_each(|row| h.write(row));
+        }
         Value::Array(store) => {
             h.write_usize(store.shape().len());
             for &dim in store.shape() {
@@ -424,6 +394,25 @@ fn array_head_bytes(dtype_str: &[u8], shape: &[usize]) -> Result<Vec<u8>, Encode
     for &dim in shape {
         out.extend_from_slice(&u32_of("array dim", dim)?);
     }
+    Ok(out)
+}
+
+/// `[u32 kind][u32 width][u32 height][u32 pitch]`: what stands before a texture's pixels. The kind
+/// is a pixel format's place among them; those after are the texels of a picture in device memory
+/// that both ends map, whose head ends in the number of its buffer and has no pixels after it.
+fn texture_head_bytes(texture: &Texture) -> Result<Vec<u8>, EncodeError> {
+    let place = |at: Option<usize>| at.expect("every kind is listed");
+    let (kind, pitch, id) = match texture {
+        Texture::Pixels(p) => (place(PixelFormat::ALL.iter().position(|f| *f == p.format)), p.stride, None),
+        Texture::Shared(s) => (PixelFormat::ALL.len() + place(SharedTexel::ALL.iter().position(|t| *t == s.texel)), s.pitch as usize, Some(s.id)),
+    };
+    let (width, height) = texture.size();
+    let words = [kind, width as usize, height as usize, pitch].map(|n| u32_of("texture head", n));
+    let mut out = Vec::with_capacity(24);
+    for word in words {
+        out.extend_from_slice(&word?);
+    }
+    out.extend(id.map(u64::to_le_bytes).into_iter().flatten());
     Ok(out)
 }
 
@@ -570,18 +559,20 @@ pub(crate) fn decode_at(buf: &Arc<dyn Memory>, at: Range<usize>, depth: usize, c
     if tag == HANDED_TAG {
         return carrier.take(bytes[body].try_into().map_err(|_| "a frame handed over with no place")?);
     }
+    if tag == STAMPS_TAG {
+        return Err("a stamps frame carries no data".into());
+    }
     let meta = parse_meta(&frame[meta])?;
-    match tag {
-        0 => decode_array_body(buf, body, meta),
+    let placed = (tag & PLACED != 0).then_some(carrier);
+    match tag & !PLACED {
+        0 => decode_array(buf, body, meta, placed),
         1 => {
             let s = std::str::from_utf8(&bytes[body]).map_err(|e| e.to_string())?;
             Ok(Data::string(s, meta))
         }
         2 => decode_table(buf, body, meta, depth, carrier),
-        3 => Data::texture(rmp_serde::from_slice(&bytes[body]).map_err(|e| e.to_string())?, meta),
+        3 => decode_texture(buf, body, meta, placed),
         4 => Ok(Data::functional(bytes[body].to_vec(), meta)),
-        PLACED_TAG => decode_placed(&bytes[body], meta, carrier),
-        STAMPS_TAG => Err("a stamps frame carries no data".into()),
         other => Err(format!("unknown dtype tag {other}")),
     }
 }
@@ -629,32 +620,54 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Decode a placed array: its head, then the place a [`Carrier`] opens its samples at.
-fn decode_placed(body: &[u8], meta: goofi_core::Meta, carrier: &dyn Carrier) -> std::result::Result<Data, String> {
-    let mut cur = Cursor::new(body);
-    let (_, shape) = read_array_head(&mut cur)?;
-    let place: Place = cur.rest().try_into().map_err(|_| "a placed array with no place")?;
-    let len = shape.iter().try_fold(4usize, |n, &d| n.checked_mul(d)).ok_or("invalid Data: array byte length overflows usize")?;
-    let (memory, at) = carrier.open(&place, len)?;
-    Data::array_shared(shape, memory, at..at + len, meta)
+/// The bytes a body's head tells of: those that stand after it, or, of a placed frame, the `len`
+/// that its carrier opens at the place standing there.
+fn lying(buf: &Arc<dyn Memory>, at: Range<usize>, len: usize, placed: Option<&dyn Carrier>) -> std::result::Result<Store, String> {
+    let (memory, at) = match placed {
+        None => (buf.clone(), at),
+        Some(carrier) => {
+            let place = buf.bytes()[at].try_into().map_err(|_| "a placed frame with no place")?;
+            let (memory, start) = carrier.open(&place, len)?;
+            (memory, start..start + len)
+        }
+    };
+    Store::view(memory, at).ok_or_else(|| "a frame beyond its memory".into())
 }
 
 /// Decode an array body: the ingest boundary, where a foreign source dtype is cast to f32, and a
 /// frame already f32 is viewed where it lies.
-fn decode_array_body(buf: &Arc<dyn Memory>, body: Range<usize>, meta: goofi_core::Meta) -> std::result::Result<Data, String> {
-    let bytes = buf.bytes();
-    let mut cur = Cursor::new(&bytes[body.clone()]);
+fn decode_array(buf: &Arc<dyn Memory>, body: Range<usize>, meta: goofi_core::Meta, placed: Option<&dyn Carrier>) -> std::result::Result<Data, String> {
+    let mut cur = Cursor::new(&buf.bytes()[body.clone()]);
     let (dtype, shape) = read_array_head(&mut cur)?;
     let dstr = std::str::from_utf8(dtype).map_err(|e| e.to_string())?;
-    let src = goofi_core::SrcDtype::from_numpy_typestr(dstr)
-        .ok_or_else(|| format!("unsupported dtype `{dstr}`"))?;
-    let samples = body.start + cur.off..body.end;
-    // The shape×4 overflow guard lives in `array_shared`, deliberately.
-    if src == goofi_core::SrcDtype::F32 {
-        return Data::array_shared(shape, buf.clone(), samples, meta);
+    let src = goofi_core::SrcDtype::from_numpy_typestr(dstr).ok_or_else(|| format!("unsupported dtype `{dstr}`"))?;
+    let len = shape.iter().try_fold(src.itemsize(), |n, &d| n.checked_mul(d)).ok_or("invalid Data: array byte length overflows usize")?;
+    let samples = lying(buf, body.start + cur.off..body.end, len, placed)?;
+    match src {
+        goofi_core::SrcDtype::F32 => Data::array_shared(shape, samples, meta),
+        _ => Data::array_f32(shape, goofi_core::cast_to_f32(src, &samples)?, meta),
     }
-    let f32_bytes = goofi_core::cast_to_f32(src, &bytes[samples])?;
-    Data::array_f32(shape, f32_bytes, meta)
+}
+
+/// Decode a texture body: its pixels are viewed where they lie.
+fn decode_texture(buf: &Arc<dyn Memory>, body: Range<usize>, meta: goofi_core::Meta, placed: Option<&dyn Carrier>) -> std::result::Result<Data, String> {
+    let mut cur = Cursor::new(&buf.bytes()[body.clone()]);
+    let kind = cur.u32("texture kind")?;
+    let mut size = || cur.u32("texture size").map(|n| n as u32);
+    let (width, height, pitch) = (size()?, size()?, size()?);
+    let texture = match (PixelFormat::ALL.get(kind), SharedTexel::ALL.get(kind.wrapping_sub(PixelFormat::ALL.len()))) {
+        (Some(&format), _) => {
+            let stride = pitch as usize;
+            let bytes = lying(buf, body.start + cur.off..body.end, stride * height as usize, placed)?;
+            Texture::Pixels(Pixels { width, height, stride, format, bytes })
+        }
+        (None, Some(&texel)) => {
+            let id = cur.rest().try_into().map_err(|_| "a shared texture with no buffer")?;
+            Texture::Shared(Shared { id: u64::from_le_bytes(id), width, height, pitch, texel })
+        }
+        (None, None) => return Err(format!("unknown texture kind {kind}")),
+    };
+    Data::texture(texture, meta)
 }
 
 fn decode_table(buf: &Arc<dyn Memory>, body: Range<usize>, meta: goofi_core::Meta, depth: usize, carrier: &dyn Carrier) -> std::result::Result<Data, String> {

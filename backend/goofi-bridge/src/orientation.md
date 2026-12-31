@@ -106,7 +106,7 @@ engine then refuses the tick instead of calling you with `None`. Edit and refres
 back under `changed` and every live instance restarts onto the new code (`setup()` runs again: a
 buffer empties, a device reopens). Missing imports register the node unavailable and name the
 module; a raise in `process()` is that node's error, not a crash. An input's array is read-only:
-to write it, copy it first (`x = input.data.copy()`). `goofi library get <type>
+to write it, copy it first (`x = input.data.copy()`), and so is `data.numpy()` of a texture. `goofi library get <type>
 --source` is a shipped node to copy, in any of three languages: a `.rs` beside it is a Rust node,
 built on refresh by the compiler goofi has and run in a child of its own binary; a `.wgsl` in
 `nodes_graphics/` is a GPU shader (read `graphics:Life` for state kept between ticks). A Python or

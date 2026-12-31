@@ -11,7 +11,7 @@ use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use goofi_core::record::Frame;
+use goofi_core::Data;
 use goofi_supervisor::timing::Event;
 
 /// How many frames an engine's armed slots queue ahead of the recorder. Signal: a second of ticks
@@ -34,7 +34,7 @@ const BUSY: u8 = 2;
 
 struct Cell {
     state: AtomicU8,
-    frame: UnsafeCell<Option<Frame>>,
+    frame: UnsafeCell<Option<Data>>,
 }
 
 pub struct Queue {
@@ -50,7 +50,7 @@ pub struct Queue {
 }
 
 // SAFETY: a cell's frame is touched only by the end that won its state word, so no two threads
-// reach one frame at once; `Frame` itself is `Send`.
+// reach one frame at once; `Data` itself is `Send`.
 unsafe impl Send for Queue {}
 unsafe impl Sync for Queue {}
 
@@ -71,7 +71,7 @@ impl Queue {
     /// The frame at the head, taken; `None` while empty. Whoever calls this competes fairly with
     /// a sender dropping the oldest: the exchange on `head` decides who owns that position, and
     /// the winner alone waits for the cell's frame, which the send that counted it is writing.
-    fn pop(&self) -> Option<Frame> {
+    fn pop(&self) -> Option<Data> {
         loop {
             let head = self.head.load(Ordering::Acquire);
             if head == self.tail.load(Ordering::Acquire) {
@@ -93,7 +93,7 @@ impl Queue {
         }
     }
 
-    fn push(&self, frame: Frame) {
+    fn push(&self, frame: Data) {
         let mut frame = Some(frame);
         loop {
             let tail = self.tail.load(Ordering::Acquire);
@@ -138,7 +138,7 @@ impl Sender {
     }
 
     /// Queue one frame and wake the receiver. A retired sender sends nothing, and says so.
-    pub fn send(&self, frame: Frame) -> bool {
+    pub fn send(&self, frame: Data) -> bool {
         if self.retired {
             return false;
         }
@@ -177,7 +177,7 @@ impl Receiver {
         Receiver { queue }
     }
 
-    pub fn receive(&mut self) -> Option<Frame> {
+    pub fn receive(&mut self) -> Option<Data> {
         self.queue.pop()
     }
 

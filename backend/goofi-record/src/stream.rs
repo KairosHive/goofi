@@ -5,8 +5,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use goofi_core::record::{Frame, VideoQuality};
-use goofi_core::Value;
+use goofi_core::record::VideoQuality;
+use goofi_core::{Data, Value};
 use goofi_supervisor::timing::Pace;
 
 use crate::beside::{Beside, Extent};
@@ -34,21 +34,18 @@ impl Kind {
     /// The kind a frame belongs in. `rate` is the audio engine's word that this stream is audio
     /// and how fast it runs — a signal node's array is an array however many samples a second it
     /// carries. `quality` is what a video of it is encoded at.
-    pub fn of(frame: &Frame, rate: Option<f64>, quality: VideoQuality) -> Result<Kind, String> {
-        match frame {
-            Frame::Texels(t) => Ok(Kind::Video { size: (t.width, t.height), fps: t.meta.sfreq().unwrap_or_default(), quality }),
-            Frame::Data(d) => match (d.value(), rate) {
-                (Value::Array(a), Some(rate)) => Ok(Kind::Audio { rate, channels: *a.shape().first().unwrap_or(&1) }),
-                (Value::Array(_), None) => Ok(Kind::Array),
-                (Value::Str(_), _) => Ok(Kind::Text),
-                (Value::Table(map), _) => Ok(Kind::Table { columns: map.keys().cloned().collect() }),
-                // A picture source states its frame rate, which a video file is opened at.
-                (Value::Texture(t), _) => match (t.pixels()?, d.meta().sfreq().filter(|fps| *fps > 0.0)) {
-                    (p, Some(fps)) => Ok(Kind::Video { size: (p.width, p.height), fps, quality }),
-                    (_, None) => Err("a texture frame with no `sfreq` names no frame rate to record at".into()),
-                },
-                (Value::Functional(_), _) => Err("a functional is not recorded".into()),
+    pub fn of(frame: &Data, rate: Option<f64>, quality: VideoQuality) -> Result<Kind, String> {
+        match (frame.value(), rate) {
+            (Value::Array(a), Some(rate)) => Ok(Kind::Audio { rate, channels: *a.shape().first().unwrap_or(&1) }),
+            (Value::Array(_), None) => Ok(Kind::Array),
+            (Value::Str(_), _) => Ok(Kind::Text),
+            (Value::Table(map), _) => Ok(Kind::Table { columns: map.keys().cloned().collect() }),
+            // A picture source states its frame rate, which a video file is opened at.
+            (Value::Texture(t), _) => match (t.pixels()?, frame.meta().sfreq().filter(|fps| *fps > 0.0)) {
+                (p, Some(fps)) => Ok(Kind::Video { size: (p.width, p.height), fps, quality }),
+                (_, None) => Err("a texture frame with no `sfreq` names no frame rate to record at".into()),
             },
+            (Value::Functional(_), _) => Err("a functional is not recorded".into()),
         }
     }
 
@@ -89,11 +86,11 @@ pub enum Added {
 /// One kind of file: a frame goes in and the file says what it added. Opened for one kind, and
 /// never asked to take another.
 pub trait Format {
-    fn write(&mut self, frame: &Frame, at: f64) -> Result<Added, String>;
+    fn write(&mut self, frame: &Data, at: f64) -> Result<Added, String>;
     /// Frames the file holds, in the file's own units.
     fn frames(&self) -> u64;
     /// Whether the frame still fits: a file with a ceiling says no, and opens the next.
-    fn room_for(&self, _frame: &Frame) -> bool {
+    fn room_for(&self, _frame: &Data) -> bool {
         true
     }
     /// Reach the disk, on the cadence.
@@ -187,7 +184,7 @@ impl Stream {
 
     /// Whether this stream can still take what the frame brings. A `false` is a NEW file, never a
     /// refused frame: a table with other columns, a full wav, a video of another size.
-    pub fn takes(&self, kind: &Kind, frame: &Frame) -> bool {
+    pub fn takes(&self, kind: &Kind, frame: &Data) -> bool {
         self.kind == *kind && self.sink.room_for(frame)
     }
 
@@ -203,7 +200,7 @@ impl Stream {
     /// Append one frame, and reach the disk on a one-second cadence so a crash costs a second. The
     /// frame's own NUMBER is what says whether any went missing before it, so `dropped` is the gap
     /// in this file's numbering and can never be a loss the file itself cannot show.
-    pub fn write(&mut self, at: f64, frame: &Frame) -> Result<(), String> {
+    pub fn write(&mut self, at: f64, frame: &Data) -> Result<(), String> {
         let meta = frame.meta();
         let extent = match self.sink.write(frame, at)? {
             Added::Shape(shape) => Extent::Shape(self.shapes.took(shape)),
@@ -255,10 +252,9 @@ impl Stream {
 struct Text(std::io::BufWriter<std::fs::File>, u64);
 
 impl Format for Text {
-    fn write(&mut self, frame: &Frame, _at: f64) -> Result<Added, String> {
+    fn write(&mut self, frame: &Data, _at: f64) -> Result<Added, String> {
         use std::io::Write;
-        let Frame::Data(d) = frame else { return Err("the frame is not the shape this stream holds".into()) };
-        let Value::Str(text) = d.value() else { return Err("the frame is not the shape this stream holds".into()) };
+        let Value::Str(text) = frame.value() else { return Err("the frame is not the shape this stream holds".into()) };
         writeln!(self.0, "{}", text.replace('\n', "\\n")).map_err(|e| e.to_string())?;
         self.1 += 1;
         Ok(Added::Rows(1))
@@ -274,13 +270,10 @@ impl Format for Text {
 }
 
 /// The frame as an array, or the error every format answers a frame of another shape with.
-pub(crate) fn array(frame: &Frame) -> Result<&goofi_core::ArrayStore, String> {
-    match frame {
-        Frame::Data(d) => match d.value() {
-            Value::Array(a) => Ok(a),
-            _ => Err("the frame is not the shape this stream holds".into()),
-        },
-        Frame::Texels(_) => Err("the frame is not the shape this stream holds".into()),
+pub(crate) fn array(frame: &Data) -> Result<&goofi_core::ArrayStore, String> {
+    match frame.value() {
+        Value::Array(a) => Ok(a),
+        _ => Err("the frame is not the shape this stream holds".into()),
     }
 }
 

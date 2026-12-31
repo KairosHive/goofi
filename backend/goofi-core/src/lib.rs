@@ -166,7 +166,8 @@ pub fn warn_cast_once(warned: &mut std::collections::HashSet<SrcDtype>, slot: &s
     );
 }
 
-/// The memory an array's samples lie in: the heap's, or what `goofi_transport` maps.
+/// The memory a frame's bytes lie in: the heap's, a segment `goofi_transport` maps, or a buffer
+/// the graphics device wrote.
 pub trait Memory: std::any::Any + Send + Sync {
     fn bytes(&self) -> &[u8];
 }
@@ -177,14 +178,14 @@ impl Memory for Vec<u8> {
     }
 }
 
-/// Where a sender says a frame is, or an array's samples lie, for the receiver of a
-/// [`Carrier`] to read there.
+/// Where a sender says a frame is, or its bytes lie, for the receiver of a [`Carrier`] to read
+/// there.
 pub type Place = [u8; 24];
 
 /// How a frame crosses a boundary without its bytes: the sender says where it is, and the
 /// receiver reads it there. A boundary inside one process hands the frame over whole; one
-/// between processes places an array's samples, and `goofi_transport` decides which arrays, by
-/// who reads them and how long they are. The default is neither: every byte is sent.
+/// between processes places an array's samples or a texture's pixels, and `goofi_transport`
+/// decides which, by how long they are. The default is neither: every byte is sent.
 pub trait Carrier: Send + Sync {
     /// Where the receiver takes `frame` as it is; `None` to send it in its parts.
     fn hand(&self, _frame: &Data) -> Option<Place> {
@@ -194,11 +195,11 @@ pub trait Carrier: Send + Sync {
     fn take(&self, _place: &Place) -> Result<Data, String> {
         Err("a frame handed over, read where nothing holds it".into())
     }
-    /// Where `store`'s samples lie for the receiver; `None` to send the samples themselves.
-    fn place(&self, _store: &ArrayStore) -> Option<Place> {
+    /// Where the bytes of `store` lie for the receiver; `None` to send the bytes themselves.
+    fn place(&self, _store: &Store) -> Option<Place> {
         None
     }
-    /// The memory a sender placed `len` bytes of samples in, and where in it they start.
+    /// The memory a sender placed `len` bytes of a frame in, and where in it they start.
     fn open(&self, _place: &Place, _len: usize) -> Result<(Arc<dyn Memory>, usize), String> {
         Err("a frame that names shared memory, read where there is none".into())
     }
@@ -241,47 +242,87 @@ impl Carrier for Local {
     }
 }
 
-/// A row-major, contiguous f32 LE array, a RANGE of `Arc`-shared memory: fan-out is a
-/// refcount bump, numpy aliases it, and a frame decoded off a wire views the bytes it arrived in.
+/// The bytes of an array or of a texture, a RANGE of `Arc`-shared memory: fan-out is a refcount
+/// bump, numpy aliases it, and a frame decoded off a wire views the bytes it arrived in.
 #[derive(Clone)]
-pub struct ArrayStore {
-    shape: Vec<usize>,
-    buf: Arc<dyn Memory>, // f32 LE
-    samples: std::ops::Range<usize>, // `samples.len() == nelem * 4`
-    /// The same samples where another process maps them, or `None` when no such memory was to
+pub struct Store {
+    memory: Arc<dyn Memory>,
+    at: std::ops::Range<usize>,
+    /// The same bytes where another process maps them, or `None` when no such memory was to
     /// be had: made by the first boundary that sends them so, and read by every later one.
     twin: std::sync::OnceLock<Option<Arc<dyn Memory>>>,
 }
 
-impl std::fmt::Debug for ArrayStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ArrayStore {{ shape: {:?}, bytes: {} }}", self.shape, self.samples.len())
+impl Store {
+    /// The bytes at `at` of `memory`, the rest of which is the wire around them; `None` where the
+    /// memory ends before them.
+    pub fn view(memory: Arc<dyn Memory>, at: std::ops::Range<usize>) -> Option<Store> {
+        memory.bytes().get(at.clone())?;
+        Some(Store { memory, at, twin: std::sync::OnceLock::new() })
+    }
+    /// The memory the bytes lie in, and where in it.
+    pub fn memory(&self) -> (&Arc<dyn Memory>, std::ops::Range<usize>) {
+        (&self.memory, self.at.clone())
+    }
+    /// The bytes in memory another process maps: `make`s, the first time it is asked.
+    pub fn twin(&self, make: impl FnOnce() -> Option<Arc<dyn Memory>>) -> Option<&Arc<dyn Memory>> {
+        self.twin.get_or_init(make).as_ref()
     }
 }
 
+impl std::ops::Deref for Store {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.memory.bytes()[self.at.clone()]
+    }
+}
+
+impl From<Vec<u8>> for Store {
+    fn from(bytes: Vec<u8>) -> Store {
+        let at = 0..bytes.len();
+        Store { memory: Arc::new(bytes), at, twin: std::sync::OnceLock::new() }
+    }
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.at.len())
+    }
+}
+
+/// A row-major, contiguous f32 LE array.
+#[derive(Clone, Debug)]
+pub struct ArrayStore {
+    shape: Vec<usize>,
+    samples: Store, // `samples.len() == nelem * 4`
+}
+
 impl ArrayStore {
-    /// The samples at `samples` of `buf`, the rest of which is the wire around them: the caller
-    /// guarantees the range is within `buf` and `samples.len() == nelem * 4`.
-    pub fn view(shape: Vec<usize>, buf: Arc<dyn Memory>, samples: std::ops::Range<usize>) -> ArrayStore {
-        ArrayStore { shape, buf, samples, twin: std::sync::OnceLock::new() }
-    }
-    /// The memory the samples lie in, and where in it.
-    pub fn memory(&self) -> (&Arc<dyn Memory>, std::ops::Range<usize>) {
-        (&self.buf, self.samples.clone())
-    }
-    /// The samples in memory another process maps: `make`s, the first time it is asked.
-    pub fn twin(&self, make: impl FnOnce() -> Option<Arc<dyn Memory>>) -> Option<&Arc<dyn Memory>> {
-        self.twin.get_or_init(make).as_ref()
+    /// The bytes the samples are.
+    pub fn store(&self) -> &Store {
+        &self.samples
     }
     pub fn shape(&self) -> &[usize] {
         &self.shape
     }
     pub fn as_bytes(&self) -> &[u8] {
-        &self.buf.bytes()[self.samples.clone()]
+        &self.samples
     }
     /// The samples, each a little-endian f32.
     pub fn values(&self) -> impl Iterator<Item = f32> + '_ {
         self.as_bytes().as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b))
+    }
+    /// The least and the greatest of the finite samples; `None` where no sample is finite. They
+    /// are compared as whole numbers in the floats' own order, which a processor does on many
+    /// samples at once and does not on floats: a picture is millions of them.
+    pub fn range(&self) -> Option<(f32, f32)> {
+        // Its own inverse.
+        let order = |bits: i32| bits ^ ((bits >> 31) as u32 >> 1) as i32;
+        let (lo, hi) = self.values().fold((i32::MAX, i32::MIN), |(lo, hi), v| match v.is_finite() {
+            true => (lo.min(order(v.to_bits() as i32)), hi.max(order(v.to_bits() as i32))),
+            false => (lo, hi),
+        });
+        (lo <= hi).then(|| (f32::from_bits(order(lo) as u32), f32::from_bits(order(hi) as u32)))
     }
     pub fn ndim(&self) -> usize {
         self.shape.len()
@@ -742,13 +783,12 @@ impl Data {
 
     /// Build an f32 array `Data`, promoting 0-d to 1-d and validating channel coords.
     pub fn array_f32(shape: Vec<usize>, buf: Vec<u8>, meta: Meta) -> Result<Data, String> {
-        let samples = 0..buf.len();
-        Data::array_shared(shape, Arc::new(buf), samples, meta)
+        Data::array_shared(shape, buf.into(), meta)
     }
 
-    /// An f32 array `Data` over the `samples` range of a shared buffer, validated as
+    /// An f32 array `Data` over bytes that lie somewhere already, validated as
     /// [`Data::array_f32`] is: what a decoder builds so a frame keeps the bytes it arrived in.
-    pub fn array_shared(shape: Vec<usize>, buf: Arc<dyn Memory>, samples: std::ops::Range<usize>, meta: Meta) -> Result<Data, String> {
+    pub fn array_shared(shape: Vec<usize>, samples: Store, meta: Meta) -> Result<Data, String> {
         // Checked: a garbled shape could otherwise wrap `expect` down onto a short buffer.
         let nelem: usize = shape
             .iter()
@@ -757,7 +797,7 @@ impl Data {
         let expect = nelem
             .checked_mul(4) // f32 itemsize
             .ok_or("invalid Data: array byte length overflows usize")?;
-        if samples.len() != expect || samples.end > buf.bytes().len() {
+        if samples.len() != expect {
             return Err(format!("invalid Data: buffer length {} != nelem {nelem} * 4 = {expect}", samples.len()));
         }
 
@@ -774,7 +814,7 @@ impl Data {
             }
         }
 
-        Ok(Data::array(ArrayStore::view(shape, buf, samples), meta))
+        Ok(Data::array(ArrayStore { shape, samples }, meta))
     }
 
     /// The texture a `TEXTURE` frame holds.
@@ -788,7 +828,7 @@ impl Data {
     /// A texture frame as the `[H, W, C]` array of its pixels, stamps kept; any other frame as it is.
     pub fn pixels_as_array(&self) -> Result<Data, String> {
         match &self.0.value {
-            Value::Texture(t) => t.to_array(self.0.meta.clone()),
+            Value::Texture(t) => t.pixels()?.to_array(self.0.meta.clone()),
             _ => Ok(self.clone()),
         }
     }

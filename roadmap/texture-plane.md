@@ -27,10 +27,14 @@ whatever it reads or makes.
   when its CUDA driver has the engine's device; anywhere else the pictures cross as pixels.
 - **Synchronisation is two waits.** The render thread waits for its submission before it calls
   the node, and the child waits for its CUDA context before it answers. No semaphore crosses.
-- **An 8-bit picture stays 8-bit until the GPU.** `uint8` pixels are uploaded as `Rgba8Unorm`:
-  a shader samples that texture directly, and a tick node's output is drawn from it into the
-  stage's `Rgba16Float` output by one pass. A tick node's `uint8` RGBA picture goes into a
-  shared buffer of byte texels with one copy from the CPU (`goofi.gpu.host`).
+- **A frame goes to the GPU as the bytes it is.** The half copies them once into a mapped buffer,
+  whatever the layout, and one pass (`spread` in `gpu.rs`) makes the engine's `Rgba16Float`
+  texels of them: 8-bit or float, one to four channels, padded rows or not. No CPU converts a
+  texel. A tick node's `uint8` RGBA picture goes into a shared buffer of byte texels with one
+  copy from the CPU (`goofi.gpu.host`).
+- **A frame off the GPU is the buffer the device wrote.** The mapped buffer is the frame's
+  memory, for a tap, a recording and a tick node's input. A reader keeps it as long as it likes,
+  and the ring makes a buffer for the next frame.
 - **A picture source is a graphics node.** `graphics:Camera`, `graphics:VideoFile` and
   `graphics:NdiIn` run on the tick. A source reads its device or decodes on a thread of its own
   and the tick takes the newest frame; `process` never waits.
@@ -45,16 +49,7 @@ whatever it reads or makes.
 
 1. **A texture as a value.** A bare expression read of a texture output is refused
    (`SlotType::is_value`), and a machine's expression reads one as `None`.
-2. **The pixel form of a tick node is slow for a large picture.** It is the form a machine
-   without CUDA has. Measured 2026-11-25 (debug profile, RTX 4090 Laptop, CUDA hidden from the
-   child): `graphics:VideoFile` at 1440x1920 holds 38 to 64% of a 60 Hz frame, against 10 to
-   13% through shared memory. A node that read a 1920x1080 shader output took 268 to 288 ms a
-   tick; that was before the codec stopped packing a texture twice, and is not measured since.
-   What is left: an input's readback converts `f16` to `f32` on the CPU, and the pixels cross
-   to a child in the message, five copies in and five out (read, not measured). They belong
-   in a segment, as an array's samples do: one store for the bytes of both, which
-   `Carrier::place` takes.
-3. **`signal:NdiOut` as a reader of the engine.** It reads a texture as `float32` pixels and
+2. **`signal:NdiOut` as a reader of the engine.** It reads a texture as `float32` pixels and
    makes bytes of them on the CPU. The engine's 8-bit readback (what the recorder takes) would
    give it the bytes; a tick node would hold the frame for the conversion instead.
 

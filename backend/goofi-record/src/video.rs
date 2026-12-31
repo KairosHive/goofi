@@ -9,7 +9,8 @@ use std::process::{ChildStdin, Command};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use goofi_core::record::{Frame, VideoQuality};
+use goofi_core::record::VideoQuality;
+use goofi_core::Data;
 use goofi_supervisor::child::{Child, Out};
 use goofi_supervisor::sync::Mutex;
 
@@ -311,7 +312,7 @@ pub struct Video {
     /// The first frame's instant: the file's zero.
     began: Option<f64>,
     /// The last picture encoded, which is what a hole in the source shows.
-    held: Option<Frame>,
+    held: Option<Data>,
 }
 
 /// How far behind its instant the file is before a hole is filled, in frames: under one, so a
@@ -323,13 +324,10 @@ impl Video {
         Ok(Video { encoder: encoders.open(file, size, fps, quality)?, fps, encoded: 0, began: None, held: None })
     }
 
-    fn encode(&mut self, frame: &Frame) -> Result<(), String> {
-        match frame {
-            Frame::Texels(t) => self.encoder.write(&t.rgba)?,
-            Frame::Data(d) => match d.as_texture().and_then(|texture| texture.pixels()) {
-                Ok(p) => self.encoder.write(&p.to_rgba8())?,
-                Err(_) => return Err("the frame is not the shape this stream holds".into()),
-            },
+    fn encode(&mut self, frame: &Data) -> Result<(), String> {
+        match frame.as_texture().and_then(|texture| texture.pixels()) {
+            Ok(p) => self.encoder.write(&p.to_rgba8())?,
+            Err(_) => return Err("the frame is not the shape this stream holds".into()),
         }
         self.encoded += 1;
         Ok(())
@@ -339,7 +337,7 @@ impl Video {
 impl Format for Video {
     /// A source that skipped or lost frames leaves a hole, which holds the picture before it; a
     /// frame a whole place early has no place, and is not encoded. The file so keeps real time.
-    fn write(&mut self, frame: &Frame, at: f64) -> Result<Added, String> {
+    fn write(&mut self, frame: &Data, at: f64) -> Result<Added, String> {
         let before = self.encoded;
         let behind = (at - *self.began.get_or_insert(at)) * self.fps - before as f64;
         if behind <= -1.0 {

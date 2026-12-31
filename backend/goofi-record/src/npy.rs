@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use goofi_core::record::Frame;
+use goofi_core::Data;
 
 use crate::stream::{Added, Format};
 
@@ -80,7 +80,7 @@ impl Npy {
 impl Format for Npy {
     /// One frame's samples, which are `<f4` already and are appended untouched, whatever shape
     /// the frame had.
-    fn write(&mut self, frame: &Frame, _at: f64) -> Result<Added, String> {
+    fn write(&mut self, frame: &Data, _at: f64) -> Result<Added, String> {
         let a = crate::stream::array(frame)?;
         self.file.write_all(a.as_bytes()).map_err(|e| e.to_string())?;
         self.values += a.as_bytes().len() as u64 / 4;

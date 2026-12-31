@@ -16,8 +16,7 @@ impl Node for VariableTexture {
             ref shape => return Err(format!("a texture takes [H, W, 4] or [H, W, 3] texels, not {shape:?}").into()),
         };
         let format = if c == 4 { PixelFormat::Rgba32Float } else { PixelFormat::Rgb32Float };
-        let bytes: Vec<u8> = a.values().flat_map(f32::to_le_bytes).collect();
-        let pixels = Pixels { width: w as u32, height: h as u32, stride: w * c * 4, format, bytes };
+        let pixels = Pixels { width: w as u32, height: h as u32, stride: w * c * 4, format, bytes: a.store().clone() };
         out.set("out", Data::texture(Texture::Pixels(pixels), Meta::new())?);
         Ok(())
     }

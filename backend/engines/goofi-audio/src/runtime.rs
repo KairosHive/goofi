@@ -1,5 +1,6 @@
 //! What the audio thread owns, and one block of it. Nothing here allocates, locks or blocks:
-//! every message is a pointer move, every port is a view into the arena the plan laid out.
+//! every message and every frame that arrives is a pointer move, every port is a view into the
+//! arena the plan laid out.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -32,6 +33,12 @@ fn publish(ring: &mut rtrb::Producer<f32>, header: &[f32], samples: &[f32]) {
     chunk.commit_all();
 }
 
+/// What `chunk` holds at `i`, wherever the ring wrapped.
+pub fn across<'a>(chunk: &'a rtrb::chunks::ReadChunk<'_, f32>) -> impl Fn(usize) -> f32 + Copy + 'a {
+    let (a, b) = chunk.as_slices();
+    move |i| if i < a.len() { a[i] } else { b[i - a.len()] }
+}
+
 pub struct Slot {
     pub uid: Uid,
     pub type_name: &'static str,
@@ -46,8 +53,10 @@ pub struct Slot {
     pub inboxes: Vec<Frames>,
     /// The computed params' results, a chunk each: `param`, `channels`, `len`, then the samples.
     pub blocks: rtrb::Consumer<f32>,
-    /// One per output: what the control half publishes to whoever subscribes.
+    /// One per output: what the control half publishes to whoever subscribes, and the slot they
+    /// subscribe to, whose count of them says whether a block is written at all.
     pub taps: Vec<rtrb::Producer<f32>>,
+    pub slots: Vec<goofi_transport::Publisher>,
     /// One per output: every block, whole, for the recorder.
     pub recs: Vec<rtrb::Producer<f32>>,
     /// One per output: whether it is armed, as the last settle found it.
@@ -172,7 +181,18 @@ impl Inbox {
 
     /// Skip to the last `QUEUED` chunks when more than that wait behind the one in hand.
     fn catch_up(&mut self) {
-        if keep_newest(&mut self.ring, self.left * self.chans, QUEUED) {
+        let from = self.left * self.chans;
+        let Ok(readable) = self.ring.read_chunk(self.ring.slots()) else { return };
+        let (at, len) = (across(&readable), readable.len());
+        let (mut count, mut recent) = (0, [0; QUEUED]);
+        let mut i = from;
+        while i + 2 <= len {
+            recent[count % QUEUED] = i;
+            count += 1;
+            i += 2 + at(i) as usize * at(i + 1) as usize;
+        }
+        if count > QUEUED {
+            readable.commit(recent[count % QUEUED]);
             self.left = 0;
         }
     }
@@ -248,8 +268,7 @@ fn glide(region: &mut [f32], to: f32, step: bool) {
 /// As [`run_stage`]: the stage's block regions are its own.
 unsafe fn take_blocks(ring: &mut rtrb::Consumer<f32>, stage: &Stage, arena: Arena) {
     while let Ok(head) = ring.read_chunk(3) {
-        let (a, b) = head.as_slices();
-        let at = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
+        let at = across(&head);
         let (param, chans, len) = (at(0) as usize, at(1) as usize, at(2) as usize);
         head.commit_all();
         let Ok(body) = ring.read_chunk(chans * len) else { break };
@@ -258,8 +277,7 @@ unsafe fn take_blocks(ring: &mut rtrb::Consumer<f32>, stage: &Stage, arena: Aren
             _ => None,
         });
         if let (Some((at, channels, step)), true) = (region, chans * len > 0) {
-            let (a, b) = body.as_slices();
-            let sample = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
+            let sample = across(&body);
             let region = carve(arena, &[(at, channels * BLOCK)]).take(0);
             for c in 0..channels {
                 let from = c.min(chans - 1) * len;
@@ -275,26 +293,6 @@ unsafe fn take_blocks(ring: &mut rtrb::Consumer<f32>, stage: &Stage, arena: Aren
         }
         body.commit_all();
     }
-}
-
-/// Drop all but the newest `keep` (at most `QUEUED`) chunks queued `from` samples on; answers
-/// whether any went.
-fn keep_newest(ring: &mut rtrb::Consumer<f32>, from: usize, keep: usize) -> bool {
-    let Ok(readable) = ring.read_chunk(ring.slots()) else { return false };
-    let (a, b) = readable.as_slices();
-    let at = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
-    let len = a.len() + b.len();
-    let (mut count, mut recent) = (0, [0; QUEUED]);
-    let mut i = from;
-    while i + 2 <= len {
-        recent[count % keep] = i;
-        count += 1;
-        i += 2 + at(i) as usize * at(i + 1) as usize;
-    }
-    if count > keep {
-        readable.commit(recent[count % keep]);
-    }
-    count > keep
 }
 
 /// Where a node's `mode` of [`cross::PLAYBACK`] and the params beside it sit in its params.
@@ -397,20 +395,19 @@ impl Playback {
     }
 }
 
-/// One frame in hand: interleaved samples, `len` per channel, and where the loop reads next.
-struct Voice {
-    buf: Vec<f32>,
-    chans: usize,
-    len: usize,
-    pos: usize,
+/// One frame as it plays: interleaved samples, `len` per channel, and where the loop reads next.
+/// The control half fills it and gets it back to fill again, so it crosses as the box it is.
+#[derive(Default)]
+pub struct Voice {
+    pub buf: Vec<f32>,
+    pub chans: usize,
+    pub len: usize,
+    pub pos: usize,
+    /// For an oscillator's frame, one phasor per sine, at rest.
+    pub phasors: Vec<(f32, f32)>,
 }
 
 impl Voice {
-    /// Room for the largest chunk the ring holds, so a take never allocates.
-    fn new(capacity: usize) -> Voice {
-        Voice { buf: Vec::with_capacity(capacity), chans: 0, len: 0, pos: 0 }
-    }
-
     /// Channel `c` at sample `i`; one channel serves every channel, a missing one is silence.
     fn at(&self, c: usize, i: usize) -> f32 {
         match (self.chans, c) {
@@ -426,94 +423,68 @@ impl Voice {
             self.pos = (self.pos + 1) % self.len;
         }
     }
-
-    /// The next whole chunk off `ring` in place of this one; the control half commits each at once.
-    fn take(&mut self, ring: &mut rtrb::Consumer<f32>) -> bool {
-        let Ok(head) = ring.read_chunk(2) else { return false };
-        let (a, b) = head.as_slices();
-        let at = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
-        let (chans, len) = (at(0) as usize, at(1) as usize);
-        head.commit_all();
-        let Ok(body) = ring.read_chunk(chans * len) else { return false };
-        let (a, b) = body.as_slices();
-        self.buf.clear();
-        self.buf.extend_from_slice(a);
-        self.buf.extend_from_slice(b);
-        body.commit_all();
-        (self.chans, self.len, self.pos) = (chans, len, 0);
-        len > 0
-    }
 }
 
-/// The audio thread's end of an Array input. Each frame is entered whole and played until the
-/// next: looped as a waveform, or as one sine per value, summed on one channel.
+/// Frames the crossing holds between two blocks; one more waits at the control half, latest wins.
+const VOICES: usize = 64;
+
+/// The control half's end of an Array input's crossing: the frames for the audio thread, and
+/// those it is done with.
+pub struct Voices {
+    pub to: rtrb::Producer<Box<Voice>>,
+    pub back: rtrb::Consumer<Box<Voice>>,
+}
+
+/// The audio thread's end of an Array input. Each frame is played until the next: looped as a
+/// waveform, or as one sine per value, summed on one channel.
 pub struct Frames {
-    ring: rtrb::Consumer<f32>,
+    ring: rtrb::Consumer<Box<Voice>>,
+    /// Where a frame goes that is played out: this thread frees nothing.
+    back: rtrb::Producer<Box<Voice>>,
     playback: Playback,
     pub rate: f64,
-    now: Voice,
-    next: Voice,
+    now: Box<Voice>,
     /// What played when `now` arrived, which a morph glides away from; empty when none runs.
-    prev: Voice,
-    spare: Voice,
+    prev: Box<Voice>,
     /// Audio samples since `now` arrived, and between its arrival and the one before.
     since: usize,
     interval: usize,
     oscillating: bool,
-    /// Per sine, one for every value a frame can hold: its phasor.
-    re: Vec<f32>,
-    im: Vec<f32>,
 }
 
 impl Frames {
-    /// Sized by the ring: the largest frame it can carry is what a voice or a bank of sines holds.
-    pub fn new(ring: rtrb::Consumer<f32>, playback: Playback, rate: f64) -> Frames {
-        let capacity = ring.buffer().capacity();
-        Frames {
-            ring,
-            playback,
-            rate,
-            now: Voice::new(capacity),
-            next: Voice::new(capacity),
-            prev: Voice::new(capacity),
-            spare: Voice::new(capacity),
-            since: 0,
-            interval: 0,
-            oscillating: false,
-            re: Vec::with_capacity(capacity),
-            im: Vec::with_capacity(capacity),
+    /// Both ends of one input's crossing.
+    pub fn new(playback: Playback, rate: f64) -> (Voices, Frames) {
+        let (to, ring) = rtrb::RingBuffer::new(VOICES);
+        // The half makes a frame only when none came back, so there are never more than the ring
+        // holds, the two in hand here and one at the half: each has its place on the way back.
+        let (back, returned) = rtrb::RingBuffer::new(VOICES + 3);
+        let frames = Frames { ring, back, playback, rate, now: Box::default(), prev: Box::default(), since: 0, interval: 0, oscillating: false };
+        (Voices { to, back: returned }, frames)
+    }
+
+    /// Nothing is freed by this: there is a place for every frame, see [`Self::new`].
+    fn give_back(&mut self, voice: Box<Voice>) {
+        let _ = self.back.push(voice);
+    }
+
+    /// All but the newest `count` waiting frames, given back.
+    fn keep_newest(&mut self, count: usize) {
+        while self.ring.slots() > count {
+            let Ok(stale) = self.ring.pop() else { return };
+            self.give_back(stale);
         }
     }
 
-    /// Take `fresh`'s ring, and its buffers where they hold more than these: what they hold moves
-    /// into them within their capacity, so nothing allocates and the frame in hand plays on.
-    pub fn refit(&mut self, fresh: &mut Frames) {
-        std::mem::swap(&mut self.ring, &mut fresh.ring);
-        let held = [&mut self.now.buf, &mut self.next.buf, &mut self.prev.buf, &mut self.spare.buf, &mut self.re, &mut self.im];
-        let room = [&mut fresh.now.buf, &mut fresh.next.buf, &mut fresh.prev.buf, &mut fresh.spare.buf, &mut fresh.re, &mut fresh.im];
-        for (held, room) in held.into_iter().zip(room).filter(|(h, r)| r.capacity() > h.capacity()) {
-            room.clear();
-            room.extend_from_slice(held);
-            std::mem::swap(held, room);
-        }
-    }
-
-    /// The ring's capacity, and the least a voice or a bank of sines holds.
-    pub fn room(&self) -> (usize, usize) {
-        let held = [&self.now.buf, &self.next.buf, &self.prev.buf, &self.spare.buf, &self.re, &self.im].map(|v| v.capacity());
-        (self.ring.buffer().capacity(), held.into_iter().min().unwrap_or(0))
-    }
-
-    /// Empty the ring and forget the frame in hand — what the previous producer left.
+    /// Empty the ring and forget the frame in hand: what the previous producer left.
     pub fn flush(&mut self) {
-        if let Ok(chunk) = self.ring.read_chunk(self.ring.slots()) {
-            chunk.commit_all();
-        }
+        self.keep_newest(0);
         self.forget();
     }
 
     fn forget(&mut self) {
         (self.now.len, self.now.chans, self.now.pos) = (0, 0, 0);
+        self.now.phasors.clear();
         (self.prev.len, self.interval) = (0, 0);
     }
 
@@ -551,14 +522,16 @@ impl Frames {
     /// `morph` it takes over as it arrives and is glided into from what played, over the time
     /// between the last two arrivals. Then the loop's two ends meet across its seam.
     fn loop_frames(&mut self, out: &mut PortMut<'_>, shape: Shape) {
-        keep_newest(&mut self.ring, 0, if shape.morph { 1 } else { QUEUED });
+        self.keep_newest(if shape.morph { 1 } else { QUEUED });
         if !shape.morph {
             self.prev.len = 0;
         }
         let channels = out.channels() as usize;
         for i in 0..BLOCK {
-            if (self.now.pos == 0 || shape.morph) && self.next.take(&mut self.ring) {
-                self.arrive(shape.morph);
+            if self.now.pos == 0 || shape.morph {
+                if let Ok(next) = self.ring.pop() {
+                    self.arrive(next, shape.morph);
+                }
             }
             let (len, at) = (self.now.len, self.now.pos);
             let a = self.progress();
@@ -585,26 +558,29 @@ impl Frames {
 
     /// `next` becomes the frame in hand. A morph keeps what was heard as it arrived, the glide in
     /// progress included, and carries the loop's place over as the same share of the new length.
-    fn arrive(&mut self, morph: bool) {
-        let glide = morph && self.now.len > 0 && self.next.chans == self.now.chans;
+    fn arrive(&mut self, mut next: Box<Voice>, morph: bool) {
+        let glide = morph && self.now.len > 0 && next.chans == self.now.chans;
         if glide {
-            let a = self.progress();
-            let (chans, len) = (self.now.chans, self.now.len);
-            self.spare.buf.clear();
-            for i in 0..len {
-                for c in 0..chans {
-                    self.spare.buf.push(self.morphed(c, i, a));
+            let (chans, len, a) = (self.now.chans, self.now.len, self.progress());
+            if a < 1.0 {
+                for i in 0..len {
+                    for c in 0..chans {
+                        self.now.buf[i * chans + c] = self.morphed(c, i, a);
+                    }
                 }
             }
-            (self.spare.chans, self.spare.len) = (chans, len);
-            std::mem::swap(&mut self.prev, &mut self.spare);
-            self.next.pos = self.now.pos * self.next.len / len;
+            next.pos = self.now.pos * next.len / len;
             self.interval = self.since;
         } else {
-            (self.prev.len, self.interval) = (0, 0);
+            self.interval = 0;
         }
         self.since = 0;
-        std::mem::swap(&mut self.now, &mut self.next);
+        let was = std::mem::replace(&mut self.now, next);
+        let old = std::mem::replace(&mut self.prev, was);
+        if !glide {
+            self.prev.len = 0;
+        }
+        self.give_back(old);
     }
 
     /// One sine per column of the newest frame, `[n]` pitches in Hz or `[2, n]` pitches over
@@ -612,33 +588,31 @@ impl Frames {
     /// offset on top. Each is a phasor turned once a sample, so a frame of thousands costs a few
     /// multiplies per sine.
     fn oscillate(&mut self, out: &mut PortMut<'_>) {
-        keep_newest(&mut self.ring, 0, 1);
-        if self.next.take(&mut self.ring) {
-            std::mem::swap(&mut self.now, &mut self.next);
+        self.keep_newest(1);
+        if let Ok(mut next) = self.ring.pop() {
+            for (fresh, held) in next.phasors.iter_mut().zip(&self.now.phasors) {
+                *fresh = *held;
+            }
+            let was = std::mem::replace(&mut self.now, next);
+            self.give_back(was);
         }
-        let (width, n) = (self.now.chans, self.now.len);
-        let row = |v: usize| (self.now.buf[v], if width == 2 { self.now.buf[n + v] } else { 0.0 });
-        // Within the capacity reserved at birth, so nothing here allocates.
-        let was = self.re.len().min(n);
-        self.re.truncate(was);
-        self.im.truncate(was);
-        self.re.resize(n, 1.0);
-        self.im.resize(n, 0.0);
+        let Voice { buf, chans, len: n, phasors, .. } = &mut *self.now;
+        let (width, n) = (*chans, *n);
         let turn = std::f64::consts::TAU / self.rate;
         let mut mix = [0.0f32; BLOCK];
-        for v in 0..n {
-            let (hz, phase) = row(v);
+        for (v, phasor) in phasors.iter_mut().enumerate() {
+            let (hz, phase) = (buf[v], if width == 2 { buf[n + v] } else { 0.0 });
             let (s, c) = (turn * f64::from(hz)).sin_cos();
             let (s, c) = (s as f32, c as f32);
             let (ps, pc) = phase.sin_cos();
-            let (mut x, mut y) = (self.re[v], self.im[v]);
+            let (mut x, mut y) = *phasor;
             for m in &mut mix {
                 *m += y * pc + x * ps;
                 (x, y) = (x * c - y * s, x * s + y * c);
             }
             // Back onto the unit circle, which rounding walks it off.
             let norm = x.hypot(y).max(f32::MIN_POSITIVE);
-            (self.re[v], self.im[v]) = (x / norm, y / norm);
+            *phasor = (x / norm, y / norm);
         }
         let scale = if n > 0 { 1.0 / n as f32 } else { 0.0 };
         for c in 0..out.channels() as usize {
@@ -759,10 +733,9 @@ pub enum Fault {
     NotANumber,
 }
 
-/// The audio thread's ends of a slot's rings, by inbox or output index.
+/// The audio thread's ends of a slot's rings, by output index.
 #[derive(Default)]
 pub struct Rings {
-    pub inboxes: Vec<(usize, Frames)>,
     pub taps: Vec<(usize, rtrb::Producer<f32>)>,
     pub recs: Vec<(usize, rtrb::Producer<f32>)>,
 }
@@ -843,11 +816,7 @@ impl Runtime {
             Msg::Remove(idx) => self.slab[idx].take().map(Retired::Slot),
             Msg::Rings { idx, serial, mut rings } => {
                 // Swapped in place, the old ends going back; rings for a slot that left go back whole.
-                // An inbox takes the new ring and the room for it: the frame in hand and its morph play on.
                 if let Some(slot) = self.slab[idx].as_mut().filter(|s| s.serial == serial) {
-                    for (i, frames) in &mut rings.inboxes {
-                        slot.inboxes[*i].refit(frames);
-                    }
                     for (i, tap) in &mut rings.taps {
                         std::mem::swap(&mut slot.taps[*i], tap);
                     }
@@ -1108,10 +1077,11 @@ unsafe fn run_stage(stage: &Stage, slot: &mut Slot, arena: Arena, n: u64, epoch:
         if slot.dead || faulted {
             out.fill(0.0);
         }
-        if let Some(tap) = slot.taps.get_mut(k) {
+        // An output nobody reads, or that is not armed, has its blocks copied for no one.
+        let read = slot.slots.get(k).is_some_and(|slot| slot.readers() > 0);
+        if let Some(tap) = slot.taps.get_mut(k).filter(|_| read) {
             publish(tap, &[*channels as f32], out);
         }
-        // An output that is not armed has no recorder: its blocks are not copied for one.
         let armed = slot.armed.get(k).is_some_and(|armed| armed.load(Ordering::Relaxed));
         if let Some(rec) = slot.recs.get_mut(k).filter(|_| armed) {
             // A block that does not fit is simply not there: its NUMBER is the gap the

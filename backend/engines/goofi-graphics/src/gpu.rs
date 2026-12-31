@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use goofi_core::texture::PixelFormat;
 use goofi_supervisor::sync::Mutex;
 
 use crate::resources::Target;
@@ -35,6 +36,15 @@ impl Want {
             Want::Tap => wgpu::TextureFormat::Rgba32Float,
             Want::TapU8 => wgpu::TextureFormat::Rgba8Unorm,
             Want::Record => wgpu::TextureFormat::Rgba8Unorm,
+        }
+    }
+
+    /// The same as a frame holds it. A screen's bytes are in the order it reads, which its window
+    /// alone knows of.
+    pub fn pixels(self) -> PixelFormat {
+        match self {
+            Want::Tap => PixelFormat::Rgba32Float,
+            Want::Screen | Want::TapU8 | Want::Record => PixelFormat::Rgba8,
         }
     }
 }
@@ -85,6 +95,32 @@ fn boxed(at: vec2f) -> vec4f {
     let c = boxed(at.xy);
     return vec4f(c.rgb * clamp(c.a, 0.0, 1.0), 1.0);
 }
+
+// A frame as it was sent: its channels, a row's length in values, whether a value is a byte, the
+// scale its colors are over, then the values. One that is not finite, told by its bits because a
+// device may take it for any number, is 0.
+@group(0) @binding(2) var<storage, read> sent: array<u32>;
+
+fn value(at: u32) -> f32 {
+    if sent[2] == 1u {
+        return unpack4x8unorm(sent[4u + at / 4u])[at % 4u];
+    }
+    let bits = sent[4u + at];
+    return bitcast<f32>(select(bits, 0u, (bits & 0x7f800000u) == 0x7f800000u));
+}
+@fragment fn spread(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let channels = sent[0];
+    let first = u32(at.y) * sent[1] + u32(at.x) * channels;
+    var c = vec4f(vec3f(value(first)), 1.0);
+    if channels > 2u {
+        c.g = value(first + 1u);
+        c.b = value(first + 2u);
+    }
+    if channels == 2u || channels == 4u {
+        c.a = value(first + channels - 1u);
+    }
+    return vec4f(c.rgb / bitcast<f32>(sent[3]), c.a);
+}
 ";
 
 /// The most taps one output texel averages per axis.
@@ -102,6 +138,9 @@ pub struct Gpu {
     pub blits: [wgpu::RenderPipeline; 4],
     /// The pass that draws an 8-bit picture into a stage's output, in the engine's own format.
     pub widen: wgpu::RenderPipeline,
+    /// The pass that draws a frame another engine sent, in the engine's own format.
+    pub spread: wgpu::RenderPipeline,
+    spread_group: wgpu::BindGroupLayout,
     /// The `screen` pass per surface format a window turned out to want, made at its first frame.
     screens: Mutex<HashMap<wgpu::TextureFormat, Arc<wgpu::RenderPipeline>>>,
     blit_module: wgpu::ShaderModule,
@@ -155,7 +194,12 @@ impl Gpu {
             label: Some("goofi-graphics"),
             // What a pass is timed with, where the adapter has it: a node's share of the frame.
             required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-            required_limits: wgpu::Limits::default(),
+            // A frame is one buffer, so its size is what the adapter can hold.
+            required_limits: wgpu::Limits {
+                max_buffer_size: adapter.limits().max_buffer_size,
+                max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+                ..wgpu::Limits::default()
+            },
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
@@ -196,8 +240,8 @@ impl Gpu {
         };
         // The params are a read-only STORAGE buffer: a list is an array of scalars, which a
         // uniform cannot hold without a 16-byte stride.
-        let params = wgpu::BindGroupLayoutEntry {
-            binding: 3,
+        let storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -208,7 +252,7 @@ impl Gpu {
         };
         let group0 = [
             layout(&[uniform(0), uniform(1), sampler_entry, uniform(4)]),
-            layout(&[uniform(0), uniform(1), sampler_entry, params, uniform(4)]),
+            layout(&[uniform(0), uniform(1), sampler_entry, storage(3), uniform(4)]),
         ];
         let blit_group = layout(&[
             wgpu::BindGroupLayoutEntry {
@@ -228,11 +272,11 @@ impl Gpu {
             label: Some("blit"),
             source: wgpu::ShaderSource::Wgsl(BLIT.replace("TAP_MAX_LIT", &format!("{TAP_MAX}u")).into()),
         });
-        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("blit"),
-            bind_group_layouts: &[Some(&blit_group)],
-            immediate_size: 0,
-        });
+        let one_group = |group| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("blit"), bind_group_layouts: &[Some(group)], immediate_size: 0 })
+        };
+        let blit_layout = one_group(&blit_group);
+        let spread_group = layout(&[storage(2)]);
         let blit = |entry: &str, format| pipeline(&device, Some("blit"), &module, &blit_layout, entry, &[format]);
         let blits = [
             blit("screen", Want::Screen.format()),
@@ -241,6 +285,7 @@ impl Gpu {
             blit("tap8", Want::Record.format()),
         ];
         let widen = blit("tap", FORMAT);
+        let spread = pipeline(&device, Some("spread"), &module, &one_group(&spread_group), "spread", &[FORMAT]);
         let shares = crate::share::device_uuid(&device);
         Ok(Gpu {
             _lease: goofi_supervisor::scope::lease(
@@ -258,6 +303,8 @@ impl Gpu {
             blank,
             blits,
             widen,
+            spread,
+            spread_group,
             screens: Mutex::new(HashMap::new()),
             blit_module: module,
             blit_layout,
@@ -301,10 +348,24 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 1, resource: out_size.as_entire_binding() },
             ],
         });
+        self.draw(encoder, with, &group, into);
+    }
+
+    /// One full-screen pass of one group, encoded.
+    pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, with: &wgpu::RenderPipeline, group: &wgpu::BindGroup, into: &wgpu::TextureView) {
         let mut pass = clear_pass(encoder, std::slice::from_ref(into), None);
         pass.set_pipeline(with);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// What the `spread` pass reads a sent frame through.
+    pub fn spread_group(&self, sent: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.spread_group,
+            entries: &[wgpu::BindGroupEntry { binding: 2, resource: sent.as_entire_binding() }],
+        })
     }
 
     pub fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {

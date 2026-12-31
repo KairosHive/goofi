@@ -288,7 +288,7 @@ pub enum Out<'a> {
     Frame(&'a Data),
     /// A frame for the recording alone. The queue drops its oldest when the recorder falls
     /// behind, a gap in `Meta::index`, which is what the recorder counts drops by.
-    Record(goofi_core::record::Frame),
+    Record(Data),
 }
 
 /// What is wrong with the executor's node: its `setup` failed and nothing runs until a retry
@@ -1026,7 +1026,7 @@ impl<E: Executor> Runtime<E> {
             let (wire, record) = match out {
                 Out::Wire(frame) => (Some(Payload::Data(frame.clone())), None),
                 Out::Bytes(bytes) => (Some(Payload::Wire(bytes)), None),
-                Out::Frame(frame) => (Some(Payload::Data(frame.clone())), Some(goofi_core::record::Frame::Data(frame.clone()))),
+                Out::Frame(frame) => (Some(Payload::Data(frame.clone())), Some(frame.clone())),
                 Out::Record(frame) => (None, Some(frame)),
             };
             // The frame first, then every bell: a consumer woken first finds nothing and parks.

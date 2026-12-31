@@ -2,7 +2,9 @@
 use crate::gpu::{Gpu, Want, padded_row, texel_bytes};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use goofi_core::texture::{Pixels, Shared, SharedTexel};
+use goofi_core::{Data, Store, Value};
 use goofi_supervisor::sync::Stack;
 /// One texture the engine owns, with the size it was made for.
 pub(crate) struct Target {
@@ -28,120 +30,142 @@ impl Target {
     }
 }
 
-/// A slot's buffer is on the device, or being copied.
+/// A copy is on the device.
 pub(crate) const PENDING: u8 = 0;
 /// The map callback found the bytes there.
 pub(crate) const READY: u8 = 1;
-/// The map callback was refused: the slot is free again, and the stage wears the refusal.
+/// The map callback was refused: the buffer goes, and the stage wears the refusal.
 pub(crate) const FAILED: u8 = 2;
 
-/// How many frames a reader keeps in flight: two, so a copy is started while the last is still
-/// on the device or in its reader's hands, and no due frame waits for a slot.
+/// How many copies a reader has on the device at once: two, so one is started while the last is
+/// still there, and a device that falls behind owes no more than that.
 const DEPTH: usize = 2;
 
-/// One frame on its way off the GPU: the texture the blit converts into and the buffer the copy
-/// lands in. Boxed, so it moves between the ring and its reader as one pointer.
-pub(crate) struct Slot {
-    pub(crate) texture: Target,
-    pub(crate) buffer: wgpu::Buffer,
-    /// The map callback's word: [`PENDING`] until it runs, then [`READY`] or [`FAILED`].
-    pub(crate) ready: Arc<AtomicU8>,
-    /// Patch seconds at the tick that DREW this frame. A readback is taken one or two ticks later,
-    /// so an instant read where it is TAKEN is a tick period late against every other engine.
-    pub(crate) at: f64,
-}
-
-/// What a reader's frames cost to make, and the size the source was when they were made — the
-/// frame says so itself, because a viewer that reduced it must still know where a texel came from.
+/// The size the source was when a reader's frames were made, and theirs: a viewer that reduced a
+/// frame must still know where a texel came from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shrunk {
     pub(crate) from: (u32, u32),
     pub(crate) to: (u32, u32),
 }
 
-/// Where a reader puts a slot once it is done with it: the ring takes them all back at the top
-/// of a tick. Shared by the ring and every slot out with a reader, so a ring remade while a
-/// slot is out does not lose it — the slot comes home to a pile nobody drains, and is freed with it.
-pub(crate) type Returns = Arc<Stack<Box<Slot>>>;
+/// A copy a tick encoded: the buffer it lands in, and the word [`land`] leaves once it has.
+pub(crate) type Copied = (wgpu::Buffer, Arc<AtomicU8>);
 
-/// One finished readback, on its way to the reader that asked for it, with the GPU buffer still
-/// mapped. The reader copies the rows out on ITS thread, and dropping this unmaps the buffer and
-/// gives the slot back to the ring: the render thread moves a pointer per frame and copies nothing.
-pub(crate) struct Readback {
-    slot: Option<Box<Slot>>,
-    returns: Returns,
-    pub(crate) want: Want,
-    pub(crate) shrunk: Shrunk,
-    /// Patch seconds at the tick that drew the frame.
-    pub(crate) at: f64,
-    /// The recording's number for this frame, counted where it was handed over so a frame the
-    /// reader let go leaves a gap the recorder counts; zero for a frame nobody records.
-    pub(crate) index: u64,
-    /// The clock's pace when the frame was drawn: what a recording is stamped with.
-    pub(crate) sfreq: f64,
+/// Ask for the bytes of `copies`, which the device has now. The answer's end is what is told: it
+/// closes when the device has answered for every one.
+pub(crate) fn land(copies: Vec<Copied>) -> mpsc::Receiver<()> {
+    let (waiting, answered) = mpsc::channel();
+    for (buffer, ready) in copies {
+        let waiting = waiting.clone();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            ready.store(if r.is_ok() { READY } else { FAILED }, Ordering::Release);
+            drop(waiting);
+        });
+    }
+    answered
 }
 
-impl Readback {
-    /// The frame's size, in texels.
-    pub(crate) fn size(&self) -> (u32, u32) {
-        self.shrunk.to
-    }
+/// A frame the device wrote, in the mapped buffer it wrote it to: the memory of the texture frame
+/// that every reader of it shares, which copies nothing. The last of them unmaps the buffer and
+/// gives it back to the ring; a ring remade meanwhile left a pile nobody drains, which goes with it.
+struct Readback {
+    /// None only while this is dropped.
+    view: Option<wgpu::BufferView>,
+    buffer: wgpu::Buffer,
+    home: Arc<Stack<wgpu::Buffer>>,
+}
 
-    /// The mapped rows appended to `bytes` as one tight frame, the 256-byte padding each row
-    /// carries dropped, and whether it holds one. Appended, so a reader writes them where its
-    /// frame wants them — after a header, into a buffer it keeps — and copies them once.
-    pub(crate) fn rows_into(&self, bytes: &mut Vec<u8>) -> bool {
-        let Some(slot) = &self.slot else { return false };
-        let Ok(mapped) = slot.buffer.slice(..).get_mapped_range() else { return false };
-        let ((w, h), texel) = (slot.texture.size, texel_bytes(self.want.format()));
-        let (row, pitch) = ((w * texel) as usize, padded_row(w, texel) as usize);
-        bytes.reserve(row * h as usize);
-        for y in 0..h as usize {
-            match mapped.get(y * pitch..y * pitch + row) {
-                Some(line) => bytes.extend_from_slice(line),
-                None => return false,
-            }
-        }
-        true
+impl goofi_core::Memory for Readback {
+    fn bytes(&self) -> &[u8] {
+        self.view.as_deref().unwrap_or_default()
     }
 }
 
 impl Drop for Readback {
     fn drop(&mut self) {
-        if let Some(slot) = self.slot.take() {
-            slot.buffer.unmap();
-            slot.ready.store(PENDING, Ordering::Relaxed);
-            self.returns.push(slot);
-        }
+        self.view = None;
+        self.buffer.unmap();
+        self.home.push(self.buffer.clone());
     }
 }
 
-/// The frames one reader has in flight. A copy started in one tick is taken a tick or two later,
-/// so the render thread never waits on the device; a slot's LIST is its whole state, so there is
-/// no flag to keep in step.
+/// The frames one reader takes off a stage. A copy started in one tick is taken a tick or two
+/// later, so the render thread never waits on the device. A reader may hold a frame for as long
+/// as it likes: the next copy then lands in a buffer made for it.
 pub(crate) struct Ring {
-    /// Nothing of theirs is on the device, so these are what a new copy goes into.
-    pub(crate) free: VecDeque<Box<Slot>>,
-    /// A copy is on the device or mapped, oldest first — so frames leave in the order asked for.
-    pub(crate) flight: VecDeque<Box<Slot>>,
-    /// Where a reader puts a slot it has finished with.
-    returns: Returns,
-    /// The destination size the pass reads, on the device.
-    pub(crate) out_size: wgpu::Buffer,
+    want: Want,
     /// The source and target this ring was built for; a move in either remakes it.
     pub(crate) shrunk: Shrunk,
+    /// What the pass converts into and the copy reads, and that size on the device.
+    texture: Target,
+    out_size: wgpu::Buffer,
+    /// Buffers nothing of a reader's is in.
+    free: Vec<wgpu::Buffer>,
+    /// The copies on the device, oldest first, so frames leave in the order asked for: each with
+    /// the patch seconds of the tick that DREW it, because it is taken a tick or two later.
+    flight: VecDeque<(Copied, f64)>,
+    home: Arc<Stack<wgpu::Buffer>>,
 }
 
 impl Ring {
-    /// Every slot the readers gave back since the last tick, free again.
-    pub(crate) fn reclaim(&mut self) {
-        self.free.extend(self.returns.drain());
+    /// The bytes one frame of `size` takes for `want`, or why the device has no buffer for them.
+    fn room(gpu: &Gpu, want: Want, size: (u32, u32)) -> Result<u64, String> {
+        let bytes = u64::from(padded_row(size.0, texel_bytes(want.format()))) * u64::from(size.1);
+        if bytes > gpu.device.limits().max_buffer_size {
+            return Err(format!("readback: {} by {} exceeds the GPU buffer limit", size.0, size.1));
+        }
+        Ok(bytes)
     }
 
-    /// Hand `slot`, finished, to a reader: the mapped buffer travels with it. A recording numbers it.
-    pub(crate) fn hand(&self, slot: Box<Slot>, want: Want, sfreq: f64) -> Readback {
-        let at = slot.at;
-        Readback { slot: Some(slot), returns: self.returns.clone(), want, shrunk: self.shrunk, at, index: 0, sfreq }
+    /// `held` where it reads `shrunk` already, else made anew for it.
+    fn ensure(held: &mut Option<Ring>, gpu: &Gpu, want: Want, shrunk: Shrunk) {
+        if held.as_ref().is_some_and(|ring| ring.shrunk == shrunk) {
+            return;
+        }
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        *held = Some(Ring {
+            want,
+            shrunk,
+            texture: Target::new(&gpu.device, "readback", shrunk.to, want.format(), usage),
+            out_size: gpu.size_uniform("out_size", shrunk.to),
+            free: Vec::new(),
+            flight: VecDeque::new(),
+            home: Arc::default(),
+        });
+    }
+
+    /// Encode the reading of `source`, drawn at `at`. The copy is [`land`]ed once it is submitted;
+    /// none where the device still has as many as it may.
+    pub(crate) fn read(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, source: &wgpu::TextureView, at: f64) -> Option<Copied> {
+        if self.flight.len() == DEPTH {
+            return None;
+        }
+        let (size, room) = (self.texture.size, Ring::room(gpu, self.want, self.texture.size).ok()?);
+        self.free.extend(self.home.drain());
+        self.free.truncate(DEPTH);
+        let buffer = self.free.pop().unwrap_or_else(|| gpu.buffer("readback", room, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
+        gpu.blit(encoder, &gpu.blits[self.want as usize], source, &self.texture.view, &self.out_size);
+        copy_out(encoder, &self.texture.texture, &buffer, size);
+        let copied: Copied = (buffer, Arc::new(AtomicU8::new(PENDING)));
+        self.flight.push_back((copied.clone(), at));
+        Some(copied)
+    }
+
+    /// The oldest copy the device has answered for, as the picture it is and when it was drawn.
+    pub(crate) fn take(&mut self) -> Option<Result<(Pixels, f64), String>> {
+        let answer = self.flight.front()?.0.1.load(Ordering::Acquire);
+        if answer == PENDING {
+            return None;
+        }
+        let ((buffer, _), at) = self.flight.pop_front()?;
+        let Some(view) = (answer == READY).then_some(&buffer).and_then(|buffer| buffer.get_mapped_range(..).ok()) else {
+            return Some(Err("readback: the device refused to map the frame".into()));
+        };
+        let ((width, height), len) = (self.texture.size, view.len());
+        let bytes = Store::view(Arc::new(Readback { view: Some(view), buffer, home: self.home.clone() }), 0..len).expect("the whole view");
+        let stride = padded_row(width, texel_bytes(self.want.format())) as usize;
+        Some(Ok((Pixels { width, height, stride, format: self.want.pixels(), bytes }, at)))
     }
 }
 
@@ -162,8 +186,8 @@ pub(crate) struct State {
     /// For a node the tick calls: the 8-bit picture it made, which a pass draws into its output,
     /// and that pass's size uniform.
     pub(crate) staged: Option<(Target, wgpu::Buffer)>,
-    /// Per input of a node the tick calls: the buffer its producer's output is read into.
-    pub(crate) downloads: Vec<Option<(wgpu::Buffer, (u32, u32))>>,
+    /// Per input of a node the tick calls: what reads its producer's output.
+    downloads: Vec<Option<Ring>>,
     /// For a node the tick calls whose child joined: the buffers the two share.
     pub(crate) link: Option<crate::share::Link>,
     /// Beside each upload, the head layout of its channels; `None` binds the blank texel.
@@ -199,30 +223,7 @@ impl State {
             params: (params > 0).then(|| gpu.buffer("params", params as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST)),
         }
     }
-}
 
-impl Ring {
-    fn new(gpu: &Gpu, want: Want, shrunk: Shrunk) -> Ring {
-        let size = shrunk.to;
-        let slots = (0..DEPTH)
-            .map(|_| {
-                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
-                let texture = Target::new(&gpu.device, "readback", size, want.format(), usage);
-                let bytes = u64::from(padded_row(size.0, texel_bytes(want.format()))) * u64::from(size.1);
-                let buffer = gpu.buffer("readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-                Box::new(Slot {
-                    texture,
-                    buffer,
-                    ready: Arc::new(AtomicU8::new(PENDING)),
-                    at: 0.0,
-                })
-            })
-            .collect();
-        Ring { free: slots, flight: VecDeque::new(), returns: Returns::default(), out_size: gpu.size_uniform("out_size", size), shrunk }
-    }
-}
-
-impl State {
     /// One tick done: what this tick wrote is what the next one reads.
     pub(crate) fn advance(&mut self) {
         for buffer in &mut self.buffers {
@@ -231,69 +232,63 @@ impl State {
         self.count = self.count.wrapping_add(1);
     }
 
-    /// The buffer input `slot`'s producer is read into for a node, made again when the
-    /// producer's size moves.
-    pub(crate) fn download(&mut self, gpu: &Gpu, slot: usize, size: (u32, u32)) -> wgpu::Buffer {
+    /// What reads the output of input `slot`'s producer for a node.
+    pub(crate) fn download(&mut self, gpu: &Gpu, slot: usize, size: (u32, u32)) -> Result<&mut Ring, String> {
+        Ring::room(gpu, Want::Tap, size)?;
         if self.downloads.len() <= slot {
             self.downloads.resize_with(slot + 1, || None);
         }
-        if !self.downloads[slot].as_ref().is_some_and(|(_, held)| *held == size) {
-            let bytes = u64::from(padded_row(size.0, texel_bytes(crate::gpu::FORMAT))) * u64::from(size.1);
-            let buffer = gpu.buffer("node input", bytes, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
-            self.downloads[slot] = Some((buffer, size));
-        }
-        self.downloads[slot].as_ref().expect("made above").0.clone()
+        let held = &mut self.downloads[slot];
+        Ring::ensure(held, gpu, Want::Tap, Shrunk { from: size, to: size });
+        Ok(held.as_mut().expect("made above"))
+    }
+
+    /// What [`Self::download`]'s ring read of input `slot`, once the device answered.
+    pub(crate) fn downloaded(&mut self, slot: usize) -> Option<Result<(Pixels, f64), String>> {
+        self.downloads.get_mut(slot)?.as_mut()?.take()
     }
 
     /// A node's output: its new picture where the run made one, which sets the size, else the
     /// picture it holds; and a readback for each reader that is there now.
-    pub(crate) fn show(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, picture: Option<&Made<'_>>, wants: [Option<(u32, u32)>; 4]) -> Result<(), String> {
-        let Some(size) = picture.map(Made::size).or(self.out.as_ref().map(|out| out.size)) else { return Ok(()) };
+    pub(crate) fn show(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, picture: Option<&Picture>, wants: [Option<(u32, u32)>; 4]) -> Result<(), String> {
+        let Some(size) = picture.map(Picture::size).or(self.out.as_ref().map(|out| out.size)) else { return Ok(()) };
         self.ensure_out(gpu, size, wants, 0)?;
-        let out = &self.out.as_ref().expect("ensure_out made it").texture;
-        // 8-bit texels go up as they are, and the device makes the engine's texels of them.
-        let bytes: Option<&[u8]> = match picture {
-            Some(Made::Texels(Upload { texels, texel: Texel::Byte, .. })) => Some(texels),
-            Some(Made::Bytes(texels, _)) => Some(texels),
-            _ => None,
-        };
-        if let Some(texels) = bytes {
-            let (staged, uniform) = self.staged(gpu, size);
-            write_texels(gpu, &staged.texture, size, texels, Texel::Byte);
-            gpu.blit(encoder, &gpu.widen, &staged.view, &self.out.as_ref().expect("ensure_out made it").view, &uniform);
-            return Ok(());
-        }
-        match picture {
-            Some(Made::Texels(picture)) => write_texels(gpu, out, size, &picture.texels, Texel::Half),
-            Some(Made::Shared(buffer, shared)) => {
-                let rows = wgpu::TexelCopyBufferInfo {
-                    buffer,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(shared.pitch), rows_per_image: None },
-                };
-                let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
-                match shared.texel {
-                    goofi_core::texture::SharedTexel::Half => encoder.copy_buffer_to_texture(rows, out.as_image_copy(), extent),
-                    goofi_core::texture::SharedTexel::Byte => {
-                        let (staged, uniform) = self.staged(gpu, size);
-                        encoder.copy_buffer_to_texture(rows, staged.texture.as_image_copy(), extent);
-                        gpu.blit(encoder, &gpu.widen, &staged.view, &self.out.as_ref().expect("ensure_out made it").view, &uniform);
-                    }
-                }
+        let out = self.out.as_ref().expect("ensure_out made it");
+        let Picture::Shared(buffer, shared) = (match picture {
+            Some(Picture::Sent(up)) => {
+                up.draw(gpu, encoder, &out.view);
+                return Ok(());
             }
-            Some(Made::Bytes(..)) | None => {}
+            Some(shared) => shared,
+            None => return Ok(()),
+        }) else { return Ok(()) };
+        let rows = wgpu::TexelCopyBufferInfo {
+            buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(shared.pitch), rows_per_image: None },
+        };
+        let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
+        match shared.texel {
+            SharedTexel::Half => encoder.copy_buffer_to_texture(rows, out.texture.as_image_copy(), extent),
+            SharedTexel::Byte => {
+                let view = out.view.clone();
+                let (staged, uniform) = self.staged(gpu, size);
+                encoder.copy_buffer_to_texture(rows, staged.texture.as_image_copy(), extent);
+                gpu.blit(encoder, &gpu.widen, &staged.view, &view, uniform);
+            }
         }
         Ok(())
     }
 
-    /// The 8-bit texture a node's picture of `size` lands in, and the size uniform of the pass
-    /// that draws it into the output.
-    fn staged(&mut self, gpu: &Gpu, size: (u32, u32)) -> (Target, wgpu::Buffer) {
-        if !self.staged.as_ref().is_some_and(|(held, _)| held.size == size) {
-            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-            self.staged = Some((Target::new(&gpu.device, "node picture", size, Texel::Byte.format(), usage), gpu.size_uniform("out_size", size)));
+    /// The 8-bit texture a node's shared picture of `size` lands in, and the size uniform of the
+    /// pass that draws it into the output.
+    fn staged(&mut self, gpu: &Gpu, size: (u32, u32)) -> &(Target, wgpu::Buffer) {
+        if self.staged.as_ref().is_some_and(|(held, _)| held.size != size) {
+            self.staged = None;
         }
-        let (target, uniform) = self.staged.as_ref().expect("made above");
-        (Target { view: target.view.clone(), texture: target.texture.clone(), size }, uniform.clone())
+        self.staged.get_or_insert_with(|| {
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            (Target::new(&gpu.device, "node picture", size, wgpu::TextureFormat::Rgba8Unorm, usage), gpu.size_uniform("out_size", size))
+        })
     }
 
     /// The output texture at `size`, the state buffers beside it, and one readback per reader
@@ -308,11 +303,8 @@ impl State {
     ) -> Result<(), String> {
         // Validate every readback before allocating textures or changing the current rings.
         for w in Want::ALL {
-            if let Some((width, height)) = wants[w as usize] {
-                let bytes = u64::from(padded_row(width, texel_bytes(w.format()))) * u64::from(height);
-                if bytes > gpu.device.limits().max_buffer_size {
-                    return Err(format!("readback: {width} by {height} exceeds the GPU buffer limit"));
-                }
+            if let Some(size) = wants[w as usize] {
+                Ring::room(gpu, w, size)?;
             }
         }
         if self.out.as_ref().is_none_or(|t| t.size != size) || self.buffers.len() != buffers {
@@ -328,42 +320,40 @@ impl State {
         }
         for w in Want::ALL {
             let held = &mut self.reads[w as usize];
-            let want = wants[w as usize].map(|to| Shrunk { from: size, to });
-            match (want, held.as_ref().map(|r| r.shrunk)) {
-                (Some(a), Some(b)) if a == b => {}
-                (Some(a), _) => *held = Some(Ring::new(gpu, w, a)),
-                (None, _) => *held = None,
+            match wants[w as usize] {
+                Some(to) => Ring::ensure(held, gpu, w, Shrunk { from: size, to }),
+                None => *held = None,
             }
         }
         Ok(())
     }
 
     /// One arrival into the texture its input samples.
-    pub(crate) fn upload(&mut self, gpu: &Gpu, k: usize, up: &Upload) {
+    pub(crate) fn upload(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, k: usize, up: &Upload) {
         if self.uploads.len() <= k {
             self.uploads.resize_with(k + 1, || None);
             self.layouts.resize_with(k + 1, || None);
-        }
-        if self.ranges.len() <= k {
             self.ranges.resize(k + 1, [0.0, 1.0, 1.0, 1.0]);
         }
-        self.ranges[k] = [up.lo, up.hi, up.channels as f32, up.scale];
-        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-        let (size, format) = ((up.width, up.height), up.texel.format());
-        if self.uploads[k].as_ref().is_none_or(|t| t.size != size || t.texture.format() != format) {
-            self.uploads[k] = Some(Target::new(&gpu.device, "upload", size, format, usage));
-        }
-        write_texels(gpu, &self.uploads[k].as_ref().expect("just made").texture, size, &up.texels, up.texel);
-        match &up.layout {
-            Some((n, texels)) => {
-                let size = (*n, 1);
-                if self.layouts[k].as_ref().is_none_or(|t| t.size != size) {
-                    self.layouts[k] = Some(Target::new(&gpu.device, "layout", size, crate::gpu::FORMAT, usage));
-                }
-                write_texels(gpu, &self.layouts[k].as_ref().expect("just made").texture, size, texels, Texel::Half);
+        self.ranges[k] = up.range;
+        let sized = |held: &mut Option<Target>, label, size, usage| {
+            if held.as_ref().is_none_or(|t: &Target| t.size != size) {
+                *held = Some(Target::new(&gpu.device, label, size, crate::gpu::FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | usage));
             }
-            None => self.layouts[k] = None,
-        }
+        };
+        sized(&mut self.uploads[k], "upload", up.size, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        up.draw(gpu, encoder, &self.uploads[k].as_ref().expect("just made").view);
+        let Some((n, texels)) = &up.layout else {
+            self.layouts[k] = None;
+            return;
+        };
+        sized(&mut self.layouts[k], "layout", (*n, 1), wgpu::TextureUsages::COPY_DST);
+        gpu.queue.write_texture(
+            self.layouts[k].as_ref().expect("just made").texture.as_image_copy(),
+            texels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * texel_bytes(crate::gpu::FORMAT)), rows_per_image: None },
+            wgpu::Extent3d { width: *n, height: 1, depth_or_array_layers: 1 },
+        );
     }
 
     pub(crate) fn group0(&self, gpu: &Gpu) -> wgpu::BindGroup {
@@ -384,27 +374,17 @@ impl State {
     }
 }
 
-/// The picture a node made: texels this process holds, the node's own RGBA bytes where they
-/// need no conversion, or a buffer the node's child wrote.
-pub(crate) enum Made<'a> {
-    Texels(Upload),
-    Bytes(&'a [u8], (u32, u32)),
-    Shared(wgpu::Buffer, goofi_core::texture::Shared),
+/// The picture a node made: on its way to the device, or in a buffer the node's child wrote.
+pub(crate) enum Picture {
+    Sent(Upload),
+    Shared(wgpu::Buffer, Shared),
 }
 
-impl<'a> Made<'a> {
-    pub(crate) fn of(pixels: &'a goofi_core::texture::Pixels) -> Made<'a> {
-        match pixels.tight_rgba8() {
-            Some(bytes) => Made::Bytes(bytes, (pixels.width, pixels.height)),
-            None => Made::Texels(Upload::pixels(pixels)),
-        }
-    }
-
+impl Picture {
     pub(crate) fn size(&self) -> (u32, u32) {
         match self {
-            Made::Texels(picture) => (picture.width, picture.height),
-            Made::Bytes(_, size) => *size,
-            Made::Shared(_, shared) => (shared.width, shared.height),
+            Picture::Sent(up) => up.size,
+            Picture::Shared(_, shared) => (shared.width, shared.height),
         }
     }
 }
@@ -422,163 +402,106 @@ pub(crate) fn copy_out(encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Textu
     );
 }
 
-/// What submitted [`copy_out`]s left in `buffers`, each as an RGBA `f32` picture. This waits for
-/// the device: it is how a node the tick calls reads what the stages before it drew.
-pub(crate) fn pictures(gpu: &Gpu, buffers: &[(wgpu::Buffer, (u32, u32))]) -> Vec<Result<goofi_core::texture::Pixels, String>> {
-    let mapped: Vec<_> = buffers
-        .iter()
-        .map(|(buffer, _)| {
-            let (done, answer) = std::sync::mpsc::channel();
-            buffer.slice(..).map_async(wgpu::MapMode::Read, move |mapped| {
-                let _ = done.send(mapped.is_ok());
-            });
-            answer
-        })
-        .collect();
-    let drawn = gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_ok();
-    buffers
-        .iter()
-        .zip(mapped)
-        .map(|((buffer, size), answer)| {
-            // Another thread's poll of the one device can hold the answer, so this waits for it.
-            if !drawn || answer.recv() != Ok(true) {
-                buffer.unmap();
-                return Err("the device refused to map a node's input".to_string());
-            }
-            let texels = buffer.slice(..).get_mapped_range().map_err(|e| format!("a node's input: {e:?}"))?;
-            let texel = texel_bytes(crate::gpu::FORMAT);
-            let mut bytes = Vec::with_capacity(size.0 as usize * size.1 as usize * 16);
-            for row in texels.chunks_exact(padded_row(size.0, texel) as usize) {
-                for half in row[..(size.0 * texel) as usize].as_chunks::<2>().0 {
-                    bytes.extend(half::f16::from_bits(u16::from_le_bytes(*half)).to_f32().to_le_bytes());
-                }
-            }
-            drop(texels);
-            buffer.unmap();
-            Ok(goofi_core::texture::Pixels {
-                width: size.0,
-                height: size.1,
-                stride: size.0 as usize * 16,
-                format: goofi_core::texture::PixelFormat::Rgba32Float,
-                bytes,
-            })
-        })
-        .collect()
-}
-
-/// Texels, `size` of them, into a texture of that size and that texel's format.
-fn write_texels(gpu: &Gpu, texture: &wgpu::Texture, size: (u32, u32), texels: &[u8], texel: Texel) {
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        texels,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.0 * texel_bytes(texel.format())), rows_per_image: None },
-        wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-    );
-}
-
-/// How an upload holds a texel: four `f16`, or four bytes the device reads as 0..1.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Texel {
-    Half,
-    Byte,
-}
-
-impl Texel {
-    pub fn format(self) -> wgpu::TextureFormat {
-        match self {
-            Texel::Half => crate::gpu::FORMAT,
-            Texel::Byte => wgpu::TextureFormat::Rgba8Unorm,
-        }
-    }
-}
-
-use goofi_core::{Data, Value};
-/// One arrival as the render thread takes it: `width * height` RGBA texels, row 0 the top,
-/// and the range the frame's own values spanned — what a body needs to draw the frame to scale,
-/// and the one thing a shader cannot work out for itself without reading every texel at every
-/// texel. The values and the range are both over `scale`, so a frame past the half floats fits.
+/// One frame on its way to the device: its bytes as they are, behind the words that say how they
+/// lie, in memory the device reads. What sends it copies it there once; the pass that draws it
+/// makes the engine's texels of any layout (`spread` in `gpu.rs`). The device gives it back mapped,
+/// to be filled again.
 pub struct Upload {
-    pub width: u32,
-    pub height: u32,
-    pub texels: Vec<u8>,
-    pub texel: Texel,
-    pub lo: f32,
-    pub hi: f32,
-    /// The power of two the values are divided by: 1 for a frame the half floats hold as it is.
-    pub scale: f32,
-    /// How many channels the frame had, which the texels alone cannot say: gray fills three.
-    pub channels: u32,
+    pub size: (u32, u32),
+    /// The least and the largest of the frame's own values, how many channels it had, and the
+    /// power of two the values and the range are over, in the uniform's own order: what a body
+    /// needs to draw a frame to scale and cannot work out for itself. Gray fills three channels.
+    pub range: [f32; 4],
     /// Where each channel of the first axis sits on the 10-20 head, by its name: a `[N, 1]`
     /// texture of `(x, y, known, 0)`, or `None` for a frame whose channels have no names.
     pub layout: Option<(u32, Vec<u8>)>,
+    staging: wgpu::Buffer,
+    stored: wgpu::Buffer,
+    group: wgpu::BindGroup,
 }
 
+/// The words before the bytes: the channels, a row's length in values, whether a value is a byte,
+/// and the scale.
+const HEAD: usize = 16;
+
 impl Upload {
-    /// A picture's pixels. 8-bit ones stay bytes, which the device reads as 0..1; floats become
-    /// the engine's `f16`.
-    pub fn pixels(p: &goofi_core::texture::Pixels) -> Self {
-        let channels = p.format.channels();
-        let unit = p.format.bytes_per_channel();
-        let width = p.width as usize;
-        let (texel, texels) = if unit == 1 {
-            (Texel::Byte, p.to_rgba8().into_owned())
-        } else {
-            let mut texels = Vec::with_capacity(width * p.height as usize * 8);
-            for row in p.bytes.chunks_exact(p.stride) {
-                for pixel in row[..width * channels * 4].chunks_exact(channels * 4) {
-                    for channel in 0..4 {
-                        let value = if channel >= channels { 1.0 } else { f32::from_le_bytes(pixel[channel * 4..channel * 4 + 4].try_into().unwrap()) };
-                        texels.extend(half::f16::from_f32(if value.is_finite() { value } else { 0.0 }).to_bits().to_le_bytes());
-                    }
-                }
-            }
-            (Texel::Half, texels)
-        };
-        Self { width: p.width, height: p.height, texels, texel, lo: 0.0, hi: 1.0, scale: 1.0, channels: channels as u32, layout: None }
+    fn new(gpu: &Gpu, room: u64) -> Upload {
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("upload"),
+            size: room,
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        let stored = gpu.buffer("upload", room, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let group = gpu.spread_group(&stored);
+        Upload { size: (0, 0), range: [0.0, 1.0, 1.0, 1.0], layout: None, staging, stored, group }
     }
 
-    /// A frame as RGBA texels, unclamped. `[N]` is one row; `[H, W]` is gray; `[H, W, C]` fills
-    /// the channels it has, with alpha 1 where it has none. The alpha is an opacity and stays as
-    /// it is; the values are over the scale that brings the frame's largest under 2^15.
-    pub fn of(frame: &Data, mut texels: Vec<u8>) -> Option<Upload> {
-        let Value::Array(a) = frame.value() else { return None };
-        let (h, w, c) = match *a.shape() {
-            [n] => (1, n, 1),
-            [h, w] => (h, w, 1),
-            [h, w, c] if (1..=4).contains(&c) => (h, w, c),
+    /// `frame` as a picture on its way: a texture, or an array whose `[N]` is one row, whose
+    /// `[H, W]` is gray, and whose `[H, W, C]` fills the channels it has, with alpha 1 where it
+    /// has none. A color is over the scale that brings the frame's largest under 2^15, so a frame
+    /// past the half floats fits; an alpha stays as it is. `None` for a frame that is no picture,
+    /// or one past what the device can hold. It goes into `spare` where that has its size.
+    pub fn of(gpu: &Gpu, frame: &Data, spare: Option<Upload>) -> Option<Upload> {
+        let ((width, height), channels, row, unit, bytes) = match frame.value() {
+            Value::Texture(t) => {
+                let p = t.pixels().ok()?;
+                let unit = p.format.bytes_per_channel();
+                ((p.width as usize, p.height as usize), p.format.channels(), p.stride / unit, unit, &p.bytes)
+            }
+            Value::Array(a) => {
+                let (size, channels) = match *a.shape() {
+                    [n] => ((n, 1), 1),
+                    [h, w] => ((w, h), 1),
+                    [h, w, c] if (1..=4).contains(&c) => ((w, h), c),
+                    _ => return None,
+                };
+                (size, channels, size.0 * channels, 4, a.store())
+            }
             _ => return None,
         };
-        // A texture the device cannot make invalidates the whole frame's command buffer, so a
-        // frame past the limit is no upload at all.
-        if h == 0 || w == 0 || h > crate::plan::MAX_SIZE as usize || w > crate::plan::MAX_SIZE as usize {
+        let (most, limits) = (crate::plan::MAX_SIZE as usize, gpu.device.limits());
+        let room = (HEAD + bytes.len()).next_multiple_of(4096) as u64;
+        if width == 0 || height == 0 || width > most || height > most || room > limits.max_buffer_size.min(limits.max_storage_buffer_binding_size) {
             return None;
         }
-        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-        for v in a.values().filter(|v| v.is_finite()) {
-            lo = lo.min(v);
-            hi = hi.max(v);
+        let (range, layout) = match frame.value() {
+            Value::Array(a) => (range(a, channels), crate::montage::layout_of(frame)),
+            _ => ([0.0, 1.0, channels as f32, 1.0], None),
+        };
+        let mut up = spare.filter(|up| up.staging.size() == room).unwrap_or_else(|| Upload::new(gpu, room));
+        let mut into = up.staging.get_mapped_range_mut(..).ok()?;
+        let words = [channels as u32, row as u32, u32::from(unit == 1), range[3].to_bits()];
+        for (at, word) in words.iter().enumerate() {
+            into.slice(at * 4..at * 4 + 4).copy_from_slice(&word.to_le_bytes());
         }
-        let (lo, hi) = if lo.is_finite() { (lo, hi) } else { (0.0, 1.0) };
-        let scale = 2f32.powi((lo.abs().max(hi.abs()).log2().floor() - 14.0).max(0.0) as i32);
-        let over = |v: f32| v / scale;
-        texels.clear();
-        texels.reserve(h * w * 8);
-        let mut values = a.values();
-        for _ in 0..h * w {
-            let mut s = [0.0; 4];
-            s[..c].iter_mut().zip(&mut values).for_each(|(s, v)| *s = v);
-            let rgba = match c {
-                1 => [over(s[0]), over(s[0]), over(s[0]), 1.0],
-                2 => [over(s[0]), over(s[0]), over(s[0]), s[1]],
-                3 => [over(s[0]), over(s[1]), over(s[2]), 1.0],
-                _ => [over(s[0]), over(s[1]), over(s[2]), s[3]],
-            };
-            texels.extend(
-                rgba.iter()
-                    .flat_map(|v| half::f16::from_f32(if v.is_finite() { *v } else { 0.0 }).to_bits().to_le_bytes()),
-            );
-        }
-        let layout = crate::montage::layout_of(frame);
-        Some(Upload { width: w as u32, height: h as u32, texels, texel: Texel::Half, lo: over(lo), hi: over(hi), scale, channels: c as u32, layout })
+        into.slice(HEAD..HEAD + bytes.len()).copy_from_slice(bytes);
+        drop(into);
+        (up.size, up.range, up.layout) = ((width as u32, height as u32), range, layout);
+        Some(up)
     }
+
+    /// Encode the picture into `view`, of its size.
+    fn draw(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+        self.staging.unmap();
+        encoder.copy_buffer_to_buffer(&self.staging, 0, &self.stored, 0, self.staging.size());
+        gpu.draw(encoder, &gpu.spread, &self.group, view);
+    }
+
+    /// Back to `home` once the device has read what was submitted, to be filled again.
+    pub(crate) fn recall(self, home: Arc<Stack<Upload>>) {
+        let staging = self.staging.clone();
+        staging.map_async(wgpu::MapMode::Write, .., move |r| {
+            if r.is_ok() {
+                home.push(self);
+            }
+        });
+    }
+}
+
+/// The range words of an array of `channels`: see [`Upload::range`].
+fn range(a: &goofi_core::ArrayStore, channels: usize) -> [f32; 4] {
+    let (lo, hi) = a.range().unwrap_or((0.0, 1.0));
+    let scale = 2f32.powi((lo.abs().max(hi.abs()).log2().floor() - 14.0).max(0.0) as i32);
+    [lo / scale, hi / scale, channels as f32, scale]
 }

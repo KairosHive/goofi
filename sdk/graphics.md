@@ -83,8 +83,11 @@ In Python, a picture has three forms, and each one converts to each other one:
 - CUDA memory is a torch tensor on a CUDA device, a cupy array, or any object with
   `__cuda_array_interface__`. `texture.cuda()` and `goofi.gpu.cuda(array)` give such an object;
   its `.torch()` is a tensor on the same memory.
-- `texture.numpy()` gives an array of its own that the node can write.
-- `texture.torch()` gives a tensor `[height, width, channels]`. `texture.torch('cuda')` moves it.
+- `texture.numpy()` gives the pixels where they lie, with no copy. The array is read-only: use
+  `texture.numpy().copy()` to write it.
+- `texture.torch()` gives a tensor `[height, width, channels]` that the node can write: a copy of
+  the pixels, on the CPU or on the device named (`texture.torch('cuda')`), or the shared CUDA
+  memory itself.
 - `goofi.Texture(tensor)` takes `[height, width, 3 or 4]`, `uint8` or a float type. A plane
   `[height, width]` is grey.
 - `texture.shared` says whether the picture is in device memory that the node shares with the
@@ -146,9 +149,9 @@ works on the CPU where it does not:
 - A source has no input: `process(self)` runs at each tick while something reads the node.
   Do not wait in it. Read a device or decode a file on a thread of the node's own, and return
   the newest frame, or `None` when there is no new one (`graphics:Camera`, `graphics:VideoFile`).
-- Return `uint8` `RGBA` where the source has 8-bit pictures (`cv2.COLOR_BGR2RGBA`). The bytes
-  cross with no conversion on the CPU, and where the node shares memory with the engine (next
-  point) one copy puts them on the GPU.
+- Return `uint8` where the source has 8-bit pictures: a quarter of the bytes of `float32` cross.
+  No picture is converted on the CPU. `RGBA` (`cv2.COLOR_BGR2RGBA`) is the form that goes on the
+  GPU with one copy where the node shares memory with the engine (next point).
 - On Linux, when the graphics device is an NVIDIA GPU and the node's interpreter finds the CUDA
   driver for the same GPU, the pictures stay on the GPU. The engine copies a shader's output
   into a buffer whose memory CUDA maps in the node's process: `image.data.torch()` is a tensor

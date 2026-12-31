@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use goofi_tests::{ep, hex, install, install_all, j, render, shape, Goofi, Uid, Viewer};
+use goofi_tests::{ep, hex, install_all, j, render, shape, Goofi, Uid, Viewer};
 
 const NO_GPU: &str = "no graphics engine here. The suite needs a GPU adapter: install a Vulkan \
                       driver, or Mesa's lavapipe (`mesa-vulkan-drivers`)";
@@ -48,6 +48,10 @@ const COUNT: &str = "/* goofi\n{ \"doc\": \"counts a tenth a tick in a buffer of
 
 /// How far apart two pictures are in red, beside the red of each.
 const APART: &str = "/* goofi\n{ \"doc\": \"two pictures side by side\", \"inputs\": [{\"name\": \"a\", \"kind\": \"TEXTURE\"}, {\"name\": \"b\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let x = textureSample(a, samp, uv); let y = textureSample(b, samp, uv); return vec4f(abs(x.r - y.r), x.r, y.r, 1.0); }\n";
+
+/// A picture in each form a texture's pixels have; the last texel's red is not a number, where a
+/// texel can hold that.
+const FORMS: &str = "import goofi\nimport numpy as np\nclass Forms(goofi.SignalNode):\n    OUTPUTS = {'out': goofi.DataType.TEXTURE}\n    PRODUCER = True\n    PARAMS = {'image': {'form': goofi.StringParam('rgb8', ['rgb8', 'rgba8', 'rgb32', 'rgba32'])}}\n    def process(self):\n        form = self.params.image.form\n        image = np.zeros((2, 5, 4), dtype=np.float32)\n        image[..., 0] = np.arange(2)[:, None] * 0.4\n        image[..., 1] = np.arange(5) * 0.2\n        image[..., 2:] = [0.6, 0.2]\n        if form.endswith('32'):\n            image[1, 4, 0] = np.nan\n        else:\n            image = np.round(image * 255).astype(np.uint8)\n        return goofi.Texture(image[..., :4 if 'rgba' in form else 3])\n";
 
 const HALF: &str = "/* goofi\n{ \"doc\": \"half of the input\", \"inputs\": [{\"name\": \"input\", \"kind\": \"TEXTURE\"}] }\n*/\nfn shade(uv: vec2f) -> vec4f { let c = textureSample(input, samp, uv); return vec4f(c.rgb * 0.5, c.a); }\n";
 
@@ -123,6 +127,24 @@ fn shaders_render_on_the_gpu() {
     g.set_param(knob, "control", "value", 2.0);
     drawn(&g, level, "double gain by reference", |d| close(px(d, 0, 0), [0.5, 1.0, 2.0, 1.0]));
     g.call("node param edit", j!({ "node": hex(level), "param": "level/gain", "mode": "constant" }));
+
+    // Step: a frame lies where the device wrote it, and a reader keeps as many as it likes: each
+    // later one lands elsewhere, and leaves those alone. A row of this width has no padding, so a
+    // probe takes the numbers where they lie.
+    size(&g, c, 16, 3);
+    let probe = g.probe(level, "out");
+    let mut kept: Vec<(goofi_core::Data, [f32; 4])> = Vec::new();
+    for i in 1..=8 {
+        let red = i as f64 / 10.0;
+        g.set_param(c, "constant", "colour", j!([red, 0.5, 1.0, 1.0]));
+        let want = [red as f32, 0.5, 1.0, 1.0];
+        let frame = ticked(&g, "a frame beside the kept ones", |_| probe.latest().filter(|d| shape(d) == vec![3, 16, 4] && close(px(d, 2, 15), want)));
+        kept.push((frame, want));
+    }
+    assert!(kept.iter().all(|(d, want)| close(px(d, 0, 0), *want) && close(px(d, 2, 15), *want)), "a kept frame stays as it was");
+    drop((probe, kept));
+    size(&g, c, 64, 32);
+    g.set_param(c, "constant", "colour", j!([0.25, 0.5, 1.0, 1.0]));
 
     // Step: a loop closes through Feedback and accumulates a tenth a tick; one without it faults.
     let fb = g.add_ready("graphics:Feedback");
@@ -311,7 +333,7 @@ fn a_python_node_runs_on_the_graphics_tick() {
     let _python = goofi_tests::require_python();
     let g = Goofi::new();
     install_all(&g, "graphics", &[("texture_tick.py", include_str!("../fixtures/texture_tick.py")), ("Count.wgsl", COUNT), ("Apart.wgsl", APART)]);
-    install(&g, "texture_python.py", include_str!("../fixtures/texture_python.py"));
+    install_all(&g, "signal", &[("texture_python.py", include_str!("../fixtures/texture_python.py")), ("forms.py", FORMS)]);
     let row = g.call("library get", j!({"type": "graphics:TextureTick"}));
     assert_eq!(row["tier"], "subprocess", "{row}");
     assert!(row["params"].get("common").is_none(), "its picture is the size the node makes it: {row}");
@@ -337,6 +359,19 @@ fn a_python_node_runs_on_the_graphics_tick() {
         let [_, direct, through, _] = px(d, 0, 0);
         (through - direct * 0.5).abs() < 1e-3
     });
+
+    // Step: a picture reaches a shader whatever its texels are, each at its place: one or two
+    // rows of an odd width, so that a texel of three bytes starts anywhere in a word.
+    let (forms, shown) = (g.add_ready("signal:Forms"), g.add_ready("graphics:Math"));
+    g.link(forms, "out", shown, "input");
+    for (form, alpha) in [("rgb8", 1.0), ("rgba8", 0.2), ("rgb32", 1.0), ("rgba32", 0.2)] {
+        g.set_param(forms, "image", "form", form);
+        drawn(&g, shown, form, |d| {
+            let texel = |row, col| [row as f32 * 0.4, col as f32 * 0.2, 0.6, alpha];
+            shape(d) == vec![2, 5, 4] && (0..2).all(|row| (0..5).all(|col| (row, col) == (1, 4) || close(px(d, row, col), texel(row, col))))
+                && close(px(d, 1, 4), if form.ends_with("32") { [0.0, 0.8, 0.6, alpha] } else { texel(1, 4) })
+        });
+    }
 
     // Step: a picture a signal node made reaches the node as the frame that node sent.
     let (source, fed) = (g.add_ready("signal:TexturePython"), g.add_ready("graphics:TextureTick"));

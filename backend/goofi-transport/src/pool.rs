@@ -1,7 +1,7 @@
 //! Frames in shared memory. A process writes its large frames into segments of its own [`Pool`]
 //! and sends where they lie. Every process reads a frame where it lies; the session's process
 //! holds it, for itself and for a child that reads it. [`Pool::place`] is the one decision of
-//! how an array crosses.
+//! how the bytes of an array or of a texture cross.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use goofi_core::{ArrayStore, Carrier, Memory, Place};
+use goofi_core::{Carrier, Memory, Place, Store};
 use goofi_supervisor::sync::Mutex;
 use goofi_supervisor::timing::Deadline;
 
 use crate::shm::{segment_len, Segment, HEADER};
 
-/// Samples at least this long cross a process boundary in a segment; shorter ones in the
+/// Bytes of a frame at least this long cross a process boundary in a segment; shorter ones in the
 /// message. Measured: below it the message's copies cost less than a segment's bookkeeping.
 pub const SHARE_MIN: usize = 32 * 1024;
 
@@ -286,11 +286,11 @@ impl Pool {
 }
 
 impl Carrier for Pool {
-    /// How an array crosses to another process. Short: its samples, in the message. Long, and in
-    /// a segment: where it lies. Long, and on the heap: where its copy in a segment lies, made
-    /// once for every process it is sent to. In one process an array does not cross at all: its
+    /// How a frame's bytes cross to another process. Short: in the message. Long, and in a
+    /// segment: where they lie. Long, and anywhere else: where their copy in a segment lies, made
+    /// once for every process they are sent to. In one process they do not cross at all: their
     /// readers share the `Arc`.
-    fn place(&self, store: &ArrayStore) -> Option<Place> {
+    fn place(&self, store: &Store) -> Option<Place> {
         let (memory, at) = store.memory();
         if at.len() < SHARE_MIN {
             return None;
@@ -298,7 +298,7 @@ impl Carrier for Pool {
         let (memory, place) = match self.located(memory, at.start) {
             Some(place) => (memory.clone(), place),
             None => {
-                let twin = store.twin(|| self.copy(store.as_bytes()).ok())?;
+                let twin = store.twin(|| self.copy(store).ok())?;
                 (twin.clone(), self.located(twin, 0)?)
             }
         };

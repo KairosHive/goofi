@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use goofi_core::record::Frame;
+use goofi_core::Data;
 use goofi_supervisor::sync::Mutex;
 use goofi_transport::Receiver;
 
@@ -123,7 +123,7 @@ fn run(rec: Weak<Recorder>, mut receiver: Receiver, armed: Arc<Mutex<Armed>>, sh
     }
 }
 
-fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Option<Open>, dead: &mut Option<u64>, frame: Frame) {
+fn handle(rec: &Recorder, armed: &Mutex<Armed>, shared: &Shared, open: &mut Option<Open>, dead: &mut Option<u64>, frame: Data) {
     let a = armed.lock().clone();
     let Some(take) = rec.current() else {
         close(rec, shared, open, "stopped");

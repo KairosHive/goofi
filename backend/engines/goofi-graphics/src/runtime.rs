@@ -3,26 +3,25 @@
 //!
 //! Nothing the tick touches is held by another thread. What the graph asks arrives on a channel;
 //! what a node's half uploads, and what the tick reads back for it, cross in cells with no lock on
-//! either side; a readback travels to its reader as the mapped buffer it is, and the copy, the
-//! encode and the free are that reader's. A tick is a tick's own work and no more, however many
-//! viewers watch.
+//! either side, each in memory the device reads or wrote itself: this thread copies no frame. A
+//! tick is a tick's own work and no more, however many viewers watch.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use goofi_supervisor::sync::{Mailbox, Mutex};
+use goofi_supervisor::sync::{Mailbox, Stack};
 use goofi_supervisor::timing::Pace;
 use std::time::{Duration, Instant};
 
 use goofi_core::node::Uid;
 
 use crate::gpu::{size_bytes, Gpu, Want};
-use crate::half::Cells;
-use crate::resources::{Readback, Slot, State, FAILED, PENDING, READY};
+use crate::half::{Cells, Made};
+use crate::resources::{land, Copied, Picture, State, Upload, FAILED, PENDING, READY};
 use crate::plan::{Input, Pass, Plan};
-use crate::resources::Made;
-use goofi_core::texture::Texture;
+use goofi_core::texture::{Pixels, Texture};
+use goofi_core::{Data, Meta};
 use crate::shader;
 
 /// What the graph asks of the render thread. Applied at the top of a tick, so no op waits on one.
@@ -169,6 +168,8 @@ pub struct Runtime {
     /// render: a tick is long, and a lock a render holds is a lock an op cannot have.
     inbox: Receiver<Cmd>,
     timer: Option<Timer>,
+    /// The uploads this tick drew, and where each goes once the device has read it.
+    sent: Vec<(Arc<Stack<Upload>>, Upload)>,
     /// Last, for the reason [`Gpu`] states.
     gpu: Arc<Gpu>,
 }
@@ -188,6 +189,7 @@ impl Runtime {
             taps: Pace::new(Duration::ZERO),
             troubles: HashMap::new(),
             inbox,
+            sent: Vec::new(),
         }
     }
 
@@ -280,8 +282,8 @@ impl Runtime {
     }
 
     /// A node's turn in the tick. What the stages before it drew goes to the device and is read
-    /// back; the node's half runs it while this thread waits; the picture it made is uploaded as
-    /// the stage's output. False while the stage has no output to show.
+    /// back; the node's half runs it while this thread waits; the picture it made is drawn as the
+    /// stage's output. False while the stage has no output to show.
     fn call(&mut self, i: usize, encoder: &mut wgpu::CommandEncoder, wants: [Option<(u32, u32)>; 4], t: f64) -> bool {
         let began = Instant::now();
         let (uid, cells) = (self.plan.stages[i].uid, self.plan.stages[i].cells.clone());
@@ -297,25 +299,20 @@ impl Runtime {
                 meeting.linked.store(true, Ordering::Relaxed);
             }
         }
-        let stamped = |texture: Texture| {
-            let mut meta = goofi_core::Meta::new();
-            meta.set_procstart(Some(t));
-            meta.set_procend(Some(t));
-            goofi_core::Data::texture(texture, meta)
-        };
+        let stamped = |texture: Texture| Data::texture(texture, drawn_at(t));
         let mut inputs: crate::half::Asked = Vec::new();
-        let mut copies: Vec<(wgpu::Buffer, (u32, u32))> = Vec::new();
+        let mut copies: Vec<Copied> = Vec::new();
         let mut copied: Vec<usize> = Vec::new();
         // What went wrong in this turn, and whether it was the link that failed.
         let (mut wrong, mut broken): (Option<String>, bool) = (None, false);
         for (slot, input) in self.plan.stages[i].inputs.iter().enumerate() {
             let behind = match input {
-                Input::Stage(j) => self.states.get(&self.plan.stages[*j].uid).and_then(|state| state.out.as_ref()).map(|out| (out.texture.clone(), out.size)),
+                Input::Stage(j) => self.states.get(&self.plan.stages[*j].uid).and_then(|state| state.out.as_ref()).map(|out| (out.texture.clone(), out.view.clone(), out.size)),
                 Input::None => None,
                 // A frame off another engine's wire is the half's already.
                 Input::Upload(_) => continue,
             };
-            let (Some((texture, size)), Some(state)) = (behind, self.states.get_mut(&uid)) else {
+            let (Some((texture, view, size)), Some(state)) = (behind, self.states.get_mut(&uid)) else {
                 inputs.push((slot, None));
                 continue;
             };
@@ -329,12 +326,13 @@ impl Runtime {
                     (wrong, broken) = (Some(why), true);
                     break;
                 }
-                None => {
-                    let buffer = state.download(&self.gpu, slot, size);
-                    crate::resources::copy_out(encoder, &texture, &buffer, size);
-                    copies.push((buffer, size));
-                    copied.push(slot);
-                }
+                None => match state.download(&self.gpu, slot, size) {
+                    Ok(ring) => {
+                        copies.extend(ring.read(&self.gpu, encoder, &view, t));
+                        copied.push(slot);
+                    }
+                    Err(why) => wrong = Some(why),
+                },
             }
         }
         let linked = self.states.get(&uid).is_some_and(|state| state.link.is_some());
@@ -346,26 +344,32 @@ impl Runtime {
             if linked {
                 let _ = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None });
             }
-            for (slot, picture) in copied.into_iter().zip(crate::resources::pictures(&self.gpu, &copies)) {
-                match picture.and_then(|pixels| stamped(Texture::Pixels(pixels))) {
+            let answered = land(copies);
+            // This waits for the device: it is how a node reads what the stages before it drew.
+            // Another thread's poll of the one device can hold an answer, so it waits for that too.
+            if !copied.is_empty() && self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).is_ok() {
+                let _ = answered.recv();
+            }
+            for slot in copied {
+                let read = self.states.get_mut(&uid).and_then(|state| state.downloaded(slot)).unwrap_or_else(|| Err("readback: the device did not answer".into()));
+                match read.and_then(|(pixels, _)| stamped(Texture::Pixels(pixels))) {
                     Ok(frame) => inputs.push((slot, Some(frame))),
-                    Err(why) => wrong = Some(format!("readback: {why}")),
+                    Err(why) => wrong = Some(why),
                 }
             }
         }
         let made = if wrong.is_none() { meeting.call(&cells.bell, inputs) } else { None };
-        let texture = made.as_ref().and_then(|frame| frame.as_texture().ok());
         let link = self.states.get_mut(&uid).and_then(|state| state.link.as_mut());
-        let picture = match (texture, link) {
-            (Some(Texture::Pixels(pixels)), _) => Some(Made::of(pixels)),
-            (Some(Texture::Shared(named)), link) => match link.and_then(|link| link.buffer(named.id)) {
-                Some((buffer, shared)) => Some(Made::Shared(buffer, shared)),
-                None => {
+        let picture = match made {
+            Some(Made::Sent(up)) => Some(Picture::Sent(up)),
+            Some(Made::Shared(named)) => {
+                let held = link.and_then(|link| link.buffer(named.id));
+                if held.is_none() {
                     wrong = Some("the node returned a texture in memory this engine does not share with it".into());
-                    None
                 }
-            },
-            (None, _) => None,
+                held.map(|(buffer, shared)| Picture::Shared(buffer, shared))
+            }
+            None => None,
         };
         // What the child asked for in this run: a target of the size of the pictures it makes.
         if let Some(Err(why)) = self.states.get_mut(&uid).and_then(|state| state.link.as_mut()).map(|link| link.asked(&self.gpu)) {
@@ -383,6 +387,9 @@ impl Runtime {
                 state.link = None;
                 meeting.linked.store(false, Ordering::Relaxed);
             }
+        }
+        if let Some(Picture::Sent(up)) = picture {
+            self.sent.push((cells.spent.clone(), up));
         }
         if wrong.is_some() || self.troubles.contains_key(&uid) {
             self.trouble(uid, wrong);
@@ -424,7 +431,7 @@ impl Runtime {
         let timing = self.timer.as_ref().filter(|timer| timer.flight.is_empty()).map(|timer| timer.set.clone());
         let mut timed: Vec<Arc<Cells>> = Vec::new();
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        let mut started: Vec<(Uid, Want, Box<Slot>)> = Vec::new();
+        let mut started: Vec<Copied> = Vec::new();
         let mut shown: Vec<(goofi_window::Id, wgpu::SurfaceTexture)> = Vec::new();
         // A tap is read back on the viewers' grid, not the clock's: a window and a recording take
         // every frame, a viewer only as many as it is served.
@@ -463,9 +470,8 @@ impl Runtime {
                 let Some(state) = self.states.get_mut(&stage.uid) else { continue };
                 for (k, cell) in stage.cells.uploads.iter().enumerate() {
                     if let Some(up) = cell.take() {
-                        state.upload(&self.gpu, k, &up);
-                        // Back to the half, which frees it or fills it again: not this thread's.
-                        stage.cells.spent.push(up);
+                        state.upload(&self.gpu, &mut encoder, k, &up);
+                        self.sent.push((stage.cells.spent.clone(), *up));
                     }
                 }
                 self.gpu.queue.write_buffer(&state.time, 0, &(self.time.position_at(t) as f32).to_le_bytes());
@@ -543,12 +549,9 @@ impl Runtime {
                 }
                 let state = self.states.get_mut(&stage.uid).expect("just borrowed");
                 let Some(ring) = state.reads[w as usize].as_mut() else { continue };
-                ring.reclaim();
-                let Some(slot) = ring.free.pop_back() else { continue };
+                let Some(copied) = ring.read(&self.gpu, &mut encoder, &out_view, t) else { continue };
                 tapped |= tap;
-                self.gpu.blit(&mut encoder, &self.gpu.blits[w as usize], &out_view, &slot.texture.view, &ring.out_size);
-                crate::resources::copy_out(&mut encoder, &slot.texture.texture, &slot.buffer, slot.texture.size);
-                started.push((stage.uid, w, slot));
+                started.push(copied);
             }
         }
         if let (Some(timer), false) = (&self.timer, timed.is_empty()) {
@@ -570,15 +573,9 @@ impl Runtime {
                 post(cell, ui, id);
             }
         }
-        for (uid, w, mut slot) in started {
-            slot.at = t;
-            let ready = slot.ready.clone();
-            slot.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-                ready.store(if r.is_ok() { READY } else { FAILED }, Ordering::Release);
-            });
-            if let Some(ring) = self.states.get_mut(&uid).and_then(|s| s.reads[w as usize].as_mut()) {
-                ring.flight.push_back(slot);
-            }
+        drop(land(started));
+        for (home, up) in self.sent.drain(..) {
+            up.recall(home);
         }
         self.links.stats.frames.fetch_add(1, Ordering::Relaxed);
         self.links.stats.tick_max_us.fetch_max(began.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -597,81 +594,86 @@ impl Runtime {
         }
     }
 
-    /// Every frame the device has finished, handed to the reader that asked for it, mapped: the
-    /// reader copies it out on its own thread and gives the slot back. Nothing here reads a texel.
+    /// Every frame the device has finished, handed to the reader that asked for it, in the memory
+    /// the device wrote it to. Nothing here reads a texel.
     fn take(&mut self) {
         let sfreq = f64::from(self.links.fps.load(Ordering::Relaxed));
         for i in 0..self.plan.stages.len() {
-            let (uid, window) = {
+            let (uid, window, cells) = {
                 let stage = &self.plan.stages[i];
-                (stage.uid, stage.window)
+                (stage.uid, stage.window, stage.cells.clone())
             };
             for w in Want::ALL {
-                let Some(state) = self.states.get_mut(&uid) else { break };
-                let mut finished: Vec<Readback> = Vec::new();
-                let mut refused = false;
-                {
-                    let Some(ring) = state.reads[w as usize].as_mut() else { continue };
-                    ring.reclaim();
-                    while ring.flight.front().is_some_and(|slot| slot.ready.load(Ordering::Acquire) != PENDING) {
-                        let slot = ring.flight.pop_front().expect("the front was answered");
-                        match slot.ready.load(Ordering::Acquire) {
-                            READY => finished.push(ring.hand(slot, w, sfreq)),
-                            // A map the device refused was never mapped: the slot is free again,
-                            // and the stage says so rather than holding its ring for ever.
-                            _ => {
-                                slot.ready.store(PENDING, Ordering::Relaxed);
-                                ring.free.push_back(slot);
-                                refused = true;
-                            }
+                while let Some(state) = self.states.get_mut(&uid) {
+                    let Some(ring) = state.reads[w as usize].as_mut() else { break };
+                    let shrunk = ring.shrunk;
+                    let (pixels, at) = match ring.take() {
+                        Some(Ok(taken)) => taken,
+                        Some(Err(why)) => {
+                            self.trouble(uid, Some(why));
+                            continue;
                         }
-                    }
-                }
-                if refused {
-                    self.trouble(uid, Some("readback: the device refused to map the frame".to_string()));
-                    continue;
-                }
-                let cells = &self.plan.stages[i].cells;
-                for mut readback in finished {
+                        None => break,
+                    };
+                    let mut meta = drawn_at(at);
                     match w {
                         Want::Screen => {
                             if let (Some(id), Some(ui)) = (window, &self.ui) {
                                 // Latest wins: what this displaces goes back to its ring.
                                 let cell = self.presenting.entry(id).or_default();
-                                drop(cell.frame.put(Box::new(readback)));
+                                drop(cell.frame.put(Box::new(pixels)));
                                 post(cell, ui, id);
                             }
+                            continue;
                         }
+                        // Numbered here, so a frame the half or the queue let go leaves a gap the
+                        // recorder counts.
                         Want::Record => {
-                            // Numbered here, so a readback the half or the queue let go leaves a
-                            // gap the recorder counts; dated by the tick that drew it.
                             state.recorded += 1;
-                            readback.index = state.recorded;
-                            cells.record.push(readback);
-                            cells.bell.ring(0);
+                            meta = meta.with_sfreq(Some(sfreq)).with_index(Some(state.recorded));
                         }
+                        // A frame that was shrunk on the way out says so, in the words
+                        // `reduce_for_view` uses, and so does an 8-bit one of the window the GPU
+                        // clamped it to: a viewer maps a texel back through the one rule.
                         Want::Tap | Want::TapU8 => {
-                            // Latest wins; what this displaces goes back to the ring on the way out.
-                            drop(cells.tap.put(Box::new(readback)));
-                            cells.bell.ring(0);
+                            if shrunk.from != shrunk.to {
+                                goofi_core::reduce::note_reduced(&mut meta, &[(0, shrunk.from.1 as usize), (1, shrunk.from.0 as usize)]);
+                            }
+                            if w == Want::TapU8 {
+                                goofi_core::reduce::note_depth(&mut meta, 0.0, 1.0);
+                            }
                         }
                     }
+                    let Ok(frame) = Data::texture(Texture::Pixels(pixels), meta) else { continue };
+                    match w {
+                        Want::Record => cells.record.push(frame),
+                        // Latest wins; what this displaces goes back to the ring on the way out.
+                        _ => drop(cells.tap.put(Box::new(frame))),
+                    }
+                    cells.bell.ring(0);
                 }
             }
         }
     }
 }
 
+/// The meta of a frame the tick at `t` drew: a reader tells a new frame from the one it holds by
+/// it, without comparing texels.
+fn drawn_at(t: f64) -> Meta {
+    let mut meta = Meta::new();
+    meta.set_procstart(Some(t));
+    meta.set_procend(Some(t));
+    meta
+}
+
 /// One window's frame in flight, or the count of frames its surface showed since the window
 /// thread last heard.
 #[derive(Default)]
 struct Present {
-    /// The newest frame read back for the window, mapped, until the window thread takes it.
-    frame: Mailbox<Readback>,
+    /// The newest frame read back for the window, until the window thread takes it.
+    frame: Mailbox<Pixels>,
     drawn: AtomicU64,
     posted: AtomicBool,
-    /// The window thread's own rows, kept between two frames; nothing else takes this.
-    rows: Mutex<Vec<u8>>,
 }
 
 /// One swap chain: a window's surface configured at one size, and the pass into its format.
@@ -721,8 +723,7 @@ impl Chain {
 }
 
 /// Tell the window thread what the cell holds, with at most ONE job outstanding: a job per frame
-/// on an unbounded queue starved every other job the window thread had, an op among them. The
-/// rows are copied off the mapped buffer THERE, on the window's own thread.
+/// on an unbounded queue starved every other job the window thread had, an op among them.
 fn post(cell: &Arc<Present>, ui: &goofi_window::Ui, id: goofi_window::Id) {
     if cell.posted.swap(true, Ordering::AcqRel) {
         return;
@@ -730,11 +731,7 @@ fn post(cell: &Arc<Present>, ui: &goofi_window::Ui, id: goofi_window::Id) {
     let cell = cell.clone();
     ui.post(move |host| {
         if let Some(frame) = cell.frame.take() {
-            let mut rows = cell.rows.lock();
-            rows.clear();
-            if frame.rows_into(&mut rows) {
-                host.present(id, frame.size(), &rows);
-            }
+            host.present(id, (frame.width, frame.height), &frame.to_rgba8());
         }
         let drawn = cell.drawn.swap(0, Ordering::Relaxed);
         if drawn > 0 {

@@ -114,10 +114,9 @@ impl Node for Reshape {
             // A re-cut makes entries the input never had, so no label and no rate survives it.
             meta = Meta::new();
         }
-        let (memory, samples) = a.memory();
         out.set("out", match reordered {
             Some(buf) => Data::array_f32(cut, buf, meta)?,
-            None => Data::array_shared(cut, memory.clone(), samples, meta)?,
+            None => Data::array_shared(cut, a.store().clone(), meta)?,
         });
         Ok(())
     }

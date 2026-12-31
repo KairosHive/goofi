@@ -188,22 +188,18 @@ B bindings, K plugin params.
 - `Pool::run` waits for every helper with no bound, and the overrun check runs after `process`
   returns. Any level of two or more stages unparks helpers, with no cost threshold. Both wait
   for the pool's measured crossover.
-- Every output of every stage is written to its tap ring each block, read or not, and the
-  control half drains it before it checks `readers`: the audio thread reads the slot's reader
-  count itself. A MidiIn at 4 voices holds about 4.8 MB of rings (estimate).
+- Every output holds its tap ring and its recording ring, read or not: about 4.8 MB for a MidiIn
+  at 4 voices (estimate). Mint a ring for its first reader.
 - Every control-rate param gets a 64-sample region and a glide check each block (a VST3 plugin
   declares up to 4 096): a source that writes the scalar strip alone, and a per-slot "moved"
   generation.
 
 ### Graphics
 
-- Every tap lands in its own mapped buffer: one staging buffer per tick is one map for all.
 - A tap is read back at `system.viewer_fps`, not at the display rate a page declares below it.
 - Only audio asks for a real-time grant and a seat on the performance cores. Move the grant to
   the supervisor and give the render clock one below audio's.
-- Every ARRAY arrival and every float `Pixels` frame is converted to f16 on the CPU whether or
-  not its stage is drawn. Keep the `Arc` and convert at draw, or upload f32 and convert in the
-  blit.
+- Every arrival is copied into memory the device reads whether or not its stage is drawn.
 - No `PipelineCache`: a patch that loads many shader types compiles each from source.
 - An occluded window's stage is still drawn and submitted every tick; count it as no reader.
 - The device opens at boot on the `HighPerformance` adapter with no graphics node, `--headless`

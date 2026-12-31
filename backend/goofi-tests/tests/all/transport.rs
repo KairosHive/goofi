@@ -221,6 +221,7 @@ fn a_rust_node_of_this_process_reads_a_table_this_program_made_and_this_program_
 /// Frames in shared memory: what crosses to a child as the place it lies in, and back.
 mod shared_frames {
     use goofi_core::node::ParamGroups;
+    use goofi_core::texture::{PixelFormat, Pixels, Texture};
     use goofi_core::{Data, Meta};
     use goofi_runtime::python::subproc::{subproc_in, RemoteNode};
     use goofi_tests::f32s;
@@ -292,6 +293,23 @@ mod shared_frames {
             assert_eq!(f32s(&run(&mut copies, &input)), before.iter().map(|v| v * 2.0).collect::<Vec<_>>(), "a copy is the node's to write ({len} values)");
             assert_eq!(f32s(&run(&mut hands_back, &input)), before, "a frame handed back as it came ({len} values)");
             assert_eq!(f32s(&input), before, "and the frame the node was sent stays as it was ({len} values)");
+        }
+        // A texture's pixels cross as an array's samples do.
+        const PICTURE: (&str, &str) = ("'data': goofi.DataType.TEXTURE", "data");
+        let node = |process: &str| RemoteNode::new(spawned(goofi_tests::hub(), PICTURE, process), vec![("data", false)]);
+        let mut writes = node("        data.data.numpy()[0] = 0\n        return {'out': data.data.numpy()}");
+        let mut copies = node("        x = data.data.numpy().copy()\n        x[0] = 0\n        return {'out': x}");
+        let mut hands_back = node("        return {'out': data.data.numpy()}");
+        for height in [2, 300] {
+            let (width, stride) = (100u32, 320usize);
+            let bytes: Vec<u8> = (0..height * stride).map(|i| if i % stride < 300 { (i % 251) as u8 } else { 99 }).collect();
+            let pixels = Pixels { width, height: height as u32, stride, format: PixelFormat::Rgb8, bytes: bytes.into() };
+            let shown: Vec<f32> = pixels.rows().flatten().map(|v| f32::from(*v)).collect();
+            let input = Data::texture(Texture::Pixels(pixels), Meta::new()).unwrap();
+            let (refused, _) = goofi_tests::run_once(&mut writes, &[("data", Some(input.clone()))], &Default::default(), &ParamGroups::new());
+            assert!(refused.is_err_and(|e| e.0.contains("read-only")), "a write to a picture is refused ({height} rows)");
+            assert_eq!(f32s(&run(&mut hands_back, &input)), shown, "the pixels without the padding ({height} rows)");
+            assert_eq!(f32s(&run(&mut copies, &input))[300..], shown[300..], "a copy is the node's to write ({height} rows)");
         }
     }
 

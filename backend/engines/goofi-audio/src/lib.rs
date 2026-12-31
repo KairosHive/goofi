@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use goofi_supervisor::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -439,11 +439,8 @@ pub(crate) struct Instance {
     pub(crate) chans: Vec<Arc<AtomicU16>>,
     /// Per param, the channel count its last computed result had — what sizes its block.
     pub(crate) param_chans: Vec<Arc<AtomicU16>>,
-    /// The ring size each Array input asks for, in floats, sized by the frames it takes.
-    wanted: Vec<Arc<AtomicUsize>>,
-    /// What each inbox ring and each output's rings were minted for; a plan or a frame past it
-    /// re-mints them.
-    minted: Minted,
+    /// The channel count each output's rings were minted for; a plan past it re-mints them.
+    minted: Vec<u16>,
     /// Per output, whether it is armed: the audio thread fills its record ring only then.
     armed: Arc<[AtomicBool]>,
     /// A plugin's params as its window was last told them, from the declared defaults on.
@@ -471,14 +468,6 @@ struct Opening {
     buffer: u32,
     clock: goofi_supervisor::ready::Ready<(DeviceClock, f64)>,
     previous: Option<String>,
-}
-
-#[derive(Default)]
-struct Minted {
-    /// Floats per inbox ring.
-    inboxes: Vec<usize>,
-    /// Channels per output's tap and recording rings.
-    outs: Vec<u16>,
 }
 
 pub struct AudioEngine {
@@ -660,15 +649,6 @@ impl AudioEngine {
             }
             None => false,
         }
-    }
-
-    /// The room of `uid`'s Array input `inbox` on the audio thread: its ring's capacity, and the
-    /// least a voice of it holds. A take never allocates while the second is not less.
-    pub fn inbox_room(&mut self, uid: Uid, inbox: usize) -> Option<(usize, usize)> {
-        let &Instance { idx, serial, .. } = self.live.get(&uid)?;
-        let mut rt = self.runtime.lock();
-        rt.apply_pending();
-        rt.slab[idx].as_ref().filter(|s| s.serial == serial)?.inboxes.get(inbox).map(Frames::room)
     }
 
     pub fn flush_recording(&self) -> Vec<mpsc::Receiver<Result<(), String>>> {
@@ -992,17 +972,7 @@ impl AudioEngine {
             let Some((uid, inst)) = self.live.iter_mut().find(|(_, i)| i.idx == stage.idx && i.serial == stage.serial) else { continue };
             let mut rings = runtime::Rings::default();
             let mut swaps = audio.swaps.lock();
-            for (i, minted) in inst.minted.inboxes.iter_mut().enumerate() {
-                let floats = inst.wanted[i].load(Ordering::Relaxed);
-                if floats == *minted {
-                    continue;
-                }
-                *minted = floats;
-                let (producer, consumer) = rtrb::RingBuffer::new(floats);
-                rings.inboxes.push((i, Frames::new(consumer, Playback::of(inst.manifest), self.audio.rate())));
-                swaps.entry(*uid).or_default().inboxes.push((i, producer));
-            }
-            for (o, minted) in inst.minted.outs.iter_mut().enumerate() {
+            for (o, minted) in inst.minted.iter_mut().enumerate() {
                 let width = stage.outs.get(o).map_or(1, |out| out.1);
                 if width == *minted {
                     continue;
@@ -1017,7 +987,7 @@ impl AudioEngine {
                 held.recs.push((o, rec_out));
             }
             drop(swaps);
-            if rings.inboxes.is_empty() && rings.taps.is_empty() {
+            if rings.taps.is_empty() {
                 continue;
             }
             let (idx, serial) = (inst.idx, inst.serial);
@@ -1104,12 +1074,17 @@ impl Engine for AudioEngine {
         let chans = Arc::new(AtomicU16::new(1));
         let (birth, ports) = rings_for(type_name, chans.clone(), uid, self.ui.clone(), self.audio.clone());
         let atomics: Arc<[AtomicU64]> = goofi_runtime::cells_of(params, manifest.params).into();
-        let (inbox_in, inbox_out): (Vec<_>, Vec<_>) = manifest
+        let rate = self.audio.rate();
+        // The half's ends are made here so the plan can read their channel cells; the half itself
+        // is made on its own thread, where an OS handle it opens never has to cross one.
+        let (inboxes, frames): (Vec<_>, Vec<_>) = manifest
             .inputs
             .iter()
             .filter(|s| s.kind != SlotType::Audio)
-            .map(|_| rtrb::RingBuffer::<f32>::new(control::INBOX_SEED))
+            .map(|_| Frames::new(Playback::of(manifest), rate))
+            .map(|(voices, frames)| (control::Inbox::new(voices), frames))
             .unzip();
+        let inbox_chans: Vec<_> = inboxes.iter().map(control::Inbox::chans).collect();
         let (tap_in, tap_out): (Vec<_>, Vec<_>) =
             manifest.outputs.iter().map(|_| rtrb::RingBuffer::<f32>::new(control::tap_ring(1))).unzip();
         // Beside the tap and never in `rings_for`: a recording ring belongs to an OUTPUT, and the
@@ -1119,17 +1094,15 @@ impl Engine for AudioEngine {
             .iter()
             .map(|_| rtrb::RingBuffer::<f32>::new(control::rec_ring(1)))
             .unzip();
-        // The inboxes are built here so the plan can read their channel cells; the half itself is
-        // made on its own thread, where an OS handle it opens never has to cross one.
-        let inboxes: Vec<control::Inbox> = inbox_in.into_iter().map(control::Inbox::new).collect();
-        let (inbox_chans, wanted) = AudioHalf::cells(&inboxes);
         let (blocks_in, blocks_out) = rtrb::RingBuffer::<f32>::new(control::BLOCKS_RING);
         let param_chans: Vec<Arc<AtomicU16>> = manifest.params.iter().map(|_| Arc::new(AtomicU16::new(1))).collect();
         let ramps: Arc<[runtime::Ramps]> = manifest.params.iter().map(|_| runtime::Ramps::default()).collect();
-        let minted = Minted { inboxes: vec![control::INBOX_SEED; inbox_chans.len()], outs: vec![1; manifest.outputs.len()] };
+        let minted = vec![1; manifest.outputs.len()];
         let spent = Arc::new(runtime::Spent::default());
         let born = Arc::new(AtomicBool::new(false));
         let armed: Arc<[AtomicBool]> = manifest.outputs.iter().map(|_| AtomicBool::new(false)).collect();
+        let base = goofi_transport::service_base(&self.instance, uid, generation);
+        let slots = manifest.outputs.iter().map(|out| self.hub.publisher(&goofi_transport::output_service(&base, out.name), false)).collect();
         let control_birth = control::Birth {
             manifest,
             params: atomics.clone(),
@@ -1148,7 +1121,7 @@ impl Engine for AudioEngine {
         let spawn = goofi_runtime::Spawn {
             engine: "audio",
             uid,
-            base: goofi_transport::service_base(&self.instance, uid, generation),
+            base,
             manifest,
             decls: manifest.params.to_vec(),
             params: atomics.clone(),
@@ -1161,7 +1134,6 @@ impl Engine for AudioEngine {
         let idx = self.slot_index();
         let serial = self.next_serial;
         self.next_serial += 1;
-        let rate = self.audio.rate();
         // Read here, at the settle that births it: a restart's state is what its last box left.
         let state = self.state_path(uid, type_name).and_then(|p| std::fs::read(p).ok());
         let (ty, widest_in, widest_out, nparams) = (manifest.type_name, manifest.inputs.len(), manifest.outputs.len(), manifest.params.len());
@@ -1188,9 +1160,10 @@ impl Engine for AudioEngine {
             node: Box::new(audio_out::AudioOut),
             params: atomics,
             ramps,
-            inboxes: inbox_out.into_iter().map(|ring| Frames::new(ring, Playback::of(manifest), rate)).collect(),
+            inboxes: frames,
             blocks: blocks_out,
             taps: tap_in,
+            slots,
             recs: rec_in,
             armed: armed.clone(),
             dead: false,
@@ -1202,7 +1175,7 @@ impl Engine for AudioEngine {
         let twin = make(nodes::Birth { chans, ..Default::default() });
         let shown = plugin.map(|d| d.params.iter().map(|k| k.default).collect()).unwrap_or_default();
         let making = Some(Making { node, rate, slot, born });
-        self.live.insert(uid, Instance { idx, serial, manifest, twin, control, chans: inbox_chans, param_chans, wanted, minted, armed, shown, spent, making });
+        self.live.insert(uid, Instance { idx, serial, manifest, twin, control, chans: inbox_chans, param_chans, minted, armed, shown, spent, making });
         self.dirty = true;
         self.shared.waker.ring(0);
         None

@@ -6,11 +6,56 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use goofi_core::view::Reducible;
-use goofi_core::{cast_into, cast_to_f32, resolve_axis, Axes, Axis, Coord, Data as CoreData, Memory, Meta, MetaValue, SrcDtype, Value};
+use goofi_core::{cast_into, resolve_axis, Axes, Axis, Coord, Data as CoreData, Meta, MetaValue, SrcDtype, Store, Value};
 
-/// A child's frames in shared memory, set when it starts to serve: where a long array a node
-/// makes is written. A process that serves no exchange has none, and writes every array on the heap.
+/// A child's frames in shared memory, set when it starts to serve: where a long array or texture a
+/// node makes is written. A process that serves no exchange has none, and writes them on the heap.
 pub(crate) static POOL: OnceLock<Arc<goofi_transport::Pool>> = OnceLock::new();
+
+/// `len` bytes of a frame that `write` fills, once: in a segment of the child's pool when they are
+/// long enough to cross in one, else on the heap.
+pub(crate) fn written(len: usize, write: impl FnOnce(&mut [u8]) -> Result<(), String>) -> PyResult<Store> {
+    let refused = pyo3::exceptions::PyValueError::new_err;
+    match POOL.get().filter(|_| len >= goofi_transport::SHARE_MIN).and_then(|pool| pool.lease(len).ok()) {
+        Some(mut lease) => {
+            write(&mut lease.bytes_mut()[..len]).map_err(refused)?;
+            Store::view(lease.share(), 0..len).ok_or_else(|| refused("a segment shorter than its frame".into()))
+        }
+        None => {
+            let mut bytes = vec![0; len];
+            write(&mut bytes).map_err(refused)?;
+            Ok(bytes.into())
+        }
+    }
+}
+
+/// `__array_interface__` over a frame's own bytes, read-only: a frame is shared with its other
+/// readers, and an input may lie in memory this process cannot write.
+pub(crate) fn interface<'py>(py: Python<'py>, bytes: &[u8], typestr: &str, shape: &[usize], strides: Option<&[usize]>) -> PyResult<Bound<'py, PyDict>> {
+    let interface = PyDict::new(py);
+    interface.set_item("shape", pyo3::types::PyTuple::new(py, shape)?)?;
+    interface.set_item("typestr", typestr)?;
+    interface.set_item("data", (bytes.as_ptr() as usize, true))?;
+    interface.set_item("strides", strides.map(|strides| pyo3::types::PyTuple::new(py, strides)).transpose()?)?;
+    interface.set_item("version", 3)?;
+    Ok(interface)
+}
+
+/// The bytes of `array`, which numpy says is contiguous, with its dtype and shape.
+///
+/// # Safety
+/// `array` outlives the slice, and nothing writes it meanwhile.
+pub(crate) unsafe fn contents<'a>(array: &Bound<'_, PyAny>) -> PyResult<(SrcDtype, Vec<usize>, &'a [u8])> {
+    let refused = pyo3::exceptions::PyValueError::new_err;
+    let interface = array.getattr("__array_interface__")?;
+    let dtype: String = interface.get_item("typestr")?.extract()?;
+    let shape: Vec<usize> = interface.get_item("shape")?.extract()?;
+    let (ptr, _): (usize, bool) = interface.get_item("data")?.extract()?;
+    let src = SrcDtype::from_numpy_typestr(&dtype).ok_or_else(|| refused(format!("unsupported dtype {dtype}")))?;
+    let len = shape.iter().try_fold(src.itemsize(), |n, &d| n.checked_mul(d)).ok_or_else(|| refused("array byte length overflows usize".into()))?;
+    // An empty array may name no address.
+    Ok((src, shape, if len == 0 { &[] } else { std::slice::from_raw_parts(ptr as *const u8, len) }))
+}
 
 #[pyclass]
 pub struct Data {
@@ -62,17 +107,11 @@ impl Data {
         }
     }
 
-    /// Where numpy reads the samples, in place and read-only: a frame is shared with its other
-    /// readers, and an input may lie in memory this process cannot write.
+    /// Where numpy reads the samples, in place.
     #[getter(__array_interface__)]
     fn array_interface<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let store = self.inner.as_array().map_err(pyo3::exceptions::PyAttributeError::new_err)?;
-        let interface = PyDict::new(py);
-        interface.set_item("shape", pyo3::types::PyTuple::new(py, store.shape())?)?;
-        interface.set_item("typestr", "<f4")?;
-        interface.set_item("data", (store.as_bytes().as_ptr() as usize, true))?;
-        interface.set_item("version", 3)?;
-        Ok(interface)
+        interface(py, store.as_bytes(), "<f4", store.shape(), None)
     }
 
     /// The meta as a Python dict (builtins present; channels nested).
@@ -137,27 +176,12 @@ pub(crate) fn any_to_core(py: Python<'_>, v: &Bound<'_, PyAny>, mut meta: Option
 /// dtype it had: the one numpy→f32 funnel. The samples are read where numpy holds them and
 /// written once: into a segment of the child's pool when they are long enough to cross in one.
 pub(crate) fn array_to_core(py: Python<'_>, array: &Bound<'_, PyAny>, meta: impl FnOnce(&[usize]) -> Meta) -> PyResult<(SrcDtype, CoreData)> {
-    let refused = pyo3::exceptions::PyValueError::new_err;
-    let arr = py.import("numpy")?.getattr("ascontiguousarray")?.call1((array,))?;
-    let interface = arr.getattr("__array_interface__")?;
-    let dtype_str: String = interface.get_item("typestr")?.extract()?;
-    let shape: Vec<usize> = interface.get_item("shape")?.extract()?;
-    let (ptr, _): (usize, bool) = interface.get_item("data")?.extract()?;
-    let src = SrcDtype::from_numpy_typestr(&dtype_str).ok_or_else(|| refused(format!("unsupported dtype {dtype_str}")))?;
-    let count = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).ok_or_else(|| refused("array element count overflows usize".into()))?;
-    // SAFETY: the bytes of a contiguous array that `arr` keeps for this call; none are read of an empty one.
-    let raw = if count == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(ptr as *const u8, count * src.itemsize()) } };
-    let len = count * 4;
-    let lease = POOL.get().filter(|_| len >= goofi_transport::SHARE_MIN).and_then(|pool| pool.lease(len).ok());
-    let memory: Arc<dyn Memory> = match lease {
-        Some(mut lease) => {
-            cast_into(src, raw, &mut lease.bytes_mut()[..len]).map_err(refused)?;
-            lease.share()
-        }
-        None => Arc::new(cast_to_f32(src, raw).map_err(refused)?),
-    };
+    let array = py.import("numpy")?.getattr("ascontiguousarray")?.call1((array,))?;
+    // SAFETY: `array` is held for this call, which runs no Python but its own.
+    let (src, shape, raw) = unsafe { contents(&array) }?;
+    let samples = written(raw.len() / src.itemsize() * 4, |out| cast_into(src, raw, out))?;
     let meta = meta(&shape);
-    CoreData::array_shared(shape, memory, 0..len, meta).map(|frame| (src, frame)).map_err(refused)
+    CoreData::array_shared(shape, samples, meta).map(|frame| (src, frame)).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 /// Build a `Meta` from a Python dict; `channels` (a `{dimN: [...]}` dict) maps to `Axes`.

@@ -126,24 +126,16 @@ pub fn quantize_u8(frame: &Data) -> Option<(Vec<usize>, Vec<u8>, crate::Meta)> {
     if shape.len() != 2 && shape.len() != 3 {
         return None;
     }
-    let values = || store.values();
     let colour = shape.len() == 3 && shape[2] >= 3;
     let (lo, hi) = if colour {
         (0.0, 1.0)
     } else {
-        let (lo, hi) = values()
-            .filter(|v| v.is_finite())
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-        // An all-NaN or empty frame leaves the seeds; a flat one spans a unit either way.
-        if lo < hi {
-            (lo, hi)
-        } else {
-            let lo = if lo.is_finite() { lo } else { 0.0 };
-            (lo, lo + 1.0)
-        }
+        // A frame with no finite value, or with one value alone, spans a unit.
+        let (lo, hi) = store.range().unwrap_or_default();
+        (lo, if lo < hi { hi } else { lo + 1.0 })
     };
     let span = hi as f64 - lo as f64;
-    let texels: Vec<u8> = values().map(|v| ((((v as f64) - lo as f64) / span).clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    let texels: Vec<u8> = store.values().map(|v| ((((v as f64) - lo as f64) / span).clamp(0.0, 1.0) * 255.0).round() as u8).collect();
     let mut meta = frame.meta().clone();
     note_depth(&mut meta, lo, hi);
     Some((shape.to_vec(), texels, meta))

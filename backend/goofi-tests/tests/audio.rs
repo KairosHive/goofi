@@ -509,3 +509,42 @@ fn wide(g: &Goofi, what: &str, channels: u16) -> Vec<f32> {
         (c == channels).then_some(x)
     })
 }
+
+/// Values outrun a clock that renders no block, and the last is a variable's: nothing sends it
+/// again. It is what plays once a block is rendered.
+#[test]
+fn the_newest_value_outlives_a_clock_that_stood() {
+    let g = Goofi::new();
+    g.call("variable entry add", j!({ "name": "desk.level", "value": 0.0 }));
+    let level = g.add("audio:Variable");
+    g.set_param(level, "variable", "group", "desk");
+    g.set_param(level, "variable", "element", "level");
+    let settled = |g: &Goofi, want: f32| heard(g, level, "the variable's value", |x| (x[x.len() - 1] - want).abs() < 1e-3);
+    settled(&g, 0.0);
+    for i in 1..=100 {
+        g.call("variable entry edit", j!({ "name": "desk.level", "value": f64::from(i) / 200.0 }));
+        goofi_tests::applied(&g);
+    }
+    settled(&g, 0.5);
+}
+
+/// A texture is samples in scan order: each colour a channel, a texel a sample, the padding of a
+/// row none of it.
+#[test]
+fn a_picture_plays_texel_by_texel() {
+    let g = Goofi::new();
+    goofi_tests::install_all(&g, "signal", &[("TextureHost.rs", include_str!("fixtures/texture_host.rs"))]);
+    let (picture, played) = (g.add_ready("signal:TextureHost"), g.add("audio:GraphicsIn"));
+    g.set_param(played, "graphics", "channels", "all");
+    g.set_param(played, "graphics", "mode", "direct");
+    g.link(picture, "out", played, "input");
+    let probe = g.probe(played, "out");
+    // Red, green, blue and white, which loop.
+    let lanes = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    g.until("the picture's texels", |g| {
+        drive(g, TENTH);
+        let d = probe.latest().filter(|d| shape(d)[0] == 3)?;
+        let (x, n) = (f32s(&d), shape(&d)[1]);
+        (0..4).any(|at| (0..3).all(|c| (0..n).all(|i| (x[c * n + i] - lanes[c][(i + at) % 4]).abs() < 1e-3))).then_some(())
+    });
+}

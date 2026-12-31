@@ -2,29 +2,15 @@
 //! nothing else in the patch asks for pixels, so the whole render lands here: `size` is what
 //! keeps a 4K frame from becoming four million numbers the rest of the patch has to carry.
 
-use goofi_core::reduce::{note_reduced, origin_of, reduce_axis};
+use goofi_core::reduce::{note_reduced, origin_of};
 use goofi_core::{Data, Meta, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
-/// Rec. 709 luminance, over whatever of R, G and B the frame has.
+/// Rec. 709 luminance, over R, G and B.
 const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 #[derive(Default)]
 struct GraphicsIn;
-
-fn read(bytes: &[u8], i: usize) -> f32 {
-    f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("four bytes"))
-}
-
-/// One texel's brightness: its channels under the luminance weights, which sum to one, so a frame
-/// of one channel crosses unchanged.
-fn luma(bytes: &[u8], at: usize, c: usize) -> f32 {
-    match c {
-        1 => read(bytes, at),
-        2 => read(bytes, at),
-        _ => (0..3).map(|k| LUMA[k] * read(bytes, at + k)).sum(),
-    }
-}
 
 impl Node for GraphicsIn {
     fn process(
@@ -34,44 +20,27 @@ impl Node for GraphicsIn {
         _c: &mut NodeCtx,
         p: &Params<'_>,
     ) -> NodeResult {
-        let d = &inp.get("input").ok_or("`input` is required")?.pixels_as_array()?;
-        let a = d.assert_ndims().at_least(2)?;
-        let mut shape = a.shape().to_vec();
-
-        // Both picture axes to the same bound, so a shrunk frame keeps the shape it had.
+        let d = inp.get("input").ok_or("`input` is required")?;
+        let whole = d.as_texture()?.pixels()?;
+        // Both picture axes to the same bound, so a shrunk frame keeps the shape it had. The cut
+        // comes before any number is made: a frame nothing cuts crosses as the texture's own pixels.
         let size = p.i64("graphics", "size").unwrap_or(256).clamp(0, 16384) as usize;
-        let (mut noted, mut reduced) = (Vec::new(), None::<Vec<u8>>);
-        for dim in [0, 1] {
-            let was = shape[dim];
-            let bytes = reduced.as_deref().unwrap_or(a.as_bytes());
-            let Some(cut) = reduce_axis(bytes, &shape, dim, size) else { continue };
-            noted.push((dim, origin_of(d.meta(), dim, was)));
-            (reduced, shape[dim]) = (Some(cut.bytes), cut.new_len);
-        }
-
-        let (h, w) = (shape[0], shape[1]);
-        let c = shape.get(2).copied().unwrap_or(1);
+        let cut = whole.within(size);
+        let axes = [(0, whole.height, cut.height), (1, whole.width, cut.width)];
+        let noted: Vec<_> = axes.iter().filter(|(_, was, is)| is < was).map(|(dim, was, _)| (*dim, origin_of(d.meta(), *dim, *was as usize))).collect();
+        let mut meta = d.meta().clone();
+        note_reduced(&mut meta, &noted);
+        let numbers = cut.to_array(meta)?;
         let mode = p.str("graphics", "mode").unwrap_or("pixels");
         if mode == "pixels" {
-            // A frame nothing cut crosses as the texture's own pixels.
-            let frame = match reduced {
-                None => d.clone(),
-                Some(bytes) => {
-                    let mut meta = d.meta().clone();
-                    note_reduced(&mut meta, &noted);
-                    Data::array_f32(shape, bytes, meta)?
-                }
-            };
-            out.set("out", frame);
+            out.set("out", numbers);
             return Ok(());
         }
-        let bytes = reduced.as_deref().unwrap_or(a.as_bytes());
+        let (h, w, c) = (cut.height as usize, cut.width as usize, cut.format.channels());
         // Every reduction below is over brightness, so the channel axis is spent and its labels
         // with it; the picture axes keep the note that says what they were rendered from.
-        let mut gray = Vec::with_capacity(h * w);
-        for i in 0..h * w {
-            gray.push(luma(bytes, i * c, c));
-        }
+        let values: Vec<f32> = numbers.as_array()?.values().collect();
+        let gray: Vec<f32> = values.chunks_exact(c).map(|texel| LUMA.iter().zip(texel).map(|(weight, v)| weight * v).sum()).collect();
         let (shape, values) = match mode {
             "rows" => (vec![h], (0..h).map(|y| gray[y * w..(y + 1) * w].iter().sum::<f32>() / w as f32).collect()),
             "columns" => {
@@ -97,8 +66,8 @@ static PARAMS: &[ParamDecl] = &[
     },
     ParamDecl {
         doc: Some(
-            "The most texels either picture axis keeps, averaged into blocks. Zero takes the \
-             frame as it was rendered, which is every texel of it.",
+            "The most texels either picture axis keeps, evenly spaced. Zero takes the frame as it \
+             was rendered, which is every texel of it.",
         ),
         ..ParamDecl::new("graphics", "size", ParamSpec::Num { default: &[256.0], min: 0.0, max: 16384.0, int: true, options: &[], face: Face::Plain })
     },

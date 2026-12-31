@@ -1,45 +1,44 @@
-//! The graphics engine's executor on a node's runtime: an arrival becomes texels the render
-//! thread uploads, and the frame that thread read back goes out while anyone drinks from it.
+//! The graphics engine's executor on a node's runtime: an arrival goes to the memory the device
+//! reads it from, and the frame the render thread read back goes out while anyone drinks from it.
 //!
 //! Every crossing between this thread and the render thread is a cell with no lock on either
-//! side: the render thread hands a readback over as the mapped GPU buffer it is, and this thread
-//! copies it out, encodes it and publishes it. What a reader costs is paid here, never on the
-//! clock that draws. The one crossing that waits is a [`Meeting`]: a node the tick calls runs
-//! here, and the tick stands at its place until it has.
+//! side. This thread makes the one copy an arrival takes; a readback is published in the memory
+//! the device wrote it to, and only a viewer's 8-bit frame is copied, into its encoding. What a
+//! reader costs is paid here, never on the clock that draws. The one crossing that waits is a
+//! [`Meeting`]: a node the tick calls runs here, and the tick stands at its place until it has.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
 use goofi_runtime::{Cx, Executor, Fault, HostExecutor, Out, Ticked};
-use goofi_core::texture::{PixelFormat, Pixels, Texture};
-use goofi_core::{Data, Meta};
+use goofi_core::texture::{PixelFormat, Shared, Texture};
+use goofi_core::Data;
 use goofi_supervisor::sync::{Condvar, Mailbox, Mutex, Stack};
+use crate::gpu::Gpu;
 use crate::resources::Upload;
-use crate::gpu::Want;
-use crate::resources::Readback;
 
 /// The cells one node's half, the render thread and the engine share, made once at insert.
 pub struct Cells {
     pub params: Arc<[AtomicU64]>,
     /// Per input a wire can feed (the ARRAY inputs, then the TEXTURE inputs): the frame the render
-    /// thread has not uploaded yet. Latest wins, and the half frees what a new frame displaced.
+    /// thread has not drawn yet. Latest wins, and the half fills what a new frame displaced again.
     pub uploads: Vec<Mailbox<Upload>>,
-    /// The uploads the render thread is done with, so their buffers are freed and reused here.
-    pub spent: Stack<Box<Upload>>,
+    /// The uploads the device is done with, mapped, for the half to fill again.
+    pub spent: Arc<Stack<Upload>>,
     /// The size of the last frame uploaded to each of `uploads`, packed, and 0 while no wire
     /// feeds it; what a zero axis of `common` follows when no stage is behind the node.
     pub uploaded: Vec<AtomicU64>,
     /// Whether anyone drinks from this output right now: the half writes it each tick.
     pub readers: AtomicBool,
     /// The frame the render thread read back for the viewers, until the half takes it. Latest
-    /// wins: a frame the half did not take in time gives its slot back.
-    pub tap: Mailbox<Readback>,
+    /// wins: a frame the half did not take in time gives its buffer back.
+    pub tap: Mailbox<Data>,
     /// The box the readers want the readback fitted into, LIVE: a viewer never re-plans.
     pub tap_box: AtomicU64,
     /// The frames the render thread read back for the recording, until the half hands them to
-    /// its queue. Every one: the ring's slots bound how many are ever out at once.
-    pub record: Stack<Readback>,
+    /// its queue, which bounds how many are ever out at once.
+    pub record: Stack<Data>,
     /// The fraction of the frame period this node's pass took, as `f64` bits the render thread
     /// writes: not a number until a pass is timed, and zero while no one asks for the stage.
     pub frame_share: AtomicU64,
@@ -53,6 +52,12 @@ pub struct Cells {
     /// recording arrives, because a clock with nothing to draw is parked.
     pub wake: Arc<goofi_supervisor::timing::Event>,
     pub recording: Arc<AtomicBool>,
+}
+
+/// The picture a node made: sent to the device, or in device memory the engine shares with it.
+pub enum Made {
+    Sent(Upload),
+    Shared(Shared),
 }
 
 /// One run's inputs: per input another stage feeds, its frame, or none where it is unwired.
@@ -74,7 +79,7 @@ pub struct Meeting {
 #[derive(Default)]
 struct Answer {
     /// What the run made; `Some(None)` where it made no picture.
-    made: Option<Option<Data>>,
+    made: Option<Option<Made>>,
     /// The half is gone or the engine stops: no answer comes, and a waiting tick goes on.
     closed: bool,
 }
@@ -93,7 +98,7 @@ impl Meeting {
 
     /// Run the node on `inputs` and wait for its picture. None where it made none, where the
     /// run failed (the node says why), or where the meeting is closed.
-    pub fn call(&self, bell: &goofi_transport::Doorbell, inputs: Asked) -> Option<Data> {
+    pub fn call(&self, bell: &goofi_transport::Doorbell, inputs: Asked) -> Option<Made> {
         self.answer.lock().made = None;
         drop(self.asked.put(Box::new(inputs)));
         bell.ring(0);
@@ -101,7 +106,7 @@ impl Meeting {
         answer.made.take().flatten()
     }
 
-    fn answer(&self, made: Option<Data>) {
+    fn answer(&self, made: Option<Made>) {
         self.answer.lock().made = Some(made);
         self.answered.notify_all();
     }
@@ -115,6 +120,7 @@ impl Meeting {
 
 pub struct GraphicsHalf {
     cells: Arc<Cells>,
+    gpu: Arc<Gpu>,
     /// Where the universal `common` size starts in the param atomics.
     size: usize,
     /// The sizes last seen: asked, and uploaded. Only a settle can re-plan a stage's target, so
@@ -122,8 +128,8 @@ pub struct GraphicsHalf {
     last: ((u32, u32), Vec<u64>),
     /// Why the last frame taken could not cross, until one does.
     refused: Option<String>,
-    /// Texel buffers the render thread gave back, for the next arrival to fill.
-    spare: Vec<Vec<u8>>,
+    /// Uploads the device or a displaced frame gave back, for the next to fill.
+    spare: Vec<Upload>,
     /// The node the tick calls, built on this thread, and the declared input behind each inbox.
     node: Option<(HostExecutor, Vec<usize>)>,
     /// Whether a reader or a recording asked for this stage at the last run.
@@ -140,16 +146,23 @@ pub(crate) fn unpack(word: u64) -> Option<(u32, u32)> {
 }
 
 impl GraphicsHalf {
-    pub fn new(cells: Arc<Cells>, size: usize, node: Option<(HostExecutor, Vec<usize>)>) -> GraphicsHalf {
+    pub fn new(cells: Arc<Cells>, gpu: Arc<Gpu>, size: usize, node: Option<(HostExecutor, Vec<usize>)>) -> GraphicsHalf {
         if let Some(meeting) = &cells.node {
             meeting.ready.store(true, Ordering::Release);
         }
-        GraphicsHalf { cells, size, last: ((u32::MAX, u32::MAX), Vec::new()), refused: None, spare: Vec::new(), node, asked: false }
+        GraphicsHalf { cells, gpu, size, last: ((u32::MAX, u32::MAX), Vec::new()), refused: None, spare: Vec::new(), node, asked: false }
     }
 
     /// Whether the render thread left something for this thread to take.
     fn owed(&self) -> bool {
         !self.cells.tap.is_empty() || !self.cells.record.is_empty() || self.cells.node.as_ref().is_some_and(|meeting| !meeting.asked.is_empty())
+    }
+
+    /// `frame` where the device reads it; `None` for one that is no picture a shader takes.
+    fn send(&mut self, frame: &Data) -> Option<Upload> {
+        self.spare.extend(self.cells.spent.drain());
+        self.spare.truncate(2);
+        Upload::of(&self.gpu, frame, self.spare.pop())
     }
 
     /// The run the render thread asked for and waits on: its inputs in, the picture back.
@@ -171,70 +184,41 @@ impl GraphicsHalf {
             }
         });
         ticked.errors = ran.errors;
-        meeting.answer(made);
+        let made = made.and_then(|frame| match frame.as_texture() {
+            Ok(Texture::Shared(shared)) => Some(Made::Shared(*shared)),
+            Ok(Texture::Pixels(_)) => self.send(&frame).map(Made::Sent),
+            Err(_) => None,
+        });
+        if let Some(meeting) = &self.cells.node {
+            meeting.answer(made);
+        }
     }
 
     /// Every readback for the recording, oldest first, as the frames the recorder files.
     fn record(&mut self, publish: &mut dyn FnMut(usize, Out<'_>)) {
-        let mut taken: Vec<Readback> = self.cells.record.drain().collect();
-        taken.sort_by_key(|r| r.index);
-        for readback in taken {
-            let mut rgba = Vec::new();
-            if !readback.rows_into(&mut rgba) {
-                continue;
-            }
-            let (width, height) = readback.size();
-            let mut meta = Meta::new().with_sfreq(Some(readback.sfreq)).with_index(Some(readback.index));
-            meta.set_procstart(Some(readback.at));
-            let texels = Arc::new(goofi_core::record::Texels { width, height, rgba, meta });
-            publish(0, Out::Record(goofi_core::record::Frame::Texels(texels)));
+        let mut taken: Vec<Data> = self.cells.record.drain().collect();
+        taken.sort_by_key(|frame| frame.meta().index());
+        for frame in taken {
+            publish(0, Out::Record(frame));
         }
     }
 
     /// The readers' readback: a full frame goes as the texture it is; the 8-bit texels go as the
-    /// GOOF frame a viewer forwards. Either way the rows are copied off the mapped buffer once.
+    /// GOOF frame a viewer forwards.
     fn tap(&mut self, publish: &mut dyn FnMut(usize, Out<'_>)) {
-        let Some(readback) = self.cells.tap.take() else { return };
-        let (w, h) = readback.size();
-        let shape = vec![h as usize, w as usize, 4];
-        // The frame is stamped with the tick that drew it, so a reader tells a new frame from the
-        // one it already holds without comparing texels. A frame that was shrunk on the way out
-        // says so, in the words `reduce_for_view` uses — otherwise it would understate its own
-        // origin and a viewer could not map a texel back to the pixel it came from.
-        let mut meta = Meta::new();
-        meta.set_procstart(Some(readback.at));
-        meta.set_procend(Some(readback.at));
-        let shrunk = readback.shrunk;
-        if shrunk.from != shrunk.to {
-            let axes = [(0, shrunk.from.1 as usize), (1, shrunk.from.0 as usize)];
-            goofi_core::reduce::note_reduced(&mut meta, &axes);
+        let Some(frame) = self.cells.tap.take() else { return };
+        let Ok(pixels) = frame.as_texture().and_then(Texture::pixels) else { return };
+        if pixels.format != PixelFormat::Rgba8 {
+            publish(0, Out::Wire(&frame));
+            return;
         }
-        match readback.want {
-            Want::TapU8 => {
-                // The window the GPU clamped to, said the way `quantize_u8` says it, so a viewer
-                // maps a texel back through the one rule.
-                goofi_core::reduce::note_depth(&mut meta, 0.0, 1.0);
-                match goofi_codec::encode_u8_with(&shape, &meta, |frame| {
-                    readback.rows_into(frame);
-                }) {
-                    Ok(encoded) => {
-                        self.refused = None;
-                        publish(0, Out::Bytes(bytes::Bytes::from(encoded)));
-                    }
-                    Err(why) => self.refused = Some(format!("the output frame cannot cross: {why}")),
-                }
+        let shape = [pixels.height as usize, pixels.width as usize, 4];
+        match goofi_codec::encode_u8_with(&shape, frame.meta(), |out| pixels.rows().for_each(|row| out.extend_from_slice(row))) {
+            Ok(encoded) => {
+                self.refused = None;
+                publish(0, Out::Bytes(bytes::Bytes::from(encoded)));
             }
-            _ => {
-                let mut rows = Vec::new();
-                if !readback.rows_into(&mut rows) {
-                    return;
-                }
-                let pixels = Pixels { width: w, height: h, stride: w as usize * 16, format: PixelFormat::Rgba32Float, bytes: rows };
-                if let Ok(frame) = Data::texture(Texture::Pixels(pixels), meta) {
-                    self.refused = None;
-                    publish(0, Out::Wire(&frame));
-                }
-            }
+            Err(why) => self.refused = Some(format!("the output frame cannot cross: {why}")),
         }
     }
 }
@@ -257,22 +241,12 @@ impl Executor for GraphicsHalf {
             }
             return false;
         }
-        let Some(cell) = self.cells.uploads.get(inbox) else { return false };
-        // What the render thread is done with comes back here, where its buffer is freed or
-        // filled again: an upload costs the clock a pointer move each way.
-        self.spare.extend(self.cells.spent.drain().map(|up| up.texels));
-        let made = match frame.value() {
-            goofi_core::Value::Texture(texture) => texture.pixels().ok().map(Upload::pixels),
-            _ => Upload::of(frame, self.spare.pop().unwrap_or_default()),
-        };
-        if let Some(up) = made {
-            if let Some(size) = self.cells.uploaded.get(inbox) {
-                size.store(pack((up.width, up.height)), Ordering::Relaxed);
-            }
-            if let Some(displaced) = cell.put(Box::new(up)) {
-                self.spare.push(displaced.texels);
-            }
-            self.spare.truncate(2);
+        if inbox >= self.cells.uploads.len() {
+            return false;
+        }
+        if let Some(up) = self.send(frame) {
+            self.cells.uploaded[inbox].store(pack(up.size), Ordering::Relaxed);
+            self.spare.extend(self.cells.uploads[inbox].put(Box::new(up)).map(|over| *over));
         }
         false
     }
