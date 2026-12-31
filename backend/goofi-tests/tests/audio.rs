@@ -325,6 +325,7 @@ fn a_patch_sounds_under_the_external_clock() {
         nodes.as_array().unwrap().iter().find(|n| n["uid"] == hex(uid)).expect("a live node is counted")["blocks"].as_u64().unwrap()
     };
     g.set_param(trap, "trap", "arm", true);
+    let settled = g.graph().revision();
     g.until("the panic to be named", |g| {
         drive(g, TENTH);
         (state(g, trap).contains("panic: armed") && g.limited(trap)).then_some(())
@@ -334,25 +335,34 @@ fn a_patch_sounds_under_the_external_clock() {
     drive(&g, 20 * TENTH);
     let held = calls(&g, trap) - before;
     assert!((1..=2).contains(&held), "two seconds of blocks run a limited node once a second: {held}");
+    assert_eq!(g.graph().revision(), settled, "what a run did wrong asks for no settle");
     // The first block it renders again ends the hold and the fault, with no restart.
     g.set_param(trap, "trap", "arm", false);
+    let settled = g.graph().revision();
     sounds(&g, "the quarter to rejoin", |x| (level(x) - 0.75).abs() < 0.01);
     g.until("the fault to clear", |g| (!state(g, trap).contains("panic") && !g.limited(trap)).then_some(()));
+    assert_eq!(g.graph().revision(), settled, "nor does its end");
 
-    // Step: block after block over its budget, the node is held the same way, silent, until a
-    // block fits again.
+    // Step: a node that takes longer than its block is no fault. It sounds on, and when it is slow
+    // across a second it wears the warning, until its blocks fit again.
     let cost = |g: &Goofi, cost: Option<std::time::Duration>| assert!(goofi_bridge::audio_engine(&mut g.graph()).state_cost(trap, cost));
-    let settled = g.graph().revision();
+    let warning = |g: &Goofi, run: bool| {
+        if run {
+            drive(g, TENTH);
+        }
+        let mut graph = g.graph();
+        graph.drain_status();
+        graph.warning(trap)
+    };
     cost(&g, Some(std::time::Duration::from_secs(1)));
-    g.until("the overrun to be named", |g| {
-        drive(g, TENTH);
-        (state(g, trap).contains("overran its budget") && g.limited(trap)).then_some(())
-    });
-    sounds(&g, "the slow node to be silent", |x| (level(x) - 0.5).abs() < 0.01);
+    g.until("the slow node to wear the warning", |g| (warning(g, true) == Some("slow")).then_some(()));
+    assert!(state(&g, trap).contains("warning: slow"), "and to say so: {}", state(&g, trap));
+    sounds(&g, "the slow node to sound on", |x| (level(x) - 0.75).abs() < 0.01);
+    assert!(g.error(trap).is_none(), "a slow node has no fault");
+    g.until("the warning to end on a clock that stands", |g| warning(g, false).is_none().then_some(()));
+    g.until("the warning again when the blocks run", |g| (warning(g, true) == Some("slow")).then_some(()));
     cost(&g, None);
-    sounds(&g, "the node that fits again to rejoin", |x| (level(x) - 0.75).abs() < 0.01);
-    g.until("the overrun to clear", |g| (!state(g, trap).contains("overran") && !g.limited(trap)).then_some(()));
-    assert_eq!(g.graph().revision(), settled, "what a run did wrong, and its end, ask for no settle");
+    g.until("the warning to end when the blocks fit again", |g| warning(g, true).is_none().then_some(()));
 
     // Step: what a node keeps beyond its params rides its blob in the workspace — past a
     // restart, into an archive and back over the live patch, and through a delete and its undo.

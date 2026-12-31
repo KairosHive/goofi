@@ -1,6 +1,6 @@
 /** A node as the editor reads it: ONE stable object per uid, whose fields read the replica, the
  * catalog and the runtime overlay on each access, so a reader re-runs for its own leaf alone. */
-import type { NodeInstanceInfo, NodeTypeDecl, NodeStage, NodeStats, NodeRuntime } from '#lib/api/control.ts';
+import type { NodeInstanceInfo, NodeTypeDecl, NodeStage, NodeStats, NodeRuntime, NodeWarning } from '#lib/api/control.ts';
 import { PARAM_BASE, PARAM_MODES, type ElementSource, type ParamDescriptor, type ParamMode } from '#lib/api/types.ts';
 import { boundaryType } from '#lib/api/vocab.ts';
 import { nodesMap, optStr, type Doc, type FacadeFace } from './graphDoc';
@@ -11,7 +11,7 @@ import { isObj, obj, type Obj } from './ops';
 export interface RuntimeOverlay {
 	error?: string | null;
 	stage?: NodeStage;
-	limited?: boolean;
+	warning?: NodeWarning | null;
 	/** Which tier the node's type currently runs on; the GIL tripwire can demote a Python type. */
 	runtime?: NodeRuntime;
 	stats?: NodeStats | null;
@@ -146,7 +146,7 @@ export function liveNode(uid: string, cx: ViewSources): NodeInstanceInfo {
 		// A leaf is `creating` until its own thread says otherwise; a virtual node runs nothing, so
 		// it is born at the stage the backend already answers for it.
 		stage: () => cx.runtime(uid)?.stage ?? (virtual() ? 'ready' : 'creating'),
-		limited: () => cx.runtime(uid)?.limited ?? false,
+		warning: () => cx.runtime(uid)?.warning ?? null,
 		runtime: () => cx.runtime(uid)?.runtime,
 		stats: () => cx.runtime(uid)?.stats ?? null,
 		subpatch: () => {

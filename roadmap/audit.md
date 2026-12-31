@@ -171,9 +171,8 @@ B bindings, K plugin params.
 
 ### Audio
 
-- `Pool::run` waits for every helper with no bound, and the overrun check runs after `process`
-  returns. Any level of two or more stages unparks helpers, with no cost threshold. Both wait
-  for the pool's measured crossover.
+- `Pool::run` waits for every helper with no bound. Any level of two or more stages unparks
+  helpers, with no cost threshold. Both wait for the pool's measured crossover.
 - Every output of every stage is written to its tap ring each block, read or not, and the
   control half drains it before it checks `readers`: the audio thread reads the slot's reader
   count itself. A MidiIn at 4 voices holds about 4.8 MB of rings (estimate).

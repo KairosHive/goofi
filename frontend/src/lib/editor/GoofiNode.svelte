@@ -10,7 +10,7 @@
 	import { createLongPress, type MenuItem } from 'panelty';
 	import { selection } from '#lib/stores/selection.svelte.ts';
 	import { graph, readExpression } from '#lib/stores/graph.svelte.ts';
-	import { nodeHealth } from './nodeHealth';
+	import { nodeHealth, WARNING } from './nodeHealth';
 	import { Icon, StatusDot, ContextMenu } from '#lib/ui/index.ts';
 	import { formatNodeLoad } from './nodeStats';
 	import type { NodeInstanceInfo } from '#lib/api/control.ts';
@@ -139,8 +139,8 @@
 		{/if}
 	</div>
 
-	{#if node?.limited}
-		<span class="limited" data-testid="node-limited" title="This node fails at each run. It runs one time each second until a run is successful.">
+	{#if node?.warning}
+		<span class="warning" data-testid="node-warning" title={WARNING[node.warning]}>
 			<Icon name="triangle-alert" />
 		</span>
 	{/if}
@@ -217,7 +217,7 @@
 		pointer-events: none;
 	}
 	/* On the corner, outside the clip, so the header keeps its rate. */
-	.limited {
+	.warning {
 		position: absolute;
 		top: -7px;
 		right: -7px;

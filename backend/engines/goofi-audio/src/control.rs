@@ -12,7 +12,7 @@ use cpal::FromSample;
 use goofi_sdk::audio::BLOCK;
 use goofi_runtime::{flag, text, Cx, Executor, Out, Ticked};
 use goofi_core::{Data, Meta, Param};
-use goofi_core::node::{NodeManifest, ParamKey};
+use goofi_core::node::{NodeManifest, ParamKey, HOLD};
 
 use crate::nodes::midi_in::{Note, NO_PORT};
 use crate::nodes::{audio_in, audio_out, audio_playback, midi_in};
@@ -179,9 +179,9 @@ pub struct AudioHalf {
     io: Io,
     /// An `AudioPlayback`'s file; every other node has none.
     play: Option<Play>,
-    /// How much of the audio thread's tally of this node's `process` cost is reported.
-    reported: (u64, u64),
-    /// How much of a block's period one `process` took, over the blocks since the last tick.
+    /// How much of the audio thread's tally of this node's `process` cost is reported, and when.
+    reported: (u64, u64, Option<f64>),
+    /// How much of a block's period one `process` took, over the blocks of the last `HOLD`.
     share: Option<f64>,
 }
 
@@ -227,19 +227,20 @@ impl AudioHalf {
             pulses: Vec::new(),
             io: Io::default(),
             play: birth.ports.play.take().map(Play::new),
-            reported: (0, 0),
+            reported: (0, 0, None),
             share: None,
             birth,
         }
     }
 
-    /// The node's share of the block period: what a signal node's rate is to an audio node.
-    fn block_share(&mut self, rate: f64) -> Option<f64> {
-        let now = (self.birth.spent.blocks.load(Ordering::Relaxed), self.birth.spent.nanos.load(Ordering::Relaxed));
-        let (blocks, nanos) = (now.0.wrapping_sub(self.reported.0), now.1.wrapping_sub(self.reported.1));
-        if blocks > 0 && rate > 0.0 {
-            self.reported = now;
-            self.share = Some(nanos as f64 / blocks as f64 / (BLOCK as f64 / rate * 1e9));
+    /// The node's share of the block period: what a signal node's rate is to an audio node. The
+    /// mean over a `HOLD`, so one long block is not slowness, and none for a node that did not run.
+    fn block_share(&mut self, rate: f64, now: f64) -> Option<f64> {
+        if now - *self.reported.2.get_or_insert(now) >= HOLD.as_secs_f64() && rate > 0.0 {
+            let spent = (self.birth.spent.blocks.load(Ordering::Relaxed), self.birth.spent.nanos.load(Ordering::Relaxed));
+            let (blocks, nanos) = (spent.0.wrapping_sub(self.reported.0), spent.1.wrapping_sub(self.reported.1));
+            self.reported = (spent.0, spent.1, Some(now));
+            self.share = Some(if blocks > 0 { nanos as f64 / blocks as f64 / (BLOCK as f64 / rate * 1e9) } else { 0.0 });
         }
         self.share
     }
@@ -578,7 +579,8 @@ impl Executor for AudioHalf {
         }
         self.pulses.clear();
         let rate = self.birth.audio.rate();
-        ticked.frame_share = self.block_share(rate);
+        ticked.frame_share = self.block_share(rate, cx.now);
+        ticked.slow = ticked.frame_share.is_some_and(|share| share > 1.0);
         let anchor = self.birth.audio.anchor.clone();
         self.breakpoints(cx, &anchor);
         for (i, ring) in self.birth.recs.iter_mut().enumerate() {

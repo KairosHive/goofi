@@ -168,6 +168,7 @@ struct Health {
     last_error: Option<String>,
     /// Whether `last_error` is of a node that its engine limits for failing run after run.
     limited: bool,
+    slow: bool,
     /// The derived error and WHEN it first read that way — re-stamped only when the message
     /// changes, so the instant is its onset: a settling pipeline reads differently from a broken one.
     error_since: Option<(String, Instant)>,
@@ -1755,10 +1756,12 @@ impl Graph {
         self.subtree_of(&[uid]).into_iter().filter(|u| self.is_leaf(*u)).find_map(|u| entry_error(self.runtime.bindings.get(&u), self.health(u)))
     }
 
-    /// Whether the node, or for a facade one of its members, fails run after run and is held to one
-    /// run a second ([`goofi_core::node::Strikes`]).
-    pub fn limited(&self, uid: Uid) -> bool {
-        self.subtree_of(&[uid]).into_iter().any(|u| self.health(u).is_some_and(|h| h.limited))
+    /// Why the node, or for a facade one of its members, wears a warning: `limited`, it fails run
+    /// after run and is held to one run a second ([`goofi_core::node::Strikes`]); or `slow`, its
+    /// engine finds that its runs take more time than the clock gives them.
+    pub fn warning(&self, uid: Uid) -> Option<&'static str> {
+        let any = |of: fn(&Health) -> bool| self.subtree_of(&[uid]).into_iter().any(|u| self.health(u).is_some_and(of));
+        if any(|h| h.limited) { Some("limited") } else { any(|h| h.slow).then_some("slow") }
     }
 
     /// How long this node's CURRENT error has been standing, or `None` when it is healthy. The
@@ -4251,7 +4254,7 @@ fn apply_status_to(
     match status {
         Status::Stage { stage } => health.stage = stage.as_str(),
         Status::Ufreq { hz } => health.ufreq = Some(hz),
-        Status::FrameShare { share } => health.frame_share = Some(share),
+        Status::FrameShare { share, slow } => (health.frame_share, health.slow) = (Some(share), slow),
         // The options are the node's answer to a refresh. They land in the health
         // OVERLAY, never a reply or the record: the RPC that asked has already returned.
         Status::RefreshOptions { key, options } => {

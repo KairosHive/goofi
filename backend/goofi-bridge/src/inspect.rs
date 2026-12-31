@@ -28,7 +28,7 @@ fn path(g: &Graph, uid: Uid) -> String {
 
 /// How long an error has stood, to one decimal of a second, and whether its node is limited for it.
 fn age(g: &Graph, uid: Uid) -> String {
-    let held = if g.limited(uid) { ", held to one run a second" } else { "" };
+    let held = if g.warning(uid) == Some("limited") { ", held to one run a second" } else { "" };
     let stood = g.error_age(uid).map(|d| format!(" — for {:.1}s", d.as_secs_f64())).unwrap_or_default();
     format!("{stood}{held}")
 }
@@ -103,7 +103,7 @@ pub fn errors(g: &Graph) -> Vec<Value> {
                 "path": path(g, uid),
                 "error": g.last_error(uid).unwrap_or(""),
                 "standing": g.error_age(uid).map(|d| d.as_secs_f64()),
-                "limited": g.limited(uid),
+                "warning": g.warning(uid),
             })
         })
         .collect()
@@ -220,6 +220,9 @@ pub fn node(
             Some(e) => format!("\nerror: {e}{}\n", age(g, uid)),
             None => "\nerror: none\n".to_string(),
         });
+        if g.warning(uid) == Some("slow") {
+            out.push_str("warning: slow, a run takes more time than its engine's clock gives it\n");
+        }
     }
     Ok(out)
 }

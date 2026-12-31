@@ -650,7 +650,7 @@ impl AudioEngine {
     }
 
     /// Take each `process` of `uid`'s current occupant to cost `cost`, not the wall time it took, so
-    /// a test judges the budget without racing the scheduler; `None` measures again. Answers
+    /// a test has a slow node with no load; `None` measures again. Answers
     /// whether the occupant was there to take it: a node reports ready just before its slot lands.
     pub fn state_cost(&mut self, uid: Uid, cost: Option<Duration>) -> bool {
         let Some(&Instance { idx, serial, .. }) = self.live.get(&uid) else { return false };
@@ -775,7 +775,6 @@ impl AudioEngine {
                     let fault = fault.map(|(fault, limited)| {
                         let msg = match fault {
                             Fault::Panic(msg) => msg,
-                            Fault::Overrun => "process overran its budget".to_string(),
                             Fault::NotANumber => "process put out a value that is not a number".to_string(),
                         };
                         if limited { goofi_runtime::Fault::Limited(msg) } else { goofi_runtime::Fault::Process(msg) }
@@ -997,7 +996,7 @@ impl AudioEngine {
         if rate != self.audio.rate() {
             rt.slab.iter_mut().flatten().for_each(|slot| slot.prepare(rate));
             self.audio.rate.store(rate.to_bits(), Ordering::Relaxed);
-            rt.budget = Duration::from_secs_f64(BLOCK as f64 / rate) * runtime::BUDGET;
+            rt.period = Duration::from_secs_f64(BLOCK as f64 / rate);
         }
         // Under the runtime lock, so the count and the clock name the same instant: what a block is
         // worth moved, and every block after this one is read against this tie.

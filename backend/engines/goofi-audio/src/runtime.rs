@@ -12,11 +12,6 @@ use goofi_core::node::{NodeManifest, ParamSpec, Strikes, Uid, HOLD};
 
 use crate::plan::{Plan, Source, Stage, SILENCE};
 
-/// Blocks of wall time one block's `process` is given. A node near ONE block is heavy, not broken:
-/// a plugin measured at 1.3-2.0ms against a 1.33ms block crossed the line on 127 of 57330 blocks
-/// and cost no underrun at all, so a budget with no margin faults on the scheduler's noise.
-pub const BUDGET: u32 = 4;
-
 /// Publish one complete frame, or drop it if the ring is full: the header and the samples land
 /// in one reserved chunk, so no partial frame is ever visible.
 fn publish(ring: &mut rtrb::Producer<f32>, header: &[f32], samples: &[f32]) {
@@ -49,14 +44,15 @@ pub struct Slot {
     pub recs: Vec<rtrb::Producer<f32>>,
     /// One per output: whether it is armed, as the last settle found it.
     pub armed: Arc<[AtomicBool]>,
-    /// The failed `process` calls in a row: a panic, a value that is not a number, a block over
-    /// its budget. Limited, the node runs once a `HOLD` of the audio clock and is silent between.
+    /// The failed `process` calls in a row: a panic, a value that is not a number. Limited, the
+    /// node runs once a `HOLD` of the audio clock and is silent between.
     pub strikes: Strikes,
     /// The block of the last `process`.
     pub ran: u64,
-    /// What the budget takes one `process` to cost in place of the wall time it took, when stated.
+    /// What one `process` is taken to cost in place of the wall time it took, when stated.
     pub cost: Option<Duration>,
-    /// What every `process` so far cost, read off the control thread for `session status`.
+    /// What every `process` so far cost, read off the control thread for `session status` and for
+    /// the node's share of its block.
     pub spent: Arc<Spent>,
     /// What this block's run changed, for the audio thread to send once the level is done: the
     /// fault and whether it limits the node, or `None` for the run that ended one.
@@ -756,7 +752,6 @@ pub enum Msg {
 /// What a node's `process` did wrong.
 pub enum Fault {
     Panic(String),
-    Overrun,
     NotANumber,
 }
 
@@ -788,8 +783,8 @@ pub struct Runtime {
     pub fifo: Vec<f32>,
     /// The device's width while a device is the clock; the summed output's own otherwise.
     device: Option<u16>,
-    /// What a node's `process` is held to: `BUDGET` blocks of wall time at the rate.
-    pub budget: Duration,
+    /// One block of the audio clock at the rate.
+    pub period: Duration,
     /// The block count, and its one tie to the clock.
     pub anchor: Arc<Anchor>,
     /// The helpers a level's stages run on beside the audio thread.
@@ -809,7 +804,7 @@ impl Runtime {
             outbox,
             fifo: Vec::new(),
             device: None,
-            budget: Duration::from_secs_f64(BLOCK as f64 / crate::RATE) * BUDGET,
+            period: Duration::from_secs_f64(BLOCK as f64 / crate::RATE),
             anchor,
             pool: crate::pool::Pool::new(pool_wait),
             returned: Arc::new(goofi_supervisor::timing::Event::new()),
@@ -934,7 +929,7 @@ impl Runtime {
         let slab = self.slab.as_mut_ptr();
         let mut from = 0;
         for &to in &self.plan.levels {
-            let level = Level { stages: &self.plan.stages[from..to], slab, arena, n, epoch, budget: self.budget };
+            let level = Level { stages: &self.plan.stages[from..to], slab, arena, n, epoch, period: self.period };
             self.pool.run(&level, to - from);
             // Pushed here, by the one thread that owns the outbox. A full outbox loses the word,
             // and the node's next run says it again.
@@ -994,7 +989,7 @@ struct Level<'a> {
     arena: Arena,
     n: u64,
     epoch: u64,
-    budget: Duration,
+    period: Duration,
 }
 
 // SAFETY: items reach disjoint slots and disjoint arena regions; see `Level::run`.
@@ -1008,7 +1003,7 @@ impl crate::pool::Work for Level<'_> {
         let Some(slot) = (unsafe { (*self.slab.add(stage.idx)).as_mut() }).filter(|s| s.serial == stage.serial) else { return };
         // SAFETY: a stage writes only regions the plan gave it alone, and reads only regions that
         // an earlier level wrote, so nothing it touches is written by another item of this level.
-        unsafe { run_stage(stage, slot, self.arena, self.n, self.epoch, self.budget) }
+        unsafe { run_stage(stage, slot, self.arena, self.n, self.epoch, self.period) }
     }
 }
 
@@ -1017,7 +1012,7 @@ impl crate::pool::Work for Level<'_> {
 ///
 /// # Safety
 /// No other thread may touch this stage's write regions, or write the regions it reads.
-unsafe fn run_stage(stage: &Stage, slot: &mut Slot, arena: Arena, n: u64, epoch: u64, budget: Duration) {
+unsafe fn run_stage(stage: &Stage, slot: &mut Slot, arena: Arena, n: u64, epoch: u64, period: Duration) {
     take_blocks(&mut slot.blocks, stage, arena);
     for src in stage.params.iter().chain(&stage.ins) {
         match src {
@@ -1085,31 +1080,29 @@ unsafe fn run_stage(stage: &Stage, slot: &mut Slot, arena: Arena, n: u64, epoch:
             scalars,
         };
         let started = Instant::now();
-        // `budget` is `BUDGET` blocks long, so this counts a `HOLD` of the audio clock.
-        let held = slot.strikes.limited() && budget.as_secs_f64() * (n.wrapping_sub(slot.ran) as f64) < (HOLD * BUDGET).as_secs_f64();
+        // A `HOLD` of the audio clock, counted in its blocks.
+        let held = slot.strikes.limited() && period.as_secs_f64() * (n.wrapping_sub(slot.ran) as f64) < HOLD.as_secs_f64();
         (if held { None } else { Some(catch_unwind(AssertUnwindSafe(|| slot.node.process(&mut block)))) }, started)
     };
     // The outputs again, now the node is done with them: judged, silenced if need be, published.
     let mut outs = carve(arena, &wants[..stage.outs.len()]);
     let called = ran.is_some();
     if called {
-        slot.spent.add(started.elapsed());
+        slot.spent.add(slot.cost.unwrap_or_else(|| started.elapsed()));
     }
     let fault = match ran {
         None => None,
         Some(Err(p)) => Some(Fault::Panic(goofi_core::node::panic_message(p))),
         Some(Ok(())) if (0..stage.outs.len()).any(|k| outs.peek(k).iter().any(|v| !v.is_finite())) => Some(Fault::NotANumber),
-        Some(Ok(())) if slot.cost.unwrap_or_else(|| started.elapsed()) > budget => Some(Fault::Overrun),
         Some(Ok(())) => None,
     };
-    // One block over its budget is heavy, not broken: it sounds, and is said once it limits.
-    let broke = matches!(fault, Some(Fault::Panic(_) | Fault::NotANumber));
+    // A slow run is no fault: it sounds, and the node's share of the block says what it cost.
+    let broke = fault.is_some();
     if called {
         slot.ran = n;
-        let limited = slot.strikes.note(fault.is_none());
+        let limited = slot.strikes.note(!broke);
         slot.news = match fault {
-            Some(fault) if broke || limited => Some(Some((fault, limited))),
-            Some(_) => None,
+            Some(fault) => Some(Some((fault, limited))),
             None => slot.told.then_some(None),
         };
     }

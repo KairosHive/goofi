@@ -148,7 +148,7 @@ fn each_way_a_node_can_fail_is_reported_and_none_of_them_stops_the_patch() {
     g.until("the failing node to be limited", |g| g.limited(fragile).then_some(()));
     let seen = runs.lock().unwrap().len();
     assert!(seen >= 10, "the fifth run succeeded, so the five failed runs in a row end at the tenth: {seen}");
-    g.until("the limit to reach the clients", |_| Some(said.next("node_stage")).filter(|ev| ev["node"] == hex(fragile) && ev["limited"] == true));
+    g.until("the limit to reach the clients", |_| Some(said.next("node_stage")).filter(|ev| ev["node"] == hex(fragile) && ev["warning"] == "limited"));
     assert!(!g.limited(osc), "a node that runs is not limited");
     // Limited, it takes no run before a hold after its last. A run begins after the one before
     // it began, so two runs with one between are a hold apart on any machine, however loaded.

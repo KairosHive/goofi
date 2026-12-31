@@ -345,6 +345,8 @@ pub struct Ticked {
     pub ufreq: Option<f64>,
     /// The fraction of its engine's frame period the node's run took, where the engine times it.
     pub frame_share: Option<f64>,
+    /// The engine finds the node slow: its runs take more time than the clock gives them.
+    pub slow: bool,
 }
 
 /// The engine's half of a node's runtime: what an arrival becomes, and what goes out.
@@ -928,7 +930,7 @@ impl<E: Executor> Runtime<E> {
         if ticked.replan {
             self.shared.ask_settle();
         }
-        let measured = [ticked.ufreq.map(|hz| Status::Ufreq { hz }), ticked.frame_share.map(|share| Status::FrameShare { share })];
+        let measured = [ticked.ufreq.map(|hz| Status::Ufreq { hz }), ticked.frame_share.map(|share| Status::FrameShare { share, slow: ticked.slow })];
         let now = Instant::now();
         if measured.iter().any(Option::is_some) && self.last_measured.is_none_or(|t| now - t >= UFREQ_REPORT) {
             self.last_measured = Some(now);

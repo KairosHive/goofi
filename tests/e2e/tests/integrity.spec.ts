@@ -65,7 +65,7 @@ test('a patch under construction holds together at every stage', async ({ page }
 			await updateParam(page, bad, 'reshape', 'shape', '0');
 			await addLink(page, osc, 'out', bad, 'input');
 			const card = page.locator(`.svelte-flow__node[data-id="${bad}"] .goofi-node`);
-			const sign = card.getByTestId('node-limited');
+			const sign = card.getByTestId('node-warning');
 			await expect(sign).toBeVisible();
 			// ON the corner: the sign's box holds the card's top right point.
 			const [box, at] = [(await card.boundingBox())!, (await sign.boundingBox())!];
