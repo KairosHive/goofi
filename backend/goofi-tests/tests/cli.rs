@@ -216,7 +216,8 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     // at a named place stays whole when the version changes.
     let python = goofi_supervisor::layout::venv_prefix(&moved).expect("its Python");
     let entry = python.strip_prefix(runtime.root()).ok().and_then(|below| below.iter().next()).expect("in the runtime");
-    assert!(!python.starts_with(runtime.versioned()) && !runtime.is_other_version(entry), "{} is in a tree that a start removes", python.display());
+    let kept = !python.starts_with(runtime.versioned()) && !runtime.is_other_version(entry);
+    assert!(kept && !python.starts_with(runtime.cache()), "{} is in a cache, or in a tree that a start removes", python.display());
     // An environment that goofi made is goofi's to make again where it stands: here its
     // interpreter is gone, as when the runtime was removed.
     std::fs::remove_file(goofi_supervisor::layout::venv_python(&moved).expect("its interpreter")).unwrap();

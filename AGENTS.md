@@ -80,8 +80,8 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   Python, node, npm or git of the machine. It holds only what goofi cannot make or fetch again,
   and no start writes into it: what goofi makes (the Python installs and environments, bytecode,
   every cache) is in the home's runtime, made at a start and never at an install, and made again
-  when it is gone. Its `uv` fetches the two Pythons and numpy for that, so the first start of a
-  version needs the network, and a start after it needs none.
+  when it is gone. Its `uv` fetches the two Pythons at the first start in a home and numpy at the
+  first start of a version: that start needs the network, and a start after it needs none.
   It is a build target, not a command: `goofi-dist <dir>`, a second program of the same cargo
   build, writes the release files, which are the distribution as one archive and `version`.
   `install.sh` is the one installer and updater, the same on the three systems: it shows a plan,
@@ -147,7 +147,7 @@ Several sessions work in one checkout of `main`. A change you did not make is so
   with metadata sidecars.
 - `goofi_supervisor::layout` owns every path and tool: the home (`~/.goofi`, what the user keeps),
   the runtime (what goofi makes at a start: one version's Python environments, bytecode and
-  build caches, and for every version what `uv` fetched, a cache of packages and the Pythons;
+  build caches, and for every version what `uv` fetched, the Pythons and a cache of packages;
   `~/.goofi/runtime` for a distribution, `target/goofi-runtime`
   for a checkout), the session, and each
   tool: the distribution's own where the program runs from one (`layout::dist`), else PATH's.
