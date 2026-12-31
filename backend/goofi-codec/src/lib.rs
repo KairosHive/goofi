@@ -169,8 +169,8 @@ pub(crate) struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    /// `d`'s frame. `carrier` is asked once whether the frame crosses whole, and else once of
-    /// each array whether it crosses as its place.
+    /// `d`'s frame. `carrier` is asked whether the frame crosses whole, a table's fields each
+    /// for itself, and else of an array whether it crosses as its place.
     pub(crate) fn of(d: &'a Data, carrier: &dyn Carrier) -> Result<Frame<'a>, EncodeError> {
         if let Some(place) = carrier.hand(d) {
             return Ok(Frame { tag: HANDED_TAG, len: body_at(0) + place.len(), meta: Vec::new(), body: Body::Placed { head: Vec::new(), place } });

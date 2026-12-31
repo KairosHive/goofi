@@ -152,20 +152,24 @@ fn the_stale_sweep_takes_what_cargo_left_and_nothing_of_a_distribution_in_target
     assert!(shipped.exists(), "a distribution written into `target` keeps its `build`");
 }
 
+/// The shipped signal node `name`, linked into this process as a boot scan links it.
+fn shipped(name: &'static str) -> Box<dyn goofi_sdk::node::Node> {
+    let path = goofi_supervisor::layout::bundles().join(format!("signal/{name}.rs"));
+    let sdk = goofi_build::sdk_of(&std::fs::read_to_string(&path).unwrap()).expect("an SDK");
+    let objects = goofi_build::built(sdk, &path).expect("the boot built it");
+    let intro = goofi_core::node::parse_introspection(&goofi_build::load(&objects).expect("it loads").describe).unwrap();
+    let manifest = goofi_core::node::manifest_of(name, &intro).unwrap();
+    let (factory, tier) = goofi_runtime::hosted::factory(goofi_tests::hub(), objects, None, manifest).unwrap();
+    assert_eq!(tier, goofi_core::node::Isolation::Native);
+    factory(&goofi_core::node::ParamGroups::new())
+}
+
 #[test]
 fn a_frame_a_rust_node_of_this_process_hands_on_is_the_frame_its_sender_made() {
     use goofi_core::node::ParamGroups;
     use goofi_core::{Data, Meta, Param};
-    // The shipped Delay, linked into this process as a boot scan links it.
     let _g = goofi_tests::Goofi::new();
-    let path = goofi_supervisor::layout::bundles().join("signal/Delay.rs");
-    let sdk = goofi_build::sdk_of(&std::fs::read_to_string(&path).unwrap()).expect("an SDK");
-    let objects = goofi_build::built(sdk, &path).expect("the boot built it");
-    let intro = goofi_core::node::parse_introspection(&goofi_build::load(&objects).expect("it loads").describe).unwrap();
-    let manifest = goofi_core::node::manifest_of("Delay", &intro).unwrap();
-    let (factory, tier) = goofi_runtime::hosted::factory(goofi_tests::hub(), objects, None, manifest).unwrap();
-    assert_eq!(tier, goofi_core::node::Isolation::Native);
-    let mut node = factory(&ParamGroups::new());
+    let mut node = shipped("Delay");
 
     // One update back: the second run answers the frame of the first, which is not its input,
     // so it crosses the node's boundary in and out.
@@ -183,6 +187,35 @@ fn a_frame_a_rust_node_of_this_process_hands_on_is_the_frame_its_sender_made() {
     let out = run(&second);
     assert_eq!(goofi_tests::f32s(&out), [1.0, 1.0], "the frame of one update back");
     assert!(out.same(&first), "the node's answer is the first frame itself: no part of it was sent or made again");
+}
+
+/// A node is built apart from this program, and a frame is not encoded between the two: each
+/// reads what the other made, a table and its fields one way, the labels of an axis the other.
+#[test]
+fn a_rust_node_of_this_process_reads_a_table_this_program_made_and_this_program_the_labels_it_wrote() {
+    use goofi_core::node::ParamGroups;
+    use goofi_core::{Axes, Axis, Coord, Data, Meta, Param};
+    let _g = goofi_tests::Goofi::new();
+    let array = |meta: Meta| Data::array_f32(vec![2], [1.0f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect(), meta).unwrap();
+    let run = |name: &'static str, input: Data, params: &ParamGroups| {
+        let (result, out) = goofi_tests::run_once(&mut *shipped(name), &[("input", Some(input))], &Default::default(), params);
+        result.expect("the node ran");
+        out.expect("an output")
+    };
+
+    let inner = Data::table([("b".to_string(), array(Meta::new()))].into_iter().collect(), Meta::new());
+    let table = Data::table([("a".to_string(), inner), ("s".to_string(), Data::string("x".to_string(), Meta::new()))].into_iter().collect(), Meta::new());
+    let text = run("ToJson", table, &ParamGroups::new());
+    let read: serde_json::Value = serde_json::from_str(text.as_str().expect("a string")).expect("JSON");
+    assert_eq!(read, serde_json::json!({ "a": { "b": [1, 2] }, "s": "x" }));
+
+    let mut params = ParamGroups::new();
+    let labels = Param::Str { value: "x, y".into(), options: None, refresh: false };
+    params.insert("meta".into(), [("sfreq".to_string(), Param::float(250.0, 0.0, 100_000.0)), ("labels".to_string(), labels)].into());
+    let out = run("Meta", array(Meta::new()), &params);
+    assert_eq!(out.meta().sfreq(), Some(250.0));
+    assert_eq!(out.meta().channels(), &Axes::default().with(0, Axis::coords(vec![Coord::Str("x".into()), Coord::Str("y".into())])));
+    assert_eq!(f32s(&out), [1.0, 2.0]);
 }
 
 /// Frames in shared memory: what crosses to a child as the place it lies in, and back.
@@ -209,12 +242,16 @@ mod shared_frames {
 
     /// A Python node in a child of the node environment's interpreter, running `process`.
     fn child(process: &str) -> RemoteNode {
+        child_in(goofi_tests::hub(), process)
+    }
+
+    fn child_in(hub: std::sync::Arc<goofi_transport::Hub>, process: &str) -> RemoteNode {
         goofi_tests::walled_home();
         let python = goofi_supervisor::layout::venv_python(&goofi_supervisor::layout::runtime().python(goofi_supervisor::layout::PythonEnv::Nodes)).expect("the node environment");
         let source = format!(
             "import goofi\nimport numpy as np\nclass Probe(goofi.SignalNode):\n    INPUTS = {{'data': goofi.DataType.ARRAY}}\n    OUTPUTS = {{'out': goofi.DataType.ARRAY}}\n    def setup(self):\n        self.kept = None\n    def process(self, data):\n{process}\n"
         );
-        RemoteNode::new(subproc_in(goofi_tests::hub(), python.display().to_string(), source, Vec::new()), vec![("data", false)])
+        RemoteNode::new(subproc_in(hub, python.display().to_string(), source, Vec::new()), vec![("data", false)])
     }
 
     fn run(node: &mut RemoteNode, input: &Data) -> Data {
@@ -298,6 +335,25 @@ mod shared_frames {
         assert_eq!(f32s(&run(&mut second, &between)), f32s(&input).iter().map(|v| (v + 1.0) * 3.0).collect::<Vec<_>>(), "a frame whose maker is gone");
         let mut third = child("        return {'out': data.data * 1}");
         assert_eq!(f32s(&run(&mut third, &between)), f32s(&between), "and a child that never read its maker's segment opens it");
+    }
+
+    #[test]
+    fn a_session_that_ends_leaves_no_segment_it_read_of_a_child() {
+        let _alone = ALONE.lock();
+        // A session of its own: a pool that closes ends every frame of its session.
+        let id = format!("{:016x}", 0xfeed_u64 << 48 | u64::from(std::process::id()));
+        let hub = std::sync::Arc::new(goofi_transport::Hub::new(&id));
+        let mut node = child_in(hub.clone(), "        return {'out': data.data + 1}");
+        let out = run(&mut node, &frame(LONG, 1.0));
+        drop(node);
+        hub.pool().close();
+        // Linux lists the names; no other system does.
+        let prefix = goofi_supervisor::session::shm_prefix(&id);
+        if let Ok(names) = std::fs::read_dir("/dev/shm") {
+            let left: Vec<_> = names.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with(&prefix)).collect();
+            assert!(left.is_empty(), "the session's names are gone: {left:?}");
+        }
+        assert_eq!(f32s(&out)[..2], [2.0, 3.0], "and a frame still held reads on");
     }
 
     #[test]

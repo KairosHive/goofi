@@ -111,6 +111,11 @@ if ! goofi "$dist/goofi" host describe "$home"/.goofi/runtime/*/build/out/*/Plug
     echo "dist: the child of a hosted node does not load the user's node"
     exit 1
 fi
+# With no goofi running, the program runs an `env` op itself: both environments, made.
+if [ "$(goofi "$dist/goofi" env list | grep -c '"made":true')" != 2 ]; then
+    echo "dist: \`goofi env list\` with no goofi running does not show both environments made"
+    exit 1
+fi
 # The interpreter's library is the distribution's, not the install the build linked against.
 case "$(uname -s)" in
     Linux) lib=$(ldd "$dist/goofi" | grep libpython || true) ;;

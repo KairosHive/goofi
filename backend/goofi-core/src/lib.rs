@@ -177,7 +177,8 @@ impl Memory for Vec<u8> {
     }
 }
 
-/// Where a sender says an array's samples lie, for the receiver of a [`Carrier`] to open.
+/// Where a sender says a frame is, or an array's samples lie, for the receiver of a
+/// [`Carrier`] to read there.
 pub type Place = [u8; 24];
 
 /// How a frame crosses a boundary without its bytes: the sender says where it is, and the

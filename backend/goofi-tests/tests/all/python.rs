@@ -218,13 +218,13 @@ fn a_node_missing_a_dependency_is_listed_greyed_rather_than_vanishing() {
     // The package comes, as an install puts it: the same library reads the environment again.
     let venv = std::path::Path::new(&py.py).parent().and_then(|bin| bin.parent()).expect("the interpreter's environment");
     let site = goofi_supervisor::layout::site_packages(venv).expect("its site-packages");
-    let (code, dist) = (site.join(format!("{module}.py")), site.join(format!("{module}-1.0.dist-info")));
-    std::fs::write(&code, "").unwrap();
-    std::fs::create_dir(&dist).unwrap();
-    let loads = library.read_one(&path).expect("the file names a node type").read.map(drop);
-    std::fs::remove_file(&code).unwrap();
-    std::fs::remove_dir(&dist).unwrap();
-    loads.expect("a node whose package came loads at the next read");
+    // An empty directory is a package with no code: the interpreter writes nothing beside it.
+    let (package, dist) = (site.join(&module), site.join(format!("{module}-1.0.dist-info")));
+    let made = std::fs::create_dir(&package).and_then(|()| std::fs::create_dir(&dist));
+    let loads = library.read_one(&path).map(|file| file.read.map(drop));
+    let _ = (std::fs::remove_dir(&package), std::fs::remove_dir(&dist));
+    made.expect("the package is written");
+    loads.expect("the file names a node type").expect("a node whose package came loads at the next read");
 }
 
 #[test]

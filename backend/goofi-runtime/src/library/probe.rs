@@ -99,7 +99,7 @@ pub fn probe_key(path: &Path, python: &str) -> Option<String> {
 
 /// What `python`'s environment holds, as one string: its `pyvenv.cfg` (the interpreter's version
 /// and base) and the sorted `.dist-info` names of its site-packages. A scan asks it for every
-/// file, so it is read once per interpreter and again when the site-packages changed.
+/// file, so a read is kept per interpreter until the site-packages changes.
 fn installed(python: &Path) -> String {
     /// A listing, with the modification time of the site-packages it was read from.
     type Listing = (Option<std::time::SystemTime>, String);
@@ -121,7 +121,11 @@ fn installed(python: &Path) -> String {
         .collect();
     dists.sort();
     let answer = format!("{config}\n{}", dists.join("\n"));
-    READ.lock().insert(python.to_path_buf(), (changed, answer.clone()));
+    // A change in the instant of this read would not move the date: the listing is kept once
+    // its date is older than any file system counts an instant.
+    if changed.is_some_and(|at| at.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(2))) {
+        READ.lock().insert(python.to_path_buf(), (changed, answer.clone()));
+    }
     answer
 }
 

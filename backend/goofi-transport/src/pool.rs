@@ -299,7 +299,7 @@ impl Pool {
 
     /// This pool's process ends: unlink the segments it made. One of a child's that the
     /// session's process still reads keeps its name for the next child that is sent the frame,
-    /// and is the session's to unlink ([`Pool::forget`]).
+    /// and is the session's to unlink ([`Pool::forget`]): at the latest here, with its own.
     pub fn close(&self) {
         self.placed.lock().clear();
         for (serial, entry) in self.made.lock().drain() {
@@ -307,6 +307,12 @@ impl Pool {
             entry.segment.own(!read);
             if !read {
                 Segment::unlink(&name(&self.session, self.id, serial));
+            }
+        }
+        if self.id == SESSION {
+            for ((pool, serial), entry) in self.opened.lock().drain() {
+                entry.segment.own(false);
+                Segment::unlink(&name(&self.session, pool, serial));
             }
         }
     }

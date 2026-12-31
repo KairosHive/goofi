@@ -1,6 +1,7 @@
 //! The C boundary a built host node crosses: one `extern "C"` call over codec
 //! bytes, the shim that puts an author's [`Node`] behind it, and the two macros a node file and
-//! its generated crate spell. Only code and plain data cross; never a Rust type.
+//! its generated crate spell. Code and plain data cross, and the host's [`Carrier`]: through
+//! it a frame is read where it lies, so both sides are one compiler's build of one source.
 
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -20,7 +21,7 @@ pub use goofi_core::node::abi::{collect, Bytes, Segments, Write};
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub now: f64,
-    /// A `&dyn Carrier` of the host, for the call: how the request's arrays are read and the
+    /// A `&dyn Carrier` of the host, for the call: how the request's frames are read and the
     /// reply's are sent.
     pub carrier: *const c_void,
 }

@@ -285,7 +285,8 @@ impl Runtime {
 
     /// Where `env` is: where its variable says, else in this version's tree.
     pub fn python(&self, env: PythonEnv) -> PathBuf {
-        // Absolute: a build, a start and each child read it from a directory of their own.
+        // Absolute, so each child reads the place its parent read. A relative name is read
+        // against the directory of the process, which a checkout's build and its start do not share.
         env_path(env.variable()).map(|named| std::path::absolute(&named).unwrap_or(named)).unwrap_or_else(|| self.versioned().join("python").join(env.name()))
     }
 

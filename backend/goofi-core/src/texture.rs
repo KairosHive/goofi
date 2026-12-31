@@ -50,14 +50,18 @@ impl Pixels {
         Ok(())
     }
 
-    /// The pixels as tight-packed 8-bit RGBA, row 0 the top: what a video encoder takes. Pixels
-    /// that are that already are read where they lie.
+    /// The pixels where they lie, when they are tight-packed 8-bit RGBA.
+    pub fn tight_rgba8(&self) -> Option<&[u8]> {
+        (self.format == PixelFormat::Rgba8 && self.stride == self.width as usize * 4).then_some(&self.bytes[..])
+    }
+
+    /// The pixels as tight-packed 8-bit RGBA, row 0 the top: what a video encoder takes.
     pub fn to_rgba8(&self) -> std::borrow::Cow<'_, [u8]> {
+        if let Some(tight) = self.tight_rgba8() {
+            return tight.into();
+        }
         let (channels, unit) = (self.format.channels(), self.format.bytes_per_channel());
         let row = self.width as usize * channels * unit;
-        if self.format == PixelFormat::Rgba8 && self.stride == row {
-            return (&self.bytes[..]).into();
-        }
         let mut rgba = Vec::with_capacity(self.width as usize * self.height as usize * 4);
         for line in self.bytes.chunks_exact(self.stride) {
             for pixel in line[..row].chunks_exact(channels * unit) {

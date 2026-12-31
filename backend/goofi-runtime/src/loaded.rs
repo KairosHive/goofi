@@ -32,7 +32,7 @@ impl Loaded {
     }
 
     /// A fresh instance, request bytes in and reply bytes out — what a hosted child forwards
-    /// across its exchange. `carrier` is how its arrays cross.
+    /// across its exchange. `carrier` is how its frames cross.
     pub fn raw(&self, carrier: Arc<dyn Carrier>) -> Raw {
         Raw { node: unsafe { (self.vtable.create)() }, vtable: self.vtable, carrier }
     }
@@ -52,7 +52,7 @@ unsafe impl Send for Raw {}
 /// one child RPC: every implementation takes `now` and the request's runs.
 pub trait Call: Send {
     fn call(&mut self, now: f64, request: &[&[u8]]) -> Result<Vec<u8>, String>;
-    /// How an array of a request crosses to the answerer, and one of its reply back.
+    /// How a frame of a request crosses to the answerer, and one of its reply back.
     fn carrier(&self) -> Arc<dyn Carrier>;
     /// Whether the answerer holds no params yet — a child not running — so the next call must be
     /// a setup carrying the whole map. False for the vtable, which lives as long as the node.

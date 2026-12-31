@@ -387,16 +387,20 @@ async fn a_stop_asks_before_it_insists_and_reaps_a_harness_that_will_not_go() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_carries_its_identity_in_its_environment_and_dies_with_the_patch() {
     let (_serial, _g, addr, state) = start_server().await;
+    // A goofi names its environments in its variables, for its children that run in them.
+    goofi_supervisor::layout::name_python_envs();
     let (_ctl, _id, mut term) = harness(&addr, "_sh").await;
 
     // Identity travels in the ENVIRONMENT, and the shell itself answers what it was handed: the
     // server's id, its own undo actor, and a `goofi` that resolves — out of the directory the
     // running binary sits in, which goofi puts on PATH.
     term.send(Message::Binary(
-        b"stty -echo; printf 'CWD[%s]S[%s]G[%s]P[%s]EN''D\n' \
-          \"$(pwd -P)\" \"$GOOFI_SESSION\" \"$(command -v goofi)\" \"$PATH\"\n".to_vec().into()))
+        b"stty -echo; printf 'CWD[%s]S[%s]G[%s]P[%s]E[%s]EN''D\n' \
+          \"$(pwd -P)\" \"$GOOFI_SESSION\" \"$(command -v goofi)\" \"$PATH\" \"$GOOFI_ENV_NODES$GOOFI_ENV_EXPRESSIONS\"\n".to_vec().into()))
         .await.unwrap();
     let said = read_until(&mut term, "END").await;
+    // A shell starts another goofi, or a build of one: its environments are not this one's.
+    assert_eq!(field(&said, "E["), "", "an agent's shell is handed this goofi's environments: {said}");
     // The SESSION's id, which is what the harness plane is keyed by: the binary names its one
     // instance after the session it holds, while this harness boots several into one session.
     assert!(said.contains(&format!("S[{}]", goofi_tests::session_id())), "{said}");

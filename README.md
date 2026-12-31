@@ -90,7 +90,9 @@ terminal; without them goofi starts, and the nodes that need them are unavailabl
 goofi owns two Python environments: `expressions` for param expressions, and `nodes`, where
 every Python node runs in a process of its own. `goofi env list` shows where they are,
 `goofi env install nodes <package>` adds a package, and `goofi help env` lists the rest; these
-work with no goofi running too. `GOOFI_ENV_EXPRESSIONS` or `GOOFI_ENV_NODES` moves one.
+work with no goofi running too, and `goofi env wipe` only then. `GOOFI_ENV_EXPRESSIONS` or
+`GOOFI_ENV_NODES` moves one: goofi makes it at the path you name, and removes what is there only
+by `goofi env wipe`.
 goofi keeps files in two places, the program directory and your `~/.goofi`, and the open patch
 in the temporary directory.
 

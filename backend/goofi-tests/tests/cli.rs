@@ -220,6 +220,17 @@ async fn a_shell_finds_its_server_and_drives_the_whole_vocabulary_through_exec()
     let why = goofi_build::python::wipe(expressions).unwrap_err();
     assert!(why.contains("no Python environment") && moved.join("notes.txt").exists(), "{why}");
     assert!(goofi_build::python::ensure(expressions).is_err() && moved.join("notes.txt").exists(), "nor does the making of one remove it");
+    // Nor an environment of another Python: there its removal is the user's word.
+    std::fs::write(moved.join("pyvenv.cfg"), "").unwrap();
+    let why = goofi_build::python::ensure(expressions).unwrap_err();
+    assert!(why.contains("env wipe expressions") && moved.join("notes.txt").exists(), "{why}");
+    // In goofi's own tree all is goofi's: what a making left half done goes.
+    let own = goofi_supervisor::layout::runtime().versioned().join("python").join("half made");
+    std::env::set_var("GOOFI_ENV_EXPRESSIONS", &own);
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("lib"), "").unwrap();
+    goofi_build::python::wipe(expressions).expect("the remainder goes");
+    assert!(!own.exists());
     let why = client::exec(&url, &lines(&["env wipe nothing"]), Style::COMPACT).unwrap_err();
     assert!(why.contains("expressions") && why.contains("nodes"), "the refusal names what there is: {why}");
     std::env::remove_var("GOOFI_ENV_EXPRESSIONS");

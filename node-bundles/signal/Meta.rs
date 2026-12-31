@@ -1,6 +1,6 @@
 //! Meta — write the rate or the labels a frame carries, for a source that does not know its own.
 
-use goofi_core::{resolve_axis, Axis, Coord, Data, SlotType};
+use goofi_core::{resolve_axis, Axis, Coord, SlotType};
 use goofi_sdk::signal::{Face, Inputs, Manifest, Node, NodeCtx, NodeResult, OutputDecl, Outputs, ParamDecl, Params, ParamSpec, SlotDecl, Tag};
 
 #[derive(Default)]

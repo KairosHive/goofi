@@ -394,10 +394,10 @@ pub(crate) enum Made<'a> {
 
 impl<'a> Made<'a> {
     pub(crate) fn of(pixels: &'a goofi_core::texture::Pixels) -> Made<'a> {
-        if let std::borrow::Cow::Borrowed(bytes) = pixels.to_rgba8() {
-            return Made::Bytes(bytes, (pixels.width, pixels.height));
+        match pixels.tight_rgba8() {
+            Some(bytes) => Made::Bytes(bytes, (pixels.width, pixels.height)),
+            None => Made::Texels(Upload::pixels(pixels)),
         }
-        Made::Texels(Upload::pixels(pixels))
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {

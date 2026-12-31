@@ -76,7 +76,13 @@ pub fn ensure(env: PythonEnv) -> Result<PathBuf, String> {
     let py = match held {
         Some(py) => py,
         None => {
-            wipe(env)?;
+            // A place the variable names is the user's: goofi makes an environment there, and
+            // removes what it finds there only at their word.
+            if own(&venv) {
+                wipe(env)?;
+            } else if holds(&venv) {
+                return Err(format!("{} holds no Python {pin} environment: remove it with `goofi env wipe {}`, or name another place in {}", venv.display(), env.name(), env.variable()));
+            }
             progress::report(format!("Creating the Python {pin} environment for {}", env.name()));
             run(uv(["venv", "--managed-python", "--python", pin]).arg(&venv), &format!("create {}", venv.display()))?;
             layout::venv_python(&venv).ok_or_else(|| format!("`uv venv` left no interpreter in {}", venv.display()))?
@@ -122,11 +128,20 @@ pub fn update(env: PythonEnv, packages: &[String]) -> Result<(), String> {
     }
 }
 
-/// Remove `env` whole. A start, a build or [`ensure`] makes it again. Its variable can name any
-/// directory, so one that holds files and is no environment is refused.
+/// Whether `venv` is in goofi's own tree, where all that is there is goofi's to remove.
+fn own(venv: &Path) -> bool {
+    venv.starts_with(layout::runtime().versioned())
+}
+
+fn holds(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut held| held.next().is_some())
+}
+
+/// Remove `env` whole; [`ensure`] makes it again. Its variable can name any directory, so
+/// outside goofi's own tree one that holds files and is no environment is refused.
 pub fn wipe(env: PythonEnv) -> Result<(), String> {
     let venv = layout::runtime().python(env);
-    if !venv.join("pyvenv.cfg").is_file() && std::fs::read_dir(&venv).is_ok_and(|mut held| held.next().is_some()) {
+    if !own(&venv) && !venv.join("pyvenv.cfg").is_file() && holds(&venv) {
         return Err(format!("{} holds files and is no Python environment: goofi does not remove it. Name an empty place in {}", venv.display(), env.variable()));
     }
     match std::fs::remove_dir_all(&venv) {
