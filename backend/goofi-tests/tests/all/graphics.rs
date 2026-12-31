@@ -126,6 +126,11 @@ fn shaders_render_on_the_gpu() {
     g.until("the fault to end with its wire", |g| g.error(up).is_none().then_some(()));
     g.link(deep, "out", up, "input");
     g.until("the frame that is no picture to be named again", |g| g.error(up));
+    let mute = g.add("_TestRequired");
+    g.link(mute, "out", up, "input");
+    g.until("the fault to end with a wire that moved to no frame", |g| g.error(up).is_none().then_some(()));
+    g.link(deep, "out", up, "input");
+    g.until("the frame that is no picture to be named a third time", |g| g.error(up));
     g.link(img, "out", up, "input");
     g.until("the fault to end at a frame that crosses", |g| g.error(up).is_none().then_some(()));
 

@@ -67,8 +67,7 @@ are under `backend/goofi-tests/examples/`.
   loops.
 - A process that opened and closed the `browser` device in a loop for a minute ended with a
   segmentation fault, once in eleven runs, six of them under gdb. The loop was the device cycle
-  that is now fixed, so nothing reaches it; the cause in the paced clock's open and close is not
-  found.
+  that is now fixed. A device switch still opens and closes that clock; the cause is not found.
 
 ### Read, not verified
 

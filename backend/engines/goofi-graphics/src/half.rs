@@ -284,9 +284,11 @@ impl Executor for GraphicsHalf {
             }
             return;
         }
-        if let (true, Some(size)) = (wires.is_empty(), self.cells.uploaded.get(inbox)) {
+        // The fault is the frame's, and the frame went with the wire it came by.
+        let Some(size) = self.cells.uploaded.get(inbox) else { return };
+        self.refused[1 + inbox] = None;
+        if wires.is_empty() {
             size.store(0, Ordering::Relaxed);
-            self.refused[1 + inbox] = None;
         }
     }
     fn params_changed(&mut self, values: &[goofi_core::Param]) -> Ticked {

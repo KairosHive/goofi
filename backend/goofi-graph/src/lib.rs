@@ -3512,12 +3512,23 @@ impl Graph {
         {
             let Runtime { instances, refreshed, engines, bindings, .. } = &mut self.runtime;
             let nodes = &self.patch.nodes;
+            let mut told = Vec::new();
             let mut apply = |uid: Uid, status: Status| {
                 staged |= matches!(status, Status::Stage { .. });
-                apply_status_to(nodes, bindings, instances, refreshed, uid, status)
+                told.push(uid);
+                apply_status_to(nodes, instances, refreshed, uid, status)
             };
             for e in engines.iter_mut() {
                 e.drain(&mut apply);
+            }
+            // Stamp when the error first read the way the drain left it: the instant is its
+            // onset, and a word said and taken back in one drain moves none.
+            for uid in told {
+                let Some(health) = instances.get_mut(&uid).map(|i| &mut i.health) else { continue };
+                let current = entry_error(bindings.get(&uid), Some(health)).map(str::to_string);
+                if health.error_since.as_ref().map(|(m, _)| m.as_str()) != current.as_deref() {
+                    health.error_since = current.map(|m| (m, Instant::now()));
+                }
             }
         }
         // A direct driver has no bridge to settle for it, and the drain-side settle lands what
@@ -4230,7 +4241,6 @@ fn pick_output<'a, T>(
 /// the drain can hold the engines and the node map apart.
 fn apply_status_to(
     nodes: &IndexMap<Uid, Arc<NodeEntry>>,
-    bindings: &HashMap<Uid, HashMap<ParamKey, Binding>>,
     instances: &mut HashMap<Uid, Instance>,
     refreshed: &mut Vec<(Uid, ParamKey)>,
     uid: Uid,
@@ -4286,12 +4296,6 @@ fn apply_status_to(
             };
             health.evaluated = evaluated.into_iter().filter(|(key, _)| !pulse(key)).collect();
         }
-    }
-    // Stamp when the error first read the way it does now — re-stamped only when the message
-    // changes, so the instant is its onset.
-    let current = entry_error(bindings.get(&uid), Some(health)).map(str::to_string);
-    if health.error_since.as_ref().map(|(m, _)| m.as_str()) != current.as_deref() {
-        health.error_since = current.map(|m| (m, Instant::now()));
     }
 }
 

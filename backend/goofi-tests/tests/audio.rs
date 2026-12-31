@@ -339,8 +339,8 @@ fn a_patch_sounds_under_the_external_clock() {
     sounds(&g, "the quarter to rejoin", |x| (level(x) - 0.75).abs() < 0.01);
     g.until("the fault to clear", |g| (!state(g, trap).contains("panic") && !g.limited(trap)).then_some(()));
 
-    // Step: a block over its budget still sounds; block after block over it, the node is held the
-    // same way, silent, until a block fits again.
+    // Step: block after block over its budget, the node is held the same way, silent, until a
+    // block fits again.
     let cost = |g: &Goofi, cost: Option<std::time::Duration>| assert!(goofi_bridge::audio_engine(&mut g.graph()).state_cost(trap, cost));
     let settled = g.graph().revision();
     cost(&g, Some(std::time::Duration::from_secs(1)));
