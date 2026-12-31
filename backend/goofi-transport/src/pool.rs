@@ -23,7 +23,12 @@ pub const SHARE_MIN: usize = 32 * 1024;
 /// Samples at least this long a child reads through a view of its own, where a page is copied
 /// when it is written; shorter ones it copies out. Measured: a view costs a mapping for each
 /// frame, which is more than the copy below it.
+#[cfg(not(target_os = "macos"))]
 const VIEW_MIN: usize = 256 * 1024;
+/// macOS maps a shared memory object shared and in no other way, so a child there copies out
+/// a frame of every length.
+#[cfg(target_os = "macos")]
+const VIEW_MIN: usize = usize::MAX;
 
 /// How long a segment nobody holds is kept for the next frame of its size. A frame of at most
 /// half a segment takes a smaller one, so a segment that became too large goes the same way.

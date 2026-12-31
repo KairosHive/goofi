@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use goofi_codec::rpc::{self, Output, ProcessOutput, Response};
 use std::sync::Arc;
 
-use goofi_core::{Carrier, Copied, Data};
+use goofi_core::{Carrier, Data, Local};
 use goofi_core::node::{NodeManifest, ParamKey, Params};
 
 use goofi_sdk::node::abi::{collect, Bytes, Ctx, Segments, VTable};
@@ -25,9 +25,10 @@ impl Loaded {
         Ok(Loaded { vtable: image.vtable::<VTable>("goofi_host_node")? })
     }
 
-    /// A fresh instance of the type `manifest` declares.
+    /// A fresh instance of the type `manifest` declares, in this process: an array crosses to
+    /// it and back as the memory it lies in.
     pub fn instantiate(&self, manifest: &'static NodeManifest) -> Box<dyn Node> {
-        Box::new(CodecNode::new(self.raw(Arc::new(Copied)), in_slots(manifest)))
+        Box::new(CodecNode::new(self.raw(Arc::new(Local::default())), in_slots(manifest)))
     }
 
     /// A fresh instance, request bytes in and reply bytes out — what a hosted child forwards
@@ -104,7 +105,10 @@ impl<C: Call> CodecNode<C> {
     }
 
     fn call(&mut self, now: f64, request: &[&[u8]]) -> Result<Response, String> {
-        rpc::decode_response(self.call.call(now, request)?, &*self.call.carrier())
+        let carrier = self.call.carrier();
+        let response = self.call.call(now, request).and_then(|reply| rpc::decode_response(reply, &*carrier));
+        carrier.done();
+        response
     }
 
     /// A child that is not running knows no params: it is seeded with the whole map before it is

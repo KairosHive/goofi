@@ -84,7 +84,7 @@ for python in "$home"/.goofi/runtime/*/python/installs/*/bin/python3 "$home"/.go
 done
 [ -n "${site:-}" ] || { echo "dist: the first start left no Python in the home"; exit 1; }
 for memo in "$home"/.goofi/runtime/*/build/probes/*; do [ ! -f "$memo" ] || echo >> "$memo"; done
-if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating a Python" "$home/.goofi/boot.log"; then
+if [ -z "${probes:-}" ] || ! boot "$link" || grep -q "Creating the Python" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
     echo "dist: goofi did not start twice, or made its environments again at the second start"
     exit 1
@@ -139,7 +139,7 @@ fi
 # time, now with the decoys of the user's site-packages in place.
 chmod -R u+w "$dist" && echo 0 > "$dist/version" && install
 rm -rf "$home/.goofi/runtime"
-if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$bin && boot goofi) || ! grep -q "Creating a Python" "$home/.goofi/boot.log" || ! grep -q "node types:.*signal:DistPython" "$home/.goofi/boot.log"; then
+if [ "$(cat "$dist/version")" = 0 ] || ! (path=$path:$bin && boot goofi) || ! grep -q "Creating the Python" "$home/.goofi/boot.log" || ! grep -q "node types:.*signal:DistPython" "$home/.goofi/boot.log"; then
     cat "$home/.goofi/boot.log"
     echo "dist: the installer did not update goofi, or goofi did not start again with the home's runtime gone"
     exit 1

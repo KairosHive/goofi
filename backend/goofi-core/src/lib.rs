@@ -188,6 +188,8 @@ pub trait Carrier: Send + Sync {
     fn place(&self, store: &ArrayStore) -> Option<Place>;
     /// The memory a sender placed `len` bytes of samples in, and where in it they start.
     fn open(&self, place: &Place, len: usize) -> Result<(Arc<dyn Memory>, usize), String>;
+    /// A call and its answer are read: let go of what was held for them.
+    fn done(&self) {}
 }
 
 /// The boundary with no memory in common, a file or a socket: every sample is sent.
@@ -199,6 +201,41 @@ impl Carrier for Copied {
     }
     fn open(&self, _: &Place, _: usize) -> Result<(Arc<dyn Memory>, usize), String> {
         Err("a frame that names shared memory, read where there is none".into())
+    }
+}
+
+/// The boundary inside one process: an array crosses as the memory it lies in, which its
+/// receiver shares. It holds what a call and its answer placed until the call is [`done`].
+///
+/// [`done`]: Carrier::done
+#[derive(Default)]
+pub struct Local(std::sync::Mutex<Vec<(Arc<dyn Memory>, usize)>>);
+
+impl Local {
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<(Arc<dyn Memory>, usize)>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Carrier for Local {
+    fn place(&self, store: &ArrayStore) -> Option<Place> {
+        let mut held = self.held();
+        held.push((store.buf.clone(), store.samples.start));
+        let mut place = Place::default();
+        place[..8].copy_from_slice(&(held.len() as u64 - 1).to_le_bytes());
+        Some(place)
+    }
+    fn open(&self, place: &Place, len: usize) -> Result<(Arc<dyn Memory>, usize), String> {
+        let index = u64::from_le_bytes(place[..8].try_into().expect("eight bytes")) as usize;
+        let held = self.held();
+        let (memory, at) = held.get(index).ok_or("a frame that names memory its call did not send")?;
+        if at.checked_add(len).is_none_or(|end| end > memory.bytes().len()) {
+            return Err("a frame longer than the memory it names".into());
+        }
+        Ok((memory.clone(), *at))
+    }
+    fn done(&self) {
+        self.held().clear();
     }
 }
 

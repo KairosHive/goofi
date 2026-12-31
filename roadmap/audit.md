@@ -173,14 +173,12 @@ B bindings, K plugin params.
 
 ### Signal
 
-- An in-process native node pays the codec on every run: `CodecNode` encodes the request, the
-  library decodes it and copies every input in `gather`, encodes the reply into an unreserved
-  `Vec`, and the host parses the meta again; `encoded_len` packs each meta a second time;
-  `with_stamps` clones an `IndexMap` per output. About 190 µs a run at 200 Hz on ten chained
-  `Math` nodes (measured). Pack the meta once, make the stamps typed fields with `source` an
-  `Arc`, and pass frames in-process by handle.
-- A Python node copies an array three times out (`tobytes`, the extract, the cast) and once in.
-  Read it through the buffer protocol; an empty array has no byte view to cast.
+- An in-process native node pays the codec on every run, for the head and the meta of each
+  frame: `CodecNode` encodes the request, the library decodes it, encodes the reply into an
+  unreserved `Vec`, and the host parses the meta again; `encoded_len` packs each meta a second
+  time; `with_stamps` clones an `IndexMap` per output. About 190 µs a run at 200 Hz on ten
+  chained `Math` nodes (measured before an array crossed as its memory). Pack the meta once,
+  and make the stamps typed fields with `source` an `Arc`.
 
 ### Audio
 
